@@ -14,7 +14,8 @@ tree_bounds resolves the tree's two folders once for a caller that judges many p
 and file_within are then tree_part and file_in_tree against those bounds - one rule, never a second copy of it.
 
 tex_lines is how every line number is counted when a manuscript file is read; ManuscriptFile.read_bounded reads a
-small producer file (a document's verdict words) without ever holding more than its limit, and ManuscriptFile.identity
+small producer file (a document's verdict words) without ever holding more than its limit - read_file_bounded reads
+the one file Limn reads outside the manuscript tree (the repository's document claims) the same way - and ManuscriptFile.identity
 tells whether a file is still the version read before (a tree image's revalidation) by a stat that never opens it; vendor_file is the name
 guard of the bundled library files the viewer loads (PDF.js, the Pretendard font).
 """
@@ -28,7 +29,7 @@ import re
 import stat
 import tempfile
 import threading
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Generator, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
@@ -217,6 +218,82 @@ def file_within(p: object, bounds: TreeBounds | None) -> ManuscriptFile | TreePa
     return checked
 
 
+@contextlib.contextmanager
+def _folder_of(resolved: Path) -> Generator[int, None, None]:
+    """Yield a no-follow descriptor of the folder holding the absolute path `resolved`, walked from the filesystem root
+    one no-follow descriptor at a time (a symlink or a non-folder on the way fails the walk), and close every opened
+    descriptor on exit. The file itself is not opened. OS errors propagate."""
+    directory = None
+    try:
+        directory = os.open(resolved.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        for component in resolved.parts[1:-1]:
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        yield directory
+    finally:
+        if directory is not None:
+            os.close(directory)
+
+
+@contextlib.contextmanager
+def _leaf_of(directory: int, name: str) -> Generator[int, None, None]:
+    """Yield a descriptor of the regular file `name` in the folder descriptor `directory`, opened no-follow and
+    nonblocking (a FIFO put in its place cannot stall the reader), and close it on exit. A link or a file that is not
+    regular is an OSError."""
+    leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    try:
+        if not stat.S_ISREG(os.fstat(leaf).st_mode):
+            raise OSError("not a regular file")
+        yield leaf
+    finally:
+        os.close(leaf)
+
+
+def _read_bounded(descriptor: int, resolved: Path, limit: int) -> BoundedBytes | OverLimit:
+    """The bytes of the open regular file `descriptor` (at `resolved`) when it holds at most `limit` of them: its size
+    is looked at first, then at most limit + 1 bytes are read, so a file that grows while it is read is OverLimit too.
+    One fstat, made before the first byte is read, stamps both answers. OS errors propagate."""
+    found = os.fstat(descriptor)
+    signature = FileSignature.of(found)
+    if found.st_size > limit:
+        return OverLimit(signature)
+    chunks: list[bytes] = []
+    held = 0
+    while held <= limit:
+        chunk = os.read(descriptor, limit + 1 - held)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        held += len(chunk)
+    if held > limit:
+        return OverLimit(signature)
+    return BoundedBytes(b"".join(chunks), signature, found.st_mtime, FileIdentity.of(resolved, found))
+
+
+def read_file_bounded(path: Path, limit: int) -> BoundedBytes | OverLimit | ReadRefused | FileAbsent:
+    """The bytes of the regular file at the absolute path `path` when it holds at most `limit` of them, read as
+    ManuscriptFile.read_bounded reads a manuscript file: one no-follow walk from the filesystem root, the file opened
+    no-follow and nonblocking, its size looked at before a byte is read and at most limit + 1 bytes read. It is for a
+    file Limn reads by a fixed name outside the manuscript tree - the repository's document claims (ADR-0058) - so no
+    part of the path may be a symlink: the caller joins a fixed name to a resolved folder.
+
+    FileAbsent when the file or a folder on the way to it does not exist; ReadRefused when the walk, the open or a read
+    fails otherwise (a link, a file that is not regular, no permission). A relative path or a negative limit is the
+    caller's defect (ValueError)."""
+    if limit < 0:
+        raise ValueError("a bounded read needs a non-negative byte limit")
+    if not path.is_absolute():
+        raise ValueError("a bounded read outside the manuscript needs an absolute path")
+    try:
+        with _folder_of(path) as directory, _leaf_of(directory, path.name) as descriptor:
+            return _read_bounded(descriptor, path, limit)
+    except FileNotFoundError:
+        return FileAbsent()
+    except (OSError, ValueError):
+        return ReadRefused()
+
+
 class ManuscriptReadError(OSError):
     """A checked manuscript could not be read; callers must not persist inferred anchors."""
 
@@ -252,17 +329,8 @@ class ManuscriptFile:
         """
         if tree_part(self._resolved, self.root, self.state) is None:
             raise OSError("manuscript path is no longer within scope")
-        directory = None
-        try:
-            directory = os.open(self._resolved.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            for component in self._resolved.parts[1:-1]:
-                child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-                os.close(directory)
-                directory = child
+        with _folder_of(self._resolved) as directory:
             yield directory
-        finally:
-            if directory is not None:
-                os.close(directory)
 
     @contextlib.contextmanager
     def _descriptor(self) -> Iterator[int]:
@@ -271,14 +339,8 @@ class ManuscriptFile:
         The leaf is nonblocking so replacement with a FIFO cannot stall a request.
         Policy and OS errors propagate to the read/stat methods, which fail closed.
         """
-        with self._folder() as directory:
-            leaf = os.open(self._resolved.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            try:
-                if not stat.S_ISREG(os.fstat(leaf).st_mode):
-                    raise OSError("manuscript source is not a regular file")
-                yield leaf
-            finally:
-                os.close(leaf)
+        with self._folder() as directory, _leaf_of(directory, self._resolved.name) as leaf:
+            yield leaf
 
     def snapshot(self) -> tuple[list[str], float]:
         """Read UTF-8 lines and mtime, or ([], 0) for legacy display-only callers on refusal.
@@ -336,21 +398,7 @@ class ManuscriptFile:
             raise ValueError("a bounded read needs a non-negative byte limit")
         try:
             with self._descriptor() as descriptor:
-                found = os.fstat(descriptor)
-                signature = FileSignature.of(found)
-                if found.st_size > limit:
-                    return OverLimit(signature)
-                chunks: list[bytes] = []
-                held = 0
-                while held <= limit:
-                    chunk = os.read(descriptor, limit + 1 - held)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    held += len(chunk)
-                if held > limit:
-                    return OverLimit(signature)
-                return BoundedBytes(b"".join(chunks), signature, found.st_mtime, FileIdentity.of(self._resolved, found))
+                return _read_bounded(descriptor, self._resolved, limit)
         except (OSError, ValueError):
             return ReadRefused()
 
@@ -414,6 +462,11 @@ class OverLimit:
 @dataclass(frozen=True)
 class ReadRefused:
     """A bounded read got no bytes: the file was removed, replaced by a link, is not a regular file or cannot be read."""
+
+
+@dataclass(frozen=True)
+class FileAbsent:
+    """read_file_bounded found no file: the file, or a folder on the way to it, does not exist."""
 
 
 def tex_lines(file: ManuscriptFile) -> list[str]:
