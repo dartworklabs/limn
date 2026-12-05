@@ -220,17 +220,17 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 
 한 문서는 인스턴스 하나가 띄운다. 핀이 둘로 갈라지지 않게 하려는 것이다. 어느 인스턴스가 어느 문서를 맡는지는 원고 저장소가 선언한다. 결정은 [ADR-0058](../adr/0058-document-claims.md), 파일 형식은 [api.md](api.md) §문서 담당 선언 (`limn-claims/1`)에 있다.
 
-- **자리.** 원고 저장소 뿌리의 `.limn/claims.json`. 저장소 뿌리는 원고 폴더(링크를 푼 것)에서 위로 올라가 처음 만나는 `.git`(`HEAD`가 있는 폴더, 또는 `gitdir:`로 시작하는 파일)의 폴더다. git을 부르지 않는다. 다른 계정의 체크아웃에서 git은 소유자 검사로 저장소를 거절하는데, 바로 그 경우를 막으려는 것이기 때문이다. 저장소가 아니거나 파일이 없으면 선언이 없고, 모든 명령이 전과 같다.
-- **문서.** 저장소 뿌리 기준 상대 경로로 가린다. LaTeX는 메인 `.tex`(`root::main`이면 root에 main을 이은 파일), 그림은 `.limnmap.json`, PDF·Markdown·텍스트는 그 파일이다. 링크는 풀고 비교한다.
-- **이 인스턴스.** 주소로 가린다. `limn url <이름>`의 테일넷 주소와 `PUBLIC_HOSTS`의 `https` 출처다. 출처(scheme·host·port)만 비교하고 경로는 보지 않는다.
+- **자리.** 원고 저장소 뿌리의 `.limn/claims.json`. 저장소 뿌리는 문서마다, 문서 파일(링크를 푼 것)의 폴더에서 위로 올라가 처음 만나는 `.git`(`HEAD`가 있는 폴더, 또는 `gitdir:`로 시작하는 파일)의 폴더다. 그래서 submodule 안의 문서는 원고 폴더가 상위 저장소여도 submodule의 선언을 따르고, 상위 저장소의 선언 파일은 그 문서를 맡지 못한다. git을 부르지 않는다. 다른 계정의 체크아웃에서 git은 소유자 검사로 저장소를 거절하는데, 바로 그 경우를 막으려는 것이기 때문이다. 저장소가 아니거나 파일이 없으면 선언이 없고, 모든 명령이 전과 같다.
+- **문서.** 그 문서를 담은 저장소의 뿌리 기준 상대 경로로 가린다. LaTeX는 메인 `.tex`(`root::main`이면 root에 main을 이은 파일), 그림은 `.limnmap.json`, PDF·Markdown·텍스트는 그 파일이다. 링크는 풀고 비교한다.
+- **이 인스턴스.** 주소로 가린다. `limn url <이름>`의 테일넷 주소와, 설정이 서버에 넘기는 `--public-host`(`PUBLIC_HOSTS` 키와 `EXTRA_ARGS` 안의 `--public-host`)의 `https` 출처다. 인스턴스 관리자는 그 인자를 서버의 인자 파서와 접근 규칙으로 읽으므로 서버와 같은 주소를 본다. `EXTRA_ARGS`의 `--instance-url`은 테일넷 주소 대신 쓴다. 출처(scheme·host·port)만 비교하고 경로는 보지 않는다.
 - **막는 자리.** `limn add`(포트를 고른 뒤, 설정을 쓰기 전), `limn doc add`(더한 뒤의 문서 전부, 설정을 쓰기 전), `limn start`(유닛을 켜기 전), 서버 기동. 다른 주소가 맡은 문서가 하나라도 있으면 멈추고, 그 주소·라벨과 할 일(그 인스턴스에 핀을 꽂거나 그 기기에서 `limn doc add`, 닿지 않으면 소유자에게 묻기, 담당을 옮기려면 PR로 `.limn/claims.json` 고치기)을 알린다. 이 기기의 다른 인스턴스가 맡았으면 그 인스턴스 이름을 대고 `limn start <그 이름>`을 권한다.
 - **우회.** `--ignore-claims`. 막을 문서를 큰 경고로 알리고 계속한다. 서버도 재시작 때 같은 판단을 해야 하므로 설정의 `EXTRA_ARGS`에 `--ignore-claims`를 남긴다. 되돌리려면 설정에서 지우고 다시 시작한다.
-- **못 쓰는 선언 파일.** 형식이 틀렸거나, 64 KiB를 넘거나, 링크이거나 읽을 수 없으면 `limn add`·`doc add`·`start`는 이유를 대고 멈춘다(고치거나 `--ignore-claims`). 서버는 크게 경고하고 선언이 없는 것처럼 뜬다. 오타 하나가 담당 인스턴스 자신을 내리지 않게 하려는 것이다. 그래서 선언이 깨진 동안 `systemctl --user restart limn@<이름>`으로 직접 켠 유닛은 막히지 않는다.
+- **못 쓰는 선언 파일.** 형식이 틀렸거나, 64 KiB를 넘거나, 링크이거나 읽을 수 없으면 `limn add`·`doc add`·`start`는 이유를 대고 멈춘다(고치거나 `--ignore-claims`). 서버는 크게 경고하고 그 파일이 아무것도 맡지 않은 것처럼 뜬다. 오타 하나가 담당 인스턴스 자신을 내리지 않게 하려는 것이다. 그래서 선언이 깨진 동안 `systemctl --user restart limn@<이름>`으로 직접 켠 유닛은 막히지 않는다.
 - **보는 때.** 시작할 때와 `limn doc add`에서만 본다. 돌고 있는 인스턴스는 선언이 바뀌어도 그대로다.
 
-담당을 처음 선언할 때는 담당 인스턴스에서 `limn snippet <이름>`을 돌려 나온 항목(파일이 없으면 파일 전체)을 저장소에 커밋한다. `limn add`도 저장소 안이면 커밋하라고 한 줄 알린다. `limn status <이름>`의 `claims` 줄은 문서마다 `claimed by this instance`·`claimed by <주소> (<라벨>)`·`unclaimed`를 보인다.
+담당을 처음 선언할 때는 담당 인스턴스에서 `limn snippet <이름>`을 돌려 나온 항목(파일이 없으면 파일 전체)을 저장소에 커밋한다. 문서를 담은 저장소가 여럿이면 저장소마다 항목이 나온다. 항목의 주소는 테일넷 주소이고, 테일넷 주소가 없는 인스턴스(공개 프록시로만 닿는 인스턴스)는 첫 공개 이름(`PUBLIC_HOSTS`나 `EXTRA_ARGS`의 `--public-host`)이다. 둘 다 없으면 주소가 생긴 뒤 다시 돌리라고 한다. `limn add`도 저장소 안이면 커밋하라고 한 줄 알린다. `limn status <이름>`의 `claims` 줄은 문서마다 `claimed by this instance`·`claimed by <주소> (<라벨>)`·`unclaimed`를 보인다.
 
-`limn run`은 테일넷 이름을 알면 이 인스턴스의 테일넷 주소를 `LIMN_INSTANCE_URL`로 서버에 넘긴다. 플래그가 아니라 환경 변수라서 같은 설정은 같은 argv를 낸다. tailscale이 아직 답하지 않는 부팅에서는 기록된 테일넷 이름으로 주소를 정한다. 인스턴스 관리자는 tailscale에 테일넷 이름을 물을 때마다 그 답을 설정 폴더의 `tailnet-host`에 이 기기 이름(`uname -n`)과 함께 적고, 바뀌면 고쳐 쓴다. 기록으로 정했으면 기동 로그에 `instance    <주소> - tailscale does not answer, so from the tailnet name recorded in <파일>`이 남는다. 다른 기기에서 적힌 기록(설정 폴더를 옮겨 온 경우)과 호스트 이름이 아닌 값은 쓰지 않는다. 기록을 `LIMN_SOURCE_DIR`에 두지 않는 것도 다른 기기의 이름으로 그 기기의 담당을 가져가지 않게 하려는 것이다. tailscale도 기록도 없으면 이 값이 없고, 담당 인스턴스도 선언된 문서를 거절한다. systemd가 3초마다 다시 시작하므로 테일넷 이름이 보이면 선다.
+`limn run`은 테일넷 이름을 알면 이 인스턴스의 테일넷 주소를 `LIMN_INSTANCE_URL`로 서버에 넘긴다. 플래그가 아니라 환경 변수라서 같은 설정은 같은 argv를 낸다. tailscale이 아직 답하지 않는 부팅에서는 기록된 테일넷 이름으로 주소를 정한다. 인스턴스 관리자는 tailscale에 테일넷 이름을 물을 때마다 그 답을 설정 폴더의 `tailnet-host`에 이 기기 이름(`uname -n`)과 함께 적고, 바뀌면 고쳐 쓴다. 기록으로 정했으면 기동 로그에 `instance    <주소> - tailscale does not answer, so from the tailnet name recorded in <파일>`이 남는다. 다른 기기에서 적힌 기록(설정 폴더를 옮겨 온 경우)과 호스트 이름이 아닌 값은 쓰지 않는다. 기록을 `LIMN_SOURCE_DIR`에 두지 않는 것도 다른 기기의 이름으로 그 기기의 담당을 가져가지 않게 하려는 것이다. tailscale도 기록도 없으면 이 값이 없고, 담당 인스턴스도 선언된 문서를 거절한다. systemd가 3초마다 다시 시작하므로 테일넷 이름이 보이면 선다. tailscale에 묻는 일은 어느 명령에서나 3초를 넘기지 않는다. 그리고 띄울 문서의 저장소에 선언 파일이 하나도 없으면 `limn run`은 tailscale에 묻지 않고 이 값을 지운다. 선언이 없는 인스턴스는 부팅 때 tailscale을 기다리지 않는다.
 
 ## 유닛 템플릿
 
@@ -454,7 +454,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/paper2.token)" http://127
 | `LIMN_WAIT` | `240` | 기동·재시작 뒤 HTTP 200을 기다리는 초 |
 | `LIMN_PYTHON` | `limn`이 도는 파이썬 | 인스턴스 관리자가 서버와 도우미를 돌리는 파이썬. `limn`이 넘긴다. 3.10 미만이거나 파이썬으로 돌지 않으면 PATH에 다른 파이썬이 있어도 대신 쓰지 않고 멈춘다. `limn`을 거치지 않고 `administration/instances.sh`를 직접 부르면 PATH의 `python3`·`python3.1x` 가운데 3.10 이상인 첫 것을 쓴다(macOS의 `/usr/bin/python3`은 3.9다). 없으면 `help`를 뺀 모든 명령이 서버를 띄우기 전에 멈춘다. 이때 메시지 한 줄이 그 파이썬의 경로와 버전, 고치는 법(`limn`으로 부르거나 `LIMN_PYTHON`을 3.10 이상으로)을 알린다. 예: `limn: no Python >= 3.10 on PATH (/usr/bin/python3 is Python 3.9.6) — run it through the installed limn command, or set LIMN_PYTHON to a Python >= 3.10` |
 | `LIMN_AGENT_TOKEN_FILE` | `<설정 폴더>/<이름>.token` | `limn run`이 서버에 넘기는 토큰 파일 경로. 사용자가 두는 값이 아니다 |
-| `LIMN_INSTANCE_URL` | `https://<기기>.<테일넷>.ts.net:<TS_PORT>/` | `limn run`이 서버에 넘기는 이 인스턴스의 테일넷 주소(문서 담당 선언과 견준다). tailscale이 답하지 않으면 설정 폴더의 `tailnet-host`에 기록된 이름으로 만들고, 그것도 없으면 지운다. 사용자가 두는 값이 아니다 |
+| `LIMN_INSTANCE_URL` | `https://<기기>.<테일넷>.ts.net:<TS_PORT>/` | `limn run`이 서버에 넘기는 이 인스턴스의 테일넷 주소(문서 담당 선언과 견준다). tailscale이 답하지 않으면 설정 폴더의 `tailnet-host`에 기록된 이름으로 만들고, 그것도 없거나 띄울 문서의 저장소에 선언 파일이 없으면 지운다. 사용자가 두는 값이 아니다 |
 
 `XDG_CONFIG_HOME`이 없으면 `~/.config`, `XDG_DATA_HOME`이 없으면 `~/.local/share`를 쓴다.
 

@@ -87,29 +87,29 @@ Limn은 원고 폴더 하나를 인스턴스 하나가 띄운다고 가정하지
 
 ### 저장소 뿌리
 
-`--manuscript` 를 심볼릭 링크까지 푼 폴더에서 위로 올라가며 `.git` 이 있는 첫 폴더다. `.git` 은 `HEAD` 가 든 폴더이거나 `gitdir:` 로 시작하는 일반 파일이어야 한다. 빈 `.git` 이나 다른 것은 지나친다(공유 `/tmp` 에 누가 둔 `.git` 이 그 아래 모든 원고의 저장소가 되지 않게). 그런 폴더가 없으면 선언이 없다. 일반 클론(`.git` 폴더), worktree·submodule(`.git` 파일) 모두 `git rev-parse --show-toplevel` 과 같은 답이다.
+문서마다 찾는다. 문서 파일을 심볼릭 링크까지 푼 뒤 그 파일의 폴더에서 위로 올라가며 `.git` 이 있는 첫 폴더다. 그래서 submodule이나 안에 둔 다른 클론의 문서는, 원고 폴더(`--manuscript`)가 상위 저장소여도 그 저장소의 선언을 따른다. 상위 저장소의 선언 파일은 submodule 안의 문서를 맡지 못한다. `.git` 은 `HEAD` 가 든 폴더이거나 `gitdir:` 로 시작하는 일반 파일이어야 한다. 빈 `.git` 이나 다른 것은 지나친다(공유 `/tmp` 에 누가 둔 `.git` 이 그 아래 모든 원고의 저장소가 되지 않게). 그런 폴더가 없으면 선언이 없다. 일반 클론(`.git` 폴더), worktree·submodule(`.git` 파일) 모두 `git rev-parse --show-toplevel` 과 같은 답이다.
 
 git을 부르지 않는 이유: 선언이 막으려는 상황이 바로 **다른 계정**이 같은 체크아웃을 띄우는 경우인데, 그때 git은 소유자가 다른 저장소를 `dubious ownership` 으로 거절한다. git에 묻으면 그 경우에 선언이 없는 것으로 보여 정작 막아야 할 때 열린다. 시작마다 프로세스 하나를 덜 띄우는 것도 덤이다.
 
 ### 문서의 식별
 
-저장소 뿌리 기준 상대 POSIX 경로, 심볼릭 링크를 푼 뒤의 것이다.
+그 문서를 담은 저장소, 그리고 그 저장소 뿌리 기준 상대 POSIX 경로(심볼릭 링크를 푼 뒤의 것)다.
 
 - LaTeX: 메인 `.tex`. `root::main` 이면 root에 main을 이은 파일.
 - 그림: `.limnmap.json`.
 - PDF·Markdown·텍스트: 그 파일.
 
-`--doc` 이 없는 단일 문서는 `--main`(또는 찾아낸 메인)이다. 심볼릭 링크를 풀어 저장소 밖으로 나가는 문서는 선언될 수 없다(선언 없음으로 본다). 비교는 글자 그대로다(대소문자 구분).
+`--doc` 이 없는 단일 문서는 `--main`(또는 찾아낸 메인)이다. 링크는 풀어서, 링크가 가리키는 파일을 담은 저장소의 선언으로 본다. 어느 저장소에도 들지 않는 문서는 선언될 수 없다(선언 없음으로 본다). 비교는 글자 그대로다(대소문자 구분).
 
 ### "이 인스턴스"
 
 인스턴스는 **주소**로 가린다.
 
-- `limn add/start/run <name>`: `limn url <name>` 이 내는 테일넷 주소 `https://<기기>.<테일넷>.ts.net:<TS_PORT>/`. 설정에 `PUBLIC_HOSTS` 가 있으면 그 이름들의 `https://이름[:포트]` 도 이 인스턴스다.
+- `limn add/start/run <name>`: `limn url <name>` 이 내는 테일넷 주소 `https://<기기>.<테일넷>.ts.net:<TS_PORT>/`. 설정이 서버에 넘기는 `--public-host`(`PUBLIC_HOSTS` 키, `EXTRA_ARGS` 안의 `--public-host`)의 `https://이름[:포트]` 도 이 인스턴스다. 인스턴스 관리자는 그 인자를 서버의 인자 파서와 접근 규칙(`limn.runtime.args`, `access_options`)으로 읽어 서버와 같은 주소를 본다. `EXTRA_ARGS` 의 `--instance-url` 은 서버에서처럼 테일넷 주소 대신 쓴다.
 - 손으로 띄운 `limn serve`: `--instance-url URL` 과 `--public-host` 이름들의 `https` 출처.
 - 둘 다 없는 손 서버는 담당 인스턴스일 수 없다. 선언된 문서를 띄우려 하면 거절한다.
 
-서버가 `limn run` 으로 시작될 때 자기 주소를 아는 방법: `limn run` 이 테일넷 이름을 알면 `LIMN_INSTANCE_URL` 환경 변수로 넘기고, 서버는 그것을 `--instance-url` 의 기본값으로 읽는다. 플래그가 아니라 환경 변수인 것은 `LIMN_AGENT_TOKEN_FILE` 과 같은 이유다 — 설정이 같으면 argv(`LIMN_PRINT_ARGV=1`)도 그대로다. tailscale이 답하지 않으면(부팅 때 tailscale보다 먼저 뜬 경우) 마지막으로 답한 테일넷 이름을 쓴다. 인스턴스 관리자는 tailscale에 테일넷 이름을 물을 때마다(`limn add`·`start`·`doc add`·`status`·`url`·`snippet`·`run` 등) 그 답을 설정 폴더의 `tailnet-host`(`TS_HOST=`·`MACHINE=` 두 줄, `MACHINE` 은 `uname -n`)에 적고, 바뀌면 고쳐 쓴다. `LIMN_SOURCE_DIR` 에는 쓰지 않는다. 여러 기기가 함께 쓰는 폴더일 수 있고, 다른 기기의 이름을 쓰면 그 기기의 담당을 가져가기 때문이다. 같은 이유로 `MACHINE` 이 이 기기의 `uname -n` 과 다른 기록(설정 폴더를 통째로 옮겨 온 경우)과 호스트 이름이 아닌 값은 쓰지 않는다. 기록으로 주소를 정했으면 `limn run` 이 기동 로그에 `instance    <주소> - tailscale does not answer, so from the tailnet name recorded in <파일>` 한 줄을 남긴다. tailscale도 기록도 없으면 변수를 지운다. 그런 서버는 선언된 문서를 맡을 수 없다.
+서버가 `limn run` 으로 시작될 때 자기 주소를 아는 방법: `limn run` 이 테일넷 이름을 알면 `LIMN_INSTANCE_URL` 환경 변수로 넘기고, 서버는 그것을 `--instance-url` 의 기본값으로 읽는다. 플래그가 아니라 환경 변수인 것은 `LIMN_AGENT_TOKEN_FILE` 과 같은 이유다 — 설정이 같으면 argv(`LIMN_PRINT_ARGV=1`)도 그대로다. tailscale이 답하지 않으면(부팅 때 tailscale보다 먼저 뜬 경우) 마지막으로 답한 테일넷 이름을 쓴다. 인스턴스 관리자는 tailscale에 테일넷 이름을 물을 때마다(`limn add`·`start`·`doc add`·`status`·`url`·`snippet`·`run` 등) 그 답을 설정 폴더의 `tailnet-host`(`TS_HOST=`·`MACHINE=` 두 줄, `MACHINE` 은 `uname -n`)에 적고, 바뀌면 고쳐 쓴다. `LIMN_SOURCE_DIR` 에는 쓰지 않는다. 여러 기기가 함께 쓰는 폴더일 수 있고, 다른 기기의 이름을 쓰면 그 기기의 담당을 가져가기 때문이다. 같은 이유로 `MACHINE` 이 이 기기의 `uname -n` 과 다른 기록(설정 폴더를 통째로 옮겨 온 경우)과 호스트 이름이 아닌 값은 쓰지 않는다. 기록으로 주소를 정했으면 `limn run` 이 기동 로그에 `instance    <주소> - tailscale does not answer, so from the tailnet name recorded in <파일>` 한 줄을 남긴다. tailscale도 기록도 없으면 변수를 지운다. 그런 서버는 선언된 문서를 맡을 수 없다. tailscale에 묻는 일은 어느 명령에서나 3초를 넘기지 않는다(`with_timeout`). 그리고 `limn run` 은 띄울 문서의 저장소 가운데 선언 파일이 있는 것이 없으면 묻지 않고 변수를 지운다. 선언이 없는 인스턴스가 부팅 때 멈춘 tailscaled를 기다리지 않게 하려는 것이다.
 
 ### 판정
 
@@ -145,7 +145,7 @@ CLI의 앞선 거절은 친절함을 위한 것이고, 마지막 문은 서버�
 크기 초과, 읽기 실패(심볼릭 링크, 일반 파일 아님 포함), 형식 위반은 "못 쓰는 파일"이다.
 
 - **CLI(`add`·`doc add`·`start`)는 거절한다.** 이유와 파일 위치를 대고, 고치거나 `--ignore-claims` 를 쓰라고 한다. 새 인스턴스가 생기는 길이라, 확인할 수 없을 때 만들지 않는다.
-- **서버(`limn run`·`limn serve`)는 큰 경고를 stderr에 남기고 선언 없음으로 계속한다.** 서버는 담당 인스턴스 자신이 도는 곳이다. 누가 오타를 커밋한 뒤 담당 인스턴스가 재시작되면(갱신, 재부팅, 실패 재시작) 거절은 바로 그 인스턴스를 내리고, systemd가 3초마다 다시 띄우며 같은 거절을 되풀이한다. 선언이 지키려던 핀의 자리가 사라진다. 그래서 서버는 열고, 크게 알린다.
+- **서버(`limn run`·`limn serve`)는 큰 경고를 stderr에 남기고 그 파일이 아무것도 맡지 않은 것처럼 계속한다.** 서버는 담당 인스턴스 자신이 도는 곳이다. 누가 오타를 커밋한 뒤 담당 인스턴스가 재시작되면(갱신, 재부팅, 실패 재시작) 거절은 바로 그 인스턴스를 내리고, systemd가 3초마다 다시 띄우며 같은 거절을 되풀이한다. 선언이 지키려던 핀의 자리가 사라진다. 그래서 서버는 열고, 크게 알린다.
 
 이 비대칭의 빈틈: 선언이 깨진 동안 손으로 띄운 `limn serve` 나 `systemctl` 로 직접 켠 유닛은 막히지 않는다. 경고는 남는다.
 
@@ -156,7 +156,7 @@ CLI의 앞선 거절은 친절함을 위한 것이고, 마지막 문은 서버�
 ### 보이는 것
 
 - **`limn status <name>`**: 문서마다 `claimed by this instance` / `claimed by <url> (<label>)` / `unclaimed`. 선언이 없거나 못 쓰면 그 이유 한 줄. `EXTRA_ARGS` 에 `--ignore-claims` 가 있으면 그것도.
-- **`limn snippet <name>`**: AGENTS.md 조각 다음에 이 인스턴스의 선언 항목. 파일이 없으면 파일 전체, 있으면 더할 항목, 이미 다 맡고 있으면 그렇다고. AGENTS.md 조각에는 에이전트가 인스턴스를 쓰거나 띄우기 전에 `.limn/claims.json` 을 읽으라는 줄이 하나 는다.
+- **`limn snippet <name>`**: AGENTS.md 조각 다음에 이 인스턴스의 선언 항목(문서를 담은 저장소마다 하나). 항목의 주소는 테일넷 주소, 그것이 없으면 첫 공개 이름(`--public-host`)이고, 파일에 이 인스턴스의 주소 가운데 하나를 쓴 항목이 이미 있으면 그 항목에 더한다. 파일이 없으면 파일 전체, 있으면 더할 항목, 이미 다 맡고 있으면 그렇다고. AGENTS.md 조각에는 에이전트가 인스턴스를 쓰거나 띄우기 전에 `.limn/claims.json` 을 읽으라는 줄이 하나 는다.
 - **`limn add`**: 저장소 안이고 아직 이 인스턴스가 다 맡지 않았으면 선언을 커밋하라는 한 줄.
 - **서버 시작 로그**: 선언 파일이 있으면 `claims` 한 줄(맡은 문서 수, 파일).
 
@@ -172,7 +172,7 @@ Put your pins on the instance that claims it (an agent: use that URL), or add yo
 --ignore-claims starts anyway.
 ```
 
-이 기기의 다른 인스턴스가 맡았으면 문서 줄 끝에 ` - instance 'paper' on this machine` 이 붙고, 할 일은 `Use instance 'paper' instead (limn start paper).` 다. 이름을 모르면(손 서버, 같은 설정 폴더에 없는 인스턴스) `- on this machine` 과 함께 `limn list` 로 찾거나 그 주소의 포트로 이 인스턴스를 다시 만들라고 한다(`limn add <name> --ts-port 18012 ...`). 거절할 문서가 여럿이면 첫 줄이 `N documents are` 가 되고 문서마다 한 줄이다. CLI에서는 마지막 줄이 `--ignore-claims goes on anyway.` 다.
+이 기기의 다른 인스턴스가 맡았으면 문서 줄 끝에 ` - instance 'paper' on this machine` 이 붙고, 할 일은 `Use instance 'paper' instead (limn start paper).` 다. 이름을 모르면(손 서버, 같은 설정 폴더에 없는 인스턴스) `- on this machine` 과 함께 `limn list` 로 찾거나 그 주소의 포트로 이 인스턴스를 다시 만들라고 한다(`limn add <name> --ts-port 18012 ...`). 거절할 문서가 여럿이면 첫 줄이 `N documents are` 가 되고 문서마다 한 줄이다. 문서들이 서로 다른 선언 파일에서 왔으면 첫 줄에 파일을 대지 않고, 문서 줄마다 ` in <파일>` 을 붙인다. CLI에서는 마지막 줄이 `--ignore-claims goes on anyway.` 다.
 
 `--ignore-claims` 의 경고:
 
@@ -209,6 +209,8 @@ Pins made here are split from that instance's. Remove --ignore-claims (EXTRA_ARG
 | --- | --- |
 | tailscale이 늦게 뜬 부팅 | 담당 인스턴스는 기록된 테일넷 이름으로 주소를 정하고 선다(기동 로그에 한 줄). 이 기기에서 tailscale이 한 번도 답한 적 없으면(기록 없음) 거절하고 재시작을 되풀이하다가 이름이 보이면 선다 |
 | 테일넷 이름이 바뀜 | 다음에 tailscale에 묻는 명령이 기록을 고친다. tailscale이 답하지 않는 동안에는 옛 이름의 주소로 견준다 |
+| submodule의 문서를 상위 저장소를 원고 폴더로 띄움 | submodule의 선언으로 판단한다. 메시지는 그 선언 파일을 댄다 |
+| tailscaled가 멈춤 | 묻는 일은 3초 뒤 끊기고 기록된 이름을 쓴다. 선언 파일이 없는 인스턴스의 `limn run` 은 묻지 않는다 |
 | 선언 파일 오타 커밋 | 서버는 경고하고 계속, 새 `limn add`·`start` 는 거절 |
 | 다른 기기에서 `git pull` 로 선언이 바뀜 | 다음 시작·`doc add` 에서 반영. 돌고 있는 인스턴스는 그대로 |
 | 담당 인스턴스가 꺼져 있음 | 다른 인스턴스는 여전히 거절. 에이전트는 소유자에게 묻는다(스킬) |
@@ -230,7 +232,7 @@ Pins made here are split from that instance's. Remove --ignore-claims (EXTRA_ARG
 - 서비스: 저장소 뿌리(폴더·파일 `.git`, 없음), 링크된 `.limn` 거절, 파일 없음, 메시지에 주소·라벨·할 일, `startup_claims` 의 거절·경고·우회, `command` 의 종료 코드.
 - 플랫폼: `read_file_bounded` 의 없음·링크·한도.
 - 서버: `configure_run` 거절과 통과, 못 쓰는 파일 경고, `--instance-url`·`--public-host` 로 맡음, 실제 `limn serve` 프로세스의 거절 종료 코드와 메시지.
-- 인스턴스 관리자(`test_instances.sh`): `add`·`doc add`·`start` 거절과 설정 미작성, `--ignore-claims` 경고와 `EXTRA_ARGS` 기록, 못 쓰는 파일 거절, 선언 없는 통과, 같은 기기의 다른 인스턴스 이름, `status`·`snippet`, `limn run` 의 `LIMN_INSTANCE_URL`, 테일넷 이름의 기록(설정 폴더에만, 이 기기 이름과 함께), tailscale이 답하지 않을 때 기록으로 넘기는 주소와 기동 로그 한 줄, 다른 기기의 기록·잘못된 값 무시, 둘 다 없을 때 변수를 지우고 실제 서버가 거절하는 것.
+- 인스턴스 관리자(`test_instances.sh`): `add`·`doc add`·`start` 거절과 설정 미작성, `--ignore-claims` 경고와 `EXTRA_ARGS` 기록, 못 쓰는 파일 거절, 선언 없는 통과, 같은 기기의 다른 인스턴스 이름, `status`·`snippet`, `limn run` 의 `LIMN_INSTANCE_URL`, 테일넷 이름의 기록(설정 폴더에만, 이 기기 이름과 함께), tailscale이 답하지 않을 때 기록으로 넘기는 주소와 기동 로그 한 줄, 다른 기기의 기록·잘못된 값 무시, 둘 다 없을 때 변수를 지우고 실제 서버가 거절하는 것, 답하지 않는 tailscale에서 몇 초 안에 기록으로 넘어가는 것, 선언 파일이 없는 인스턴스의 `limn run` 이 tailscale에 묻지 않는 것, 상위 저장소를 원고 폴더로 둔 submodule 문서의 거절, `--extra` 의 `--public-host`·`PUBLIC_HOSTS` 로 맡는 인스턴스의 `add`·`start`·`status`, 공개 이름만 있는 인스턴스의 `snippet`.
 
 ## 이 변경에서 함께 고칠 문서
 

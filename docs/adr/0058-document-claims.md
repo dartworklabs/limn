@@ -8,7 +8,7 @@
 | **결정일** | 2026-12-05 |
 | **결정자** | Limn 소유자. 목표(계정·체크아웃·기기와 상관없이 문서 하나에 인스턴스 하나), 기준이 문서 파일인 것, 선언 파일의 자리와 형식, 문서의 식별, "이 인스턴스"를 주소로 가리는 것, 막는 자리(`limn add`·`limn doc add`·`limn start`·서버 시작), 우회 `--ignore-claims`, 시작과 `doc add` 에서만 보는 것, `status`·`snippet`·`add` 의 표시, 스킬의 규칙, 범위 밖을 정했다. 못 쓰는 선언 파일을 서버가 다루는 방식과 서버가 자기 주소를 아는 방법은 맡겼다(D7·D4) |
 | **출처** | 이슈 [#559](https://github.com/dartworklabs/limn/issues/559). 설계는 [spec](../superpowers/specs/2026-12-05-document-claims-design.md) |
-| **명료화** | [architecture.md](../handbook/architecture.md)의 "원고 트리 밖의 파일은 읽지 않는다"에 예외 하나: 원고가 든 저장소 뿌리의 `.limn/claims.json`. 원고 파일과 같은 no-follow 검사로 읽는다 |
+| **명료화** | [architecture.md](../handbook/architecture.md)의 "원고 트리 밖의 파일은 읽지 않는다"에 예외 하나: 띄우는 문서마다 그 문서를 담은 저장소 뿌리의 `.limn/claims.json`. 원고 파일과 같은 no-follow 검사로 읽는다 |
 
 ## 맥락
 
@@ -21,14 +21,14 @@ Limn은 원고 하나를 인스턴스 하나가 띄운다고 가정하지만 막
 | | | |
 | --- | --- | --- |
 | D1 | **선언 파일은 저장소 뿌리의 `.limn/claims.json`, 형식 `limn-claims/1` 이다.** `instances` 의 항목마다 `url`, 선택 `label`, `documents`(저장소 뿌리 기준 POSIX 상대 경로)를 둔다. 저장소가 아니거나 파일이 없으면 선언이 없고 동작은 지금과 같다. 모르는 키는 무시하고, 크기(64 KiB)·인코딩·반복 이름·NaN은 `limn-verdicts/1` 만큼 엄격하다. 같은 출처가 두 항목에, 한 문서가 두 인스턴스에 나오면 못 쓰는 파일이다 | 승인됨 |
-| D2 | **저장소 뿌리는 풀린 `--manuscript` 에서 위로 올라가 처음 만나는 `.git` — `HEAD` 가 든 폴더, 또는 `gitdir:` 로 시작하는 일반 파일(worktree·submodule) — 의 폴더다.** git을 부르지 않는다. 공유 `/tmp` 같은 곳의 떠도는 빈 `.git` 은 저장소로 치지 않는다. 다른 계정의 체크아웃에서 git은 `dubious ownership` 으로 거절하는데, 그 경우가 바로 선언이 막으려는 경우다 | 승인됨 |
-| D3 | **문서는 심볼릭 링크를 푼 저장소 기준 상대 경로로 가린다.** LaTeX는 메인 `.tex`(`root::main` 이면 root에 main을 이은 것), 그림은 `.limnmap.json`, PDF·Markdown·텍스트는 그 파일이다. 저장소 밖으로 풀리는 문서는 선언될 수 없다. 글자 그대로 비교한다 | 승인됨 |
-| D4 | **"이 인스턴스"는 주소다.** `limn add/start/run <name>` 은 `limn url <name>` 의 테일넷 주소와 `PUBLIC_HOSTS` 의 `https` 출처, 손으로 띄운 `limn serve` 는 `--instance-url` 과 `--public-host` 의 출처. 출처는 scheme·소문자 host·port(생략 시 443/80)로 비교하고 경로는 무시한다. 둘 다 없는 손 서버는 담당 인스턴스일 수 없다. `limn run` 은 테일넷 이름을 알면 `LIMN_INSTANCE_URL` 로 넘기고 서버는 그것을 `--instance-url` 의 기본값으로 읽는다(argv는 그대로, `LIMN_AGENT_TOKEN_FILE` 과 같은 방식). tailscale이 답하지 않으면 tailscale이 이 기기에서 마지막으로 답한 이름을 쓰고 기동 로그에 그렇다고 남긴다. 그 이름은 인스턴스 관리자가 tailscale에 물을 때마다 설정 폴더의 `tailnet-host` 에 기기 이름(`uname -n`)과 함께 적는다. `LIMN_SOURCE_DIR` 에는 적지 않고, 다른 기기 이름의 기록은 쓰지 않는다. 둘 다 없으면 변수를 지운다 | 승인됨 |
+| D2 | **저장소 뿌리는 문서마다, 링크를 푼 문서 파일의 폴더에서 위로 올라가 처음 만나는 `.git` — `HEAD` 가 든 폴더, 또는 `gitdir:` 로 시작하는 일반 파일(worktree·submodule) — 의 폴더다.** git을 부르지 않는다. 공유 `/tmp` 같은 곳의 떠도는 빈 `.git` 은 저장소로 치지 않는다. 문서는 그것을 담은 저장소와 그 뿌리 기준 경로이므로, submodule이나 안에 둔 클론의 문서는 원고 폴더가 상위 저장소여도 그 저장소의 선언을 따른다. 다른 계정의 체크아웃에서 git은 `dubious ownership` 으로 거절하는데, 그 경우가 바로 선언이 막으려는 경우다 | 승인됨 |
+| D3 | **문서는 그 파일(심볼릭 링크를 푼 것)을 담은 저장소의 뿌리 기준 상대 경로로 가린다.** LaTeX는 메인 `.tex`(`root::main` 이면 root에 main을 이은 것), 그림은 `.limnmap.json`, PDF·Markdown·텍스트는 그 파일이다. 어느 저장소에도 들지 않는 문서는 선언될 수 없다. 글자 그대로 비교한다 | 승인됨 |
+| D4 | **"이 인스턴스"는 주소다.** `limn add/start/run <name>` 은 `limn url <name>` 의 테일넷 주소와 설정이 서버에 넘기는 `--public-host`(`PUBLIC_HOSTS`, `EXTRA_ARGS`)의 `https` 출처 — 인스턴스 관리자도 서버의 인자 파서와 접근 규칙으로 읽는다 —, 손으로 띄운 `limn serve` 는 `--instance-url` 과 `--public-host` 의 출처. 출처는 scheme·소문자 host·port(생략 시 443/80)로 비교하고 경로는 무시한다. 둘 다 없는 손 서버는 담당 인스턴스일 수 없다. `limn run` 은 테일넷 이름을 알면 `LIMN_INSTANCE_URL` 로 넘기고 서버는 그것을 `--instance-url` 의 기본값으로 읽는다(argv는 그대로, `LIMN_AGENT_TOKEN_FILE` 과 같은 방식). tailscale이 답하지 않으면 tailscale이 이 기기에서 마지막으로 답한 이름을 쓰고 기동 로그에 그렇다고 남긴다. 그 이름은 인스턴스 관리자가 tailscale에 물을 때마다 설정 폴더의 `tailnet-host` 에 기기 이름(`uname -n`)과 함께 적는다. `LIMN_SOURCE_DIR` 에는 적지 않고, 다른 기기 이름의 기록은 쓰지 않는다. 둘 다 없으면 변수를 지운다. tailscale에 묻는 일은 3초를 넘기지 않고, `limn run` 은 띄울 문서의 저장소에 선언 파일이 없으면 묻지 않는다 | 승인됨 |
 | D5 | **막는 자리는 `limn add`·`limn doc add`·`limn start`(설정을 쓰거나 유닛을 켜기 전)와 서버 시작(`configure_run`, 상태 디렉터리를 만들기 전)이다.** 다른 주소가 맡은 문서는 그 주소·라벨과 할 일(그 인스턴스에 핀을 꽂거나 `limn doc add`, 소유자에게 묻기, PR로 선언 바꾸기)을 대고 거절한다. 이 기기의 다른 인스턴스(이 기기의 테일넷 이름, 또는 같은 설정 디렉터리의 다른 인스턴스 주소)가 맡은 문서는 그 인스턴스를 쓰거나 띄우라고 거절한다. 한 문서라도 거절이면 전부 거절한다. 선언은 시작과 `doc add` 에서만 본다 | 승인됨 |
 | D6 | **우회는 `--ignore-claims` 다.** 거절할 문서를 큰 경고로 알리고 계속한다. `limn add`·`doc add`·`start` 에 주면 설정의 `EXTRA_ARGS` 에 남아 서버의 재시작도 같은 판단을 한다. `limn status` 가 보인다 | 승인됨 |
-| D7 | **못 쓰는 선언 파일은 CLI가 거절하고 서버는 크게 경고한 뒤 선언 없음으로 계속한다.** CLI는 새 인스턴스가 생기는 길이라 확인할 수 없을 때 만들지 않는다. 서버는 담당 인스턴스 자신이 도는 곳이라, 거절하면 오타 하나가 그 인스턴스를 내리고 systemd가 같은 거절을 되풀이한다 | 승인됨 |
+| D7 | **못 쓰는 선언 파일은 CLI가 거절하고 서버는 크게 경고한 뒤 그 파일이 아무것도 맡지 않은 것처럼 계속한다.** CLI는 새 인스턴스가 생기는 길이라 확인할 수 없을 때 만들지 않는다. 서버는 담당 인스턴스 자신이 도는 곳이라, 거절하면 오타 하나가 그 인스턴스를 내리고 systemd가 같은 거절을 되풀이한다 | 승인됨 |
 | D8 | **선언 파일은 원고 파일과 같은 no-follow 검사로 읽는다.** 파일 시스템 뿌리부터 no-follow로 걷고, 끝 파일을 no-follow·nonblocking으로 열어 일반 파일인지 보고, 한도 + 1바이트까지만 읽는다(`limn.platform.files.read_file_bounded`). `.limn` 이나 `claims.json` 이 링크이면 못 쓰는 파일이다 | 승인됨 |
-| D9 | **보이는 것과 계약은 더하기만 한다.** `limn status` 는 문서마다 담당을, `limn snippet` 은 이 인스턴스의 선언 항목과 AGENTS.md의 한 줄을, `limn add` 는 커밋하라는 한 줄을 더한다. 서버 실행 인자 `--instance-url`·`--ignore-claims`, 환경 변수 `LIMN_INSTANCE_URL`, 저장소 파일 형식 `limn-claims/1` 이 는다. 에이전트는 인스턴스를 다시 쓰거나 띄우기 전에 선언을 읽고, 선언된 문서에는 인스턴스를 띄우지 않으며, 담당 주소에 닿지 않으면 소유자에게 묻는다(스킬). HTTP API·`pins.md`·뷰어는 그대로다 | 승인됨 |
+| D9 | **보이는 것과 계약은 더하기만 한다.** `limn status` 는 문서마다 담당을, `limn snippet` 은 이 인스턴스의 선언 항목(테일넷 주소, 없으면 공개 이름)과 AGENTS.md의 한 줄을, `limn add` 는 커밋하라는 한 줄을 더한다. 서버 실행 인자 `--instance-url`·`--ignore-claims`, 환경 변수 `LIMN_INSTANCE_URL`, 저장소 파일 형식 `limn-claims/1` 이 는다. 에이전트는 인스턴스를 다시 쓰거나 띄우기 전에 선언을 읽고, 선언된 문서에는 인스턴스를 띄우지 않으며, 담당 주소에 닿지 않으면 소유자에게 묻는다(스킬). HTTP API·`pins.md`·뷰어는 그대로다 | 승인됨 |
 
 ## Trade-off
 
@@ -36,6 +36,8 @@ Limn은 원고 하나를 인스턴스 하나가 띄운다고 가정하지만 막
 - **tailscale이 늦게 뜬 부팅에서는 기록된 이름을 믿는다.** 선언 전에는 담당 인스턴스가 루프백에서 그냥 떴으므로, 기록이 없으면 3초마다 거절과 재시작을 되풀이하는 퇴보가 된다. 그래서 설정 폴더에 기기별 기록 파일 하나(`tailnet-host`)가 는다. 테일넷 이름이 바뀐 뒤 tailscale이 답하기 전에는 옛 이름으로 견준다. 이 기기에서 tailscale이 한 번도 답한 적 없으면 여전히 거절하고, 이름이 보이면 선다.
 - **못 쓰는 파일인 동안 서버는 막지 않는다.** 그 사이 손으로 띄운 `limn serve` 나 `systemctl` 로 직접 켠 유닛은 통과한다. 담당 인스턴스를 오타 하나로 내리는 것보다는 낫다고 본다. 경고는 남는다.
 - **`--ignore-claims` 가 설정에 남는다.** 선언이 바뀌어도 그 인스턴스는 계속 무시한다. 남기지 않으면 재시작마다 서버가 거절한다. `limn status` 가 보이고, 지우려면 설정에서 지운다.
+- **멈춘 tailscaled는 선언이 있는 인스턴스의 기동을 3초 늦춘다.** 그 뒤 기록된 이름을 쓴다. 선언 파일이 없는 인스턴스는 묻지 않으므로 늦지 않는다.
+- **상위 저장소의 선언 파일은 submodule 안의 문서를 맡지 못한다.** 문서는 그것을 담은 저장소의 것이다. `limn snippet` 은 문서마다 맞는 저장소의 항목을 낸다.
 - **한 문서 때문에 인스턴스 전체를 거절한다.** 나머지 문서만 띄우면 사람이 아는 문서 목록이 조용히 바뀐다.
 - **`GIT_DIR`·`core.worktree` 로 작업 트리를 따로 둔 구성은 따르지 않는다.** 그런 `.git` 이 원고 위에 없으면 선언이 없다.
 

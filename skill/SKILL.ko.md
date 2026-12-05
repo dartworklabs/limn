@@ -226,7 +226,7 @@ Limn(림, "또렷이 그리다")은 원고 PDF를 브라우저에 띄운다. 사
    ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
    ```
 
-   - **문서 하나에 인스턴스 하나.** 논문 저장소의 인스턴스를 다시 쓰거나 띄우기 전에 저장소 뿌리의 `.limn/claims.json`(형식 `limn-claims/1`: 인스턴스 `url` 마다 맡은 `documents` 를 저장소 기준 상대 경로로)을 읽는다. 내 문서를 맡은 항목이 있으면 그 주소를 쓴다. 선언된 문서에는 인스턴스를 새로 띄우지 않고, `--ignore-claims` 를 스스로 주지 않는다. 그 주소가 답하지 않으면 소유자에게 묻는다. `limn add`·`limn doc add`·`limn start`·`limn serve` 는 선언된 문서를 거절하고(`limn: refusing to ...: ... claimed by another Limn instance ...`) 쓸 주소를 댄다([api.md](../docs/handbook/api.md) §문서 담당 선언).
+   - **문서 하나에 인스턴스 하나.** 논문 저장소의 인스턴스를 다시 쓰거나 띄우기 전에 그 문서를 담은 저장소 뿌리(submodule 안의 문서면 submodule의 뿌리)의 `.limn/claims.json`(형식 `limn-claims/1`: 인스턴스 `url` 마다 맡은 `documents` 를 저장소 기준 상대 경로로)을 읽는다. 내 문서를 맡은 항목이 있으면 그 주소를 쓴다. 선언된 문서에는 인스턴스를 새로 띄우지 않고, `--ignore-claims` 를 스스로 주지 않는다. 그 주소가 답하지 않으면 소유자에게 묻는다. `limn add`·`limn doc add`·`limn start`·`limn serve` 는 선언된 문서를 거절하고(`limn: refusing to ...: ... claimed by another Limn instance ...`) 쓸 주소를 댄다([api.md](../docs/handbook/api.md) §문서 담당 선언).
    - 같은 `--manuscript` 의 이전 인스턴스면 그대로 쓴다. 새로 띄우지 않는다.
    - `--port` 를 빼면 서버가 빈 포트를 골라 기동 로그에 찍는다.
    - 일회성 서버를 내릴 때 `pkill -f limn` 금지. `pid=$(lsof -ti tcp:<port>); [ -n "$pid" ] && kill $pid`.

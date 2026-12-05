@@ -13,27 +13,32 @@ the file starts as before; rolling back means only that claims are no longer enf
 - **One instance per document: a repository declares which Limn instance serves each document (#559).** A paper
   repository can hold `.limn/claims.json` at its root: for each instance URL, the documents it serves, as
   repository-relative paths (the main `.tex` of a LaTeX document, the `.limnmap.json` of a figure, the file itself for
-  PDF, Markdown and text). `limn add`, `limn doc add`, `limn start` and the server at startup refuse to serve a document
-  another instance claims - before writing a config, enabling a unit or creating a state folder - and the message names
-  that instance's URL and label and says what to do: put your pins there, `limn doc add` on its machine, ask its owner,
-  or move the claim in a pull request. A document claimed by another instance on the same machine is answered with that
-  instance's name. One claimed document refuses the whole start. An instance is known by its address: the tailnet URL
-  `limn url` prints and its `PUBLIC_HOSTS` for a managed instance (`limn run` passes it to the server as
-  `LIMN_INSTANCE_URL`), `--instance-url` and `--public-host` for a server started by hand; a server with neither cannot
-  be the instance a claim names. So that a claimed instance booting before tailscale answers still starts, every
-  instance-manager command that asks tailscale records the tailnet name it gives, with the machine's `uname -n`, in
-  `tailnet-host` in the config folder (never in `LIMN_SOURCE_DIR`, which machines may share); while tailscale does not
-  answer, `limn run` uses that name and says so in one startup line, and a record made on another machine is not
-  used. `--ignore-claims` goes on with a loud warning and, given to `limn add`, `doc add` or
-  `start`, stays in the instance's `EXTRA_ARGS` so restarts decide alike. A claims file that cannot be used (malformed,
-  over 64 KiB, a symlink) stops `limn add`, `doc add` and `start` until it is fixed or `--ignore-claims` is given; the
-  server warns and starts as if nothing were claimed, so a typo does not take the claiming instance down. The file is
-  read only at startup and on `doc add`, by the same no-follow walk as manuscript files; it is the one file Limn reads
-  outside the manuscript tree. `limn status` shows who claims each document, `limn snippet` prints this instance's entry
-  to commit and an AGENTS.md line telling agents to read the file first, and `limn add` ends with a one-line hint to
-  commit the entry. The repository root is the first folder above the manuscript with a `.git` folder holding `HEAD`
-  or a `.git` file starting with `gitdir:`; git itself is not run, so another account's checkout is not skipped as
-  of dubious ownership (ADR-0058).
+  PDF, Markdown and text). A document is the repository that holds its file and its path below that repository's root,
+  so a document in a submodule follows the submodule's claims even when the manuscript is the superproject. A
+  repository root is the first folder above the file with a `.git` folder holding `HEAD` or a `.git` file starting
+  with `gitdir:`; git itself is not run, so another account's checkout is not skipped as of dubious ownership.
+  `limn add`, `limn doc add`, `limn start` and the server at startup refuse to serve a document another instance
+  claims - before writing a config, enabling a unit or creating a state folder - and the message names that instance's
+  URL and label and says what to do: put your pins there, `limn doc add` on its machine, ask its owner, or move the
+  claim in a pull request. A document claimed by another instance on the same machine is answered with that instance's
+  name. One claimed document refuses the whole start. An instance is known by its address: for a managed instance the
+  tailnet URL `limn url` prints (`limn run` passes it to the server as `LIMN_INSTANCE_URL`) and the `--public-host`
+  names its config gives the server (`PUBLIC_HOSTS`, or in `EXTRA_ARGS` - the instance manager reads those arguments
+  with the server's own parser), and `--instance-url` and `--public-host` for a server started by hand; a server with
+  neither cannot be the instance a claim names. So that a claimed instance booting before tailscale answers still
+  starts, every instance-manager command that asks tailscale records the tailnet name it gives, with the machine's
+  `uname -n`, in `tailnet-host` in the config folder (never in `LIMN_SOURCE_DIR`, which machines may share); while
+  tailscale does not answer, `limn run` uses that name and says so in one startup line, and a record made on another
+  machine is not used. Asking tailscale never waits more than 3 seconds, and `limn run` does not ask at all when no
+  repository of its documents has a claims file. `--ignore-claims` goes on with a loud warning and, given to
+  `limn add`, `doc add` or `start`, stays in the instance's `EXTRA_ARGS` so restarts decide alike. A claims file that
+  cannot be used (malformed, over 64 KiB, a symlink) stops `limn add`, `doc add` and `start` until it is fixed or
+  `--ignore-claims` is given; the server warns and starts as if that file claimed nothing, so a typo does not take the
+  claiming instance down. Claims are read only at startup and on `doc add`, by the same no-follow walk as manuscript
+  files; they are the one file Limn reads outside the manuscript tree. `limn status` shows who claims each document,
+  `limn snippet` prints this instance's entry to commit - by its tailnet URL, or by its first public host when it has
+  none - and an AGENTS.md line telling agents to read the file first, and `limn add` ends with a one-line hint to commit
+  the entry (ADR-0058).
 
 ## 0.4.70 — 2026-11-25
 
