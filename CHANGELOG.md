@@ -67,8 +67,9 @@ runs.
   `POST /api/rebuild?doc=<key>`, and with `--git-pull` whenever the command is due - the commit checked out is not the
   one it last ran for, or the configured command is another path (both recorded in the state folder when that run
   ends, whatever came of it). A run cut short by a restart leaves a mark, so the next startup rejects what that run
-  wrote and runs the command again, and the pages a run imports name the commit it started from even when a pull
-  moved `HEAD` meanwhile. Every place that may see a new
+  wrote and runs the command again (and, when the command has been cleared since, still rejects it); a run that a
+  pull overtook (`HEAD` moved while it ran) is not published at all - its pins would read the newer commit's lines -
+  and the command runs again for the new commit. Every place that may see a new
   `HEAD` checks that: each round, even one that pulled nothing new; a LaTeX rebuild's own pull; and the round a figure
   pin's close with `ref` triggers - that close now waits until the command is neither due nor running, up to 30
   seconds plus `--build-timeout`. A command that failed for a commit is not due again until `HEAD` moves, so it is not
@@ -76,10 +77,10 @@ runs.
   `current`. Afterwards the map and the PDF are imported by the unchanged rules; a pair identical to
   the build on screen ends as an unchanged rebuild. A failure keeps the previous pages and records the exit status and
   the command's last 40 lines in the build history, and what a run that failed or timed out left on disk is never
-  imported by the watch until one of the two files changes again (the watch reads and records what it saw only under
-  the document's build lock, so it cannot overwrite that rejection). ADR-0059 partially supersedes ADR-0011 D3 (Limn
-  imports the PDF and the map and runs no outside code). The repository can never name a command, but whoever can push
-  to it can change the file the owner named: the trust is that of the LaTeX build (SECURITY.md).
+  imported until one of the two files changes again, not even into an empty document (the watch reads and records what
+  it saw only under the document's build lock, so it cannot overwrite that rejection). ADR-0059 partially supersedes
+  ADR-0011 D3 (Limn imports the PDF and the map and runs no outside code). The repository can never name a command,
+  but whoever can push to it can change the file the owner named: the trust is that of the LaTeX build (SECURITY.md).
 - **A fresh clone of a repository that commits no renders works at once (#558, ADR-0059 D8).** A figure document with
   a build command no longer needs its map at startup: when nothing is there yet and its document folder exists, the
   server starts, the startup build runs the command first and imports the pair once map and PDF agree, and a `note`
