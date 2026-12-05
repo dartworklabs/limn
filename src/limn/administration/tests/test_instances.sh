@@ -917,12 +917,37 @@ printf '%s\n' 'import os, sys' \
 out=$(LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-e 2>&1)
 chk "run hands the server its tailnet URL in LIMN_INSTANCE_URL, not as a flag" \
     "grep -qx 'instance-url=https://box.tail0000.ts.net:19025/' <<< \"\$out\" && ! grep -q -- '--instance-url' <<< \"\$out\""
+chk "...with no recorded-name note while tailscale answers" "! grep -q '^instance ' <<< \"\$out\""
+hr="$T/config/tailnet-host"
+chk "the tailnet name tailscale gave is recorded in the config folder with this machine - not in LIMN_SOURCE_DIR, not in the config" \
+    "grep -qx 'TS_HOST=box.tail0000.ts.net' '$hr' && grep -qxF \"MACHINE=\$(uname -n)\" '$hr' && [[ ! -e '$T/src/tailnet-host' ]] && ! grep -q TS_HOST '$T/src/cl-e.env'"
+# The instance boots before tailscale answers: run falls back to the recorded name.
 out=$(STUB_TS_DOWN=1 LIMN_INSTANCE_URL=https://stale.example.ts.net/ LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-e 2>&1)
-chk "...and unsets it while the tailnet name is unknown" "grep -qx 'instance-url=(unset)' <<< \"\$out\""
-
-claim "https://host.example.ts.net:18011/" paper/main.tex
+chk "while tailscale does not answer, run hands the server the URL from the recorded name and says so in the startup log" \
+    "grep -qx 'instance-url=https://box.tail0000.ts.net:19025/' <<< \"\$out\" && grep -qxF 'instance    https://box.tail0000.ts.net:19025/ - tailscale does not answer, so from the tailnet name recorded in $hr' <<< \"\$out\""
+out=$(STUB_TS_DOWN=1 "$PV" status cl-e 2>&1)
+chk "...and status still shows the document claimed by this instance" "grep -qE 'main +claimed by this instance' <<< \"\$out\""
+printf 'TS_HOST=other.tail0000.ts.net\nMACHINE=not-%s\n' "$(uname -n)" > "$hr"
+out=$(STUB_TS_DOWN=1 LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-e 2>&1)
+chk "a name recorded on another machine (a copied config folder) is not used" "grep -qx 'instance-url=(unset)' <<< \"\$out\""
+printf 'TS_HOST=bad_name\nMACHINE=%s\n' "$(uname -n)" > "$hr"
+out=$(STUB_TS_DOWN=1 LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-e 2>&1)
+chk "...nor a recorded value that is not a host name" "grep -qx 'instance-url=(unset)' <<< \"\$out\""
+"$PV" url cl-e > /dev/null 2>&1
+chk "a command that asks tailscale rewrites the record when it differs" \
+    "grep -qx 'TS_HOST=box.tail0000.ts.net' '$hr' && grep -qxF \"MACHINE=\$(uname -n)\" '$hr'"
+rm -f "${hr:?}"
+out=$(STUB_TS_DOWN=1 LIMN_INSTANCE_URL=https://stale.example.ts.net/ LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-e 2>&1)
+chk "with neither tailscale nor a recorded name, run unsets LIMN_INSTANCE_URL and prints no note" \
+    "grep -qx 'instance-url=(unset)' <<< \"\$out\" && ! grep -q '^instance ' <<< \"\$out\""
 to=()
 command -v timeout > /dev/null 2>&1 && to=(timeout 60)
+STUB_TS_DOWN=1 "${to[@]+"${to[@]}"}" "$PV" run cl-e > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "...so the real server refuses the document claimed by this instance's URL, which it cannot know" \
+    "[[ $rc -eq 1 ]] && grep -q 'limn: refusing to start: a document is claimed' '$T/cl.err' && [[ ! -e '$hr' ]]"
+
+claim "https://host.example.ts.net:18011/" paper/main.tex
 "${to[@]+"${to[@]}"}" "$PV" run cl-e > "$T/cl.out" 2> "$T/cl.err"
 rc=$?
 chk "the real server started by run refuses a document claimed elsewhere (exit 1, the message, no traceback)" \

@@ -45,12 +45,17 @@ cmd_run() {
     LIMN_AGENT_TOKEN_FILE=$(token_file_of "$n")
     export LIMN_AGENT_TOKEN_FILE
     # The instance's tailnet URL (limn url), which the server matches against the repository's document claims
-    # (ADR-0058) - an environment variable for the same reason. Unknown (no tailscale yet): unset, so a claimed
-    # document is refused and systemd's restart tries again.
+    # (ADR-0058) - an environment variable for the same reason. At boot tailscale may not answer yet: then the
+    # tailnet name recorded when it last did (own_tailnet_host), said in the startup log. Neither: unset, and a
+    # claimed document is refused.
     local own_url
-    own_url=$(instance_url "$(tailnet_host)" "$C_TS_PORT")
+    own_tailnet_host
+    own_url=$(instance_url "$OWN_HOST" "$C_TS_PORT")
     if [[ -n "$own_url" ]]; then
         export LIMN_INSTANCE_URL=$own_url
+        if [[ "$OWN_HOST_FROM" == recorded ]]; then
+            printf '%-12s%s\n' instance "$own_url - tailscale does not answer, so from the tailnet name recorded in $(host_record_of)"
+        fi
     else
         unset LIMN_INSTANCE_URL
     fi

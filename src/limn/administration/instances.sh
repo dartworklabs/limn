@@ -466,14 +466,77 @@ pick_pair() { # one free (tailnet, local) pair
     return 1
 }
 
+# tailnet_host — this machine's tailnet name as tailscale gives it now, or nothing. A name it gives is recorded
+# (record_tailnet_host), so every command that asks tailscale keeps the record current.
 tailnet_host() {
+    local h
     command -v tailscale > /dev/null 2>&1 || return 0
-    tailscale status --json 2> /dev/null | "$PYTHON" -c '
+    h=$(tailscale status --json 2> /dev/null | "$PYTHON" -c '
 import json, sys
 try:
     print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
 except Exception:
-    pass'
+    pass')
+    [[ -n "$h" ]] || return 0
+    record_tailnet_host "$h"
+    printf '%s\n' "$h"
+}
+
+# ── this machine's tailnet name, recorded (docs/adr/0058-document-claims.md) ──
+# An instance started at boot may run before tailscale answers; without its tailnet name it would not know its own
+# address and would refuse the documents it claims. So the last name tailscale gave is kept in the config folder,
+# with the machine it was seen on. Never in LIMN_SOURCE_DIR: several machines may share that folder, and another
+# machine's name would make an instance take that machine's claims. Not a config key, so in no <name>.env.
+host_record_of() { printf '%s/tailnet-host' "$CONFIG_DIR"; }
+valid_host() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]]; }
+
+# record_tailnet_host <host> — writes the record when it differs, atomically (a temporary file renamed over it).
+# Best effort: no config folder, an invalid name or a failed write leave the record as it was, silently.
+record_tailnet_host() {
+    local f t machine
+    valid_host "$1" && [[ -d "$CONFIG_DIR" ]] || return 0
+    f=$(host_record_of)
+    machine=$(uname -n)
+    [[ -n "$machine" ]] && safe_value "$machine" || return 0
+    if [[ -f "$f" && "$(env_get "$f" TS_HOST)" == "$1" && "$(env_get "$f" MACHINE)" == "$machine" ]]; then
+        return 0
+    fi
+    t=$(mktemp "$CONFIG_DIR/.tailnet-host.XXXXXX" 2> /dev/null) || return 0
+    if {
+        printf '# The tailnet name tailscale last gave on this machine, written by limn. limn run uses it while\n'
+        printf '# tailscale does not answer (docs/adr/0058-document-claims.md). Not sourced by the shell.\n'
+        emit TS_HOST "$1"
+        emit MACHINE "$machine"
+    } > "$t" && mv -f "$t" "$f" 2> /dev/null; then
+        return 0
+    fi
+    rm -f "${t:?}"
+    return 0
+}
+
+# recorded_tailnet_host — the recorded tailnet name when it was recorded on this machine (MACHINE is uname -n) and is
+# a valid name, or nothing.
+recorded_tailnet_host() {
+    local f h
+    f=$(host_record_of)
+    [[ -f "$f" && ! -L "$f" ]] || return 0
+    [[ "$(env_get "$f" MACHINE)" == "$(uname -n)" ]] || return 0
+    h=$(env_get "$f" TS_HOST)
+    valid_host "$h" && printf '%s\n' "$h"
+    return 0
+}
+
+# own_tailnet_host — sets OWN_HOST to this machine's tailnet name and OWN_HOST_FROM to where it came from: live
+# (tailscale answered) or recorded (it did not; the recorded name). Both empty when neither knows the name.
+own_tailnet_host() {
+    OWN_HOST=$(tailnet_host)
+    OWN_HOST_FROM=live
+    if [[ -z "$OWN_HOST" ]]; then
+        OWN_HOST=$(recorded_tailnet_host)
+        OWN_HOST_FROM=recorded
+    fi
+    [[ -n "$OWN_HOST" ]] || OWN_HOST_FROM=""
+    return 0
 }
 url_of() { # url_of <tailnet port>
     local h
@@ -509,7 +572,7 @@ sibling_ports() {
 # claims_args <name> <manuscript> <DOCS> <MAIN> <TS_PORT> <PUBLIC_HOSTS> — fills CLAIMS_ARGS with the arguments of
 # claims_py for an instance: the manuscript, each document as <key>=<resolved file> (a document whose path does not
 # check out is left out - limn run refuses it anyway), the instance's tailnet URL when this machine's tailnet name is
-# known, its public hosts, and the other instances here as <name>=<URL>. MAIN empty and DOCS empty: the detected main.
+# known (from tailscale, or else recorded: own_tailnet_host), its public hosts, and the other instances here as <name>=<URL>. MAIN empty and DOCS empty: the detected main.
 claims_args() {
     local n=$1 ms=$2 docs=$3 main=$4 ts=$5 public=$6 host url spec kv o p specs=()
     CLAIMS_ARGS=(--manuscript "$ms" --name "$n")
@@ -523,7 +586,8 @@ claims_args() {
         [[ -n "$main" ]] || main=$(detect_main "$ms" 2> /dev/null) || main=""
         [[ -n "$main" && -f "$ms/$main" ]] && CLAIMS_ARGS+=(--doc "main=$(physical_file "$ms/$main")")
     fi
-    host=$(tailnet_host)
+    own_tailnet_host
+    host=$OWN_HOST
     url=$(instance_url "$host" "$ts")
     [[ -z "$url" ]] || CLAIMS_ARGS+=(--url "$url")
     [[ -z "$public" ]] || CLAIMS_ARGS+=(--public-host "$public")
