@@ -1,7 +1,8 @@
 """Document claims at a start (docs/adr/0058-document-claims.md): find the `.limn/claims.json` of the repository that
 holds each document, read it, judge the documents a start would serve, and say what that means - for the server
-(startup_claims) and for the instance manager, which calls `command` (`limn add`, `limn doc add`, `limn start`,
-`limn status`, `limn snippet`, and `limn run`'s question whether any claims file is there).
+(startup_claims) and for the instance manager, which calls `command` through document_claims_application (`limn add`,
+`limn doc add`, `limn start`, `limn status`, `limn snippet`, and the question whether any claims file is there, which
+`limn run` and those commands ask before they ask tailscale for this machine's tailnet name).
 
 A document is its repository and its path below that repository's root. The root is the nearest folder at or above
 the resolved document file that holds a repository's `.git` (a folder with a HEAD in a clone, a `gitdir:` file in a
@@ -21,7 +22,7 @@ import io
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from limn.administration.document_claims_parse import (
     CLAIMS_MAX_BYTES,
     ClaimsMalformed,
     claims_flags,
+    document_flags,
     origin_text,
     parse_claims,
     parse_host,
@@ -414,14 +416,25 @@ def unusable_text(report: ClaimsUnusable) -> str:
     return "%s cannot be used: %s" % (claims_file(report.root), report.reason)
 
 
+# The exit status of a server start refused because another instance claims a document: not 1, so a service manager
+# can tell it from a failure a restart may cure - limn@.service names it in RestartPreventExitStatus, and the unit
+# stops, failed, with the refusal in its log, instead of restarting into it every few seconds. 78 is EX_CONFIG
+# (sysexits.h): the claim is configuration, in the repository. A server that knows no address of its own (no
+# tailnet name yet, no public host) exits 1 instead: it cannot tell whether it is the claimed instance, and the
+# unit's restart brings it up once limn run knows the name.
+CLAIMS_REFUSED_STATUS = 78
+
+
 @dataclass(frozen=True)
 class ClaimsAtStart:
     """What claims make of a server start: the refusal (None to go on), warnings for stderr, notes for the startup
-    log."""
+    log, and the exit status of the refusal (CLAIMS_REFUSED_STATUS for a document claimed by another instance, when
+    this server knows an address of its own)."""
 
     refusal: str | None
     warnings: tuple[str, ...]
     notes: tuple[str, ...]
+    status: int = 1
 
 
 def startup_claims(
@@ -468,58 +481,71 @@ def startup_claims(
         return ClaimsAtStart(None, warnings, (note,))
     if flags.ignore:
         return ClaimsAtStart(None, (*warnings, ignored_warning(blocked)), (note,))
-    return ClaimsAtStart(refusal_message("start", blocked), warnings, ())
+    status = CLAIMS_REFUSED_STATUS if own.origins else 1
+    return ClaimsAtStart(refusal_message("start", blocked), warnings, (), status)
 
 
 # ---------------------------------------------------------------- the instance manager's calls (instances.sh)
 
 
 @dataclass(frozen=True)
-class ServerFlags:
-    """What the server arguments limn run builds from a config say about claims: their --instance-url (None when not
-    given), their --public-host entries, and whether they hold --ignore-claims."""
+class DocumentArgs:
+    """The document arguments of a server command line: its --manuscript (resolved, as the server resolves it), its
+    --doc values and its --main."""
 
+    manuscript: Path
+    specs: tuple[str, ...]
+    main: str | None
+
+
+@dataclass(frozen=True)
+class ServerFlags:
+    """What the server arguments limn run builds from a config say about claims: their documents (or why the server
+    would refuse the arguments), their --instance-url (None when not given), their --public-host entries, and whether
+    they hold --ignore-claims."""
+
+    documents: DocumentArgs | StartupRefused
     instance_url: str | None
     public_hosts: tuple[tuple[str, int | None], ...]
     ignore: bool
 
 
 def server_flags(argv: Sequence[str]) -> ServerFlags:
-    """The claims flags of the server arguments an instance's config gives (its access flags, PUBLIC_HOSTS among
-    them, and EXTRA_ARGS split as limn run splits it), read by the server's own parser and access rules
-    (limn.runtime.args.serve_parser, limn.runtime.startup.access_options) - so the instance manager sees the
-    addresses the server will. Arguments that server would refuse give no flags: it does not start."""
-    if not argv:
-        return ServerFlags(None, (), False)
+    """The claims flags of the server arguments of an instance - everything limn run passes the server: --manuscript,
+    the documents of DOCS or MAIN, the access flags (PUBLIC_HOSTS among them) and EXTRA_ARGS split as limn run splits
+    it, so a --doc or --public-host there counts - read by the server's own parser and access rules
+    (limn.runtime.args.serve_parser, limn.runtime.startup.access_options): the instance manager sees the documents
+    and addresses the server will. Arguments that server would refuse give no documents and no flags: it does not
+    start."""
     parser = serve_parser("", "", "")
     # Not the environment's $LIMN_INSTANCE_URL: only a --instance-url in the arguments counts here.
     parser.set_defaults(instance_url=None, ignore_claims=False)
     try:
         with contextlib.redirect_stderr(io.StringIO()):
-            parsed, _unknown = parser.parse_known_args(["--manuscript", ".", *argv])
+            parsed, _unknown = parser.parse_known_args(list(argv))
     except SystemExit:
-        return ServerFlags(None, (), False)
+        return ServerFlags(StartupRefused("the server would refuse its arguments"), None, (), False)
     flags = claims_flags(parsed)
     access = access_options(parsed)
     match access:
         case StartupRefused():
-            return ServerFlags(None, (), False)
+            return ServerFlags(access, None, (), False)
         case AccessOptions():
-            return ServerFlags(flags.instance_url, access.public_hosts, flags.ignore)
+            given = document_flags(parsed)
+            documents = DocumentArgs(Path(given.manuscript).expanduser().resolve(), given.docs, given.main)
+            return ServerFlags(documents, flags.instance_url, access.public_hosts, flags.ignore)
         case _:
             assert_never(access)
 
 
 @dataclass
 class Request:
-    """One call from the instance manager: what to do (check, status, entry, hint or present), the manuscript folder,
-    the (key, file) documents, this instance's tailnet URL, the server arguments its config gives (server_flags), the
-    other instances on this machine (name, URL), the instance's name and label, the action a refusal names, and
-    whether --ignore-claims was given now."""
+    """One call from the instance manager: what to do (check, status, entry, hint or present), this instance's tailnet
+    URL (given only when the instance is published on the tailnet), its server arguments (server_flags), the other
+    instances on this machine (name, URL), the instance's name and label, the action a refusal names, and whether
+    --ignore-claims was given now."""
 
     what: str
-    manuscript: Path
-    documents: list[tuple[str, Path]]
     url: str | None
     server_args: list[str]
     siblings: list[tuple[str, str]]
@@ -531,9 +557,8 @@ class Request:
 
 COMMANDS = ("check", "status", "entry", "hint", "present")
 USAGE = (
-    "usage: document_claims_service {check|status|entry|hint|present} --manuscript DIR [--doc KEY=FILE]... "
-    "[--url URL] [--server-arg ARG]... [--sibling NAME=URL]... [--name NAME] [--label LABEL] [--action TEXT] "
-    "[--ignore-claims]"
+    "usage: document_claims_application {check|status|entry|hint|present} [--server-arg ARG]... [--url URL] "
+    "[--sibling NAME=URL]... [--name NAME] [--label LABEL] [--action TEXT] [--ignore-claims]"
 )
 
 
@@ -547,8 +572,7 @@ def parse_request(argv: Sequence[str]) -> Request | str:
     """The instance manager's arguments as a Request, or the usage error."""
     if not argv or argv[0] not in COMMANDS:
         return USAGE
-    request = Request(argv[0], Path(), [], None, [], [], "", "", "start", False)
-    manuscript: str | None = None
+    request = Request(argv[0], None, [], [], "", "", "start", False)
     rest = list(argv[1:])
     while rest:
         flag = rest.pop(0)
@@ -559,11 +583,7 @@ def parse_request(argv: Sequence[str]) -> Request | str:
             return "%s needs a value\n%s" % (flag, USAGE)
         value = rest.pop(0)
         pair = _pair(value)
-        if flag == "--manuscript":
-            manuscript = value
-        elif flag == "--doc" and pair is not None:
-            request.documents.append((pair[0], Path(pair[1])))
-        elif flag == "--sibling" and pair is not None:
+        if flag == "--sibling" and pair is not None:
             request.siblings.append(pair)
         elif flag == "--url":
             request.url = value or None
@@ -577,9 +597,6 @@ def parse_request(argv: Sequence[str]) -> Request | str:
             request.action = value
         else:
             return "bad argument %s %r\n%s" % (flag, value, USAGE)
-    if not manuscript:
-        return "--manuscript is required\n%s" % USAGE
-    request.manuscript = Path(manuscript)
     return request
 
 
@@ -756,10 +773,37 @@ def hint_line(repos: Sequence[Repository], own: OwnAddresses, mine: Origin | Non
     return lines
 
 
-def command(argv: Sequence[str]) -> int:
+# The served documents of a manuscript folder, --doc values and --main, picked by the server's own rules, or why the
+# server would refuse them (document_claims_application passes serve_documents.pick_documents with served_files).
+DocumentsOf = Callable[[Path, Sequence[str], str | None], "list[tuple[str, Path]] | StartupRefused"]
+
+
+def served_repositories(flags: ServerFlags, documents_of: DocumentsOf) -> tuple[Repository, ...] | StartupRefused:
+    """The repositories of the documents the server arguments serve (repositories), or why the server would not start
+    with them - then it serves nothing, and no claim concerns it."""
+    given = flags.documents
+    match given:
+        case StartupRefused():
+            return given
+        case DocumentArgs():
+            pass
+        case _:
+            assert_never(given)
+    served = documents_of(given.manuscript, given.specs, given.main)
+    match served:
+        case StartupRefused():
+            return served
+        case list():
+            return repositories(given.manuscript, served)
+        case _:
+            assert_never(served)
+
+
+def command(argv: Sequence[str], documents_of: DocumentsOf) -> int:
     """The instance manager's entry: `check` (exit 1 refuses, the message on stderr), `status`, `entry` and `hint`
     (lines on stdout, exit 0), `present` (exit 0 when a repository of the documents has a claims file, 1 when none
-    has). A usage error is exit 2."""
+    has). The documents are those the server arguments (--server-arg, everything limn run passes) serve, picked by
+    documents_of; arguments the server would refuse serve none. A usage error is exit 2."""
     request = parse_request(argv)
     match request:
         case str():
@@ -769,10 +813,19 @@ def command(argv: Sequence[str]) -> int:
             pass
         case _:
             assert_never(request)
-    repos = repositories(request.manuscript, request.documents)
+    flags = server_flags(request.server_args)
+    repos = served_repositories(flags, documents_of)
+    match repos:
+        case StartupRefused():
+            if request.what == "status":
+                print("  claims       not read - limn run would not start: %s" % repos.message)
+            return 1 if request.what == "present" else 0
+        case tuple():
+            pass
+        case _:
+            assert_never(repos)
     if request.what == "present":
         return 0 if claims_present(repos) else 1
-    flags = server_flags(request.server_args)
     url = flags.instance_url or request.url
     own = own_addresses(url, flags.public_hosts, request.siblings)
     match own:

@@ -37,7 +37,7 @@ if __package__ in (None, ""):
     # Run as a file (python .../limn/server.py, how instances start): make the sibling modules importable as limn.*.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # Capability implementations assemble their own routes; this entrypoint only wires what the run supplies.
-from limn.administration import doc_start_line, docs_of, pick_documents, startup_claims
+from limn.administration import doc_start_line, docs_of, pick_documents, served_files, startup_claims
 from limn.builds import (
     BuildMapCache,
     BuildSubsystem,
@@ -153,12 +153,12 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     picked = pick_documents(src, a.doc, a.main)
     if isinstance(picked, StartupRefused):
         return picked
-    served = [(d["key"], d["main"]) for d in picked.docs] if picked.docs else [(DEFAULT_DOC_KEY, picked.main)]
+    served = served_files(picked)
     claims = startup_claims(src, served, a, access_opts.public_hosts)
     for line in claims.warnings:
         print(line, file=sys.stderr)
     if claims.refusal is not None:
-        return StartupRefused(claims.refusal)
+        return StartupRefused(claims.refusal, claims.status)
     for line in claims.notes:
         print(line)
     state = startup.state_dir(a.state_dir, src, Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")))
@@ -520,10 +520,11 @@ def main() -> None:
     listening socket and stop the application's watch threads, even if
     socket closure fails. A serving error retains priority over cleanup errors; secondary cleanup errors are
     warned on stderr. Explicit fatal connection failures stay nonzero even if warning output fails.
-    The one place the process exits on a refused start: its message on stderr, status 1."""
+    The one place the process exits on a refused start: its message on stderr, its status (1, or its own)."""
     started = start(build_arg_parser().parse_args())
     if isinstance(started, StartupRefused):
-        sys.exit(started.message)
+        print(started.message, file=sys.stderr)
+        sys.exit(started.status)
     serving_error: BaseException | None = None
     try:
         started.server.serve_forever()

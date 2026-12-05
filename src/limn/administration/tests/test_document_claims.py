@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from limn.administration.document_claims_application import main as command
 from limn.administration.document_claims_parse import (
     CLAIMS_MAX_BYTES,
     ClaimsMalformed,
@@ -45,12 +46,12 @@ from limn.administration.document_claims_rules import (
     served_here,
 )
 from limn.administration.document_claims_service import (
+    CLAIMS_REFUSED_STATUS,
     ClaimsAtStart,
     ClaimsRead,
     ClaimsUnusable,
     NoClaimsFile,
     NoRepository,
-    command,
     read_claims,
     repository_root,
     startup_claims,
@@ -336,7 +337,7 @@ class TestStartupClaims:
     def test_a_document_claimed_elsewhere_refuses_with_the_url_label_and_the_way_forward(self, tmp_path):
         root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "label": "Paper", "documents": ["paper/main.tex"]}))
         got = start(root / "paper", docs(root, "main.tex"), HERE_URL, (), False)
-        assert got.refusal is not None
+        assert got.refusal is not None and got.status == CLAIMS_REFUSED_STATUS
         assert "paper/main.tex (main): claimed by %s (Paper)" % OTHER_URL in got.refusal
         assert str(root / ".limn" / "claims.json") in got.refusal
         assert "limn doc add" in got.refusal and "ask its owner" in got.refusal and "pull request" in got.refusal
@@ -356,7 +357,8 @@ class TestStartupClaims:
 
     def test_a_hand_started_server_without_an_address_is_refused(self, tmp_path):
         root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
-        assert start(root / "paper", docs(root, "main.tex"), None, (), False).refusal is not None
+        got = start(root / "paper", docs(root, "main.tex"), None, (), False)
+        assert got.refusal is not None and got.status == 1  # restartable: the address may come
 
     def test_another_instance_on_this_machine_is_named_as_such(self, tmp_path):
         root = repo(tmp_path, claims_bytes({"url": SIBLING_URL, "documents": ["paper/main.tex"]}))
@@ -385,7 +387,7 @@ class TestStartupClaims:
     def test_a_bad_instance_url_is_refused_even_without_claims(self, tmp_path):
         root = repo(tmp_path)
         got = start(root / "paper", docs(root, "main.tex"), "https://<device>.ts.net/", (), False)
-        assert got.refusal is not None and "--instance-url" in got.refusal
+        assert got.refusal is not None and "--instance-url" in got.refusal and got.status == 1
 
     def test_a_document_in_a_nested_repository_is_judged_by_its_claims_from_the_superproject_too(self, tmp_path):
         """A document is its repository and its path there: a submodule (a `gitdir:` file) or a nested clone keeps its
@@ -441,11 +443,17 @@ class TestStartupClaims:
 # ---------------------------------------------------------------- the instance manager's calls
 
 
+def server(*argv: str) -> list[str]:
+    """Server arguments as the instance manager passes them, each after --server-arg."""
+    return [a for arg in argv for a in ("--server-arg", arg)]
+
+
 class TestCommand:
-    """`command` is what instances.sh calls: check's exit status, status and snippet lines."""
+    """`command` (document_claims_application.main) is what instances.sh calls: check's exit status, status and
+    snippet lines, over the documents the server arguments serve."""
 
     def args(self, root: Path, what: str, *extra: str) -> list[str]:
-        return [what, "--manuscript", str(root / "paper"), "--doc", "main=%s" % (root / "paper/main.tex"), *extra]
+        return [what, *server("--manuscript", str(root / "paper"), "--doc", "main=Main:main.tex"), *extra]
 
     def test_check_refuses_and_ignore_claims_goes_on(self, tmp_path, capsys):
         root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
@@ -467,7 +475,7 @@ class TestCommand:
 
     def test_status_lines(self, tmp_path, capsys):
         root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "label": "P", "documents": ["paper/main.tex"]}))
-        command(self.args(root, "status", "--url", HERE_URL, "--doc", "rr=%s" % (root / "paper/review.tex")))
+        command(self.args(root, "status", "--url", HERE_URL, *server("--doc", "rr=Review:review.tex")))
         out = capsys.readouterr().out
         assert "claimed by %s (P)" % OTHER_URL in out and "rr         unclaimed" in out
 
@@ -503,23 +511,33 @@ class TestCommand:
         """PUBLIC_HOSTS (as --public-host) and a --public-host in EXTRA_ARGS name this instance as they name the
         server: read by the server's own parser, in any of its spellings."""
         root = repo(tmp_path, claims_bytes({"url": PUBLIC_URL, "documents": ["paper/main.tex"]}))
-        for server in (
+        for given in (
             ["--public-host", "review.example.org"],
             ["--no-build", "--public-host=review.example.org"],
             ["--public-host", "other.example.org,review.example.org:443"],
         ):
-            extra = [a for arg in server for a in ("--server-arg", arg)]
-            assert command(self.args(root, "check", "--url", HERE_URL, *extra)) == 0, server
+            assert command(self.args(root, "check", "--url", HERE_URL, *server(*given))) == 0, given
         assert capsys.readouterr().err == ""
         assert command(self.args(root, "check", "--url", HERE_URL)) == 1
         command(self.args(root, "status", "--server-arg", "--public-host", "--server-arg", "review.example.org"))
         assert "main       claimed by this instance" in capsys.readouterr().out
 
-    def test_server_arguments_the_server_would_refuse_give_no_address(self, tmp_path, capsys):
+    def test_a_doc_in_the_server_arguments_is_served_and_judged(self, tmp_path, capsys):
+        """A --doc in EXTRA_ARGS reaches the server like one of DOCS, so the checks judge it too."""
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/review.tex"]}))
+        assert command(self.args(root, "check", "--url", HERE_URL)) == 0
+        assert command(self.args(root, "check", "--url", HERE_URL, *server("--no-build", "--doc=rr=R:review.tex"))) == 1
+        assert "paper/review.tex (rr): claimed by %s" % OTHER_URL in capsys.readouterr().err
+
+    def test_server_arguments_the_server_would_refuse_serve_nothing(self, tmp_path, capsys):
+        """Arguments the server refuses (a bad value, --doc with --main, a missing document) start nothing, so no
+        claim refuses them; status says why it read none."""
         root = repo(tmp_path, claims_bytes({"url": PUBLIC_URL, "documents": ["paper/main.tex"]}))
-        bad = ["--server-arg", "--public-host", "--server-arg", "review.example.org", "--server-arg", "--port"]
-        assert command(self.args(root, "check", *bad, "--server-arg", "x")) == 1
-        capsys.readouterr()
+        for bad in (["--port", "x"], ["--main", "main.tex"], ["--doc", "x=X:missing.tex"]):
+            assert command(self.args(root, "check", "--url", HERE_URL, *server(*bad))) == 0, bad
+            assert command(self.args(root, "present", *server(*bad))) == 1, bad
+        command(self.args(root, "status", *server("--main", "main.tex")))
+        assert "claims       not read - limn run would not start: --doc and --main" in capsys.readouterr().out
 
     def test_an_instance_url_or_ignore_claims_in_the_server_arguments_counts(self, tmp_path, capsys):
         root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
@@ -547,10 +565,11 @@ class TestCommand:
         assert command(self.args(repo(tmp_path / "c", claims_bytes()), "present")) == 0
         capsys.readouterr()
 
-    def test_usage_errors(self, capsys):
+    def test_usage_errors(self, tmp_path, capsys):
         assert command([]) == 2
-        assert command(["check"]) == 2
-        assert command(["check", "--manuscript", "x", "--url", "ftp://x"]) == 2
+        assert command(["check", "--url"]) == 2
+        assert command(["check", "--manuscript", "x"]) == 2
+        assert command(self.args(repo(tmp_path), "check", "--url", "ftp://x")) == 2
         capsys.readouterr()
 
 

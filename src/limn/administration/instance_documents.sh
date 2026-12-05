@@ -128,7 +128,7 @@ main_check_dot() {
 # it's normalized with `cd .. && pwd -P` before comparing — the same `pwd -P` convention cmd_add uses
 # to normalize the manuscript argument itself; the main file's own links are followed too (physical_file), as the server
 # resolves it. Neither the build root nor the main file may have a dot-named part below the manuscript (dot_part), as
-# serve_documents.parse_doc_arg refuses (DocDotNamed). A path that passes leaves its resolved main file in DOC_FILE.
+# serve_documents.parse_doc_arg refuses (DocDotNamed).
 doc_check_path() {
     local ms=$1 path=$DOC_PATH key=$DOC_KEY root="" root_c="" main="" main_c="" part=""
     if [[ "$path" == *::* ]]; then
@@ -174,8 +174,6 @@ doc_check_path() {
             *) die "--doc $key: main is outside the build root($root_c): $main_c" ;;
         esac
     fi
-    # shellcheck disable=SC2034 # read by claims_args (instances.sh): the document's resolved file, as claims name it
-    DOC_FILE=$main_c
 }
 
 # validate_doc_specs <absolute manuscript path> <spec...> — validates count, duplicate keys, format,
@@ -449,8 +447,8 @@ cmd_doc_add() {
     docs_str=$(join_semi "${specs[@]}")
     safe_value "$docs_str" || die "DOCS contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
     # Every document the instance would serve after this, as its next start sees them (§Document claims).
-    config_server_args
-    claims_args "$n" "$C_MANUSCRIPT" "$docs_str" "" "$C_TS_PORT" "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+    config_server_args "$docs_str"
+    claims_args "$n" "$C_TS_PORT" "$C_AUTH" claimed "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
     claims_check "$n" "add documents to '$n'" "$ignore" "$C_EXTRA_ARGS"
     if [[ "$ignore" == 1 ]] && ! ignores_claims "$C_EXTRA_ARGS"; then
         C_EXTRA_ARGS="${C_EXTRA_ARGS:+$C_EXTRA_ARGS }--ignore-claims"

@@ -25,6 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
+from limn.administration.document_claims_service import CLAIMS_REFUSED_STATUS
 from limn.administration.serve_documents import (
     DocDotNamed,
     DocExtendedMalformed,
@@ -690,6 +691,7 @@ class DocumentClaims(unittest.TestCase):
         got = self.run_with("--instance-url", "https://box.example.ts.net:18012/")
         assert isinstance(got, StartupRefused), got
         self.assertIn("paper/main.tex (main): claimed by https://host.example.ts.net:18011/ (Paper)", got.message)
+        self.assertEqual(got.status, CLAIMS_REFUSED_STATUS)
         self.assertFalse(self.state.exists())
 
     def test_the_claimed_instance_starts_by_url_environment_or_public_host(self):
@@ -717,7 +719,8 @@ class DocumentClaims(unittest.TestCase):
         self.assertEqual(self.err, "")
 
     def test_a_real_serve_process_exits_with_the_refusal(self):
-        """limn serve as a process: status 1, the refusal on stderr, no traceback, nothing listening."""
+        """limn serve as a process that knows its address: its own status (CLAIMS_REFUSED_STATUS, which limn@.service
+        does not restart into), the refusal on stderr, no traceback, nothing listening."""
         self.claim("https://host.example.ts.net:18011/")
         env = dict(os.environ, PYTHONPATH=str(SRC.parent))
         env.pop("LIMN_INSTANCE_URL", None)
@@ -732,6 +735,8 @@ class DocumentClaims(unittest.TestCase):
                 "--state-dir",
                 str(self.state),
                 "--no-build",
+                "--instance-url",
+                "https://box.example.ts.net:18012/",
             ],
             capture_output=True,
             text=True,
@@ -739,7 +744,7 @@ class DocumentClaims(unittest.TestCase):
             env=env,
             check=False,
         )
-        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.returncode, CLAIMS_REFUSED_STATUS, r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertIn("limn: refusing to start: a document is claimed by another Limn instance", r.stderr)
         self.assertFalse(self.state.exists())

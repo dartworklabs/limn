@@ -62,7 +62,7 @@ cmd_status() {
         local ignored=()
         ignores_claims "$C_EXTRA_ARGS" && ignored=(--ignore-claims)
         config_server_args
-        claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+        claims_args "$n" "$C_TS_PORT" "$C_AUTH" claimed "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
         claims_py status "${CLAIMS_ARGS[@]}" "${ignored[@]+"${ignored[@]}"}"
         say "  config       $C_FILE"
         say "  log          journalctl --user -u $unit · $C_STATE_DIR/build.log"
@@ -119,6 +119,6 @@ cmd_snippet() {
 ---
 EOF
     config_server_args
-    claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+    claims_args "$n" "$C_TS_PORT" "$C_AUTH" always "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
     claims_py entry "${CLAIMS_ARGS[@]}" --label "${C_LABEL:-$n}"
 }

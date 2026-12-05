@@ -48,12 +48,13 @@ cmd_run() {
     # (ADR-0058) - an environment variable for the same reason. At boot tailscale may not answer yet: then the
     # tailnet name recorded when it last did (own_tailnet_host), said in the startup log. Neither: unset, and a
     # claimed document is refused.
-    # Only when a repository of the served documents has a claims file: without one the server needs no address,
-    # and an instance does not wait on tailscale at boot for nothing.
-    local own_url="" present=0
-    claims_docs "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN"
-    claims_py present "${CLAIMS_ARGS[@]}" || present=$?
-    if [[ "$present" != 1 ]]; then
+    # Only for an instance published on the tailnet (its AUTH lets limn publish it with tailscale serve - the rule
+    # claims_url gives limn snippet and limn status; one behind its own proxy is named by its public host), and only
+    # when a repository of the documents these arguments serve has a claims file: without one the server needs no
+    # address, and an instance does not wait on tailscale at boot for nothing.
+    local own_url="" a present_args=()
+    for a in "${args[@]}"; do present_args+=(--server-arg "$a"); done
+    if serve_allowed_for "$C_AUTH" && claims_py present "${present_args[@]}"; then
         own_tailnet_host
         own_url=$(instance_url "$OWN_HOST" "$C_TS_PORT")
     fi
@@ -196,11 +197,13 @@ cmd_add() {
     why=$(port_taken "$port" "$n") && die "local port $port: $why"
     why=$(port_taken "$ts" "$n") && die "tailnet port $ts: $why"
     # Document claims (ADR-0058): refused here, before the config exists, when another instance claims a document.
-    local add_server_args=() extra_split=()
-    [[ -z "$auth" ]] || add_server_args=(--auth "$auth")
+    local extra_split=()
+    SERVER_ARGS=()
+    doc_server_args "$manuscript" "$docs_str" "$main"
+    [[ -z "$auth" ]] || SERVER_ARGS+=(--auth "$auth")
     read -r -a extra_split <<< "$extra_args"
-    add_server_args+=("${extra_split[@]+"${extra_split[@]}"}")
-    claims_args "$n" "$manuscript" "$docs_str" "$main" "$ts" "${add_server_args[@]+"${add_server_args[@]}"}"
+    SERVER_ARGS+=("${extra_split[@]+"${extra_split[@]}"}")
+    claims_args "$n" "$ts" "$auth" claimed "${SERVER_ARGS[@]}"
     claims_check "$n" "add '$n'" "$ignore" "$extra_args"
 
     mkdir -p "$SOURCE_DIR" || die "could not create the source dir: $SOURCE_DIR"
@@ -240,6 +243,7 @@ cmd_add() {
         say ""
         say "the config source lives in $SOURCE_DIR — commit it in that repo: $(src_of "$n")"
     fi
+    claims_url "$n" "$ts" "$auth"
     claims_py hint "${CLAIMS_ARGS[@]}"
     say ""
     cmd_snippet "$n"
@@ -262,7 +266,7 @@ cmd_start() {
     fi
     # Document claims (ADR-0058): refused here, before the unit is enabled, when another instance claims a document.
     config_server_args
-    claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+    claims_args "$n" "$C_TS_PORT" "$C_AUTH" claimed "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
     claims_check "$n" "start '$n'" "$ignore" "$C_EXTRA_ARGS"
     if [[ "$ignore" == 1 ]] && ! ignores_claims "$C_EXTRA_ARGS"; then
         C_EXTRA_ARGS="${C_EXTRA_ARGS:+$C_EXTRA_ARGS }--ignore-claims"

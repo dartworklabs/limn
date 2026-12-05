@@ -237,3 +237,25 @@ def claims_flags(options: object) -> ClaimsFlags:
     return ClaimsFlags(
         url if isinstance(url, str) and url else None, _attribute(options, "ignore_claims", None) is True
     )
+
+
+@dataclass(frozen=True)
+class DocumentFlags:
+    """A server command line's document options: --manuscript (empty when absent), the --doc values and --main (None
+    when absent or empty)."""
+
+    manuscript: str
+    docs: tuple[str, ...]
+    main: str | None
+
+
+def document_flags(options: object) -> DocumentFlags:
+    """The document options of a parsed `limn serve` command line, each kept only when it has its parsed type."""
+    manuscript = _attribute(options, "manuscript", None)
+    docs = _attribute(options, "doc", None)
+    main = _attribute(options, "main", None)
+    return DocumentFlags(
+        manuscript if isinstance(manuscript, str) else "",
+        tuple(d for d in docs if isinstance(d, str)) if _is_list(docs) else (),
+        main if isinstance(main, str) and main else None,
+    )

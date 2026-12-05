@@ -342,6 +342,8 @@ chk "the template reads no EnvironmentFile (limn run reads the config)" "! grep 
 chk "ExecStart is '<limn> run %i'" "grep -qx 'ExecStart=@LIMN_BIN@ run %i' '$U'"
 chk "git runs non-interactively inside the unit" "grep -qx 'Environment=GIT_TERMINAL_PROMPT=0' '$U' && grep -q 'BatchMode=yes' '$U'"
 chk "Restart=on-failure" "grep -qx 'Restart=on-failure' '$U'"
+chk "a start refused by a document claim (status 78) is not restarted into the same refusal" \
+    "grep -qx 'RestartPreventExitStatus=78' '$U'"
 chk "no 0.0.0.0 and no funnel" "! grep -vE '^#' '$U' | has -E '0\\.0\\.0\\.0|funnel'"
 "$PV" add unit-t --manuscript "$ms" --port 19110 --ts-port 19010 --no-start > /dev/null 2>&1
 : > "$STUB_LOG"
@@ -944,7 +946,7 @@ to=()
 command -v timeout > /dev/null 2>&1 && to=(timeout 60)
 STUB_TS_DOWN=1 "${to[@]+"${to[@]}"}" "$PV" run cl-e > "$T/cl.out" 2> "$T/cl.err"
 rc=$?
-chk "...so the real server refuses the document claimed by this instance's URL, which it cannot know" \
+chk "...so the real server refuses the document claimed by this instance's URL, which it cannot know (status 1: restarted until it can)" \
     "[[ $rc -eq 1 ]] && grep -q 'limn: refusing to start: a document is claimed' '$T/cl.err' && [[ ! -e '$hr' ]]"
 
 # limn run asks tailscale only when a repository of its documents has a claims file, and never waits long.
@@ -982,6 +984,30 @@ chk "...as add from the submodule itself does" "[[ $rc -ne 0 ]] && grep -qF \"in
 LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-g > /dev/null 2>&1
 chk "...and run of that instance asks tailscale, since the submodule has a claims file" "grep -q 'tailscale status' '$STUB_LOG'"
 
+# A --doc in EXTRA_ARGS is a document the server serves, so every check sees it as the server does - here the
+# submodule's document, whose claims file the superproject's own document does not reach.
+printf '\\documentclass{article}\n\\begin{document}x\\end{document}\n' > "$sp/top.tex"
+cp "$sp/top.tex" "$sp/extra.tex"
+"$PV" add cl-j --manuscript "$sp" --doc 'top=Top:top.tex' --port 19160 --ts-port 19060 --no-start \
+    --extra '--no-build --doc sub=Sub:sub/main.tex' > /dev/null 2> "$T/cl.err"
+rc=$?
+chk "add refuses a document claimed elsewhere that EXTRA_ARGS serves with --doc" \
+    "[[ $rc -ne 0 ]] && grep -qF 'main.tex (sub): claimed by https://host.example.ts.net:18011/' '$T/cl.err'"
+mv "$sp/sub/.limn/claims.json" "$T/sub-claims.json"
+"$PV" add cl-j --manuscript "$sp" --doc 'top=Top:top.tex' --port 19160 --ts-port 19060 --no-start \
+    --extra '--no-build --doc sub=Sub:sub/main.tex' > /dev/null 2>&1
+mv "$T/sub-claims.json" "$sp/sub/.limn/claims.json"
+"$PV" start cl-j --no-serve > /dev/null 2> "$T/cl.err"
+chk "...as start does, once the claim is there" "grep -qF 'main.tex (sub): claimed by' '$T/cl.err'"
+"$PV" doc add cl-j --doc 'ex=Extra:extra.tex' > /dev/null 2> "$T/cl.err"
+chk "...and doc add" "grep -qF 'main.tex (sub): claimed by' '$T/cl.err' && ! grep -q 'ex=' '$T/src/cl-j.env'"
+out=$("$PV" status cl-j 2>&1)
+chk "...and status shows who serves it" "grep -qE 'sub +claimed by https://host.example.ts.net:18011/' <<< \"\$out\""
+: > "$STUB_LOG"
+LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-j > /dev/null 2>&1
+chk "...and run asks tailscale for its URL, since that document's repository has a claims file" \
+    "grep -q 'tailscale status' '$STUB_LOG'"
+
 # A public host - PUBLIC_HOSTS, or --public-host in EXTRA_ARGS - names this instance for the instance manager as it
 # does for the server, and an instance reached only through it claims by that name.
 claim "https://review.example.org/" paper/main.tex
@@ -1009,11 +1035,41 @@ chk "...and, claimed by it, status shows the document claimed by this instance (
 "$PV" start cl-i --no-serve > /dev/null 2> "$T/cl.err"
 chk "...and start is not refused" "! grep -q 'refusing' '$T/cl.err'"
 
+# An instance behind its own proxy (AUTH=trusted-proxy) is reached at its public host, never at a tailnet URL, even
+# while tailscale answers: snippet's entry names the public host, and run hands the server no tailnet URL.
+claim "https://host.example.ts.net:18011/" paper/review.tex
+"$PV" add cl-k --manuscript "$cr/paper" --auth trusted-proxy --no-serve --port 19161 --ts-port 19061 --no-start > /dev/null 2>&1
+echo 'PUBLIC_HOSTS=review.example.org' >> "$T/src/cl-k.env"
+out=$("$PV" snippet cl-k 2>&1)
+chk "snippet of a trusted-proxy instance names its public host in the entry while tailscale is up" \
+    "grep -qF '\"url\": \"https://review.example.org/\"' <<< \"\$out\" && ! grep -qF '\"url\": \"https://box.tail0000.ts.net:19061/\"' <<< \"\$out\""
+claim "https://review.example.org/" paper/main.tex
+out=$(LIMN_INSTANCE_URL=https://stale.example.ts.net/ LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-k 2>&1)
+chk "...run hands its server no tailnet URL" "grep -qx 'instance-url=(unset)' <<< \"\$out\""
+out=$("$PV" status cl-k 2>&1)
+chk "...and, claimed by its public URL, status shows the document claimed by this instance" \
+    "grep -qE 'main +claimed by this instance' <<< \"\$out\""
+
+# A command asks tailscale for this instance's URL only when a repository of its documents has a claims file.
+pr="$T/claims/plain"
+mkdir -p "$pr/.git"
+echo 'ref: refs/heads/main' > "$pr/.git/HEAD"
+cp "$sp/top.tex" "$pr/main.tex"
+printf '\\section{Notes}\n' > "$pr/notes.tex"
+"$PV" add cl-l --manuscript "$pr" --port 19162 --ts-port 19062 --no-start > /dev/null 2>&1
+: > "$STUB_LOG"
+SECONDS=0
+STUB_TS_HANG=1 "$PV" doc add cl-l --doc 'nn=Notes:notes.tex' > /dev/null 2> "$T/cl.err"
+rc=$?
+took=$SECONDS
+chk "doc add with no claims file does not wait on a tailscale that never answers" \
+    "[[ $rc -eq 0 && $took -lt 3 ]] && ! grep -q 'tailscale status' '$STUB_LOG' && grep -q '^DOCS=.*nn=Notes:notes.tex' '$T/src/cl-l.env'"
+
 claim "https://host.example.ts.net:18011/" paper/main.tex
 "${to[@]+"${to[@]}"}" "$PV" run cl-e > "$T/cl.out" 2> "$T/cl.err"
 rc=$?
-chk "the real server started by run refuses a document claimed elsewhere (exit 1, the message, no traceback)" \
-    "[[ $rc -eq 1 ]] && grep -q 'limn: refusing to start: a document is claimed by another Limn instance' '$T/cl.err' && ! grep -q Traceback '$T/cl.err'"
+chk "the real server started by run refuses a document claimed elsewhere (exit 78, the message, no traceback)" \
+    "[[ $rc -eq 78 ]] && grep -q 'limn: refusing to start: a document is claimed by another Limn instance' '$T/cl.err' && ! grep -q Traceback '$T/cl.err'"
 
 printf '{"format": "limn-claims/1", "instances": [' > "$cr/.limn/claims.json"
 "$PV" add cl-f --manuscript "$cr/paper" --port 19126 --ts-port 19026 --no-start > "$T/cl.out" 2> "$T/cl.err"
@@ -1027,7 +1083,7 @@ chk "status says the claims file cannot be used" "grep -qF 'claims       $cr/.li
 out=$("$PV" status v01 2>&1)
 chk "an instance outside any repository (or one without a claims file) shows no claims and works as before" \
     "grep -qF 'claims       none (' <<< \"\$out\""
-for c in cl-a cl-b cl-c cl-e cl-f cl-g cl-h cl-i; do "$PV" remove "$c" > /dev/null 2>&1; done
+for c in cl-a cl-b cl-c cl-e cl-f cl-g cl-h cl-i cl-j cl-k cl-l; do "$PV" remove "$c" > /dev/null 2>&1; done
 chk "the claims tests' instances are gone again" "[[ -z \$(ls '$T'/src/cl-*.env 2>/dev/null) ]]"
 
 echo "── 16. portability: Python >= 3.10, timeout without GNU coreutils ──"

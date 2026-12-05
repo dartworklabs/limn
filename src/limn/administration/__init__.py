@@ -7,7 +7,12 @@ if TYPE_CHECKING:
     from .document_claims_service import startup_claims as startup_claims
     from .members import cmd_member as cmd_member
     from .migrate import main as migrate_main
-    from .serve_documents import doc_start_line as doc_start_line, docs_of as docs_of, pick_documents as pick_documents
+    from .serve_documents import (
+        doc_start_line as doc_start_line,
+        docs_of as docs_of,
+        pick_documents as pick_documents,
+        served_files as served_files,
+    )
     from .targets import CliError as CliError
     from .tokens import cmd_token as cmd_token
 
@@ -19,6 +24,7 @@ __all__ = [
     "docs_of",
     "migrate_main",
     "pick_documents",
+    "served_files",
     "startup_claims",
 ]
 
@@ -30,6 +36,7 @@ _EXPORTS = {
     "docs_of": ("serve_documents", "docs_of"),
     "migrate_main": ("migrate", "main"),
     "pick_documents": ("serve_documents", "pick_documents"),
+    "served_files": ("serve_documents", "served_files"),
     "startup_claims": ("document_claims_service", "startup_claims"),
 }
 

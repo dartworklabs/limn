@@ -553,50 +553,53 @@ instance_url() {
 }
 
 # ── document claims (docs/adr/0058-document-claims.md) ──
-# claims_py <check|status|entry|hint> <arg...> — limn.administration.document_claims_service's command, run by the
-# installed limn's Python in isolated mode (-I: nothing from the current folder, which may be a manuscript, is imported).
+# claims_py <check|status|entry|hint|present> <arg...> — limn.administration.document_claims_application's main, run by
+# the installed limn's Python in isolated mode (-I: nothing from the current folder, which may be a manuscript, is
+# imported).
 claims_py() {
     "$PYTHON" -I -c 'import sys
 sys.path.insert(0, sys.argv[1])
-from limn.administration.document_claims_service import command
-sys.exit(command(sys.argv[2:]))' "$_PKG_ROOT" "$@"
+from limn.administration.document_claims_application import main
+sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$@"
 }
 
-# sibling_ports <name> — "<other>=<tailnet port>" for every other instance in this config folder with a tailnet port.
+# sibling_ports <name> — "<other>=<tailnet port>" for every other instance in this config folder published on the
+# tailnet (its AUTH lets limn publish it with tailscale serve: serve_allowed_for) with a tailnet port.
 sibling_ports() {
     local o
     for o in $(instances); do
         [[ "$o" != "$1" ]] || continue
-        (load "$o" && valid_port "${C_TS_PORT:-x}" && printf '%s=%s\n' "$o" "$C_TS_PORT") || true
+        (load "$o" && serve_allowed_for "$C_AUTH" && valid_port "${C_TS_PORT:-x}" && printf '%s=%s\n' "$o" "$C_TS_PORT") || true
     done
 }
 
-# claims_docs <name> <manuscript> <DOCS> <MAIN> — fills CLAIMS_ARGS with the manuscript, the name and each document
-# as <key>=<resolved file> (a document whose path does not check out is left out - limn run refuses it anyway). MAIN
-# empty and DOCS empty: the detected main. Each document's own repository, not the manuscript's, holds its claims.
-claims_docs() {
-    local n=$1 ms=$2 docs=$3 main=$4 spec kv specs=()
-    CLAIMS_ARGS=(--manuscript "$ms" --name "$n")
-    if [[ -n "$docs" ]]; then
-        IFS=';' read -ra specs <<< "$docs"
-        for spec in "${specs[@]}"; do
-            kv=$(doc_parse_kv "$spec" && doc_check_path "$ms" && printf '%s=%s' "$DOC_KEY" "$DOC_FILE") 2> /dev/null &&
-                CLAIMS_ARGS+=(--doc "$kv")
-        done
-    else
-        [[ -n "$main" ]] || main=$(detect_main "$ms" 2> /dev/null) || main=""
-        [[ -n "$main" && -f "$ms/$main" ]] && CLAIMS_ARGS+=(--doc "main=$(physical_file "$ms/$main")")
+# doc_server_args <manuscript> <DOCS> <MAIN> — appends the server's document arguments to SERVER_ARGS as limn run passes
+# them: --manuscript, then --doc for each of DOCS, or else --main MAIN (neither: the server detects the main .tex).
+doc_server_args() {
+    local d specs=()
+    SERVER_ARGS+=(--manuscript "$1")
+    if [[ -n "$2" ]]; then
+        IFS=';' read -ra specs <<< "$2"
+        for d in "${specs[@]}"; do SERVER_ARGS+=(--doc "$d"); done
+    elif [[ -n "$3" ]]; then
+        SERVER_ARGS+=(--main "$3")
     fi
-    return 0
 }
 
-# config_server_args — fills SERVER_ARGS with the server arguments limn run builds from the loaded config (C_*): the
+# config_server_args [DOCS] — fills SERVER_ARGS with the server arguments limn run builds from the loaded config (C_*):
+# the documents (doc_server_args; a DOCS given replaces the config's documents, as limn doc add will write it), the
 # access flags (access_args, PUBLIC_HOSTS among them; none when a key would make run refuse) and EXTRA_ARGS split on
-# whitespace, as run splits it. claims_py reads them with the server's own parser, so a --public-host or
-# --instance-url in EXTRA_ARGS names this instance for the instance manager as it does for the server.
+# whitespace, as run splits it. claims_py reads them with the server's own parser and picks the documents by the
+# server's own rules, so a --doc, --public-host or --instance-url in EXTRA_ARGS counts for the instance manager as it
+# does for the server.
 config_server_args() {
     local line extra=()
     SERVER_ARGS=()
+    if [[ $# -gt 0 ]]; then
+        doc_server_args "$C_MANUSCRIPT" "$1" ""
+    else
+        doc_server_args "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN"
+    fi
     while IFS= read -r line; do
         [[ -n "$line" ]] && SERVER_ARGS+=("$line")
     done < <( (access_args && printf '%s\n' "${ACCESS_ARGS[@]+"${ACCESS_ARGS[@]}"}") 2> /dev/null)
@@ -607,24 +610,42 @@ config_server_args() {
     return 0
 }
 
-# claims_args <name> <manuscript> <DOCS> <MAIN> <TS_PORT> [server arg...] — fills CLAIMS_ARGS with the arguments of
-# claims_py for an instance: its documents (claims_docs), its tailnet URL when this machine's tailnet name is known
-# (from tailscale, or else recorded: own_tailnet_host), the server arguments its config gives (config_server_args, or
-# what limn add will write) and the other instances here as <name>=<URL>.
+# claims_args <name> <TS_PORT> <AUTH> <claimed|always> [server arg...] — fills CLAIMS_ARGS with the arguments of
+# claims_py for an instance: its name and its server arguments (config_server_args, or what limn add will write), and
+# its addresses (claims_url) - with claimed only when a repository of the documents those arguments serve has a claims
+# file (claims_py present), so a command does not wait on tailscale for claims that are not there; with always (limn
+# snippet, which prints the claim to commit) in any case.
 claims_args() {
-    local n=$1 ms=$2 docs=$3 main=$4 ts=$5 host url o p a
-    shift 5
-    claims_docs "$n" "$ms" "$docs" "$main"
+    local n=$1 ts=$2 auth=$3 when=$4 a
+    shift 4
+    CLAIMS_ARGS=(--name "$n")
+    CLAIMS_URL_ASKED=0
     for a in "$@"; do CLAIMS_ARGS+=(--server-arg "$a"); done
+    if [[ "$when" == always ]] || claims_py present "${CLAIMS_ARGS[@]}"; then
+        claims_url "$n" "$ts" "$auth"
+    fi
+    return 0
+}
+
+# claims_url <name> <TS_PORT> <AUTH> — adds, once, this instance's tailnet URL and the other instances here
+# (<name>=<URL>, sibling_ports) to CLAIMS_ARGS, when this machine's tailnet name is known (from tailscale, or else
+# recorded: own_tailnet_host). The tailnet URL only for an instance published on the tailnet - its AUTH lets limn
+# publish it with tailscale serve (serve_allowed_for), as limn run's LIMN_INSTANCE_URL: an instance behind its own
+# proxy (AUTH=trusted-proxy) is reached at its public host, which claims_py reads from its server arguments.
+claims_url() {
+    local n=$1 ts=$2 auth=$3 host url o p
+    [[ "$CLAIMS_URL_ASKED" == 0 ]] || return 0
+    CLAIMS_URL_ASKED=1
     own_tailnet_host
     host=$OWN_HOST
-    url=$(instance_url "$host" "$ts")
-    [[ -z "$url" ]] || CLAIMS_ARGS+=(--url "$url")
-    if [[ -n "$host" ]]; then
-        while IFS='=' read -r o p; do
-            [[ -n "$o" ]] && CLAIMS_ARGS+=(--sibling "$o=$(instance_url "$host" "$p")")
-        done < <(sibling_ports "$n")
+    [[ -n "$host" ]] || return 0
+    if serve_allowed_for "$auth"; then
+        url=$(instance_url "$host" "$ts")
+        [[ -z "$url" ]] || CLAIMS_ARGS+=(--url "$url")
     fi
+    while IFS='=' read -r o p; do
+        [[ -n "$o" ]] && CLAIMS_ARGS+=(--sibling "$o=$(instance_url "$host" "$p")")
+    done < <(sibling_ports "$n")
     return 0
 }
 
