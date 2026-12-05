@@ -226,12 +226,13 @@ Limn(림, "또렷이 그리다")은 원고 PDF를 브라우저에 띄운다. 사
    ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
    ```
 
+   - **문서 하나에 인스턴스 하나.** 논문 저장소의 인스턴스를 다시 쓰거나 띄우기 전에 저장소 뿌리의 `.limn/claims.json`(형식 `limn-claims/1`: 인스턴스 `url` 마다 맡은 `documents` 를 저장소 기준 상대 경로로)을 읽는다. 내 문서를 맡은 항목이 있으면 그 주소를 쓴다. 선언된 문서에는 인스턴스를 새로 띄우지 않고, `--ignore-claims` 를 스스로 주지 않는다. 그 주소가 답하지 않으면 소유자에게 묻는다. `limn add`·`limn doc add`·`limn start`·`limn serve` 는 선언된 문서를 거절하고(`limn: refusing to ...: ... claimed by another Limn instance ...`) 쓸 주소를 댄다([api.md](../docs/handbook/api.md) §문서 담당 선언).
    - 같은 `--manuscript` 의 이전 인스턴스면 그대로 쓴다. 새로 띄우지 않는다.
    - `--port` 를 빼면 서버가 빈 포트를 골라 기동 로그에 찍는다.
    - 일회성 서버를 내릴 때 `pkill -f limn` 금지. `pid=$(lsof -ti tcp:<port>); [ -n "$pid" ] && kill $pid`.
 3. **실행한다.**
    - 일회성: `limn serve --manuscript <dir> [--main main.tex | --doc KEY=NAME:PATH ...] [--port N] [--state-dir DIR]`. `--doc`(반복)은 논문 저장소 하나의 문서 여럿을 한 주소에서 고르게 한다. `.tex` 는 LaTeX, `.pdf` 는 보기 전용, `.limnmap.json`(소문자)으로 끝나는 경로는 그림 문서다. 그 지도가 가리키는 PDF를 Limn 이 가져온다. `.md` 는 Markdown 문서다. 빌드 없이 뷰어가 원문을 그린다(`--main` 에는 주지 않는다). 확장자가 닫힌 목록 48개(`.txt`·`.py`·`.json`·`.yaml`·`.toml`·`.bib`·`.sh`·`.js` 등, 대소문자 무관. `.typ`·`.ipynb`·`.env`·`.pem`·`.key` 와 확장자 없는 파일은 받지 않는다)에 드는 일반 텍스트·소스 코드 파일은 텍스트 문서다. 빌드 없이 뷰어가 원문 줄을 그대로 보인다. 상시 인스턴스에는 같은 경로를 `limn doc add <이름> --doc '<키>=<이름>:<경로>'` 로 더한다. 직접 띄울 때는 **원고마다 `--state-dir` 과 포트를 따로 둔다** — 같은 값을 공유하면 핀이 섞인다. 다른 인자(`--git-pull`·`--label`·`--accent` 등)는 `limn serve --help` 와 [operations.md](../docs/handbook/operations.md).
-   - 상시, 원고마다 하나: `limn add <이름> --manuscript <dir> ...` 이 포트를 배정하고 설정을 쓰고 `limn@<이름>` 을 켜고 `tailscale serve` 까지 잡는다. 그다음 `limn list`, `limn status <이름>`, `limn url <이름>`. `limn snippet <이름>` 은 논문 저장소 AGENTS.md 에 붙일 조각을 찍는다 — 에이전트가 인스턴스를 찾는 입구다. 운영 안내: [instances.md](../docs/handbook/instances.md).
+   - 상시, 원고마다 하나: `limn add <이름> --manuscript <dir> ...` 이 포트를 배정하고 설정을 쓰고 `limn@<이름>` 을 켜고 `tailscale serve` 까지 잡는다. 그다음 `limn list`, `limn status <이름>`, `limn url <이름>`. `limn snippet <이름>` 은 논문 저장소 AGENTS.md 에 붙일 조각을 찍는다 — 에이전트가 인스턴스를 찾는 입구다. git 저장소 안이면 이 인스턴스의 담당 항목도 찍는다. 그것을 `.limn/claims.json` 에 커밋하면 다른 인스턴스가 그 문서를 띄우지 못한다. 운영 안내: [instances.md](../docs/handbook/instances.md).
 4. **노출한다 — Hard Rule.**
 
 | 항목 | 규칙 |
