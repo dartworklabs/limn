@@ -114,9 +114,9 @@ limn token create paper2 --save                            # 이 머신 에이�
 
 **문서 하나에 인스턴스 하나.** 원고 저장소는 뿌리의 `.limn/claims.json`(형식 `limn-claims/1`: 인스턴스 주소마다
 맡은 문서를 저장소 기준 상대 경로로)에 어느 인스턴스가 어느 문서를 띄우는지 적을 수 있다. 그러면 `limn add`·
-`limn doc add`·`limn start` 와 서버 자신이 다른 인스턴스가 맡은 문서를 거절하고, 그 인스턴스의 주소를 대며
-그쪽으로 안내한다. `--ignore-claims` 는 큰 경고를 남기고 계속한다. `limn snippet <이름>` 은 커밋할 이 인스턴스의
-항목을, `limn status <이름>` 은 문서마다의 담당을 보인다. 이 파일이 없는 저장소는 지금과 같다.
+`limn doc add`·`limn doc build`·`limn start` 와 서버 자신이 다른 인스턴스가 맡은 문서를 거절하고, 그 인스턴스의
+주소를 대며 그쪽으로 안내한다. `--ignore-claims` 는 큰 경고를 남기고 계속한다. `limn snippet <이름>` 은 커밋할
+이 인스턴스의 항목을, `limn status <이름>` 은 문서마다의 담당을 보인다. 이 파일이 없는 저장소는 지금과 같다.
 
 자세히: [docs/handbook/instances.md](docs/handbook/instances.md).
 

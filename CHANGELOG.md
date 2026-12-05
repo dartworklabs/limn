@@ -88,7 +88,10 @@ runs.
   `limn add`), so a managed instance needs no extra step; until the command succeeds the document is empty, like after
   a failed build. `limn doc add` takes the command in the same call - `--build <path>` after the figure document's
   `--doc` - and only then accepts a missing map; `limn doc build` on a registered document never looks at the map, and
-  `--clear` is refused while the map is still missing. Every other check stays.
+  `--clear` is refused while the map is still missing. Every other check stays. Document claims (ADR-0058) judge
+  such a figure document by its map's repository-relative path before the map exists, since the server and the
+  instance manager pick documents with its `--doc-build`; so `limn doc add … --build` and `limn doc build` (which now
+  takes `--ignore-claims` too) go through the claims checks as `limn doc add` does.
 - **`--no-build` follows the LaTeX startup rule for a figure document with a build command (#558, ADR-0059 D9).** As a
   LaTeX document is rebuilt at startup when its PDF lags the checked-out commit even with `--no-build`, such a figure
   document still runs its command at startup under `--no-build` when nothing is imported yet (no map on disk, or no

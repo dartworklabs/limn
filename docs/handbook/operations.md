@@ -201,7 +201,7 @@ Figma API 로는 코멘트를 해결 처리할 수 없다. 에이전트는 고�
 - 논문별 설정 키(`MANUSCRIPT`·`MAIN`·`DOCS`·`DOC_BUILDS`·`PORT`·`STATE_DIR`·`LABEL`·`ACCENT`·`UI_LANG`·`GIT_PULL`·`EXTRA_ARGS`, 파일 `~/.config/limn/<이름>.env`)
 - 접근 설정 키(`AUTH`·`AGENT_LOOPBACK`·`TAILNET_AGENT`·`BIND`·`PUBLIC_HOSTS`·`TRUSTED_PROXIES`·`PROXY_*_HEADER`·`MEMBERS_ONLY`·`LOCAL_USER`)
 - 서버 머신 에이전트의 토큰 파일(`~/.config/limn/<이름>.token`, `limn token create <이름> --save`)과 `limn run`이 넘기는 `LIMN_AGENT_TOKEN_FILE`
-- 문서 담당 선언을 견줄 이 인스턴스의 주소로 `limn run`이 넘기는 `LIMN_INSTANCE_URL`과, `limn add`·`doc add`·`start`의 앞선 거절
+- 문서 담당 선언을 견줄 이 인스턴스의 주소로 `limn run`이 넘기는 `LIMN_INSTANCE_URL`과, `limn add`·`doc add`·`doc build`·`start`의 앞선 거절
 - 설정 키와 서버 인자의 대응
 - 새 논문 추가·업데이트·제거 절차
 

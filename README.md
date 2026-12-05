@@ -118,10 +118,10 @@ Config lives in `~/.config/limn/<name>.env`, state in `~/.local/share/limn/<name
 
 **One instance per document.** A manuscript repository can say which instance serves each of its documents in
 `.limn/claims.json` at its root (format `limn-claims/1`: each instance URL with the documents it serves, as
-repository-relative paths). `limn add`, `limn doc add`, `limn start` and the server itself then refuse to serve a
-document another instance claims, name that instance's URL, and point you to it; `--ignore-claims` goes on anyway
-with a loud warning. `limn snippet <name>` prints this instance's entry to commit, and `limn status <name>` shows who
-claims each document. A repository without the file works as before.
+repository-relative paths). `limn add`, `limn doc add`, `limn doc build`, `limn start` and the server itself then
+refuse to serve a document another instance claims, name that instance's URL, and point you to it; `--ignore-claims`
+goes on anyway with a loud warning. `limn snippet <name>` prints this instance's entry to commit, and
+`limn status <name>` shows who claims each document. A repository without the file works as before.
 
 Details (Korean): [docs/handbook/instances.md](docs/handbook/instances.md).
 

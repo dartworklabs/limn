@@ -28,7 +28,7 @@ LaTeX 문서는 이미 원고 저장소의 코드를 서버 계정으로 돌린�
 | D5 | 명령은 그 문서의 추적 빌드 한 번이고 문서의 빌드 잠금 안에서 돈다. 한 문서의 빌드는 한 번에 하나다. Limn은 무엇이 바뀌었는지 비교하지 않는다. 짧게 끝내는 일은 명령이 한다 |
 | D6 | 가져오기 규칙은 그대로다. 명령이 끝나면 지도와 PDF가 서로 맞을 때만 가져오고, 쌍이 화면 빌드와 같으면 변경 없는 재빌드(`unchanged: true`)로 끝난다. 명령이 실패하거나 시간을 넘기거나 쌍이 맞지 않으면 이전 화면을 두고 실패와 로그 꼬리를 이력에 남긴다. 명령이 돌았다가 0이 아닌 코드로 끝나거나 시간을 넘기거나 도는 사이 HEAD가 옮겨지면(D4), 그때 디스크에 있는 쌍의 지문을 감시가 이미 본 것으로 적어 **거절**한다. 감시와 기동은 그 쌍을 가져오지 않으므로 같은 쌍으로 실패한 빌드 상태를 `ok` 로 덮지 않는다. 거절은 가져온 쪽이 없을 때도 이긴다. 새 클론에서 첫 실행이 쌍을 쓰고 실패하면 문서는 파일이 바뀔 때까지 빈 채로 둔다. 기동은 지금 명령이 정해져 있는지와 무관하게 끊긴 실행의 표시(D4)를 보고, 있으면 디스크의 쌍을 같은 방법으로 거절한다. 명령이 없으면(끊긴 뒤 `--clear` 로 지웠으면) 다시 돌 실행이 없으므로 표시도 지운다. 파일이 다시 바뀌면(다음 실행, 손으로 낸 출력) 여느 때처럼 가져온다. 감시가 본 지문은 늘 문서의 빌드 잠금 아래에서만 적는다(가져오기, 맞지 않는 쌍의 미룸, 실패한 실행의 거절). 감시는 파일이 바뀌었는지를 잠금 없이 보기만 하고, 바뀌었으면 잠금을 바로 잡을 수 있을 때만 그 아래에서 읽고 미룸을 적는다. 그래서 감시가 읽는 도중에 명령이 시작해 쓰고 실패하며 적은 거절을 감시의 옛 지문이 덮지 못한다. 거절이 풀리는 것은 성공한 실행이나 실패 뒤에 본 파일 변경뿐이다. 감시는 읽은 뒤 잠금을 놓았다가 가져오기 때 다시 잡으므로, 가져오기는 잠금을 쥔 뒤 그 쌍이 아직 디스크의 쌍이고 적힌 지문이 읽을 때 본 그대로인지 다시 보고(비교 후 교체), 아니면 아무것도 하지 않는다. 명령이 잠금을 쥔 동안 감시는 읽지도 가져오지도 않는다 |
 | D7 | 계약은 더하기만 한다. 빌드 단계 `figure_build`, 실패 종류 `figure_build`(그리고 `BuildFailed` 가 싣는 `figure_unready`), 명령이 있는 그림 문서에 대한 `POST /api/rebuild` 의 `200`/`202`. `pins.md`·핀 레코드·기존 필드는 바뀌지 않는다 |
-| D8 | 출력물을 커밋하지 않는 저장소의 **새 클론**에서 바로 쓸 수 있다. 빌드 명령이 있는 그림 문서는 지도가 아직 없어도(그 자리에 아무것도 없고 문서 폴더는 있어야 한다) 기동과 `limn run` 이 거절하지 않는다. 기동 빌드가 명령을 먼저 돌리고(`--no-build` 여도, 가져온 것이 없으므로 D9) 지도와 PDF가 맞으면 가져온다. 명령이 실패하면 가져온 것이 없는 빈 문서로 뜬다. 기동 줄 아래에 안내 한 줄을 찍는다. `limn doc add` 는 같은 호출에서 `--build <경로>` 로 바로 앞 `--doc` 의 명령을 받고, 그때만 없는 지도를 받는다. 이미 등록한 문서의 `limn doc build` 는 지도를 보지 않는다. 지도가 없는 문서의 명령을 지우는 `--clear` 는 거절한다. 다른 검사(실행 파일, 원고 트리, 그림 문서인 키)는 그대로다 |
+| D8 | 출력물을 커밋하지 않는 저장소의 **새 클론**에서 바로 쓸 수 있다. 빌드 명령이 있는 그림 문서는 지도가 아직 없어도(그 자리에 아무것도 없고 문서 폴더는 있어야 한다) 기동과 `limn run` 이 거절하지 않는다. 기동 빌드가 명령을 먼저 돌리고(`--no-build` 여도, 가져온 것이 없으므로 D9) 지도와 PDF가 맞으면 가져온다. 명령이 실패하면 가져온 것이 없는 빈 문서로 뜬다. 기동 줄 아래에 안내 한 줄을 찍는다. `limn doc add` 는 같은 호출에서 `--build <경로>` 로 바로 앞 `--doc` 의 명령을 받고, 그때만 없는 지도를 받는다. 이미 등록한 문서의 `limn doc build` 는 지도를 보지 않는다. 지도가 없는 문서의 명령을 지우는 `--clear` 는 거절한다. 다른 검사(실행 파일, 원고 트리, 그림 문서인 키)는 그대로다. 지도 없이 뜨는 그 문서도 문서 담당([ADR-0058](0058-document-claims.md))에서는 지도의 저장소 기준 경로로 가린다. 서버 기동과 인스턴스 관리자가 `--doc-build` 를 보고 문서를 고르기 때문이다. 그래서 `limn doc add … --build` 와 명령을 정하는 `limn doc build` 도 `limn doc add` 처럼 담당 검사를 거친다(`--ignore-claims` 도 같다). `--clear` 는 새로 띄울 문서가 없어 보지 않는다 |
 | D9 | `--no-build` 는 빌드 명령이 있는 그림 문서에서 LaTeX 문서의 기동 규칙(현재 커밋이 PDF 기준 커밋과 다르면 `--no-build` 여도 재빌드)을 따른다. `--no-build` 여도 기동은 (a) 가져온 것이 없을 때(디스크에 지도가 없거나, 지금 해상도의 쪽 이미지가 없다), (b) 마지막 빌드가 실패했을 때, (c) 명령이 밀렸을 때(D4. 아직 돈 적이 없을 때, 명령의 경로가 바뀌었을 때, 실행이 끊겼을 때도) 명령을 돌린다. (b)는 툴체인을 고친 소유자가 다시 띄우며 다시 시도를 기대하는 때라서 둔다. 재시작마다 한 번이지 라운드마다가 아니다. 그 밖에는 `--no-build` 가 명령을 건너뛰고 기동 가져오기 규칙을 쓴다. `--no-build` 가 아니면 기동은 늘 명령을 돌린다. 그래서 `limn add` 가 만든 관리 인스턴스(기본 `--no-build`)도 새 클론에서 손을 더 대지 않고 뜨고, 서버가 내려가 있던 사이 당긴 커밋도 기동이 렌더한다 |
 
 ## Trade-off
@@ -85,12 +85,13 @@ LaTeX 문서는 이미 원고 저장소의 코드를 서버 계정으로 돌린�
   - `src/limn/administration/serve_documents.py`(`--doc-build` 검사, 명령이 있는 문서의 없는 지도 `map_awaits_build`, 기동 안내 `doc_awaiting_map_line`), `src/limn/runtime/args.py`, `src/limn/server.py`
   - `src/limn/builds/figure.py`(`command_build`, `command_record`·`command_head`·`command_due`, `start_command_run`·`finish_command_run`·`reject_interrupted_run`, `superseded_run`, `reject_pair_on_disk`·`settled_rejected`, `files_changed`·`pending_import`, `still_pending`), `engine.py`(`run_logged` 의 `env`·`stdin`, `checked_out_head`, `commit_pages`·`keep_head` 의 `head`), `service.py`(`init_doc`, `command_due`, 잠금 아래에서 읽는 `watch_read`, 가져오기의 재확인), `run.py`(`command_due_at_startup`, `build_now`·`build_in_background` 의 `still_wanted`), `values.py`, `answer.py`
   - `src/limn/sync/run.py`(`start_due_commands`, `settle_command`, `round_pulled`, `SyncWatch.once` 의 `last_failed`)·`rules.py`(`needs_figure_build`)·`service.py`(`repo_pull`, `refresh_watched`, 닫기 상한)
-  - 인스턴스 관리자(`instances.sh`, `instance_documents.sh` 의 `limn doc add --build`, `instance_lifecycle.sh`)
+  - 인스턴스 관리자(`instances.sh` 의 `config_server_args`, `instance_documents.sh` 의 `limn doc add --build`·`limn doc build`, `instance_lifecycle.sh`)
+  - 문서 담당의 문서 선택(`document_claims_parse.py` 의 `DocumentFlags.builds`, `document_claims_service.py` 의 `DocumentArgs.builds`, `document_claims_application.py` 의 `served_documents`)
 - **갱신할 Handbook role/path**
   - purpose `docs/handbook/purpose.md`(하지 않는 것)
   - build-sync `docs/handbook/build-sync.md`(신뢰 가정, 빌드 결과, 진행 폴링, 자동 확인, 그림 문서)
   - operations `docs/handbook/operations.md`(실행 인자, 여러 문서)
-  - instances `docs/handbook/instances.md`(명령, 설정 키, 빌드 명령 절)
+  - instances `docs/handbook/instances.md`(명령, 설정 키, 빌드 명령 절, 문서 담당 선언 절)
   - api `docs/handbook/api.md`(빌드, 닫을 때 사유 남기기, 그림 문서)
   - domain `docs/handbook/domain.md`(능력 표)
 - **효력 형태:** 선택 설정. 명령이 없는 인스턴스는 바뀌지 않는다
