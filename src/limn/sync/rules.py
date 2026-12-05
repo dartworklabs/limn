@@ -182,14 +182,16 @@ def needs_rebuild(outcome: PullOutcome, head: str, built: str) -> bool:
             return False
 
 
-def needs_figure_build(outcome: PullOutcome) -> bool:
+def needs_figure_build(outcome: PullOutcome, due: bool) -> bool:
     """Whether a watch round runs a figure document's build command after its pull (docs/adr/0059-figure-document-builds.md
-    D4): only after a fast-forward that moved HEAD. Never after an up-to-date pull - a command that failed for this
-    commit is not run again every round - and never after a refusal."""
+    D4): when the command is due - it last started for another commit than the one checked out now, whatever came of
+    that run - after a fast-forward or an up-to-date pull alike, since a LaTeX rebuild's own pull may have moved HEAD
+    before the round. A command that failed for this commit is not due, so it is not run again every round. Never after
+    a refusal."""
     match outcome:
-        case Pulled():
-            return True
-        case UpToDate() | PullSkipped() | PullFailed():
+        case Pulled() | UpToDate():
+            return due
+        case PullSkipped() | PullFailed():
             return False
 
 

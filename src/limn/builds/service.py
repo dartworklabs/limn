@@ -110,12 +110,24 @@ class BuildRequests:
         except Exception:  # noqa: BLE001 — the import has landed; a failed refresh must not turn it into a failed build
             traceback.print_exc(file=sys.stderr)
 
-    def import_figure(self, doc: Doc, ready: FigureImport, wait: bool) -> FinishedBuild | BuildStarted | BuildBusy:
+    def import_figure(
+        self, doc: Doc, ready: FigureImport, wait: bool, recheck: bool = False
+    ) -> FinishedBuild | BuildStarted | BuildBusy:
         """Import a verified figure pair through the tracked build: now when wait, else on a daemon thread. BuildBusy
-        when doc is already building; nothing was settled then, so the watch tries again on its next tick."""
+        when doc is already building; nothing was settled then, so the watch tries again on its next tick. recheck (the
+        watch, which reads without the lock) asks figure.still_pending once the lock is held, and answers BuildBusy
+        without importing when the files moved since they were read or a build settled them meanwhile - an import, or a
+        build command that failed and rejected them (docs/adr/0059-figure-document-builds.md D6)."""
+        still = (lambda: figure.still_pending(doc, ready, self.figure_looks)) if recheck else None
         if wait:
-            return run.build_now(doc, lambda: self.tracked(doc, ready))
-        return run.build_in_background(doc, lambda: self.tracked(doc, ready), self.now(), self.describe)
+            return run.build_now(doc, lambda: self.tracked(doc, ready), still)
+        return run.build_in_background(doc, lambda: self.tracked(doc, ready), self.now(), self.describe, still)
+
+    def command_due(self, doc: Doc) -> bool:
+        """Whether doc is a figure document whose build command is due (figure.command_due against the commit checked
+        out now, engine.checked_out_head): what synchronization asks wherever it may see a new HEAD (docs/adr/
+        0059-figure-document-builds.md D4). False for every other document."""
+        return doc.runs_build_command and figure.command_due(doc, engine.checked_out_head(doc))
 
     def build_all(self, doc: Doc, force: bool = False) -> FinishedBuild | BuildBusy:
         """Build now, or return busy when this document's build lock is held. force builds cold, never skipping."""
@@ -166,7 +178,7 @@ class BuildRequests:
             build.migrate_pages(doc)
         build.seed_builds(doc, self.settings().state)
         if doc.runs_build_command and run.command_due_at_startup(
-            doc, no_build, self.settings().dpi, engine.checked_out_head
+            doc, no_build, self.settings().dpi, lambda: self.command_due(doc)
         ):
             return self.build_all(doc) if wait else self.build_async(doc)
         if doc.has_element_map:
@@ -253,7 +265,9 @@ class BuildRequests:
             return False
         if doc.has_element_map:
             ready = figure.pending_import(doc, self.figure_looks, self.settings().dpi, first=False)
-            started = ready is not None and not isinstance(self.import_figure(doc, ready, wait=False), BuildBusy)
+            started = ready is not None and not isinstance(
+                self.import_figure(doc, ready, wait=False, recheck=True), BuildBusy
+            )
         else:
             started = engine.refresh_pdf_doc(doc, self.build_async)
         return started and free()
@@ -263,13 +277,17 @@ class BuildRequests:
         (figure.pending_import) and otherwise builds nothing and records no failure; while it is building (its lock
         held) the tick looks at nothing - the running import settles its signature before it lets go of the lock, so
         the next free tick sees exactly what it left, and no file is read or hashed meanwhile. A view-only PDF
-        re-renders when its file changed (engine.refresh_pdf_doc). True when a build started; False for a document
-        whose files are not watched, or a figure document that is building."""
+        re-renders when its file changed (engine.refresh_pdf_doc). The import checks again under the lock that the pair
+        is still the one to import (import_figure's recheck): a build command may have started, written and failed
+        between the read and the import, and what a failed command left is never imported. True when a build started;
+        False for a document whose files are not watched, or a figure document that is building."""
         if not doc.watches_files:
             return False
         if doc.has_element_map:
             if doc.lock.locked():
                 return False
             ready = figure.pending_import(doc, self.figure_looks, self.settings().dpi, first=False)
-            return ready is not None and isinstance(self.import_figure(doc, ready, wait=False), BuildStarted)
+            return ready is not None and isinstance(
+                self.import_figure(doc, ready, wait=False, recheck=True), BuildStarted
+            )
         return engine.refresh_pdf_doc(doc, self.build_async)

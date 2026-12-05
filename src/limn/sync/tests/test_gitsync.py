@@ -439,9 +439,9 @@ class Watch(unittest.TestCase):
 
 
 class WatchFigureCommand(unittest.TestCase):
-    """A figure document with a build command (docs/adr/0059-figure-document-builds.md D4): a round rebuilds it after a
-    pull that moved HEAD, never after an up-to-date pull or a refusal, and holds its build lock during the pull like a
-    LaTeX document's; a figure document without a command is never pulled for."""
+    """A figure document with a build command (docs/adr/0059-figure-document-builds.md D4): a round that pulled or found
+    nothing new rebuilds it when its command is due (self.due), never after a refusal, and holds its build lock during
+    the pull like a LaTeX document's; a figure document without a command is never pulled for."""
 
     def setUp(self):
         """A LaTeX document, fig (a figure document with a command, published from an old commit) and plain (a figure
@@ -456,23 +456,45 @@ class WatchFigureCommand(unittest.TestCase):
         self.started = []
         self.last_failed = limn_build.last_build_failed
         self.built_head = lambda doc: limn_build.read_head(doc) or ""
+        self.due = {self.fig}  # the figure documents whose command is due
 
     def once(self, watch, outcome):
-        """One round with a pull that returns `outcome` (or runs it, when it is callable); builds are recorded."""
+        """One round with a pull that returns `outcome` (or runs it, when it is callable); builds are recorded, and a
+        figure document's command is due when it is in self.due."""
         run = outcome if callable(outcome) else lambda: outcome
         return watch.once(
-            self.docs, True, run, PullShare(), self.started.append, lambda: "T", FakeClock(5.0), self.built_head
+            self.docs,
+            True,
+            run,
+            PullShare(),
+            self.started.append,
+            lambda: "T",
+            FakeClock(5.0),
+            self.built_head,
+            command_due=lambda doc: doc in self.due,
         )
 
-    def test_a_pull_that_moved_head_runs_the_command(self):
+    def test_a_pull_that_moved_head_runs_the_due_command(self):
         """After Pulled the LaTeX document and fig are rebuilt; plain is not, and the round reports updating."""
         out = self.once(SyncWatch(), Pulled(A, B))
         self.assertEqual(self.started, [self.ms, self.fig])
         self.assertEqual(out["state"], "updating")
 
-    def test_an_up_to_date_pull_or_a_refusal_never_runs_the_command(self):
-        """UpToDate (even with fig published from another commit), PullSkipped and PullFailed start no build of fig."""
-        for outcome in (UpToDate(B), PullSkipped("dirty", A), PullFailed("fetch_failed", A)):
+    def test_an_up_to_date_pull_runs_a_command_that_is_still_due(self):
+        """UpToDate with fig's command due (a LaTeX rebuild's pull moved HEAD before the round, or a close came before
+        the round that fast-forwarded started it) starts fig's build; with the command not due - it already started for
+        this commit, even if it failed - nothing starts. (The LaTeX document, published from an older commit, is
+        rebuilt either way.)"""
+        out = self.once(SyncWatch(), UpToDate(B))
+        self.assertEqual((self.started, out["state"]), ([self.ms, self.fig], "updating"))
+        self.started.clear()
+        self.due.clear()
+        self.once(SyncWatch(), UpToDate(B))
+        self.assertEqual(self.started, [self.ms])
+
+    def test_a_refusal_never_runs_the_command(self):
+        """PullSkipped and PullFailed start no build of fig, due or not."""
+        for outcome in (PullSkipped("dirty", A), PullFailed("fetch_failed", A)):
             with self.subTest(outcome=type(outcome).__name__):
                 self.started.clear()
                 self.once(SyncWatch(), outcome)

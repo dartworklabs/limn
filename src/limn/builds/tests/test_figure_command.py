@@ -365,27 +365,42 @@ class WhenItRuns(CommandTree):
         self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
         self.assertEqual(self.runs(), "")
 
-    def test_no_build_runs_the_command_when_the_pages_lag_the_checkout(self):
-        """head.txt names another commit than the one checked out (a pull happened while the server was down): the
-        command runs, as a LaTeX document is rebuilt when its PDF lags the checkout."""
+    def test_no_build_runs_the_command_when_it_last_ran_for_another_commit(self):
+        """The command last started for another commit than the one checked out (a pull happened while the server was
+        down): it runs, as a LaTeX document is rebuilt when its PDF lags the checkout, and records the commit it ran
+        for."""
         self.first_build()
-        (self.doc.dir / "head.txt").write_text("abc1234", encoding="utf-8")
+        (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("abc1234", encoding="utf-8")
         self.command("echo run >> runs.txt\n" + COPY_STAGED)
         self.requests.init_doc(self.doc, no_build=True, wait=True)
-        self.assertEqual(self.runs(), "run\n")
-        self.assertEqual(build.read_head(self.doc), "-")
+        self.assertEqual((self.runs(), figure.command_head(self.doc)), ("run\n", "-"))
 
-    def test_no_build_runs_the_command_when_no_commit_is_recorded(self):
-        """The last build failed (it recorded no commit), or head.txt is missing: unknown, so the command runs."""
+    def test_no_build_runs_the_command_after_a_failed_build_or_with_no_recorded_run(self):
+        """A restart after a failed build runs the command again (a retry once per start, not every round); so does
+        one with no recorded run (an instance from before the record)."""
         self.first_build()
         self.command("exit 9\n")
         self.assertIsInstance(self.requests.build_all(self.doc), BuildFailed)
         self.command("echo run >> runs.txt\n" + COPY_STAGED)
         self.requests.init_doc(self.doc, no_build=True, wait=True)
         self.assertEqual(self.runs(), "run\n")
-        (self.doc.dir / "head.txt").unlink()
+        (self.doc.dir / figure.COMMAND_HEAD_FILE).unlink()
         self.requests.init_doc(self.doc, no_build=True, wait=True)
         self.assertEqual(self.runs(), "run\nrun\n")
+
+    def test_a_run_records_its_commit_whatever_comes_of_it_and_is_then_not_due(self):
+        """Before its first run the command is due; a run that fails still records the commit checked out ('-' here,
+        outside git), so the command is not due again until HEAD moves; another recorded commit makes it due. A
+        figure document without a command is never due."""
+        self.assertTrue(self.requests.command_due(self.doc))
+        self.command("exit 9\n")
+        self.assertIsInstance(self.requests.build_all(self.doc), BuildFailed)
+        self.assertEqual(figure.command_head(self.doc), "-")
+        self.assertFalse(self.requests.command_due(self.doc))
+        (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("abc1234", encoding="utf-8")
+        self.assertTrue(self.requests.command_due(self.doc))
+        self.doc.build_command = None
+        self.assertFalse(self.requests.command_due(self.doc))
 
     def test_the_watch_imports_new_files_without_running_the_command(self):
         """A tick that finds a new agreeing pair imports it as for any figure document; the command does not run."""
@@ -410,6 +425,69 @@ class WhenItRuns(CommandTree):
         self.place(MINI_PDF)
         self.assertIsInstance(self.requests.init_doc(plain, no_build=False, wait=True), BuildOk)
         self.assertFalse((self.figs / "runs.txt").exists())
+
+
+class FailedRunLeftovers(CommandTree):
+    """What a failed or timed-out command left on disk is rejected (ADR-0059 D6): the watch never imports it and never
+    turns the failed build state ok for it, not even a pair it read before or while the command ran; once a file
+    changes again (an export by hand) the watch imports as usual."""
+
+    THIRD_PDF = MINI_PDF.replace(b"Reviewer one", b"Reviewer six")
+
+    def assert_still_failed(self) -> None:
+        """The screen holds the first render and the build state is the failure."""
+        self.assertEqual(self.on_screen(), MINI_PDF)
+        self.assertEqual(build.state_snapshot(self.doc)["state"], "fail")
+
+    def test_a_pair_written_before_a_later_step_failed_is_never_imported_by_the_watch(self):
+        """The command writes a map and a PDF that agree and then exits 3: the watch does nothing while it runs (the
+        lock is held) nor in the ticks after; a later export by hand is imported."""
+        self.first_build()
+        self.stage(OTHER_PDF)
+        self.command(COPY_STAGED + "touch written\nsleep 0.3\nexit 3\n")
+        self.assertIsInstance(self.requests.build_async(self.doc), BuildStarted)
+        self.wait_for(self.figs / "written")
+        self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.assertTrue(self.doc.lock.acquire(timeout=10))
+        self.doc.lock.release()
+        for _ in range(2):
+            self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.assert_still_failed()
+        self.place(OTHER_PDF)
+        self.assertTrue(self.requests.refresh_watched(self.doc))
+        self.assertTrue(self.doc.lock.acquire(timeout=10))
+        self.doc.lock.release()
+        self.assertEqual((self.on_screen(), build.state_snapshot(self.doc)["state"]), (OTHER_PDF, "ok"))
+
+    def test_a_pair_left_by_a_command_that_ran_out_of_time_is_never_imported(self):
+        """The same for a command that wrote the pair and was killed at the timeout."""
+        self.first_build()
+        self.settings.timeout = HANG_TIMEOUT
+        self.stage(OTHER_PDF)
+        self.command(COPY_STAGED + "sleep 30\n")
+        failed = self.requests.build_all(self.doc)
+        self.assertIsInstance(failed, BuildFailed)
+        self.assertEqual(failed.kind, "timeout")
+        self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.assert_still_failed()
+
+    def test_a_pair_the_watch_read_before_a_failed_run_is_not_imported_after_it(self):
+        """The watch read a pair that agrees, then a command took the lock and failed - leaving that pair, or writing
+        another: the import the watch then starts imports nothing (BuildBusy) and the failure stands."""
+        for leaves in ("exit 3\n", COPY_STAGED + "exit 3\n"):
+            with self.subTest(leaves=leaves):
+                self.first_build()
+                self.place(OTHER_PDF)
+                ready = figure.pending_import(self.doc, self.requests.figure_looks, 72, first=False)
+                self.assertIsNotNone(ready)
+                assert ready is not None
+                self.stage(self.THIRD_PDF)
+                self.command(leaves)
+                self.assertIsInstance(self.requests.build_all(self.doc), BuildFailed)
+                self.assertIsInstance(self.requests.import_figure(self.doc, ready, wait=True, recheck=True), BuildBusy)
+                self.assert_still_failed()
+                self.assertFalse(self.requests.refresh_watched(self.doc))
+                self.assert_still_failed()
 
 
 class FreshClone(CommandTree):

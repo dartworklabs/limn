@@ -65,32 +65,36 @@ def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
     return not no_build or not build.cur_pdf(D).exists() or not build.page_list(build.cur_pages(D), dpi)
 
 
-def command_due_at_startup(D: BuildDoc, no_build: bool, dpi: int, head: Callable[[BuildDoc], str]) -> bool:
+def command_due_at_startup(D: BuildDoc, no_build: bool, dpi: int, due: Callable[[], bool]) -> bool:
     """Whether startup runs the build command of figure document D (docs/adr/0059-figure-document-builds.md D9):
     always without --no-build. With it, when nothing is imported yet (no map on disk, or no page images at dpi), when
-    the commit of the pages on screen is unknown (no head.txt, or the last build failed and so recorded none) or when
-    it is not the commit checked out now (head(D)) - as a LaTeX document is rebuilt at startup when its PDF lags the
-    checkout. Otherwise --no-build skips the command and the startup import rules apply. Reads the map's presence, the
-    page directory on screen, the restored build state and head.txt, and asks head only when it gets that far."""
+    the last build failed (a restart is when an owner who fixed a toolchain expects a retry), or when the command is
+    due (due(): it never ran, or last started for another commit than the one checked out now - the rule the rounds
+    use, limn.builds.figure.command_due) - as a LaTeX document is rebuilt at startup when its PDF lags the checkout.
+    Otherwise --no-build skips the command and the startup import rules apply. Reads the map's presence, the page
+    directory on screen and the restored build state, and asks due only when it gets that far."""
     if not no_build or not D.main.is_file() or not build.page_list(build.cur_pages(D), dpi):
         return True
-    recorded = build.read_head(D)
-    if recorded is None or build.last_build_failed(D):
-        return True
-    return recorded != head(D)
+    return build.last_build_failed(D) or due()
 
 
-def build_now(D: BuildDoc, run: Callable[[], FinishedBuild]) -> FinishedBuild | BuildBusy:
+def build_now(
+    D: BuildDoc, run: Callable[[], FinishedBuild], still_wanted: Callable[[], bool] | None = None
+) -> FinishedBuild | BuildBusy:
     """Run one build of D synchronously. If D is already building, returns BuildBusy without waiting.
 
     run is the tracked build (see run_tracked) bound to D by the caller. One lock per document - different
     documents build concurrently (each has its own build folder). A successful new publication marks a real
-    request change for human registration; busy, unchanged and failed outcomes do not."""
+    request change for human registration; busy, unchanged and failed outcomes do not. still_wanted, when given, is
+    asked once D's lock is held; False lets the lock go and answers BuildBusy without running anything - the build that
+    held the lock before already dealt with what this one was for (the watch's import, figure.still_pending)."""
     require_writer()
     lock = D.lock
     if not lock.acquire(blocking=False):
         return BuildBusy()
     try:
+        if still_wanted is not None and not still_wanted():
+            return BuildBusy()
         result = run()
         if isinstance(result, BuildOk | BuildOkWithErrors):
             changed()
@@ -100,10 +104,15 @@ def build_now(D: BuildDoc, run: Callable[[], FinishedBuild]) -> FinishedBuild | 
 
 
 def build_in_background(
-    D: BuildDoc, run: Callable[[], FinishedBuild], started_at: str, describe: Describe
+    D: BuildDoc,
+    run: Callable[[], FinishedBuild],
+    started_at: str,
+    describe: Describe,
+    still_wanted: Callable[[], bool] | None = None,
 ) -> BuildStarted | BuildBusy:
     """POST /api/rebuild?async=1: if D's lock is free, runs the same tracked build on a daemon thread and returns
-    BuildStarted at once; BuildBusy when D is already building.
+    BuildStarted at once; BuildBusy when D is already building. still_wanted is asked once the lock is held, as in
+    build_now: False lets the lock go and answers BuildBusy, before the state turns running.
 
     The state turns running before the thread starts, so the next poll already sees it. Failure to prepare that
     state releases the lock. If the thread cannot start or run itself dies, the build is finished as a failure
@@ -111,6 +120,14 @@ def build_in_background(
     at running."""
     require_writer()
     if not D.lock.acquire(blocking=False):
+        return BuildBusy()
+    try:
+        wanted = still_wanted is None or still_wanted()
+    except BaseException:
+        D.lock.release()
+        raise
+    if not wanted:
+        D.lock.release()
         return BuildBusy()
     try:
         _forget_unchanged(D)

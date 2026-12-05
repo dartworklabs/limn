@@ -175,13 +175,16 @@ class WatchRounds(unittest.TestCase):
         self.assertFalse(needs_rebuild(PullSkipped("dirty", A), A, ""))
         self.assertFalse(needs_rebuild(PullFailed("fetch_failed", A), A, ""))
 
-    def test_a_figure_build_command_runs_only_after_a_fast_forward(self):
-        """A figure document's build command runs after Pulled alone: an up-to-date pull never runs it again (a command
-        that failed for this commit is not retried every round), and a refusal never runs it."""
-        self.assertTrue(needs_figure_build(Pulled(A, B)))
-        self.assertFalse(needs_figure_build(UpToDate(B)))
-        self.assertFalse(needs_figure_build(PullSkipped("dirty", A)))
-        self.assertFalse(needs_figure_build(PullFailed("fetch_failed", A)))
+    def test_a_figure_build_command_runs_when_it_is_due_after_a_pull_that_went_through(self):
+        """A figure document's build command runs when it is due, after Pulled and UpToDate alike (a LaTeX rebuild's
+        pull may have moved HEAD before the round); a command that is not due - it already started for this commit,
+        even if it failed - never runs again; a refusal never runs it."""
+        for outcome in (Pulled(A, B), UpToDate(B)):
+            with self.subTest(outcome=type(outcome).__name__):
+                self.assertTrue(needs_figure_build(outcome, True))
+                self.assertFalse(needs_figure_build(outcome, False))
+        self.assertFalse(needs_figure_build(PullSkipped("dirty", A), True))
+        self.assertFalse(needs_figure_build(PullFailed("fetch_failed", A), True))
 
     def test_settled_waits_for_every_document(self):
         """A running build or a document behind without a failure keeps "updating" (None)."""

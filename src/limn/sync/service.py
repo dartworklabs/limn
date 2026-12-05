@@ -13,8 +13,8 @@ from limn.sync.rules import Json
 # The most a close waits for its document's files before it is written (refresh_watched): the pull, a round in flight
 # and the import together. Agents close with a plain curl and no --max-time, and an agent's shell may stop a command
 # after 120 s; past this the close is written and announced anyway, and the watch brings the figure in later. A
-# document with a build command adds the build timeout to it: the round runs the command, and the close waits for it
-# (docs/adr/0059-figure-document-builds.md D4).
+# document with a build command adds the build timeout to it: the close waits until its command is neither due nor
+# running (docs/adr/0059-figure-document-builds.md D4).
 REFRESH_BUDGET_S = 30.0
 
 
@@ -23,7 +23,8 @@ class SyncContext:
     """The current run facts used by pull and the remote main watch. refresh_now brings a watched document's pages up
     to date within the seconds it is given (the builds' refresh_now); refresh_budget and ticks (a monotonic clock) bound
     a close's refresh, and build_timeout (--build-timeout, seconds) is added to that bound for a document with a build
-    command."""
+    command. command_due says whether a figure document's build command is due (the builds' command_due: it last
+    started for another commit than the one checked out); by default none is."""
 
     manuscript: Path
     enabled: bool
@@ -40,6 +41,7 @@ class SyncContext:
     refresh_budget: float = REFRESH_BUDGET_S
     ticks: run.Clock = time.monotonic
     build_timeout: float = 0.0
+    command_due: Callable[[Doc], bool] = lambda doc: False
 
 
 @dataclass
@@ -49,11 +51,16 @@ class SyncService:
     context: Callable[[], SyncContext]
 
     def repo_pull(self) -> Json:
-        """A build's pull record, shared briefly across documents of one manuscript."""
+        """A build's pull record, shared briefly across documents of one manuscript. A LaTeX rebuild pulls this way, and
+        its fast-forward may bring a figure document's source too: every figure document whose build command that left
+        due gets its build started (run.start_due_commands; docs/adr/0059-figure-document-builds.md D4)."""
         c = self.context()
-        return run.repo_pull(
+        record = run.repo_pull(
             c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git), c.clock
         )
+        if record.get("state") in ("ok", "up_to_date"):
+            run.start_due_commands(c.docs, c.command_due, c.start_build)
+        return record
 
     def status(self) -> Json:
         """The current remote main watch status for GET /api/meta."""
@@ -72,6 +79,7 @@ class SyncService:
             c.stamp,
             c.clock,
             c.built_head,
+            command_due=c.command_due,
         )
 
     def refresh_watched(self, key: str) -> Json:
@@ -80,9 +88,11 @@ class SyncService:
         periodic check's rules (fast-forward only, main only, a clean tree; nothing at all without --git-pull), which
         waits for a round or a LaTeX build in flight instead of deferring at once and gives every git call only what is
         left of the budget; then the import or redraw that document's files call for, given the rest (refresh_now). A
-        figure document with a build command gets c.build_timeout more: a round that moved HEAD runs its command, and
-        refresh_now waits for that build to let go of the document's lock. A key this run does not serve is pulled for
-        and refreshed never. Returns the round's status - "deferred" when the budget ran out before it could pull."""
+        figure document with a build command gets c.build_timeout more: after a round that pulled or found nothing new,
+        the close waits until its command is neither due nor running, starting it when it is due and free (run.
+        settle_command) - a round in flight may have fast-forwarded and not yet started it, or a LaTeX rebuild's pull may
+        have moved HEAD before. A key this run does not serve is pulled for and refreshed never. Returns the round's
+        status - "deferred" when the budget ran out before it could pull."""
         c = self.context()
         doc = next((d for d in c.docs if d.key == key), None)
         budget = c.refresh_budget + (c.build_timeout if doc is not None and doc.runs_build_command else 0.0)
@@ -97,10 +107,13 @@ class SyncService:
             c.stamp,
             c.clock,
             c.built_head,
+            command_due=c.command_due,
             deadline=deadline,
             ticks=c.ticks,
         )
         if doc is not None:
+            if doc.runs_build_command and out.get("state") in ("updated", "updating", "current"):
+                run.settle_command(doc, c.command_due, c.start_build, deadline, c.ticks)
             c.refresh_now(doc, max(0.0, deadline - c.ticks()))
         return out
 

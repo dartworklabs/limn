@@ -71,10 +71,10 @@
 #
 # Figure build commands (DOC_BUILDS=, docs/adr/0059-figure-document-builds.md): DOC_BUILDS="<key>=<path>;..." gives a
 # figure document of DOCS one executable of the manuscript tree that the server runs (no shell, no arguments, in the
-# document folder, within --build-timeout) at startup, after a pull that moved HEAD and on a rebuild request; `limn run`
-# passes each entry as --doc-build. The repository never names it: only this config does. A figure document with a
-# build command may have no map yet (a fresh clone of a repository that commits no renders): the server's startup
-# build writes it.
+# document folder, within --build-timeout) at startup, once HEAD is a commit it has not run for and on a rebuild
+# request; `limn run` passes each entry as --doc-build. The repository never names it: only this config does. A
+# figure document with a build command may have no map yet (a fresh clone of a repository that commits no renders):
+# the server's startup build writes it.
 
 # Security rules (do not change): the server binds 127.0.0.1 unless BIND says otherwise, and a non-loopback
 # BIND is refused unless AUTH=trusted-proxy (or EXTRA_ARGS carries --i-know-this-is-insecure). Tailnet

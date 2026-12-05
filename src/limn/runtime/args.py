@@ -72,9 +72,9 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         metavar="KEY=PATH",
         help="The build command of figure document KEY (repeatable): an executable file inside the manuscript tree, "
         "PATH relative to --manuscript. Run without a shell or arguments in the document folder, within "
-        "--build-timeout, at startup (with --no-build only when nothing is imported yet or the pages lag HEAD), "
-        "after a pull that moved HEAD and on a rebuild request; "
-        "its map and PDF are then imported as always",
+        "--build-timeout, at startup (with --no-build only when nothing is imported yet, the last build failed or it "
+        "last ran for another commit), with --git-pull whenever HEAD is a commit it has not run for yet, and on a "
+        "rebuild request; its map and PDF are then imported as always",
     )
     ap.add_argument("--port", type=int, help="Picks a free port in 18300-18400 if omitted")
     ap.add_argument(

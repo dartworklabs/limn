@@ -49,6 +49,9 @@ from limn.sync.rules import (
 PULL_SHARE_S = 20  # seconds - if another document already pulled within this window, reuse its result
 SYNC_EVERY_S = 60  # interval for checking remote main. Checked even when no browser is open.
 DEFERRED_RETRY_S = 3.0  # a round deferred by a running build retries this soon (or at `every`, if sooner)
+# How many times a close starts a due build command before it only waits (settle_command): enough for a start lost to
+# a watch import that held the lock for a moment, and a bound should the command's recorded commit never be written.
+SETTLE_STARTS = 3
 
 Clock: TypeAlias = Callable[[], float]
 Stamp: TypeAlias = Callable[[], str]
@@ -76,13 +79,18 @@ class SyncDoc(Protocol):
     @property
     def rebuildable(self) -> bool:
         """It is pulled for and rebuilt (limn.runtime.documents.Doc.rebuildable): a document built from source, or a
-        figure document with a build command - rebuilt after a pull that moved HEAD (needs_figure_build)."""
+        figure document with a build command - rebuilt when its command is due (needs_figure_build)."""
         ...
 
     @property
     def lock(self) -> threading.Lock:
         """The document's build lock: held while it builds; the watch holds every one while it pulls."""
         ...
+
+
+def runs_command(D: SyncDoc) -> bool:
+    """Whether D is a figure document with a build command: pulled for and rebuilt, but not built from source."""
+    return D.rebuildable and not D.builds_from_source
 
 
 Doc = TypeVar("Doc", bound=SyncDoc)
@@ -181,6 +189,42 @@ def repo_pull(
         return pull_record(outcome)
 
 
+def start_due_commands(docs: Iterable[Doc], due: Callable[[Doc], bool], start_build: Callable[[Doc], object]) -> None:
+    """Start the build of every figure document among docs whose build command is due (due; docs/adr/
+    0059-figure-document-builds.md D4) - after a LaTeX rebuild's pull, which may have fast-forwarded a figure's source
+    without any watch round seeing HEAD move. A document already building turns the start away (BuildBusy); its command
+    stays due and the next round, rebuild or close starts it."""
+    for D in docs:
+        if runs_command(D) and due(D):
+            start_build(D)
+
+
+def settle_command(
+    D: Doc,
+    due: Callable[[Doc], bool],
+    start_build: Callable[[Doc], object],
+    deadline: float,
+    ticks: Clock,
+    starts: int = SETTLE_STARTS,
+) -> bool:
+    """Wait until figure document D's build command is neither running nor due, or until deadline (a ticks() reading):
+    while D's build lock is held, wait for it; once it is free and the command is due, start the build (start_build)
+    and wait again, at most `starts` times. A close calls this after its round (SyncService.refresh_watched), so it
+    waits for the command even when the round in flight fast-forwarded and has not started it yet, or a LaTeX rebuild's
+    pull moved HEAD earlier. True when D ended free and not due in time; False when the deadline came first (a build
+    goes on by itself) or the starts ran out."""
+    for attempt in range(starts + 1):
+        if not D.lock.acquire(timeout=max(0.0, deadline - ticks())):
+            return False
+        D.lock.release()
+        if not due(D):
+            return True
+        if attempt == starts:
+            break
+        start_build(D)
+    return False
+
+
 # ---------------------------------------------------------------- the remote-main watch
 
 
@@ -238,10 +282,13 @@ class SyncWatch:
         built_head: Callable[[Doc], str],
         deadline: float | None = None,
         ticks: Clock = time.monotonic,
+        *,
+        command_due: Callable[[Doc], bool] = lambda D: False,
     ) -> Json:
         """One round: pull remote main and start the build of each rebuildable document the pull calls for - a document
-        built from source the pull left behind (needs_rebuild), a figure document with a build command after a pull
-        that moved HEAD (needs_figure_build). Also run on a --no-build startup.
+        built from source the pull left behind (needs_rebuild), a figure document with a build command whose command is
+        due (needs_figure_build with command_due: it last started for another commit than the one checked out after the
+        pull; by default none is), whether this pull moved HEAD or found nothing new. Also run on a --no-build startup.
 
         A round is deferred ("deferred", building) when any rebuildable document is building. Otherwise the build lock
         of every such document is held during the pull, so a fast-forward never lands while a build is mid-copy or a
@@ -290,7 +337,9 @@ class SyncWatch:
             head = out.get("head_after") or ""
             for D in source_docs:
                 due = (
-                    needs_rebuild(outcome, head, built_head(D)) if D.builds_from_source else needs_figure_build(outcome)
+                    needs_rebuild(outcome, head, built_head(D))
+                    if D.builds_from_source
+                    else needs_figure_build(outcome, command_due(D))
                 )
                 if due:
                     start_build(D)

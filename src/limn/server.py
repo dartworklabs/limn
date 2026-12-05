@@ -314,6 +314,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             share=resources().pull_share,
             watch=resources().sync_watch,
             start_build=builds.commands.build_async,
+            command_due=builds.commands.command_due,
             last_failed=builds.last_failed,
             built_head=builds.published_head,
             refresh_now=builds.commands.refresh_now,

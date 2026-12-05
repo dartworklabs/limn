@@ -425,17 +425,18 @@ class Doc:
     @property
     def runs_build_command(self) -> bool:
         """A figure document whose instance owner set a build command (--doc-build, docs/adr/0059-figure-document-builds.md):
-        startup (with --no-build only when needed, limn.builds.run.command_due_at_startup), a pull that moved HEAD and
-        POST /api/rebuild run that executable in the document folder before the import. A capability of the
+        startup (with --no-build only when needed, limn.builds.run.command_due_at_startup), --git-pull once HEAD is a
+        commit the command has not run for (limn.builds.figure.command_due) and POST /api/rebuild run that executable in
+        the document folder before the import. A capability of the
         configuration, not of the kind: a figure document without a command imports what its repository wrote, as it
         always did."""
         return self.has_element_map and self.build_command is not None
 
     @property
     def rebuildable(self) -> bool:
-        """POST /api/rebuild builds it and a pull that moved HEAD rebuilds it: a document built from source
-        (builds_from_source) or a figure document with a build command (runs_build_command). Any other document is
-        refused a rebuild (view_only_no_rebuild): its pages follow its files."""
+        """POST /api/rebuild builds it and --git-pull rebuilds it when the checkout moves past it: a document built
+        from source (builds_from_source) or a figure document with a build command (runs_build_command). Any other
+        document is refused a rebuild (view_only_no_rebuild): its pages follow its files."""
         return self.builds_from_source or self.runs_build_command
 
     @property
