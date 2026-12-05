@@ -643,6 +643,49 @@ chk "doc build refuses an instance without DOCS" "! '$PV' doc build single-fb fi
 printf 'DOC_BUILDS=fig=figs/build.sh\n' >> "$T/src/single-fb.env"
 chk "run refuses DOC_BUILDS without DOCS" \
     "! LIMN_PRINT_ARGV=1 '$PV' run single-fb > /dev/null 2> '$T/single-fb.err' && grep -q 'DOC_BUILDS needs DOCS' '$T/single-fb.err'"
+# A fresh clone of a repository that commits no renders (ADR-0059 D8): fresh/out/ - the map - does not exist yet.
+mkdir -p "$ms/fresh"
+printf '#!/bin/sh\n' > "$ms/fresh/render.sh"
+printf '#!/bin/sh\n' > "$ms/fresh/render2.sh"
+chmod 755 "$ms/fresh/render.sh" "$ms/fresh/render2.sh"
+docs_before=$(grep '^DOCS=' "$env_fb")
+bout=$("$PV" doc add docs-fb --doc 'nf=새 그림:fresh::out/figures.limnmap.json' 2>&1)
+brc=$?
+chk "doc add without --build still refuses a missing figure map" \
+    "[[ $brc -ne 0 ]] && grep -q 'file does not exist' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb'"
+bout=$("$PV" doc add docs-fb --build fresh/render.sh --doc 'nf=새 그림:fresh::out/figures.limnmap.json' 2>&1)
+brc=$?
+chk "doc add refuses --build before any --doc" \
+    "[[ $brc -ne 0 ]] && grep -q 'follows the --doc' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb'"
+bout=$("$PV" doc add docs-fb --doc 'nf=새 그림:fresh::out/figures.limnmap.json' --build fresh/missing.sh 2>&1)
+brc=$?
+chk "doc add refuses a --build that is not an executable of the tree, writing nothing" \
+    "[[ $brc -ne 0 ]] && grep -q 'not an executable regular file' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb' && ! grep -q '^DOC_BUILDS=' '$env_fb'"
+bout=$("$PV" doc add docs-fb --doc 'nf=새 그림:fresh/out/figures.limnmap.json' --build fresh/render.sh 2>&1)
+brc=$?
+chk "doc add refuses a missing map whose folder is missing too (plain form)" \
+    "[[ $brc -ne 0 ]] && grep -q 'neither does its folder' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb'"
+bout=$("$PV" doc add docs-fb --doc 'nt=새 본문:fresh/gone.tex' --build fresh/render.sh 2>&1)
+brc=$?
+chk "a --build does not excuse a missing file that is not a figure map" \
+    "[[ $brc -ne 0 ]] && grep -q 'file does not exist' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb'"
+bout=$("$PV" doc add docs-fb --doc 'nf=새 그림:fresh::out/figures.limnmap.json' --build fresh/render.sh 2>&1)
+brc=$?
+chk "doc add with --build accepts a figure document whose map does not exist yet, writing both entries" \
+    "[[ $brc -eq 0 ]] && grep -q 'nf=새 그림:fresh::out/figures.limnmap.json' '$env_fb' && grep -qx 'DOC_BUILDS=nf=fresh/render.sh' '$env_fb' && grep -q 'build command of nf: fresh/render.sh' <<< \"\$bout\""
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-fb 2> "$T/docs-fb-fresh.err")
+rc=$?
+chk "run starts a fresh clone: the mapless figure document and its --doc-build are passed" \
+    "[[ $rc -eq 0 ]] && grep -A1 -x -- '--doc-build' <<< \"\$argv\" | has -x 'nf=fresh/render.sh' && grep -A1 -x -- '--doc' <<< \"\$argv\" | has -x 'nf=새 그림:fresh::out/figures.limnmap.json'"
+"$PV" doc build docs-fb nf fresh/render2.sh > /dev/null 2>&1
+chk "doc build replaces the command of a document whose map does not exist yet" "grep -qx 'DOC_BUILDS=nf=fresh/render2.sh' '$env_fb'"
+bout=$("$PV" doc build docs-fb nf --clear 2>&1)
+brc=$?
+chk "doc build --clear refuses to leave a mapless figure document without its command" \
+    "[[ $brc -ne 0 ]] && grep -q 'file does not exist' <<< \"\$bout\" && grep -qx 'DOC_BUILDS=nf=fresh/render2.sh' '$env_fb'"
+"$PV" doc remove docs-fb nf > /dev/null 2>&1
+chk "doc remove drops the mapless document and its command" "! grep -q 'nf=' '$env_fb'"
+rm -rf "${ms:?}/fresh"
 for n in docs-fb single-fb; do "$PV" remove "$n" > /dev/null 2>&1; done
 rm -rf "${ms:?}/figs/tools" "${ms:?}/figs/build.sh" "${ms:?}/figs/plain.sh" "${ms:?}/.tools" "${ms:?}/limn-state" "${ms:?}/../outside.sh"
 

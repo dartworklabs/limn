@@ -93,6 +93,19 @@ physical_file() {
     return 1
 }
 
+# awaiting_path <path> — the path of a file that does not exist yet, as Python's Path.resolve() gives it: its deepest
+# existing folder by `pwd -P`, then the rest of the path as given. Printed; fails when that folder cannot be entered.
+awaiting_path() {
+    local dir=$1 rest=""
+    while [[ ! -d "$dir" ]]; do
+        rest="/$(basename "$dir")$rest"
+        dir=$(dirname "$dir")
+    done
+    dir=$(cd "$dir" && pwd -P) || return 1
+    [[ "$dir" != / ]] || dir=""
+    printf '%s%s' "$dir" "$rest"
+}
+
 # dot_part <absolute manuscript path> <absolute path> — the first part of path below the manuscript whose name starts
 # with '.', as serve_documents.dot_part (the manuscript tree's rule) reads it: printed, or a failure when path has none
 # or is not below the manuscript. Nothing under such a part is the manuscript, so no document may be one.
@@ -128,9 +141,11 @@ main_check_dot() {
 # it's normalized with `cd .. && pwd -P` before comparing — the same `pwd -P` convention cmd_add uses
 # to normalize the manuscript argument itself; the main file's own links are followed too (physical_file), as the server
 # resolves it. Neither the build root nor the main file may have a dot-named part below the manuscript (dot_part), as
-# serve_documents.parse_doc_arg refuses (DocDotNamed).
+# serve_documents.parse_doc_arg refuses (DocDotNamed). The file must exist, except a figure map whose key is in
+# DOC_BUILD_KEYS (the keys with a build command, space-separated): with nothing there yet and its document folder
+# existing it is accepted, as the server accepts it (serve_documents.map_awaits_build) - the build command writes it.
 doc_check_path() {
-    local ms=$1 path=$DOC_PATH key=$DOC_KEY root="" root_c="" main="" main_c="" part=""
+    local ms=$1 path=$DOC_PATH key=$DOC_KEY root="" root_c="" main="" main_c="" part="" folder=""
     if [[ "$path" == *::* ]]; then
         local root_s=${path%%::*} main_s=${path#*::}
         [[ "$main_s" != *::* ]] || die "--doc $key: extended notation takes exactly one <build root>::<main.tex>: $path"
@@ -159,8 +174,15 @@ doc_check_path() {
             esac
         fi
     fi
-    [[ -f "$main" ]] || die "--doc $key: file does not exist: $main"
-    main_c=$(physical_file "$main") || die "--doc $key: could not resolve the path: $main"
+    if [[ -f "$main" ]]; then
+        main_c=$(physical_file "$main") || die "--doc $key: could not resolve the path: $main"
+    elif [[ "$main" == *.limnmap.json && " ${DOC_BUILD_KEYS:-} " == *" $key "* && ! -e "$main" && ! -L "$main" ]]; then
+        folder=${root_c:-$(dirname "$main")}
+        [[ -d "$folder" ]] || die "--doc $key: the figure map does not exist yet and neither does its folder ($folder) — the build command runs in the document folder, so name an existing one with <folder>::<map>: $main"
+        main_c=$(awaiting_path "$main") || die "--doc $key: could not resolve the path: $main"
+    else
+        die "--doc $key: file does not exist: $main"
+    fi
     case "$main_c" in
         "$ms"/*) ;;
         *) die "--doc $key: path is outside --manuscript($ms): $main_c" ;;
@@ -412,6 +434,19 @@ doc_build_of() {
     return 1
 }
 
+# doc_build_keys <DOC_BUILDS string> — the keys that have a build command, space-separated (DOC_BUILD_KEYS'
+# form, which doc_check_path reads). Printed.
+doc_build_keys() {
+    local entries=() keys=() e
+    IFS=';' read -ra entries <<< "$1"
+    for e in "${entries[@]}"; do keys+=("${e%%=*}"); done
+    printf '%s' "${keys[*]-}"
+}
+
+# await_maps_of <DOC_BUILDS string> — lets doc_check_path accept a missing figure map of each key with a build command
+# in it (DOC_BUILD_KEYS), for the checks that follow in this command.
+await_maps_of() { DOC_BUILD_KEYS=$(doc_build_keys "$1"); }
+
 # write_conf_docs <name> <DOCS string> — leaves the loaded C_* (filled in by load) as-is and rewrites
 # the config file (C_FILE — usually the symlink in home, followed to the source) with DOCS in MAIN's place. DOC_BUILDS
 # is written from C_DOC_BUILDS, which a caller that changes it sets first.
@@ -504,10 +539,22 @@ cmd_doc_add() {
     local n=${1:-}
     need_name "$n"
     shift
-    local newdocs=() restart=0 ignore=0
+    local newdocs=() newbuilds=() restart=0 ignore=0 last="" built=" "
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --doc) newdocs+=("${2:-}"); shift 2 ;;
+            --doc)
+                newdocs+=("${2:-}")
+                doc_parse_kv "${2:-}"
+                last=$DOC_KEY
+                shift 2
+                ;;
+            --build)
+                [[ -n "$last" ]] || die "--build <path> follows the --doc of the figure document it belongs to"
+                [[ "$built" != *" $last "* ]] || die "--doc $last: one --build per document"
+                newbuilds+=("$last=${2:-}")
+                built="$built$last "
+                shift 2
+                ;;
             --restart) restart=1; shift ;;
             --ignore-claims) ignore=1; shift ;;
             *) die "unknown argument: $1" ;;
@@ -529,10 +576,19 @@ cmd_doc_add() {
         die "config has neither MAIN nor DOCS -- check it by hand: $C_FILE"
     fi
     specs+=("${newdocs[@]}")
+    # A document added with --build may have no figure map yet: its build command writes it (ADR-0059 D8).
+    local builds_str=$C_DOC_BUILDS e
+    for e in "${newbuilds[@]+"${newbuilds[@]}"}"; do builds_str=$(join_semi ${builds_str:+"$builds_str"} "$e"); done
+    await_maps_of "$builds_str"
     validate_doc_specs "$C_MANUSCRIPT" "${specs[@]}"
     local docs_str
     docs_str=$(join_semi "${specs[@]}")
     safe_value "$docs_str" || die "DOCS contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
+    for e in "${newbuilds[@]+"${newbuilds[@]}"}"; do
+        doc_build_check "$(cd "$C_MANUSCRIPT" && pwd -P)" "$docs_str" "$C_STATE_DIR" "${e%%=*}" "${e#*=}"
+        safe_value "${e#*=}" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
+    done
+    C_DOC_BUILDS=$builds_str
     # Every document the instance would serve after this, as its next start sees them (§Document claims).
     config_server_args "$docs_str"
     claims_args "$n" "$C_TS_PORT" "$C_AUTH" claimed "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
@@ -544,6 +600,7 @@ cmd_doc_add() {
     write_conf_docs "$n" "$docs_str"
     say "DOCS updated: $C_FILE"
     say "  added: $(join_semi "${newdocs[@]}")"
+    for e in "${newbuilds[@]+"${newbuilds[@]}"}"; do say "  build command of ${e%%=*}: ${e#*=}"; done
     doc_restart_or_hint "$n" "$restart"
 }
 
@@ -570,10 +627,11 @@ cmd_doc_remove() {
     done
     ((found == 1)) || die "key not found: $key ($(doc_keys "$C_DOCS"))"
     ((${#kept[@]} > 0)) || die "cannot remove the last document — to remove the whole instance, use limn remove $n"
+    C_DOC_BUILDS=$(doc_builds_without "$C_DOC_BUILDS" "$key")
+    await_maps_of "$C_DOC_BUILDS"
     validate_doc_specs "$C_MANUSCRIPT" "${kept[@]}"
     local docs_str
     docs_str=$(join_semi "${kept[@]}")
-    C_DOC_BUILDS=$(doc_builds_without "$C_DOC_BUILDS" "$key")
     write_conf_docs "$n" "$docs_str"
     say "removed from DOCS: $key"
     doc_restart_or_hint "$n" "$restart"
@@ -600,6 +658,11 @@ cmd_doc_build() {
     rest=$(doc_builds_without "$C_DOC_BUILDS" "$key")
     if [[ "$path" == --clear ]]; then
         doc_build_of "$C_DOC_BUILDS" "$key" > /dev/null || die "no build command is set for $key"
+        # Without its command a figure document needs its map again: refuse when it has none yet.
+        local specs=()
+        IFS=';' read -ra specs <<< "$C_DOCS"
+        await_maps_of "$rest"
+        validate_doc_specs "$C_MANUSCRIPT" "${specs[@]}"
         C_DOC_BUILDS=$rest
         write_conf_docs "$n" "$C_DOCS"
         say "build command removed: $key"

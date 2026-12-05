@@ -35,9 +35,11 @@
 #   limn url [<name>]                      tailnet address
 #   limn snippet <name>                    prints the blurb to paste into that paper repo's AGENTS.md (print only)
 #   limn doc list <name>                            document key/name/path table
-#   limn doc add <name> --doc '<key>=<name>:<path>' [--doc …] [--restart] [--ignore-claims]
+#   limn doc add <name> --doc '<key>=<name>:<path>' [--build <path>] [--doc …] [--restart] [--ignore-claims]
 #                                          adds a document to an existing instance. If it was a single
-#                                          document (MAIN), moves the body into the first entry main=body:<MAIN> and switches it to DOCS
+#                                          document (MAIN), moves the body into the first entry main=body:<MAIN> and switches it to DOCS.
+#                                          --build gives the figure document of the --doc before it its build command
+#                                          (DOC_BUILDS); such a document may have no map yet
 #   limn doc remove <name> <key> [--restart]   removes one document from DOCS (refuses to remove the last document)
 #   limn doc build <name> <key> <path> [--restart]   sets the build command of figure document <key> (DOC_BUILDS): an
 #                                          executable file of the manuscript tree, <path> relative to MANUSCRIPT
@@ -70,7 +72,9 @@
 # Figure build commands (DOC_BUILDS=, docs/adr/0059-figure-document-builds.md): DOC_BUILDS="<key>=<path>;..." gives a
 # figure document of DOCS one executable of the manuscript tree that the server runs (no shell, no arguments, in the
 # document folder, within --build-timeout) at startup, after a pull that moved HEAD and on a rebuild request; `limn run`
-# passes each entry as --doc-build. The repository never names it: only this config does.
+# passes each entry as --doc-build. The repository never names it: only this config does. A figure document with a
+# build command may have no map yet (a fresh clone of a repository that commits no renders): the server's startup
+# build writes it.
 
 # Security rules (do not change): the server binds 127.0.0.1 unless BIND says otherwise, and a non-loopback
 # BIND is refused unless AUTH=trusted-proxy (or EXTRA_ARGS carries --i-know-this-is-insecure). Tailnet

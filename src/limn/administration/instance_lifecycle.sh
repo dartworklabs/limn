@@ -20,6 +20,7 @@ cmd_run() {
     if [[ -n "$C_DOCS" ]]; then
         local doc_specs=() d builds=()
         IFS=';' read -ra doc_specs <<< "$C_DOCS"
+        await_maps_of "$C_DOC_BUILDS"  # their figure maps may not exist yet (ADR-0059 D8)
         validate_doc_specs "$C_MANUSCRIPT" "${doc_specs[@]}"
         for d in "${doc_specs[@]}"; do args+=(--doc "$d"); done
         validate_doc_builds "$(cd "$C_MANUSCRIPT" && pwd -P)" "$C_DOCS" "$C_STATE_DIR" "$C_DOC_BUILDS"
