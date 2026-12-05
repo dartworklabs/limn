@@ -497,6 +497,13 @@ def pick_documents(src: Path, specs: Sequence[str], main: str | None) -> RunDocu
     return refused if refused is not None else RunDocuments(None, main_file)
 
 
+def served_files(picked: RunDocuments) -> list[tuple[str, Path]]:
+    """The (key, main file) of each document the run serves: its --doc documents, else the single document keyed
+    DEFAULT_DOC_KEY - what the server judges against the repository's document claims, and what the instance manager
+    judges before a start (document_claims_application), so both see the same documents."""
+    return [(d["key"], d["main"]) for d in picked.docs] if picked.docs else [(DEFAULT_DOC_KEY, picked.main)]
+
+
 def main_dot_refusal(src: Path, main_file: Path) -> StartupRefused | None:
     """The refusal of a single document's main file (--main, or the detected one) that, symlinks resolved, has a
     dot-named part below the manuscript folder src (resolved), else None - the --doc rule (DocDotNamed) for --main, and

@@ -1,6 +1,7 @@
 """Checked manuscript reads reject path substitution without leaking file descriptors."""
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -311,3 +312,52 @@ def test_checked_snapshot_distinguishes_empty_epoch_file_from_read_failure(tmp_p
     source.unlink()
     with pytest.raises(ManuscriptReadError):
         checked.snapshot_checked()
+
+
+def test_read_file_bounded_reads_a_regular_file_by_absolute_path(tmp_path):
+    """read_file_bounded reads a file outside any manuscript tree as read_bounded reads one inside it: the bytes with
+    the stamp of the descriptor they came from, OverLimit past the limit without a byte read."""
+    from limn.platform.files import BoundedBytes, FileIdentity, FileSignature, OverLimit, read_file_bounded
+
+    base = tmp_path.resolve()
+    source = base / ".limn" / "claims.json"
+    source.parent.mkdir()
+    source.write_bytes(b"{}")
+    found = source.stat()
+    assert read_file_bounded(source, 2) == BoundedBytes(
+        b"{}", FileSignature.of(found), found.st_mtime, FileIdentity.of(source, found)
+    )
+    assert isinstance(read_file_bounded(source, 1), OverLimit)
+
+
+def test_read_file_bounded_tells_a_missing_file_from_a_refused_one(tmp_path):
+    """A missing file or folder on the way is FileAbsent; a link at the leaf or on the way, a folder, a FIFO is
+    ReadRefused - never followed, never blocking. Mutation: follow symlinks on the walk -> the linked folder reads."""
+    from limn.platform.files import FileAbsent, ReadRefused, read_file_bounded
+
+    base = tmp_path.resolve()
+    assert read_file_bounded(base / ".limn" / "claims.json", 64) == FileAbsent()
+    (base / ".limn").mkdir()
+    assert read_file_bounded(base / ".limn" / "claims.json", 64) == FileAbsent()
+    outside = base / "outside"
+    outside.mkdir()
+    (outside / "claims.json").write_bytes(b"{}")
+    (base / ".limn" / "claims.json").symlink_to(outside / "claims.json")
+    assert read_file_bounded(base / ".limn" / "claims.json", 64) == ReadRefused()
+    linked = base / "linked"
+    linked.symlink_to(outside)
+    assert read_file_bounded(linked / "claims.json", 64) == ReadRefused()
+    (base / "folder").mkdir()
+    assert read_file_bounded(base / "folder", 64) == ReadRefused()
+    os.mkfifo(base / "fifo")
+    assert read_file_bounded(base / "fifo", 64) == ReadRefused()
+
+
+def test_read_file_bounded_refuses_a_relative_path_or_a_bad_limit(tmp_path):
+    """A relative path or a limit that is not a non-negative integer is the caller's defect."""
+    from limn.platform.files import read_file_bounded
+
+    with pytest.raises(ValueError):
+        read_file_bounded(Path("claims.json"), 64)
+    with pytest.raises(ValueError):
+        read_file_bounded(tmp_path.resolve() / "claims.json", -1)

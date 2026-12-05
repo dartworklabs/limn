@@ -43,6 +43,10 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=@LIMN_BIN@ run %i
 Restart=on-failure
 RestartSec=3
+# Status 78: the server refused to start because another instance claims one of its documents
+# (.limn/claims.json, docs/adr/0058-document-claims.md). A restart would refuse again, so the unit
+# stops, failed, with the refusal in its journal: `limn remove %i`, or move the claim back.
+RestartPreventExitStatus=78
 NoNewPrivileges=true
 
 [Install]

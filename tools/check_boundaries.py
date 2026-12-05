@@ -34,6 +34,8 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "doc_start_line",
         "docs_of",
         "pick_documents",
+        "served_files",
+        "startup_claims",
         "BuildSubsystem",
         "BuildMapCache",
         "PageFolderCache",

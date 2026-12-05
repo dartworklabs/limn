@@ -87,9 +87,12 @@ def app_version() -> str:
 
 
 class StartupRefused(NamedTuple):
-    """Why the server does not start: the message main() prints to stderr before exiting with status 1."""
+    """Why the server does not start: the message main() prints to stderr, and the status it then exits with - 1, or
+    a status of its own where a service manager must not restart into the same refusal (a document claimed by another
+    instance: limn.administration.document_claims_service.CLAIMS_REFUSED_STATUS)."""
 
     message: str
+    status: int = 1
 
 
 # ---------------------------------------------------------------- access (docs/adr/0002-access-control.md)

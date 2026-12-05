@@ -3,8 +3,9 @@
 The parser is the CLI's contract (`limn serve --help`, the flags instances.sh passes, the error for a bad value), so it
 changes when an option is added or reworded - not when a startup rule changes (those are limn/runtime/startup.py's). What
 depends on the server - its one-line description, its version string and the default --float-envs - is passed in by
-the composition root (server.build_arg_parser). Building the parser reads one environment variable,
-LIMN_AGENT_TOKEN_FILE (the default of --agent-token-file), and nothing else.
+the composition root (server.build_arg_parser). Building the parser reads two environment variables,
+LIMN_AGENT_TOKEN_FILE (the default of --agent-token-file) and LIMN_INSTANCE_URL (the default of --instance-url), and
+nothing else.
 """
 
 import argparse
@@ -28,8 +29,8 @@ def positive_connections(raw: str) -> int:
 
 def serve_parser(description: str, version: str, default_envs: str) -> argparse.ArgumentParser:
     """The `limn serve` argument parser: description is the help's first line, version what --version prints,
-    default_envs the --float-envs default. Defaults that come from the environment (LIMN_AGENT_TOKEN_FILE) are read
-    here, i.e. when the parser is built at startup."""
+    default_envs the --float-envs default. Defaults that come from the environment (LIMN_AGENT_TOKEN_FILE,
+    LIMN_INSTANCE_URL) are read here, i.e. when the parser is built at startup."""
     ap = argparse.ArgumentParser(prog="limn serve", description=description)
     ap.add_argument("--version", action="version", version=version)
     ap.add_argument("--manuscript", required=True, help="LaTeX source root directory")
@@ -105,6 +106,21 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         choices=UI_LANGS,
         help="The viewer's default interface language for this instance (ko or en). A language a person picks in the "
         "viewer wins; without this option the browser's language decides",
+    )
+    claims = ap.add_argument_group("document claims (docs/adr/0058-document-claims.md)")
+    claims.add_argument(
+        "--instance-url",
+        default=os.environ.get("LIMN_INSTANCE_URL") or None,
+        metavar="URL",
+        help="The URL this instance is reached at, matched against the repository's .limn/claims.json together "
+        "with the --public-host names (default $LIMN_INSTANCE_URL, which limn run sets to the instance's tailnet "
+        "address). A server with neither cannot be the instance a claim names",
+    )
+    claims.add_argument(
+        "--ignore-claims",
+        action="store_true",
+        help="Start even when another instance claims a document in the repository's .limn/claims.json (a loud "
+        "warning names it). Without it such a start is refused",
     )
     acc = ap.add_argument_group("access control (docs/adr/0002-access-control.md)")
     acc.add_argument(

@@ -37,7 +37,7 @@ if __package__ in (None, ""):
     # Run as a file (python .../limn/server.py, how instances start): make the sibling modules importable as limn.*.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # Capability implementations assemble their own routes; this entrypoint only wires what the run supplies.
-from limn.administration import doc_start_line, docs_of, pick_documents
+from limn.administration import doc_start_line, docs_of, pick_documents, served_files, startup_claims
 from limn.builds import (
     BuildMapCache,
     BuildSubsystem,
@@ -142,7 +142,9 @@ class RunStart:
 
 def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart | StartupRefused:
     """The run settings of the arguments, with the access options the access step decided, in the order that decides
-    which refusal a bad command line gets: the manuscript, the documents (--doc) or the main file, the state folder
+    which refusal a bad command line gets: the manuscript, the documents (--doc) or the main file, the repository's
+    document claims (limn.administration.startup_claims: refused when another instance claims a document, a claims
+    file that cannot be used warned about on stderr; docs/adr/0058-document-claims.md), the state folder
     (refused when it holds a served document, warned about on stderr when it lies inside the manuscript, and created
     here, before the label and accent are checked), build settings, the port, access lists, the label and accent. The
     rules are limn.runtime.startup's; this applies their answers and makes the --doc documents once the paths are known.
@@ -151,9 +153,16 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     picked = pick_documents(src, a.doc, a.main)
     if isinstance(picked, StartupRefused):
         return picked
+    served = served_files(picked)
+    claims = startup_claims(src, served, a, access_opts.public_hosts, access_opts.auth == "tailscale")
+    for line in claims.warnings:
+        print(line, file=sys.stderr)
+    if claims.refusal is not None:
+        return StartupRefused(claims.refusal, claims.status)
+    for line in claims.notes:
+        print(line)
     state = startup.state_dir(a.state_dir, src, Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")))
-    served = [d["main"] for d in picked.docs] if picked.docs else [picked.main]
-    placed = startup.state_placement(state, src, served)
+    placed = startup.state_placement(state, src, [file for _key, file in served])
     if isinstance(placed, StartupRefused):
         return placed
     if isinstance(placed, startup.StateInManuscript):
@@ -511,10 +520,11 @@ def main() -> None:
     listening socket and stop the application's watch threads, even if
     socket closure fails. A serving error retains priority over cleanup errors; secondary cleanup errors are
     warned on stderr. Explicit fatal connection failures stay nonzero even if warning output fails.
-    The one place the process exits on a refused start: its message on stderr, status 1."""
+    The one place the process exits on a refused start: its message on stderr, its status (1, or its own)."""
     started = start(build_arg_parser().parse_args())
     if isinstance(started, StartupRefused):
-        sys.exit(started.message)
+        print(started.message, file=sys.stderr)
+        sys.exit(started.status)
     serving_error: BaseException | None = None
     try:
         started.server.serve_forever()

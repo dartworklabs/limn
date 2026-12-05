@@ -332,17 +332,24 @@ detect_docs_layout() {
 # write_conf_docs <name> <DOCS string> — leaves the loaded C_* (filled in by load) as-is and rewrites
 # the config file (C_FILE — usually the symlink in home, followed to the source) with DOCS in MAIN's place.
 write_conf_docs() {
-    local n=$1 docs_str=$2 f=$C_FILE
+    rewrite_conf "$1" doc "" "$2"
+}
+
+# rewrite_conf <name> <command> <MAIN> <DOCS> — rewrites the config file (C_FILE, followed to the source) from the
+# loaded C_* with the given MAIN and DOCS (MAIN is written only without DOCS); the header names the command.
+rewrite_conf() {
+    # shellcheck disable=SC2153 # C_FILE is filled in by load
+    local n=$1 by=$2 main=$3 docs_str=$4 f=$C_FILE
     {
         # The backticks are literal text in the config header, not a command substitution.
         # shellcheck disable=SC2016
-        printf '# limn@%s — updated by `limn doc` on %s. See README for the format and keys.\n' "$n" "$(date +%F)"
+        printf '# limn@%s — updated by `limn %s` on %s. See README for the format and keys.\n' "$n" "$by" "$(date +%F)"
         printf '# Not sourced by the shell — do not put shell syntax in values.\n'
         emit LABEL "$C_LABEL"
         emit ACCENT "$C_ACCENT"
         emit UI_LANG "$C_UI_LANG"
         emit MANUSCRIPT "$C_MANUSCRIPT"
-        emit DOCS "$docs_str"
+        if [[ -n "$docs_str" ]]; then emit DOCS "$docs_str"; else emit MAIN "$main"; fi
         emit PORT "$C_PORT"
         emit TS_PORT "$C_TS_PORT"
         emit STATE_DIR "$C_STATE_DIR"
@@ -410,11 +417,12 @@ cmd_doc_add() {
     local n=${1:-}
     need_name "$n"
     shift
-    local newdocs=() restart=0
+    local newdocs=() restart=0 ignore=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --doc) newdocs+=("${2:-}"); shift 2 ;;
             --restart) restart=1; shift ;;
+            --ignore-claims) ignore=1; shift ;;
             *) die "unknown argument: $1" ;;
         esac
     done
@@ -438,6 +446,14 @@ cmd_doc_add() {
     local docs_str
     docs_str=$(join_semi "${specs[@]}")
     safe_value "$docs_str" || die "DOCS contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
+    # Every document the instance would serve after this, as its next start sees them (§Document claims).
+    config_server_args "$docs_str"
+    claims_args "$n" "$C_TS_PORT" "$C_AUTH" claimed "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+    claims_check "$n" "add documents to '$n'" "$ignore" "$C_EXTRA_ARGS"
+    if [[ "$ignore" == 1 ]] && ! ignores_claims "$C_EXTRA_ARGS"; then
+        C_EXTRA_ARGS="${C_EXTRA_ARGS:+$C_EXTRA_ARGS }--ignore-claims"
+        say "EXTRA_ARGS now holds --ignore-claims — the server ignores document claims until it is removed"
+    fi
     write_conf_docs "$n" "$docs_str"
     say "DOCS updated: $C_FILE"
     say "  added: $(join_semi "${newdocs[@]}")"
