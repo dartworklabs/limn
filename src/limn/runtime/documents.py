@@ -425,8 +425,9 @@ class Doc:
     @property
     def runs_build_command(self) -> bool:
         """A figure document whose instance owner set a build command (--doc-build, docs/adr/0059-figure-document-builds.md):
-        startup (with --no-build only when needed, limn.builds.run.command_due_at_startup), --git-pull once HEAD is a
-        commit the command has not run for (limn.builds.figure.command_due) and POST /api/rebuild run that executable in
+        startup (with --no-build only when needed, limn.builds.run.command_due_at_startup), --git-pull once the command
+        is due - HEAD is a commit it has not run for, it is another command, or a run was cut short (limn.builds.figure.
+        command_due) - and POST /api/rebuild run that executable in
         the document folder before the import. A capability of the
         configuration, not of the kind: a figure document without a command imports what its repository wrote, as it
         always did."""

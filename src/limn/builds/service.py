@@ -145,9 +145,12 @@ class BuildRequests:
 
     def command_due(self, doc: Doc) -> bool:
         """Whether doc is a figure document whose build command is due (figure.command_due against the commit checked
-        out now, engine.checked_out_head): what synchronization asks wherever it may see a new HEAD (docs/adr/
-        0059-figure-document-builds.md D4). False for every other document."""
-        return doc.runs_build_command and figure.command_due(doc, engine.checked_out_head(doc))
+        out now, engine.checked_out_head, and the command configured now): what synchronization asks wherever it may
+        see a new HEAD, and startup (docs/adr/0059-figure-document-builds.md D4). False for every other document."""
+        command = doc.build_command
+        if not doc.runs_build_command or command is None:
+            return False
+        return figure.command_due(doc, engine.checked_out_head(doc), command)
 
     def build_all(self, doc: Doc, force: bool = False) -> FinishedBuild | BuildBusy:
         """Build now, or return busy when this document's build lock is held. force builds cold, never skipping."""
@@ -188,15 +191,22 @@ class BuildRequests:
 
     def init_doc(self, doc: Doc, no_build: bool, wait: bool) -> FinishedBuild | BuildStarted | BuildBusy | BuildSkipped:
         """Restore build history and start a needed build, synchronously only when requested. A document with an
-        element map and a build command runs that command (and imports what it leaves) when run.command_due_at_startup
-        says so - always without no_build, and with it when nothing is imported yet or the pages on screen do not stand
-        for the commit checked out; otherwise it is imported only when watch_read (startup rules) finds its
-        map and PDF changed or its page images missing, and the two agree - --no-build does not apply to that, as to a
-        view-only PDF."""
+        element map and a build command first has what a run cut short by the server stopping left rejected
+        (figure.reject_interrupted_run, under its build lock when that is free), then runs that command (and imports
+        what it leaves) when run.command_due_at_startup says so - always without no_build, and with it when nothing is
+        imported yet, the last build failed, or the command is due (command_due: a new commit, another command, or that
+        cut-short run); otherwise it is imported only when watch_read (startup rules) finds its map and PDF changed or
+        its page images missing, and the two agree - --no-build does not apply to that, as to a view-only PDF."""
         doc.dir.mkdir(parents=True, exist_ok=True)
         if doc.root:
             build.migrate_pages(doc)
         build.seed_builds(doc, self.settings().state)
+        # a lock held now is a build of doc already running, which rewrites the mark itself
+        if doc.runs_build_command and doc.lock.acquire(blocking=False):
+            try:
+                figure.reject_interrupted_run(doc, self.figure_looks)
+            finally:
+                doc.lock.release()
         if doc.runs_build_command and run.command_due_at_startup(
             doc, no_build, self.settings().dpi, lambda: self.command_due(doc)
         ):

@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import artifacts as build, figure
+from limn.builds import artifacts as build, engine, figure
 from limn.builds.answer import BUILD_FAILURES, build_failure_log
 from limn.builds.artifacts import BuildBusy, BuildFailed, BuildOk, BuildSkipped, BuildStarted, BuildUnchanged
 from limn.builds.service import BuildRequests
@@ -403,9 +403,10 @@ class WhenItRuns(CommandTree):
         self.assertFalse(self.requests.command_due(self.doc))
 
     def test_a_run_records_its_commit_only_once_it_is_over(self):
-        """While the command runs, the commit it runs for is not recorded yet: the command is still due (a restart
-        cutting the run short leaves it due, ADR-0059 D4) and the build lock turns a second start away. Once the run is
-        over - here it fails - the commit is recorded and the command is no longer due."""
+        """While the command runs, the commit it runs for is not recorded yet and a mark says a run is unfinished: the
+        command is still due (a restart cutting the run short leaves it due, ADR-0059 D4) and the build lock turns a
+        second start away. Once the run is over - here it fails - the commit and the command path are recorded, the
+        mark is gone and the command is no longer due."""
         self.first_build()
         (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("abc1234", encoding="utf-8")
         self.command("touch started\nwhile [ ! -e go ]; do sleep 0.02; done\nexit 9\n")
@@ -413,14 +414,53 @@ class WhenItRuns(CommandTree):
         self.addCleanup((self.figs / "go").touch)
         self.wait_for(self.figs / "started")
         self.assertEqual(figure.command_head(self.doc), "abc1234")
+        self.assertTrue(figure.command_run_unfinished(self.doc))
         self.assertTrue(self.requests.command_due(self.doc))
         self.assertIsInstance(self.requests.build_async(self.doc), BuildBusy)
         (self.figs / "go").touch()
         self.assertTrue(self.doc.lock.acquire(timeout=10))
         self.doc.lock.release()
         self.assertEqual(build.state_snapshot(self.doc)["state"], "fail")
-        self.assertEqual(figure.command_head(self.doc), "-")
+        self.assertEqual(figure.command_record(self.doc), ("-", "figs/build.sh"))
+        self.assertFalse(figure.command_run_unfinished(self.doc))
         self.assertFalse(self.requests.command_due(self.doc))
+
+    def test_a_new_command_path_is_due_and_a_record_without_a_path_is_due_once(self):
+        """The command last ran for the commit checked out: another configured path (limn doc build ... --restart) makes
+        it due, so a --no-build restart runs the new command; a record written before the path was kept is due once."""
+        self.first_build()
+        other = self.figs / "other.sh"
+        other.write_text("#!/bin/sh\necho other >> runs.txt\n" + COPY_STAGED, encoding="utf-8")
+        other.chmod(0o755)
+        self.assertFalse(self.requests.command_due(self.doc))
+        self.doc.build_command = Path("figs/other.sh")
+        self.assertTrue(self.requests.command_due(self.doc))
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildUnchanged)
+        self.assertEqual((self.runs(), figure.command_record(self.doc)), ("other\n", ("-", "figs/other.sh")))
+        self.assertFalse(self.requests.command_due(self.doc))
+        (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("-", encoding="utf-8")
+        self.assertTrue(self.requests.command_due(self.doc))
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildUnchanged)
+        self.assertEqual(self.runs(), "other\nother\n")
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
+
+    def test_pages_a_run_imports_stand_for_the_commit_it_started_from(self):
+        """A LaTeX rebuild's pull moves HEAD while the command runs (here the command moves the stand-in HEAD itself):
+        the pages the run imports - and the pages an unchanged rebuild keeps - are published as the commit the run
+        started from, the one recorded for it, and the command stays due for the commit checked out now."""
+        head, after = self.root / "HEAD", self.root / "after"
+        head.write_text("aaaaaaa", encoding="utf-8")
+        self.stage(MINI_PDF)
+        self.command("cp %s %s\n%s" % (after, head, COPY_STAGED))
+        with mock.patch.object(engine, "_published_head", side_effect=lambda D: head.read_text(encoding="utf-8")):
+            for moved_to, was, kind in (("bbbbbbb", "aaaaaaa", BuildOk), ("ccccccc", "bbbbbbb", BuildUnchanged)):
+                with self.subTest(was=was):
+                    after.write_text(moved_to, encoding="utf-8")
+                    res = self.requests.build_all(self.doc)
+                    self.assertIsInstance(res, kind)
+                    assert isinstance(res, BuildOk | BuildUnchanged)
+                    self.assertEqual((res.head, build.read_head(self.doc), figure.command_head(self.doc)), (was,) * 3)
+                    self.assertTrue(self.requests.command_due(self.doc))
 
     def test_the_watch_imports_new_files_without_running_the_command(self):
         """A tick that finds a new agreeing pair imports it as for any figure document; the command does not run."""
@@ -508,6 +548,42 @@ class FailedRunLeftovers(CommandTree):
                 self.assert_still_failed()
                 self.assertFalse(self.requests.refresh_watched(self.doc))
                 self.assert_still_failed()
+
+    def cut_short(self) -> BuildRequests:
+        """A rebuild at a commit that already had a successful run, cut short by the server stopping right after the
+        command wrote a pair that agrees (OTHER_PDF): the mark that it was running is left behind and the record still
+        names the commit and the command. Answers the build service of the restarted server."""
+        self.first_build()
+        self.assertFalse(self.requests.command_due(self.doc))
+        figure.start_command_run(self.doc, "-")
+        self.place(OTHER_PDF)
+        return BuildRequests(lambda: self.settings, lambda: {}, lambda: [self.doc], lambda: "T", build_failure_log)
+
+    def test_a_run_cut_short_runs_again_at_a_no_build_restart_and_its_pair_is_never_imported(self):
+        """The mark makes the command due, so a --no-build restart runs it again and imports what the rerun leaves -
+        never the pair the cut-short run wrote; the mark is then gone and the command no longer due."""
+        restarted = self.cut_short()
+        self.stage(self.THIRD_PDF)
+        self.command("echo run >> runs.txt\n" + COPY_STAGED)
+        self.assertTrue(restarted.command_due(self.doc))
+        self.assertIsInstance(restarted.init_doc(self.doc, no_build=True, wait=True), BuildOk)
+        self.assertEqual((self.figs / "runs.txt").read_text(encoding="utf-8"), "run\n")
+        self.assertEqual(self.on_screen(), self.THIRD_PDF)
+        self.assertFalse(figure.command_run_unfinished(self.doc))
+        self.assertFalse(restarted.command_due(self.doc))
+
+    def test_what_a_run_cut_short_left_is_rejected_at_startup_even_when_the_rerun_cannot_start(self):
+        """Startup rejects the cut-short run's pair like a failed run's before anything imports, so even when the rerun
+        never starts (the command is no longer executable) neither startup nor the watch imports that pair."""
+        restarted = self.cut_short()
+        self.script.chmod(0o644)
+        failed = restarted.init_doc(self.doc, no_build=True, wait=True)
+        self.assertIsInstance(failed, BuildFailed)
+        assert isinstance(failed, BuildFailed)
+        self.assertEqual(failed.kind, "figure_build")
+        for _ in range(2):
+            self.assertFalse(restarted.refresh_watched(self.doc))
+        self.assert_still_failed()
 
     def test_a_build_that_starts_after_the_watchs_lock_check_and_fails_keeps_its_rejection(self):
         """The interleaving review found: the watch passes its lock check, then a build starts and its command writes a

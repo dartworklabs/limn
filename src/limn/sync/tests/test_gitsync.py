@@ -472,7 +472,41 @@ class WatchFigureCommand(unittest.TestCase):
             FakeClock(5.0),
             self.built_head,
             command_due=lambda doc: doc in self.due,
+            last_failed=self.last_failed,
         )
+
+    def test_rounds_after_a_command_failed_for_the_commit_keep_reporting_the_failure(self):
+        """fig's command failed for the commit checked out (its pages still stand for an older one, its last build
+        failed) and is not due again: round after round that finds nothing new reports ("error", build_failed), as the
+        updating status settled, instead of "current"; GET /api/meta's status says the same. Once fig is built from
+        the commit, the next round is current."""
+        (self.ms.dir / "head.txt").write_text(B[:7], encoding="utf-8")
+        self.fig.bstate["state"] = "fail"
+        self.due.clear()
+        watch = SyncWatch()
+        for _ in range(2):
+            out = self.once(watch, UpToDate(B))
+            self.assertEqual((self.started, out["state"], out["reason"]), ([], "error", "build_failed"))
+            status = watch.status(self.docs, True, self.last_failed, self.built_head)
+            self.assertEqual((status["state"], status["reason"]), ("error", "build_failed"))
+        (self.fig.dir / "head.txt").write_text(B[:7], encoding="utf-8")
+        self.fig.bstate["state"] = "ok"
+        self.assertEqual(self.once(watch, UpToDate(B))["state"], "current")
+
+    def test_a_round_that_kept_a_build_failure_still_counts_as_pulled_for_a_close(self):
+        """A close settles its figure command after a round that fast-forwarded or found nothing new - including one
+        that kept reporting a build failure - and never after a refused or deferred round (gitsync.round_pulled)."""
+        for out, want in (
+            ({"state": "updated"}, True),
+            ({"state": "updating"}, True),
+            ({"state": "current", "reason": None}, True),
+            ({"state": "error", "reason": "build_failed"}, True),
+            ({"state": "error", "reason": "fetch_failed"}, False),
+            ({"state": "blocked", "reason": "dirty"}, False),
+            ({"state": "deferred", "reason": "building"}, False),
+        ):
+            with self.subTest(out=out):
+                self.assertIs(gitsync.round_pulled(out), want)
 
     def test_a_pull_that_moved_head_runs_the_due_command(self):
         """After Pulled the LaTeX document and fig are rebuilt; plain is not, and the round reports updating."""

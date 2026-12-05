@@ -274,12 +274,13 @@ def checked_out_head(D: BuildDoc) -> str:
     return _published_head(D)
 
 
-def keep_head(D: BuildDoc) -> str:
-    """Record that the pages on screen stand for the commit D's manuscript has checked out now (head.txt), and answer
-    that short commit ('-' outside git): what a build that kept its pages - an unchanged rebuild - publishes."""
-    head = _published_head(D)
-    atomic_write(D.dir / "head.txt", head)
-    return head
+def keep_head(D: BuildDoc, head: str | None = None) -> str:
+    """Record that the pages on screen stand for commit head (head.txt; None: the one D's manuscript has checked out
+    now), and answer that short commit ('-' outside git): what a build that kept its pages - an unchanged rebuild -
+    publishes. A figure build command gives the commit its run started from (limn.builds.figure._import_built)."""
+    short = _published_head(D) if head is None else head
+    atomic_write(D.dir / "head.txt", short)
+    return short
 
 
 def _file_digest(f: Path) -> bytes | None:
@@ -923,8 +924,11 @@ def render_pages(
         shutil.rmtree(part, ignore_errors=True)
 
 
-def commit_pages(D: BuildDoc, newdir: Path, on_swap: Callable[[], None] | None = None) -> str:
+def commit_pages(D: BuildDoc, newdir: Path, on_swap: Callable[[], None] | None = None, head: str | None = None) -> str:
     """Swaps the pointer to the new page directory in one shot (atomically), keeps only current+previous, and writes built_at/head. head is the short hash.
+
+    head.txt names head when it is given - a figure build command's pages stand for the commit its run started from
+    (limn.builds.figure._import_built), even when a pull moved HEAD meanwhile - else the commit checked out now.
 
     Any other page directory is deleted unless it is held and unexpired (limn.builds.holds): a held one is slimmed
     instead (artifacts.slim_pages - its page images go, its PDF, SyncTeX, recorder files and source record stay), so a
@@ -948,7 +952,7 @@ def commit_pages(D: BuildDoc, newdir: Path, on_swap: Callable[[], None] | None =
                 else:
                     shutil.rmtree(d, ignore_errors=True)
     atomic_write(D.dir / "built_at.txt", datetime.now().astimezone().isoformat(timespec="seconds"))
-    head_short = _published_head(D)
+    head_short = _published_head(D) if head is None else head
     atomic_write(D.dir / "head.txt", head_short)
     return head_short
 

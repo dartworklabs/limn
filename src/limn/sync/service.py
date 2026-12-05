@@ -80,6 +80,7 @@ class SyncService:
             c.clock,
             c.built_head,
             command_due=c.command_due,
+            last_failed=c.last_failed,
         )
 
     def refresh_watched(self, key: str) -> Json:
@@ -108,11 +109,12 @@ class SyncService:
             c.clock,
             c.built_head,
             command_due=c.command_due,
+            last_failed=c.last_failed,
             deadline=deadline,
             ticks=c.ticks,
         )
         if doc is not None:
-            if doc.runs_build_command and out.get("state") in ("updated", "updating", "current"):
+            if doc.runs_build_command and run.round_pulled(out):
                 run.settle_command(doc, c.command_due, c.start_build, deadline, c.ticks)
             c.refresh_now(doc, max(0.0, deadline - c.ticks()))
         return out
