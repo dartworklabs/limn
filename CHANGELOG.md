@@ -65,12 +65,15 @@ runs.
   variables, for at most `--build-timeout` seconds (then its whole process group is killed), in the served checkout
   and under the document's build lock: at startup (with `--no-build` only as described below), on
   `POST /api/rebuild?doc=<key>`, and with `--git-pull` whenever the command is due - the commit checked out is not the
-  one it last ran for (recorded in the state folder when that run ends, whatever came of it, so a run cut short by a
-  restart stays due and the next startup or round runs it again). Every place that may see a new
+  one it last ran for, or the configured command is another path (both recorded in the state folder when that run
+  ends, whatever came of it). A run cut short by a restart leaves a mark, so the next startup rejects what that run
+  wrote and runs the command again, and the pages a run imports name the commit it started from even when a pull
+  moved `HEAD` meanwhile. Every place that may see a new
   `HEAD` checks that: each round, even one that pulled nothing new; a LaTeX rebuild's own pull; and the round a figure
   pin's close with `ref` triggers - that close now waits until the command is neither due nor running, up to 30
   seconds plus `--build-timeout`. A command that failed for a commit is not due again until `HEAD` moves, so it is not
-  repeated every 60 seconds. Afterwards the map and the PDF are imported by the unchanged rules; a pair identical to
+  repeated every 60 seconds; the rounds after it keep the sync status at `error`/`build_failed` rather than
+  `current`. Afterwards the map and the PDF are imported by the unchanged rules; a pair identical to
   the build on screen ends as an unchanged rebuild. A failure keeps the previous pages and records the exit status and
   the command's last 40 lines in the build history, and what a run that failed or timed out left on disk is never
   imported by the watch until one of the two files changes again (the watch reads and records what it saw only under
@@ -89,7 +92,8 @@ runs.
   LaTeX document is rebuilt at startup when its PDF lags the checked-out commit even with `--no-build`, such a figure
   document still runs its command at startup under `--no-build` when nothing is imported yet (no map on disk, or no
   page images at the current resolution), when the last build failed (one retry per restart) or when the command is
-  due - for instance after a pull while the server was down. Otherwise `--no-build` skips the command and the startup
+  due - for instance after a pull while the server was down, after `limn doc build … --restart` changed the command,
+  or after a run the restart cut short. Otherwise `--no-build` skips the command and the startup
   import rules apply. Without `--no-build` startup always runs it.
 
 ## 0.4.70 — 2026-11-25
