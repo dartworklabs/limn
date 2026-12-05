@@ -550,7 +550,7 @@ LaTeX 문서의 줄 핀이 쪽 위에 그리는 상자는 **그 핀의 줄 범�
 | `has_element_map` | 요소 지도를 가진다. 감시가 지도와 그 PDF를 함께 가져오고 쪽 폴더마다 지도를 보관한다 | 아니요 | 아니요 | 예 | 아니요 | 아니요 |
 | `renders_in_browser` | 쪽 이미지가 아니라 뷰어가 원문을 그린다. PDF도 쪽 이미지도 없으므로 기동 때 빌드하지 않는다(`needs_build`). API에는 이 능력의 필드가 없다 | 아니요 | 아니요 | 아니요 | 예 | 예 |
 | `takes_suggestions` | 줄 핀에 제안 수정([ADR-0020](../adr/0020-suggested-edit-pins.md))을 둘 만한 문서다. 그 줄이 사람이 쓰는 글이다. 제안 관문(`check_suggestion`)이 이 능력을 묻는다. API에는 이 능력의 필드가 없다 | 예 | 아니요 | 아니요 | 예 | 예 |
-| `runs_build_command` | 요소 지도를 가지고 빌드 명령이 있다. 기동(`--no-build` 면 가져온 것이 없거나 화면 쪽이 체크아웃한 커밋과 다를 때만)·HEAD를 움직인 당기기·재빌드 요청에서 그 명령을 돌린 뒤 가져오고, `ref` 닫기는 그 빌드를 `--build-timeout` 만큼 더 기다린다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). API에는 이 능력의 필드가 없다 | 아니요 | 아니요 | 명령이 있으면 예 | 아니요 | 아니요 |
+| `runs_build_command` | 요소 지도를 가지고 빌드 명령이 있다. 기동(`--no-build` 면 필요할 때만)·`--git-pull` 에서 명령이 밀렸을 때(마지막으로 시작한 커밋이 체크아웃과 다를 때)·재빌드 요청에서 그 명령을 돌린 뒤 가져오고, `ref` 닫기는 그 빌드를 `--build-timeout` 만큼 더 기다린다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). API에는 이 능력의 필드가 없다 | 아니요 | 아니요 | 명령이 있으면 예 | 아니요 | 아니요 |
 | `rebuildable` | `POST /api/rebuild` 를 받고, `--git-pull` 라운드가 당기는 동안 빌드 잠금을 쥐며 당긴 커밋의 빌드를 기다린다. `builds_from_source` 거나 `runs_build_command` 다. API에는 이 능력의 필드가 없다 | 예 | 아니요 | 명령이 있으면 예 | 아니요 | 아니요 |
 
 기동 때 `--doc` 값을 파싱한 뒤, 아직 `Doc`을 만들기 전에 두 가지를 정한다. 키가 `main`인 문서가 상태 폴더 루트를 쓰는지와 실행의 메인 파일이 무엇인지다. 둘 다 같은 규칙(`kind_builds_from_source`)을 쓴다.
