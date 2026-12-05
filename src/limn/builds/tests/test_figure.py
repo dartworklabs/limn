@@ -992,6 +992,16 @@ class FigureDocumentThroughTheServer(Base):
         self.assertEqual(build.state_snapshot(self.fig)["state"], "idle")
         self.assertEqual(build.load_builds(self.fig)["seq"], 0)
 
+    def test_startup_imports_settled_files_again_when_their_page_images_are_gone(self):
+        """The pair on disk is the one already settled, but the page images on screen are gone: startup imports it
+        again. The import's check under the lock (figure.still_pending) compares the settled signature with the one
+        read with the files - here the files' own signature - so the import is not mistaken for one already done."""
+        self.assertIsInstance(ps.APP.build_requests.init_doc(self.fig, no_build=True, wait=True), BuildOk)
+        for image in build.cur_pages(self.fig).glob("*.png"):
+            image.unlink()
+        self.assertIsInstance(ps.APP.build_requests.init_doc(self.fig, no_build=True, wait=True), BuildOk)
+        self.assertEqual(build.state_snapshot(self.fig)["seq"], 2)
+
     def test_the_watch_imports_a_figure_once_its_map_catches_up(self):
         """A new PDF alone starts nothing and leaves build_seq; once its map lands, the tick starts a background
         import that publishes the new PDF as the next build."""

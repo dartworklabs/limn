@@ -57,10 +57,11 @@ COMMAND_PHASE = "figure_build"
 # What a build command's output keeps in the build history: its last lines, cut like latexmk's (engine._compile).
 OUTPUT_TAIL_LINES = 40
 OUTPUT_TAIL_CHARS = 4000
-# The commit the manuscript had checked out when the document's build command last started, whatever came of the run
-# (docs/adr/0059-figure-document-builds.md D4): the command is due again only once HEAD is another commit (command_due).
-# Kept apart from head.txt, which names the commit of the pages on screen and does not move when the command fails, so
-# a command that failed for a commit is not run again every round.
+# The commit the manuscript had checked out when the document's build command last ran, written when that run was
+# over, whatever came of it (docs/adr/0059-figure-document-builds.md D4): the command is due again only once HEAD is
+# another commit (command_due), and a run cut short leaves it due. Kept apart from head.txt, which names the commit of
+# the pages on screen and does not move when the command fails, so a command that failed for a commit is not run again
+# every round.
 COMMAND_HEAD_FILE = "command_head.txt"
 
 DeferReason: TypeAlias = Literal[
@@ -81,12 +82,15 @@ class FileRead:
 @dataclass(frozen=True)
 class FigureImport:
     """A figure document's map and PDF read together and verified: the map's bytes and parse, the PDF's bytes (their
-    SHA-256 is the map's pdf_sha256), and the watch signature of the two files as read."""
+    SHA-256 is the map's pdf_sha256), and the watch signature of the two files as read. For a pair the watch read
+    (pending_import), settled_at_read is the signature settled when it was read, which the import compares again under
+    the build lock (still_pending); None for a pair read any other way."""
 
     map_raw: bytes
     figure_map: FigureMap
     pdf_raw: bytes
     signature: str
+    settled_at_read: str | None = None
 
 
 @dataclass(frozen=True)
@@ -317,16 +321,17 @@ def reject_pair_on_disk(D: BuildDoc, looks: MapLooks) -> None:
 
 
 def still_pending(D: BuildDoc, ready: FigureImport, looks: MapLooks) -> bool:
-    """Whether the pair the watch verified (ready) is still the one to import, asked once D's build lock is held: its
-    files still have the signature they were read with (watch_signature), and no build settled that signature meanwhile
-    - an import that already brought it in, or a build command that failed and rejected it (reject_pair_on_disk). The
-    watch reads without the lock, so a command can start, write and fail between that read and the import."""
-    return watch_signature(D, looks) == ready.signature and settled_signature(D) != ready.signature
+    """Whether the pair the watch verified (ready, from pending_import) is still the one to import, asked once D's build
+    lock is held again: its files still have the signature they were read with (watch_signature), and the settled
+    signature is still the one read with them (FigureImport.settled_at_read). The watch lets go of the lock between the
+    read and the import, so a build can run in between; whatever it settled - an import that brought the pair in, a
+    build command that failed and rejected what it left (reject_pair_on_disk) - drops the import."""
+    return watch_signature(D, looks) == ready.signature and settled_signature(D) == ready.settled_at_read
 
 
 def command_head(D: BuildDoc) -> str | None:
-    """The short commit checked out when figure document D's build command last started (COMMAND_HEAD_FILE; '-' outside
-    git), or None before any run."""
+    """The short commit figure document D's build command last ran for - checked out when that run started, recorded
+    when it was over (COMMAND_HEAD_FILE; '-' outside git) - or None before any run finished."""
     try:
         return (D.dir / COMMAND_HEAD_FILE).read_text(encoding="utf-8").strip() or None
     except OSError:
@@ -334,18 +339,28 @@ def command_head(D: BuildDoc) -> str | None:
 
 
 def record_command_head(D: BuildDoc, head: str) -> None:
-    """Record head as the commit D's build command starts for (COMMAND_HEAD_FILE). A failed write is ignored: the
-    command is then due again at the next round, as before its first run."""
+    """Record head as the commit D's build command ran for, once that run is over (COMMAND_HEAD_FILE). A failed write
+    is ignored: the command is then due again at the next round, as before its first run."""
     with contextlib.suppress(OSError):
         D.dir.mkdir(parents=True, exist_ok=True)
         atomic_write(D.dir / COMMAND_HEAD_FILE, head)
 
 
 def command_due(D: BuildDoc, checked_out: str) -> bool:
-    """Whether figure document D's build command is due (docs/adr/0059-figure-document-builds.md D4): it has never
-    started, or it last started for another commit than checked_out, the short commit checked out now. A run that
-    failed counts as a run: it is not due again until HEAD moves."""
+    """Whether figure document D's build command is due (docs/adr/0059-figure-document-builds.md D4): no run of it has
+    finished, or the last one ran for another commit than checked_out, the short commit checked out now. A run that
+    failed counts as a run: it is not due again until HEAD moves. A run in progress or cut short has recorded nothing,
+    so its commit stays due; one in progress holds D's build lock, which turns a second start away."""
     return command_head(D) != checked_out
+
+
+def files_changed(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> bool:
+    """Whether figure document D's files are to be read and checked now (import_due): its map is there and their
+    signature (watch_signature) differs from the one settled, or, at startup (first), D has no page images at dpi. It
+    only reads, so the watch asks it without the build lock and takes the lock for pending_import only when it is
+    True."""
+    missing_pages = first and not build.page_list(build.cur_pages(D), dpi)
+    return import_due(watch_signature(D, looks), settled_signature(D), missing_pages)
 
 
 def pending_import(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> FigureImport | None:
@@ -355,14 +370,19 @@ def pending_import(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> Fi
     naming the reason goes to stderr, so no build and no failure is recorded and the next change is looked at. The
     read refreshes looks with the name the parse it checked gives, and the deferral's signature follows watch_signature's rule
     (read_figure_import), so right after a deferral watch_signature(D, looks) is the settled signature: the next tick
-    reads the map to sign it, but parses nothing, opens no PDF and logs nothing until one of the two files changes."""
-    now = watch_signature(D, looks)
-    missing_pages = first and not build.page_list(build.cur_pages(D), dpi)
-    if not import_due(now, settled_signature(D), missing_pages):
+    reads the map to sign it, but parses nothing, opens no PDF and logs nothing until one of the two files changes.
+
+    The caller holds D's build lock (limn.builds.service.BuildRequests.watch_read), as every writer of the settled
+    signature does - an import, a deferral, a failed build command's rejection (reject_pair_on_disk) - so a deferral
+    settled here never overwrites what a build settled while the files were read (docs/adr/
+    0059-figure-document-builds.md D6). The pair returned carries the settled signature it was read against
+    (FigureImport.settled_at_read)."""
+    if not files_changed(D, looks, dpi, first=first):
         return None
+    settled = settled_signature(D)
     found = read_figure_import(D, looks)
     if isinstance(found, FigureImport):
-        return found
+        return dataclasses.replace(found, settled_at_read=settled)
     if found.signature is not None:
         settle(D, found.signature)
         print(
@@ -522,8 +542,10 @@ def command_build(
     seconds, after which its whole process group is killed (engine.run_logged). It runs in the checkout the server
     serves, under D's build lock, which its caller holds.
 
-    The commit checked out is recorded first (record_command_head), whatever comes of the run, so the command is not due
-    again until HEAD moves (command_due).
+    The commit checked out when the run starts is recorded once the run is over (record_command_head) - it exited, ran
+    out of time, or could not start, whatever came of it - so the command is not due again until HEAD moves
+    (command_due). Nothing is recorded while it runs (the build lock and the build state tell that), so a run cut short
+    by the server stopping leaves the command due, and the next startup or round runs it again.
 
     Outcomes: BuildFailed figure_build when the command is not a runnable file of the tree, could not start, or exited
     non-zero (the detail says which); BuildFailed timeout when it ran out of time; BuildFailed figure_unready when it
@@ -540,15 +562,18 @@ def command_build(
         """This build's failure of `kind`, with what the command printed (None when it never ran)."""
         return BuildFailed(kind, detail, output, [], round(time.time() - t0, 1), None, None, None)
 
+    head = engine.checked_out_head(D)
     build.state_update(D, phase=COMMAND_PHASE)
-    record_command_head(D, engine.checked_out_head(D))
     exe = executable_in_tree(command, manuscript, cfg.state)
     if exe is None:
+        record_command_head(D, head)
         return failed("figure_build", "not an executable file of the manuscript tree: %s" % command, None)
     try:
         rc, out, timed_out = engine.run_logged([str(exe)], D.src, cfg.timeout, env=git_env(), stdin=subprocess.DEVNULL)
     except OSError as e:
+        record_command_head(D, head)
         return failed("figure_build", "could not start %s: %s" % (command, e), None)
+    record_command_head(D, head)
     tail = output_tail(out)
     if timed_out:
         reject_pair_on_disk(D, looks or MapLooks())

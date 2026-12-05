@@ -69,7 +69,7 @@ def command_due_at_startup(D: BuildDoc, no_build: bool, dpi: int, due: Callable[
     """Whether startup runs the build command of figure document D (docs/adr/0059-figure-document-builds.md D9):
     always without --no-build. With it, when nothing is imported yet (no map on disk, or no page images at dpi), when
     the last build failed (a restart is when an owner who fixed a toolchain expects a retry), or when the command is
-    due (due(): it never ran, or last started for another commit than the one checked out now - the rule the rounds
+    due (due(): no run finished, or the last ran for another commit than the one checked out now - the rule the rounds
     use, limn.builds.figure.command_due) - as a LaTeX document is rebuilt at startup when its PDF lags the checkout.
     Otherwise --no-build skips the command and the startup import rules apply. Reads the map's presence, the page
     directory on screen and the restored build state, and asks due only when it gets that far."""

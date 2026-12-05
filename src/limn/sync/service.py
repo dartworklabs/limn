@@ -23,8 +23,8 @@ class SyncContext:
     """The current run facts used by pull and the remote main watch. refresh_now brings a watched document's pages up
     to date within the seconds it is given (the builds' refresh_now); refresh_budget and ticks (a monotonic clock) bound
     a close's refresh, and build_timeout (--build-timeout, seconds) is added to that bound for a document with a build
-    command. command_due says whether a figure document's build command is due (the builds' command_due: it last
-    started for another commit than the one checked out); by default none is."""
+    command. command_due says whether a figure document's build command is due (the builds' command_due: its last
+    run was for another commit than the one checked out); by default none is."""
 
     manuscript: Path
     enabled: bool

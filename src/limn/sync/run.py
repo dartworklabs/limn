@@ -287,7 +287,7 @@ class SyncWatch:
     ) -> Json:
         """One round: pull remote main and start the build of each rebuildable document the pull calls for - a document
         built from source the pull left behind (needs_rebuild), a figure document with a build command whose command is
-        due (needs_figure_build with command_due: it last started for another commit than the one checked out after the
+        due (needs_figure_build with command_due: its last run was for another commit than the one checked out after the
         pull; by default none is), whether this pull moved HEAD or found nothing new. Also run on a --no-build startup.
 
         A round is deferred ("deferred", building) when any rebuildable document is building. Otherwise the build lock

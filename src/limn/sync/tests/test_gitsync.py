@@ -482,7 +482,7 @@ class WatchFigureCommand(unittest.TestCase):
 
     def test_an_up_to_date_pull_runs_a_command_that_is_still_due(self):
         """UpToDate with fig's command due (a LaTeX rebuild's pull moved HEAD before the round, or a close came before
-        the round that fast-forwarded started it) starts fig's build; with the command not due - it already started for
+        the round that fast-forwarded started it) starts fig's build; with the command not due - it already ran for
         this commit, even if it failed - nothing starts. (The LaTeX document, published from an older commit, is
         rebuilt either way.)"""
         out = self.once(SyncWatch(), UpToDate(B))

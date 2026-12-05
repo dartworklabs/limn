@@ -177,7 +177,7 @@ class WatchRounds(unittest.TestCase):
 
     def test_a_figure_build_command_runs_when_it_is_due_after_a_pull_that_went_through(self):
         """A figure document's build command runs when it is due, after Pulled and UpToDate alike (a LaTeX rebuild's
-        pull may have moved HEAD before the round); a command that is not due - it already started for this commit,
+        pull may have moved HEAD before the round); a command that is not due - it already ran for this commit,
         even if it failed - never runs again; a refusal never runs it."""
         for outcome in (Pulled(A, B), UpToDate(B)):
             with self.subTest(outcome=type(outcome).__name__):

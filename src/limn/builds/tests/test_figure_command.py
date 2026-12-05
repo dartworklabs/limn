@@ -366,7 +366,7 @@ class WhenItRuns(CommandTree):
         self.assertEqual(self.runs(), "")
 
     def test_no_build_runs_the_command_when_it_last_ran_for_another_commit(self):
-        """The command last started for another commit than the one checked out (a pull happened while the server was
+        """The command last ran for another commit than the one checked out (a pull happened while the server was
         down): it runs, as a LaTeX document is rebuilt when its PDF lags the checkout, and records the commit it ran
         for."""
         self.first_build()
@@ -400,6 +400,26 @@ class WhenItRuns(CommandTree):
         (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("abc1234", encoding="utf-8")
         self.assertTrue(self.requests.command_due(self.doc))
         self.doc.build_command = None
+        self.assertFalse(self.requests.command_due(self.doc))
+
+    def test_a_run_records_its_commit_only_once_it_is_over(self):
+        """While the command runs, the commit it runs for is not recorded yet: the command is still due (a restart
+        cutting the run short leaves it due, ADR-0059 D4) and the build lock turns a second start away. Once the run is
+        over - here it fails - the commit is recorded and the command is no longer due."""
+        self.first_build()
+        (self.doc.dir / figure.COMMAND_HEAD_FILE).write_text("abc1234", encoding="utf-8")
+        self.command("touch started\nwhile [ ! -e go ]; do sleep 0.02; done\nexit 9\n")
+        self.assertIsInstance(self.requests.build_async(self.doc), BuildStarted)
+        self.addCleanup((self.figs / "go").touch)
+        self.wait_for(self.figs / "started")
+        self.assertEqual(figure.command_head(self.doc), "abc1234")
+        self.assertTrue(self.requests.command_due(self.doc))
+        self.assertIsInstance(self.requests.build_async(self.doc), BuildBusy)
+        (self.figs / "go").touch()
+        self.assertTrue(self.doc.lock.acquire(timeout=10))
+        self.doc.lock.release()
+        self.assertEqual(build.state_snapshot(self.doc)["state"], "fail")
+        self.assertEqual(figure.command_head(self.doc), "-")
         self.assertFalse(self.requests.command_due(self.doc))
 
     def test_the_watch_imports_new_files_without_running_the_command(self):
@@ -484,10 +504,91 @@ class FailedRunLeftovers(CommandTree):
                 self.stage(self.THIRD_PDF)
                 self.command(leaves)
                 self.assertIsInstance(self.requests.build_all(self.doc), BuildFailed)
-                self.assertIsInstance(self.requests.import_figure(self.doc, ready, wait=True, recheck=True), BuildBusy)
+                self.assertIsInstance(self.requests.import_figure(self.doc, ready, wait=True), BuildBusy)
                 self.assert_still_failed()
                 self.assertFalse(self.requests.refresh_watched(self.doc))
                 self.assert_still_failed()
+
+    def test_a_build_that_starts_after_the_watchs_lock_check_and_fails_keeps_its_rejection(self):
+        """The interleaving review found: the watch passes its lock check, then a build starts and its command writes a
+        new PDF; the watch would read it with the old map (they do not agree), the command then writes the map and
+        fails, rejecting the pair it left - and a deferral the watch settled after that would undo the rejection, so
+        the next tick imported the failed render. The watch reads and settles only under the build lock, so here it
+        reads nothing; the rejection stands and no later tick imports the pair."""
+        self.first_build()
+        self.stage(OTHER_PDF)
+        self.command(
+            "cp src/next.pdf out/figures.pdf\ntouch pdf-written\nwhile [ ! -e go ]; do sleep 0.02; done\n"
+            "cp src/next.limnmap.json out/figures.limnmap.json\nexit 3\n"
+        )
+        self.addCleanup((self.figs / "go").touch)
+        changed, read = figure.files_changed, figure.read_figure_import
+        started: list[object] = []
+
+        def build_starts_then_check(D, looks, dpi, *, first):
+            """Right after the watch's lock check: the build starts and its command writes the new PDF; then the
+            check."""
+            if not started:
+                started.append(self.requests.build_async(self.doc))
+                self.wait_for(self.figs / "pdf-written")
+            return changed(D, looks, dpi, first=first)
+
+        def read_then_let_the_command_fail(D, looks=None):
+            """The watch's read (the new PDF with the old map), then the command writes the map and fails before the
+            watch settles what it read."""
+            found = read(D, looks)
+            (self.figs / "go").touch()
+            self.assertTrue(self.doc.lock.acquire(timeout=10))
+            self.doc.lock.release()
+            return found
+
+        with (
+            mock.patch.object(figure, "files_changed", side_effect=build_starts_then_check),
+            mock.patch.object(figure, "read_figure_import", side_effect=read_then_let_the_command_fail),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.assertIsInstance(started[0], BuildStarted)
+        (self.figs / "go").touch()
+        self.assertTrue(self.doc.lock.acquire(timeout=10))
+        self.doc.lock.release()
+        for _ in range(2):
+            self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.assert_still_failed()
+
+    def test_a_build_asked_for_while_the_watch_reads_is_turned_away(self):
+        """The other order: a build is asked for while the watch reads the files (a new PDF with the old map). It is
+        turned away (BuildBusy), as by any build in progress, so it cannot fail and reject in the middle of the read;
+        run after it, it fails and rejects what it left, and the deferral the watch settled before does not undo that."""
+        self.first_build()
+        self.stage(OTHER_PDF)
+        self.command(COPY_STAGED + "exit 3\n")
+        pdf = self.figs / "out" / "figures.pdf"
+        pdf.write_bytes(OTHER_PDF)
+        later = time.time() + 5
+        os.utime(pdf, (later, later))
+        read = figure.read_figure_import
+        during: list[object] = []
+
+        def read_then_build(D, looks=None):
+            """The watch's read, then - once - a build of the document asked for before the watch settles."""
+            found = read(D, looks)
+            if not during:
+                during.append(self.requests.build_all(self.doc))
+            return found
+
+        with (
+            mock.patch.object(figure, "read_figure_import", side_effect=read_then_build),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertFalse(self.requests.refresh_watched(self.doc))
+        for _ in range(2):
+            self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.assertIsInstance(during[0], BuildBusy)
+        self.assertIsInstance(self.requests.build_all(self.doc), BuildFailed)
+        for _ in range(2):
+            self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.assert_still_failed()
 
 
 class FreshClone(CommandTree):

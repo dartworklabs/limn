@@ -20,7 +20,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds.artifacts import BuildAborted, BuildOk, cur_pages
+from limn.builds import figure
+from limn.builds.artifacts import BuildAborted, BuildOk, cur_pages, state_snapshot
 from limn.runtime.documents import Doc, RunPaths
 from limn.security.access import LOCAL_ACTOR
 from limn.sync.run import PullShare, SyncWatch, settle_command
@@ -530,6 +531,40 @@ class CommandCloseThroughTheServer(AccessBase):
         self.assertEqual(self.repo.head(), self.merged)
         self.close()
         self.assertEqual(self.seen, [(["review_requested"], self.merged, minimal_pdf("fig v2"))])
+
+    def cut_short(self):
+        """What a run of the command for the merged commit leaves when the server stops in the middle of it (a restart,
+        an update): the checkout fast-forwarded, as the round that started the run did, and nothing recorded for that
+        commit - the command records the commit it ran for only once the run is over - while the build history still
+        holds v1's success and v1 is on screen."""
+        self.repo.git(self.src, "pull", "--quiet", "--ff-only")
+        self.assertEqual(self.repo.head(), self.merged)
+        self.assertNotEqual(figure.command_head(self.fig), self.merged[:7])
+        self.assertEqual(state_snapshot(self.fig)["state"], "ok")
+        self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v1"))
+
+    def assert_ran_for_the_merged_commit(self):
+        """The command ran for the merged commit: its render is on screen, the build's head and the command's recorded
+        commit are the merged one."""
+        self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v2"))
+        self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), self.merged[:7])
+        self.assertEqual(figure.command_head(self.fig), self.merged[:7])
+
+    def test_after_a_run_cut_short_a_no_build_startup_runs_the_command(self):
+        """The server comes back with --no-build after a run was cut short: the command is still due, so startup runs it
+        and imports its render."""
+        self.cut_short()
+        self.assertIsInstance(ps.APP.build_requests.init_doc(self.fig, no_build=True, wait=True), BuildOk)
+        self.assert_ran_for_the_merged_commit()
+
+    def test_after_a_run_cut_short_the_next_round_runs_the_command_with_nothing_new_to_pull(self):
+        """The next periodic round after a run was cut short finds nothing new to pull (the checkout is already at the
+        merged commit), yet starts the command that is still due."""
+        self.cut_short()
+        out = ps.APP.sync_service.once()
+        self.assertEqual((out["state"], out["head_before"] == out["head_after"]), ("updating", True))
+        self.builds_done([self.fig])
+        self.assert_ran_for_the_merged_commit()
 
     def builds_done(self, docs):
         """Wait until no build of docs is running (each build lock comes free within 30 s)."""
