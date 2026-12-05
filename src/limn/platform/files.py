@@ -176,6 +176,29 @@ def tree_part(p: Path, root: Path, state: Path) -> Path | None:
     return None if bounds is None else part_within(p, bounds)
 
 
+def executable_in_tree(rel: Path, root: Path, state: Path) -> Path | None:
+    """The real path of the executable regular file that rel - a path relative to the manuscript tree `root` - names,
+    or None: when rel is absolute, when, symlinks resolved, it leaves the tree (tree_part: outside root, under a
+    dot-named part or in the state folder `state`), or when what it names is not a regular file this process may run
+    (missing, a folder, no execute permission). Reads file metadata only; the answer holds only until the file
+    changes, so a caller that runs it checks again right before it does."""
+    if rel.is_absolute():
+        return None
+    try:
+        real_root = root.resolve()
+    except (OSError, RuntimeError):
+        return None
+    part = tree_part(real_root / rel, real_root, state)
+    if part is None or not part.parts:
+        return None
+    real = real_root / part
+    try:
+        st = os.stat(real)
+    except OSError:
+        return None
+    return real if stat.S_ISREG(st.st_mode) and os.access(real, os.X_OK) else None
+
+
 def file_in_tree(p: object, root: Path, state: Path) -> ManuscriptFile | TreePathRefusal:
     """The real file inside the tree `root` that p names (absolute, or relative to root) as root / <relative path>, or
     why not. Anything outside the tree (tree_part: outside root, under a dot-named part or in the state folder `state`)

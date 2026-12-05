@@ -33,7 +33,7 @@ on the same private network pin too, and every pin records who left it.
 
 - Single stdlib-only Python server, browser viewer with vector PDF rendering (bundled PDF.js)
 - Several documents per manuscript (manuscript, response letter, view-only reviewer PDFs, figure documents, Markdown notes, text files) as tabs
-- Figure documents: a figure set drawn by code (one PDF page per figure plus a `limn-figure-map/1` element map) opens as a tab; a drag names the element and the script lines that drew it, and the pin's mark follows the element when the figure is rendered again
+- Figure documents: a figure set drawn by code (one PDF page per figure plus a `limn-figure-map/1` element map) opens as a tab; a drag names the element and the script lines that drew it, and the pin's mark follows the element when the figure is rendered again; when the repository does not commit its renders, the instance owner can give the document one build command (`limn doc build`), which the server runs at startup, after each pull of new commits and on a rebuild request
 - Markdown and text documents: a `.md` file is drawn from its source, and a plain-text or source-code file (`.py`, `.bib`, `.yaml`, `.txt` and 44 more suffixes) is shown line for line, never parsed; their pins are lines of that file, with no build. Characters that hide or reorder text (Trojan Source) are shown by name wherever a source or a suggestion is shown
 - Rebuilds on demand or when the upstream branch moves (`--git-pull`)
 - Threads, questions, @mentions, assignees, review before done, a diff view per pin
@@ -118,10 +118,10 @@ Config lives in `~/.config/limn/<name>.env`, state in `~/.local/share/limn/<name
 
 **One instance per document.** A manuscript repository can say which instance serves each of its documents in
 `.limn/claims.json` at its root (format `limn-claims/1`: each instance URL with the documents it serves, as
-repository-relative paths). `limn add`, `limn doc add`, `limn start` and the server itself then refuse to serve a
-document another instance claims, name that instance's URL, and point you to it; `--ignore-claims` goes on anyway
-with a loud warning. `limn snippet <name>` prints this instance's entry to commit, and `limn status <name>` shows who
-claims each document. A repository without the file works as before.
+repository-relative paths). `limn add`, `limn doc add`, `limn doc build`, `limn start` and the server itself then
+refuse to serve a document another instance claims, name that instance's URL, and point you to it; `--ignore-claims`
+goes on anyway with a loud warning. `limn snippet <name>` prints this instance's entry to commit, and
+`limn status <name>` shows who claims each document. A repository without the file works as before.
 
 Details (Korean): [docs/handbook/instances.md](docs/handbook/instances.md).
 

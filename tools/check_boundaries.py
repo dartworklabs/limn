@@ -31,9 +31,11 @@ TestExports: TypeAlias = Mapping[str, set[str]]
 # Entry point -> the names it imports from feature packages. An approval the entry point does not use fails.
 ENTRYPOINT_IMPORTS: EntrypointImports = {
     "limn.server": {
+        "doc_awaiting_map_line",
         "doc_start_line",
         "docs_of",
         "pick_documents",
+        "run_doc_builds",
         "served_files",
         "startup_claims",
         "BuildSubsystem",

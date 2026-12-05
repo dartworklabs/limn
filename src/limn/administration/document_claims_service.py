@@ -496,11 +496,13 @@ def startup_claims(
 @dataclass(frozen=True)
 class DocumentArgs:
     """The document arguments of a server command line: its --manuscript (resolved, as the server resolves it), its
-    --doc values and its --main."""
+    --doc values, its --main and its --doc-build values (a figure document with a build command is served before its
+    map exists, docs/adr/0059-figure-document-builds.md D8)."""
 
     manuscript: Path
     specs: tuple[str, ...]
     main: str | None
+    builds: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -517,11 +519,11 @@ class ServerFlags:
 
 def server_flags(argv: Sequence[str]) -> ServerFlags:
     """The claims flags of the server arguments of an instance - everything limn run passes the server: --manuscript,
-    the documents of DOCS or MAIN, the access flags (PUBLIC_HOSTS among them) and EXTRA_ARGS split as limn run splits
-    it, so a --doc or --public-host there counts - read by the server's own parser and access rules
-    (limn.runtime.args.serve_parser, limn.runtime.startup.access_options): the instance manager sees the documents
-    and addresses the server will. Arguments that server would refuse give no documents and no flags: it does not
-    start."""
+    the documents of DOCS (with a --doc-build for each entry of DOC_BUILDS) or MAIN, the access flags (PUBLIC_HOSTS
+    among them) and EXTRA_ARGS split as limn run splits it, so a --doc or --public-host there counts - read by the
+    server's own parser and access rules (limn.runtime.args.serve_parser, limn.runtime.startup.access_options): the
+    instance manager sees the documents and addresses the server will. Arguments that server would refuse give no
+    documents and no flags: it does not start."""
     parser = serve_parser("", "", "")
     # Not the environment's $LIMN_INSTANCE_URL: only a --instance-url in the arguments counts here.
     parser.set_defaults(instance_url=None, ignore_claims=False)
@@ -537,7 +539,9 @@ def server_flags(argv: Sequence[str]) -> ServerFlags:
             return ServerFlags(access, None, (), False)
         case AccessOptions():
             given = document_flags(parsed)
-            documents = DocumentArgs(Path(given.manuscript).expanduser().resolve(), given.docs, given.main)
+            documents = DocumentArgs(
+                Path(given.manuscript).expanduser().resolve(), given.docs, given.main, given.builds
+            )
             return ServerFlags(documents, flags.instance_url, access.public_hosts, flags.ignore)
         case _:
             assert_never(access)
@@ -800,9 +804,10 @@ def hint_line(repos: Sequence[Repository], own: OwnAddresses, mine: Origin | Non
     return lines
 
 
-# The served documents of a manuscript folder, --doc values and --main, picked by the server's own rules, or why the
-# server would refuse them (document_claims_application passes serve_documents.pick_documents with served_files).
-DocumentsOf = Callable[[Path, Sequence[str], str | None], "list[tuple[str, Path]] | StartupRefused"]
+# The served documents of a manuscript folder, --doc values, --main and --doc-build values, picked by the server's own
+# rules, or why the server would refuse them (document_claims_application passes serve_documents.pick_documents with
+# served_files).
+DocumentsOf = Callable[[Path, Sequence[str], str | None, Sequence[str]], "list[tuple[str, Path]] | StartupRefused"]
 
 
 def served_repositories(flags: ServerFlags, documents_of: DocumentsOf) -> tuple[Repository, ...] | StartupRefused:
@@ -816,7 +821,7 @@ def served_repositories(flags: ServerFlags, documents_of: DocumentsOf) -> tuple[
             pass
         case _:
             assert_never(given)
-    served = documents_of(given.manuscript, given.specs, given.main)
+    served = documents_of(given.manuscript, given.specs, given.main, given.builds)
     match served:
         case StartupRefused():
             return served

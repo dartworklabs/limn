@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeAlias, TypedDict
 
+from limn.platform.files import executable_in_tree, tree_part
 from limn.runtime.documents import (
     DEFAULT_DOC_KEY,
     DOC_KEY_RE,
@@ -20,6 +21,7 @@ from limn.runtime.documents import (
     RunPaths,
     apart_paths,
     kind_builds_from_source,
+    kind_has_element_map,
     name_suffix,
 )
 from limn.runtime.startup import APP_NAME, StartupRefused
@@ -212,7 +214,15 @@ def dot_part(path: Path, ms: Path) -> str | None:
     return next((part for part in parts if part.startswith(".")), None)
 
 
-def parse_doc_arg(spec: str, ms: Path) -> DocSpec | DocSpecRefusal:
+def map_awaits_build(main: Path, folder: Path) -> bool:
+    """Whether a figure document's map main may be missing when the run starts: it names a figure map (MAP_SUFFIX), no
+    file or folder is there yet, and the document folder it is read against exists - a fresh clone of a repository that
+    does not commit its renders, whose build command writes the map. The caller asks this only for a key that has a
+    build command (--doc-build, docs/adr/0059-figure-document-builds.md D8). Reads file metadata only."""
+    return main.name.endswith(MAP_SUFFIX) and not main.exists() and folder.is_dir()
+
+
+def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec | DocSpecRefusal:
     """Parses one --doc <key>=<display name>:<path>. The path is relative to --manuscript (recommended) or absolute.
 
     - `<key>=<name>:a/b/main.tex` - LaTeX. The build root is the folder holding that .tex (a/b).
@@ -221,12 +231,15 @@ def parse_doc_arg(spec: str, ms: Path) -> DocSpec | DocSpecRefusal:
       folder inside the build root via ../.
     - `<key>=<name>:x/review.pdf` - a view-only PDF (no rebuild, page/region pins).
     - `<key>=<name>:x/figures.limnmap.json` - a figure document (limn.builds.figure_map.MAP_SUFFIX, exact case): its PDF and
-      element map are imported, never built; its folder, the base of the map's source paths, is x.
+      element map are imported, after its build command when the instance owner gave it one (--doc-build); its folder,
+      the base of the map's source paths, is x.
     - `<key>=<name>:a::b/figures.limnmap.json` - a figure document whose folder is a; the map is a/b/figures.limnmap.json.
     key must be [a-z0-9-]{1,24}; name must be 40 characters or fewer with no ':'. The path must be inside
     --manuscript (a security constraint: a pin can only ever point at a file inside the manuscript tree), and neither it
     nor the build root may have a dot-named part below --manuscript once symlinks are resolved (DocDotNamed) - the same
     rule as the shell's `limn add`/`limn doc add` (instance_documents.sh doc_check_path).
+    The file must exist (DocFileMissing), except a figure map whose key is in built - the keys given a build command -
+    while nothing is there yet and its document folder exists (map_awaits_build): the startup build writes it.
     Returns the DocSpec, or the first rule the value breaks (DocSpecRefusal), checked in this order: form, key, name,
     path, then the files. Reads the file system only to resolve the paths and check that they exist."""
     if not isinstance(spec, str) or "=" not in spec:
@@ -283,7 +296,7 @@ def parse_doc_arg(spec: str, ms: Path) -> DocSpec | DocSpecRefusal:
         if isinstance(found, DocOutsideManuscript):
             return found
         main, root = found, found.parent
-    if not main.is_file():
+    if not main.is_file() and not (key in built and map_awaits_build(main, root)):
         return DocFileMissing(key, main)
     if (dot := dot_part(main, ms)) is not None:
         return DocDotNamed(key, "path", dot, main)
@@ -353,15 +366,16 @@ def doc_refusal_message(r: DocsRefusal) -> str:
             return "--doc 키가 겹칩니다: %s" % key
 
 
-def parse_docs(specs: Sequence[str], ms: Path) -> list[DocSpec] | DocsRefusal:
+def parse_docs(specs: Sequence[str], ms: Path, built: Collection[str] = ()) -> list[DocSpec] | DocsRefusal:
     """--doc list -> the parsed documents in order, or the first refusal: more than DOCS_MAX values (checked before any
-    is parsed), a value parse_doc_arg refuses, or a key used twice."""
+    is parsed), a value parse_doc_arg refuses (built: the keys given a build command, whose figure map may be missing),
+    or a key used twice."""
     if len(specs) > DOCS_MAX:
         return TooManyDocs(len(specs))
     out: list[DocSpec] = []
     seen: set[str] = set()
     for spec in specs:
-        p = parse_doc_arg(spec, ms)
+        p = parse_doc_arg(spec, ms, built)
         if not isinstance(p, dict):
             return p
         if p["key"] in seen:
@@ -371,12 +385,14 @@ def parse_docs(specs: Sequence[str], ms: Path) -> list[DocSpec] | DocsRefusal:
     return out
 
 
-def docs_of(specs: Sequence[DocSpec], paths: RunPaths) -> list[Doc]:
+def docs_of(specs: Sequence[DocSpec], paths: RunPaths, builds: Mapping[str, Path] | None = None) -> list[Doc]:
     """The documents of parsed --doc specs over the run's paths (the frozen value the composition root made once the
     state folder was known). A document keyed main whose kind builds from source (kind_builds_from_source) uses the
     state-folder-root layout (root), so it continues a single-document instance's build history. A LaTeX document is
     given what its source list leaves out because another of the specs owns it (apart_paths): the figure folders and
-    view-only PDFs inside its build root; any other kind has nothing set apart."""
+    view-only PDFs inside its build root; any other kind has nothing set apart. builds are the build commands
+    pick_doc_builds accepted, by key (relative to the manuscript tree); a document without one has none."""
+    commands = builds or {}
     return [
         Doc(
             p["key"],
@@ -391,15 +407,204 @@ def docs_of(specs: Sequence[DocSpec], paths: RunPaths) -> list[Doc]:
                 if kind_builds_from_source(p["kind"])
                 else NO_APART
             ),
+            build_command=commands.get(p["key"]),
         )
         for p in specs
     ]
 
 
-def make_docs(specs: Sequence[str], ms: Path, paths: RunPaths) -> list[Doc] | DocsRefusal:
-    """--doc list -> Doc list over the run paths it is given (parse_docs, then docs_of), or parse_docs' refusal."""
-    parsed = parse_docs(specs, ms)
-    return docs_of(parsed, paths) if isinstance(parsed, list) else parsed
+# ---------------------------------------------------------------- build commands (--doc-build, ADR-0059)
+
+
+@dataclass(frozen=True)
+class DocBuildNotKeyed:
+    """The --doc-build value is not of the form <key>=<path> (it has no '=')."""
+
+    spec: str
+
+
+@dataclass(frozen=True)
+class DocBuildUnknownKey:
+    """No document of this run has the key; known lists the keys it serves, in order (a run without --doc serves
+    main alone)."""
+
+    key: str
+    known: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DocBuildNotFigure:
+    """The document keyed so is not a figure document: only a figure document takes a build command."""
+
+    key: str
+
+
+@dataclass(frozen=True)
+class DocBuildRepeated:
+    """Two --doc-build values name the same document."""
+
+    key: str
+
+
+@dataclass(frozen=True)
+class DocBuildPathEmpty:
+    """Nothing but whitespace follows the '='."""
+
+    key: str
+
+
+@dataclass(frozen=True)
+class DocBuildAbsolute:
+    """The path is absolute; a build command is named relative to --manuscript."""
+
+    key: str
+    path: str
+
+
+@dataclass(frozen=True)
+class DocBuildOutsideTree:
+    """The path, symlinks resolved, leaves the manuscript tree (limn.platform.files.tree_part): it lies outside
+    --manuscript, under a dot-named part or in the state folder. path is the path as given."""
+
+    key: str
+    path: Path
+
+
+@dataclass(frozen=True)
+class DocBuildNotExecutable:
+    """The path names no regular file this process may execute (it is missing, a folder, or has no execute bit)."""
+
+    key: str
+    path: Path
+
+
+# Why the --doc-build list cannot be served (parse_doc_builds, then pick_doc_builds); answered the same way as a --doc
+# refusal: the server refuses to start with doc_build_refusal_message()'s text.
+DocBuildRefusal: TypeAlias = (
+    DocBuildNotKeyed
+    | DocBuildUnknownKey
+    | DocBuildNotFigure
+    | DocBuildRepeated
+    | DocBuildPathEmpty
+    | DocBuildAbsolute
+    | DocBuildOutsideTree
+    | DocBuildNotExecutable
+)
+
+
+def _no_file_check(_key: str, _rel: Path) -> DocBuildRefusal | None:
+    """parse_doc_builds' default file check: none."""
+    return None
+
+
+def parse_doc_builds(
+    specs: Sequence[str],
+    kinds: Mapping[str, DocKind],
+    check: Callable[[str, Path], DocBuildRefusal | None] = _no_file_check,
+) -> dict[str, Path] | DocBuildRefusal:
+    """--doc-build <key>=<path> list -> the build command of each named document as a path relative to --manuscript,
+    or the first refusal, checked in this order for each value: the form, a key no document of the run has (kinds maps
+    each key the run serves to its kind, in order), a document that is not a figure document (kind_has_element_map), a
+    key named twice, an empty path, an absolute path, and last what check answers for the key and its path (by default
+    nothing: pure, reading no file; pick_doc_builds passes the check of the file itself)."""
+    out: dict[str, Path] = {}
+    for spec in specs:
+        if "=" not in spec:
+            return DocBuildNotKeyed(spec)
+        key, path = (part.strip() for part in spec.split("=", 1))
+        kind = kinds.get(key)
+        if kind is None:
+            return DocBuildUnknownKey(key, tuple(kinds))
+        if not kind_has_element_map(kind):
+            return DocBuildNotFigure(key)
+        if key in out:
+            return DocBuildRepeated(key)
+        if not path:
+            return DocBuildPathEmpty(key)
+        if Path(path).is_absolute():
+            return DocBuildAbsolute(key, path)
+        refused = check(key, Path(path))
+        if refused is not None:
+            return refused
+        out[key] = Path(path)
+    return out
+
+
+def pick_doc_builds(
+    specs: Sequence[str], docs: Sequence[DocSpec] | None, ms: Path, state: Path
+) -> dict[str, Path] | DocBuildRefusal:
+    """The build commands of a command line (parse_doc_builds against docs - None for a run without --doc, whose one
+    document is the LaTeX document main) and then each command's file, judged against the manuscript tree ms and the
+    state folder state: refused when, symlinks resolved, it leaves the tree (DocBuildOutsideTree) or is not an
+    executable regular file (DocBuildNotExecutable). Reads file metadata only."""
+    kinds: dict[str, DocKind] = {d["key"]: d["kind"] for d in docs} if docs is not None else {DEFAULT_DOC_KEY: "tex"}
+
+    def runnable(key: str, rel: Path) -> DocBuildRefusal | None:
+        """Why the file rel names cannot be the build command, or None when it can."""
+        if tree_part(ms / rel, ms, state) is None:
+            return DocBuildOutsideTree(key, rel)
+        if executable_in_tree(rel, ms, state) is None:
+            return DocBuildNotExecutable(key, rel)
+        return None
+
+    return parse_doc_builds(specs, kinds, runnable)
+
+
+def run_doc_builds(
+    specs: Sequence[str], docs: Sequence[DocSpec] | None, ms: Path, state: Path
+) -> dict[str, Path] | StartupRefused:
+    """The build commands a run starts with (pick_doc_builds), or the refusal to start with its text
+    (doc_build_refusal_message)."""
+    match pick_doc_builds(specs, docs, ms, state):
+        case dict() as builds:
+            return builds
+        case (
+            DocBuildNotKeyed()
+            | DocBuildUnknownKey()
+            | DocBuildNotFigure()
+            | DocBuildRepeated()
+            | DocBuildPathEmpty()
+            | DocBuildAbsolute()
+            | DocBuildOutsideTree()
+            | DocBuildNotExecutable()
+        ) as refused:
+            return StartupRefused(doc_build_refusal_message(refused))
+
+
+def doc_build_refusal_message(r: DocBuildRefusal) -> str:
+    """The text the server refuses to start with for each --doc-build refusal."""
+    match r:
+        case DocBuildNotKeyed(spec=spec):
+            return "--doc-build 는 <키>=<경로> 형식입니다: %r" % (spec,)
+        case DocBuildUnknownKey(key=key, known=known):
+            return "--doc-build %s: 이 실행에 그 키의 문서가 없습니다(문서: %s)" % (key, ", ".join(known))
+        case DocBuildNotFigure(key=key):
+            return "--doc-build %s: 빌드 명령은 그림 문서(%s)에만 정합니다" % (key, MAP_SUFFIX)
+        case DocBuildRepeated(key=key):
+            return "--doc-build 키가 겹칩니다: %s" % key
+        case DocBuildPathEmpty(key=key):
+            return "--doc-build %s: 경로가 비었습니다" % key
+        case DocBuildAbsolute(key=key, path=path):
+            return "--doc-build %s: 경로는 --manuscript 기준 상대 경로입니다: %s" % (key, path)
+        case DocBuildOutsideTree(key=key, path=path):
+            return (
+                "--doc-build %s: 링크를 푼 경로가 원고 트리 밖입니다(원고 폴더 밖, 점으로 시작하는 이름 아래, "
+                "상태 폴더 안): %s" % (key, path)
+            )
+        case DocBuildNotExecutable(key=key, path=path):
+            return "--doc-build %s: 실행할 수 있는 일반 파일이 아닙니다(없거나 폴더이거나 실행 권한이 없음): %s" % (
+                key,
+                path,
+            )
+
+
+def make_docs(
+    specs: Sequence[str], ms: Path, paths: RunPaths, builds: Mapping[str, Path] | None = None
+) -> list[Doc] | DocsRefusal:
+    """--doc list -> Doc list over the run paths it is given (parse_docs, then docs_of with the build commands builds,
+    by key, whose figure maps may be missing), or parse_docs' refusal."""
+    parsed = parse_docs(specs, ms, tuple(builds or {}))
+    return docs_of(parsed, paths, builds) if isinstance(parsed, list) else parsed
 
 
 def doc_start_line(key: str, kind: DocKind, path: str, build_started: bool) -> str:
@@ -418,6 +623,13 @@ def doc_start_line(key: str, kind: DocKind, path: str, build_started: bool) -> s
         case "text":
             label = "text     "
     return "doc    %-10s %s %s%s" % (key, label, path, "  (build started)" if build_started else "")
+
+
+def doc_awaiting_map_line(key: str, path: str) -> str:
+    """The startup note under the line of a figure document with a build command whose map is not there yet (a fresh
+    clone, map_awaits_build): the startup build runs the command first - with --no-build too, since nothing is imported
+    yet (limn.builds.run.command_due_at_startup)."""
+    return "note   %-10s no figure map yet (%s) - the startup build runs its build command first" % (key, path)
 
 
 def detect_main(src: Path) -> Path | StartupRefused:
@@ -453,7 +665,9 @@ class RunDocuments:
 LATEX_OWN_SUFFIXES: frozenset[str] = frozenset({".bib", ".sty", ".cls", ".bst"})
 
 
-def pick_documents(src: Path, specs: Sequence[str], main: str | None) -> RunDocuments | StartupRefused:
+def pick_documents(
+    src: Path, specs: Sequence[str], main: str | None, builds: Sequence[str] = ()
+) -> RunDocuments | StartupRefused:
     """The documents of a command line with manuscript folder src (already resolved), or the refusal, in this order: a
     missing manuscript folder, --doc together with --main, a bad --doc, a --main ending in .md or a text suffix, no or several top-level
     .tex files, a --main that does not exist. The run's main file is the first --doc document whose kind builds from
@@ -465,13 +679,14 @@ def pick_documents(src: Path, specs: Sequence[str], main: str | None) -> RunDocu
     (LATEX_OWN_SUFFIXES: .bib .sty .cls .bst), which latexmk builds like a .tex when they hold a document, as before. A
     figure map (MAP_SUFFIX, any case) is refused with the --doc form too. The suffix is name_suffix's: a dotfile named
     .py or ..py has none, on every Python. The main file - given or detected - is refused when, symlinks resolved, it has
-    a dot-named part below src (main_dot_refusal), as a --doc path is (DocDotNamed)."""
+    a dot-named part below src (main_dot_refusal), as a --doc path is (DocDotNamed). builds are the --doc-build values:
+    a figure document whose key they name may have no map yet (parse_doc_arg); run_doc_builds judges them after."""
     if not src.is_dir():
         return StartupRefused("Manuscript directory does not exist: %s" % src)
     if specs:
         if main:
             return StartupRefused("--doc and --main are not used together - the main file is set via the --doc path.")
-        docs = parse_docs(specs, src)
+        docs = parse_docs(specs, src, {spec.split("=", 1)[0].strip() for spec in builds if "=" in spec})
         if not isinstance(docs, list):
             return StartupRefused(doc_refusal_message(docs))
         first_built = next((d for d in docs if kind_builds_from_source(d["kind"])), docs[0])

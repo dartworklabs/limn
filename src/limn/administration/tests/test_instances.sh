@@ -574,6 +574,121 @@ snip=$("$PV" snippet docs-1 2>&1)
 chk "snippet shows the doc key list, the #doc= link, and the pins.md subsection hint" \
     "grep -q 'Docs: ms,rr,sub,wd' <<< \"\$snip\" && grep -q '#doc=<key>' <<< \"\$snip\" && grep -q 'pins.md' <<< \"\$snip\""
 
+echo "── 10b. figure build commands (DOC_BUILDS=, limn doc build, run --doc-build) ──"
+mkdir -p "$ms/figs/out" "$ms/figs/tools" "$ms/.tools" "$ms/limn-state"
+printf '{"format": "limn-figure-map/1"}\n' > "$ms/figs/out/figures.limnmap.json"
+for f in "$ms/figs/build.sh" "$ms/.tools/build.sh" "$ms/limn-state/build.sh" "$ms/../outside.sh"; do
+    printf '#!/bin/sh\n' > "$f"
+    chmod 755 "$f"
+done
+printf '#!/bin/sh\n' > "$ms/figs/plain.sh"
+chmod 644 "$ms/figs/plain.sh"
+ln -s ../build.sh "$ms/figs/tools/inside"
+ln -s "$ms/../outside.sh" "$ms/figs/tools/outside"
+"$PV" add docs-fb --manuscript "$ms" --no-serve --doc 'ms=본문:main.tex' --doc 'fig=그림:figs::out/figures.limnmap.json' \
+    --no-start > /dev/null 2>&1
+env_fb="$T/src/docs-fb.env"
+chk "a new instance has no DOC_BUILDS line" "! grep -q '^DOC_BUILDS=' '$env_fb'"
+out=$("$PV" doc build docs-fb fig figs/build.sh 2>&1)
+rc=$?
+chk "doc build sets the figure document's command in DOC_BUILDS" "[[ $rc -eq 0 ]] && grep -qx 'DOC_BUILDS=fig=figs/build.sh' '$env_fb'"
+chk "doc build keeps DOCS as it was" "grep -qx 'DOCS=ms=본문:main.tex;fig=그림:figs::out/figures.limnmap.json' '$env_fb'"
+chk "without a restart, doc build only prints a hint" "grep -q 'a restart is required' <<< \"\$out\""
+chk "doc list shows the build command next to its document" "'$PV' doc list docs-fb | has -E '^fig .*\(build: figs/build.sh\)$'"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-fb 2> "$T/docs-fb-run.err")
+rc=$?
+chk "run passes the command as --doc-build <key>=<path>" \
+    "[[ $rc -eq 0 ]] && grep -A1 -x -- '--doc-build' <<< \"\$argv\" | has -x 'fig=figs/build.sh'"
+"$PV" doc build docs-fb fig figs/tools/inside > /dev/null 2>&1
+chk "setting it again replaces the entry (a link inside the tree is accepted)" "grep -qx 'DOC_BUILDS=fig=figs/tools/inside' '$env_fb'"
+for bad in "ms figs/build.sh|only a figure document" \
+    "nope figs/build.sh|no document has the key" \
+    "fig $ms/figs/build.sh|relative to MANUSCRIPT" \
+    "fig figs/plain.sh|not an executable regular file" \
+    "fig figs/missing.sh|not an executable regular file" \
+    "fig figs/out|not an executable regular file" \
+    "fig ../outside.sh|outside MANUSCRIPT" \
+    "fig figs/tools/outside|outside MANUSCRIPT" \
+    "fig .tools/build.sh|dot-named part (.tools)"; do
+    read -r bkey bpath <<< "${bad%%|*}"
+    bout=$("$PV" doc build docs-fb "$bkey" "$bpath" 2>&1)
+    brc=$?
+    chk "doc build refuses $bkey=$bpath (${bad#*|}) and leaves DOC_BUILDS as it was" \
+        "[[ $brc -ne 0 ]] && grep -qF -- '${bad#*|}' <<< \"\$bout\" && grep -qx 'DOC_BUILDS=fig=figs/tools/inside' '$env_fb'"
+done
+printf 'STATE_DIR=%s\n' "$ms/limn-state" >> "$env_fb"
+bout=$("$PV" doc build docs-fb fig limn-state/build.sh 2>&1)
+brc=$?
+chk "doc build refuses a file inside the state dir" "[[ $brc -ne 0 ]] && grep -q 'inside the state dir' <<< \"\$bout\""
+sed -i.bak '/^STATE_DIR=/d' "$env_fb" && rm -f "${env_fb:?}.bak"
+"$PV" doc add docs-fb --doc 'sub=제출본 PDF:submission/submission_ready/manuscript.pdf' > /dev/null 2>&1
+chk "another doc command rewriting the config keeps DOC_BUILDS" "grep -qx 'DOC_BUILDS=fig=figs/tools/inside' '$env_fb'"
+chmod 644 "$ms/figs/build.sh"
+chk "run refuses a configured command that is no longer executable" \
+    "! LIMN_PRINT_ARGV=1 '$PV' run docs-fb > /dev/null 2> '$T/docs-fb-bad.err' && grep -q 'not an executable regular file' '$T/docs-fb-bad.err'"
+chmod 755 "$ms/figs/build.sh"
+: > "$STUB_LOG"
+"$PV" doc build docs-fb fig --clear --restart > /dev/null 2>&1
+chk "doc build --clear removes the entry (no DOC_BUILDS line left) and --restart restarts the unit" \
+    "! grep -q '^DOC_BUILDS=' '$env_fb' && grep -q 'restart limn@docs-fb.service' '$STUB_LOG'"
+chk "--clear on a document without a command is refused" "! '$PV' doc build docs-fb fig --clear >/dev/null 2>&1"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-fb 2> /dev/null)
+chk "without DOC_BUILDS run passes no --doc-build" "! grep -qx -- '--doc-build' <<< \"\$argv\""
+"$PV" doc build docs-fb fig figs/build.sh > /dev/null 2>&1
+"$PV" doc remove docs-fb fig > /dev/null 2>&1
+chk "doc remove drops the removed document's build command" \
+    "! grep -q '^DOC_BUILDS=' '$env_fb' && grep -qx 'DOCS=\"ms=본문:main.tex;sub=제출본 PDF:submission/submission_ready/manuscript.pdf\"' '$env_fb'"
+"$PV" add single-fb --manuscript "$ms" --main main.tex --no-serve --no-start > /dev/null 2>&1
+chk "doc build refuses an instance without DOCS" "! '$PV' doc build single-fb fig figs/build.sh >/dev/null 2>&1"
+printf 'DOC_BUILDS=fig=figs/build.sh\n' >> "$T/src/single-fb.env"
+chk "run refuses DOC_BUILDS without DOCS" \
+    "! LIMN_PRINT_ARGV=1 '$PV' run single-fb > /dev/null 2> '$T/single-fb.err' && grep -q 'DOC_BUILDS needs DOCS' '$T/single-fb.err'"
+# A fresh clone of a repository that commits no renders (ADR-0059 D8): fresh/out/ - the map - does not exist yet.
+mkdir -p "$ms/fresh"
+printf '#!/bin/sh\n' > "$ms/fresh/render.sh"
+printf '#!/bin/sh\n' > "$ms/fresh/render2.sh"
+chmod 755 "$ms/fresh/render.sh" "$ms/fresh/render2.sh"
+docs_before=$(grep '^DOCS=' "$env_fb")
+bout=$("$PV" doc add docs-fb --doc 'nf=새 그림:fresh::out/figures.limnmap.json' 2>&1)
+brc=$?
+chk "doc add without --build still refuses a missing figure map" \
+    "[[ $brc -ne 0 ]] && grep -q 'file does not exist' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb'"
+bout=$("$PV" doc add docs-fb --build fresh/render.sh --doc 'nf=새 그림:fresh::out/figures.limnmap.json' 2>&1)
+brc=$?
+chk "doc add refuses --build before any --doc" \
+    "[[ $brc -ne 0 ]] && grep -q 'follows the --doc' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb'"
+bout=$("$PV" doc add docs-fb --doc 'nf=새 그림:fresh::out/figures.limnmap.json' --build fresh/missing.sh 2>&1)
+brc=$?
+chk "doc add refuses a --build that is not an executable of the tree, writing nothing" \
+    "[[ $brc -ne 0 ]] && grep -q 'not an executable regular file' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb' && ! grep -q '^DOC_BUILDS=' '$env_fb'"
+bout=$("$PV" doc add docs-fb --doc 'nf=새 그림:fresh/out/figures.limnmap.json' --build fresh/render.sh 2>&1)
+brc=$?
+chk "doc add refuses a missing map whose folder is missing too (plain form)" \
+    "[[ $brc -ne 0 ]] && grep -q 'neither does its folder' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb'"
+bout=$("$PV" doc add docs-fb --doc 'nt=새 본문:fresh/gone.tex' --build fresh/render.sh 2>&1)
+brc=$?
+chk "a --build does not excuse a missing file that is not a figure map" \
+    "[[ $brc -ne 0 ]] && grep -q 'file does not exist' <<< \"\$bout\" && grep -qxF -- '$docs_before' '$env_fb'"
+bout=$("$PV" doc add docs-fb --doc 'nf=새 그림:fresh::out/figures.limnmap.json' --build fresh/render.sh 2>&1)
+brc=$?
+chk "doc add with --build accepts a figure document whose map does not exist yet, writing both entries" \
+    "[[ $brc -eq 0 ]] && grep -q 'nf=새 그림:fresh::out/figures.limnmap.json' '$env_fb' && grep -qx 'DOC_BUILDS=nf=fresh/render.sh' '$env_fb' && grep -q 'build command of nf: fresh/render.sh' <<< \"\$bout\""
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-fb 2> "$T/docs-fb-fresh.err")
+rc=$?
+chk "run starts a fresh clone: the mapless figure document and its --doc-build are passed" \
+    "[[ $rc -eq 0 ]] && grep -A1 -x -- '--doc-build' <<< \"\$argv\" | has -x 'nf=fresh/render.sh' && grep -A1 -x -- '--doc' <<< \"\$argv\" | has -x 'nf=새 그림:fresh::out/figures.limnmap.json'"
+"$PV" doc build docs-fb nf fresh/render2.sh > /dev/null 2>&1
+chk "doc build replaces the command of a document whose map does not exist yet" "grep -qx 'DOC_BUILDS=nf=fresh/render2.sh' '$env_fb'"
+bout=$("$PV" doc build docs-fb nf --clear 2>&1)
+brc=$?
+chk "doc build --clear refuses to leave a mapless figure document without its command" \
+    "[[ $brc -ne 0 ]] && grep -q 'file does not exist' <<< \"\$bout\" && grep -qx 'DOC_BUILDS=nf=fresh/render2.sh' '$env_fb'"
+"$PV" doc remove docs-fb nf > /dev/null 2>&1
+chk "doc remove drops the mapless document and its command" "! grep -q 'nf=' '$env_fb'"
+rm -rf "${ms:?}/fresh"
+for n in docs-fb single-fb; do "$PV" remove "$n" > /dev/null 2>&1; done
+rm -rf "${ms:?}/figs/tools" "${ms:?}/figs/build.sh" "${ms:?}/figs/plain.sh" "${ms:?}/.tools" "${ms:?}/limn-state" "${ms:?}/../outside.sh"
+
 echo "── 11. default document tab auto-detection (manuscript/<round> + submission/{...}) ──"
 std="$T/std-paper"
 mkdir -p "$std/manuscript/1st" "$std/manuscript/2nd" "$std/manuscript/changes" \
@@ -840,7 +955,7 @@ chmod 600 "$tokf"
 out=$(PATH="$T/bsd:$PATH" "$PV" token revoke v01 local 2>&1)
 chk "revoking the saved token removes its file" "[[ ! -e '$tokf' ]] && grep -q 'removed' <<< \"\$out\""
 
-echo "── 15b. document claims (ADR-0058): add, doc add, start and run follow .limn/claims.json ──"
+echo "── 15b. document claims (ADR-0058): add, doc add, doc build, start and run follow .limn/claims.json ──"
 # Limn prints claims files by their real path; macOS's temp folder is behind a symlink (/var -> /private/var).
 TR=$(cd "$T" && pwd -P)
 # A repository (a folder holding .git with a HEAD, as limn looks for it) whose manuscript folder paper holds two documents.
@@ -1091,6 +1206,36 @@ rc=$?
 chk "the real server started by run refuses a document claimed elsewhere (exit 78, the message, no traceback)" \
     "[[ $rc -eq 78 ]] && grep -q 'limn: refusing to start: a document is claimed by another Limn instance' '$T/cl.err' && ! grep -q Traceback '$T/cl.err'"
 
+# A figure document with a build command is served before its map exists (ADR-0059 D8), so the checks judge it by
+# its map's path: doc add --build and doc build go through them as doc add does, and status shows who serves it.
+mkdir -p "$cr/paper/figs"
+printf '#!/bin/sh\n' > "$cr/paper/figs/build.sh"
+chmod +x "$cr/paper/figs/build.sh"
+claim "https://host.example.ts.net:18011/" paper/review.tex
+"$PV" add cl-n --manuscript "$cr/paper" --port 19164 --ts-port 19064 --no-start > /dev/null 2>&1
+claim "https://host.example.ts.net:18011/" paper/figs/out/figures.limnmap.json
+cp "$T/src/cl-n.env" "$T/cl-n.before"
+"$PV" doc add cl-n --doc 'fig=Figures:figs::out/figures.limnmap.json' --build figs/build.sh > /dev/null 2> "$T/cl.err"
+rc=$?
+chk "doc add --build refuses a figure document claimed elsewhere before its map exists, judged by the map's path" \
+    "[[ $rc -ne 0 ]] && grep -qF 'paper/figs/out/figures.limnmap.json (fig): claimed by https://host.example.ts.net:18011/' '$T/cl.err' && cmp -s '$T/src/cl-n.env' '$T/cl-n.before'"
+claim "https://host.example.ts.net:18011/" paper/review.tex
+"$PV" doc add cl-n --doc 'fig=Figures:figs::out/figures.limnmap.json' --build figs/build.sh > /dev/null 2>&1
+claim "https://host.example.ts.net:18011/" paper/figs/out/figures.limnmap.json
+out=$("$PV" status cl-n 2>&1)
+chk "...and once added, status shows who serves the figure document whose map does not exist yet" \
+    "grep -qE 'fig +claimed by https://host.example.ts.net:18011/' <<< \"\$out\""
+cp "$T/src/cl-n.env" "$T/cl-n.before"
+"$PV" doc build cl-n fig figs/build.sh > /dev/null 2> "$T/cl.err"
+rc=$?
+chk "doc build refuses while a document it serves is claimed elsewhere, leaving the config as it was" \
+    "[[ $rc -ne 0 ]] && grep -qF \"refusing to set a build command in 'cl-n'\" '$T/cl.err' && cmp -s '$T/src/cl-n.env' '$T/cl-n.before'"
+"$PV" doc build cl-n fig figs/build.sh --ignore-claims > /dev/null 2> "$T/cl.err"
+rc=$?
+chk "doc build --ignore-claims warns, sets the command and keeps the override" \
+    "[[ $rc -eq 0 ]] && grep -q 'WARNING: --ignore-claims' '$T/cl.err' && grep -qx 'DOC_BUILDS=fig=figs/build.sh' '$T/src/cl-n.env' && grep -qx 'EXTRA_ARGS=\"--no-build --ignore-claims\"' '$T/src/cl-n.env'"
+chk "doc build --clear takes no --ignore-claims" "! '$PV' doc build cl-n fig --clear --ignore-claims >/dev/null 2>&1"
+
 printf '{"format": "limn-claims/1", "instances": [' > "$cr/.limn/claims.json"
 "$PV" add cl-f --manuscript "$cr/paper" --port 19126 --ts-port 19026 --no-start > "$T/cl.out" 2> "$T/cl.err"
 rc=$?
@@ -1103,7 +1248,7 @@ chk "status says the claims file cannot be used" "grep -qF 'claims       $cr/.li
 out=$("$PV" status v01 2>&1)
 chk "an instance outside any repository (or one without a claims file) shows no claims and works as before" \
     "grep -qF 'claims       none (' <<< \"\$out\""
-for c in cl-a cl-b cl-c cl-e cl-f cl-g cl-h cl-i cl-j cl-k cl-l cl-m; do "$PV" remove "$c" > /dev/null 2>&1; done
+for c in cl-a cl-b cl-c cl-e cl-f cl-g cl-h cl-i cl-j cl-k cl-l cl-m cl-n; do "$PV" remove "$c" > /dev/null 2>&1; done
 chk "the claims tests' instances are gone again" "[[ -z \$(ls '$T'/src/cl-*.env 2>/dev/null) ]]"
 
 echo "── 16. portability: Python >= 3.10, timeout without GNU coreutils ──"

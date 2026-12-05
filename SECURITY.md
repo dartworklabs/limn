@@ -209,6 +209,13 @@ the server: with `--git-pull`, a push to the remote `main` is fetched and built 
 pressing rebuild. Only point Limn at repositories whose pushers you trust, and run it under an account that holds
 nothing else worth taking (other repositories' credentials, unrelated token files).
 
+A figure document runs repository code only when the instance owner gives it a build command (`--doc-build KEY=PATH`,
+the instance key `DOC_BUILDS`): an executable file inside the manuscript tree, which the server runs as that account,
+without a shell or a sandbox, in the served checkout, at startup, after a pull that moved `HEAD` and on a rebuild
+request. The repository cannot name the command, but whoever can push can change the file it names, so the same trust
+applies. Its last output lines are kept in the build history and readable through `GET /api/build?log=1`: the command
+must not print secrets.
+
 Comparison builds (`/api/revision-build`) are different: they compile past commits inside a `bwrap` sandbox with
 `latexmk -norc -no-shell-escape`, with no home directory, source repository or network. Running the main build the
 same way (`-norc`, a sandbox) may become an opt-in later; this is a possibility, not a promise, and nothing changes

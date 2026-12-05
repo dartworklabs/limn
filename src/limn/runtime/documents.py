@@ -83,6 +83,14 @@ def kind_builds_from_source(kind: DocKind) -> bool:
     return kind == "tex"
 
 
+def kind_has_element_map(kind: DocKind) -> bool:
+    """Whether documents of `kind` come with a producer-written element map - "figure" only.
+
+    Doc.has_element_map's rule, for the startup decisions made on a parsed --doc (serve_documents.DocSpec) before its
+    Doc exists: only such a document may be given a build command (--doc-build)."""
+    return kind == "figure"
+
+
 @dataclass(frozen=True)
 class RunPaths:
     """The instance's run paths a document reads (limn.runtime.config.RunConfig.paths), fixed when the run starts: the
@@ -264,7 +272,8 @@ class Doc:
     imported rather than built; 'markdown' is a source the browser draws, pinned by its lines, with no pages at all;
     'text' is plain text or source code the browser shows line for line, pinned by its lines, with no pages either.
     What it can do is read from its capability properties (builds_from_source, watches_files, takes_line_pins,
-    shows_revisions, view_only, has_element_map, renders_in_browser, takes_suggestions), never from kind.
+    shows_revisions, view_only, has_element_map, renders_in_browser, takes_suggestions, and runs_build_command and
+    rebuildable, which also read its build command), never from kind.
 
     paths are the instance's run paths (RunPaths, a frozen value), given at construction by the composition root.
     legacy=True means a single document started without --doc: its manuscript and build folders are the run paths'
@@ -298,12 +307,17 @@ class Doc:
         *,
         paths: RunPaths,
         apart: ApartPaths = NO_APART,
+        build_command: Path | None = None,
     ) -> None:
         """A document; src/main are its build root and main file unless legacy (then the run paths' own).
         A supplied mcache is copied so its mutable memo and lock belong only to this document. apart is what its source
-        list leaves out because another document owns it (apart_paths); only a LaTeX document is given any."""
+        list leaves out because another document owns it (apart_paths); only a LaTeX document is given any.
+        build_command is the build command the instance owner set for a figure document (--doc-build), as the path
+        relative to the manuscript tree it was given as - never resolved here: the build checks it again each time it
+        runs it (limn.builds.figure.command_build). None: no command."""
         self.key, self.name, self.kind = key, name, kind
         self.apart = apart
+        self.build_command: Path | None = build_command
         self._src, self._main, self.legacy = src, main, legacy
         self.paths = paths
         self.root = legacy if root is None else root
@@ -407,6 +421,24 @@ class Doc:
         stale_build and the .aux outline apply, and its fingerprint and src_mtime scan the tree. False: its pages come
         from a file Limn only reads."""
         return kind_builds_from_source(self.kind)
+
+    @property
+    def runs_build_command(self) -> bool:
+        """A figure document whose instance owner set a build command (--doc-build, docs/adr/0059-figure-document-builds.md):
+        startup (with --no-build only when needed, limn.builds.run.command_due_at_startup), --git-pull once the command
+        is due - HEAD is a commit it has not run for, it is another command, or a run was cut short (limn.builds.figure.
+        command_due) - and POST /api/rebuild run that executable in
+        the document folder before the import. A capability of the
+        configuration, not of the kind: a figure document without a command imports what its repository wrote, as it
+        always did."""
+        return self.has_element_map and self.build_command is not None
+
+    @property
+    def rebuildable(self) -> bool:
+        """POST /api/rebuild builds it and --git-pull rebuilds it when the checkout moves past it: a document built
+        from source (builds_from_source) or a figure document with a build command (runs_build_command). Any other
+        document is refused a rebuild (view_only_no_rebuild): its pages follow its files."""
+        return self.builds_from_source or self.runs_build_command
 
     @property
     def watches_files(self) -> bool:

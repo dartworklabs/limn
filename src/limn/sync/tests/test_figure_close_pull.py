@@ -20,10 +20,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds.artifacts import BuildAborted, BuildOk, cur_pages
+from limn.builds import figure
+from limn.builds.artifacts import BuildAborted, BuildOk, BuildStarted, cur_pages, state_snapshot
 from limn.runtime.documents import Doc, RunPaths
 from limn.security.access import LOCAL_ACTOR
-from limn.sync.run import PullShare, SyncWatch
+from limn.sync.run import PullShare, SyncWatch, settle_command
 from limn.sync.service import SyncContext, SyncService
 
 from helpers import add_pin, minimal_pdf, ps, set_config
@@ -45,9 +46,11 @@ class RefreshWatched(unittest.TestCase):
         self.ms = Doc("ms", "본문", "tex", root, root / "main.tex", paths=paths)
         self.log = []
 
-    def service(self, enabled=True, budget=30.0, git=None):
-        """A sync service over the two documents with a refresh budget of `budget` seconds. Its git (by default one that
-        answers 'not a repository') and its refresh log each call; the refresh logs the wait it was given."""
+    def service(self, enabled=True, budget=30.0, git=None, build_timeout=0.0, start_build=None, command_due=None):
+        """A sync service over the two documents with a refresh budget of `budget` seconds and a build timeout of
+        `build_timeout`. Its git (by default one that answers 'not a repository'), its build starter (by default one that
+        logs) and its refresh log each call; the refresh logs the wait it was given. command_due says whether fig's
+        build command is due (by default never)."""
 
         def not_git(args, cwd, timeout=30.0):
             """Log the git subcommand and answer as outside a repository."""
@@ -62,15 +65,28 @@ class RefreshWatched(unittest.TestCase):
                 docs=[self.ms, self.fig],
                 share=self.share,
                 watch=SyncWatch(),
-                start_build=lambda doc: self.log.append(("build", doc.key)),
+                start_build=start_build or (lambda doc: self.log.append(("build", doc.key))),
                 last_failed=lambda doc: False,
                 built_head=lambda doc: "",
                 refresh_now=lambda doc, wait: self.log.append(("refresh", doc.key, wait)),
                 git=git or not_git,
                 clock=lambda: 0.0,
                 refresh_budget=budget,
+                build_timeout=build_timeout,
+                command_due=command_due or (lambda doc: False),
             )
         )
+
+    def up_to_date_git(self, args, cwd, timeout=30.0):
+        """A repository on main tracking origin/main whose fetch brings nothing new: the pull ends UpToDate."""
+        self.log.append(("git", args[2] if args[0] == "-C" else args[0]))
+        answers = {"--show-toplevel": "/srv/paper", "--abbrev-ref": "origin/main", "symbolic-ref": "main"}
+        for key, answer in answers.items():
+            if key in args:
+                return 0, answer, ""
+        if "status" in args:
+            return 0, "", ""
+        return 0, "a" * 40, ""
 
     def kinds(self):
         """The kinds of the logged calls, in order."""
@@ -99,6 +115,69 @@ class RefreshWatched(unittest.TestCase):
         self.assertEqual(self.log[-1][:2], ("refresh", "fig"))
         self.assertTrue(0 < self.log[-1][2] <= 30.0)
         self.assertTrue(self.log[:-1] and set(self.kinds()[:-1]) == {"git"})
+
+    def test_a_document_with_a_build_command_is_given_the_build_timeout_more(self):
+        """The close waits for a figure document's build command until it is neither due nor running: its refresh gets
+        the budget plus the build timeout. A figure document without a command gets the budget alone."""
+        self.fig.build_command = Path("figs/build.sh")
+        self.service(build_timeout=600.0).refresh_watched("fig")
+        self.assertTrue(30.0 < self.log[-1][2] <= 630.0, self.log[-1])
+        self.fig.build_command = None
+        self.log.clear()
+        self.service(build_timeout=600.0).refresh_watched("fig")
+        self.assertTrue(0 < self.log[-1][2] <= 30.0, self.log[-1])
+
+    def test_a_close_starts_a_due_command_the_round_could_not_start_and_waits_for_it(self):
+        """The round finds nothing new, and the start of fig's due command it makes is lost (the document was busy):
+        the close starts the command again itself, and fig is refreshed only once it is no longer due."""
+        self.fig.build_command = Path("figs/build.sh")
+        starts = []
+
+        def start(doc):
+            """Log the start; the second start of fig is the one that takes, and its command records its commit."""
+            self.log.append(("build", doc.key))
+            if doc is self.fig:
+                starts.append(doc)
+
+        out = self.service(
+            git=self.up_to_date_git, start_build=start, command_due=lambda doc: doc is self.fig and len(starts) < 2
+        ).refresh_watched("fig")
+        self.assertEqual(out["state"], "updating")
+        self.assertEqual([e for e in self.log if e[0] != "git"][-3:-1], [("build", "fig"), ("build", "fig")])
+        self.assertEqual(self.log[-1][:2], ("refresh", "fig"))
+
+    def test_a_refused_round_starts_no_command_even_when_it_is_due(self):
+        """A round the checkout refuses (here: not a repository) starts no build of fig, due or not; fig is still
+        refreshed."""
+        self.fig.build_command = Path("figs/build.sh")
+        out = self.service(command_due=lambda doc: True).refresh_watched("fig")
+        self.assertEqual(out["state"], "blocked")
+        self.assertNotIn("build", self.kinds())
+        self.assertEqual(self.kinds()[-1], "refresh")
+
+    def test_settle_command_waits_for_the_lock_starts_a_due_command_and_gives_up_in_bounds(self):
+        """settle_command: a held lock is waited for before anything starts; a free document whose command is due is
+        started until it is not due; a command that stays due is started at most `starts` times; past the deadline
+        nothing starts and the answer is False."""
+        started = []
+        due = {"left": 1}
+
+        def start(doc):
+            """Log the start; each start makes the command one start less due."""
+            started.append(doc.key)
+            due["left"] -= 1
+
+        self.hold(self.fig.lock, 0.2)
+        ticks = time.monotonic
+        self.assertTrue(settle_command(self.fig, lambda doc: due["left"] > 0, start, ticks() + 5, ticks))
+        self.assertEqual(started, ["fig"])
+        started.clear()
+        self.assertFalse(settle_command(self.fig, lambda doc: True, start, ticks() + 5, ticks, starts=2))
+        self.assertEqual(started, ["fig", "fig"])
+        started.clear()
+        self.hold(self.fig.lock, 1.0)
+        self.assertFalse(settle_command(self.fig, lambda doc: True, start, ticks() + 0.1, ticks))
+        self.assertEqual(started, [])
 
     def test_without_git_pull_nothing_is_pulled_and_the_document_is_still_refreshed(self):
         """--git-pull off: no git call at all (the checkout is never touched), and files changed in place still come
@@ -322,3 +401,216 @@ class FigureCloseThroughTheServer(AccessBase):
     def reopen_authority(self):
         """An authority for the loopback agent to reopen the pin, so the next subtest closes an open pin again."""
         return post_authority(ps.APP.pin_lifecycle.context().store, dict(LOCAL_ACTOR), "reopen", self.pid)
+
+
+# The build command of CommandCloseThroughTheServer's figure set: a render that takes a moment, then the staged pair
+# under src/ copied to where the map is registered - the outputs are not committed, as in many figure repositories.
+SLOW_RENDER = "#!/bin/sh\nsleep 0.5\ncp src/next.pdf figures.pdf && cp src/next.limnmap.json figures.limnmap.json\n"
+
+
+class CommandCloseThroughTheServer(AccessBase):
+    """POST /api/pins/{id}/close through the handler, with --git-pull, on a figure set with a build command whose
+    outputs are not committed (docs/adr/0059-figure-document-builds.md D4): the merged change brings only the figure's
+    source, and the close waits until the command has run and its render is on screen before it is announced."""
+
+    def setUp(self):
+        """FigureRepo's checkout with figs/build.sh (SLOW_RENDER) and the staged pair committed and figures.pdf with its
+        map ignored, served as ms and fig with --git-pull, fig given the command and imported once (v1), a person's pin,
+        and a change of the staged source to v2 merged upstream; emitted notices are logged with the checkout's HEAD
+        and the PDF on screen at that moment."""
+        super().setUp()
+        if not shutil.which("git"):
+            self.skipTest("git not available")
+        root = Path(self.tmp.name)
+        fake_poppler(self, root)
+        self.repo = FigureRepo(self.src, root)
+        figs = self.src / "figs"
+        (figs / "build.sh").write_text(SLOW_RENDER, encoding="utf-8")
+        (figs / "build.sh").chmod(0o755)
+        self.stage(self.src, minimal_pdf("fig v1"))
+        (figs / ".gitignore").write_text("/figures.pdf\n/figures.limnmap.json\n", encoding="utf-8")
+        self.repo.git(self.src, "rm", "--quiet", "--cached", "figs/figures.pdf", "figs/figures.limnmap.json")
+        self.repo.git(self.src, "add", ".")
+        self.repo.git(self.src, "commit", "--quiet", "-m", "Render the figures on the server")
+        self.repo.git(self.src, "push", "--quiet")
+        self.repo.git(self.repo.upstream, "pull", "--quiet")
+        set_config(git_pull=True)
+        docs = make_figure_set_docs(self.src, ps.APP.C.paths, ["ms=본문:main.tex", FIGURE_SPEC])
+        docs[1].build_command = Path("figs/build.sh")
+        ps.APP.set_docs(docs)
+        self.addCleanup(ps.APP.set_docs, None)
+        self.fig = docs[1]
+        no_latex = mock.patch.object(ps.APP.build_requests, "compile", return_value=BuildAborted("crashed", "no TeX"))
+        no_latex.start()
+        self.addCleanup(no_latex.stop)
+        self.addCleanup(self.builds_done, docs)
+        self.assertIsInstance(ps.APP.build_requests.init_doc(self.fig, no_build=True, wait=True), BuildOk)
+        script = figs / "src" / "B2_calendar.py"
+        self.pid = add_pin(
+            {"doc": "fig", "file": str(script), "lo": 88, "hi": 95, "page": 1, "note": "7월 칸 글자 키우기"},
+            dict(ALICE_ACTOR),
+        ).record["id"]
+        self.stage(self.repo.upstream, minimal_pdf("fig v2"))
+        self.repo.git(self.repo.upstream, "commit", "--quiet", "-am", "Enlarge the July cell")
+        self.repo.git(self.repo.upstream, "push", "--quiet")
+        self.merged = self.repo.git(self.repo.upstream, "rev-parse", "HEAD")
+        self.seen = []
+        emit = ps.APP.emit_events
+
+        def at_emit(events):
+            """Log what is on disk when the notices go out, then emit them."""
+            on_screen = (cur_pages(self.fig) / "figures.pdf").read_bytes()
+            self.seen.append(([e["type"] for e in events if e], self.repo.head(), on_screen))
+            return emit(events)
+
+        patcher = mock.patch.object(ps.APP, "emit_events", side_effect=at_emit)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def stage(where, pdf):
+        """The figure source in the checkout at `where`: figs/src/next.pdf and its map, which the command copies."""
+        fmap = FigureRepo.render(where, pdf)
+        staged = where / "figs" / "src"
+        (staged / "next.pdf").write_bytes(pdf)
+        (staged / "next.limnmap.json").write_bytes((where / "figs" / "figures.limnmap.json").read_bytes())
+        return fmap
+
+    def test_an_agents_close_with_a_reference_waits_for_the_command_and_its_import(self):
+        """When review_requested is emitted the checkout is at the merged commit and the screen holds the render the
+        command made from it; the build is recorded with the merged commit as its head."""
+        code, answer = self.call("POST", "/api/pins/%d/close" % self.pid, {"reply": "키웠습니다", "ref": "PR #3"})
+        self.assertEqual((code, answer["state"]), (200, "review"), answer)
+        self.assertEqual(self.seen, [(["review_requested"], self.merged, minimal_pdf("fig v2"))])
+        self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), self.merged[:7])
+
+    def close(self):
+        """Close the person's pin as an agent, with a reference; the close is answered 200 and awaits review."""
+        code, answer = self.call("POST", "/api/pins/%d/close" % self.pid, {"reply": "키웠습니다", "ref": "PR #3"})
+        self.assertEqual((code, answer["state"]), (200, "review"), answer)
+
+    def test_a_latex_rebuilds_pull_starts_the_figure_command(self):
+        """A LaTeX rebuild's pull (the sync service's repo_pull) fast-forwards the figure's source: the figure command
+        it left due is started at once, its render reaches the screen, and the command is no longer due."""
+        self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+        self.builds_done([self.fig])
+        self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v2"))
+        self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), self.merged[:7])
+        self.assertFalse(ps.APP.build_requests.command_due(self.fig))
+
+    def test_a_close_after_a_latex_pull_that_could_not_start_the_command_waits_for_it(self):
+        """The LaTeX rebuild's pull lands while the figure document is busy, so the command it left due does not start;
+        the close's round then finds nothing new to pull, yet runs the due command and waits for its render."""
+        with self.fig.lock:
+            self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+        self.assertEqual(self.repo.head(), self.merged)
+        self.close()
+        self.assertEqual(self.seen, [(["review_requested"], self.merged, minimal_pdf("fig v2"))])
+
+    def test_a_close_between_the_rounds_fast_forward_and_its_build_start_waits_for_the_command(self):
+        """The periodic round fast-forwarded and let the locks go but has not started the figure command yet when the
+        close comes: the close starts the due command itself and waits for its render before it is announced."""
+        real = ps.APP.build_requests.build_async
+        reached, go = threading.Event(), threading.Event()
+
+        def held_back(doc, force=False):
+            """The periodic round's first start of fig waits until the close is done; every other start goes through."""
+            if doc is self.fig and not reached.is_set():
+                reached.set()
+                go.wait(30)
+            return real(doc, force)
+
+        patcher = mock.patch.object(ps.APP.build_requests, "build_async", side_effect=held_back)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        periodic = threading.Thread(target=ps.APP.sync_service.once, daemon=True)
+        periodic.start()
+        self.addCleanup(periodic.join, 30)
+        self.addCleanup(go.set)
+        self.assertTrue(reached.wait(10))
+        self.assertEqual(self.repo.head(), self.merged)
+        self.close()
+        self.assertEqual(self.seen, [(["review_requested"], self.merged, minimal_pdf("fig v2"))])
+
+    def cut_short(self):
+        """What a run of the command for the merged commit leaves when the server stops in the middle of it (a restart,
+        an update): the checkout fast-forwarded, as the round that started the run did, and nothing recorded for that
+        commit - the command records the commit it ran for only once the run is over - while the build history still
+        holds v1's success and v1 is on screen."""
+        self.repo.git(self.src, "pull", "--quiet", "--ff-only")
+        self.assertEqual(self.repo.head(), self.merged)
+        self.assertNotEqual(figure.command_head(self.fig), self.merged[:7])
+        self.assertEqual(state_snapshot(self.fig)["state"], "ok")
+        self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v1"))
+
+    def assert_ran_for_the_merged_commit(self):
+        """The command ran for the merged commit: its render is on screen, the build's head and the command's recorded
+        commit are the merged one."""
+        self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v2"))
+        self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), self.merged[:7])
+        self.assertEqual(figure.command_head(self.fig), self.merged[:7])
+
+    def test_after_a_run_cut_short_a_no_build_startup_runs_the_command(self):
+        """The server comes back with --no-build after a run was cut short: the command is still due, so startup runs it
+        and imports its render."""
+        self.cut_short()
+        self.assertIsInstance(ps.APP.build_requests.init_doc(self.fig, no_build=True, wait=True), BuildOk)
+        self.assert_ran_for_the_merged_commit()
+
+    def test_after_a_run_cut_short_the_next_round_runs_the_command_with_nothing_new_to_pull(self):
+        """The next periodic round after a run was cut short finds nothing new to pull (the checkout is already at the
+        merged commit), yet starts the command that is still due."""
+        self.cut_short()
+        out = ps.APP.sync_service.once()
+        self.assertEqual((out["state"], out["head_before"] == out["head_after"]), ("updating", True))
+        self.builds_done([self.fig])
+        self.assert_ran_for_the_merged_commit()
+
+    def test_a_figure_run_a_latex_pull_overtakes_is_not_published_and_runs_again(self):
+        """The checkout is at the merged commit and the figure command runs for it; it has read its inputs when a LaTeX
+        rebuild's pull fast-forwards to a newer commit. That run's render is not published - a pin would read the newer
+        commit's script lines against it: the build fails as superseded, the screen keeps v1 and the watch does not take
+        the pair either. The command is due for the newer commit, and the next round runs it and imports its render."""
+        marks = tempfile.TemporaryDirectory()  # its own, so the run's wait outlives tearDown's removal of self.tmp
+        self.addCleanup(marks.cleanup)
+        root = Path(marks.name)
+        self.stage(self.repo.upstream, minimal_pdf("fig v3"))
+        self.repo.git(self.repo.upstream, "commit", "--quiet", "-am", "Recolour the legend")
+        self.repo.git(self.repo.upstream, "push", "--quiet")
+        newer = self.repo.git(self.repo.upstream, "rev-parse", "HEAD")
+        self.repo.git(self.src, "fetch", "--quiet")
+        self.repo.git(self.src, "merge", "--quiet", "--ff-only", self.merged)
+        script = self.src / "figs" / "render_then_wait.sh"  # untracked: the tree stays clean for the pulls
+        script.write_text(
+            "#!/bin/sh\ncp src/next.pdf figures.pdf && cp src/next.limnmap.json figures.limnmap.json\n"
+            "touch %s\nwhile [ ! -e %s ]; do sleep 0.02; done\n" % (root / "copied", root / "go"),
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        self.fig.build_command = Path("figs/render_then_wait.sh")
+        go = root / "go"
+        self.addCleanup(self.builds_done, [self.fig])
+        self.addCleanup(go.touch)
+        self.assertIsInstance(ps.APP.build_requests.build_async(self.fig), BuildStarted)
+        deadline = time.monotonic() + 10
+        while not (root / "copied").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+        self.assertEqual(self.repo.head(), newer)
+        go.touch()
+        self.builds_done([self.fig])
+        self.assertEqual(state_snapshot(self.fig)["state"], "fail")
+        self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v1"))
+        self.assertNotIn((self.fig.dir / "head.txt").read_text(encoding="utf-8"), (self.merged[:7], newer[:7]))
+        self.assertTrue(ps.APP.build_requests.command_due(self.fig))
+        self.assertFalse(ps.APP.build_requests.refresh_watched(self.fig))
+        self.assertEqual(ps.APP.sync_service.once()["state"], "updating")
+        self.builds_done([self.fig])
+        self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v3"))
+        self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), newer[:7])
+
+    def builds_done(self, docs):
+        """Wait until no build of docs is running (each build lock comes free within 30 s)."""
+        for doc in docs:
+            self.assertTrue(doc.lock.acquire(timeout=30), doc.key)
+            doc.lock.release()

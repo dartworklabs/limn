@@ -25,15 +25,17 @@ from limn.platform.effects import changed, require_writer
 
 
 class Rebuildable(Protocol):
-    """What request_rebuild reads of a document: its key and whether it builds from source."""
+    """What request_rebuild reads of a document: its key and whether it is rebuilt on request."""
 
     @property
     def key(self) -> str:
         """The document key (?doc=), which the view-only refusal names."""
 
     @property
-    def builds_from_source(self) -> bool:
-        """latexmk builds it (limn.runtime.documents.Doc.builds_from_source); only such a document is rebuilt on request."""
+    def rebuildable(self) -> bool:
+        """latexmk builds it, or it is a figure document with a build command (limn.runtime.documents.Doc.rebuildable);
+        only such a document is rebuilt on request."""
+        ...
 
 
 R = TypeVar("R")
@@ -41,10 +43,11 @@ Target = TypeVar("Target", bound=Rebuildable)
 
 
 def request_rebuild(D: Target, run: Callable[[Target], R]) -> R | ViewOnlyNoRebuild:
-    """POST /api/rebuild's rule: a document built from source is built by run (the composition root's synchronous or
-    background build) and its outcome returned; any other (a view-only PDF) is never rebuilt on request
-    (ViewOnlyNoRebuild) - its pages follow its file (refresh_pdf_doc)."""
-    if not D.builds_from_source:
+    """POST /api/rebuild's rule: a rebuildable document - built from source, or a figure document with a build command
+    - is built by run (the composition root's synchronous or background build) and its outcome returned; any other (a
+    view-only PDF, a figure document without a command) is never rebuilt on request (ViewOnlyNoRebuild) - its pages
+    follow its files (refresh_pdf_doc, the figure watch)."""
+    if not D.rebuildable:
         return ViewOnlyNoRebuild(D.key)
     return run(D)
 
@@ -62,17 +65,36 @@ def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
     return not no_build or not build.cur_pdf(D).exists() or not build.page_list(build.cur_pages(D), dpi)
 
 
-def build_now(D: BuildDoc, run: Callable[[], FinishedBuild]) -> FinishedBuild | BuildBusy:
+def command_due_at_startup(D: BuildDoc, no_build: bool, dpi: int, due: Callable[[], bool]) -> bool:
+    """Whether startup runs the build command of figure document D (docs/adr/0059-figure-document-builds.md D9):
+    always without --no-build. With it, when nothing is imported yet (no map on disk, or no page images at dpi), when
+    the last build failed (a restart is when an owner who fixed a toolchain expects a retry), or when the command is
+    due (due(): no run finished, or the last ran for another commit than the one checked out now - the rule the rounds
+    use, limn.builds.figure.command_due) - as a LaTeX document is rebuilt at startup when its PDF lags the checkout.
+    Otherwise --no-build skips the command and the startup import rules apply. Reads the map's presence, the page
+    directory on screen and the restored build state, and asks due only when it gets that far."""
+    if not no_build or not D.main.is_file() or not build.page_list(build.cur_pages(D), dpi):
+        return True
+    return build.last_build_failed(D) or due()
+
+
+def build_now(
+    D: BuildDoc, run: Callable[[], FinishedBuild], still_wanted: Callable[[], bool] | None = None
+) -> FinishedBuild | BuildBusy:
     """Run one build of D synchronously. If D is already building, returns BuildBusy without waiting.
 
     run is the tracked build (see run_tracked) bound to D by the caller. One lock per document - different
     documents build concurrently (each has its own build folder). A successful new publication marks a real
-    request change for human registration; busy, unchanged and failed outcomes do not."""
+    request change for human registration; busy, unchanged and failed outcomes do not. still_wanted, when given, is
+    asked once D's lock is held; False lets the lock go and answers BuildBusy without running anything - the build that
+    held the lock before already dealt with what this one was for (the watch's import, figure.still_pending)."""
     require_writer()
     lock = D.lock
     if not lock.acquire(blocking=False):
         return BuildBusy()
     try:
+        if still_wanted is not None and not still_wanted():
+            return BuildBusy()
         result = run()
         if isinstance(result, BuildOk | BuildOkWithErrors):
             changed()
@@ -82,10 +104,15 @@ def build_now(D: BuildDoc, run: Callable[[], FinishedBuild]) -> FinishedBuild | 
 
 
 def build_in_background(
-    D: BuildDoc, run: Callable[[], FinishedBuild], started_at: str, describe: Describe
+    D: BuildDoc,
+    run: Callable[[], FinishedBuild],
+    started_at: str,
+    describe: Describe,
+    still_wanted: Callable[[], bool] | None = None,
 ) -> BuildStarted | BuildBusy:
     """POST /api/rebuild?async=1: if D's lock is free, runs the same tracked build on a daemon thread and returns
-    BuildStarted at once; BuildBusy when D is already building.
+    BuildStarted at once; BuildBusy when D is already building. still_wanted is asked once the lock is held, as in
+    build_now: False lets the lock go and answers BuildBusy, before the state turns running.
 
     The state turns running before the thread starts, so the next poll already sees it. Failure to prepare that
     state releases the lock. If the thread cannot start or run itself dies, the build is finished as a failure
@@ -93,6 +120,14 @@ def build_in_background(
     at running."""
     require_writer()
     if not D.lock.acquire(blocking=False):
+        return BuildBusy()
+    try:
+        wanted = still_wanted is None or still_wanted()
+    except BaseException:
+        D.lock.release()
+        raise
+    if not wanted:
+        D.lock.release()
         return BuildBusy()
     try:
         _forget_unchanged(D)

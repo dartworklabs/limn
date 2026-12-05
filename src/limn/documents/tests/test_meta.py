@@ -32,7 +32,7 @@ from limn.documents.reads import MetaSettings
 from limn.pins.application import change_token as pin_change_token
 from limn.platform.files import file_in_tree
 from limn.runtime import documents
-from limn.runtime.documents import Doc, DocKind, DocNotFound, kind_builds_from_source
+from limn.runtime.documents import Doc, DocKind, DocNotFound, kind_builds_from_source, kind_has_element_map
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import Base, ps, req, set_config
@@ -94,6 +94,8 @@ CAPABILITY_TABLE = {
         "has_element_map": False,
         "renders_in_browser": False,
         "takes_suggestions": True,
+        "runs_build_command": False,
+        "rebuildable": True,
     },
     "pdf": {
         "builds_from_source": False,
@@ -104,6 +106,8 @@ CAPABILITY_TABLE = {
         "has_element_map": False,
         "renders_in_browser": False,
         "takes_suggestions": False,
+        "runs_build_command": False,
+        "rebuildable": False,
     },
     "figure": {
         "builds_from_source": False,
@@ -114,6 +118,8 @@ CAPABILITY_TABLE = {
         "has_element_map": True,
         "renders_in_browser": False,
         "takes_suggestions": False,
+        "runs_build_command": False,
+        "rebuildable": False,
     },
     # Markdown (ADR-0025): the browser draws it from its source - no build, no page images, no watch - its pins are
     # line pins and its changes are the Git history of its own file. No --doc suffix chooses this kind yet (it opens
@@ -127,6 +133,8 @@ CAPABILITY_TABLE = {
         "has_element_map": False,
         "renders_in_browser": True,
         "takes_suggestions": True,
+        "runs_build_command": False,
+        "rebuildable": False,
     },
     # Text (ADR-0029): plain text or source code the browser shows line for line - the capabilities of Markdown; only the
     # viewer tells the two apart (showsSourceLines), and pins.md's section title names the form.
@@ -139,6 +147,8 @@ CAPABILITY_TABLE = {
         "has_element_map": False,
         "renders_in_browser": True,
         "takes_suggestions": True,
+        "runs_build_command": False,
+        "rebuildable": False,
     },
 }
 
@@ -225,6 +235,20 @@ class Capabilities(Fixture):
         answers for every kind."""
         for kind in get_args(DocKind):
             self.assertIs(kind_builds_from_source(kind), self.doc_of(kind).builds_from_source, msg=kind)
+
+    def test_the_kind_level_element_map_rule_agrees_with_the_document_property(self):
+        """kind_has_element_map, used on a parsed --doc before its Doc exists (which document may take --doc-build),
+        answers what Doc.has_element_map answers for every kind."""
+        for kind in get_args(DocKind):
+            self.assertIs(kind_has_element_map(kind), self.doc_of(kind).has_element_map, msg=kind)
+
+    def test_a_build_command_makes_only_a_figure_document_rebuildable(self):
+        """Given a build command (--doc-build, ADR-0059), a figure document runs it and becomes rebuildable; every other
+        capability of every kind stays its table row's, and no other kind runs a command."""
+        for kind, row in CAPABILITY_TABLE.items():
+            doc = Doc("k", "이름", kind, self.src, self.src / "main.tex", paths=self.paths, build_command=Path("b.sh"))
+            want = dict(row, runs_build_command=True, rebuildable=True) if kind == "figure" else row
+            self.assertEqual({name: getattr(doc, name) for name in row}, want, msg=kind)
 
     def test_the_single_legacy_document_is_a_latex_document(self):
         """An instance started without --doc serves one document of kind tex with the LaTeX row's capabilities."""

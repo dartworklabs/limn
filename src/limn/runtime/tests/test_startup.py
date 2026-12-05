@@ -613,6 +613,61 @@ class UiLang(unittest.TestCase):
                     self.assertEqual(got.config.ui_lang, want)
 
 
+class DocBuildArgs(unittest.TestCase):
+    """--doc-build KEY=PATH (docs/adr/0059-figure-document-builds.md D1): repeatable, empty by default; configure_run
+    gives the accepted command to its figure document and refuses to start on a bad one, after the state folder was
+    made (the tree's bounds need it). The rules themselves are administration/tests/test_serve_documents.py."""
+
+    def test_the_option_repeats_and_defaults_to_none(self):
+        """No value: an empty list; each value is kept in order."""
+        self.assertEqual(parse().doc_build, [])
+        self.assertEqual(parse("--doc-build", "a=x", "--doc-build", "b=y").doc_build, ["a=x", "b=y"])
+
+    def test_the_run_gives_the_command_to_its_figure_document_or_refuses_to_start(self):
+        """An executable of the tree reaches the figure document's build_command; a path without the execute bit is
+        StartupRefused naming --doc-build."""
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d).resolve() / "ms"
+            (src / "figs").mkdir(parents=True)
+            (src / "main.tex").write_text(TEX, encoding="utf-8")
+            (src / "figs" / "figures.limnmap.json").write_text("{}", encoding="utf-8")
+            for name, mode in (("build.sh", 0o755), ("plain.sh", 0o644)):
+                (src / "figs" / name).write_text("#!/bin/sh\n", encoding="utf-8")
+                (src / "figs" / name).chmod(mode)
+            base = ["--manuscript", str(src), "--state-dir", str(Path(d) / "st"), "--no-build"]
+            base += ["--doc", "ms=본문:main.tex", "--doc", "fig=그림:figs/figures.limnmap.json"]
+            got = ps.configure_run(
+                ps.build_arg_parser().parse_args([*base, "--doc-build", "fig=figs/build.sh"]), DEFAULT_ACCESS
+            )
+            assert isinstance(got, ps.RunStart), got
+            self.assertEqual([doc.build_command for doc in got.docs or []], [None, Path("figs/build.sh")])
+            refused = ps.configure_run(
+                ps.build_arg_parser().parse_args([*base, "--doc-build", "fig=figs/plain.sh"]), DEFAULT_ACCESS
+            )
+            self.assertIsInstance(refused, StartupRefused)
+            self.assertIn("--doc-build fig", refused.message)
+
+    def test_a_fresh_clone_starts_without_its_figure_map_only_with_a_build_command(self):
+        """No figs/out yet (ADR-0059 D8): with --doc-build for fig the run starts and fig carries its command; without
+        it, startup is refused naming the missing map, as before."""
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d).resolve() / "ms"
+            (src / "figs").mkdir(parents=True)
+            (src / "main.tex").write_text(TEX, encoding="utf-8")
+            (src / "figs" / "build.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (src / "figs" / "build.sh").chmod(0o755)
+            base = ["--manuscript", str(src), "--state-dir", str(Path(d) / "st"), "--no-build"]
+            base += ["--doc", "ms=본문:main.tex", "--doc", "fig=그림:figs::out/figures.limnmap.json"]
+            got = ps.configure_run(
+                ps.build_arg_parser().parse_args([*base, "--doc-build", "fig=figs/build.sh"]), DEFAULT_ACCESS
+            )
+            assert isinstance(got, ps.RunStart), got
+            self.assertEqual([doc.build_command for doc in got.docs or []], [None, Path("figs/build.sh")])
+            refused = ps.configure_run(ps.build_arg_parser().parse_args(base), DEFAULT_ACCESS)
+            self.assertIsInstance(refused, StartupRefused)
+            self.assertIn("figures.limnmap.json", refused.message)
+
+
 class ManuscriptThroughALink(unittest.TestCase):
     """--manuscript given through a link (macOS's /var -> /private/var, a linked projects folder) is registered as the
     folder it leads to, and so is every document's folder and main file: the changes view places a pin and its
@@ -702,6 +757,30 @@ class DocumentClaims(unittest.TestCase):
         )
         self.assertIsInstance(self.run_with("--public-host", "host.example.ts.net:18011"), ps.RunStart)
         self.assertIsInstance(self.run_with(), StartupRefused)  # neither: never the claimed instance
+
+    def test_a_figure_document_awaiting_its_map_is_judged_by_the_maps_path(self):
+        """A figure document with a build command starts before its map exists (a fresh clone, docs/adr/0059-figure-
+        document-builds.md D8): it is judged by the map's path below the repository like any served document."""
+        (self.repo / "paper" / "figs").mkdir()
+        (self.repo / "paper" / "figs" / "build.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (self.repo / "paper" / "figs" / "build.sh").chmod(0o755)
+        (self.repo / ".limn").mkdir()
+        (self.repo / ".limn" / "claims.json").write_text(
+            '{"format": "limn-claims/1", "instances": [{"url": "https://host.example.ts.net:18011/", "documents": '
+            '["paper/figs/out/figures.limnmap.json"]}]}',
+            encoding="utf-8",
+        )
+        served = ("--doc", "ms=M:main.tex", "--doc", "fig=F:figs::out/figures.limnmap.json")
+        built = ("--doc-build", "fig=figs/build.sh")
+        got = self.run_with(*served, *built, "--instance-url", "https://box.example.ts.net:18012/")
+        assert isinstance(got, StartupRefused), got
+        self.assertIn(
+            "paper/figs/out/figures.limnmap.json (fig): claimed by https://host.example.ts.net:18011/", got.message
+        )
+        self.assertFalse(self.state.exists())
+        self.assertIsInstance(
+            self.run_with(*served, *built, "--instance-url", "https://host.example.ts.net:18011/"), ps.RunStart
+        )
 
     def test_ignore_claims_warns_and_starts(self):
         self.claim("https://host.example.ts.net:18011/")

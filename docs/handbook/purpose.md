@@ -17,7 +17,7 @@ Limn은 LaTeX 원고와 벡터 그래픽을 PDF로 띄우고 Markdown 문서와 
 ## 지원 범위
 
 - LaTeX 원고: `latexmk` 또는 `pdflatex`/`xelatex`/`lualatex` 기반 빌드. SyncTeX(`.synctex.gz`)가 나오는 환경.
-- 벡터 그래픽: 그림 저장소가 그림을 PDF(그림 한 장이 한 쪽)로 렌더하고 요소 지도(`.limnmap.json`)를 함께 낸 그림. Limn은 렌더하지 않고 두 파일을 가져온다([build-sync.md](build-sync.md) §그림 문서). 지도 형식은 [api.md](api.md) §그림 요소 지도 (`limn-figure-map/1`)에 있다.
+- 벡터 그래픽: 그림 저장소가 그림을 PDF(그림 한 장이 한 쪽)로 렌더하고 요소 지도(`.limnmap.json`)를 함께 낸 그림. Limn은 렌더하지 않고 두 파일을 가져온다([build-sync.md](build-sync.md) §그림 문서). 인스턴스 소유자가 빌드 명령을 정한 그림 문서는 그 명령을 돌린 뒤 가져온다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). 지도 형식은 [api.md](api.md) §그림 요소 지도 (`limn-figure-map/1`)에 있다.
 - Markdown 문서: `.md` 파일 하나. 빌드도 변환도 없이 뷰어가 원문을 그리고(CommonMark와 GFM의 표·취소선, 문서 맨 앞의 YAML 머리 정보는 원문 줄 그대로, TeX 수식은 번들한 KaTeX로), 핀은 그 파일의 줄을 가리킨다([viewer.md](viewer.md) §Markdown 화면). 원문은 1 MiB까지 그린다.
 - 텍스트 문서: 닫힌 확장자 목록(`.txt`·`.py`·`.json`·`.yaml`·`.bib` 등 48개, [instances.md](instances.md) §여러 문서 (`DOCS=`))에 드는 파일 하나. 파싱도 구문 강조도 없이 뷰어가 원문 줄을 그대로 고정폭으로 보이고, 핀은 그 파일의 줄을 가리킨다([viewer.md](viewer.md) §텍스트 화면). 원문은 1 MiB까지 그린다.
 - 네트워크: 로컬 루프백(`127.0.0.1`), 사설망(`tailscale serve`), 인증 리버스 프록시 뒤.
@@ -38,7 +38,7 @@ Limn은 LaTeX 원고와 벡터 그래픽을 PDF로 띄우고 Markdown 문서와 
 - **공개 인터넷에 직접 열지 않는다.** 신원 방식·에이전트 토큰·멤버 역할은 있지만, 로그인 화면(OIDC)이나 초대 링크는 없다. 사설망(`tailscale serve`)이나 인증 프록시(`--auth trusted-proxy`) 뒤에서만 노출한다.
 - **원고를 서버가 직접 고치지 않는다.** 고치는 것은 에이전트나 사람이고, 서버는 위치와 요청을 기록한다.
 - **VPN이나 조정 서버를 제품으로 운영하지 않는다.** 테일넷은 지원하는 자체 호스팅 방법 중 하나일 뿐이다.
-- **그림을 렌더하지 않는다.** 그림 저장소의 코드를 실행하지 않고, SVG를 래스터화하지도 않는다. 화면에는 그림 저장소가 낸 PDF만 그린다.
+- **그림을 렌더하지 않는다.** 렌더는 그림 저장소의 코드가 한다. Limn이 그 코드를 돌리는 길은 인스턴스 소유자가 그림 문서에 정한 빌드 명령 하나뿐이고, 저장소가 지목하는 명령은 돌리지 않는다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). SVG를 래스터화하지도 않는다. 화면에는 그림 저장소가 낸 PDF만 그린다.
 
 ## 진실 소스
 

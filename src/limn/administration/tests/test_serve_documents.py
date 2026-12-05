@@ -395,6 +395,160 @@ class FigureRegistration(unittest.TestCase):
         )
 
     def test_the_shell_mirror_accepts_the_same_suffix(self):
-        """instance_documents.sh names the Python suffix in both of its case patterns, so limn add and the server agree."""
+        """instance_documents.sh names the Python suffix in each of its exact-case patterns - the two of --doc
+        registration, the missing map a build command excuses (map_awaits_build's mirror) and doc_kind_of's for
+        DOC_BUILDS - so limn add, limn doc add --build, limn doc build and the server agree."""
         sh = (Path(serve_documents.__file__).parent / "instance_documents.sh").read_text(encoding="utf-8")
-        self.assertEqual(sh.count("*" + MAP_SUFFIX), 2)
+        self.assertEqual(sh.count("*" + MAP_SUFFIX), 4)
+
+
+MAP_FILE = "figs/out/figures.limnmap.json"  # the figure map of DocBuildsAtStartup's manuscript
+
+
+class DocBuildsAtStartup(unittest.TestCase):
+    """--doc-build KEY=PATH (docs/adr/0059-figure-document-builds.md D1-D2): only a figure document of the run takes a
+    build command, once, named relative to --manuscript, and its file - links resolved - must be an executable regular
+    file of the manuscript tree (not under a dot-named part, not in the state folder). parse_doc_builds is the pure
+    rule; pick_doc_builds adds the file check; run_doc_builds turns a refusal into the server's refusal to start."""
+
+    def setUp(self):
+        """A manuscript with a body, a figure map under figs/out, the command figs/build.sh (executable), a script
+        without the execute bit, an executable under .tools/, one in a state folder inside the manuscript and one
+        outside it, and links into and out of the tree."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.ms = root / "repo"
+        self.state = self.ms / "limn-state"
+        for folder in ("figs/out", ".tools", "limn-state", "figs/bin"):
+            (self.ms / folder).mkdir(parents=True)
+        (self.ms / "main.tex").write_text(TEX, encoding="utf-8")
+        (self.ms / "figs" / "out" / "figures.limnmap.json").write_text("{}", encoding="utf-8")
+        for path, mode in (
+            (self.ms / "figs" / "build.sh", 0o755),
+            (self.ms / "figs" / "plain.sh", 0o644),
+            (self.ms / ".tools" / "build.sh", 0o755),
+            (self.ms / "limn-state" / "build.sh", 0o755),
+            (root / "outside.sh", 0o755),
+        ):
+            path.write_text("#!/bin/sh\n", encoding="utf-8")
+            path.chmod(mode)
+        (self.ms / "figs" / "bin" / "inside").symlink_to(self.ms / "figs" / "build.sh")
+        (self.ms / "figs" / "bin" / "outside").symlink_to(root / "outside.sh")
+        (self.ms / "figs" / "bin" / "hidden").symlink_to(self.ms / ".tools" / "build.sh")
+        self.docs = serve_documents.parse_docs(["ms=본문:main.tex", "fig=그림:figs::out/figures.limnmap.json"], self.ms)
+        self.kinds = {"ms": "tex", "fig": "figure"}
+
+    def pick(self, *specs):
+        """pick_doc_builds over this run's documents."""
+        return serve_documents.pick_doc_builds(list(specs), self.docs, self.ms, self.state)
+
+    def test_the_pure_rule_checks_form_key_kind_repetition_and_path_in_order(self):
+        """Each refusal of parse_doc_builds, reading no file; an accepted value is the path as given, stripped."""
+        parse = serve_documents.parse_doc_builds
+        self.assertEqual(parse([" fig = figs/build.sh "], self.kinds), {"fig": Path("figs/build.sh")})
+        self.assertEqual(parse([], self.kinds), {})
+        for specs, refusal in (
+            (["figs/build.sh"], serve_documents.DocBuildNotKeyed("figs/build.sh")),
+            (["gone=figs/build.sh"], serve_documents.DocBuildUnknownKey("gone", ("ms", "fig"))),
+            (["ms=figs/build.sh"], serve_documents.DocBuildNotFigure("ms")),
+            (["fig=a.sh", "fig=b.sh"], serve_documents.DocBuildRepeated("fig")),
+            (["fig= "], serve_documents.DocBuildPathEmpty("fig")),
+            (["fig=/srv/build.sh"], serve_documents.DocBuildAbsolute("fig", "/srv/build.sh")),
+        ):
+            with self.subTest(specs=specs):
+                self.assertEqual(parse(specs, self.kinds), refusal)
+
+    def test_an_executable_of_the_tree_is_accepted_directly_or_through_a_link_inside_it(self):
+        """figs/build.sh, and a link inside the tree to it, are accepted as the paths given (resolved only when run)."""
+        self.assertEqual(self.pick("fig=figs/build.sh"), {"fig": Path("figs/build.sh")})
+        self.assertEqual(self.pick("fig=figs/bin/inside"), {"fig": Path("figs/bin/inside")})
+
+    def test_a_file_outside_the_tree_or_not_executable_is_refused(self):
+        """Outside the manuscript (by .. or a link), under a dot-named part (directly or by a link), in the state
+        folder: DocBuildOutsideTree. Missing, a folder, or without the execute bit: DocBuildNotExecutable."""
+        for rel in ("../outside.sh", "figs/bin/outside", ".tools/build.sh", "figs/bin/hidden", "limn-state/build.sh"):
+            with self.subTest(rel=rel):
+                self.assertEqual(self.pick("fig=" + rel), serve_documents.DocBuildOutsideTree("fig", Path(rel)))
+        for rel in ("figs/missing.sh", "figs/out", "figs/plain.sh"):
+            with self.subTest(rel=rel):
+                self.assertEqual(self.pick("fig=" + rel), serve_documents.DocBuildNotExecutable("fig", Path(rel)))
+
+    def test_a_run_without_doc_has_no_figure_document_to_give_a_command(self):
+        """Without --doc the run serves main alone, a LaTeX document: any --doc-build is refused as not a figure."""
+        self.assertEqual(
+            serve_documents.pick_doc_builds(["main=figs/build.sh"], None, self.ms, self.state),
+            serve_documents.DocBuildNotFigure("main"),
+        )
+
+    def test_a_refusal_stops_startup_with_its_text_and_the_documents_carry_their_commands(self):
+        """run_doc_builds answers StartupRefused naming --doc-build and the key; accepted commands reach the figure
+        document (runs_build_command, rebuildable) and no other."""
+        refused = serve_documents.run_doc_builds(["fig=figs/plain.sh"], self.docs, self.ms, self.state)
+        self.assertIsInstance(refused, StartupRefused)
+        self.assertIn("--doc-build fig", refused.message)
+        builds = serve_documents.run_doc_builds(["fig=figs/build.sh"], self.docs, self.ms, self.state)
+        paths = RunPaths(self.ms, self.ms / "main.tex", self.state)
+        ms, fig = serve_documents.docs_of(self.docs, paths, builds)
+        self.assertEqual(
+            (fig.build_command, fig.runs_build_command, fig.rebuildable), (Path("figs/build.sh"), True, True)
+        )
+        self.assertEqual((ms.build_command, ms.runs_build_command, ms.rebuildable), (None, False, True))
+        _, plain = serve_documents.docs_of(self.docs, paths)
+        self.assertEqual((plain.runs_build_command, plain.rebuildable), (False, False))
+
+    def test_a_figure_map_with_a_build_command_may_be_missing_when_its_folder_exists(self):
+        """A fresh clone (ADR-0059 D8): fig's map is not there yet. Given a build command (built), the '::' form whose
+        document folder exists is accepted as a figure document; without one, or when the plain form's map folder is
+        missing too, or for a file that is no figure map, the refusal is DocFileMissing as before."""
+        (self.ms / "figs" / "out" / "figures.limnmap.json").unlink()
+        (self.ms / "figs" / "out").rmdir()
+        spec = "fig=그림:figs::out/figures.limnmap.json"
+        got = serve_documents.parse_doc_arg(spec, self.ms, {"fig"})
+        assert isinstance(got, dict), got
+        self.assertEqual((got["kind"], got["src"], got["main"]), ("figure", self.ms / "figs", self.ms / MAP_FILE))
+        missing = serve_documents.DocFileMissing("fig", self.ms / MAP_FILE)
+        self.assertEqual(serve_documents.parse_doc_arg(spec, self.ms), missing)
+        self.assertEqual(serve_documents.parse_doc_arg("fig=그림:" + MAP_FILE, self.ms, {"fig"}), missing)
+        self.assertEqual(
+            serve_documents.parse_doc_arg("ms=본문:gone.tex", self.ms, {"ms"}),
+            serve_documents.DocFileMissing("ms", self.ms / "gone.tex"),
+        )
+        (self.ms / "figs" / "out").mkdir()
+        got = serve_documents.parse_doc_arg("fig=그림:" + MAP_FILE, self.ms, {"fig"})
+        assert isinstance(got, dict), got
+        self.assertEqual(got["src"], self.ms / "figs" / "out")
+
+    def test_pick_documents_lets_the_keys_of_doc_build_start_without_their_map(self):
+        """pick_documents reads the keys of the --doc-build values: with fig's entry the run's documents are picked
+        although the map is missing; without it the run is refused with the missing file."""
+        (self.ms / "figs" / "out" / "figures.limnmap.json").unlink()
+        specs = ["ms=본문:main.tex", "fig=그림:figs::out/figures.limnmap.json"]
+        got = serve_documents.pick_documents(self.ms, specs, None, ["fig=figs/build.sh"])
+        self.assertIsInstance(got, RunDocuments)
+        refused = serve_documents.pick_documents(self.ms, specs, None)
+        self.assertIsInstance(refused, StartupRefused)
+        self.assertIn("figures.limnmap.json", refused.message)
+
+    def test_the_startup_note_of_a_map_awaiting_its_build(self):
+        """doc_awaiting_map_line: the startup build runs the command first (with --no-build too: nothing is imported)."""
+        self.assertEqual(
+            serve_documents.doc_awaiting_map_line("fig", MAP_FILE),
+            "note   fig        no figure map yet (figs/out/figures.limnmap.json) - the startup build runs its build "
+            "command first",
+        )
+
+    def test_every_refusal_has_a_message(self):
+        """doc_build_refusal_message answers a sentence naming --doc-build for every refusal."""
+        for refusal in (
+            serve_documents.DocBuildNotKeyed("x"),
+            serve_documents.DocBuildUnknownKey("x", ("ms",)),
+            serve_documents.DocBuildNotFigure("x"),
+            serve_documents.DocBuildRepeated("x"),
+            serve_documents.DocBuildPathEmpty("x"),
+            serve_documents.DocBuildAbsolute("x", "/x"),
+            serve_documents.DocBuildOutsideTree("x", Path("x")),
+            serve_documents.DocBuildNotExecutable("x", Path("x")),
+        ):
+            with self.subTest(refusal=type(refusal).__name__):
+                self.assertIn("--doc-build", serve_documents.doc_build_refusal_message(refusal))

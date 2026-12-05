@@ -285,7 +285,8 @@ class ImportDue(unittest.TestCase):
     """import_due: the pure rule for when the files are read and checked."""
 
     def test_files_are_read_only_when_their_signature_moved_or_startup_lacks_pages(self):
-        """No map: never. A new signature: always. The settled one: only at startup without page images."""
+        """No map: never. A new signature: always. The settled one: only at startup without page images (and not when
+        it is a rejection, below)."""
         for now, settled, missing, want in (
             (None, None, True, False),
             ("a|b", None, False, True),
@@ -295,6 +296,12 @@ class ImportDue(unittest.TestCase):
         ):
             with self.subTest(now=now, settled=settled, missing=missing):
                 self.assertIs(figure.import_due(now, settled, missing), want)
+
+    def test_a_rejected_signature_wins_over_missing_pages_until_the_files_change(self):
+        """A settled rejection is read again only once the signature moves - even at startup without page images."""
+        self.assertIs(figure.import_due("a|b", "a|b", True, rejected=True), False)
+        self.assertIs(figure.import_due("a|c", "a|b", True, rejected=True), True)
+        self.assertIs(figure.import_due("a|c", "a|b", False, rejected=True), True)
 
 
 class Deferral(FigureTree):
@@ -991,6 +998,16 @@ class FigureDocumentThroughTheServer(Base):
             self.assertEqual(ps.APP.build_requests.init_doc(self.fig, no_build=False, wait=True), BuildSkipped())
         self.assertEqual(build.state_snapshot(self.fig)["state"], "idle")
         self.assertEqual(build.load_builds(self.fig)["seq"], 0)
+
+    def test_startup_imports_settled_files_again_when_their_page_images_are_gone(self):
+        """The pair on disk is the one already settled, but the page images on screen are gone: startup imports it
+        again. The import's check under the lock (figure.still_pending) compares the settled signature with the one
+        read with the files - here the files' own signature - so the import is not mistaken for one already done."""
+        self.assertIsInstance(ps.APP.build_requests.init_doc(self.fig, no_build=True, wait=True), BuildOk)
+        for image in build.cur_pages(self.fig).glob("*.png"):
+            image.unlink()
+        self.assertIsInstance(ps.APP.build_requests.init_doc(self.fig, no_build=True, wait=True), BuildOk)
+        self.assertEqual(build.state_snapshot(self.fig)["seq"], 2)
 
     def test_the_watch_imports_a_figure_once_its_map_catches_up(self):
         """A new PDF alone starts nothing and leaves build_seq; once its map lands, the tick starts a background

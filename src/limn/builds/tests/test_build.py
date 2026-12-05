@@ -130,6 +130,11 @@ class PlainDoc:
         return self.dir / "build"
 
     @property
+    def rebuildable(self) -> bool:
+        """Rebuilt on request: here exactly a document built from source (no figure document has a build command)."""
+        return self.builds_from_source
+
+    @property
     def main_rel(self) -> Path:
         """The main .tex relative to the build root."""
         return self.main.relative_to(self.src)

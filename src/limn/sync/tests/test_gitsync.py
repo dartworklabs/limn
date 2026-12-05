@@ -279,12 +279,14 @@ class SharedPull(unittest.TestCase):
 
 
 class FakeDoc:
-    """A document as the watch reads it: a state folder, a build lock, a build state, and whether it builds from source
-    (only such a document is pulled for and rebuilt)."""
+    """A document as the watch reads it: a state folder, a build lock, a build state, whether it builds from source and
+    whether it is rebuildable (pulled for and rebuilt: built from source, or a figure document with a build command)."""
 
-    def __init__(self, folder, builds_from_source=True, built=None, state="idle"):
-        """builds_from_source: False for a view-only PDF; built: head.txt's text, or None for no head.txt."""
+    def __init__(self, folder, builds_from_source=True, built=None, state="idle", command=False):
+        """builds_from_source: False for a view-only PDF or a figure document; command: a figure document with a build
+        command; built: head.txt's text, or None for no head.txt."""
         self.dir, self.builds_from_source = Path(folder), builds_from_source
+        self.rebuildable = builds_from_source or command
         self.lock, self.bstate_lock = threading.Lock(), threading.Lock()
         self.bstate = {"state": state}
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -434,6 +436,137 @@ class Watch(unittest.TestCase):
 
         watch.watch(stop, 0.05, deferred_then_stop, lambda: "T")
         self.assertEqual(len(rounds), 2)
+
+
+class WatchFigureCommand(unittest.TestCase):
+    """A figure document with a build command (docs/adr/0059-figure-document-builds.md D4): a round that pulled or found
+    nothing new rebuilds it when its command is due (self.due), never after a refusal, and holds its build lock during
+    the pull like a LaTeX document's; a figure document without a command is never pulled for."""
+
+    def setUp(self):
+        """A LaTeX document, fig (a figure document with a command, published from an old commit) and plain (a figure
+        document with no command), in a temporary folder."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.ms = FakeDoc(root / "ms", built="aaaaaaa")
+        self.fig = FakeDoc(root / "fig", builds_from_source=False, built="aaaaaaa", command=True)
+        self.plain = FakeDoc(root / "plain", builds_from_source=False, built="aaaaaaa")
+        self.docs = [self.ms, self.fig, self.plain]
+        self.started = []
+        self.last_failed = limn_build.last_build_failed
+        self.built_head = lambda doc: limn_build.read_head(doc) or ""
+        self.due = {self.fig}  # the figure documents whose command is due
+
+    def once(self, watch, outcome):
+        """One round with a pull that returns `outcome` (or runs it, when it is callable); builds are recorded, and a
+        figure document's command is due when it is in self.due."""
+        run = outcome if callable(outcome) else lambda: outcome
+        return watch.once(
+            self.docs,
+            True,
+            run,
+            PullShare(),
+            self.started.append,
+            lambda: "T",
+            FakeClock(5.0),
+            self.built_head,
+            command_due=lambda doc: doc in self.due,
+            last_failed=self.last_failed,
+        )
+
+    def test_rounds_after_a_command_failed_for_the_commit_keep_reporting_the_failure(self):
+        """fig's command failed for the commit checked out (its pages still stand for an older one, its last build
+        failed) and is not due again: round after round that finds nothing new reports ("error", build_failed), as the
+        updating status settled, instead of "current"; GET /api/meta's status says the same. Once fig is built from
+        the commit, the next round is current."""
+        (self.ms.dir / "head.txt").write_text(B[:7], encoding="utf-8")
+        self.fig.bstate["state"] = "fail"
+        self.due.clear()
+        watch = SyncWatch()
+        for _ in range(2):
+            out = self.once(watch, UpToDate(B))
+            self.assertEqual((self.started, out["state"], out["reason"]), ([], "error", "build_failed"))
+            status = watch.status(self.docs, True, self.last_failed, self.built_head)
+            self.assertEqual((status["state"], status["reason"]), ("error", "build_failed"))
+        (self.fig.dir / "head.txt").write_text(B[:7], encoding="utf-8")
+        self.fig.bstate["state"] = "ok"
+        self.assertEqual(self.once(watch, UpToDate(B))["state"], "current")
+
+    def test_a_round_that_kept_a_build_failure_still_counts_as_pulled_for_a_close(self):
+        """A close settles its figure command after a round that fast-forwarded or found nothing new - including one
+        that kept reporting a build failure - and never after a refused or deferred round (gitsync.round_pulled)."""
+        for out, want in (
+            ({"state": "updated"}, True),
+            ({"state": "updating"}, True),
+            ({"state": "current", "reason": None}, True),
+            ({"state": "error", "reason": "build_failed"}, True),
+            ({"state": "error", "reason": "fetch_failed"}, False),
+            ({"state": "blocked", "reason": "dirty"}, False),
+            ({"state": "deferred", "reason": "building"}, False),
+        ):
+            with self.subTest(out=out):
+                self.assertIs(gitsync.round_pulled(out), want)
+
+    def test_a_pull_that_moved_head_runs_the_due_command(self):
+        """After Pulled the LaTeX document and fig are rebuilt; plain is not, and the round reports updating."""
+        out = self.once(SyncWatch(), Pulled(A, B))
+        self.assertEqual(self.started, [self.ms, self.fig])
+        self.assertEqual(out["state"], "updating")
+
+    def test_an_up_to_date_pull_runs_a_command_that_is_still_due(self):
+        """UpToDate with fig's command due (a LaTeX rebuild's pull moved HEAD before the round, or a close came before
+        the round that fast-forwarded started it) starts fig's build; with the command not due - it already ran for
+        this commit, even if it failed - nothing starts. (The LaTeX document, published from an older commit, is
+        rebuilt either way.)"""
+        out = self.once(SyncWatch(), UpToDate(B))
+        self.assertEqual((self.started, out["state"]), ([self.ms, self.fig], "updating"))
+        self.started.clear()
+        self.due.clear()
+        self.once(SyncWatch(), UpToDate(B))
+        self.assertEqual(self.started, [self.ms])
+
+    def test_a_refusal_never_runs_the_command(self):
+        """PullSkipped and PullFailed start no build of fig, due or not."""
+        for outcome in (PullSkipped("dirty", A), PullFailed("fetch_failed", A)):
+            with self.subTest(outcome=type(outcome).__name__):
+                self.started.clear()
+                self.once(SyncWatch(), outcome)
+                self.assertNotIn(self.fig, self.started)
+
+    def test_the_pull_holds_the_figure_documents_lock_and_a_running_command_defers_the_round(self):
+        """During the pull fig's build lock is held (a fast-forward never lands while its command reads the checkout),
+        plain's is not; while fig is building, the round is deferred without pulling."""
+        held = []
+
+        def pull():
+            """Record which locks are held while the pull runs."""
+            held.append((self.fig.lock.locked(), self.plain.lock.locked()))
+            return Pulled(A, B)
+
+        watch = SyncWatch()
+        self.once(watch, pull)
+        self.assertEqual(held, [(True, False)])
+        self.assertFalse(self.fig.lock.locked())
+        with self.fig.lock:
+            out = self.once(watch, None)
+        self.assertEqual((out["state"], out["reason"]), ("deferred", "building"))
+
+    def test_status_settles_once_the_command_published_the_pulled_commit(self):
+        """ "updating" stays while fig's head.txt names the old commit and turns "current" once both rebuildable documents
+        name the pulled one; a failed command build behind it reports error/build_failed."""
+        watch = SyncWatch()
+        self.once(watch, Pulled(A, B))
+        (self.ms.dir / "head.txt").write_text("bbbbbbb", encoding="utf-8")
+        self.fig.bstate["state"] = "fail"
+        status = watch.status(self.docs, True, self.last_failed, self.built_head)
+        self.assertEqual((status["state"], status["reason"]), ("error", "build_failed"))
+        watch = SyncWatch()
+        self.fig.bstate["state"] = "ok"
+        self.once(watch, Pulled(A, B))
+        self.assertEqual(watch.status(self.docs, True, self.last_failed, self.built_head)["state"], "updating")
+        (self.fig.dir / "head.txt").write_text("bbbbbbb", encoding="utf-8")
+        self.assertEqual(watch.status(self.docs, True, self.last_failed, self.built_head)["state"], "current")
 
 
 # ---------------------------------------------------------------- through server.py's wiring

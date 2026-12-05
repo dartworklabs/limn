@@ -14,6 +14,11 @@ class WatchDocument:
     builds_from_source: bool = True
     lock: object = field(default_factory=threading.Lock)
 
+    @property
+    def rebuildable(self) -> bool:
+        """Pulled for and rebuilt: here exactly a document built from source."""
+        return self.builds_from_source
+
 
 def test_watch_rebuild_and_settlement_use_owner_answers():
     """A document with no storage handles can catch up and settle using published-head answers."""

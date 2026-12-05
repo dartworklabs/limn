@@ -77,6 +77,10 @@ class BuildCommands:
         """Start an internal asynchronous build."""
         return self._requests.build_async(doc)
 
+    def command_due(self, doc: Doc) -> bool:
+        """Whether doc is a figure document whose build command is due (BuildRequests.command_due)."""
+        return self._requests.command_due(doc)
+
     def initialize(self, doc: Doc, no_build: bool, wait: bool) -> BuildInitialization:
         """Restore and, when needed, build one document during startup."""
         result = self._requests.init_doc(doc, no_build, wait)

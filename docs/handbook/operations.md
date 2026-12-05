@@ -38,10 +38,11 @@ uv run pytest -q -rs
 | `--port` | 생략하면 loopback의 18300–18399에서 비어 있는 첫 포트를 고른다. 대역이 다 차거나 명시한 포트가 사용 중이면 멈춘다(§포트 충돌 회피 (강제)) |
 | `--max-connections N` | 양의 정수 N을 주면 리스너별 admitted 연결 수를 제한한다. 생략하면 기존 무제한 입장과 worker 시작 실패 처리를 유지한다. 잘못된 값은 argparse가 리스닝 전에 거부하며 기본 숫자나 별도 숫자 최대값은 없다(§선택형 연결 입장 상한) |
 | `--state-dir` | 기본은 `${XDG_DATA_HOME:-~/.local/share}/limn/serve/<slug>`이고 slug에는 원고 경로의 해시가 들어간다. 서로 다른 원고와 worktree의 상태가 섞이지 않게 한다. 상시 인스턴스의 기본 위치는 [instances.md](instances.md)가 정한다 |
-| `--build-timeout` | `latexmk`는 기본 900초 뒤 프로세스 그룹째 종료하고 빌드를 `fail`로 기록한다 |
+| `--build-timeout` | `latexmk`와 그림 문서의 빌드 명령은 기본 900초 뒤 프로세스 그룹째 종료하고 빌드를 `fail`로 기록한다. 빌드 명령이 있는 그림 문서의 `ref` 닫기는 이 시간만큼 더 기다릴 수 있다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
 | `--dpi` | 기본 150이다. PDF 벡터 렌더링 전의 첫 화면과 폴백 PNG에 쓰인다([viewer.md](viewer.md) §벡터 렌더링) |
 | `--float-envs` | 기본은 `figure,table,algorithm,equation,align,itemize,enumerate,minipage`다. 이 환경 안의 선택은 범위 사다리의 기본 단계를 환경으로 둔다([domain.md](domain.md) §범위 사다리) |
-| `--no-build` | 기동 재빌드를 건너뛰되 PDF나 쪽 이미지가 없으면 빌드한다. 없는 산출물로 화면을 열지 않기 위해서다 |
+| `--doc-build KEY=PATH` | 그림 문서 `KEY` 의 빌드 명령이다(반복). `PATH` 는 `--manuscript` 기준 상대 경로이고, 링크를 푼 대상이 원고 트리 안의 실행 가능한 일반 파일이어야 한다. 키가 그 실행의 그림 문서가 아니거나 파일이 어긋나면 기동을 거절한다. 그 그림 문서는 지도가 아직 없어도 기동한다(문서 폴더는 있어야 한다). 출력을 커밋하지 않는 저장소의 새 클론이다. 셸 없이 인자 없이 문서 폴더에서 `--build-timeout` 안에 기동 때(`--no-build` 면 가져온 것이 없거나, 마지막 빌드가 실패했거나, 명령이 밀렸을 때만), `--git-pull` 에서 명령이 밀렸을 때(마지막으로 돈 커밋이나 명령의 경로가 지금과 다르거나 실행이 끊겼을 때), 재빌드 요청 때 돌고, 그 뒤 지도와 PDF를 늘 같은 규칙으로 가져온다. 계약과 한계는 [build-sync.md](build-sync.md) §그림 문서의 빌드 명령, 인스턴스 설정 키는 `DOC_BUILDS` 다. `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
+| `--no-build` | 기동 재빌드를 건너뛰되 PDF나 쪽 이미지가 없으면 빌드한다. 없는 산출물로 화면을 열지 않기 위해서다. 그림 문서의 빌드 명령도 같은 뜻으로 건너뛰되, 가져온 것이 없거나, 마지막 빌드가 실패했거나, 명령이 밀렸으면(마지막으로 돈 커밋이나 명령의 경로가 지금과 다르거나 실행이 끊겼으면) 돌린다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
 | `--git-pull` | 원격 main을 fast-forward로 확인하고 빌드 전에 당긴다. 실패·인증·감시 조건은 [build-sync.md](build-sync.md) §재빌드 전 원격 main 당겨오기 (`--git-pull`)가 정한다 |
 | `--pdfjs-dir` | 패키지에 든 PDF.js를 다른 디렉터리로 바꾼다. 필수 파일이 없으면 기동 때 경고하고 뷰어는 PNG를 쓴다. 허용된 파일 경로는 [api.md](api.md) §화면·PDF·정적 파일이 정한다 |
 | `--allow`, `--no-origin-check` | 사람 입장 목록을 좁히거나 Host·Origin 검사를 끈다. 우회 범위와 경고는 아래에서 설명한다 |
@@ -152,14 +153,14 @@ uv run pytest -q -rs
 | `x/main.tex` | LaTeX 문서. 빌드 루트(사본으로 복사하는 범위)는 `x/`, 빌드도 `x/`에서 돈다 |
 | `root::sub/main.tex` | LaTeX 문서. 빌드 루트는 `root/`, 메인은 `root/sub/main.tex`, 빌드는 `root/sub/`에서 돈다. 메인이 `../`로 빌드 루트 안의 다른 폴더를 읽을 때 쓴다. `::`는 한 번만 쓰고, 메인은 빌드 루트 안에 있어야 한다. 그림 지도에도 쓴다(아래 줄) |
 | `x/file.pdf` | 보기 전용. 재빌드가 없고, 파일이 바뀌면(3초마다 확인) 쪽을 다시 그린다. 핀은 쪽과 영역으로 찍는다 |
-| `x/figures.limnmap.json` | 그림 문서. 그림 저장소가 낸 PDF와 요소 지도를 가져온다. 재빌드가 없고, 두 파일이 바뀌고 서로 맞으면(3초마다 확인) 쪽을 다시 그린다. 핀은 그 그림을 그린 코드의 줄 핀이다(코드 줄이 없는 요소는 쪽·영역 핀) |
+| `x/figures.limnmap.json` | 그림 문서. 그림 저장소가 낸 PDF와 요소 지도를 가져온다. 재빌드가 없고, 두 파일이 바뀌고 서로 맞으면(3초마다 확인) 쪽을 다시 그린다. 핀은 그 그림을 그린 코드의 줄 핀이다(코드 줄이 없는 요소는 쪽·영역 핀). `--doc-build` 로 빌드 명령을 정한 그림 문서는 재빌드가 있다. 그 명령을 돌린 뒤 가져온다(§실행 인자) |
 | `x/notes.md` | Markdown 문서. 빌드가 없고, 뷰어가 원문을 그린다([viewer.md](viewer.md) §Markdown 화면). 원문을 고치면 몇 초 안에(가벼운 폴링) 다시 그린다. 핀은 쪽 없는 줄 핀이다([api.md](api.md) §Markdown 문서의 핀). 확장자는 `.md` 하나이고 대소문자를 가리지 않는다. `::` 표기는 받지 않는다. 원문은 1 MiB까지 그린다 |
 | `x/plot.py`, `x/refs.bib` | 텍스트 문서. 확장자가 닫힌 목록 48개(대소문자 무관, [instances.md](instances.md) §여러 문서 (`DOCS=`))에 드는 일반 텍스트·소스 코드다. 빌드가 없고, 뷰어가 원문 줄을 그대로 보인다([viewer.md](viewer.md) §텍스트 화면). 원문을 고치면 몇 초 안에 다시 그린다. 핀은 쪽 없는 줄 핀이다([api.md](api.md) §텍스트 문서의 핀). `::` 표기는 받지 않는다. 원문은 1 MiB까지 그린다 |
 | `root::sub/figures.limnmap.json` | 그림 문서. 문서 폴더(지도 속 코드 경로의 기준)가 `root/`다. 그림 세트가 LaTeX 문서의 빌드 루트 안에 있을 때 그 LaTeX 문서의 `src_mtime` 에서 빠지는 범위도 이 폴더다([build-sync.md](build-sync.md) §원고 변화 감지) |
 | 개수 | 12개까지. Alt+1…9는 앞의 아홉 개에 대응한다 |
 | 판정 낱말 | 문서 옆의 `<이름>.limnverdicts.json`(메인 파일의 `.tex`·`.pdf`·`.limnmap.json`·`.md`·텍스트 확장자를 바꾼 이름, 예: `x/main.tex` → `x/main.limnverdicts.json`, `x/plot.py` → `x/plot.limnverdicts.json`)이 그 문서의 판정 낱말이다. 단일 문서도 같다. 인자나 설정 키는 없고, 그 저장소가 파일을 커밋하며, 고친 파일은 재시작 없이 다음 읽기부터 쓴다. 형식은 [api.md](api.md) §판정 낱말 파일 (`limn-verdicts/1`) |
 | `--doc` 없음 | `--manuscript`·`--main`의 문서 하나(키 `main`)를 띄운다. 상태 폴더는 아래 '상태 파일 배치' 절의 단일 문서 배치다 |
-| 기동 빌드 | 여러 문서면 문서마다 백그라운드로 빌드하고 서버는 바로 뜬다. 한 문서가 실패해도 기동은 계속되고, 그 탭이 오류 패널을 보여 준다. `--no-build`는 쪽이 이미 있는 문서만 건너뛴다. Markdown·텍스트 문서는 빌드하지 않는다 |
+| 기동 빌드 | 여러 문서면 문서마다 백그라운드로 빌드하고 서버는 바로 뜬다. 한 문서가 실패해도 기동은 계속되고, 그 탭이 오류 패널을 보여 준다. `--no-build`는 쪽이 이미 있는 문서만 건너뛴다. 빌드 명령이 있는 그림 문서는 기동 때 명령을 돌린다. `--no-build` 면 쪽이 있고 마지막 빌드가 성공했고 명령이 지금 커밋으로 이미 돈 문서만 건너뛴다. Markdown·텍스트 문서는 빌드하지 않는다 |
 | 되돌리기 | `.md` 등록이 없는 판(0.4.47 이하)은 Markdown 문서가 있는 설정으로 시작하지 않는다. 그 판으로 되돌리기 전에 그 문서를 `--doc`(인스턴스는 `limn doc remove`)에서 뺀다. 상태 폴더의 핀은 그대로 읽히고 `pins.md` 의 `## 설정에 없는 문서` 소절로 간다([api.md](api.md) §Markdown 문서의 핀). 텍스트 문서 등록이 없는 판(0.4.50 이하)도 같다. 그 판으로 되돌리기 전에 텍스트 문서를 뺀다([api.md](api.md) §텍스트 문서의 핀) |
 | `--git-pull` | 저장소 단위로 한 번 돈다. 두 문서를 동시에 재빌드해도 fetch·merge는 한 번이고, 다른 쪽은 그 결과(`pull.shared: true`)를 쓴다 |
 
@@ -197,10 +198,10 @@ Figma API 로는 코멘트를 해결 처리할 수 없다. 에이전트는 고�
 
 다음 내용의 정본은 [instances.md](instances.md)다.
 
-- 논문별 설정 키(`MANUSCRIPT`·`MAIN`·`DOCS`·`PORT`·`STATE_DIR`·`LABEL`·`ACCENT`·`UI_LANG`·`GIT_PULL`·`EXTRA_ARGS`, 파일 `~/.config/limn/<이름>.env`)
+- 논문별 설정 키(`MANUSCRIPT`·`MAIN`·`DOCS`·`DOC_BUILDS`·`PORT`·`STATE_DIR`·`LABEL`·`ACCENT`·`UI_LANG`·`GIT_PULL`·`EXTRA_ARGS`, 파일 `~/.config/limn/<이름>.env`)
 - 접근 설정 키(`AUTH`·`AGENT_LOOPBACK`·`TAILNET_AGENT`·`BIND`·`PUBLIC_HOSTS`·`TRUSTED_PROXIES`·`PROXY_*_HEADER`·`MEMBERS_ONLY`·`LOCAL_USER`)
 - 서버 머신 에이전트의 토큰 파일(`~/.config/limn/<이름>.token`, `limn token create <이름> --save`)과 `limn run`이 넘기는 `LIMN_AGENT_TOKEN_FILE`
-- 문서 담당 선언을 견줄 이 인스턴스의 주소로 `limn run`이 넘기는 `LIMN_INSTANCE_URL`과, `limn add`·`doc add`·`start`의 앞선 거절
+- 문서 담당 선언을 견줄 이 인스턴스의 주소로 `limn run`이 넘기는 `LIMN_INSTANCE_URL`과, `limn add`·`doc add`·`doc build`·`start`의 앞선 거절
 - 설정 키와 서버 인자의 대응
 - 새 논문 추가·업데이트·제거 절차
 
@@ -293,7 +294,7 @@ Limn은 미공개 원고와 공저자의 메모를 다룬다. 그래서 기본�
 | 경로 | 핀과 스니펫이 가리킬 수 있는 파일은 `--manuscript` 트리 안뿐이다. 밖이면 `400`이다. 심볼릭 링크는 풀어서 보고, 트리 안이라도 점으로 시작하는 이름 아래(`.git`·`.env`·`.ssh`·`.latexmkrc` 등)는 트리가 아니다. 거절 이유는 트리 밖과 같다([api.md](api.md) §요청 형식과 경계) |
 | 응답 헤더 | 모든 응답에 `X-Frame-Options: DENY`와 `frame-ancestors 'none'`이 든 `Content-Security-Policy`를 붙여 다른 사이트가 뷰어를 프레임에 넣지 못하게 한다(클릭재킹). 뷰어 페이지와 거절 페이지의 CSP는 페이지 자신의 인라인 해시와 같은 출처만 허용한다. 해시가 맞지 않는 인라인 코드·`style` 속성과 다른 출처의 스크립트는 막지만 살균기는 아니고(같은 출처의 스크립트 파일은 돈다), 끄는 실행 인자가 없다([architecture.md](architecture.md) 불변식 9). 그 밖의 응답은 `frame-ancestors 'none'` 하나다. 쪽 이미지와 PDF는 `Cache-Control: private`이다 |
 | 접근 상태 파일 | `people.json`이 있는데 쓸 수 없으면 닫힌다. 헤더로 들어온 사람은 모두 `viewer`, `--members-only`는 `--allow`만 들이고, 서버는 그 파일을 다시 쓰지 않는다. `tokens.json`을 못 읽으면 토큰을 하나도 받지 않는다 |
-| 원고 저장소 | 믿는 코드로 다룬다. 본 빌드의 `latexmk`는 `-norc`도 격리도 없이 서버 계정으로 돌아 원고의 `latexmkrc`(Perl)를 실행한다. 푸시하는 사람을 모두 믿는 저장소만 가리키게 한다. 비교 PDF 빌드만 격리된다([build-sync.md](build-sync.md) §신뢰 가정 — 원고 저장소는 믿는 코드다) |
+| 원고 저장소 | 믿는 코드로 다룬다. 본 빌드의 `latexmk`는 `-norc`도 격리도 없이 서버 계정으로 돌아 원고의 `latexmkrc`(Perl)를 실행한다. 인스턴스 소유자가 정한 그림 문서의 빌드 명령도 원고 트리 안의 실행 파일을 같은 계정으로 격리 없이 돌린다. 푸시하는 사람을 모두 믿는 저장소만 가리키게 한다. 비교 PDF 빌드만 격리된다([build-sync.md](build-sync.md) §신뢰 가정 — 원고 저장소는 믿는 코드다) |
 | 종료 | 세션을 끝낼 때 `tailscale serve --https=<port> off` 등으로 노출을 내린다. 서버 프로세스를 계속 띄워 둘지는 사용자가 판단한다. 재사용 이점과 유휴 자원 비용의 트레이드오프다 |
 
 보안 제보 절차와 지원 범위는 [SECURITY.md](../../SECURITY.md)에 있다.

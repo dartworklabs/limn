@@ -65,19 +65,31 @@ def latex_errors(text: str) -> list[dict[str, Any]]:
     return out
 
 
-def run_logged(cmd: list[str], cwd: Path, timeout: int) -> tuple[int | None, str, bool]:
+def run_logged(
+    cmd: list[str],
+    cwd: Path,
+    timeout: int,
+    *,
+    env: Mapping[str, str] | None = None,
+    stdin: int | None = None,
+) -> tuple[int | None, str, bool]:
     """Runs the whole process group, and kills the whole group on timeout (including pdflatex spawned by latexmk).
 
-    Returns (returncode or None, combined output, timed out)."""
+    env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
+    inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
+    None, combined output, timed out). A program that is not there answers None and a sentence; any other failure to
+    start it (no permission, not an executable format) raises OSError."""
     try:
         p = subprocess.Popen(
             cmd,
             cwd=str(cwd),
+            stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             encoding="utf-8",
             errors="replace",
             start_new_session=True,
+            env=env,
         )
     except FileNotFoundError:
         return None, "%s 를 찾지 못했습니다." % cmd[0], False
@@ -254,6 +266,21 @@ def _published_head(D: BuildDoc) -> str:
         return head.stdout.strip() or "-"
     except (OSError, subprocess.SubprocessError):
         return "-"
+
+
+def checked_out_head(D: BuildDoc) -> str:
+    """The short commit D's manuscript has checked out now ('-' outside git): what head.txt records when pages are
+    published or kept, and what a figure document's startup compares it with (run.command_due_at_startup)."""
+    return _published_head(D)
+
+
+def keep_head(D: BuildDoc, head: str | None = None) -> str:
+    """Record that the pages on screen stand for commit head (head.txt; None: the one D's manuscript has checked out
+    now), and answer that short commit ('-' outside git): what a build that kept its pages - an unchanged rebuild -
+    publishes. A figure build command gives the commit its run started from (limn.builds.figure._import_built)."""
+    short = _published_head(D) if head is None else head
+    atomic_write(D.dir / "head.txt", short)
+    return short
 
 
 def _file_digest(f: Path) -> bytes | None:
@@ -549,8 +576,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
         holds = warm.recipe_matches(stored, cfg.dpi, main_rel, LATEXMK_ARGS, digest_now, cold_now)
         if pages and holds and warm.keeps_pages(build.load_builds(D), cur.name, seen):
             compiled_at = max(compiled_at, build.newest_read_apart(D, scan, cur_reads))
-            head = _published_head(D)
-            atomic_write(D.dir / "head.txt", head)
+            head = keep_head(D)
             return BuildUnchanged(round(time.time() - t0, 1), pulled, compiled_at, seen, head, cur.name, pages)
 
     # Go cold on a recipe-level change: what latexmk does not track - an rc file, the toolchain PATH gives, a side tool's
@@ -898,8 +924,11 @@ def render_pages(
         shutil.rmtree(part, ignore_errors=True)
 
 
-def commit_pages(D: BuildDoc, newdir: Path, on_swap: Callable[[], None] | None = None) -> str:
+def commit_pages(D: BuildDoc, newdir: Path, on_swap: Callable[[], None] | None = None, head: str | None = None) -> str:
     """Swaps the pointer to the new page directory in one shot (atomically), keeps only current+previous, and writes built_at/head. head is the short hash.
+
+    head.txt names head when it is given - a figure build command's pages stand for the commit its run started from
+    (limn.builds.figure._import_built), even when a pull moved HEAD meanwhile - else the commit checked out now.
 
     Any other page directory is deleted unless it is held and unexpired (limn.builds.holds): a held one is slimmed
     instead (artifacts.slim_pages - its page images go, its PDF, SyncTeX, recorder files and source record stay), so a
@@ -923,7 +952,7 @@ def commit_pages(D: BuildDoc, newdir: Path, on_swap: Callable[[], None] | None =
                 else:
                     shutil.rmtree(d, ignore_errors=True)
     atomic_write(D.dir / "built_at.txt", datetime.now().astimezone().isoformat(timespec="seconds"))
-    head_short = _published_head(D)
+    head_short = _published_head(D) if head is None else head
     atomic_write(D.dir / "head.txt", head_short)
     return head_short
 

@@ -2,12 +2,17 @@
 
 ## Unreleased
 
-The agent contract gains additive things only: no HTTP path, field, state name, `reason` code or `pins.md` row is
-added, removed or changed. What is added is a file a paper repository may hold (`.limn/claims.json`, format
-`limn-claims/1`), two `limn serve` arguments (`--instance-url`, `--ignore-claims`), one environment variable
-(`LIMN_INSTANCE_URL`), the exit status 78 of a server start a claim refuses, an AGENTS.md line and a claim entry in
-`limn snippet`, and one skill rule. A repository without
-the file starts as before; rolling back means only that claims are no longer enforced.
+The agent contract gains additive things only: no HTTP path or field is added, none is removed or changed, no state
+name or `reason` code is removed or changed, and `pins.md` is unchanged. What is added is, for document claims, a file
+a paper repository may hold (`.limn/claims.json`, format `limn-claims/1`), two `limn serve` arguments
+(`--instance-url`, `--ignore-claims`), one environment variable (`LIMN_INSTANCE_URL`), the exit status 78 of a server
+start a claim refuses, an AGENTS.md line and a claim entry in `limn snippet`, and one skill rule; and, for figure
+build commands, one `limn serve` argument (`--doc-build`), `GET /api/build` may report `phase: "figure_build"`, a
+failed build may carry the failure kinds `figure_build` and `figure_unready`, and `POST /api/rebuild?doc=<key>`
+answers `200` (`202` with `async=1`) instead of `400 view_only_no_rebuild` for a figure document whose instance owner
+set a build command. A repository without the claims file starts as before, and a figure document without a build
+command behaves exactly as before; rolling back means only that claims are no longer enforced and no build command
+runs.
 
 ### Added
 
@@ -49,6 +54,52 @@ the file starts as before; rolling back means only that claims are no longer enf
   otherwise by its first public host, the rule the server applies to itself and the address its AGENTS.md block
   gives agents too - and an AGENTS.md line telling agents to read the file first, and `limn add` ends with a one-line hint to commit
   the entry (ADR-0058).
+- **Figure documents can have a build command (#558, ADR-0059).** Many figure repositories do not commit the PDF and
+  the element map they render, so a merge brought only figure code to the served checkout and the screen kept the old
+  figure. The instance owner can now give such a figure document one build command: an executable regular file of the
+  manuscript tree, named relative to `--manuscript` (`--doc-build KEY=PATH`, repeatable; the instance key
+  `DOC_BUILDS="<key>=<path>;…"`, set with `limn doc build <name> <key> <path> [--restart]` and removed with
+  `--clear`, passed by `limn run`). It may not lie under a dot-named part or in the state folder, or leave the tree
+  through a symlink; the server refuses to start otherwise and checks again before every run. It runs with no shell
+  and no arguments, in the document folder, with standard input closed, the server's environment without its `GIT_*`
+  variables other than the ssh transport ones (`GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`) and with
+  `GIT_TERMINAL_PROMPT=0`, for at most `--build-timeout` seconds (then its whole process group is killed), in the served checkout
+  and under the document's build lock: at startup (with `--no-build` only as described below), on
+  `POST /api/rebuild?doc=<key>`, and with `--git-pull` whenever the command is due - the commit checked out is not the
+  one it last ran for, or the configured command is another path (both recorded in the state folder when that run
+  ends, whatever came of it). A run cut short by a restart leaves a mark, so the next startup rejects what that run
+  wrote and runs the command again (and, when the command has been cleared since, still rejects it); a run that a
+  pull overtook (`HEAD` moved while it ran) is not published at all - its pins would read the newer commit's lines -
+  and the command runs again for the new commit. Every place that may see a new
+  `HEAD` checks that: each round, even one that pulled nothing new; a LaTeX rebuild's own pull; and the round a figure
+  pin's close with `ref` triggers - that close now waits until the command is neither due nor running, up to 30
+  seconds plus `--build-timeout`. A command that failed for a commit is not due again until `HEAD` moves, so it is not
+  repeated every 60 seconds; the rounds after it keep the sync status at `error`/`build_failed` rather than
+  `current`. Afterwards the map and the PDF are imported by the unchanged rules; a pair identical to
+  the build on screen ends as an unchanged rebuild. A failure keeps the previous pages and records the exit status and
+  the command's last 40 lines in the build history, and what a run that failed or timed out left on disk is never
+  imported until one of the two files changes again, not even into an empty document (the watch reads and records what
+  it saw only under the document's build lock, so it cannot overwrite that rejection). ADR-0059 partially supersedes
+  ADR-0011 D3 (Limn imports the PDF and the map and runs no outside code). The repository can never name a command,
+  but whoever can push to it can change the file the owner named: the trust is that of the LaTeX build (SECURITY.md).
+- **A fresh clone of a repository that commits no renders works at once (#558, ADR-0059 D8).** A figure document with
+  a build command no longer needs its map at startup: when nothing is there yet and its document folder exists, the
+  server starts, the startup build runs the command first and imports the pair once map and PDF agree, and a `note`
+  line under the document's startup line says so. This holds with `--no-build` too (the default `EXTRA_ARGS` of
+  `limn add`), so a managed instance needs no extra step; until the command succeeds the document is empty, like after
+  a failed build. `limn doc add` takes the command in the same call - `--build <path>` after the figure document's
+  `--doc` - and only then accepts a missing map; `limn doc build` on a registered document never looks at the map, and
+  `--clear` is refused while the map is still missing. Every other check stays. Document claims (ADR-0058) judge
+  such a figure document by its map's repository-relative path before the map exists, since the server and the
+  instance manager pick documents with its `--doc-build`; so `limn doc add … --build` and `limn doc build` (which now
+  takes `--ignore-claims` too) go through the claims checks as `limn doc add` does.
+- **`--no-build` follows the LaTeX startup rule for a figure document with a build command (#558, ADR-0059 D9).** As a
+  LaTeX document is rebuilt at startup when its PDF lags the checked-out commit even with `--no-build`, such a figure
+  document still runs its command at startup under `--no-build` when nothing is imported yet (no map on disk, or no
+  page images at the current resolution), when the last build failed (one retry per restart) or when the command is
+  due - for instance after a pull while the server was down, after `limn doc build … --restart` changed the command,
+  or after a run the restart cut short. Otherwise `--no-build` skips the command and the startup
+  import rules apply. Without `--no-build` startup always runs it.
 
 ## 0.4.70 — 2026-11-25
 
