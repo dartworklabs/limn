@@ -190,21 +190,22 @@ class BuildRequests:
         return until
 
     def init_doc(self, doc: Doc, no_build: bool, wait: bool) -> FinishedBuild | BuildStarted | BuildBusy | BuildSkipped:
-        """Restore build history and start a needed build, synchronously only when requested. A document with an
-        element map and a build command first has what a run cut short by the server stopping left rejected
-        (figure.reject_interrupted_run, under its build lock when that is free), then runs that command (and imports
-        what it leaves) when run.command_due_at_startup says so - always without no_build, and with it when nothing is
-        imported yet, the last build failed, or the command is due (command_due: a new commit, another command, or that
-        cut-short run); otherwise it is imported only when watch_read (startup rules) finds its map and PDF changed or
-        its page images missing, and the two agree - --no-build does not apply to that, as to a view-only PDF."""
+        """Restore build history and start a needed build, synchronously only when requested. A document with an element
+        map first has what a build command's run cut short by the server stopping left rejected
+        (figure.reject_interrupted_run, under its build lock when that is free; with no command configured now, its mark
+        is dropped too). One with a build command then runs that command (and imports what it leaves) when
+        run.command_due_at_startup says so - always without no_build, and with it when nothing is imported yet, the last
+        build failed, or the command is due (command_due: a new commit, another command, or that cut-short run);
+        otherwise it is imported only when watch_read (startup rules) finds its map and PDF changed or its page images
+        missing, and the two agree - --no-build does not apply to that, as to a view-only PDF."""
         doc.dir.mkdir(parents=True, exist_ok=True)
         if doc.root:
             build.migrate_pages(doc)
         build.seed_builds(doc, self.settings().state)
         # a lock held now is a build of doc already running, which rewrites the mark itself
-        if doc.runs_build_command and doc.lock.acquire(blocking=False):
+        if doc.has_element_map and doc.lock.acquire(blocking=False):
             try:
-                figure.reject_interrupted_run(doc, self.figure_looks)
+                figure.reject_interrupted_run(doc, self.figure_looks, rerun=doc.runs_build_command)
             finally:
                 doc.lock.release()
         if doc.runs_build_command and run.command_due_at_startup(

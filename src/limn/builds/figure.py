@@ -43,6 +43,9 @@ from limn.platform.files import atomic_write, executable_in_tree, tree_part
 from limn.platform.git import git_env
 
 SIG_FILE = "pdf_sig.txt"  # the watch's signature file, shared with view-only PDFs (engine.render_pdf_doc)
+# The second line of a figure document's SIG_FILE when the settled signature is a rejection (reject_pair_on_disk): the
+# files a failed or cut-short build command left. Any later settle replaces the file and drops it.
+REJECTED_MARK = "rejected"
 STAGE_DIR = "figure-import"  # private staging folder in the document's state folder; never a page directory name
 NO_FILE = "-"  # the PDF half of a signature when there is no PDF to look at
 MAP_DIGEST_HEX = 32  # hex digits of the map's SHA-256 kept in its signature, as long as every build fingerprint
@@ -87,8 +90,8 @@ class FileRead:
 class FigureImport:
     """A figure document's map and PDF read together and verified: the map's bytes and parse, the PDF's bytes (their
     SHA-256 is the map's pdf_sha256), and the watch signature of the two files as read. For a pair the watch read
-    (pending_import), settled_at_read is the signature settled when it was read, which the import compares again under
-    the build lock (still_pending); None for a pair read any other way."""
+    (pending_import), settled_at_read is what was settled when it was read (settled_record), which the import compares
+    again under the build lock (still_pending); None for a pair read any other way."""
 
     map_raw: bytes
     figure_map: FigureMap
@@ -241,11 +244,12 @@ def watch_signature(D: BuildDoc, looks: MapLooks) -> str | None:
     return _pair_signature(map_sig, build.figure_pdf_named(D, named) if named is not None else None)
 
 
-def import_due(now: str | None, settled: str | None, missing_pages: bool) -> bool:
+def import_due(now: str | None, settled: str | None, missing_pages: bool, rejected: bool = False) -> bool:
     """Whether figure files must be read and checked: never without a map (now is None); when their signature differs
     from the one last settled; and when nothing changed but the document has no page images at startup
-    (missing_pages)."""
-    return now is not None and (now != settled or missing_pages)
+    (missing_pages) - unless that settled signature is a rejection (rejected): what a failed or cut-short run left is
+    never imported, even into an empty document, until a file changes."""
+    return now is not None and (now != settled or (missing_pages and not rejected))
 
 
 def accept_pdf(map_read: FileRead, figure_map: FigureMap, pdf_read: FileRead) -> FigureImport | ImportDeferred:
@@ -298,39 +302,57 @@ def read_figure_import(D: BuildDoc, looks: MapLooks | None = None) -> FigureImpo
     return accept_pdf(got, parsed, pdf_read)
 
 
-def settled_signature(D: BuildDoc) -> str | None:
-    """The signature the watch last settled for D (SIG_FILE in D's state folder), or None before any."""
+def settled_record(D: BuildDoc) -> str | None:
+    """What the watch last settled for D as written (SIG_FILE in D's state folder): the signature, then REJECTED_MARK on
+    a second line when it is a rejection; None before any. The import compares it whole (still_pending)."""
     try:
         return (D.dir / SIG_FILE).read_text(encoding="utf-8").strip() or None
     except OSError:
         return None
 
 
-def settle(D: BuildDoc, signature: str) -> None:
-    """Record signature as settled for D - after a render, a failed render or a deferral - so the watch looks again
-    only when a file changes. A failed write is ignored: the next tick then looks again."""
+def settled_signature(D: BuildDoc) -> str | None:
+    """The signature the watch last settled for D (the first line of settled_record), or None before any."""
+    record = settled_record(D)
+    return None if record is None else record.partition("\n")[0].strip() or None
+
+
+def settled_rejected(D: BuildDoc) -> bool:
+    """Whether the signature settled for D is a rejection (reject_pair_on_disk): the files a failed or cut-short build
+    command left, which are not imported even at startup without page images (import_due)."""
+    record = settled_record(D)
+    return record is not None and record.partition("\n")[2].strip() == REJECTED_MARK
+
+
+def settle(D: BuildDoc, signature: str, rejected: bool = False) -> None:
+    """Record signature as settled for D - after a render, a failed render or a deferral, or as a rejection
+    (rejected) - so the watch looks again only when a file changes. A failed write is ignored: the next tick then
+    looks again."""
     with contextlib.suppress(OSError):
         D.dir.mkdir(parents=True, exist_ok=True)
-        atomic_write(D.dir / SIG_FILE, signature)
+        atomic_write(D.dir / SIG_FILE, "%s\n%s" % (signature, REJECTED_MARK) if rejected else signature)
 
 
 def reject_pair_on_disk(D: BuildDoc, looks: MapLooks) -> None:
-    """Settle the signature of the files of figure document D as they are now (watch_signature), after its build command
-    ran and failed or ran out of time (docs/adr/0059-figure-document-builds.md D6): whatever the failed run left - a map
-    and a PDF that agree, say, written before a later step failed - is never imported by the watch, which looks again
-    only once either file changes (a later run, an export by hand). Nothing is settled when there is no map."""
+    """Settle the signature of the files of figure document D as they are now (watch_signature) as a rejection, after
+    its build command ran and failed or ran out of time, or was cut short by the server stopping
+    (docs/adr/0059-figure-document-builds.md D6): whatever that run left - a map and a PDF that agree, say, written
+    before a later step failed - is never imported by the watch or at startup, not even into a document with no page
+    images; they look again only once either file changes (a later run, an export by hand). Nothing is settled when
+    there is no map."""
     signature = watch_signature(D, looks)
     if signature is not None:
-        settle(D, signature)
+        settle(D, signature, rejected=True)
 
 
 def still_pending(D: BuildDoc, ready: FigureImport, looks: MapLooks) -> bool:
     """Whether the pair the watch verified (ready, from pending_import) is still the one to import, asked once D's build
-    lock is held again: its files still have the signature they were read with (watch_signature), and the settled
-    signature is still the one read with them (FigureImport.settled_at_read). The watch lets go of the lock between the
-    read and the import, so a build can run in between; whatever it settled - an import that brought the pair in, a
-    build command that failed and rejected what it left (reject_pair_on_disk) - drops the import."""
-    return watch_signature(D, looks) == ready.signature and settled_signature(D) == ready.settled_at_read
+    lock is held again: its files still have the signature they were read with (watch_signature), and what is settled -
+    the signature and whether it is a rejection - is still what was read with them (FigureImport.settled_at_read). The
+    watch lets go of the lock between the read and the import, so a build can run in between; whatever it settled - an
+    import that brought the pair in, a build command that failed and rejected what it left (reject_pair_on_disk) - drops
+    the import."""
+    return watch_signature(D, looks) == ready.signature and settled_record(D) == ready.settled_at_read
 
 
 def command_record(D: BuildDoc) -> tuple[str, str | None] | None:
@@ -381,14 +403,19 @@ def command_run_unfinished(D: BuildDoc) -> bool:
     return os.path.lexists(D.dir / COMMAND_RUNNING_FILE)
 
 
-def reject_interrupted_run(D: BuildDoc, looks: MapLooks) -> bool:
-    """At startup, with D's build lock held: when a run of D's build command was cut short (command_run_unfinished), the
-    files it may have half written are rejected like a failed run's (reject_pair_on_disk) - the startup import and the
-    watch never take them. The mark stays, so the command stays due until a run of it finishes (command_due). True
-    when there was such a run."""
+def reject_interrupted_run(D: BuildDoc, looks: MapLooks, rerun: bool) -> bool:
+    """At startup, with D's build lock held, for every figure document whether or not it has a build command now: when
+    a run of a build command was cut short (command_run_unfinished), the files it may have half written are rejected
+    like a failed run's (reject_pair_on_disk) - the startup import and the watch never take them, until a file changes.
+    With a command configured (rerun) the mark stays, so the command stays due until a run of it finishes
+    (command_due); without one (the command was cleared meanwhile) nothing will run it again, so the mark goes and a
+    later export by hand is imported as usual. True when there was such a run."""
     if not command_run_unfinished(D):
         return False
     reject_pair_on_disk(D, looks)
+    if not rerun:
+        with contextlib.suppress(OSError):
+            (D.dir / COMMAND_RUNNING_FILE).unlink(missing_ok=True)
     return True
 
 
@@ -406,11 +433,11 @@ def command_due(D: BuildDoc, checked_out: str, command: Path) -> bool:
 
 def files_changed(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> bool:
     """Whether figure document D's files are to be read and checked now (import_due): its map is there and their
-    signature (watch_signature) differs from the one settled, or, at startup (first), D has no page images at dpi. It
-    only reads, so the watch asks it without the build lock and takes the lock for pending_import only when it is
-    True."""
+    signature (watch_signature) differs from the one settled, or, at startup (first), D has no page images at dpi and
+    the settled signature is not a rejection. It only reads, so the watch asks it without the build lock and takes the
+    lock for pending_import only when it is True."""
     missing_pages = first and not build.page_list(build.cur_pages(D), dpi)
-    return import_due(watch_signature(D, looks), settled_signature(D), missing_pages)
+    return import_due(watch_signature(D, looks), settled_signature(D), missing_pages, settled_rejected(D))
 
 
 def pending_import(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> FigureImport | None:
@@ -429,7 +456,7 @@ def pending_import(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> Fi
     (FigureImport.settled_at_read)."""
     if not files_changed(D, looks, dpi, first=first):
         return None
-    settled = settled_signature(D)
+    settled = settled_record(D)
     found = read_figure_import(D, looks)
     if isinstance(found, FigureImport):
         return dataclasses.replace(found, settled_at_read=settled)

@@ -585,6 +585,23 @@ class FailedRunLeftovers(CommandTree):
             self.assertFalse(restarted.refresh_watched(self.doc))
         self.assert_still_failed()
 
+    def test_a_run_cut_short_and_then_cleared_leaves_its_pair_rejected_and_no_mark(self):
+        """The owner clears the command (limn doc build ... --clear --restart) after a run was cut short: startup still
+        finds the mark, rejects the pair the run wrote and, since nothing will run the command again, drops the mark;
+        the pair is never imported, and a later export by hand is."""
+        restarted = self.cut_short()
+        self.doc.build_command = None
+        self.assertIsInstance(restarted.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
+        self.assertFalse(figure.command_run_unfinished(self.doc))
+        for _ in range(2):
+            self.assertFalse(restarted.refresh_watched(self.doc))
+        self.assertEqual(self.on_screen(), MINI_PDF)
+        self.place(self.THIRD_PDF)
+        self.assertTrue(restarted.refresh_watched(self.doc))
+        self.assertTrue(self.doc.lock.acquire(timeout=10))
+        self.doc.lock.release()
+        self.assertEqual(self.on_screen(), self.THIRD_PDF)
+
     def test_a_build_that_starts_after_the_watchs_lock_check_and_fails_keeps_its_rejection(self):
         """The interleaving review found: the watch passes its lock check, then a build starts and its command writes a
         new PDF; the watch would read it with the old map (they do not agree), the command then writes the map and
@@ -698,6 +715,25 @@ class FreshClone(CommandTree):
         self.command(RENDER_FRESH)
         self.assertIsInstance(self.requests.build_all(self.doc), BuildOk)
         self.assertEqual(self.on_screen(), MINI_PDF)
+
+    def test_a_pair_a_failed_first_run_wrote_is_never_imported_into_the_empty_document(self):
+        """The first run writes a pair that agrees and then fails: the document has no page images, yet the rejection
+        wins over that - neither the watch nor a later startup imports the pair, not even once the command is cleared
+        (limn doc build ... --clear) and the startup import rules apply; a file that changes again is imported."""
+        self.command(RENDER_FRESH + "exit 3\n")
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildFailed)
+        self.assertTrue(figure.settled_rejected(self.doc))
+        self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.doc.build_command = None
+        self.assertFalse(figure.files_changed(self.doc, self.requests.figure_looks, 72, first=True))
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
+        self.assertEqual(build.page_list(build.cur_pages(self.doc), 72), [])
+        self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.place(OTHER_PDF)
+        self.assertTrue(self.requests.refresh_watched(self.doc))
+        self.assertTrue(self.doc.lock.acquire(timeout=10))
+        self.doc.lock.release()
+        self.assertEqual(self.on_screen(), OTHER_PDF)
 
 
 class FreshCloneThroughTheServer(Base):
