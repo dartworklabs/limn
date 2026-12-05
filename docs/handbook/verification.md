@@ -193,7 +193,7 @@ CI 러너에서 처음 띄우는 브라우저는 파일을 차갑게 읽어 느�
 | 경로 | 맡은 범위 |
 | --- | --- |
 | `src/limn/*/tests/`, `src/limn/pins/*/tests/` | 소유 기능과 경계의 값·규칙·입력·저장·HTTP·실행·뷰어 동작. `viewer/tests/test_viewer_role_keyboard.py`는 실제 서버와 저장소에서 사람·에이전트·viewer의 검토 조작 및 거절, PDF 마크 버튼의 Tab·Enter·Space 이동을 본다 |
-| `src/limn/administration/tests/test_instances.sh` | 인스턴스 셸 명령·실행 인자·유닛 생성·업데이트 |
+| `src/limn/administration/tests/test_instances.sh` | 인스턴스 셸 명령·실행 인자·유닛 생성·업데이트·문서 담당 선언의 거절과 우회 |
 | `tests/contracts/` | 여러 기능의 HTTP·`pins.md` 스냅샷과 성질 검증. 그림 문서 흐름(지도 pick, 요소 핀, 다시 렌더 뒤의 계산 필드)은 `test_contract_snapshot.py`가 [`tests/data/contract_snapshot_figure.json`](../../tests/data/contract_snapshot_figure.json)과 따로 비교한다. 판정 흐름(낱말 파일이 있는 세 종류 문서, 판정 핀 만들기와 거절, 편집 규칙, 더 새 판정에 밀린 핀의 `superseded_by`, `pins.md` 표시)은 [`tests/data/verdict_snapshot.json`](../../tests/data/verdict_snapshot.json)과 따로 비교한다. Markdown 흐름(쪽 필드 없이 저장되는 줄 핀, 블록·절, 제안 수정, 쪽 필드를 다시 보낸 위치 다시 잡기, 휴지통, `pins.md` 의 `—` 와 절 제목)은 [`tests/data/contract_snapshot_markdown.json`](../../tests/data/contract_snapshot_markdown.json)과 따로 비교한다. 텍스트 흐름(`--doc` 확장자로 고른 텍스트 문서, `/api/source` 의 `line_ends`, 쪽 필드 없이 저장되는 줄 핀, `indent`·`para`, 숨은 문자를 더하는 제안 수정, 위치 다시 잡기와 메모 편집, 휴지통, `pins.md` 의 `—`·`indent`·`— 텍스트(쪽 없음)`·숨은 문자 줄)은 [`tests/data/contract_snapshot_text.json`](../../tests/data/contract_snapshot_text.json)과 따로 비교한다. 머리 정보와 수식 흐름(서버가 그대로 보내는 원문 줄, `md:front`·`md:math` 블록 핀, 수식의 TeX를 바꾸는 제안, 머리 정보 블록으로 옮기는 위치 다시 잡기, 휴지통, `pins.md` 범위 칸의 두 값)은 [`tests/data/contract_snapshot_markdown_dialect.json`](../../tests/data/contract_snapshot_markdown_dialect.json)과 따로 비교한다. `test_figure_rollback.py`는 이전 릴리스가 그림 핀 레코드를, `test_suggest_rollback.py`는 제안 수정 레코드를, `test_verdict_rollback.py`는 판정 레코드를, `test_markdown_rollback.py`는 Markdown 핀 레코드를, `test_text_rollback.py`는 텍스트 핀 레코드를, `test_markdown_dialect_rollback.py`는 머리 정보·수식 핀 레코드를 읽고 바이트 그대로 되쓰는지 본다. `test_verdict_keys.py`는 낱말 파일과 저장된 판정의 `key` 규칙이 두 기능에서 같은지 본다 |
 | `tests/architecture/` | 공개 표면·import 경계, Handbook 참조, 이름·개인정보 규칙, CI 액션의 커밋 고정·체크아웃 자격 증명·uv와 빌드 백엔드 버전 고정, README·SKILL 설치 명령의 태그가 `__version__`과 같은지, 뷰어가 저장하는 Markdown 핀 `kind`(`md:<블록>`·`md:section`)가 api.md·viewer.md·SKILL 두 벌에 모두 있는지, 브라우저 검사의 부분 나누기(모든 테스트가 정확히 한 부분에, 필수 이름의 결과) |
 | `tests/tools/` | 테스트 식별자 이동 대조·그림 선택 비교 도구 둘(재구성한 표본, 임계값 격자를 재는 D6 측정 도구), 익명 PoC 서버의 정확한 Host 허용·자원 allowlist·API 읽기와 쓰기 거부 경계 |
@@ -208,7 +208,7 @@ pytest는 `tests`와 `src/limn`을 수집하고 `tests/support`에서 공용 도
 | 항목 | 내용 |
 | --- | --- |
 | 측정 대상 | 원고별 인스턴스 관리자(`limn` 셸 스크립트와 `cli.py`): 인스턴스 생성(`add`), 실행(`run`), 시작(`start`), 중지(`stop`), 제거(`rm`), 목록(`list`), 상태(`status`), 업데이트(`update`)와 그 종료 코드(재시작·준비 확인 실패 시 3), 되돌리기(`update --ref`), 포트 충돌 감지, 유닛 파일 생성, 환경 변수 파일 읽기/쓰기 |
-| 적용 조건 | `src/limn/administration/instances.sh`, `src/limn/cli.py`, `src/limn/administration/systemd/*`, `src/limn/administration/tests/test_instances.sh`를 바꿀 때 |
+| 적용 조건 | `src/limn/administration/instances.sh`, `src/limn/cli.py`, `src/limn/administration/systemd/*`, `src/limn/administration/tests/test_instances.sh`, 셸이 부르는 `src/limn/administration/document_claims_*.py`를 바꿀 때 |
 | 실행 | `bash src/limn/administration/tests/test_instances.sh` |
 | 합격 기준 | 스크립트가 0으로 끝나고 실패 건수가 0이어야 한다 |
 | 보장 범위 | 여러 인스턴스를 격리해 관리하는 셸 계층의 동작을 보장한다. 실제 systemd 데몬·tailscale과의 상호작용은 대역으로 바꾸므로 보장하지 않는다 |

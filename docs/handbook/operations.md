@@ -45,6 +45,7 @@ uv run pytest -q -rs
 | `--git-pull` | 원격 main을 fast-forward로 확인하고 빌드 전에 당긴다. 실패·인증·감시 조건은 [build-sync.md](build-sync.md) §재빌드 전 원격 main 당겨오기 (`--git-pull`)가 정한다 |
 | `--pdfjs-dir` | 패키지에 든 PDF.js를 다른 디렉터리로 바꾼다. 필수 파일이 없으면 기동 때 경고하고 뷰어는 PNG를 쓴다. 허용된 파일 경로는 [api.md](api.md) §화면·PDF·정적 파일이 정한다 |
 | `--allow`, `--no-origin-check` | 사람 입장 목록을 좁히거나 Host·Origin 검사를 끈다. 우회 범위와 경고는 아래에서 설명한다 |
+| `--instance-url URL`, `--ignore-claims` | 원고 저장소의 문서 담당 선언(`.limn/claims.json`, [ADR-0058](../adr/0058-document-claims.md))을 따른다. 기동은 문서를 고른 직후, 상태 폴더를 만들기 전에 선언을 읽고, 다른 인스턴스가 맡은 문서가 있으면 그 주소·라벨과 할 일을 대고 거절한다. 이 서버의 주소는 `--instance-url`(기본 `$LIMN_INSTANCE_URL`, `limn run`이 테일넷 주소로 채운다)과 `--public-host` 이름들의 `https` 출처다. 둘 다 없는 서버는 선언된 문서의 담당일 수 없다. `--ignore-claims`는 그 문서를 큰 경고로 알리고 뜬다. 선언 파일을 쓸 수 없으면(형식 위반, 64 KiB 초과, 링크, 읽기 실패) stderr에 큰 경고를 남기고 선언이 없는 것처럼 뜬다. 담당 인스턴스가 오타 하나로 내려가지 않게 하려는 것이다. 선언이 있으면 기동 로그에 `claims` 한 줄(이 인스턴스가 맡은 문서 수와 파일)이 남는다. 선언 파일 형식은 [api.md](api.md) §문서 담당 선언 (`limn-claims/1`), 인스턴스 쪽 동작은 [instances.md](instances.md) §문서 담당 선언 |
 | `--ui-lang` | 뷰어 화면 언어의 인스턴스 기본값(`ko`·`en`)이다. 주지 않으면 기본값이 없고 브라우저 언어를 따른다. 사람이 [더보기]에서 고른 언어가 늘 이긴다. 거부된 첫 화면도 같은 순서를 쓴다([viewer.md](viewer.md) §뷰어 규칙을 바꿀 때). 인스턴스 설정 키는 `UI_LANG`이다. `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
 
 `--allow`와 `--members-only`는 **관리 모드가 아닌 인스턴스에서만** 입장을 정한다. 상태 폴더의 `access.json`이 관리 모드를 켜 두었으면 둘은 무시되고 `people.json`이 정본이다(아래 '접근 제어 인자'와 §상태 파일 배치). 아래 설명은 관리 모드가 아닌 인스턴스의 동작이다.
@@ -199,6 +200,7 @@ Figma API 로는 코멘트를 해결 처리할 수 없다. 에이전트는 고�
 - 논문별 설정 키(`MANUSCRIPT`·`MAIN`·`DOCS`·`PORT`·`STATE_DIR`·`LABEL`·`ACCENT`·`UI_LANG`·`GIT_PULL`·`EXTRA_ARGS`, 파일 `~/.config/limn/<이름>.env`)
 - 접근 설정 키(`AUTH`·`AGENT_LOOPBACK`·`TAILNET_AGENT`·`BIND`·`PUBLIC_HOSTS`·`TRUSTED_PROXIES`·`PROXY_*_HEADER`·`MEMBERS_ONLY`·`LOCAL_USER`)
 - 서버 머신 에이전트의 토큰 파일(`~/.config/limn/<이름>.token`, `limn token create <이름> --save`)과 `limn run`이 넘기는 `LIMN_AGENT_TOKEN_FILE`
+- 문서 담당 선언을 견줄 이 인스턴스의 주소로 `limn run`이 넘기는 `LIMN_INSTANCE_URL`과, `limn add`·`doc add`·`start`의 앞선 거절
 - 설정 키와 서버 인자의 대응
 - 새 논문 추가·업데이트·제거 절차
 
@@ -256,6 +258,8 @@ ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
 | 빌드 폴더(`<state_dir>/build/`) | `--state-dir`을 분리하면 자동으로 따라 갈린다. `latexmk` 두 개가 같은 `build/`를 밟으면 서로의 `.aux`를 덮어쓴다([build-sync.md](build-sync.md) §재빌드 (동기)) |
 
 `limn add <이름> --manuscript <dir>`(인스턴스 관리자, [instances.md](instances.md))를 쓰면 포트와 상태 디렉토리를 논문별로 자동 분리한다. 위 표는 `limn serve`를 직접 띄울 때만 손으로 맞춘다.
+
+같은 문서를 두 인스턴스가 띄우면 핀이 갈라진다. 원고 저장소가 `.limn/claims.json`으로 문서마다 담당 주소를 선언하면 다른 주소의 기동은 거절된다(위 '실행 인자'의 `--instance-url`, [instances.md](instances.md) §문서 담당 선언).
 
 ### `--label`·`--accent` — 탭을 헷갈리지 않게
 
