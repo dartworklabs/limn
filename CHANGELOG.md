@@ -20,7 +20,11 @@ the file starts as before; rolling back means only that claims are no longer enf
   instance's name. One claimed document refuses the whole start. An instance is known by its address: the tailnet URL
   `limn url` prints and its `PUBLIC_HOSTS` for a managed instance (`limn run` passes it to the server as
   `LIMN_INSTANCE_URL`), `--instance-url` and `--public-host` for a server started by hand; a server with neither cannot
-  be the instance a claim names. `--ignore-claims` goes on with a loud warning and, given to `limn add`, `doc add` or
+  be the instance a claim names. So that a claimed instance booting before tailscale answers still starts, every
+  instance-manager command that asks tailscale records the tailnet name it gives, with the machine's `uname -n`, in
+  `tailnet-host` in the config folder (never in `LIMN_SOURCE_DIR`, which machines may share); while tailscale does not
+  answer, `limn run` uses that name and says so in one startup line, and a record made on another machine is not
+  used. `--ignore-claims` goes on with a loud warning and, given to `limn add`, `doc add` or
   `start`, stays in the instance's `EXTRA_ARGS` so restarts decide alike. A claims file that cannot be used (malformed,
   over 64 KiB, a symlink) stops `limn add`, `doc add` and `start` until it is fixed or `--ignore-claims` is given; the
   server warns and starts as if nothing were claimed, so a typo does not take the claiming instance down. The file is

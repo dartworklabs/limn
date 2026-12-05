@@ -17,6 +17,7 @@
 | CLI | `limn` (`uv tool install`로 설치) |
 | 앱 | 설치된 `limn` 패키지. 올리기와 되돌리기는 `limn update` |
 | 상태(인스턴스별) | 설정의 `STATE_DIR`, 기본 `~/.local/share/limn/<이름>`. 핀, `build/`, `build.log`, `pins.md`가 여기 있다 |
+| 테일넷 이름 기록(기기별) | `~/.config/limn/tailnet-host` — 설정 폴더. tailscale이 마지막으로 답한 이 기기의 테일넷 이름과 기기 이름(`uname -n`). 인스턴스 관리자가 tailscale에 물을 때마다 고쳐 쓰고, `limn run`이 tailscale이 답하지 않을 때 쓴다(아래 '문서 담당 선언' 절). `LIMN_SOURCE_DIR`에는 쓰지 않는다 |
 | 에이전트 토큰 파일(인스턴스별) | `~/.config/limn/<이름>.token` — 설정 폴더, 권한 `0600`. 이 머신의 에이전트가 읽는다. `limn token create <이름> --save`가 쓰고, 저장소에는 두지 않는다(아래 '서버 머신의 에이전트: 토큰 파일' 절) |
 | 로그(인스턴스별) | `journalctl --user -u limn@<이름>` · `<STATE_DIR>/build.log` |
 
@@ -229,7 +230,7 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 
 담당을 처음 선언할 때는 담당 인스턴스에서 `limn snippet <이름>`을 돌려 나온 항목(파일이 없으면 파일 전체)을 저장소에 커밋한다. `limn add`도 저장소 안이면 커밋하라고 한 줄 알린다. `limn status <이름>`의 `claims` 줄은 문서마다 `claimed by this instance`·`claimed by <주소> (<라벨>)`·`unclaimed`를 보인다.
 
-`limn run`은 테일넷 이름을 알면 이 인스턴스의 테일넷 주소를 `LIMN_INSTANCE_URL`로 서버에 넘긴다. 플래그가 아니라 환경 변수라서 같은 설정은 같은 argv를 낸다. tailscale이 아직 올라오지 않은 부팅에서는 이 값이 없어 담당 인스턴스도 선언된 문서를 거절한다. systemd가 3초마다 다시 시작하므로 테일넷 이름이 보이면 저절로 선다.
+`limn run`은 테일넷 이름을 알면 이 인스턴스의 테일넷 주소를 `LIMN_INSTANCE_URL`로 서버에 넘긴다. 플래그가 아니라 환경 변수라서 같은 설정은 같은 argv를 낸다. tailscale이 아직 답하지 않는 부팅에서는 기록된 테일넷 이름으로 주소를 정한다. 인스턴스 관리자는 tailscale에 테일넷 이름을 물을 때마다 그 답을 설정 폴더의 `tailnet-host`에 이 기기 이름(`uname -n`)과 함께 적고, 바뀌면 고쳐 쓴다. 기록으로 정했으면 기동 로그에 `instance    <주소> - tailscale does not answer, so from the tailnet name recorded in <파일>`이 남는다. 다른 기기에서 적힌 기록(설정 폴더를 옮겨 온 경우)과 호스트 이름이 아닌 값은 쓰지 않는다. 기록을 `LIMN_SOURCE_DIR`에 두지 않는 것도 다른 기기의 이름으로 그 기기의 담당을 가져가지 않게 하려는 것이다. tailscale도 기록도 없으면 이 값이 없고, 담당 인스턴스도 선언된 문서를 거절한다. systemd가 3초마다 다시 시작하므로 테일넷 이름이 보이면 선다.
 
 ## 유닛 템플릿
 
@@ -453,7 +454,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/paper2.token)" http://127
 | `LIMN_WAIT` | `240` | 기동·재시작 뒤 HTTP 200을 기다리는 초 |
 | `LIMN_PYTHON` | `limn`이 도는 파이썬 | 인스턴스 관리자가 서버와 도우미를 돌리는 파이썬. `limn`이 넘긴다. 3.10 미만이거나 파이썬으로 돌지 않으면 PATH에 다른 파이썬이 있어도 대신 쓰지 않고 멈춘다. `limn`을 거치지 않고 `administration/instances.sh`를 직접 부르면 PATH의 `python3`·`python3.1x` 가운데 3.10 이상인 첫 것을 쓴다(macOS의 `/usr/bin/python3`은 3.9다). 없으면 `help`를 뺀 모든 명령이 서버를 띄우기 전에 멈춘다. 이때 메시지 한 줄이 그 파이썬의 경로와 버전, 고치는 법(`limn`으로 부르거나 `LIMN_PYTHON`을 3.10 이상으로)을 알린다. 예: `limn: no Python >= 3.10 on PATH (/usr/bin/python3 is Python 3.9.6) — run it through the installed limn command, or set LIMN_PYTHON to a Python >= 3.10` |
 | `LIMN_AGENT_TOKEN_FILE` | `<설정 폴더>/<이름>.token` | `limn run`이 서버에 넘기는 토큰 파일 경로. 사용자가 두는 값이 아니다 |
-| `LIMN_INSTANCE_URL` | `https://<기기>.<테일넷>.ts.net:<TS_PORT>/` | `limn run`이 서버에 넘기는 이 인스턴스의 테일넷 주소(문서 담당 선언과 견준다). 테일넷 이름을 모르면 지운다. 사용자가 두는 값이 아니다 |
+| `LIMN_INSTANCE_URL` | `https://<기기>.<테일넷>.ts.net:<TS_PORT>/` | `limn run`이 서버에 넘기는 이 인스턴스의 테일넷 주소(문서 담당 선언과 견준다). tailscale이 답하지 않으면 설정 폴더의 `tailnet-host`에 기록된 이름으로 만들고, 그것도 없으면 지운다. 사용자가 두는 값이 아니다 |
 
 `XDG_CONFIG_HOME`이 없으면 `~/.config`, `XDG_DATA_HOME`이 없으면 `~/.local/share`를 쓴다.
 

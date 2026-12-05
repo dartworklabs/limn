@@ -109,7 +109,7 @@ git을 부르지 않는 이유: 선언이 막으려는 상황이 바로 **다른
 - 손으로 띄운 `limn serve`: `--instance-url URL` 과 `--public-host` 이름들의 `https` 출처.
 - 둘 다 없는 손 서버는 담당 인스턴스일 수 없다. 선언된 문서를 띄우려 하면 거절한다.
 
-서버가 `limn run` 으로 시작될 때 자기 주소를 아는 방법: `limn run` 이 테일넷 이름을 알면 `LIMN_INSTANCE_URL` 환경 변수로 넘기고, 서버는 그것을 `--instance-url` 의 기본값으로 읽는다. 플래그가 아니라 환경 변수인 것은 `LIMN_AGENT_TOKEN_FILE` 과 같은 이유다 — 설정이 같으면 argv(`LIMN_PRINT_ARGV=1`)도 그대로다. 테일넷 이름을 모르면(tailscale 없음, 꺼짐) 변수를 지운다.
+서버가 `limn run` 으로 시작될 때 자기 주소를 아는 방법: `limn run` 이 테일넷 이름을 알면 `LIMN_INSTANCE_URL` 환경 변수로 넘기고, 서버는 그것을 `--instance-url` 의 기본값으로 읽는다. 플래그가 아니라 환경 변수인 것은 `LIMN_AGENT_TOKEN_FILE` 과 같은 이유다 — 설정이 같으면 argv(`LIMN_PRINT_ARGV=1`)도 그대로다. tailscale이 답하지 않으면(부팅 때 tailscale보다 먼저 뜬 경우) 마지막으로 답한 테일넷 이름을 쓴다. 인스턴스 관리자는 tailscale에 테일넷 이름을 물을 때마다(`limn add`·`start`·`doc add`·`status`·`url`·`snippet`·`run` 등) 그 답을 설정 폴더의 `tailnet-host`(`TS_HOST=`·`MACHINE=` 두 줄, `MACHINE` 은 `uname -n`)에 적고, 바뀌면 고쳐 쓴다. `LIMN_SOURCE_DIR` 에는 쓰지 않는다. 여러 기기가 함께 쓰는 폴더일 수 있고, 다른 기기의 이름을 쓰면 그 기기의 담당을 가져가기 때문이다. 같은 이유로 `MACHINE` 이 이 기기의 `uname -n` 과 다른 기록(설정 폴더를 통째로 옮겨 온 경우)과 호스트 이름이 아닌 값은 쓰지 않는다. 기록으로 주소를 정했으면 `limn run` 이 기동 로그에 `instance    <주소> - tailscale does not answer, so from the tailnet name recorded in <파일>` 한 줄을 남긴다. tailscale도 기록도 없으면 변수를 지운다. 그런 서버는 선언된 문서를 맡을 수 없다.
 
 ### 판정
 
@@ -201,13 +201,14 @@ Pins made here are split from that instance's. Remove --ignore-claims (EXTRA_ARG
 4. **우회는 `EXTRA_ARGS` 에 남는다.** 재시작이 같은 판단을 하게 하려면 어딘가 남아야 하고, 새 키·파일 없이 기존 키에 둔다.
 5. **한 문서라도 거절이면 전부 거절.**
 6. **같은 출처가 두 항목, 한 문서가 두 인스턴스: 못 쓰는 파일.** 합치거나 하나를 고르지 않는다.
-7. **테일넷 이름을 모르는 부팅은 선언된 문서를 거절한다.** 그때는 담당 주소에 어차피 닿지 않는다. systemd가 3초마다 다시 시도하므로 tailscale이 올라오면 저절로 선다.
+7. **tailscale이 답하지 않는 부팅은 기록된 테일넷 이름으로 선다.** 선언 전에는 담당 인스턴스가 루프백에서 그냥 떴다. 기록이 없으면 3초마다 거절과 재시작을 되풀이하게 되므로, 마지막 이름을 설정 폴더(`tailnet-host`)에 기기 이름과 함께 적어 둔다. 인스턴스 설정 키(`<이름>.env`)로 두지 않은 것은 그 파일이 `LIMN_SOURCE_DIR` 의 원본이면 여러 기기가 함께 읽기 때문이다. 이름도 기록도 없는 서버는 여전히 담당 인스턴스일 수 없다.
 
 ## 실패 모드
 
 | 상황 | 결과 |
 | --- | --- |
-| tailscale이 늦게 뜬 부팅 | 선언된 문서의 담당 인스턴스가 거절하고 재시작을 되풀이하다가, 테일넷 이름이 보이면 선다. 로그에 거절 메시지가 쌓인다 |
+| tailscale이 늦게 뜬 부팅 | 담당 인스턴스는 기록된 테일넷 이름으로 주소를 정하고 선다(기동 로그에 한 줄). 이 기기에서 tailscale이 한 번도 답한 적 없으면(기록 없음) 거절하고 재시작을 되풀이하다가 이름이 보이면 선다 |
+| 테일넷 이름이 바뀜 | 다음에 tailscale에 묻는 명령이 기록을 고친다. tailscale이 답하지 않는 동안에는 옛 이름의 주소로 견준다 |
 | 선언 파일 오타 커밋 | 서버는 경고하고 계속, 새 `limn add`·`start` 는 거절 |
 | 다른 기기에서 `git pull` 로 선언이 바뀜 | 다음 시작·`doc add` 에서 반영. 돌고 있는 인스턴스는 그대로 |
 | 담당 인스턴스가 꺼져 있음 | 다른 인스턴스는 여전히 거절. 에이전트는 소유자에게 묻는다(스킬) |
@@ -229,7 +230,7 @@ Pins made here are split from that instance's. Remove --ignore-claims (EXTRA_ARG
 - 서비스: 저장소 뿌리(폴더·파일 `.git`, 없음), 링크된 `.limn` 거절, 파일 없음, 메시지에 주소·라벨·할 일, `startup_claims` 의 거절·경고·우회, `command` 의 종료 코드.
 - 플랫폼: `read_file_bounded` 의 없음·링크·한도.
 - 서버: `configure_run` 거절과 통과, 못 쓰는 파일 경고, `--instance-url`·`--public-host` 로 맡음, 실제 `limn serve` 프로세스의 거절 종료 코드와 메시지.
-- 인스턴스 관리자(`test_instances.sh`): `add`·`doc add`·`start` 거절과 설정 미작성, `--ignore-claims` 경고와 `EXTRA_ARGS` 기록, 못 쓰는 파일 거절, 선언 없는 통과, 같은 기기의 다른 인스턴스 이름, `status`·`snippet`, `limn run` 의 `LIMN_INSTANCE_URL`.
+- 인스턴스 관리자(`test_instances.sh`): `add`·`doc add`·`start` 거절과 설정 미작성, `--ignore-claims` 경고와 `EXTRA_ARGS` 기록, 못 쓰는 파일 거절, 선언 없는 통과, 같은 기기의 다른 인스턴스 이름, `status`·`snippet`, `limn run` 의 `LIMN_INSTANCE_URL`, 테일넷 이름의 기록(설정 폴더에만, 이 기기 이름과 함께), tailscale이 답하지 않을 때 기록으로 넘기는 주소와 기동 로그 한 줄, 다른 기기의 기록·잘못된 값 무시, 둘 다 없을 때 변수를 지우고 실제 서버가 거절하는 것.
 
 ## 이 변경에서 함께 고칠 문서
 
