@@ -65,14 +65,16 @@ runs.
   variables, for at most `--build-timeout` seconds (then its whole process group is killed), in the served checkout
   and under the document's build lock: at startup (with `--no-build` only as described below), on
   `POST /api/rebuild?doc=<key>`, and with `--git-pull` whenever the command is due - the commit checked out is not the
-  one it last started for (recorded in the state folder whatever came of that run). Every place that may see a new
+  one it last ran for (recorded in the state folder when that run ends, whatever came of it, so a run cut short by a
+  restart stays due and the next startup or round runs it again). Every place that may see a new
   `HEAD` checks that: each round, even one that pulled nothing new; a LaTeX rebuild's own pull; and the round a figure
   pin's close with `ref` triggers - that close now waits until the command is neither due nor running, up to 30
   seconds plus `--build-timeout`. A command that failed for a commit is not due again until `HEAD` moves, so it is not
   repeated every 60 seconds. Afterwards the map and the PDF are imported by the unchanged rules; a pair identical to
   the build on screen ends as an unchanged rebuild. A failure keeps the previous pages and records the exit status and
   the command's last 40 lines in the build history, and what a run that failed or timed out left on disk is never
-  imported by the watch until one of the two files changes again. ADR-0059 partially supersedes ADR-0011 D3 (Limn
+  imported by the watch until one of the two files changes again (the watch reads and records what it saw only under
+  the document's build lock, so it cannot overwrite that rejection). ADR-0059 partially supersedes ADR-0011 D3 (Limn
   imports the PDF and the map and runs no outside code). The repository can never name a command, but whoever can push
   to it can change the file the owner named: the trust is that of the LaTeX build (SECURITY.md).
 - **A fresh clone of a repository that commits no renders works at once (#558, ADR-0059 D8).** A figure document with
