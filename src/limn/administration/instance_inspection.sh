@@ -89,7 +89,12 @@ cmd_snippet() {
     need_name "$n"
     load "$n" || die "no config found: $n"
     local url origin tokfile
-    url=$(url_of "$C_TS_PORT")
+    # The address agents are given is the one the claim entry names (claims_py address: the tailnet URL of an instance
+    # published on the tailnet, else the first public host); the placeholder only when it has no address at all.
+    config_server_args
+    claims_args "$n" "$C_TS_PORT" "$C_AUTH" always "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+    url=$(claims_py address "${CLAIMS_ARGS[@]}")
+    [[ -n "$url" ]] || url="https://<device>.<tailnet>.ts.net:$C_TS_PORT/"
     url=${url%/}
     tokfile=$(shell_path "$(token_file_of "$n")")
     origin=$(git -C "$C_MANUSCRIPT" remote get-url origin 2> /dev/null || echo '(manuscript dir is not a git repo)')
@@ -118,7 +123,5 @@ cmd_snippet() {
 - Close pins you've handled per the instructions at the top of pins.md (reply with what you fixed, referencing the commit/PR).
 ---
 EOF
-    config_server_args
-    claims_args "$n" "$C_TS_PORT" "$C_AUTH" always "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
     claims_py entry "${CLAIMS_ARGS[@]}" --label "${C_LABEL:-$n}"
 }

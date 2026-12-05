@@ -322,9 +322,10 @@ def docs(root: Path, *names: str) -> list[tuple[str, Path]]:
     return [(Path(n).stem, root / "paper" / n) for n in names]
 
 
-def start(manuscript, documents, url, hosts, ignore):
-    """startup_claims for a command line with --instance-url url (None: absent) and --ignore-claims ignore."""
-    return startup_claims(manuscript, documents, Namespace(instance_url=url, ignore_claims=ignore), hosts)
+def start(manuscript, documents, url, hosts, ignore, on_tailnet=True):
+    """startup_claims for a command line with --instance-url url (None: absent), --ignore-claims ignore and, with
+    on_tailnet, --auth tailscale."""
+    return startup_claims(manuscript, documents, Namespace(instance_url=url, ignore_claims=ignore), hosts, on_tailnet)
 
 
 class TestStartupClaims:
@@ -359,6 +360,16 @@ class TestStartupClaims:
         root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
         got = start(root / "paper", docs(root, "main.tex"), None, (), False)
         assert got.refusal is not None and got.status == 1  # restartable: the address may come
+
+    def test_a_refusal_is_final_only_when_every_address_of_the_server_is_known(self, tmp_path):
+        """78 (not restarted) only when the server knows every address it is served at: published on the tailnet, a
+        public alias does not make up for the tailnet URL tailscale has not given yet - the claim may name it."""
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        alias = (("review.example.org", None),)
+        assert start(root / "paper", docs(root, "main.tex"), None, alias, False).status == 1
+        assert start(root / "paper", docs(root, "main.tex"), HERE_URL, alias, False).status == CLAIMS_REFUSED_STATUS
+        behind_a_proxy = start(root / "paper", docs(root, "main.tex"), None, alias, False, on_tailnet=False)
+        assert behind_a_proxy.status == CLAIMS_REFUSED_STATUS
 
     def test_another_instance_on_this_machine_is_named_as_such(self, tmp_path):
         root = repo(tmp_path, claims_bytes({"url": SIBLING_URL, "documents": ["paper/main.tex"]}))
@@ -558,6 +569,13 @@ class TestCommand:
         root = repo(tmp_path, claims_bytes({"url": PUBLIC_URL, "documents": ["paper/review.tex"]}))
         command(self.args(root, "entry", "--url", HERE_URL, "--server-arg", "--public-host=review.example.org"))
         assert "Add to the documents of the %s entry" % PUBLIC_URL in capsys.readouterr().out
+
+    def test_address_is_the_url_a_claim_entry_names(self, tmp_path, capsys):
+        root = repo(tmp_path)
+        command(self.args(root, "address", "--url", HERE_URL, *server("--public-host=review.example.org")))
+        command(self.args(root, "address", *server("--public-host=review.example.org")))
+        command(self.args(root, "address"))
+        assert capsys.readouterr().out == "%s\n%s\n" % (HERE_URL, PUBLIC_URL)
 
     def test_present_says_whether_any_repository_of_the_documents_has_a_claims_file(self, tmp_path, capsys):
         assert command(self.args(repo(tmp_path / "a"), "present")) == 1

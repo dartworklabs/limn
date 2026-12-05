@@ -154,7 +154,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     if isinstance(picked, StartupRefused):
         return picked
     served = served_files(picked)
-    claims = startup_claims(src, served, a, access_opts.public_hosts)
+    claims = startup_claims(src, served, a, access_opts.public_hosts, access_opts.auth == "tailscale")
     for line in claims.warnings:
         print(line, file=sys.stderr)
     if claims.refusal is not None:

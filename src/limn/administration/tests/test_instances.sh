@@ -1043,6 +1043,8 @@ echo 'PUBLIC_HOSTS=review.example.org' >> "$T/src/cl-k.env"
 out=$("$PV" snippet cl-k 2>&1)
 chk "snippet of a trusted-proxy instance names its public host in the entry while tailscale is up" \
     "grep -qF '\"url\": \"https://review.example.org/\"' <<< \"\$out\" && ! grep -qF '\"url\": \"https://box.tail0000.ts.net:19061/\"' <<< \"\$out\""
+chk "...and its AGENTS.md block gives agents that same address, never the tailnet one" \
+    "grep -qF 'Viewer: https://review.example.org/ ' <<< \"\$out\" && grep -qF 'https://review.example.org/pins.md' <<< \"\$out\" && ! grep -q 'ts.net:19061' <<< \"\$out\""
 claim "https://review.example.org/" paper/main.tex
 out=$(LIMN_INSTANCE_URL=https://stale.example.ts.net/ LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-k 2>&1)
 chk "...run hands its server no tailnet URL" "grep -qx 'instance-url=(unset)' <<< \"\$out\""
@@ -1065,6 +1067,22 @@ took=$SECONDS
 chk "doc add with no claims file does not wait on a tailscale that never answers" \
     "[[ $rc -eq 0 && $took -lt 3 ]] && ! grep -q 'tailscale status' '$STUB_LOG' && grep -q '^DOCS=.*nn=Notes:notes.tex' '$T/src/cl-l.env'"
 
+# A tailnet-claimed instance with a public alias, booting before tailscale ever answered on this machine (no recorded
+# name): the alias is not its whole address, so the claim may name its own tailnet URL - the refusal is retried
+# (status 1, restarted by the unit), never final (78), and once tailscale answers the instance is the claimed one.
+claim "https://box.tail0000.ts.net:19063/" paper/main.tex
+"$PV" add cl-m --manuscript "$cr/paper" --port 19163 --ts-port 19063 --no-start > /dev/null 2>&1
+echo 'PUBLIC_HOSTS=review.example.org' >> "$T/src/cl-m.env"
+rm -f "${hr:?}"
+STUB_TS_DOWN=1 "${to[@]+"${to[@]}"}" "$PV" run cl-m > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "a tailnet-published instance whose tailnet URL is not known yet is refused with status 1, not 78, even with a public alias" \
+    "[[ $rc -eq 1 ]] && grep -q 'limn: refusing to start: a document is claimed' '$T/cl.err'"
+out=$(LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-m 2>&1)
+chk "...and once tailscale answers, run hands it the claimed URL" "grep -qx 'instance-url=https://box.tail0000.ts.net:19063/' <<< \"\$out\""
+out=$("$PV" status cl-m 2>&1)
+chk "...so it serves the document it claims" "grep -qE 'main +claimed by this instance' <<< \"\$out\""
+
 claim "https://host.example.ts.net:18011/" paper/main.tex
 "${to[@]+"${to[@]}"}" "$PV" run cl-e > "$T/cl.out" 2> "$T/cl.err"
 rc=$?
@@ -1083,7 +1101,7 @@ chk "status says the claims file cannot be used" "grep -qF 'claims       $cr/.li
 out=$("$PV" status v01 2>&1)
 chk "an instance outside any repository (or one without a claims file) shows no claims and works as before" \
     "grep -qF 'claims       none (' <<< \"\$out\""
-for c in cl-a cl-b cl-c cl-e cl-f cl-g cl-h cl-i cl-j cl-k cl-l; do "$PV" remove "$c" > /dev/null 2>&1; done
+for c in cl-a cl-b cl-c cl-e cl-f cl-g cl-h cl-i cl-j cl-k cl-l cl-m; do "$PV" remove "$c" > /dev/null 2>&1; done
 chk "the claims tests' instances are gone again" "[[ -z \$(ls '$T'/src/cl-*.env 2>/dev/null) ]]"
 
 echo "── 16. portability: Python >= 3.10, timeout without GNU coreutils ──"

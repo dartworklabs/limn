@@ -419,9 +419,10 @@ def unusable_text(report: ClaimsUnusable) -> str:
 # The exit status of a server start refused because another instance claims a document: not 1, so a service manager
 # can tell it from a failure a restart may cure - limn@.service names it in RestartPreventExitStatus, and the unit
 # stops, failed, with the refusal in its log, instead of restarting into it every few seconds. 78 is EX_CONFIG
-# (sysexits.h): the claim is configuration, in the repository. A server that knows no address of its own (no
-# tailnet name yet, no public host) exits 1 instead: it cannot tell whether it is the claimed instance, and the
-# unit's restart brings it up once limn run knows the name.
+# (sysexits.h): the claim is configuration, in the repository. Only a server that knows every address it is served
+# at exits 78. One published on the tailnet whose tailnet URL is not known at this start (tailscale has not answered
+# on this machine yet), or one that knows no address at all, exits 1 instead: the claim may name an address of its
+# own it cannot see yet, and the unit's restart brings it up once limn run knows the name.
 CLAIMS_REFUSED_STATUS = 78
 
 
@@ -429,7 +430,7 @@ CLAIMS_REFUSED_STATUS = 78
 class ClaimsAtStart:
     """What claims make of a server start: the refusal (None to go on), warnings for stderr, notes for the startup
     log, and the exit status of the refusal (CLAIMS_REFUSED_STATUS for a document claimed by another instance, when
-    this server knows an address of its own)."""
+    this server knows every address it is served at)."""
 
     refusal: str | None
     warnings: tuple[str, ...]
@@ -442,10 +443,13 @@ def startup_claims(
     documents: Sequence[tuple[str, Path]],
     options: object,
     public_hosts: Sequence[tuple[str, int | None]],
+    on_tailnet: bool,
 ) -> ClaimsAtStart:
     """The claims check of a server start (limn run and limn serve): the manuscript folder, the (key, file) documents
-    it would serve, the parsed command line (its --instance-url and --ignore-claims, claims_flags) and its
-    --public-host entries. Each document is judged by the claims of the repository that holds it (repositories).
+    it would serve, the parsed command line (its --instance-url and --ignore-claims, claims_flags), its --public-host
+    entries, and whether it is published on the tailnet (--auth tailscale: its tailnet URL is then an address of its
+    own, known only when --instance-url gives it). Each document is judged by the claims of the repository that holds
+    it (repositories).
 
     A bad --instance-url is refused whether or not a repository has claims. A claims file that cannot be used is
     warned about and the start goes on as if that file claimed nothing: refusing would take the claimed instance down
@@ -481,7 +485,8 @@ def startup_claims(
         return ClaimsAtStart(None, warnings, (note,))
     if flags.ignore:
         return ClaimsAtStart(None, (*warnings, ignored_warning(blocked)), (note,))
-    status = CLAIMS_REFUSED_STATUS if own.origins else 1
+    every_address_known = bool(own.origins) and (flags.instance_url is not None or not on_tailnet)
+    status = CLAIMS_REFUSED_STATUS if every_address_known else 1
     return ClaimsAtStart(refusal_message("start", blocked), warnings, (), status)
 
 
@@ -555,9 +560,9 @@ class Request:
     ignore: bool
 
 
-COMMANDS = ("check", "status", "entry", "hint", "present")
+COMMANDS = ("check", "status", "entry", "hint", "present", "address")
 USAGE = (
-    "usage: document_claims_application {check|status|entry|hint|present} [--server-arg ARG]... [--url URL] "
+    "usage: document_claims_application {check|status|entry|hint|present|address} [--server-arg ARG]... [--url URL] "
     "[--sibling NAME=URL]... [--name NAME] [--label LABEL] [--action TEXT] [--ignore-claims]"
 )
 
@@ -802,7 +807,7 @@ def served_repositories(flags: ServerFlags, documents_of: DocumentsOf) -> tuple[
 def command(argv: Sequence[str], documents_of: DocumentsOf) -> int:
     """The instance manager's entry: `check` (exit 1 refuses, the message on stderr), `status`, `entry` and `hint`
     (lines on stdout, exit 0), `present` (exit 0 when a repository of the documents has a claims file, 1 when none
-    has). The documents are those the server arguments (--server-arg, everything limn run passes) serve, picked by
+    has), `address` (the URL a claim entry names, claim_origin - what limn snippet also gives agents - or nothing). The documents are those the server arguments (--server-arg, everything limn run passes) serve, picked by
     documents_of; arguments the server would refuse serve none. A usage error is exit 2."""
     request = parse_request(argv)
     match request:
@@ -814,6 +819,12 @@ def command(argv: Sequence[str], documents_of: DocumentsOf) -> int:
         case _:
             assert_never(request)
     flags = server_flags(request.server_args)
+    url = flags.instance_url or request.url
+    mine = claim_origin(url, flags.public_hosts)
+    if request.what == "address":
+        if mine is not None:
+            print(origin_text(mine))
+        return 0
     repos = served_repositories(flags, documents_of)
     match repos:
         case StartupRefused():
@@ -826,7 +837,6 @@ def command(argv: Sequence[str], documents_of: DocumentsOf) -> int:
             assert_never(repos)
     if request.what == "present":
         return 0 if claims_present(repos) else 1
-    url = flags.instance_url or request.url
     own = own_addresses(url, flags.public_hosts, request.siblings)
     match own:
         case ClaimsMalformed():
@@ -837,7 +847,6 @@ def command(argv: Sequence[str], documents_of: DocumentsOf) -> int:
         case _:
             assert_never(own)
     request.ignore = request.ignore or flags.ignore
-    mine = claim_origin(url, flags.public_hosts)
     if request.what == "check":
         status, lines = check(request, repos, own)
         for line in lines:
