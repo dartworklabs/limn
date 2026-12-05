@@ -162,23 +162,25 @@ CLI의 앞선 거절은 친절함을 위한 것이고, 마지막 문은 서버�
 
 ### 메시지
 
-거절(서버, CLI 공통 본문):
+거절(서버, CLI 공통 본문. `<할 일>` 은 서버가 `start`, CLI가 `add 'paper'`·`add documents to 'paper'`·`start 'paper'`):
 
 ```
-limn: refusing to start: paper/main.tex is claimed by https://host.example.ts.net:18011/ (Heat pump paper) in ~/papers/x/.limn/claims.json.
-  One document is served by one Limn instance. Put your pins there (an agent: use that URL), or add your
-  document to that instance with limn doc add on its machine; ask its owner if you cannot reach it. To move the
-  claim, change .limn/claims.json in a pull request. --ignore-claims starts anyway.
+limn: refusing to start: a document is claimed by another Limn instance in ~/papers/x/.limn/claims.json:
+  paper/main.tex (main): claimed by https://host.example.ts.net:18011/ (Heat pump paper)
+One document is served by one Limn instance.
+Put your pins on the instance that claims it (an agent: use that URL), or add your document to that instance with limn doc add on its machine; if you cannot reach it, ask its owner. To move a claim, change .limn/claims.json in a pull request.
+--ignore-claims starts anyway.
 ```
 
-이 기기의 다른 인스턴스:
+이 기기의 다른 인스턴스가 맡았으면 문서 줄 끝에 ` - instance 'paper' on this machine` 이 붙고, 할 일은 `Use instance 'paper' instead (limn start paper).` 다. 이름을 모르면(손 서버, 같은 설정 폴더에 없는 인스턴스) `- on this machine` 과 함께 `limn list` 로 찾거나 그 주소의 포트로 이 인스턴스를 다시 만들라고 한다(`limn add <name> --ts-port 18012 ...`). 거절할 문서가 여럿이면 첫 줄이 `N documents are` 가 되고 문서마다 한 줄이다. CLI에서는 마지막 줄이 `--ignore-claims goes on anyway.` 다.
+
+`--ignore-claims` 의 경고:
 
 ```
-limn: refusing to start: paper/main.tex is claimed by https://box.example.ts.net:18012/, instance 'paper' on this machine.
-  Use that instance (limn start paper) instead of another one. --ignore-claims starts anyway.
+limn: WARNING: --ignore-claims: serving documents another Limn instance claims in ~/papers/x/.limn/claims.json:
+  paper/main.tex (main): claimed by https://host.example.ts.net:18011/ (Heat pump paper)
+Pins made here are split from that instance's. Remove --ignore-claims (EXTRA_ARGS in the instance's config) to follow the claims again.
 ```
-
-이름을 모르면 `limn list` 로 찾거나, 그 주소의 포트로 다시 만들라고 한다(`limn add <name> --ts-port 18012 ...`).
 
 ### 모듈
 
