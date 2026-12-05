@@ -44,6 +44,16 @@ cmd_run() {
     # without access keys still yields exactly the v0.1 argv. The server only checks whether the file exists.
     LIMN_AGENT_TOKEN_FILE=$(token_file_of "$n")
     export LIMN_AGENT_TOKEN_FILE
+    # The instance's tailnet URL (limn url), which the server matches against the repository's document claims
+    # (ADR-0058) - an environment variable for the same reason. Unknown (no tailscale yet): unset, so a claimed
+    # document is refused and systemd's restart tries again.
+    local own_url
+    own_url=$(instance_url "$(tailnet_host)" "$C_TS_PORT")
+    if [[ -n "$own_url" ]]; then
+        export LIMN_INSTANCE_URL=$own_url
+    else
+        unset LIMN_INSTANCE_URL
+    fi
     exec "$PYTHON" "$SERVER" "${args[@]}"
 }
 
@@ -85,10 +95,11 @@ cmd_add() {
     need_name "$n"
     shift
     local manuscript="" main="" port="" ts="" gitpull=0 label="" accent="" ui_lang="" state="" extra_args="--no-build" serve=1 start=1
-    local docs=() stage=auto auth=""
+    local docs=() stage=auto auth="" ignore=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --manuscript) manuscript=${2:-}; shift 2 ;;
+            --ignore-claims) ignore=1; shift ;;
             --auth) auth=${2:-}; shift 2 ;;
             --main) main=${2:-}; shift 2 ;;
             --doc) docs+=("${2:-}"); shift 2 ;;
@@ -138,6 +149,9 @@ cmd_add() {
     [[ -n "$label" ]] || label=$n
     ((${#label} <= 40)) || die "--label must be 40 characters or fewer: $label"
     [[ -n "$state" ]] || state="$DATA_ROOT/$n"
+    if [[ "$ignore" == 1 ]] && ! ignores_claims "$extra_args"; then
+        extra_args="${extra_args:+$extra_args }--ignore-claims"
+    fi
     local docs_str=""
     ((${#docs[@]} == 0)) || docs_str=$(join_semi "${docs[@]}")
     local v
@@ -170,6 +184,9 @@ cmd_add() {
     [[ "$port" != "$ts" ]] || die "local port and tailnet port are the same: $port"
     why=$(port_taken "$port" "$n") && die "local port $port: $why"
     why=$(port_taken "$ts" "$n") && die "tailnet port $ts: $why"
+    # Document claims (ADR-0058): refused here, before the config exists, when another instance claims a document.
+    claims_args "$n" "$manuscript" "$docs_str" "$main" "$ts" ""
+    claims_check "$n" "add '$n'" "$ignore" "$extra_args"
 
     mkdir -p "$SOURCE_DIR" || die "could not create the source dir: $SOURCE_DIR"
     {
@@ -208,17 +225,33 @@ cmd_add() {
         say ""
         say "the config source lives in $SOURCE_DIR — commit it in that repo: $(src_of "$n")"
     fi
+    claims_py hint "${CLAIMS_ARGS[@]}"
     say ""
     cmd_snippet "$n"
 }
 
 cmd_start() {
-    local n=${1:-} serve=1
+    local n=${1:-} serve=1 ignore=0
     need_name "$n"
-    [[ "${2:-}" == --no-serve ]] && serve=0
+    shift
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --no-serve) serve=0; shift ;;
+            --ignore-claims) ignore=1; shift ;;
+            *) die "unknown argument: $1" ;;
+        esac
+    done
     load "$n" || die "no config found — limn add $n ..."
     if [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" != active ]] && listening "$C_PORT"; then
         die "local port $C_PORT is already in use — is an old unit still running? (ss -ltnp 'sport = :$C_PORT')"
+    fi
+    # Document claims (ADR-0058): refused here, before the unit is enabled, when another instance claims a document.
+    claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "$C_PUBLIC_HOSTS"
+    claims_check "$n" "start '$n'" "$ignore" "$C_EXTRA_ARGS"
+    if [[ "$ignore" == 1 ]] && ! ignores_claims "$C_EXTRA_ARGS"; then
+        C_EXTRA_ARGS="${C_EXTRA_ARGS:+$C_EXTRA_ARGS }--ignore-claims"
+        rewrite_conf "$n" start "$C_MAIN" "$C_DOCS"
+        say "EXTRA_ARGS now holds --ignore-claims — the server ignores document claims until it is removed: $C_FILE"
     fi
     start_instance "$n" "$serve"
     say "$(url_of "$C_TS_PORT")"

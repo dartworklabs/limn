@@ -78,12 +78,13 @@ p=${a##*:}
 for x in $STUB_LISTEN; do [[ "$x" == "$p" ]] && echo "LISTEN 0 5 100.64.0.1:$p 0.0.0.0:*"; done
 exit 0
 STUB
-# tailscale: keeps serve config in STUB_SERVE (JSON), and logs calls that change it.
+# tailscale: keeps serve config in STUB_SERVE (JSON), and logs calls that change it. With STUB_TS_DOWN set, status fails
+# as it does before tailscaled is up.
 cat > "$T/bin/tailscale" << 'STUB'
 #!/usr/bin/env bash
 echo "tailscale $*" >> "$STUB_LOG"
 case "$*" in
-    "status --json") echo '{"Self":{"DNSName":"box.tail0000.ts.net."}}' ;;
+    "status --json") [[ -n "${STUB_TS_DOWN:-}" ]] && exit 1; echo '{"Self":{"DNSName":"box.tail0000.ts.net."}}' ;;
     "serve status --json") cat "$STUB_SERVE" ;;
     serve\ --bg\ --https=*)
         a=${3#--https=}; "$PY" -c 'import json,sys
@@ -836,6 +837,111 @@ chk "status refuses a token file open to the group (BSD stat)" "grep -q 'open to
 chmod 600 "$tokf"
 out=$(PATH="$T/bsd:$PATH" "$PV" token revoke v01 local 2>&1)
 chk "revoking the saved token removes its file" "[[ ! -e '$tokf' ]] && grep -q 'removed' <<< \"\$out\""
+
+echo "── 15b. document claims (ADR-0058): add, doc add, start and run follow .limn/claims.json ──"
+# A repository (a folder holding .git with a HEAD, as limn looks for it) whose manuscript folder paper holds two documents.
+cr="$T/claims/repo"
+mkdir -p "$cr/.git" "$cr/paper" "$cr/.limn"
+echo 'ref: refs/heads/main' > "$cr/.git/HEAD"
+printf '\\documentclass{article}\n\\begin{document}x\\end{document}\n' > "$cr/paper/main.tex"
+printf '\\section{Response}\n' > "$cr/paper/review.tex" # not a main: add detects main.tex alone
+# claim <url> <document...> — the repository's claims file: url serves the documents.
+claim() {
+    local url=$1 docs="" d
+    shift
+    for d; do docs="$docs${docs:+, }\"$d\""; done
+    printf '{"format": "limn-claims/1", "instances": [{"url": "%s", "label": "Paper", "documents": [%s]}]}\n' \
+        "$url" "$docs" > "$cr/.limn/claims.json"
+}
+claim "https://host.example.ts.net:18011/" paper/main.tex
+"$PV" add cl-a --manuscript "$cr/paper" --port 19121 --ts-port 19021 --no-start > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "add refuses a document another instance claims, naming its URL, label and what to do" \
+    "[[ $rc -ne 0 ]] && grep -qF \"limn: refusing to add 'cl-a'\" '$T/cl.err' && grep -qF 'paper/main.tex (main): claimed by https://host.example.ts.net:18011/ (Paper)' '$T/cl.err' && grep -q 'limn doc add' '$T/cl.err' && grep -q 'ask its owner' '$T/cl.err' && grep -q 'pull request' '$T/cl.err'"
+chk "...and leaves no config behind" "[[ ! -e '$T/src/cl-a.env' && ! -e '$T/config/cl-a.env' ]]"
+"$PV" add cl-a --manuscript "$cr/paper" --port 19121 --ts-port 19021 --no-start --ignore-claims > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "add --ignore-claims warns loudly and goes on" "[[ $rc -eq 0 ]] && grep -q 'WARNING: --ignore-claims' '$T/cl.err'"
+chk "...and keeps the override in EXTRA_ARGS for the server's restarts" "grep -qx 'EXTRA_ARGS=\"--no-build --ignore-claims\"' '$T/src/cl-a.env'"
+out=$("$PV" status cl-a 2>&1)
+chk "status names the claims file, the override and who serves each document" \
+    "grep -qF 'claims       $cr/.limn/claims.json (ignored: --ignore-claims)' <<< \"\$out\" && grep -qE 'main +claimed by https://host.example.ts.net:18011/ \\(Paper\\)' <<< \"\$out\""
+
+claim "https://host.example.ts.net:18011/" paper/review.tex
+"$PV" add cl-b --manuscript "$cr/paper" --port 19122 --ts-port 19022 --no-start > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "an unclaimed document is added as before, without a warning" "[[ $rc -eq 0 ]] && ! grep -q 'claim' '$T/cl.err'"
+chk "add says to commit the claim" "grep -qF \"claim   commit this instance's entry to $cr/.limn/claims.json\" '$T/cl.out'"
+chk "the snippet tells agents to read .limn/claims.json first" "grep -qF 'read \`.limn/claims.json\`' '$T/cl.out'"
+chk "the snippet prints the entry to add, with this instance's tailnet URL" \
+    "grep -qF 'Add this entry to \"instances\" in $cr/.limn/claims.json' '$T/cl.out' && grep -qF '\"url\": \"https://box.tail0000.ts.net:19022/\"' '$T/cl.out' && grep -qF '\"paper/main.tex\"' '$T/cl.out'"
+cp "$T/src/cl-b.env" "$T/cl-b.before"
+"$PV" doc add cl-b --doc 'rr=Response:review.tex' > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "doc add refuses a document another instance claims" "[[ $rc -ne 0 ]] && grep -qF \"refusing to add documents to 'cl-b'\" '$T/cl.err' && grep -qF 'paper/review.tex (rr)' '$T/cl.err'"
+chk "...and leaves the config as it was" "cmp -s '$T/src/cl-b.env' '$T/cl-b.before'"
+"$PV" doc add cl-b --doc 'rr=Response:review.tex' --ignore-claims > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "doc add --ignore-claims warns, adds the document and keeps the override" \
+    "[[ $rc -eq 0 ]] && grep -q 'WARNING: --ignore-claims' '$T/cl.err' && grep -q '^DOCS=' '$T/src/cl-b.env' && grep -qx 'EXTRA_ARGS=\"--no-build --ignore-claims\"' '$T/src/cl-b.env'"
+
+"$PV" add cl-c --manuscript "$cr/paper" --port 19123 --ts-port 19023 --no-start > /dev/null 2>&1
+claim "https://host.example.ts.net:18011/" paper/main.tex
+: > "$STUB_LOG"
+"$PV" start cl-c --no-serve > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "start refuses before the unit is enabled once the document is claimed elsewhere" \
+    "[[ $rc -ne 0 ]] && grep -qF \"refusing to start 'cl-c'\" '$T/cl.err' && ! grep -q 'enable limn@cl-c' '$STUB_LOG'"
+"$PV" start cl-c --ignore-claims --no-serve > "$T/cl.out" 2> "$T/cl.err"
+chk "start --ignore-claims warns, starts and keeps the override (MAIN kept)" \
+    "grep -q 'WARNING: --ignore-claims' '$T/cl.err' && grep -q 'enable limn@cl-c' '$STUB_LOG' && grep -qx 'EXTRA_ARGS=\"--no-build --ignore-claims\"' '$T/src/cl-c.env' && grep -qx 'MAIN=main.tex' '$T/src/cl-c.env'"
+chk "start takes its flags in any order and refuses an unknown one" "! '$PV' start cl-c --bogus >/dev/null 2>&1"
+
+claim "https://box.tail0000.ts.net:19022/" paper/main.tex
+"$PV" add cl-d --manuscript "$cr/paper" --port 19124 --ts-port 19024 --no-start > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "a document claimed by another instance on this machine names it" \
+    "[[ $rc -ne 0 ]] && grep -qF \"instance 'cl-b' on this machine\" '$T/cl.err' && grep -qF \"Use instance 'cl-b' instead (limn start cl-b)\" '$T/cl.err'"
+
+claim "https://box.tail0000.ts.net:19025/" paper/main.tex
+"$PV" add cl-e --manuscript "$cr/paper" --port 19125 --ts-port 19025 --no-start > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "the claimed instance is added by its tailnet URL" "[[ $rc -eq 0 ]] && ! grep -q 'claim' '$T/cl.err'"
+chk "...its snippet says the claim is complete, and add asks for no commit" \
+    "grep -q 'already claims every document of this instance for https://box.tail0000.ts.net:19025/' '$T/cl.out' && ! grep -q '^claim   commit' '$T/cl.out'"
+out=$("$PV" status cl-e 2>&1)
+chk "status shows the document claimed by this instance" "grep -qE 'main +claimed by this instance' <<< \"\$out\""
+printf '%s\n' 'import os, sys' \
+    'print("instance-url=" + os.environ.get("LIMN_INSTANCE_URL", "(unset)"))' \
+    'print("argv=" + " ".join(sys.argv[1:]))' > "$T/fake-claims-server.py"
+out=$(LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-e 2>&1)
+chk "run hands the server its tailnet URL in LIMN_INSTANCE_URL, not as a flag" \
+    "grep -qx 'instance-url=https://box.tail0000.ts.net:19025/' <<< \"\$out\" && ! grep -q -- '--instance-url' <<< \"\$out\""
+out=$(STUB_TS_DOWN=1 LIMN_INSTANCE_URL=https://stale.example.ts.net/ LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-e 2>&1)
+chk "...and unsets it while the tailnet name is unknown" "grep -qx 'instance-url=(unset)' <<< \"\$out\""
+
+claim "https://host.example.ts.net:18011/" paper/main.tex
+to=()
+command -v timeout > /dev/null 2>&1 && to=(timeout 60)
+"${to[@]+"${to[@]}"}" "$PV" run cl-e > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "the real server started by run refuses a document claimed elsewhere (exit 1, the message, no traceback)" \
+    "[[ $rc -eq 1 ]] && grep -q 'limn: refusing to start: a document is claimed by another Limn instance' '$T/cl.err' && ! grep -q Traceback '$T/cl.err'"
+
+printf '{"format": "limn-claims/1", "instances": [' > "$cr/.limn/claims.json"
+"$PV" add cl-f --manuscript "$cr/paper" --port 19126 --ts-port 19026 --no-start > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "add refuses while the claims file cannot be used, saying why and how to go on" \
+    "[[ $rc -ne 0 ]] && grep -qF \"$cr/.limn/claims.json cannot be used\" '$T/cl.err' && grep -q -- '--ignore-claims' '$T/cl.err' && [[ ! -e '$T/src/cl-f.env' ]]"
+"$PV" add cl-f --manuscript "$cr/paper" --port 19126 --ts-port 19026 --no-start --ignore-claims > "$T/cl.out" 2> "$T/cl.err"
+chk "...and goes on with a warning under --ignore-claims" "[[ \$? -eq 0 ]] && grep -q 'WARNING' '$T/cl.err' && [[ -e '$T/src/cl-f.env' ]]"
+out=$("$PV" status cl-f 2>&1)
+chk "status says the claims file cannot be used" "grep -qF 'claims       $cr/.limn/claims.json cannot be used' <<< \"\$out\""
+out=$("$PV" status v01 2>&1)
+chk "an instance outside any repository (or one without a claims file) shows no claims and works as before" \
+    "grep -qF 'claims       none (' <<< \"\$out\""
+for c in cl-a cl-b cl-c cl-e cl-f; do "$PV" remove "$c" > /dev/null 2>&1; done
+chk "the claims tests' instances are gone again" "[[ -z \$(ls '$T'/src/cl-*.env 2>/dev/null) ]]"
 
 echo "── 16. portability: Python >= 3.10, timeout without GNU coreutils ──"
 mkdir -p "$T/py39" "$T/py310" "$T/pynew" "$T/pyother"

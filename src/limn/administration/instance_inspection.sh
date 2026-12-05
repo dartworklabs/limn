@@ -59,6 +59,10 @@ cmd_status() {
             say "  manuscript   $C_MANUSCRIPT/${C_MAIN:-(auto)}"
         fi
         say "  state        $C_STATE_DIR  (open pins $(open_pins "$C_STATE_DIR"))"
+        local ignored=()
+        ignores_claims "$C_EXTRA_ARGS" && ignored=(--ignore-claims)
+        claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "$C_PUBLIC_HOSTS"
+        claims_py status "${CLAIMS_ARGS[@]}" "${ignored[@]+"${ignored[@]}"}"
         say "  config       $C_FILE"
         say "  log          journalctl --user -u $unit · $C_STATE_DIR/build.log"
     done
@@ -106,8 +110,13 @@ cmd_snippet() {
   \`curl -s -H "Authorization: Bearer \$LIMN_TOKEN" $url/pins.md\` from elsewhere.
 - **Check this first**: does the repo (manuscript path) at the top of pins.md match \`git remote get-url origin\` for this checkout?
   If not, this is the viewer for a different paper — don't act on it. This viewer's manuscript repo: \`$origin\`
+- **One instance per document**: before reusing or starting a Limn instance for this repo, read \`.limn/claims.json\` at
+  the repo root. Use the URL that claims the document; never start another instance for a claimed document. If that
+  URL does not answer, ask the owner.
 - Division of labor: whoever was asked handles **all** open pins. Skip pins claimed (⏳) by the other side.
 - Close pins you've handled per the instructions at the top of pins.md (reply with what you fixed, referencing the commit/PR).
 ---
 EOF
+    claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "$C_PUBLIC_HOSTS"
+    claims_py entry "${CLAIMS_ARGS[@]}" --label "${C_LABEL:-$n}"
 }

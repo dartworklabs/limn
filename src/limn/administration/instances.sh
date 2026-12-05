@@ -13,6 +13,7 @@
 #                  [--git-pull] [--label <label>] [--accent <#rrggbb>] [--ui-lang <ko|en>] [--state-dir <dir>]
 #                  [--extra "<server args>"] [--no-serve] [--no-start] [--auth tailscale|local|trusted-proxy]
 #                  [--doc <key>=<display name>:<path> ...]   (not used together with --main. §Multiple documents)
+#                  [--ignore-claims]                      (§Document claims)
 #                  [--stage auto|initial|revision]        (only for auto-detection without --doc/--main. §Default tab auto-detection)
 #
 # Default tab auto-detection: if neither --doc nor --main is given and the manuscript dir has the
@@ -23,7 +24,8 @@
 # exists). If the layout doesn't match, falls back to single-MAIN detection.
 #   limn doc suggest --manuscript <manuscript dir> [--stage auto|initial|revision]
 #                                          prints only the DOCS string the above auto-detection would pick (read-only)
-#   limn start <name> [--no-serve]         turns on an instance whose config already exists (after reboot, new machine, switch)
+#   limn start <name> [--no-serve] [--ignore-claims]
+#                                          turns on an instance whose config already exists (after reboot, new machine, switch)
 #   limn stop <name>                       stops only the unit (config, port, serve entry stay as-is)
 #   limn update [--ref <tag|branch>] [--from <install source>] [--dry-run] [--force] [--no-restart]
 #                                          reinstalls limn (uv tool) and restarts the instances that were on; exits 3 when
@@ -33,7 +35,7 @@
 #   limn url [<name>]                      tailnet address
 #   limn snippet <name>                    prints the blurb to paste into that paper repo's AGENTS.md (print only)
 #   limn doc list <name>                            document key/name/path table
-#   limn doc add <name> --doc '<key>=<name>:<path>' [--doc …] [--restart]
+#   limn doc add <name> --doc '<key>=<name>:<path>' [--doc …] [--restart] [--ignore-claims]
 #                                          adds a document to an existing instance. If it was a single
 #                                          document (MAIN), moves the body into the first entry main=body:<MAIN> and switches it to DOCS
 #   limn doc remove <name> <key> [--restart]   removes one document from DOCS (refuses to remove the last document)
@@ -54,6 +56,12 @@
 # is an extended notation (LaTeX only) that widens the copy scope to the build root. In the config file
 # this is written as DOCS="<key1>=<name1>:<path1>;<key2>=..." (split on `;`). MAIN and DOCS are not
 # used together — see docs/handbook/operations.md §여러 문서 for the full contract.
+#
+# Document claims (docs/adr/0058-document-claims.md): one document is served by one instance. When the manuscript's
+# repository holds .limn/claims.json, add, doc add and start refuse a document another instance's URL claims, before
+# the config is written or the unit enabled; the server refuses it too. --ignore-claims goes on with a loud warning
+# and is kept in EXTRA_ARGS so the server's restarts agree. status shows who serves each document, snippet the claim
+# entry to commit.
 
 # Security rules (do not change): the server binds 127.0.0.1 unless BIND says otherwise, and a non-loopback
 # BIND is refused unless AUTH=trusted-proxy (or EXTRA_ARGS carries --i-know-this-is-insecure). Tailnet
@@ -142,6 +150,8 @@ PYTHON=$(find_python 2> /dev/null) || PYTHON=""
 PYTHON_WHY="" # why there is none - main() stops with it, except for help
 [[ -n "$PYTHON" ]] || PYTHON_WHY=$(find_python 2>&1 > /dev/null)
 _HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The folder holding the limn package (src/ in a checkout, site-packages when installed), for the Python helpers.
+_PKG_ROOT="$(cd "$_HERE/../.." && pwd)"
 SERVER="${LIMN_SERVER:-$_HERE/../server.py}"
 UNIT_TEMPLATE="${LIMN_UNIT_TEMPLATE:-$_HERE/systemd/limn@.service}"
 LIMN_BIN="${LIMN_BIN:-$(command -v limn || printf '%s' "$HOME/.local/bin/limn")}"
@@ -469,6 +479,74 @@ url_of() { # url_of <tailnet port>
     local h
     h=$(tailnet_host)
     if [[ -n "$h" ]]; then printf 'https://%s:%s/' "$h" "$1"; else printf 'https://<device>.<tailnet>.ts.net:%s/' "$1"; fi
+}
+# instance_url <tailnet host> <tailnet port> — the instance's tailnet URL as url_of prints it, or nothing when the
+# host is unknown or the port is not set: the address document claims compare (docs/adr/0058-document-claims.md).
+instance_url() {
+    [[ -n "$1" ]] && valid_port "${2:-x}" && printf 'https://%s:%s/' "$1" "$2"
+    return 0
+}
+
+# ── document claims (docs/adr/0058-document-claims.md) ──
+# claims_py <check|status|entry|hint> <arg...> — limn.administration.document_claims_service's command, run by the
+# installed limn's Python in isolated mode (-I: nothing from the current folder, which may be a manuscript, is imported).
+claims_py() {
+    "$PYTHON" -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from limn.administration.document_claims_service import command
+sys.exit(command(sys.argv[2:]))' "$_PKG_ROOT" "$@"
+}
+
+# sibling_ports <name> — "<other>=<tailnet port>" for every other instance in this config folder with a tailnet port.
+sibling_ports() {
+    local o
+    for o in $(instances); do
+        [[ "$o" != "$1" ]] || continue
+        (load "$o" && valid_port "${C_TS_PORT:-x}" && printf '%s=%s\n' "$o" "$C_TS_PORT") || true
+    done
+}
+
+# claims_args <name> <manuscript> <DOCS> <MAIN> <TS_PORT> <PUBLIC_HOSTS> — fills CLAIMS_ARGS with the arguments of
+# claims_py for an instance: the manuscript, each document as <key>=<resolved file> (a document whose path does not
+# check out is left out - limn run refuses it anyway), the instance's tailnet URL when this machine's tailnet name is
+# known, its public hosts, and the other instances here as <name>=<URL>. MAIN empty and DOCS empty: the detected main.
+claims_args() {
+    local n=$1 ms=$2 docs=$3 main=$4 ts=$5 public=$6 host url spec kv o p specs=()
+    CLAIMS_ARGS=(--manuscript "$ms" --name "$n")
+    if [[ -n "$docs" ]]; then
+        IFS=';' read -ra specs <<< "$docs"
+        for spec in "${specs[@]}"; do
+            kv=$(doc_parse_kv "$spec" && doc_check_path "$ms" && printf '%s=%s' "$DOC_KEY" "$DOC_FILE") 2> /dev/null &&
+                CLAIMS_ARGS+=(--doc "$kv")
+        done
+    else
+        [[ -n "$main" ]] || main=$(detect_main "$ms" 2> /dev/null) || main=""
+        [[ -n "$main" && -f "$ms/$main" ]] && CLAIMS_ARGS+=(--doc "main=$(physical_file "$ms/$main")")
+    fi
+    host=$(tailnet_host)
+    url=$(instance_url "$host" "$ts")
+    [[ -z "$url" ]] || CLAIMS_ARGS+=(--url "$url")
+    [[ -z "$public" ]] || CLAIMS_ARGS+=(--public-host "$public")
+    if [[ -n "$host" ]]; then
+        while IFS='=' read -r o p; do
+            [[ -n "$o" ]] && CLAIMS_ARGS+=(--sibling "$o=$(instance_url "$host" "$p")")
+        done < <(sibling_ports "$n")
+    fi
+    return 0
+}
+
+# ignores_claims <EXTRA_ARGS> — whether the server arguments already hold --ignore-claims.
+ignores_claims() { [[ " $1 " == *" --ignore-claims "* ]]; }
+
+# claims_check <name> <action> <ignore 0|1> <EXTRA_ARGS> — the instance manager's early refusal: dies (the message
+# names the claiming URL and what to do) when another instance claims a document of CLAIMS_ARGS, or the claims file
+# cannot be used. With ignore, or --ignore-claims already in EXTRA_ARGS, it warns and goes on.
+claims_check() {
+    local action=$2 ignore=$3 server_args=$4 flag=()
+    if [[ "$ignore" == 1 ]] || ignores_claims "$server_args"; then
+        flag=(--ignore-claims)
+    fi
+    claims_py check "${CLAIMS_ARGS[@]}" --action "$action" "${flag[@]+"${flag[@]}"}" || exit 1
 }
 
 # ── unit template ──
