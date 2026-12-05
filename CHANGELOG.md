@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.71 — 2026-12-05
 
 The agent contract gains additive things only: no HTTP path or field is added, none is removed or changed, no state
 name or `reason` code is removed or changed, and `pins.md` is unchanged. What is added is, for document claims, a file
