@@ -3,8 +3,9 @@
 The parser is the CLI's contract (`limn serve --help`, the flags instances.sh passes, the error for a bad value), so it
 changes when an option is added or reworded - not when a startup rule changes (those are limn/runtime/startup.py's). What
 depends on the server - its one-line description, its version string and the default --float-envs - is passed in by
-the composition root (server.build_arg_parser). Building the parser reads one environment variable,
-LIMN_AGENT_TOKEN_FILE (the default of --agent-token-file), and nothing else.
+the composition root (server.build_arg_parser). Building the parser reads two environment variables,
+LIMN_AGENT_TOKEN_FILE (the default of --agent-token-file) and LIMN_INSTANCE_URL (the default of --instance-url), and
+nothing else.
 """
 
 import argparse

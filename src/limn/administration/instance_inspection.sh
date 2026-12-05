@@ -61,7 +61,8 @@ cmd_status() {
         say "  state        $C_STATE_DIR  (open pins $(open_pins "$C_STATE_DIR"))"
         local ignored=()
         ignores_claims "$C_EXTRA_ARGS" && ignored=(--ignore-claims)
-        claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "$C_PUBLIC_HOSTS"
+        config_server_args
+        claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
         claims_py status "${CLAIMS_ARGS[@]}" "${ignored[@]+"${ignored[@]}"}"
         say "  config       $C_FILE"
         say "  log          journalctl --user -u $unit · $C_STATE_DIR/build.log"
@@ -117,6 +118,7 @@ cmd_snippet() {
 - Close pins you've handled per the instructions at the top of pins.md (reply with what you fixed, referencing the commit/PR).
 ---
 EOF
-    claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "$C_PUBLIC_HOSTS"
+    config_server_args
+    claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
     claims_py entry "${CLAIMS_ARGS[@]}" --label "${C_LABEL:-$n}"
 }

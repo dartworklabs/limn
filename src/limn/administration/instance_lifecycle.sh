@@ -48,9 +48,15 @@ cmd_run() {
     # (ADR-0058) - an environment variable for the same reason. At boot tailscale may not answer yet: then the
     # tailnet name recorded when it last did (own_tailnet_host), said in the startup log. Neither: unset, and a
     # claimed document is refused.
-    local own_url
-    own_tailnet_host
-    own_url=$(instance_url "$OWN_HOST" "$C_TS_PORT")
+    # Only when a repository of the served documents has a claims file: without one the server needs no address,
+    # and an instance does not wait on tailscale at boot for nothing.
+    local own_url="" present=0
+    claims_docs "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN"
+    claims_py present "${CLAIMS_ARGS[@]}" || present=$?
+    if [[ "$present" != 1 ]]; then
+        own_tailnet_host
+        own_url=$(instance_url "$OWN_HOST" "$C_TS_PORT")
+    fi
     if [[ -n "$own_url" ]]; then
         export LIMN_INSTANCE_URL=$own_url
         if [[ "$OWN_HOST_FROM" == recorded ]]; then
@@ -190,7 +196,11 @@ cmd_add() {
     why=$(port_taken "$port" "$n") && die "local port $port: $why"
     why=$(port_taken "$ts" "$n") && die "tailnet port $ts: $why"
     # Document claims (ADR-0058): refused here, before the config exists, when another instance claims a document.
-    claims_args "$n" "$manuscript" "$docs_str" "$main" "$ts" ""
+    local add_server_args=() extra_split=()
+    [[ -z "$auth" ]] || add_server_args=(--auth "$auth")
+    read -r -a extra_split <<< "$extra_args"
+    add_server_args+=("${extra_split[@]+"${extra_split[@]}"}")
+    claims_args "$n" "$manuscript" "$docs_str" "$main" "$ts" "${add_server_args[@]+"${add_server_args[@]}"}"
     claims_check "$n" "add '$n'" "$ignore" "$extra_args"
 
     mkdir -p "$SOURCE_DIR" || die "could not create the source dir: $SOURCE_DIR"
@@ -251,7 +261,8 @@ cmd_start() {
         die "local port $C_PORT is already in use — is an old unit still running? (ss -ltnp 'sport = :$C_PORT')"
     fi
     # Document claims (ADR-0058): refused here, before the unit is enabled, when another instance claims a document.
-    claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "$C_PUBLIC_HOSTS"
+    config_server_args
+    claims_args "$n" "$C_MANUSCRIPT" "$C_DOCS" "$C_MAIN" "$C_TS_PORT" "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
     claims_check "$n" "start '$n'" "$ignore" "$C_EXTRA_ARGS"
     if [[ "$ignore" == 1 ]] && ! ignores_claims "$C_EXTRA_ARGS"; then
         C_EXTRA_ARGS="${C_EXTRA_ARGS:+$C_EXTRA_ARGS }--ignore-claims"

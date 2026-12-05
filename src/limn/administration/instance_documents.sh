@@ -449,7 +449,8 @@ cmd_doc_add() {
     docs_str=$(join_semi "${specs[@]}")
     safe_value "$docs_str" || die "DOCS contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
     # Every document the instance would serve after this, as its next start sees them (§Document claims).
-    claims_args "$n" "$C_MANUSCRIPT" "$docs_str" "" "$C_TS_PORT" "$C_PUBLIC_HOSTS"
+    config_server_args
+    claims_args "$n" "$C_MANUSCRIPT" "$docs_str" "" "$C_TS_PORT" "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
     claims_check "$n" "add documents to '$n'" "$ignore" "$C_EXTRA_ARGS"
     if [[ "$ignore" == 1 ]] && ! ignores_claims "$C_EXTRA_ARGS"; then
         C_EXTRA_ARGS="${C_EXTRA_ARGS:+$C_EXTRA_ARGS }--ignore-claims"

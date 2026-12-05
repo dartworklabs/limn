@@ -79,12 +79,12 @@ for x in $STUB_LISTEN; do [[ "$x" == "$p" ]] && echo "LISTEN 0 5 100.64.0.1:$p 0
 exit 0
 STUB
 # tailscale: keeps serve config in STUB_SERVE (JSON), and logs calls that change it. With STUB_TS_DOWN set, status fails
-# as it does before tailscaled is up.
+# as it does before tailscaled is up; with STUB_TS_HANG set, it never answers (a tailscaled stuck at boot).
 cat > "$T/bin/tailscale" << 'STUB'
 #!/usr/bin/env bash
 echo "tailscale $*" >> "$STUB_LOG"
 case "$*" in
-    "status --json") [[ -n "${STUB_TS_DOWN:-}" ]] && exit 1; echo '{"Self":{"DNSName":"box.tail0000.ts.net."}}' ;;
+    "status --json") [[ -n "${STUB_TS_HANG:-}" ]] && exec sleep 60; [[ -n "${STUB_TS_DOWN:-}" ]] && exit 1; echo '{"Self":{"DNSName":"box.tail0000.ts.net."}}' ;;
     "serve status --json") cat "$STUB_SERVE" ;;
     serve\ --bg\ --https=*)
         a=${3#--https=}; "$PY" -c 'import json,sys
@@ -947,6 +947,68 @@ rc=$?
 chk "...so the real server refuses the document claimed by this instance's URL, which it cannot know" \
     "[[ $rc -eq 1 ]] && grep -q 'limn: refusing to start: a document is claimed' '$T/cl.err' && [[ ! -e '$hr' ]]"
 
+# limn run asks tailscale only when a repository of its documents has a claims file, and never waits long.
+"$PV" url cl-e > /dev/null 2>&1
+: > "$STUB_LOG"
+SECONDS=0
+out=$(STUB_TS_HANG=1 LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-e 2>&1)
+took=$SECONDS
+chk "a tailscale that never answers holds run up for a few seconds at most, then the recorded name is used" \
+    "[[ $took -lt 10 ]] && grep -qx 'instance-url=https://box.tail0000.ts.net:19025/' <<< \"\$out\" && grep -q '^instance ' <<< \"\$out\""
+: > "$STUB_LOG"
+SECONDS=0
+out=$(STUB_TS_HANG=1 LIMN_INSTANCE_URL=https://stale.example.ts.net/ LIMN_SERVER="$T/fake-claims-server.py" "$PV" run v01 2>&1)
+took=$SECONDS
+chk "an instance whose documents have no claims file does not ask tailscale at all when it runs" \
+    "[[ $took -lt 3 ]] && grep -qx 'instance-url=(unset)' <<< \"\$out\" && ! grep -q 'tailscale status' '$STUB_LOG'"
+
+# A document in a submodule (or a nested clone) is judged by that repository's claims, from the superproject too.
+sp="$T/claims/super"
+mkdir -p "$sp/.git" "$sp/sub/.limn"
+echo 'ref: refs/heads/main' > "$sp/.git/HEAD"
+echo 'gitdir: ../.git/modules/sub' > "$sp/sub/.git"
+printf '\\documentclass{article}\n\\begin{document}x\\end{document}\n' > "$sp/sub/main.tex"
+printf '{"format": "limn-claims/1", "instances": [{"url": "https://host.example.ts.net:18011/", "documents": ["main.tex"]}]}\n' \
+    > "$sp/sub/.limn/claims.json"
+"$PV" add cl-g --manuscript "$sp" --doc 'main=Body:sub/main.tex' --port 19127 --ts-port 19027 --no-start > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "add from the superproject refuses a document its submodule claims, naming the submodule's file" \
+    "[[ $rc -ne 0 ]] && grep -qF 'main.tex (main): claimed by https://host.example.ts.net:18011/' '$T/cl.err' && grep -qF \"in $sp/sub/.limn/claims.json:\" '$T/cl.err' && [[ ! -e '$T/src/cl-g.env' ]]"
+"$PV" add cl-g --manuscript "$sp/sub" --port 19127 --ts-port 19027 --no-start > /dev/null 2> "$T/cl.err"
+rc=$?
+chk "...as add from the submodule itself does" "[[ $rc -ne 0 ]] && grep -qF \"in $sp/sub/.limn/claims.json:\" '$T/cl.err'"
+"$PV" add cl-g --manuscript "$sp" --doc 'main=Body:sub/main.tex' --port 19127 --ts-port 19027 --no-start --ignore-claims > /dev/null 2>&1
+: > "$STUB_LOG"
+LIMN_SERVER="$T/fake-claims-server.py" "$PV" run cl-g > /dev/null 2>&1
+chk "...and run of that instance asks tailscale, since the submodule has a claims file" "grep -q 'tailscale status' '$STUB_LOG'"
+
+# A public host - PUBLIC_HOSTS, or --public-host in EXTRA_ARGS - names this instance for the instance manager as it
+# does for the server, and an instance reached only through it claims by that name.
+claim "https://review.example.org/" paper/main.tex
+"$PV" add cl-h --manuscript "$cr/paper" --port 19128 --ts-port 19028 --no-start \
+    --extra '--no-build --public-host review.example.org' > "$T/cl.out" 2> "$T/cl.err"
+rc=$?
+chk "add with --public-host in --extra is the instance a claim on that public URL names" \
+    "[[ $rc -eq 0 ]] && ! grep -q 'refusing' '$T/cl.err' && [[ -e '$T/src/cl-h.env' ]]"
+: > "$STUB_LOG"
+"$PV" start cl-h --no-serve > "$T/cl.out" 2> "$T/cl.err"
+chk "...start of that config is not refused" "! grep -q 'refusing' '$T/cl.err' && grep -q 'enable limn@cl-h' '$STUB_LOG'"
+out=$("$PV" status cl-h 2>&1)
+chk "...and status shows the document claimed by this instance" "grep -qE 'main +claimed by this instance' <<< \"\$out\""
+claim "https://host.example.ts.net:18011/" paper/review.tex
+"$PV" add cl-i --manuscript "$cr/paper" --port 19129 --ts-port 19029 --no-start > /dev/null 2>&1
+echo 'PUBLIC_HOSTS=review.example.org' >> "$T/src/cl-i.env"
+rm -f "${hr:?}"
+out=$(STUB_TS_DOWN=1 "$PV" snippet cl-i 2>&1)
+chk "snippet of an instance with no tailnet URL names its public host in the entry" \
+    "grep -qF 'Add this entry to \"instances\"' <<< \"\$out\" && grep -qF '\"url\": \"https://review.example.org/\"' <<< \"\$out\" && ! grep -q 'no URL to claim with' <<< \"\$out\""
+claim "https://review.example.org/" paper/main.tex
+out=$(STUB_TS_DOWN=1 "$PV" status cl-i 2>&1)
+chk "...and, claimed by it, status shows the document claimed by this instance (PUBLIC_HOSTS)" \
+    "grep -qE 'main +claimed by this instance' <<< \"\$out\""
+"$PV" start cl-i --no-serve > /dev/null 2> "$T/cl.err"
+chk "...and start is not refused" "! grep -q 'refusing' '$T/cl.err'"
+
 claim "https://host.example.ts.net:18011/" paper/main.tex
 "${to[@]+"${to[@]}"}" "$PV" run cl-e > "$T/cl.out" 2> "$T/cl.err"
 rc=$?
@@ -965,7 +1027,7 @@ chk "status says the claims file cannot be used" "grep -qF 'claims       $cr/.li
 out=$("$PV" status v01 2>&1)
 chk "an instance outside any repository (or one without a claims file) shows no claims and works as before" \
     "grep -qF 'claims       none (' <<< \"\$out\""
-for c in cl-a cl-b cl-c cl-e cl-f; do "$PV" remove "$c" > /dev/null 2>&1; done
+for c in cl-a cl-b cl-c cl-e cl-f cl-g cl-h cl-i; do "$PV" remove "$c" > /dev/null 2>&1; done
 chk "the claims tests' instances are gone again" "[[ -z \$(ls '$T'/src/cl-*.env 2>/dev/null) ]]"
 
 echo "── 16. portability: Python >= 3.10, timeout without GNU coreutils ──"

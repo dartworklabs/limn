@@ -59,6 +59,7 @@ from limn.administration.document_claims_service import (
 HERE_URL = "https://box.example.ts.net:18011/"
 OTHER_URL = "https://host.example.ts.net:18011/"
 SIBLING_URL = "https://box.example.ts.net:18012/"
+PUBLIC_URL = "https://review.example.org/"
 
 
 def origin(url: str) -> Origin:
@@ -386,6 +387,48 @@ class TestStartupClaims:
         got = start(root / "paper", docs(root, "main.tex"), "https://<device>.ts.net/", (), False)
         assert got.refusal is not None and "--instance-url" in got.refusal
 
+    def test_a_document_in_a_nested_repository_is_judged_by_its_claims_from_the_superproject_too(self, tmp_path):
+        """A document is its repository and its path there: a submodule (a `gitdir:` file) or a nested clone keeps its
+        claims when the manuscript is the superproject."""
+        for nested_git_file in (True, False):
+            top = repo(tmp_path / ("file" if nested_git_file else "dir"))
+            sub = top / "paper"
+            if nested_git_file:
+                (sub / ".git").write_text("gitdir: ../.git/modules/paper\n")
+            else:
+                (sub / ".git").mkdir()
+                (sub / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+            (sub / ".limn").mkdir()
+            (sub / ".limn" / "claims.json").write_bytes(claims_bytes({"url": OTHER_URL, "documents": ["main.tex"]}))
+            for manuscript in (top, sub):
+                got = start(manuscript, docs(top, "main.tex"), HERE_URL, (), False)
+                assert got.refusal is not None, (nested_git_file, manuscript)
+                assert "main.tex (main): claimed by %s" % OTHER_URL in got.refusal
+                assert "in %s:" % (sub / ".limn" / "claims.json") in got.refusal
+            assert start(top, docs(top, "main.tex"), OTHER_URL, (), False).refusal is None
+
+    def test_documents_of_two_repositories_name_the_file_that_judged_each(self, tmp_path):
+        top = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/review.tex"]}))
+        sub = top / "paper" / "sub"
+        sub.mkdir()
+        (sub / ".git").write_text("gitdir: ../../.git/modules/sub\n")
+        (sub / "main.tex").write_text("x")
+        (sub / ".limn").mkdir()
+        (sub / ".limn" / "claims.json").write_bytes(claims_bytes({"url": OTHER_URL, "documents": ["main.tex"]}))
+        got = start(
+            top / "paper", [("main", sub / "main.tex"), ("review", top / "paper/review.tex")], HERE_URL, (), False
+        )
+        assert got.refusal is not None and got.refusal.startswith("limn: refusing to start: 2 documents are claimed")
+        assert "main.tex (main) in %s:" % (sub / ".limn/claims.json") in got.refusal
+        assert "paper/review.tex (review) in %s:" % (top / ".limn/claims.json") in got.refusal
+        ok = start(
+            top / "paper", [("main", sub / "main.tex"), ("review", top / "paper/review.tex")], OTHER_URL, (), False
+        )
+        assert ok.notes == (
+            "claims      2 of 2 documents claimed by this instance (%s, %s)"
+            % (sub / ".limn/claims.json", top / ".limn/claims.json"),
+        )
+
     def test_a_document_linked_from_outside_the_repository_cannot_be_claimed(self, tmp_path):
         root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/linked.tex"]}))
         outside = tmp_path.resolve() / "elsewhere.tex"
@@ -446,7 +489,7 @@ class TestCommand:
     def test_entry_without_a_url_or_a_repository(self, tmp_path, capsys):
         root = repo(tmp_path)
         command(self.args(root, "entry", "--name", "paper"))
-        assert "tailnet URL is unknown" in capsys.readouterr().out
+        assert "no URL to claim with" in capsys.readouterr().out
 
     def test_hint_only_while_the_claim_is_missing(self, tmp_path, capsys):
         root = repo(tmp_path)
@@ -455,6 +498,54 @@ class TestCommand:
         claimed = repo(tmp_path / "b", claims_bytes({"url": HERE_URL, "documents": ["paper/main.tex"]}))
         command(self.args(claimed, "hint", "--url", HERE_URL))
         assert capsys.readouterr().out == ""
+
+    def test_a_public_host_in_the_server_arguments_is_this_instance(self, tmp_path, capsys):
+        """PUBLIC_HOSTS (as --public-host) and a --public-host in EXTRA_ARGS name this instance as they name the
+        server: read by the server's own parser, in any of its spellings."""
+        root = repo(tmp_path, claims_bytes({"url": PUBLIC_URL, "documents": ["paper/main.tex"]}))
+        for server in (
+            ["--public-host", "review.example.org"],
+            ["--no-build", "--public-host=review.example.org"],
+            ["--public-host", "other.example.org,review.example.org:443"],
+        ):
+            extra = [a for arg in server for a in ("--server-arg", arg)]
+            assert command(self.args(root, "check", "--url", HERE_URL, *extra)) == 0, server
+        assert capsys.readouterr().err == ""
+        assert command(self.args(root, "check", "--url", HERE_URL)) == 1
+        command(self.args(root, "status", "--server-arg", "--public-host", "--server-arg", "review.example.org"))
+        assert "main       claimed by this instance" in capsys.readouterr().out
+
+    def test_server_arguments_the_server_would_refuse_give_no_address(self, tmp_path, capsys):
+        root = repo(tmp_path, claims_bytes({"url": PUBLIC_URL, "documents": ["paper/main.tex"]}))
+        bad = ["--server-arg", "--public-host", "--server-arg", "review.example.org", "--server-arg", "--port"]
+        assert command(self.args(root, "check", *bad, "--server-arg", "x")) == 1
+        capsys.readouterr()
+
+    def test_an_instance_url_or_ignore_claims_in_the_server_arguments_counts(self, tmp_path, capsys):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        given = ["--server-arg", "--instance-url=" + OTHER_URL]
+        assert command(self.args(root, "check", "--url", HERE_URL, *given)) == 0
+        assert command(self.args(root, "check", "--url", HERE_URL, "--server-arg", "--ignore-claims")) == 0
+        assert "WARNING: --ignore-claims" in capsys.readouterr().err
+
+    def test_entry_of_an_instance_reached_only_through_a_public_proxy(self, tmp_path, capsys):
+        root = repo(tmp_path)
+        command(self.args(root, "entry", "--name", "paper", "--server-arg", "--public-host=review.example.org"))
+        out = capsys.readouterr().out.splitlines()
+        assert json.loads("\n".join(out[1:-1]))["instances"][0]["url"] == PUBLIC_URL
+        command(self.args(root, "hint", "--server-arg", "--public-host=review.example.org"))
+        assert capsys.readouterr().out.startswith("claim   commit")
+
+    def test_entry_extends_the_entry_that_names_any_address_of_this_instance(self, tmp_path, capsys):
+        root = repo(tmp_path, claims_bytes({"url": PUBLIC_URL, "documents": ["paper/review.tex"]}))
+        command(self.args(root, "entry", "--url", HERE_URL, "--server-arg", "--public-host=review.example.org"))
+        assert "Add to the documents of the %s entry" % PUBLIC_URL in capsys.readouterr().out
+
+    def test_present_says_whether_any_repository_of_the_documents_has_a_claims_file(self, tmp_path, capsys):
+        assert command(self.args(repo(tmp_path / "a"), "present")) == 1
+        assert command(self.args(repo(tmp_path / "b", b"{"), "present")) == 0
+        assert command(self.args(repo(tmp_path / "c", claims_bytes()), "present")) == 0
+        capsys.readouterr()
 
     def test_usage_errors(self, capsys):
         assert command([]) == 2

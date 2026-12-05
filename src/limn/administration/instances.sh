@@ -467,11 +467,13 @@ pick_pair() { # one free (tailnet, local) pair
 }
 
 # tailnet_host — this machine's tailnet name as tailscale gives it now, or nothing. A name it gives is recorded
-# (record_tailnet_host), so every command that asks tailscale keeps the record current.
+# (record_tailnet_host), so every command that asks tailscale keeps the record current. The question waits at most
+# TS_QUERY_S seconds (with_timeout): a tailscaled that hangs at boot must not hold up limn run, or any command.
+TS_QUERY_S=3
 tailnet_host() {
     local h
     command -v tailscale > /dev/null 2>&1 || return 0
-    h=$(tailscale status --json 2> /dev/null | "$PYTHON" -c '
+    h=$(with_timeout "$TS_QUERY_S" tailscale status --json 2> /dev/null | "$PYTHON" -c '
 import json, sys
 try:
     print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
@@ -569,12 +571,11 @@ sibling_ports() {
     done
 }
 
-# claims_args <name> <manuscript> <DOCS> <MAIN> <TS_PORT> <PUBLIC_HOSTS> — fills CLAIMS_ARGS with the arguments of
-# claims_py for an instance: the manuscript, each document as <key>=<resolved file> (a document whose path does not
-# check out is left out - limn run refuses it anyway), the instance's tailnet URL when this machine's tailnet name is
-# known (from tailscale, or else recorded: own_tailnet_host), its public hosts, and the other instances here as <name>=<URL>. MAIN empty and DOCS empty: the detected main.
-claims_args() {
-    local n=$1 ms=$2 docs=$3 main=$4 ts=$5 public=$6 host url spec kv o p specs=()
+# claims_docs <name> <manuscript> <DOCS> <MAIN> — fills CLAIMS_ARGS with the manuscript, the name and each document
+# as <key>=<resolved file> (a document whose path does not check out is left out - limn run refuses it anyway). MAIN
+# empty and DOCS empty: the detected main. Each document's own repository, not the manuscript's, holds its claims.
+claims_docs() {
+    local n=$1 ms=$2 docs=$3 main=$4 spec kv specs=()
     CLAIMS_ARGS=(--manuscript "$ms" --name "$n")
     if [[ -n "$docs" ]]; then
         IFS=';' read -ra specs <<< "$docs"
@@ -586,11 +587,39 @@ claims_args() {
         [[ -n "$main" ]] || main=$(detect_main "$ms" 2> /dev/null) || main=""
         [[ -n "$main" && -f "$ms/$main" ]] && CLAIMS_ARGS+=(--doc "main=$(physical_file "$ms/$main")")
     fi
+    return 0
+}
+
+# config_server_args — fills SERVER_ARGS with the server arguments limn run builds from the loaded config (C_*): the
+# access flags (access_args, PUBLIC_HOSTS among them; none when a key would make run refuse) and EXTRA_ARGS split on
+# whitespace, as run splits it. claims_py reads them with the server's own parser, so a --public-host or
+# --instance-url in EXTRA_ARGS names this instance for the instance manager as it does for the server.
+config_server_args() {
+    local line extra=()
+    SERVER_ARGS=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && SERVER_ARGS+=("$line")
+    done < <( (access_args && printf '%s\n' "${ACCESS_ARGS[@]+"${ACCESS_ARGS[@]}"}") 2> /dev/null)
+    if [[ -n "$C_EXTRA_ARGS" ]]; then
+        read -r -a extra <<< "$C_EXTRA_ARGS"
+        SERVER_ARGS+=("${extra[@]}")
+    fi
+    return 0
+}
+
+# claims_args <name> <manuscript> <DOCS> <MAIN> <TS_PORT> [server arg...] — fills CLAIMS_ARGS with the arguments of
+# claims_py for an instance: its documents (claims_docs), its tailnet URL when this machine's tailnet name is known
+# (from tailscale, or else recorded: own_tailnet_host), the server arguments its config gives (config_server_args, or
+# what limn add will write) and the other instances here as <name>=<URL>.
+claims_args() {
+    local n=$1 ms=$2 docs=$3 main=$4 ts=$5 host url o p a
+    shift 5
+    claims_docs "$n" "$ms" "$docs" "$main"
+    for a in "$@"; do CLAIMS_ARGS+=(--server-arg "$a"); done
     own_tailnet_host
     host=$OWN_HOST
     url=$(instance_url "$host" "$ts")
     [[ -z "$url" ]] || CLAIMS_ARGS+=(--url "$url")
-    [[ -z "$public" ]] || CLAIMS_ARGS+=(--public-host "$public")
     if [[ -n "$host" ]]; then
         while IFS='=' read -r o p; do
             [[ -n "$o" ]] && CLAIMS_ARGS+=(--sibling "$o=$(instance_url "$host" "$p")")
@@ -603,7 +632,7 @@ claims_args() {
 ignores_claims() { [[ " $1 " == *" --ignore-claims "* ]]; }
 
 # claims_check <name> <action> <ignore 0|1> <EXTRA_ARGS> — the instance manager's early refusal: dies (the message
-# names the claiming URL and what to do) when another instance claims a document of CLAIMS_ARGS, or the claims file
+# names the claiming URL and what to do) when another instance claims a document of CLAIMS_ARGS, or a claims file
 # cannot be used. With ignore, or --ignore-claims already in EXTRA_ARGS, it warns and goes on.
 claims_check() {
     local action=$2 ignore=$3 server_args=$4 flag=()

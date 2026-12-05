@@ -1,18 +1,23 @@
-"""Document claims at a start (docs/adr/0058-document-claims.md): find the repository's `.limn/claims.json`, read it,
-judge the documents a start would serve, and say what that means - for the server (startup_claims) and for the
-instance manager, which calls `command` (`limn add`, `limn doc add`, `limn start`, `limn status`, `limn snippet`).
+"""Document claims at a start (docs/adr/0058-document-claims.md): find the `.limn/claims.json` of the repository that
+holds each document, read it, judge the documents a start would serve, and say what that means - for the server
+(startup_claims) and for the instance manager, which calls `command` (`limn add`, `limn doc add`, `limn start`,
+`limn status`, `limn snippet`, and `limn run`'s question whether any claims file is there).
 
-The repository root is the nearest folder at or above the resolved manuscript folder that holds a repository's `.git`
-(a folder with a HEAD in a clone, a `gitdir:` file in a worktree or submodule) - git itself is not asked: another account's checkout is exactly
-the case claims are for, and there git refuses the repository as of dubious ownership. The claims file is read like
-a manuscript file (limn.platform.files.read_file_bounded: no symlink on the way, a regular file, a bounded read). No
-repository or no file means no claims, and a start goes on as before. A file that cannot be used refuses the
-instance manager's commands (a new instance is not made while the claims cannot be checked) but only warns the
-server, which may be the claimed instance itself.
+A document is its repository and its path below that repository's root. The root is the nearest folder at or above
+the resolved document file that holds a repository's `.git` (a folder with a HEAD in a clone, a `gitdir:` file in a
+worktree or submodule), so a document in a submodule is judged by the submodule's claims even when the manuscript is
+the superproject. git itself is not asked: another account's checkout is exactly the case claims are for, and there
+git refuses the repository as of dubious ownership. A claims file is read like a manuscript file
+(limn.platform.files.read_file_bounded: no symlink on the way, a regular file, a bounded read). No repository or no
+file means no claims, and a start goes on as before. A file that cannot be used refuses the instance manager's
+commands (a new instance is not made while the claims cannot be checked) but only warns the server, which may be the
+claimed instance itself.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -48,13 +53,16 @@ from limn.administration.document_claims_rules import (
     Sibling,
     Unclaimed,
     Verdict,
-    blocking,
+    blocks,
     claimable,
+    here,
     judge_all,
-    served_here,
 )
 from limn.platform.files import BoundedBytes, FileAbsent, OverLimit, ReadRefused, read_file_bounded
 from limn.platform.never import assert_never
+from limn.runtime.args import serve_parser
+from limn.runtime.config import AccessOptions
+from limn.runtime.startup import StartupRefused, access_options
 
 CLAIMS_FILE = Path(".limn") / "claims.json"
 
@@ -115,12 +123,9 @@ def repository_root(folder: Path) -> Path | None:
     return None
 
 
-def read_claims(manuscript: Path) -> ClaimsReport:
-    """What the repository holding `manuscript` declares: no repository, no file, a file that cannot be used (it
-    cannot be read, is over CLAIMS_MAX_BYTES or breaks the format), or the claims."""
-    root = repository_root(manuscript.expanduser().resolve())
-    if root is None:
-        return NoRepository()
+def read_root(root: Path) -> NoClaimsFile | ClaimsUnusable | ClaimsRead:
+    """What the repository at `root` declares: no file, a file that cannot be used (it cannot be read, is over
+    CLAIMS_MAX_BYTES or breaks the format), or the claims."""
     found = read_file_bounded(root / CLAIMS_FILE, CLAIMS_MAX_BYTES)
     match found:
         case FileAbsent():
@@ -142,34 +147,125 @@ def read_claims(manuscript: Path) -> ClaimsReport:
             assert_never(found)
 
 
+def read_claims(folder: Path) -> ClaimsReport:
+    """What the repository holding `folder` declares (read_root), or NoRepository when no repository holds it."""
+    root = repository_root(folder.expanduser().resolve())
+    return NoRepository() if root is None else read_root(root)
+
+
 def claims_file(root: Path) -> Path:
     """Where the repository at `root` keeps its claims."""
     return root / CLAIMS_FILE
 
 
-def served_documents(root: Path, documents: Sequence[tuple[str, Path]]) -> tuple[ServedDocument, ...]:
-    """The (key, file) documents of a start as the claims name them: each file resolved, its path below `root` in
-    POSIX form - none when it resolves outside the repository."""
-    out: list[ServedDocument] = []
+@dataclass(frozen=True)
+class Repository:
+    """A repository that holds documents of a start: what its root declares, and those documents, each named by its
+    path below that root (NoRepository: documents in no repository, with no path)."""
+
+    report: ClaimsReport
+    documents: tuple[ServedDocument, ...]
+
+
+def repositories(manuscript: Path, documents: Sequence[tuple[str, Path]]) -> tuple[Repository, ...]:
+    """The (key, file) documents of a start grouped by the repository that holds each file: the nearest repository
+    at or above the resolved file's folder (repository_root). So a document in a submodule or a nested repository is
+    named relative to that repository and judged by its claims file, whichever folder is the manuscript. Each root's
+    file is read once, and the groups keep the order of their first document. Without documents: the manuscript's
+    repository, with none."""
+    if not documents:
+        return (Repository(read_claims(manuscript), ()),)
+    roots: list[Path | None] = []
+    grouped: dict[Path | None, list[ServedDocument]] = {}
     for key, file in documents:
         real = file.expanduser().resolve()
-        try:
-            path: DocumentPath | None = DocumentPath(real.relative_to(root).as_posix())
-        except ValueError:
-            path = None
-        out.append(ServedDocument(DocumentKey(key), path))
+        root = repository_root(real.parent)
+        path = DocumentPath(real.relative_to(root).as_posix()) if root is not None else None
+        if root not in grouped:
+            roots.append(root)
+            grouped[root] = []
+        grouped[root].append(ServedDocument(DocumentKey(key), path))
+    return tuple(
+        Repository(read_root(root) if root is not None else NoRepository(), tuple(grouped[root])) for root in roots
+    )
+
+
+@dataclass(frozen=True)
+class Found:
+    """A document of a start, judged by the claims of the repository at `root`."""
+
+    root: Path
+    judged: Judged
+
+
+def judged_in(repos: Sequence[Repository], own: OwnAddresses) -> tuple[Found, ...]:
+    """Every document of a repository whose claims were read, with its verdict, in order."""
+    out: list[Found] = []
+    for repo in repos:
+        report = repo.report
+        match report:
+            case ClaimsRead():
+                out.extend(Found(report.root, j) for j in judge_all(report.claims, repo.documents, own))
+            case NoRepository() | NoClaimsFile() | ClaimsUnusable():
+                pass
+            case _:
+                assert_never(report)
     return tuple(out)
 
 
-def public_origins(public_hosts: Sequence[tuple[str, int | None]]) -> frozenset[Origin]:
-    """The https origins of --public-host entries (name, port or None for 443), as the access checks take them. A
-    name that is not a valid host is left out."""
-    out: set[Origin] = set()
+def unusable_files(repos: Sequence[Repository]) -> tuple[ClaimsUnusable, ...]:
+    """The claims files of the start's repositories that cannot be used, in order."""
+    out: list[ClaimsUnusable] = []
+    for repo in repos:
+        report = repo.report
+        match report:
+            case ClaimsUnusable():
+                out.append(report)
+            case NoRepository() | NoClaimsFile() | ClaimsRead():
+                pass
+            case _:
+                assert_never(report)
+    return tuple(out)
+
+
+def claims_present(repos: Sequence[Repository]) -> bool:
+    """Whether a repository of the start has a claims file, usable or not - when none has, the start needs no
+    address."""
+    for repo in repos:
+        report = repo.report
+        match report:
+            case ClaimsUnusable() | ClaimsRead():
+                return True
+            case NoRepository() | NoClaimsFile():
+                pass
+            case _:
+                assert_never(report)
+    return False
+
+
+def _blocking(found: Sequence[Found]) -> tuple[Found, ...]:
+    """The documents whose verdict stops the start, in order (a start is refused when any is - all of it)."""
+    return tuple(f for f in found if blocks(f.judged.verdict))
+
+
+def _files(found: Sequence[Found]) -> list[Path]:
+    """The claims files that judged the documents, each once, in order."""
+    out: list[Path] = []
+    for f in found:
+        if claims_file(f.root) not in out:
+            out.append(claims_file(f.root))
+    return out
+
+
+def public_origins(public_hosts: Sequence[tuple[str, int | None]]) -> tuple[Origin, ...]:
+    """The https origins of --public-host entries (name, port or None for 443), in order, as the access checks take
+    them. A name that is not a valid host is left out."""
+    out: list[Origin] = []
     for name, port in public_hosts:
         host = parse_host(name)
-        if host is not None:
-            out.add(Origin("https", host, Port(port or 443)))
-    return frozenset(out)
+        if host is not None and Origin("https", host, Port(port or 443)) not in out:
+            out.append(Origin("https", host, Port(port or 443)))
+    return tuple(out)
 
 
 def own_addresses(
@@ -203,6 +299,22 @@ def own_addresses(
     return OwnAddresses(frozenset(origins), frozenset(machine), tuple(known))
 
 
+def claim_origin(instance_url: str | None, public_hosts: Sequence[tuple[str, int | None]]) -> Origin | None:
+    """The address this instance's claim entry names: its URL (the tailnet URL, or --instance-url), or else its first
+    public host - an instance reached only through a public proxy claims by that name. None without either."""
+    if instance_url:
+        own = parse_origin(instance_url)
+        match own:
+            case Origin():
+                return own
+            case ClaimsMalformed():
+                pass
+            case _:
+                assert_never(own)
+    hosts = public_origins(public_hosts)
+    return hosts[0] if hosts else None
+
+
 def claimant(verdict: Verdict) -> str:
     """Who serves a document, for a person: this instance, nobody, or the claiming URL with its label and, on this
     machine, the instance's name."""
@@ -225,24 +337,40 @@ def _named(claim: InstanceClaim) -> str:
     return origin_text(claim.origin) + (" (%s)" % claim.label if claim.label else "")
 
 
-def _document(judged: Judged) -> str:
-    """A served document as messages name it: its path below the repository, then its key."""
-    return "%s (%s)" % (judged.document.path or "(outside the repository)", judged.document.key)
+def _listed(found: Sequence[Found]) -> tuple[str, list[str]]:
+    """How a message names judged documents: ' in <file>' for its first line when one claims file judged them all
+    (else nothing), and a line per document - its path below its repository and its key, then the file that judged
+    it when there are several, then who serves it."""
+    files = _files(found)
+    one = len(files) == 1
+    lines = [
+        "  %s (%s)%s: %s"
+        % (
+            f.judged.document.path or "(outside the repository)",
+            f.judged.document.key,
+            "" if one else " in %s" % claims_file(f.root),
+            claimant(f.judged.verdict),
+        )
+        for f in found
+    ]
+    return (" in %s" % files[0] if one else ""), lines
 
 
-def refusal_message(action: str, read: ClaimsRead, blocked: Sequence[Judged]) -> str:
+def refusal_message(action: str, blocked: Sequence[Found]) -> str:
     """Why `action` (start, add 'name', ...) is refused, and what to do instead: each blocked document with the
     instance that claims it, then the way forward for a document claimed elsewhere and for one claimed by another
     instance on this machine."""
+    where, documents = _listed(blocked)
     lines = [
-        "limn: refusing to %s: %s claimed by another Limn instance in %s:"
-        % (action, "a document is" if len(blocked) == 1 else "%d documents are" % len(blocked), claims_file(read.root))
+        "limn: refusing to %s: %s claimed by another Limn instance%s:"
+        % (action, "a document is" if len(blocked) == 1 else "%d documents are" % len(blocked), where),
+        *documents,
+        "One document is served by one Limn instance.",
     ]
-    lines.extend("  %s: %s" % (_document(j), claimant(j.verdict)) for j in blocked)
-    lines.append("One document is served by one Limn instance.")
     advice: list[str] = []
-    for j in blocked:
-        match j.verdict:
+    for f in blocked:
+        verdict = f.judged.verdict
+        match verdict:
             case ClaimedElsewhere():
                 line = (
                     "Put your pins on the instance that claims it (an agent: use that URL), or add your document to "
@@ -253,14 +381,14 @@ def refusal_message(action: str, read: ClaimsRead, blocked: Sequence[Judged]) ->
                 line = (
                     "%s is on this machine: find its instance (limn list), or make this instance the one at that "
                     "address (limn add <name> --ts-port %d ...)."
-                    % (origin_text(j.verdict.claim.origin), j.verdict.claim.origin.port)
+                    % (origin_text(verdict.claim.origin), verdict.claim.origin.port)
                 )
             case ClaimedOnThisMachine():
-                line = "Use instance '%s' instead (limn start %s)." % (j.verdict.sibling, j.verdict.sibling)
+                line = "Use instance '%s' instead (limn start %s)." % (verdict.sibling, verdict.sibling)
             case ClaimedHere() | Unclaimed():
                 continue
             case _:
-                assert_never(j.verdict)
+                assert_never(verdict)
         if line not in advice:
             advice.append(line)
     lines.extend(advice)
@@ -268,17 +396,17 @@ def refusal_message(action: str, read: ClaimsRead, blocked: Sequence[Judged]) ->
     return "\n".join(lines)
 
 
-def ignored_warning(read: ClaimsRead, blocked: Sequence[Judged]) -> str:
+def ignored_warning(blocked: Sequence[Found]) -> str:
     """The loud warning of a start that goes on with --ignore-claims although another instance claims documents."""
-    lines = [
-        "limn: WARNING: --ignore-claims: serving documents another Limn instance claims in %s:" % claims_file(read.root)
-    ]
-    lines.extend("  %s: %s" % (_document(j), claimant(j.verdict)) for j in blocked)
-    lines.append(
-        "Pins made here are split from that instance's. Remove --ignore-claims (EXTRA_ARGS in the instance's config) "
-        "to follow the claims again."
+    where, documents = _listed(blocked)
+    return "\n".join(
+        [
+            "limn: WARNING: --ignore-claims: serving documents another Limn instance claims%s:" % where,
+            *documents,
+            "Pins made here are split from that instance's. Remove --ignore-claims (EXTRA_ARGS in the instance's "
+            "config) to follow the claims again.",
+        ]
     )
-    return "\n".join(lines)
 
 
 def unusable_text(report: ClaimsUnusable) -> str:
@@ -304,10 +432,10 @@ def startup_claims(
 ) -> ClaimsAtStart:
     """The claims check of a server start (limn run and limn serve): the manuscript folder, the (key, file) documents
     it would serve, the parsed command line (its --instance-url and --ignore-claims, claims_flags) and its
-    --public-host entries.
+    --public-host entries. Each document is judged by the claims of the repository that holds it (repositories).
 
-    A bad --instance-url is refused whether or not the repository has claims. A claims file that cannot be used is
-    warned about and the start goes on as if no document were claimed: refusing would take the claimed instance down
+    A bad --instance-url is refused whether or not a repository has claims. A claims file that cannot be used is
+    warned about and the start goes on as if that file claimed nothing: refusing would take the claimed instance down
     on its next restart over one bad commit. A document claimed by another instance refuses the start, or with
     ignore is warned about. Without a claims file nothing is said."""
     flags = claims_flags(options)
@@ -321,47 +449,79 @@ def startup_claims(
             pass
         case _:
             assert_never(own)
-    report = read_claims(manuscript)
-    match report:
-        case NoRepository() | NoClaimsFile():
-            return ClaimsAtStart(None, (), ())
-        case ClaimsUnusable():
-            warning = "limn: WARNING: %s. Starting as if no document were claimed - fix the file (format %s)." % (
-                unusable_text(report),
-                CLAIMS_FORMAT,
-            )
-            return ClaimsAtStart(None, (warning,), ())
-        case ClaimsRead():
-            judged = judge_all(report.claims, served_documents(report.root, documents), own)
-        case _:
-            assert_never(report)
-    blocked = blocking(judged)
-    note = "claims      %d of %d documents claimed by this instance (%s)" % (
-        len(served_here(judged)),
-        len(judged),
-        claims_file(report.root),
+    repos = repositories(manuscript, documents)
+    warnings = tuple(
+        "limn: WARNING: %s. Starting as if it claimed no document - fix the file (format %s)."
+        % (unusable_text(report), CLAIMS_FORMAT)
+        for report in unusable_files(repos)
     )
+    found = judged_in(repos, own)
+    if not found:
+        return ClaimsAtStart(None, warnings, ())
+    note = "claims      %d of %d documents claimed by this instance (%s)" % (
+        sum(1 for f in found if here(f.judged.verdict)),
+        len(found),
+        ", ".join(str(file) for file in _files(found)),
+    )
+    blocked = _blocking(found)
     if not blocked:
-        return ClaimsAtStart(None, (), (note,))
+        return ClaimsAtStart(None, warnings, (note,))
     if flags.ignore:
-        return ClaimsAtStart(None, (ignored_warning(report, blocked),), (note,))
-    return ClaimsAtStart(refusal_message("start", report, blocked), (), ())
+        return ClaimsAtStart(None, (*warnings, ignored_warning(blocked)), (note,))
+    return ClaimsAtStart(refusal_message("start", blocked), warnings, ())
 
 
 # ---------------------------------------------------------------- the instance manager's calls (instances.sh)
 
 
+@dataclass(frozen=True)
+class ServerFlags:
+    """What the server arguments limn run builds from a config say about claims: their --instance-url (None when not
+    given), their --public-host entries, and whether they hold --ignore-claims."""
+
+    instance_url: str | None
+    public_hosts: tuple[tuple[str, int | None], ...]
+    ignore: bool
+
+
+def server_flags(argv: Sequence[str]) -> ServerFlags:
+    """The claims flags of the server arguments an instance's config gives (its access flags, PUBLIC_HOSTS among
+    them, and EXTRA_ARGS split as limn run splits it), read by the server's own parser and access rules
+    (limn.runtime.args.serve_parser, limn.runtime.startup.access_options) - so the instance manager sees the
+    addresses the server will. Arguments that server would refuse give no flags: it does not start."""
+    if not argv:
+        return ServerFlags(None, (), False)
+    parser = serve_parser("", "", "")
+    # Not the environment's $LIMN_INSTANCE_URL: only a --instance-url in the arguments counts here.
+    parser.set_defaults(instance_url=None, ignore_claims=False)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            parsed, _unknown = parser.parse_known_args(["--manuscript", ".", *argv])
+    except SystemExit:
+        return ServerFlags(None, (), False)
+    flags = claims_flags(parsed)
+    access = access_options(parsed)
+    match access:
+        case StartupRefused():
+            return ServerFlags(None, (), False)
+        case AccessOptions():
+            return ServerFlags(flags.instance_url, access.public_hosts, flags.ignore)
+        case _:
+            assert_never(access)
+
+
 @dataclass
 class Request:
-    """One call from the instance manager: what to do (check, status, entry or hint), the manuscript folder, the
-    (key, file) documents, this instance's tailnet URL and public hosts, the other instances on this machine (name,
-    URL), the instance's name and label, the action a refusal names, and whether --ignore-claims is in effect."""
+    """One call from the instance manager: what to do (check, status, entry, hint or present), the manuscript folder,
+    the (key, file) documents, this instance's tailnet URL, the server arguments its config gives (server_flags), the
+    other instances on this machine (name, URL), the instance's name and label, the action a refusal names, and
+    whether --ignore-claims was given now."""
 
     what: str
     manuscript: Path
     documents: list[tuple[str, Path]]
     url: str | None
-    public_hosts: list[tuple[str, int | None]]
+    server_args: list[str]
     siblings: list[tuple[str, str]]
     name: str
     label: str
@@ -369,10 +529,10 @@ class Request:
     ignore: bool
 
 
-COMMANDS = ("check", "status", "entry", "hint")
+COMMANDS = ("check", "status", "entry", "hint", "present")
 USAGE = (
-    "usage: document_claims_service {check|status|entry|hint} --manuscript DIR [--doc KEY=FILE]... [--url URL] "
-    "[--public-host NAME[:PORT],...]... [--sibling NAME=URL]... [--name NAME] [--label LABEL] [--action TEXT] "
+    "usage: document_claims_service {check|status|entry|hint|present} --manuscript DIR [--doc KEY=FILE]... "
+    "[--url URL] [--server-arg ARG]... [--sibling NAME=URL]... [--name NAME] [--label LABEL] [--action TEXT] "
     "[--ignore-claims]"
 )
 
@@ -381,19 +541,6 @@ def _pair(value: str) -> tuple[str, str] | None:
     """KEY=VALUE as (key, value), or None without '=' or with an empty key."""
     key, sep, rest = value.partition("=")
     return (key, rest) if sep and key else None
-
-
-def _hosts(value: str) -> list[tuple[str, int | None]]:
-    """A PUBLIC_HOSTS value (NAME[:PORT], comma-separated) as (name, port or None); an entry with a bad port is left
-    out (the config check refuses it before the server starts)."""
-    out: list[tuple[str, int | None]] = []
-    for item in value.split(","):
-        name, sep, port = item.strip().rpartition(":")
-        if not sep:
-            name, port = item.strip(), ""
-        if name and (not port or port.isdigit()):
-            out.append((name, int(port) if port else None))
-    return out
 
 
 def parse_request(argv: Sequence[str]) -> Request | str:
@@ -420,8 +567,8 @@ def parse_request(argv: Sequence[str]) -> Request | str:
             request.siblings.append(pair)
         elif flag == "--url":
             request.url = value or None
-        elif flag == "--public-host":
-            request.public_hosts.extend(_hosts(value))
+        elif flag == "--server-arg":
+            request.server_args.append(value)
         elif flag == "--name":
             request.name = value
         elif flag == "--label":
@@ -436,52 +583,53 @@ def parse_request(argv: Sequence[str]) -> Request | str:
     return request
 
 
-def check(request: Request, report: ClaimsReport, own: OwnAddresses) -> tuple[int, list[str]]:
-    """`limn add|doc add|start`'s check: (exit status, lines for stderr). 1 refuses: a document another instance
-    claims, or a claims file that cannot be used; with --ignore-claims both are warnings and the status is 0."""
-    match report:
-        case NoRepository() | NoClaimsFile():
-            return 0, []
-        case ClaimsUnusable():
-            if request.ignore:
-                return 0, ["limn: WARNING: %s. Going on with --ignore-claims." % unusable_text(report)]
-            return 1, [
-                "limn: refusing to %s: %s. Fix it (format %s, docs/handbook/api.md) or pass --ignore-claims."
-                % (request.action, unusable_text(report), CLAIMS_FORMAT)
-            ]
-        case ClaimsRead():
-            blocked = blocking(judge_all(report.claims, served_documents(report.root, request.documents), own))
-        case _:
-            assert_never(report)
+def check(request: Request, repos: Sequence[Repository], own: OwnAddresses) -> tuple[int, list[str]]:
+    """`limn add|doc add|start`'s check: (exit status, lines for stderr). 1 refuses: a claims file that cannot be
+    used, or a document another instance claims; with --ignore-claims both are warnings and the status is 0."""
+    bad = unusable_files(repos)
+    if bad and not request.ignore:
+        return 1, [
+            "limn: refusing to %s: %s. Fix it (format %s, docs/handbook/api.md) or pass --ignore-claims."
+            % (request.action, unusable_text(report), CLAIMS_FORMAT)
+            for report in bad
+        ]
+    lines = ["limn: WARNING: %s. Going on with --ignore-claims." % unusable_text(report) for report in bad]
+    blocked = _blocking(judged_in(repos, own))
     if not blocked:
-        return 0, []
+        return 0, lines
     if request.ignore:
-        return 0, [ignored_warning(report, blocked)]
-    return 1, [refusal_message(request.action, report, blocked)]
+        return 0, [*lines, ignored_warning(blocked)]
+    return 1, [refusal_message(request.action, blocked)]
 
 
-def status_lines(request: Request, report: ClaimsReport, own: OwnAddresses) -> list[str]:
-    """`limn status`'s claims lines: where the claims are and, per document, who serves it."""
-    match report:
-        case NoRepository():
-            return ["  claims       none (the manuscript is not in a git repository)"]
-        case NoClaimsFile():
-            return ["  claims       none (no %s)" % claims_file(report.root)]
-        case ClaimsUnusable():
-            return ["  claims       %s" % unusable_text(report)]
-        case ClaimsRead():
-            judged = judge_all(report.claims, served_documents(report.root, request.documents), own)
-        case _:
-            assert_never(report)
-    lines = [
-        "  claims       %s%s" % (claims_file(report.root), " (ignored: --ignore-claims)" if request.ignore else "")
-    ]
-    lines.extend(
-        "    %-10s %s" % (j.document.key, claimant(j.verdict) if j.document.path else "outside the repository")
-        for j in judged
-    )
-    if not own.origins:
-        lines.append("    (this instance's URL is unknown - no tailnet name - so no claim can name it)")
+def status_lines(request: Request, repos: Sequence[Repository], own: OwnAddresses) -> list[str]:
+    """`limn status`'s claims lines: for each repository that holds documents, where its claims are and, per document,
+    who serves it. With several repositories each line names its documents."""
+    many = len(repos) > 1
+    lines: list[str] = []
+    read = False
+    for repo in repos:
+        keys = (": " + ", ".join(d.key for d in repo.documents)) if many and repo.documents else ""
+        report = repo.report
+        match report:
+            case NoRepository():
+                lines.append("  claims       none (not in a git repository)%s" % keys)
+            case NoClaimsFile():
+                lines.append("  claims       none (no %s)%s" % (claims_file(report.root), keys))
+            case ClaimsUnusable():
+                lines.append("  claims       %s%s" % (unusable_text(report), keys))
+            case ClaimsRead():
+                read = True
+                ignored = " (ignored: --ignore-claims)" if request.ignore else ""
+                lines.append("  claims       %s%s" % (claims_file(report.root), ignored))
+                lines.extend(
+                    "    %-10s %s" % (j.document.key, claimant(j.verdict))
+                    for j in judge_all(report.claims, repo.documents, own)
+                )
+            case _:
+                assert_never(report)
+    if read and not own.origins:
+        lines.append("    (this instance has no URL - no tailnet name and no public host - so no claim can name it)")
     return lines
 
 
@@ -499,39 +647,19 @@ def _dumped(value: object) -> list[str]:
     return json.dumps(value, indent=2, ensure_ascii=False).splitlines()
 
 
-def entry_lines(request: Request, report: ClaimsReport, own: OwnAddresses) -> list[str]:
-    """`limn snippet`'s claim block: the whole file when there is none, the entry or documents to add when there is,
-    or why there is nothing to add. Nothing outside a repository."""
-    head = "--- Claim in .limn/claims.json (limn snippet %s) ---" % request.name
-    origin = parse_origin(request.url or "")
-    match origin:
-        case ClaimsMalformed():
-            mine = None
-        case Origin():
-            mine = origin
-        case _:
-            assert_never(origin)
-    match report:
-        case NoRepository():
-            return []
-        case ClaimsUnusable():
-            return [head, "%s - fix it, then run limn snippet %s again." % (unusable_text(report), request.name), "---"]
-        case NoClaimsFile() | ClaimsRead():
-            pass
-        case _:
-            assert_never(report)
-    if mine is None:
-        return [
-            head,
-            "This instance's tailnet URL is unknown (is tailscale up?) - run limn snippet %s again once it is."
-            % request.name,
-            "---",
-        ]
+def _claim_block(
+    request: Request,
+    report: NoClaimsFile | ClaimsRead,
+    documents: Sequence[ServedDocument],
+    own: OwnAddresses,
+    mine: Origin,
+) -> list[str]:
+    """The claim block for one repository: without a claims file, the whole file to commit; with one, what this
+    instance's entry needs or why nothing. The entry is the one already naming an address of this instance, or else a
+    new one for `mine`."""
     match report:
         case NoClaimsFile():
-            paths = [d.path for d in served_documents(report.root, request.documents) if d.path]
-            if not paths:
-                return [head, "None of this instance's documents is in the repository %s." % report.root, "---"]
+            paths = [d.path for d in documents if d.path]
             whole = {"format": CLAIMS_FORMAT, "instances": [_entry_json(mine, request.label, paths)]}
             return [
                 "--- Claim: commit this as %s (limn snippet %s) ---" % (claims_file(report.root), request.name),
@@ -539,56 +667,99 @@ def entry_lines(request: Request, report: ClaimsReport, own: OwnAddresses) -> li
                 "---",
             ]
         case ClaimsRead():
-            judged = judge_all(report.claims, served_documents(report.root, request.documents), own)
+            pass
         case _:
             assert_never(report)
-    lines = [head]
-    blocked = blocking(judged)
+    judged = judge_all(report.claims, documents, own)
+    existing = next((c for c in report.claims.instances if c.origin in own.origins), None)
+    target = existing.origin if existing is not None else mine
+    file = claims_file(report.root)
+    lines = ["--- Claim in .limn/claims.json (limn snippet %s) ---" % request.name]
+    blocked = [j for j in judged if blocks(j.verdict)]
     if blocked:
         lines.append("Another instance claims these documents; this instance cannot serve them:")
-        lines.extend("  %s: %s" % (_document(j), claimant(j.verdict)) for j in blocked)
+        lines.extend("  %s (%s): %s" % (j.document.path, j.document.key, claimant(j.verdict)) for j in blocked)
     paths = claimable(judged)
-    existing = report.claims.entry_at(mine)
     if not paths and not blocked:
-        lines.append(
-            "%s already claims every document of this instance for %s." % (claims_file(report.root), origin_text(mine))
-        )
+        lines.append("%s already claims every document of this instance for %s." % (file, origin_text(target)))
     elif paths and existing is not None:
-        lines.append("Add to the documents of the %s entry in %s:" % (origin_text(mine), claims_file(report.root)))
+        lines.append("Add to the documents of the %s entry in %s:" % (origin_text(target), file))
         lines.extend(_dumped(list(paths)))
     elif paths:
-        lines.append('Add this entry to "instances" in %s:' % claims_file(report.root))
-        lines.extend(_dumped(_entry_json(mine, request.label, paths)))
+        lines.append('Add this entry to "instances" in %s:' % file)
+        lines.extend(_dumped(_entry_json(target, request.label, paths)))
     lines.append("---")
     return lines
 
 
-def hint_line(request: Request, report: ClaimsReport, own: OwnAddresses) -> list[str]:
-    """`limn add`'s one line: commit the claim, when the repository's file does not yet name every document of this
-    instance and nothing blocks it. Nothing otherwise."""
-    if not request.url:
+def entry_lines(request: Request, repos: Sequence[Repository], own: OwnAddresses, mine: Origin | None) -> list[str]:
+    """`limn snippet`'s claim blocks, one per repository that holds documents (_claim_block). `mine` is the address
+    a new entry names (claim_origin); without one, a block says how to get one. Nothing for documents in no
+    repository."""
+    head = "--- Claim in .limn/claims.json (limn snippet %s) ---" % request.name
+    lines: list[str] = []
+    for repo in repos:
+        report = repo.report
+        match report:
+            case NoRepository():
+                continue
+            case ClaimsUnusable():
+                lines.extend(
+                    [
+                        head,
+                        "%s - fix it, then run limn snippet %s again." % (unusable_text(report), request.name),
+                        "---",
+                    ]
+                )
+            case NoClaimsFile() | ClaimsRead():
+                if mine is not None:
+                    lines.extend(_claim_block(request, report, repo.documents, own, mine))
+                elif head not in lines:
+                    lines.extend(
+                        [
+                            head,
+                            "This instance has no URL to claim with - no tailnet name (is tailscale up?) and no public "
+                            "host (PUBLIC_HOSTS) - run limn snippet %s again once it has one." % request.name,
+                            "---",
+                        ]
+                    )
+            case _:
+                assert_never(report)
+    return lines
+
+
+def hint_line(repos: Sequence[Repository], own: OwnAddresses, mine: Origin | None) -> list[str]:
+    """`limn add`'s lines: commit the claim, for each repository whose file does not yet name every document of this
+    instance and where nothing blocks it. Nothing without an address to claim with."""
+    if mine is None:
         return []
-    match report:
-        case NoRepository() | ClaimsUnusable():
-            return []
-        case NoClaimsFile():
-            paths = [d.path for d in served_documents(report.root, request.documents) if d.path]
-        case ClaimsRead():
-            judged = judge_all(report.claims, served_documents(report.root, request.documents), own)
-            paths = [] if blocking(judged) else list(claimable(judged))
-        case _:
-            assert_never(report)
-    if not paths:
-        return []
-    return [
-        "claim   commit this instance's entry to %s (the claim below) so no other Limn instance serves these documents"
-        % claims_file(report.root)
-    ]
+    lines: list[str] = []
+    for repo in repos:
+        report = repo.report
+        match report:
+            case NoRepository() | ClaimsUnusable():
+                continue
+            case NoClaimsFile():
+                paths = [d.path for d in repo.documents if d.path]
+                root = report.root
+            case ClaimsRead():
+                judged = judge_all(report.claims, repo.documents, own)
+                paths = [] if any(blocks(j.verdict) for j in judged) else list(claimable(judged))
+                root = report.root
+            case _:
+                assert_never(report)
+        if paths:
+            lines.append(
+                "claim   commit this instance's entry to %s (the claim below) so no other Limn instance serves "
+                "these documents" % claims_file(root)
+            )
+    return lines
 
 
 def command(argv: Sequence[str]) -> int:
     """The instance manager's entry: `check` (exit 1 refuses, the message on stderr), `status`, `entry` and `hint`
-    (lines on stdout, exit 0). A usage error is exit 2."""
+    (lines on stdout, exit 0), `present` (exit 0 when a repository of the documents has a claims file, 1 when none
+    has). A usage error is exit 2."""
     request = parse_request(argv)
     match request:
         case str():
@@ -598,27 +769,33 @@ def command(argv: Sequence[str]) -> int:
             pass
         case _:
             assert_never(request)
-    own = own_addresses(request.url, request.public_hosts, request.siblings)
+    repos = repositories(request.manuscript, request.documents)
+    if request.what == "present":
+        return 0 if claims_present(repos) else 1
+    flags = server_flags(request.server_args)
+    url = flags.instance_url or request.url
+    own = own_addresses(url, flags.public_hosts, request.siblings)
     match own:
         case ClaimsMalformed():
-            print("limn: this instance's URL %r is not an http(s) URL: %s" % (request.url, own.reason), file=sys.stderr)
+            print("limn: this instance's URL %r is not an http(s) URL: %s" % (url, own.reason), file=sys.stderr)
             return 2
         case OwnAddresses():
             pass
         case _:
             assert_never(own)
-    report = read_claims(request.manuscript)
+    request.ignore = request.ignore or flags.ignore
+    mine = claim_origin(url, flags.public_hosts)
     if request.what == "check":
-        status, lines = check(request, report, own)
+        status, lines = check(request, repos, own)
         for line in lines:
             print(line, file=sys.stderr)
         return status
     if request.what == "status":
-        lines = status_lines(request, report, own)
+        lines = status_lines(request, repos, own)
     elif request.what == "entry":
-        lines = entry_lines(request, report, own)
+        lines = entry_lines(request, repos, own, mine)
     else:
-        lines = hint_line(request, report, own)
+        lines = hint_line(repos, own, mine)
     for line in lines:
         print(line)
     return 0
