@@ -37,7 +37,15 @@ if __package__ in (None, ""):
     # Run as a file (python .../limn/server.py, how instances start): make the sibling modules importable as limn.*.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # Capability implementations assemble their own routes; this entrypoint only wires what the run supplies.
-from limn.administration import doc_start_line, docs_of, pick_documents, run_doc_builds, served_files, startup_claims
+from limn.administration import (
+    doc_awaiting_map_line,
+    doc_start_line,
+    docs_of,
+    pick_documents,
+    run_doc_builds,
+    served_files,
+    startup_claims,
+)
 from limn.builds import (
     BuildMapCache,
     BuildSubsystem,
@@ -152,7 +160,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     --doc documents once the paths are known.
     """
     src = Path(a.manuscript).expanduser().resolve()
-    picked = pick_documents(src, a.doc, a.main)
+    picked = pick_documents(src, a.doc, a.main, doc_build_values(a))
     if isinstance(picked, StartupRefused):
         return picked
     served = served_files(picked)
@@ -426,17 +434,21 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     watches are the file-document watch (with --doc), the manuscript watch, the remote watch (with --git-pull) and the
     pin upkeep. The pin records' folders written through another path to the manuscript are translated right after
     the pin sequence, before the first thread starts and long before the server listens
-    (limn.pins.location.lookup.recorded_folders)."""
+    (limn.pins.location.lookup.recorded_folders). A figure document with a build command whose map is not there yet
+    (a fresh clone) gets a note under its startup line (doc_awaiting_map_line)."""
     environment = app.environment
     environment.docs[:] = documents or [Doc(DEFAULT_DOC_KEY, "본문", legacy=True, paths=environment.C.paths)]
     app.pins.startup.initialize_sequence()
     app.pins.startup.learn_record_folders()
     for doc in environment.docs:
+        awaiting_map = doc.runs_build_command and not doc.main.is_file()  # before its startup build can write it
         result = app.builds.commands.initialize(doc, no_build, wait=not documents)
         if not documents and result.refusal is not None:
             return result.refusal
         if documents:
             print(doc_start_line(doc.key, doc.kind, doc.rel_path(), result.started))
+            if awaiting_map:
+                print(doc_awaiting_map_line(doc.key, doc.rel_path(), no_build))
     if documents:
         environment.RT.start_thread(app.builds.commands.watch, environment.RT.stopping)
     # The manuscript watch runs for every run, with or without --doc: a poll of any run asks for manuscript mtimes.

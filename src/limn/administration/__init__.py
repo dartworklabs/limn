@@ -8,6 +8,7 @@ if TYPE_CHECKING:
     from .members import cmd_member as cmd_member
     from .migrate import main as migrate_main
     from .serve_documents import (
+        doc_awaiting_map_line as doc_awaiting_map_line,
         doc_start_line as doc_start_line,
         docs_of as docs_of,
         pick_documents as pick_documents,
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
     from .tokens import cmd_token as cmd_token
 
 __all__ = [
+    "doc_awaiting_map_line",
     "doc_start_line",
     "CliError",
     "cmd_member",
@@ -31,6 +33,7 @@ __all__ = [
 ]
 
 _EXPORTS = {
+    "doc_awaiting_map_line": ("serve_documents", "doc_awaiting_map_line"),
     "doc_start_line": ("serve_documents", "doc_start_line"),
     "CliError": ("targets", "CliError"),
     "cmd_member": ("members", "cmd_member"),

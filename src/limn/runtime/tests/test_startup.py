@@ -647,6 +647,26 @@ class DocBuildArgs(unittest.TestCase):
             self.assertIsInstance(refused, StartupRefused)
             self.assertIn("--doc-build fig", refused.message)
 
+    def test_a_fresh_clone_starts_without_its_figure_map_only_with_a_build_command(self):
+        """No figs/out yet (ADR-0059 D8): with --doc-build for fig the run starts and fig carries its command; without
+        it, startup is refused naming the missing map, as before."""
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d).resolve() / "ms"
+            (src / "figs").mkdir(parents=True)
+            (src / "main.tex").write_text(TEX, encoding="utf-8")
+            (src / "figs" / "build.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (src / "figs" / "build.sh").chmod(0o755)
+            base = ["--manuscript", str(src), "--state-dir", str(Path(d) / "st"), "--no-build"]
+            base += ["--doc", "ms=본문:main.tex", "--doc", "fig=그림:figs::out/figures.limnmap.json"]
+            got = ps.configure_run(
+                ps.build_arg_parser().parse_args([*base, "--doc-build", "fig=figs/build.sh"]), DEFAULT_ACCESS
+            )
+            assert isinstance(got, ps.RunStart), got
+            self.assertEqual([doc.build_command for doc in got.docs or []], [None, Path("figs/build.sh")])
+            refused = ps.configure_run(ps.build_arg_parser().parse_args(base), DEFAULT_ACCESS)
+            self.assertIsInstance(refused, StartupRefused)
+            self.assertIn("figures.limnmap.json", refused.message)
+
 
 class ManuscriptThroughALink(unittest.TestCase):
     """--manuscript given through a link (macOS's /var -> /private/var, a linked projects folder) is registered as the

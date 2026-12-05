@@ -9,6 +9,8 @@ The command here is a stand-in shell script that copies a prepared pair into pla
 Run: uv run pytest -q src/limn/builds/tests/test_figure_command.py
 """
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -22,11 +24,11 @@ from unittest import mock
 from limn.administration import serve_documents as startup_documents
 from limn.builds import artifacts as build, figure
 from limn.builds.answer import BUILD_FAILURES, build_failure_log
-from limn.builds.artifacts import BuildBusy, BuildFailed, BuildOk, BuildStarted, BuildUnchanged
+from limn.builds.artifacts import BuildBusy, BuildFailed, BuildOk, BuildSkipped, BuildStarted, BuildUnchanged
 from limn.builds.service import BuildRequests
 from limn.runtime.documents import Doc, RunPaths
 
-from helpers import MINI_PDF, Base, figure_map, map_bytes, ps, req, split_resp
+from helpers import MINI_PDF, ApplicationFixture, Base, figure_map, map_bytes, ps, req, split_resp
 from helpers_figure import fake_poppler
 
 OTHER_PDF = MINI_PDF.replace(b"Reviewer one", b"Reviewer two")  # the same size, other bytes
@@ -34,6 +36,8 @@ OTHER_PDF = MINI_PDF.replace(b"Reviewer one", b"Reviewer two")  # the same size,
 # The stand-in command's last line: copy the pair staged under figs/src/ to where the map is registered (figs/out/),
 # relative to its working folder - so a command run anywhere but the document folder fails.
 COPY_STAGED = "cp src/next.pdf out/figures.pdf && cp src/next.limnmap.json out/figures.limnmap.json\n"
+# The same in a fresh clone of a repository that commits no renders: the output folder is made by the command.
+RENDER_FRESH = "mkdir -p out\n" + COPY_STAGED
 
 # When the hanging stand-in's background `sleep` would end on its own; the timeout test must come back long before
 # (GENEROUS_WAIT), which it does only if the timeout killed the whole process group and not just the script's shell.
@@ -365,6 +369,111 @@ class WhenItRuns(CommandTree):
         self.place(MINI_PDF)
         self.assertIsInstance(self.requests.init_doc(plain, no_build=False, wait=True), BuildOk)
         self.assertFalse((self.figs / "runs.txt").exists())
+
+
+class FreshClone(CommandTree):
+    """A serving clone of a repository that commits no renders (ADR-0059 D8): when the run starts, figs/out - the map
+    and the PDF - does not exist yet; the command makes it."""
+
+    def setUp(self):
+        """No figs/out; the stand-in command renders MINI_PDF into a new figs/out."""
+        super().setUp()
+        (self.figs / "out").rmdir()
+        self.stage(MINI_PDF)
+        self.command(RENDER_FRESH)
+
+    def test_the_startup_build_runs_the_command_and_imports_its_render(self):
+        """init_doc without --no-build runs the command first and imports the pair it wrote."""
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=False, wait=True), BuildOk)
+        self.assertEqual(self.on_screen(), MINI_PDF)
+
+    def test_with_no_build_nothing_is_imported_until_a_rebuild_runs_the_command(self):
+        """--no-build: nothing runs and nothing is imported (no page images), the watch finds nothing to import and
+        records no failure; the first rebuild request runs the command and imports its render."""
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
+        self.assertEqual(build.page_list(build.cur_pages(self.doc), 72), [])
+        self.assertFalse((self.figs / "out").exists())
+        self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.assertIsNone(build.state_snapshot(self.doc)["last"])
+        self.assertIsInstance(self.requests.build_all(self.doc), BuildOk)
+        self.assertEqual(self.on_screen(), MINI_PDF)
+
+
+class FreshCloneThroughTheServer(Base):
+    """The same fresh clone through server.py: --doc-build lets the figure document be picked without its map, startup
+    prints a note under its line, and the document answers the API before anything was imported."""
+
+    SPECS = ["fig=그림:figs::out/figures.limnmap.json"]
+
+    def setUp(self):
+        """figs/ with the staged render and the command figs/build.sh, no figs/out, and the fake pdftoppm on PATH."""
+        super().setUp()
+        self.figs = self.src / "figs"
+        (self.figs / "src").mkdir(parents=True)
+        (self.figs / "src" / "next.pdf").write_bytes(MINI_PDF)
+        (self.figs / "src" / "next.limnmap.json").write_bytes(map_bytes(figure_map(MINI_PDF)))
+        script = self.figs / "build.sh"
+        script.write_text("#!/bin/sh\necho rendered\n" + RENDER_FRESH, encoding="utf-8")
+        script.chmod(0o755)
+        self.bin = tempfile.TemporaryDirectory()
+        self.addCleanup(self.bin.cleanup)
+        fake_poppler(self, Path(self.bin.name))
+
+    def tearDown(self):
+        """Back to the single document before the fixture removes the manuscript."""
+        ps.APP.set_docs(None)
+        super().tearDown()
+
+    def docs(self) -> list:
+        """The run's documents as the composition root makes them, fig carrying its build command."""
+        picked = startup_documents.pick_documents(self.src, self.SPECS, None, ["fig=figs/build.sh"])
+        assert isinstance(picked, startup_documents.RunDocuments), picked
+        docs = startup_documents.make_docs(self.SPECS, self.src, ps.APP.C.paths, {"fig": Path("figs/build.sh")})
+        assert isinstance(docs, list), docs
+        return docs
+
+    def prepare(self, no_build: bool) -> tuple:
+        """prepare() of a fresh assembly over this run's documents: (the figure document, what it printed)."""
+        fresh = ApplicationFixture(ps.APP.C, ps.new_runtime(ps.APP.RT.viewer))
+        self.addCleanup(fresh.RT.stop, 5)
+        docs = self.docs()
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertIsNone(fresh.prepare(docs, no_build))
+        return docs[0], printed.getvalue()
+
+    def test_startup_builds_the_fresh_clone_and_notes_it(self):
+        """The startup build is started, a note says the command runs first, and once it ends the render is on
+        screen."""
+        fig, printed = self.prepare(no_build=False)
+        self.assertIn("doc    fig        figure    figs/out/figures.limnmap.json  (build started)", printed)
+        self.assertIn(
+            "note   fig        no figure map yet (figs/out/figures.limnmap.json) - the startup build", printed
+        )
+        self.assertTrue(fig.lock.acquire(timeout=10))
+        fig.lock.release()
+        self.assertEqual((build.cur_pages(fig) / "figures.pdf").read_bytes(), MINI_PDF)
+
+    def test_with_no_build_it_starts_empty_answers_the_api_and_a_rebuild_fills_it(self):
+        """--no-build: no build started, the note names --no-build, GET /api/docs lists the document with no pages
+        (meta, build state and pins.md answer too), and POST /api/rebuild?doc=fig runs the command and imports its
+        render."""
+        fig, printed = self.prepare(no_build=True)
+        self.assertNotIn("(build started)", printed)
+        self.assertIn("--no-build skips its build command", printed)
+        self.assertFalse((self.figs / "out").exists())
+        ps.APP.set_docs(self.docs())
+        code, _, body = split_resp(self.talk(req("GET", "/api/docs")))
+        self.assertEqual(code, 200, body)
+        self.assertEqual([(d["key"], d["n_pages"]) for d in json.loads(body)["docs"]], [("fig", 0)])
+        for path in ("/api/meta?doc=fig", "/api/build?doc=fig", "/pins.md"):
+            with self.subTest(path=path):
+                code, _, body = split_resp(self.talk(req("GET", path)))
+                self.assertEqual(code, 200, body)
+        code, _, body = split_resp(self.talk(req("POST", "/api/rebuild?doc=fig")))
+        self.assertEqual((code, json.loads(body)["state"]), (200, "ok"), body)
+        served = ps.APP.request_doc("fig")
+        self.assertEqual((build.cur_pages(served) / "figures.pdf").read_bytes(), MINI_PDF)
 
 
 class RebuildThroughTheServer(Base):

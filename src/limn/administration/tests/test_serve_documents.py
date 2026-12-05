@@ -401,6 +401,9 @@ class FigureRegistration(unittest.TestCase):
         self.assertEqual(sh.count("*" + MAP_SUFFIX), 3)
 
 
+MAP_FILE = "figs/out/figures.limnmap.json"  # the figure map of DocBuildsAtStartup's manuscript
+
+
 class DocBuildsAtStartup(unittest.TestCase):
     """--doc-build KEY=PATH (docs/adr/0059-figure-document-builds.md D1-D2): only a figure document of the run takes a
     build command, once, named relative to --manuscript, and its file - links resolved - must be an executable regular
@@ -492,6 +495,51 @@ class DocBuildsAtStartup(unittest.TestCase):
         self.assertEqual((ms.build_command, ms.runs_build_command, ms.rebuildable), (None, False, True))
         _, plain = serve_documents.docs_of(self.docs, paths)
         self.assertEqual((plain.runs_build_command, plain.rebuildable), (False, False))
+
+    def test_a_figure_map_with_a_build_command_may_be_missing_when_its_folder_exists(self):
+        """A fresh clone (ADR-0059 D8): fig's map is not there yet. Given a build command (built), the '::' form whose
+        document folder exists is accepted as a figure document; without one, or when the plain form's map folder is
+        missing too, or for a file that is no figure map, the refusal is DocFileMissing as before."""
+        (self.ms / "figs" / "out" / "figures.limnmap.json").unlink()
+        (self.ms / "figs" / "out").rmdir()
+        spec = "fig=그림:figs::out/figures.limnmap.json"
+        got = serve_documents.parse_doc_arg(spec, self.ms, {"fig"})
+        assert isinstance(got, dict), got
+        self.assertEqual((got["kind"], got["src"], got["main"]), ("figure", self.ms / "figs", self.ms / MAP_FILE))
+        missing = serve_documents.DocFileMissing("fig", self.ms / MAP_FILE)
+        self.assertEqual(serve_documents.parse_doc_arg(spec, self.ms), missing)
+        self.assertEqual(serve_documents.parse_doc_arg("fig=그림:" + MAP_FILE, self.ms, {"fig"}), missing)
+        self.assertEqual(
+            serve_documents.parse_doc_arg("ms=본문:gone.tex", self.ms, {"ms"}),
+            serve_documents.DocFileMissing("ms", self.ms / "gone.tex"),
+        )
+        (self.ms / "figs" / "out").mkdir()
+        got = serve_documents.parse_doc_arg("fig=그림:" + MAP_FILE, self.ms, {"fig"})
+        assert isinstance(got, dict), got
+        self.assertEqual(got["src"], self.ms / "figs" / "out")
+
+    def test_pick_documents_lets_the_keys_of_doc_build_start_without_their_map(self):
+        """pick_documents reads the keys of the --doc-build values: with fig's entry the run's documents are picked
+        although the map is missing; without it the run is refused with the missing file."""
+        (self.ms / "figs" / "out" / "figures.limnmap.json").unlink()
+        specs = ["ms=본문:main.tex", "fig=그림:figs::out/figures.limnmap.json"]
+        got = serve_documents.pick_documents(self.ms, specs, None, ["fig=figs/build.sh"])
+        self.assertIsInstance(got, RunDocuments)
+        refused = serve_documents.pick_documents(self.ms, specs, None)
+        self.assertIsInstance(refused, StartupRefused)
+        self.assertIn("figures.limnmap.json", refused.message)
+
+    def test_the_startup_note_of_a_map_awaiting_its_build(self):
+        """doc_awaiting_map_line: the startup build runs the command first; with --no-build the document stays empty
+        until a rebuild request or a pull that moves HEAD."""
+        self.assertEqual(
+            serve_documents.doc_awaiting_map_line("fig", MAP_FILE, False),
+            "note   fig        no figure map yet (figs/out/figures.limnmap.json) - the startup build runs its build "
+            "command first",
+        )
+        quiet = serve_documents.doc_awaiting_map_line("fig", MAP_FILE, True)
+        self.assertIn("--no-build skips its build command", quiet)
+        self.assertIn("POST /api/rebuild?doc=fig", quiet)
 
     def test_every_refusal_has_a_message(self):
         """doc_build_refusal_message answers a sentence naming --doc-build for every refusal."""
