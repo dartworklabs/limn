@@ -395,9 +395,10 @@ class FigureRegistration(unittest.TestCase):
         )
 
     def test_the_shell_mirror_accepts_the_same_suffix(self):
-        """instance_documents.sh names the Python suffix in both of its case patterns, so limn add and the server agree."""
+        """instance_documents.sh names the Python suffix in each of its exact-case patterns - the two of --doc
+        registration and doc_kind_of's for DOC_BUILDS - so limn add, limn doc build and the server agree."""
         sh = (Path(serve_documents.__file__).parent / "instance_documents.sh").read_text(encoding="utf-8")
-        self.assertEqual(sh.count("*" + MAP_SUFFIX), 2)
+        self.assertEqual(sh.count("*" + MAP_SUFFIX), 3)
 
 
 class DocBuildsAtStartup(unittest.TestCase):

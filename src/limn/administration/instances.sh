@@ -39,6 +39,10 @@
 #                                          adds a document to an existing instance. If it was a single
 #                                          document (MAIN), moves the body into the first entry main=body:<MAIN> and switches it to DOCS
 #   limn doc remove <name> <key> [--restart]   removes one document from DOCS (refuses to remove the last document)
+#   limn doc build <name> <key> <path> [--restart]   sets the build command of figure document <key> (DOC_BUILDS): an
+#                                          executable file of the manuscript tree, <path> relative to MANUSCRIPT
+#                                          (§Figure build commands)
+#   limn doc build <name> <key> --clear [--restart]  removes it
 #   limn remove <name>                     stops and disables the unit, unserves it, deletes the config (= port reservation).
 #                                          does not delete the state dir
 #   limn run <name>                        (unit-only) reads the config and execs into the server
@@ -62,6 +66,11 @@
 # the config is written or the unit enabled; the server refuses it too. --ignore-claims goes on with a loud warning
 # and is kept in EXTRA_ARGS so the server's restarts agree. status shows who serves each document, snippet the claim
 # entry to commit.
+#
+# Figure build commands (DOC_BUILDS=, docs/adr/0059-figure-document-builds.md): DOC_BUILDS="<key>=<path>;..." gives a
+# figure document of DOCS one executable of the manuscript tree that the server runs (no shell, no arguments, in the
+# document folder, within --build-timeout) at startup, after a pull that moved HEAD and on a rebuild request; `limn run`
+# passes each entry as --doc-build. The repository never names it: only this config does.
 
 # Security rules (do not change): the server binds 127.0.0.1 unless BIND says otherwise, and a non-loopback
 # BIND is refused unless AUTH=trusted-proxy (or EXTRA_ARGS carries --i-know-this-is-insecure). Tailnet
@@ -239,6 +248,7 @@ load() { # load <name>
     C_GIT_PULL=$(env_get "$f" GIT_PULL)
     C_EXTRA_ARGS=$(env_get "$f" EXTRA_ARGS)
     C_DOCS=$(env_get "$f" DOCS)
+    C_DOC_BUILDS=$(env_get "$f" DOC_BUILDS)
     # Access control (v0.2). All optional — a v0.1 config sets none of them and runs exactly as before.
     C_AUTH=$(env_get "$f" AUTH)
     C_AGENT_LOOPBACK=$(env_get "$f" AGENT_LOOPBACK)

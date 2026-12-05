@@ -574,6 +574,78 @@ snip=$("$PV" snippet docs-1 2>&1)
 chk "snippet shows the doc key list, the #doc= link, and the pins.md subsection hint" \
     "grep -q 'Docs: ms,rr,sub,wd' <<< \"\$snip\" && grep -q '#doc=<key>' <<< \"\$snip\" && grep -q 'pins.md' <<< \"\$snip\""
 
+echo "── 10b. figure build commands (DOC_BUILDS=, limn doc build, run --doc-build) ──"
+mkdir -p "$ms/figs/out" "$ms/figs/tools" "$ms/.tools" "$ms/limn-state"
+printf '{"format": "limn-figure-map/1"}\n' > "$ms/figs/out/figures.limnmap.json"
+for f in "$ms/figs/build.sh" "$ms/.tools/build.sh" "$ms/limn-state/build.sh" "$ms/../outside.sh"; do
+    printf '#!/bin/sh\n' > "$f"
+    chmod 755 "$f"
+done
+printf '#!/bin/sh\n' > "$ms/figs/plain.sh"
+chmod 644 "$ms/figs/plain.sh"
+ln -s ../build.sh "$ms/figs/tools/inside"
+ln -s "$ms/../outside.sh" "$ms/figs/tools/outside"
+"$PV" add docs-fb --manuscript "$ms" --no-serve --doc 'ms=본문:main.tex' --doc 'fig=그림:figs::out/figures.limnmap.json' \
+    --no-start > /dev/null 2>&1
+env_fb="$T/src/docs-fb.env"
+chk "a new instance has no DOC_BUILDS line" "! grep -q '^DOC_BUILDS=' '$env_fb'"
+out=$("$PV" doc build docs-fb fig figs/build.sh 2>&1)
+rc=$?
+chk "doc build sets the figure document's command in DOC_BUILDS" "[[ $rc -eq 0 ]] && grep -qx 'DOC_BUILDS=fig=figs/build.sh' '$env_fb'"
+chk "doc build keeps DOCS as it was" "grep -qx 'DOCS=ms=본문:main.tex;fig=그림:figs::out/figures.limnmap.json' '$env_fb'"
+chk "without a restart, doc build only prints a hint" "grep -q 'a restart is required' <<< \"\$out\""
+chk "doc list shows the build command next to its document" "'$PV' doc list docs-fb | has -E '^fig .*\(build: figs/build.sh\)$'"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-fb 2> "$T/docs-fb-run.err")
+rc=$?
+chk "run passes the command as --doc-build <key>=<path>" \
+    "[[ $rc -eq 0 ]] && grep -A1 -x -- '--doc-build' <<< \"\$argv\" | has -x 'fig=figs/build.sh'"
+"$PV" doc build docs-fb fig figs/tools/inside > /dev/null 2>&1
+chk "setting it again replaces the entry (a link inside the tree is accepted)" "grep -qx 'DOC_BUILDS=fig=figs/tools/inside' '$env_fb'"
+for bad in "ms figs/build.sh|only a figure document" \
+    "nope figs/build.sh|no document has the key" \
+    "fig $ms/figs/build.sh|relative to MANUSCRIPT" \
+    "fig figs/plain.sh|not an executable regular file" \
+    "fig figs/missing.sh|not an executable regular file" \
+    "fig figs/out|not an executable regular file" \
+    "fig ../outside.sh|outside MANUSCRIPT" \
+    "fig figs/tools/outside|outside MANUSCRIPT" \
+    "fig .tools/build.sh|dot-named part (.tools)"; do
+    read -r bkey bpath <<< "${bad%%|*}"
+    bout=$("$PV" doc build docs-fb "$bkey" "$bpath" 2>&1)
+    brc=$?
+    chk "doc build refuses $bkey=$bpath (${bad#*|}) and leaves DOC_BUILDS as it was" \
+        "[[ $brc -ne 0 ]] && grep -qF -- '${bad#*|}' <<< \"\$bout\" && grep -qx 'DOC_BUILDS=fig=figs/tools/inside' '$env_fb'"
+done
+printf 'STATE_DIR=%s\n' "$ms/limn-state" >> "$env_fb"
+bout=$("$PV" doc build docs-fb fig limn-state/build.sh 2>&1)
+brc=$?
+chk "doc build refuses a file inside the state dir" "[[ $brc -ne 0 ]] && grep -q 'inside the state dir' <<< \"\$bout\""
+sed -i.bak '/^STATE_DIR=/d' "$env_fb" && rm -f "${env_fb:?}.bak"
+"$PV" doc add docs-fb --doc 'sub=제출본 PDF:submission/submission_ready/manuscript.pdf' > /dev/null 2>&1
+chk "another doc command rewriting the config keeps DOC_BUILDS" "grep -qx 'DOC_BUILDS=fig=figs/tools/inside' '$env_fb'"
+chmod 644 "$ms/figs/build.sh"
+chk "run refuses a configured command that is no longer executable" \
+    "! LIMN_PRINT_ARGV=1 '$PV' run docs-fb > /dev/null 2> '$T/docs-fb-bad.err' && grep -q 'not an executable regular file' '$T/docs-fb-bad.err'"
+chmod 755 "$ms/figs/build.sh"
+: > "$STUB_LOG"
+"$PV" doc build docs-fb fig --clear --restart > /dev/null 2>&1
+chk "doc build --clear removes the entry (no DOC_BUILDS line left) and --restart restarts the unit" \
+    "! grep -q '^DOC_BUILDS=' '$env_fb' && grep -q 'restart limn@docs-fb.service' '$STUB_LOG'"
+chk "--clear on a document without a command is refused" "! '$PV' doc build docs-fb fig --clear >/dev/null 2>&1"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-fb 2> /dev/null)
+chk "without DOC_BUILDS run passes no --doc-build" "! grep -qx -- '--doc-build' <<< \"\$argv\""
+"$PV" doc build docs-fb fig figs/build.sh > /dev/null 2>&1
+"$PV" doc remove docs-fb fig > /dev/null 2>&1
+chk "doc remove drops the removed document's build command" \
+    "! grep -q '^DOC_BUILDS=' '$env_fb' && grep -qx 'DOCS=\"ms=본문:main.tex;sub=제출본 PDF:submission/submission_ready/manuscript.pdf\"' '$env_fb'"
+"$PV" add single-fb --manuscript "$ms" --main main.tex --no-serve --no-start > /dev/null 2>&1
+chk "doc build refuses an instance without DOCS" "! '$PV' doc build single-fb fig figs/build.sh >/dev/null 2>&1"
+printf 'DOC_BUILDS=fig=figs/build.sh\n' >> "$T/src/single-fb.env"
+chk "run refuses DOC_BUILDS without DOCS" \
+    "! LIMN_PRINT_ARGV=1 '$PV' run single-fb > /dev/null 2> '$T/single-fb.err' && grep -q 'DOC_BUILDS needs DOCS' '$T/single-fb.err'"
+for n in docs-fb single-fb; do "$PV" remove "$n" > /dev/null 2>&1; done
+rm -rf "${ms:?}/figs/tools" "${ms:?}/figs/build.sh" "${ms:?}/figs/plain.sh" "${ms:?}/.tools" "${ms:?}/limn-state" "${ms:?}/../outside.sh"
+
 echo "── 11. default document tab auto-detection (manuscript/<round> + submission/{...}) ──"
 std="$T/std-paper"
 mkdir -p "$std/manuscript/1st" "$std/manuscript/2nd" "$std/manuscript/changes" \
