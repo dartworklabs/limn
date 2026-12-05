@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+The agent contract gains additive things only: no HTTP path, field, state name, `reason` code or `pins.md` row is
+added, removed or changed. What is added is a file a paper repository may hold (`.limn/claims.json`, format
+`limn-claims/1`), two `limn serve` arguments (`--instance-url`, `--ignore-claims`), one environment variable
+(`LIMN_INSTANCE_URL`), an AGENTS.md line and a claim entry in `limn snippet`, and one skill rule. A repository without
+the file starts as before; rolling back means only that claims are no longer enforced.
+
+### Added
+
+- **One instance per document: a repository declares which Limn instance serves each document (#559).** A paper
+  repository can hold `.limn/claims.json` at its root: for each instance URL, the documents it serves, as
+  repository-relative paths (the main `.tex` of a LaTeX document, the `.limnmap.json` of a figure, the file itself for
+  PDF, Markdown and text). `limn add`, `limn doc add`, `limn start` and the server at startup refuse to serve a document
+  another instance claims - before writing a config, enabling a unit or creating a state folder - and the message names
+  that instance's URL and label and says what to do: put your pins there, `limn doc add` on its machine, ask its owner,
+  or move the claim in a pull request. A document claimed by another instance on the same machine is answered with that
+  instance's name. One claimed document refuses the whole start. An instance is known by its address: the tailnet URL
+  `limn url` prints and its `PUBLIC_HOSTS` for a managed instance (`limn run` passes it to the server as
+  `LIMN_INSTANCE_URL`), `--instance-url` and `--public-host` for a server started by hand; a server with neither cannot
+  be the instance a claim names. `--ignore-claims` goes on with a loud warning and, given to `limn add`, `doc add` or
+  `start`, stays in the instance's `EXTRA_ARGS` so restarts decide alike. A claims file that cannot be used (malformed,
+  over 64 KiB, a symlink) stops `limn add`, `doc add` and `start` until it is fixed or `--ignore-claims` is given; the
+  server warns and starts as if nothing were claimed, so a typo does not take the claiming instance down. The file is
+  read only at startup and on `doc add`, by the same no-follow walk as manuscript files; it is the one file Limn reads
+  outside the manuscript tree. `limn status` shows who claims each document, `limn snippet` prints this instance's entry
+  to commit and an AGENTS.md line telling agents to read the file first, and `limn add` ends with a one-line hint to
+  commit the entry. The repository root is the first folder above the manuscript with a `.git` folder holding `HEAD`
+  or a `.git` file starting with `gitdir:`; git itself is not run, so another account's checkout is not skipped as
+  of dubious ownership (ADR-0058).
+
 ## 0.4.70 — 2026-11-25
 
 The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
