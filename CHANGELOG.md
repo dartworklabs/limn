@@ -37,15 +37,17 @@ the file starts as before; rolling back means only that claims are no longer enf
   another instance claims a document exits with status 78, and the unit template's `RestartPreventExitStatus=78`
   leaves the unit failed, with the refusal in `systemctl --user status`, instead of restarting it every 3 seconds after
   a claim moved to another machine (`limn remove` it, or move the claim back and `limn start` it; an existing unit gets
-  the line when the next `limn update` or `limn start` renders it again); a server that knows no address of its own
-  exits 1 and is restarted until it does. `--ignore-claims` goes on with a loud warning and, given to
+  the line when the next `limn update` or `limn start` renders it again). Only a server that knows every address it
+  is served at exits 78: one published on the tailnet whose tailnet URL is not known yet (even with a public alias),
+  or one with no address, exits 1 and is restarted until it knows. `--ignore-claims` goes on with a loud warning and, given to
   `limn add`, `doc add` or `start`, stays in the instance's `EXTRA_ARGS` so restarts decide alike. A claims file that
   cannot be used (malformed, over 64 KiB, a symlink) stops `limn add`, `doc add` and `start` until it is fixed or
   `--ignore-claims` is given; the server warns and starts as if that file claimed nothing, so a typo does not take the
   claiming instance down. Claims are read only at startup and on `doc add`, by the same no-follow walk as manuscript
   files; they are the one file Limn reads outside the manuscript tree. `limn status` shows who claims each document,
   `limn snippet` prints this instance's entry to commit - by its tailnet URL when it is published on the tailnet,
-  otherwise by its first public host, the rule the server applies to itself - and an AGENTS.md line telling agents to read the file first, and `limn add` ends with a one-line hint to commit
+  otherwise by its first public host, the rule the server applies to itself and the address its AGENTS.md block
+  gives agents too - and an AGENTS.md line telling agents to read the file first, and `limn add` ends with a one-line hint to commit
   the entry (ADR-0058).
 
 ## 0.4.70 — 2026-11-25
