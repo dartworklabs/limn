@@ -361,7 +361,7 @@ detect_docs_layout() {
 doc_kind_of() {
     local specs=() spec
     IFS=';' read -ra specs <<< "$1"
-    for spec in "${specs[@]}"; do
+    for spec in ${specs[@]+"${specs[@]}"}; do
         doc_parse_kv "$spec"
         [[ "$DOC_KEY" == "$2" ]] || continue
         if [[ "$DOC_PATH" == *.limnmap.json ]]; then printf figure; else printf other; fi
@@ -400,7 +400,7 @@ doc_build_check() {
 validate_doc_builds() {
     local ms=$1 docs=$2 state=$3 entries=() e seen=" " key
     IFS=';' read -ra entries <<< "$4"
-    for e in "${entries[@]}"; do
+    for e in ${entries[@]+"${entries[@]}"}; do
         [[ "$e" == *=* ]] || die "DOC_BUILDS entries are <key>=<path>: $e"
         key=${e%%=*}
         case "$seen" in
@@ -415,7 +415,7 @@ validate_doc_builds() {
 doc_builds_without() {
     local entries=() kept=() e
     IFS=';' read -ra entries <<< "$1"
-    for e in "${entries[@]}"; do
+    for e in ${entries[@]+"${entries[@]}"}; do
         [[ "${e%%=*}" == "$2" ]] || kept+=("$e")
     done
     join_semi "${kept[@]+"${kept[@]}"}"
@@ -425,7 +425,7 @@ doc_builds_without() {
 doc_build_of() {
     local entries=() e
     IFS=';' read -ra entries <<< "$1"
-    for e in "${entries[@]}"; do
+    for e in ${entries[@]+"${entries[@]}"}; do
         if [[ "${e%%=*}" == "$2" ]]; then
             printf '%s' "${e#*=}"
             return 0
@@ -439,7 +439,7 @@ doc_build_of() {
 doc_build_keys() {
     local entries=() keys=() e
     IFS=';' read -ra entries <<< "$1"
-    for e in "${entries[@]}"; do keys+=("${e%%=*}"); done
+    for e in ${entries[@]+"${entries[@]}"}; do keys+=("${e%%=*}"); done
     printf '%s' "${keys[*]-}"
 }
 

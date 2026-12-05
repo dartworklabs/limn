@@ -62,7 +62,8 @@ runs.
   `--clear`, passed by `limn run`). It may not lie under a dot-named part or in the state folder, or leave the tree
   through a symlink; the server refuses to start otherwise and checks again before every run. It runs with no shell
   and no arguments, in the document folder, with standard input closed, the server's environment without its `GIT_*`
-  variables, for at most `--build-timeout` seconds (then its whole process group is killed), in the served checkout
+  variables other than the ssh transport ones (`GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`) and with
+  `GIT_TERMINAL_PROMPT=0`, for at most `--build-timeout` seconds (then its whole process group is killed), in the served checkout
   and under the document's build lock: at startup (with `--no-build` only as described below), on
   `POST /api/rebuild?doc=<key>`, and with `--git-pull` whenever the command is due - the commit checked out is not the
   one it last ran for, or the configured command is another path (both recorded in the state folder when that run
