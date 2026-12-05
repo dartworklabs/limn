@@ -646,6 +646,104 @@ class ManuscriptThroughALink(unittest.TestCase):
                         self.assertEqual(doc.registered_src.relative_to(got.config.src), Path("notes"))
 
 
+class DocumentClaims(unittest.TestCase):
+    """configure_run follows the repository's .limn/claims.json (docs/adr/0058-document-claims.md): a document another
+    instance claims refuses the start before the state folder is made; the claimed instance starts by its
+    --instance-url (or $LIMN_INSTANCE_URL, which limn run sets) or a --public-host; a claims file that cannot be used
+    only warns. The rules and messages are pinned in src/limn/administration/tests/test_document_claims.py."""
+
+    def setUp(self):
+        """A repository (a folder holding .git) whose manuscript folder paper holds main.tex."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name).resolve() / "repo"
+        (self.repo / "paper").mkdir(parents=True)
+        (self.repo / ".git").mkdir()
+        (self.repo / "paper" / "main.tex").write_text(TEX, encoding="utf-8")
+        self.state = Path(self.tmp.name) / "st"
+
+    def claim(self, url: str) -> None:
+        """Write a claims file naming url as the instance of paper/main.tex."""
+        (self.repo / ".limn").mkdir(exist_ok=True)
+        (self.repo / ".limn" / "claims.json").write_text(
+            '{"format": "limn-claims/1", "instances": [{"url": "%s", "label": "Paper", "documents": '
+            '["paper/main.tex"]}]}' % url,
+            encoding="utf-8",
+        )
+
+    def run_with(self, *argv: str, env: dict[str, str] | None = None) -> object:
+        """configure_run of a command line serving paper with argv (environment env while parsing)."""
+        with mock.patch.dict(os.environ, env or {}, clear=False):
+            if env is None:
+                os.environ.pop("LIMN_INSTANCE_URL", None)
+            a = ps.build_arg_parser().parse_args(
+                ["--manuscript", str(self.repo / "paper"), "--state-dir", str(self.state), "--no-build", *argv]
+            )
+        with mock.patch("sys.stdout"), mock.patch("sys.stderr") as err:
+            got = ps.configure_run(a, startup.access_options(a))
+        self.err = "".join(c.args[0] for c in err.write.call_args_list)
+        return got
+
+    def test_a_document_claimed_elsewhere_refuses_before_the_state_folder_is_made(self):
+        self.claim("https://host.example.ts.net:18011/")
+        got = self.run_with("--instance-url", "https://box.example.ts.net:18012/")
+        assert isinstance(got, StartupRefused), got
+        self.assertIn("paper/main.tex (main): claimed by https://host.example.ts.net:18011/ (Paper)", got.message)
+        self.assertFalse(self.state.exists())
+
+    def test_the_claimed_instance_starts_by_url_environment_or_public_host(self):
+        self.claim("https://host.example.ts.net:18011/")
+        self.assertIsInstance(self.run_with("--instance-url", "https://host.example.ts.net:18011"), ps.RunStart)
+        self.assertIsInstance(
+            self.run_with(env={"LIMN_INSTANCE_URL": "https://host.example.ts.net:18011/"}), ps.RunStart
+        )
+        self.assertIsInstance(self.run_with("--public-host", "host.example.ts.net:18011"), ps.RunStart)
+        self.assertIsInstance(self.run_with(), StartupRefused)  # neither: never the claimed instance
+
+    def test_ignore_claims_warns_and_starts(self):
+        self.claim("https://host.example.ts.net:18011/")
+        self.assertIsInstance(self.run_with("--ignore-claims"), ps.RunStart)
+        self.assertIn("WARNING: --ignore-claims", self.err)
+
+    def test_an_unusable_claims_file_warns_and_starts(self):
+        (self.repo / ".limn").mkdir()
+        (self.repo / ".limn" / "claims.json").write_text("{", encoding="utf-8")
+        self.assertIsInstance(self.run_with(), ps.RunStart)
+        self.assertIn("cannot be used", self.err)
+
+    def test_without_claims_nothing_changes(self):
+        self.assertIsInstance(self.run_with(), ps.RunStart)
+        self.assertEqual(self.err, "")
+
+    def test_a_real_serve_process_exits_with_the_refusal(self):
+        """limn serve as a process: status 1, the refusal on stderr, no traceback, nothing listening."""
+        self.claim("https://host.example.ts.net:18011/")
+        env = dict(os.environ, PYTHONPATH=str(SRC.parent))
+        env.pop("LIMN_INSTANCE_URL", None)
+        r = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "limn",
+                "serve",
+                "--manuscript",
+                str(self.repo / "paper"),
+                "--state-dir",
+                str(self.state),
+                "--no-build",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("limn: refusing to start: a document is claimed by another Limn instance", r.stderr)
+        self.assertFalse(self.state.exists())
+
+
 class Parser(unittest.TestCase):
     """serve_parser(): the command line takes the server's description, version and --float-envs default."""
 
@@ -659,6 +757,10 @@ class Parser(unittest.TestCase):
             self.assertEqual(
                 args.serve_parser("d", "v", "e").parse_args(["--manuscript", "m"]).agent_token_file, "/x/t.token"
             )
+        with mock.patch.dict(os.environ, {"LIMN_INSTANCE_URL": "https://host.example.ts.net:18011/"}):
+            parsed = args.serve_parser("d", "v", "e").parse_args(["--manuscript", "m"])
+            self.assertEqual(parsed.instance_url, "https://host.example.ts.net:18011/")
+            self.assertFalse(parsed.ignore_claims)
 
 
 # ---------------------------------------------------------------- instance label (§Running multiple manuscript instances at once)
