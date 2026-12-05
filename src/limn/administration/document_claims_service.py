@@ -669,6 +669,28 @@ def _dumped(value: object) -> list[str]:
     return json.dumps(value, indent=2, ensure_ascii=False).splitlines()
 
 
+def _own_entry(claims: DocumentClaims, own: OwnAddresses) -> InstanceClaim | None:
+    """The claims file's entry that already names an address of this instance, if any: the one limn snippet extends."""
+    return next((c for c in claims.instances if c.origin in own.origins), None)
+
+
+def address_of(repos: Sequence[Repository], own: OwnAddresses, mine: Origin | None) -> Origin | None:
+    """The address limn snippet gives agents, the one its claim names: the URL of the entry it extends (the first
+    repository whose claims file already names an address of this instance), else `mine` (claim_origin)."""
+    for repo in repos:
+        report = repo.report
+        match report:
+            case ClaimsRead():
+                existing = _own_entry(report.claims, own)
+                if existing is not None:
+                    return existing.origin
+            case NoRepository() | NoClaimsFile() | ClaimsUnusable():
+                continue
+            case _:
+                assert_never(report)
+    return mine
+
+
 def _claim_block(
     request: Request,
     report: NoClaimsFile | ClaimsRead,
@@ -693,7 +715,7 @@ def _claim_block(
         case _:
             assert_never(report)
     judged = judge_all(report.claims, documents, own)
-    existing = next((c for c in report.claims.instances if c.origin in own.origins), None)
+    existing = _own_entry(report.claims, own)
     target = existing.origin if existing is not None else mine
     file = claims_file(report.root)
     lines = ["--- Claim in .limn/claims.json (limn snippet %s) ---" % request.name]
@@ -807,7 +829,7 @@ def served_repositories(flags: ServerFlags, documents_of: DocumentsOf) -> tuple[
 def command(argv: Sequence[str], documents_of: DocumentsOf) -> int:
     """The instance manager's entry: `check` (exit 1 refuses, the message on stderr), `status`, `entry` and `hint`
     (lines on stdout, exit 0), `present` (exit 0 when a repository of the documents has a claims file, 1 when none
-    has), `address` (the URL a claim entry names, claim_origin - what limn snippet also gives agents - or nothing). The documents are those the server arguments (--server-arg, everything limn run passes) serve, picked by
+    has), `address` (the URL limn snippet's claim names and gives agents, address_of - or nothing). The documents are those the server arguments (--server-arg, everything limn run passes) serve, picked by
     documents_of; arguments the server would refuse serve none. A usage error is exit 2."""
     request = parse_request(argv)
     match request:
@@ -821,15 +843,13 @@ def command(argv: Sequence[str], documents_of: DocumentsOf) -> int:
     flags = server_flags(request.server_args)
     url = flags.instance_url or request.url
     mine = claim_origin(url, flags.public_hosts)
-    if request.what == "address":
-        if mine is not None:
-            print(origin_text(mine))
-        return 0
     repos = served_repositories(flags, documents_of)
     match repos:
         case StartupRefused():
             if request.what == "status":
                 print("  claims       not read - limn run would not start: %s" % repos.message)
+            if request.what == "address" and mine is not None:
+                print(origin_text(mine))
             return 1 if request.what == "present" else 0
         case tuple():
             pass
@@ -847,6 +867,11 @@ def command(argv: Sequence[str], documents_of: DocumentsOf) -> int:
         case _:
             assert_never(own)
     request.ignore = request.ignore or flags.ignore
+    if request.what == "address":
+        address = address_of(repos, own, mine)
+        if address is not None:
+            print(origin_text(address))
+        return 0
     if request.what == "check":
         status, lines = check(request, repos, own)
         for line in lines:

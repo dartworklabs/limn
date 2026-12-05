@@ -577,6 +577,16 @@ class TestCommand:
         command(self.args(root, "address"))
         assert capsys.readouterr().out == "%s\n%s\n" % (HERE_URL, PUBLIC_URL)
 
+    def test_address_is_the_entry_the_snippet_extends(self, tmp_path, capsys):
+        """With an entry already naming the second public host, snippet extends that entry, and the address it gives
+        agents is that entry's URL, not the first public host."""
+        root = repo(tmp_path, claims_bytes({"url": PUBLIC_URL, "documents": ["paper/review.tex"]}))
+        hosts = server("--public-host", "staff.example.org,review.example.org")
+        command(self.args(root, "entry", "--name", "paper", *hosts))
+        assert "Add to the documents of the %s entry" % PUBLIC_URL in capsys.readouterr().out
+        command(self.args(root, "address", *hosts))
+        assert capsys.readouterr().out == PUBLIC_URL + "\n"
+
     def test_present_says_whether_any_repository_of_the_documents_has_a_claims_file(self, tmp_path, capsys):
         assert command(self.args(repo(tmp_path / "a"), "present")) == 1
         assert command(self.args(repo(tmp_path / "b", b"{"), "present")) == 0
