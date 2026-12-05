@@ -841,8 +841,10 @@ out=$(PATH="$T/bsd:$PATH" "$PV" token revoke v01 local 2>&1)
 chk "revoking the saved token removes its file" "[[ ! -e '$tokf' ]] && grep -q 'removed' <<< \"\$out\""
 
 echo "── 15b. document claims (ADR-0058): add, doc add, start and run follow .limn/claims.json ──"
+# Limn prints claims files by their real path; macOS's temp folder is behind a symlink (/var -> /private/var).
+TR=$(cd "$T" && pwd -P)
 # A repository (a folder holding .git with a HEAD, as limn looks for it) whose manuscript folder paper holds two documents.
-cr="$T/claims/repo"
+cr="$TR/claims/repo"
 mkdir -p "$cr/.git" "$cr/paper" "$cr/.limn"
 echo 'ref: refs/heads/main' > "$cr/.git/HEAD"
 printf '\\documentclass{article}\n\\begin{document}x\\end{document}\n' > "$cr/paper/main.tex"
@@ -965,7 +967,7 @@ chk "an instance whose documents have no claims file does not ask tailscale at a
     "[[ $took -lt 3 ]] && grep -qx 'instance-url=(unset)' <<< \"\$out\" && ! grep -q 'tailscale status' '$STUB_LOG'"
 
 # A document in a submodule (or a nested clone) is judged by that repository's claims, from the superproject too.
-sp="$T/claims/super"
+sp="$TR/claims/super"
 mkdir -p "$sp/.git" "$sp/sub/.limn"
 echo 'ref: refs/heads/main' > "$sp/.git/HEAD"
 echo 'gitdir: ../.git/modules/sub' > "$sp/sub/.git"
@@ -1053,7 +1055,7 @@ chk "...and, claimed by its public URL, status shows the document claimed by thi
     "grep -qE 'main +claimed by this instance' <<< \"\$out\""
 
 # A command asks tailscale for this instance's URL only when a repository of its documents has a claims file.
-pr="$T/claims/plain"
+pr="$TR/claims/plain"
 mkdir -p "$pr/.git"
 echo 'ref: refs/heads/main' > "$pr/.git/HEAD"
 cp "$sp/top.tex" "$pr/main.tex"
