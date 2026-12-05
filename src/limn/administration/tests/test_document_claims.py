@@ -540,6 +540,21 @@ class TestCommand:
         assert command(self.args(root, "check", "--url", HERE_URL, *server("--no-build", "--doc=rr=R:review.tex"))) == 1
         assert "paper/review.tex (rr): claimed by %s" % OTHER_URL in capsys.readouterr().err
 
+    def test_a_figure_document_awaiting_its_map_is_judged_by_the_maps_path(self, tmp_path, capsys):
+        """With its build command (--doc-build) a figure document is served before its map exists - a fresh clone,
+        docs/adr/0059-figure-document-builds.md D8 - so the checks judge it by the map's path below the repository;
+        without the command the server would refuse the missing map and serve nothing."""
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/figs/out/figures.limnmap.json"]}))
+        (root / "paper" / "figs").mkdir()
+        fig = server("--doc", "fig=F:figs::out/figures.limnmap.json")
+        built = server("--doc-build", "fig=figs/build.sh")
+        assert command(self.args(root, "check", "--url", HERE_URL, *fig)) == 0
+        assert command(self.args(root, "present", *fig)) == 1
+        assert command(self.args(root, "check", "--url", HERE_URL, *fig, *built)) == 1
+        assert "paper/figs/out/figures.limnmap.json (fig): claimed by %s" % OTHER_URL in capsys.readouterr().err
+        assert command(self.args(root, "present", *fig, *built)) == 0
+        assert command(self.args(root, "check", "--url", OTHER_URL, *fig, *built)) == 0
+
     def test_server_arguments_the_server_would_refuse_serve_nothing(self, tmp_path, capsys):
         """Arguments the server refuses (a bad value, --doc with --main, a missing document) start nothing, so no
         claim refuses them; status says why it read none."""

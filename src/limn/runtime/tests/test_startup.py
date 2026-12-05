@@ -758,6 +758,30 @@ class DocumentClaims(unittest.TestCase):
         self.assertIsInstance(self.run_with("--public-host", "host.example.ts.net:18011"), ps.RunStart)
         self.assertIsInstance(self.run_with(), StartupRefused)  # neither: never the claimed instance
 
+    def test_a_figure_document_awaiting_its_map_is_judged_by_the_maps_path(self):
+        """A figure document with a build command starts before its map exists (a fresh clone, docs/adr/0059-figure-
+        document-builds.md D8): it is judged by the map's path below the repository like any served document."""
+        (self.repo / "paper" / "figs").mkdir()
+        (self.repo / "paper" / "figs" / "build.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (self.repo / "paper" / "figs" / "build.sh").chmod(0o755)
+        (self.repo / ".limn").mkdir()
+        (self.repo / ".limn" / "claims.json").write_text(
+            '{"format": "limn-claims/1", "instances": [{"url": "https://host.example.ts.net:18011/", "documents": '
+            '["paper/figs/out/figures.limnmap.json"]}]}',
+            encoding="utf-8",
+        )
+        served = ("--doc", "ms=M:main.tex", "--doc", "fig=F:figs::out/figures.limnmap.json")
+        built = ("--doc-build", "fig=figs/build.sh")
+        got = self.run_with(*served, *built, "--instance-url", "https://box.example.ts.net:18012/")
+        assert isinstance(got, StartupRefused), got
+        self.assertIn(
+            "paper/figs/out/figures.limnmap.json (fig): claimed by https://host.example.ts.net:18011/", got.message
+        )
+        self.assertFalse(self.state.exists())
+        self.assertIsInstance(
+            self.run_with(*served, *built, "--instance-url", "https://host.example.ts.net:18011/"), ps.RunStart
+        )
+
     def test_ignore_claims_warns_and_starts(self):
         self.claim("https://host.example.ts.net:18011/")
         self.assertIsInstance(self.run_with("--ignore-claims"), ps.RunStart)

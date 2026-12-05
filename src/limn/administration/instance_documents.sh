@@ -637,21 +637,25 @@ cmd_doc_remove() {
     doc_restart_or_hint "$n" "$restart"
 }
 
-# limn doc build <name> <key> <path>|--clear [--restart] — sets (or, with --clear, removes) the build command of figure
-# document <key> in DOC_BUILDS, after doc_build_check; the server runs it once it restarts.
+# limn doc build <name> <key> <path>|--clear [--restart] [--ignore-claims] — sets (or, with --clear, removes) the build
+# command of figure document <key> in DOC_BUILDS, after doc_build_check; the server runs it once it restarts. Setting
+# one goes through the claims check as limn doc add does (§Document claims): with a command, a figure document whose
+# map does not exist yet is served too. Removing one serves nothing new (--clear refuses a document without its map).
 cmd_doc_build() {
     local n=${1:-}
     need_name "$n"
     local key=${2:-} path=${3:-}
-    [[ -n "$key" && -n "$path" ]] || die "usage: limn doc build <name> <key> <path> | limn doc build <name> <key> --clear [--restart]"
+    [[ -n "$key" && -n "$path" ]] || die "usage: limn doc build <name> <key> <path> [--restart] [--ignore-claims] | limn doc build <name> <key> --clear [--restart]"
     shift 3
-    local restart=0
+    local restart=0 ignore=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --restart) restart=1; shift ;;
+            --ignore-claims) ignore=1; shift ;;
             *) die "unknown argument: $1" ;;
         esac
     done
+    [[ "$path" != --clear || "$ignore" == 0 ]] || die "--ignore-claims goes with setting a build command: --clear serves no new document"
     load "$n" || die "no config found: $n"
     [[ -n "$C_DOCS" ]] || die "'$n' has no multi-document config (DOCS) — a build command belongs to a figure document added with limn doc add"
     local rest
@@ -671,6 +675,14 @@ cmd_doc_build() {
         doc_build_check "$(cd "$C_MANUSCRIPT" && pwd -P)" "$C_DOCS" "$C_STATE_DIR" "$key" "$path"
         safe_value "$path" || die "the path contains characters not allowed in a config file (quote/backslash/\$/backtick/newline)"
         C_DOC_BUILDS=$(join_semi ${rest:+"$rest"} "$key=$path")
+        # Every document the instance would serve with this command, as its next start sees them (§Document claims).
+        config_server_args
+        claims_args "$n" "$C_TS_PORT" "$C_AUTH" claimed "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+        claims_check "$n" "set a build command in '$n'" "$ignore" "$C_EXTRA_ARGS"
+        if [[ "$ignore" == 1 ]] && ! ignores_claims "$C_EXTRA_ARGS"; then
+            C_EXTRA_ARGS="${C_EXTRA_ARGS:+$C_EXTRA_ARGS }--ignore-claims"
+            say "EXTRA_ARGS now holds --ignore-claims — the server ignores document claims until it is removed"
+        fi
         write_conf_docs "$n" "$C_DOCS"
         say "build command of $key: $path"
     fi

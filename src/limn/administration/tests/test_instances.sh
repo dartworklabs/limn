@@ -955,7 +955,7 @@ chmod 600 "$tokf"
 out=$(PATH="$T/bsd:$PATH" "$PV" token revoke v01 local 2>&1)
 chk "revoking the saved token removes its file" "[[ ! -e '$tokf' ]] && grep -q 'removed' <<< \"\$out\""
 
-echo "── 15b. document claims (ADR-0058): add, doc add, start and run follow .limn/claims.json ──"
+echo "── 15b. document claims (ADR-0058): add, doc add, doc build, start and run follow .limn/claims.json ──"
 # Limn prints claims files by their real path; macOS's temp folder is behind a symlink (/var -> /private/var).
 TR=$(cd "$T" && pwd -P)
 # A repository (a folder holding .git with a HEAD, as limn looks for it) whose manuscript folder paper holds two documents.
@@ -1206,6 +1206,36 @@ rc=$?
 chk "the real server started by run refuses a document claimed elsewhere (exit 78, the message, no traceback)" \
     "[[ $rc -eq 78 ]] && grep -q 'limn: refusing to start: a document is claimed by another Limn instance' '$T/cl.err' && ! grep -q Traceback '$T/cl.err'"
 
+# A figure document with a build command is served before its map exists (ADR-0059 D8), so the checks judge it by
+# its map's path: doc add --build and doc build go through them as doc add does, and status shows who serves it.
+mkdir -p "$cr/paper/figs"
+printf '#!/bin/sh\n' > "$cr/paper/figs/build.sh"
+chmod +x "$cr/paper/figs/build.sh"
+claim "https://host.example.ts.net:18011/" paper/review.tex
+"$PV" add cl-n --manuscript "$cr/paper" --port 19164 --ts-port 19064 --no-start > /dev/null 2>&1
+claim "https://host.example.ts.net:18011/" paper/figs/out/figures.limnmap.json
+cp "$T/src/cl-n.env" "$T/cl-n.before"
+"$PV" doc add cl-n --doc 'fig=Figures:figs::out/figures.limnmap.json' --build figs/build.sh > /dev/null 2> "$T/cl.err"
+rc=$?
+chk "doc add --build refuses a figure document claimed elsewhere before its map exists, judged by the map's path" \
+    "[[ $rc -ne 0 ]] && grep -qF 'paper/figs/out/figures.limnmap.json (fig): claimed by https://host.example.ts.net:18011/' '$T/cl.err' && cmp -s '$T/src/cl-n.env' '$T/cl-n.before'"
+claim "https://host.example.ts.net:18011/" paper/review.tex
+"$PV" doc add cl-n --doc 'fig=Figures:figs::out/figures.limnmap.json' --build figs/build.sh > /dev/null 2>&1
+claim "https://host.example.ts.net:18011/" paper/figs/out/figures.limnmap.json
+out=$("$PV" status cl-n 2>&1)
+chk "...and once added, status shows who serves the figure document whose map does not exist yet" \
+    "grep -qE 'fig +claimed by https://host.example.ts.net:18011/' <<< \"\$out\""
+cp "$T/src/cl-n.env" "$T/cl-n.before"
+"$PV" doc build cl-n fig figs/build.sh > /dev/null 2> "$T/cl.err"
+rc=$?
+chk "doc build refuses while a document it serves is claimed elsewhere, leaving the config as it was" \
+    "[[ $rc -ne 0 ]] && grep -qF \"refusing to set a build command in 'cl-n'\" '$T/cl.err' && cmp -s '$T/src/cl-n.env' '$T/cl-n.before'"
+"$PV" doc build cl-n fig figs/build.sh --ignore-claims > /dev/null 2> "$T/cl.err"
+rc=$?
+chk "doc build --ignore-claims warns, sets the command and keeps the override" \
+    "[[ $rc -eq 0 ]] && grep -q 'WARNING: --ignore-claims' '$T/cl.err' && grep -qx 'DOC_BUILDS=fig=figs/build.sh' '$T/src/cl-n.env' && grep -qx 'EXTRA_ARGS=\"--no-build --ignore-claims\"' '$T/src/cl-n.env'"
+chk "doc build --clear takes no --ignore-claims" "! '$PV' doc build cl-n fig --clear --ignore-claims >/dev/null 2>&1"
+
 printf '{"format": "limn-claims/1", "instances": [' > "$cr/.limn/claims.json"
 "$PV" add cl-f --manuscript "$cr/paper" --port 19126 --ts-port 19026 --no-start > "$T/cl.out" 2> "$T/cl.err"
 rc=$?
@@ -1218,7 +1248,7 @@ chk "status says the claims file cannot be used" "grep -qF 'claims       $cr/.li
 out=$("$PV" status v01 2>&1)
 chk "an instance outside any repository (or one without a claims file) shows no claims and works as before" \
     "grep -qF 'claims       none (' <<< \"\$out\""
-for c in cl-a cl-b cl-c cl-e cl-f cl-g cl-h cl-i cl-j cl-k cl-l cl-m; do "$PV" remove "$c" > /dev/null 2>&1; done
+for c in cl-a cl-b cl-c cl-e cl-f cl-g cl-h cl-i cl-j cl-k cl-l cl-m cl-n; do "$PV" remove "$c" > /dev/null 2>&1; done
 chk "the claims tests' instances are gone again" "[[ -z \$(ls '$T'/src/cl-*.env 2>/dev/null) ]]"
 
 echo "── 16. portability: Python >= 3.10, timeout without GNU coreutils ──"

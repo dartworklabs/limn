@@ -241,12 +241,14 @@ def claims_flags(options: object) -> ClaimsFlags:
 
 @dataclass(frozen=True)
 class DocumentFlags:
-    """A server command line's document options: --manuscript (empty when absent), the --doc values and --main (None
-    when absent or empty)."""
+    """A server command line's document options: --manuscript (empty when absent), the --doc values, --main (None
+    when absent or empty) and the --doc-build values, whose figure documents may have no map yet
+    (docs/adr/0059-figure-document-builds.md D8)."""
 
     manuscript: str
     docs: tuple[str, ...]
     main: str | None
+    builds: tuple[str, ...] = ()
 
 
 def document_flags(options: object) -> DocumentFlags:
@@ -254,8 +256,10 @@ def document_flags(options: object) -> DocumentFlags:
     manuscript = _attribute(options, "manuscript", None)
     docs = _attribute(options, "doc", None)
     main = _attribute(options, "main", None)
+    builds = _attribute(options, "doc_build", None)
     return DocumentFlags(
         manuscript if isinstance(manuscript, str) else "",
         tuple(d for d in docs if isinstance(d, str)) if _is_list(docs) else (),
         main if isinstance(main, str) and main else None,
+        tuple(b for b in builds if isinstance(b, str)) if _is_list(builds) else (),
     )
