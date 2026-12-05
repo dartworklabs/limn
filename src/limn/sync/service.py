@@ -12,7 +12,9 @@ from limn.sync.rules import Json
 
 # The most a close waits for its document's files before it is written (refresh_watched): the pull, a round in flight
 # and the import together. Agents close with a plain curl and no --max-time, and an agent's shell may stop a command
-# after 120 s; past this the close is written and announced anyway, and the watch brings the figure in later.
+# after 120 s; past this the close is written and announced anyway, and the watch brings the figure in later. A
+# document with a build command adds the build timeout to it: the round runs the command, and the close waits for it
+# (docs/adr/0059-figure-document-builds.md D4).
 REFRESH_BUDGET_S = 30.0
 
 
@@ -20,7 +22,8 @@ REFRESH_BUDGET_S = 30.0
 class SyncContext:
     """The current run facts used by pull and the remote main watch. refresh_now brings a watched document's pages up
     to date within the seconds it is given (the builds' refresh_now); refresh_budget and ticks (a monotonic clock) bound
-    a close's refresh."""
+    a close's refresh, and build_timeout (--build-timeout, seconds) is added to that bound for a document with a build
+    command."""
 
     manuscript: Path
     enabled: bool
@@ -36,6 +39,7 @@ class SyncContext:
     stamp: run.Stamp = run.local_stamp
     refresh_budget: float = REFRESH_BUDGET_S
     ticks: run.Clock = time.monotonic
+    build_timeout: float = 0.0
 
 
 @dataclass
@@ -76,10 +80,13 @@ class SyncService:
         periodic check's rules (fast-forward only, main only, a clean tree; nothing at all without --git-pull), which
         waits for a round or a LaTeX build in flight instead of deferring at once and gives every git call only what is
         left of the budget; then the import or redraw that document's files call for, given the rest (refresh_now). A
-        key this run does not serve is pulled for and refreshed never. Returns the round's status - "deferred" when the
-        budget ran out before it could pull."""
+        figure document with a build command gets c.build_timeout more: a round that moved HEAD runs its command, and
+        refresh_now waits for that build to let go of the document's lock. A key this run does not serve is pulled for
+        and refreshed never. Returns the round's status - "deferred" when the budget ran out before it could pull."""
         c = self.context()
-        deadline = c.ticks() + c.refresh_budget
+        doc = next((d for d in c.docs if d.key == key), None)
+        budget = c.refresh_budget + (c.build_timeout if doc is not None and doc.runs_build_command else 0.0)
+        deadline = c.ticks() + budget
         bounded = run.within(c.git, deadline, c.ticks)
         out = c.watch.once(
             c.docs,
@@ -93,7 +100,6 @@ class SyncService:
             deadline=deadline,
             ticks=c.ticks,
         )
-        doc = next((d for d in c.docs if d.key == key), None)
         if doc is not None:
             c.refresh_now(doc, max(0.0, deadline - c.ticks()))
         return out

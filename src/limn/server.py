@@ -311,6 +311,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             refresh_now=builds.commands.refresh_now,
             git=_git,
             clock=time.time,
+            build_timeout=settings().timeout,
         )
     )
     documents_subsystem = assemble_documents(

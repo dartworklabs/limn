@@ -182,14 +182,26 @@ def needs_rebuild(outcome: PullOutcome, head: str, built: str) -> bool:
             return False
 
 
+def needs_figure_build(outcome: PullOutcome) -> bool:
+    """Whether a watch round runs a figure document's build command after its pull (docs/adr/0059-figure-document-builds.md
+    D4): only after a fast-forward that moved HEAD. Never after an up-to-date pull - a command that failed for this
+    commit is not run again every round - and never after a refusal."""
+    match outcome:
+        case Pulled():
+            return True
+        case UpToDate() | PullSkipped() | PullFailed():
+            return False
+
+
 @dataclass(frozen=True)
 class Building:
-    """A LaTeX document whose build is running (its build lock is held)."""
+    """A rebuildable document (LaTeX, or a figure document with a build command) whose build is running (its build lock
+    is held)."""
 
 
 @dataclass(frozen=True)
 class Built:
-    """A LaTeX document at rest: the commit its PDF was built from ("" when unknown) and whether its last
+    """A rebuildable document at rest: the commit its pages were published from ("" when unknown) and whether its last
     build failed."""
 
     head: str
@@ -200,8 +212,8 @@ DocProgress: TypeAlias = Building | Built
 
 
 def settled(head: str, docs: Sequence[DocProgress]) -> Json | None:
-    """Whether an "updating" status for commit `head` is over, and how: {"state": "current"} once every LaTeX document
-    was built from it, {"state": "error", "reason": "build_failed"} when a document still behind it has a failed
+    """Whether an "updating" status for commit `head` is over, and how: {"state": "current"} once every rebuildable
+    document (LaTeX, or a figure document with a build command) was built from it, {"state": "error", "reason": "build_failed"} when a document still behind it has a failed
     build, else None (still updating). A running build counts as still behind."""
     pending = failed = False
     for doc in docs:

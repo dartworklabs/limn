@@ -37,6 +37,7 @@ from limn.sync.rules import (
     initial_status,
     is_dirty,
     merged,
+    needs_figure_build,
     needs_rebuild,
     pull_record,
     repo_top,
@@ -68,7 +69,14 @@ class SyncDoc(Protocol):
 
     @property
     def builds_from_source(self) -> bool:
-        """Only a document built from source is pulled for and rebuilt (limn.runtime.documents.Doc.builds_from_source)."""
+        """latexmk builds it (limn.runtime.documents.Doc.builds_from_source): rebuilt after a pull that left its PDF
+        behind (needs_rebuild)."""
+        ...
+
+    @property
+    def rebuildable(self) -> bool:
+        """It is pulled for and rebuilt (limn.runtime.documents.Doc.rebuildable): a document built from source, or a
+        figure document with a build command - rebuilt after a pull that moved HEAD (needs_figure_build)."""
         ...
 
     @property
@@ -177,8 +185,8 @@ def repo_pull(
 
 
 def _progress(D: Doc, last_failed: Callable[[Doc], bool], built_head: Callable[[Doc], str]) -> DocProgress:
-    """Where LaTeX document D's build stands for the watch status: running, or at rest with its built commit and
-    whether its last build failed."""
+    """Where rebuildable document D's build stands for the watch status: running, or at rest with its published commit
+    and whether its last build failed."""
     if D.lock.locked():
         return Building()
     return Built(built_head(D), last_failed(D))
@@ -201,8 +209,8 @@ class SyncWatch:
         built_head: Callable[[Doc], str],
     ) -> Json:
         """The status for GET /api/meta: "disabled" without --git-pull. An "updating" status is settled here once every
-        document built from source was built from the pulled commit ("current"), or one still behind it failed its
-        build ("error", build_failed). Returns a copy."""
+        rebuildable document (built from source, or a figure document with a build command) was built from the pulled
+        commit ("current"), or one still behind it failed its build ("error", build_failed). Returns a copy."""
         if not enabled:
             return disabled()
         with self.lock:
@@ -210,7 +218,7 @@ class SyncWatch:
         if record.get("state") != "updating" or not record.get("head_after"):
             return record
         head = record["head_after"]
-        done = settled(head, [_progress(D, last_failed, built_head) for D in list(docs) if D.builds_from_source])
+        done = settled(head, [_progress(D, last_failed, built_head) for D in list(docs) if D.rebuildable])
         if done is None:
             return record
         with self.lock:
@@ -231,12 +239,13 @@ class SyncWatch:
         deadline: float | None = None,
         ticks: Clock = time.monotonic,
     ) -> Json:
-        """One round: pull remote main and start the build of each document built from source that the pull left
-        behind. Also run on a --no-build startup.
+        """One round: pull remote main and start the build of each rebuildable document the pull calls for - a document
+        built from source the pull left behind (needs_rebuild), a figure document with a build command after a pull
+        that moved HEAD (needs_figure_build). Also run on a --no-build startup.
 
-        A round is deferred ("deferred", building) when any document built from source is building. Otherwise the
-        build lock of every such document is held during the pull, so a fast-forward never lands while a build is
-        mid-copy. The pull is shared-recorded (PullShare) like a build's. Returns the round's status; "updating" when
+        A round is deferred ("deferred", building) when any rebuildable document is building. Otherwise the build lock
+        of every such document is held during the pull, so a fast-forward never lands while a build is mid-copy or a
+        figure command reads the checkout. The pull is shared-recorded (PullShare) like a build's. Returns the round's status; "updating" when
         builds were started.
 
         deadline (a ticks() reading; None for the watch) makes the round wait for those build locks and for the pull
@@ -245,7 +254,7 @@ class SyncWatch:
         order, so two waiting rounds never hold each other up."""
         if not enabled:
             return disabled()
-        source_docs = [D for D in docs if D.builds_from_source]
+        source_docs = [D for D in docs if D.rebuildable]
 
         def take(lock: threading.Lock) -> bool:
             """lock taken: at once for the watch, or within what is left before the deadline."""
@@ -280,7 +289,10 @@ class SyncWatch:
         if out["state"] in ("updated", "current"):
             head = out.get("head_after") or ""
             for D in source_docs:
-                if needs_rebuild(outcome, head, built_head(D)):
+                due = (
+                    needs_rebuild(outcome, head, built_head(D)) if D.builds_from_source else needs_figure_build(outcome)
+                )
+                if due:
                     start_build(D)
                     out["state"] = "updating"
             if out["state"] == "updating":

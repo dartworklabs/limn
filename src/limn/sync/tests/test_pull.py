@@ -26,6 +26,7 @@ from limn.sync.rules import (
     head_of,
     is_dirty,
     merged,
+    needs_figure_build,
     needs_rebuild,
     pull_record,
     repo_top,
@@ -173,6 +174,14 @@ class WatchRounds(unittest.TestCase):
         self.assertFalse(needs_rebuild(UpToDate(B), B, "bbbbbbb"))
         self.assertFalse(needs_rebuild(PullSkipped("dirty", A), A, ""))
         self.assertFalse(needs_rebuild(PullFailed("fetch_failed", A), A, ""))
+
+    def test_a_figure_build_command_runs_only_after_a_fast_forward(self):
+        """A figure document's build command runs after Pulled alone: an up-to-date pull never runs it again (a command
+        that failed for this commit is not retried every round), and a refusal never runs it."""
+        self.assertTrue(needs_figure_build(Pulled(A, B)))
+        self.assertFalse(needs_figure_build(UpToDate(B)))
+        self.assertFalse(needs_figure_build(PullSkipped("dirty", A)))
+        self.assertFalse(needs_figure_build(PullFailed("fetch_failed", A)))
 
     def test_settled_waits_for_every_document(self):
         """A running build or a document behind without a failure keeps "updating" (None)."""
