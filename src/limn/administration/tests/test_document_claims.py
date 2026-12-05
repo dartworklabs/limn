@@ -1,0 +1,461 @@
+"""Document claims (docs/adr/0058-document-claims.md): the repository's `.limn/claims.json` names the instance that
+serves each document, and a start that would serve a document another instance claims is refused.
+
+The rules (document_claims_rules) are pure and checked on values; the parser (document_claims_parse) on bytes; the
+service (document_claims_service) on real folders - a repository is a folder holding `.git`, as the service looks for
+it, so no git process runs here.
+
+Run: uv run pytest -q src/limn/administration/tests/test_document_claims.py
+"""
+
+import json
+from argparse import Namespace
+from pathlib import Path
+
+import pytest
+
+from limn.administration.document_claims_parse import (
+    CLAIMS_MAX_BYTES,
+    ClaimsMalformed,
+    document_path,
+    origin_text,
+    parse_claims,
+    parse_origin,
+)
+from limn.administration.document_claims_rules import (
+    ClaimedElsewhere,
+    ClaimedHere,
+    ClaimedOnThisMachine,
+    DocumentClaims,
+    DocumentKey,
+    DocumentPath,
+    Host,
+    InstanceClaim,
+    InstanceName,
+    Origin,
+    OwnAddresses,
+    Port,
+    ServedDocument,
+    Sibling,
+    Unclaimed,
+    blocking,
+    claimable,
+    judge,
+    judge_all,
+    served_here,
+)
+from limn.administration.document_claims_service import (
+    ClaimsAtStart,
+    ClaimsRead,
+    ClaimsUnusable,
+    NoClaimsFile,
+    NoRepository,
+    command,
+    read_claims,
+    repository_root,
+    startup_claims,
+)
+
+HERE_URL = "https://box.example.ts.net:18011/"
+OTHER_URL = "https://host.example.ts.net:18011/"
+SIBLING_URL = "https://box.example.ts.net:18012/"
+
+
+def origin(url: str) -> Origin:
+    """The origin of a URL the tests know is valid."""
+    got = parse_origin(url)
+    assert isinstance(got, Origin), got
+    return got
+
+
+def claims_bytes(*instances: dict[str, object], fmt: str = "limn-claims/1") -> bytes:
+    """A claims file holding the given instance entries."""
+    return json.dumps({"format": fmt, "instances": list(instances)}).encode()
+
+
+# ---------------------------------------------------------------- origins and paths
+
+
+class TestOrigin:
+    """A claim URL is compared as an origin: scheme, lower-case host, port with the scheme's default."""
+
+    def test_path_slash_case_and_default_port_do_not_count(self):
+        assert origin("HTTPS://Host.Example.TS.NET:443/some/path") == origin("https://host.example.ts.net")
+        assert origin("http://host.example.ts.net/") == Origin("http", Host("host.example.ts.net"), Port(80))
+        assert origin("https://host.example.ts.net.:18011") == origin(OTHER_URL)
+        assert origin("https://[::1]:8443/") == Origin("https", Host("::1"), Port(8443))
+
+    def test_origin_text_is_a_url_a_person_can_paste(self):
+        assert origin_text(origin("https://Host.example.ts.net:443/x")) == "https://host.example.ts.net/"
+        assert origin_text(origin(OTHER_URL)) == OTHER_URL
+        assert origin_text(origin("https://[::1]:8443")) == "https://[::1]:8443/"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://<device>.<tailnet>.ts.net:18011/",  # the placeholder limn url prints without tailscale
+            "ftp://host.example.ts.net/",
+            "https://alice@host.example.ts.net/",
+            "https://host.example.ts.net/?q=1",
+            "https://host.example.ts.net/#top",
+            "https://host.example.ts.net:0/",
+            "https://host.example.ts.net:99999/",
+            "https://-bad.example/",
+            "https://host .example/",
+            "host.example.ts.net:18011",
+            "",
+            None,
+            18011,
+        ],
+    )
+    def test_refused_urls(self, url):
+        assert isinstance(parse_origin(url), ClaimsMalformed)
+
+
+class TestDocumentPath:
+    """A claimed document is named relative to the repository root, in canonical POSIX form."""
+
+    def test_canonical_relative_paths_pass(self):
+        assert document_path("paper/main.tex") == "paper/main.tex"
+        assert document_path("figures/figures.limnmap.json") == "figures/figures.limnmap.json"
+
+    @pytest.mark.parametrize(
+        "path",
+        ["/abs/main.tex", "./main.tex", "paper/../main.tex", "paper//main.tex", "paper/", "a\\b.tex", "a\x00b", ""],
+    )
+    def test_refused_paths(self, path):
+        assert isinstance(document_path(path), ClaimsMalformed)
+
+
+# ---------------------------------------------------------------- the file
+
+
+class TestParseClaims:
+    """parse_claims recognizes a limn-claims/1 file completely or says why it cannot be used."""
+
+    def test_a_file_parses_with_unknown_names_ignored(self):
+        raw = json.dumps(
+            {
+                "format": "limn-claims/1",
+                "note": "kept for people",
+                "instances": [
+                    {"url": OTHER_URL, "label": "Paper", "documents": ["paper/main.tex"], "since": "2026"},
+                    {"url": HERE_URL, "documents": []},
+                ],
+            }
+        ).encode()
+        got = parse_claims(raw)
+        assert got == DocumentClaims(
+            (
+                InstanceClaim(origin(OTHER_URL), "Paper", frozenset({DocumentPath("paper/main.tex")})),
+                InstanceClaim(origin(HERE_URL), None, frozenset()),
+            )
+        )
+
+    @pytest.mark.parametrize(
+        ("raw", "why"),
+        [
+            (b"\xef\xbb\xbf" + claims_bytes(), "byte order mark"),
+            (b"\xff", "UTF-8"),
+            (b"{", "JSON"),
+            (b'{"format": "limn-claims/1", "format": "limn-claims/1", "instances": []}', "repeats"),
+            (b'{"format": "limn-claims/1", "instances": [NaN]}', "NaN"),
+            (claims_bytes(fmt="limn-claims/2"), "format"),
+            (b'{"format": "limn-claims/1"}', "instances"),
+            (b'{"format": "limn-claims/1", "instances": {}}', "instances"),
+            (claims_bytes("x"), "object"),
+            (claims_bytes({"url": OTHER_URL}), "documents"),
+            (claims_bytes({"url": OTHER_URL, "documents": [1]}), "document"),
+            (claims_bytes({"url": OTHER_URL, "label": "", "documents": []}), "label"),
+            (claims_bytes({"url": OTHER_URL, "label": "a\nb", "documents": []}), "label"),
+            (claims_bytes({"url": OTHER_URL, "label": "x" * 81, "documents": []}), "label"),
+            (claims_bytes({"url": "https://<device>.<tailnet>.ts.net:18011/", "documents": []}), "host"),
+            (
+                claims_bytes({"url": OTHER_URL, "documents": []}, {"url": OTHER_URL + "x", "documents": []}),
+                "two entries",
+            ),
+            (
+                claims_bytes({"url": OTHER_URL, "documents": ["a.tex"]}, {"url": HERE_URL, "documents": ["a.tex"]}),
+                "claimed by",
+            ),
+            (b" " * (CLAIMS_MAX_BYTES + 1), "larger"),
+        ],
+    )
+    def test_unusable_files_say_why(self, raw, why):
+        got = parse_claims(raw)
+        assert isinstance(got, ClaimsMalformed), got
+        assert why in got.reason
+
+
+# ---------------------------------------------------------------- the rules
+
+
+CLAIMS = DocumentClaims(
+    (
+        InstanceClaim(origin(HERE_URL), "Here", frozenset({DocumentPath("paper/main.tex")})),
+        InstanceClaim(origin(OTHER_URL), "Elsewhere", frozenset({DocumentPath("paper/review.tex")})),
+        InstanceClaim(origin(SIBLING_URL), None, frozenset({DocumentPath("paper/cover.tex")})),
+    )
+)
+OWN = OwnAddresses(frozenset({origin(HERE_URL)}), frozenset({Host("box.example.ts.net")}), ())
+
+
+def served(key: str, path: str | None) -> ServedDocument:
+    """A served document."""
+    return ServedDocument(DocumentKey(key), DocumentPath(path) if path else None)
+
+
+class TestJudge:
+    """One verdict per document; a start is refused when any document is claimed by another instance."""
+
+    def test_the_four_verdicts(self):
+        assert judge(CLAIMS, served("main", "paper/main.tex"), OWN) == ClaimedHere(CLAIMS.instances[0])
+        assert judge(CLAIMS, served("rr", "paper/review.tex"), OWN) == ClaimedElsewhere(CLAIMS.instances[1])
+        assert judge(CLAIMS, served("cl", "paper/cover.tex"), OWN) == ClaimedOnThisMachine(CLAIMS.instances[2], None)
+        assert judge(CLAIMS, served("hl", "paper/highlights.tex"), OWN) == Unclaimed()
+        assert judge(CLAIMS, served("ext", None), OWN) == Unclaimed()
+
+    def test_a_sibling_names_the_instance_on_this_machine(self):
+        own = OwnAddresses(OWN.origins, frozenset(), (Sibling(InstanceName("paper"), origin(SIBLING_URL)),))
+        assert judge(CLAIMS, served("cl", "paper/cover.tex"), own) == ClaimedOnThisMachine(
+            CLAIMS.instances[2], InstanceName("paper")
+        )
+
+    def test_a_start_with_no_address_is_never_the_claimed_instance(self):
+        """A hand-started server with neither --instance-url nor --public-host cannot serve a claimed document."""
+        nobody = OwnAddresses(frozenset(), frozenset(), ())
+        assert judge(CLAIMS, served("main", "paper/main.tex"), nobody) == ClaimedElsewhere(CLAIMS.instances[0])
+
+    def test_blocking_claimable_and_served_here(self):
+        judged = judge_all(
+            CLAIMS,
+            [
+                served("main", "paper/main.tex"),
+                served("rr", "paper/review.tex"),
+                served("cl", "paper/cover.tex"),
+                served("hl", "paper/highlights.tex"),
+                served("ext", None),
+            ],
+            OWN,
+        )
+        assert [j.document.key for j in blocking(judged)] == ["rr", "cl"]
+        assert claimable(judged) == ("paper/highlights.tex",)
+        assert [j.document.key for j in served_here(judged)] == ["main"]
+
+
+# ---------------------------------------------------------------- reading the repository
+
+
+def repo(tmp_path: Path, claims: bytes | None = None, git_file: bool = False) -> Path:
+    """A repository folder (a `.git` folder, or a `.git` file as in a worktree) with an optional claims file and a
+    manuscript folder `paper` holding main.tex and review.tex."""
+    root = tmp_path.resolve() / "repo"
+    (root / "paper").mkdir(parents=True)
+    if git_file:
+        (root / ".git").write_text("gitdir: /elsewhere\n")
+    else:
+        (root / ".git").mkdir()
+    for name in ("main.tex", "review.tex"):
+        (root / "paper" / name).write_text("\\documentclass{article}\n")
+    if claims is not None:
+        (root / ".limn").mkdir()
+        (root / ".limn" / "claims.json").write_bytes(claims)
+    return root
+
+
+class TestReadClaims:
+    """The repository root is the nearest folder holding `.git`; its `.limn/claims.json` is read without following
+    links."""
+
+    def test_root_is_found_from_a_subfolder_for_a_folder_or_a_file(self, tmp_path):
+        root = repo(tmp_path)
+        assert repository_root(root / "paper") == root
+        worktree = repo(tmp_path / "wt", git_file=True)
+        assert repository_root(worktree / "paper") == worktree
+
+    def test_no_repository_and_no_file_are_no_claims(self, tmp_path):
+        bare = tmp_path.resolve() / "plain"
+        bare.mkdir()
+        if repository_root(bare) is None:  # a temp folder under a repository would find that one
+            assert read_claims(bare) == NoRepository()
+        root = repo(tmp_path)
+        assert read_claims(root / "paper") == NoClaimsFile(root)
+
+    def test_a_linked_claims_file_or_folder_is_unusable(self, tmp_path):
+        root = repo(tmp_path)
+        outside = tmp_path.resolve() / "outside"
+        outside.mkdir()
+        (outside / "claims.json").write_bytes(claims_bytes())
+        (root / ".limn").symlink_to(outside)
+        got = read_claims(root / "paper")
+        assert isinstance(got, ClaimsUnusable) and "cannot be read" in got.reason
+
+    def test_a_malformed_or_large_file_is_unusable(self, tmp_path):
+        assert isinstance(read_claims(repo(tmp_path / "a", b"{") / "paper"), ClaimsUnusable)
+        large = read_claims(repo(tmp_path / "b", b" " * (CLAIMS_MAX_BYTES + 1)) / "paper")
+        assert isinstance(large, ClaimsUnusable) and "larger" in large.reason
+
+    def test_a_file_is_read(self, tmp_path):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        got = read_claims(root / "paper")
+        assert isinstance(got, ClaimsRead) and got.root == root
+
+
+# ---------------------------------------------------------------- a server start
+
+
+def docs(root: Path, *names: str) -> list[tuple[str, Path]]:
+    """(key, file) documents of the manuscript folder `paper`, keyed by file stem."""
+    return [(Path(n).stem, root / "paper" / n) for n in names]
+
+
+def start(manuscript, documents, url, hosts, ignore):
+    """startup_claims for a command line with --instance-url url (None: absent) and --ignore-claims ignore."""
+    return startup_claims(manuscript, documents, Namespace(instance_url=url, ignore_claims=ignore), hosts)
+
+
+class TestStartupClaims:
+    """What a server start makes of the claims: refuse, warn, or go on."""
+
+    def test_no_claims_file_says_nothing(self, tmp_path):
+        root = repo(tmp_path)
+        assert start(root / "paper", docs(root, "main.tex"), None, (), False) == ClaimsAtStart(None, (), ())
+
+    def test_a_document_claimed_elsewhere_refuses_with_the_url_label_and_the_way_forward(self, tmp_path):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "label": "Paper", "documents": ["paper/main.tex"]}))
+        got = start(root / "paper", docs(root, "main.tex"), HERE_URL, (), False)
+        assert got.refusal is not None
+        assert "paper/main.tex (main): claimed by %s (Paper)" % OTHER_URL in got.refusal
+        assert str(root / ".limn" / "claims.json") in got.refusal
+        assert "limn doc add" in got.refusal and "ask its owner" in got.refusal and "pull request" in got.refusal
+        assert "--ignore-claims" in got.refusal
+
+    def test_the_claimed_instance_starts_by_its_url_or_public_host(self, tmp_path):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        by_url = start(root / "paper", docs(root, "main.tex"), OTHER_URL + "viewer/", (), False)
+        assert by_url.refusal is None and by_url.warnings == ()
+        assert by_url.notes == (
+            "claims      1 of 1 documents claimed by this instance (%s)" % (root / ".limn/claims.json"),
+        )
+        by_host = start(root / "paper", docs(root, "main.tex"), None, (("host.example.ts.net", 18011),), False)
+        assert by_host.refusal is None
+        wrong_port = start(root / "paper", docs(root, "main.tex"), None, (("host.example.ts.net", None),), False)
+        assert wrong_port.refusal is not None
+
+    def test_a_hand_started_server_without_an_address_is_refused(self, tmp_path):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        assert start(root / "paper", docs(root, "main.tex"), None, (), False).refusal is not None
+
+    def test_another_instance_on_this_machine_is_named_as_such(self, tmp_path):
+        root = repo(tmp_path, claims_bytes({"url": SIBLING_URL, "documents": ["paper/main.tex"]}))
+        got = start(root / "paper", docs(root, "main.tex"), HERE_URL, (), False)
+        assert got.refusal is not None and "on this machine" in got.refusal and "--ts-port 18012" in got.refusal
+
+    def test_ignore_claims_warns_and_goes_on(self, tmp_path):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        got = start(root / "paper", docs(root, "main.tex", "review.tex"), HERE_URL, (), True)
+        assert got.refusal is None
+        assert len(got.warnings) == 1 and got.warnings[0].startswith("limn: WARNING: --ignore-claims")
+        assert "paper/main.tex (main)" in got.warnings[0] and "review" not in got.warnings[0]
+
+    def test_one_claimed_document_refuses_the_whole_start(self, tmp_path):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/review.tex"]}))
+        got = start(root / "paper", docs(root, "main.tex", "review.tex"), HERE_URL, (), False)
+        assert got.refusal is not None and "paper/review.tex (review)" in got.refusal
+
+    def test_an_unusable_file_warns_and_goes_on(self, tmp_path):
+        """The server may be the claimed instance: one bad commit must not take it down."""
+        root = repo(tmp_path, b'{"format": "limn-claims/1", "instances": [}')
+        got = start(root / "paper", docs(root, "main.tex"), HERE_URL, (), False)
+        assert got.refusal is None and got.notes == ()
+        assert len(got.warnings) == 1 and "cannot be used" in got.warnings[0] and "WARNING" in got.warnings[0]
+
+    def test_a_bad_instance_url_is_refused_even_without_claims(self, tmp_path):
+        root = repo(tmp_path)
+        got = start(root / "paper", docs(root, "main.tex"), "https://<device>.ts.net/", (), False)
+        assert got.refusal is not None and "--instance-url" in got.refusal
+
+    def test_a_document_linked_from_outside_the_repository_cannot_be_claimed(self, tmp_path):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/linked.tex"]}))
+        outside = tmp_path.resolve() / "elsewhere.tex"
+        outside.write_text("x")
+        (root / "paper" / "linked.tex").symlink_to(outside)
+        got = start(root / "paper", docs(root, "linked.tex"), HERE_URL, (), False)
+        assert got.refusal is None
+
+
+# ---------------------------------------------------------------- the instance manager's calls
+
+
+class TestCommand:
+    """`command` is what instances.sh calls: check's exit status, status and snippet lines."""
+
+    def args(self, root: Path, what: str, *extra: str) -> list[str]:
+        return [what, "--manuscript", str(root / "paper"), "--doc", "main=%s" % (root / "paper/main.tex"), *extra]
+
+    def test_check_refuses_and_ignore_claims_goes_on(self, tmp_path, capsys):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "documents": ["paper/main.tex"]}))
+        assert command(self.args(root, "check", "--url", HERE_URL, "--action", "add 'paper'")) == 1
+        assert "limn: refusing to add 'paper'" in capsys.readouterr().err
+        assert command(self.args(root, "check", "--url", HERE_URL, "--ignore-claims")) == 0
+        assert "WARNING: --ignore-claims" in capsys.readouterr().err
+
+    def test_check_refuses_an_unusable_file_unless_ignored(self, tmp_path, capsys):
+        root = repo(tmp_path, b"[]")
+        assert command(self.args(root, "check", "--url", HERE_URL)) == 1
+        assert "cannot be used" in capsys.readouterr().err
+        assert command(self.args(root, "check", "--url", HERE_URL, "--ignore-claims")) == 0
+
+    def test_check_names_a_sibling(self, tmp_path, capsys):
+        root = repo(tmp_path, claims_bytes({"url": SIBLING_URL, "documents": ["paper/main.tex"]}))
+        assert command(self.args(root, "check", "--url", HERE_URL, "--sibling", "other=" + SIBLING_URL)) == 1
+        assert "Use instance 'other' instead (limn start other)" in capsys.readouterr().err
+
+    def test_status_lines(self, tmp_path, capsys):
+        root = repo(tmp_path, claims_bytes({"url": OTHER_URL, "label": "P", "documents": ["paper/main.tex"]}))
+        command(self.args(root, "status", "--url", HERE_URL, "--doc", "rr=%s" % (root / "paper/review.tex")))
+        out = capsys.readouterr().out
+        assert "claimed by %s (P)" % OTHER_URL in out and "rr         unclaimed" in out
+
+    def test_entry_is_the_whole_file_without_one(self, tmp_path, capsys):
+        root = repo(tmp_path)
+        command(self.args(root, "entry", "--url", HERE_URL, "--label", "Paper", "--name", "paper"))
+        out = capsys.readouterr().out.splitlines()
+        assert out[0].startswith("--- Claim: commit this as %s" % (root / ".limn/claims.json"))
+        assert json.loads("\n".join(out[1:-1])) == {
+            "format": "limn-claims/1",
+            "instances": [{"url": HERE_URL, "label": "Paper", "documents": ["paper/main.tex"]}],
+        }
+
+    def test_entry_says_when_every_document_is_claimed_already(self, tmp_path, capsys):
+        root = repo(tmp_path, claims_bytes({"url": HERE_URL, "documents": ["paper/main.tex"]}))
+        command(self.args(root, "entry", "--url", HERE_URL, "--name", "paper"))
+        assert "already claims every document" in capsys.readouterr().out
+
+    def test_entry_without_a_url_or_a_repository(self, tmp_path, capsys):
+        root = repo(tmp_path)
+        command(self.args(root, "entry", "--name", "paper"))
+        assert "tailnet URL is unknown" in capsys.readouterr().out
+
+    def test_hint_only_while_the_claim_is_missing(self, tmp_path, capsys):
+        root = repo(tmp_path)
+        command(self.args(root, "hint", "--url", HERE_URL))
+        assert capsys.readouterr().out.startswith("claim   commit")
+        claimed = repo(tmp_path / "b", claims_bytes({"url": HERE_URL, "documents": ["paper/main.tex"]}))
+        command(self.args(claimed, "hint", "--url", HERE_URL))
+        assert capsys.readouterr().out == ""
+
+    def test_usage_errors(self, capsys):
+        assert command([]) == 2
+        assert command(["check"]) == 2
+        assert command(["check", "--manuscript", "x", "--url", "ftp://x"]) == 2
+        capsys.readouterr()
+
+
+def test_claims_flags_read_a_parsed_command_line():
+    """--instance-url and --ignore-claims of a parsed command line; a hand-made one without them has neither."""
+    from limn.administration.document_claims_parse import ClaimsFlags, claims_flags
+
+    assert claims_flags(Namespace(instance_url=HERE_URL, ignore_claims=True)) == ClaimsFlags(HERE_URL, True)
+    assert claims_flags(Namespace(instance_url="", ignore_claims=False)) == ClaimsFlags(None, False)
+    assert claims_flags(Namespace()) == ClaimsFlags(None, False)
