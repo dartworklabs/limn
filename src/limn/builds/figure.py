@@ -44,7 +44,7 @@ from limn.platform.git import git_env
 
 SIG_FILE = "pdf_sig.txt"  # the watch's signature file, shared with view-only PDFs (engine.render_pdf_doc)
 # The second line of a figure document's SIG_FILE when the settled signature is a rejection (reject_pair_on_disk): the
-# files a failed or cut-short build command left. Any later settle replaces the file and drops it.
+# files a failed, cut-short or superseded build command left. Any later settle replaces the file and drops it.
 REJECTED_MARK = "rejected"
 STAGE_DIR = "figure-import"  # private staging folder in the document's state folder; never a page directory name
 NO_FILE = "-"  # the PDF half of a signature when there is no PDF to look at
@@ -318,8 +318,8 @@ def settled_signature(D: BuildDoc) -> str | None:
 
 
 def settled_rejected(D: BuildDoc) -> bool:
-    """Whether the signature settled for D is a rejection (reject_pair_on_disk): the files a failed or cut-short build
-    command left, which are not imported even at startup without page images (import_due)."""
+    """Whether the signature settled for D is a rejection (reject_pair_on_disk): the files a failed, cut-short or
+    superseded build command left, which are not imported even at startup without page images (import_due)."""
     record = settled_record(D)
     return record is not None and record.partition("\n")[2].strip() == REJECTED_MARK
 
@@ -335,11 +335,11 @@ def settle(D: BuildDoc, signature: str, rejected: bool = False) -> None:
 
 def reject_pair_on_disk(D: BuildDoc, looks: MapLooks) -> None:
     """Settle the signature of the files of figure document D as they are now (watch_signature) as a rejection, after
-    its build command ran and failed or ran out of time, or was cut short by the server stopping
-    (docs/adr/0059-figure-document-builds.md D6): whatever that run left - a map and a PDF that agree, say, written
-    before a later step failed - is never imported by the watch or at startup, not even into a document with no page
-    images; they look again only once either file changes (a later run, an export by hand). Nothing is settled when
-    there is no map."""
+    its build command ran and failed or ran out of time, was cut short by the server stopping, or was overtaken by a
+    pull (docs/adr/0059-figure-document-builds.md D6): whatever that run left - a map and a PDF that agree, say,
+    written before a later step failed - is never imported by the watch or at startup, not even into a document with
+    no page images; they look again only once either file changes (a later run, an export by hand). Nothing is settled
+    when there is no map."""
     signature = watch_signature(D, looks)
     if signature is not None:
         settle(D, signature, rejected=True)
@@ -510,6 +510,18 @@ def source_record(D: BuildDoc, state: Path, figure_map: FigureMap) -> str | None
     return built_source.encode(built_source.collect(root, (), map_scripts(D, state, figure_map)))
 
 
+def superseded_run(D: BuildDoc, head: str) -> str | None:
+    """None while D's manuscript still has head checked out, the commit a build command's run started from; otherwise
+    the detail of a run a pull overtook (a LaTeX rebuild's pull does not wait for a figure's build lock): its output
+    came from head's inputs while the scripts a pin reads lines from are another commit's, so it is not published and
+    the command stays due for the commit checked out now (docs/adr/0059-figure-document-builds.md D4)."""
+    now = engine.checked_out_head(D)
+    if now == head:
+        return None
+    detail = "superseded: the checkout moved from %s to %s during the run; the command runs again for %s"
+    return detail % (head, now, now)
+
+
 def render_figure_doc(
     D: BuildDoc, cfg: BuildConfig, ready: FigureImport, head: str | None = None
 ) -> BuildOk | BuildFailed:
@@ -520,13 +532,16 @@ def render_figure_doc(
     scripts the map names, source_record); then pages.cur moves to it (engine.commit_pages). The signature is settled
     after the commit, or after a failed render, so a pair that cannot be rendered is retried only when a file changes.
     src_hash is figure_src_hash of the pair. head is the commit head.txt names (a build command's start, _import_built);
-    None reads the commit checked out now. A staging failure is BuildFailed pdf_copy; the staging folder never
-    survives."""
+    None reads the commit checked out now. With head given, the checkout is looked at again once the source record is
+    read: when it is no longer head (superseded_run), nothing is rendered, the pair is settled as a rejection and the
+    answer is BuildFailed figure_build, so a pin's lines never come from another commit than the pages. A staging
+    failure is BuildFailed pdf_copy; the staging folder never survives."""
     t0 = time.time()
     src_hash = figure_src_hash(ready.pdf_raw, ready.map_raw)
     stage = D.dir / STAGE_DIR
     shutil.rmtree(stage, ignore_errors=True)
-    newdir: Path | PagesNotRendered
+    newdir: Path | PagesNotRendered | None = None
+    moved: str | None = None
     try:
         stage.mkdir(parents=True)
         (stage / D.pdf_name).write_bytes(ready.pdf_raw)
@@ -536,11 +551,16 @@ def render_figure_doc(
         if record is not None:
             (stage / built_source.SOURCE_NAME).write_text(record, encoding="utf-8")
             companions.append(stage / built_source.SOURCE_NAME)
-        newdir = engine.render_pages(D, stage / D.pdf_name, companions, cfg.dpi)
+        moved = None if head is None else superseded_run(D, head)
+        if moved is None:
+            newdir = engine.render_pages(D, stage / D.pdf_name, companions, cfg.dpi)
     except OSError as e:
         newdir = PagesNotRendered("pdf_copy", str(e))
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+    if newdir is None:
+        settle(D, ready.signature, rejected=True)
+        return BuildFailed("figure_build", moved or "", None, [], round(time.time() - t0, 1), None, None, src_hash)
     if isinstance(newdir, PagesNotRendered):
         settle(D, ready.signature)
         return BuildFailed(newdir.kind, newdir.detail, None, [], round(time.time() - t0, 1), None, None, src_hash)
@@ -586,8 +606,8 @@ def _import_built(
     pair it left is the one on screen (_kept_build) and the rebuild is not forced, an unchanged rebuild - the signature
     is settled and head.txt names head, nothing is rendered and nothing counted; otherwise the import of the pair
     (render_figure_doc), whose log becomes the command's tail and whose time the command's and the import's together.
-    head, not the commit checked out now: a LaTeX rebuild's pull may have moved HEAD while the command read its inputs,
-    and the pages stand for what it read; the command then stays due for the new commit (command_due)."""
+    command_build has checked that the checkout is still head, and render_figure_doc checks again once it has read the
+    scripts' lines: a run a LaTeX rebuild's pull overtook is never published (superseded_run)."""
     src_hash = figure_src_hash(ready.pdf_raw, ready.map_raw)
     kept = None if force else _kept_build(D, cfg.dpi, src_hash)
     if kept is not None:
@@ -626,19 +646,21 @@ def command_build(
 
     The commit checked out when the run starts, with the command path, is recorded once the run is over
     (finish_command_run) - it exited, ran out of time, or could not start, whatever came of it - so the command is not
-    due again until HEAD or the command moves (command_due); pages it imports are published as that commit
-    (_import_built). While the command runs a mark says so (start_command_run): a run cut short by the server stopping
-    leaves it behind, and startup then rejects what that run left and runs the command again (reject_interrupted_run).
+    due again until HEAD or the command moves (command_due). A run a pull overtook - the checkout is another commit
+    once the command exits, or once the import has read the scripts' lines (render_figure_doc) - publishes nothing:
+    BuildFailed figure_build (superseded_run), what it left rejected, and the command due for the new commit. While the
+    command runs a mark says so (start_command_run): a run cut short by the server stopping leaves it behind, and
+    startup then rejects what that run left and runs the command again (reject_interrupted_run).
 
-    Outcomes: BuildFailed figure_build when the command is not a runnable file of the tree, could not start, or exited
-    non-zero (the detail says which); BuildFailed timeout when it ran out of time; BuildFailed figure_unready when it
-    succeeded but the map and the PDF do not agree (read_figure_import; nothing is settled, so the watch still looks at
-    them) - each with the command's last lines (output_tail) and the page images on screen left as they are. A command
-    that ran and exited non-zero or ran out of time also has the files it left rejected (reject_pair_on_disk), so the
-    watch never imports them. Otherwise _import_built: BuildUnchanged when the pair is the one on screen, else the
-    import's BuildOk (its log the command's last lines) or BuildFailed. The build state's phase is COMMAND_PHASE while
-    the command runs. Limn compares nothing before it runs the command: a command with nothing to do is expected to
-    finish at once."""
+    Outcomes: BuildFailed figure_build when the command is not a runnable file of the tree, could not start, exited
+    non-zero, or was overtaken (the detail says which); BuildFailed timeout when it ran out of time; BuildFailed
+    figure_unready when it succeeded but the map and the PDF do not agree (read_figure_import; nothing is settled, so
+    the watch still looks at them) - each with the command's last lines (output_tail) and the page images on screen
+    left as they are. A command that ran and exited non-zero, ran out of time or was overtaken also has the files it
+    left rejected (reject_pair_on_disk), so the watch never imports them. Otherwise _import_built: BuildUnchanged when
+    the pair is the one on screen, else the import's BuildOk (its log the command's last lines) or BuildFailed. The
+    build state's phase is COMMAND_PHASE while the command runs. Limn compares nothing before it runs the command: a
+    command with nothing to do is expected to finish at once."""
     t0 = time.time()
 
     def failed(kind: OutputFailureKind, detail: str, output: str | None) -> BuildFailed:
@@ -658,7 +680,8 @@ def command_build(
         finish_command_run(D, head, command)
         return failed("figure_build", "could not start %s: %s" % (command, e), None)
     tail = output_tail(out)
-    if timed_out or (rc is not None and rc != 0):
+    moved = None if timed_out or rc != 0 else superseded_run(D, head)
+    if timed_out or (rc is not None and rc != 0) or moved is not None:
         reject_pair_on_disk(D, looks or MapLooks())
     finish_command_run(D, head, command)
     if timed_out:
@@ -667,6 +690,8 @@ def command_build(
         return failed("figure_build", "could not start %s" % command, tail)
     if rc != 0:
         return failed("figure_build", "exit %d" % rc, tail)
+    if moved is not None:
+        return failed("figure_build", moved, tail)
     match read_figure_import(D, looks):
         case ImportDeferred(reason=reason, detail=detail):
             return failed("figure_unready", "%s: %s" % (reason, detail), tail)

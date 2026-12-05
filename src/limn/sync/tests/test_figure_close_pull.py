@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn.builds import figure
-from limn.builds.artifacts import BuildAborted, BuildOk, cur_pages, state_snapshot
+from limn.builds.artifacts import BuildAborted, BuildOk, BuildStarted, cur_pages, state_snapshot
 from limn.runtime.documents import Doc, RunPaths
 from limn.security.access import LOCAL_ACTOR
 from limn.sync.run import PullShare, SyncWatch, settle_command
@@ -565,6 +565,49 @@ class CommandCloseThroughTheServer(AccessBase):
         self.assertEqual((out["state"], out["head_before"] == out["head_after"]), ("updating", True))
         self.builds_done([self.fig])
         self.assert_ran_for_the_merged_commit()
+
+    def test_a_figure_run_a_latex_pull_overtakes_is_not_published_and_runs_again(self):
+        """The checkout is at the merged commit and the figure command runs for it; it has read its inputs when a LaTeX
+        rebuild's pull fast-forwards to a newer commit. That run's render is not published - a pin would read the newer
+        commit's script lines against it: the build fails as superseded, the screen keeps v1 and the watch does not take
+        the pair either. The command is due for the newer commit, and the next round runs it and imports its render."""
+        marks = tempfile.TemporaryDirectory()  # its own, so the run's wait outlives tearDown's removal of self.tmp
+        self.addCleanup(marks.cleanup)
+        root = Path(marks.name)
+        self.stage(self.repo.upstream, minimal_pdf("fig v3"))
+        self.repo.git(self.repo.upstream, "commit", "--quiet", "-am", "Recolour the legend")
+        self.repo.git(self.repo.upstream, "push", "--quiet")
+        newer = self.repo.git(self.repo.upstream, "rev-parse", "HEAD")
+        self.repo.git(self.src, "fetch", "--quiet")
+        self.repo.git(self.src, "merge", "--quiet", "--ff-only", self.merged)
+        script = self.src / "figs" / "render_then_wait.sh"  # untracked: the tree stays clean for the pulls
+        script.write_text(
+            "#!/bin/sh\ncp src/next.pdf figures.pdf && cp src/next.limnmap.json figures.limnmap.json\n"
+            "touch %s\nwhile [ ! -e %s ]; do sleep 0.02; done\n" % (root / "copied", root / "go"),
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        self.fig.build_command = Path("figs/render_then_wait.sh")
+        go = root / "go"
+        self.addCleanup(self.builds_done, [self.fig])
+        self.addCleanup(go.touch)
+        self.assertIsInstance(ps.APP.build_requests.build_async(self.fig), BuildStarted)
+        deadline = time.monotonic() + 10
+        while not (root / "copied").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+        self.assertEqual(self.repo.head(), newer)
+        go.touch()
+        self.builds_done([self.fig])
+        self.assertEqual(state_snapshot(self.fig)["state"], "fail")
+        self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v1"))
+        self.assertNotIn((self.fig.dir / "head.txt").read_text(encoding="utf-8"), (self.merged[:7], newer[:7]))
+        self.assertTrue(ps.APP.build_requests.command_due(self.fig))
+        self.assertFalse(ps.APP.build_requests.refresh_watched(self.fig))
+        self.assertEqual(ps.APP.sync_service.once()["state"], "updating")
+        self.builds_done([self.fig])
+        self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v3"))
+        self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), newer[:7])
 
     def builds_done(self, docs):
         """Wait until no build of docs is running (each build lock comes free within 30 s)."""

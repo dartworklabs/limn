@@ -444,23 +444,63 @@ class WhenItRuns(CommandTree):
         self.assertEqual(self.runs(), "other\nother\n")
         self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
 
-    def test_pages_a_run_imports_stand_for_the_commit_it_started_from(self):
-        """A LaTeX rebuild's pull moves HEAD while the command runs (here the command moves the stand-in HEAD itself):
-        the pages the run imports - and the pages an unchanged rebuild keeps - are published as the commit the run
-        started from, the one recorded for it, and the command stays due for the commit checked out now."""
+    def test_a_run_a_pull_overtook_publishes_nothing_and_stays_due(self):
+        """A LaTeX rebuild's pull moves HEAD while the command runs (here the command moves the stand-in HEAD itself),
+        or while the import reads the scripts' lines: the run's output - the pair already on screen after a build that
+        succeeded, or a new render - is not published (BuildFailed figure_build, superseded), what it left is rejected,
+        the screen and head.txt stay, and the command is due for the commit checked out now. A run the checkout stays
+        still for is published as its commit."""
         head, after = self.root / "HEAD", self.root / "after"
         head.write_text("aaaaaaa", encoding="utf-8")
-        self.stage(MINI_PDF)
+        after.write_text("aaaaaaa", encoding="utf-8")
         self.command("cp %s %s\n%s" % (after, head, COPY_STAGED))
         with mock.patch.object(engine, "_published_head", side_effect=lambda D: head.read_text(encoding="utf-8")):
-            for moved_to, was, kind in (("bbbbbbb", "aaaaaaa", BuildOk), ("ccccccc", "bbbbbbb", BuildUnchanged)):
-                with self.subTest(was=was):
+            self.stage(MINI_PDF)
+            self.assertIsInstance(self.requests.build_all(self.doc), BuildOk)
+            for staged, moved_to in ((MINI_PDF, "bbbbbbb"), (OTHER_PDF, "ccccccc")):
+                with self.subTest(moved_to=moved_to):
+                    self.stage(staged)
                     after.write_text(moved_to, encoding="utf-8")
                     res = self.requests.build_all(self.doc)
-                    self.assertIsInstance(res, kind)
-                    assert isinstance(res, BuildOk | BuildUnchanged)
-                    self.assertEqual((res.head, build.read_head(self.doc), figure.command_head(self.doc)), (was,) * 3)
+                    self.assertIsInstance(res, BuildFailed)
+                    assert isinstance(res, BuildFailed)
+                    self.assertEqual(res.kind, "figure_build")
+                    self.assertTrue(res.detail.startswith("superseded: "), res.detail)
+                    self.assertEqual((self.on_screen(), build.read_head(self.doc)), (MINI_PDF, "aaaaaaa"))
                     self.assertTrue(self.requests.command_due(self.doc))
+                    self.assertFalse(self.requests.refresh_watched(self.doc))
+            self.stage(OTHER_PDF)
+            res = self.requests.build_all(self.doc)
+            self.assertIsInstance(res, BuildOk)
+            self.assertEqual((self.on_screen(), build.read_head(self.doc)), (OTHER_PDF, "ccccccc"))
+            self.assertFalse(self.requests.command_due(self.doc))
+
+    def test_a_pull_while_the_import_reads_the_scripts_lines_publishes_nothing(self):
+        """The checkout moves after the command exited, while the import reads the lines of the scripts the map names:
+        the pages are not rendered, so a pin's lines never come from another commit than the pages."""
+        head = self.root / "HEAD"
+        head.write_text("aaaaaaa", encoding="utf-8")
+        real = figure.source_record
+
+        def lines_then_pull(D, state, figure_map):
+            """The real read, then the pull lands."""
+            record = real(D, state, figure_map)
+            head.write_text("bbbbbbb", encoding="utf-8")
+            return record
+
+        self.first_build()
+        self.stage(OTHER_PDF)
+        with (
+            mock.patch.object(engine, "_published_head", side_effect=lambda D: head.read_text(encoding="utf-8")),
+            mock.patch.object(figure, "source_record", side_effect=lines_then_pull),
+        ):
+            res = self.requests.build_all(self.doc)
+            self.assertIsInstance(res, BuildFailed)
+            assert isinstance(res, BuildFailed)
+            self.assertTrue(res.detail.startswith("superseded: "), res.detail)
+            self.assertEqual(self.on_screen(), MINI_PDF)
+            self.assertTrue(self.requests.command_due(self.doc))
+            self.assertFalse(self.requests.refresh_watched(self.doc))
 
     def test_the_watch_imports_new_files_without_running_the_command(self):
         """A tick that finds a new agreeing pair imports it as for any figure document; the command does not run."""
