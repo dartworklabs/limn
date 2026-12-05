@@ -70,6 +70,14 @@ runs.
   pages and records the exit status and the command's last 40 lines in the build history. ADR-0059 partially
   supersedes ADR-0011 D3 (Limn imports the PDF and the map and runs no outside code). The repository can never name a command, but whoever can
   push to it can change the file the owner named: the trust is that of the LaTeX build (SECURITY.md).
+- **A fresh clone of a repository that commits no renders works at once (#558, ADR-0059 D8).** A figure document with
+  a build command no longer needs its map at startup: when nothing is there yet and its document folder exists, the
+  server starts, the startup build runs the command first and imports the pair once map and PDF agree. With
+  `--no-build` (the default `EXTRA_ARGS` of `limn add`) the command does not run and the document starts empty, like
+  after a failed build, until a rebuild request or a pull that moves `HEAD`; a `note` line under the document's startup
+  line says so. `limn doc add` takes the command in the same call - `--build <path>` after the figure document's
+  `--doc` - and only then accepts a missing map; `limn doc build` on a registered document never looks at the map, and
+  `--clear` is refused while the map is still missing. Every other check stays.
 
 ## 0.4.70 — 2026-11-25
 

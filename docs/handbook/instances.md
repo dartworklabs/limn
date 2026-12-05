@@ -36,7 +36,7 @@
 | `limn url [<이름>]` | 테일넷 주소 |
 | `limn snippet <이름>` | 그 논문 저장소의 AGENTS.md에 붙일 조각과, 저장소의 `.limn/claims.json`에 커밋할 이 인스턴스의 담당 항목을 출력한다(출력만) |
 | `limn doc list <이름>` | 문서 키·이름·경로 표. 빌드 명령이 있는 그림 문서는 경로 뒤에 `(build: <경로>)` 가 붙는다 |
-| `limn doc add <이름> --doc '<키>=<이름>:<경로>' [--doc …] [--restart] [--ignore-claims]` | 기존 인스턴스에 문서를 더한다. 더한 뒤의 문서 가운데 다른 인스턴스가 맡은 것이 있으면 설정을 쓰지 않고 멈춘다 |
+| `limn doc add <이름> --doc '<키>=<이름>:<경로>' [--build <경로>] [--doc …] [--restart] [--ignore-claims]` | 기존 인스턴스에 문서를 더한다. `--build` 는 바로 앞 `--doc` 그림 문서의 빌드 명령이고, 그 문서는 지도가 아직 없어도 된다. 더한 뒤의 문서 가운데 다른 인스턴스가 맡은 것이 있으면 설정을 쓰지 않고 멈춘다 |
 | `limn doc remove` (`rm`) `<이름> <키> [--restart]` | `DOCS`에서 문서 하나를 뺀다. 그 문서의 빌드 명령도 `DOC_BUILDS` 에서 함께 뺀다. 마지막 문서는 뺄 수 없다 |
 | `limn doc build <이름> <키> <경로> [--restart]` | 그림 문서 `<키>` 의 빌드 명령을 `DOC_BUILDS` 에 정한다(이미 있으면 바꾼다). 아래 '그림 문서의 빌드 명령 (`DOC_BUILDS=`)' 절 |
 | `limn doc build <이름> <키> --clear [--restart]` | 그 빌드 명령을 지운다 |
@@ -203,7 +203,7 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 
 목록은 더하기만 한다. 한 확장자의 종류는 한 번 정하면 바꾸지 않기 때문이다. 확장자가 없는 파일(`Makefile`, `LICENSE`), 따로 화면이 생길 수 있는 `.typ`·`.ipynb`, 흔히 비밀을 담는 `.env`·`.pem`·`.key` 는 받지 않는다. 그림 지도 접미사를 대소문자만 틀리게 쓴 이름(`Figures.LIMNMAP.JSON`)은 `.json` 이어도 거절한다. 그림을 뜻한 설정이 조용히 텍스트 문서가 되지 않게 하려는 것이다. `limn` 명령과 서버는 같은 목록을 따로 들고, [`test_text_suffixes.py`](../../tests/architecture/test_text_suffixes.py)가 두 목록이 같은지 본다([ADR-0029](../adr/0029-text-documents.md) D2).
 
-그림 문서는 지도 파일이 있어야 등록된다. 없으면 `limn add`·`limn doc add`와 서버 기동이 거절한다. 보기 전용 PDF가 없을 때와 같다. 지도가 가리키는 PDF는 등록 때 보지 않는다. 확장자는 소문자 `.limnmap.json` 그대로여야 한다. 지도 형식은 [api.md](api.md) §그림 요소 지도 (`limn-figure-map/1`), 가져오기는 [build-sync.md](build-sync.md) §그림 문서에 있다.
+그림 문서는 지도 파일이 있어야 등록된다. 없으면 `limn add`·`limn doc add`와 서버 기동이 거절한다. 보기 전용 PDF가 없을 때와 같다. 빌드 명령과 함께 더한 그림 문서만 예외다(아래 '그림 문서의 빌드 명령 (`DOC_BUILDS=`)' 절). 지도가 가리키는 PDF는 등록 때 보지 않는다. 확장자는 소문자 `.limnmap.json` 그대로여야 한다. 지도 형식은 [api.md](api.md) §그림 요소 지도 (`limn-figure-map/1`), 가져오기는 [build-sync.md](build-sync.md) §그림 문서에 있다.
 
 `limn`은 설정에 쓰기 전에 이 규칙을 먼저 검사한다. 서버도 기동 때 다시 검사하지만, 앞에서 걸러 두면 systemd 재시작 반복 대신 `limn add`나 `limn doc add` 시점에 분명한 오류가 난다.
 
@@ -220,10 +220,11 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 > **예시**
 >
 > ```bash
-> limn doc add paper2 --doc 'fig=그림:figures::out/figures.limnmap.json'
-> limn doc build paper2 fig figures/tools/render.sh --restart
+> # 렌더 결과를 커밋하지 않는 저장소의 새 클론: figures/out/ 이 아직 없다
+> limn doc add paper2 --doc 'fig=그림:figures::out/figures.limnmap.json' --build figures/tools/render.sh --restart
 > limn doc list paper2          # fig … (build: figures/tools/render.sh)
-> limn doc build paper2 fig --clear --restart
+> limn doc build paper2 fig figures/tools/render2.sh --restart   # 명령 바꾸기
+> limn doc build paper2 fig --clear --restart                    # 지도가 생긴 뒤에만
 > ```
 
 | 항목 | 규칙 |
@@ -232,9 +233,11 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 | 경로 | `MANUSCRIPT` 기준 상대 경로. 심볼릭 링크를 푼 대상이 `MANUSCRIPT` 안의 실행 가능한 일반 파일이어야 한다. 점으로 시작하는 이름 아래나 상태 폴더 안이면 거부한다. 서버가 기동할 때 거부하는 것과 같은 규칙이다 |
 | 검사 시점 | `limn doc build` 가 설정에 쓰기 전에, `limn run` 이 서버를 띄우기 전에 검사한다. 서버는 기동 때와 명령을 돌리기 직전에 다시 검사한다 |
 | 설정 쓰기 | `limn doc add`·`limn doc remove`·`limn doc build` 가 설정을 다시 쓸 때 `DOC_BUILDS` 를 지키고, `limn doc remove` 는 뺀 문서의 항목을 함께 뺀다 |
+| 함께 더하기 | `limn doc add … --doc '<키>=…' --build <경로>` 는 문서와 그 명령을 한 번에 쓴다. `--build` 는 바로 앞 `--doc` 에 붙고 문서마다 하나다. 명령은 위 경로 규칙으로 먼저 검사하고, 어긋나면 아무것도 쓰지 않는다 |
+| 지도 없는 문서 | 명령이 있는 그림 문서는 지도가 아직 없어도 받는다(`limn doc add --build`, `limn run`, 서버 기동). 그 자리에 아무것도 없고 문서 폴더(`ROOT::지도` 의 `ROOT`, 아니면 지도 폴더)가 있어야 한다. 명령 없이 더하는 `limn doc add` 와 `limn add` 는 지금처럼 지도가 있어야 한다. 이미 등록한 문서의 `limn doc build` 는 지도를 보지 않고, 지도가 아직 없는 문서의 `--clear` 는 거절한다. 명령 없이는 서버가 뜨지 않기 때문이다 |
 | `MAIN` 인스턴스 | 빌드 명령은 `DOCS` 의 그림 문서에만 정한다. `DOCS` 없이 `DOC_BUILDS` 가 있으면 `limn run` 이 거부한다 |
 
-빌드 명령은 서버 계정으로 원고 체크아웃에서 격리 없이 돈다. 원고 저장소에 푸시할 수 있는 사람은 그 파일을 바꿔 서버에서 코드를 돌릴 수 있으므로, LaTeX 빌드와 같은 신뢰 가정이다([build-sync.md](build-sync.md) §신뢰 가정 — 원고 저장소는 믿는 코드다). 명령은 추적하지 않는 파일에만 써야 한다. 추적하는 파일을 고치면 체크아웃이 더러워져 `GIT_PULL` 이 멈춘다. 출력의 마지막 줄은 빌드 이력에 남고 `GET /api/build?log=1` 로 읽히므로 비밀을 출력하지 않는다. 지도가 없으면 `limn doc add` 와 서버 기동이 거절하므로, 출력을 커밋하지 않는 저장소를 새로 클론했으면 명령을 손으로 한 번 돌린 뒤 문서를 더하거나 인스턴스를 띄운다.
+빌드 명령은 서버 계정으로 원고 체크아웃에서 격리 없이 돈다. 원고 저장소에 푸시할 수 있는 사람은 그 파일을 바꿔 서버에서 코드를 돌릴 수 있으므로, LaTeX 빌드와 같은 신뢰 가정이다([build-sync.md](build-sync.md) §신뢰 가정 — 원고 저장소는 믿는 코드다). 명령은 추적하지 않는 파일에만 써야 한다. 추적하는 파일을 고치면 체크아웃이 더러워져 `GIT_PULL` 이 멈춘다. 출력의 마지막 줄은 빌드 이력에 남고 `GET /api/build?log=1` 로 읽히므로 비밀을 출력하지 않는다. 출력을 커밋하지 않는 저장소를 새로 클론했으면 `--build` 와 함께 문서를 더하고 띄운다. 서버의 기동 빌드가 명령을 먼저 돌려 지도와 PDF를 만들고 가져온다. `--no-build` 인스턴스(`limn add` 의 기본 `EXTRA_ARGS`)는 명령을 돌리지 않고 빈 문서로 뜨며, 기동 로그의 `note` 줄이 그것을 알린다. 그때는 재빌드 요청(`POST /api/rebuild?doc=<키>`)이나 HEAD를 움직인 다음 당기기가 명령을 돌린다. 기동 때 돌리려면 `EXTRA_ARGS` 에서 `--no-build` 를 뺀다. 그러면 LaTeX 문서도 기동 때마다 재빌드를 확인한다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령).
 
 ## 동시 실행
 

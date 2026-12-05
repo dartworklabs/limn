@@ -41,7 +41,7 @@ uv run pytest -q -rs
 | `--build-timeout` | `latexmk`와 그림 문서의 빌드 명령은 기본 900초 뒤 프로세스 그룹째 종료하고 빌드를 `fail`로 기록한다. 빌드 명령이 있는 그림 문서의 `ref` 닫기는 이 시간만큼 더 기다릴 수 있다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
 | `--dpi` | 기본 150이다. PDF 벡터 렌더링 전의 첫 화면과 폴백 PNG에 쓰인다([viewer.md](viewer.md) §벡터 렌더링) |
 | `--float-envs` | 기본은 `figure,table,algorithm,equation,align,itemize,enumerate,minipage`다. 이 환경 안의 선택은 범위 사다리의 기본 단계를 환경으로 둔다([domain.md](domain.md) §범위 사다리) |
-| `--doc-build KEY=PATH` | 그림 문서 `KEY` 의 빌드 명령이다(반복). `PATH` 는 `--manuscript` 기준 상대 경로이고, 링크를 푼 대상이 원고 트리 안의 실행 가능한 일반 파일이어야 한다. 키가 그 실행의 그림 문서가 아니거나 파일이 어긋나면 기동을 거절한다. 셸 없이 인자 없이 문서 폴더에서 `--build-timeout` 안에 기동 때(`--no-build` 가 아니면), HEAD를 움직인 당기기 뒤, 재빌드 요청 때 돌고, 그 뒤 지도와 PDF를 늘 같은 규칙으로 가져온다. 계약과 한계는 [build-sync.md](build-sync.md) §그림 문서의 빌드 명령, 인스턴스 설정 키는 `DOC_BUILDS` 다. `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
+| `--doc-build KEY=PATH` | 그림 문서 `KEY` 의 빌드 명령이다(반복). `PATH` 는 `--manuscript` 기준 상대 경로이고, 링크를 푼 대상이 원고 트리 안의 실행 가능한 일반 파일이어야 한다. 키가 그 실행의 그림 문서가 아니거나 파일이 어긋나면 기동을 거절한다. 그 그림 문서는 지도가 아직 없어도 기동한다(문서 폴더는 있어야 한다). 출력을 커밋하지 않는 저장소의 새 클론이다. 셸 없이 인자 없이 문서 폴더에서 `--build-timeout` 안에 기동 때(`--no-build` 가 아니면), HEAD를 움직인 당기기 뒤, 재빌드 요청 때 돌고, 그 뒤 지도와 PDF를 늘 같은 규칙으로 가져온다. 계약과 한계는 [build-sync.md](build-sync.md) §그림 문서의 빌드 명령, 인스턴스 설정 키는 `DOC_BUILDS` 다. `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
 | `--no-build` | 기동 재빌드를 건너뛰되 PDF나 쪽 이미지가 없으면 빌드한다. 없는 산출물로 화면을 열지 않기 위해서다. 그림 문서의 빌드 명령도 돌리지 않는다 |
 | `--git-pull` | 원격 main을 fast-forward로 확인하고 빌드 전에 당긴다. 실패·인증·감시 조건은 [build-sync.md](build-sync.md) §재빌드 전 원격 main 당겨오기 (`--git-pull`)가 정한다 |
 | `--pdfjs-dir` | 패키지에 든 PDF.js를 다른 디렉터리로 바꾼다. 필수 파일이 없으면 기동 때 경고하고 뷰어는 PNG를 쓴다. 허용된 파일 경로는 [api.md](api.md) §화면·PDF·정적 파일이 정한다 |

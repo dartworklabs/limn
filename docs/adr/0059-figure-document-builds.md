@@ -6,7 +6,7 @@
 | **제목** | 그림 문서는 인스턴스 소유자가 정한 빌드 명령을 가질 수 있다 |
 | **상태** | 승인됨 (2026-12-05, 소유자 결정 — #558) |
 | **결정일** | 2026-12-05 |
-| **결정자** | Limn 소유자. 이슈 #558에서 범위(문서마다 하나, 소유자가 설정, 원고 트리 안의 실행 파일, 셸 없음, 당긴 뒤·요청·`ref` 닫기에서 돈다, 가져오기 규칙은 그대로)와 비범위(저장소가 지목하는 명령, 격리, 툴체인 설치, 보기 전용 PDF, 출력물 커밋, 뷰어 변경)를 정했다 |
+| **결정자** | Limn 소유자. 이슈 #558에서 범위(문서마다 하나, 소유자가 설정, 원고 트리 안의 실행 파일, 셸 없음, 당긴 뒤·요청·`ref` 닫기에서 돈다, 가져오기 규칙은 그대로)와 비범위(저장소가 지목하는 명령, 격리, 툴체인 설치, 보기 전용 PDF, 출력물 커밋, 뷰어 변경)를 정했다. 같은 이슈의 후속 지시로 새 클론에서 동작하는 것(D8)을 더했다 |
 | **출처** | 이슈 [#558](https://github.com/dartworklabs/limn/issues/558). 설계는 [spec](../superpowers/specs/2026-12-05-figure-document-builds-design.md) |
 | **부분 대체** | [ADR-0011](0011-figure-documents.md) D3의 "Limn은 PDF와 지도를 가져오기만 하고, 외부 코드나 … 실행하지 않는다" 가운데 **외부 코드를 실행하지 않는다**는 구절. 인스턴스 소유자가 빌드 명령을 정한 그림 문서에서는 Limn이 그 실행 파일을 돌린다. 렌더는 여전히 그림 저장소의 코드가 하고, 외부 API는 부르지 않으며, 명령이 없는 그림 문서는 D3 그대로다. ADR-0011 §대안의 "서버가 생성기를 실행" 기각 사유(새 실행 경로, 렌더 도구가 런타임 의존성)는 소유자가 정한 실행 파일 하나로 좁혀 받아들인다 |
 | **명료화** | ADR-0011 D5의 SKILL 재빌드 규칙("문서 종류 `tex` 기준")은 그대로다. 에이전트는 그림 문서를 재빌드할 필요가 없다. 명령이 있는 그림 문서는 `POST /api/rebuild` 를 받지만, 머지 뒤의 당기기와 `ref` 닫기가 명령을 돌린다 |
@@ -28,12 +28,14 @@ LaTeX 문서는 이미 원고 저장소의 코드를 서버 계정으로 돌린�
 | D5 | 명령은 그 문서의 추적 빌드 한 번이고 문서의 빌드 잠금 안에서 돈다. 한 문서의 빌드는 한 번에 하나다. Limn은 무엇이 바뀌었는지 비교하지 않는다. 짧게 끝내는 일은 명령이 한다 |
 | D6 | 가져오기 규칙은 그대로다. 명령이 끝나면 지도와 PDF가 서로 맞을 때만 가져오고, 쌍이 화면 빌드와 같으면 변경 없는 재빌드(`unchanged: true`)로 끝난다. 명령이 실패하거나 시간을 넘기거나 쌍이 맞지 않으면 이전 화면을 두고 실패와 로그 꼬리를 이력에 남긴다 |
 | D7 | 계약은 더하기만 한다. 빌드 단계 `figure_build`, 실패 종류 `figure_build`(그리고 `BuildFailed` 가 싣는 `figure_unready`), 명령이 있는 그림 문서에 대한 `POST /api/rebuild` 의 `200`/`202`. `pins.md`·핀 레코드·기존 필드는 바뀌지 않는다 |
+| D8 | 출력물을 커밋하지 않는 저장소의 **새 클론**에서 바로 쓸 수 있다. 빌드 명령이 있는 그림 문서는 지도가 아직 없어도(그 자리에 아무것도 없고 문서 폴더는 있어야 한다) 기동과 `limn run` 이 거절하지 않는다. `--no-build` 가 아니면 기동 빌드가 명령을 먼저 돌리고 지도와 PDF가 맞으면 가져온다. `--no-build` 면 명령을 돌리지 않고 빈 문서로 뜬다(실패한 빌드처럼 가져온 것이 없다). 두 경우 모두 기동 줄 아래에 안내 한 줄을 찍는다. `limn doc add` 는 같은 호출에서 `--build <경로>` 로 바로 앞 `--doc` 의 명령을 받고, 그때만 없는 지도를 받는다. 이미 등록한 문서의 `limn doc build` 는 지도를 보지 않는다. 지도가 없는 문서의 명령을 지우는 `--clear` 는 거절한다. 다른 검사(실행 파일, 원고 트리, 그림 문서인 키)는 그대로다 |
 
 ## Trade-off
 
 **장점.**
 
 - 출력물을 커밋하지 않는 그림 저장소도 머지만으로 화면이 바뀐다. `ref` 닫기의 알림이 새 그림 위에서 간다.
+- 그런 저장소의 새 클론을 손으로 한 번 렌더하지 않고 바로 등록하고 띄운다(D8).
 - 렌더가 Limn의 빌드 잠금과 이력 안으로 들어온다. 감시의 가져오기와 겹치지 않고, 실패와 출력 꼬리가 이력에 남는다.
 - 새 스레드·상태 파일·의존성이 없다. 추적 빌드, 프로세스 그룹 종료, 가져오기 검사, 당기기 라운드를 그대로 쓴다.
 
@@ -64,10 +66,10 @@ LaTeX 문서는 이미 원고 저장소의 코드를 서버 계정으로 돌린�
 
 - **영향받는 현재 권위**
   - `src/limn/runtime/documents.py` 의 `Doc`(`build_command`, `runs_build_command`, `rebuildable`)
-  - `src/limn/administration/serve_documents.py`(`--doc-build` 검사), `src/limn/runtime/args.py`, `src/limn/server.py`
+  - `src/limn/administration/serve_documents.py`(`--doc-build` 검사, 명령이 있는 문서의 없는 지도 `map_awaits_build`, 기동 안내 `doc_awaiting_map_line`), `src/limn/runtime/args.py`, `src/limn/server.py`
   - `src/limn/builds/figure.py`(`command_build`), `engine.py`(`run_logged` 의 `env`·`stdin`), `service.py`, `run.py`, `values.py`, `answer.py`
   - `src/limn/sync/run.py`·`rules.py`·`service.py`(당긴 뒤 명령 빌드, 닫기 상한)
-  - 인스턴스 관리자(`instances.sh`, `instance_documents.sh`, `instance_lifecycle.sh`)
+  - 인스턴스 관리자(`instances.sh`, `instance_documents.sh` 의 `limn doc add --build`, `instance_lifecycle.sh`)
 - **갱신할 Handbook role/path**
   - purpose `docs/handbook/purpose.md`(하지 않는 것)
   - build-sync `docs/handbook/build-sync.md`(신뢰 가정, 빌드 결과, 진행 폴링, 자동 확인, 그림 문서)
