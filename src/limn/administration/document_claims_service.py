@@ -2,8 +2,8 @@
 judge the documents a start would serve, and say what that means - for the server (startup_claims) and for the
 instance manager, which calls `command` (`limn add`, `limn doc add`, `limn start`, `limn status`, `limn snippet`).
 
-The repository root is the nearest folder at or above the resolved manuscript folder that holds a `.git` entry (a
-folder in a clone, a file in a worktree or submodule) - git itself is not asked: another account's checkout is exactly
+The repository root is the nearest folder at or above the resolved manuscript folder that holds a repository's `.git`
+(a folder with a HEAD in a clone, a `gitdir:` file in a worktree or submodule) - git itself is not asked: another account's checkout is exactly
 the case claims are for, and there git refuses the repository as of dubious ownership. The claims file is read like
 a manuscript file (limn.platform.files.read_file_bounded: no symlink on the way, a regular file, a bounded read). No
 repository or no file means no claims, and a start goes on as before. A file that cannot be used refuses the
@@ -90,11 +90,27 @@ class ClaimsRead:
 ClaimsReport = NoRepository | NoClaimsFile | ClaimsUnusable | ClaimsRead
 
 
+def _holds_repository(folder: Path) -> bool:
+    """Whether `folder` holds a `.git` that looks like git's: a folder with a HEAD (a clone), or a regular file that
+    starts with `gitdir:` (a worktree or submodule). A stray empty `.git` is passed over, as git passes over it."""
+    dot_git = folder / ".git"
+    if os.path.isdir(dot_git):
+        return os.path.lexists(dot_git / "HEAD")
+    found = read_file_bounded(dot_git, 4096)
+    match found:
+        case BoundedBytes():
+            return found.data.startswith(b"gitdir:")
+        case FileAbsent() | OverLimit() | ReadRefused():
+            return False
+        case _:
+            assert_never(found)
+
+
 def repository_root(folder: Path) -> Path | None:
-    """The nearest folder at or above the resolved `folder` that holds a `.git` entry (any kind, not followed), or
-    None. Only names are looked at; nothing is opened."""
+    """The nearest folder at or above the resolved `folder` that holds a repository's `.git` (_holds_repository), or
+    None. git itself is not asked (see the module docstring)."""
     for candidate in (folder, *folder.parents):
-        if os.path.lexists(candidate / ".git"):
+        if _holds_repository(candidate):
             return candidate
     return None
 

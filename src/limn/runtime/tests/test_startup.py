@@ -653,12 +653,13 @@ class DocumentClaims(unittest.TestCase):
     only warns. The rules and messages are pinned in src/limn/administration/tests/test_document_claims.py."""
 
     def setUp(self):
-        """A repository (a folder holding .git) whose manuscript folder paper holds main.tex."""
+        """A repository (a folder holding .git with a HEAD) whose manuscript folder paper holds main.tex."""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name).resolve() / "repo"
         (self.repo / "paper").mkdir(parents=True)
         (self.repo / ".git").mkdir()
+        (self.repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         (self.repo / "paper" / "main.tex").write_text(TEX, encoding="utf-8")
         self.state = Path(self.tmp.name) / "st"
 

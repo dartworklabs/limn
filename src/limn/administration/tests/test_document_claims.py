@@ -2,8 +2,8 @@
 serves each document, and a start that would serve a document another instance claims is refused.
 
 The rules (document_claims_rules) are pure and checked on values; the parser (document_claims_parse) on bytes; the
-service (document_claims_service) on real folders - a repository is a folder holding `.git`, as the service looks for
-it, so no git process runs here.
+service (document_claims_service) on real folders - a repository is a folder holding a `.git` with a HEAD, as the
+service looks for it, so no git process runs here.
 
 Run: uv run pytest -q src/limn/administration/tests/test_document_claims.py
 """
@@ -255,6 +255,7 @@ def repo(tmp_path: Path, claims: bytes | None = None, git_file: bool = False) ->
         (root / ".git").write_text("gitdir: /elsewhere\n")
     else:
         (root / ".git").mkdir()
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     for name in ("main.tex", "review.tex"):
         (root / "paper" / name).write_text("\\documentclass{article}\n")
     if claims is not None:
@@ -272,6 +273,16 @@ class TestReadClaims:
         assert repository_root(root / "paper") == root
         worktree = repo(tmp_path / "wt", git_file=True)
         assert repository_root(worktree / "paper") == worktree
+
+    def test_a_stray_git_entry_is_passed_over(self, tmp_path):
+        """An empty .git folder (a shared /tmp can hold one) or a .git file that is not a gitdir pointer is not a
+        repository: the search goes on upward, as git's does."""
+        root = repo(tmp_path)
+        (root / "paper" / ".git").mkdir()
+        assert repository_root(root / "paper") == root
+        (root / "paper" / ".git").rmdir()
+        (root / "paper" / ".git").write_text("not a pointer\n")
+        assert repository_root(root / "paper") == root
 
     def test_no_repository_and_no_file_are_no_claims(self, tmp_path):
         bare = tmp_path.resolve() / "plain"
