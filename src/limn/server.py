@@ -37,7 +37,7 @@ if __package__ in (None, ""):
     # Run as a file (python .../limn/server.py, how instances start): make the sibling modules importable as limn.*.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # Capability implementations assemble their own routes; this entrypoint only wires what the run supplies.
-from limn.administration import doc_start_line, docs_of, pick_documents, served_files, startup_claims
+from limn.administration import doc_start_line, docs_of, pick_documents, run_doc_builds, served_files, startup_claims
 from limn.builds import (
     BuildMapCache,
     BuildSubsystem,
@@ -63,7 +63,7 @@ from limn.revisions import (
     assemble_revisions,
 )
 from limn.runtime import documents as runtime_documents, startup
-from limn.runtime.args import serve_parser
+from limn.runtime.args import doc_build_values, serve_parser
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
 from limn.runtime.resources import RuntimeResources
@@ -146,8 +146,10 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     document claims (limn.administration.startup_claims: refused when another instance claims a document, a claims
     file that cannot be used warned about on stderr; docs/adr/0058-document-claims.md), the state folder
     (refused when it holds a served document, warned about on stderr when it lies inside the manuscript, and created
-    here, before the label and accent are checked), build settings, the port, access lists, the label and accent. The
-    rules are limn.runtime.startup's; this applies their answers and makes the --doc documents once the paths are known.
+    here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
+    the manuscript tree and that state folder), build settings, the port, access lists, the label and accent. The
+    rules are limn.runtime.startup's and limn.administration.serve_documents'; this applies their answers and makes the
+    --doc documents once the paths are known.
     """
     src = Path(a.manuscript).expanduser().resolve()
     picked = pick_documents(src, a.doc, a.main)
@@ -168,6 +170,11 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     if isinstance(placed, startup.StateInManuscript):
         print(placed.warning(), file=sys.stderr)
     state.mkdir(parents=True, exist_ok=True)
+    match run_doc_builds(doc_build_values(a), picked.docs, src, state):
+        case StartupRefused() as refused:
+            return refused
+        case dict() as builds:
+            pass
     port = a.port or startup.free_port()
     if isinstance(port, StartupRefused):
         return port
@@ -197,7 +204,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
         access=access_opts,
         ui_lang=a.ui_lang,
     )
-    return RunStart(config, docs_of(picked.docs, config.paths) if picked.docs else None)
+    return RunStart(config, docs_of(picked.docs, config.paths, builds) if picked.docs else None)
 
 
 @dataclass

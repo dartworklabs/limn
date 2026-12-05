@@ -11,6 +11,7 @@ if TYPE_CHECKING:
         doc_start_line as doc_start_line,
         docs_of as docs_of,
         pick_documents as pick_documents,
+        run_doc_builds as run_doc_builds,
         served_files as served_files,
     )
     from .targets import CliError as CliError
@@ -24,6 +25,7 @@ __all__ = [
     "docs_of",
     "migrate_main",
     "pick_documents",
+    "run_doc_builds",
     "served_files",
     "startup_claims",
 ]
@@ -36,6 +38,7 @@ _EXPORTS = {
     "docs_of": ("serve_documents", "docs_of"),
     "migrate_main": ("migrate", "main"),
     "pick_documents": ("serve_documents", "pick_documents"),
+    "run_doc_builds": ("serve_documents", "run_doc_builds"),
     "served_files": ("serve_documents", "served_files"),
     "startup_claims": ("document_claims_service", "startup_claims"),
 }

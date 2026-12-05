@@ -613,6 +613,41 @@ class UiLang(unittest.TestCase):
                     self.assertEqual(got.config.ui_lang, want)
 
 
+class DocBuildArgs(unittest.TestCase):
+    """--doc-build KEY=PATH (docs/adr/0059-figure-document-builds.md D1): repeatable, empty by default; configure_run
+    gives the accepted command to its figure document and refuses to start on a bad one, after the state folder was
+    made (the tree's bounds need it). The rules themselves are administration/tests/test_serve_documents.py."""
+
+    def test_the_option_repeats_and_defaults_to_none(self):
+        """No value: an empty list; each value is kept in order."""
+        self.assertEqual(parse().doc_build, [])
+        self.assertEqual(parse("--doc-build", "a=x", "--doc-build", "b=y").doc_build, ["a=x", "b=y"])
+
+    def test_the_run_gives_the_command_to_its_figure_document_or_refuses_to_start(self):
+        """An executable of the tree reaches the figure document's build_command; a path without the execute bit is
+        StartupRefused naming --doc-build."""
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d).resolve() / "ms"
+            (src / "figs").mkdir(parents=True)
+            (src / "main.tex").write_text(TEX, encoding="utf-8")
+            (src / "figs" / "figures.limnmap.json").write_text("{}", encoding="utf-8")
+            for name, mode in (("build.sh", 0o755), ("plain.sh", 0o644)):
+                (src / "figs" / name).write_text("#!/bin/sh\n", encoding="utf-8")
+                (src / "figs" / name).chmod(mode)
+            base = ["--manuscript", str(src), "--state-dir", str(Path(d) / "st"), "--no-build"]
+            base += ["--doc", "ms=본문:main.tex", "--doc", "fig=그림:figs/figures.limnmap.json"]
+            got = ps.configure_run(
+                ps.build_arg_parser().parse_args([*base, "--doc-build", "fig=figs/build.sh"]), DEFAULT_ACCESS
+            )
+            assert isinstance(got, ps.RunStart), got
+            self.assertEqual([doc.build_command for doc in got.docs or []], [None, Path("figs/build.sh")])
+            refused = ps.configure_run(
+                ps.build_arg_parser().parse_args([*base, "--doc-build", "fig=figs/plain.sh"]), DEFAULT_ACCESS
+            )
+            self.assertIsInstance(refused, StartupRefused)
+            self.assertIn("--doc-build fig", refused.message)
+
+
 class ManuscriptThroughALink(unittest.TestCase):
     """--manuscript given through a link (macOS's /var -> /private/var, a linked projects folder) is registered as the
     folder it leads to, and so is every document's folder and main file: the changes view places a pin and its

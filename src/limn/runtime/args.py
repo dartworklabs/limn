@@ -10,6 +10,7 @@ nothing else.
 
 import argparse
 import os
+from typing import TypeGuard
 
 from limn.runtime.config import UI_LANGS
 from limn.runtime.startup import LABEL_MAX
@@ -25,6 +26,18 @@ def positive_connections(raw: str) -> int:
     if value <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
     return value
+
+
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    """Whether value is a list (argparse's append action collects one); its items stay opaque until checked."""
+    return type(value) is list
+
+
+def doc_build_values(a: argparse.Namespace) -> list[str]:
+    """The --doc-build values of a parsed command line, in order (none when the option was not given). The namespace
+    holds them untyped; this is where they become strings."""
+    raw: object = getattr(a, "doc_build", None)
+    return [v for v in raw if type(v) is str] if _is_list(raw) else []
 
 
 def serve_parser(description: str, version: str, default_envs: str) -> argparse.ArgumentParser:
@@ -51,6 +64,16 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         "folder), .md = Markdown document (the viewer draws its source; no build), .txt/.py/.json/.bib and other plain "
         "text or source code = text document (shown line for line; no build). The first document is the default. "
         "If omitted, a single document (key main) built from --manuscript/--main",
+    )
+    ap.add_argument(
+        "--doc-build",
+        action="append",
+        default=[],
+        metavar="KEY=PATH",
+        help="The build command of figure document KEY (repeatable): an executable file inside the manuscript tree, "
+        "PATH relative to --manuscript. Run without a shell or arguments in the document folder, within "
+        "--build-timeout, at startup (unless --no-build), after a pull that moved HEAD and on a rebuild request; "
+        "its map and PDF are then imported as always",
     )
     ap.add_argument("--port", type=int, help="Picks a free port in 18300-18400 if omitted")
     ap.add_argument(

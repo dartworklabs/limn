@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeAlias, TypedDict
 
+from limn.platform.files import executable_in_tree, tree_part
 from limn.runtime.documents import (
     DEFAULT_DOC_KEY,
     DOC_KEY_RE,
@@ -20,6 +21,7 @@ from limn.runtime.documents import (
     RunPaths,
     apart_paths,
     kind_builds_from_source,
+    kind_has_element_map,
     name_suffix,
 )
 from limn.runtime.startup import APP_NAME, StartupRefused
@@ -371,12 +373,14 @@ def parse_docs(specs: Sequence[str], ms: Path) -> list[DocSpec] | DocsRefusal:
     return out
 
 
-def docs_of(specs: Sequence[DocSpec], paths: RunPaths) -> list[Doc]:
+def docs_of(specs: Sequence[DocSpec], paths: RunPaths, builds: Mapping[str, Path] | None = None) -> list[Doc]:
     """The documents of parsed --doc specs over the run's paths (the frozen value the composition root made once the
     state folder was known). A document keyed main whose kind builds from source (kind_builds_from_source) uses the
     state-folder-root layout (root), so it continues a single-document instance's build history. A LaTeX document is
     given what its source list leaves out because another of the specs owns it (apart_paths): the figure folders and
-    view-only PDFs inside its build root; any other kind has nothing set apart."""
+    view-only PDFs inside its build root; any other kind has nothing set apart. builds are the build commands
+    pick_doc_builds accepted, by key (relative to the manuscript tree); a document without one has none."""
+    commands = builds or {}
     return [
         Doc(
             p["key"],
@@ -391,9 +395,195 @@ def docs_of(specs: Sequence[DocSpec], paths: RunPaths) -> list[Doc]:
                 if kind_builds_from_source(p["kind"])
                 else NO_APART
             ),
+            build_command=commands.get(p["key"]),
         )
         for p in specs
     ]
+
+
+# ---------------------------------------------------------------- build commands (--doc-build, ADR-0059)
+
+
+@dataclass(frozen=True)
+class DocBuildNotKeyed:
+    """The --doc-build value is not of the form <key>=<path> (it has no '=')."""
+
+    spec: str
+
+
+@dataclass(frozen=True)
+class DocBuildUnknownKey:
+    """No document of this run has the key; known lists the keys it serves, in order (a run without --doc serves
+    main alone)."""
+
+    key: str
+    known: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DocBuildNotFigure:
+    """The document keyed so is not a figure document: only a figure document takes a build command."""
+
+    key: str
+
+
+@dataclass(frozen=True)
+class DocBuildRepeated:
+    """Two --doc-build values name the same document."""
+
+    key: str
+
+
+@dataclass(frozen=True)
+class DocBuildPathEmpty:
+    """Nothing but whitespace follows the '='."""
+
+    key: str
+
+
+@dataclass(frozen=True)
+class DocBuildAbsolute:
+    """The path is absolute; a build command is named relative to --manuscript."""
+
+    key: str
+    path: str
+
+
+@dataclass(frozen=True)
+class DocBuildOutsideTree:
+    """The path, symlinks resolved, leaves the manuscript tree (limn.platform.files.tree_part): it lies outside
+    --manuscript, under a dot-named part or in the state folder. path is the path as given."""
+
+    key: str
+    path: Path
+
+
+@dataclass(frozen=True)
+class DocBuildNotExecutable:
+    """The path names no regular file this process may execute (it is missing, a folder, or has no execute bit)."""
+
+    key: str
+    path: Path
+
+
+# Why the --doc-build list cannot be served (parse_doc_builds, then pick_doc_builds); answered the same way as a --doc
+# refusal: the server refuses to start with doc_build_refusal_message()'s text.
+DocBuildRefusal: TypeAlias = (
+    DocBuildNotKeyed
+    | DocBuildUnknownKey
+    | DocBuildNotFigure
+    | DocBuildRepeated
+    | DocBuildPathEmpty
+    | DocBuildAbsolute
+    | DocBuildOutsideTree
+    | DocBuildNotExecutable
+)
+
+
+def _no_file_check(_key: str, _rel: Path) -> DocBuildRefusal | None:
+    """parse_doc_builds' default file check: none."""
+    return None
+
+
+def parse_doc_builds(
+    specs: Sequence[str],
+    kinds: Mapping[str, DocKind],
+    check: Callable[[str, Path], DocBuildRefusal | None] = _no_file_check,
+) -> dict[str, Path] | DocBuildRefusal:
+    """--doc-build <key>=<path> list -> the build command of each named document as a path relative to --manuscript,
+    or the first refusal, checked in this order for each value: the form, a key no document of the run has (kinds maps
+    each key the run serves to its kind, in order), a document that is not a figure document (kind_has_element_map), a
+    key named twice, an empty path, an absolute path, and last what check answers for the key and its path (by default
+    nothing: pure, reading no file; pick_doc_builds passes the check of the file itself)."""
+    out: dict[str, Path] = {}
+    for spec in specs:
+        if "=" not in spec:
+            return DocBuildNotKeyed(spec)
+        key, path = (part.strip() for part in spec.split("=", 1))
+        kind = kinds.get(key)
+        if kind is None:
+            return DocBuildUnknownKey(key, tuple(kinds))
+        if not kind_has_element_map(kind):
+            return DocBuildNotFigure(key)
+        if key in out:
+            return DocBuildRepeated(key)
+        if not path:
+            return DocBuildPathEmpty(key)
+        if Path(path).is_absolute():
+            return DocBuildAbsolute(key, path)
+        refused = check(key, Path(path))
+        if refused is not None:
+            return refused
+        out[key] = Path(path)
+    return out
+
+
+def pick_doc_builds(
+    specs: Sequence[str], docs: Sequence[DocSpec] | None, ms: Path, state: Path
+) -> dict[str, Path] | DocBuildRefusal:
+    """The build commands of a command line (parse_doc_builds against docs - None for a run without --doc, whose one
+    document is the LaTeX document main) and then each command's file, judged against the manuscript tree ms and the
+    state folder state: refused when, symlinks resolved, it leaves the tree (DocBuildOutsideTree) or is not an
+    executable regular file (DocBuildNotExecutable). Reads file metadata only."""
+    kinds: dict[str, DocKind] = {d["key"]: d["kind"] for d in docs} if docs is not None else {DEFAULT_DOC_KEY: "tex"}
+
+    def runnable(key: str, rel: Path) -> DocBuildRefusal | None:
+        """Why the file rel names cannot be the build command, or None when it can."""
+        if tree_part(ms / rel, ms, state) is None:
+            return DocBuildOutsideTree(key, rel)
+        if executable_in_tree(rel, ms, state) is None:
+            return DocBuildNotExecutable(key, rel)
+        return None
+
+    return parse_doc_builds(specs, kinds, runnable)
+
+
+def run_doc_builds(
+    specs: Sequence[str], docs: Sequence[DocSpec] | None, ms: Path, state: Path
+) -> dict[str, Path] | StartupRefused:
+    """The build commands a run starts with (pick_doc_builds), or the refusal to start with its text
+    (doc_build_refusal_message)."""
+    match pick_doc_builds(specs, docs, ms, state):
+        case dict() as builds:
+            return builds
+        case (
+            DocBuildNotKeyed()
+            | DocBuildUnknownKey()
+            | DocBuildNotFigure()
+            | DocBuildRepeated()
+            | DocBuildPathEmpty()
+            | DocBuildAbsolute()
+            | DocBuildOutsideTree()
+            | DocBuildNotExecutable()
+        ) as refused:
+            return StartupRefused(doc_build_refusal_message(refused))
+
+
+def doc_build_refusal_message(r: DocBuildRefusal) -> str:
+    """The text the server refuses to start with for each --doc-build refusal."""
+    match r:
+        case DocBuildNotKeyed(spec=spec):
+            return "--doc-build 는 <키>=<경로> 형식입니다: %r" % (spec,)
+        case DocBuildUnknownKey(key=key, known=known):
+            return "--doc-build %s: 이 실행에 그 키의 문서가 없습니다(문서: %s)" % (key, ", ".join(known))
+        case DocBuildNotFigure(key=key):
+            return "--doc-build %s: 빌드 명령은 그림 문서(%s)에만 정합니다" % (key, MAP_SUFFIX)
+        case DocBuildRepeated(key=key):
+            return "--doc-build 키가 겹칩니다: %s" % key
+        case DocBuildPathEmpty(key=key):
+            return "--doc-build %s: 경로가 비었습니다" % key
+        case DocBuildAbsolute(key=key, path=path):
+            return "--doc-build %s: 경로는 --manuscript 기준 상대 경로입니다: %s" % (key, path)
+        case DocBuildOutsideTree(key=key, path=path):
+            return (
+                "--doc-build %s: 링크를 푼 경로가 원고 트리 밖입니다(원고 폴더 밖, 점으로 시작하는 이름 아래, "
+                "상태 폴더 안): %s" % (key, path)
+            )
+        case DocBuildNotExecutable(key=key, path=path):
+            return "--doc-build %s: 실행할 수 있는 일반 파일이 아닙니다(없거나 폴더이거나 실행 권한이 없음): %s" % (
+                key,
+                path,
+            )
 
 
 def make_docs(specs: Sequence[str], ms: Path, paths: RunPaths) -> list[Doc] | DocsRefusal:
