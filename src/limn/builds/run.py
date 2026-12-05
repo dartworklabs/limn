@@ -65,6 +65,21 @@ def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
     return not no_build or not build.cur_pdf(D).exists() or not build.page_list(build.cur_pages(D), dpi)
 
 
+def command_due_at_startup(D: BuildDoc, no_build: bool, dpi: int, head: Callable[[BuildDoc], str]) -> bool:
+    """Whether startup runs the build command of figure document D (docs/adr/0059-figure-document-builds.md D9):
+    always without --no-build. With it, when nothing is imported yet (no map on disk, or no page images at dpi), when
+    the commit of the pages on screen is unknown (no head.txt, or the last build failed and so recorded none) or when
+    it is not the commit checked out now (head(D)) - as a LaTeX document is rebuilt at startup when its PDF lags the
+    checkout. Otherwise --no-build skips the command and the startup import rules apply. Reads the map's presence, the
+    page directory on screen, the restored build state and head.txt, and asks head only when it gets that far."""
+    if not no_build or not D.main.is_file() or not build.page_list(build.cur_pages(D), dpi):
+        return True
+    recorded = build.read_head(D)
+    if recorded is None or build.last_build_failed(D):
+        return True
+    return recorded != head(D)
+
+
 def build_now(D: BuildDoc, run: Callable[[], FinishedBuild]) -> FinishedBuild | BuildBusy:
     """Run one build of D synchronously. If D is already building, returns BuildBusy without waiting.
 

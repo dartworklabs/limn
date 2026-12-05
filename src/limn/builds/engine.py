@@ -268,6 +268,12 @@ def _published_head(D: BuildDoc) -> str:
         return "-"
 
 
+def checked_out_head(D: BuildDoc) -> str:
+    """The short commit D's manuscript has checked out now ('-' outside git): what head.txt records when pages are
+    published or kept, and what a figure document's startup compares it with (run.command_due_at_startup)."""
+    return _published_head(D)
+
+
 def keep_head(D: BuildDoc) -> str:
     """Record that the pages on screen stand for the commit D's manuscript has checked out now (head.txt), and answer
     that short commit ('-' outside git): what a build that kept its pages - an unchanged rebuild - publishes."""

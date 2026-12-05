@@ -625,15 +625,10 @@ def doc_start_line(key: str, kind: DocKind, path: str, build_started: bool) -> s
     return "doc    %-10s %s %s%s" % (key, label, path, "  (build started)" if build_started else "")
 
 
-def doc_awaiting_map_line(key: str, path: str, no_build: bool) -> str:
+def doc_awaiting_map_line(key: str, path: str) -> str:
     """The startup note under the line of a figure document with a build command whose map is not there yet (a fresh
-    clone, map_awaits_build): the startup build runs the command first, or - with --no-build - the document stays empty,
-    like after a failed build, until a rebuild request or a pull that moves HEAD runs it."""
-    if no_build:
-        return (
-            "note   %-10s no figure map yet (%s) and --no-build skips its build command - the document stays empty until "
-            "POST /api/rebuild?doc=%s or a pull that moves HEAD runs it" % (key, path, key)
-        )
+    clone, map_awaits_build): the startup build runs the command first - with --no-build too, since nothing is imported
+    yet (limn.builds.run.command_due_at_startup)."""
     return "note   %-10s no figure map yet (%s) - the startup build runs its build command first" % (key, path)
 
 

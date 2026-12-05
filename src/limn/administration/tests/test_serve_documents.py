@@ -531,16 +531,12 @@ class DocBuildsAtStartup(unittest.TestCase):
         self.assertIn("figures.limnmap.json", refused.message)
 
     def test_the_startup_note_of_a_map_awaiting_its_build(self):
-        """doc_awaiting_map_line: the startup build runs the command first; with --no-build the document stays empty
-        until a rebuild request or a pull that moves HEAD."""
+        """doc_awaiting_map_line: the startup build runs the command first (with --no-build too: nothing is imported)."""
         self.assertEqual(
-            serve_documents.doc_awaiting_map_line("fig", MAP_FILE, False),
+            serve_documents.doc_awaiting_map_line("fig", MAP_FILE),
             "note   fig        no figure map yet (figs/out/figures.limnmap.json) - the startup build runs its build "
             "command first",
         )
-        quiet = serve_documents.doc_awaiting_map_line("fig", MAP_FILE, True)
-        self.assertIn("--no-build skips its build command", quiet)
-        self.assertIn("POST /api/rebuild?doc=fig", quiet)
 
     def test_every_refusal_has_a_message(self):
         """doc_build_refusal_message answers a sentence naming --doc-build for every refusal."""

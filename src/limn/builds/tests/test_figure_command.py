@@ -332,19 +332,60 @@ class OneAtATime(CommandTree):
 
 
 class WhenItRuns(CommandTree):
-    """Startup runs the command unless --no-build; the watch never does; a figure document without a command imports
-    as it always did."""
+    """Startup always runs the command without --no-build; with it, only when nothing is imported yet or the pages on
+    screen do not stand for the commit checked out (run.command_due_at_startup, ADR-0059 D9); the watch never runs it;
+    a figure document without a command imports as it always did."""
 
-    def test_startup_runs_the_command_unless_no_build(self):
-        """With --no-build, init_doc imports the pair on disk by the startup rules and runs nothing; without it, the
-        command runs (here it leaves that same pair: an unchanged rebuild)."""
+    def runs(self) -> str:
+        """What the stand-in command logged, one "run" line per run ("" when it never ran)."""
+        log = self.figs / "runs.txt"
+        return log.read_text(encoding="utf-8") if log.exists() else ""
+
+    def test_without_no_build_startup_always_runs_the_command(self):
+        """Pages that stand for the checkout do not stop it: the command runs (here an unchanged rebuild)."""
+        self.first_build()
+        self.command("echo run >> runs.txt\n" + COPY_STAGED)
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=False, wait=True), BuildUnchanged)
+        self.assertEqual(self.runs(), "run\n")
+
+    def test_no_build_runs_the_command_while_nothing_is_imported(self):
+        """A pair on disk but no page images yet: --no-build still runs the command and imports what it leaves."""
         self.stage(MINI_PDF)
         self.command("echo run >> runs.txt\n" + COPY_STAGED)
-        self.place(MINI_PDF)
+        self.place(OTHER_PDF)
         self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildOk)
-        self.assertFalse((self.figs / "runs.txt").exists())
-        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=False, wait=True), BuildUnchanged)
-        self.assertEqual((self.figs / "runs.txt").read_text(encoding="utf-8"), "run\n")
+        self.assertEqual((self.runs(), self.on_screen()), ("run\n", MINI_PDF))
+
+    def test_no_build_skips_the_command_when_the_pages_stand_for_the_checked_out_commit(self):
+        """After a build head.txt names the commit checked out ('-' here, outside git): --no-build skips the command
+        and nothing is imported anew."""
+        self.first_build()
+        self.command("echo run >> runs.txt\n" + COPY_STAGED)
+        self.assertEqual(build.read_head(self.doc), "-")
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
+        self.assertEqual(self.runs(), "")
+
+    def test_no_build_runs_the_command_when_the_pages_lag_the_checkout(self):
+        """head.txt names another commit than the one checked out (a pull happened while the server was down): the
+        command runs, as a LaTeX document is rebuilt when its PDF lags the checkout."""
+        self.first_build()
+        (self.doc.dir / "head.txt").write_text("abc1234", encoding="utf-8")
+        self.command("echo run >> runs.txt\n" + COPY_STAGED)
+        self.requests.init_doc(self.doc, no_build=True, wait=True)
+        self.assertEqual(self.runs(), "run\n")
+        self.assertEqual(build.read_head(self.doc), "-")
+
+    def test_no_build_runs_the_command_when_no_commit_is_recorded(self):
+        """The last build failed (it recorded no commit), or head.txt is missing: unknown, so the command runs."""
+        self.first_build()
+        self.command("exit 9\n")
+        self.assertIsInstance(self.requests.build_all(self.doc), BuildFailed)
+        self.command("echo run >> runs.txt\n" + COPY_STAGED)
+        self.requests.init_doc(self.doc, no_build=True, wait=True)
+        self.assertEqual(self.runs(), "run\n")
+        (self.doc.dir / "head.txt").unlink()
+        self.requests.init_doc(self.doc, no_build=True, wait=True)
+        self.assertEqual(self.runs(), "run\nrun\n")
 
     def test_the_watch_imports_new_files_without_running_the_command(self):
         """A tick that finds a new agreeing pair imports it as for any figure document; the command does not run."""
@@ -387,14 +428,19 @@ class FreshClone(CommandTree):
         self.assertIsInstance(self.requests.init_doc(self.doc, no_build=False, wait=True), BuildOk)
         self.assertEqual(self.on_screen(), MINI_PDF)
 
-    def test_with_no_build_nothing_is_imported_until_a_rebuild_runs_the_command(self):
-        """--no-build: nothing runs and nothing is imported (no page images), the watch finds nothing to import and
-        records no failure; the first rebuild request runs the command and imports its render."""
-        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildSkipped)
+    def test_with_no_build_the_startup_build_runs_the_command_too(self):
+        """--no-build (limn add's default): nothing is imported yet, so the command runs all the same."""
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildOk)
+        self.assertEqual(self.on_screen(), MINI_PDF)
+
+    def test_a_failed_first_build_leaves_the_document_empty_and_the_watch_quiet(self):
+        """The command fails: nothing is imported (no page images), the watch finds nothing to import, and the next
+        rebuild request that succeeds imports the render."""
+        self.command("exit 3\n")
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildFailed)
         self.assertEqual(build.page_list(build.cur_pages(self.doc), 72), [])
-        self.assertFalse((self.figs / "out").exists())
         self.assertFalse(self.requests.refresh_watched(self.doc))
-        self.assertIsNone(build.state_snapshot(self.doc)["last"])
+        self.command(RENDER_FRESH)
         self.assertIsInstance(self.requests.build_all(self.doc), BuildOk)
         self.assertEqual(self.on_screen(), MINI_PDF)
 
@@ -442,26 +488,37 @@ class FreshCloneThroughTheServer(Base):
             self.assertIsNone(fresh.prepare(docs, no_build))
         return docs[0], printed.getvalue()
 
-    def test_startup_builds_the_fresh_clone_and_notes_it(self):
-        """The startup build is started, a note says the command runs first, and once it ends the render is on
-        screen."""
-        fig, printed = self.prepare(no_build=False)
+    def wait_built(self, fig) -> None:
+        """Wait (at most 10 s) for the startup build of fig to end."""
+        self.assertTrue(fig.lock.acquire(timeout=10))
+        fig.lock.release()
+
+    def starts_and_builds(self, no_build: bool) -> None:
+        """prepare() starts the startup build, prints the note that the command runs first, and once the build ends the
+        render is on screen."""
+        fig, printed = self.prepare(no_build)
         self.assertIn("doc    fig        figure    figs/out/figures.limnmap.json  (build started)", printed)
         self.assertIn(
             "note   fig        no figure map yet (figs/out/figures.limnmap.json) - the startup build", printed
         )
-        self.assertTrue(fig.lock.acquire(timeout=10))
-        fig.lock.release()
+        self.wait_built(fig)
         self.assertEqual((build.cur_pages(fig) / "figures.pdf").read_bytes(), MINI_PDF)
 
-    def test_with_no_build_it_starts_empty_answers_the_api_and_a_rebuild_fills_it(self):
-        """--no-build: no build started, the note names --no-build, GET /api/docs lists the document with no pages
-        (meta, build state and pins.md answer too), and POST /api/rebuild?doc=fig runs the command and imports its
-        render."""
-        fig, printed = self.prepare(no_build=True)
-        self.assertNotIn("(build started)", printed)
-        self.assertIn("--no-build skips its build command", printed)
-        self.assertFalse((self.figs / "out").exists())
+    def test_startup_builds_the_fresh_clone_and_notes_it(self):
+        """Without --no-build the startup build runs the command first."""
+        self.starts_and_builds(no_build=False)
+
+    def test_with_no_build_startup_builds_the_fresh_clone_too(self):
+        """--no-build (limn add's default) changes nothing here: nothing is imported yet, so the command runs."""
+        self.starts_and_builds(no_build=True)
+
+    def test_an_empty_document_answers_the_api_and_a_rebuild_fills_it(self):
+        """The first command fails: the document has no pages yet but GET /api/docs lists it (meta, build state and
+        pins.md answer too), and POST /api/rebuild?doc=fig, once the command works, imports its render."""
+        script = self.figs / "build.sh"
+        script.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+        fig, _ = self.prepare(no_build=True)
+        self.wait_built(fig)
         ps.APP.set_docs(self.docs())
         code, _, body = split_resp(self.talk(req("GET", "/api/docs")))
         self.assertEqual(code, 200, body)
@@ -470,6 +527,7 @@ class FreshCloneThroughTheServer(Base):
             with self.subTest(path=path):
                 code, _, body = split_resp(self.talk(req("GET", path)))
                 self.assertEqual(code, 200, body)
+        script.write_text("#!/bin/sh\n" + RENDER_FRESH, encoding="utf-8")
         code, _, body = split_resp(self.talk(req("POST", "/api/rebuild?doc=fig")))
         self.assertEqual((code, json.loads(body)["state"]), (200, "ok"), body)
         served = ps.APP.request_doc("fig")

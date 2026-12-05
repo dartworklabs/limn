@@ -156,14 +156,18 @@ class BuildRequests:
 
     def init_doc(self, doc: Doc, no_build: bool, wait: bool) -> FinishedBuild | BuildStarted | BuildBusy | BuildSkipped:
         """Restore build history and start a needed build, synchronously only when requested. A document with an
-        element map and a build command runs that command (and imports what it leaves) unless no_build; otherwise it
-        is imported only when figure.pending_import (startup rules) finds its map and PDF changed or its page images
-        missing, and the two agree - --no-build does not apply to that, as to a view-only PDF."""
+        element map and a build command runs that command (and imports what it leaves) when run.command_due_at_startup
+        says so - always without no_build, and with it when nothing is imported yet or the pages on screen do not stand
+        for the commit checked out; otherwise it is imported only when figure.pending_import (startup rules) finds its
+        map and PDF changed or its page images missing, and the two agree - --no-build does not apply to that, as to a
+        view-only PDF."""
         doc.dir.mkdir(parents=True, exist_ok=True)
         if doc.root:
             build.migrate_pages(doc)
         build.seed_builds(doc, self.settings().state)
-        if doc.runs_build_command and not no_build:
+        if doc.runs_build_command and run.command_due_at_startup(
+            doc, no_build, self.settings().dpi, engine.checked_out_head
+        ):
             return self.build_all(doc) if wait else self.build_async(doc)
         if doc.has_element_map:
             ready = figure.pending_import(doc, self.figure_looks, self.settings().dpi, first=True)

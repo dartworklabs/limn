@@ -448,7 +448,7 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
         if documents:
             print(doc_start_line(doc.key, doc.kind, doc.rel_path(), result.started))
             if awaiting_map:
-                print(doc_awaiting_map_line(doc.key, doc.rel_path(), no_build))
+                print(doc_awaiting_map_line(doc.key, doc.rel_path()))
     if documents:
         environment.RT.start_thread(app.builds.commands.watch, environment.RT.stopping)
     # The manuscript watch runs for every run, with or without --doc: a poll of any run asks for manuscript mtimes.

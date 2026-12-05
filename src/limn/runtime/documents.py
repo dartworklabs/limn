@@ -425,9 +425,10 @@ class Doc:
     @property
     def runs_build_command(self) -> bool:
         """A figure document whose instance owner set a build command (--doc-build, docs/adr/0059-figure-document-builds.md):
-        startup (unless --no-build), a pull that moved HEAD and POST /api/rebuild run that executable in the document
-        folder before the import. A capability of the configuration, not of the kind: a figure document without a
-        command imports what its repository wrote, as it always did."""
+        startup (with --no-build only when needed, limn.builds.run.command_due_at_startup), a pull that moved HEAD and
+        POST /api/rebuild run that executable in the document folder before the import. A capability of the
+        configuration, not of the kind: a figure document without a command imports what its repository wrote, as it
+        always did."""
         return self.has_element_map and self.build_command is not None
 
     @property
