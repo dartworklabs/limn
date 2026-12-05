@@ -101,8 +101,8 @@ def _put_source(body: Body, pull: dict[str, Any] | None, src_mtime: float | None
 
 
 def view_only_refused(result: ViewOnlyNoRebuild) -> NoReturn:
-    """POST /api/rebuild for a document that is never rebuilt (a view-only PDF or a figure document): 400
-    view_only_no_rebuild naming the document. The sentence is true of both kinds."""
+    """POST /api/rebuild for a document that is never rebuilt (a view-only PDF or a figure document without a build
+    command): 400 view_only_no_rebuild naming the document. The sentence is true of both kinds."""
     raise HTTPError(
         400,
         "재빌드하지 않는 문서(%s)입니다 — PDF 파일이 바뀌면 쪽을 저절로 다시 그립니다." % result.key,
@@ -153,6 +153,7 @@ BUILD_FAILURES: dict[BuildFailureKind, str] = {
     "pdf_copy": "PDF 사본을 쪽 디렉토리에 두지 못했습니다: {detail}",
     "pdf_missing": "PDF 가 없습니다: {detail}",
     "figure_unready": "그림 PDF 와 지도를 가져오지 못했습니다: {detail}",
+    "figure_build": "그림 빌드 명령이 실패했습니다: {detail}",
     "crashed": "빌드 중 예상 밖 예외가 났습니다: {detail}",
     "worker_crashed": "빌드 스레드에서 예상 밖 예외가 났습니다: {detail}",
 }
@@ -160,7 +161,7 @@ BUILD_FAILURES: dict[BuildFailureKind, str] = {
 
 def build_failure_log(failure: FailedBuild) -> str:
     """The log of a failed build: its kind's text from BUILD_FAILURES with the detail filled in, then - when latexmk
-    ran - a newline and latexmk's last lines. The composition root passes this to the build (limn.builds.artifacts's describe),
+    or a figure document's build command ran - a newline and its last lines. The composition root passes this to the build (limn.builds.artifacts's describe),
     which records it in the build state and history."""
     match failure:
         case CopyFailed(error=error):

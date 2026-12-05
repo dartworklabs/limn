@@ -80,12 +80,19 @@ class BuildRequests:
 
     def build_step(self, doc: Doc, ready: FigureImport | None = None, force: bool = False) -> FinishedBuild:
         """One untracked build of doc, chosen by capability: latexmk for a document built from source (force: cold, no
-        skip); the import of its map and PDF for a document with an element map (figure.import_now, with ready when
-        given); otherwise the render of its view-only PDF."""
+        skip); for a document with an element map, its build command and then the import of what it left when the
+        instance owner gave it one and no verified pair was handed in (figure.command_build; force: import even an
+        unchanged pair), else the import of its map and PDF (figure.import_now, with ready when given); otherwise the
+        render of its view-only PDF."""
         if doc.builds_from_source:
             return self.compile(doc, force)
         if doc.has_element_map:
-            imported = figure.import_now(doc, self.config(), ready)
+            command = doc.build_command if ready is None else None
+            imported = (
+                figure.import_now(doc, self.config(), ready)
+                if command is None
+                else figure.command_build(doc, self.config(), command, doc.paths.src, self.figure_looks, force)
+            )
             if isinstance(imported, BuildOk):
                 self.announce_figure_shown()
             return imported
@@ -121,14 +128,16 @@ class BuildRequests:
     def rebuild(
         self, doc: Doc, authority: PostAuthority, force: bool = False
     ) -> FinishedBuild | BuildBusy | ViewOnlyNoRebuild:
-        """Refuse manual rebuild of a view-only document; otherwise build now (force: POST /api/rebuild?force=1)."""
+        """Refuse manual rebuild of a document that is not rebuildable; otherwise build now (force: POST
+        /api/rebuild?force=1)."""
         require_authority(authority, self.authority_scope, "rebuild", document_authority_target(doc))
         return run.request_rebuild(doc, lambda d: self.build_all(d, force))
 
     def rebuild_async(
         self, doc: Doc, authority: PostAuthority, force: bool = False
     ) -> BuildStarted | BuildBusy | ViewOnlyNoRebuild:
-        """Refuse manual rebuild of a view-only document; otherwise start in the background (force as in rebuild)."""
+        """Refuse manual rebuild of a document that is not rebuildable; otherwise start in the background (force as in
+        rebuild)."""
         require_authority(authority, self.authority_scope, "rebuild", document_authority_target(doc))
         return run.request_rebuild(doc, lambda d: self.build_async(d, force))
 
@@ -147,12 +156,15 @@ class BuildRequests:
 
     def init_doc(self, doc: Doc, no_build: bool, wait: bool) -> FinishedBuild | BuildStarted | BuildBusy | BuildSkipped:
         """Restore build history and start a needed build, synchronously only when requested. A document with an
-        element map is imported only when figure.pending_import (startup rules) finds its map and PDF changed or its
-        page images missing, and the two agree; --no-build does not apply to it, as to a view-only PDF."""
+        element map and a build command runs that command (and imports what it leaves) unless no_build; otherwise it
+        is imported only when figure.pending_import (startup rules) finds its map and PDF changed or its page images
+        missing, and the two agree - --no-build does not apply to that, as to a view-only PDF."""
         doc.dir.mkdir(parents=True, exist_ok=True)
         if doc.root:
             build.migrate_pages(doc)
         build.seed_builds(doc, self.settings().state)
+        if doc.runs_build_command and not no_build:
+            return self.build_all(doc) if wait else self.build_async(doc)
         if doc.has_element_map:
             ready = figure.pending_import(doc, self.figure_looks, self.settings().dpi, first=True)
             return BuildSkipped() if ready is None else self.import_figure(doc, ready, wait)

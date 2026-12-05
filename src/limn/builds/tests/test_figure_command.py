@@ -1,0 +1,425 @@
+"""A figure document's build command (limn.builds.figure.command_build; docs/adr/0059-figure-document-builds.md).
+
+The instance owner may give a figure document one executable of the manuscript tree; a rebuild runs it - no shell, no
+arguments, in the document folder, standard input closed, the server's environment without its GIT_* variables, within
+the build timeout and under the document's build lock - and then imports the map and PDF it left by the usual rules.
+The command here is a stand-in shell script that copies a prepared pair into place, and pdftoppm is stood in for
+(helpers_figure.fake_poppler), so neither a figure toolchain nor Poppler is needed.
+
+Run: uv run pytest -q src/limn/builds/tests/test_figure_command.py
+"""
+
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from limn.administration import serve_documents as startup_documents
+from limn.builds import artifacts as build, figure
+from limn.builds.answer import BUILD_FAILURES, build_failure_log
+from limn.builds.artifacts import BuildBusy, BuildFailed, BuildOk, BuildStarted, BuildUnchanged
+from limn.builds.service import BuildRequests
+from limn.runtime.documents import Doc, RunPaths
+
+from helpers import MINI_PDF, Base, figure_map, map_bytes, ps, req, split_resp
+from helpers_figure import fake_poppler
+
+OTHER_PDF = MINI_PDF.replace(b"Reviewer one", b"Reviewer two")  # the same size, other bytes
+
+# The stand-in command's last line: copy the pair staged under figs/src/ to where the map is registered (figs/out/),
+# relative to its working folder - so a command run anywhere but the document folder fails.
+COPY_STAGED = "cp src/next.pdf out/figures.pdf && cp src/next.limnmap.json out/figures.limnmap.json\n"
+
+# When the hanging stand-in's background `sleep` would end on its own; the timeout test must come back long before
+# (GENEROUS_WAIT), which it does only if the timeout killed the whole process group and not just the script's shell.
+HANG_ENDS = 120
+GENEROUS_WAIT = 60
+HANG_TIMEOUT = 1
+
+
+class CommandTree(unittest.TestCase):
+    """figs/out/figures.limnmap.json and the PDF it names under a manuscript, served as figure document fig (folder
+    figs/) with build command figs/build.sh, a build service over it and a fake pdftoppm; no server."""
+
+    def setUp(self):
+        """A temporary manuscript with figs/out and figs/src, document fig with its command, and the build service."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.ms = self.root / "ms"
+        self.figs = self.ms / "figs"
+        for sub in ("out", "src"):
+            (self.figs / sub).mkdir(parents=True)
+        self.script = self.figs / "build.sh"
+        paths = RunPaths(self.ms, self.ms / "main.tex", self.root / "state")
+        self.doc = Doc(
+            "fig",
+            "그림",
+            "figure",
+            self.figs,
+            self.figs / "out" / "figures.limnmap.json",
+            paths=paths,
+            build_command=Path("figs/build.sh"),
+        )
+        self.doc.dir.mkdir(parents=True)
+        self.settings = SimpleNamespace(state=self.root / "state", dpi=72, timeout=5, git_pull=False)
+        self.requests = BuildRequests(
+            lambda: self.settings, lambda: {}, lambda: [self.doc], lambda: "T", build_failure_log
+        )
+        fake_poppler(self, self.root)
+
+    def command(self, body: str) -> None:
+        """Write figs/build.sh as a /bin/sh script running body, executable."""
+        self.script.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        self.script.chmod(0o755)
+
+    def stage(self, pdf: bytes) -> None:
+        """Put a render of pdf where the stand-in command copies from: figs/src/next.pdf and a map describing it."""
+        (self.figs / "src" / "next.pdf").write_bytes(pdf)
+        (self.figs / "src" / "next.limnmap.json").write_bytes(map_bytes(figure_map(pdf)))
+
+    def wait_for(self, path: Path) -> None:
+        """Wait (at most 10 s) until the command has written path - it has started."""
+        deadline = time.monotonic() + 10
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(path.exists(), "the command never started")
+
+    def place(self, pdf: bytes) -> None:
+        """Write a render of pdf where the map is registered (figs/out/), as if the repository had rendered it, the map
+        stamped later than any earlier write so the watch sees the change."""
+        out = self.figs / "out"
+        (out / "figures.pdf").write_bytes(pdf)
+        (out / "figures.limnmap.json").write_bytes(map_bytes(figure_map(pdf)))
+        later = time.time() + 5
+        os.utime(out / "figures.limnmap.json", (later, later))
+
+    def on_screen(self) -> bytes:
+        """The PDF bytes of the page directory on screen."""
+        return (build.cur_pages(self.doc) / "figures.pdf").read_bytes()
+
+    def first_build(self) -> BuildOk:
+        """A command that renders MINI_PDF, built once: the screen holds that render (seq 1)."""
+        self.stage(MINI_PDF)
+        self.command("echo rendered v1\n" + COPY_STAGED)
+        res = self.requests.build_all(self.doc)
+        self.assertIsInstance(res, BuildOk)
+        return res
+
+
+class Runs(CommandTree):
+    """A rebuild runs the command and imports what it left; whatever goes wrong leaves the screen as it was."""
+
+    def test_a_command_that_succeeds_puts_its_render_on_screen_with_its_output(self):
+        """The pair the command left is imported: BuildOk, the screen holds its PDF, and the build's log - in the build
+        state and the history's last entry - is the command's output."""
+        res = self.first_build()
+        self.assertEqual(self.on_screen(), MINI_PDF)
+        self.assertIn("rendered v1", res.log)
+        snap = build.state_snapshot(self.doc)
+        self.assertEqual((snap["state"], snap["seq"], snap["phase"]), ("ok", 1, None))
+        self.assertIn("rendered v1", snap["log_tail"])
+        self.assertIn("rendered v1", build.load_builds(self.doc)["last"]["log_tail"])
+
+    def test_a_command_that_fails_keeps_the_previous_import_and_records_its_exit_and_output(self):
+        """A non-zero exit: BuildFailed figure_build with the exit status and the command's last lines, recorded as a
+        failed build (seq 2) whose log is the failure text then the output; the screen keeps the earlier render even
+        though the command left a new agreeing pair behind."""
+        first = self.first_build()
+        self.stage(OTHER_PDF)
+        self.command(COPY_STAGED + "echo boom >&2\nexit 3\n")
+        res = self.requests.build_all(self.doc)
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual((res.kind, res.detail, res.output), ("figure_build", "exit 3", "boom"))
+        self.assertEqual((build.cur_pages(self.doc).name, self.on_screen()), (first.build, MINI_PDF))
+        snap = build.state_snapshot(self.doc)
+        self.assertEqual((snap["state"], snap["seq"]), ("fail", 2))
+        self.assertEqual(snap["log_tail"], BUILD_FAILURES["figure_build"].format(detail="exit 3") + "\nboom")
+
+    def test_a_command_that_outlasts_the_timeout_is_killed_with_its_process_group(self):
+        """A command whose child outlives the build timeout: BuildFailed timeout with what it printed and the timeout
+        note, long before the child would end - a timeout that killed only the script's shell would leave the child
+        holding the output pipe. The screen keeps the earlier render."""
+        first = self.first_build()
+        self.settings.timeout = HANG_TIMEOUT
+        self.command("echo started\nsleep %d &\nwait\n" % HANG_ENDS)
+        began = time.monotonic()
+        res = self.requests.build_all(self.doc)
+        self.assertLess(time.monotonic() - began, GENEROUS_WAIT, "the timeout did not kill the process group")
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual((res.kind, res.detail), ("timeout", ""))
+        self.assertIn("started", res.output)
+        self.assertIn("[시간 초과 %d초" % HANG_TIMEOUT, res.output)
+        self.assertEqual(build.cur_pages(self.doc).name, first.build)
+
+    def test_a_command_whose_files_do_not_agree_fails_figure_unready_and_settles_nothing(self):
+        """The command succeeds but leaves a map describing another PDF: BuildFailed figure_unready with the deferral and
+        the output, the screen kept, and the watch's signature untouched - the watch still looks at the files."""
+        first = self.first_build()
+        settled = figure.settled_signature(self.doc)
+        (self.figs / "src" / "next.pdf").write_bytes(OTHER_PDF)
+        (self.figs / "src" / "next.limnmap.json").write_bytes(map_bytes(figure_map(b"a pdf never written")))
+        self.command("echo half\n" + COPY_STAGED)
+        res = self.requests.build_all(self.doc)
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual(res.kind, "figure_unready")
+        self.assertTrue(res.detail.startswith("pdf_mismatch: "), res.detail)
+        self.assertEqual(res.output, "half")
+        self.assertEqual((build.cur_pages(self.doc).name, figure.settled_signature(self.doc)), (first.build, settled))
+
+    def test_a_command_that_left_the_pair_on_screen_is_an_unchanged_rebuild_unless_forced(self):
+        """The command leaves the very pair already on screen: BuildUnchanged - no render, no new seq, state ok with
+        unchanged true. A forced rebuild imports the same pair again as a new build."""
+        first = self.first_build()
+        res = self.requests.build_all(self.doc)
+        self.assertIsInstance(res, BuildUnchanged)
+        self.assertEqual((res.build, res.pages), (first.build, 1))
+        snap = build.state_snapshot(self.doc)
+        self.assertEqual((snap["state"], snap["seq"], snap["unchanged"]), ("ok", 1, True))
+        forced = self.requests.build_all(self.doc, force=True)
+        self.assertIsInstance(forced, BuildOk)
+        self.assertNotEqual(forced.build, first.build)
+        self.assertEqual(build.state_snapshot(self.doc)["seq"], 2)
+
+    def test_a_command_that_is_no_longer_runnable_fails_figure_build_without_running(self):
+        """The file lost its execute bit, or became a link out of the tree, after the instance started: checked again
+        right before it runs, it is BuildFailed figure_build naming the path, and nothing ran (no output)."""
+        self.first_build()
+        outside = self.root / "outside.sh"
+        outside.write_text("#!/bin/sh\necho ran\n", encoding="utf-8")
+        outside.chmod(0o755)
+        for name, breaks in (
+            ("not executable", lambda: self.script.chmod(0o644)),
+            ("leaves the tree", lambda: (self.script.unlink(), self.script.symlink_to(outside))),
+        ):
+            with self.subTest(name):
+                breaks()
+                res = self.requests.build_all(self.doc)
+                self.assertIsInstance(res, BuildFailed)
+                self.assertEqual(res.kind, "figure_build")
+                self.assertIn("figs/build.sh", res.detail)
+                self.assertIsNone(res.output)
+
+    def test_a_command_that_cannot_start_fails_figure_build(self):
+        """An executable file the system cannot run (an unknown interpreter): BuildFailed figure_build saying it could
+        not start."""
+        self.script.write_text("#!/nonexistent/interpreter\n", encoding="utf-8")
+        self.script.chmod(0o755)
+        res = self.requests.build_all(self.doc)
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual(res.kind, "figure_build")
+        self.assertIn("could not start", res.detail)
+
+    def test_the_phase_reads_figure_build_while_the_command_runs(self):
+        """GET /api/build's phase is figure_build while the command runs, and the build ends ok once it is done."""
+        self.stage(MINI_PDF)
+        self.command("echo run >> runs.txt\nwhile [ ! -f go ]; do sleep 0.02; done\n" + COPY_STAGED)
+        self.assertIsInstance(self.requests.build_async(self.doc), BuildStarted)
+        try:
+            self.wait_for(self.figs / "runs.txt")
+            phase = build.state_snapshot(self.doc)["phase"]
+        finally:
+            (self.figs / "go").touch()
+        self.assertTrue(self.doc.lock.acquire(timeout=10))
+        self.doc.lock.release()
+        self.assertEqual(phase, figure.COMMAND_PHASE)
+        self.assertEqual(build.state_snapshot(self.doc)["state"], "ok")
+
+
+class Contract(CommandTree):
+    """What the command is given: its resolved path alone as argv, the document folder, closed standard input, and the
+    server's environment without GIT_* variables (PATH and HOME stay)."""
+
+    def test_the_command_runs_without_arguments_in_the_document_folder_with_closed_input_and_no_git_variables(self):
+        """The stand-in records $0, $#, its folder, its environment and whether a read finds end of input at once."""
+        record = self.root / "record"
+        record.mkdir()
+        self.stage(MINI_PDF)
+        self.command(
+            'out="$LIMN_TEST_RECORD"\n'
+            'printf %s "$0" > "$out/argv0"; printf %s "$#" > "$out/argc"; pwd -P > "$out/cwd"\n'
+            'env > "$out/env"\n'
+            'if read -r line; then echo got > "$out/stdin"; else echo eof > "$out/stdin"; fi\n' + COPY_STAGED
+        )
+        server_env = {
+            "LIMN_TEST_RECORD": str(record),
+            "GIT_DIR": str(self.root / "elsewhere.git"),
+            "GIT_WORK_TREE": str(self.root),
+            "LIMN_TEST_KEPT": "kept",
+        }
+        with mock.patch.dict(os.environ, server_env):
+            self.assertIsInstance(self.requests.build_all(self.doc), BuildOk)
+        read = {name: (record / name).read_text(encoding="utf-8").strip() for name in ("argv0", "argc", "cwd", "stdin")}
+        self.assertEqual(
+            read, {"argv0": str(self.script.resolve()), "argc": "0", "cwd": str(self.figs.resolve()), "stdin": "eof"}
+        )
+        names = {line.split("=", 1)[0] for line in (record / "env").read_text(encoding="utf-8").splitlines()}
+        self.assertFalse({"GIT_DIR", "GIT_WORK_TREE"} & names)
+        self.assertTrue({"PATH", "HOME", "LIMN_TEST_KEPT"} <= names)
+
+    def test_a_link_to_a_command_inside_the_tree_runs_the_file_it_names(self):
+        """figs/build.sh may be a link to another executable of the tree; the resolved path is what runs."""
+        record = self.root / "argv0"
+        real = self.figs / "tools" / "render.sh"
+        real.parent.mkdir()
+        real.write_text('#!/bin/sh\nprintf %s "$0" > "$LIMN_TEST_ARGV0"\n' + COPY_STAGED, encoding="utf-8")
+        real.chmod(0o755)
+        self.script.symlink_to(real)
+        self.stage(MINI_PDF)
+        with mock.patch.dict(os.environ, {"LIMN_TEST_ARGV0": str(record)}):
+            self.assertIsInstance(self.requests.build_all(self.doc), BuildOk)
+        self.assertEqual(record.read_text(encoding="utf-8"), str(real.resolve()))
+
+    def test_the_output_tail_keeps_the_last_lines(self):
+        """output_tail keeps the last OUTPUT_TAIL_LINES lines and at most OUTPUT_TAIL_CHARS characters of them."""
+        many = "\n".join("line %d" % i for i in range(100))
+        self.assertEqual(figure.output_tail(many).splitlines(), ["line %d" % i for i in range(60, 100)])
+        wide = "\n".join("x" * 500 for _ in range(20))
+        self.assertEqual(len(figure.output_tail(wide)), figure.OUTPUT_TAIL_CHARS)
+
+
+class OneAtATime(CommandTree):
+    """A command build is one tracked build of its document: while it runs, no other build of that document starts and
+    the watch reads nothing; the command never runs twice at once."""
+
+    def test_a_running_command_turns_every_other_build_of_the_document_away(self):
+        """While a started command waits, a rebuild (now or in the background), a startup build and the watch's tick
+        are all turned away (BuildBusy, or the tick starting nothing); the command ran exactly once."""
+        runs = self.figs / "runs.txt"
+        self.stage(MINI_PDF)
+        self.command("echo run >> runs.txt\nwhile [ ! -f go ]; do sleep 0.02; done\n" + COPY_STAGED)
+        self.assertIsInstance(self.requests.build_async(self.doc), BuildStarted)
+        try:
+            self.wait_for(runs)
+            self.assertIsInstance(self.requests.build_all(self.doc), BuildBusy)
+            self.assertIsInstance(self.requests.build_async(self.doc, force=True), BuildBusy)
+            self.assertIsInstance(self.requests.init_doc(self.doc, no_build=False, wait=True), BuildBusy)
+            self.assertFalse(self.requests.refresh_watched(self.doc))
+        finally:
+            (self.figs / "go").touch()
+        self.assertTrue(self.doc.lock.acquire(timeout=10))
+        self.doc.lock.release()
+        self.assertEqual(runs.read_text(encoding="utf-8"), "run\n")
+        self.assertEqual(self.on_screen(), MINI_PDF)
+
+    def test_two_rebuilds_at_the_same_moment_run_the_command_once(self):
+        """Two threads rebuild at once: one builds, the other is BuildBusy, and the command ran once."""
+        self.stage(MINI_PDF)
+        self.command("echo run >> runs.txt\nsleep 0.3\n" + COPY_STAGED)
+        start, results = threading.Barrier(2), []
+
+        def rebuild() -> None:
+            """Rebuild once both threads are ready."""
+            start.wait(5)
+            results.append(self.requests.build_all(self.doc))
+
+        workers = [threading.Thread(target=rebuild) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(30)
+        self.assertEqual(sorted(type(r).__name__ for r in results), ["BuildBusy", "BuildOk"])
+        self.assertEqual((self.figs / "runs.txt").read_text(encoding="utf-8"), "run\n")
+
+
+class WhenItRuns(CommandTree):
+    """Startup runs the command unless --no-build; the watch never does; a figure document without a command imports
+    as it always did."""
+
+    def test_startup_runs_the_command_unless_no_build(self):
+        """With --no-build, init_doc imports the pair on disk by the startup rules and runs nothing; without it, the
+        command runs (here it leaves that same pair: an unchanged rebuild)."""
+        self.stage(MINI_PDF)
+        self.command("echo run >> runs.txt\n" + COPY_STAGED)
+        self.place(MINI_PDF)
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=True, wait=True), BuildOk)
+        self.assertFalse((self.figs / "runs.txt").exists())
+        self.assertIsInstance(self.requests.init_doc(self.doc, no_build=False, wait=True), BuildUnchanged)
+        self.assertEqual((self.figs / "runs.txt").read_text(encoding="utf-8"), "run\n")
+
+    def test_the_watch_imports_new_files_without_running_the_command(self):
+        """A tick that finds a new agreeing pair imports it as for any figure document; the command does not run."""
+        self.first_build()
+        self.command("echo run >> runs.txt\nexit 9\n")
+        self.place(OTHER_PDF)
+        self.assertTrue(self.requests.refresh_watched(self.doc))
+        self.assertTrue(self.doc.lock.acquire(timeout=10))
+        self.doc.lock.release()
+        self.assertEqual(self.on_screen(), OTHER_PDF)
+        self.assertFalse((self.figs / "runs.txt").exists())
+
+    def test_a_figure_document_without_a_command_is_imported_as_before(self):
+        """No command: a rebuild request is refused (view_only_no_rebuild) and startup imports the pair on disk."""
+        plain = Doc(
+            "plain", "그림", "figure", self.figs, self.figs / "out" / "figures.limnmap.json", paths=self.doc.paths
+        )
+        plain.dir.mkdir(parents=True)
+        self.assertEqual((plain.runs_build_command, plain.rebuildable), (False, False))
+        self.stage(MINI_PDF)
+        self.command("echo run >> runs.txt\n" + COPY_STAGED)
+        self.place(MINI_PDF)
+        self.assertIsInstance(self.requests.init_doc(plain, no_build=False, wait=True), BuildOk)
+        self.assertFalse((self.figs / "runs.txt").exists())
+
+
+class RebuildThroughTheServer(Base):
+    """POST /api/rebuild?doc= through server.py's routes: a figure document with a build command is rebuilt (the
+    command runs and its render is imported); one without a command keeps 400 view_only_no_rebuild."""
+
+    def setUp(self):
+        """Documents ms, fig (with build command figs/build.sh) and plain (the same folder, no command) under the
+        fixture manuscript, an earlier render on disk (a figure document's map must exist at startup), the stand-in
+        command staged with a new one, and the fake pdftoppm on PATH."""
+        super().setUp()
+        self.figs = self.src / "figs"
+        for sub in ("out", "src"):
+            (self.figs / sub).mkdir(parents=True)
+        (self.figs / "out" / "figures.pdf").write_bytes(OTHER_PDF)
+        (self.figs / "out" / "figures.limnmap.json").write_bytes(map_bytes(figure_map(OTHER_PDF)))
+        (self.figs / "src" / "next.pdf").write_bytes(MINI_PDF)
+        (self.figs / "src" / "next.limnmap.json").write_bytes(map_bytes(figure_map(MINI_PDF)))
+        script = self.figs / "build.sh"
+        script.write_text("#!/bin/sh\necho rendered\n" + COPY_STAGED, encoding="utf-8")
+        script.chmod(0o755)
+        specs = [
+            "ms=본문:main.tex",
+            "fig=그림:figs::out/figures.limnmap.json",
+            "plain=그림:figs::out/figures.limnmap.json",
+        ]
+        docs = startup_documents.make_docs(specs, self.src, ps.APP.C.paths)
+        assert isinstance(docs, list), docs
+        docs[1].build_command = Path("figs/build.sh")
+        ps.APP.set_docs(docs)
+        self.fig = docs[1]
+        self.bin = tempfile.TemporaryDirectory()
+        self.addCleanup(self.bin.cleanup)
+        fake_poppler(self, Path(self.bin.name))
+
+    def tearDown(self):
+        """Back to the single document before the fixture removes the manuscript."""
+        ps.APP.set_docs(None)
+        super().tearDown()
+
+    def test_a_figure_document_with_a_command_is_rebuilt_on_request(self):
+        """POST /api/rebuild?doc=fig answers 200 ok, the command's render is on screen, and GET /api/build?log=1 carries
+        the command's output; ?async=1 answers 202 and the build finishes in the background."""
+        code, _, body = split_resp(self.talk(req("POST", "/api/rebuild?doc=fig")))
+        self.assertEqual((code, json.loads(body)["state"]), (200, "ok"), body)
+        self.assertEqual((build.cur_pages(self.fig) / "figures.pdf").read_bytes(), MINI_PDF)
+        code, _, body = split_resp(self.talk(req("GET", "/api/build?doc=fig&log=1")))
+        self.assertIn("rendered", json.loads(body)["log_tail"])
+        code, _, body = split_resp(self.talk(req("POST", "/api/rebuild?doc=fig&async=1&force=1")))
+        self.assertEqual(code, 202, body)
+        self.assertTrue(self.fig.lock.acquire(timeout=10))
+        self.fig.lock.release()
+        self.assertEqual(build.state_snapshot(self.fig)["seq"], 2)
+
+    def test_a_figure_document_without_a_command_is_still_refused(self):
+        """POST /api/rebuild?doc=plain is 400 view_only_no_rebuild, as before."""
+        code, _, body = split_resp(self.talk(req("POST", "/api/rebuild?doc=plain")))
+        self.assertEqual((code, json.loads(body)["reason"]), (400, "view_only_no_rebuild"))

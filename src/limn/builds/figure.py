@@ -1,6 +1,8 @@
 """The import build of a figure document: its element map and the PDF the map names become a page directory.
 
-A figure repository renders a PDF and writes an element map (limn.builds.figure_map); Limn never runs its code. The watch
+A figure repository renders a PDF and writes an element map (limn.builds.figure_map). Limn runs none of its code unless
+the instance owner gave the document a build command (--doc-build, docs/adr/0059-figure-document-builds.md): then a
+rebuild runs that one executable first (command_build) and imports what it leaves by the same rules. The watch
 looks at the two files - the map's bytes and the PDF's stat - and imports them only when the map describes exactly that
 PDF (pdf_sha256). The pages are then rendered from the bytes that were checked, through the same tracked build a
 view-only PDF uses (run_tracked), and the map is published next to the PDF copy in the new page directory, so a drag on
@@ -13,20 +15,32 @@ edge take the document and the build settings as arguments and read no server gl
 """
 
 import contextlib
+import dataclasses
 import hashlib
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypeAlias
 
-from limn.builds import artifacts as build, built_source, engine
-from limn.builds.artifacts import BuildAborted, BuildConfig, BuildDoc, BuildFailed, BuildOk, PagesNotRendered
+from limn.builds import artifacts as build, built_source, engine, warm
+from limn.builds.artifacts import (
+    BuildAborted,
+    BuildConfig,
+    BuildDoc,
+    BuildFailed,
+    BuildOk,
+    BuildUnchanged,
+    OutputFailureKind,
+    PagesNotRendered,
+)
 from limn.builds.figure_map import DETAIL_TEXT_MAX, MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
-from limn.platform.files import atomic_write, tree_part
+from limn.platform.files import atomic_write, executable_in_tree, tree_part
+from limn.platform.git import git_env
 
 SIG_FILE = "pdf_sig.txt"  # the watch's signature file, shared with view-only PDFs (engine.render_pdf_doc)
 STAGE_DIR = "figure-import"  # private staging folder in the document's state folder; never a page directory name
@@ -36,6 +50,13 @@ MAP_DIGEST_HEX = 32  # hex digits of the map's SHA-256 kept in its signature, as
 # the file, so any non-dot file in the folder could otherwise be read whole before its hash is even checked. Read at
 # most PDF_MAX_BYTES + 1 bytes (read_figure_import); a PDF over the cap is deferred pdf_too_large, never hashed.
 PDF_MAX_BYTES = 64 * 1024 * 1024
+
+# The build state's phase while a figure document's build command runs (GET /api/build `phase`); the import after it is
+# the render's phase, as for every page render.
+COMMAND_PHASE = "figure_build"
+# What a build command's output keeps in the build history: its last lines, cut like latexmk's (engine._compile).
+OUTPUT_TAIL_LINES = 40
+OUTPUT_TAIL_CHARS = 4000
 
 DeferReason: TypeAlias = Literal[
     "map_missing", "map_rejected", "pdf_outside", "pdf_missing", "pdf_too_large", "pdf_mismatch"
@@ -391,3 +412,97 @@ def import_now(D: BuildDoc, cfg: BuildConfig, ready: FigureImport | None) -> Bui
     if isinstance(found, ImportDeferred):
         return BuildAborted("figure_unready", "%s: %s" % (found.reason, found.detail))
     return render_figure_doc(D, cfg, found)
+
+
+def output_tail(out: str) -> str:
+    """The last OUTPUT_TAIL_LINES lines of a command's output, at most OUTPUT_TAIL_CHARS characters of them - what the
+    build history keeps of it (latexmk's tail is cut the same way). Pure."""
+    return "\n".join(out.splitlines()[-OUTPUT_TAIL_LINES:])[-OUTPUT_TAIL_CHARS:]
+
+
+def _kept_build(D: BuildDoc, dpi: int, src_hash: str) -> tuple[str, int] | None:
+    """The page directory on screen and its page count when it may stay for the pair whose fingerprint is src_hash: it
+    has page images at dpi, the last counted build was ok and made it, and its history entry holds that fingerprint
+    (warm.keeps_pages, the rule a LaTeX rebuild keeps its pages by). None otherwise - and always after a failed build -
+    and then the pair is imported anew."""
+    cur = build.cur_pages(D)
+    pages = build.page_list(cur, dpi)
+    if not pages or not warm.keeps_pages(build.load_builds(D), cur.name, src_hash):
+        return None
+    return cur.name, len(pages)
+
+
+def _import_built(
+    D: BuildDoc, cfg: BuildConfig, ready: FigureImport, tail: str, t0: float, force: bool
+) -> BuildOk | BuildUnchanged | BuildFailed:
+    """The import after a build command that succeeded: when the pair it left is the one on screen (_kept_build) and the
+    rebuild is not forced, an unchanged rebuild - the signature is settled and head.txt names the commit checked out,
+    nothing is rendered and nothing counted; otherwise the import of the pair (render_figure_doc), whose log becomes
+    the command's tail and whose time the command's and the import's together."""
+    src_hash = figure_src_hash(ready.pdf_raw, ready.map_raw)
+    kept = None if force else _kept_build(D, cfg.dpi, src_hash)
+    if kept is not None:
+        settle(D, ready.signature)
+        name, pages = kept
+        head = engine.keep_head(D)
+        mtime = build.src_mtime(D, cfg.state, force=True)
+        return BuildUnchanged(round(time.time() - t0, 1), None, mtime, src_hash, head, name, pages)
+    result = render_figure_doc(D, cfg, ready)
+    elapsed = round(time.time() - t0, 1)
+    match result:
+        case BuildOk():
+            return dataclasses.replace(result, log=tail, elapsed_s=elapsed)
+        case BuildFailed():
+            return dataclasses.replace(result, output=tail, elapsed_s=elapsed)
+
+
+def command_build(
+    D: BuildDoc,
+    cfg: BuildConfig,
+    command: Path,
+    manuscript: Path,
+    looks: MapLooks | None = None,
+    force: bool = False,
+) -> BuildOk | BuildUnchanged | BuildFailed:
+    """The tracked build step of figure document D whose instance owner set a build command (limn.builds.service.
+    BuildRequests.build_step; docs/adr/0059-figure-document-builds.md): run the command, then import what it left.
+
+    command is the path relative to the manuscript tree `manuscript` it was configured as; it is checked again here
+    (limn.platform.files.executable_in_tree: inside the tree once links are resolved, not under a dot-named part or in
+    the state folder, an executable regular file) and run as the one argument [its resolved path] - no shell, no
+    arguments - in D's folder (D.src), with standard input closed, the server's environment without its GIT_*
+    variables (limn.platform.git.git_env, as every git call gets it; PATH and HOME stay), for at most cfg.timeout
+    seconds, after which its whole process group is killed (engine.run_logged). It runs in the checkout the server
+    serves, under D's build lock, which its caller holds.
+
+    Outcomes: BuildFailed figure_build when the command is not a runnable file of the tree, could not start, or exited
+    non-zero (the detail says which); BuildFailed timeout when it ran out of time; BuildFailed figure_unready when it
+    succeeded but the map and the PDF do not agree (read_figure_import; nothing is settled, so the watch still looks at
+    them) - each with the command's last lines (output_tail) and the page images on screen left as they are. Otherwise
+    _import_built: BuildUnchanged when the pair is the one on screen, else the import's BuildOk (its log the command's
+    last lines) or BuildFailed. The build state's phase is COMMAND_PHASE while the command runs. Limn compares nothing
+    before it runs the command: a command with nothing to do is expected to finish at once."""
+    t0 = time.time()
+
+    def failed(kind: OutputFailureKind, detail: str, output: str | None) -> BuildFailed:
+        """This build's failure of `kind`, with what the command printed (None when it never ran)."""
+        return BuildFailed(kind, detail, output, [], round(time.time() - t0, 1), None, None, None)
+
+    build.state_update(D, phase=COMMAND_PHASE)
+    exe = executable_in_tree(command, manuscript, cfg.state)
+    if exe is None:
+        return failed("figure_build", "not an executable file of the manuscript tree: %s" % command, None)
+    try:
+        rc, out, timed_out = engine.run_logged([str(exe)], D.src, cfg.timeout, env=git_env(), stdin=subprocess.DEVNULL)
+    except OSError as e:
+        return failed("figure_build", "could not start %s: %s" % (command, e), None)
+    tail = output_tail(out)
+    if timed_out:
+        return failed("timeout", "", tail)
+    if rc != 0:
+        return failed("figure_build", "could not start %s" % command if rc is None else "exit %d" % rc, tail)
+    match read_figure_import(D, looks):
+        case ImportDeferred(reason=reason, detail=detail):
+            return failed("figure_unready", "%s: %s" % (reason, detail), tail)
+        case FigureImport() as ready:
+            return _import_built(D, cfg, ready, tail, t0, force)

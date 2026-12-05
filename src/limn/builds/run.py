@@ -25,15 +25,17 @@ from limn.platform.effects import changed, require_writer
 
 
 class Rebuildable(Protocol):
-    """What request_rebuild reads of a document: its key and whether it builds from source."""
+    """What request_rebuild reads of a document: its key and whether it is rebuilt on request."""
 
     @property
     def key(self) -> str:
         """The document key (?doc=), which the view-only refusal names."""
 
     @property
-    def builds_from_source(self) -> bool:
-        """latexmk builds it (limn.runtime.documents.Doc.builds_from_source); only such a document is rebuilt on request."""
+    def rebuildable(self) -> bool:
+        """latexmk builds it, or it is a figure document with a build command (limn.runtime.documents.Doc.rebuildable);
+        only such a document is rebuilt on request."""
+        ...
 
 
 R = TypeVar("R")
@@ -41,10 +43,11 @@ Target = TypeVar("Target", bound=Rebuildable)
 
 
 def request_rebuild(D: Target, run: Callable[[Target], R]) -> R | ViewOnlyNoRebuild:
-    """POST /api/rebuild's rule: a document built from source is built by run (the composition root's synchronous or
-    background build) and its outcome returned; any other (a view-only PDF) is never rebuilt on request
-    (ViewOnlyNoRebuild) - its pages follow its file (refresh_pdf_doc)."""
-    if not D.builds_from_source:
+    """POST /api/rebuild's rule: a rebuildable document - built from source, or a figure document with a build command
+    - is built by run (the composition root's synchronous or background build) and its outcome returned; any other (a
+    view-only PDF, a figure document without a command) is never rebuilt on request (ViewOnlyNoRebuild) - its pages
+    follow its files (refresh_pdf_doc, the figure watch)."""
+    if not D.rebuildable:
         return ViewOnlyNoRebuild(D.key)
     return run(D)
 

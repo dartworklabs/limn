@@ -32,11 +32,16 @@ BuildFailureKind: TypeAlias = Literal[
     "pdf_copy",
     "pdf_missing",
     "figure_unready",
+    "figure_build",
     "crashed",
     "worker_crashed",
 ]
 RenderFailureKind: TypeAlias = Literal["render", "pdf_copy"]
-OutputFailureKind: TypeAlias = Literal["timeout", "no_pdf", "no_synctex", "render", "pdf_copy"]
+# figure_unready is also an AbortKind: a figure document's build command can run and still leave a map and a PDF that
+# do not agree, a failure that carries the command's output; an import asked for outside the watch aborts with it.
+OutputFailureKind: TypeAlias = Literal[
+    "timeout", "no_pdf", "no_synctex", "render", "pdf_copy", "figure_build", "figure_unready"
+]
 AbortKind: TypeAlias = Literal["pdf_missing", "figure_unready", "crashed", "worker_crashed"]
 
 
@@ -79,6 +84,7 @@ class BuildOkWithErrors:
 class BuildUnchanged:
     """A LaTeX rebuild whose manuscript copy has the fingerprint and recipe of the build on screen, after an ok build:
     it ran neither latexmk nor a render, made no page directory and is not counted (no new seq). Its state is "ok".
+    A figure document's build command that left the map and PDF of the build on screen ends the same way (no render).
     pull and src_mtime as in BuildOk (src_mtime becomes the kept build's baseline); src_hash the fingerprint the copy
     and the kept build share; head the commit now checked out; build the page directory kept on screen; pages its
     page images."""
@@ -106,9 +112,12 @@ class CopyFailed:
 @dataclass(frozen=True)
 class BuildFailed:
     """The build ran but left no new page images: latexmk timed out, made no fresh PDF or no SyncTeX file, or the
-    pages could not be rendered or stored. detail fills the kind's text (the OSError of pdf_copy, else "");
-    output is latexmk's last lines, appended after the text (None for a view-only render, which runs no latexmk).
-    errors, pull, src_mtime and src_hash as in BuildOk and BuildOkWithErrors."""
+    pages could not be rendered or stored; or a figure document's build command failed (figure_build: it exited
+    non-zero, could not start or is no longer a runnable file of the tree), ran out of time (timeout) or left a map and
+    a PDF that do not agree (figure_unready). detail fills the kind's text (the OSError of pdf_copy, the exit status of
+    figure_build, the deferral of figure_unready, else ""); output is latexmk's or the build command's last lines,
+    appended after the text (None for a render that ran neither). errors, pull, src_mtime and src_hash as in BuildOk and
+    BuildOkWithErrors."""
 
     kind: OutputFailureKind
     detail: str
@@ -150,8 +159,9 @@ class BuildStarted:
 
 @dataclass(frozen=True)
 class ViewOnlyNoRebuild:
-    """A rebuild asked of a view-only PDF document (request_rebuild): there is nothing to compile - its pages are
-    redrawn by themselves when the PDF file changes. key names the document for the refusal."""
+    """A rebuild asked of a document that is not rebuildable (request_rebuild) - a view-only PDF, or a figure document
+    without a build command: there is nothing to run - its pages are redrawn by themselves when its files change. key
+    names the document for the refusal."""
 
     key: str
 
