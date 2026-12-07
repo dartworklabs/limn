@@ -434,10 +434,15 @@ def _in_built(at: Mapping[int, int], now: Sequence[str], lo: int, hi: int) -> tu
 
 WITHOUT_TEXT_RE = re.compile(r"\s*(\\end\{[^{}]*\}\W*)?")  # blank, or the end of an environment
 # What prints no word of its own on a source line: an environment's \begin{name} or \end{name} (ENV_TOK_RE), a key or path
-# argument ({fig:concept}, {figures/a.pdf}) and a command's name (COMMAND_RE). drop_closing_lines reads a line without them.
-KEY_ARG_RE = re.compile(r"\{[^{}\s]*[:/.][^{}\s]*\}")
+# argument - a colon, a slash or a file extension in one unspaced word ({fig:concept}, {figures/a}, {a.pdf}, {.4\linewidth};
+# not {Overview.}) - and a command's name (COMMAND_RE). drop_closing_lines reads a line without them.
+KEY_ARG_RE = re.compile(r"\{[^{}\s]*(?::|/|\.[A-Za-z0-9])[^{}\s]*\}")
 # An option in brackets ([t], [title=...]); an escaped \[ opens displayed math and is no option.
 OPTION_RE = re.compile(r"(?<!\\)\[[^\[\]]*\]")
+# What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
+BARE_RE = re.compile(r"[\s{}\\*~&]*")
+# A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
+PICTURE_RE = re.compile(r"\\includegraphics(?![A-Za-z@])")
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
 
@@ -475,20 +480,23 @@ def drop_closing_lines(
     heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
 
     printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
-    never goes, nor one holding a weighed word (tw). An end line with nothing printable but options (printable: blank, a
-    comment, a bare \\begin, \\end or \\item) goes unless it holds a word the drag printed. A line of text goes only on
-    three counts together: it holds a word the drag did not print, the drag's printed words it holds are all accounted
-    for by the rest of the range (a word printed twice needs two lines holding it), and another line of the range is the
-    drag's - it holds a weighed word, or every word it has was printed. So a line of common words the drag printed stays
-    though its weights left them out, the next item goes though it shares a common word with the drag's item, and a file
-    too small to weigh any word still loses the next item it never printed. A line printing math holds no word token
-    but is printable, so it is never taken for a line without text. One line always stays, so a lone \\end line naming a
-    table's cells or a title is weighed as it came, and a range none of whose lines is the drag's is left whole for the
-    text path to judge. A range outside the file is returned as it is (compute_levels clamps)."""
+    (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
+    (printable, BARE_RE: blank, a comment, a bare \\begin, \\end or \\item) goes unless it holds a word the drag printed;
+    math prints symbols and is never such a line. A line goes otherwise only on three counts together: it holds a word
+    the drag did not print, every word the drag printed that it holds is accounted for by the rest of the range, and
+    another line of the range is the drag's - it holds a weighed word, or every word it has was printed. A word printed
+    n times is accounted for by n other lines holding it outside their options: a line may hold a word twice and print
+    one of them, and an option ([colback=white]) may print nothing. So a line of common words the drag printed stays
+    though its weights left them out, the next item goes though it shares a common word with the drag's item, and a
+    file too small to weigh any word still loses the next item it never printed. One line always stays, so a lone \\end
+    line naming a table's cells or a title is weighed as it came, and a range none of whose lines is the drag's is left
+    whole for the text path to judge. A range outside the file is returned as it is (compute_levels clamps)."""
     if not 1 <= lo <= hi <= len(lines):
         return lo, hi
     texts = [printable(line) for line in lines[lo - 1 : hi]]
     counts = [word_counts(text) for text in texts]
+    # The words a line prints for sure: those outside its options, which account for the drag's words on other lines.
+    sure = [word_counts(OPTION_RE.sub(" ", text)) for text in texts]
     holds = [any(t in text for t, _ in tw) for text in texts]
     foreign = [any(w not in printed for w in c) for c in counts]
     drags = [holds[k] or (bool(counts[k]) and not foreign[k]) for k in range(len(texts))]
@@ -496,12 +504,12 @@ def drop_closing_lines(
     def goes(i: int, rest: range) -> bool:
         """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
         k = i - lo
-        if holds[k] or PICTURE_LINE_RE.search(strip_comment(lines[i - 1])):
+        if holds[k] or PICTURE_RE.search(strip_comment(lines[i - 1])):
             return False
         mine = [w for w in counts[k] if w in printed]
-        if not re.search(r"\w", OPTION_RE.sub(" ", texts[k])):
-            return not mine
-        accounted = all(sum(counts[j - lo].get(w, 0) for j in rest) >= printed[w] for w in mine)
+        if not mine and BARE_RE.fullmatch(OPTION_RE.sub(" ", texts[k])):
+            return True
+        accounted = all(sum(1 for j in rest if w in sure[j - lo]) >= printed[w] for w in mine)
         return foreign[k] and accounted and any(drags[j - lo] for j in rest)
 
     a, b = lo, hi
@@ -521,40 +529,17 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
     An environment must be closed by a \\end of the same name - without matching the name, the selection
     leaks into an adjacent float (observed: selecting one table pulled in 109 lines). It must also hold the whole
     selection: one that closes before hi is not around it, and taking it dropped the line the drag ended on (observed: a
-    list above the heading box a drag was on, saved at 0%). The search goes on outward past it - an outer list may hold
-    a range that runs out of an inner one - and the paragraph answers when none holds the selection."""
+    list above the heading box a drag was on, saved at 0%). The innermost one holding it answers (env_spans pairs them by
+    name and depth, so a sibling before the selection or an inner list it runs out of is passed over), and the paragraph
+    answers when none holds the selection."""
     n = len(lines)
     if not n:
         return lo, hi, "none"
     lo, hi = max(1, min(lo, n)), max(lo, min(hi, n))
-    alt = "|".join(re.escape(e) for e in envs)
-    b_re = re.compile(r"\\begin\{(" + alt + r")(\*?)\}")
-    e_re = re.compile(r"\\end\{(" + alt + r")(\*?)\}")
-
-    for i in range(lo - 1, -1, -1):
-        if e_re.search(lines[i]) and i < lo - 1:
-            break
-        m = b_re.search(lines[i])
-        if not m:
-            continue
-        env = m.group(1) + m.group(2)
-        close = re.compile(r"\\end\{" + re.escape(env) + r"\}")
-        opens = re.compile(r"\\begin\{" + re.escape(env) + r"\}")
-        depth = 0
-        closes_inside = False
-        for j in range(i + 1, n):
-            if opens.search(lines[j]):
-                depth += 1
-            if close.search(lines[j]):
-                if depth:
-                    depth -= 1
-                    continue
-                if j + 1 >= hi:
-                    return i + 1, j + 1, "float" if m.group(1) in FLOAT_KINDS else "block"
-                closes_inside = True
-                break
-        if not closes_inside:
-            break
+    held = [sp for sp in env_spans(lines) if sp[2].rstrip("*") in envs and sp[0] <= lo and hi <= sp[1]]
+    if held:
+        a, b, name = min(held, key=lambda sp: (sp[1] - sp[0], -sp[0]))
+        return a, b, "float" if name.rstrip("*") in FLOAT_KINDS else "block"
 
     a, b = para_bounds(lines, lo, hi)
     return a, b, "paragraph"

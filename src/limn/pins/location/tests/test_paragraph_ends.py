@@ -211,6 +211,50 @@ def test_a_line_of_math_stays():
     assert (t.raw_lo, t.raw_hi) == (1, 2)
 
 
+def test_a_one_word_caption_ending_in_a_period_is_printed_text():
+    """\\caption{Overview.} prints Overview: a full stop is no file extension, so the caption is no path and its line
+    holds the drag's word (review round 2)."""
+    lines = ("\\begin{figure}", "\\includegraphics{a.pdf}", "\\caption{Overview.}", "\\end{figure}")
+    t = mapping.trace_range([("Overview", 0.5)], lines, (2, 3), ENVS, Counter(("Overview",)))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (2, 3)
+
+
+def test_an_options_word_does_not_account_for_a_printed_one():
+    """[colback=white] may print nothing: it keeps its own line when the drag printed white, but it does not explain
+    the white the drag printed on the next paragraph's first word, so that line stays and the opener goes (round 2)."""
+    lines = ("\\begin{tcolorbox}[colback=white]", "Rareword here.", "white finishes the result.", "\\end{tcolorbox}")
+    t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 3), ENVS, Counter(("Rareword", "here", "white")))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (2, 3)
+
+
+def test_a_word_twice_on_one_line_accounts_for_one_printed_occurrence():
+    """The drag printed Alpha twice; the first line holds it twice but may have printed only one of them, so it
+    explains one, and the second line, which holds the other, stays (review round 2)."""
+    lines = ("\\noindent Rareword Alpha\\hspace{10em}Alpha\\par", "\\noindent Alpha\\hspace{10em}finishes.\\par")
+    t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 2), ENVS, Counter(("Rareword", "Alpha", "Alpha")))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (1, 2)
+
+
+def test_every_form_of_a_picture_line_stays():
+    """\\includegraphics* and \\includegraphics with a space before its argument draw a picture too (review round 2)."""
+    for picture in ("\\includegraphics*{a.pdf}", "\\includegraphics {a.pdf}"):
+        lines = ("Captionword.", picture)
+        t = mapping.trace_range([("Captionword", 0.5)], lines, (1, 2), ENVS, Counter(("Captionword",)))
+        assert t is not None
+        assert (t.raw_lo, t.raw_hi) == (1, 2), picture
+
+
+def test_a_line_of_symbol_math_stays():
+    """\\[\\infty\\] prints a symbol and no word: it is math, not a line without text (review round 2)."""
+    lines = ("Rareword.", "\\[\\infty\\]")
+    t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 2), ENVS, Counter(("Rareword",)))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (1, 2)
+
+
 def test_a_comment_line_after_the_paragraph_goes():
     """A whole-line comment prints nothing, so as the range's last line it goes like a blank one."""
     lines = ("Rareword opens here.", "% a note to self", "", "Body other words.")
@@ -310,6 +354,40 @@ def test_a_range_out_of_a_minipage_defaults_to_the_figure_around_it():
     )
     lad = mapping.compute_levels(lines, 4, 6, ("figure", "minipage"))
     assert (lad["default_level"], lad["lo"], lad["hi"]) == ("env", 1, 9)
+
+
+def test_a_sibling_before_the_range_does_not_hide_the_figure_around_it():
+    """Two minipages in a figure; a range from the second to the caption: the first minipage's \\end above the range does
+    not stop the search, so the figure is the default (review round 2)."""
+    lines = (
+        "\\begin{figure}",
+        "\\begin{minipage}{.4\\linewidth}",
+        "Other panel.",
+        "\\end{minipage}",
+        "\\begin{minipage}{.4\\linewidth}",
+        "\\includegraphics{a.pdf}",
+        "\\end{minipage}",
+        "\\caption{Captionword here.}",
+        "\\end{figure}",
+    )
+    lad = mapping.compute_levels(lines, 6, 8, ("figure", "minipage"))
+    assert (lad["default_level"], lad["lo"], lad["hi"]) == ("env", 1, 9)
+
+
+def test_the_innermost_environment_holding_the_range_is_the_default():
+    """A range inside a minipage of a figure, both configured: the minipage, nearer the drag, is the default; the figure
+    stays a rung above it."""
+    lines = (
+        "\\begin{figure}",
+        "\\centering",
+        "\\begin{minipage}{.4\\linewidth}",
+        "\\includegraphics{a.pdf}",
+        "\\end{minipage}",
+        "\\caption{Captionword here.}",
+        "\\end{figure}",
+    )
+    lad = mapping.compute_levels(lines, 4, 4, ("figure", "minipage"))
+    assert (lad["default_level"], lad["lo"], lad["hi"]) == ("env", 3, 5)
 
 
 def test_block_expansion_takes_only_an_environment_holding_the_whole_selection():
