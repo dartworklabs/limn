@@ -572,7 +572,8 @@ def test_an_end_line_that_ended_the_last_item_stays_for_its_last_word():
 def test_an_option_or_a_single_occurrence_does_not_explain_the_paragraphs_last_word():
     """The paragraph's last word, 'scale', recurs in the figure below only as a graphics option, which prints nothing,
     or once in its caption when the drag printed it twice: neither explains the word away, so the range still starts
-    at the paragraph's last line and the pin keeps the sentence (review round 6)."""
+    at the paragraph's last line and the pin keeps the sentence (review round 6). TeX skips the spaces after a command
+    name, so an option written after a space is still an option (stop-time review)."""
     head = (
         "\\section{Method}",
         "The measurements are shown on a logarithmic scale.",
@@ -581,13 +582,19 @@ def test_an_option_or_a_single_occurrence_does_not_explain_the_paragraphs_last_w
         "\\centering",
     )
     option = (*head, "\\includegraphics[scale=.7]{pic.pdf}", "\\end{figure}")
+    spaced = (*head, "\\includegraphics [scale=.7]{pic.pdf}", "\\end{figure}")
     caption = (
         *head,
         "\\includegraphics[width=.4\\linewidth]{pic.pdf}",
         "\\caption{Logarithmic scale.}",
         "\\end{figure}",
     )
-    for lines, synctex, printed in ((option, (3, 6), Counter(("scale",))), (caption, (3, 8), Counter(scale=2))):
+    single = Counter(("scale",))
+    for lines, synctex, printed in (
+        (option, (3, 6), single),
+        (spaced, (3, 6), single),
+        (caption, (3, 8), Counter(scale=2)),
+    ):
         t = mapping.trace_range([], lines, synctex, ENVS, printed)
         assert t is not None
         assert (t.via, t.raw_lo) == ("synctex", 2), lines
@@ -631,13 +638,12 @@ def test_the_rest_of_the_range_prints_the_argument_its_first_line_closes():
 
 
 def test_an_items_label_or_a_citations_note_in_brackets_is_printed_text():
-    """\\item[white], \\bibitem[white] and \\cite[white] print what their brackets hold, so it is no option: a line whose
-    label or note the drag printed is where the drag begins though the line below repeats the word, and an item's
-    label explains the same word on the line above a blank line, which then goes (stop-time review)."""
+    """\\item[white] and \\cite[white] print what their brackets hold, so it is no option: a line whose label or note the
+    drag printed is where the drag begins though the line below repeats the word, and an item's label explains the same
+    word on the line above a blank line, which then goes (stop-time review)."""
     printed = Counter(("white", "Calibration", "converged"))
     for first in (
         "\\item[white] Pure tone at the reference level.",
-        "\\bibitem[white]{doe} Pure tone at the reference level.",
         "Pure tone \\parencite[white]{doe} at the reference level.",
     ):
         below = (first, "Calibration converged under white light.")
@@ -685,15 +691,112 @@ def test_the_body_of_a_run_in_heading_ended_its_paragraph():
     assert trace(lines, (2, 5), [], ("scale",)) == (1, 5, "para", 1, 6)
 
 
-def test_a_bracket_after_a_space_is_printed_text():
-    """{\\small [scale]} prints its bracket, which no command takes as an option across a space, so the line holding
-    it accounts for the drag's word and the paragraph above stays out (review round 7)."""
+def test_a_bracket_after_a_command_that_takes_no_option_is_printed_text():
+    """{\\small [scale]} prints its bracket, with or without the space, because a size declaration takes no option, so
+    the line holding it accounts for the drag's word and the paragraph above stays out (review round 7)."""
+    for note in ("{\\small [scale]}", "{\\small[scale]}"):
+        lines = (
+            "The horizontal axis uses a logarithmic scale.",
+            "",
+            f"{note} is the field name used by the configuration parser.",
+        )
+        assert trace(lines, (2, 3), [], ("scale", "field", "name", "used")) == (3, 3, "para", 3, 3), note
+
+
+def test_an_option_reaches_across_one_line_end_but_not_a_blank_line():
+    """TeX skips spaces and one line end before a command's option, so an option on the next line and a citation key
+    after a spaced note print nothing; a blank line ends the paragraph, so a bracket after one is printed text."""
+    assert "scale" not in mapping.own_words(mapping.strip_options("\\includegraphics\n  [scale=.7]{pic.pdf}"))
+    assert "smith" not in mapping.own_words(mapping.strip_options("as in \\cite [p.~3]{smith2020}"))
+    after_blank = mapping.strip_options("The last row ends here.\\\\\n\n[scale] is the field name.")
+    assert mapping.own_words(after_blank).get("scale") == 1
+
+
+FIGURE_HEAD = ("\\begin{figure}[ht]", "\\centering", "\\includegraphics{response.pdf}")
+
+
+def test_a_short_caption_after_a_space_or_with_nested_groups_explains_no_word():
+    """A short caption written after a space (\\caption [Logarithmic scale]) or with groups nested in it
+    ([{\\emph{Logarithmic scale}}]) prints only in the list of figures, so it does not explain away the paragraph's
+    last word and the range starts at that paragraph (review round 8)."""
+    prose = ("The normalized measurements are shown on a logarithmic scale.", "")
+    for short in ("\\caption [Logarithmic scale]", "\\caption[{\\emph{Logarithmic scale}}]"):
+        lines = (*prose, *FIGURE_HEAD, short + "{Distribution of normalized measurements.}", "\\end{figure}")
+        assert trace(lines, (2, 7), [], ("scale", "Distribution")) == (1, 6, "para", 1, 7), short
+
+
+def test_a_text_command_glued_to_a_word_prints_one_word():
+    """Open\\texttt{FOAM} prints OpenFOAM, one word, so the caption accounts for none of the two OpenFOAMs the drag
+    printed and stays (review round 8); a command's name before or inside a text command takes in no letter of what it
+    prints beside (\\centering\\texttt{pipeline}, \\emph{see \\S}tests)."""
     lines = (
-        "The horizontal axis uses a logarithmic scale.",
+        *FIGURE_HEAD,
+        "\\caption{Open\\texttt{FOAM} simulation.}",
+        "\\end{figure}",
         "",
-        "{\\small [scale]} is the field name used by the configuration parser.",
+        "OpenFOAM agrees with the reference.",
+        "",
+        "\\section{Discussion}",
     )
-    assert trace(lines, (2, 3), [], ("scale", "field", "name", "used")) == (3, 3, "para", 3, 3)
+    assert trace(lines, (4, 8), [("agrees", 1.0)], {"OpenFOAM": 2, "agrees": 1}) == (4, 7, "env", 1, 5)
+    assert mapping.own_words("\\centering\\texttt{pipeline}").get("pipeline") == 1
+    assert mapping.own_words("\\emph{see \\S}tests").get("tests") == 1
+
+
+def test_what_citetext_prints_is_text():
+    """\\citetext{personal communication} prints its argument, so the line holding it keeps the drag's first
+    'communication' and the range starts there (review round 8)."""
+    lines = (
+        "The vendor supplied the drawings \\citetext{personal communication}.",
+        "",
+        "We tested communication between the controllers.",
+        "",
+        "\\section{Discussion}",
+    )
+    assert trace(lines, (1, 4), [("tested", 1.0)], {"communication": 2, "tested": 1}) == (1, 3, "para", 1, 3)
+
+
+def test_a_bibliography_entrys_label_and_key_explain_no_word():
+    """\\bibitem's key never prints, and its label prints nothing in natbib's author-year style, so neither explains
+    away the 'IPCC' that ended the paragraph above and the range starts at that paragraph (review round 8)."""
+    for item in ("\\bibitem[IPCC(2021)]{report}", "\\bibitem{IPCC}"):
+        lines = (
+            "The uncertainty estimates were obtained from the IPCC.",
+            "",
+            "\\begin{thebibliography}{9}",
+            item + " Intergovernmental Panel on Climate Change.",
+            "\\end{thebibliography}",
+        )
+        assert trace(lines, (2, 5), [], ("IPCC", "Intergovernmental")) == (1, 4, "para", 1, 5), item
+
+
+def test_every_key_of_a_multiple_citation_and_a_subfigure_reference_prints_nothing():
+    """\\parencites{smith}{repeatability} names two keys and \\subref{repeatability} one; none prints, so none explains
+    away the paragraph's last word (review round 8)."""
+    prose = ("The samples were tested for repeatability.", "")
+    for cite in ("\\parencites{smith}{repeatability}", "in panel \\subref{repeatability}"):
+        lines = (*prose, *FIGURE_HEAD, f"\\caption{{Distribution of measurements {cite}.}}", "\\end{figure}")
+        assert trace(lines, (2, 7), [], ("repeatability", "Distribution")) == (1, 6, "para", 1, 7), cite
+
+
+def test_a_heading_title_with_nested_groups_ended_no_paragraph():
+    """\\section{Calibration with \\mbox{\\texttt{config.yaml}}} is a heading, groups nested in its title or not, and so
+    is one with a short title after a space, so the blank line under it ended no paragraph and the range stays in the
+    figure (review round 8)."""
+    for heading in (
+        "\\section{Calibration with \\mbox{\\texttt{config.yaml}}}",
+        "\\section [Calibration]{Calibration}",
+    ):
+        lines = (heading, "", *FIGURE_HEAD, "\\end{figure}")
+        assert trace(lines, (2, 5), [], ("Calibration",)) == (5, 5, "env", 3, 6), heading
+
+
+def test_a_file_name_in_nested_groups_is_no_word():
+    """\\includegraphics{\\detokenize{figures/response draft.pdf}} names a file, groups nested in it or not, so its
+    'response' does not take the range to the picture above the figure, which the drag's picture keeps to, as it does
+    below any other picture (review round 8)."""
+    lines = ("\\includegraphics{\\detokenize{figures/response draft.pdf}}", "", *FIGURE_HEAD, "\\end{figure}")
+    assert trace(lines, (2, 5), [], ("response",)) == (5, 5, "env", 3, 6)
 
 
 def test_an_items_label_the_drag_began_on_stays():

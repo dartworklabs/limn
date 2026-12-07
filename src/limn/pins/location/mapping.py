@@ -433,28 +433,49 @@ def _in_built(at: Mapping[int, int], now: Sequence[str], lo: int, hi: int) -> tu
 # ---------------------------------------------------------------- Block expansion and the range ladder
 
 WITHOUT_TEXT_RE = re.compile(r"\s*(\\end\{[^{}]*\}\W*)?")  # blank, or the end of an environment
-# What prints no word of its own on a source line: an environment's \begin{name} or \end{name} (ENV_TOK_RE), the key a
-# reference command names and the file a command reads, however it is spelled (KEY_COMMAND_RE: \label{pipeline},
-# \cite{doe}, \includegraphics{response}), any other key or path argument - a colon, a slash or a file extension in one
+# What prints no word of its own on a source line: an environment's \begin{name} or \end{name} (ENV_TOK_RE), the keys
+# a reference, citation or bibliography command names and the file a command reads, however they are spelled
+# (KEY_COMMAND_RE: \label{pipeline}, \cite{doe}, \includegraphics{response}), any other key or path argument - a colon, a slash or a file extension in one
 # unspaced word ({fig:concept}, {figures/a}, {a.pdf}, {.4\linewidth}; not {Overview.}) - and a command's name
 # (COMMAND_RE). drop_closing_lines reads a line without them.
 KEY_ARG_RE = re.compile(r"\{[^{}\s]*(?::|/|\.[A-Za-z0-9])[^{}\s]*\}")
-# An option's or argument's contents, with groups one level deep in it ([title={A [b] c}], {The \emph{x} model}).
-BRACKETS = r"\[(?:[^\[\]{}]|\{[^{}]*\})*\]"
-BRACES = r"\{(?:[^{}]|\{[^{}]*\})*\}"
-# A reference or file command with its options and the key or file it names; the options stay, as a citation's print.
-KEY_COMMAND_RE = re.compile(
-    r"(\\(?:label|ref|eqref|pageref|autoref|cref|Cref|nameref|vref|[A-Za-z]*cite[A-Za-z]*|includegraphics|input|include"
-    r"|bibliography)\*?(?:" + BRACKETS + r")*)\s*\{[^{}]*\}"
+# An argument's contents in braces and an option's in brackets, with groups nested in them up to three levels deep
+# ({Calibration with \mbox{\texttt{config.yaml}}}, [{\emph{Logarithmic scale}}], [title={A [b] c}]).
+BRACES = r"\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}"
+BRACKETS = r"\[(?:[^\[\]{}]|" + BRACES + r")*\]"
+# The space TeX skips before a command's option: spaces and one line end (\includegraphics [scale=.7]); a blank line
+# ends the paragraph instead.
+GAP = r"[ \t]*(?:\n[ \t]*)?"
+# A reference, citation, bibliography or file command with its options and the keys or file it names
+# (unkeyed): \label{pipeline}, \subref{a}, \cite[p.~3]{doe}, \parencites{smith}{jones}, \bibitem{doe},
+# \includegraphics{\detokenize{a b.pdf}}. \citetext prints its argument, so it is text.
+KEYED = (
+    r"label|ref|eqref|pageref|autoref|cref|Cref|nameref|vref|subref|labelcref|cpageref|bibitem"
+    r"|(?!citetext(?![A-Za-z@]))[A-Za-z]*cite[A-Za-z]*|includegraphics|input|include|bibliography"
 )
-# The options in brackets right after an environment's \begin{name}, a command's name or a line break, with no space
-# between: \begin{figure}[h!], \includegraphics[scale=.7], \\[2pt]. They set how it typesets and print nothing of their
-# own (strip_options). A bracket elsewhere is printed text: in prose ("errors [interquartile range]", {\small [scale]}),
-# an item's label (\item[white]), a bibliography label (\bibitem[Doe]) and a citation's note (\cite[p.~3],
-# \parencite[see][]). An escaped \[ opens displayed math.
+KEY_COMMAND_RE = re.compile(
+    r"\\(?:[A-Za-z]*cites\*?(?:(?:" + GAP + BRACKETS + r")*" + GAP + BRACES + r")+"
+    r"|(?:" + KEYED + r")\*?(?:" + GAP + BRACKETS + r")*\s*" + BRACES + r")"
+)
+# An option or a braced argument, read in turn along a command (unkeyed).
+ARGUMENT_RE = re.compile(BRACKETS + "|" + BRACES)
+# Commands that take no option, so a bracket after them prints ({\small [scale]}, \ldots [n]): size, shape and family
+# declarations, alignment, spacing and a few symbols.
+NO_OPTION = (
+    r"tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|mdseries|itshape|slshape"
+    r"|scshape|upshape|rmfamily|sffamily|ttfamily|normalfont|selectfont|em|bf|it|tt|rm|sf|sc|sl|centering|raggedright"
+    r"|raggedleft|noindent|indent|par|newline|quad|qquad|hfill|vfill|smallskip|medskip|bigskip|ldots|dots|LaTeX|TeX"
+    r"|today|relax"
+)
+# The options in brackets after an environment's \begin{name}, a command's name or a line break, across the space TeX
+# skips (GAP): \begin{figure}[h!], \includegraphics [scale=.7], \\[2pt]. They set how it typesets and print nothing of
+# their own (strip_options). A bracket elsewhere is printed text: in prose ("errors [interquartile range]"), after a
+# command that takes no option (NO_OPTION: {\small [scale]}), an item's label (\item[white]) and a citation's note
+# (\cite[p.~3], \parencite[see][]). A bibliography label (\bibitem[Doe]) prints nothing in natbib's author-year
+# style, so it is read as an option, which leaves it unable to explain a word away. An escaped \[ opens displayed math.
 OPTION_RE = re.compile(
-    r"(\\begin\{[^{}]*\}|\\(?!(?:item|bibitem|[A-Za-z]*cite[A-Za-z]*)(?![A-Za-z@]))[A-Za-z@]+\*?|\\\\\*?)"
-    r"(?:" + BRACKETS + r")+"
+    r"(\\begin\{[^{}]*\}|\\(?!(?:item|[A-Za-z]*cite[A-Za-z]*|" + NO_OPTION + r")(?![A-Za-z@]))[A-Za-z@]+\*?"
+    r"|\\\\\*?)(?:" + GAP + BRACKETS + r")+"
 )
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
@@ -467,11 +488,13 @@ PRINTED_ARG_RE = re.compile(
     r"\\(?:url|nolinkurl|path|text|textbf|textit|textsl|textsc|textrm|textsf|texttt|textmd|textup|textnormal|emph"
     r"|underline|mbox|fbox)\*?\s*\{([^{}]*)\}"
 )
+# A command's name ending a text (\centering), which a letter glued after it would lengthen.
+COMMAND_END_RE = re.compile(r"\\[A-Za-z@]+$")
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
 # A heading command with its title, which is no paragraph: a run-in \paragraph{...}'s body after it on the line is one.
 HEADING_RE = re.compile(
-    r"\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?(?:" + BRACKETS + r")?" + BRACES
+    r"\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?(?:" + GAP + BRACKETS + r")?" + GAP + BRACES
 )
 
 
@@ -493,8 +516,14 @@ def printed_words(text: str) -> dict[str, int]:
 def printable(line: str) -> str:
     """What of a source line may print words: the line without its comment, environment names, the keys and files of
     reference and file commands (KEY_COMMAND_RE), other key or path arguments and command names."""
-    text = KEY_COMMAND_RE.sub(lambda m: m.group(1) + " ", ENV_TOK_RE.sub(" ", strip_comment(line)))
+    text = KEY_COMMAND_RE.sub(unkeyed, ENV_TOK_RE.sub(" ", strip_comment(line)))
     return COMMAND_RE.sub(" ", KEY_ARG_RE.sub(" ", text))
+
+
+def unkeyed(m: re.Match[str]) -> str:
+    """A key command (KEY_COMMAND_RE) with each key or file it names replaced by a space; its name and options stay,
+    as a citation's note prints."""
+    return ARGUMENT_RE.sub(lambda a: a.group(0) if a.group(0).startswith("[") else " ", m.group(0))
 
 
 def brace_depth(line: str) -> tuple[int, int]:
@@ -532,7 +561,17 @@ def source_of(lines: Sequence[str], i: int) -> str:
 def own_words(text: str) -> dict[str, int]:
     """Every word a source text may print with how often (printable), the arguments its text commands print as written
     (PRINTED_ARG_RE) read as text though they look like a key or path."""
-    return word_counts(printable(PRINTED_ARG_RE.sub(lambda m: " " + m.group(1) + " ", text)))
+    return word_counts(printable(PRINTED_ARG_RE.sub(unwrapped, text)))
+
+
+def unwrapped(m: re.Match[str]) -> str:
+    """A text command's argument in the command's place (PRINTED_ARG_RE), glued to a letter or digit it prints against
+    (Open\\texttt{FOAM} prints OpenFOAM) and spaced from anything else, so the group around it ({\\texttt{a.yaml}}) reads
+    as no key and a command name before or in it (\\centering\\texttt{x}) takes in no letter."""
+    text, start, end, inner = m.string, m.start(), m.end(), m.group(1)
+    glued_before = start > 0 and text[start - 1].isalnum() and COMMAND_END_RE.search(text, 0, start) is None
+    glued_after = end < len(text) and text[end].isalnum() and COMMAND_END_RE.search(inner) is None
+    return ("" if glued_before else " ") + inner + ("" if glued_after else " ")
 
 
 def strip_options(text: str) -> str:
@@ -568,8 +607,8 @@ def drop_closing_lines(
     figure's picture). A blank first line so kept hands the range to the line above it, which the paragraph rung would
     not widen to from a blank edge (para_bounds); the range takes in no other line outside SyncTeX's. A word printed n
     times is accounted for by n other lines holding it outside their options: a line may hold a word twice and print one
-    of them, and an option (OPTION_RE: [colback=white], [scale=.7]) may print nothing; a bracket in prose, an \\item's
-    label or a citation's note prints. So a line of common words the drag printed stays though its weights left them
+    of them, and an option (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may print nothing; a
+    bracket in prose or after a command that takes none, an \\item's label or a citation's note prints. So a line of common words the drag printed stays though its weights left them
     out, the next item goes though it shares a common word with the drag's item, and a file too small to weigh any word
     still loses the next item it never printed. One line always stays, so a lone \\end line naming a table's cells or a
     title is weighed as it came, and a range none of whose lines is the drag's is left whole for the text path to judge.
@@ -577,9 +616,10 @@ def drop_closing_lines(
 
     A command may print an argument that looks like a key or path (PRINTED_ARG_RE: \\url, \\path, \\texttt, a run-in
     \\textbf{Baseline:}): what in it looks like a key or path never makes a line foreign, but those the drag printed are
-    the line's own, so a line holding only such an argument stays when the drag printed it. The key a reference command
-    names and the file a command reads print nothing, however they are spelled (KEY_COMMAND_RE: \\label{pipeline},
-    though a \\label is often named after its figure); in any other command an argument is a key only by its colon,
+    the line's own, so a line holding only such an argument stays when the drag printed it; one glued to a letter
+    prints with it as one word (Open\\texttt{FOAM}). The keys a reference, citation or bibliography command names and
+    the file a command reads print nothing, however they are spelled (KEY_COMMAND_RE: \\label{pipeline}, though a
+    \\label is often named after its figure, \\parencites{smith}{jones}); in any other command an argument is a key only by its colon,
     slash or extension (KEY_ARG_RE). The words of an argument the line closes, and a picture in it, are the line's own
     too (source_of): SyncTeX names the line for all of them, so a two-line caption's second line stays when the drag
     printed only the first."""
