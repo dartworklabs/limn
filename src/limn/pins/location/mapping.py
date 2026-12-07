@@ -435,61 +435,69 @@ def _in_built(at: Mapping[int, int], now: Sequence[str], lo: int, hi: int) -> tu
 WITHOUT_TEXT_RE = re.compile(r"\s*(\\end\{[^{}]*\}\W*)?")  # blank, or the end of an environment
 # What prints no word of its own on a source line: an environment's \begin{name} or \end{name} (ENV_TOK_RE), the keys
 # a reference, citation or bibliography command names and the file a command reads, however they are spelled
-# (KEY_COMMAND_RE: \label{pipeline}, \cite{doe}, \includegraphics{response}), any other key or path argument - a colon, a slash or a file extension in one
-# unspaced word ({fig:concept}, {figures/a}, {a.pdf}, {.4\linewidth}; not {Overview.}) - and a command's name
-# (COMMAND_RE). drop_closing_lines reads a line without them.
+# (KEY_COMMAND_RE: \label{pipeline}, \cite{doe}, \includegraphics{response}), any other key or path argument - a
+# colon, a slash or a file extension in one unspaced word ({fig:concept}, {figures/a}, {a.pdf}, {.4\linewidth}; not
+# {Overview.}) - and a command's name (COMMAND_RE). drop_closing_lines reads a line without them.
 KEY_ARG_RE = re.compile(r"\{[^{}\s]*(?::|/|\.[A-Za-z0-9])[^{}\s]*\}")
+# An escaped character (\{, \%, \\), which opens and closes no group.
+ESCAPE = r"\\[\s\S]"
 # An argument's contents in braces and an option's in brackets, with groups nested in them up to three levels deep
-# ({Calibration with \mbox{\texttt{config.yaml}}}, [{\emph{Logarithmic scale}}], [title={A [b] c}]).
-BRACES = r"\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}"
-BRACKETS = r"\[(?:[^\[\]{}]|" + BRACES + r")*\]"
+# ({Calibration with \mbox{\texttt{config.yaml}}}, [{\emph{Logarithmic scale}}], [title={A [b] c}], [{using \{}]).
+BRACES = r"\{(?:[^{}\\]|" + ESCAPE + r"|\{(?:[^{}\\]|" + ESCAPE + r"|\{(?:[^{}\\]|" + ESCAPE + r")*\})*\})*\}"
+BRACKETS = r"\[(?:[^\[\]{}\\]|" + ESCAPE + "|" + BRACES + r")*\]"
 # The space TeX skips before a command's option: spaces and one line end (\includegraphics [scale=.7]); a blank line
-# ends the paragraph instead.
+# ends the paragraph instead. An option on the next line is read with UNSURE_RE.
 GAP = r"[ \t]*(?:\n[ \t]*)?"
 # A reference, citation, bibliography or file command with its options and the keys or file it names
-# (unkeyed): \label{pipeline}, \subref{a}, \cite[p.~3]{doe}, \parencites{smith}{jones}, \bibitem{doe},
+# (unkeyed): \label{pipeline}, \subref{a}, \cite[p.~3]{doe}, \parencites(see)(){smith}{jones}, \bibitem{doe},
 # \includegraphics{\detokenize{a b.pdf}}. \citetext prints its argument, so it is text.
 KEYED = (
     r"label|ref|eqref|pageref|autoref|cref|Cref|nameref|vref|subref|labelcref|cpageref|bibitem"
     r"|(?!citetext(?![A-Za-z@]))[A-Za-z]*cite[A-Za-z]*|includegraphics|input|include|bibliography"
 )
 KEY_COMMAND_RE = re.compile(
-    r"\\(?:[A-Za-z]*cites\*?(?:(?:" + GAP + BRACKETS + r")*" + GAP + BRACES + r")+"
+    r"\\(?:[A-Za-z]*cites\*?(?:" + GAP + r"\([^()]*\))*(?:(?:" + GAP + BRACKETS + r")*" + GAP + BRACES + r")+"
     r"|(?:" + KEYED + r")\*?(?:" + GAP + BRACKETS + r")*\s*" + BRACES + r")"
 )
 # An option or a braced argument, read in turn along a command (unkeyed).
 ARGUMENT_RE = re.compile(BRACKETS + "|" + BRACES)
-# Commands that take no option, so a bracket after them prints ({\small [scale]}, \ldots [n]): size, shape and family
-# declarations, alignment, spacing and a few symbols.
+# Commands that take no option, so a bracket after them prints ({\small [scale]}, \ldots [n], \left[a, b\right]): size,
+# shape and family declarations, alignment, spacing, math delimiters and a few symbols.
 NO_OPTION = (
     r"tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|mdseries|itshape|slshape"
     r"|scshape|upshape|rmfamily|sffamily|ttfamily|normalfont|selectfont|em|bf|it|tt|rm|sf|sc|sl|centering|raggedright"
     r"|raggedleft|noindent|indent|par|newline|quad|qquad|hfill|vfill|smallskip|medskip|bigskip|ldots|dots|LaTeX|TeX"
-    r"|today|relax"
+    r"|today|relax|left|right|middle|big|Big|bigg|Bigg|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr"
 )
-# The options in brackets after an environment's \begin{name}, a command's name or a line break, across the space TeX
-# skips (GAP): \begin{figure}[h!], \includegraphics [scale=.7], \\[2pt]. They set how it typesets and print nothing of
-# their own (strip_options). A bracket elsewhere is printed text: in prose ("errors [interquartile range]"), after a
-# command that takes no option (NO_OPTION: {\small [scale]}), an item's label (\item[white]) and a citation's note
-# (\cite[p.~3], \parencite[see][]). A bibliography label (\bibitem[Doe]) prints nothing in natbib's author-year
-# style, so it is read as an option, which leaves it unable to explain a word away. An escaped \[ opens displayed math.
+# The options in brackets after an environment's \begin{name} or a command's name, and the one after a line break,
+# across the space TeX skips (GAP): \begin{figure}[h!], \includegraphics [scale=.7], \\[2pt]. They set how it typesets
+# and print nothing of their own (strip_options). A bracket elsewhere is printed text: in prose ("errors [interquartile
+# range]", \\[1ex] [a]), after a command that takes no option (NO_OPTION: {\small [scale]}), an item's label
+# (\item[white]) and a citation's note (\cite[p.~3], \parencite[see][]). A bibliography label (\bibitem[Doe]) may print
+# (UNSURE_RE). An escaped \[ opens displayed math.
 OPTION_RE = re.compile(
-    r"(\\begin\{[^{}]*\}|\\(?!(?:item|[A-Za-z]*cite[A-Za-z]*|" + NO_OPTION + r")(?![A-Za-z@]))[A-Za-z@]+\*?"
-    r"|\\\\\*?)(?:" + GAP + BRACKETS + r")+"
+    r"(\\begin\{[^{}]*\}|\\(?!(?:item|bibitem|[A-Za-z]*cite[A-Za-z]*|" + NO_OPTION + r")(?![A-Za-z@]))[A-Za-z@]+\*?)"
+    r"(?:" + GAP + BRACKETS + r")+|(\\\\\*?)" + GAP + BRACKETS
 )
+# What may print nothing, so it accounts for no word of another line, though the line holding it may print it
+# (sure_words): a bibliography label, which LaTeX's standard style prints and natbib's author-year style does not
+# (\bibitem[IPCC(2021)]), and a bracket starting a line, which may be the option of a command on the line above
+# (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}).
+UNSURE_RE = re.compile(r"(\\bibitem\*?)" + GAP + BRACKETS + r"|^[ \t]*" + BRACKETS, re.MULTILINE)
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
 # A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
 PICTURE_RE = re.compile(r"\\includegraphics(?![A-Za-z@])")
 # A command that prints its argument as text, so what looks like a key or path in it is printed: \url{https://...},
-# \path{results/a.csv}, \texttt{src/main.py}, a run-in label \textbf{Baseline:}. Other keys (\label{fig:pipeline},
-# \ref, \cite) print nothing.
+# \path{results/a.csv}, \texttt{src/main.py}, a run-in label \textbf{Baseline:}, \citetext{arXiv:2401.12345}. Other keys
+# (\label{fig:pipeline}, \ref, \cite) print nothing.
 PRINTED_ARG_RE = re.compile(
     r"\\(?:url|nolinkurl|path|text|textbf|textit|textsl|textsc|textrm|textsf|texttt|textmd|textup|textnormal|emph"
-    r"|underline|mbox|fbox)\*?\s*\{([^{}]*)\}"
+    r"|underline|mbox|fbox|citetext)\*?\s*\{([^{}]*)\}"
 )
-# A command's name ending a text (\centering), which a letter glued after it would lengthen.
-COMMAND_END_RE = re.compile(r"\\[A-Za-z@]+$")
+# Where a text command stood on either side of its argument (own_words), until what meets there is known (joined).
+JOIN = "\0"
+JOINS_RE = re.compile(JOIN + "+")
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
 # A heading command with its title, which is no paragraph: a run-in \paragraph{...}'s body after it on the line is one.
@@ -561,23 +569,38 @@ def source_of(lines: Sequence[str], i: int) -> str:
 def own_words(text: str) -> dict[str, int]:
     """Every word a source text may print with how often (printable), the arguments its text commands print as written
     (PRINTED_ARG_RE) read as text though they look like a key or path."""
-    return word_counts(printable(PRINTED_ARG_RE.sub(unwrapped, text)))
+    unwrapped = PRINTED_ARG_RE.sub(lambda m: JOIN + m.group(1) + JOIN, text)
+    return word_counts(printable(JOINS_RE.sub(joined, unwrapped)))
 
 
-def unwrapped(m: re.Match[str]) -> str:
-    """A text command's argument in the command's place (PRINTED_ARG_RE), glued to a letter or digit it prints against
-    (Open\\texttt{FOAM} prints OpenFOAM) and spaced from anything else, so the group around it ({\\texttt{a.yaml}}) reads
-    as no key and a command name before or in it (\\centering\\texttt{x}) takes in no letter."""
-    text, start, end, inner = m.string, m.start(), m.end(), m.group(1)
-    glued_before = start > 0 and text[start - 1].isalnum() and COMMAND_END_RE.search(text, 0, start) is None
-    glued_after = end < len(text) and text[end].isalnum() and COMMAND_END_RE.search(inner) is None
-    return ("" if glued_before else " ") + inner + ("" if glued_after else " ")
+def joined(m: re.Match[str]) -> str:
+    """Nothing where text commands stood between letters or digits they print together (a run of JOIN:
+    Open\\texttt{FOAM} and \\textsf{Open}\\texttt{FOAM} print OpenFOAM), else a space, so the group around one
+    ({\\texttt{a.yaml}}) reads as no key and a command's name before it (\\centering\\texttt{x}, \\emph{see \\S}tests)
+    takes in no letter."""
+    text, start, end = m.string, m.start(), m.end()
+    letters = start > 0 and end < len(text) and text[start - 1].isalnum() and text[end].isalnum()
+    return "" if letters and not ends_in_command(text, start) else " "
+
+
+def ends_in_command(text: str, at: int) -> bool:
+    """Whether text[:at] ends in a command's name (\\centering, \\S), which a letter glued to it would lengthen."""
+    i = at
+    while i > 0 and ("a" <= text[i - 1].lower() <= "z" or text[i - 1] == "@"):
+        i -= 1
+    return 0 < i < at and text[i - 1] == "\\"
 
 
 def strip_options(text: str) -> str:
     """A source text without its options (OPTION_RE), each replaced by a space; the command, environment or line break
     they follow stays."""
-    return OPTION_RE.sub(lambda m: m.group(1) + " ", text)
+    return OPTION_RE.sub(lambda m: (m.group(1) or m.group(2) or "") + " ", text)
+
+
+def sure_words(text: str) -> dict[str, int]:
+    """The words a source text prints for sure, with how often: its own_words outside its options and without what may
+    print nothing (UNSURE_RE). Only these account for a word another line holds."""
+    return own_words(UNSURE_RE.sub(lambda m: (m.group(1) or "") + " ", strip_options(text)))
 
 
 def drop_closing_lines(
@@ -601,17 +624,20 @@ def drop_closing_lines(
     the drag printed: one that does is where the drag begins, though a line below repeats the word (a caption the
     paragraph under the figure quotes). A blank or \\end line (WITHOUT_TEXT_RE) stays when the line above it holds,
     outside options and a heading's title (HEADING_RE: no paragraph, though a run-in \\paragraph's body after it is), a
-    word the drag printed more often than the rest of the range can print it - outside options, from the first line of
+    word the drag printed more often than the rest of the range prints it for sure (sure_words) - from the first line of
     an argument one of its lines closes, every time it holds the word counted: it ended that line's paragraph, and
     SyncTeX named it for the paragraph's last word (a drag on "more." came back from the blank line after it to an [h!]
     figure's picture). A blank first line so kept hands the range to the line above it, which the paragraph rung would
     not widen to from a blank edge (para_bounds); the range takes in no other line outside SyncTeX's. A word printed n
-    times is accounted for by n other lines holding it outside their options: a line may hold a word twice and print one
-    of them, and an option (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may print nothing; a
-    bracket in prose or after a command that takes none, an \\item's label or a citation's note prints. So a line of common words the drag printed stays though its weights left them
-    out, the next item goes though it shares a common word with the drag's item, and a file too small to weigh any word
-    still loses the next item it never printed. One line always stays, so a lone \\end line naming a table's cells or a
-    title is weighed as it came, and a range none of whose lines is the drag's is left whole for the text path to judge.
+    times is accounted for by n other lines printing it for sure (sure_words): a line may hold a word twice and print
+    one of them, and an option (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may print nothing;
+    a bracket in prose or after a command that takes none, an \\item's label or a citation's note prints. What may or may
+    not print (UNSURE_RE: a bibliography label, a bracket starting a line) counts for the line holding it and accounts
+    for no other line's word, so reading it either way keeps a line rather than losing the drag's. So a line of common
+    words the drag printed stays though its weights left them out, the next item goes though it shares a common word
+    with the drag's item, and a file too small to weigh any word still loses the next item it never printed. One line
+    always stays, so a lone \\end line naming a table's cells or a title is weighed as it came, and a range none of
+    whose lines is the drag's is left whole for the text path to judge.
     A range outside the file is returned as it is (compute_levels clamps).
 
     A command may print an argument that looks like a key or path (PRINTED_ARG_RE: \\url, \\path, \\texttt, a run-in
@@ -619,8 +645,8 @@ def drop_closing_lines(
     the line's own, so a line holding only such an argument stays when the drag printed it; one glued to a letter
     prints with it as one word (Open\\texttt{FOAM}). The keys a reference, citation or bibliography command names and
     the file a command reads print nothing, however they are spelled (KEY_COMMAND_RE: \\label{pipeline}, though a
-    \\label is often named after its figure, \\parencites{smith}{jones}); in any other command an argument is a key only by its colon,
-    slash or extension (KEY_ARG_RE). The words of an argument the line closes, and a picture in it, are the line's own
+    \\label is often named after its figure, \\parencites{smith}{jones}); in any other command an argument is a key only
+    by its colon, slash or extension (KEY_ARG_RE). The words of an argument the line closes, and a picture in it, are the line's own
     too (source_of): SyncTeX names the line for all of them, so a two-line caption's second line stays when the drag
     printed only the first."""
     if not 1 <= lo <= hi <= len(lines):
@@ -633,17 +659,17 @@ def drop_closing_lines(
     loose = [own_words(text) for text in sources]
     # The words of what SyncTeX names each line for, outside options (which may print nothing): the drag begins there.
     firm = [own_words(strip_options(text)) for text in sources]
-    # The words a line prints for sure, outside its options: they account for the drag's words on other lines.
-    sure = [own_words(strip_options(line)) for line in lines[lo - 1 : hi]]
+    # The words a line prints for sure (sure_words): they account for the drag's words on other lines.
+    sure = [sure_words(line) for line in lines[lo - 1 : hi]]
     starts = [source_start(lines, i) for i in range(lo, hi + 1)]
 
     def held(rest: range) -> dict[str, int]:
         """Every word the lines of rest print for sure with how often: each line once, from the first line of what
-        SyncTeX names any of them for (source_start) to the last, outside options."""
+        SyncTeX names any of them for (source_start) to the last (sure_words)."""
         if not rest:
             return {}
         first = min(starts[j - lo] for j in rest)
-        return own_words(strip_options("\n".join(lines[first - 1 : rest.stop - 1])))
+        return sure_words("\n".join(lines[first - 1 : rest.stop - 1]))
 
     holds = [any(t in text for t, _ in tw) for text in texts]
     foreign = [any(w not in printed for w in c) for c in counts]

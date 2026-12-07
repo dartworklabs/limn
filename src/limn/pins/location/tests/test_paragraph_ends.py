@@ -716,50 +716,95 @@ FIGURE_HEAD = ("\\begin{figure}[ht]", "\\centering", "\\includegraphics{response
 
 
 def test_a_short_caption_after_a_space_or_with_nested_groups_explains_no_word():
-    """A short caption written after a space (\\caption [Logarithmic scale]) or with groups nested in it
-    ([{\\emph{Logarithmic scale}}]) prints only in the list of figures, so it does not explain away the paragraph's
-    last word and the range starts at that paragraph (review round 8)."""
+    """A short caption written after a space (\\caption [Logarithmic scale]), with groups nested in it
+    ([{\\emph{Logarithmic scale}}]) or on the line after a comment (\\caption%) prints only in the list of figures, so it
+    does not explain away the paragraph's last word and the range starts at that paragraph (review rounds 8, 9). A
+    bracket starting a line may print for the line holding it, so the \\end line below that one stays."""
     prose = ("The normalized measurements are shown on a logarithmic scale.", "")
-    for short in ("\\caption [Logarithmic scale]", "\\caption[{\\emph{Logarithmic scale}}]"):
-        lines = (*prose, *FIGURE_HEAD, short + "{Distribution of normalized measurements.}", "\\end{figure}")
-        assert trace(lines, (2, 7), [], ("scale", "Distribution")) == (1, 6, "para", 1, 7), short
+    caption = "{Distribution of normalized measurements.}"
+    for short, kept in (
+        (("\\caption [Logarithmic scale]" + caption,), 0),
+        (("\\caption[{\\emph{Logarithmic scale}}]" + caption,), 0),
+        (("\\caption%", "[Logarithmic scale]" + caption), 1),
+    ):
+        lines = (*prose, *FIGURE_HEAD, *short, "\\end{figure}")
+        end = len(lines)
+        assert trace(lines, (2, end), [], ("scale", "Distribution")) == (1, end - 1 + kept, "para", 1, end), short
+
+
+def test_an_escaped_brace_in_a_short_caption_opens_no_group():
+    """\\{ prints a brace and opens no group, so [{Configuration blocks using \\texttt{\\{}}] and [Configuration blocks
+    using \\{] are still the short caption, which explains no word of the paragraph above (review round 9)."""
+    for short in ("[{Configuration blocks using \\texttt{\\{}}]", "[Configuration blocks using \\{]"):
+        lines = (
+            "The parser uses braces to delimit configuration blocks.",
+            "",
+            *FIGURE_HEAD,
+            "\\caption" + short + "{Distribution of parse times.}",
+            "\\end{figure}",
+        )
+        assert trace(lines, (2, 7), [], ("blocks", "Distribution")) == (1, 6, "para", 1, 7), short
+
+
+def test_a_delimiter_or_a_second_bracket_after_a_line_break_prints():
+    """\\left [ and \\left[ open a printed interval, and a line break \\\\[1ex] takes one option, so the bracket after it
+    prints: the first line holding the drag's words stays though the line below repeats them (review round 9)."""
+    for first in (
+        "Stable solutions satisfy \\(x\\in\\left [\\text{lower bound},\\text{upper bound}\\right]\\).",
+        "Stable solutions satisfy \\(x\\in\\left[\\text{lower bound},\\text{upper bound}\\right]\\).",
+        "Stable solutions satisfy the following constraint.\\\\[1ex] [lower bound]",
+    ):
+        lines = (first, "", "This agrees with the analytical lower bound.", "", "\\section{Discussion}")
+        printed = {"lower": 1, "bound": 1, "agrees": 1, "with": 1}
+        assert trace(lines, (1, 4), [("agrees", 1.0)], printed) == (1, 3, "para", 1, 3), first
 
 
 def test_a_text_command_glued_to_a_word_prints_one_word():
     """Open\\texttt{FOAM} prints OpenFOAM, one word, so the caption accounts for none of the two OpenFOAMs the drag
-    printed and stays (review round 8); a command's name before or inside a text command takes in no letter of what it
-    prints beside (\\centering\\texttt{pipeline}, \\emph{see \\S}tests)."""
-    lines = (
-        *FIGURE_HEAD,
-        "\\caption{Open\\texttt{FOAM} simulation.}",
-        "\\end{figure}",
-        "",
-        "OpenFOAM agrees with the reference.",
-        "",
-        "\\section{Discussion}",
-    )
-    assert trace(lines, (4, 8), [("agrees", 1.0)], {"OpenFOAM": 2, "agrees": 1}) == (4, 7, "env", 1, 5)
+    printed and stays, as does \\textsf{Open}\\texttt{FOAM} (review rounds 8, 9); a command's name before or inside a text
+    command takes in no letter of what it prints beside (\\centering\\texttt{pipeline}, \\emph{see \\S}tests)."""
+    for caption in ("\\caption{Open\\texttt{FOAM} simulation.}", "\\caption{\\textsf{Open}\\texttt{FOAM} simulation.}"):
+        lines = (
+            *FIGURE_HEAD,
+            caption,
+            "\\end{figure}",
+            "",
+            "OpenFOAM agrees with the reference.",
+            "",
+            "\\section{Discussion}",
+        )
+        assert trace(lines, (4, 8), [("agrees", 1.0)], {"OpenFOAM": 2, "agrees": 1}) == (4, 7, "env", 1, 5), caption
     assert mapping.own_words("\\centering\\texttt{pipeline}").get("pipeline") == 1
     assert mapping.own_words("\\emph{see \\S}tests").get("tests") == 1
 
 
 def test_what_citetext_prints_is_text():
-    """\\citetext{personal communication} prints its argument, so the line holding it keeps the drag's first
-    'communication' and the range starts there (review round 8)."""
-    lines = (
-        "The vendor supplied the drawings \\citetext{personal communication}.",
-        "",
-        "We tested communication between the controllers.",
-        "",
-        "\\section{Discussion}",
-    )
-    assert trace(lines, (1, 4), [("tested", 1.0)], {"communication": 2, "tested": 1}) == (1, 3, "para", 1, 3)
+    """\\citetext{personal communication} prints its argument as written, an identifier with a colon in it too, so the
+    line holding it keeps the drag's first occurrence and the range starts there (review rounds 8, 9); a line printing
+    nothing else is the drag's when the drag printed it, so the line after it goes."""
+    for first, again, printed in (
+        (
+            "The vendor supplied the drawings \\citetext{personal communication}.",
+            "We tested communication between the controllers.",
+            {"communication": 2, "tested": 1},
+        ),
+        (
+            "The preprint \\citetext{arXiv:2401.12345} gives implementation details.",
+            "We tested the implementation from arXiv:2401.12345.",
+            {"arXiv": 2, "2401.12345": 2, "tested": 1},
+        ),
+    ):
+        lines = (first, "", again, "", "\\section{Discussion}")
+        assert trace(lines, (1, 4), [("tested", 1.0)], printed) == (1, 3, "para", 1, 3), first
+    note = ("\\citetext{personal communication}", "Other remarks follow here.")
+    assert mapping.drop_closing_lines([], Counter(("personal", "communication")), note, 1, 2) == (1, 1)
 
 
 def test_a_bibliography_entrys_label_and_key_explain_no_word():
     """\\bibitem's key never prints, and its label prints nothing in natbib's author-year style, so neither explains
-    away the 'IPCC' that ended the paragraph above and the range starts at that paragraph (review round 8)."""
-    for item in ("\\bibitem[IPCC(2021)]{report}", "\\bibitem{IPCC}"):
+    away the 'IPCC' that ended the paragraph above and the range starts at that paragraph (review round 8). The label
+    may print for its own line, so the \\end line after it stays."""
+    for item, end in (("\\bibitem[IPCC(2021)]{report}", 5), ("\\bibitem{IPCC}", 4)):
         lines = (
             "The uncertainty estimates were obtained from the IPCC.",
             "",
@@ -767,14 +812,44 @@ def test_a_bibliography_entrys_label_and_key_explain_no_word():
             item + " Intergovernmental Panel on Climate Change.",
             "\\end{thebibliography}",
         )
-        assert trace(lines, (2, 5), [], ("IPCC", "Intergovernmental")) == (1, 4, "para", 1, 5), item
+        assert trace(lines, (2, 5), [], ("IPCC", "Intergovernmental")) == (1, end, "para", 1, 5), item
+
+
+def test_a_bibliography_label_keeps_the_entry_it_heads():
+    """LaTeX's standard style prints \\bibitem[ASHRAE]'s label, so the entry the drag began on stays though its note
+    below repeats the word: a label that may print keeps its own line (review round 9). It never accounts for another
+    line's word, so a note line repeating it stays too."""
+    lines = (
+        "\\begin{thebibliography}{99}",
+        "\\bibitem[ASHRAE]{ashrae} Handbook of Fundamentals.",
+        "",
+        "Published by ASHRAE.",
+        "",
+        "\\end{thebibliography}",
+    )
+    assert trace(lines, (2, 5), [("Published", 1.0)], {"ASHRAE": 1, "Published": 1}) == (2, 4, "para", 2, 4)
+    note = ("\\bibitem[ASHRAE]{ashrae} Handbook of Fundamentals.", "Reprinted by ASHRAE.")
+    assert mapping.drop_closing_lines([], Counter(("ASHRAE", "Handbook", "Fundamentals")), note, 1, 2) == (1, 2)
+
+
+def test_a_label_or_a_bracket_starting_a_line_may_print_and_accounts_for_no_word():
+    """What may print nothing - a bibliography label, a bracket starting a line, which may be the option of a command on
+    the line above (\\includegraphics / [scale=.7]{a.pdf}) - is no word another line can be explained by, while the line
+    holding it may print it."""
+    for text, word in (("\\bibitem[ASHRAE]{ashrae} Handbook.", "ASHRAE"), ("  [scale=.7]{response.pdf}", "scale")):
+        assert word not in mapping.sure_words(text), text
+        assert word in mapping.own_words(mapping.strip_options(text)), text
 
 
 def test_every_key_of_a_multiple_citation_and_a_subfigure_reference_prints_nothing():
-    """\\parencites{smith}{repeatability} names two keys and \\subref{repeatability} one; none prints, so none explains
-    away the paragraph's last word (review round 8)."""
+    """\\parencites{smith}{repeatability} names two keys, after notes for the whole group or not, and
+    \\subref{repeatability} one; none prints, so none explains away the paragraph's last word (review rounds 8, 9)."""
     prose = ("The samples were tested for repeatability.", "")
-    for cite in ("\\parencites{smith}{repeatability}", "in panel \\subref{repeatability}"):
+    for cite in (
+        "\\parencites{smith}{repeatability}",
+        "\\parencites(see)()[p.~3]{smith}{repeatability}",
+        "in panel \\subref{repeatability}",
+    ):
         lines = (*prose, *FIGURE_HEAD, f"\\caption{{Distribution of measurements {cite}.}}", "\\end{figure}")
         assert trace(lines, (2, 7), [], ("repeatability", "Distribution")) == (1, 6, "para", 1, 7), cite
 
