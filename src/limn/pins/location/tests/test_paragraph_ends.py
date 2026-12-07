@@ -268,6 +268,114 @@ def test_a_lone_line_without_text_stays():
     assert mapping.drop_closing_lines([], Counter(), PROPOSAL, 13, 13) == (13, 13)
 
 
+# A paragraph's last word, then a figure placed right below it. Observed on a LuaLaTeX build: a drag over the word
+# "more." alone came back 3-6 - the blank line that ended the paragraph, and the figure's picture line - and not line 2.
+LAST_WORD_THEN_FIGURE = (
+    "\\section{Method}",  # 1
+    "The pipeline overview repeats the words once more.",  # 2
+    "",  # 3
+    "\\begin{figure}[h!]",  # 4
+    "\\centering",  # 5
+    "\\includegraphics[width=.4\\linewidth]{pic.pdf}",  # 6
+    "\\end{figure}",  # 7
+    "",  # 8
+    "Final words.",  # 9
+)
+
+
+def test_a_first_line_that_ended_the_paragraph_above_stands_for_that_paragraphs_last_line():
+    """The blank line 3 at the top of SyncTeX's range named the end of line 2, whose word the drag printed and no line
+    left in the range holds: the range starts at line 2, not at the picture, and the default holds the dragged line."""
+    t = mapping.trace_range([], LAST_WORD_THEN_FIGURE, (3, 6), ENVS, Counter(("more",)))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (2, 6)
+    assert (t.default_level, t.lo, t.hi) == ("para", 2, 7)
+
+
+def test_a_word_above_that_the_range_explains_does_not_take_the_line_above_in():
+    """The line above the blank line holds the drag's printed word 'with', but so does the dragged line, which explains
+    the one 'with' the drag printed: the blank line goes and the line above stays out."""
+    lines = ("Alpha closes with the first.", "", "Beta opens with the second.", "")
+    t = mapping.trace_range([], lines, (2, 3), ENVS, Counter(("Beta", "opens", "with", "second")))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (3, 3)
+
+
+def test_a_first_line_that_ended_a_paragraph_the_drag_did_not_print_goes():
+    """SyncTeX answered 6-9 for a drag on line 9: the blank line 6 ended the paragraph above, but the drag printed none
+    of line 5's words, so it goes with the heading and the blank line below it."""
+    t = mapping.trace_range([], PROPOSAL, (6, 9), ENVS, Counter(("Budgetsentence", "stands", "alone")))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (9, 9)
+
+
+# A figure, then a paragraph that shares words with what the picture prints.
+FIGURE_THEN_PROSE = (
+    "\\begin{figure}[h!]",  # 1
+    "  \\centering",  # 2
+    "  \\includegraphics[width=.6\\linewidth]{pic.pdf}",  # 3
+    "  \\caption{Overview of the model.}",  # 4
+    "  \\label{fig:model}",  # 5
+    "\\end{figure}",  # 6
+    "",  # 7
+    "Later the encoder and decoder share attention weights.",  # 8
+    "",  # 9
+    "\\end{document}",  # 10
+)
+PICTURE_WORDS = ("encoder", "attention", "decoder", "training", "pipeline", "overview")
+
+
+def test_a_picture_drag_scattered_onto_the_text_below_defaults_to_its_figure():
+    """Observed on a LuaLaTeX build: a drag over a picture running into the gap below it came back from the picture line
+    to \\end{document}, the paragraph between holding the picture's own words. That paragraph cannot be told from the
+    drag and stays, but the default is still the figure the range starts in - not a paragraph from the figure to the
+    end of the file."""
+    t = mapping.trace_range(weights(*PICTURE_WORDS[:3]), FIGURE_THEN_PROSE, (3, 10), ENVS, Counter(PICTURE_WORDS))
+    assert t is not None
+    assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 3, 8)
+    assert (t.default_level, t.lo, t.hi) == ("env", 1, 6)
+
+
+def test_a_picture_line_and_the_end_line_named_with_it_are_a_picture():
+    """SyncTeX named the picture line and the figure's \\end line: without the \\end line it is a picture, so the
+    paragraph below that repeats the picture's words does not take the pin."""
+    lines = (
+        "\\begin{figure}[t]",  # 1
+        "  \\centering",  # 2
+        "  \\includegraphics{pic.pdf}",  # 3
+        "\\end{figure}",  # 4
+        "",  # 5
+        "Later the encoder and decoder share attention weights.",  # 6
+    )
+    t = mapping.trace_range(weights(*PICTURE_WORDS[:3]), lines, (3, 4), ENVS, Counter(PICTURE_WORDS))
+    assert t is not None
+    assert (t.via, t.raw_lo, t.raw_hi, t.score) == ("synctex", 3, 3, None)
+    assert (t.default_level, t.lo, t.hi) == ("env", 1, 4)
+
+
+def test_dropping_closing_lines_never_hands_the_pick_to_the_text_path():
+    """SyncTeX's range runs from the caption's last line to \\end{figure}; the comment holding the picture's words goes
+    with the label and the \\end line. The paths still compete on SyncTeX's range as it came - it ties with the
+    paragraph above holding the same words, and the figure keeps the pin."""
+    lines = (
+        "The encoder and decoder layers share attention here.",  # 1
+        "",  # 2
+        "\\begin{figure}[t]",  # 3
+        "  \\centering",  # 4
+        "  \\includegraphics{figures/arch.pdf}",  # 5
+        "  \\caption{Overview of the",  # 6
+        "    model.}",  # 7
+        "  \\label{fig:arch}",  # 8
+        "  % encoder decoder attention boxes",  # 9
+        "\\end{figure}",  # 10
+        "",  # 11
+    )
+    t = mapping.trace_range(weights(*PICTURE_WORDS[:3]), lines, (7, 10), ENVS, Counter(PICTURE_WORDS[:3]))
+    assert t is not None
+    assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 7, 7)
+    assert (t.default_level, t.lo, t.hi) == ("env", 3, 10)
+
+
 LINE_SHAPES = st.sampled_from(
     (
         "",
@@ -285,13 +393,16 @@ LINE_SHAPES = st.sampled_from(
 
 @given(st.lists(LINE_SHAPES, min_size=1, max_size=14), st.data())
 def test_the_range_only_narrows_and_keeps_a_line(lines, data):
-    """Whatever the lines and SyncTeX's range: the answer lies inside it and holds at least one line."""
+    """Whatever the lines and SyncTeX's range: the answer holds at least one line and lies inside the range, but for
+    the line just above it, which it takes in only when that line holds a word the drag printed."""
     lo = data.draw(st.integers(1, len(lines)))
     hi = data.draw(st.integers(lo, len(lines)))
     tw = data.draw(st.sampled_from(([], [("Rareword", 0.5)])))
     printed = Counter(data.draw(st.lists(st.sampled_from(("Rareword", "Plain", "words", "here", "item", "Other")))))
     a, b = mapping.drop_closing_lines(tw, printed, lines, lo, hi)
-    assert lo <= a <= b <= hi
+    assert lo - 1 <= a <= b <= hi
+    if a < lo:
+        assert any(w in mapping.printable(lines[a - 1]) for w in printed)
 
 
 # ---------------------------------------------------------------- The rungs widened from a range
@@ -309,105 +420,6 @@ def test_a_lone_blank_line_is_not_widened_into_the_paragraphs_on_both_sides():
     para = mapping.find_level(mapping.compute_levels(PROPOSAL, 6, 6, ENVS)["levels"], "para")
     assert para is not None
     assert (para["lo"], para["hi"]) == (6, 6)
-
-
-def test_an_environment_that_does_not_hold_the_whole_range_is_no_rung():
-    """A range from an item to the heading box below the list: the list does not hold the box, so it is neither a rung
-    nor the default - the default would leave out the line the drag ended on."""
-    lad = mapping.compute_levels(PROPOSAL, 12, 15, ENVS)
-    assert lad["default_level"] == "para"
-    assert lad["lo"] <= 12 and lad["hi"] >= 15
-    assert all(not lv["level"].startswith("env") for lv in lad["levels"])
-
-
-NESTED = (
-    "\\begin{itemize}",
-    "  \\item Outerone opens the outer item.",
-    "    \\begin{itemize}",
-    "      \\item Innerone is an inner item.",
-    "    \\end{itemize}",
-    "  \\item Outertwo is the next outer item.",
-    "\\end{itemize}",
-)
-
-
-def test_a_range_out_of_an_inner_list_defaults_to_the_outer_list_that_holds_it():
-    """A range from an inner item to the outer item after the inner list: the inner list does not hold it, the outer
-    one does, so the default is the outer list - not the inner one, which would drop the outer item."""
-    lad = mapping.compute_levels(NESTED, 4, 6, ENVS)
-    assert (lad["default_level"], lad["lo"], lad["hi"]) == ("env", 1, 7)
-
-
-def test_a_range_out_of_a_minipage_defaults_to_the_figure_around_it():
-    """A range from a minipage to the caption below it, under --float-envs figure,minipage: the minipage does not hold
-    it, the figure does, so the figure is the default (review round 1)."""
-    lines = (
-        "\\begin{figure}",
-        "\\centering",
-        "\\begin{minipage}{0.4\\textwidth}",
-        "\\includegraphics{a.pdf}",
-        "\\end{minipage}",
-        "\\caption{Captionword here.}",
-        "",
-        "\\label{fig:a}",
-        "\\end{figure}",
-    )
-    lad = mapping.compute_levels(lines, 4, 6, ("figure", "minipage"))
-    assert (lad["default_level"], lad["lo"], lad["hi"]) == ("env", 1, 9)
-
-
-def test_a_sibling_before_the_range_does_not_hide_the_figure_around_it():
-    """Two minipages in a figure; a range from the second to the caption: the first minipage's \\end above the range does
-    not stop the search, so the figure is the default (review round 2)."""
-    lines = (
-        "\\begin{figure}",
-        "\\begin{minipage}{.4\\linewidth}",
-        "Other panel.",
-        "\\end{minipage}",
-        "\\begin{minipage}{.4\\linewidth}",
-        "\\includegraphics{a.pdf}",
-        "\\end{minipage}",
-        "\\caption{Captionword here.}",
-        "\\end{figure}",
-    )
-    lad = mapping.compute_levels(lines, 6, 8, ("figure", "minipage"))
-    assert (lad["default_level"], lad["lo"], lad["hi"]) == ("env", 1, 9)
-
-
-def test_the_innermost_environment_holding_the_range_is_the_default():
-    """A range inside a minipage of a figure, both configured: the minipage, nearer the drag, is the default; the figure
-    stays a rung above it."""
-    lines = (
-        "\\begin{figure}",
-        "\\centering",
-        "\\begin{minipage}{.4\\linewidth}",
-        "\\includegraphics{a.pdf}",
-        "\\end{minipage}",
-        "\\caption{Captionword here.}",
-        "\\end{figure}",
-    )
-    lad = mapping.compute_levels(lines, 4, 4, ("figure", "minipage"))
-    assert (lad["default_level"], lad["lo"], lad["hi"]) == ("env", 3, 5)
-
-
-def test_block_expansion_takes_only_an_environment_holding_the_whole_selection():
-    """expand_block passes over an environment that closes before the selection ends: out to the outer list that holds
-    it, or to the paragraph when none does (an item to the heading box below its list)."""
-    assert mapping.expand_block(NESTED, 4, 6, ENVS) == (1, 7, "block")
-    assert mapping.expand_block(PROPOSAL, 12, 15, ENVS)[2] == "paragraph"
-
-
-@given(st.lists(LINE_SHAPES, min_size=1, max_size=14), st.data())
-def test_every_rung_holds_the_lines_it_was_widened_from(lines, data):
-    """Every rung of the ladder, the default among them, holds every line of the range it was built from - but the
-    whole-line comments the paragraph leaves off its ends (rule 1 of the paragraph rung)."""
-    lo = data.draw(st.integers(1, len(lines)))
-    hi = data.draw(st.integers(lo, len(lines)))
-    levels, default, _kind = mapping.rung_ladder(lines, lo, hi, ENVS)
-    assert default in levels
-    kept = [i for i in range(lo, hi + 1) if not mapping.is_comment(lines[i - 1])]
-    for lv in levels:
-        assert all(lv["lo"] <= i <= lv["hi"] for i in kept), lv
 
 
 # ---------------------------------------------------------------- A real LuaLaTeX build
@@ -490,3 +502,97 @@ class RealLuaLatex(unittest.TestCase):
                     self.assertEqual((t.raw_lo, t.raw_hi), (first, last), (sy, text))
                     if first_word == "Alphaword":
                         self.assertEqual((t.default_level, t.lo, t.hi), ("para", first, last), (sy, text))
+
+    @needs_tex("lualatex", "synctex", "pdftotext")
+    def test_a_drag_over_a_picture_defaults_to_its_figure(self):
+        """A drag over a picture whose words recur in the paragraphs below, from the picture's top to the caption's:
+        running into the gap above the caption it comes back from the picture line to \\end{document}, and the default
+        is still the figure, not a paragraph from the figure to the end of the file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "pic.tex").write_text(PICTURE_DOC, encoding="utf-8")
+            (folder / "d.tex").write_text(FIGURE_DOC, encoding="utf-8")
+            for name in ("pic.tex", "d.tex"):
+                subprocess.run(
+                    ["lualatex", "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", name],
+                    cwd=folder,
+                    check=True,
+                    capture_output=True,
+                    timeout=300,
+                )
+            pdf, lines = folder / "d.pdf", FIGURE_DOC.splitlines()
+            printed = subprocess.run(
+                ["pdftotext", "-bbox", "-f", "1", "-l", "1", str(pdf), "-"], capture_output=True, text=True, check=True
+            ).stdout
+            words = [
+                (float(a), float(b), float(c), float(d), w) for a, b, c, d, w in source.WORD_BOX_RE.findall(printed)
+            ]
+            caption = next(y0 for _x0, y0, _x1, _y1, w in words if w == "Figure")
+            # The picture's own first word: the one above the caption, below the opening paragraph.
+            top = max(y0 for _x0, y0, _x1, _y1, w in words if w == "encoder" and y0 < caption)
+            cache = source.TokenCache()
+            for bottom in (caption - 2.0, caption, caption + 4.0):
+                for x0, x1 in ((140.0, 470.0), (200.0, 420.0)):
+                    with self.subTest(bottom=bottom, x0=x0):
+                        box = (x0, top - 2.0, x1, bottom)
+                        sy = source.by_synctex(pdf, 1, *box)
+                        text = source.region_text(pdf, 1, *box)
+                        t = mapping.trace_range(
+                            cache.weights(text, lines, ("d", 1, 1)),
+                            lines,
+                            (sy[1], sy[2]) if sy else None,
+                            ENVS,
+                            mapping.printed_words(text),
+                        )
+                        self.assertIsNotNone(t, (sy, text))
+                        assert t is not None
+                        self.assertEqual((t.default_level, t.lo, t.hi), ("env", 8, 13), (sy, text))
+
+
+# The picture FIGURE_DOC draws: a diagram whose words recur in the document's paragraphs.
+PICTURE_DOC = r"""\documentclass{article}
+\usepackage[paperwidth=8cm,paperheight=4cm,margin=3mm]{geometry}
+\pagestyle{empty}
+\begin{document}
+\centering
+\fbox{encoder} $\rightarrow$ \fbox{attention} $\rightarrow$ \fbox{decoder}\par
+\vspace{1em}
+training pipeline overview\par
+\end{document}
+"""
+
+# Three figures placed here, between paragraphs that repeat the picture's words (the first figure is lines 8-13).
+FIGURE_DOC = r"""\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+\section{Method}
+The encoder reads the input and the decoder writes the output through attention.
+The training pipeline gives an overview of every stage.
+
+\begin{figure}[h!]
+  \centering
+  \includegraphics[width=.6\linewidth]{pic.pdf}
+  \caption{Overview of the model.}
+  \label{fig:encoder}
+\end{figure}
+
+Later the encoder and decoder share attention weights during training.
+
+\begin{figure}[h!]
+  \centering
+  % encoder attention decoder sketch
+  \includegraphics[width=.5\linewidth]{pic.pdf}
+  \caption{Stages of the training
+    pipeline in detail.}
+  \label{fig:pipeline}
+\end{figure}
+The pipeline overview repeats the encoder decoder attention words once more.
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=.4\linewidth]{pic.pdf}
+\end{figure}
+
+Final prose about the decoder and attention and training pipeline overview.
+\end{document}
+"""

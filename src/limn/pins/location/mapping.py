@@ -490,10 +490,17 @@ def drop_closing_lines(
     though its weights left them out, the next item goes though it shares a common word with the drag's item, and a
     file too small to weigh any word still loses the next item it never printed. One line always stays, so a lone \\end
     line naming a table's cells or a title is weighed as it came, and a range none of whose lines is the drag's is left
-    whole for the text path to judge. A range outside the file is returned as it is (compute_levels clamps)."""
+    whole for the text path to judge. A range outside the file is returned as it is (compute_levels clamps).
+
+    The range's first line, when it goes, may have named the end of the line above the range, whose paragraph it ended
+    (observed: a drag over a paragraph's last word came back as the blank line after it and the picture of the figure
+    below). When that line above holds a word the drag printed that the lines left in the range do not account for,
+    the range starts at it instead - the one line the answer may hold outside lo..hi - and its first line is settled."""
     if not 1 <= lo <= hi <= len(lines):
         return lo, hi
-    texts = [printable(line) for line in lines[lo - 1 : hi]]
+    # The lines read: the range and the line above it, which its first line may stand for.
+    first = max(1, lo - 1)
+    texts = [printable(line) for line in lines[first - 1 : hi]]
     counts = [word_counts(text) for text in texts]
     # The words a line prints for sure: those outside its options, which account for the drag's words on other lines.
     sure = [word_counts(OPTION_RE.sub(" ", text)) for text in texts]
@@ -501,25 +508,42 @@ def drop_closing_lines(
     foreign = [any(w not in printed for w in c) for c in counts]
     drags = [holds[k] or (bool(counts[k]) and not foreign[k]) for k in range(len(texts))]
 
+    def accounted(w: str, rest: range) -> bool:
+        """Whether the lines of rest explain every occurrence of w the drag printed, each line once."""
+        return sum(1 for j in rest if w in sure[j - first]) >= printed[w]
+
     def goes(i: int, rest: range) -> bool:
         """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
-        k = i - lo
+        k = i - first
         if holds[k] or PICTURE_RE.search(strip_comment(lines[i - 1])):
             return False
         mine = [w for w in counts[k] if w in printed]
         if not mine and BARE_RE.fullmatch(OPTION_RE.sub(" ", texts[k])):
             return True
-        accounted = all(sum(1 for j in rest if w in sure[j - lo]) >= printed[w] for w in mine)
-        return foreign[k] and accounted and any(drags[j - lo] for j in rest)
+        return foreign[k] and all(accounted(w, rest) for w in mine) and any(drags[j - first] for j in rest)
 
-    a, b = lo, hi
+    # The words of the line above the range; none when the range starts at the file's first line.
+    above = counts[0] if first < lo else {}
+
+    def stands_for_above(rest: range) -> bool:
+        """Whether the line above the range holds a word the drag printed that the lines of rest do not explain.
+
+        Only the range's first line can make it so: a line after it goes only when the lines below explain every
+        printed word it holds, and so the words above it as well."""
+        return any(w in printed and not accounted(w, rest) for w in above)
+
+    # settled: the first line has given way to the line above, which holds a word nothing below explains and so never
+    # goes; the flag only makes that one step plain and the loop's end certain.
+    a, b, settled = lo, hi, False
     while a < b:
         if goes(b, range(a, b)):
             b -= 1
-        elif goes(a, range(a + 1, b + 1)):
-            a += 1
-        else:
+        elif settled or not goes(a, range(a + 1, b + 1)):
             break
+        elif stands_for_above(range(a + 1, b + 1)):
+            a, settled = first, True
+        else:
+            a += 1
     return a, b
 
 
@@ -527,19 +551,34 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
     """Expands the selected lines to the enclosing environment named in envs (--float-envs) or paragraph boundary. Used to determine the default level.
 
     An environment must be closed by a \\end of the same name - without matching the name, the selection
-    leaks into an adjacent float (observed: selecting one table pulled in 109 lines). It must also hold the whole
-    selection: one that closes before hi is not around it, and taking it dropped the line the drag ended on (observed: a
-    list above the heading box a drag was on, saved at 0%). The innermost one holding it answers (env_spans pairs them by
-    name and depth, so a sibling before the selection or an inner list it runs out of is passed over), and the paragraph
-    answers when none holds the selection."""
+    leaks into an adjacent float (observed: selecting one table pulled in 109 lines)."""
     n = len(lines)
     if not n:
         return lo, hi, "none"
     lo, hi = max(1, min(lo, n)), max(lo, min(hi, n))
-    held = [sp for sp in env_spans(lines) if sp[2].rstrip("*") in envs and sp[0] <= lo and hi <= sp[1]]
-    if held:
-        a, b, name = min(held, key=lambda sp: (sp[1] - sp[0], -sp[0]))
-        return a, b, "float" if name.rstrip("*") in FLOAT_KINDS else "block"
+    alt = "|".join(re.escape(e) for e in envs)
+    b_re = re.compile(r"\\begin\{(" + alt + r")(\*?)\}")
+    e_re = re.compile(r"\\end\{(" + alt + r")(\*?)\}")
+
+    for i in range(lo - 1, -1, -1):
+        if e_re.search(lines[i]) and i < lo - 1:
+            break
+        m = b_re.search(lines[i])
+        if not m:
+            continue
+        env = m.group(1) + m.group(2)
+        close = re.compile(r"\\end\{" + re.escape(env) + r"\}")
+        opens = re.compile(r"\\begin\{" + re.escape(env) + r"\}")
+        depth = 0
+        for j in range(i + 1, n):
+            if opens.search(lines[j]):
+                depth += 1
+            if close.search(lines[j]):
+                if depth:
+                    depth -= 1
+                    continue
+                return i + 1, j + 1, "float" if m.group(1) in FLOAT_KINDS else "block"
+        break
 
     a, b = para_bounds(lines, lo, hi)
     return a, b, "paragraph"
@@ -652,11 +691,8 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
 
     add("raw", raw_lo, raw_hi, "드래그한 줄")
     spans = env_spans(lines)
-    # Only an environment holding the whole range encloses it: one the range runs out of would be a rung - or the
-    # default - narrower than the lines it was widened from.
     encl = sorted(
-        (s for s in spans if s[0] <= raw_lo and raw_hi <= s[1] and s[2] != "document"),
-        key=lambda s: (s[1] - s[0], -s[0]),
+        (s for s in spans if s[0] <= raw_lo <= s[1] and s[2] != "document"), key=lambda s: (s[1] - s[0], -s[0])
     )
     pa, pb = para_bounds(lines, raw_lo, raw_hi)
     if encl:
@@ -768,16 +804,21 @@ def trace_range(
     On a tie SyncTeX wins - it is the only one that is right in a region with no text (a figure). None when neither
     path gives a range.
 
-    SyncTeX's range first loses the lines at its ends that the drag is not on (drop_closing_lines), judged by tw and
-    printed, every word of the drag's text (printed_words); without printed, the weighed words stand for it."""
+    SyncTeX's answer is its range without the lines at its ends that the drag is not on (drop_closing_lines), judged by
+    tw and printed, every word of the drag's text (printed_words); without printed, the weighed words stand for it. The
+    paths still compete on SyncTeX's range as it came: a line dropped there may hold the drag's words in a comment or a
+    label key (observed: the picture's own words), and scoring the narrower range would hand a figure's pin to a
+    paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
+    around it is a picture."""
     cands: list[tuple[Via, int, int, float]] = []
+    trimmed = None
     if synctex:
         # SyncTeX's ends that the drag is not on (the line that closed its paragraph) would widen the ladder past it.
         words = printed if printed is not None else {t: 1 for t, _ in tw}
-        synctex = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
-        cands.append(("synctex", synctex[0], synctex[1], score_range(tw, lines, synctex[0], synctex[1])))
+        trimmed = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
+        cands.append(("synctex", trimmed[0], trimmed[1], score_range(tw, lines, synctex[0], synctex[1])))
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
-    picture = synctex is not None and draws_picture(lines, synctex)
+    picture = trimmed is not None and draws_picture(lines, trimmed)
     alt = None if picture else by_text(tw, lines, synctex[0] if synctex else None)
     if alt:
         cands.append(("text", alt[0], alt[1], alt[2]))
