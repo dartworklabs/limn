@@ -136,6 +136,7 @@ stale은 이 전이와 별개다. 줄 맞춤이 머리 줄을 잃으면 열린 �
 - **숫자는 낱말보다 무겁지 않다**: `\ref`가 찍은 절 번호(`5.5`)는 어떤 줄에도 없고, 가장 희귀한 낱말로 재면 맞는 자리가 34%로 나온다. 그래서 파일에 없는 숫자는 뺀다. 파일에 있는 숫자가 우연히 같으면 낱말 전부를 합친 것보다 큰 가중을 얻어 핀이 다른 문단으로 끌려간다. 그래서 숫자의 가중은 모두 합쳐도 곁의 가장 가벼운 낱말을 넘지 않는다. 같은 이름의 표 행을 가르는 일은 그대로 한다. 파일에 없는 낱말은 그대로 센다. SyncTeX가 다른 파일을 가리켰다는 신호일 수 있기 때문이다.
 - **낱말 하나**: 글자 경로는 낱말 둘이 있어야 줄을 찾는다. 다만 SyncTeX가 글이 없는 줄(빈 줄, `\end{…}`)을 짚었고 그 낱말이 파일의 정확히 한 줄에 있으면 하나로도 찾는다. SyncTeX는 제목을 `\end{frontmatter}` 로 짚기 때문이다. 글이 있는 줄을 짚었으면 그 답을 뒤집지 않는다. 다른 파일을 드래그했을 수 있어서 낮은 점수가 경고로 남아야 한다.
 - **SyncTeX의 줄은 지금 원문으로 옮긴 뒤에 쓴다**: SyncTeX의 번호는 그 빌드가 읽은 원고의 줄이다. 빌드가 그 줄을 남겼으면([build-sync.md](build-sync.md) §빌드가 읽은 원고 줄) pick은 그 줄 목록과 지금 원문을 줄 단위로 견주어(`carry_range`) 범위를 옮긴다. 두 목록에서 짝이 맞는 줄은 살아남은 줄이고, 범위는 살아남은 첫 줄부터 마지막 줄까지다. 글이 있는 줄이 하나도 살아남지 못했으면 SyncTeX은 답이 없는 것이 되어 글자 경로만 남고, 그것도 못 찾으면 `no_source_here` 로 거절한다. 채점·사다리·`anchor`·겹침은 모두 옮긴 범위와 지금 원문으로 한다. 그 줄을 남기지 않은 빌드는 번호를 그대로 쓴다.
+- **문단을 닫은 줄은 덜어낸다**: LuaTeX의 SyncTeX는 문단 마지막 인쇄 줄의 오른쪽과 그 아래 여백을 그 문단을 끝낸 줄로 짚는다. 빈 줄, 다음 `\item`, `\end{itemize}` 가 그런 줄이다. 그대로 두면 문장 하나를 긁어도 `raw` 가 다음 블록에 닿고, 사다리가 그 블록까지 문단이나 목록으로 넓어진다. 그래서 SyncTeX 범위의 끝 줄은 드래그한 줄이 아니라는 근거가 있을 때 덜어낸다(`drop_closing_lines`). 글이 없는 끝 줄(빈 줄, `\begin`·`\end` 줄, 주석 줄)은 늘 덜어낸다. 글이 있는 끝 줄은 세 조건이 모두 맞을 때만 덜어낸다. 드래그의 가중 낱말이 그 줄에 없고, 드래그가 찍지 않은 낱말이 그 줄에 있으며(명령 이름은 빼고 센다), 범위의 남은 줄 가운데 드래그한 줄이 있어야 한다. 드래그가 찍은 낱말로만 된 줄은 흔한 낱말뿐이어도 남는다. 한 줄은 늘 남는다.
 - **동점 처리**: 동점이면 SyncTeX 결과를 남긴다. 글자가 없는 영역(그림)에서는 SyncTeX 쪽만 맞기 때문이다.
 - **그림 위**: SyncTeX가 `\includegraphics` 만 있는 줄 하나를 짚으면 글자 경로는 경쟁하지 않는다. 그림 안 글자가 다른 문장과 우연히 맞아 핀이 그쪽으로 끌려가기 때문이다. 이때는 낱말이 자리를 말해 주지 않으므로 `score`도 없다. 여러 줄을 짚었거나 그 줄에 다른 것이 있으면 글이 섞인 것이므로 글자 경로가 경쟁한다.
 - **점수를 재는 범위**: 두 경로는 원래 줄로 경쟁한다. 사다리의 단계마다 자기 범위의 점수를 갖고(`levels[].score`), 답의 `score`는 기본 단계의 값이다. SyncTeX는 표의 칸을 `\end` 줄로 짚으므로, 그 한 줄로 재면 표의 낱말이 모두 있어도 0%가 된다. 사람이 다른 단계를 고르면 그 단계의 점수를 쓴다.
@@ -146,7 +147,7 @@ stale은 이 전이와 별개다. 줄 맞춤이 머리 줄을 잃으면 열린 �
 
 UI는 일치율이 90% 이상이거나 일치율이 없으면 아무것도 붙이지 않는다. 낮을 때만 위치 옆에 '위치 불확실' 배지를 달고, 30% 미만이면 경고 색을 쓴다. 찾은 방법(좌표/글자)·일치율·무엇을 확인할지는 배지 설명에 둔다. 배지 표현의 규칙은 [viewer.md](viewer.md) §상태 표현에 있다.
 
-실행 정본은 [`pins/location/resolve.py`](../../src/limn/pins/location/resolve.py)의 `pick`과 [`source.py`](../../src/limn/pins/location/source.py)의 SyncTeX·pdftotext 호출 및 `TokenCache.weights`, [`src/limn/pins/location/mapping.py`](../../src/limn/pins/location/mapping.py)의 `synctex_range`·`carry_range`·`trace_range`·`score_range`·`by_text`(순수 계산: SyncTeX 표본의 후보 선택, 빌드가 읽은 줄에서 지금 원문으로 범위 옮기기, 두 경로의 경쟁, 약한 일치와 두 경로가 갈린 경우의 판정)다. 원고 루트·`--float-envs`·캐시·겹침 조회는 조립 지점이 `PickContext`로 넘긴다. `pick`은 결과를 값으로 돌려준다 — 찾은 범위(`Picked`), 그림 문서에서 요소의 줄(`PickedElement`), 영역 핀을 받는 문서의 영역이나 줄을 주지 못한 그림 문서의 영역(`PickedRegion`), 되짚지 못한 이유 하나(`PickRefusal`: 생성 파일·원고 밖 파일·읽지 못한 파일·되짚을 곳 없음). 선택 본문 검사는 [`pins/location/input.py`](../../src/limn/pins/location/input.py), 응답 본문과 경고·거절 문장은 같은 기능의 [`http.py`](../../src/limn/pins/location/http.py)가 만든다. 실행별 `PinLocationService`는 조립 지점에서 `PickContext` 생성 함수를 받아 `resolve.pick`을 호출한다. 같은 기능의 원문 구간 조회(`GET /api/snippet`)와 겹침 조회(`GET /api/overlaps`)는 `input.py`가 파일·줄 범위를 검사하고 `range.py`가 원문·범위 사다리 또는 열린 핀의 겹침을 만든다. 원고 트리 파일 검사는 핀 편집도 쓰므로 공통 `web.parse.source_file`을 공유한다.
+실행 정본은 [`pins/location/resolve.py`](../../src/limn/pins/location/resolve.py)의 `pick`과 [`source.py`](../../src/limn/pins/location/source.py)의 SyncTeX·pdftotext 호출 및 `TokenCache.weights`, [`src/limn/pins/location/mapping.py`](../../src/limn/pins/location/mapping.py)의 `synctex_range`·`carry_range`·`drop_closing_lines`·`trace_range`·`score_range`·`by_text`(순수 계산: SyncTeX 표본의 후보 선택, 빌드가 읽은 줄에서 지금 원문으로 범위 옮기기, 문단을 닫은 줄 덜어내기, 두 경로의 경쟁, 약한 일치와 두 경로가 갈린 경우의 판정)다. 원고 루트·`--float-envs`·캐시·겹침 조회는 조립 지점이 `PickContext`로 넘긴다. `pick`은 결과를 값으로 돌려준다 — 찾은 범위(`Picked`), 그림 문서에서 요소의 줄(`PickedElement`), 영역 핀을 받는 문서의 영역이나 줄을 주지 못한 그림 문서의 영역(`PickedRegion`), 되짚지 못한 이유 하나(`PickRefusal`: 생성 파일·원고 밖 파일·읽지 못한 파일·되짚을 곳 없음). 선택 본문 검사는 [`pins/location/input.py`](../../src/limn/pins/location/input.py), 응답 본문과 경고·거절 문장은 같은 기능의 [`http.py`](../../src/limn/pins/location/http.py)가 만든다. 실행별 `PinLocationService`는 조립 지점에서 `PickContext` 생성 함수를 받아 `resolve.pick`을 호출한다. 같은 기능의 원문 구간 조회(`GET /api/snippet`)와 겹침 조회(`GET /api/overlaps`)는 `input.py`가 파일·줄 범위를 검사하고 `range.py`가 원문·범위 사다리 또는 열린 핀의 겹침을 만든다. 원고 트리 파일 검사는 핀 편집도 쓰므로 공통 `web.parse.source_file`을 공유한다.
 
 ## 범위 사다리
 
@@ -156,7 +157,7 @@ UI는 일치율이 90% 이상이거나 일치율이 없으면 아무것도 붙�
 | --- | --- |
 | `raw` | 드래그 영역이 직접 가리킨 줄 |
 | `para` | 그 줄을 감싸는 문단. 경계 규칙은 아래 설명을 본다. 텍스트 문서에서는 빈 줄 사이의 덩어리다 |
-| `env`, `env2`, `env3` | 감싸는 `\begin{X}…\end{X}`를 안쪽부터 최대 3단까지. 환경 이름은 가리지 않고 `document`만 뺀다 |
+| `env`, `env2`, `env3` | `raw` 전체를 감싸는 `\begin{X}…\end{X}`를 안쪽부터 최대 3단까지. 환경 이름은 가리지 않고 `document`만 뺀다. `raw` 의 일부만 담은 환경은 단계가 되지 않는다 |
 | `lines` | 사용자가 원문 발췌에서 줄을 직접 넣고 뺀 범위(흐린 줄을 눌러 넓히고, 끝 줄의 −로 뺀다) |
 | `el`, `el2` … `el8` | 그림 문서에서 고른 요소와 그 조상 요소를 안쪽부터 최대 8단까지(`LADDER_MAX`). 뿌리는 세지 않는다 |
 | `fig` | 그림 문서의 뿌리 요소, 곧 그림 전체 |
@@ -164,12 +165,13 @@ UI는 일치율이 90% 이상이거나 일치율이 없으면 아무것도 붙�
 | `section` | Markdown 문서의 제목부터 같은 수준이나 더 높은 다음 제목 앞까지. 핀 `kind` 는 `md:section` 이다 |
 | `indent` | 텍스트 문서에서 고른 줄이 머리인, 또는 고른 줄을 감싼 들여쓰기 블록. 핀 `kind` 는 `indent` 다 |
 
-`para` 단계는 네 가지 경계를 지킨다.
+`para` 단계는 다섯 가지 경계를 지킨다.
 
 1. 앞뒤의 순수 `%` 주석 줄은 뺀다. 한 줄이 한 문단인 원고에서 TODO 주석이 범위와 앵커 꼬리가 되던 것을 막으려는 규칙이다.
 2. 절 제목 줄을 넘지 않는다.
 3. 감싸는 가장 안쪽 환경 밖으로 나가지 않는다. 환경 안쪽이면 `\begin`/`\end` 줄도 뺀다.
 4. 드래그 밖 환경에 반쯤 걸치지 않는다.
+5. `raw` 의 끝 줄이 빈 줄이면 그쪽으로는 넓히지 않는다. 빈 줄이 이미 문단의 경계이고, 그 너머는 다음 블록이다. 원고가 제목을 자기 매크로로 쓰면 2의 절 제목 검사가 알아보지 못하므로, 빈 줄을 넘어 넓히면 다음 제목과 그 아래 문단까지 한 문단이 된다.
 
 `env` 단계에서 바깥 환경이 안쪽 환경을 앞뒤 한 줄로만 감싸면 둘을 같은 블록으로 보고 합친다.
 

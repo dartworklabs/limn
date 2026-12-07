@@ -15,6 +15,7 @@ from limn.pins.location.mapping import (
     ENV_BOX_LIMIT,
     ENV_TOK_RE,
     FORWARD_LINES_MAX,
+    TOKEN_RE,
     Box,
     BuiltRange,
     MarkPiece,
@@ -28,8 +29,6 @@ from limn.pins.location.mapping import (
 )
 from limn.platform.files import ManuscriptFile
 
-# A word token worth weighting: a Hangul word of 2+ syllables, a Latin word of 4+ letters, or a decimal number.
-TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{4,}|\d+\.\d+")
 NUMBER_RE = re.compile(r"\d+\.\d+")
 # One word of `pdftotext -bbox`, its box in points from the page's top left.
 WORD_BOX_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')

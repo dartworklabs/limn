@@ -21,6 +21,10 @@ FLOAT_KINDS = ("figure", "table", "algorithm")
 
 
 ENV_TOK_RE = re.compile(r"\\(begin|end)\{([^{}]+)\}")
+# A word token worth weighting: a Hangul word of 2+ syllables, a Latin word of 4+ letters, or a decimal number.
+TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{4,}|\d+\.\d+")
+# A LaTeX command's name (\item, \textbf, \nrfbox): it prints no word, so a line's words are read without it.
+COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 
 # A word token of the selected text and its rarity weight (features.pins.location.source.TokenCache.weights()).
 TokenWeights: TypeAlias = Sequence[tuple[str, float]]
@@ -429,15 +433,69 @@ def _in_built(at: Mapping[int, int], now: Sequence[str], lo: int, hi: int) -> tu
 # ---------------------------------------------------------------- Block expansion and the range ladder
 
 WITHOUT_TEXT_RE = re.compile(r"\s*(\\end\{[^{}]*\}\W*)?")  # blank, or the end of an environment
+# A line that prints no words of its own, once its comment is cut off: blank, or nothing but an environment's \begin
+# (with an optional [...]) or \end. drop_closing_lines reads it.
+NO_WORDS_RE = re.compile(r"\s*(\\(begin\{[^{}]*\}(\[[^\]]*\])?|end\{[^{}]*\})\s*)?")
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
+
+
+def printed_words(text: str) -> frozenset[str]:
+    """Every word token (TOKEN_RE) of a drag's printed text, the common ones its weights leave out included."""
+    return frozenset(TOKEN_RE.findall(text))
+
+
+def drop_closing_lines(
+    tw: TokenWeights, printed: frozenset[str], lines: Sequence[str], lo: int, hi: int
+) -> tuple[int, int]:
+    """SyncTeX's range lo..hi (1-based, inclusive) without the lines at its ends that the drag is not on.
+
+    LuaTeX's SyncTeX names the space at the end of a paragraph's last printed line, and the gap below it, by the line
+    that ended the paragraph - the blank line after it, the next \\item, the \\end of its list or the \\begin of one that
+    follows - and scatters other points onto such lines further off, \\end{document} among them. A drag across a last line
+    came back with that line too, and the paragraph rung widened from it ran on into the next block (observed: a
+    heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
+
+    An end line goes while it prints no words of its own (NO_WORDS_RE, a whole-line comment). A line of text goes only on
+    three counts together: it holds none of the drag's weighed words (tw), it holds a word the drag did not print
+    (printed, every token of the drag's text; command names are not words), and another line of the range is the drag's
+    - it holds a weighed word, or every word it has was printed. So a line of common words the drag printed stays though
+    its weights left them out, and a file too small to weigh any word still loses the next item it never printed. One
+    line always stays, so a lone \\end line naming a table's cells or a title is weighed as it came, and a range none of
+    whose lines is the drag's is left whole for the text path to judge. A range outside the file is returned as it is
+    (compute_levels clamps)."""
+    if not 1 <= lo <= hi <= len(lines):
+        return lo, hi
+    texts = [COMMAND_RE.sub(" ", strip_comment(line)) for line in lines[lo - 1 : hi]]
+    words = [frozenset(TOKEN_RE.findall(text)) for text in texts]
+    holds = [any(t in text for t, _ in tw) for text in texts]
+    foreign = [bool(ws - printed) for ws in words]
+    drags = [holds[k] or (bool(words[k]) and not foreign[k]) for k in range(len(texts))]
+
+    def goes(i: int, rest: range) -> bool:
+        """Whether line i, an end of the range left, is not the drag while a line of rest is."""
+        if NO_WORDS_RE.fullmatch(strip_comment(lines[i - 1])) or is_comment(lines[i - 1]):
+            return True
+        return not holds[i - lo] and foreign[i - lo] and any(drags[j - lo] for j in rest)
+
+    a, b = lo, hi
+    while a < b:
+        if goes(b, range(a, b)):
+            b -= 1
+        elif goes(a, range(a + 1, b + 1)):
+            a += 1
+        else:
+            break
+    return a, b
 
 
 def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) -> tuple[int, int, BlockKind]:
     """Expands the selected lines to the enclosing environment named in envs (--float-envs) or paragraph boundary. Used to determine the default level.
 
     An environment must be closed by a \\end of the same name - without matching the name, the selection
-    leaks into an adjacent float (observed: selecting one table pulled in 109 lines)."""
+    leaks into an adjacent float (observed: selecting one table pulled in 109 lines). It must also hold the whole
+    selection: one that closes before hi is not around it, and taking it dropped the line the drag ended on (observed: a
+    list above the heading box a drag was on, saved at 0%); the paragraph answers instead."""
     n = len(lines)
     if not n:
         return lo, hi, "none"
@@ -463,6 +521,8 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
                 if depth:
                     depth -= 1
                     continue
+                if j + 1 < hi:
+                    break
                 return i + 1, j + 1, "float" if m.group(1) in FLOAT_KINDS else "block"
         break
 
@@ -471,13 +531,17 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
 
 
 def para_bounds(lines: Sequence[str], lo: int, hi: int) -> tuple[int, int]:
-    """Expands to the nearest blank line. A section-heading line (\\section/\\subsection/...) is never crossed in either direction."""
+    """Expands lo..hi (1-based, inside the file) to the nearest blank line. A section-heading line (\\section/
+    \\subsection/...) is never crossed in either direction, and a range that starts or ends on a blank line is not
+    widened on that side: the blank line is already the paragraph's edge, and widening past it took in the next block."""
     n = len(lines)
     a, b = lo, hi
-    while a > 1 and lines[a - 2].strip() and not SECTION_RE.match(lines[a - 2]):
-        a -= 1
-    while b < n and lines[b].strip() and not SECTION_RE.match(lines[b]):
-        b += 1
+    if not (1 <= a <= n and not lines[a - 1].strip()):
+        while a > 1 and lines[a - 2].strip() and not SECTION_RE.match(lines[a - 2]):
+            a -= 1
+    if not (1 <= b <= n and not lines[b - 1].strip()):
+        while b < n and lines[b].strip() and not SECTION_RE.match(lines[b]):
+            b += 1
     return a, b
 
 
@@ -573,8 +637,11 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
 
     add("raw", raw_lo, raw_hi, "드래그한 줄")
     spans = env_spans(lines)
+    # Only an environment holding the whole range encloses it: one the range runs out of would be a rung - or the
+    # default - narrower than the lines it was widened from.
     encl = sorted(
-        (s for s in spans if s[0] <= raw_lo <= s[1] and s[2] != "document"), key=lambda s: (s[1] - s[0], -s[0])
+        (s for s in spans if s[0] <= raw_lo and raw_hi <= s[1] and s[2] != "document"),
+        key=lambda s: (s[1] - s[0], -s[0]),
     )
     pa, pb = para_bounds(lines, raw_lo, raw_hi)
     if encl:
@@ -674,15 +741,25 @@ def draws_picture(lines: Sequence[str], synctex: tuple[int, int]) -> bool:
 
 
 def trace_range(
-    tw: TokenWeights, lines: Sequence[str], synctex: tuple[int, int] | None, envs: Sequence[str]
+    tw: TokenWeights,
+    lines: Sequence[str],
+    synctex: tuple[int, int] | None,
+    envs: Sequence[str],
+    printed: frozenset[str] | None = None,
 ) -> Traced | None:
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
     either as a conditional fallback would leave no way to catch SyncTeX being silently wrong (inside minipage/tabular).
     On a tie SyncTeX wins - it is the only one that is right in a region with no text (a figure). None when neither
-    path gives a range."""
+    path gives a range.
+
+    SyncTeX's range first loses the lines at its ends that the drag is not on (drop_closing_lines), judged by tw and
+    printed, every word of the drag's text (printed_words); without printed, the weighed words stand for it."""
     cands: list[tuple[Via, int, int, float]] = []
     if synctex:
+        # SyncTeX's ends that the drag is not on (the line that closed its paragraph) would widen the ladder past it.
+        words = printed if printed is not None else frozenset(t for t, _ in tw)
+        synctex = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
         cands.append(("synctex", synctex[0], synctex[1], score_range(tw, lines, synctex[0], synctex[1])))
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = synctex is not None and draws_picture(lines, synctex)
