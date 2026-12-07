@@ -650,12 +650,14 @@ def strip_options(text: str) -> str:
     return OPTION_RE.sub(lambda m: (m.group(1) or m.group(2) or "") + " ", text)
 
 
-def brace_ends(line: str) -> dict[int, int]:
-    """Where each group in braces that opens and closes on line closes: the index of its } by that of its {. An escaped
-    character (\\{, \\}) opens and closes none, and a brace whose partner is on another line pairs with none."""
+def brace_ends(line: str, start: int = 0) -> dict[int, int]:
+    """Where each group in braces that opens and closes on line from index start on closes: the index of its } by that
+    of its {. start is a character the line is read from, not one an escape (\\{, \\}) takes in; an escaped character
+    opens and closes none, and a brace whose partner is on another line or before start pairs with none. A pair found
+    from start is the pair found from the line's start, as what pairs with a { depends only on what follows it."""
     ends: dict[int, int] = {}
     opened: list[int] = []
-    i = 0
+    i = start
     while i < len(line):
         if line[i] == "\\":
             i += 2
@@ -668,21 +670,40 @@ def brace_ends(line: str) -> dict[int, int]:
     return ends
 
 
+def escaped(line: str, at: int) -> bool:
+    """Whether the character at index at of line is escaped: an odd run of backslashes is just before it (\\], not
+    \\\\]). The runs before different characters that are not backslashes share no backslash, so reading the run before
+    each of them takes time linear in the line's length."""
+    run = 0
+    while run < at and line[at - run - 1] == "\\":
+        run += 1
+    return run % 2 == 1
+
+
 def open_half(line: str) -> int:
     """Where the first half of a label or option broken over two lines starts on line, a source line without its comment:
     the opener (OPENER_RE) of the first bracket that no ] after it on the line closes (\\bibitem[International
     Standards), or -1 for none. A ] in a group in braces that opens after the bracket ([Short {A [b] c}) or an escaped
-    \\] closes nothing. It takes time linear in the line's length."""
-    ends = brace_ends(line)
-    escaped: set[int] = set()
-    # Each ] with where the innermost group in braces around it opens (-1 for none).
+    \\] closes nothing. It takes time linear in the line's length and reads the line only from the first opener's
+    bracket on, so a long line without one costs a search for one, and one without a [ less."""
+    if "[" not in line:
+        return -1
+    # Openers are found as the search below reaches them, so one that comes back early reads no later one.
+    openers = (opener for opener in OPENER_RE.finditer(line) if not escaped(line, opener.end() - 1))
+    first = next(openers, None)
+    if first is None:
+        return -1
+    # No ] before the first bracket closes one, and a group opened before it keeps no ] from closing one after it.
+    start = first.end() - 1
+    ends = brace_ends(line, start)
+    # Each ] from start on with where the innermost group in braces around it that opens from start on opens (-1 for
+    # none).
     closers: list[tuple[int, int]] = []
     groups: list[int] = []
-    i = 0
+    i = start
     while i < len(line):
         char = line[i]
         if char == "\\":
-            escaped.add(i + 1)
             i += 2
             continue
         if char == "{" and i in ends:
@@ -698,12 +719,14 @@ def open_half(line: str) -> int:
     for k in range(len(closers) - 1, -1, -1):
         earliest[k] = min(earliest[k + 1], closers[k][1])
     k = 0
-    for opener in OPENER_RE.finditer(line):
+    opener: re.Match[str] | None = first
+    while opener is not None:
         bracket = opener.end() - 1
         while k < len(closers) and closers[k][0] < bracket:
             k += 1
-        if bracket not in escaped and earliest[k] >= bracket:
+        if earliest[k] >= bracket:
             return opener.start()
+        opener = next(openers, None)
     return -1
 
 
@@ -739,21 +762,40 @@ def only_comment(line: str) -> bool:
     return "%" in line and not strip_comment(line).strip()
 
 
-def line_above(lines: Sequence[str], number: int) -> str:
-    """The nearest line above line number (1-based) that is more than a comment (only_comment); "" for none."""
+def line_above(lines: Sequence[str], number: int) -> int:
+    """The number (1-based) of the nearest line above line number that is more than a comment (only_comment); 0 for
+    none."""
     for i in range(number - 2, -1, -1):
         if not only_comment(lines[i]):
-            return lines[i]
-    return ""
+            return i + 1
+    return 0
 
 
-def broken_halves(text: str, above: str = "") -> str:
-    """text, a source text whose first line comes below above ("" for none), without its comments and without both halves
-    of a label or option broken over two lines, which may print nothing, each half replaced by a space: a line's first
-    half (open_half: \\bibitem[International Standards) and the next line's second (close_half: (2021)]{iso}), across
-    lines that are only a comment. Below no first half, a bracket that starts a line is printed text (lie in (0,1].)."""
+def lines_above(lines: Sequence[str], first: int, last: int) -> list[int]:
+    """line_above of each line from first to last (1-based, first <= last), the one of line first + k at index k, found
+    in one pass down from first's, so a block of comment lines is read once however many lines it is above."""
+    above = line_above(lines, first)
+    found = [above]
+    for i in range(first + 1, last + 1):
+        if not only_comment(lines[i - 2]):
+            above = i - 1
+        found.append(above)
+    return found
+
+
+def leaves_open(line: str) -> bool:
+    """Whether line, a source line comment and all, leaves the first half of a label or option open (open_half). A line
+    without a % has no comment to take off, which is found without reading it further."""
+    return open_half(strip_comment(line) if "%" in line else line) >= 0
+
+
+def broken_halves(text: str, *, opened: bool = False) -> str:
+    """text, a source text whose first line comes below a line that leaves the first half of a label or option open or
+    not (opened: leaves_open), without its comments and without both halves of a label or option broken over two lines,
+    which may print nothing, each half replaced by a space: a line's first half (open_half: \\bibitem[International
+    Standards) and the next line's second (close_half: (2021)]{iso}), across lines that are only a comment. Below no
+    first half, a bracket that starts a line is printed text (lie in (0,1].)."""
     kept: list[str] = []
-    opened = open_half(strip_comment(above)) >= 0
     for source in text.split("\n"):
         line = strip_comment(source)
         if only_comment(source):
@@ -773,7 +815,15 @@ def sure_words(text: str, above: str = "") -> dict[str, int]:
     nothing (UNSURE_RE) and without either half of a label or option broken over two lines (broken_halves) - text's own
     lines, or the first's and the line above it (above, "" for none). Only these account for a word another line
     holds."""
-    return own_words(UNSURE_RE.sub(lambda m: (m.group(1) or "") + " ", strip_options(broken_halves(text, above))))
+    return sure_words_below(text, leaves_open(above))
+
+
+def sure_words_below(text: str, opened: bool) -> dict[str, int]:
+    """sure_words of text below a line that leaves the first half of a label or option open or not (opened: leaves_open),
+    for a caller that reads each line above once for all the texts below it."""
+    return own_words(
+        UNSURE_RE.sub(lambda m: (m.group(1) or "") + " ", strip_options(broken_halves(text, opened=opened)))
+    )
 
 
 def drop_closing_lines(
@@ -834,9 +884,29 @@ def drop_closing_lines(
     loose = [own_words(text) for text in sources]
     # The words of what SyncTeX names each line for, outside options (which may print nothing): the drag begins there.
     firm = [own_words(strip_options(text)) for text in sources]
-    # The words a line prints for sure (sure_words): they account for the drag's words on other lines.
-    sure = [sure_words(lines[i - 1], line_above(lines, i)) for i in range(lo, hi + 1)]
     starts = [source_start(lines, i) for i in range(lo, hi + 1)]
+    # The number of the line each line of the range is read below (lines_above, 0 for none).
+    aboves = lines_above(lines, lo, hi)
+    found_above: dict[int, int] = {}
+    # Whether a line leaves a bracket open, by its number: comment lines in a row are all read below one line.
+    found_open: dict[int, bool] = {}
+
+    def opened_above(number: int) -> bool:
+        """Whether the line above line number (line_above), a line of the range or one a line of the range is named
+        for, leaves the first half of a label or option open (leaves_open). The line is taken from aboves for a line of
+        the range and found once for one above it, and each line is read once in this call."""
+        if number >= lo:
+            above = aboves[number - lo]
+        else:
+            if number not in found_above:
+                found_above[number] = line_above(lines, number)
+            above = found_above[number]
+        if above not in found_open:
+            found_open[above] = above > 0 and leaves_open(lines[above - 1])
+        return found_open[above]
+
+    # The words a line prints for sure (sure_words): they account for the drag's words on other lines.
+    sure = [sure_words_below(lines[i - 1], opened_above(i)) for i in range(lo, hi + 1)]
 
     def held(rest: range) -> dict[str, int]:
         """Every word the lines of rest print for sure with how often: each line once, from the first line of what
@@ -844,7 +914,7 @@ def drop_closing_lines(
         if not rest:
             return {}
         first = min(starts[j - lo] for j in rest)
-        return sure_words("\n".join(lines[first - 1 : rest.stop - 1]), line_above(lines, first))
+        return sure_words_below("\n".join(lines[first - 1 : rest.stop - 1]), opened_above(first))
 
     holds = [any(t in text for t, _ in tw) for text in texts]
     foreign = [any(w not in printed for w in c) for c in counts]

@@ -1061,6 +1061,8 @@ def test_a_bracket_in_braces_or_a_comment_line_between_leaves_a_broken_option_op
     for above in ("\\section[Short \\]", "\\section[a {b \\} c] d}"):
         assert "Calibration" not in mapping.sure_words("Calibration]{Title}", above), above
     assert "Calibration" not in mapping.sure_words("{b \\} c] Calibration}]{Title}", "\\section[Short")
+    # A bracket in the comment of the line above opens nothing.
+    assert "Calibration" in mapping.sure_words("Calibration]{Title}", "Overview. % \\section[Short")
     # A brace escaped inside a group leaves the group's own } to close it, so the ] after that closes the option.
     assert "Calibration" in mapping.sure_words("Calibration]{Title}", "\\section[a {b \\{ c} d] e")
     # The first bracket left open starts the half, though another opens after it.
@@ -1093,6 +1095,70 @@ def test_a_long_line_of_brackets_and_braces_is_read_in_linear_time():
         start = time.process_time()  # the CPU it took: a backtracking search has no count to read
         assert mapping.sure_words("Body.", above) == {"Body": 1}
         assert time.process_time() - start < 0.5
+
+
+def test_a_block_of_comment_lines_is_read_once_for_the_lines_below_it():
+    """Each line of a block of 5,000 comment lines is read below the line above the block (lines_above), found in one
+    pass, and a range over 200 comment lines under a line of 12,500 openers reads that line once, each in well under a
+    second of CPU (stop-time review of commit 15: every line of the range walked back over the block, 2.2 s for 4,000)."""
+    lines = ["\\section[Short", *["% note"] * 5_000, "Body."]
+    start = time.process_time()
+    found = mapping.lines_above(lines, 1, len(lines))
+    assert time.process_time() - start < 0.5
+    assert found == [0, *[1] * (len(lines) - 1)]
+    assert mapping.lines_above(("A.", "% c", "B.", "C."), 2, 4) == [1, 1, 3]
+    lines = ["\\section[" + "\\a [" * 12_500 + "]", *["% note"] * 200, "Body text here."]
+    start = time.process_time()
+    assert trace(lines, (2, 202), [], {"Body": 1}) == (202, 202, "para", 202, 202)
+    assert time.process_time() - start < 0.5
+
+
+def test_a_long_line_above_with_no_bracket_is_searched_for_one_and_not_read_further():
+    """A line above of 10,000,000 spaces, 3,000,000 groups in braces or 700,000 brackets in prose, with no bracket an
+    option or label opens, costs a search for one in well under a second of CPU (review round 15: open_half paired the
+    line's braces and read it character by character before looking for one, 1.1 s for the groups); escaped reads the
+    run of backslashes before a character."""
+    for above in (" " * 10_000_000, "{a}" * 3_000_000, "errors [range] " * 700_000):
+        start = time.process_time()
+        assert mapping.sure_words("Body.", above) == {"Body": 1}
+        assert time.process_time() - start < 0.5
+    assert mapping.escaped("a\\]", 2)
+    assert not mapping.escaped("a\\\\]", 3)
+    assert not mapping.escaped("]", 0)
+
+
+def test_a_files_first_line_is_read_below_no_line():
+    """The first line of a file has no line above it, so a ] on it closes nothing a line left open, though the file's
+    last line leaves a bracket open: its word is printed for sure and accounts for the heading's, which goes."""
+    lines = ["Calibration] stable.", "\\section*{Calibration Foreign}", "", "Body text.", "\\section[Open"]
+    assert trace(lines, (1, 2), [], {"Calibration": 1, "stable": 1}) == (1, 1, "para", 1, 1)
+
+
+def test_a_pick_reads_no_line_above_the_range_it_does_not_need_and_no_opener_past_the_one_it_finds():
+    """A one-line range under a group's first line reads no block of 4,000,000 comment lines above that group, and a
+    line whose first opener stays open reads none of 5,000 runs of escaped brackets after it, each in well under a
+    second of CPU (review round 16: commit 16 found the line above every line a range line is named for, and read every
+    opener's escape, 0.4 s for 2,000 runs)."""
+    n = 4_000_000
+    lines = ["% note"] * n + ["\\textbf{", "Body text.}"]
+    start = time.process_time()
+    assert mapping.drop_closing_lines([], {"Body": 1}, lines, n + 2, n + 2) == (n + 2, n + 2)
+    assert time.process_time() - start < 0.5
+    line = "\\section[{\\detokenize{" + ("\\" * 1001 + "[") * 5_000 + "}}"
+    start = time.process_time()
+    assert mapping.open_half(line) == 0
+    assert time.process_time() - start < 0.5
+
+
+def test_a_group_opened_above_the_range_is_read_below_the_line_above_it():
+    """A range line that closes a group opened above the range is read from the group's first line, and whether that
+    line starts with the second half of a broken bracket is read from the line above it (or the line above a comment
+    between them), not from a line of the range: Beta] stays the bracket's, so the rest of the range does not surely
+    print Beta and the blank line under the group ended its paragraph for it."""
+    lines = ["\\nrfbox[Alpha", "Beta] {Gamma", "Delta.}", "", "Next para here."]
+    assert trace(lines, (3, 4), [], {"Delta": 1, "Beta": 1}) == (3, 4, "para", 1, 4)
+    lines = ["\\nrfbox[Alpha", "% note", "Beta] {Gamma", "Delta.}", "", "Next para here."]
+    assert trace(lines, (4, 5), [], {"Delta": 1, "Beta": 1}) == (4, 5, "para", 1, 5)
 
 
 def slow_open_half(line: str) -> int:
