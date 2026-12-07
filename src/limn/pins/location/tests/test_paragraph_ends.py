@@ -268,42 +268,9 @@ def test_a_lone_line_without_text_stays():
     assert mapping.drop_closing_lines([], Counter(), PROPOSAL, 13, 13) == (13, 13)
 
 
-# A paragraph's last word, then a figure placed right below it. Observed on a LuaLaTeX build: a drag over the word
-# "more." alone came back 3-6 - the blank line that ended the paragraph, and the figure's picture line - and not line 2.
-LAST_WORD_THEN_FIGURE = (
-    "\\section{Method}",  # 1
-    "The pipeline overview repeats the words once more.",  # 2
-    "",  # 3
-    "\\begin{figure}[h!]",  # 4
-    "\\centering",  # 5
-    "\\includegraphics[width=.4\\linewidth]{pic.pdf}",  # 6
-    "\\end{figure}",  # 7
-    "",  # 8
-    "Final words.",  # 9
-)
-
-
-def test_a_first_line_that_ended_the_paragraph_above_stands_for_that_paragraphs_last_line():
-    """The blank line 3 at the top of SyncTeX's range named the end of line 2, whose word the drag printed and no line
-    left in the range holds: the range starts at line 2, not at the picture, and the default holds the dragged line."""
-    t = mapping.trace_range([], LAST_WORD_THEN_FIGURE, (3, 6), ENVS, Counter(("more",)))
-    assert t is not None
-    assert (t.raw_lo, t.raw_hi) == (2, 6)
-    assert (t.default_level, t.lo, t.hi) == ("para", 2, 7)
-
-
-def test_a_word_above_that_the_range_explains_does_not_take_the_line_above_in():
-    """The line above the blank line holds the drag's printed word 'with', but so does the dragged line, which explains
-    the one 'with' the drag printed: the blank line goes and the line above stays out."""
-    lines = ("Alpha closes with the first.", "", "Beta opens with the second.", "")
-    t = mapping.trace_range([], lines, (2, 3), ENVS, Counter(("Beta", "opens", "with", "second")))
-    assert t is not None
-    assert (t.raw_lo, t.raw_hi) == (3, 3)
-
-
-def test_a_first_line_that_ended_a_paragraph_the_drag_did_not_print_goes():
-    """SyncTeX answered 6-9 for a drag on line 9: the blank line 6 ended the paragraph above, but the drag printed none
-    of line 5's words, so it goes with the heading and the blank line below it."""
+def test_a_first_line_that_ended_the_paragraph_above_goes():
+    """SyncTeX answered 6-9 for a drag on line 9: the blank line 6 that ended the paragraph above goes, with the
+    heading and the blank line below it."""
     t = mapping.trace_range([], PROPOSAL, (6, 9), ENVS, Counter(("Budgetsentence", "stands", "alone")))
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (9, 9)
@@ -376,6 +343,118 @@ def test_dropping_closing_lines_never_hands_the_pick_to_the_text_path():
     assert (t.default_level, t.lo, t.hi) == ("env", 3, 10)
 
 
+def test_a_picture_word_in_the_paragraph_above_does_not_take_that_paragraph_in():
+    """A drag over the word encoder inside a picture, which the paragraph above the figure says too: the figure's
+    opening lines go, the paragraph above stays out, and the default is the figure (review round 4)."""
+    lines = (
+        "\\section{Architecture}",  # 1
+        "The encoder receives a sequence of frames.",  # 2
+        "\\begin{figure}[t]",  # 3
+        "  \\centering",  # 4
+        "  \\includegraphics{architecture.pdf}",  # 5
+        "\\end{figure}",  # 6
+        "",  # 7
+    )
+    t = mapping.trace_range([("encoder", 0.5)], lines, (3, 5), ENVS, Counter(("encoder",)))
+    assert t is not None
+    assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 5, 5)
+    assert (t.default_level, t.lo, t.hi) == ("env", 3, 6)
+
+
+def test_a_picture_named_like_the_drag_does_not_beat_the_text_the_drag_is_on():
+    """SyncTeX named the figure's \\end line and a paragraph for a drag on line 8, whose words a picture's file name
+    (with no extension) repeats: the text path still finds line 8 (review round 4)."""
+    lines = (
+        "\\begin{figure}[t]",  # 1
+        "  \\centering",  # 2
+        "  \\includegraphics{architecture}",  # 3
+        "\\end{figure}",  # 4
+        "The calibration was run twice.",  # 5
+        "",  # 6
+        "\\begin{minipage}{\\linewidth}",  # 7
+        "The architecture balances throughput against latency.",  # 8
+        "\\end{minipage}",  # 9
+    )
+    tw = [("architecture", 1 / 3), ("balances", 0.5), ("throughput", 0.5)]
+    t = mapping.trace_range(tw, lines, (4, 5), ENVS, Counter(("architecture", "balances", "throughput")))
+    assert t is not None
+    assert (t.via, t.raw_lo, t.raw_hi) == ("text", 8, 8)
+
+
+def test_an_argument_its_command_prints_is_the_lines_printed_text():
+    """\\path and \\url print their argument: a line holding only one keeps its place when the drag printed its words,
+    though an argument with a slash otherwise reads as a key that prints nothing (review round 4)."""
+    cases = (
+        (
+            ("\\section{Reproduction}", "See the file:", "", "\\noindent\\path{results/benchmark.csv}", ""),
+            ("file", "results", "benchmark"),
+            (2, 4),
+        ),
+        (
+            ("The code is available at", "\\url{https://example.com/limn/code}.", "", "Next paragraph words here."),
+            ("code", "available", "https", "example", "limn", "code"),
+            (1, 2),
+        ),
+    )
+    for lines, printed, kept in cases:
+        t = mapping.trace_range([], lines, (kept[0], len(lines)), ENVS, Counter(printed))
+        assert t is not None
+        assert (t.raw_lo, t.raw_hi) == kept, lines
+
+
+# A figure with a two-line caption, a paragraph right after it, and the next figure.
+TWO_LINE_CAPTION = (
+    "\\begin{figure}[h!]",  # 1
+    "  \\centering",  # 2
+    "  \\includegraphics[width=.5\\linewidth]{pic.pdf}",  # 3
+    "  \\caption{Stages of the training",  # 4
+    "    pipeline in detail.}",  # 5
+    "  \\label{fig:pipeline}",  # 6
+    "\\end{figure}",  # 7
+    "The pipeline overview repeats the encoder decoder attention words once more.",  # 8
+    "",  # 9
+    "\\begin{figure}[h!]",  # 10
+    "\\centering",  # 11
+    "\\includegraphics[width=.4\\linewidth]{pic.pdf}",  # 12
+    "\\end{figure}",  # 13
+)
+
+
+def test_a_line_closing_an_argument_stands_for_the_lines_it_opened_on():
+    """A drag over the caption's first line and the paragraph below the figure came back from the caption's second line,
+    which SyncTeX names for the whole caption: TeX reads an argument whole before printing it. That line stays though
+    none of its own words were printed, and the default is the figure the range starts in - not a paragraph from it to
+    the next figure (observed with LuaLaTeX)."""
+    printed = Counter(("tages", "training", "repeats", "encod"))
+    for tw in (weights("training", "repeats"), []):
+        t = mapping.trace_range(tw, TWO_LINE_CAPTION, (5, 12), ENVS, printed)
+        assert t is not None
+        assert (t.via, t.raw_lo) == ("synctex", 5), tw
+        assert (t.default_level, t.lo, t.hi) == ("env", 1, 7), tw
+
+
+def test_a_line_closing_an_argument_that_draws_a_picture_stays():
+    """SyncTeX named the line closing a boxed picture's argument, and the paragraph below: that line is the picture, so
+    the drag on it is not handed to the paragraph it never printed."""
+    lines = ("\\fbox{%", "  \\includegraphics{pic.pdf}", "}", "", "Next words come here.")
+    assert mapping.drop_closing_lines([], Counter(), lines, 3, 5)[0] == 3
+
+
+def test_the_source_of_a_line_runs_back_to_where_the_groups_it_closes_opened():
+    """A line closing an argument stands for the argument's lines; escaped braces, a brace after a line break (\\\\) and
+    braces in a comment open or close nothing."""
+    caption = ("\\begin{figure}", "\\caption{Stages of the", "pipeline in detail.}")
+    assert mapping.source_of(caption, 3) == "\\caption{Stages of the\npipeline in detail.}"
+    assert mapping.source_of(caption, 2) == "\\caption{Stages of the"
+    assert mapping.source_of(("\\fbox{\\parbox{4cm}{Some", "words}}"), 2) == "\\fbox{\\parbox{4cm}{Some\nwords}}"
+    assert mapping.source_of(("The set \\{a,", "b\\} holds."), 2) == "b\\} holds."
+    assert (
+        mapping.source_of(("Before {", "\\textbf{Row one", "\\\\{\\it two}}"), 3) == "\\textbf{Row one\n\\\\{\\it two}}"
+    )
+    assert mapping.source_of(("Words {", "inner % {", "close}"), 3) == "Words {\ninner % {\nclose}"
+    assert mapping.source_of(("Words {", "more. % }"), 2) == "more. % }"
+
+
 LINE_SHAPES = st.sampled_from(
     (
         "",
@@ -393,16 +472,13 @@ LINE_SHAPES = st.sampled_from(
 
 @given(st.lists(LINE_SHAPES, min_size=1, max_size=14), st.data())
 def test_the_range_only_narrows_and_keeps_a_line(lines, data):
-    """Whatever the lines and SyncTeX's range: the answer holds at least one line and lies inside the range, but for
-    the line just above it, which it takes in only when that line holds a word the drag printed."""
+    """Whatever the lines and SyncTeX's range: the answer lies inside it and holds at least one line."""
     lo = data.draw(st.integers(1, len(lines)))
     hi = data.draw(st.integers(lo, len(lines)))
     tw = data.draw(st.sampled_from(([], [("Rareword", 0.5)])))
     printed = Counter(data.draw(st.lists(st.sampled_from(("Rareword", "Plain", "words", "here", "item", "Other")))))
     a, b = mapping.drop_closing_lines(tw, printed, lines, lo, hi)
-    assert lo - 1 <= a <= b <= hi
-    if a < lo:
-        assert any(w in mapping.printable(lines[a - 1]) for w in printed)
+    assert lo <= a <= b <= hi
 
 
 # ---------------------------------------------------------------- The rungs widened from a range
@@ -503,30 +579,60 @@ class RealLuaLatex(unittest.TestCase):
                     if first_word == "Alphaword":
                         self.assertEqual((t.default_level, t.lo, t.hi), ("para", first, last), (sy, text))
 
+    @staticmethod
+    def built_figure_doc(folder: Path) -> tuple[Path, list[str], list[tuple[float, float, float, float, str]]]:
+        """Build FIGURE_DOC (with its picture PICTURE_DOC) in folder with LuaLaTeX: its PDF, its source lines and the
+        boxes pdftotext gives page 1's words, as (x0, y0, x1, y1, word)."""
+        (folder / "pic.tex").write_text(PICTURE_DOC, encoding="utf-8")
+        (folder / "d.tex").write_text(FIGURE_DOC, encoding="utf-8")
+        for name in ("pic.tex", "d.tex"):
+            subprocess.run(
+                ["lualatex", "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", name],
+                cwd=folder,
+                check=True,
+                capture_output=True,
+                timeout=300,
+            )
+        pdf = folder / "d.pdf"
+        printed = subprocess.run(
+            ["pdftotext", "-bbox", "-f", "1", "-l", "1", str(pdf), "-"], capture_output=True, text=True, check=True
+        ).stdout
+        words = [(float(a), float(b), float(c), float(d), w) for a, b, c, d, w in source.WORD_BOX_RE.findall(printed)]
+        return pdf, FIGURE_DOC.splitlines(), words
+
+    @needs_tex("lualatex", "synctex", "pdftotext")
+    def test_a_drag_from_a_caption_into_the_paragraph_below_defaults_to_its_figure(self):
+        """A drag over the first words of a two-line caption and the paragraph printed right below the figure comes
+        back from the caption's second line, which SyncTeX names for the whole caption, to the next figure's picture
+        line: the default is the figure the drag starts in, not a paragraph from it to the next figure."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf, lines, words = self.built_figure_doc(Path(tmp))
+            stages = next(box for box in words if box[4] == "Stages")
+            repeats = next(box for box in words if box[4] == "repeats")
+            cache = source.TokenCache()
+            for right in (stages[2] + 10.0, repeats[2] + 2.0):
+                with self.subTest(right=right):
+                    box = (stages[0] + 2.0, stages[1] - 2.0, right, repeats[3] + 2.0)
+                    sy = source.by_synctex(pdf, 1, *box)
+                    text = source.region_text(pdf, 1, *box)
+                    t = mapping.trace_range(
+                        cache.weights(text, lines, ("d", 1, 1)),
+                        lines,
+                        (sy[1], sy[2]) if sy else None,
+                        ENVS,
+                        mapping.printed_words(text),
+                    )
+                    self.assertIsNotNone(t, (sy, text))
+                    assert t is not None
+                    self.assertEqual((t.default_level, t.lo, t.hi), ("env", 17, 24), (sy, text))
+
     @needs_tex("lualatex", "synctex", "pdftotext")
     def test_a_drag_over_a_picture_defaults_to_its_figure(self):
         """A drag over a picture whose words recur in the paragraphs below, from the picture's top to the caption's:
         running into the gap above the caption it comes back from the picture line to \\end{document}, and the default
         is still the figure, not a paragraph from the figure to the end of the file."""
         with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            (folder / "pic.tex").write_text(PICTURE_DOC, encoding="utf-8")
-            (folder / "d.tex").write_text(FIGURE_DOC, encoding="utf-8")
-            for name in ("pic.tex", "d.tex"):
-                subprocess.run(
-                    ["lualatex", "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", name],
-                    cwd=folder,
-                    check=True,
-                    capture_output=True,
-                    timeout=300,
-                )
-            pdf, lines = folder / "d.pdf", FIGURE_DOC.splitlines()
-            printed = subprocess.run(
-                ["pdftotext", "-bbox", "-f", "1", "-l", "1", str(pdf), "-"], capture_output=True, text=True, check=True
-            ).stdout
-            words = [
-                (float(a), float(b), float(c), float(d), w) for a, b, c, d, w in source.WORD_BOX_RE.findall(printed)
-            ]
+            pdf, lines, words = self.built_figure_doc(Path(tmp))
             caption = next(y0 for _x0, y0, _x1, _y1, w in words if w == "Figure")
             # The picture's own first word: the one above the caption, below the opening paragraph.
             top = max(y0 for _x0, y0, _x1, _y1, w in words if w == "encoder" and y0 < caption)

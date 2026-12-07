@@ -468,6 +468,27 @@ def printable(line: str) -> str:
     return COMMAND_RE.sub(" ", KEY_ARG_RE.sub(" ", ENV_TOK_RE.sub(" ", strip_comment(line))))
 
 
+def brace_depth(line: str) -> int:
+    """How many more brace groups a source line opens than it closes, its comment, escaped braces (\\{) and line breaks
+    (\\\\) aside; below 0 it closes groups opened on lines above it."""
+    body = re.sub(r"\\[{}]", "", re.sub(r"\\\\", "", strip_comment(line)))
+    return body.count("{") - body.count("}")
+
+
+def source_of(lines: Sequence[str], i: int) -> str:
+    """Line i (1-based) with the lines above it back to where the groups it closes opened, joined by newlines.
+
+    TeX reads a command's argument whole before printing it, so SyncTeX names the line closing the argument for words
+    printed from any of its lines: a drag on a two-line caption's first line came back as its second (observed with
+    LuaLaTeX). A line closing no group opened above it is itself; one closing more than the file opened takes the lines
+    from the first."""
+    first, depth = i, brace_depth(lines[i - 1])
+    while depth < 0 and first > 1:
+        first -= 1
+        depth += brace_depth(lines[first - 1])
+    return "\n".join(lines[first - 1 : i])
+
+
 def drop_closing_lines(
     tw: TokenWeights, printed: Mapping[str, int], lines: Sequence[str], lo: int, hi: int
 ) -> tuple[int, int]:
@@ -492,58 +513,43 @@ def drop_closing_lines(
     line naming a table's cells or a title is weighed as it came, and a range none of whose lines is the drag's is left
     whole for the text path to judge. A range outside the file is returned as it is (compute_levels clamps).
 
-    The range's first line, when it goes, may have named the end of the line above the range, whose paragraph it ended
-    (observed: a drag over a paragraph's last word came back as the blank line after it and the picture of the figure
-    below). When that line above holds a word the drag printed that the lines left in the range do not account for,
-    the range starts at it instead - the one line the answer may hold outside lo..hi - and its first line is settled."""
+    A key or path argument may print after all (\\url, \\path): its words never make a line foreign, but those the
+    drag printed are the line's own, so a line holding only such an argument stays when the drag printed it. So are
+    those of an argument the line closes, and a picture in it (source_of): SyncTeX names the line for all of them, so a
+    two-line caption's second line stays when the drag printed only the first."""
     if not 1 <= lo <= hi <= len(lines):
         return lo, hi
-    # The lines read: the range and the line above it, which its first line may stand for.
-    first = max(1, lo - 1)
-    texts = [printable(line) for line in lines[first - 1 : hi]]
+    texts = [printable(line) for line in lines[lo - 1 : hi]]
     counts = [word_counts(text) for text in texts]
+    # What SyncTeX names each line for: the line with the argument it closes (source_of).
+    sources = [source_of(lines, i) for i in range(lo, hi + 1)]
+    # Every word a line may print, its key and path arguments' words included: those the drag printed are the line's.
+    loose = [word_counts(COMMAND_RE.sub(" ", ENV_TOK_RE.sub(" ", strip_comment(text)))) for text in sources]
     # The words a line prints for sure: those outside its options, which account for the drag's words on other lines.
     sure = [word_counts(OPTION_RE.sub(" ", text)) for text in texts]
     holds = [any(t in text for t, _ in tw) for text in texts]
     foreign = [any(w not in printed for w in c) for c in counts]
     drags = [holds[k] or (bool(counts[k]) and not foreign[k]) for k in range(len(texts))]
 
-    def accounted(w: str, rest: range) -> bool:
-        """Whether the lines of rest explain every occurrence of w the drag printed, each line once."""
-        return sum(1 for j in rest if w in sure[j - first]) >= printed[w]
-
     def goes(i: int, rest: range) -> bool:
         """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
-        k = i - first
-        if holds[k] or PICTURE_RE.search(strip_comment(lines[i - 1])):
+        k = i - lo
+        if holds[k] or PICTURE_RE.search(strip_comment(sources[k])):
             return False
-        mine = [w for w in counts[k] if w in printed]
+        mine = [w for w in loose[k] if w in printed]
         if not mine and BARE_RE.fullmatch(OPTION_RE.sub(" ", texts[k])):
             return True
-        return foreign[k] and all(accounted(w, rest) for w in mine) and any(drags[j - first] for j in rest)
+        accounted = all(sum(1 for j in rest if w in sure[j - lo]) >= printed[w] for w in mine)
+        return foreign[k] and accounted and any(drags[j - lo] for j in rest)
 
-    # The words of the line above the range; none when the range starts at the file's first line.
-    above = counts[0] if first < lo else {}
-
-    def stands_for_above(rest: range) -> bool:
-        """Whether the line above the range holds a word the drag printed that the lines of rest do not explain.
-
-        Only the range's first line can make it so: a line after it goes only when the lines below explain every
-        printed word it holds, and so the words above it as well."""
-        return any(w in printed and not accounted(w, rest) for w in above)
-
-    # settled: the first line has given way to the line above, which holds a word nothing below explains and so never
-    # goes; the flag only makes that one step plain and the loop's end certain.
-    a, b, settled = lo, hi, False
+    a, b = lo, hi
     while a < b:
         if goes(b, range(a, b)):
             b -= 1
-        elif settled or not goes(a, range(a + 1, b + 1)):
-            break
-        elif stands_for_above(range(a + 1, b + 1)):
-            a, settled = first, True
-        else:
+        elif goes(a, range(a + 1, b + 1)):
             a += 1
+        else:
+            break
     return a, b
 
 
