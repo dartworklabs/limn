@@ -746,9 +746,19 @@ def test_an_escaped_brace_in_a_short_caption_opens_no_group():
         assert trace(lines, (2, 7), [], ("blocks", "Distribution")) == (1, 6, "para", 1, 7), short
 
 
-def test_a_delimiter_or_a_second_bracket_after_a_line_break_prints():
-    """\\left [ and \\left[ open a printed interval, and a line break \\\\[1ex] takes one option, so the bracket after it
-    prints: the first line holding the drag's words stays though the line below repeats them (review round 9)."""
+def test_a_delimiter_an_arrows_label_or_a_second_bracket_after_a_line_break_prints():
+    """\\left [ and \\left[ open a printed interval, an extensible arrow prints its bracket under it, and a line break
+    \\\\[1ex] takes one option, so the bracket after it prints: the first line holding the drag's words stays though the
+    line below repeats them (review rounds 9, 10)."""
+    lines = (
+        "The transition is \\(A\\xrightarrow[\\text{heat transfer}]{k} B\\).",
+        "",
+        "This agrees with the predicted heat transfer.",
+        "",
+        "\\section{Discussion}",
+    )
+    printed = {"heat": 1, "transfer": 1, "agrees": 1, "with": 1}
+    assert trace(lines, (1, 4), [("agrees", 1.0)], printed) == (1, 3, "para", 1, 3)
     for first in (
         "Stable solutions satisfy \\(x\\in\\left [\\text{lower bound},\\text{upper bound}\\right]\\).",
         "Stable solutions satisfy \\(x\\in\\left[\\text{lower bound},\\text{upper bound}\\right]\\).",
@@ -761,9 +771,14 @@ def test_a_delimiter_or_a_second_bracket_after_a_line_break_prints():
 
 def test_a_text_command_glued_to_a_word_prints_one_word():
     """Open\\texttt{FOAM} prints OpenFOAM, one word, so the caption accounts for none of the two OpenFOAMs the drag
-    printed and stays, as does \\textsf{Open}\\texttt{FOAM} (review rounds 8, 9); a command's name before or inside a text
-    command takes in no letter of what it prints beside (\\centering\\texttt{pipeline}, \\emph{see \\S}tests)."""
-    for caption in ("\\caption{Open\\texttt{FOAM} simulation.}", "\\caption{\\textsf{Open}\\texttt{FOAM} simulation.}"):
+    printed and stays, as do \\textsf{Open}\\texttt{FOAM} and \\textbf{\\emph{Open}}\\texttt{FOAM} (review rounds 8-10); a
+    command's name before or inside a text command takes in no letter of what it prints beside
+    (\\centering\\texttt{pipeline}, \\emph{see \\S}tests)."""
+    for caption in (
+        "\\caption{Open\\texttt{FOAM} simulation.}",
+        "\\caption{\\textsf{Open}\\texttt{FOAM} simulation.}",
+        "\\caption{\\textbf{\\emph{Open}}\\texttt{FOAM} simulation.}",
+    ):
         lines = (
             *FIGURE_HEAD,
             caption,
@@ -796,6 +811,16 @@ def test_what_citetext_prints_is_text():
     ):
         lines = (first, "", again, "", "\\section{Discussion}")
         assert trace(lines, (1, 4), [("tested", 1.0)], printed) == (1, 3, "para", 1, 3), first
+    # natbib sets \citetext's argument in the citation's parentheses, so it never runs into the word before it.
+    lines = (
+        "The simulation uses OpenFOAM\\citetext{Weller et~al., 1998}.",
+        "",
+        "OpenFOAM agrees with the reference.",
+        "",
+        "\\section{Discussion}",
+    )
+    printed = {"OpenFOAM": 2, "Weller": 1, "agrees": 1}
+    assert trace(lines, (1, 4), [("agrees", 1.0)], printed) == (1, 3, "para", 1, 3)
     note = ("\\citetext{personal communication}", "Other remarks follow here.")
     assert mapping.drop_closing_lines([], Counter(("personal", "communication")), note, 1, 2) == (1, 1)
 
@@ -841,17 +866,71 @@ def test_a_label_or_a_bracket_starting_a_line_may_print_and_accounts_for_no_word
         assert word in mapping.own_words(mapping.strip_options(text)), text
 
 
+def test_a_label_or_an_option_wrapped_over_two_lines_accounts_for_no_word():
+    """A bibliography label or a short caption broken over two lines is read a line at a time as well: neither half
+    accounts for a word another line holds - the open bracket to the line's end, the line's start to a bracket closing
+    one opened above - so the entry the drag ended on stays (review round 10)."""
+    lines = (
+        "\\begin{thebibliography}{99}",
+        "\\bibitem[International Standards Organization",
+        "  (2021)]{iso} Methods for energy audits.",
+        "",
+        "\\bibitem[Doe(2024)]{doe} Standards for evaluating residential buildings.",
+        "\\end{thebibliography}",
+    )
+    assert trace(lines, (2, 5), [("Methods", 1.0)], {"Methods": 1, "Standards": 1}) == (2, 5, "para", 2, 5)
+    for text, word in (
+        ("\\caption[Logarithmic", "Logarithmic"),
+        ("  scale]{Distribution of normalized measurements.}", "scale"),
+        ("\\bibitem[International Standards Organization", "Standards"),
+    ):
+        assert word not in mapping.sure_words(text), text
+        assert word in mapping.own_words(mapping.strip_options(text)), text
+    assert mapping.sure_words("  scale]{Distribution of normalized measurements.}").get("Distribution") == 1
+
+
+def test_the_line_above_a_kept_blank_line_never_takes_the_default_from_the_drag():
+    """A bracket starting a line may be an option carried over from above, so [Baseline] accounts for no word and the
+    caption above the blank line looks like where the drag's 'Baseline' ended its paragraph. Taking that line in moved
+    the default into the figure and away from the dragged line (review round 10): the line above is taken in only when
+    the default it gives still holds every line it was taken in for, as the paragraph above a bibliography's does."""
+    lines = (
+        *FIGURE_HEAD,
+        "\\caption{Baseline results.}\\end{figure}",
+        "",
+        "[Baseline] denotes the reference configuration.",
+        "",
+        "\\section{Discussion}",
+    )
+    assert trace(lines, (5, 7), [("denotes", 1.0)], {"Baseline": 1, "denotes": 1}) == (5, 7, "para", 5, 7)
+
+
 def test_every_key_of_a_multiple_citation_and_a_subfigure_reference_prints_nothing():
-    """\\parencites{smith}{repeatability} names two keys, after notes for the whole group or not, and
-    \\subref{repeatability} one; none prints, so none explains away the paragraph's last word (review rounds 8, 9)."""
+    """\\parencites{smith}{repeatability} names two keys, after notes for the whole group or not - a note may hold a
+    group with parentheses in it - and \\subref{repeatability} one; none prints, so none explains away the paragraph's
+    last word (review rounds 8-10)."""
     prose = ("The samples were tested for repeatability.", "")
     for cite in (
         "\\parencites{smith}{repeatability}",
         "\\parencites(see)()[p.~3]{smith}{repeatability}",
+        "\\parencites(see Appendix~A {(online supplement)})(){smith}{repeatability}",
         "in panel \\subref{repeatability}",
     ):
         lines = (*prose, *FIGURE_HEAD, f"\\caption{{Distribution of measurements {cite}.}}", "\\end{figure}")
         assert trace(lines, (2, 7), [], ("repeatability", "Distribution")) == (1, 6, "para", 1, 7), cite
+
+
+def test_a_multiple_citations_note_prints_the_groups_in_it():
+    """A note for a whole group of citations prints, a formatting group in it included, so the line holding it keeps
+    the drag's first OpenFOAM and the range starts there (review round 10)."""
+    lines = (
+        "For comparison, consult \\parencites(on {\\itshape OpenFOAM})(){smith}{jones}.",
+        "",
+        "OpenFOAM agrees with the reference.",
+        "",
+        "\\section{Discussion}",
+    )
+    assert trace(lines, (1, 4), [("agrees", 1.0)], {"OpenFOAM": 2, "agrees": 1}) == (1, 3, "para", 1, 3)
 
 
 def test_a_heading_title_with_nested_groups_ended_no_paragraph():

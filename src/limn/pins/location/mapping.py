@@ -445,6 +445,8 @@ ESCAPE = r"\\[\s\S]"
 # ({Calibration with \mbox{\texttt{config.yaml}}}, [{\emph{Logarithmic scale}}], [title={A [b] c}], [{using \{}]).
 BRACES = r"\{(?:[^{}\\]|" + ESCAPE + r"|\{(?:[^{}\\]|" + ESCAPE + r"|\{(?:[^{}\\]|" + ESCAPE + r")*\})*\})*\}"
 BRACKETS = r"\[(?:[^\[\]{}\\]|" + ESCAPE + "|" + BRACES + r")*\]"
+# A multiple citation's note in parentheses, with groups in it that may hold parentheses (\parencites(see {(online)})()).
+PARENS = r"\((?:[^(){}\\]|" + ESCAPE + "|" + BRACES + r")*\)"
 # The space TeX skips before a command's option: spaces and one line end (\includegraphics [scale=.7]); a blank line
 # ends the paragraph instead. An option on the next line is read with UNSURE_RE.
 GAP = r"[ \t]*(?:\n[ \t]*)?"
@@ -456,18 +458,20 @@ KEYED = (
     r"|(?!citetext(?![A-Za-z@]))[A-Za-z]*cite[A-Za-z]*|includegraphics|input|include|bibliography"
 )
 KEY_COMMAND_RE = re.compile(
-    r"\\(?:[A-Za-z]*cites\*?(?:" + GAP + r"\([^()]*\))*(?:(?:" + GAP + BRACKETS + r")*" + GAP + BRACES + r")+"
+    r"\\(?:[A-Za-z]*cites\*?(?:" + GAP + PARENS + r")*(?:(?:" + GAP + BRACKETS + r")*" + GAP + BRACES + r")+"
     r"|(?:" + KEYED + r")\*?(?:" + GAP + BRACKETS + r")*\s*" + BRACES + r")"
 )
-# An option or a braced argument, read in turn along a command (unkeyed).
-ARGUMENT_RE = re.compile(BRACKETS + "|" + BRACES)
-# Commands that take no option, so a bracket after them prints ({\small [scale]}, \ldots [n], \left[a, b\right]): size,
-# shape and family declarations, alignment, spacing, math delimiters and a few symbols.
+# A note in parentheses, an option or a braced argument, read in turn along a command (unkeyed).
+ARGUMENT_RE = re.compile(PARENS + "|" + BRACKETS + "|" + BRACES)
+# Commands after which a bracket prints ({\small [scale]}, \ldots [n], \left[a, b\right], A\xrightarrow[\text{heat}]{k}
+# B): size, shape and family declarations, alignment, spacing, math delimiters, a few symbols, which take no option,
+# and the extensible arrows, which print theirs under the arrow.
 NO_OPTION = (
     r"tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|mdseries|itshape|slshape"
     r"|scshape|upshape|rmfamily|sffamily|ttfamily|normalfont|selectfont|em|bf|it|tt|rm|sf|sc|sl|centering|raggedright"
     r"|raggedleft|noindent|indent|par|newline|quad|qquad|hfill|vfill|smallskip|medskip|bigskip|ldots|dots|LaTeX|TeX"
     r"|today|relax|left|right|middle|big|Big|bigg|Bigg|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr"
+    r"|x[A-Za-z]*(?:arrow|harpoon[a-z]*|mapsto|equal)"
 )
 # The options in brackets after an environment's \begin{name} or a command's name, and the one after a line break,
 # across the space TeX skips (GAP): \begin{figure}[h!], \includegraphics [scale=.7], \\[2pt]. They set how it typesets
@@ -481,9 +485,21 @@ OPTION_RE = re.compile(
 )
 # What may print nothing, so it accounts for no word of another line, though the line holding it may print it
 # (sure_words): a bibliography label, which LaTeX's standard style prints and natbib's author-year style does not
-# (\bibitem[IPCC(2021)]), and a bracket starting a line, which may be the option of a command on the line above
-# (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}).
-UNSURE_RE = re.compile(r"(\\bibitem\*?)" + GAP + BRACKETS + r"|^[ \t]*" + BRACKETS, re.MULTILINE)
+# (\bibitem[IPCC(2021)]), a bracket starting a line, which may be the option of a command on the line above
+# (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}), and either half of a label or option broken over two
+# lines, read a line at a time: a bracket a command opens and the line leaves open (\bibitem[International Standards), and
+# the line's start up to a bracket it closes but did not open (  (2021)]{iso}).
+UNSURE_RE = re.compile(
+    "|".join(
+        (
+            r"(\\bibitem\*?)" + GAP + BRACKETS,
+            r"^[ \t]*" + BRACKETS,
+            r"\\(?:begin\{[^{}]*\}|[A-Za-z@]+\*?|\\\*?)[ \t]*\[[^\]\n]*$",
+            r"^(?:[^\[\]\\\n]|\\[^\n])*\]",
+        )
+    ),
+    re.MULTILINE,
+)
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
 # A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
@@ -492,7 +508,7 @@ PICTURE_RE = re.compile(r"\\includegraphics(?![A-Za-z@])")
 # \path{results/a.csv}, \texttt{src/main.py}, a run-in label \textbf{Baseline:}, \citetext{arXiv:2401.12345}. Other keys
 # (\label{fig:pipeline}, \ref, \cite) print nothing.
 PRINTED_ARG_RE = re.compile(
-    r"\\(?:url|nolinkurl|path|text|textbf|textit|textsl|textsc|textrm|textsf|texttt|textmd|textup|textnormal|emph"
+    r"\\(url|nolinkurl|path|text|textbf|textit|textsl|textsc|textrm|textsf|texttt|textmd|textup|textnormal|emph"
     r"|underline|mbox|fbox|citetext)\*?\s*\{([^{}]*)\}"
 )
 # Where a text command stood on either side of its argument (own_words), until what meets there is known (joined).
@@ -529,9 +545,9 @@ def printable(line: str) -> str:
 
 
 def unkeyed(m: re.Match[str]) -> str:
-    """A key command (KEY_COMMAND_RE) with each key or file it names replaced by a space; its name and options stay,
-    as a citation's note prints."""
-    return ARGUMENT_RE.sub(lambda a: a.group(0) if a.group(0).startswith("[") else " ", m.group(0))
+    """A key command (KEY_COMMAND_RE) with each key or file it names replaced by a space; its name, options and notes in
+    parentheses stay, as a citation's note prints, groups in it included."""
+    return ARGUMENT_RE.sub(lambda a: a.group(0) if a.group(0)[0] in "[(" else " ", m.group(0))
 
 
 def brace_depth(line: str) -> tuple[int, int]:
@@ -568,9 +584,20 @@ def source_of(lines: Sequence[str], i: int) -> str:
 
 def own_words(text: str) -> dict[str, int]:
     """Every word a source text may print with how often (printable), the arguments its text commands print as written
-    (PRINTED_ARG_RE) read as text though they look like a key or path."""
-    unwrapped = PRINTED_ARG_RE.sub(lambda m: JOIN + m.group(1) + JOIN, text)
+    (PRINTED_ARG_RE) read as text though they look like a key or path, the innermost first, so one nested in another
+    (\\textbf{\\emph{Open}}) still meets what it prints beside."""
+    unwrapped = PRINTED_ARG_RE.sub(unwrap, text)
+    while unwrapped != text:
+        text, unwrapped = unwrapped, PRINTED_ARG_RE.sub(unwrap, unwrapped)
     return word_counts(printable(JOINS_RE.sub(joined, unwrapped)))
+
+
+def unwrap(m: re.Match[str]) -> str:
+    """A text command (PRINTED_ARG_RE) as the argument it prints: set apart by spaces where the command sets it in
+    delimiters of its own (\\citetext, in the citation's parentheses), else marked on either side (JOIN) until what
+    meets there is known (joined)."""
+    edge = " " if m.group(1) == "citetext" else JOIN
+    return edge + m.group(2) + edge
 
 
 def joined(m: re.Match[str]) -> str:
@@ -628,27 +655,29 @@ def drop_closing_lines(
     an argument one of its lines closes, every time it holds the word counted: it ended that line's paragraph, and
     SyncTeX named it for the paragraph's last word (a drag on "more." came back from the blank line after it to an [h!]
     figure's picture). A blank first line so kept hands the range to the line above it, which the paragraph rung would
-    not widen to from a blank edge (para_bounds); the range takes in no other line outside SyncTeX's. A word printed n
-    times is accounted for by n other lines printing it for sure (sure_words): a line may hold a word twice and print
-    one of them, and an option (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may print nothing;
-    a bracket in prose or after a command that takes none, an \\item's label or a citation's note prints. What may or may
-    not print (UNSURE_RE: a bibliography label, a bracket starting a line) counts for the line holding it and accounts
-    for no other line's word, so reading it either way keeps a line rather than losing the drag's. So a line of common
-    words the drag printed stays though its weights left them out, the next item goes though it shares a common word
-    with the drag's item, and a file too small to weigh any word still loses the next item it never printed. One line
-    always stays, so a lone \\end line naming a table's cells or a title is weighed as it came, and a range none of
-    whose lines is the drag's is left whole for the text path to judge.
+    not widen to from a blank edge (para_bounds), and trace_range keeps that line only where the default it gives still
+    holds the rest; the range takes in no other line outside SyncTeX's. A word printed n times is accounted for by n
+    other lines printing it for sure (sure_words): a line may hold a word twice and print one of them, and an option
+    (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may print nothing; a bracket in prose or
+    after a command that takes none, an \\item's label or a citation's note prints. What may or may not print
+    (UNSURE_RE: a bibliography label, a bracket starting a line, either half of one broken over two lines) counts for
+    the line holding it and accounts for no other line's word, so reading it either way keeps a line rather than losing
+    the drag's. So a line of common words the drag printed stays though its weights left them out, the next item goes
+    though it shares a common word with the drag's item, and a file too small to weigh any word still loses the next
+    item it never printed. One line always stays, so a lone \\end line naming a table's cells or a title is weighed as
+    it came, and a range none of whose lines is the drag's is left whole for the text path to judge.
     A range outside the file is returned as it is (compute_levels clamps).
 
     A command may print an argument that looks like a key or path (PRINTED_ARG_RE: \\url, \\path, \\texttt, a run-in
     \\textbf{Baseline:}): what in it looks like a key or path never makes a line foreign, but those the drag printed are
-    the line's own, so a line holding only such an argument stays when the drag printed it; one glued to a letter
-    prints with it as one word (Open\\texttt{FOAM}). The keys a reference, citation or bibliography command names and
-    the file a command reads print nothing, however they are spelled (KEY_COMMAND_RE: \\label{pipeline}, though a
-    \\label is often named after its figure, \\parencites{smith}{jones}); in any other command an argument is a key only
-    by its colon, slash or extension (KEY_ARG_RE). The words of an argument the line closes, and a picture in it, are the line's own
-    too (source_of): SyncTeX names the line for all of them, so a two-line caption's second line stays when the drag
-    printed only the first."""
+    the line's own, so a line holding only such an argument stays when the drag printed it; one glued to a letter prints
+    with it as one word, nested or not (Open\\texttt{FOAM}, \\textbf{\\emph{Open}}\\texttt{FOAM}), but for \\citetext's,
+    which sits in the citation's parentheses. The keys a reference, citation or bibliography command names and the file
+    a command reads print nothing, however they are spelled (KEY_COMMAND_RE: \\label{pipeline}, though a \\label is
+    often named after its figure, \\parencites(see {(online)})(){smith}{jones}, whose notes print); in any other command
+    an argument is a key only by its colon, slash or extension (KEY_ARG_RE). The words of an argument the line closes,
+    and a picture in it, are the line's own too (source_of): SyncTeX names the line for all of them, so a two-line
+    caption's second line stays when the drag printed only the first."""
     if not 1 <= lo <= hi <= len(lines):
         return lo, hi
     texts = [printable(line) for line in lines[lo - 1 : hi]]
@@ -973,7 +1002,8 @@ def trace_range(
     paths still compete on SyncTeX's range as it came: a line dropped there may hold the drag's words in a comment or a
     label key (observed: the picture's own words), and scoring the narrower range would hand a figure's pin to a
     paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
-    around it is a picture."""
+    around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in stays only where the
+    default it gives still holds the rest of the range, so it adds a line and never moves the default off the drag."""
     cands: list[tuple[Via, int, int, float]] = []
     trimmed = None
     if synctex:
@@ -991,6 +1021,12 @@ def trace_range(
     cands.sort(key=lambda c: (-c[3], c[0] != "synctex"))
     via, raw_lo, raw_hi, best = cands[0]
     lad = compute_levels(lines, raw_lo, raw_hi, envs)
+    # SyncTeX's range starts above SyncTeX's answer only where it took in the line above a kept blank first line, the
+    # paragraph that line ended (drop_closing_lines); that may only add the line. Where the default it gives leaves out
+    # a line it was taken in for - the line closes a figure whose caption shares the drag's word - the range stays below.
+    if via == "synctex" and synctex and raw_lo < synctex[0] and not lad["lo"] <= raw_lo + 1 <= raw_hi <= lad["hi"]:
+        raw_lo += 1
+        lad = compute_levels(lines, raw_lo, raw_hi, envs)
     lo, hi = lad["lo"], lad["hi"]
     # The paths compete on their raw lines; each rung then says how much of the drag is in its own lines, as the person can
     # choose any, and the answer gives the default's: SyncTeX names a table's cells by its \\end line, whose words are the rows
