@@ -433,20 +433,38 @@ def _in_built(at: Mapping[int, int], now: Sequence[str], lo: int, hi: int) -> tu
 # ---------------------------------------------------------------- Block expansion and the range ladder
 
 WITHOUT_TEXT_RE = re.compile(r"\s*(\\end\{[^{}]*\}\W*)?")  # blank, or the end of an environment
-# A line that prints no words of its own, once its comment is cut off: blank, or nothing but an environment's \begin
-# (with an optional [...]) or \end. drop_closing_lines reads it.
-NO_WORDS_RE = re.compile(r"\s*(\\(begin\{[^{}]*\}(\[[^\]]*\])?|end\{[^{}]*\})\s*)?")
+# What prints no word of its own on a source line: an environment's \begin{name} or \end{name} (ENV_TOK_RE), a key or path
+# argument ({fig:concept}, {figures/a.pdf}) and a command's name (COMMAND_RE). drop_closing_lines reads a line without them.
+KEY_ARG_RE = re.compile(r"\{[^{}\s]*[:/.][^{}\s]*\}")
+# An option in brackets ([t], [title=...]); an escaped \[ opens displayed math and is no option.
+OPTION_RE = re.compile(r"(?<!\\)\[[^\[\]]*\]")
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
 
 
-def printed_words(text: str) -> frozenset[str]:
-    """Every word token (TOKEN_RE) of a drag's printed text, the common ones its weights leave out included."""
-    return frozenset(TOKEN_RE.findall(text))
+def word_counts(text: str) -> dict[str, int]:
+    """Every word token (TOKEN_RE) of text with how often it occurs."""
+    counts: dict[str, int] = {}
+    for m in TOKEN_RE.finditer(text):
+        w = m.group(0)
+        counts[w] = counts.get(w, 0) + 1
+    return counts
+
+
+def printed_words(text: str) -> dict[str, int]:
+    """Every word token of a drag's printed text with how often it was printed (word_counts), the common ones its
+    weights leave out included."""
+    return word_counts(text)
+
+
+def printable(line: str) -> str:
+    """What of a source line may print words: the line without its comment, environment names, key or path arguments
+    and command names."""
+    return COMMAND_RE.sub(" ", KEY_ARG_RE.sub(" ", ENV_TOK_RE.sub(" ", strip_comment(line))))
 
 
 def drop_closing_lines(
-    tw: TokenWeights, printed: frozenset[str], lines: Sequence[str], lo: int, hi: int
+    tw: TokenWeights, printed: Mapping[str, int], lines: Sequence[str], lo: int, hi: int
 ) -> tuple[int, int]:
     """SyncTeX's range lo..hi (1-based, inclusive) without the lines at its ends that the drag is not on.
 
@@ -456,27 +474,35 @@ def drop_closing_lines(
     came back with that line too, and the paragraph rung widened from it ran on into the next block (observed: a
     heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
 
-    An end line goes while it prints no words of its own (NO_WORDS_RE, a whole-line comment). A line of text goes only on
-    three counts together: it holds none of the drag's weighed words (tw), it holds a word the drag did not print
-    (printed, every token of the drag's text; command names are not words), and another line of the range is the drag's
-    - it holds a weighed word, or every word it has was printed. So a line of common words the drag printed stays though
-    its weights left them out, and a file too small to weigh any word still loses the next item it never printed. One
-    line always stays, so a lone \\end line naming a table's cells or a title is weighed as it came, and a range none of
-    whose lines is the drag's is left whole for the text path to judge. A range outside the file is returned as it is
-    (compute_levels clamps)."""
+    printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
+    never goes, nor one holding a weighed word (tw). An end line with nothing printable but options (printable: blank, a
+    comment, a bare \\begin, \\end or \\item) goes unless it holds a word the drag printed. A line of text goes only on
+    three counts together: it holds a word the drag did not print, the drag's printed words it holds are all accounted
+    for by the rest of the range (a word printed twice needs two lines holding it), and another line of the range is the
+    drag's - it holds a weighed word, or every word it has was printed. So a line of common words the drag printed stays
+    though its weights left them out, the next item goes though it shares a common word with the drag's item, and a file
+    too small to weigh any word still loses the next item it never printed. A line printing math holds no word token
+    but is printable, so it is never taken for a line without text. One line always stays, so a lone \\end line naming a
+    table's cells or a title is weighed as it came, and a range none of whose lines is the drag's is left whole for the
+    text path to judge. A range outside the file is returned as it is (compute_levels clamps)."""
     if not 1 <= lo <= hi <= len(lines):
         return lo, hi
-    texts = [COMMAND_RE.sub(" ", strip_comment(line)) for line in lines[lo - 1 : hi]]
-    words = [frozenset(TOKEN_RE.findall(text)) for text in texts]
+    texts = [printable(line) for line in lines[lo - 1 : hi]]
+    counts = [word_counts(text) for text in texts]
     holds = [any(t in text for t, _ in tw) for text in texts]
-    foreign = [bool(ws - printed) for ws in words]
-    drags = [holds[k] or (bool(words[k]) and not foreign[k]) for k in range(len(texts))]
+    foreign = [any(w not in printed for w in c) for c in counts]
+    drags = [holds[k] or (bool(counts[k]) and not foreign[k]) for k in range(len(texts))]
 
     def goes(i: int, rest: range) -> bool:
-        """Whether line i, an end of the range left, is not the drag while a line of rest is."""
-        if NO_WORDS_RE.fullmatch(strip_comment(lines[i - 1])) or is_comment(lines[i - 1]):
-            return True
-        return not holds[i - lo] and foreign[i - lo] and any(drags[j - lo] for j in rest)
+        """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
+        k = i - lo
+        if holds[k] or PICTURE_LINE_RE.search(strip_comment(lines[i - 1])):
+            return False
+        mine = [w for w in counts[k] if w in printed]
+        if not re.search(r"\w", OPTION_RE.sub(" ", texts[k])):
+            return not mine
+        accounted = all(sum(counts[j - lo].get(w, 0) for j in rest) >= printed[w] for w in mine)
+        return foreign[k] and accounted and any(drags[j - lo] for j in rest)
 
     a, b = lo, hi
     while a < b:
@@ -495,7 +521,8 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
     An environment must be closed by a \\end of the same name - without matching the name, the selection
     leaks into an adjacent float (observed: selecting one table pulled in 109 lines). It must also hold the whole
     selection: one that closes before hi is not around it, and taking it dropped the line the drag ended on (observed: a
-    list above the heading box a drag was on, saved at 0%); the paragraph answers instead."""
+    list above the heading box a drag was on, saved at 0%). The search goes on outward past it - an outer list may hold
+    a range that runs out of an inner one - and the paragraph answers when none holds the selection."""
     n = len(lines)
     if not n:
         return lo, hi, "none"
@@ -514,6 +541,7 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
         close = re.compile(r"\\end\{" + re.escape(env) + r"\}")
         opens = re.compile(r"\\begin\{" + re.escape(env) + r"\}")
         depth = 0
+        closes_inside = False
         for j in range(i + 1, n):
             if opens.search(lines[j]):
                 depth += 1
@@ -521,10 +549,12 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
                 if depth:
                     depth -= 1
                     continue
-                if j + 1 < hi:
-                    break
-                return i + 1, j + 1, "float" if m.group(1) in FLOAT_KINDS else "block"
-        break
+                if j + 1 >= hi:
+                    return i + 1, j + 1, "float" if m.group(1) in FLOAT_KINDS else "block"
+                closes_inside = True
+                break
+        if not closes_inside:
+            break
 
     a, b = para_bounds(lines, lo, hi)
     return a, b, "paragraph"
@@ -745,7 +775,7 @@ def trace_range(
     lines: Sequence[str],
     synctex: tuple[int, int] | None,
     envs: Sequence[str],
-    printed: frozenset[str] | None = None,
+    printed: Mapping[str, int] | None = None,
 ) -> Traced | None:
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
@@ -758,7 +788,7 @@ def trace_range(
     cands: list[tuple[Via, int, int, float]] = []
     if synctex:
         # SyncTeX's ends that the drag is not on (the line that closed its paragraph) would widen the ladder past it.
-        words = printed if printed is not None else frozenset(t for t, _ in tw)
+        words = printed if printed is not None else {t: 1 for t, _ in tw}
         synctex = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
         cands.append(("synctex", synctex[0], synctex[1], score_range(tw, lines, synctex[0], synctex[1])))
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.

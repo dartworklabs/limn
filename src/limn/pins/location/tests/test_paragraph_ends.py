@@ -13,6 +13,7 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_paragraph_ends.py
 import subprocess
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 from hypothesis import given, strategies as st
@@ -125,7 +126,7 @@ def test_a_line_of_common_words_the_drag_printed_stays():
     """The paragraph's second line has only words too common to weigh, but the drag printed them: it is the drag, and
     only the next paragraph's line, whose words the drag never printed, goes."""
     lines = ("Rareword opens here.", "First paragraph line two.", "", "Body other words.")
-    printed = frozenset(("Rareword", "opens", "here", "First", "paragraph", "line"))
+    printed = Counter(("Rareword", "opens", "here", "First", "paragraph", "line"))
     t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 4), ENVS, printed)
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (1, 2)
@@ -134,15 +135,93 @@ def test_a_line_of_common_words_the_drag_printed_stays():
 def test_the_next_item_goes_with_no_words_weighed():
     """A file too small to weigh any word: the next item still goes, since the drag printed none of its words and the
     first item's words are all printed."""
-    printed = frozenset(("Itemone", "holds", "sentence"))
+    printed = Counter(("Itemone", "holds", "sentence"))
     t = mapping.trace_range([], PROPOSAL, (11, 12), ENVS, printed)
     assert t is not None
     assert (t.raw_lo, t.raw_hi) == (11, 11)
 
 
+def test_a_line_whose_printed_word_the_rest_cannot_account_for_stays():
+    """A drag over 'Alpha.' and the first word of the next paragraph printed Alpha twice; the first line holds it once,
+    so the next paragraph's line is the drag's too, though most of its words were not printed (review round 1)."""
+    lines = ("\\noindent Alpha.", "", "\\noindent Alpha finishes the result.")
+    t = mapping.trace_range([], lines, (1, 3), ENVS, Counter(("Alpha", "Alpha")))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (1, 3)
+
+
+def test_a_line_drawing_a_picture_stays():
+    """A drag over a picture and the text under it printed only the text; the picture's file name is no printed word,
+    and the picture is the drag's (review round 1)."""
+    lines = ("\\noindent\\includegraphics{diagram.pdf}", "", "\\noindent Captionword.")
+    t = mapping.trace_range([("Captionword", 1.0)], lines, (1, 3), ENVS, Counter(("Captionword",)))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (1, 3)
+
+
+def test_a_key_argument_is_no_printed_word():
+    """A reference's key (fig:concept) prints as a number, not as the word concept: the line of common words the drag
+    printed is still the drag's, and the next item that it did not print goes."""
+    lines = ("\\begin{itemize}", "  \\item See \\ref{fig:concept} here.", "  \\item Another thing.", "\\end{itemize}")
+    t = mapping.trace_range([], lines, (2, 3), ENVS, Counter(("here",)))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (2, 2)
+
+
+def test_a_begin_line_that_prints_the_drags_words_stays():
+    """An environment whose opening line prints a title the drag covered: that line is the drag's (review round 1)."""
+    lines = ("\\begin{tcolorbox}[title=Resultheading]", "Bodyword.", "\\end{tcolorbox}")
+    t = mapping.trace_range([], lines, (1, 2), ENVS, Counter(("Resultheading", "Bodyword")))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (1, 2)
+
+
+def test_a_bare_item_line_goes():
+    """An \\item on a line of its own prints only a bullet; as the range's end after the item the drag was on, it goes
+    like an \\end line (review round 1)."""
+    lines = ("\\begin{itemize}", "\\item Resultword.", "\\item", "Other item text.", "\\end{itemize}")
+    t = mapping.trace_range([("Resultword", 1.0)], lines, (2, 3), ENVS, Counter(("Resultword",)))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (2, 2)
+
+
+def test_a_begin_line_with_options_goes():
+    """A figure opened right after the paragraph (no blank line) ends it; its \\begin line with a placement option
+    prints nothing, so as the range's end it goes."""
+    lines = ("Rareword sentence here.", "\\begin{figure}[t]", "\\includegraphics{a.pdf}", "\\end{figure}")
+    t = mapping.trace_range([("Rareword", 1.0)], lines, (1, 2), ENVS, Counter(("Rareword", "sentence", "here")))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (1, 1)
+
+
+def test_a_line_holding_a_weighed_word_stays_though_another_line_holds_it_too():
+    """Both lines hold the drag's rare word and the drag printed it once: which one it was on cannot be told, so neither
+    goes - losing the line the drag was on is worse than keeping one it was not."""
+    lines = ("Rareone opens here.", "Rareone again with other words.")
+    t = mapping.trace_range([("Rareone", 1.0)], lines, (1, 2), ENVS, Counter(("Rareone", "opens", "here")))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (1, 2)
+
+
+def test_a_line_of_math_stays():
+    """A displayed equation prints no word token but prints: it is never taken for a line without text."""
+    lines = ("Rareword before the equation:", "\\[ E = mc^2 \\]", "", "Body other words.")
+    t = mapping.trace_range([("Rareword", 1.0)], lines, (1, 2), ENVS, Counter(("Rareword", "before", "equation")))
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (1, 2)
+
+
+def test_a_comment_line_after_the_paragraph_goes():
+    """A whole-line comment prints nothing, so as the range's last line it goes like a blank one."""
+    lines = ("Rareword opens here.", "% a note to self", "", "Body other words.")
+    t = mapping.trace_range([("Rareword", 0.5)], lines, (1, 2), ENVS)
+    assert t is not None
+    assert (t.raw_lo, t.raw_hi) == (1, 1)
+
+
 def test_a_lone_line_without_text_stays():
     """One line is all SyncTeX said; it is weighed as it is, as \\end{frontmatter} naming a title is."""
-    assert mapping.drop_closing_lines([], frozenset(), PROPOSAL, 13, 13) == (13, 13)
+    assert mapping.drop_closing_lines([], Counter(), PROPOSAL, 13, 13) == (13, 13)
 
 
 LINE_SHAPES = st.sampled_from(
@@ -166,7 +245,7 @@ def test_the_range_only_narrows_and_keeps_a_line(lines, data):
     lo = data.draw(st.integers(1, len(lines)))
     hi = data.draw(st.integers(lo, len(lines)))
     tw = data.draw(st.sampled_from(([], [("Rareword", 0.5)])))
-    printed = data.draw(st.frozensets(st.sampled_from(("Rareword", "Plain", "words", "here", "item", "Other"))))
+    printed = Counter(data.draw(st.lists(st.sampled_from(("Rareword", "Plain", "words", "here", "item", "Other")))))
     a, b = mapping.drop_closing_lines(tw, printed, lines, lo, hi)
     assert lo <= a <= b <= hi
 
@@ -195,6 +274,49 @@ def test_an_environment_that_does_not_hold_the_whole_range_is_no_rung():
     assert lad["default_level"] == "para"
     assert lad["lo"] <= 12 and lad["hi"] >= 15
     assert all(not lv["level"].startswith("env") for lv in lad["levels"])
+
+
+NESTED = (
+    "\\begin{itemize}",
+    "  \\item Outerone opens the outer item.",
+    "    \\begin{itemize}",
+    "      \\item Innerone is an inner item.",
+    "    \\end{itemize}",
+    "  \\item Outertwo is the next outer item.",
+    "\\end{itemize}",
+)
+
+
+def test_a_range_out_of_an_inner_list_defaults_to_the_outer_list_that_holds_it():
+    """A range from an inner item to the outer item after the inner list: the inner list does not hold it, the outer
+    one does, so the default is the outer list - not the inner one, which would drop the outer item."""
+    lad = mapping.compute_levels(NESTED, 4, 6, ENVS)
+    assert (lad["default_level"], lad["lo"], lad["hi"]) == ("env", 1, 7)
+
+
+def test_a_range_out_of_a_minipage_defaults_to_the_figure_around_it():
+    """A range from a minipage to the caption below it, under --float-envs figure,minipage: the minipage does not hold
+    it, the figure does, so the figure is the default (review round 1)."""
+    lines = (
+        "\\begin{figure}",
+        "\\centering",
+        "\\begin{minipage}{0.4\\textwidth}",
+        "\\includegraphics{a.pdf}",
+        "\\end{minipage}",
+        "\\caption{Captionword here.}",
+        "",
+        "\\label{fig:a}",
+        "\\end{figure}",
+    )
+    lad = mapping.compute_levels(lines, 4, 6, ("figure", "minipage"))
+    assert (lad["default_level"], lad["lo"], lad["hi"]) == ("env", 1, 9)
+
+
+def test_block_expansion_takes_only_an_environment_holding_the_whole_selection():
+    """expand_block passes over an environment that closes before the selection ends: out to the outer list that holds
+    it, or to the paragraph when none does (an item to the heading box below its list)."""
+    assert mapping.expand_block(NESTED, 4, 6, ENVS) == (1, 7, "block")
+    assert mapping.expand_block(PROPOSAL, 12, 15, ENVS)[2] == "paragraph"
 
 
 @given(st.lists(LINE_SHAPES, min_size=1, max_size=14), st.data())
