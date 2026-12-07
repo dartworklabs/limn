@@ -966,7 +966,7 @@ def test_a_multiple_citations_note_prints_the_groups_in_it():
 def test_a_key_in_a_citations_note_prints_nothing_and_the_notes_brackets_hold():
     """A reference in a multiple citation's note names a key as well (\\ref{repeatability}), and a note keeps the brackets
     its text commands guard ([see \\emph{the \\texttt{[CLS]} token}]), so neither lets a key print: the paragraph below
-    keeps the drag's word (review round 11)."""
+    keeps the drag's word (review round 11), and a line printing only the drag's words beside such a key stays."""
     lines = (
         "Compare the measurements \\parencites(see Section~\\ref{repeatability})(){smith}{jones}.",
         "",
@@ -981,6 +981,10 @@ def test_a_key_in_a_citations_note_prints_nothing_and_the_notes_brackets_hold():
     )
     printed = {"measurements": 1, "token": 1, "classification": 1}
     assert trace(lines, (1, 3), [("measurements", 1.0)], printed) == (1, 3, "para", 1, 3)
+    # Nor does the key make the line foreign to the drag: printing only the drag's words, it may be the drag's, and stays.
+    lines = ("Measured results are here.", "Measured \\parencites(see \\ref{repeatability})(){smith}{jones}.")
+    printed = {"Measured": 1, "results": 1, "here": 1}
+    assert trace(lines, (1, 2), [("results", 1.0)], printed) == (1, 2, "para", 1, 2)
 
 
 def test_a_half_open_interval_closes_no_bracket_opened_above():
@@ -995,6 +999,31 @@ def test_a_half_open_interval_closes_no_bracket_opened_above():
     tw = [("computational", 0.7), ("spacing", 0.3)]
     printed = {"computational": 1, "domain": 1, "Grid": 1, "spacing": 1, "varies": 1, "near": 1, "wall": 1}
     assert trace(lines, (2, 4), tw, printed) == (3, 4, "para", 3, 4)
+
+
+def test_math_closed_before_a_bracket_leaves_it_the_close_of_a_broken_option():
+    """A short title broken over two lines (\\section[Short / Calibration $x$]{Overview}) may print nothing, math closed
+    before the bracket ending it or not, so its 'Calibration' accounts for no word below and the paragraph the drag
+    printed it from stays (review round 12)."""
+    for close in ("Calibration $x$]{Overview}", "Calibration \\(x\\)]{Overview}"):
+        assert "Calibration" not in mapping.sure_words(close), close
+        lines = ("\\section[Short", close, "", "\\noindent Calibration remains stable.")
+        raw_lo, raw_hi, _level, lo, hi = trace(lines, (2, 4), [], {"Overview": 1, "Calibration": 1})
+        assert (raw_lo, raw_hi) == (2, 4) and lo <= 2 and hi >= 4, close
+
+
+def test_a_citation_key_behind_a_note_nested_deeper_than_an_option_is_read_prints_nothing():
+    """A note nested deeper than BRACES reads (\\cite[see {\\emph{\\textbf{\\textit{note}}}}]{Calibration}) is read once
+    its text commands are unwrapped, so its key accounts for no word of the paragraph below (review round 12); a citation
+    read before that is not read again, so a group printed after it ({\\bfseries Bold}) stays text."""
+    lines = (
+        "\\noindent Results \\cite[see {\\emph{\\textbf{\\textit{note}}}}]{Calibration}\\\\",
+        "Overview.",
+        "",
+        "\\noindent Calibration remains stable.",
+    )
+    assert trace(lines, (1, 4), [], {"Results": 1, "Overview": 1, "Calibration": 1}) == (1, 4, "para", 1, 4)
+    assert "Bold" in mapping.own_words("Results \\cite[p.~3]{doe} {\\bfseries Bold}")
 
 
 def test_a_heading_title_with_nested_groups_ended_no_paragraph():

@@ -488,15 +488,16 @@ OPTION_RE = re.compile(
 # (\bibitem[IPCC(2021)]), a bracket starting a line, which may be the option of a command on the line above
 # (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}), and either half of a label or option broken over two
 # lines, read a line at a time: a bracket a command or the line's start opens and the line leaves open (\bibitem[Standards,
-# \bibitem / [Standards), and the line's start up to a bracket it closes but did not open, outside math (  (2021)]{iso};
-# not \(x\in(0,1]\)).
+# \bibitem / [Standards), and the line's start up to a bracket it closes but did not open, past math closed before it
+# (  (2021)]{iso}, Calibration $x$]{Overview}) but not inside math, where a bracket may close an interval
+# (\(x\in(0,1]\)).
 UNSURE_RE = re.compile(
     "|".join(
         (
             r"(\\bibitem\*?)" + GAP + BRACKETS,
             r"^[ \t]*" + BRACKETS,
             r"(?:\\(?:begin\{[^{}]*\}|[A-Za-z@]+\*?|\\\*?)[ \t]*|^[ \t]*)\[[^\]\n]*$",
-            r"^(?:[^\[\]\\\n$]|\\[^(\[\n])*\]",
+            r"^(?:[^\[\]\\\n$]|\\[^(\[\n]|\$[^$\n]*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\))*\]",
         )
     ),
     re.MULTILINE,
@@ -556,11 +557,14 @@ def unnamed(text: str) -> str:
 
 
 def unkeyed(m: re.Match[str]) -> str:
-    """A key command (KEY_COMMAND_RE) with each key or file it names replaced by a space; its name, options and notes in
-    parentheses stay, as a citation's note prints, groups in it included, but for the keys a reference in them names
-    (Section~\\ref{a})."""
-    return ARGUMENT_RE.sub(
-        lambda a: KEY_COMMAND_RE.sub(unkeyed, a.group(0)) if a.group(0)[0] in "[(" else " ", m.group(0)
+    """A key command (KEY_COMMAND_RE) without its name, and with each key or file it names replaced by a space; its
+    options and notes in parentheses stay, as a citation's note prints, groups in it included, but for the keys a
+    reference in them names (Section~\\ref{a}). Without its name the command is not read again (own_words)."""
+    command = m.group(0)
+    name = COMMAND_RE.match(command)
+    assert name is not None  # KEY_COMMAND_RE matches a command's name first
+    return " " + ARGUMENT_RE.sub(
+        lambda a: KEY_COMMAND_RE.sub(unkeyed, a.group(0)) if a.group(0)[0] in "[(" else " ", command[name.end() :]
     )
 
 
@@ -600,12 +604,14 @@ def own_words(text: str) -> dict[str, int]:
     """Every word a source text may print with how often (printable), the arguments its text commands print as written
     (PRINTED_ARG_RE) read as text though they look like a key or path, the innermost first, so one nested in another
     (\\textbf{\\emph{Open}}) still meets what it prints beside. A citation's keys go first (keyless), as a text command
-    in its note may guard a bracket ([see \\emph{the [CLS] token}]) that unwrapping it would leave bare."""
+    in its note may guard a bracket ([see \\emph{the [CLS] token}]) that unwrapping it would leave bare; a citation whose
+    note is nested deeper than BRACES reads ([see {\\emph{\\textbf{\\textit{note}}}}]) gives its keys once unwrapped.
+    keyless drops the name of a citation it read, so that one is not read again."""
     text = keyless(text)
     unwrapped = PRINTED_ARG_RE.sub(unwrap, text)
     while unwrapped != text:
         text, unwrapped = unwrapped, PRINTED_ARG_RE.sub(unwrap, unwrapped)
-    return word_counts(unnamed(JOINS_RE.sub(joined, unwrapped)))
+    return word_counts(unnamed(JOINS_RE.sub(joined, KEY_COMMAND_RE.sub(unkeyed, unwrapped))))
 
 
 def unwrap(m: re.Match[str]) -> str:
