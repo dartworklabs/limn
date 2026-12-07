@@ -630,6 +630,125 @@ def test_the_rest_of_the_range_prints_the_argument_its_first_line_closes():
     assert mapping.drop_closing_lines([], printed, lines, 3, 6) == (3, 5)
 
 
+def test_an_items_label_or_a_citations_note_in_brackets_is_printed_text():
+    """\\item[white], \\bibitem[white] and \\cite[white] print what their brackets hold, so it is no option: a line whose
+    label or note the drag printed is where the drag begins though the line below repeats the word, and an item's
+    label explains the same word on the line above a blank line, which then goes (stop-time review)."""
+    printed = Counter(("white", "Calibration", "converged"))
+    for first in (
+        "\\item[white] Pure tone at the reference level.",
+        "\\bibitem[white]{doe} Pure tone at the reference level.",
+        "Pure tone \\parencite[white]{doe} at the reference level.",
+    ):
+        below = (first, "Calibration converged under white light.")
+        assert mapping.drop_closing_lines([("Calibration", 0.5)], printed, below, 1, 2) == (1, 2), first
+    above = (
+        "We measured the tone in white.",
+        "",
+        "\\begin{itemize}",
+        "  \\item[white] Pure tone at the reference level.",
+    )
+    printed = Counter(("white", "Pure", "tone", "reference", "level"))
+    assert mapping.drop_closing_lines([], printed, above, 2, 4) == (4, 4)
+
+
+def trace(lines, synctex, tw, printed):
+    """trace_range over lines with SyncTeX's range synctex, as (raw_lo, raw_hi, default_level, lo, hi)."""
+    t = mapping.trace_range(tw, lines, synctex, ENVS, Counter(printed))
+    assert t is not None
+    return t.raw_lo, t.raw_hi, t.default_level, t.lo, t.hi
+
+
+CONFIG_FIGURE = ("\\begin{figure}[ht]", "\\centering", "\\includegraphics{configuration.pdf}")
+
+
+def test_a_file_name_a_text_command_prints_in_a_caption_is_the_captions_word():
+    """\\caption{\\texttt{config.yaml}} prints the file name, so the caption the drag began on stays and the default is
+    the figure (review round 7)."""
+    lines = (*CONFIG_FIGURE, "\\caption{\\texttt{config.yaml}}", "\\end{figure}", "", "Calibration converged.", "")
+    tw = [("config", 1.0), ("yaml", 1.0), ("Calibration", 1.0), ("converged", 1.0)]
+    printed = ("config", "yaml", "Calibration", "converged")
+    assert trace((*lines, "\\section{Discussion}"), (4, 8), tw, printed) == (4, 7, "env", 1, 5)
+
+
+def test_the_body_of_a_run_in_heading_ended_its_paragraph():
+    """A run-in \\paragraph{...} is followed by its paragraph's body on the same line: the blank line under it ended
+    that paragraph for its last word, and the range starts at the heading's line (review round 7)."""
+    lines = (
+        "\\paragraph{Display conventions.} Measurements are shown on a logarithmic scale.",
+        "",
+        "\\begin{figure}[h!]",
+        "\\centering",
+        "\\includegraphics[width=.7\\linewidth]{response.pdf}",
+        "\\end{figure}",
+    )
+    assert trace(lines, (2, 5), [], ("scale",)) == (1, 5, "para", 1, 6)
+
+
+def test_a_bracket_after_a_space_is_printed_text():
+    """{\\small [scale]} prints its bracket, which no command takes as an option across a space, so the line holding
+    it accounts for the drag's word and the paragraph above stays out (review round 7)."""
+    lines = (
+        "The horizontal axis uses a logarithmic scale.",
+        "",
+        "{\\small [scale]} is the field name used by the configuration parser.",
+    )
+    assert trace(lines, (2, 3), [], ("scale", "field", "name", "used")) == (3, 3, "para", 3, 3)
+
+
+def test_an_items_label_the_drag_began_on_stays():
+    """\\item[repeatability] prints its label: the item the drag began on stays though the prose below repeats the
+    word, and the default is the list as on main (review round 7)."""
+    lines = (
+        "\\begin{itemize}",
+        "\\item[repeatability] Run the same measurement with a fresh sensor.",
+        "\\end{itemize}",
+        "",
+        "We assess repeatability separately.",
+        "",
+        "\\section{Discussion}",
+    )
+    assert trace(lines, (2, 6), [("assess", 1.0)], ("repeatability", "assess")) == (2, 5, "env", 1, 3)
+
+
+def test_a_short_caption_explains_no_word_above_a_blank_line():
+    """\\caption[Logarithmic scale]{...} prints its short title only in the list of figures, so the blank line under
+    it did not end a paragraph for the drag's word and goes (review round 7)."""
+    lines = (
+        "\\begin{figure}[ht]",
+        "\\centering",
+        "\\includegraphics{overview.pdf}",
+        "\\caption[Logarithmic scale]{Overview of the apparatus.}",
+        "",
+        "\\includegraphics[scale=.7]{response.pdf}",
+        "\\caption{Amplifier response.}",
+        "\\end{figure}",
+    )
+    assert trace(lines, (5, 6), [], ("scale",)) == (6, 6, "env", 1, 8)
+
+
+def test_a_braced_option_or_a_bare_label_key_explains_no_printed_word():
+    """An option holding a braced bracket ([Errors on a {[scale]}]) and a label or citation key spelled as a word
+    (\\label{scale}, \\cite{scale}) print nothing, so none explains the 'scale' the drag printed at the end of the
+    paragraph above the figure: the blank line under that paragraph stays and the range starts at it (review round
+    7)."""
+    head = ("The measurements are shown on a logarithmic scale.", "", "\\begin{figure}[h!]", "\\centering")
+    for caption in (
+        "\\caption[Errors on a {[scale]}]{Distribution of normalized measurements.}",
+        "\\caption{Distribution of normalized measurements.}\\label{scale}",
+        "\\caption{Distribution of normalized measurements \\cite{scale}.}",
+    ):
+        lines = (*head, "\\includegraphics{response.pdf}", caption, "\\end{figure}")
+        assert trace(lines, (2, 7), [], ("scale", "Distribution")) == (1, 6, "para", 1, 7), caption
+
+
+def test_a_citation_key_after_its_note_prints_nothing():
+    """\\cite[p.~3]{smith} prints its note but not its key, so a line of the drag's words with such a citation is the
+    drag's and the line above it that the drag never printed goes."""
+    lines = ("Other words come first.", "Results agree \\cite[p.~3]{smith}.")
+    assert mapping.drop_closing_lines([], Counter(("Results", "agree")), lines, 1, 2) == (2, 2)
+
+
 def test_a_caption_with_a_run_in_label_or_brackets_keeps_its_line():
     """A caption's printed words in \\textbf{Baseline:} or in literal brackets are neither a key nor an option: the
     caption opening the range holds the drag's word, so it stays though the paragraph below may repeat the word, and
@@ -665,26 +784,36 @@ def test_a_caption_with_a_run_in_label_or_brackets_keeps_its_line():
 
 def test_a_blank_line_below_a_heading_ended_no_paragraph():
     """A heading is no paragraph, so the blank line after it ended none: a drag over a picture whose word the heading
-    says came back from that blank line to the picture line, and the blank line goes (review round 6)."""
-    lines = (
-        "\\section{Calibration}",  # 1
-        "",  # 2
-        "\\begin{figure}[h!]",  # 3
-        "\\centering",  # 4
-        "\\includegraphics[scale=.7]{pic.pdf}",  # 5
-        "\\end{figure}",  # 6
+    says came back from that blank line to the picture line, and the blank line goes (review round 6). A title holding
+    a group (\\emph{...}) is the heading's too."""
+    for heading in ("\\section{Calibration}", "\\section{The \\emph{Calibration} step}"):
+        lines = (
+            heading,
+            "",
+            "\\begin{figure}[h!]",
+            "\\centering",
+            "\\includegraphics[scale=.7]{pic.pdf}",
+            "\\end{figure}",
+        )
+        t = mapping.trace_range([], lines, (2, 5), ENVS, Counter(("Calibration",)))
+        assert t is not None
+        assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 5, 5), heading
+        assert (t.default_level, t.lo, t.hi) == ("env", 3, 6), heading
+
+
+def test_a_file_name_is_no_word_and_a_picture_line_with_words_takes_the_range():
+    """A picture's file name prints nothing, however it is spelled, so a blank first line below a picture whose file
+    name is the word the drag printed goes (review round 4); a line drawing an inline picture in its prose ended its
+    paragraph like any line, so a blank first line below it that is kept hands the range to it (review round 7)."""
+    for graphic in ("\\includegraphics{architecture}", "\\includegraphics[width=.5\\linewidth]{architecture}"):
+        picture = (graphic, "", "Next words come here.")
+        assert mapping.drop_closing_lines([], Counter(("architecture",)), picture, 2, 3) == (3, 3), graphic
+    icon = (
+        "The \\raisebox{-2pt}{\\includegraphics{icon.pdf}} encoder has its own architecture.",
+        "",
+        "Next words come here.",
     )
-    t = mapping.trace_range([], lines, (2, 5), ENVS, Counter(("Calibration",)))
-    assert t is not None
-    assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 5, 5)
-    assert (t.default_level, t.lo, t.hi) == ("env", 3, 6)
-
-
-def test_a_blank_line_below_a_picture_does_not_hand_the_range_to_it():
-    """A blank first line below a picture whose file name the drag printed stays, but the range does not start at the
-    picture: a file name is no paragraph's last word (review round 4)."""
-    lines = ("\\includegraphics{architecture}", "", "Next words come here.")
-    assert mapping.drop_closing_lines([], Counter(("architecture",)), lines, 2, 3) == (2, 3)
+    assert mapping.drop_closing_lines([], Counter(("architecture",)), icon, 2, 3) == (1, 3)
 
 
 LINE_SHAPES = st.sampled_from(
