@@ -10,13 +10,15 @@ is RealLuaLatex at the end.
 Run: uv run pytest -q src/limn/pins/location/tests/test_paragraph_ends.py
 """
 
+import re
 import subprocess
 import tempfile
+import time
 import unittest
 from collections import Counter
 from pathlib import Path
 
-from hypothesis import given, strategies as st
+from hypothesis import example, given, settings, strategies as st
 
 from limn.pins.location import mapping, source
 
@@ -1031,6 +1033,139 @@ def test_a_bracket_at_a_lines_start_closes_one_only_where_the_line_above_left_on
     assert trace(lines, (2, 3), [], {"Results": 1}) == (3, 3, "para", 3, 3)
     lines = ("Results $x\\in(0,\\$1]$.", "\\section{Results summary}")
     assert trace(lines, (1, 2), [], {"Results": 1}) == (1, 1, "para", 1, 1)
+
+
+def test_a_bracket_in_braces_or_a_comment_line_between_leaves_a_broken_option_open():
+    """A ] in a group in braces closes no option, on the first half ({A]}, {A [b] c}, {Calibration [draft]}) or the
+    second ({X] Calibration}), nor does an escaped \\] or a brace escaped out of its group (\\}); a line that is only a
+    comment between the halves leaves it open. So the broken short title accounts for no word of the paragraph the drag
+    printed, which stays (review round 14, the stop-time review, and round 12's known limit)."""
+    printed = {"Title": 1, "Calibration": 1}
+    lines = ("\\section[Brief {A]}", "Calibration]{Title}", "", "\\noindent Calibration continues.")
+    assert trace(lines, (2, 4), [], printed) == (2, 4, "para", 2, 4)
+    lines = ("\\section[Short {A [b] c}", "Calibration]{Title}", "", "Calibration remains stable.")
+    assert trace(lines, (1, 4), [], printed) == (2, 4, "para", 2, 4)
+    lines = ("\\section[Brief", "% continuation", "Calibration]{Title}", "", "\\noindent Calibration continues.")
+    assert trace(lines, (3, 5), [], printed) == (3, 5, "para", 3, 5)
+    assert "Calibration" not in mapping.sure_words("\\section[Brief\n  % continuation\nCalibration]{Title}")
+    lines = ("Calibration.", "", "\\section[Short", "{X] Calibration}]{Title}")
+    assert trace(lines, (2, 4), [], printed) == (1, 4, "para", 1, 4)
+    lines = (
+        "\\noindent Introduction.\\section",
+        "[Short {Calibration [draft]}",
+        "]{Overview}",
+        "",
+        "\\noindent Calibration remains stable.",
+    )
+    assert trace(lines, (1, 5), [], {"Introduction": 1, "Overview": 1, "Calibration": 1}) == (1, 5, "para", 1, 5)
+    for above in ("\\section[Short \\]", "\\section[a {b \\} c] d}"):
+        assert "Calibration" not in mapping.sure_words("Calibration]{Title}", above), above
+    assert "Calibration" not in mapping.sure_words("{b \\} c] Calibration}]{Title}", "\\section[Short")
+    # A brace escaped inside a group leaves the group's own } to close it, so the ] after that closes the option.
+    assert "Calibration" in mapping.sure_words("Calibration]{Title}", "\\section[a {b \\{ c} d] e")
+    # The first bracket left open starts the half, though another opens after it.
+    assert "Calibration" not in mapping.sure_words("\\cite[see Calibration \\emph[x")
+    # A blank line, unlike a comment, ends what a bracket at a line's start left open: the line below prints.
+    assert "Results" in mapping.sure_words("[Note: as before\n\nResults lie in (0,1].")
+
+
+def test_a_bracket_after_a_command_that_takes_no_option_or_an_escaped_one_is_printed_text():
+    """After \\noindent or \\enspace (NO_OPTION) a bracket prints, broken over two lines or nested four deep, and so does
+    the line after displayed math's escaped \\[, so their words account for the drag's and the heading below goes
+    (review round 14)."""
+    lines = ("\\noindent [Earlier\\newline", "Calibration \\(x\\)].", "\\section{Calibration appendix}")
+    assert trace(lines, (2, 3), [], {"Calibration": 1}) == (2, 2, "para", 1, 2)
+    lines = ("\\noindent\\enspace[{{{{Calibration}}}}].", "\\section{Calibration appendix}")
+    assert trace(lines, (1, 2), [], {"Calibration": 1}) == (1, 1, "para", 1, 1)
+    assert "Calibration" in mapping.sure_words("Calibration] \\]", "Here\\\\\\[ x \\in (0,")
+
+
+def test_a_long_line_of_brackets_and_braces_is_read_in_linear_time():
+    """A line above of 20,000 openers closed at its end, 20,000 unmatched braces, or 20,000 groups each holding a ]
+    is read for a bracket left open in well under a second of CPU (review round 14: the search rescanned the line from
+    each opener, 6.5 s for 16,000)."""
+    for above in (
+        "\\section[{" + "\\a [" * 20_000 + "}]{Heading}",
+        "\\section[" + "\\a [" * 20_000 + "]",
+        "\\section[" + "{" * 20_000 + "x]",
+        "\\section[" + "{]}" * 20_000,
+    ):
+        start = time.process_time()  # the CPU it took: a backtracking search has no count to read
+        assert mapping.sure_words("Body.", above) == {"Body": 1}
+        assert time.process_time() - start < 0.5
+
+
+def slow_open_half(line: str) -> int:
+    """open_half read directly, for the property below: each opener's bracket (OPENER_RE) against every ] after it,
+    a character escaped where an odd run of backslashes comes right before it, and each { between them matched by
+    counting forward. Quadratic in the line's length or worse."""
+
+    def escaped(at: int) -> bool:
+        run = 0
+        while at - run > 0 and line[at - run - 1] == "\\":
+            run += 1
+        return run % 2 == 1
+
+    def closes(start: int) -> int:
+        depth, i = 0, start
+        while i < len(line):
+            if line[i] == "\\":
+                i += 2
+                continue
+            depth += {"{": 1, "}": -1}.get(line[i], 0)
+            if depth == 0:
+                return i
+            i += 1
+        return -1
+
+    for opener in mapping.OPENER_RE.finditer(line):
+        bracket = opener.end() - 1
+        if escaped(bracket):
+            continue
+        if not any(
+            line[q] == "]"
+            and not escaped(q)
+            and not any(line[s] == "{" and not escaped(s) and closes(s) > q for s in range(bracket + 1, q))
+            for q in range(bracket + 1, len(line))
+        ):
+            return opener.start()
+    return -1
+
+
+@settings(max_examples=500)
+@given(
+    st.lists(st.sampled_from(("\\section", "\\noindent", "\\\\", "\\", "{", "}", "[", "]", " ", "a")), max_size=16).map(
+        "".join
+    )
+)
+@example("\\section[{\\}]")
+@example("\\section[a\\section[")
+@example("\\section[{]}")
+@example("\\\\\\[a")
+def test_open_half_finds_the_first_bracket_no_later_bracket_closes(line):
+    """open_half equals slow_open_half on any line of commands, backslashes, braces, brackets and text."""
+    assert mapping.open_half(line) == slow_open_half(line)
+
+
+# How the second half of a broken option was read before braces protected a ] in it.
+BRACE_FREE_CLOSE_RE = re.compile(
+    r"^(?:[^\[\]\\\n$]|\\[^(\[\n]|\$(?:[^$\\\n]|\\[^\n])*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\))*\]"
+)
+
+
+@settings(max_examples=500)
+@given(st.lists(st.sampled_from(("\\", "\\(", "\\)", "$", "(", ")", "[", "]", " ", "a")), max_size=16).map("".join))
+@example("[]")
+@example("$(]$]")
+@example("\\(]\\)]")
+@example("\\[]")
+@example("$a]")
+@example("\\]]")
+def test_close_half_reads_a_line_without_braces_as_the_bracket_pattern_did(line):
+    """On a line with no braces, close_half ends where BRACE_FREE_CLOSE_RE's match does: math closed on the line and
+    escapes skipped, a bracket, displayed math or math left open before any ] meaning none."""
+    match = BRACE_FREE_CLOSE_RE.match(line)
+    assert mapping.close_half(line) == (match.end() - 1 if match else -1)
 
 
 def test_a_citation_key_behind_a_note_nested_deeper_than_an_option_is_read_prints_nothing():

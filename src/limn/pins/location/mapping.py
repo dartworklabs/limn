@@ -481,8 +481,9 @@ ARGUMENT_RE = re.compile(PARENS + "|" + BRACKETS + "|" + BRACES)
 NO_OPTION = (
     r"tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|mdseries|itshape|slshape"
     r"|scshape|upshape|rmfamily|sffamily|ttfamily|normalfont|selectfont|em|bf|it|tt|rm|sf|sc|sl|centering|raggedright"
-    r"|raggedleft|noindent|indent|par|newline|quad|qquad|hfill|vfill|smallskip|medskip|bigskip|ldots|dots|LaTeX|TeX"
-    r"|today|relax|left|right|middle|big|Big|bigg|Bigg|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr"
+    r"|raggedleft|noindent|indent|par|newline|quad|qquad|enspace|enskip|thinspace|negthinspace|hfill|vfill|smallskip"
+    r"|medskip|bigskip|ldots|dots|LaTeX|TeX|today|relax|left|right|middle|big|Big|bigg|Bigg|bigl|bigr|Bigl|Bigr|biggl"
+    r"|biggr|Biggl|Biggr"
     r"|x[A-Za-z]*(?:arrow|harpoon[a-z]*|mapsto|equal)"
 )
 # The options in brackets after an environment's \begin{name} or a command's name, and the one after a line break,
@@ -497,19 +498,18 @@ OPTION_RE = re.compile(
 )
 # What may print nothing, so it accounts for no word of another line, though the line holding it may print it
 # (sure_words): a bibliography label, which LaTeX's standard style prints and natbib's author-year style does not
-# (\bibitem[IPCC(2021)]), a bracket starting a line, which may be the option of a command on the line above
-# (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}), and the first half of a label or option broken
-# over two lines: a bracket a command or the line's start opens and the line leaves open (OPEN_HALF: \bibitem[Standards,
-# \bibitem / [Standards). Its second half is read with the line above it (CLOSE_HALF_RE).
-OPEN_HALF = r"(?:\\(?:begin\{[^{}]*\}|[A-Za-z@]+\*?|\\\*?)[ \t]*|^[ \t]*)\[[^\]\n]*$"
-UNSURE_RE = re.compile("|".join((r"(\\bibitem\*?)" + GAP + BRACKETS, r"^[ \t]*" + BRACKETS, OPEN_HALF)), re.MULTILINE)
-OPEN_HALF_RE = re.compile(OPEN_HALF)
-# The second half of a label or option broken over two lines, which may print nothing as well: a line's start up to the
-# bracket closing the one the line above left open (OPEN_HALF_RE: \bibitem[International Standards / (2021)]{iso}), past
-# math closed before it (Calibration $x$]{Overview}; an escaped \$ in math closes none) but not inside math, where a
-# bracket may close an interval. It is read only below such a line (sure_words): elsewhere a bracket at a line's start is
-# printed text (lie in (0,1].).
-CLOSE_HALF_RE = re.compile(r"^(?:[^\[\]\\\n$]|\\[^(\[\n]|\$(?:[^$\\\n]|\\[^\n])*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\))*\]")
+# (\bibitem[IPCC(2021)]), and a bracket starting a line, which may be the option of a command on the line above
+# (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}). Either half of a label or option broken over two
+# lines may print nothing as well (broken_halves).
+UNSURE_RE = re.compile(r"(\\bibitem\*?)" + GAP + BRACKETS + r"|^[ \t]*" + BRACKETS, re.MULTILINE)
+# A bracket that may open a label or option, with what opens it: an environment's \begin{name}, a command's name or a
+# line break before it, across spaces and tabs, or the line's start. After a command that takes no option (NO_OPTION:
+# \noindent [Earlier) a bracket is printed text.
+OPENER_RE = re.compile(
+    r"(?:\\(?:begin\{[^{}]*\}|(?!(?:" + NO_OPTION + r")(?![A-Za-z@]))[A-Za-z@]+\*?|\\\*?)[ \t]*|^[ \t]*)\["
+)
+# Math closed on the line it opens on ($x$, \(x\in(0,1]\)), whose brackets close nothing; an escaped \$ in it closes none.
+MATH_RE = re.compile(r"\$(?:[^$\\\n]|\\[^\n])*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\)")
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
 # A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
@@ -650,17 +650,130 @@ def strip_options(text: str) -> str:
     return OPTION_RE.sub(lambda m: (m.group(1) or m.group(2) or "") + " ", text)
 
 
+def brace_ends(line: str) -> dict[int, int]:
+    """Where each group in braces that opens and closes on line closes: the index of its } by that of its {. An escaped
+    character (\\{, \\}) opens and closes none, and a brace whose partner is on another line pairs with none."""
+    ends: dict[int, int] = {}
+    opened: list[int] = []
+    i = 0
+    while i < len(line):
+        if line[i] == "\\":
+            i += 2
+            continue
+        if line[i] == "{":
+            opened.append(i)
+        elif line[i] == "}" and opened:
+            ends[opened.pop()] = i
+        i += 1
+    return ends
+
+
+def open_half(line: str) -> int:
+    """Where the first half of a label or option broken over two lines starts on line, a source line without its comment:
+    the opener (OPENER_RE) of the first bracket that no ] after it on the line closes (\\bibitem[International
+    Standards), or -1 for none. A ] in a group in braces that opens after the bracket ([Short {A [b] c}) or an escaped
+    \\] closes nothing. It takes time linear in the line's length."""
+    ends = brace_ends(line)
+    escaped: set[int] = set()
+    # Each ] with where the innermost group in braces around it opens (-1 for none).
+    closers: list[tuple[int, int]] = []
+    groups: list[int] = []
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if char == "\\":
+            escaped.add(i + 1)
+            i += 2
+            continue
+        if char == "{" and i in ends:
+            groups.append(i)
+        elif char == "}" and groups and ends[groups[-1]] == i:
+            groups.pop()
+        elif char == "]":
+            closers.append((i, groups[-1] if groups else -1))
+        i += 1
+    # From each ] on, the earliest place an innermost group around one opens: a later ] closes a bracket at b where
+    # that place is before b, as no group opened after b holds it.
+    earliest = [len(line)] * (len(closers) + 1)
+    for k in range(len(closers) - 1, -1, -1):
+        earliest[k] = min(earliest[k + 1], closers[k][1])
+    k = 0
+    for opener in OPENER_RE.finditer(line):
+        bracket = opener.end() - 1
+        while k < len(closers) and closers[k][0] < bracket:
+            k += 1
+        if bracket not in escaped and earliest[k] >= bracket:
+            return opener.start()
+    return -1
+
+
+def close_half(line: str) -> int:
+    """Where the second half of a label or option broken over two lines ends on line, a source line without its comment
+    just below the first (open_half): the first ] from the line's start outside groups in braces ({X] Calibration}]) and
+    math closed on the line (MATH_RE: Calibration $x$]), or -1 where a bracket, displayed math or math left open comes
+    before any."""
+    ends = brace_ends(line)
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if char == "]":
+            return i
+        if char == "[" or line.startswith("\\[", i):
+            return -1
+        if char == "$" or line.startswith("\\(", i):
+            math = MATH_RE.match(line, i)
+            if math is None:
+                return -1
+            i = math.end()
+        elif char == "\\":
+            i += 2
+        elif char == "{" and i in ends:
+            i = ends[i] + 1
+        else:
+            i += 1
+    return -1
+
+
+def only_comment(line: str) -> bool:
+    """Whether line is a comment and nothing more, which TeX reads past as if the lines around it were one."""
+    return "%" in line and not strip_comment(line).strip()
+
+
+def line_above(lines: Sequence[str], number: int) -> str:
+    """The nearest line above line number (1-based) that is more than a comment (only_comment); "" for none."""
+    for i in range(number - 2, -1, -1):
+        if not only_comment(lines[i]):
+            return lines[i]
+    return ""
+
+
+def broken_halves(text: str, above: str = "") -> str:
+    """text, a source text whose first line comes below above ("" for none), without its comments and without both halves
+    of a label or option broken over two lines, which may print nothing, each half replaced by a space: a line's first
+    half (open_half: \\bibitem[International Standards) and the next line's second (close_half: (2021)]{iso}), across
+    lines that are only a comment. Below no first half, a bracket that starts a line is printed text (lie in (0,1].)."""
+    kept: list[str] = []
+    opened = open_half(strip_comment(above)) >= 0
+    for source in text.split("\n"):
+        line = strip_comment(source)
+        if only_comment(source):
+            kept.append(line)
+            continue
+        end = close_half(line) if opened else -1
+        if end >= 0:
+            line = " " + line[end + 1 :]
+        start = open_half(line)
+        opened = start >= 0
+        kept.append(line[:start] + " " if opened else line)
+    return "\n".join(kept)
+
+
 def sure_words(text: str, above: str = "") -> dict[str, int]:
     """The words a source text prints for sure, with how often: its own_words outside its options, without what may print
-    nothing (UNSURE_RE) and without the second half of a label or option that the line before leaves open
-    (CLOSE_HALF_RE) - a line of text, or above, the line above text's first ("" for none). Only these account for a
-    word another line holds."""
-    kept: list[str] = []
-    before = above
-    for line in text.split("\n"):
-        kept.append(CLOSE_HALF_RE.sub(" ", line, count=1) if OPEN_HALF_RE.search(strip_comment(before)) else line)
-        before = line
-    return own_words(UNSURE_RE.sub(lambda m: (m.group(1) or "") + " ", strip_options("\n".join(kept))))
+    nothing (UNSURE_RE) and without either half of a label or option broken over two lines (broken_halves) - text's own
+    lines, or the first's and the line above it (above, "" for none). Only these account for a word another line
+    holds."""
+    return own_words(UNSURE_RE.sub(lambda m: (m.group(1) or "") + " ", strip_options(broken_halves(text, above))))
 
 
 def drop_closing_lines(
@@ -693,10 +806,9 @@ def drop_closing_lines(
     printed n times is accounted for by n other lines printing it for sure (sure_words): a line may hold a word twice
     and print one of them, and an option (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may
     print nothing; a bracket in prose or after a command that takes none, an \\item's label or a citation's note prints.
-    What may or may not print (UNSURE_RE: a bibliography label, a bracket starting a line, the first half of one broken
-    over two lines; CLOSE_HALF_RE: its second half) counts for the line holding it and accounts for no other line's
-    word, so reading it either way keeps a line rather than losing
-    the drag's. So a line of common words the drag printed stays though its weights left them out, the next item goes
+    What may or may not print (UNSURE_RE: a bibliography label, a bracket starting a line; broken_halves: either half
+    of one broken over two lines) counts for the line holding it and accounts for no other line's word, so reading it
+    either way keeps a line rather than losing the drag's. So a line of common words the drag printed stays though its weights left them out, the next item goes
     though it shares a common word with the drag's item, and a file too small to weigh any word still loses the next
     item it never printed. One line always stays, so a lone \\end line naming a table's cells or a title is weighed as
     it came, and a range none of whose lines is the drag's is left whole for the text path to judge.
@@ -723,7 +835,7 @@ def drop_closing_lines(
     # The words of what SyncTeX names each line for, outside options (which may print nothing): the drag begins there.
     firm = [own_words(strip_options(text)) for text in sources]
     # The words a line prints for sure (sure_words): they account for the drag's words on other lines.
-    sure = [sure_words(lines[i - 1], lines[i - 2] if i > 1 else "") for i in range(lo, hi + 1)]
+    sure = [sure_words(lines[i - 1], line_above(lines, i)) for i in range(lo, hi + 1)]
     starts = [source_start(lines, i) for i in range(lo, hi + 1)]
 
     def held(rest: range) -> dict[str, int]:
@@ -732,7 +844,7 @@ def drop_closing_lines(
         if not rest:
             return {}
         first = min(starts[j - lo] for j in rest)
-        return sure_words("\n".join(lines[first - 1 : rest.stop - 1]), lines[first - 2] if first > 1 else "")
+        return sure_words("\n".join(lines[first - 1 : rest.stop - 1]), line_above(lines, first))
 
     holds = [any(t in text for t, _ in tw) for text in texts]
     foreign = [any(w not in printed for w in c) for c in counts]
