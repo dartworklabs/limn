@@ -894,15 +894,16 @@ def test_a_label_or_an_option_wrapped_over_two_lines_accounts_for_no_word():
     tw = [("Auditing", 0.5), ("Methods", 0.5)]
     printed = {"Auditing": 1, "practices": 1, "Methods": 1, "energy": 1, "audits": 1, "Standards": 1}
     assert trace(lines, (2, 8), tw, printed) == (2, 8, "para", 2, 8)
-    for text, word in (
-        ("\\caption[Logarithmic", "Logarithmic"),
-        ("  [International Standards Organization", "Standards"),
-        ("  scale]{Distribution of normalized measurements.}", "scale"),
-        ("\\bibitem[International Standards Organization", "Standards"),
+    for text, above, word in (
+        ("\\caption[Logarithmic", "", "Logarithmic"),
+        ("  [International Standards Organization", "\\bibitem", "Standards"),
+        ("  scale]{Distribution of normalized measurements.}", "\\caption[Logarithmic", "scale"),
+        ("\\bibitem[International Standards Organization", "", "Standards"),
     ):
-        assert word not in mapping.sure_words(text), text
+        assert word not in mapping.sure_words(text, above), text
         assert word in mapping.own_words(mapping.strip_options(text)), text
-    assert mapping.sure_words("  scale]{Distribution of normalized measurements.}").get("Distribution") == 1
+    sure = mapping.sure_words("  scale]{Distribution of normalized measurements.}", "\\caption[Logarithmic")
+    assert sure.get("Distribution") == 1
 
 
 def test_the_line_above_a_kept_blank_line_keeps_the_default_on_the_drag():
@@ -1001,21 +1002,41 @@ def test_a_half_open_interval_closes_no_bracket_opened_above():
     assert trace(lines, (2, 4), tw, printed) == (3, 4, "para", 3, 4)
 
 
-def test_math_closed_before_a_bracket_leaves_it_the_close_of_a_broken_option():
+def test_a_bracket_at_a_lines_start_closes_one_only_where_the_line_above_left_one_open():
     """A short title broken over two lines (\\section[Short / Calibration $x$]{Overview}) may print nothing, math closed
     before the bracket ending it or not, so its 'Calibration' accounts for no word below and the paragraph the drag
-    printed it from stays (review round 12)."""
+    printed it from stays (review round 12). Below a line that leaves no bracket open, a bracket at a line's start is
+    printed text, after math (\\(x\\) lie in (0,1].) or in it ($x\\in(0,\\$1]$), so that line's words account for the
+    drag's and neither the paragraph above the blank line nor the heading below comes in (review round 13)."""
     for close in ("Calibration $x$]{Overview}", "Calibration \\(x\\)]{Overview}"):
-        assert "Calibration" not in mapping.sure_words(close), close
+        assert "Calibration" not in mapping.sure_words(close, "\\section[Short"), close
+        assert "Calibration" in mapping.sure_words(close), close
         lines = ("\\section[Short", close, "", "\\noindent Calibration remains stable.")
         raw_lo, raw_hi, _level, lo, hi = trace(lines, (2, 4), [], {"Overview": 1, "Calibration": 1})
         assert (raw_lo, raw_hi) == (2, 4) and lo <= 2 and hi >= 4, close
+    assert "cost" not in mapping.sure_words("cost $\\$5$]{Overview}", "\\caption[Total")
+    assert "cases" not in mapping.sure_words("$(0,1]$ cases]{Overview}", "\\caption[Interval")
+    # In a text of several lines, each line is read below the one before it.
+    assert "cases" not in mapping.sure_words("\\caption[Interval\n$(0,1]$ cases]{Overview}")
+    # The lines a blank line's paragraph is counted against are read below the line above them: the entry's label may
+    # not print 'Organization', so the blank line after it stays for it.
+    lines = (
+        "\\bibitem[International Standards",
+        "  Organization]{iso} Methods for audits.",
+        "",
+        "\\bibitem[Doe]{doe} Other entries.",
+    )
+    assert trace(lines, (2, 3), [("Methods", 1.0)], {"Organization": 1, "Methods": 1}) == (2, 3, "para", 1, 3)
+    lines = ("Results from yesterday.", "", "Results \\(x\\) lie in (0,1].")
+    assert trace(lines, (2, 3), [], {"Results": 1}) == (3, 3, "para", 3, 3)
+    lines = ("Results $x\\in(0,\\$1]$.", "\\section{Results summary}")
+    assert trace(lines, (1, 2), [], {"Results": 1}) == (1, 1, "para", 1, 1)
 
 
 def test_a_citation_key_behind_a_note_nested_deeper_than_an_option_is_read_prints_nothing():
-    """A note nested deeper than BRACES reads (\\cite[see {\\emph{\\textbf{\\textit{note}}}}]{Calibration}) is read once
-    its text commands are unwrapped, so its key accounts for no word of the paragraph below (review round 12); a citation
-    read before that is not read again, so a group printed after it ({\\bfseries Bold}) stays text."""
+    """A note with groups nested four deep (\\cite[see {\\emph{\\textbf{\\textit{note}}}}]{Calibration}) is read whole, so
+    its key accounts for no word of the paragraph below (review round 12). Keys are read once, before text commands are
+    unwrapped, so a reference \\let takes as its operand leaves the group after it text (review round 13)."""
     lines = (
         "\\noindent Results \\cite[see {\\emph{\\textbf{\\textit{note}}}}]{Calibration}\\\\",
         "Overview.",
@@ -1023,7 +1044,8 @@ def test_a_citation_key_behind_a_note_nested_deeper_than_an_option_is_read_print
         "\\noindent Calibration remains stable.",
     )
     assert trace(lines, (1, 4), [], {"Results": 1, "Overview": 1, "Calibration": 1}) == (1, 4, "para", 1, 4)
-    assert "Bold" in mapping.own_words("Results \\cite[p.~3]{doe} {\\bfseries Bold}")
+    lines = ("\\let\\saved\\ref\\label{a}{Results}.", "\\section{Results summary}")
+    assert trace(lines, (1, 2), [], {"Results": 1}) == (1, 1, "para", 1, 1)
 
 
 def test_a_heading_title_with_nested_groups_ended_no_paragraph():

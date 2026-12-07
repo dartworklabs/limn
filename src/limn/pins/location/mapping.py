@@ -441,9 +441,21 @@ WITHOUT_TEXT_RE = re.compile(r"\s*(\\end\{[^{}]*\}\W*)?")  # blank, or the end o
 KEY_ARG_RE = re.compile(r"\{[^{}\s]*(?::|/|\.[A-Za-z0-9])[^{}\s]*\}")
 # An escaped character (\{, \%, \\), which opens and closes no group.
 ESCAPE = r"\\[\s\S]"
-# An argument's contents in braces and an option's in brackets, with groups nested in them up to three levels deep
-# ({Calibration with \mbox{\texttt{config.yaml}}}, [{\emph{Logarithmic scale}}], [title={A [b] c}], [{using \{}]).
-BRACES = r"\{(?:[^{}\\]|" + ESCAPE + r"|\{(?:[^{}\\]|" + ESCAPE + r"|\{(?:[^{}\\]|" + ESCAPE + r")*\})*\})*\}"
+
+
+def nested_braces(depth: int) -> str:
+    """A pattern for a group in braces with groups nested in it up to depth levels deep, escaped braces (ESCAPE) opening
+    and closing none. depth is at least 1."""
+    group = r"\{(?:[^{}\\]|" + ESCAPE + r")*\}"
+    for _ in range(depth - 1):
+        group = r"\{(?:[^{}\\]|" + ESCAPE + "|" + group + r")*\}"
+    return group
+
+
+# An argument's contents in braces and an option's in brackets, with groups nested in them up to six levels deep
+# ({Calibration with \mbox{\texttt{config.yaml}}}, [{\emph{Logarithmic scale}}], [title={A [b] c}], [{using \{}],
+# [see {\emph{\textbf{\textit{note}}}}]).
+BRACES = nested_braces(6)
 BRACKETS = r"\[(?:[^\[\]{}\\]|" + ESCAPE + "|" + BRACES + r")*\]"
 # A multiple citation's note in parentheses, with groups in it that may hold parentheses (\parencites(see {(online)})()).
 PARENS = r"\((?:[^(){}\\]|" + ESCAPE + "|" + BRACES + r")*\)"
@@ -486,22 +498,18 @@ OPTION_RE = re.compile(
 # What may print nothing, so it accounts for no word of another line, though the line holding it may print it
 # (sure_words): a bibliography label, which LaTeX's standard style prints and natbib's author-year style does not
 # (\bibitem[IPCC(2021)]), a bracket starting a line, which may be the option of a command on the line above
-# (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}), and either half of a label or option broken over two
-# lines, read a line at a time: a bracket a command or the line's start opens and the line leaves open (\bibitem[Standards,
-# \bibitem / [Standards), and the line's start up to a bracket it closes but did not open, past math closed before it
-# (  (2021)]{iso}, Calibration $x$]{Overview}) but not inside math, where a bracket may close an interval
-# (\(x\in(0,1]\)).
-UNSURE_RE = re.compile(
-    "|".join(
-        (
-            r"(\\bibitem\*?)" + GAP + BRACKETS,
-            r"^[ \t]*" + BRACKETS,
-            r"(?:\\(?:begin\{[^{}]*\}|[A-Za-z@]+\*?|\\\*?)[ \t]*|^[ \t]*)\[[^\]\n]*$",
-            r"^(?:[^\[\]\\\n$]|\\[^(\[\n]|\$[^$\n]*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\))*\]",
-        )
-    ),
-    re.MULTILINE,
-)
+# (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}), and the first half of a label or option broken
+# over two lines: a bracket a command or the line's start opens and the line leaves open (OPEN_HALF: \bibitem[Standards,
+# \bibitem / [Standards). Its second half is read with the line above it (CLOSE_HALF_RE).
+OPEN_HALF = r"(?:\\(?:begin\{[^{}]*\}|[A-Za-z@]+\*?|\\\*?)[ \t]*|^[ \t]*)\[[^\]\n]*$"
+UNSURE_RE = re.compile("|".join((r"(\\bibitem\*?)" + GAP + BRACKETS, r"^[ \t]*" + BRACKETS, OPEN_HALF)), re.MULTILINE)
+OPEN_HALF_RE = re.compile(OPEN_HALF)
+# The second half of a label or option broken over two lines, which may print nothing as well: a line's start up to the
+# bracket closing the one the line above left open (OPEN_HALF_RE: \bibitem[International Standards / (2021)]{iso}), past
+# math closed before it (Calibration $x$]{Overview}; an escaped \$ in math closes none) but not inside math, where a
+# bracket may close an interval. It is read only below such a line (sure_words): elsewhere a bracket at a line's start is
+# printed text (lie in (0,1].).
+CLOSE_HALF_RE = re.compile(r"^(?:[^\[\]\\\n$]|\\[^(\[\n]|\$(?:[^$\\\n]|\\[^\n])*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\))*\]")
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
 # A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
@@ -557,14 +565,11 @@ def unnamed(text: str) -> str:
 
 
 def unkeyed(m: re.Match[str]) -> str:
-    """A key command (KEY_COMMAND_RE) without its name, and with each key or file it names replaced by a space; its
-    options and notes in parentheses stay, as a citation's note prints, groups in it included, but for the keys a
-    reference in them names (Section~\\ref{a}). Without its name the command is not read again (own_words)."""
-    command = m.group(0)
-    name = COMMAND_RE.match(command)
-    assert name is not None  # KEY_COMMAND_RE matches a command's name first
-    return " " + ARGUMENT_RE.sub(
-        lambda a: KEY_COMMAND_RE.sub(unkeyed, a.group(0)) if a.group(0)[0] in "[(" else " ", command[name.end() :]
+    """A key command (KEY_COMMAND_RE) with each key or file it names replaced by a space; its name, options and notes in
+    parentheses stay, as a citation's note prints, groups in it included, but for the keys a reference in them names
+    (Section~\\ref{a})."""
+    return ARGUMENT_RE.sub(
+        lambda a: KEY_COMMAND_RE.sub(unkeyed, a.group(0)) if a.group(0)[0] in "[(" else " ", m.group(0)
     )
 
 
@@ -604,14 +609,13 @@ def own_words(text: str) -> dict[str, int]:
     """Every word a source text may print with how often (printable), the arguments its text commands print as written
     (PRINTED_ARG_RE) read as text though they look like a key or path, the innermost first, so one nested in another
     (\\textbf{\\emph{Open}}) still meets what it prints beside. A citation's keys go first (keyless), as a text command
-    in its note may guard a bracket ([see \\emph{the [CLS] token}]) that unwrapping it would leave bare; a citation whose
-    note is nested deeper than BRACES reads ([see {\\emph{\\textbf{\\textit{note}}}}]) gives its keys once unwrapped.
-    keyless drops the name of a citation it read, so that one is not read again."""
+    in its note may guard a bracket ([see \\emph{the [CLS] token}]) that unwrapping it would leave bare; a note is read
+    with groups nested up to six levels deep in it (BRACES)."""
     text = keyless(text)
     unwrapped = PRINTED_ARG_RE.sub(unwrap, text)
     while unwrapped != text:
         text, unwrapped = unwrapped, PRINTED_ARG_RE.sub(unwrap, unwrapped)
-    return word_counts(unnamed(JOINS_RE.sub(joined, KEY_COMMAND_RE.sub(unkeyed, unwrapped))))
+    return word_counts(unnamed(JOINS_RE.sub(joined, unwrapped)))
 
 
 def unwrap(m: re.Match[str]) -> str:
@@ -646,10 +650,17 @@ def strip_options(text: str) -> str:
     return OPTION_RE.sub(lambda m: (m.group(1) or m.group(2) or "") + " ", text)
 
 
-def sure_words(text: str) -> dict[str, int]:
-    """The words a source text prints for sure, with how often: its own_words outside its options and without what may
-    print nothing (UNSURE_RE). Only these account for a word another line holds."""
-    return own_words(UNSURE_RE.sub(lambda m: (m.group(1) or "") + " ", strip_options(text)))
+def sure_words(text: str, above: str = "") -> dict[str, int]:
+    """The words a source text prints for sure, with how often: its own_words outside its options, without what may print
+    nothing (UNSURE_RE) and without the second half of a label or option that the line before leaves open
+    (CLOSE_HALF_RE) - a line of text, or above, the line above text's first ("" for none). Only these account for a
+    word another line holds."""
+    kept: list[str] = []
+    before = above
+    for line in text.split("\n"):
+        kept.append(CLOSE_HALF_RE.sub(" ", line, count=1) if OPEN_HALF_RE.search(strip_comment(before)) else line)
+        before = line
+    return own_words(UNSURE_RE.sub(lambda m: (m.group(1) or "") + " ", strip_options("\n".join(kept))))
 
 
 def drop_closing_lines(
@@ -678,12 +689,13 @@ def drop_closing_lines(
     SyncTeX named it for the paragraph's last word (a drag on "more." came back from the blank line after it to an [h!]
     figure's picture). A blank first line so kept hands the range to the line above it, which the paragraph rung would
     not widen to from a blank edge (para_bounds); it only adds that line, as trace_range defaults to the paragraph rung
-    where the line's environment would leave out the rest. The range takes in no other line outside SyncTeX's. A word printed n times is accounted for by n
-    other lines printing it for sure (sure_words): a line may hold a word twice and print one of them, and an option
-    (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may print nothing; a bracket in prose or
-    after a command that takes none, an \\item's label or a citation's note prints. What may or may not print
-    (UNSURE_RE: a bibliography label, a bracket starting a line, either half of one broken over two lines) counts for
-    the line holding it and accounts for no other line's word, so reading it either way keeps a line rather than losing
+    where the line's environment would leave out the rest. The range takes in no other line outside SyncTeX's. A word
+    printed n times is accounted for by n other lines printing it for sure (sure_words): a line may hold a word twice
+    and print one of them, and an option (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may
+    print nothing; a bracket in prose or after a command that takes none, an \\item's label or a citation's note prints.
+    What may or may not print (UNSURE_RE: a bibliography label, a bracket starting a line, the first half of one broken
+    over two lines; CLOSE_HALF_RE: its second half) counts for the line holding it and accounts for no other line's
+    word, so reading it either way keeps a line rather than losing
     the drag's. So a line of common words the drag printed stays though its weights left them out, the next item goes
     though it shares a common word with the drag's item, and a file too small to weigh any word still loses the next
     item it never printed. One line always stays, so a lone \\end line naming a table's cells or a title is weighed as
@@ -711,7 +723,7 @@ def drop_closing_lines(
     # The words of what SyncTeX names each line for, outside options (which may print nothing): the drag begins there.
     firm = [own_words(strip_options(text)) for text in sources]
     # The words a line prints for sure (sure_words): they account for the drag's words on other lines.
-    sure = [sure_words(line) for line in lines[lo - 1 : hi]]
+    sure = [sure_words(lines[i - 1], lines[i - 2] if i > 1 else "") for i in range(lo, hi + 1)]
     starts = [source_start(lines, i) for i in range(lo, hi + 1)]
 
     def held(rest: range) -> dict[str, int]:
@@ -720,7 +732,7 @@ def drop_closing_lines(
         if not rest:
             return {}
         first = min(starts[j - lo] for j in rest)
-        return sure_words("\n".join(lines[first - 1 : rest.stop - 1]))
+        return sure_words("\n".join(lines[first - 1 : rest.stop - 1]), lines[first - 2] if first > 1 else "")
 
     holds = [any(t in text for t, _ in tw) for text in texts]
     foreign = [any(w not in printed for w in c) for c in counts]
