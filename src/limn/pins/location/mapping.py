@@ -437,15 +437,21 @@ WITHOUT_TEXT_RE = re.compile(r"\s*(\\end\{[^{}]*\}\W*)?")  # blank, or the end o
 # argument - a colon, a slash or a file extension in one unspaced word ({fig:concept}, {figures/a}, {a.pdf}, {.4\linewidth};
 # not {Overview.}) - and a command's name (COMMAND_RE). drop_closing_lines reads a line without them.
 KEY_ARG_RE = re.compile(r"\{[^{}\s]*(?::|/|\.[A-Za-z0-9])[^{}\s]*\}")
-# An option in brackets ([t], [title=...]); an escaped \[ opens displayed math and is no option.
-OPTION_RE = re.compile(r"(?<!\\)\[[^\[\]]*\]")
+# The options in brackets right after an environment's \begin{name}, a command's name or a line break: \begin{figure}[h!],
+# \includegraphics[scale=.7], \\[2pt]. They set how it typesets and print nothing of their own (strip_options). A bracket
+# elsewhere is printed text ("errors [interquartile range]"), and an escaped \[ opens displayed math.
+OPTION_RE = re.compile(r"(\\begin\{[^{}]*\}|\\[A-Za-z@]+\*?|\\\\\*?)(?:\s*\[[^\[\]]*\])+")
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
 # A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
 PICTURE_RE = re.compile(r"\\includegraphics(?![A-Za-z@])")
-# A command that prints its argument as written, so a key or path in it is printed text: \url{https://...},
-# \path{results/a.csv}, \texttt{src/main.py}. Other keys (\label{fig:pipeline}, \ref, \cite) print nothing.
-PRINTED_ARG_RE = re.compile(r"\\(?:url|nolinkurl|path|texttt)\*?\s*\{([^{}]*)\}")
+# A command that prints its argument as text, so what looks like a key or path in it is printed: \url{https://...},
+# \path{results/a.csv}, \texttt{src/main.py}, a run-in label \textbf{Baseline:}. Other keys (\label{fig:pipeline},
+# \ref, \cite) print nothing.
+PRINTED_ARG_RE = re.compile(
+    r"\\(?:url|nolinkurl|path|text|textbf|textit|textsl|textsc|textrm|textsf|texttt|textmd|textup|textnormal|emph"
+    r"|underline|mbox|fbox)\*?\s*\{([^{}]*)\}"
+)
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
 
@@ -483,24 +489,36 @@ def brace_depth(line: str) -> tuple[int, int]:
     return depth, -low
 
 
-def source_of(lines: Sequence[str], i: int) -> str:
-    """Line i (1-based) with the lines above it back to where the groups it closes opened, joined by newlines.
+def source_start(lines: Sequence[str], i: int) -> int:
+    """The first line (1-based) of what SyncTeX names line i for: the line where the groups line i closes opened.
 
     TeX reads a command's argument whole before printing it, so SyncTeX names the line closing the argument for words
     printed from any of its lines: a drag on a two-line caption's first line came back as its second (observed with
-    LuaLaTeX). A line closing no group opened above it is itself; one closing more than the file opened takes the lines
-    from the first."""
+    LuaLaTeX). A line closing no group opened above it starts there itself; one closing more than the file opened
+    starts at the first line."""
     need = brace_depth(lines[i - 1])[1]
     first, opened = i, 0
     while opened < need and first > 1:
         first -= 1
         opened += brace_depth(lines[first - 1])[0]
-    return "\n".join(lines[first - 1 : i])
+    return first
+
+
+def source_of(lines: Sequence[str], i: int) -> str:
+    """Line i (1-based) with the lines above it back to its source_start, joined by newlines."""
+    return "\n".join(lines[source_start(lines, i) - 1 : i])
 
 
 def own_words(text: str) -> dict[str, int]:
-    """Every word a source text may print (printable), with the keys and paths its commands print (PRINTED_ARG_RE)."""
-    return word_counts(printable(text) + " " + " ".join(PRINTED_ARG_RE.findall(strip_comment(text))))
+    """Every word a source text may print with how often (printable), the arguments its text commands print as written
+    (PRINTED_ARG_RE) read as text though they look like a key or path."""
+    return word_counts(printable(PRINTED_ARG_RE.sub(lambda m: m.group(1), text)))
+
+
+def strip_options(text: str) -> str:
+    """A source text without its options (OPTION_RE), each replaced by a space; the command, environment or line break
+    they follow stays."""
+    return OPTION_RE.sub(lambda m: m.group(1) + " ", text)
 
 
 def drop_closing_lines(
@@ -516,29 +534,33 @@ def drop_closing_lines(
 
     printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
     (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
-    (printable, BARE_RE: blank, a comment, a bare \\begin, \\end or \\item) goes unless it holds a word the drag printed;
-    math prints symbols and is never such a line. A line goes otherwise only on three counts together: it holds a word
-    the drag did not print, every word the drag printed that it holds is accounted for by the rest of the range, and
-    another line of the range is the drag's - it holds a weighed word, or every word it has was printed. The lines that
-    ended the drag's paragraph follow it, so the range's first line goes on these counts only when it holds no word the
-    drag printed: one that does is where the drag begins, though a line below repeats the word (a caption the paragraph
-    under the figure quotes). A blank or \\end line (WITHOUT_TEXT_RE) stays when the line above it holds a word the drag
-    printed that no line of the range holds: it ended that line's paragraph, and SyncTeX named it for the paragraph's
-    last word (a drag on "more." came back from the blank line after it to an [h!] figure's picture). A blank first
-    line so kept hands the range to the line above it, which the paragraph rung would not widen to from a blank edge
-    (para_bounds), unless that line draws a picture; the range takes in no other line outside SyncTeX's. A word printed
-    n times is accounted for by n other lines holding it outside their options: a line may hold a word twice and print
-    one of them, and an option ([colback=white]) may print nothing. So a line of common words the drag printed stays
-    though its weights left them out, the next item goes though it shares a common word with the drag's item, and a
-    file too small to weigh any word still loses the next item it never printed. One line always stays, so a lone \\end
-    line naming a table's cells or a title is weighed as it came, and a range none of whose lines is the drag's is left
-    whole for the text path to judge. A range outside the file is returned as it is (compute_levels clamps).
+    (printable, BARE_RE: blank, a comment, a bare \\begin, \\end or \\item) goes unless it holds a word the drag
+    printed; math prints symbols and is never such a line. A line goes otherwise only on three counts together: it holds
+    a word the drag did not print, every word the drag printed that it holds is accounted for by the rest of the range,
+    and another line of the range is the drag's - it holds a weighed word, or every word it has was printed. The lines
+    that ended the drag's paragraph follow it, so the range's first line goes on these counts only when it holds no word
+    the drag printed: one that does is where the drag begins, though a line below repeats the word (a caption the
+    paragraph under the figure quotes). A blank or \\end line (WITHOUT_TEXT_RE) stays when the line above it holds a
+    word the drag printed more often than the rest of the range can print it - outside options, from the first line of
+    an argument one of its lines closes, every time it holds the word counted: it ended that line's paragraph, and
+    SyncTeX named it for the paragraph's last word (a drag on "more." came back from the blank line after it to an [h!]
+    figure's picture). A blank first line so kept hands the range to the line above it, which the paragraph rung would
+    not widen to from a blank edge (para_bounds), unless that line draws a picture; the range takes in no other line
+    outside SyncTeX's. A word printed n times is accounted for by n other lines holding it outside their options: a line
+    may hold a word twice and print one of them, and an option (OPTION_RE: [colback=white], [scale=.7]) may print
+    nothing; a bracket in prose prints. So a line of common words the drag printed stays though its weights left them
+    out, the next item goes though it shares a common word with the drag's item, and a file too small to weigh any word
+    still loses the next item it never printed. One line always stays, so a lone \\end line naming a table's cells or a
+    title is weighed as it came, and a range none of whose lines is the drag's is left whole for the text path to judge.
+    A range outside the file is returned as it is (compute_levels clamps).
 
-    A command may print a key or path argument as written (PRINTED_ARG_RE: \\url, \\path, \\texttt): its words never
-    make a line foreign, but those the drag printed are the line's own, so a line holding only such an argument stays
-    when the drag printed it. A key in any other command prints nothing, though a \\label is often named after its
-    figure. The words of an argument the line closes, and a picture in it, are the line's own too (source_of): SyncTeX
-    names the line for all of them, so a two-line caption's second line stays when the drag printed only the first."""
+    A command may print an argument that looks like a key or path (PRINTED_ARG_RE: \\url, \\path, \\texttt, a run-in
+    \\textbf{Baseline:}): its words never make a line foreign, but those the drag printed are the line's own, so a line
+    holding only such an argument stays when the drag printed it. A key in any other command prints nothing, though a
+    \\label is often named after its figure; a key is known only by its colon, slash or extension (KEY_ARG_RE), so
+    \\label{pipeline} counts as a word. The words of an argument the line closes, and a picture in it, are the line's
+    own too (source_of): SyncTeX names the line for all of them, so a two-line caption's second line stays when the drag
+    printed only the first."""
     if not 1 <= lo <= hi <= len(lines):
         return lo, hi
     texts = [printable(line) for line in lines[lo - 1 : hi]]
@@ -548,21 +570,31 @@ def drop_closing_lines(
     # Every word a line may print, the keys and paths its commands print included: those the drag printed are the line's.
     loose = [own_words(text) for text in sources]
     # The words of what SyncTeX names each line for, outside options (which may print nothing): the drag begins there.
-    firm = [own_words(OPTION_RE.sub(" ", text)) for text in sources]
-    # The words a line prints for sure: those outside its options, which account for the drag's words on other lines.
-    sure = [word_counts(OPTION_RE.sub(" ", text)) for text in texts]
+    firm = [own_words(strip_options(text)) for text in sources]
+    # The words a line prints for sure, outside its options: they account for the drag's words on other lines.
+    sure = [own_words(strip_options(line)) for line in lines[lo - 1 : hi]]
+    starts = [source_start(lines, i) for i in range(lo, hi + 1)]
+
+    def held(rest: range) -> dict[str, int]:
+        """Every word the lines of rest print for sure with how often: each line once, from the first line of what
+        SyncTeX names any of them for (source_start) to the last, outside options."""
+        if not rest:
+            return {}
+        first = min(starts[j - lo] for j in rest)
+        return own_words(strip_options("\n".join(lines[first - 1 : rest.stop - 1])))
+
     holds = [any(t in text for t, _ in tw) for text in texts]
     foreign = [any(w not in printed for w in c) for c in counts]
     drags = [holds[k] or (bool(counts[k]) and not foreign[k]) for k in range(len(texts))]
 
     def ends_above(i: int, rest: range) -> bool:
         """Whether line i, blank or an \\end line, ended the paragraph above it for a word the drag printed there: the
-        line above holds a printed word that no line of rest holds."""
-        if i < 2 or not WITHOUT_TEXT_RE.fullmatch(strip_comment(lines[i - 1])):
+        line above, not a heading (SECTION_RE, which is no paragraph), holds a word the drag printed more often than
+        the lines of rest print it for sure (held), every time they hold it counted."""
+        if i < 2 or not WITHOUT_TEXT_RE.fullmatch(strip_comment(lines[i - 1])) or SECTION_RE.match(lines[i - 2]):
             return False
-        return any(
-            w in printed and all(w not in loose[j - lo] for j in rest) for w in own_words(source_of(lines, i - 1))
-        )
+        rest_words = held(rest)
+        return any(w in printed and rest_words.get(w, 0) < printed[w] for w in own_words(source_of(lines, i - 1)))
 
     def goes(i: int, rest: range) -> bool:
         """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
@@ -570,7 +602,7 @@ def drop_closing_lines(
         if holds[k] or PICTURE_RE.search(strip_comment(sources[k])) or ends_above(i, rest):
             return False
         mine = [w for w in loose[k] if w in printed]
-        if not mine and BARE_RE.fullmatch(OPTION_RE.sub(" ", texts[k])):
+        if not mine and BARE_RE.fullmatch(printable(strip_options(lines[i - 1]))):
             return True
         if i < rest.start and any(w in printed for w in firm[k]):
             return False

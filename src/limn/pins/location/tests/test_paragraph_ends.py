@@ -569,6 +569,117 @@ def test_an_end_line_that_ended_the_last_item_stays_for_its_last_word():
     assert (t.default_level, t.lo, t.hi) == ("env", 1, 4)
 
 
+def test_an_option_or_a_single_occurrence_does_not_explain_the_paragraphs_last_word():
+    """The paragraph's last word, 'scale', recurs in the figure below only as a graphics option, which prints nothing,
+    or once in its caption when the drag printed it twice: neither explains the word away, so the range still starts
+    at the paragraph's last line and the pin keeps the sentence (review round 6)."""
+    head = (
+        "\\section{Method}",
+        "The measurements are shown on a logarithmic scale.",
+        "",
+        "\\begin{figure}[h!]",
+        "\\centering",
+    )
+    option = (*head, "\\includegraphics[scale=.7]{pic.pdf}", "\\end{figure}")
+    caption = (
+        *head,
+        "\\includegraphics[width=.4\\linewidth]{pic.pdf}",
+        "\\caption{Logarithmic scale.}",
+        "\\end{figure}",
+    )
+    for lines, synctex, printed in ((option, (3, 6), Counter(("scale",))), (caption, (3, 8), Counter(scale=2))):
+        t = mapping.trace_range([], lines, synctex, ENVS, printed)
+        assert t is not None
+        assert (t.via, t.raw_lo) == ("synctex", 2), lines
+        assert (t.default_level, t.lo) == ("para", 2), lines
+
+
+def test_a_line_printing_nothing_but_options_or_a_line_break_goes():
+    """Options chained after a command ([t][2.5cm]) and a line break's spacing (\\\\[2.5pt]) print nothing, so a line of
+    only them goes beside a line the drag printed though that line also holds a word the drag did not print."""
+    prose = "Calibration converged slowly."
+    printed = Counter(("Calibration", "converged"))
+    begin = ("\\begin{minipage}[t][2.5cm]{0.4\\linewidth}", prose)
+    assert mapping.drop_closing_lines([], printed, begin, 1, 2) == (2, 2)
+    spacing = (prose + "\\\\", "\\\\[2.5pt]")
+    assert mapping.drop_closing_lines([], printed, spacing, 1, 2) == (1, 1)
+
+
+def test_a_word_the_drag_printed_twice_on_one_line_does_not_keep_the_line_above_it():
+    """The rest of the range can print a word as often as it holds it: a drag on a line holding 'with' twice printed it
+    twice there, so the blank line above did not end the paragraph above (which also holds 'with') for the drag and goes,
+    and the range stays off that paragraph (a fuzzed case that counting lines got wrong)."""
+    lines = ("Calibration converged with the sensor.", "", "Results with results with the encoder.")
+    printed = Counter(("Results", "with", "results", "with", "encoder"))
+    assert mapping.drop_closing_lines([], printed, lines, 2, 3) == (3, 3)
+
+
+def test_the_rest_of_the_range_prints_the_argument_its_first_line_closes():
+    """The rest of the range prints a two-line caption whole when it holds the caption's closing line, so 'training',
+    printed twice, is the caption's and the prose's: \\end{document} under the prose did not end that paragraph for the
+    drag and goes (a grid drag over a figure that kept it when only the closing line's own words counted)."""
+    lines = (
+        "\\begin{figure}[h!]",
+        "  \\caption{Stages of the training",
+        "    pipeline in detail.}",
+        "\\end{figure}",
+        "Final prose about the training pipeline.",
+        "\\end{document}",
+    )
+    printed = Counter(["Stages", "training", "pipeline", "detail", "Final", "prose", "about", "training", "pipeline"])
+    assert mapping.drop_closing_lines([], printed, lines, 3, 6) == (3, 5)
+
+
+def test_a_caption_with_a_run_in_label_or_brackets_keeps_its_line():
+    """A caption's printed words in \\textbf{Baseline:} or in literal brackets are neither a key nor an option: the
+    caption opening the range holds the drag's word, so it stays though the paragraph below may repeat the word, and
+    the default is the figure as on main (review round 6)."""
+    for caption, prose, printed in (
+        (
+            "\\caption{\\textbf{Baseline:} Results across five independent runs.}",
+            "Calibration converged.",
+            ("Baseline", "Calibration", "converged"),
+        ),
+        (
+            "\\caption{Distribution of errors [interquartile range].}",
+            "A wider spread increases the range.",
+            ("range", "wider", "spread", "increases"),
+        ),
+    ):
+        lines = (
+            "\\begin{figure}[h!]",
+            "\\centering",
+            "\\includegraphics{results.pdf}",
+            caption,
+            "\\end{figure}",
+            "",
+            prose,
+            "",
+            "\\section{Discussion}",
+        )
+        t = mapping.trace_range([], lines, (4, 8), ENVS, Counter(printed))
+        assert t is not None
+        assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 4, 7), caption
+        assert (t.default_level, t.lo, t.hi) == ("env", 1, 5), caption
+
+
+def test_a_blank_line_below_a_heading_ended_no_paragraph():
+    """A heading is no paragraph, so the blank line after it ended none: a drag over a picture whose word the heading
+    says came back from that blank line to the picture line, and the blank line goes (review round 6)."""
+    lines = (
+        "\\section{Calibration}",  # 1
+        "",  # 2
+        "\\begin{figure}[h!]",  # 3
+        "\\centering",  # 4
+        "\\includegraphics[scale=.7]{pic.pdf}",  # 5
+        "\\end{figure}",  # 6
+    )
+    t = mapping.trace_range([], lines, (2, 5), ENVS, Counter(("Calibration",)))
+    assert t is not None
+    assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 5, 5)
+    assert (t.default_level, t.lo, t.hi) == ("env", 3, 6)
+
+
 def test_a_blank_line_below_a_picture_does_not_hand_the_range_to_it():
     """A blank first line below a picture whose file name the drag printed stays, but the range does not start at the
     picture: a file name is no paragraph's last word (review round 4)."""
