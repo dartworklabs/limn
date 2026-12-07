@@ -487,15 +487,16 @@ OPTION_RE = re.compile(
 # (sure_words): a bibliography label, which LaTeX's standard style prints and natbib's author-year style does not
 # (\bibitem[IPCC(2021)]), a bracket starting a line, which may be the option of a command on the line above
 # (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}), and either half of a label or option broken over two
-# lines, read a line at a time: a bracket a command opens and the line leaves open (\bibitem[International Standards), and
-# the line's start up to a bracket it closes but did not open (  (2021)]{iso}).
+# lines, read a line at a time: a bracket a command or the line's start opens and the line leaves open (\bibitem[Standards,
+# \bibitem / [Standards), and the line's start up to a bracket it closes but did not open, outside math (  (2021)]{iso};
+# not \(x\in(0,1]\)).
 UNSURE_RE = re.compile(
     "|".join(
         (
             r"(\\bibitem\*?)" + GAP + BRACKETS,
             r"^[ \t]*" + BRACKETS,
-            r"\\(?:begin\{[^{}]*\}|[A-Za-z@]+\*?|\\\*?)[ \t]*\[[^\]\n]*$",
-            r"^(?:[^\[\]\\\n]|\\[^\n])*\]",
+            r"(?:\\(?:begin\{[^{}]*\}|[A-Za-z@]+\*?|\\\*?)[ \t]*|^[ \t]*)\[[^\]\n]*$",
+            r"^(?:[^\[\]\\\n$]|\\[^(\[\n])*\]",
         )
     ),
     re.MULTILINE,
@@ -539,15 +540,28 @@ def printed_words(text: str) -> dict[str, int]:
 
 def printable(line: str) -> str:
     """What of a source line may print words: the line without its comment, environment names, the keys and files of
-    reference and file commands (KEY_COMMAND_RE), other key or path arguments and command names."""
-    text = KEY_COMMAND_RE.sub(unkeyed, ENV_TOK_RE.sub(" ", strip_comment(line)))
+    reference and file commands (keyless), other key or path arguments and command names (unnamed)."""
+    return unnamed(keyless(line))
+
+
+def keyless(text: str) -> str:
+    """A source text without its comments, environment names, and the keys and files of reference and file commands
+    (KEY_COMMAND_RE, unkeyed)."""
+    return KEY_COMMAND_RE.sub(unkeyed, ENV_TOK_RE.sub(" ", strip_comment(text)))
+
+
+def unnamed(text: str) -> str:
+    """A source text without its key or path arguments (KEY_ARG_RE) and command names, each replaced by a space."""
     return COMMAND_RE.sub(" ", KEY_ARG_RE.sub(" ", text))
 
 
 def unkeyed(m: re.Match[str]) -> str:
     """A key command (KEY_COMMAND_RE) with each key or file it names replaced by a space; its name, options and notes in
-    parentheses stay, as a citation's note prints, groups in it included."""
-    return ARGUMENT_RE.sub(lambda a: a.group(0) if a.group(0)[0] in "[(" else " ", m.group(0))
+    parentheses stay, as a citation's note prints, groups in it included, but for the keys a reference in them names
+    (Section~\\ref{a})."""
+    return ARGUMENT_RE.sub(
+        lambda a: KEY_COMMAND_RE.sub(unkeyed, a.group(0)) if a.group(0)[0] in "[(" else " ", m.group(0)
+    )
 
 
 def brace_depth(line: str) -> tuple[int, int]:
@@ -585,11 +599,13 @@ def source_of(lines: Sequence[str], i: int) -> str:
 def own_words(text: str) -> dict[str, int]:
     """Every word a source text may print with how often (printable), the arguments its text commands print as written
     (PRINTED_ARG_RE) read as text though they look like a key or path, the innermost first, so one nested in another
-    (\\textbf{\\emph{Open}}) still meets what it prints beside."""
+    (\\textbf{\\emph{Open}}) still meets what it prints beside. A citation's keys go first (keyless), as a text command
+    in its note may guard a bracket ([see \\emph{the [CLS] token}]) that unwrapping it would leave bare."""
+    text = keyless(text)
     unwrapped = PRINTED_ARG_RE.sub(unwrap, text)
     while unwrapped != text:
         text, unwrapped = unwrapped, PRINTED_ARG_RE.sub(unwrap, unwrapped)
-    return word_counts(printable(JOINS_RE.sub(joined, unwrapped)))
+    return word_counts(unnamed(JOINS_RE.sub(joined, unwrapped)))
 
 
 def unwrap(m: re.Match[str]) -> str:
@@ -655,8 +671,8 @@ def drop_closing_lines(
     an argument one of its lines closes, every time it holds the word counted: it ended that line's paragraph, and
     SyncTeX named it for the paragraph's last word (a drag on "more." came back from the blank line after it to an [h!]
     figure's picture). A blank first line so kept hands the range to the line above it, which the paragraph rung would
-    not widen to from a blank edge (para_bounds), and trace_range keeps that line only where the default it gives still
-    holds the rest; the range takes in no other line outside SyncTeX's. A word printed n times is accounted for by n
+    not widen to from a blank edge (para_bounds); it only adds that line, as trace_range defaults to the paragraph rung
+    where the line's environment would leave out the rest. The range takes in no other line outside SyncTeX's. A word printed n times is accounted for by n
     other lines printing it for sure (sure_words): a line may hold a word twice and print one of them, and an option
     (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may print nothing; a bracket in prose or
     after a command that takes none, an \\item's label or a citation's note prints. What may or may not print
@@ -850,6 +866,17 @@ def compute_levels(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequenc
     return {"levels": levels, "default_level": default["level"], "lo": default["lo"], "hi": default["hi"], "kind": kind}
 
 
+def holding_default(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[str]) -> tuple[Level, str]:
+    """The default rung and kind (rung_ladder) for a default that must hold raw_lo..raw_hi: rung_ladder's own where it
+    does, else the paragraph rung, which always does - where rung_ladder's is the environment that closes on raw_lo."""
+    levels, default, kind = rung_ladder(lines, raw_lo, raw_hi, envs)
+    if default["lo"] <= raw_lo <= raw_hi <= default["hi"]:
+        return default, kind
+    para = find_level(levels, "para")
+    assert para is not None  # rung_ladder always adds the paragraph rung
+    return para, "paragraph" if para["level"] == "para" else kind
+
+
 def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[str]) -> tuple[list[Level], Level, str]:
     """The range ladder as values: every rung, the default rung, and the kind.
 
@@ -1002,8 +1029,8 @@ def trace_range(
     paths still compete on SyncTeX's range as it came: a line dropped there may hold the drag's words in a comment or a
     label key (observed: the picture's own words), and scoring the narrower range would hand a figure's pin to a
     paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
-    around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in stays only where the
-    default it gives still holds the rest of the range, so it adds a line and never moves the default off the drag."""
+    around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
+    the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all."""
     cands: list[tuple[Via, int, int, float]] = []
     trimmed = None
     if synctex:
@@ -1022,11 +1049,12 @@ def trace_range(
     via, raw_lo, raw_hi, best = cands[0]
     lad = compute_levels(lines, raw_lo, raw_hi, envs)
     # SyncTeX's range starts above SyncTeX's answer only where it took in the line above a kept blank first line, the
-    # paragraph that line ended (drop_closing_lines); that may only add the line. Where the default it gives leaves out
-    # a line it was taken in for - the line closes a figure whose caption shares the drag's word - the range stays below.
-    if via == "synctex" and synctex and raw_lo < synctex[0] and not lad["lo"] <= raw_lo + 1 <= raw_hi <= lad["hi"]:
-        raw_lo += 1
-        lad = compute_levels(lines, raw_lo, raw_hi, envs)
+    # paragraph that line ended (drop_closing_lines); that may only add the line. Where that line closes an environment,
+    # the environment's rung would be the default without the lines below it, so the paragraph rung, which holds every
+    # line of the range, is the default, as on main.
+    if via == "synctex" and synctex and raw_lo < synctex[0]:
+        default, kind = holding_default(lines, raw_lo, raw_hi, envs)
+        lad["default_level"], lad["lo"], lad["hi"], lad["kind"] = default["level"], default["lo"], default["hi"], kind
     lo, hi = lad["lo"], lad["hi"]
     # The paths compete on their raw lines; each rung then says how much of the drag is in its own lines, as the person can
     # choose any, and the answer gives the default's: SyncTeX names a table's cells by its \\end line, whose words are the rows

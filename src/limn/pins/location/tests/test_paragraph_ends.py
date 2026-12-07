@@ -868,8 +868,9 @@ def test_a_label_or_a_bracket_starting_a_line_may_print_and_accounts_for_no_word
 
 def test_a_label_or_an_option_wrapped_over_two_lines_accounts_for_no_word():
     """A bibliography label or a short caption broken over two lines is read a line at a time as well: neither half
-    accounts for a word another line holds - the open bracket to the line's end, the line's start to a bracket closing
-    one opened above - so the entry the drag ended on stays (review round 10)."""
+    accounts for a word another line holds - the open bracket to the line's end, after its command or at the line's start,
+    and the line's start to a bracket closing one opened above - so the entry the drag ended on stays (review rounds 10,
+    11)."""
     lines = (
         "\\begin{thebibliography}{99}",
         "\\bibitem[International Standards Organization",
@@ -879,8 +880,23 @@ def test_a_label_or_an_option_wrapped_over_two_lines_accounts_for_no_word():
         "\\end{thebibliography}",
     )
     assert trace(lines, (2, 5), [("Methods", 1.0)], {"Methods": 1, "Standards": 1}) == (2, 5, "para", 2, 5)
+    lines = (
+        "\\begin{thebibliography}{99}",
+        "\\bibitem[Brown(2019)]{brown} Auditing practices.",
+        "",
+        "\\bibitem",
+        "  [International Standards Organization",
+        "   (2021)]{iso} Methods for energy audits.",
+        "",
+        "\\bibitem[Doe(2024)]{doe} Standards for evaluating residential buildings.",
+        "\\end{thebibliography}",
+    )
+    tw = [("Auditing", 0.5), ("Methods", 0.5)]
+    printed = {"Auditing": 1, "practices": 1, "Methods": 1, "energy": 1, "audits": 1, "Standards": 1}
+    assert trace(lines, (2, 8), tw, printed) == (2, 8, "para", 2, 8)
     for text, word in (
         ("\\caption[Logarithmic", "Logarithmic"),
+        ("  [International Standards Organization", "Standards"),
         ("  scale]{Distribution of normalized measurements.}", "scale"),
         ("\\bibitem[International Standards Organization", "Standards"),
     ):
@@ -889,11 +905,11 @@ def test_a_label_or_an_option_wrapped_over_two_lines_accounts_for_no_word():
     assert mapping.sure_words("  scale]{Distribution of normalized measurements.}").get("Distribution") == 1
 
 
-def test_the_line_above_a_kept_blank_line_never_takes_the_default_from_the_drag():
-    """A bracket starting a line may be an option carried over from above, so [Baseline] accounts for no word and the
-    caption above the blank line looks like where the drag's 'Baseline' ended its paragraph. Taking that line in moved
-    the default into the figure and away from the dragged line (review round 10): the line above is taken in only when
-    the default it gives still holds every line it was taken in for, as the paragraph above a bibliography's does."""
+def test_the_line_above_a_kept_blank_line_keeps_the_default_on_the_drag():
+    """The line above a kept blank first line is taken in for the paragraph it ended, and it may only add a line: where
+    it closes a figure, the figure is no default, as it leaves out the paragraph below, and the paragraph rung holding
+    both is, as on main (review rounds 10, 11). [Baseline] may be an option carried over from above, so the caption looks
+    like where the drag's 'Baseline' ended; 'repeatability' is the caption's alone and the drag took it."""
     lines = (
         *FIGURE_HEAD,
         "\\caption{Baseline results.}\\end{figure}",
@@ -902,7 +918,21 @@ def test_the_line_above_a_kept_blank_line_never_takes_the_default_from_the_drag(
         "",
         "\\section{Discussion}",
     )
-    assert trace(lines, (5, 7), [("denotes", 1.0)], {"Baseline": 1, "denotes": 1}) == (5, 7, "para", 5, 7)
+    assert trace(lines, (5, 7), [("denotes", 1.0)], {"Baseline": 1, "denotes": 1}) == (4, 7, "para", 1, 7)
+    lines = (
+        "\\begin{figure}[H]",
+        "\\centering",
+        "\\includegraphics{response.pdf}",
+        "\\caption{Measured repeatability.}\\end{figure}",
+        "",
+        "Calibration follows the manufacturer's protocol.",
+        "",
+        "\\section{Discussion}",
+    )
+    printed = {"repeatability": 1, "Calibration": 1, "follows": 1, "manufacturer": 1, "protocol": 1}
+    assert trace(lines, (5, 7), [("Calibration", 1.0)], printed) == (4, 6, "para", 1, 6)
+    found = mapping.trace_range([("Calibration", 1.0)], lines, (5, 7), ENVS, Counter(printed))
+    assert found is not None and found.kind == "paragraph"
 
 
 def test_every_key_of_a_multiple_citation_and_a_subfigure_reference_prints_nothing():
@@ -931,6 +961,40 @@ def test_a_multiple_citations_note_prints_the_groups_in_it():
         "\\section{Discussion}",
     )
     assert trace(lines, (1, 4), [("agrees", 1.0)], {"OpenFOAM": 2, "agrees": 1}) == (1, 3, "para", 1, 3)
+
+
+def test_a_key_in_a_citations_note_prints_nothing_and_the_notes_brackets_hold():
+    """A reference in a multiple citation's note names a key as well (\\ref{repeatability}), and a note keeps the brackets
+    its text commands guard ([see \\emph{the \\texttt{[CLS]} token}]), so neither lets a key print: the paragraph below
+    keeps the drag's word (review round 11)."""
+    lines = (
+        "Compare the measurements \\parencites(see Section~\\ref{repeatability})(){smith}{jones}.",
+        "",
+        "The repeatability estimate is shown separately.",
+    )
+    printed = {"measurements": 1, "Section": 1, "repeatability": 1}
+    assert trace(lines, (1, 3), [("measurements", 1.0)], printed) == (1, 3, "para", 1, 3)
+    lines = (
+        "Compare the measurements \\parencite[see \\emph{the \\texttt{[CLS]} token}]{classification}.",
+        "",
+        "The classification estimate is shown separately.",
+    )
+    printed = {"measurements": 1, "token": 1, "classification": 1}
+    assert trace(lines, (1, 3), [("measurements", 1.0)], printed) == (1, 3, "para", 1, 3)
+
+
+def test_a_half_open_interval_closes_no_bracket_opened_above():
+    """\\(x\\in(0,1]\\) closes an interval in math, not a bracket the line above opened, so its line prints 'domain' for
+    sure and the run-in paragraph above the blank line stays out (review round 11)."""
+    lines = (
+        "\\paragraph{Physical domain.} The physical domain is divided into cells.",
+        "",
+        "The computational domain is \\(x\\in(0,1]\\).",
+        "Grid spacing varies near the wall.",
+    )
+    tw = [("computational", 0.7), ("spacing", 0.3)]
+    printed = {"computational": 1, "domain": 1, "Grid": 1, "spacing": 1, "varies": 1, "near": 1, "wall": 1}
+    assert trace(lines, (2, 4), tw, printed) == (3, 4, "para", 3, 4)
 
 
 def test_a_heading_title_with_nested_groups_ended_no_paragraph():
