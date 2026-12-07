@@ -382,8 +382,8 @@ def test_a_picture_named_like_the_drag_does_not_beat_the_text_the_drag_is_on():
 
 
 def test_an_argument_its_command_prints_is_the_lines_printed_text():
-    """\\path and \\url print their argument: a line holding only one keeps its place when the drag printed its words,
-    though an argument with a slash otherwise reads as a key that prints nothing (review round 4)."""
+    """\\path, \\url and \\texttt print their argument: a line holding only one keeps its place when the drag printed
+    its words, though an argument with a slash otherwise reads as a key that prints nothing (review round 4)."""
     cases = (
         (
             ("\\section{Reproduction}", "See the file:", "", "\\noindent\\path{results/benchmark.csv}", ""),
@@ -395,11 +395,31 @@ def test_an_argument_its_command_prints_is_the_lines_printed_text():
             ("code", "available", "https", "example", "limn", "code"),
             (1, 2),
         ),
+        (
+            ("The results are written to", "\\texttt{results/benchmark.csv}", "", "\\section{Discussion}"),
+            ("results", "written", "results", "benchmark"),
+            (1, 2),
+        ),
     )
     for lines, printed, kept in cases:
         t = mapping.trace_range([], lines, (kept[0], len(lines)), ENVS, Counter(printed))
         assert t is not None
         assert (t.raw_lo, t.raw_hi) == kept, lines
+
+
+def test_a_label_named_like_the_printed_words_goes():
+    """A \\label key prints nothing, though figures are labelled after what they show: the label line after a caption
+    the drag printed goes with the \\end line (review round 5)."""
+    lines = (
+        "\\begin{figure}[t]",  # 1
+        "  \\includegraphics{a.pdf}",  # 2
+        "  \\caption{The training pipeline.}",  # 3
+        "  \\label{fig:pipeline}",  # 4
+        "\\end{figure}",  # 5
+        "",  # 6
+    )
+    for tw in (weights("training"), []):
+        assert mapping.drop_closing_lines(tw, Counter(("training", "pipeline")), lines, 3, 6) == (3, 3), tw
 
 
 # A figure with a two-line caption, a paragraph right after it, and the next figure.
@@ -453,6 +473,107 @@ def test_the_source_of_a_line_runs_back_to_where_the_groups_it_closes_opened():
     )
     assert mapping.source_of(("Words {", "inner % {", "close}"), 3) == "Words {\ninner % {\nclose}"
     assert mapping.source_of(("Words {", "more. % }"), 2) == "more. % }"
+    note = (
+        "\\caption{Calibration of the sensors",
+        "under nominal conditions.}\\parbox{\\linewidth}{%",
+        "Solid lines.}",
+    )
+    assert (
+        mapping.source_of(note, 2)
+        == "\\caption{Calibration of the sensors\nunder nominal conditions.}\\parbox{\\linewidth}{%"
+    )
+
+
+def test_a_caption_closed_where_a_note_opens_is_the_captions_line():
+    """The caption's last line closes it and opens a note in the same line: it is still read with the caption, so a drag
+    over the caption and the paragraph below keeps the caption's line and defaults to the figure (review round 5)."""
+    lines = (
+        "\\begin{figure}[t]",  # 1
+        "\\centering",  # 2
+        "\\includegraphics{results.pdf}",  # 3
+        "\\caption{Calibration of the reference sensors",  # 4
+        "under nominal conditions.}\\parbox{\\linewidth}{%",  # 5
+        "Solid lines indicate nominal values.}",  # 6
+        "\\end{figure}",  # 7
+        "",  # 8
+        "The response stabilizes after five minutes.",  # 9
+        "",  # 10
+    )
+    tw = weights("Calibration", "reference", "response", "stabilizes")
+    t = mapping.trace_range(tw, lines, (5, 10), ENVS, Counter(("Calibration", "reference", "response", "stabilizes")))
+    assert t is not None
+    assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 5, 9)
+    assert (t.default_level, t.lo, t.hi) == ("env", 1, 7)
+
+
+def test_a_caption_whose_words_the_paragraph_below_repeats_stays():
+    """A drag over 'model performance' in a caption and 'measured' in the paragraph below, which says 'model performance'
+    too: the caption's line opens the range and holds printed words, so it stays - the paragraph's unselected words do
+    not explain it away - and the default is the figure, as on main (review round 5)."""
+    lines = (
+        "\\begin{figure}[h!]",  # 1
+        "\\centering",  # 2
+        "\\includegraphics[width=.6\\linewidth]{results.pdf}",  # 3
+        "\\caption{Comparison of model performance",  # 4
+        "across three independent runs.}",  # 5
+        "\\end{figure}",  # 6
+        "",  # 7
+        "For the validation split, we measured model performance on a held-out dataset.",  # 8
+        "",  # 9
+    )
+    for first in (4, 5):
+        tw = [("model", 1 / 3), ("performance", 1 / 3), ("measured", 0.5)]
+        t = mapping.trace_range(tw, lines, (first, 9), ENVS, Counter(("model", "performance", "measured")))
+        assert t is not None
+        assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", first, 8), first
+        assert (t.default_level, t.lo, t.hi) == ("env", 1, 6), first
+
+
+def test_a_blank_line_that_ended_the_paragraph_above_stays_for_its_last_word():
+    """A drag over 'more.', a paragraph's last word, came back from the blank line that ended the paragraph to the
+    picture line of the [h!] figure below it (a LuaLaTeX build). The blank line stands for that last word, which no line
+    of the range holds, so the range starts at that word's line and the pin keeps the sentence, as on main, instead of
+    moving to the figure (review round 5). A blank line above no printed word still goes."""
+    lines = (
+        "\\section{Method}",  # 1
+        "The pipeline overview repeats the words once more.",  # 2
+        "",  # 3
+        "\\begin{figure}[h!]",  # 4
+        "\\centering",  # 5
+        "\\includegraphics[width=.4\\linewidth]{pic.pdf}",  # 6
+        "\\end{figure}",  # 7
+    )
+    t = mapping.trace_range([], lines, (3, 6), ENVS, Counter(("more",)))
+    assert t is not None
+    assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 2, 6)
+    assert (t.default_level, t.lo, t.hi) == ("para", 2, 7)
+    assert mapping.drop_closing_lines([], Counter(("encoder",)), lines, 3, 6) == (6, 6)
+
+
+def test_an_end_line_that_ended_the_last_item_stays_for_its_last_word():
+    """The same with a list: a drag on the last item's last word came back from \\end{itemize} to the figure below.
+    The \\end line stays, so the pin keeps the list holding the item instead of moving to the figure."""
+    lines = (
+        "\\begin{itemize}",  # 1
+        "  \\item First item.",  # 2
+        "  \\item The last item ends once more.",  # 3
+        "\\end{itemize}",  # 4
+        "\\begin{figure}[h!]",  # 5
+        "\\centering",  # 6
+        "\\includegraphics{pic.pdf}",  # 7
+        "\\end{figure}",  # 8
+    )
+    t = mapping.trace_range([], lines, (4, 7), ENVS, Counter(("more",)))
+    assert t is not None
+    assert (t.via, t.raw_lo, t.raw_hi) == ("synctex", 4, 7)
+    assert (t.default_level, t.lo, t.hi) == ("env", 1, 4)
+
+
+def test_a_blank_line_below_a_picture_does_not_hand_the_range_to_it():
+    """A blank first line below a picture whose file name the drag printed stays, but the range does not start at the
+    picture: a file name is no paragraph's last word (review round 4)."""
+    lines = ("\\includegraphics{architecture}", "", "Next words come here.")
+    assert mapping.drop_closing_lines([], Counter(("architecture",)), lines, 2, 3) == (2, 3)
 
 
 LINE_SHAPES = st.sampled_from(
@@ -472,13 +593,17 @@ LINE_SHAPES = st.sampled_from(
 
 @given(st.lists(LINE_SHAPES, min_size=1, max_size=14), st.data())
 def test_the_range_only_narrows_and_keeps_a_line(lines, data):
-    """Whatever the lines and SyncTeX's range: the answer lies inside it and holds at least one line."""
+    """Whatever the lines and SyncTeX's range: the answer holds at least one line and lies inside the range, but for
+    the line just above a blank first line, which it takes in only when that line holds a word the drag printed."""
     lo = data.draw(st.integers(1, len(lines)))
     hi = data.draw(st.integers(lo, len(lines)))
     tw = data.draw(st.sampled_from(([], [("Rareword", 0.5)])))
     printed = Counter(data.draw(st.lists(st.sampled_from(("Rareword", "Plain", "words", "here", "item", "Other")))))
     a, b = mapping.drop_closing_lines(tw, printed, lines, lo, hi)
-    assert lo <= a <= b <= hi
+    assert lo - 1 <= a <= b <= hi
+    if a < lo:
+        assert not lines[lo - 1].strip()
+        assert any(w in mapping.own_words(lines[a - 1]) for w in printed)
 
 
 # ---------------------------------------------------------------- The rungs widened from a range
