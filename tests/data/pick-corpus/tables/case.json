@@ -1,0 +1,14 @@
+{
+  "guards": "Separate rows in a tabularx float with a multirow cell.",
+  "tex_files": [
+    "article.cls",
+    "booktabs.sty",
+    "multirow.sty",
+    "tabularx.sty"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Velvet kestrel", "file": "main.tex", "line": 8, "oracle": "exact", "range": "raw"},
+    {"phrase": "Russet mongoose", "file": "main.tex", "line": 9, "oracle": "exact", "range": "raw"}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "guards": "A memoir heading in an appendix.",
+  "tex_files": [
+    "memoir.cls"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Saffron Lemur", "file": "main.tex", "line": 7, "oracle": "exact", "range": "raw"}
+  ]
+}

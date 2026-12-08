@@ -1,0 +1,11 @@
+{
+  "guards": "A title and abstract macro defined in a separate file.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Sapphire Jackal", "file": "metadata.tex", "line": 1, "oracle": "honest", "range": "raw"},
+    {"phrase": "Bronze raccoon", "file": "metadata.tex", "line": 4, "oracle": "honest", "range": "raw"}
+  ]
+}

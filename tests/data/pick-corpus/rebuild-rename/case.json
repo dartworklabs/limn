@@ -1,0 +1,33 @@
+{
+  "guards": "A rebuild picks the renamed input in its new folder.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "old.tex", "line": 1, "oracle": "exact", "range": "raw"}
+  ],
+  "rebuild": {
+    "edits": [
+      {
+        "file": "old.tex",
+        "rename": "parts/new.tex"
+      },
+      {
+        "file": "main.tex",
+        "replace": [
+          "{old}",
+          "{parts/new}"
+        ]
+      }
+    ],
+    "picks": [
+      {
+        "phrase": "zebra quokka",
+        "file": "parts/new.tex",
+        "line": 1,
+        "oracle": "exact",
+        "range": "raw"
+      }
+    ]
+  }
+}

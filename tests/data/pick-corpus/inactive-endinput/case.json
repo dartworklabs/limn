@@ -1,0 +1,11 @@
+{
+  "guards": "An identical unexpanded phrase after endinput must not win silently.",
+  "tex_files": [
+    "article.cls",
+    "xspace.sty"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Saffron koala", "file": "section.tex", "line": 7, "oracle": "honest", "range": "raw", "raw_within": [7, 7]}
+  ]
+}

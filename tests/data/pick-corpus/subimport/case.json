@@ -1,0 +1,11 @@
+{
+  "guards": "Relative subimports resolve through both levels.",
+  "tex_files": [
+    "article.cls",
+    "import.sty"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "parts/data/item.tex", "line": 1, "oracle": "exact", "range": "raw"},
+    {"phrase": "velvet tapir", "file": "parts/intro.tex", "line": 1, "oracle": "exact", "range": "raw"}
+  ]
+}

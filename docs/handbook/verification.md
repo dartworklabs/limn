@@ -65,6 +65,14 @@ Limn에서 "테스트가 녹색"은 합격의 필요조건이지 충분조건이
 | 합격 기준 | 실패나 에러가 0건이어야 한다. 수집된 테스트가 0건인 실행(pytest 종료 코드 5)은 통과가 아니라 실패다. 건너뛴 테스트(`s`)가 있으면 그 이유가 합당해야 한다(예: TeX Live가 없는 로컬 환경에서 TeX 테스트 스킵). CI는 도구 부재를 건너뜀이 아니라 실패로 바꾼다. 브라우저 작업은 `LIMN_TEST_REQUIRE_BROWSER=1`, TeX 작업은 `LIMN_TEST_REQUIRE_TEX=1`, 일반·브라우저 작업은 `LIMN_TEST_REQUIRE_NODE=1`을 둔다. 뷰어 모듈의 글을 읽는 테스트는 그 글을 빌드처럼 타입을 걷어 읽으므로(`helpers_js.module_texts`) Node와 `npm ci --ignore-scripts`가 필요하다 |
 | 보장 범위 | 단위와 통합 수준의 동작 회귀를 막는다. 브라우저 표식의 테스트는 지정된 Chromium 동작·레이아웃과 Firefox·WebKit의 핵심 핀 생성·편집·덧붙임·되돌리기 흐름, Markdown 화면의 그리기·고르기·저장과 원고 트리의 그림·문서 사이 링크(Chromium과 Firefox, [viewer.md](viewer.md) §Markdown 화면), 판정 패널과 목차 따라가기의 핵심 흐름(§판정 패널과 목차의 엔진 검사), 그림 읽기 경로의 보안 시험(§원고 트리의 그림 경로), 세 엔진의 검색 안내 안쪽 간격(§검색 안내의 안쪽 간격), 세 엔진에서 강제한 페이지 정책 아래의 문서 그리기와 모든 브라우저 시험의 정책 위반 0건(§브라우저 테스트의 페이지 정책)을 확인한다. 실제 iOS 기기, 모든 엔진의 전체 화면과 실제 tailnet 환경은 보장하지 않는다(§5, §6) |
 
+### 실제 TeX 원고의 PDF 선택
+
+기존 CI `tex` 작업에서 [선택 회귀 시험](../../src/limn/pins/location/tests/test_pick_corpus.py)이 원고를 빌드한다. PDF에 인쇄된 문구의 글자 상자를 Poppler로 읽어 드래그 좌표를 만들고 게시된 빌드의 `/api/pick` 처리기에 넣는다. pdfLaTeX·XeLaTeX·LuaLaTeX, latexmk 출력 설정, 여러 파일을 읽는 원고, 문서 클래스와 머리말, 표·캡션·수식·회전된 쪽, 경로·인코딩, 원고를 수정한 뒤의 재빌드를 확인한다. 설치 비용을 줄이기 위해 이 작업에 이미 설치된 패키지로 표본을 구성한다. 추가 설치가 필요한 조합은 §6의 별도 매트릭스에서 확인한다. [ADR-0061 D1–D3](../adr/0061-real-tex-pick-corpus.md#결정)
+
+사례를 더할 때는 `tests/data/pick-corpus/`에 원고 하나마다 `ms/`와 `case.json`을 둔다. JSON에 필요한 클래스·패키지를 `tex_files`로 선언하고, PDF에 인쇄되는 문구와 원고를 읽어 확인한 상대 경로·줄 번호를 적는다. `exact`는 지정한 원시 범위(`raw`)나 기본 범위(`default`)가 그 줄을 포함하고 약한 대조 경고가 없어야 통과한다. 범위가 이웃 블록을 침범하면 안 되는 사례는 `raw_within`이나 `default_within`에 허용 경계를 적는다. `honest`는 허용 범위에 드는 위치, 약한 대조 경고, 원문 없음 또는 사례가 허용하는 거절이면 통과한다. 약한 대조 경고의 유무와 백분율은 응답의 대조 점수와 맞아야 한다.
+
+같은 문구가 여러 번 찍히면 `occurrence`에 PDF에서 센 차례를 적는다. `page`를 지정하면 드래그와 응답의 쪽을 그 값과 대조하고, 같은 쪽에서 구별해야 하는 문구는 `y_fraction_within`에 쪽 높이 대비 세로 위치의 허용 구간을 적는다. latexmk 출력 설정 사례는 로그에서 설정값을 확인하고, Limn이 표준화한 위치에 산출물이 생겼는지 본 뒤 문구를 고른다. 재빌드를 검증하려면 `rebuild`에 편집과 편집 뒤 확인할 선택을 적는다. CI에서는 도구나 선언한 파일이 빠져도 실패로 센다. CI와 같은 작업자 두 개로 실행하는 명령은 `LIMN_TEST_REQUIRE_TEX=1 uv run pytest -q -m tex -n 2 src/limn/pins/location/tests/test_pick_corpus.py`다. [ADR-0061 D1–D2 및 Trade-off](../adr/0061-real-tex-pick-corpus.md#trade-off)
+
 ### 선택형 연결 입장과 실패 종료
 
 연결 제어 검사는 기존 Python 게이트가 수집한다. [`test_connection_policy.py`](../../src/limn/web/tests/test_connection_policy.py)는 생성한 수명 시퀀스에서 양의 N의 capacity, 한 번의 반환, 오래되거나 다른 리스너 token의 무효성과 stop의 불가역성을 확인한다. [`test_connections.py`](../../src/limn/web/tests/test_connections.py)·[`test_connection_fatal.py`](../../src/limn/web/tests/test_connection_fatal.py)는 실제 IPv4·IPv6 TCP, native worker와 소유 adapter의 fault·barrier로 pending·active·idle 수명, 포화 전송 close, 물리적 정리 뒤 복구, pending 진입 금지와 claimed lease 보유를 확인한다. IPv6는 실제 bind가 address-family unavailable errno로 실패할 때만 건너뛰고 그 밖의 기동 실패는 실패다. 거부는 HTTP 전에 닫히므로 상태 코드·JSON 오류를 만들지 않는다. 소유권은 HTTP 전송이 맡고 신원·기능 비용 제한과 분리한다. 출처: [ADR-0016 D1–D3](../adr/0016-optional-connection-admission.md#d1-생략하면-기존-동작인-명시적-선택).
@@ -252,7 +260,7 @@ CI는 uv `0.12.23`을 쓰고, 패키지 빌드는 Hatchling `1.32.4`를 요구�
 | 영역 | 없는 이유 | 메꾸는 법 |
 | --- | --- | --- |
 | 실제 테일넷 다중 사용자 접속 | CI 러너가 테일넷에 조인할 수 없다 | `--auth trusted-proxy`와 `src/limn/security/tests/test_access.py`의 헤더 시뮬레이션으로 대조 |
-| 실제 TeX 엔진의 다양한 원고 | TeX Live 전체 설치는 CI에서 너무 무겁다 | 최소 fixture 원고와 `test_cross_engine.py`로 핵심 경로만 확인 |
+| 실제 TeX 엔진의 다양한 원고 | §1의 선택 회귀 시험이 현재 CI에 설치된 도구와 문서 클래스를 쓴다. 전체 TeX Live를 설치하는 비용이 크다 | biblatex/biber, kotex/xeCJK, minted, 별도 글꼴이나 패키지가 필요한 클래스는 저장소 밖의 LaTeX 호환성 매트릭스로 수동 검증한다. [ADR-0061 D3](../adr/0061-real-tex-pick-corpus.md#결정) |
 | 브라우저 알림(Service Worker) 실기 동작 | 헤드리스 브라우저에서 푸시 알림 환경이 제한된다 | `sw.js` 구문 검사와 `test_notifications.py`의 이벤트 스트림 검사로 분할 |
 | 서비스 워커의 사본 응답과 끊긴 채 다시 연 탭 | 자동 검사가 있다([§실제 소켓의 브라우저 테스트](#실제-소켓의-브라우저-테스트)). 없는 것은 실제 기기다 | Chromium만 본다. iOS Safari·Firefox의 워커, 기기가 탭을 버리는 일, 실제 비행기 모드의 시계는 보지 못한다. 그 기기들은 손으로 확인한다([viewer.md](viewer.md) §끊긴 채 보기와 핀 쌓기) |
 | 뷰어 JS 단위 테스트 프레임워크 | 브라우저 JS 린터나 Jest 같은 별도 러너를 두지 않는다(타입 검사 `tsc`만 둔다, §9) | `test_viewer_source.py`의 AST 토큰 검사와 `test_viewer_browser.py`의 Playwright 통합으로 대체 |

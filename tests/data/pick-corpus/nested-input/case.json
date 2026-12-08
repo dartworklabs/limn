@@ -1,0 +1,10 @@
+{
+  "guards": "Nested inputs resolve to their own source files.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "velvet tapir", "file": "one/intro.tex", "line": 1, "oracle": "exact", "range": "raw"},
+    {"phrase": "zebra quokka", "file": "two/deeper/body.tex", "line": 1, "oracle": "exact", "range": "raw"}
+  ]
+}

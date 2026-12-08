@@ -1,0 +1,7 @@
+{
+  "guards": "An unnumbered KOMA heading has its own source line.",
+  "tex_files": ["scrartcl.cls"],
+  "picks": [
+    {"phrase": "Cobalt Narwhal", "file": "main.tex", "line": 3, "oracle": "exact", "range": "raw"}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "guards": "The subfile body excludes its own preamble.",
+  "tex_files": [
+    "article.cls",
+    "subfiles.cls",
+    "subfiles.sty"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "ch/one.tex", "line": 3, "oracle": "exact", "range": "default", "default_within": [3, 3]}
+  ]
+}
