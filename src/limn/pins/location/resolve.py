@@ -20,6 +20,7 @@ from limn.pins.location.mapping import (
     built_ranges,
     carry_range,
     norm,
+    paired_lines,
     printed_words,
     snippet,
     trace_range,
@@ -230,9 +231,10 @@ PickRefusal: TypeAlias = (
 
 def _outlived(built: Sequence[str], lines: Sequence[str], command: tuple[int, int], kept: tuple[int, int]) -> bool:
     """Whether every line of kept (lines today) that prints (bibliography_printing_lines) is a line of the build's print
-    command (command, in built) carried over unchanged (carry_range pairs it with an equal line)."""
-    carried = (carry_range(built, lines, number, number) for number in range(command[0], command[1] + 1))
-    unchanged = {place.lo for place in carried if place is not None}
+    command (command, in built) carried over unchanged: the one line diff of the two files (paired_lines, carry_range's
+    pairing) pairs it with an equal line."""
+    paired = paired_lines(built, lines)
+    unchanged = {place + 1 for place in paired[command[0] - 1 : command[1]] if place is not None}
     return all(number in unchanged for number in bibliography_printing_lines(lines, kept))
 
 
