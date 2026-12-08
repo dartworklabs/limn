@@ -3,7 +3,6 @@
 from typing import NamedTuple, TypeGuard
 
 from limn.platform.text import SyncTeXInputName
-from limn.platform.values import is_int
 
 SOURCE_FORMAT = 1
 
@@ -29,20 +28,33 @@ def is_utf8(rel: str) -> bool:
 FORWARD_NAMES_MAX = 8
 
 
+INPUT_NAME_MAX_BYTES = 4096
+
+
+def valid_name(name: object) -> TypeGuard[SyncTeXInputName]:
+    """A nonempty, bounded UTF-8 argument that subprocess can pass to SyncTeX."""
+    if not isinstance(name, str) or not name or "\x00" in name or len(name) > INPUT_NAME_MAX_BYTES:
+        return False
+    try:
+        return len(name.encode("utf-8")) <= INPUT_NAME_MAX_BYTES
+    except UnicodeEncodeError:
+        return False
+
+
 class InputNames(NamedTuple):
-    """Names known to the PDF and the identity of their checkout file when the build was published."""
+    """Complete literal names for a published file, or an overflow marker for canonical-only lookup."""
 
     names: tuple[SyncTeXInputName, ...]
-    identity: tuple[int, int]
+    overflow: bool = False
 
 
 class PublishedInputs:
-    """Build-time names indexed by record key and checkout identity; a malformed field contributes no names."""
+    """Names bound to exact publication keys, with a unique case-folded spelling as fallback."""
 
     def __init__(self, record: object) -> None:
-        """Validate the optional field independently of the stored source lines."""
+        """A malformed optional field contributes no aliases or inferred keys."""
         self.by_key: dict[str, tuple[SyncTeXInputName, ...]] = {}
-        self.by_identity: dict[tuple[int, int], str] = {}
+        self._folded: dict[str, str | None] = {}
         if not is_object(record):
             return
         field = record.get("inputs")
@@ -53,21 +65,31 @@ class PublishedInputs:
             entry = _input_entry(value)
             if key not in files or entry is None:
                 self.by_key.clear()
-                self.by_identity.clear()
                 return
             self.by_key[key] = entry.names
-            self.by_identity[entry.identity] = key
+        for key in files:
+            self.by_key.setdefault(key, ())
+            folded = key.casefold()
+            self._folded[folded] = key if folded not in self._folded else None
+
+    def key(self, requested: str) -> str:
+        """Prefer an exact published path; ambiguity leaves the caller's canonical spelling alone."""
+        if requested in self.by_key:
+            return requested
+        return self._folded.get(requested.casefold()) or requested
 
 
 def _input_entry(value: object) -> InputNames | None:
     if not is_object(value):
         return None
-    ident, names = value.get("identity"), value.get("names")
-    if not _is_list(ident) or not _is_list(names):
+    names = value.get("names")
+    if not _is_list(names) or len(names) > FORWARD_NAMES_MAX:
         return None
-    if len(ident) != 2 or not is_int(ident[0]) or not is_int(ident[1]):
+    # A full list written before the overflow flag might have been silently truncated.
+    overflow = value.get("overflow", len(names) == FORWARD_NAMES_MAX)
+    if not isinstance(overflow, bool):
         return None
-    valid = tuple(SyncTeXInputName(n) for n in names if isinstance(n, str) and n and "\x00" not in n and is_utf8(n))
-    if not 1 <= len(valid) <= FORWARD_NAMES_MAX or len(valid) != len(names):
-        return None
-    return InputNames(valid, (ident[0], ident[1]))
+    if overflow:
+        return InputNames((), True)
+    literals = tuple(n for n in names if valid_name(n))
+    return InputNames(literals) if literals and len(literals) == len(names) else None

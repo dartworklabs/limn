@@ -342,10 +342,42 @@ class Record(Folder):
             self.assertEqual(sources.lines(self.root / "main.tex"), ("one",))
             self.assertEqual(sources.names(self.root / "main.tex"), ())
 
+    def test_oversized_utf8_input_is_never_a_cli_argument(self):
+        """A multibyte name over 4096 bytes is excluded independently of the source lines."""
+        oversized = "한" * 1366
+        self.write(
+            json.dumps(
+                {
+                    "format": 1,
+                    "files": {"main.tex": ["one"]},
+                    "inputs": {"main.tex": {"names": [oversized], "identity": [1, 2]}},
+                }
+            )
+        )
+        sources = built_source.PublicationSources(self.root, self.root, built_source.SourceRecordCache())
+        self.assertEqual(sources.lines(self.root / "main.tex"), ("one",))
+        self.assertNotIn(oversized, sources.names(self.root / "main.tex"))
+
+    def test_exact_key_wins_and_ambiguous_fold_has_no_alias(self):
+        """Case-fold collisions include all published files, even a key without recorded input names."""
+        files = {"Main.tex": ["first"], "MAIN.tex": ["second"], "Only.tex": ["one"]}
+        inputs = {k: {"names": ["./" + k], "overflow": False} for k in ("Main.tex", "Only.tex")}
+        self.write(json.dumps({"format": 1, "files": files, "inputs": inputs}))
+        sources = built_source.PublicationSources(self.root, self.root, built_source.SourceRecordCache())
+        for key, expected in (
+            ("Main.tex", ("./Main.tex",)),
+            ("MAIN.tex", ()),
+            ("main.tex", ()),
+            ("only.tex", ("./Only.tex",)),
+        ):
+            self.assertEqual(sources.names(self.root / key), expected)
+        self.assertIsNone(sources.lines(self.root / "main.tex"))
+        self.assertEqual(sources.lines(self.root / "MAIN.tex"), ("second",))
+
     def test_names_fit_remaining_record_bytes_without_losing_source_lines(self):
         """Multibyte names cannot push a readable format-1 record over its existing size limit."""
         files = {"main.tex": ["ink"]}
-        extra = {"main.tex": built_source.InputNames(("./한.tex",), (1, 7))}
+        extra = {"main.tex": built_source.InputNames(("./한.tex",))}
         complete = built_source.encode(files, extra)
         self.assertIn("inputs", json.loads(complete))
         with mock.patch.object(built_source, "RECORD_MAX_BYTES", len(complete.encode()) - 1):
@@ -358,7 +390,7 @@ class Record(Folder):
         cache = built_source.SourceRecordCache()
         for name in ("first.tex", "other.tex"):
             incoming = self.root / "incoming"
-            incoming.write_text(built_source.encode(files, {"main.tex": built_source.InputNames((name,), (1, 2))}))
+            incoming.write_text(built_source.encode(files, {"main.tex": built_source.InputNames((name,))}))
             os.utime(incoming, ns=(1000000000, 1000000000))
             incoming.replace(path)
             sources = built_source.PublicationSources(self.root, self.root, cache)

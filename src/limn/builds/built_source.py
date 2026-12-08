@@ -115,10 +115,10 @@ def _suffix(rel: str) -> str:
     return os.path.splitext(rel)[1].lower()
 
 
-def identity(path: Path, *, follow: bool = True) -> tuple[int, int] | None:
-    """Device and inode of a regular file; a checkout source must itself be a regular file."""
+def identity(path: Path) -> tuple[int, int] | None:
+    """Device and inode of a build-copy file as TeX read it."""
     try:
-        st = path.stat() if follow else path.lstat()
+        st = path.stat()
     except (OSError, ValueError):
         return None
     return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
@@ -133,7 +133,7 @@ def encode(files: Mapping[str, list[str]], inputs: Mapping[str, InputNames] | No
     remaining = RECORD_MAX_BYTES - len(body.encode("utf-8")) - len(prefix) - 1
     entries: list[str] = []
     for key, entry in inputs.items():
-        if key not in files:
+        if key not in files or not (entry.names or entry.overflow):
             continue
         encoded = json.dumps({key: entry._asdict()}, ensure_ascii=False)[1:-1]
         size = len(encoded.encode("utf-8")) + (2 if entries else 0)
@@ -243,27 +243,15 @@ class PublicationSources:
         return self.cache.read(self.pages)
 
     def lines(self, file: Path) -> tuple[str, ...] | None:
-        """Read a checkout file's published lines by canonical key or equivalent physical file."""
+        """Read a checkout file's published lines by exact key or a unique case-folded key."""
         key = source_key(self.src, file)
         if key is None:
             return None
-        lines = record_lines(self.snapshot.record, key)
-        if lines is None:
-            equivalent = self._recorded_key(key, file)
-            if equivalent != key:
-                return record_lines(self.snapshot.record, equivalent)
-        return lines
-
-    def _recorded_key(self, key: str, file: Path) -> str:
-        inputs = self.snapshot.inputs
-        if key in inputs.by_key or not inputs.by_identity:
-            return key
-        ident = identity(file)
-        return key if ident is None else inputs.by_identity.get(ident, key)
+        return record_lines(self.snapshot.record, self.snapshot.inputs.key(key))
 
     def names(self, file: Path) -> tuple[SyncTeXInputName, ...]:
         """Literal CLI inputs from this publication, empty for a legacy or absent record."""
         key = source_key(self.src, file)
         if key is None:
             return ()
-        return self.snapshot.inputs.by_key.get(self._recorded_key(key, file), ())
+        return self.snapshot.inputs.by_key.get(self.snapshot.inputs.key(key), ())

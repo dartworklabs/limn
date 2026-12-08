@@ -322,18 +322,16 @@ def range_boxes(
     live in this binding, so they are gone when the answer is - a GET changes nothing that outlives it, and a cache
     across requests is the pin listing's to add, not this route's."""
     geometry_cache = geometry_cache or source.PageGeometryCache()
-    tex = names[0] if names else source.build_copy_name(D.build, D.src, file)
+    tex = source.build_copy_name(D.build, D.src, file)
     into_build = None if built is None else built_ranges(built, now)
-    seen: dict[int, list[Box]] = {}
+    seen: dict[tuple[str, int], list[Box]] = {}
 
     def view(on: Path, named: str, line: int) -> list[Box]:
-        """All distinct occurrences for this line across the publication's input tags."""
-        if line not in seen:
-            if len(names) > 1:
-                seen[line] = list(dict.fromkeys(box for alias in names for box in source.synctex_view(on, alias, line)))
-            else:
-                seen[line] = source.synctex_view(on, named, line)
-        return seen[line]
+        """Read each literal name and line once across this answer's ranges."""
+        key = (named, line)
+        if key not in seen:
+            seen[key] = source.synctex_view(on, named, line)
+        return seen[key]
 
     def in_build(lo: int, hi: int) -> tuple[int, int] | None:
         """Which lines of the build the range lo..hi of today's file is, by the rule and the diff `pieces` uses, or
@@ -358,7 +356,7 @@ def range_boxes(
             view,
             into_build=into_build,
             geometry=geometry_cache.read(pdf),
-            name_count=max(1, len(names)),
+            names=names,
         )
 
     return RangeAsker(in_build, pieces)

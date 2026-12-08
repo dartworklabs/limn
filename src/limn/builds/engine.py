@@ -646,15 +646,18 @@ def _synctex_named(D: BuildDoc, syn: Path, scanned: Iterable[str] = ()) -> dict[
         except (ValueError, OSError, RuntimeError):
             continue
         ident = built_source.identity(path)
-        if ident is None or not source_parse.is_utf8(name):
+        if ident is None:
             continue
         key = keys.get(ident, rel)
-        original = built_source.identity(D.src / key, follow=False)
-        if original is None:
+        if _signature(D.src / key) is None:
             continue
-        entry = named.get(key, source_parse.InputNames((), original))
-        if len(entry.names) < source_parse.FORWARD_NAMES_MAX:
-            named[key] = source_parse.InputNames((*entry.names, name), original)
+        entry = named.setdefault(key, source_parse.InputNames(()))
+        if not entry.overflow and source_parse.valid_name(name):
+            named[key] = (
+                source_parse.InputNames((), True)
+                if len(entry.names) == source_parse.FORWARD_NAMES_MAX
+                else source_parse.InputNames((*entry.names, name))
+            )
     return named
 
 

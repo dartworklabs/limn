@@ -9,6 +9,7 @@ runs a real build and asks over the pick's HTTP entry.
 Run: uv run pytest -q src/limn/pins/location/tests/test_pick_built_source.py
 """
 
+import json
 import os
 import subprocess
 import xml.etree.ElementTree as ET
@@ -23,7 +24,7 @@ from limn.pins.location import (
     source as pick_source,
 )
 
-from helpers import TEX, Base, needs_tex, pick, ps
+from helpers import TEX, Base, needs_tex, pick, ps, req, split_resp
 
 BODY = ["Body line seven betaunique.", "Body line eight gammaunique."]  # lines 8-9 of TEX
 ADDED = "\\section{Intro}\nAdded one.\n\nAdded two.\nAdded three.\n\n"  # five lines more than the heading alone
@@ -330,3 +331,45 @@ class RealBuild(Base):
             self.skipTest("volume distinguishes filename case")
         self.build_repeated_input("BODY.tex")
         self.assertEqual(self.marked_pages(2, "quokka."), {1, 2})
+
+    def snippet_pages(self, filename):
+        """Pages covered by the published first line when read through the normal snippet route."""
+        url = f"/api/snippet?file={filename}&lo=1&hi=1&levels=1&boxes=1"
+        code, _, out = split_resp(self.talk(req("GET", url)))
+        self.assertEqual(code, 200, out)
+        return {box["page"] for rung in json.loads(out)["levels"] for box in rung.get("boxes", [])}
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_ninth_input_keeps_canonical_page_instead_of_first_eight(self):
+        """Once literal names overflow their limit, page nine is the canonical query's whole answer."""
+        self.D = ps.APP.docs[0]
+        (self.src / "body.tex").write_text("quokka. Done.\n")
+        names = [f"alias{i}" for i in range(8)]
+        for name in names:
+            (self.src / f"{name}.tex").symlink_to("body.tex")
+        body = "\\newpage\n".join(f"\\input{{{name}}}\n" for name in [*names, "body"])
+        self.main.write_text("\\documentclass{article}\n\\begin{document}\n" + body + "\\end{document}\n")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        self.assertEqual(self.marked_pages(9, "quokka."), {9})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_renamed_file_does_not_inherit_a_published_mark(self):
+        """Moving the printed source to an unpublished key must not move its snippet boxes with its inode."""
+        self.build_repeated_input()
+        source = self.src / "body.tex"
+        renamed = self.src / "unprinted.tex"
+        source.rename(renamed)
+        source.write_bytes(renamed.read_bytes())
+        self.assertEqual(self.snippet_pages("unprinted.tex"), set())
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_case_only_snippet_after_atomic_save_keeps_both_pages(self):
+        """The unique published spelling survives a checkout inode change on a case-insensitive volume."""
+        self.build_repeated_input()
+        source = self.src / "body.tex"
+        if not (self.src / "BODY.tex").exists():
+            self.skipTest("volume distinguishes filename case")
+        replacement = self.src / "saved"
+        replacement.write_bytes(source.read_bytes())
+        replacement.replace(source)
+        self.assertEqual(self.snippet_pages("BODY.tex"), {1, 2})
