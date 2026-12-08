@@ -69,7 +69,9 @@ Limn에서 "테스트가 녹색"은 합격의 필요조건이지 충분조건이
 
 기존 CI `tex` 작업에서 [선택 회귀 시험](../../src/limn/pins/location/tests/test_pick_corpus.py)이 원고를 빌드한다. PDF에 인쇄된 문구의 글자 상자를 Poppler로 읽어 드래그 좌표를 만들고 게시된 빌드의 `/api/pick` 처리기에 넣는다. pdfLaTeX·XeLaTeX·LuaLaTeX, latexmk 출력 설정, 여러 파일을 읽는 원고, 문서 클래스와 머리말, 표·캡션·수식·회전된 쪽, 경로·인코딩, 원고를 수정한 뒤의 재빌드를 확인한다. 설치 비용을 줄이기 위해 이 작업에 이미 설치된 패키지로 표본을 구성한다. 추가 설치가 필요한 조합은 §6의 별도 매트릭스에서 확인한다. [ADR-0061 D1–D3](../adr/0061-real-tex-pick-corpus.md#결정)
 
-사례를 더할 때는 [표본 폴더](../../tests/data/pick-corpus)에 원고 하나마다 `ms/`와 `case.json`을 둔다. JSON에 필요한 클래스·패키지를 `tex_files`로 선언하고, PDF에 인쇄되는 문구와 원고를 읽어 확인한 상대 경로·줄 번호를 적는다. `exact`는 지정한 원시 범위(`raw`)나 기본 범위(`default`)가 그 줄을 포함하고 약한 대조 경고가 없어야 통과한다. 기본 범위가 앞뒤 블록을 침범하면 안 되는 사례는 `default_within`도 지정한다. `honest`는 맞는 위치, 약한 대조 경고, 원문 없음 또는 사례가 허용하는 거절이면 통과한다. 같은 문구가 여러 번 찍히면 `occurrence`에 PDF 쪽 순서로 센 차례를 적는다. 재빌드를 검증하려면 `rebuild`에 편집과 편집 뒤 확인할 선택을 적는다. CI에서는 도구나 선언한 파일이 빠져도 실패로 센다. CI와 같은 작업자 두 개로 실행하는 명령은 `LIMN_TEST_REQUIRE_TEX=1 uv run pytest -q -m tex -n 2 src/limn/pins/location/tests/test_pick_corpus.py`다. [ADR-0061 D1–D2 및 Trade-off](../adr/0061-real-tex-pick-corpus.md#trade-off)
+사례를 더할 때는 `tests/data/pick-corpus/`에 원고 하나마다 `ms/`와 `case.json`을 둔다. JSON에 필요한 클래스·패키지를 `tex_files`로 선언하고, PDF에 인쇄되는 문구와 원고를 읽어 확인한 상대 경로·줄 번호를 적는다. `exact`는 지정한 원시 범위(`raw`)나 기본 범위(`default`)가 그 줄을 포함하고 약한 대조 경고가 없어야 통과한다. 범위가 이웃 블록을 침범하면 안 되는 사례는 `raw_within`이나 `default_within`에 허용 경계를 적는다. `honest`는 허용 범위에 드는 위치, 약한 대조 경고, 원문 없음 또는 사례가 허용하는 거절이면 통과한다. 약한 대조 경고의 유무와 백분율은 응답의 대조 점수와 맞아야 한다.
+
+같은 문구가 여러 번 찍히면 `occurrence`에 PDF에서 센 차례를 적는다. `page`를 지정하면 드래그와 응답의 쪽을 그 값과 대조하고, 같은 쪽에서 구별해야 하는 문구는 `y_fraction_within`에 쪽 높이 대비 세로 위치의 허용 구간을 적는다. latexmk 출력 설정 사례는 로그에서 설정값을 확인하고, Limn이 표준화한 위치에 산출물이 생겼는지 본 뒤 문구를 고른다. 재빌드를 검증하려면 `rebuild`에 편집과 편집 뒤 확인할 선택을 적는다. CI에서는 도구나 선언한 파일이 빠져도 실패로 센다. CI와 같은 작업자 두 개로 실행하는 명령은 `LIMN_TEST_REQUIRE_TEX=1 uv run pytest -q -m tex -n 2 src/limn/pins/location/tests/test_pick_corpus.py`다. [ADR-0061 D1–D2 및 Trade-off](../adr/0061-real-tex-pick-corpus.md#trade-off)
 
 ### 선택형 연결 입장과 실패 종료
 

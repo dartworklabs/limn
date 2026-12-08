@@ -6,8 +6,8 @@
   ],
   "main": "main.tex",
   "picks": [
-    {"phrase": "Orange stoat", "file": "main.tex", "line": 7, "oracle": "exact", "range": "raw"},
-    {"phrase": "Violet badger", "file": "main.tex", "line": 11, "oracle": "exact", "range": "raw"},
-    {"phrase": "Ochre mustang", "file": "main.tex", "line": 13, "oracle": "exact", "range": "raw"}
+    {"phrase": "Orange stoat", "file": "main.tex", "line": 7, "oracle": "exact", "range": "raw", "raw_within": [7, 7]},
+    {"phrase": "Violet badger", "file": "main.tex", "line": 11, "oracle": "exact", "range": "raw", "raw_within": [11, 11]},
+    {"phrase": "Ochre mustang", "file": "main.tex", "line": 13, "oracle": "exact", "range": "raw", "raw_within": [13, 13]}
   ]
 }

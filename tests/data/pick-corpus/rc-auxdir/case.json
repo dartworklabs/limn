@@ -5,6 +5,11 @@
     "hyperref.sty"
   ],
   "main": "paper.tex",
+  "latexmk": {
+    "reports": "Corpus aux_dir = aux",
+    "file": "paper.aux",
+    "redirected": "aux/paper.aux"
+  },
   "picks": [
     {"phrase": "silver quokka", "file": "paper.tex", "line": 5, "oracle": "exact", "range": "raw"}
   ]

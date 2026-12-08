@@ -4,6 +4,11 @@
     "article.cls"
   ],
   "main": "paper.tex",
+  "latexmk": {
+    "reports": "Corpus jobname = camera",
+    "file": "paper.pdf",
+    "redirected": "camera.pdf"
+  },
   "picks": [
     {"phrase": "silver quokka", "file": "paper.tex", "line": 4, "oracle": "exact", "range": "raw"}
   ]

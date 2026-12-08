@@ -7,6 +7,6 @@
   ],
   "main": "main.tex",
   "picks": [
-    {"phrase": "Saffron koala", "file": "section.tex", "line": 7, "oracle": "honest", "range": "raw"}
+    {"phrase": "Saffron koala", "file": "section.tex", "line": 7, "oracle": "honest", "range": "raw", "raw_within": [7, 7]}
   ]
 }

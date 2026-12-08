@@ -12,6 +12,8 @@ import pytest
 from limn.administration.serve_documents import RunDocuments, pick_documents
 from limn.builds import artifacts
 from limn.builds.artifacts import BuildOk
+from limn.pins.location.http import PICK_WARNINGS
+from limn.pins.location.mapping import WEAK_SCORE
 
 from helpers import Base, needs_tex, needs_tex_files, pick, ps, set_config
 
@@ -60,20 +62,31 @@ def find_drag(pages, phrase, occurrence):
     pytest.fail(f"Missing printed phrase {phrase!r} or requested occurrence")
 
 
-def check_pick(root, spec, answer):
+def check_pick(root, spec, page, answer):
     """Require the source line, or an explicit uncertainty outcome allowed for this selection."""
     assert spec["oracle"] in {"exact", "honest"}, spec
     assert spec["range"] in {"raw", "default"}, spec
     lo, hi = ("raw_lo", "raw_hi") if spec["range"] == "raw" else ("lo", "hi")
     wanted_file = str(root / spec["file"])
     line = spec["line"]
-    weak = "원문 대조가 약합니다(" in answer.get("warn", "")
     if "error" in answer:
         reasons = {"no_source_here", *spec.get("refusals", [])}
         assert spec["oracle"] == "honest" and answer.get("reason") in reasons, (spec, answer)
         return
-    assert {"file", lo, hi, "warn"} <= answer.keys(), answer
+    assert {"file", "page", lo, hi, "score", "warn"} <= answer.keys(), answer
+    assert answer["page"] == page, (spec, answer)
+    score, warning = answer["score"], answer["warn"]
+    weak = score is not None and score < WEAK_SCORE
+    template = PICK_WARNINGS["weak"]
+    prefix = template.split("%", 1)[0]
+    assert (prefix in warning) == weak, ("weak warning disagrees with score", spec, answer)
+    if weak:
+        assert template % (score * 100) in warning, ("wrong weak warning text", spec, answer)
+
     correct = answer["file"] == wanted_file and answer[lo] <= line <= answer[hi]
+    if "raw_within" in spec:
+        first, last = spec["raw_within"]
+        correct = correct and first <= answer["raw_lo"] <= answer["raw_hi"] <= last
     if spec["oracle"] == "honest":
         assert correct or weak, (spec, answer)
         return
@@ -83,19 +96,31 @@ def check_pick(root, spec, answer):
         assert first <= answer["lo"] <= answer["hi"] <= last, (spec, answer)
 
 
-def check_build(root, checks, previous=None):
+def check_build(root, checks, previous=None, *, latexmk=None):
     """Build through Limn, then ask its pick endpoint about the new publication's word boxes."""
     doc = ps.APP.docs[0]
     built = ps.APP.build_requests.build_all(doc)
     assert isinstance(built, BuildOk), built
     assert built.build != previous, built
     print(f"Build {built.elapsed_s:.2f}s")
+    if latexmk is not None:
+        # The rc reports what it set before Limn normalizes where latexmk writes its outputs.
+        log = (doc.dir / "build.log").read_text(encoding="utf-8")
+        assert latexmk["reports"] in log.splitlines(), ("latexmk setting not applied", latexmk, log)
+        assert (doc.out / latexmk["file"]).is_file(), latexmk
+        assert not (doc.out / latexmk["redirected"]).exists(), latexmk
     pdf_dir = artifacts.cur_pages(doc)
     assert pdf_dir.name == built.build
     pages = pdf_pages(pdf_dir / doc.pdf_name)
     for spec in checks:
         drag = find_drag(pages, spec["phrase"], spec.get("occurrence", 1))
-        check_pick(root, spec, pick({**drag, "pdf_build": built.build}))
+        page = spec.get("page", drag["page"])
+        assert drag["page"] == page, ("wrong drag page", spec, drag)
+        if "y_fraction_within" in spec:
+            first, last = spec["y_fraction_within"]
+            height = float(pages[page - 1].attrib["height"])
+            assert first * height <= drag["y0"] <= drag["y1"] <= last * height, ("wrong drag position", spec, drag)
+        check_pick(root, spec, page, pick({**drag, "pdf_build": built.build}))
     return built.build
 
 
@@ -123,12 +148,13 @@ def run_case(manuscript, case_file, data):
     assert isinstance(selected, RunDocuments), selected
     set_config(main=selected.main)
     assert data["picks"], case_file
-    built = check_build(manuscript.src, data["picks"])
+    latexmk = data.get("latexmk")
+    built = check_build(manuscript.src, data["picks"], latexmk=latexmk)
     if "rebuild" in data:
         rebuild = data["rebuild"]
         assert rebuild["edits"] and rebuild["picks"], rebuild
         apply_edits(manuscript.src, rebuild["edits"])
-        check_build(manuscript.src, rebuild["picks"], previous=built)
+        check_build(manuscript.src, rebuild["picks"], previous=built, latexmk=latexmk)
 
 
 def pytest_generate_tests(metafunc):

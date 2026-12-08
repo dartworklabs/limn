@@ -6,7 +6,7 @@
   ],
   "main": "main.tex",
   "picks": [
-    {"phrase": "Garnet heron", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw", "occurrence": 2},
-    {"phrase": "Basalt oryx", "file": "main.tex", "line": 9, "oracle": "exact", "range": "raw"}
+    {"phrase": "Garnet heron", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw", "raw_within": [5, 5], "occurrence": 2, "page": 2},
+    {"phrase": "Basalt oryx", "file": "main.tex", "line": 9, "oracle": "exact", "range": "raw", "raw_within": [9, 9]}
   ]
 }

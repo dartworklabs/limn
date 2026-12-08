@@ -4,6 +4,11 @@
     "article.cls"
   ],
   "main": "paper.tex",
+  "latexmk": {
+    "reports": "Corpus out_dir = build",
+    "file": "paper.pdf",
+    "redirected": "build/paper.pdf"
+  },
   "picks": [
     {"phrase": "silver quokka", "file": "paper.tex", "line": 4, "oracle": "exact", "range": "raw"}
   ]
