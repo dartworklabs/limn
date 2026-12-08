@@ -69,7 +69,14 @@ class PinLocationService:
             built = publication.built_lines(rng.file)
             if built is not None:
                 boxes = range_boxes(
-                    doc, rng.file, built, rng.lines, publication.pdf, on_screen.pages, publication.input_names(rng.file), geometry_cache=ctx.geometry
+                    doc,
+                    rng.file,
+                    built,
+                    rng.lines,
+                    publication.pdf,
+                    on_screen.pages,
+                    publication.input_names(rng.file),
+                    geometry_cache=ctx.geometry,
                 ).pieces
         return source_range.snippet_api(
             rng,

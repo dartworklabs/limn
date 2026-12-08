@@ -139,11 +139,18 @@ class NeedsPurity(unittest.TestCase):
         """needs.py imports typing helpers, the pure element shape and the two boundary types its questions name - no
         feature package and no module that does I/O."""
         tree = ast.parse((PINS_DIR / "needs.py").read_text(encoding="utf-8"))
+        type_only_names = {
+            stmt
+            for guard in tree.body
+            if isinstance(guard, ast.If) and isinstance(guard.test, ast.Name) and guard.test.id == "TYPE_CHECKING"
+            for stmt in guard.body
+            if ast.unparse(stmt) == "from limn.platform.text import SyncTeXInputName"
+        }
         imported = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 imported |= {a.name for a in node.names}
-            elif isinstance(node, ast.ImportFrom):
+            elif isinstance(node, ast.ImportFrom) and node not in type_only_names:
                 imported.add(node.module or "")
         self.assertLessEqual(imported, NEEDS_IMPORTS)
 
@@ -154,6 +161,7 @@ class NeedsPurity(unittest.TestCase):
         code = "import sys, limn.pins.needs; print(*sorted(m for m in sys.modules if m.startswith('limn.')))"
         loaded = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
         self.assertIn("limn.pins.needs", loaded)
+        self.assertNotIn("limn.platform.text", loaded)
         self.assertEqual([m for m in loaded if m.startswith("limn.web") or m == "limn.platform.files"], [])
 
 

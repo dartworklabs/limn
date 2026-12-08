@@ -262,7 +262,16 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext))
     if traced is None:
         return NoSourceHere()
-    marks = range_boxes(D, found.path, built, lines, pdf, request.pages, publication.input_names(found.path), geometry_cache=ctx.geometry).pieces
+    marks = range_boxes(
+        D,
+        found.path,
+        built,
+        lines,
+        pdf,
+        request.pages,
+        publication.input_names(found.path),
+        geometry_cache=ctx.geometry,
+    ).pieces
 
     return Picked(
         file=found.path,
