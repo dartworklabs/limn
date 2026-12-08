@@ -1504,13 +1504,16 @@ class WarmWithLatexmk(unittest.TestCase):
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_an_unchanged_manuscript_republishes_missing_build_artifacts(self):
-        """A normal rebuild publishes both artifacts again if either is missing from the current pages."""
+        """A normal rebuild publishes both artifacts again if either is missing from the current pages, also when the
+        warm build copy lost its SyncTeX too - latexmk does not track it and would call the copy up to date."""
         first = self.tracked()
         self.assertIsInstance(first, BuildOk)
         published = self.D.dir / first.build
-        for name in ("main.pdf", "main.synctex.gz"):
-            with self.subTest(name=name):
+        for name, warm_too in (("main.pdf", False), ("main.synctex.gz", False), ("main.synctex.gz", True)):
+            with self.subTest(name=name, warm_too=warm_too):
                 (published / name).unlink()
+                if warm_too:
+                    (self.D.out / name).unlink()
                 rebuilt = self.tracked()
                 self.assertIsInstance(rebuilt, BuildOk)
                 self.assertNotEqual(rebuilt.build, published.name)

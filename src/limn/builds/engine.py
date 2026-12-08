@@ -768,9 +768,11 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     # latexmk can skip hashing a source whose size and whole-second mtime match its database. Limn's recorded-input
     # digest compares the copy's bytes, so a changed digest must force rules even for that metadata collision. Without
     # trusted reads (recorder off or a shipped .fls), the same shortcut is unproven and must also force rules. -g keeps
-    # warm byproducts; dpi-only rebuilds with unchanged trusted reads still reuse the PDF without compiling.
+    # warm byproducts; dpi-only rebuilds with unchanged trusted reads still reuse the PDF without compiling. latexmk does
+    # not track SyncTeX either: a warm copy that lost it would be up to date to latexmk and the run would end no_synctex,
+    # so a missing SyncTeX also forces rules.
     changed_reads = digest_now is not None and isinstance(stored, dict) and stored.get("digest") != digest_now
-    rerun = ["-g"] if digest_now is None or changed_reads else []
+    rerun = ["-g"] if digest_now is None or changed_reads or before[syn] is None else []
     # A single document runs in the build root as before; a --doc document runs in the folder holding its main .tex (Doc.out).
     rc, out, timed_out = run_logged(["latexmk", *args, *rerun, D.main.name], D.out, cfg.timeout, env=latexmk_env(D))
     with contextlib.suppress(OSError):

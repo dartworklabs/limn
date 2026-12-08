@@ -149,11 +149,21 @@ class Signatures(FigureTree):
             "%d:%d:%d:%s|%d:%d:%d" % (m.st_mtime_ns, m.st_size, m.st_ino, digest, p.st_mtime_ns, p.st_size, p.st_ino),
         )
 
-    def test_an_undecodable_settled_record_counts_as_absent(self):
-        """An unreadable signature leaves the figure pair unsettled."""
+    def test_an_undecodable_settled_record_rejects_the_files_until_they_change(self):
+        """A record that cannot be decoded may have been a failed run's rejection: the files on disk are rejected like
+        one, at startup too, and the next pair the producer writes is imported."""
+        self.producer.render()
+        record = self.doc.dir / figure.SIG_FILE
+        record.write_bytes(figure.watch_signature(self.doc, self.looks).encode() + b"\nrejected\xff")
         self.assertIsNone(figure.settled_record(self.doc))
-        (self.doc.dir / figure.SIG_FILE).write_bytes(b"\xff")
-        self.assertIsNone(figure.settled_record(self.doc))
+        for first in (True, False):
+            with self.subTest(first=first):
+                self.assertIsNone(self.pending(first=first))
+                self.assertTrue(figure.settled_rejected(self.doc))
+                self.assertEqual(figure.settled_signature(self.doc), figure.watch_signature(self.doc, self.looks))
+        self.producer.write(self.pdf, OTHER_PDF)
+        self.producer.write(self.map, map_bytes(figure_map(OTHER_PDF)))
+        self.assertIsInstance(self.pending(), figure.FigureImport)
 
     def test_no_signature_without_a_map(self):
         """A figure document whose map is missing has nothing to look at."""
