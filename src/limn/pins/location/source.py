@@ -454,11 +454,12 @@ class TokenCache:
             entry = self._entry.get(key)
         if entry is None:
             df: dict[str, int] = {}
-            eligible = [code for _, code, _ in text_candidate_lines(lines)]
-            for ln in eligible:
+            eligible_count = 0
+            for _, ln, _ in text_candidate_lines(lines):
+                eligible_count += 1
                 for t in set(TOKEN_RE.findall(ln)):
                     df[t] = df.get(t, 0) + 1
-            entry = (df, "\n".join(eligible), max(1, len(eligible) // 20))
+            entry = (df, "\n".join(lines), max(1, eligible_count // 20))
             with self._lock:
                 self._entry.clear()
                 self._entry[key] = entry

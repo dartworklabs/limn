@@ -179,6 +179,80 @@ class TraceRange(unittest.TestCase):
         picked = mapping.trace_range(self.weights("Saffron", "koala"), lines, None, self.envs)
         self.assertEqual((picked.via, picked.raw_lo, picked.score), ("text", 4, 1.0))
 
+    def test_only_conditional_commands_nest_in_a_false_branch(self):
+        """Known and declared conditionals nest; lookalikes and newif operands do not. An unclosed skip stays visible."""
+        lines = (
+            r"\newif\ifknown",
+            r"\iffalse \iff \ifthenelse \newif\ifunseen \newif\ifknown",
+            r"\ifknown \fi \if@flag \fi \ifnum 0=1 \fi",
+            r"\fi Visible wombat",
+            r"\iffalse",
+            "Unclosed wallaby",
+        )
+        codes = {i: code.strip() for i, code, _ in mapping.text_candidate_lines(lines)}
+        self.assertEqual(codes, {0: lines[0], 3: "Visible wombat", 4: lines[4], 5: lines[5]})
+        declared_in_skip = (r"\iffalse\newif\ifunseen\fi", r"\iffalse\ifunseen", "Hidden", r"\fi", "Visible")
+        self.assertEqual([code for _, code, _ in mapping.text_candidate_lines(declared_in_skip)], ["Visible"])
+        unclosed_else = (r"\iffalse", "Recovered", r"\else", "Visible")
+        self.assertEqual([code for _, code, _ in mapping.text_candidate_lines(unclosed_else)], list(unclosed_else))
+
+    def test_comment_end_accepts_a_trailing_comment_and_requires_a_close(self):
+        """A closed comment disappears, while an unterminated block cannot mask the rest of a file."""
+        lines = (
+            r"\begin{comment}",
+            "Hidden",
+            r"  \end{comment}  % note",
+            "Visible",
+            r"\begin{comment}",
+            "Also visible",
+        )
+        self.assertEqual([code for _, code, _ in mapping.text_candidate_lines(lines)], list(lines[3:]))
+
+    def test_endinput_respects_conditional_and_environment_depth(self):
+        """An endinput guard or an opaque file body cannot remove later manuscript text."""
+        for name in ("filecontents", "filecontents*"):
+            with self.subTest(name=name):
+                lines = (
+                    r"\ifdefined\ifx",
+                    r"\endinput",
+                    r"\fi",
+                    r"\begin{document}",
+                    r"\endinput",
+                    r"\end{document}",
+                    rf"\begin{{{name}}}{{out.tex}}",
+                    r"\iffalse",
+                    r"\endinput",
+                    "Hidden copy",
+                    rf"\end{{{name}}}",
+                    "Visible here",
+                    r"\endinput",
+                    "Past the end",
+                )
+                candidates = dict((i, code) for i, code, _ in mapping.text_candidate_lines(lines))
+                self.assertEqual(candidates.get(11), "Visible here")
+                self.assertTrue(set(candidates).isdisjoint({6, 7, 8, 9, 10, 12, 13}))
+
+    def test_figure_comment_label_scores_the_synctex_rungs(self):
+        """A drawing label recorded in an eligible comment supports the figure pick and its displayed confidence."""
+        lines = (r"\begin{figure}", r"\caption{Model} % Detector voltage", r"\end{figure}")
+        picked = mapping.trace_range(self.weights("Detector", "voltage"), lines, (2, 2), self.envs)
+        self.assertEqual((picked.via, picked.score, picked.weak), ("synctex", 1.0, False))
+        self.assertTrue(all(level["score"] == 1.0 for level in picked.levels))
+
+    def test_commands_resume_on_the_same_line_after_fi_and_endinput(self):
+        """False branches can reopen after fi. A leading endinput still prints the remainder of its own line."""
+        lines = (r"\iffalse Left.\fi Middle \iffalse Hidden", r"\fi Right", r"\endinput Last words", "Past the end")
+        self.assertEqual(
+            [code.strip() for _, code, _ in mapping.text_candidate_lines(lines)], ["Middle", "Right", "Last words"]
+        )
+
+    def test_spaced_verb_delimiters_protect_literal_percent(self):
+        """Spaces after verb and verb* precede the delimiter; the percent after the literal starts a real comment."""
+        for command in (r"\verb", r"\verb*"):
+            with self.subTest(command=command):
+                line = command + "  |a b%c| Visible words % note"
+                self.assertEqual(list(mapping.text_candidate_lines([line])), [(0, line[: line.rindex("%")], line)])
+
     def test_one_word_on_one_line_corrects_a_line_without_text(self):
         """A word of the title, which SyncTeX names by \\end{frontmatter}: on one line of the file it is enough there."""
         lines = ("\\title{Beyond the start}", "body", "\\end{frontmatter}") + ("filler",) * 40

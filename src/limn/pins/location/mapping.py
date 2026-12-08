@@ -172,84 +172,202 @@ def paired_lines(built: Sequence[str], now: Sequence[str]) -> list[int | None]:
     return [i if i < head else i + shift if i >= mid_end else between.get(i) for i in range(len(built))]
 
 
-FALSE_START_RE = re.compile(r"\s*\\iffalse(?![A-Za-z@])")
 CONTROL_TOKEN_RE = re.compile(r"\\(?:[A-Za-z@]+|.)|%")
+# TeX, e-TeX and common engine primitives that open a conditional. \iff and \ifthenelse are macros.
+CONDITIONALS = frozenset(
+    [
+        r"\if",
+        r"\ifx",
+        r"\ifcat",
+        r"\ifnum",
+        r"\ifdim",
+        r"\ifodd",
+        r"\ifvmode",
+        r"\ifhmode",
+        r"\ifmmode",
+        r"\ifinner",
+        r"\ifvoid",
+        r"\ifhbox",
+        r"\ifvbox",
+        r"\ifeof",
+        r"\iftrue",
+        r"\iffalse",
+        r"\ifcase",
+        r"\ifdefined",
+        r"\ifcsname",
+        r"\iffontchar",
+        r"\ifincsname",
+        r"\ifpdfprimitive",
+        r"\ifpdfabsnum",
+        r"\ifpdfabsdim",
+        r"\ifprimitive",
+        r"\ifabsnum",
+        r"\ifabsdim",
+        r"\ifcondition",
+    ]
+)
+OPAQUE_ENVS = frozenset({"comment", "filecontents", "filecontents*"})
 
 
-def _candidate_code(line: str) -> str:
-    """Skip a percent escaped by a control symbol or printed inside inline verbatim text or a URL."""
-    if "%" not in line:
-        return line
+def _candidate_tokens(line: str) -> Iterator[re.Match[str]]:
+    """Control tokens outside inline literal text, up to and including the first comment marker."""
     pos = 0
     while match := CONTROL_TOKEN_RE.search(line, pos):
         name = match[0]
-        if name == "%":
-            return line[: match.start()]
         pos = match.end()
         if name == r"\verb":
             pos += line.startswith("*", pos)
+            while pos < len(line) and line[pos].isspace():
+                pos += 1
             close = line.find(line[pos : pos + 1], pos + 1)
             pos = len(line) if close < 0 else close + 1
-        elif name in (r"\url", r"\nolinkurl", r"\path", r"\href"):
-            literal = LITERAL_ARG_RE.match(line, match.start())
-            if literal:
-                pos = literal.end()
+        elif name in (r"\url", r"\nolinkurl", r"\path", r"\href", r"\string") and (
+            literal := LITERAL_ARG_RE.match(line, match.start())
+        ):
+            pos = literal.end()
+        else:
+            yield match
+            if name == "%":
+                return
+
+
+def _candidate_code(line: str) -> str:
+    if "%" in line:
+        for token in _candidate_tokens(line):
+            if token[0] == "%":
+                return line[: token.start()]
     return line
 
 
-def text_candidate_lines(lines: Sequence[str]) -> Iterator[tuple[int, str, str]]:
-    """Yield (zero-based index, candidate text, original text including its comment) for eligible lines.
+@dataclass
+class _TextExclusion:
+    """A half-open source interval. An unfinished conditional or comment has no confirmed end."""
 
-    Only a leading literal \\iffalse opens a skipped branch. Within it TeX-like control words starting with
-    'if' nest; the outer \\else or \\fi resumes matching, including the rest of that line. Literal environments
-    print their body as written; the comment environment discards its body instead."""
-    depth = 0
+    start: tuple[int, int]
+    end: tuple[int, int] | None = None
+
+
+def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[int], int]:
+    """Find skipped regions in source order, verbatim lines and the number of input lines read."""
+    excluded: list[_TextExclusion] = []
+    verbatim: set[int] = set()
+    known = set(CONDITIONALS)
+    conditions: list[_TextExclusion | None] = []
+    hidden_depth = env_depth = 0
+    operand = ""
     literal_env = ""
-    for index, line in enumerate(lines):
-        if literal_env == "comment":
-            if line.strip() == r"\end{comment}":
-                literal_env = ""
-            continue
+    for row, line in enumerate(lines):
         if literal_env:
-            if line.lstrip().startswith(rf"\end{{{literal_env}}}"):
-                literal_env = ""
-            yield index, line, line
+            closing = rf"\end{{{literal_env}}}"
+            if literal_env in OPAQUE_ENVS:
+                if line.partition("%")[0].strip() == closing:
+                    excluded[-1].end = (row, len(line))
+                    literal_env = ""
+            else:
+                verbatim.add(row)
+                if line.lstrip().startswith(closing):
+                    literal_env = ""
             continue
-        if depth or FALSE_START_RE.match(line):
-            for command in CONTROL_TOKEN_RE.finditer(line):
-                name = command[0]
-                if name == "%":
+
+        first = len(line) - len(line.lstrip())
+        if first == len(line) or line[first] == "%":
+            continue
+        resumed = False
+        previous = 0
+        for token in _candidate_tokens(line):
+            name = token[0]
+            if operand and line[previous : token.start()].strip():
+                operand = ""  # A character before this control token already supplied the operand.
+            previous = token.end()
+            if name == "%":
+                break
+            if operand:
+                if operand == r"\newif" and name.startswith(r"\if") and not hidden_depth:
+                    known.add(name)
+                operand = ""
+                continue
+            if name == r"\newif":
+                operand = name
+            elif name in known or name.startswith(r"\if@"):
+                skip = None
+                if name == r"\iffalse" and not hidden_depth and (token.start() == first or resumed):
+                    skip = _TextExclusion((row, token.start()))
+                    excluded.append(skip)
+                    hidden_depth = len(conditions) + 1
+                conditions.append(skip)
+                if name == r"\ifdefined" and not hidden_depth:
+                    operand = name
+            elif name in (r"\fi", r"\else") and conditions:
+                if hidden_depth == len(conditions):
+                    excluded[-1].end = (row, token.end())
+                    hidden_depth = 0
+                    resumed = True
+                if name == r"\fi":
+                    conditions.pop()
+            elif hidden_depth:
+                continue
+            elif name == r"\endinput" and not conditions and not env_depth and (token.start() == first or resumed):
+                excluded.append(_TextExclusion((row, token.start()), (row, token.end())))
+                return excluded, verbatim, row + 1
+            elif name in (r"\begin", r"\end") and (env := ENV_TOK_RE.match(line, token.start())):
+                env_name = env[2]
+                if name == r"\end":
+                    env_depth = max(0, env_depth - 1)
+                elif env_name in OPAQUE_ENVS:
+                    literal_env = env_name
+                    # An unterminated filecontents body is still file data. An unterminated comment is uncertain.
+                    end = None if env_name == "comment" else (len(lines) - 1, len(lines[-1]))
+                    excluded.append(_TextExclusion((row, token.start()), end))
                     break
-                if name.startswith(r"\if"):
-                    depth += 1
-                elif name == r"\fi" or (depth == 1 and name == r"\else"):
-                    depth -= 1
-                    if not depth:
-                        line = line[command.end() :]
-                        break
-            if depth or not line.strip():
-                continue
-        code = _candidate_code(line)
-        directive = code.strip()
-        if directive == r"\endinput":
-            break
-        opening = ENV_TOK_RE.match(directive)
-        if opening and opening[1] == "begin" and opening[2] in VERBATIM_ENVS:
-            if opening[2] == "comment":
-                literal_env = "comment"
-                continue
-            if rf"\end{{{opening[2]}}}" not in directive[opening.end() :]:
-                literal_env = opening[2]
-        yield index, code, line
+                elif env_name in VERBATIM_ENVS:
+                    verbatim.add(row)
+                    if line.find(rf"\end{{{env_name}}}", env.end()) < 0:
+                        literal_env = env_name
+                    break
+                else:
+                    env_depth += 1
+        else:
+            if operand and line[previous:].strip():
+                operand = ""
+
+    # An else may have resumed visible text before EOF without a matching fi confirming that exclusion.
+    for skip in conditions:
+        if skip is not None:
+            skip.end = None
+    return excluded, verbatim, len(lines)
+
+
+def text_candidate_lines(lines: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+    """Yield (zero-based index, candidate code, eligible original including its comment), in source order."""
+    excluded, verbatim, count = _text_exclusions(lines)
+    cuts: dict[int, list[tuple[int, int]]] = {}
+    for region in excluded:
+        if region.end is None:
+            continue
+        first, start = region.start
+        last, end = region.end
+        for row in range(first, last + 1):
+            cuts.setdefault(row, []).append((start if row == first else 0, end if row == last else len(lines[row])))
+    for row in range(count):
+        line = lines[row]
+        if row in cuts:
+            pos = 0
+            pieces: list[str] = []
+            for start, end in cuts[row]:
+                pieces.append(line[pos:start])
+                pos = end
+            pieces.append(line[pos:])
+            line = " ".join(piece for piece in pieces if piece)
+        code = line if row in verbatim else _candidate_code(line)
+        if row not in cuts or code.strip():
+            yield row, code, line
 
 
 def score_range(tw: TokenWeights, lines: Sequence[str], lo: int, hi: int) -> float:
     """Scores 0-1 how much of the region's characters a candidate line range contains."""
-    return _word_overlap(tw, lines[max(0, lo - 2) : hi + 1]) if tw else 0.0
-
-
-def _word_overlap(tw: TokenWeights, excerpt: Sequence[str]) -> float:
-    blob = " ".join(excerpt)
+    if not tw:
+        return 0.0
+    blob = " ".join(lines[max(0, lo - 2) : hi + 1])
     return sum(w for t, w in tw if t in blob) / sum(w for _, w in tw)
 
 
@@ -1589,15 +1707,15 @@ def trace_range(
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = trimmed is not None and draws_picture(lines, trimmed)
     codes: list[str] = []
-    sync_excerpt: list[str] = []
+    texts: list[str] = []
     if tw and not picture:
         codes = [""] * len(lines)
+        texts = [""] * len(lines)
         for index, code, original in text_candidate_lines(lines):
             codes[index] = code
-            if synctex and synctex[0] - 2 <= index <= synctex[1]:
-                sync_excerpt.append(original)
-    if trimmed:
-        sync_score = _word_overlap(tw, sync_excerpt) if sync_excerpt else 0.0
+            texts[index] = original
+    if synctex and trimmed:
+        sync_score = score_range(tw, texts, *synctex)
         cands.append(("synctex", trimmed[0], trimmed[1], sync_score))
     alt = None if picture else by_text(tw, codes, synctex[0] if synctex else None)
     if alt:
@@ -1620,8 +1738,8 @@ def trace_range(
     # above it, so the raw line alone would say 0% of a table holding every word.
     measured = bool(tw) and not picture
     for level in lad["levels"]:
-        level["score"] = round(score_range(tw, codes, level["lo"], level["hi"]), 2) if measured else None
-    score = score_range(tw, codes, lo, hi) if measured else None
+        level["score"] = round(score_range(tw, texts, level["lo"], level["hi"]), 2) if measured else None
+    score = score_range(tw, texts, lo, hi) if measured else None
     weak = score is not None and score < WEAK_SCORE
     # If both expand into the same block, the two paths haven't actually diverged - no disagreement.
     split = (

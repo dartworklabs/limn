@@ -161,8 +161,8 @@ class TokenWeights(unittest.TestCase):
                 got = dict(pick_source.TokenCache().weights("common rareword", lines, ("f", 1, 1)))
                 self.assertEqual(got, {"rareword": 0.5})
 
-    def test_hidden_lines_do_not_change_token_frequencies_or_numeric_presence(self):
-        """Adding skipped text cannot dilute a common word, reweight a rare one, or establish a decimal."""
+    def test_hidden_lines_do_not_change_token_frequencies(self):
+        """Skipped text contributes no frequencies, though a decimal anywhere in the original file is present."""
         lines = [
             "common saffron",
             "common",
@@ -176,7 +176,13 @@ class TokenWeights(unittest.TestCase):
             *(["saffron 2.5"] * 40),
         ]
         got = dict(pick_source.TokenCache().weights("common saffron 2.5", lines, ("f", 1, 1)))
-        self.assertEqual(got, {"saffron": 0.5})
+        self.assertEqual(got, {"saffron": 0.5, "2.5": 0.5})
+
+    def test_numbers_in_original_comments_remain_eligible_for_synctex(self):
+        """A decimal written beside a figure counts as present even if only SyncTeX can use that comment."""
+        lines = [r"\caption{Model} % 3.14"]
+        got = dict(pick_source.TokenCache().weights("3.14 2.71", lines, ("f", 1, 1)))
+        self.assertEqual(got, {"3.14": 1.0})
 
     def test_cache_is_keyed_by_file_version(self):
         """The same key reuses the first lines' frequencies even when handed other lines; a new key recounts."""
