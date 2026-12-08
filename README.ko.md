@@ -70,6 +70,10 @@ limn serve --manuscript ~/papers/paper2 \
   --doc 'ms=본문:manuscript/main.tex' --doc 'rr=답변서:submission/review_response/review_response.tex'
 ```
 
+`--main`에는 원고 폴더 맨 위의 LaTeX 파일을 준다. 하위 폴더의 `.tex`가 공용 파일을 읽으면
+`--doc 'main=본문:.::manuscript/main.tex'`처럼 원고 루트를 복사 범위로 유지한다. 다른 확장자의
+LaTeX 메인이 하위 폴더에 있으면 그 폴더를 `--manuscript`로, 파일 이름을 `--main`으로 준다.
+
 기본으로 `127.0.0.1` 에만 붙는다. tailscale 인스턴스를 나누려면
 `tailscale serve --bg --https=18200 http://127.0.0.1:18300` 으로 노출하고, 사람 신원이 전달되는 테일넷 HTTPS
 주소를 연다. 기본 신원 방식에서 신원 헤더 없이 루프백 주소를 열면 옛 로컬 에이전트 신원으로 접속해

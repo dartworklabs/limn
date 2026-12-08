@@ -404,7 +404,7 @@ class Doc:
     def out(self) -> Path:
         """The folder where latexmk runs and the PDF comes out. A --doc document runs in the folder holding
         its main .tex (the same as running latexmk there normally would - the build root before '::' is only
-        the copy scope). A single document is the build root, as before."""
+        the copy scope). A legacy single-document run builds in the copy root, where startup requires its main file."""
         return self.build if self.legacy else self.build / self.main_rel.parent
 
     @property
