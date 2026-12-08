@@ -11,6 +11,7 @@ a mark over text the range does not hold.
 Run: uv run pytest -q src/limn/pins/location/tests/test_pick_boxes.py
 """
 
+import gzip
 from unittest import mock
 
 from limn.builds import built_source
@@ -124,6 +125,26 @@ class PickBoxes(Base):
         self.assertEqual((body["lo"], body["hi"], body["default_level"]), (8, 9, "para"))
         self.assertEqual(self.default_entry(body)["boxes"], ONE_PIECE)
         self.assertEqual(self.calls, [(self.built_tex(), 8), (self.built_tex(), 9)])
+
+    def test_forward_uses_each_matching_recorded_spelling_until_a_line_answers(self):
+        """Different aliases yield the two lines. An unrelated input must not contribute its box."""
+        self.D.build.mkdir(parents=True, exist_ok=True)
+        (self.D.build / "alias.tex").symlink_to("main.tex")
+        first = str(self.D.build) + "/./alias.tex"
+        second = "./main.tex"
+        (self.pages / self.D.pdf_name).touch()
+        listed = f"Input:1:other.tex\nInput:2:{first}\nInput:3:{second}\n"
+        (self.pages / "main.synctex.gz").write_bytes(gzip.compress(listed.encode()))
+
+        def view(pdf, name, line):
+            """Model tags that yield different boxes for the same physical file."""
+            if name == "other.tex":
+                return [(1, 0.0, 10.0, 100.0, 12.0)]
+            return [TWO_LINES[line]] if (name, line) in ((first, 8), (second, 9)) else []
+
+        with mock.patch.object(pick_source, "synctex_view", view):
+            answer = location_http.pick_answer(self.picked(8, 9))
+        self.assertEqual(self.default_entry(answer).get("boxes"), ONE_PIECE)
 
     def test_a_pick_has_no_boxes_when_the_forward_pass_is_silent(self):
         """A build whose .synctex.gz is gone or holds nothing for those lines: the key is absent, never an empty

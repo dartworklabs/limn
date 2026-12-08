@@ -315,7 +315,7 @@ def range_boxes(
     computation directly (docs/adr/0049-pin-marks-follow-the-range.md).
 
     A line is read from SyncTeX once per answer, not once per rung: the ladder's rungs nest, so a snippet's three
-    rungs ask for the drag's own line three times and for the paragraph's lines twice, and each call is a process
+    rungs ask for the drag's own line three times and for the paragraph's lines twice, and each name tried costs a process
     (13 ms measured on a 35-page document). The line diff of the two line lists is read once for the binding too, for
     the same reason: it does not depend on the range, and a listing asks one range per pin of the file. Both memos
     live in this binding, so they are gone when the answer is - a GET changes nothing that outlives it, and a cache
@@ -323,14 +323,21 @@ def range_boxes(
     geometry_cache = geometry_cache or source.PageGeometryCache()
     tex = source.build_copy_name(D.build, D.src, file)
     into_build = None if built is None else built_ranges(built, now)
-    seen: dict[tuple[str, int], list[Box]] = {}
+    seen: dict[int, list[Box]] = {}
+    names: tuple[str, ...] = ()
 
     def view(on: Path, named: str, line: int) -> list[Box]:
-        """That line's boxes, read once per (file name, line) for this answer."""
-        key = (named, line)
-        if key not in seen:
-            seen[key] = source.synctex_view(on, named, line)
-        return seen[key]
+        """Read the input table on first use and reuse completed line answers across rungs."""
+        nonlocal names
+        if line not in seen:
+            if not names:
+                names = source.recorded_names(on, D.out, named)
+            seen[line] = []
+            for alias in names:
+                if boxes := source.synctex_view(on, alias, line):
+                    seen[line] = boxes
+                    break
+        return seen[line]
 
     def in_build(lo: int, hi: int) -> tuple[int, int] | None:
         """Which lines of the build the range lo..hi of today's file is, by the rule and the diff `pieces` uses, or

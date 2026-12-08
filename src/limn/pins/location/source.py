@@ -33,7 +33,9 @@ from limn.pins.location.mapping import (
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report
+from limn.platform.synctex import synctex_inputs
 
+FORWARD_NAMES_MAX = 8  # Bound subprocess attempts per line, even for a file included through many aliases.
 NUMBER_RE = re.compile(r"\d+\.\d+")
 # One word of `pdftotext -bbox`, its box in points from the page's top left.
 WORD_BOX_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')
@@ -274,25 +276,29 @@ LineBoxes: TypeAlias = Callable[[Path, str, int], list[Box]]
 
 
 def build_copy_name(build: Path, src: Path, file: Path) -> str:
-    """The name `synctex view -i` selects the manuscript file `file` by: that file as it lies inside the build copy
-    `build` of the build root `src`, absolute.
-
-    SyncTeX knows the names the build recorded, which are the build copy's, and it really selects by the name: in a
-    two-file document (main.tex with \\input{sections/part}) the relative name sections/part.tex and its absolute form
-    each answer two boxes for line 1, while the basename part.tex and a name no file has answer nothing. A single-file
-    document answers even for a name no file has, so that leniency is an accident of having one input and not
-    something to lean on.
-
-    Both sides of the prefix test are resolved, the way limn.builds.built_source.source_key resolves them: a build
-    root registered through a symlink (a temporary folder under macOS's /var -> /private/var) otherwise fails the test
-    though the file does lie below it, and SyncTeX is then asked for a name no build recorded - the mark vanishes with
-    no signal while the source record lookup beside it still succeeds. A file that really does not lie below the build
-    root has no name in the copy at all - the copy holds that root's tree - and there the checkout path is the closest
-    name there is; losing a mark is the cost of being wrong about it, and failing the pick would be a far larger one."""
+    """The canonical build-copy name, used when the published SyncTeX file lists no matching input."""
     try:
         return str(build / file.resolve().relative_to(src.resolve()))
     except (ValueError, OSError, RuntimeError):
         return str(file)
+
+
+def recorded_names(pdf: Path, out: Path, canonical: str) -> tuple[str, ...]:
+    """The published input spellings for this file, relative names interpreted where TeX ran."""
+    listed = synctex_inputs(pdf.with_suffix(".synctex.gz"))
+    matches: list[str] = []
+    if listed:
+        try:
+            target = Path(canonical).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return (canonical,)
+        for name in listed:
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
+                if (out / name).resolve() == target:
+                    matches.append(name)
+                    if len(matches) == FORWARD_NAMES_MAX:
+                        break
+    return tuple(matches) or (canonical,)
 
 
 def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, float] | None:

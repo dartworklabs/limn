@@ -123,7 +123,7 @@ SyncTeX이 답하는 줄 번호는 **그 빌드가 읽은 원고**의 줄 번호
 - **없을 때.** 이 규칙 이전에 만든 빌드, 변경 없는 재빌드로 화면에 남은 옛 빌드, 기록에 그 파일이 없는 경우, 읽을 수 없는 기록(링크, 33 MiB 초과, 모양이 다른 JSON)은 모두 기록이 없는 것이다. 그 pick은 SyncTeX의 번호를 그대로 쓰고 낡은 PDF 경고를 붙인다. 그림 pick은 지도의 번호를 그대로 쓴다. 보기 전용 문서·Markdown·텍스트 문서는 줄 번호를 빌드에서 받지 않으므로 기록도 없다.
 - **그림 기록의 한계.** 지도에는 스크립트의 내용을 가리키는 값이 없어서, 기록이 지도를 렌더한 그 스크립트인지 Limn은 확인할 수 없다. 렌더와 가져오기 사이(감시 간격 3초, 또는 서버가 꺼져 있던 동안)에 스크립트가 고쳐졌으면 기록은 고친 뒤의 줄이다. 이때 답은 이 규칙이 없을 때와 같고, 그 뒤의 수정만 따라간다. 지도의 줄 범위가 기록의 길이를 넘으면 기록이 그 스크립트가 아닌 것이 드러난 경우라, 그 요소는 줄을 주지 않는다.
 
-실행 정본은 [`builds/built_source.py`](../../src/limn/builds/built_source.py)(기록을 모으고 읽는다. SyncTeX의 입력 목록은 `synctex_inputs`), [`builds/engine.py`](../../src/limn/builds/engine.py)의 `_sources_read`·`_synctex_named`(LaTeX 빌드가 담을 파일 목록), [`builds/figure.py`](../../src/limn/builds/figure.py)의 `map_scripts`·`source_record`(그림 가져오기가 담을 스크립트)다. 핀 쪽은 빌드의 답 `Publication.built_lines` 로만 이 줄을 받는다.
+실행 정본은 [`builds/built_source.py`](../../src/limn/builds/built_source.py)(기록을 모으고 읽는다), [`platform/synctex.py`](../../src/limn/platform/synctex.py)의 `synctex_inputs`(TeX가 기록한 입력 이름을 읽는다), [`builds/engine.py`](../../src/limn/builds/engine.py)의 `_sources_read`·`_synctex_named`(LaTeX 빌드가 담을 파일 목록), [`builds/figure.py`](../../src/limn/builds/figure.py)의 `map_scripts`·`source_record`(그림 가져오기가 담을 스크립트)다. 핀 쪽은 빌드의 답 `Publication.built_lines` 로만 이 줄을 받는다.
 
 ## 따뜻한 LaTeX와 변경 없는 재빌드
 

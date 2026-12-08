@@ -10,6 +10,8 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_pick_built_source.py
 """
 
 import os
+import subprocess
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 from limn.builds import artifacts as limn_build, built_source, holds
@@ -256,3 +258,34 @@ class RealBuild(Base):
         self.assertEqual(dragged(after), text)
         self.assertEqual((after["raw_lo"], after["raw_hi"]), (before["raw_lo"] + 5, before["raw_hi"] + 5))
         self.assertEqual(after["warn"], "")
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_pick_marks_the_word_read_through_a_file_symlink(self):
+        """The default range carries a box containing the printed word's centre on its page."""
+        self.D = ps.APP.docs[0]
+        body = self.src / "body.tex"
+        body.write_text("Printed quokka phrase.\n", encoding="utf-8")
+        (self.src / "alias.tex").symlink_to(body.name)
+        self.main.write_text(
+            "\\documentclass{article}\n\\begin{document}\n\\input{alias}\n\\end{document}\n", encoding="utf-8"
+        )
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        pages = limn_build.cur_pages(self.D)
+        pdf = limn_build.cur_pdf(self.D, pages)
+        xml = subprocess.check_output(["pdftotext", "-bbox", str(pdf), "-"])
+        page = ET.fromstring(xml).find(".//{*}page")
+        word = next(w for w in page.iterfind(".//{*}word") if w.text == "quokka")
+        x0, y0, x1, y1 = (float(word.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax"))
+        answer = pick(dict(page=1, pdf_build=pages.name, x0=x0, y0=y0, x1=x1, y1=y1))
+        self.assertEqual((answer["file"], answer["lo"], answer["hi"]), (str(body), 1, 1))
+        cx = (x0 + x1) / (2 * float(page.attrib["width"]))
+        cy = (y0 + y1) / (2 * float(page.attrib["height"]))
+        rung = next(r for r in answer["levels"] if r["level"] == answer["default_level"])
+        self.assertTrue(
+            any(
+                b["page"] == 1 and x <= cx <= x + w and y <= cy <= y + h
+                for b in rung.get("boxes", [])
+                for x, y, w, h in [b["frac"]]
+            ),
+            rung,
+        )

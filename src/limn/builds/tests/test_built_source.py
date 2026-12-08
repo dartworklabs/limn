@@ -18,6 +18,7 @@ from hypothesis import given, settings, strategies as st
 
 from limn.builds import artifacts as build, built_source, engine
 from limn.builds.artifacts import BuildOk
+from limn.platform import synctex
 from limn.platform.files import ManuscriptFile, file_in_tree, tex_lines
 
 from helpers import TEX, Base, needs_tex, ps
@@ -177,7 +178,7 @@ class SynctexInputs(Folder):
             + b"xInput:9:/not/a/name\nInput:nine:/not/a/name\nInput:42:rel/\xed\x95\x9c.ltx\n"
         )
         self.assertEqual(
-            built_source.synctex_inputs(self.synctex(body)),
+            synctex.synctex_inputs(self.synctex(body)),
             ("/copy/./main.tex", "/copy/./fig/plot.tikz", "/copy/./main.aux", "/copy/./tab/rows.txt", "rel/한.ltx"),
         )
 
@@ -190,7 +191,7 @@ class SynctexInputs(Folder):
         body = before + pad + b"Input:7:/copy/./fig/over_the_boundary.pgf\n" + filler * 3 + b"Input:8:/copy/last.txt"
         self.assertEqual(len(before + pad), 1024 * 1024 - 10)
         self.assertEqual(
-            built_source.synctex_inputs(self.synctex(body)), ("/copy/./fig/over_the_boundary.pgf", "/copy/last.txt")
+            synctex.synctex_inputs(self.synctex(body)), ("/copy/./fig/over_the_boundary.pgf", "/copy/last.txt")
         )
 
     def test_a_file_that_is_not_a_synctex_file_names_nothing(self):
@@ -198,20 +199,20 @@ class SynctexInputs(Folder):
         line longer than SYNCTEX_LINE_MAX_BYTES: each is None, never a partial list."""
         body = self.HEAD + b"Input:1:/copy/./main.tex\n" + self.TAIL
         good = self.synctex(body)
-        self.assertEqual(built_source.synctex_inputs(good), ("/copy/./main.tex",))
+        self.assertEqual(synctex.synctex_inputs(good), ("/copy/./main.tex",))
         plain = self.put("plain.synctex.gz", body)
         cut = self.put("cut.synctex.gz", good.read_bytes()[:-12])
         (self.root / "dir.synctex.gz").mkdir()
         os.symlink(good, self.root / "link.synctex.gz")
         for path in (plain, cut, self.root / "none.synctex.gz", self.root / "dir.synctex.gz"):
-            self.assertIsNone(built_source.synctex_inputs(path), path.name)
-        self.assertIsNone(built_source.synctex_inputs(self.root / "link.synctex.gz"))
-        with mock.patch.object(built_source, "SYNCTEX_MAX_BYTES", len(body) - 1):
-            self.assertIsNone(built_source.synctex_inputs(good))
-        with mock.patch.object(built_source, "SYNCTEX_MAX_BYTES", len(body)):
-            self.assertEqual(built_source.synctex_inputs(good), ("/copy/./main.tex",))
-        with mock.patch.object(built_source, "SYNCTEX_LINE_MAX_BYTES", 8):
-            self.assertIsNone(built_source.synctex_inputs(self.synctex(body + b"a line with no end")))
+            self.assertIsNone(synctex.synctex_inputs(path), path.name)
+        self.assertIsNone(synctex.synctex_inputs(self.root / "link.synctex.gz"))
+        with mock.patch.object(synctex, "SYNCTEX_MAX_BYTES", len(body) - 1):
+            self.assertIsNone(synctex.synctex_inputs(good))
+        with mock.patch.object(synctex, "SYNCTEX_MAX_BYTES", len(body)):
+            self.assertEqual(synctex.synctex_inputs(good), ("/copy/./main.tex",))
+        with mock.patch.object(synctex, "SYNCTEX_LINE_MAX_BYTES", 8):
+            self.assertIsNone(synctex.synctex_inputs(self.synctex(body + b"a line with no end")))
 
     @given(
         st.lists(
@@ -225,7 +226,7 @@ class SynctexInputs(Folder):
         body = b"SyncTeX Version:1\n" + b"".join(
             b"Input:%d:%s\n" % (n, name.encode("utf-8")) for n, name in enumerate(listed)
         )
-        self.assertEqual(built_source.synctex_inputs(self.synctex(body)), tuple(dict.fromkeys(listed)))
+        self.assertEqual(synctex.synctex_inputs(self.synctex(body)), tuple(dict.fromkeys(listed)))
 
     @given(st.binary(max_size=400), st.booleans())
     @settings(max_examples=80, deadline=None)
@@ -233,7 +234,7 @@ class SynctexInputs(Folder):
         """Bytes that are no SyncTeX file, gzipped or not: a tuple of names or None, never an exception."""
         path = self.root / "any.synctex.gz"
         path.write_bytes(gzip.compress(raw) if packed else raw)
-        got = built_source.synctex_inputs(path)
+        got = synctex.synctex_inputs(path)
         self.assertTrue(got is None or all(isinstance(name, str) for name in got))
 
 

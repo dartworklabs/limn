@@ -40,6 +40,7 @@ from limn.builds.artifacts import (
     PagesDrawn,
     PagesNotRendered,
 )
+from limn.platform import synctex
 from limn.platform.files import atomic_write
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
@@ -615,16 +616,16 @@ def _sources_read(D: BuildDoc, scan: Mapping[str, build.ScannedSource], made: wa
 
 
 def _synctex_named(D: BuildDoc, syn: Path) -> list[str]:
-    """The manuscript files this build's SyncTeX file syn names as its inputs (built_source.synctex_inputs), as
+    """The manuscript files this build's SyncTeX file syn names as its inputs (synctex.synctex_inputs), as
     'a/b.tikz' below the build copy: every file a SyncTeX answer of this build can point at, whatever its suffix - a
     .tikz, .pgf, .txt or .ltx read with \\input, a listing printed from its file - which the suffixes of the scan
     (_sources_read) leave out. A name is taken from the folder latexmk ran in when it is relative, and kept when it
     lies inside the copy - named by where it really lies there, the name a pick knows it by - and the manuscript has a
     plain file at that path. So a file latexmk or a tool made in the copy alone (an .aux, a .toc) is left out; one the
     checkout also holds (the leftovers of a compile run there) is named, as a pick on it is answered from that file.
-    Empty when the SyncTeX file names nothing that can be read (built_source.synctex_inputs) or the copy's root cannot
+    Empty when the SyncTeX file names nothing that can be read (synctex.synctex_inputs) or the copy's root cannot
     be resolved; the record then holds the scan's files alone."""
-    listed = built_source.synctex_inputs(syn)
+    listed = synctex.synctex_inputs(syn)
     if listed is None:
         return []
     try:
