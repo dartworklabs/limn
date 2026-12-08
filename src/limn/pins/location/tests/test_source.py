@@ -454,3 +454,14 @@ def test_an_items_later_lines_keep_what_they_answer(monkeypatch):
     expected = own_mark(monkeypatch, lines, 3, 4, {3: [first], 4: [first, second]})
     viewing(monkeypatch, rows)
     assert for_range(lines, 3, 4) == expected
+
+
+def test_an_item_whose_text_starts_below_its_item_line_leaves_out_the_text_above(monkeypatch):
+    """A bare \\item line with the item's words on the line below answers only the last printed line of the item
+    before it. What the range's later lines answer is the item's own, so that line still prints above all of the
+    item's, and the mark is the item's own line alone."""
+    lines = ["\\begin{itemize}", "\\item The item above.", "\\item", "The item's words on the line below."]
+    rows = {2: FIRST_ITEM, 3: FIRST_ITEM, 4: SECOND_ITEM}
+    expected = own_mark(monkeypatch, lines, 3, 4, {4: SECOND_ITEM})
+    viewing(monkeypatch, rows)
+    assert for_range(lines, 3, 4) == expected

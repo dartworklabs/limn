@@ -394,23 +394,25 @@ def text_above_item(lines: Sequence[str], first: int) -> int | None:
     )
 
 
-def without_text_above(rows: Sequence[Box], above: Sequence[Box]) -> list[Box]:
-    """rows - what an \\item line answers - without the boxes that the text above the item (text_above_item) answers
-    as well; rows as they came when that would not leave the item's own.
+def without_text_above(first: Sequence[Box], above: Sequence[Box], rest: Sequence[Box]) -> list[Box]:
+    """first - what the \\item line that starts a range answers - without the boxes that the text above the item
+    (text_above_item) answers as well; first as it came when that would not leave the range's own. rest is what the
+    range's later lines answer, all of it the range's own.
 
     An item starts a printed line of its own below the text above it, so none of that text's boxes is the item's. The
-    shared boxes go only when every one of them prints before every other box of rows - an earlier page, or higher on
-    the same page - and at least one other box is left. That guards the item's own lines against a line read as the
-    text above that answers them too (a list's \\begin line answers its first item's lines under enumitem's
-    topsep=0pt, measured, and a line of list settings written beside it may as well), and it keeps the rows as they
-    came where the text above prints lower than the item, in the column before it. Only the \\item line's answer is
-    weighed (boxes_for_range): what the item's later lines answer is theirs."""
+    shared boxes go only when every one of them prints before every box that is the range's own - the rest of first,
+    and rest - on an earlier page or higher on the same page, and there is such a box. That guards the item's own
+    lines against a line read as the text above that answers them too (a list's \\begin line answers its first item's
+    lines under enumitem's topsep=0pt, measured, and a line of list settings written beside it may as well): a shared
+    box a later line answers too is one of the range's own, and none prints before itself. It keeps first as it came
+    where the text above prints lower than the item, in the column before it. rest also tells a bare \\item line,
+    which answers only the item above it, from the item whose words stand on the line below it."""
     theirs = set(above)
-    shared = [row for row in rows if row in theirs]
-    own = [row for row in rows if row not in theirs]
+    shared = [row for row in first if row in theirs]
+    own = [row for row in first if row not in theirs] + list(rest)
     if not shared or not own or max((r[0], r[2]) for r in shared) >= min((r[0], r[2]) for r in own):
-        return list(rows)
-    return own
+        return list(first)
+    return [row for row in first if row not in theirs]
 
 
 def mark_wire(pieces: Sequence[MarkPiece]) -> list[dict[str, int | list[float]]]:
