@@ -23,6 +23,7 @@ from limn.builds import artifacts as limn_build, pin_build_queries, run as build
 from limn.builds.answer import build_failure_log
 from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.pins.location import (
+    http as location_http,
     input as location_input,
     lookup as locate,
     mapping,
@@ -339,6 +340,42 @@ class PickOutcomes(Base):
             self.pick((str(D.build / "bin.tex"), 1, 1), "x"), pick_resolve.SourceUnreadable(self.src / "bin.tex")
         )
         self.assertEqual(self.pick(None, ""), pick_resolve.NoSourceHere())
+
+    def test_known_build_outputs_point_to_their_editable_inputs(self):
+        """The same suffix outside the build or in an editable source file has different provenance."""
+        build = ps.APP.docs[0].build
+        for name, hint in (
+            ("paper.ind", r"\index"),
+            ("paper.gls", "용어"),
+            ("paper.acr", "용어"),
+            ("paper.nls", "용어"),
+            ("_minted/hash.highlight.minted", "코드"),
+            ("_minted-paper/hash.pygtex", "코드"),
+        ):
+            with self.subTest(name=name):
+                body = location_http.pick_answer(self.pick((str(build / name), 1, 1), "x"))
+                self.assertEqual(body.get("reason"), "generated_file")
+                self.assertIn(hint, body["error"])
+        self.assertIsInstance(self.pick(("/elsewhere/paper.ind", 1, 1), "x"), pick_resolve.SynctexOutside)
+        (self.src / "paper.ind").write_text("Editable entry.\n")
+        self.assertIsInstance(self.pick((str(build / "paper.ind"), 1, 1), "Editable entry."), pick_resolve.Picked)
+
+    def test_printed_bibliography_refuses_even_when_words_also_match_prose(self):
+        """TeX can report the print command or the following document terminator."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for command in (
+            r"\printbibliography",
+            r"\printbibliography[heading=none]",
+            r"\printbibheading",
+            r"\bibbysection",
+        ):
+            with self.subTest(command=command):
+                self.main.write_text("Copper marmot spectra.\n" + command + " % sources\n" + r"\end{document}")
+                for line in (2, 3):
+                    body = location_http.pick_answer(self.pick((name, line, line), "Copper marmot spectra"))
+                    self.assertEqual(body.get("reason"), "generated_file")
+                    self.assertIn(".bib", body["error"])
+                self.assertIsInstance(self.pick((name, 1, 1), "Copper marmot spectra"), pick_resolve.Picked)
 
     def test_a_traced_selection_carries_its_range_and_build_facts(self):
         """SyncTeX's line in the build copy is traced back to the checkout; the facts the answer needs are values."""

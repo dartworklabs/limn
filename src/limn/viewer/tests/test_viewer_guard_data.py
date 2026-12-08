@@ -422,6 +422,10 @@ class StoredDrafts(Base):
         D = ps.APP.docs[0]
         refusals = [
             location_http.pick_answer(pick_resolve.GeneratedFile(".bbl")),
+            location_http.pick_answer(pick_resolve.PrintedBibliography()),
+            location_http.pick_answer(pick_resolve.GeneratedCode()),
+            location_http.pick_answer(pick_resolve.GeneratedGlossary()),
+            location_http.pick_answer(pick_resolve.GeneratedIndex()),
             location_http.pick_answer(pick_resolve.SynctexOutside(D.dir / "x.tex")),
             location_http.pick_answer(pick_resolve.SourceUnreadable(D.dir / "bin.tex")),
             location_http.pick_answer(pick_resolve.NoSourceHere()),

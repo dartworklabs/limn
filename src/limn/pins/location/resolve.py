@@ -1,5 +1,6 @@
 """Resolve a PDF drag to a source range or a view-only region."""
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -19,13 +20,14 @@ from limn.pins.location.mapping import (
     norm,
     printed_words,
     snippet,
+    strip_comment,
     trace_range,
     truncate_quote,
 )
 from limn.pins.location.range import RangeBoxes
 from limn.pins.location.source import TokenCache
 from limn.pins.needs import BuildAnswers, BuildOnScreen
-from limn.platform.files import ManuscriptFile, file_in_tree, tex_lines
+from limn.platform.files import ManuscriptFile, NotAFile, file_in_tree, tex_lines
 from limn.runtime.documents import Doc, to_source
 
 
@@ -156,6 +158,62 @@ class GeneratedFile:
 
 
 @dataclass(frozen=True)
+class PrintedBibliography:
+    """SyncTeX attributes typeset bibliography entries to the manuscript's print command."""
+
+
+@dataclass(frozen=True)
+class GeneratedIndex:
+    """Index output without an editable manuscript counterpart."""
+
+
+@dataclass(frozen=True)
+class GeneratedGlossary:
+    """Glossary, acronym or nomenclature output without an editable manuscript counterpart."""
+
+
+@dataclass(frozen=True)
+class GeneratedCode:
+    """Highlighted code emitted by minted or Pygments in the build copy."""
+
+
+def _build_output(
+    named: Path, build: Path
+) -> GeneratedFile | GeneratedIndex | GeneratedGlossary | GeneratedCode | None:
+    """Recognize tool outputs only inside this build copy, after the manuscript lookup missed."""
+    try:
+        relative = named.resolve().relative_to(build.resolve())
+    except (ValueError, OSError, RuntimeError):
+        return None
+    if relative.suffix in (".bib", ".bbl"):
+        return GeneratedFile(relative.suffix)
+    if relative.suffix in (".idx", ".ind"):
+        return GeneratedIndex()
+    if relative.suffix in (".glo", ".gls", ".acn", ".acr", ".nlo", ".nls"):
+        return GeneratedGlossary()
+    if relative.suffix in (".minted", ".pygtex", ".pygstyle") or any(
+        part == "_minted" or part.startswith("_minted-") for part in relative.parts[:-1]
+    ):
+        return GeneratedCode()
+    return None
+
+
+_PRINT_BIB = re.compile(r"\\(?:printbibliography|printbibheading|bibbysection)(?:\s*\[[^\]]*\])?")
+
+
+def _printed_bibliography(lines: Sequence[str], lo: int, hi: int) -> bool:
+    """Recognize a standalone print command, including TeX looking ahead to the document terminator."""
+    if not 1 <= lo <= hi <= len(lines):
+        return False
+    last = hi - 1
+    if strip_comment(lines[last]).strip() == r"\end{document}":
+        last -= 1
+        while last >= 0 and (not lines[last].strip() or lines[last].lstrip().startswith("%")):
+            last -= 1
+    return last >= 0 and lo >= last + 1 and _PRINT_BIB.fullmatch(strip_comment(lines[last]).strip()) is not None
+
+
+@dataclass(frozen=True)
 class SynctexOutside:
     """SyncTeX points at a file that is not in the manuscript tree (path as mapped back from the build copy)."""
 
@@ -176,7 +234,16 @@ class NoSourceHere:
 
 # Why a selection is not traced to manuscript lines; each is answered with its own 200 {"error", "reason"} body
 # (limn.pins.location.http.PICK_REFUSALS).
-PickRefusal: TypeAlias = GeneratedFile | SynctexOutside | SourceUnreadable | NoSourceHere
+PickRefusal: TypeAlias = (
+    GeneratedFile
+    | PrintedBibliography
+    | GeneratedIndex
+    | GeneratedGlossary
+    | GeneratedCode
+    | SynctexOutside
+    | SourceUnreadable
+    | NoSourceHere
+)
 
 
 def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.PickedElement | PickedRegion | PickRefusal:
@@ -239,11 +306,15 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     sy = source.by_synctex(pdf, page, x0, y0, x1, y1, geometry(page) if geometry is not None else None)
 
     src = to_source(D, sy[0]) if sy else D.main
-    if src.suffix in (".bbl", ".bib"):
-        return GeneratedFile(src.suffix)
     found = file_in_tree(str(src), ctx.root, ctx.state)
     if not isinstance(found, ManuscriptFile):
+        if found == NotAFile() and sy:
+            generated = _build_output(Path(sy[0]), D.build)
+            if generated is not None:
+                return generated
         return SynctexOutside(src)
+    if src.suffix in (".bbl", ".bib"):
+        return GeneratedFile(src.suffix)
     lines = tex_lines(found)
     if not lines:
         return SourceUnreadable(found.path)
@@ -253,6 +324,8 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
     # the region's words placed the drag.
     built = publication.built_lines(found.path)
+    if synctex and _printed_bibliography(built if built is not None else lines, *synctex):
+        return PrintedBibliography()
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
         synctex = None if carried is None else (carried.lo, carried.hi)
