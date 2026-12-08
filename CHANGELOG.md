@@ -5,11 +5,13 @@
 The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
 changed. What an agent can notice:
 
-- In `POST /api/pick`, a drag on a biblatex bibliography entry answers with the line of its print command, scored on
-  that line's own text, instead of a sentence elsewhere that repeats the entry's title.
-- In `POST /api/pick`, a drag on a run-in heading (`\paragraph`, `\subparagraph`) that tied with the body line below it
-  picks the heading's line.
-- `GET /api/build` answers `built_at: null` instead of failing when the on-disk build time cannot be decoded.
+- In `POST /api/pick`, a drag on a biblatex bibliography entry whose SyncTeX range Limn recognizes as a standalone
+  print command answers with that command's line, scored on its own text, instead of a sentence elsewhere that
+  repeats the entry's title.
+- In `POST /api/pick`, a drag on a run-in heading (`\paragraph`, `\subparagraph`) picks the heading's line in the
+  case described under Fixed.
+- `GET /api/build` answers `built_at: null` instead of failing when no build time is in memory and the one on disk
+  cannot be decoded.
 
 ### Fixed
 
@@ -18,19 +20,20 @@ changed. What an agent can notice:
   `\bibbysegment` or `\bibbycategory` line, or at a textless line TeX read after it. When the manuscript's prose
   repeated an entry's title, the text path pinned the entry to that sentence with score 1.0 and no warning: a
   confidently wrong answer.
-  - The pin now goes to the print command line or lines the drag covers, and the text path does not compete. The
-    score is measured on the command line's own text, so it is low and the answer carries the weak-match warning
-    whenever that text holds measurable words.
-  - An entry whose print command still stands is not refused. If a drag covers two commands and one was deleted since
-    the build, the one left answers.
+  - When Limn recognizes the SyncTeX range as a standalone print command, the pin goes to the command line or lines
+    the drag covers, and the text path does not compete. The score is measured on the command line's own text, so it
+    is usually low and then carries the weak-match warning. Words of the entry that appear in the command's options or
+    comment raise it.
+  - If a drag covers two commands and one was deleted since the build, the one left answers, unless the checkout also
+    holds a command the build did not have.
   - When the checkout no longer holds a command the build printed the entry with, the pick answers `no_source_here`.
     That covers a deleted command, an inserted one, a copy, and an option moved to another command. Edited comments
     around the command change nothing.
 - **A run-in heading's pick holds its line (#584).** TeX prints a `\paragraph` or `\subparagraph` heading on the first
   line of its body, so SyncTeX names the body's line. A drag on the heading tied between SyncTeX's body line and the
-  text path's heading line, and the pin defaulted to the body with a split warning. Now, when the two paths tie and the
-  text range ends right above SyncTeX's and starts with a run-in heading, the candidate whose own lines hold more of
-  the dragged words wins.
+  text path's heading line, and the pin defaulted to the body with a split warning. Now, when the two paths tie, the
+  text range ends right above SyncTeX's and starts with a run-in heading, the candidate whose own lines alone score
+  higher wins. If those scores tie too, SyncTeX keeps the pick.
 - **A published PDF or SyncTeX file that went missing is built again (#586).** The no-change skip only checked the page
   images and the recipe, so after the current page folder lost its PDF or SyncTeX every rebuild answered unchanged, and
   picks kept failing until a forced rebuild. The skip now also needs both to be plain files (not missing, not
