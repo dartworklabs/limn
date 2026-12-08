@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
+changed. What an agent can notice is that `POST /api/pick` answers a drag on a generated index, glossary or minted
+listing with `generated_file` instead of `synctex_outside`, with an `error` sentence that names the input to edit.
+
+### Fixed
+
+- **A drag on a generated index, glossary or minted listing says where to edit it.** SyncTeX names these regions by
+  the files the build generated (for example `.ind`, `.gls`, `.acr`, `.nls`, or files under `_minted` or `_minted-…`
+  directories), which lie in the build copy and not in the manuscript, so `pick` answered `synctex_outside` with the
+  build path and asked for a rebuild that could not help. It now answers `generated_file` with a sentence naming the input: the `\index` entry, the term's
+  definition, or the code or the source file it includes. The English viewer shows the matching English sentence. A
+  manuscript's own file of the same name is still picked as itself, and biblatex bibliography entries are still
+  pinned to the lines of their print command.
+
 ## 0.4.72 — 2026-12-08
 
 The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or

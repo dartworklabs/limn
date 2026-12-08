@@ -19,10 +19,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as limn_build, pin_build_queries, run as build_run
+from limn.builds import artifacts as limn_build, built_source, pin_build_queries, run as build_run
 from limn.builds.answer import build_failure_log
 from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.pins.location import (
+    http as location_http,
     input as location_input,
     lookup as locate,
     mapping,
@@ -339,6 +340,75 @@ class PickOutcomes(Base):
             self.pick((str(D.build / "bin.tex"), 1, 1), "x"), pick_resolve.SourceUnreadable(self.src / "bin.tex")
         )
         self.assertEqual(self.pick(None, ""), pick_resolve.NoSourceHere())
+
+    def test_known_build_outputs_point_to_their_editable_inputs(self):
+        """The same suffix outside the build, under a relative SyncTeX name or in an editable source file has different
+        provenance."""
+        build = ps.APP.docs[0].build
+        for name, hint in (
+            (str(build / "paper.ind"), r"\index"),
+            (str(build / ".aux" / "paper.ind"), r"\index"),
+            (str(build / "paper.gls"), "용어"),
+            (str(build / "paper.acr"), "용어"),
+            (str(build / "paper.nls"), "용어"),
+            (str(build / "_minted" / "hash.highlight.minted"), "코드"),
+            (str(build / "_minted-paper" / "hash.pygtex"), "코드"),
+            (str(build / "_minted" / "listing.tex"), "코드"),
+        ):
+            with self.subTest(name=name):
+                body = location_http.pick_answer(self.pick((name, 1, 1), "x"))
+                self.assertEqual(body.get("reason"), "generated_file")
+                self.assertIn(hint, body["error"])
+        self.assertIsInstance(self.pick(("/elsewhere/paper.ind", 1, 1), "x"), pick_resolve.SynctexOutside)
+        self.assertIsInstance(self.pick(("./aux/paper.ind", 1, 1), "x"), pick_resolve.SynctexOutside)
+        (self.src / "paper.ind").write_text("Editable entry.\n")
+        (self.src / "_minted").mkdir()
+        (self.src / "_minted" / "listing.tex").write_text("Editable listing.\n")
+        self.assertIsInstance(self.pick((str(build / "paper.ind"), 1, 1), "Editable entry."), pick_resolve.Picked)
+        self.assertIsInstance(
+            self.pick((str(build / "_minted" / "listing.tex"), 1, 1), "Editable listing."), pick_resolve.Picked
+        )
+
+    def test_a_bibtex_file_is_refused_by_its_suffix_wherever_synctex_names_it(self):
+        """A .bbl or .bib is refused before the tree is asked: a moved state folder, a relative name or a dot folder
+        of the build copy still answers generated_file, not synctex_outside."""
+        build = ps.APP.docs[0].build
+        for name, suffix in (
+            ("/old/state/build/book.bbl", ".bbl"),
+            ("./book.bib", ".bib"),
+            (str(build / ".aux" / "book.bbl"), ".bbl"),
+            (str(build / "aux" / "book.bbl"), ".bbl"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.pick((name, 1, 1), "x"), pick_resolve.GeneratedFile(suffix))
+
+    def keep_built(self):
+        """The build on screen read main.tex as it is now (its source record), so SyncTeX's numbers are today's."""
+        pages = ps.APP.docs[0].dir / "pages"
+        pages.mkdir(parents=True, exist_ok=True)
+        record = {"main.tex": self.main.read_text(encoding="utf-8").splitlines()}
+        (pages / built_source.SOURCE_NAME).write_text(built_source.encode(record), encoding="utf-8")
+
+    def test_biblatex_entries_are_pinned_to_their_print_command(self):
+        """biblatex leaves no .bbl in SyncTeX: its entries are numbered with the print command, or with the line TeX read
+        while the command looked for its option. Those lines are answered as lines, with or without the build's source
+        record, so a reviewer can still leave a note on an entry; the pin's quote names the entry."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for command, after in (
+            (r"\printbibliography", r"\end{document}"),
+            (r"\printbibliography[heading=none]", r"\printindex"),
+            (r"\bibbysection", r"\end{refsection}"),
+        ):
+            with self.subTest(command=command, after=after):
+                self.main.write_text("Copper marmot spectra.\n" + command + "\n" + after + "\n")
+                self.keep_built()
+                for kept in (True, False):
+                    if not kept:
+                        (ps.APP.docs[0].dir / "pages" / built_source.SOURCE_NAME).unlink()
+                    for line in (2, 3):
+                        got = self.pick((name, line, line), "Sherman tracer gas techniques for measuring ventilation")
+                        assert isinstance(got, pick_resolve.Picked), (kept, line, got)
+                        self.assertEqual((got.traced.raw_lo, got.traced.raw_hi), (line, line), (kept, line))
 
     def test_a_traced_selection_carries_its_range_and_build_facts(self):
         """SyncTeX's line in the build copy is traced back to the checkout; the facts the answer needs are values."""

@@ -50,6 +50,7 @@ function errText(body: unknown) {
     reason = 'reason' in body ? body.reason : undefined;
   const serverText = error == null ? '' : String(error);
   if (LANG === UI_LANG.EN && typeof reason === 'string') {
+    if (reason === 'generated_file' && Object.hasOwn(I18N_EN, serverText)) return translate(serverText);
     const english = I18N_EN['reason:' + reason];
     if (typeof english === 'string') return english;
   }

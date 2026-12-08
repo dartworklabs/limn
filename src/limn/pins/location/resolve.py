@@ -25,7 +25,7 @@ from limn.pins.location.mapping import (
 from limn.pins.location.range import RangeBoxes
 from limn.pins.location.source import TokenCache
 from limn.pins.needs import BuildAnswers, BuildOnScreen
-from limn.platform.files import ManuscriptFile, file_in_tree, tex_lines
+from limn.platform.files import ManuscriptFile, NotAFile, OutsideTree, file_in_tree, tex_lines
 from limn.runtime.documents import Doc, to_source
 
 
@@ -156,6 +156,44 @@ class GeneratedFile:
 
 
 @dataclass(frozen=True)
+class GeneratedIndex:
+    """Index output without an editable manuscript counterpart."""
+
+
+@dataclass(frozen=True)
+class GeneratedGlossary:
+    """Glossary, acronym or nomenclature output without an editable manuscript counterpart."""
+
+
+@dataclass(frozen=True)
+class GeneratedCode:
+    """Highlighted code emitted by minted or Pygments in the build copy."""
+
+
+def _build_output(name: str, build: Path) -> GeneratedIndex | GeneratedGlossary | GeneratedCode | None:
+    """The tool output SyncTeX's file name `name` is, when that file lies inside the build copy `build`; None for any
+    other file. Asked only after the manuscript lookup missed, so a manuscript's own .ind or _minted file is answered
+    as itself. A relative name says nothing certain about which folder it is in, so it is no tool output here. Reads no
+    file."""
+    named = Path(name)
+    if not named.is_absolute():
+        return None
+    try:
+        relative = named.resolve().relative_to(build.resolve())
+    except (ValueError, OSError, RuntimeError):
+        return None
+    if relative.suffix in (".idx", ".ind"):
+        return GeneratedIndex()
+    if relative.suffix in (".glo", ".gls", ".acn", ".acr", ".nlo", ".nls"):
+        return GeneratedGlossary()
+    if relative.suffix in (".minted", ".pygtex", ".pygstyle") or any(
+        part == "_minted" or part.startswith("_minted-") for part in relative.parts[:-1]
+    ):
+        return GeneratedCode()
+    return None
+
+
+@dataclass(frozen=True)
 class SynctexOutside:
     """SyncTeX points at a file that is not in the manuscript tree (path as mapped back from the build copy)."""
 
@@ -176,7 +214,15 @@ class NoSourceHere:
 
 # Why a selection is not traced to manuscript lines; each is answered with its own 200 {"error", "reason"} body
 # (limn.pins.location.http.PICK_REFUSALS).
-PickRefusal: TypeAlias = GeneratedFile | SynctexOutside | SourceUnreadable | NoSourceHere
+PickRefusal: TypeAlias = (
+    GeneratedFile
+    | GeneratedIndex
+    | GeneratedGlossary
+    | GeneratedCode
+    | SynctexOutside
+    | SourceUnreadable
+    | NoSourceHere
+)
 
 
 def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.PickedElement | PickedRegion | PickRefusal:
@@ -243,6 +289,10 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         return GeneratedFile(src.suffix)
     found = file_in_tree(str(src), ctx.root, ctx.state)
     if not isinstance(found, ManuscriptFile):
+        if found in (NotAFile(), OutsideTree()) and sy:
+            generated = _build_output(sy[0], D.build)
+            if generated is not None:
+                return generated
         return SynctexOutside(src)
     lines = tex_lines(found)
     if not lines:
