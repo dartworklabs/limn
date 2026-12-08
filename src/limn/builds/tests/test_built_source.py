@@ -368,7 +368,7 @@ class Record(Folder):
             ("Main.tex", ("./Main.tex",)),
             ("MAIN.tex", ()),
             ("main.tex", ()),
-            ("only.tex", ("./Only.tex",)),
+            ("only.tex", ()),  # Neither manuscript spelling exists.
         ):
             self.assertEqual(sources.names(self.root / key), expected)
         self.assertIsNone(sources.lines(self.root / "main.tex"))

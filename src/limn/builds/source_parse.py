@@ -1,5 +1,6 @@
 """Decode the optional forward SyncTeX input table independently of the published source lines."""
 
+from pathlib import Path
 from typing import NamedTuple, TypeGuard
 
 from limn.platform.text import SyncTeXInputName
@@ -72,11 +73,18 @@ class PublishedInputs:
             folded = key.casefold()
             self._folded[folded] = key if folded not in self._folded else None
 
-    def key(self, requested: str) -> str:
-        """Prefer an exact published path; ambiguity leaves the caller's canonical spelling alone."""
+    def key(self, src: Path, requested: str) -> str:
+        """Accept a different case only if both current manuscript paths name the same file."""
         if requested in self.by_key:
             return requested
-        return self._folded.get(requested.casefold()) or requested
+        folded = self._folded.get(requested.casefold())
+        if folded is not None:
+            try:
+                if (src / requested).samefile(src / folded):
+                    return folded
+            except OSError:
+                pass
+        return requested
 
 
 def _input_entry(value: object) -> InputNames | None:

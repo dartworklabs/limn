@@ -1,5 +1,6 @@
 """Resolve a PDF drag to a source range or a view-only region."""
 
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -323,8 +324,13 @@ def range_boxes(
     across requests is the pin listing's to add, not this route's."""
     geometry_cache = geometry_cache or source.PageGeometryCache()
     tex = source.build_copy_name(D.build, D.src, file)
-    # Path drops redundant dots but preserves "..", which SyncTeX can require literally.
-    aliases = tuple(name for name in names if str(D.out / name) != tex)
+
+    # SyncTeX ignores dot components, but repeated separators and ".." can identify distinct tags.
+    def redundant(name: str) -> bool:
+        absolute = os.path.join(D.out, name)
+        return "/".join(part for part in absolute.split("/") if part != ".") == tex
+
+    aliases = tuple(name for name in names if not redundant(name))
     into_build = None if built is None else built_ranges(built, now)
     seen: dict[tuple[str, int], list[Box]] = {}
 

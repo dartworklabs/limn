@@ -339,6 +339,37 @@ class RealBuild(Base):
         self.assertEqual(code, 200, out)
         return {box["page"] for rung in json.loads(out)["levels"] for box in rung.get("boxes", [])}
 
+    def build_slash_inputs(self, inputs):
+        """Publish the same source on successive pages through the exact input names given."""
+        self.D = ps.APP.docs[0]
+        (self.src / "sec").mkdir()
+        (self.src / "sec/a.tex").write_text("Chapter text.\n")
+        body = "\\newpage\n".join(f"\\input{{{name}}}\n" for name in inputs)
+        self.main.write_text("\\documentclass{article}\n\\begin{document}\n" + body + "\\end{document}\n")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_double_slash_input_marks_both_spellings(self):
+        """A repeated separator introduces a distinct SyncTeX tag on page one."""
+        self.build_slash_inputs(["sec//a", "sec/a"])
+        self.assertEqual(self.snippet_pages("sec/a.tex"), {1, 2})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_double_slash_input_without_canonical_tag(self):
+        """The only occurrence still prints under its literal double slash."""
+        self.build_slash_inputs(["sec//a"])
+        self.assertEqual(self.snippet_pages("sec/a.tex"), {1})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_different_case_sensitive_file_has_no_mark(self):
+        """An unpublished file with different case and identical bytes has no printed occurrence."""
+        self.build_repeated_input()
+        other = self.src / "BODY.tex"
+        if other.exists():
+            self.skipTest("volume folds filename case")
+        other.write_bytes((self.src / "body.tex").read_bytes())
+        self.assertEqual(self.snippet_pages("BODY.tex"), set())
+
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_dot_spelled_inputs_need_one_forward_call_per_range(self):
         """Forty ordinary inputs queried once each produce the same forty page marks as canonical lookup."""

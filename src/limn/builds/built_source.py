@@ -247,11 +247,11 @@ class PublicationSources:
         key = source_key(self.src, file)
         if key is None:
             return None
-        return record_lines(self.snapshot.record, self.snapshot.inputs.key(key))
+        return record_lines(self.snapshot.record, self.snapshot.inputs.key(self.src, key))
 
     def names(self, file: Path) -> tuple[SyncTeXInputName, ...]:
         """Literal CLI inputs from this publication, empty for a legacy or absent record."""
         key = source_key(self.src, file)
         if key is None:
             return ()
-        return self.snapshot.inputs.by_key.get(self.snapshot.inputs.key(key), ())
+        return self.snapshot.inputs.by_key.get(self.snapshot.inputs.key(self.src, key), ())
