@@ -15,7 +15,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import needs_tex
 from limn.administration import serve_documents
 from limn.administration.serve_documents import (
     DocExtendedWrongKind,
@@ -29,6 +28,8 @@ from limn.builds.artifacts import BuildConfig, BuildOk
 from limn.builds.engine import compile_tex
 from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, RunPaths
 from limn.runtime.startup import StartupRefused
+
+from helpers import needs_tex
 
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
 PDF = b"%PDF-1.4\n"
