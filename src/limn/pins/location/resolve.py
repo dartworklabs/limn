@@ -17,6 +17,7 @@ from limn.pins.location.mapping import (
     InOtherFile,
     MarkPiece,
     Traced,
+    Weighed,
     bibliography_command,
     bibliography_commands,
     built_ranges,
@@ -351,14 +352,17 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # What SyncTeX's lines print without words of their own (\maketitle, an externalized picture's \end) may be
     # written in a file read there; a print command's entries are no file's words.
     if command is None and synctex is not None and prints_no_word(lines, *synctex):
-        read = _inputs_read(D, found, lines, synctex, ctx)
-        match other_file(traced, synctex, [_text_traced(rtext, file, text, None, ctx) for file, text in read]):
-            case InOtherFile(index=index, traced=there):
-                found, lines = read[index]
-                traced = there
-                built = publication.built_lines(found.path)
-            case Traced() as here:
-                traced = here
+        match _inputs_read(D, found, lines, synctex, ctx):
+            case NotAllRead():
+                pass
+            case list() as read:
+                match other_file(traced, lines, synctex, [_weighed(rtext, file, text, ctx) for file, text in read]):
+                    case InOtherFile(index=index, traced=there):
+                        found, lines = read[index]
+                        traced = there
+                        built = publication.built_lines(found.path)
+                    case Traced() as here:
+                        traced = here
     marks = range_boxes(
         D,
         found.path,
@@ -389,6 +393,12 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
 INPUTS_READ = 8  # the files read where SyncTeX's range lies that one pick weighs at most
 
 
+@dataclass(frozen=True)
+class NotAllRead:
+    """Some file read where SyncTeX's range lies cannot be weighed (_inputs_read): there are more than INPUTS_READ, or
+    one is named outside the manuscript tree. A file left unweighed may hold the words as well as the one weighed."""
+
+
 def _text_traced(
     rtext: str,
     found: ManuscriptFile,
@@ -407,19 +417,32 @@ def _text_traced(
     return trace_range(tw, lines, synctex, ctx.envs, printed, by_words=by_words)
 
 
+def _weighed(rtext: str, found: ManuscriptFile, lines: Sequence[str], ctx: PickContext) -> Weighed:
+    """found's lines with the region's printed text rtext weighed in that file (the process's token cache, keyed by
+    the file's identity) and the text path's answer there, for other_file."""
+    key = source.file_key(found)
+    tw = ctx.tokens.weights(rtext, lines, key)
+    printed = printed_words(rtext, ctx.tokens.spellings(rtext, lines, key))
+    return Weighed(lines, tw, trace_range(tw, lines, None, ctx.envs, printed))
+
+
 def _inputs_read(
     D: Doc, found: ManuscriptFile, lines: Sequence[str], synctex: tuple[int, int], ctx: PickContext
-) -> list[tuple[ManuscriptFile, list[str]]]:
+) -> list[tuple[ManuscriptFile, list[str]]] | NotAllRead:
     """The manuscript files read where SyncTeX's range lies in found (input_names over input_spans) with their lines,
-    in source order: for each, the first name TeX tries that is a file in the tree, relative to the main file's folder,
-    where latexmk runs. Not found itself, none twice, none without readable lines, and at most INPUTS_READ, so a
-    preamble that reads many files costs a bounded number of reads. Reads those files."""
+    in source order: for each name, the first file TeX tries that is a file in the tree, relative to the main file's
+    folder, where latexmk runs. Not found itself, none twice, none without readable lines. A name that is no file in
+    the tree (glyphtounicode, which TeX finds in its own tree) reads nothing.
+
+    NotAllRead when there are more names than INPUTS_READ, so a preamble that reads many files costs no reads, or a
+    name lies outside the tree, which the server does not read. Reads those files."""
+    names = input_names(lines, input_spans(lines, synctex))
+    if len(names) > INPUTS_READ:
+        return NotAllRead()
     read: list[tuple[ManuscriptFile, list[str]]] = []
     seen = {found.path}
-    for names in input_names(lines, input_spans(lines, synctex)):
-        if len(read) >= INPUTS_READ:
-            break
-        for name in names:
+    for tried in names:
+        for name in tried:
             match file_in_tree(str(D.main.parent / name), ctx.root, ctx.state):
                 case ManuscriptFile() as file if file.path not in seen:
                     seen.add(file.path)
@@ -429,8 +452,10 @@ def _inputs_read(
                     break
                 case ManuscriptFile():
                     break
-                case BadPath() | OutsideTree() | NotAFile():
+                case NotAFile():
                     continue
+                case BadPath() | OutsideTree():
+                    return NotAllRead()
     return read
 
 

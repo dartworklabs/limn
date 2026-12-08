@@ -2175,16 +2175,28 @@ def trace_range(
 
 # ---------------------------------------------------------------- Words printed from another file
 
-# A file a line reads: \input{name} or \include{name}, the command's name and the name in braces.
-INPUT_RE = re.compile(r"\\(input|include)(?![A-Za-z@])[ \t]*\{[ \t]*([^{}\\%\s][^{}\\%]*?)[ \t]*\}")
+# A file a line reads: \input{name} or \include{name}, the command's name and the name in braces. \string\input and
+# \noexpand\input write the command's name and read nothing.
+INPUT_RE = re.compile(
+    r"(?<!\\string)(?<!\\noexpand)\\(input|include)(?![A-Za-z@])[ \t]*\{[ \t]*([^{}\\%\s][^{}\\%]*?)[ \t]*\}"
+)
 INPUTS_SPANS_ENVS = 3  # the environments around SyncTeX's range whose \input files are read, as the ladder climbs
+# A command that sets an image: the words an image prints are in the PDF image, in no manuscript file.
+IMAGE_RE = re.compile(
+    r"\\(includegraphics|includepdf|includesvg|includeinkscape|includestandalone|epsfig|epsfbox|psfig|pgfimage)"
+    r"(?![A-Za-z@])"
+)
 
 
 def prints_no_word(lines: Sequence[str], lo: int, hi: int) -> bool:
     """Whether lines lo..hi (1-based, inclusive) print no word of their own: what of each line may print (printable)
-    holds no word token. \\maketitle, \\begin{abstract}, a macro alone on its line and \\end{tikzpicture} print what
-    is defined or drawn elsewhere; a line of prose prints its own words."""
-    return all(TOKEN_RE.search(printable(lines[n - 1])) is None for n in range(max(1, lo), min(hi, len(lines)) + 1))
+    holds no word token, and its code sets no image (IMAGE_RE). \\maketitle, \\begin{abstract}, a macro alone on its
+    line and \\end{tikzpicture} print what is defined or drawn elsewhere; a line of prose prints its own words, and
+    \\includegraphics the words of its image."""
+    return all(
+        TOKEN_RE.search(printable(lines[n - 1])) is None and IMAGE_RE.search(strip_comment(lines[n - 1])) is None
+        for n in range(max(1, lo), min(hi, len(lines)) + 1)
+    )
 
 
 def input_spans(lines: Sequence[str], synctex: tuple[int, int]) -> list[tuple[int, int]]:
@@ -2215,9 +2227,10 @@ def input_names(lines: Sequence[str], spans: Sequence[tuple[int, int]]) -> list[
     name.tex for \\include; the name as written when it ends in .tex. Names are relative to the folder TeX runs in.
 
     What TeX does not read reads nothing: a comment, an \\iffalse branch, a comment or filecontents environment
-    (text_candidate_lines). TeX's own \\input name without braces, \\import and \\subfile are not read."""
+    (text_candidate_lines), the command's name written with \\string or \\noexpand. TeX's own \\input name without
+    braces, \\import and \\subfile are not read."""
     wanted = {n for lo, hi in spans for n in range(lo, hi + 1)}
-    found: list[tuple[str, ...]] = []
+    found: dict[tuple[str, ...], None] = {}
     for index, _code, original in text_candidate_lines(lines):
         if index + 1 not in wanted:
             continue
@@ -2229,9 +2242,8 @@ def input_names(lines: Sequence[str], spans: Sequence[tuple[int, int]]) -> list[
                 names = (name + ".tex",)
             else:
                 names = (name + ".tex", name)
-            if names not in found:
-                found.append(names)
-    return found
+            found.setdefault(names)
+    return list(found)
 
 
 @dataclass(frozen=True)
@@ -2242,27 +2254,61 @@ class InOtherFile:
     traced: Traced
 
 
-def other_file(here: Traced, synctex: tuple[int, int], there: Sequence[Traced | None]) -> Traced | InOtherFile:
+@dataclass(frozen=True)
+class Weighed:
+    """A file the drag's words are weighed in for other_file: its lines, the words weighed there (TokenWeights), and
+    the text path's answer there (trace_range without SyncTeX), None when the words do not place it."""
+
+    lines: Sequence[str]
+    tw: TokenWeights
+    traced: Traced | None
+
+
+def _code_lines(lines: Sequence[str]) -> list[str]:
+    """Each line's code as the text path reads it (text_candidate_lines), "" for a line TeX skips."""
+    codes = [""] * len(lines)
+    for index, code, _original in text_candidate_lines(lines):
+        codes[index] = code
+    return codes
+
+
+def other_file(
+    here: Traced, home: Sequence[str], synctex: tuple[int, int], there: Sequence[Weighed]
+) -> Traced | InOtherFile:
     """The answer for a SyncTeX range that prints no word of its own (prints_no_word): here, the answer in SyncTeX's
-    file, as it is or with the split warning, or the answer in one of the files read where that range lies
-    (input_names over input_spans). there holds the text path's answer in each of those files (trace_range without
-    SyncTeX), None for a file the drag's words do not place.
+    file, whose lines are home, as it is or with the split warning, or the answer in one of the files read where that
+    range lies (input_names over input_spans), each in there.
 
     An answer there counts when it is not weak. The best of them is the pick when its score beats here's and every
-    other file's by SPLIT_MARGIN or more: here is then SyncTeX's line holding none of the words, or a sentence holding
-    fewer of them. Short of that, the words are about as much in two places, and the answer does not move: a text
-    answer here - a sentence that repeats a title its preamble input defines - names its first line and SyncTeX's as
-    split, unless it has a split already or holds SyncTeX's line; SyncTeX's weak answer keeps its warning."""
+    other file's by SPLIT_MARGIN or more, and no other place holds its words about as well (text_rival, with its
+    weights): no line of another file read there, whatever its own answer - a file that writes the words twice weighs
+    them as common and may answer nothing - and no line of home outside SyncTeX's range. here is then SyncTeX's line
+    holding none of the words, or a sentence holding fewer of them. Short of that, the words are about as much in two
+    places, and the answer does not move: a text answer here - a sentence that repeats a title its preamble input
+    defines - names its first line and SyncTeX's as split, unless it has a split already or holds SyncTeX's line;
+    SyncTeX's weak answer keeps its warning."""
     sure = sorted(
-        ((t.score, i, t) for i, t in enumerate(there) if t is not None and t.score is not None and not t.weak),
+        (
+            (w.traced.score, i, w)
+            for i, w in enumerate(there)
+            if w.traced is not None and w.traced.score is not None and not w.traced.weak
+        ),
         key=lambda s: -s[0],
     )
     if not sure:
         return here
-    best, index, traced = sure[0]
+    best, index, chosen = sure[0]
+    assert chosen.traced is not None
     mine = here.score or 0.0
-    if best - mine >= SPLIT_MARGIN and all(best - score >= SPLIT_MARGIN for score, _i, _t in sure[1:]):
-        return InOtherFile(index, traced)
+    if (
+        best - mine >= SPLIT_MARGIN
+        and all(best - score >= SPLIT_MARGIN for score, _i, _w in sure[1:])
+        and text_rival(chosen.tw, _code_lines(home), synctex, best) is None
+        and all(
+            text_rival(chosen.tw, _code_lines(w.lines), (0, 0), best) is None for i, w in enumerate(there) if i != index
+        )
+    ):
+        return InOtherFile(index, chosen.traced)
     if (
         here.via == "text"
         and not here.weak
