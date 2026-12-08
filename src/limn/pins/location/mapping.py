@@ -519,15 +519,17 @@ MATH_ENV_RE = re.compile(
 )
 # What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
 # \href[pdfnewwindow]{https://a.org/$x%20y} after its options, or \url|https://a.org/$x| with any other delimiter (a *
-# too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, closed
-# on its line outside a comment and read with an escaped character in it as it is (\label{eq:$x}, \eqref{eq\}$x},
-# \citep[p.~3]{..}, \cite[50\%]{..}), or where that leaves it open, up to its first } even after a \ (\label{eq:$x\}%,
-# which goes on below); and the token \string prints as it is (\string$, \string\(), though not a %, which starts a
-# comment. An argument still open at the line's end is no key: a macro named like one may print it (\myref{$x).
+# too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, read
+# with an escaped character in it as it is (\label{eq:$x}, \eqref{eq\}$x}, \citep[p.~3]{..}, \cite[50\%]{..}): that of
+# \label or a standard reference or citation command up to its closing brace, the line's comment or the line's end
+# (\label{eq:$x% going on below), and that of another command named like one only where it closes on its line, if need
+# be by its first } even after a \, since a macro of the author's named so may print its argument (\myref{$x); and the
+# token \string prints as it is (\string$, \string\(), though not a %, which starts a comment.
 LITERAL_ARG_RE = re.compile(
     r"\\(?:url|nolinkurl|path|href(?:\s*\[(?:[^][%\\]|\\.)*\])?)\s*\{[^{}]*\}"
-    r"|\\(?:label|[A-Za-z]*ref|cite[A-Za-z]*)\*?(?:\s*\[(?:[^][%\\]|\\.)*\])*"
-    r"\s*\{(?:(?:[^{}%\\]|\\.)*|[^{}%]*)\}"
+    r"|\\(?:label|(?:eq|page|auto|name|v|c|C)?ref|(?:no)?cite[pt]?)\*?(?:\s*\[(?:[^][%\\]|\\.)*\])*"
+    r"\s*\{(?:[^{}%\\]|\\.)*(?:\}|(?=%)|$)"
+    r"|\\(?:[A-Za-z]*ref|cite[A-Za-z]*)\*?(?:\s*\[(?:[^][%\\]|\\.)*\])*\s*\{(?:(?:[^{}%\\]|\\.)*|[^{}%]*)\}"
     r"|\\(?:url|nolinkurl|path)\s*([^\sA-Za-z{]).*?(?:\1|$)|\\string\s*(?:\\(?:[A-Za-z@]+|.)|[^%])"
 )
 # Where math may open or close on a line (math_spans): a $, a \[, \], \( or \), a math environment's \begin or
