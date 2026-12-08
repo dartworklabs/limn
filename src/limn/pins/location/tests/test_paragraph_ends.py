@@ -1846,6 +1846,20 @@ def test_a_paragraph_of_lines_right_before_a_list_keeps_all_its_lines():
         pytest.param(
             (
                 "Leadword puts a box in the text",  # 1
+                "\\begin{minipage}{.4\\linewidth}",  # 2
+                "\\begin{itemize}",  # 3
+                "\\item Boxedword.",  # 4
+                "\\end{itemize}",  # 5
+                "\\end{minipage}",  # 6
+                "and goes on.",  # 7
+            ),
+            (7, 7),
+            (1, 7),
+            id="text after a list in a box",
+        ),
+        pytest.param(
+            (
+                "Leadword puts a box in the text",  # 1
                 "\\begin{minipage}{.4\\linewidth}\\begin{itemize}",  # 2
                 "\\item Boxedword.",  # 3
                 "\\end{itemize}",  # 4
@@ -1855,6 +1869,18 @@ def test_a_paragraph_of_lines_right_before_a_list_keeps_all_its_lines():
             (1, 1),
             (1, 6),
             id="box and list opened on one line",
+        ),
+        pytest.param(
+            (
+                "Leadword puts a box in the text",  # 1
+                "\\begin{minipage}{.4\\linewidth}\\begin{itemize}",  # 2
+                "\\item Boxedword.",  # 3
+                "\\end{itemize}\\end{minipage}",  # 4
+                "and goes on.",  # 5
+            ),
+            (5, 5),
+            (1, 5),
+            id="text after a box and list closed on one line",
         ),
         pytest.param(
             (
@@ -1963,6 +1989,46 @@ def test_a_paragraph_of_lines_right_before_a_list_keeps_all_its_lines():
         ),
         pytest.param(
             (
+                "Choose",  # 1
+                "\\begin{inparaenum}",  # 2
+                "\\item coffee,",  # 3
+                "\\item tea,",  # 4
+                "\\end{inparaenum}",  # 5
+                "or neither.",  # 6
+            ),
+            (6, 6),
+            (1, 6),
+            id="text after a list set inline",
+        ),
+        pytest.param(
+            (
+                "Leadword puts a box in the text",  # 1
+                "\\parbox{.4\\linewidth}{%",  # 2
+                "\\begin{itemize}",  # 3
+                "\\item Boxedword.",  # 4
+                "\\end{itemize}",  # 5
+                "} and goes on.",  # 6
+            ),
+            (6, 6),
+            (1, 6),
+            id="text after a list in a command's argument",
+        ),
+        pytest.param(
+            (
+                "Leadword.",  # 1
+                "\\begin{itemize}",  # 2
+                "\\item Oneword.",  # 3
+                "\\end{itemize} Given \\begin{equation}",  # 4
+                "x = y",  # 5
+                "\\end{equation}",  # 6
+                "the result follows.",  # 7
+            ),
+            (7, 7),
+            (1, 7),
+            id="text after a list closed on a line it shares",
+        ),
+        pytest.param(
+            (
                 "\\begin{verbatim}",  # 1
                 "Example:",  # 2
                 "\\begin{itemize}",  # 3
@@ -1974,27 +2040,101 @@ def test_a_paragraph_of_lines_right_before_a_list_keeps_all_its_lines():
             (2, 5),
             id="list a verbatim block prints",
         ),
+        pytest.param(
+            (
+                "\\begin{verbatim}",  # 1
+                "Example:",  # 2
+                "\\begin{itemize}",  # 3
+                "\\item Printedword.",  # 4
+                "\\end{itemize}",  # 5
+                "and after it.",  # 6
+                "\\end{verbatim}",  # 7
+            ),
+            (6, 6),
+            (2, 6),
+            id="text after a list a verbatim block prints",
+        ),
+        pytest.param(
+            (
+                "Leadword \\begin{minipage}{.4\\linewidth}",  # 1
+                "\\begin{itemize}",  # 2
+                "\\item Boxedword.",  # 3
+                "\\end{itemize}",  # 4
+                "\\end{minipage} and goes on.",  # 5
+            ),
+            (5, 5),
+            (1, 5),
+            id="text after a list in a box closed on the drag's line",
+        ),
+        pytest.param(
+            (
+                "\\begin{minipage}{.8\\linewidth} Outer text \\parbox{.4\\linewidth}{%",  # 1
+                "\\begin{itemize}",  # 2
+                "\\item Boxedword.",  # 3
+                "\\end{itemize}",  # 4
+                "} continues the outer paragraph",  # 5
+                "and ends here.",  # 6
+                "\\end{minipage}",  # 7
+            ),
+            (6, 6),
+            (2, 6),
+            id="text after a list in an argument opened above the paragraph",
+        ),
     ),
 )
 def test_a_list_that_is_part_of_something_else_does_not_end_the_paragraph(lines, drag, para):
-    """A list ends the paragraph only where it stands on lines of its own in that paragraph's own text, and is not
-    set inline: one inside a box set in the text (also when both open on one line, or the box opens after the drag's
-    words), inside a list the drag starts outside, inside a command's argument (also one opened where a group from
-    above closes), or printed by a verbatim block is part of it, and so is one that opens on a line it shares or shares
-    a line with another list's \\begin or \\end. The paragraph rung is read under whichever name it merged into (a box
-    the drag's line opens is the same range)."""
+    """A list ends the paragraph before it, and starts the one after it, only where it stands on lines of its own in
+    that text and is not set inline: one inside a box set in the text (also when both open on one line, or the box
+    opens after the drag's words or closes before them), inside a list the drag starts outside, inside a command's
+    argument (also one opened where a group from above closes, or above the paragraph that closes it), or printed by
+    a verbatim block is part of it, and so is one that opens or closes on a line it shares, or shares a line with
+    another list's \\begin or \\end. The paragraph rung is read under whichever name it merged into (a box the drag's
+    line opens is the same range)."""
     levels, _default, _kind = mapping.rung_ladder(lines, *drag, ENVS)
     rung = mapping.find_level(levels, "para")
     assert rung is not None and (rung["lo"], rung["hi"]) == para
 
 
+def test_text_right_after_a_list_defaults_to_itself():
+    """Text on the line after a list's \\end, no blank line between, prints as a new paragraph: a drag on it defaults
+    to that text alone, not to the paragraph above, the list and the text."""
+    lines = (
+        "Leadword opens the paragraph:",  # 1
+        "\\begin{itemize}",  # 2
+        "  \\item Oneword.",  # 3
+        "\\end{itemize}",  # 4
+        "Afterword goes on",  # 5
+        "and Lastword ends it.",  # 6
+    )
+    assert ladder(lines, 5, 5) == ("para", {"raw": (5, 5), "para": (5, 6)})
+
+
+def test_an_items_text_after_its_inner_list_is_its_own_paragraph():
+    """Inside an item, the text after a list nested in it starts a paragraph of its own too; the outer list stays
+    the rung above."""
+    lines = (
+        "\\begin{enumerate}",  # 1
+        "  \\item Firstitem opens",  # 2
+        "  \\begin{itemize}",  # 3
+        "    \\item Innerword.",  # 4
+        "  \\end{itemize}",  # 5
+        "  Tailword closes the item.",  # 6
+        "  \\item Seconditem.",  # 7
+        "\\end{enumerate}",  # 8
+    )
+    default, rungs_ = ladder(lines, 6, 6)
+    assert default == "para"
+    assert (rungs_["para"], rungs_["env"]) == ((6, 6), (1, 8))
+
+
 def test_an_environment_that_is_not_a_list_stays_in_the_paragraph():
     """An equation inside a paragraph, and a verbatim block whose lines start with \\item, are no list: the paragraph
-    rung keeps them, as before."""
+    rung keeps them, from a drag above them or below them, as before."""
     equation = ("Leadword introduces", "\\begin{equation}", "x = y", "\\end{equation}", "and goes on.")
     assert ladder(equation, 1, 1)[1]["para"] == (1, 5)
-    listing = ("Example:", "\\begin{verbatim}", "\\item one", "\\end{verbatim}")
-    assert ladder(listing, 1, 1)[1]["para"] == (1, 4)
+    assert ladder(equation, 5, 5)[1]["para"] == (1, 5)
+    listing = ("Example:", "\\begin{verbatim}", "\\item one", "\\end{verbatim}", "and after it.")
+    assert ladder(listing, 1, 1)[1]["para"] == ladder(listing, 5, 5)[1]["para"] == (1, 5)
 
 
 def test_a_drag_from_a_lists_end_line_still_defaults_to_the_list():
