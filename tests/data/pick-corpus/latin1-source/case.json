@@ -1,0 +1,10 @@
+{
+  "guards": "A non-UTF-8 input must be mapped correctly or declined explicitly.",
+  "tex_files": [
+    "article.cls",
+    "inputenc.sty"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "chapter.tex", "line": 3, "oracle": "honest", "range": "raw", "refusals": ["source_unreadable"]}
+  ]
+}

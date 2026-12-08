@@ -1,0 +1,12 @@
+{
+  "guards": "Picks on one rotated landscape page distinguish files at the top and bottom.",
+  "tex_files": [
+    "article.cls",
+    "pdflscape.sty"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Scarlet marten", "file": "top.tex", "line": 1, "oracle": "exact", "range": "raw"},
+    {"phrase": "Ochre chinchilla", "file": "bottom.tex", "line": 1, "oracle": "exact", "range": "raw"}
+  ]
+}

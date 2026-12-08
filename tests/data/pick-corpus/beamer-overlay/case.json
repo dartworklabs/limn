@@ -1,0 +1,11 @@
+{
+  "guards": "The same overlay text printed on two pages.",
+  "tex_files": [
+    "beamer.cls"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Stable wombat", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw"},
+    {"phrase": "Stable wombat", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw", "occurrence": 2}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "guards": "Korean folder and input names with ASCII manuscript text.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "원고/첫장.tex", "line": 1, "oracle": "exact", "range": "raw"}
+  ]
+}

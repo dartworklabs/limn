@@ -1,0 +1,9 @@
+{
+  "guards": "A folder and input filename with spaces.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "chapter set/first draft.tex", "line": 1, "oracle": "exact", "range": "raw"}
+  ]
+}

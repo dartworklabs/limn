@@ -1,0 +1,12 @@
+{
+  "guards": "An identical unexpanded phrase in a comment environment must not win silently.",
+  "tex_files": [
+    "article.cls",
+    "comment.sty",
+    "xspace.sty"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Saffron koala", "file": "section.tex", "line": 7, "oracle": "honest", "range": "raw"}
+  ]
+}

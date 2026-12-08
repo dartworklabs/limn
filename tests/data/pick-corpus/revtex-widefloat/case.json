@@ -1,0 +1,10 @@
+{
+  "guards": "A full-width float caption in the two-column REVTeX reprint layout.",
+  "tex_files": [
+    "revtex4-2.cls"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Amber quokka", "file": "main.tex", "line": 13, "oracle": "exact", "range": "raw"}
+  ]
+}

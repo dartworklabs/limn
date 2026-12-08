@@ -1,0 +1,12 @@
+{
+  "guards": "Wrapped body text must not land on the nearby caption.",
+  "tex_files": [
+    "article.cls",
+    "wrapfig.sty"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Garnet Gecko", "file": "main.tex", "line": 6, "oracle": "exact", "range": "raw"},
+    {"phrase": "Lapis otter", "file": "main.tex", "line": 8, "oracle": "exact", "range": "raw"}
+  ]
+}

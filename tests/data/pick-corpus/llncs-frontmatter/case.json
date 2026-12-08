@@ -1,0 +1,10 @@
+{
+  "guards": "A proceedings title defined before the document body.",
+  "tex_files": [
+    "llncs.cls"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Umber Coyote", "file": "main.tex", "line": 2, "oracle": "exact", "range": "raw"}
+  ]
+}

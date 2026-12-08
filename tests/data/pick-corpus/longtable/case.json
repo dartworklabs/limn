@@ -1,0 +1,12 @@
+{
+  "guards": "A repeated header and later body row in a multipage table.",
+  "tex_files": [
+    "article.cls",
+    "longtable.sty"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Garnet heron", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw", "occurrence": 2},
+    {"phrase": "Basalt oryx", "file": "main.tex", "line": 9, "oracle": "exact", "range": "raw"}
+  ]
+}

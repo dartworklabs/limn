@@ -1,0 +1,2 @@
+crlf-bom-tabs/ms/*.tex -text whitespace=cr-at-eol
+latin1-source/ms/chapter.tex -text

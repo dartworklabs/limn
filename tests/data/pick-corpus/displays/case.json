@@ -1,0 +1,14 @@
+{
+  "guards": "Equation, align, gather, and inline Greek math.",
+  "tex_files": [
+    "amsmath.sty",
+    "article.cls"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "crimson vole", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw"},
+    {"phrase": "silver shrew", "file": "main.tex", "line": 9, "oracle": "exact", "range": "default", "default_within": [7, 10]},
+    {"phrase": "cobalt wren", "file": "main.tex", "line": 13, "oracle": "exact", "range": "default", "default_within": [11, 14]},
+    {"phrase": "Γ", "file": "main.tex", "line": 15, "oracle": "exact", "range": "default", "default_within": [4, 15]}
+  ]
+}

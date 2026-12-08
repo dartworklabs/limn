@@ -1,0 +1,14 @@
+{
+  "guards": "A latexmk engine command selects LuaLaTeX.",
+  "tex_files": [
+    "article.cls",
+    "fontspec.sty"
+  ],
+  "tools": [
+    "lualatex"
+  ],
+  "main": "paper.tex",
+  "picks": [
+    {"phrase": "silver quokka", "file": "paper.tex", "line": 4, "oracle": "exact", "range": "raw"}
+  ]
+}

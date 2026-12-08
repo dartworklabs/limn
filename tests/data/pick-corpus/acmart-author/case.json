@@ -1,0 +1,8 @@
+{
+  "guards": "An author name printed in uppercase may give a weak match, while ordinary body text maps exactly.",
+  "tex_files": ["acmart.cls"],
+  "picks": [
+    {"phrase": "Amber Vole", "file": "main.tex", "line": 4, "oracle": "honest", "range": "raw"},
+    {"phrase": "Magenta otter", "file": "main.tex", "line": 12, "oracle": "exact", "range": "raw"}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "guards": "BOM, CRLF and leading tabs preserve line numbers.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "velvet tapir", "file": "chapter.tex", "line": 1, "oracle": "exact", "range": "raw"},
+    {"phrase": "zebra quokka", "file": "chapter.tex", "line": 3, "oracle": "exact", "range": "raw"}
+  ]
+}

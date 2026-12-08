@@ -1,0 +1,16 @@
+{
+  "guards": "A BibTeX citation and the generated bibliography entry it refers to.",
+  "tex_files": [
+    "article.cls",
+    "natbib.sty",
+    "plainnat.bst"
+  ],
+  "tools": [
+    "bibtex"
+  ],
+  "main": "paper.tex",
+  "picks": [
+    {"phrase": "silver quokka", "file": "paper.tex", "line": 4, "oracle": "exact", "range": "raw"},
+    {"phrase": "marmot spectra", "file": "works.bib", "line": 3, "oracle": "honest", "range": "raw", "refusals": ["generated_file"]}
+  ]
+}

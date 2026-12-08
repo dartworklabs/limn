@@ -1,0 +1,10 @@
+{
+  "guards": "The included chapter is found when another is skipped.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "chapters/second.tex", "line": 1, "oracle": "exact", "range": "raw"}
+  ],
+  "main": "main.tex"
+}

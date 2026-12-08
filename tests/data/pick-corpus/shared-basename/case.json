@@ -1,0 +1,10 @@
+{
+  "guards": "Equal basenames in separate input directories stay distinct.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "alpha/body.tex", "line": 1, "oracle": "exact", "range": "raw"},
+    {"phrase": "velvet tapir", "file": "beta/body.tex", "line": 1, "oracle": "exact", "range": "raw"}
+  ]
+}

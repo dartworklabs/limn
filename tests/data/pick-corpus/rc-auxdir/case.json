@@ -1,0 +1,11 @@
+{
+  "guards": "A separate latexmk auxiliary directory with hyperref.",
+  "tex_files": [
+    "article.cls",
+    "hyperref.sty"
+  ],
+  "main": "paper.tex",
+  "picks": [
+    {"phrase": "silver quokka", "file": "paper.tex", "line": 5, "oracle": "exact", "range": "raw"}
+  ]
+}
