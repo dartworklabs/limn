@@ -207,8 +207,9 @@ CONDITIONALS = frozenset(
     ]
 )
 OPAQUE_ENVS = frozenset({"comment", "filecontents", "filecontents*"})
-# An opaque body opens only from a directive at the head of its line: a mention printed inside an argument, as in
-# \texttt{\detokenize{\begin{comment}}}, executes nothing, and the comment package wants its opener on its own line.
+# A file writer opens only from a directive at the head of its line, where group braces and commands may precede it.
+# A comment opener also executes anywhere else on its line outside the braces opened there (\vspace{1em}\begin{comment}).
+# Inside them it is an argument, printed or defined but not run: \texttt{\detokenize{\begin{comment}}}.
 OPAQUE_DIRECTIVE_RE = re.compile(
     r"(?:[\s{}]|\\(?:begingroup|endgroup|bgroup|egroup|relax)(?![A-Za-z@]))*\\begin\{(?:filecontents\*?|comment)\}"
 )
@@ -327,7 +328,7 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
             OPAQUE_DIRECTIVE_RE.match(line) if r"\begin{filecontents" in line or r"\begin{comment}" in line else None
         )
         resumed = False
-        pos = 0
+        pos = braces = 0
         while pos < len(line):
             if operands is not None:
                 pos = operands.read(line, pos, known)
@@ -337,6 +338,10 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
             token = CONTROL_TOKEN_RE.search(line, pos)
             if not token or token[0] == "%":
                 break
+            if not hidden_depth:
+                # Between control tokens there is no backslash, so every brace there is a real one (\{ is a token).
+                gap = line[pos : token.start()]
+                braces += gap.count("{") - gap.count("}")
             name = token[0]
             pos = token.end()
             if not hidden_depth:
@@ -372,7 +377,8 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
                     if env_name not in OPAQUE_ENVS:
                         env_depth = max(0, env_depth - 1)
                 elif env_name in OPAQUE_ENVS:
-                    if not directive or directive.end() != env.end():
+                    at_head = directive is not None and directive.end() == env.end()
+                    if not at_head and (env_name != "comment" or braces > 0):
                         continue
                     literal_env = env_name
                     excluded.append(_TextExclusion((row, token.start())))
