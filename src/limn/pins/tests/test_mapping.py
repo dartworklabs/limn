@@ -219,14 +219,21 @@ class TraceRange(unittest.TestCase):
                 self.assertIsNone(mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
 
     def test_comment_opener_after_code_on_its_line_still_hides(self):
-        """An opener outside the braces opened on its line runs wherever it stands; one in an argument is not run."""
-        for head in ("Visible text. ", r"\vspace{1em}", r"\noindent", "}"):
+        """An opener outside the braces and brackets opened on its line runs wherever it stands; one in an argument or
+        an option is not run."""
+        for head in ("Visible text. ", r"\vspace{1em}", r"\noindent", "}", r"See \cite[p.~3]{a} "):
             with self.subTest(head=head):
                 lines = (head + r"\begin{comment}", "Hidden duplicate", r"\end{comment}", "Tail")
                 candidates = list(mapping.text_candidate_lines(lines))
                 self.assertEqual([(i, code) for i, code, _ in candidates], [(0, head), (3, "Tail")])
-        lines = (r"\newcommand{\x}{\begin{comment}}", "Visible wombat", r"\begin{comment}", "Hidden", r"\end{comment}")
-        self.assertEqual([i for i, _, _ in mapping.text_candidate_lines(lines)], [0, 1])
+        for argument in (
+            r"\newcommand{\x}{\begin{comment}}",
+            r"\foo[\begin{comment}]",
+            r"\newcommand{\x}[1][\begin{comment}]{#1}",
+        ):
+            with self.subTest(argument=argument):
+                lines = (argument, "Visible wombat", r"\begin{comment}", "Hidden", r"\end{comment}")
+                self.assertEqual([i for i, _, _ in mapping.text_candidate_lines(lines)], [0, 1])
 
     def test_endinput_respects_conditional_and_environment_depth(self):
         """An endinput guard or an opaque file body cannot remove later manuscript text."""
