@@ -208,13 +208,14 @@ CONDITIONALS = frozenset(
 )
 OPAQUE_ENVS = frozenset({"comment", "filecontents", "filecontents*"})
 # A file writer opens only from a directive at the head of its line, where group braces and commands may precede it.
-# A comment opener also executes anywhere else on its line outside the braces and brackets opened there
-# (\vspace{1em}\begin{comment}). Inside them it is an argument or an option, printed or defined but not run:
-# \texttt{\detokenize{\begin{comment}}}, \newcommand{\x}[1][\begin{comment}]{#1}.
+# A comment opener also executes anywhere else on its line outside the arguments and options opened there
+# (\vspace{1em}\begin{comment}). Inside one it is printed or defined but not run: \texttt{\detokenize{\begin{comment}}},
+# \newcommand{\x}[1][\begin{comment}]{#1}. A brace or bracket opens an argument or option only right after a command or
+# an argument that just closed; elsewhere it is a group or text, as in {\em ...} or $[0,1)$.
 OPAQUE_DIRECTIVE_RE = re.compile(
     r"(?:[\s{}]|\\(?:begingroup|endgroup|bgroup|egroup|relax)(?![A-Za-z@]))*\\begin\{(?:filecontents\*?|comment)\}"
 )
-# The braces and brackets a line with a comment opener opens and closes before it.
+# The braces and brackets a line with a comment opener opens and closes before it (_track_arguments).
 GROUP_MARK_RE = re.compile(r"[][{}]")
 
 
@@ -281,6 +282,25 @@ class _ControlOperands:
         return pos
 
 
+def _track_arguments(
+    line: str, start: int, end: int, command_end: int, braces: list[bool], brackets: list[bool]
+) -> None:
+    """Push and pop the braces and brackets of line[start:end], which holds no backslash, so each is a real one (\\{ and
+    \\[ are control tokens). One opens an argument or option right after the command ending at command_end, spaces
+    between, or right after a closing brace or bracket; elsewhere it opens a group or is text. A closer with none of its
+    kind open on the line ends a group from a line above or is text, as in (0,1]: it closes nothing here."""
+    for mark in GROUP_MARK_RE.finditer(line, start, end):
+        char = mark[0]
+        if char in "{[":
+            head = mark.start()
+            while head > 0 and line[head - 1] in " \t":
+                head -= 1
+            argument = head == command_end or (head > 0 and line[head - 1] in "}]")
+            (braces if char == "{" else brackets).append(argument)
+        elif stack := braces if char == "}" else brackets:
+            stack.pop()
+
+
 @dataclass
 class _TextExclusion:
     """A half-open source interval. An unfinished conditional or comment has no confirmed end."""
@@ -330,7 +350,10 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
         commented = r"\begin{comment}" in line
         directive = OPAQUE_DIRECTIVE_RE.match(line) if commented or r"\begin{filecontents" in line else None
         resumed = False
-        pos = braces = brackets = 0
+        pos = 0
+        braces: list[bool] = []  # each brace and bracket open on the line: whether it opened an argument or option
+        brackets: list[bool] = []
+        command_end = -1
         while pos < len(line):
             if operands is not None:
                 pos = operands.read(line, pos, known)
@@ -341,18 +364,8 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
             if not token or token[0] == "%":
                 break
             if commented and not hidden_depth:
-                # Between control tokens there is no backslash, so every brace or bracket there is a real one (\{ and
-                # \[ are tokens). A closer with none of its kind open on the line ends a group from a line above, or is
-                # prose as in (0,1]: it cancels no opener after it.
-                for mark in GROUP_MARK_RE.finditer(line, pos, token.start()):
-                    if mark[0] == "{":
-                        braces += 1
-                    elif mark[0] == "[":
-                        brackets += 1
-                    elif mark[0] == "}":
-                        braces = max(0, braces - 1)
-                    else:
-                        brackets = max(0, brackets - 1)
+                _track_arguments(line, pos, token.start(), command_end, braces, brackets)
+                command_end = token.end()
             name = token[0]
             pos = token.end()
             if not hidden_depth:
@@ -389,7 +402,7 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
                         env_depth = max(0, env_depth - 1)
                 elif env_name in OPAQUE_ENVS:
                     at_head = directive is not None and directive.end() == env.end()
-                    if not at_head and (env_name != "comment" or braces or brackets):
+                    if not at_head and (env_name != "comment" or any(braces) or any(brackets)):
                         continue
                     literal_env = env_name
                     excluded.append(_TextExclusion((row, token.start())))
