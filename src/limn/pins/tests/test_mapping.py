@@ -506,6 +506,139 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range(tw, self.lines, (8, 8), self.envs)
         self.assertEqual((t.lo, t.hi, t.split), (8, 9, None))
 
+    def test_a_text_answer_with_another_place_as_good_is_split(self):
+        """The drag's words on two lines apart, SyncTeX naming neither: the text answer takes one (here the first of two
+        as near SyncTeX's line) and names the other, as two paths that disagree are named. A name repeated in prose
+        leaves neither a sure place."""
+        lines = (
+            r"\title{Quartz Kestrel}",
+            r"\author{Amber Vole}",
+            r"\begin{document}",
+            r"\maketitle",
+            "",
+            "As Amber Vole showed, otters swim.",
+            "",
+            r"\end{document}",
+        )
+        t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 1 / 3)], lines, (4, 4), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score, t.weak, t.split), ("text", 2, 1.0, False, (2, 6)))
+
+    def test_a_text_answer_with_a_weaker_place_elsewhere_is_not_split(self):
+        """Another line holding fewer of the drag's words (by more than SPLIT_MARGIN) is no rival place."""
+        lines = (r"\author{Amber Vole}", r"\begin{document}", r"\maketitle", "", "Amber light.", r"\end{document}")
+        t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 0.5)], lines, (3, 3), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("text", 1, 1.0, None))
+
+    def test_a_rival_inside_the_answers_range_hides_none_outside(self):
+        """The words again inside the answer's paragraph are no other place, and do not hide the one further down."""
+        lines = (
+            "Quartz Kestrel Sable again.",
+            "The sentence continues.",
+            "Quartz Kestrel Sable more.",
+            "",
+            "Other words here.",
+            "",
+            "Quartz Kestrel Sable.",
+        )
+        t = mapping.trace_range([("Quartz", 0.25), ("Kestrel", 0.25), ("Sable", 0.25)], lines, None, self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.lo, t.hi, t.split), ("text", 1, 1, 3, (1, 7)))
+
+    def test_a_place_within_the_split_margin_is_named_and_one_beyond_is_not(self):
+        """Another line holding the heavier word alone scores 0.9 against the answer's 1.0, inside SPLIT_MARGIN, and is
+        named; at 0.85 it is not."""
+        lines = ("Quartz Kestrel.", "", "Filler one.", "Filler two.", "", "Quartz alone.", "", "Filler three.")
+        for heavy, split in ((0.9, (1, 6)), (0.85, None)):
+            with self.subTest(heavy=heavy):
+                t = mapping.trace_range([("Quartz", heavy), ("Kestrel", 1 - heavy)], lines, None, self.envs)
+                self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("text", 1, 1.0, split))
+
+    def test_the_words_inside_longer_words_are_no_rival(self):
+        """Ambergris Voles holds Amber and Vole only inside longer words: no other place for the author's name."""
+        lines = (r"\author{Amber Vole}", r"\begin{document}", r"\maketitle", "", "Ambergris Voles.", r"\end{document}")
+        t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 1 / 3)], lines, (3, 3), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("text", 1, 1.0, None))
+
+    def test_a_comment_on_synctexs_line_does_not_hide_the_rival(self):
+        """SyncTeX's \\maketitle line holds the words only inside longer words of a comment: it still holds none of
+        them, so the sentence beside it that lends its score does not hide the author's line."""
+        lines = (r"\author{Amber Vole}", "", "", r"\maketitle % Ambergris Voles", "Amber Vole appeared.", "")
+        lines += ("Filler paragraph.",) * 40
+        t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 1 / 3)], lines, (4, 4), self.envs)
+        self.assertEqual((t.via, t.weak, t.split), ("synctex", False, (4, 1)))
+
+    def test_words_inside_identifiers_with_digits_are_no_rival(self):
+        """Sensor2 and Array2 are identifiers, not the words Sensor and Array: no other place for them."""
+        lines = ("Sensor2 Array2 are diagnostic identifiers.", "", r"\maketitle", "Sensor Array is calibrated.", "")
+        lines += ("Filler paragraph.",) * 40
+        t = mapping.trace_range([("Sensor", 0.5), ("Array", 0.5)], lines, (3, 3), self.envs)
+        self.assertEqual((t.via, t.weak, t.split), ("synctex", False, None))
+
+    def test_a_korean_word_after_a_digit_is_still_a_word(self):
+        """3차원 holds the word 차원: a Korean word is bounded only by Latin letters, so the heading that writes it is
+        the other place SyncTeX's \\maketitle answer, scored by the sentence below, is named with."""
+        lines = (r"\maketitle", "3 차원 열전달 모델을 비교한다.", "", "", r"\section{3차원 열전달}", "")
+        lines += ("Filler paragraph.",) * 40
+        t = mapping.trace_range([("차원", 0.5), ("열전달", 0.5)], lines, (1, 1), self.envs)
+        self.assertEqual((t.via, t.weak, t.split), ("synctex", False, (1, 5)))
+
+    def test_words_inside_identifiers_with_fullwidth_digits_are_no_rival(self):
+        """A fullwidth digit (Sensor２) bounds a Latin word as an ASCII one does."""
+        lines = ("Sensor２ Array２ are diagnostic identifiers.", "", r"\maketitle", "Sensor Array is calibrated.", "")
+        lines += ("Filler paragraph.",) * 40
+        t = mapping.trace_range([("Sensor", 0.5), ("Array", 0.5)], lines, (3, 3), self.envs)
+        self.assertEqual((t.via, t.weak, t.split), ("synctex", False, None))
+
+    def test_a_word_left_in_capitals_lets_another_heading_be_named(self):
+        """SENSOR stays as printed (the source writes Sensor and sensor), so the other words decide: SyncTeX's heading
+        holds them, and so does the heading the drag is on. SyncTeX's line lacks the capitals word, so the other heading,
+        as good, is named; with every word on SyncTeX's line nothing is named."""
+        lines = (
+            r"\section{Sensor Drift During Accelerated Thermal Cycling}",
+            "",
+            "A sensor was installed in each chamber.",
+            "",
+            r"\section{Drift During Accelerated Thermal Cycling}",
+            "",
+        ) + ("Unrelated prose.",) * 60
+        words = [("Drift", 1 / 3), ("During", 1 / 3), ("Accelerated", 1 / 3), ("Thermal", 1 / 3), ("Cycling", 1 / 3)]
+        t = mapping.trace_range([("SENSOR", 1.0), *words], lines, (5, 5), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.weak, t.split), ("synctex", 5, False, (5, 1)))
+        t = mapping.trace_range(words, lines, (5, 5), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("synctex", 5, 1.0, None))
+
+    def test_a_heading_right_below_the_answer_is_a_place_of_its_own(self):
+        """The dragged \\subsection sits right below SyncTeX's \\section, so the two lines hold the words as one run;
+        the run is cut at the answer, and the subsection, as good, is named. A subsection right below holding one word
+        borrows none from the answer's line and is no place."""
+        tail = ("", "A sensor was installed in each chamber.", "") + ("Unrelated prose.",) * 60
+        words = [("Drift", 1 / 3), ("During", 1 / 3), ("Accelerated", 1 / 3), ("Thermal", 1 / 3), ("Cycling", 1 / 3)]
+        heading = r"\section{Drift During Accelerated Thermal Cycling}"
+        for below, split in (
+            (r"\subsection{Sensor Drift During Accelerated Thermal Cycling}", (1, 2)),
+            (r"\subsection{Drift Methods}", None),
+        ):
+            with self.subTest(below=below):
+                t = mapping.trace_range([("SENSOR", 1.0), *words], (heading, below, *tail), (1, 1), self.envs)
+                self.assertEqual((t.via, t.raw_lo, t.weak, t.split), ("synctex", 1, False, split))
+
+    def test_a_print_commands_entry_has_no_other_place(self):
+        """A generated bibliography's print command (by_words=False) lacks a capitals word of the drag, and a sentence
+        holds the words: the entry is no file's words, so the sentence is not named."""
+        lines = (
+            "The NASA reports cover Accelerated Thermal Cycling.",
+            "",
+            "",
+            "",
+            r"\printbibliography[title={Accelerated Thermal Cycling}]",
+        ) + ("Unrelated prose.",) * 60
+        tw = [("Accelerated", 0.5), ("Thermal", 0.5), ("Cycling", 0.5), ("NASA", 0.5)]
+        t = mapping.trace_range(tw, lines, (5, 5), self.envs, by_words=False)
+        self.assertEqual((t.via, t.raw_lo, t.weak, t.split), ("synctex", 5, False, None))
+
+    def test_a_word_printed_in_capitals_counts_with_its_spelling(self):
+        """AMBER and Amber printed together are two printings of the word the file writes Amber."""
+        self.assertEqual(mapping.printed_words("AMBER Amber", {"AMBER": "Amber"})["Amber"], 2)
+
 
 # ---------------------------------------------------------------- through server.py's wiring
 #

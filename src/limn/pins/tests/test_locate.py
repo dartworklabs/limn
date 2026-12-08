@@ -194,6 +194,51 @@ class TokenWeights(unittest.TestCase):
         self.assertAlmostEqual(dict(cache.weights("alpha", other, ("f", 2, 1)))["alpha"], 1 / 3)
 
 
+class PrintedInCapitals(unittest.TestCase):
+    """A class may print a word in capitals the manuscript writes otherwise (acmart's author names and headings, a
+    running head). Such a word the file lacks as printed is weighed as the file writes it."""
+
+    LINES = [r"\title{Quartz Kestrel}", r"\author{Amber Vole}", r"\section{Introduction}"] + ["filler"] * 37
+
+    def weights(self, text, lines=None):
+        """TokenCache's weights of text against lines (the fixture by default)."""
+        return dict(pick_source.TokenCache().weights(text, self.LINES if lines is None else lines, ("f", 1, 1)))
+
+    def test_a_capitalized_word_the_file_lacks_weighs_as_the_file_writes_it(self):
+        """AMBER VOLE printed for \\author{Amber Vole}: each word weighs as the file's spelling, by its own line count."""
+        self.assertEqual(self.weights("AMBER VOLE"), {"Amber": 0.5, "Vole": 0.5})
+
+    def test_a_capitalized_word_the_file_holds_as_printed_stays(self):
+        """An acronym the file writes in capitals is that word, and its lower-case look-alike elsewhere is not."""
+        lines = ["HVAC plant", "the hvac loop"] + ["filler"] * 38
+        self.assertEqual(self.weights("HVAC", lines), {"HVAC": 0.5})
+
+    def test_only_a_word_printed_wholly_in_capitals_is_refolded(self):
+        """A word printed in mixed case that the file lacks keeps its full weight, as a word of another file would."""
+        lines = ["amber light"] + ["filler"] * 39
+        self.assertEqual(self.weights("Amber", lines), {"Amber": 1.0})
+
+    def test_a_word_written_in_two_cases_stays_as_printed(self):
+        """INTRODUCTION AND OUTLOOK for a heading the file writes Introduction and Outlook and prose that writes them in
+        lower case, or SENSOR ARRAY for a heading written in lower case and a sentence that capitalizes it: either
+        spelling may be what was printed, and weighed as the wrong one the sentence takes the heading's pin with a full
+        score, so the words stay as printed and SyncTeX's line keeps its warning."""
+        lines = [r"\section{Introduction and Outlook}", r"\section{Methods}", "This introduction.", "The outlook."]
+        lines += ["filler"] * 36
+        self.assertEqual(self.weights("INTRODUCTION AND OUTLOOK", lines), {"INTRODUCTION": 1.0, "OUTLOOK": 1.0})
+        lines = [r"\section{sensor array}", "", "", "Sensor Array readings were logged."] + ["filler"] * 36
+        self.assertEqual(self.weights("SENSOR ARRAY", lines), {"SENSOR": 1.0, "ARRAY": 1.0})
+
+    def test_a_capitalized_word_common_in_any_case_stays_as_printed(self):
+        """A word whose spellings are on more than 5% of the lines is left as printed, a word the file lacks: dropped,
+        it would leave the drag nothing to weigh and SyncTeX's line no 0% to warn with. The same holds in a short file
+        for a name on two lines."""
+        lines = ["Energy here", "energy there", "Energy again"] + ["filler"] * 37
+        self.assertEqual(self.weights("ENERGY GRID", lines), {"ENERGY": 1.0, "GRID": 1.0})
+        short = [r"\author{Amber Vole}", r"\maketitle", "", "By Amber Vole.", r"\end{document}"]
+        self.assertEqual(self.weights("AMBER VOLE", short), {"AMBER": 1.0, "VOLE": 1.0})
+
+
 class Overlaps(unittest.TestCase):
     """Overlaps count each open line pin in the file the locator finds for it now, else its stored file."""
 
@@ -683,6 +728,76 @@ class PickOutcomes(Base):
         self.assertEqual(got.quote, " ".join(text.split())[:159] + "…")
         short = self.pick((str(ps.APP.docs[0].build / "main.tex"), 8, 8), "x" * 160)
         self.assertEqual(short.quote, "x" * 160)
+
+    ACMART = (
+        "\\documentclass[manuscript,nonacm]{acmart}\n"
+        "\\settopmatter{printacmref=false}\n"
+        "\\title{Quartz Kestrel}\n"
+        "\\author{Amber Vole}\n"
+        "\\affiliation{\\institution{Sable Gecko}\\city{Elmwood}\\country{Canada}}\n"
+        "\\begin{document}\n"
+        "\\begin{abstract}\n"
+        "Indigo marmot spectra.\n"
+        "\\end{abstract}\n"
+        "\\maketitle\n"
+        "\n"
+        "Magenta otter body.\n"
+        "\\end{document}\n"
+    )
+
+    def test_an_author_printed_in_capitals_is_picked_at_its_line(self):
+        """acmart prints \\author{Amber Vole} as AMBER VOLE, which SyncTeX names by \\maketitle: the author's line is the
+        answer, with the drag's words all there, and the quote keeps what was printed."""
+        self.main.write_text(self.ACMART)
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), "AMBER VOLE")
+        assert isinstance(got, pick_resolve.Picked), got
+        traced = got.traced
+        self.assertEqual((traced.via, traced.raw_lo, traced.raw_hi, traced.score), ("text", 4, 4, 1.0))
+        self.assertEqual((traced.weak, traced.split, got.quote), (False, None, "AMBER VOLE"))
+
+    def test_an_author_repeated_in_prose_is_no_sure_pick(self):
+        """The same name in a sentence below: the drag's words are in two places. In a file long enough to weigh them
+        the answer names both lines; in a short one a name on two lines is too common to weigh, and SyncTeX's line keeps
+        its 0% and the warning."""
+        prose = self.ACMART.replace("Magenta otter body.", "Magenta otter body by Amber Vole.")
+        name = str(ps.APP.docs[0].build / "main.tex")
+        self.main.write_text(prose)
+        got = self.pick((name, 10, 10), "AMBER VOLE")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual(
+            (got.traced.via, got.traced.raw_lo, got.traced.score, got.traced.weak), ("synctex", 10, 0.0, True)
+        )
+        filler = "\n" + "".join(f"Filler line {n} about walruses.\n" for n in range(40))
+        self.main.write_text(prose.replace("\\end{document}\n", filler + "\\end{document}\n"))
+        got = self.pick((name, 10, 10), "AMBER VOLE")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.weak), ("text", False))
+        self.assertEqual(sorted(got.traced.split or ()), [4, 12])
+
+    def acmart_with(self, body):
+        """The acmart manuscript with body in place of its blank line after \\maketitle, and 40 filler lines to weigh by."""
+        filler = "\n" + "".join(f"Filler line {n} about walruses.\n" for n in range(40))
+        text = self.ACMART.replace("\\maketitle\n\n", "\\maketitle\n" + body + "\n")
+        self.main.write_text(text.replace("\\end{document}\n", filler + "\\end{document}\n"))
+
+    def test_a_name_also_written_in_lower_case_is_no_sure_pick(self):
+        """A sentence that writes the name in both cases: either spelling may be what was printed, so the words stay as
+        printed and SyncTeX's line keeps its 0% and the warning, for the name and for one word of it."""
+        self.acmart_with("\nAmber Vole used the words amber and vole.")
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for text in ("AMBER VOLE", "AMBER"):
+            with self.subTest(text=text):
+                got = self.pick((name, 10, 10), text)
+                assert isinstance(got, pick_resolve.Picked), got
+                self.assertEqual((got.traced.via, got.traced.score, got.traced.weak), ("synctex", 0.0, True))
+
+    def test_a_name_repeated_next_to_maketitle_is_no_sure_pick(self):
+        """The sentence right after \\maketitle repeats the author's name and lends SyncTeX's line its score, but that
+        line holds none of the words: the author's line, outside the answer, holds them as well and is named."""
+        self.acmart_with("As Amber Vole showed, otters swim.")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), "AMBER VOLE")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.weak, got.traced.split), ("synctex", False, (10, 4)))
 
 
 # ---------------------------------------------------------------- location estimation (.est) — server-side judgment
