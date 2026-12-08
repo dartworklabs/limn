@@ -517,11 +517,16 @@ def by_text(tw: TokenWeights, lines: Sequence[str], near: int | None = None) -> 
     return lo + 1, hi + 1, score_range(tw, lines, lo + 1, hi + 1)
 
 
+# What bounds a Latin word: Latin letters and digits, ASCII or fullwidth (Sensor2, Sensor２ are identifiers).
+_LATIN_BOUND = "A-Za-z0-9\uff10-\uff19\uff21-\uff3a\uff41-\uff5a"
+
+
 def _holds_word(token: str, text: str) -> bool:
-    """Whether text holds token as a word of its own: not inside a longer Latin word or identifier (Amber in
-    Ambergris, Vole in Voles, Sensor in Sensor2). A Korean word may carry its particle (거리는), so only Latin letters
-    and digits bound it."""
-    return re.search(r"(?<![A-Za-z0-9])" + re.escape(token) + r"(?![A-Za-z0-9])", text) is not None
+    """Whether text holds token as a word of its own: a Latin word not inside a longer Latin word or identifier (Amber
+    in Ambergris, Vole in Voles, Sensor in Sensor2), any other token not inside a Latin word. A Korean word may carry
+    its particle (거리는) and follow a digit (3차원), so only Latin letters bound it."""
+    bound = _LATIN_BOUND if token.isascii() and token.isalpha() else "A-Za-z"
+    return re.search(f"(?<![{bound}])" + re.escape(token) + f"(?![{bound}])", text) is not None
 
 
 def text_rival(tw: TokenWeights, lines: Sequence[str], chosen: tuple[int, int], score: float) -> int | None:
