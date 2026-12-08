@@ -512,6 +512,42 @@ OPENER_RE = re.compile(
 MATH_RE = re.compile(r"\$(?:[^$\\\n]|\\[^\n])*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\)")
 # What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
 BARE_RE = re.compile(r"[\s{}\\*~&]*")
+# A displayed or inline math environment's \begin or \end (math_spans): what stands between them sits in math.
+MATH_ENV_RE = re.compile(
+    r"\\(begin|end)\s*\{\s*(?:equation|align|alignat|flalign|gather|multline|eqnarray|math|displaymath|dmath|dgroup"
+    r"|darray)\*?\s*\}"
+)
+# What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
+# \href[pdfnewwindow]{https://a.org/$x%20y} after its options, or \url|https://a.org/$x| with any other delimiter (a *
+# too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, read
+# with an escaped character in them as it is (\label{eq:$x}, \eqref{..}, \citep[p.~3]{..}, \cite[50\%]{..}), up to its
+# closing brace, the line's comment or the line's end (\label{eq:$x\}% goes on below; so does an \href's URL read here,
+# \href{https://a.org/$x going on below); and the token \string prints as it is (\string$, \string\(), though not a %,
+# which starts a comment.
+LITERAL_ARG_RE = re.compile(
+    r"\\(?:url|nolinkurl|path|href(?:\s*\[(?:[^][%\\]|\\.)*\])?)\s*\{[^{}]*\}"
+    r"|\\(?:label|[A-Za-z]*ref|cite[A-Za-z]*)\*?(?:\s*\[(?:[^][%\\]|\\.)*\])*"
+    r"\s*\{(?:[^{}%\\]|\\.)*(?:\}|(?=%)|$)"
+    r"|\\(?:url|nolinkurl|path)\s*([^\sA-Za-z{]).*?(?:\1|$)|\\string\s*(?:\\(?:[A-Za-z@]+|.)|[^%])"
+)
+# Where math may open or close on a line (math_spans): a $, a \[, \], \( or \), a math environment's \begin or
+# \end, or a \verb, whose text may hold a $. A line without one leaves math as it is.
+MATH_MARK_RE = re.compile(r"\$|\\[][()]|\\verb|" + MATH_ENV_RE.pattern)
+# What a line in math may hold and print nothing visible (math_spans): an equation's \label{eq:energy}, \nonumber and
+# \notag, which only drop its number, style, limit and spacing commands, a line break with its spacing (\\[2pt]),
+# \displaybreak and column marks; and an environment's \begin or \end and an \item, which the text's lists and floats
+# hold (a matrix's \begin{pmatrix} line prints its parenthesis and is read so too).
+SILENT_IN_MATH_RE = re.compile(
+    r"\\label\s*\{[^{}]*\}|\\(?:begin|end)\s*\{[^{}]*\}|\\(?:nonumber|notag|displaystyle|textstyle|scriptstyle"
+    r"|scriptscriptstyle|limits|nolimits|allowdisplaybreaks|quad|qquad|item)(?![A-Za-z@])\*?|\\[,;:! ]"
+    r"|\\\\\*?(?:\s*\[[^][]*\])?|\\displaybreak(?![A-Za-z@])(?:\s*\[[^][]*\])?|&"
+)
+# How many lines above a range drop_closing_lines reads for math left open at its first line (math_spans): where the
+# range's paragraph runs on further, no math is read, so the read stays short on any file.
+MATH_REACH = 200
+# A closer no delimiter matches: math_spans reads all of a line under it as in math, so a line it finds nothing
+# printing on holds nothing in math under any closer.
+UNCLOSED = "unclosed"
 # A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
 PICTURE_RE = re.compile(r"\\includegraphics(?![A-Za-z@])")
 # A command that prints its argument as text, so what looks like a key or path in it is printed: \url{https://...},
@@ -680,6 +716,73 @@ def escaped(line: str, at: int) -> bool:
     return run % 2 == 1
 
 
+def math_spans(line: str, closer: str) -> tuple[str, bool]:
+    """The delimiter that closes the math open at the end of a source line, "" when none is open, given the one that
+    closes the math open at its start (closer); and whether anything that prints in math sits in math on the line.
+
+    Outside the line's comment (from an unescaped %, a line break's \\\\% included), $ and $$ open math that the same
+    one closes, a $ closing inline math before it reads as half of a $$ ($x$$$y$$ is two formulas); a delimiter met in
+    other math changes nothing (the $ of \\text{$x$} in an equation, the \\( \\) of \\mbox{\\(y\\)} in
+    $x+\\mbox{\\(y\\)}$). \\[ and \\], \\( and \\), and a math environment's \\begin and \\end (MATH_ENV_RE) open and
+    close math. A \\verb's text, a URL or path argument, a reference or citation key, the token after \\string
+    (LITERAL_ARG_RE) and an escaped character (\\$, \\\\[2pt]) are no delimiter. A line in math prints symbols though its
+    commands print no word (\\alpha), but what prints nothing visible there (SILENT_IN_MATH_RE: \\label{eq:energy},
+    \\nonumber, \\displaystyle, a line break's \\\\[2pt], an environment's \\begin or \\end) is not counted, so a
+    \\begin{equation} or \\end{equation} line holds nothing in math. A comment line keeps math as
+    it is, and a blank line closes it: LaTeX stops with an error at a paragraph break in math. It takes time linear in
+    the line's length."""
+    if not line.strip():
+        return "", False
+    text = line
+    held = False
+
+    def prints(part: str) -> bool:
+        """Whether part, a stretch of the line in math, holds anything that prints there (SILENT_IN_MATH_RE)."""
+        return bool(SILENT_IN_MATH_RE.sub(" ", part).strip())
+
+    start = i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "%":
+            # An unescaped % starts the line's comment: an escaped one (\%, not \\%) was skipped below.
+            break
+        if char == "$":
+            # A $ closes inline math before it reads as half of a $$.
+            end = i + 2 if text.startswith("$$", i) and closer != "$" else i + 1
+            mark = text[i:end]
+            after = "" if closer == mark else closer or mark
+        elif char != "\\":
+            i += 1
+            continue
+        elif text.startswith("verb", i + 1) and not text[i + 5 : i + 6].isalpha():
+            # \verb's text runs from the character after it (after a star) to that character's next use.
+            at = i + 6 if text[i + 5 : i + 6] == "*" else i + 5
+            close = text.find(text[at : at + 1], at + 1) if at < len(text) else -1
+            i = len(text) if close < 0 else close + 1
+            continue
+        elif (url := LITERAL_ARG_RE.match(text, i)) is not None:
+            i = url.end()
+            continue
+        elif (env := MATH_ENV_RE.match(text, i)) is not None:
+            end = env.end()
+            after = (closer or "\\end") if env.group(1) == "begin" else "" if closer == "\\end" else closer
+        elif text[i + 1 : i + 2] in ("[", "("):
+            end = i + 2
+            after = closer or "\\" + ("]" if text[i + 1] == "[" else ")")
+        elif text[i + 1 : i + 2] in ("]", ")"):
+            end = i + 2
+            after = "" if closer == text[i:end] else closer
+        else:
+            # A backslash escapes the character after it, a backslash included.
+            i += 2
+            continue
+        if after != closer:
+            held = held or (bool(closer) and prints(text[start:i]))
+            closer, start = after, end
+        i = end
+    return closer, held or (bool(closer) and prints(text[start:i]))
+
+
 def open_half(line: str) -> int:
     """Where the first half of a label or option broken over two lines starts on line, a source line without its comment:
     the opener (OPENER_RE) of the first bracket that no ] after it on the line closes (\\bibitem[International
@@ -840,9 +943,12 @@ def drop_closing_lines(
     printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
     (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
     (printable, BARE_RE: blank, a comment, a bare \\begin, \\end or \\item) goes unless it holds a word the drag
-    printed; math prints symbols and is never such a line. A line goes otherwise only on three counts together: it holds
-    a word the drag did not print, every word the drag printed that it holds is accounted for by the rest of the range,
-    and another line of the range is the drag's - it holds a weighed word, or every word it has was printed. The lines
+    printed. A line with something in math prints symbols though its commands print no word (math_spans: \\alpha in an
+    equation, opened in the range or above it): as the range's last line it stays, the drag having gone on into the
+    equation, and as its first line it goes like any such line, as SyncTeX may name a drag on the paragraph below an
+    equation for the equation. A line goes otherwise only on three counts together: it holds a word the drag did not
+    print, every word the drag printed that it holds is accounted for by the rest of the range, and another line of
+    the range is the drag's - it holds a weighed word, or every word it has was printed. The lines
     that ended the drag's paragraph follow it, so the range's first line goes on these counts only when it holds no word
     the drag printed: one that does is where the drag begins, though a line below repeats the word (a caption the
     paragraph under the figure quotes). A blank or \\end line (WITHOUT_TEXT_RE) stays when the line above it holds,
@@ -905,6 +1011,40 @@ def drop_closing_lines(
             found_open[above] = above > 0 and leaves_open(lines[above - 1])
         return found_open[above]
 
+    # Whether anything that prints in math sits in math on each line of the range (range_math), and on a line asked
+    # about (in_math), found when first asked.
+    math: list[bool] = []
+    found_math: dict[int, bool] = {}
+
+    def range_math() -> list[bool]:
+        """Whether anything that prints in math sits in math on each line of the range (math_spans), read once in this
+        call. Math open at the range's first line is read from the first line of its paragraph, as math spans no blank
+        line, and a line above the range without a delimiter (MATH_MARK_RE) is not parsed; where the paragraph runs on
+        more than MATH_REACH lines above the range, no line is read and none is in math."""
+        if not math:
+            first = lo
+            while first > 1 and first > lo - MATH_REACH and lines[first - 2].strip():
+                first -= 1
+            if first > 1 and lines[first - 2].strip():
+                math.extend([False] * (hi - lo + 1))
+            else:
+                closer = ""
+                for line in lines[first - 1 : lo - 1]:
+                    if MATH_MARK_RE.search(line):
+                        closer = math_spans(line, closer)[0]
+                for line in lines[lo - 1 : hi]:
+                    closer, held = math_spans(line, closer)
+                    math.append(held)
+        return math
+
+    def in_math(i: int) -> bool:
+        """Whether anything that prints in math sits in math on line i of the range (range_math), found once for each
+        line in this call. A line that would hold nothing in math were all of it in math (UNCLOSED) reads no other
+        line."""
+        if i not in found_math:
+            found_math[i] = math_spans(lines[i - 1], UNCLOSED)[1] and range_math()[i - lo]
+        return found_math[i]
+
     # The words a line prints for sure (sure_words): they account for the drag's words on other lines.
     sure = [sure_words_below(lines[i - 1], opened_above(i)) for i in range(lo, hi + 1)]
 
@@ -919,12 +1059,38 @@ def drop_closing_lines(
     holds = [any(t in text for t, _ in tw) for text in texts]
     foreign = [any(w not in printed for w in c) for c in counts]
     drags = [holds[k] or (bool(counts[k]) and not foreign[k]) for k in range(len(texts))]
+    # What each line is on its own (closes, stays, bare), by its number: the loop below asks again about a line it keeps
+    # at one end while it trims the other, and a line is read once in this call.
+    found_closes: dict[int, bool] = {}
+    found_stays: dict[int, bool] = {}
+    found_bare: dict[int, bool] = {}
+
+    def closes(i: int) -> bool:
+        """Whether line i is blank or an \\end line (WITHOUT_TEXT_RE), outside its comment."""
+        if i not in found_closes:
+            found_closes[i] = WITHOUT_TEXT_RE.fullmatch(strip_comment(lines[i - 1])) is not None
+        return found_closes[i]
+
+    def stays(i: int) -> bool:
+        """Whether line i of the range never goes: it holds a weighed word, or what SyncTeX names it for draws a
+        picture (PICTURE_RE)."""
+        if i not in found_stays:
+            k = i - lo
+            found_stays[i] = holds[k] or PICTURE_RE.search(strip_comment(sources[k])) is not None
+        return found_stays[i]
+
+    def bare(i: int) -> bool:
+        """Whether line i of the range holds no word the drag printed and nothing printable but options (BARE_RE)."""
+        if i not in found_bare:
+            mine = any(w in printed for w in loose[i - lo])
+            found_bare[i] = not mine and BARE_RE.fullmatch(printable(strip_options(lines[i - 1]))) is not None
+        return found_bare[i]
 
     def ends_above(i: int, rest: range) -> bool:
         """Whether line i, blank or an \\end line, ended the paragraph above it for a word the drag printed there: the
         line above holds, outside options and a heading's title (HEADING_RE, which is no paragraph), a word the drag
         printed more often than the lines of rest print it for sure (held), every time they hold it counted."""
-        if i < 2 or not WITHOUT_TEXT_RE.fullmatch(strip_comment(lines[i - 1])):
+        if i < 2 or not closes(i):
             return False
         above = own_words(strip_options(HEADING_RE.sub(" ", source_of(lines, i - 1))))
         rest_words = held(rest)
@@ -933,11 +1099,12 @@ def drop_closing_lines(
     def goes(i: int, rest: range) -> bool:
         """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
         k = i - lo
-        if holds[k] or PICTURE_RE.search(strip_comment(sources[k])) or ends_above(i, rest):
+        if stays(i) or ends_above(i, rest):
             return False
-        mine = [w for w in loose[k] if w in printed]
-        if not mine and BARE_RE.fullmatch(printable(strip_options(lines[i - 1]))):
+        # A last line in math is where the drag went on; a first line may be where SyncTeX names a drag below it for.
+        if bare(i) and not (i >= rest.stop and in_math(i)):
             return True
+        mine = [w for w in loose[k] if w in printed]
         if i < rest.start and any(w in printed for w in firm[k]):
             return False
         accounted = all(sum(1 for j in rest if w in sure[j - lo]) >= printed[w] for w in mine)

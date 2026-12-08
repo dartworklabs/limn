@@ -213,6 +213,202 @@ def test_a_line_of_math_stays():
     assert (t.raw_lo, t.raw_hi) == (1, 2)
 
 
+def test_a_line_of_math_commands_at_the_ranges_last_line_stays():
+    """A line in displayed math whose commands print symbols and no word (\\alpha) stays as the range's last line, the
+    drag having gone on into the equation: math opened in the range by an environment, \\[ or $$, or above the range,
+    a comment line between, or by a $ after an \\href whose URL holds a % that starts no comment; an \\end{equation}
+    line below it, and a \\medskip below an equation or \\[ \\] math closed, still go (review round 19: a drag on a
+    sentence and the equation below a blank line lost the equation, and the blank line kept the paragraph rung from
+    reaching it)."""
+    eq = ("Rareword before the equation.", "", "\\begin{equation}", "% a note", "\\alpha", "\\end{equation}")
+    printed = {"Rareword": 1, "before": 1, "equation": 1}
+    assert trace(eq, (1, 5), [("Rareword", 0.5)], printed) == (1, 5, "para", 1, 6)
+    assert trace(eq, (1, 6), [("Rareword", 0.5)], printed) == (1, 5, "para", 1, 6)
+    for opens, closes in (("\\[", "\\]"), ("$$", "$$")):
+        shown = ("Rareword before:", opens, "  \\alpha", closes, "", "Body other words.")
+        assert trace(shown, (1, 3), [("Rareword", 0.5)], {"Rareword": 1, "before": 1}) == (1, 3, "para", 1, 4)
+    above = ("\\begin{align}", "  a &= b \\\\", "  c &= d \\\\", "  \\alpha", "\\end{align}", "", "Rareword after.")
+    assert trace(above, (3, 4), [], {}) == (3, 4, "env", 1, 5)
+    for opens, closes, last in (("\\begin{equation}", "\\end{equation}", 3), ("\\[", "\\]", 4)):
+        closed = ("Rareword before:", opens, "  x + y", closes, "\\medskip", "", "Next words.")
+        assert trace(closed, (1, 5), [("Rareword", 0.5)], {"Rareword": 1, "before": 1}) == (1, last, "para", 1, 5)
+    for link in ("\\href[pdfnewwindow]{https://a.org/%20}", "\\href[page=\\%]{https://a.org/%20}"):
+        linked = [f"Rareword at {link}{{site}} where $x =", "  \\alpha", "+ y$ holds."]
+        assert mapping.drop_closing_lines([], {"Rareword": 1}, linked, 1, 2) == (1, 2), link
+
+
+def test_a_line_of_math_commands_at_the_ranges_first_line_goes():
+    """As the range's first line, a line of math commands goes like any line with nothing printable: SyncTeX may name a
+    drag on the paragraph or the figure below an equation for the equation's line, and keeping it made the equation
+    the default rung and handed the figure's pin to the prose that repeats its words (review round 19)."""
+    eq = ("\\begin{equation}", "\\alpha", "\\end{equation}", "")
+    printed = {"Rareword": 1, "begins": 1, "here": 1}
+    assert trace((*eq, "Rareword begins here."), (2, 5), [("Rareword", 0.5)], printed) == (5, 5, "para", 5, 5)
+    figure = (*eq, "\\begin{figure}", "\\includegraphics{plot.pdf}", "\\end{figure}", "", "Calibration converged.")
+    tw = [("Calibration", 0.5), ("converged", 0.5)]
+    assert trace(figure, (2, 6), tw, {"Calibration": 1, "converged": 1}) == (6, 6, "env", 5, 7)
+
+
+def test_what_prints_nothing_in_math_or_only_looks_like_math_keeps_no_line():
+    """A last line holding in math only what prints nothing visible there (\\displaystyle, \\label{eq:energy},
+    \\nonumber), and a \\medskip below text whose $ opens no math - an escaped \\$, a line break's \\\\[2pt], a \\verb's
+    text, adjacent formulas $x$$y$ or $x$$$y$$, a URL in braces or between bars, a $ in the comment after a line
+    break's \\\\, the \\(y\\) or math environment of an \\mbox inside $...$, the $y$ of a \\text inside $$...$$, a
+    reference or citation key, the $ \\string prints - or below a blank line under a stray $, goes as it did before math
+    was read, and so does one below a line whose $ a comment holds (after \\string%, in a citation's or an \\href's
+    option broken over two lines) or a \\url delimited with *, an \\href's URL after its options, a key or option with an
+    escaped character (\\%, \\}) or a key running on to the next line holds; so does a row break with its spacing
+    (\\\\[2pt]) or a \\displaybreak below a line of math commands, which stays (review rounds 19 to 24: a row break's [2pt]
+    read as printing kept its line and lost the \\alpha above it)."""
+    styled = ("Rareword ends here.", "", "\\begin{equation}", "\\displaystyle", "x+y", "\\end{equation}", "")
+    assert trace(styled, (1, 4), [("Rareword", 0.5)], {"Rareword": 1, "ends": 1, "here": 1}) == (1, 1, "para", 1, 1)
+    for opener in ("\\begin{equation}\\label{eq:energy}", "\\begin{align} \\nonumber % first"):
+        labeled = ("Rareword closes the sentence here", opener, "  E = m c^2", "\\end{equation}", "", "Next words.")
+        assert trace(labeled, (1, 2), [("Rareword", 0.5)], {"Rareword": 1, "closes": 1}) == (1, 1, "para", 1, 4)
+    for line in (
+        "Rareword costs \\$5 here.",
+        "Rareword then \\\\[2pt] here.",
+        "Rareword in \\verb!$! here.",
+        "Rareword in \\verb*!$! and $a*b$ here.",
+        "Rareword is $x$$y$ here.",
+        "Rareword at \\url{https://a.org/$x}.",
+        "Rareword at \\url|https://a.org/$x|.",
+        "Rareword ends here. \\\\% $",
+        "Rareword is $x+\\mbox{\\(y\\)}$ here.",
+        "Rareword is $x$$$y$$ here.",
+        "Rareword shows $$x = \\text{$y$}$$ here.",
+        "Rareword ends here \\label{eq:$x}.",
+        "Rareword see \\eqref{a$b} here.",
+        "Rareword cites \\citep[p.~3]{a$b} here.",
+        "Rareword \\string$ here.",
+    ):
+        lines = ("Intro words.", line, "\\medskip", "", "Other words here.")
+        assert trace(lines, (2, 3), [("Rareword", 0.5)], {"Rareword": 1}) == (2, 2, "para", 1, 3), line
+    boxed = ("Intro words.", "Rareword is $x+\\mbox{\\begin{math}y\\end{math}}$ here.", "\\medskip", "", "Other words.")
+    assert trace(boxed, (2, 3), [("Rareword", 0.5)], {"Rareword": 1})[:2] == (2, 2)
+    for first, second in (
+        ("Literal character: \\string% $ is discussed below.", "X denotes the result."),
+        ("As shown in \\citep[see % ]{ignored} $", "p.~3]{source}, the result holds."),
+        ("The endpoint is \\url*{base}/$metadata*.", "The result holds."),
+        ("See \\eqref{eq: % } $", "energy}, the result holds."),
+        ("See \\href[pdfnewwindow]{https://a.org/$x%20y}{site}.", "The result holds."),
+        ("See \\href[page=2 % ]{x} $", "a]{b}{c}, the result holds."),
+        ("See \\href[page=\\%]{https://a.org/$x%20y}{site}.", "The result holds."),
+        ("See \\cite[50\\%]{energy$}.", "The result holds."),
+        ("See \\eqref{eq\\}$x}.", "The result holds."),
+        ("See \\label{eq:$x\\}%", "}, the result holds."),
+        ("See \\label{eq:$x", "y}, the result holds."),
+        ("See \\href{https://a.org/$x", "y}{site}, the result holds."),
+    ):
+        assert mapping.drop_closing_lines([], {"result": 1}, [first, second, "\\medskip"], 2, 3) == (2, 2), first
+    for brk in ("\\\\[2pt]", "\\\\*[3pt]", "\\\\ [2pt]", "\\displaybreak[1]"):
+        aligned = ["\\begin{align*}", "\\alpha", brk, "\\beta", "\\end{align*}"]
+        assert mapping.drop_closing_lines([], {}, aligned, 2, 3) == (2, 2), brk
+    stray = ("Rareword costs $5.", "", "\\medskip", "Other words here.")
+    assert trace(stray, (1, 3), [("Rareword", 0.5)], {"Rareword": 1, "costs": 1})[:2] == (1, 1)
+
+
+MATH_PARTS = (
+    "$",
+    "$$",
+    "\\[",
+    "\\]",
+    "\\(",
+    "\\)",
+    "\\begin{equation}",
+    "\\end{equation}",
+    "\\begin{math}",
+    "\\end{math}",
+    "\\alpha",
+    "x",
+    " ",
+    "%",
+    "\\\\",
+    "\\$",
+    "\\label{a}",
+    "\\verb!$!",
+    "\\url{a$}",
+    "\\label{a$}",
+    "\\eqref{a$}",
+    "\\href[o]{a$}",
+    "\\cite[\\%]{a$}",
+    "\\string$",
+    "\\\\[2pt]",
+    "\\displaybreak",
+    "&",
+)
+
+
+@settings(max_examples=400, deadline=None)
+@given(st.lists(st.sampled_from(MATH_PARTS), max_size=12))
+def test_a_line_holding_nothing_read_all_in_math_holds_nothing_in_math_under_any_closer(parts):
+    """math_spans under UNCLOSED reads all of a line as in math: a line it finds nothing printing on holds nothing in
+    math whatever math is open at its start, so the check a last line gets before the lines above the range are read
+    changes no answer (review round 21: checked as if in a math environment, \\end{math} \\alpha closed math before
+    \\alpha, though under an inline $ it closes nothing, and the $ of \\label{eq:$x} opened math under no closer and
+    none under UNCLOSED)."""
+    line = "".join(parts)
+    if not mapping.math_spans(line, mapping.UNCLOSED)[1]:
+        for closer in ("", "$", "$$", "\\]", "\\)", "\\end"):
+            assert not mapping.math_spans(line, closer)[1], (line, closer)
+
+
+def test_no_math_is_read_for_a_paragraph_past_the_reach_and_none_for_a_line_that_cannot_print_in_it():
+    """A range whose paragraph begins more than MATH_REACH lines above it reads no math, so a line of math commands at
+    its last line goes as it did before math was read: whether the math was opened above the reach, a paragraph of
+    command lines that long opens none, or a $$ in the lines read closes a display opened above them. A paragraph that
+    begins exactly MATH_REACH lines above is read. 4,000,000 command lines above a range cost well under a second of
+    CPU. A last line that would hold nothing in math were all of it in math (a list's \\begin) reads no line above the
+    range: 4,000 picks under a paragraph of inline math one line short of the reach cost well under a second too (review
+    round 19: reading the paragraph to its first line took 1.9 s, reading math there as possibly open kept a closing
+    \\medskip, and reading it for a list's \\begin took 0.7 ms a pick; round 20: reading the lines within the reach
+    as if math were closed above them took a closing $$ for an opening one and kept a \\medskip below it)."""
+    body = ["  a + b"] * (mapping.MATH_REACH + 500)
+    lines = ["Rareword:", "\\[", *body, "  c + d", "  \\alpha", "\\]"]
+    k = len(lines) - 1
+    assert mapping.drop_closing_lines([], {}, lines, k - 1, k) == (k - 1, k - 1)
+    relaxed = ("\\relax",) * (mapping.MATH_REACH + 1)
+    lines = (*relaxed, "\\section{Results}", "Rareword ends here.", "\\medskip", "", "Other words.")
+    n = len(relaxed) + 2
+    printed = {"Rareword": 1, "ends": 1, "here": 1}
+    assert trace(lines, (n, n + 1), [("Rareword", 0.5)], printed) == (n, n, "para", n, n + 1)
+    tail = ("y$$", "\\section{Results}", "Rareword ends here.", "\\section{Second heading}", "\\medskip", "Following.")
+    lines = ("Display follows. $$x", *relaxed, *tail)
+    n = len(relaxed) + 4
+    assert trace(lines, (n, n + 2), [("Rareword", 0.5)], printed)[:2] == (n, n)
+    for extra, kept in ((0, 1), (1, 0)):
+        filler = ("\\relax",) * (mapping.MATH_REACH - 1 + extra)
+        lines = ("Intro.", "", "\\[", *filler, "\\text{Rareword} + \\alpha", "\\beta", "\\]")
+        n = len(lines) - 2
+        assert trace(lines, (n, n + 1), [("Rareword", 0.5)], {"Rareword": 1})[:2] == (n, n + kept), extra
+    n = 4_000_000
+    lines = ["\\relax"] * n + ["Body text.", "\\medskip"]
+    start = time.process_time()
+    assert mapping.drop_closing_lines([], {"Body": 1, "text": 1}, lines, n + 1, n + 2) == (n + 1, n + 1)
+    assert time.process_time() - start < 0.5
+    lines = ["\\relax $x$"] * (mapping.MATH_REACH - 1) + [
+        "Rareword ends here.",
+        "\\begin{itemize}",
+        "\\item Other text.",
+    ]
+    n = mapping.MATH_REACH
+    start = time.process_time()
+    for _ in range(4_000):
+        assert mapping.drop_closing_lines([], {"Rareword": 1, "ends": 1, "here": 1}, lines, n, n + 1) == (n, n)
+    assert time.process_time() - start < 0.5
+
+
+def test_a_long_last_line_kept_in_math_is_read_once_while_the_lines_above_it_go():
+    """The range's last line, kept in math, is asked about again each time a line goes from the range's top, and what it
+    is on its own is read once: a line of 16,000 math commands below 4,000 command lines in an equation stays alone in
+    under a second of CPU (review round 20: reading it again for each line above took 1.1 s at a twentieth of the size;
+    reading again only whether it is blank or draws a picture took 2.3 s here)."""
+    lines = ["\\begin{equation*}"] + ["\\relax"] * 4_000 + [" ".join(["\\alpha"] * 16_000), "\\end{equation*}"]
+    start = time.process_time()
+    assert mapping.drop_closing_lines([], {}, lines, 1, 4_002) == (4_002, 4_002)
+    assert time.process_time() - start < 1.0
+
+
 def test_a_one_word_caption_ending_in_a_period_is_printed_text():
     """\\caption{Overview.} prints Overview: a full stop is no file extension, so the caption is no path and its line
     holds the drag's word (review round 2)."""
