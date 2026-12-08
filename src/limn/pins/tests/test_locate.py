@@ -799,6 +799,300 @@ class PickOutcomes(Base):
         assert isinstance(got, pick_resolve.Picked), got
         self.assertEqual((got.traced.via, got.traced.weak, got.traced.split), ("synctex", False, (10, 4)))
 
+    PREAMBLE_MAIN = (
+        "\\documentclass{article}\n"
+        "\\input{metadata}\n"
+        "\\begin{document}\n"
+        "\\maketitle\n"
+        "\n"
+        "\\begin{abstract}\n"
+        "\\abstractbody\n"
+        "\\end{abstract}\n"
+        "\n"
+        "Garnet zebra methods.\n"
+        "\\end{document}\n"
+    )
+    METADATA = (
+        "\\title{Sapphire Jackal}\n"
+        "\\author{Copper Meerkat}\n"
+        "\\date{}\n"
+        "\\newcommand{\\abstractbody}{Bronze raccoon spectra.}\n"
+    )
+
+    def write_preamble_input(self, main=PREAMBLE_MAIN, metadata=METADATA):
+        """main.tex that \\inputs metadata.tex in its preamble, where the title, author and abstract are defined."""
+        self.main.write_text(main)
+        (self.src / "metadata.tex").write_text(metadata)
+
+    def picked_at(self, got):
+        """A Picked's file name, via, raw lines, score, weak flag and split, to compare in one assertion."""
+        assert isinstance(got, pick_resolve.Picked), got
+        traced = got.traced
+        return got.file.name, traced.via, traced.raw_lo, traced.raw_hi, traced.score, traced.weak, traced.split
+
+    def test_words_defined_in_a_preamble_input_are_picked_at_their_line(self):
+        """SyncTeX names a title, an author and an abstract macro by the lines of main.tex that print them, which hold
+        none of their words; the file main.tex \\inputs in its preamble defines them, and the defining line is the
+        answer. One word is too little to leave SyncTeX's file on."""
+        self.write_preamble_input()
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for synctex, text, line in (
+            ((name, 4, 4), "Sapphire Jackal", 1),
+            ((name, 4, 4), "Copper Meerkat", 2),
+            ((name, 6, 6), "Bronze raccoon spectra.", 4),
+        ):
+            with self.subTest(text=text):
+                got = self.pick(synctex, text)
+                self.assertEqual(self.picked_at(got), ("metadata.tex", "text", line, line, 1.0, False, None))
+                self.assertEqual(got.n_lines, 4)
+        self.assertEqual(
+            self.picked_at(self.pick((name, 4, 4), "Sapphire")), ("main.tex", "synctex", 4, 4, 0.0, True, None)
+        )
+
+    def test_an_externalized_picture_label_is_picked_in_its_input(self):
+        """An externalized TikZ picture prints from its own PDF, and SyncTeX names it by the environment's \\end line;
+        the label's words are in the file \\input inside that environment."""
+        self.main.write_text(
+            "\\documentclass{article}\n"
+            "\\usepackage{tikz}\n"
+            "\\begin{document}\n"
+            "The silver quokka measures rainfall.\n"
+            "\n"
+            "\\begin{tikzpicture}\n"
+            "\\input{diagram.tex}\n"
+            "\\end{tikzpicture}\n"
+            "\\end{document}\n"
+        )
+        (self.src / "diagram.tex").write_text("\\node {copper marmot};\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 8, 8), "copper marmot")
+        self.assertEqual(self.picked_at(got), ("diagram.tex", "text", 1, 1, 1.0, False, None))
+
+    def test_words_in_two_input_files_stay_a_weak_pick(self):
+        """Two preamble inputs both hold the title: the words name no one place, so SyncTeX's line keeps its 0% and the
+        warning."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{draft}\n")
+        )
+        (self.src / "draft.tex").write_text("\\newcommand{\\oldtitle}{Sapphire Jackal}\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 5, 5, 0.0, True, None))
+
+    def test_an_input_away_from_the_drag_is_not_searched(self):
+        """A chapter \\input in the body that repeats the title is no candidate: the title's pin goes to its definition,
+        and with no definition elsewhere the pick stays weak in main.tex. A commented or \\iffalse'd \\input reads
+        nothing either."""
+        body = self.PREAMBLE_MAIN.replace("Garnet zebra methods.\n", "\\input{intro}\n")
+        (self.src / "intro.tex").write_text("The Sapphire Jackal study begins here.\n")
+        self.write_preamble_input(main=body)
+        name = str(ps.APP.docs[0].build / "main.tex")
+        self.assertEqual(
+            self.picked_at(self.pick((name, 4, 4), "Sapphire Jackal")), ("metadata.tex", "text", 1, 1, 1.0, False, None)
+        )
+        for hidden in ("% \\input{metadata}\n", "\\iffalse\n\\input{metadata}\n\\fi\n"):
+            with self.subTest(hidden=hidden):
+                self.main.write_text(body.replace("\\input{metadata}\n", hidden))
+                synctex = (name, 4 + hidden.count("\n") - 1, 4 + hidden.count("\n") - 1)
+                got = self.pick(synctex, "Sapphire Jackal")
+                self.assertEqual(self.picked_at(got)[:2] + self.picked_at(got)[4:6], ("main.tex", "synctex", 0.0, True))
+
+    def test_a_pick_weighs_at_most_eight_input_files(self):
+        """A preamble that reads many files costs a bounded number of reads: of eight files, the eighth is weighed; of
+        nine, none is, as a file left unread may hold the words as well, and SyncTeX's line keeps its warning."""
+        for n in range(9):
+            (self.src / f"part{n}.tex").write_text(f"\\newcommand{{\\part{n}}}{{Filler {n}}}\n")
+        for count, title, found in ((8, 7, "part7.tex"), (9, 0, "main.tex")):
+            with self.subTest(count=count):
+                reads = "".join(f"\\input{{part{n}}}\n" for n in range(count))
+                self.write_preamble_input(main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", reads))
+                (self.src / f"part{title}.tex").write_text("\\title{Sapphire Jackal}\n")
+                synctex = (str(ps.APP.docs[0].build / "main.tex"), count + 3, count + 3)
+                self.assertEqual(self.picked_at(self.pick(synctex, "Sapphire Jackal"))[0], found)
+                (self.src / f"part{title}.tex").write_text(f"\\newcommand{{\\part{title}}}{{Filler {title}}}\n")
+
+    def test_a_file_named_outside_the_tree_leaves_the_pick(self):
+        """A preamble input outside the manuscript tree is not read and may hold the words: the pick stays weak at
+        SyncTeX's line though metadata.tex defines the title."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{../shared/titles}\n")
+        )
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 5, 5, 0.0, True, None))
+
+    def test_an_unreadable_input_leaves_the_pick(self):
+        """metadata.tex is not UTF-8 and cannot be read, though it may define the title; another input holds the words in
+        an unused macro. That file is no sure place, and the pick stays weak at SyncTeX's line."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{draft}\n")
+        )
+        (self.src / "metadata.tex").write_bytes(b"\\title{Sapphire Jackal}\n% caf\xe9\n")
+        (self.src / "draft.tex").write_text("\\newcommand{\\oldtitle}{Sapphire Jackal}\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 5, 5, 0.0, True, None))
+
+    def test_an_image_line_keeps_its_pick(self):
+        """SyncTeX names the \\includegraphics line of a logo whose PDF prints the title's words: the words are the
+        image's, and the preamble input that defines the title does not take its pin."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("Garnet zebra methods.\n", "\\includegraphics{logo.pdf}\n")
+        )
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got)[:4], ("main.tex", "synctex", 10, 10))
+
+    def test_a_title_written_twice_in_its_file_is_no_sure_pick(self):
+        """metadata.tex writes the title twice, so it weighs the words as common and answers nothing, while another
+        input writes them once: that file holds them no better than metadata.tex, and the pick stays weak."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{glossary}\n"),
+            metadata="\\title{Sapphire Jackal}\n\\newcommand{\\runningtitle}{Sapphire Jackal}\n",
+        )
+        (self.src / "glossary.tex").write_text("\\newcommand{\\projectname}{Sapphire Jackal}\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 5, 5, 0.0, True, None))
+
+    def test_a_lower_case_title_printed_in_capitals_is_a_place(self):
+        """amsart prints the title in capitals: metadata.tex writes it in lower case twice, so it answers nothing, and
+        another input writes it in capitals or capitalized, which that file's weights take as the printed spelling. The
+        lower-case title is a place for the capitals all the same, and the pick stays weak."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for written in ("AMBER VOLE", "Amber Vole"):
+            with self.subTest(written=written):
+                self.write_preamble_input(
+                    main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{glossary}\n"),
+                    metadata="\\title{amber vole}\n\\newcommand{\\runningtitle}{amber vole}\n",
+                )
+                (self.src / "glossary.tex").write_text("\\newcommand{\\projectname}{" + written + "}\n")
+                self.assertEqual(
+                    self.picked_at(self.pick((name, 5, 5), "AMBER VOLE"))[:4], ("main.tex", "synctex", 5, 5)
+                )
+
+    def test_command_names_are_no_place(self):
+        """A title of the words input and include: the \\input and \\include lines of the body print neither word, so
+        the title's definition is the one place."""
+        main = self.PREAMBLE_MAIN.replace("Garnet zebra methods.\n", "\\input{intro}\n\\include{chapter}\n")
+        self.write_preamble_input(
+            main=main, metadata="\\title{\\texttt{input} and \\texttt{include}}\n\\author{Alice Example}\n"
+        )
+        for name in ("intro.tex", "chapter.tex"):
+            (self.src / name).write_text("Ordinary prose.\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 4, 4), "input and include")
+        self.assertEqual(self.picked_at(got), ("metadata.tex", "text", 1, 1, 1.0, False, None))
+
+    def test_a_title_with_a_slash_is_a_place(self):
+        """metadata.tex writes a title holding a slash twice, so it answers nothing; its text is still a place for the
+        words another input writes once, and the pick stays weak."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{glossary}\n"),
+            metadata="\\title{Precision/Recall}\n\\newcommand{\\runningtitle}{Precision/Recall}\n",
+        )
+        (self.src / "glossary.tex").write_text("\\newcommand{\\metricpair}{Precision and Recall}\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "Precision/Recall")
+        self.assertEqual(self.picked_at(got)[:4], ("main.tex", "synctex", 5, 5))
+
+    def test_keys_and_written_out_commands_leave_the_title_its_pick(self):
+        """A label or reference key that spells the title, a log message that writes \\string \\input{example} with a
+        space, and one that writes out \\includegraphics on the \\maketitle line print none of the words: the title's
+        definition is still the one place."""
+        labels = "\\newcommand{\\markproject}{\\label{Sapphire-Jackal}}\n\\newcommand{\\seeproject}{\\ref{Sapphire-Jackal}}\n"
+        (self.src / "example.tex").write_text("\\newcommand{\\ExampleTitle}{Sapphire Jackal}\n")
+        for label, main, line in (
+            ("keys", self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{labels}\n"), 5),
+            (
+                "logged input",
+                self.PREAMBLE_MAIN.replace(
+                    "\\begin{document}\n", "\\typeout{\\string \\input{example}}\n\\begin{document}\n"
+                ),
+                5,
+            ),
+            (
+                "logged image",
+                self.PREAMBLE_MAIN.replace(
+                    "\\maketitle\n", "\\typeout{\\string\\includegraphics{logo.pdf}}\\maketitle\n"
+                ),
+                4,
+            ),
+        ):
+            with self.subTest(label=label):
+                self.write_preamble_input(main=main)
+                (self.src / "labels.tex").write_text(labels)
+                got = self.pick((str(ps.APP.docs[0].build / "main.tex"), line, line), "Sapphire Jackal")
+                self.assertEqual(self.picked_at(got), ("metadata.tex", "text", 1, 1, 1.0, False, None))
+
+    def test_a_logged_input_name_reads_no_file(self):
+        """A log message that writes \\string\\input{example} opens no file: example.tex, which holds the words, is no
+        candidate, and the pick stays weak at SyncTeX's line."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\typeout{Example: \\string\\input{example}}\n"),
+        )
+        (self.src / "example.tex").write_text("\\title{Sapphire Jackal}\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 4, 4), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 4, 4, 0.0, True, None))
+
+    def test_another_file_holding_nearly_all_the_words_keeps_the_pick(self):
+        """Two inputs hold a sixteen-word title, one all of it and one its first fifteen words, less than SPLIT_MARGIN
+        apart: no one place, and SyncTeX's line keeps its warning. With only twelve of them in the other file the gap
+        is wider, and the file with all of them is the answer."""
+        words = [
+            "Sapphire",
+            "Jackal",
+            "Copper",
+            "Meerkat",
+            "Bronze",
+            "Raccoon",
+            "Garnet",
+            "Zebra",
+            "Silver",
+            "Quokka",
+            "Umber",
+            "Walrus",
+            "Amber",
+            "Vole",
+            "Topaz",
+            "Heron",
+        ]
+        main = self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{draft}\n")
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for kept, found in ((15, "main.tex"), (12, "metadata.tex")):
+            with self.subTest(kept=kept):
+                self.write_preamble_input(main=main, metadata="\\title{" + " ".join(words) + "}\n")
+                (self.src / "draft.tex").write_text("\\newcommand{\\oldtitle}{" + " ".join(words[:kept]) + "}\n")
+                self.assertEqual(self.picked_at(self.pick((name, 5, 5), " ".join(words)))[0], found)
+
+    def test_prose_repeating_a_preamble_title_is_no_sure_pick(self):
+        """main.tex repeats the title in a sentence and its preamble input defines it: the sentence is the text path's
+        answer, but the definition holds the words as well, so the answer names the sentence and SyncTeX's line."""
+        self.write_preamble_input(main=self.PREAMBLE_MAIN.replace("Garnet zebra methods.", "Sapphire Jackal methods."))
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 4, 4), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got), ("main.tex", "text", 10, 10, 1.0, False, (10, 4)))
+
+    def test_prose_repeating_a_title_twice_keeps_the_pick(self):
+        """main.tex repeats the title in two sentences, so it weighs the words as common and its text path answers
+        nothing; the sentences still hold them as well as the definition in metadata.tex, and the pick stays at
+        SyncTeX's line, unmeasured as main.tex weighs no word of the drag."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace(
+                "Garnet zebra methods.\n", "Sapphire Jackal methods.\n\nSapphire Jackal data.\n"
+            )
+        )
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 4, 4), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 4, 4, None, False, None))
+
+    def test_a_line_with_words_of_its_own_keeps_its_file(self):
+        """SyncTeX names a line of prose that holds none of the drag's words: the drag may be on another document's
+        page, so the pick keeps that line, its 0% and the warning, though a preamble input holds the words."""
+        self.write_preamble_input()
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 10, 10, 0.0, True, None))
+
+    def test_a_bibliography_print_command_searches_no_other_file(self):
+        """A biblatex entry is answered as its print command: a preamble input that repeats the entry's title does not
+        take its pin."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("Garnet zebra methods.\n", "\\printbibliography\n"),
+            metadata=self.METADATA + "\\newcommand{\\cited}{Umber Walrus Atlas}\n",
+        )
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), "Umber Walrus Atlas")
+        self.assertEqual(self.picked_at(got)[:4], ("main.tex", "synctex", 10, 10))
+
 
 # ---------------------------------------------------------------- location estimation (.est) — server-side judgment
 

@@ -1,0 +1,12 @@
+{
+  "guards": "An externalized TikZ picture prints its label from its own PDF; the label maps to the line of the file the picture reads, and body text maps exactly.",
+  "tex_files": [
+    "article.cls",
+    "tikz.sty"
+  ],
+  "main": "paper.tex",
+  "picks": [
+    {"phrase": "copper marmot", "file": "diagram.tex", "line": 1, "oracle": "exact", "range": "raw"},
+    {"phrase": "silver quokka", "file": "paper.tex", "line": 6, "oracle": "exact", "range": "raw"}
+  ]
+}

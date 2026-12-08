@@ -14,14 +14,20 @@ from limn.pins.location.mapping import (
     BOX_LIMIT,
     Box,
     BuiltRange,
+    InOtherFile,
     MarkPiece,
     Traced,
+    Weighed,
     bibliography_command,
     bibliography_commands,
     built_ranges,
     carry_range,
+    input_names,
+    input_spans,
     norm,
+    other_file,
     printed_words,
+    prints_no_word,
     snippet,
     trace_range,
     truncate_quote,
@@ -29,7 +35,15 @@ from limn.pins.location.mapping import (
 from limn.pins.location.range import RangeBoxes
 from limn.pins.location.source import TokenCache
 from limn.pins.needs import BuildAnswers, BuildOnScreen
-from limn.platform.files import ManuscriptFile, NotAFile, OutsideTree, file_in_tree, tex_lines
+from limn.platform.files import (
+    BadPath,
+    ManuscriptFile,
+    ManuscriptReadError,
+    NotAFile,
+    OutsideTree,
+    file_in_tree,
+    tex_lines,
+)
 from limn.runtime.documents import Doc, to_source
 
 
@@ -340,12 +354,24 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         ):
             kept = None
         synctex = kept
-    key = source.file_key(found)
-    tw = ctx.tokens.weights(rtext, lines, key)
-    printed = printed_words(rtext, ctx.tokens.spellings(rtext, lines, key))
-    traced = trace_range(tw, lines, synctex, ctx.envs, printed, by_words=command is None)
+    traced = _text_traced(rtext, found, lines, synctex, ctx, by_words=command is None)
     if traced is None:
         return NoSourceHere()
+    # What SyncTeX's lines print without words of their own (\maketitle, an externalized picture's \end) may be
+    # written in a file read there; a print command's entries are no file's words.
+    if command is None and synctex is not None and prints_no_word(lines, *synctex):
+        match _inputs_read(D, found, lines, synctex, ctx):
+            case NotAllRead():
+                pass
+            case list() as read:
+                weighed = [_weighed(rtext, file, text, ctx) for file, text in read]
+                match other_file(traced, lines, synctex, weighed, rtext):
+                    case InOtherFile(index=index, traced=there):
+                        found, lines = read[index]
+                        traced = there
+                        built = publication.built_lines(found.path)
+                    case Traced() as here:
+                        traced = here
     marks = range_boxes(
         D,
         found.path,
@@ -371,6 +397,79 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         building=publication.latex_running,
         boxes=marks(traced.lo, traced.hi),
     )
+
+
+INPUTS_READ = 8  # the files read where SyncTeX's range lies that one pick weighs at most
+
+
+@dataclass(frozen=True)
+class NotAllRead:
+    """Some file read where SyncTeX's range lies cannot be weighed (_inputs_read): there are more than INPUTS_READ, one
+    is named outside the manuscript tree, or one cannot be read (not UTF-8). A file left unweighed may hold the words
+    as well as the one weighed."""
+
+
+def _text_traced(
+    rtext: str,
+    found: ManuscriptFile,
+    lines: Sequence[str],
+    synctex: tuple[int, int] | None,
+    ctx: PickContext,
+    *,
+    by_words: bool = True,
+) -> Traced | None:
+    """trace_range over found's lines for the region's printed text rtext, its words weighed in that file (the
+    process's token cache, keyed by the file's identity) and SyncTeX's range in that file, or None for the text path
+    alone. None when neither path gives a range."""
+    key = source.file_key(found)
+    tw = ctx.tokens.weights(rtext, lines, key)
+    printed = printed_words(rtext, ctx.tokens.spellings(rtext, lines, key))
+    return trace_range(tw, lines, synctex, ctx.envs, printed, by_words=by_words)
+
+
+def _weighed(rtext: str, found: ManuscriptFile, lines: Sequence[str], ctx: PickContext) -> Weighed:
+    """found's lines with the region's printed text rtext weighed in that file (the process's token cache, keyed by
+    the file's identity) and the text path's answer there, for other_file."""
+    key = source.file_key(found)
+    tw = ctx.tokens.weights(rtext, lines, key)
+    printed = printed_words(rtext, ctx.tokens.spellings(rtext, lines, key))
+    return Weighed(lines, tw, trace_range(tw, lines, None, ctx.envs, printed))
+
+
+def _inputs_read(
+    D: Doc, found: ManuscriptFile, lines: Sequence[str], synctex: tuple[int, int], ctx: PickContext
+) -> list[tuple[ManuscriptFile, list[str]]] | NotAllRead:
+    """The manuscript files read where SyncTeX's range lies in found (input_names over input_spans) with their lines,
+    in source order: for each name, the first file TeX tries that is a file in the tree, relative to the main file's
+    folder, where latexmk runs. Not found itself, none twice, none without readable lines. A name that is no file in
+    the tree (glyphtounicode, which TeX finds in its own tree) reads nothing.
+
+    NotAllRead when there are more names than INPUTS_READ, so a preamble that reads many files costs no reads, a
+    name lies outside the tree, which the server does not read, or a file cannot be read. Reads those files."""
+    names = input_names(lines, input_spans(lines, synctex))
+    if len(names) > INPUTS_READ:
+        return NotAllRead()
+    read: list[tuple[ManuscriptFile, list[str]]] = []
+    seen = {found.path}
+    for tried in names:
+        for name in tried:
+            match file_in_tree(str(D.main.parent / name), ctx.root, ctx.state):
+                case ManuscriptFile() as file if file.path not in seen:
+                    seen.add(file.path)
+                    try:
+                        text, _mtime = file.snapshot_checked()
+                    except ManuscriptReadError:
+                        return NotAllRead()
+                    if text:
+                        read.append((file, text))
+                    break
+                case ManuscriptFile():
+                    break
+                case NotAFile():
+                    continue
+                case BadPath() | OutsideTree():
+                    return NotAllRead()
+    return read
 
 
 class RangeAsker(NamedTuple):

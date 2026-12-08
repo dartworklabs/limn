@@ -640,6 +640,65 @@ class TraceRange(unittest.TestCase):
         self.assertEqual(mapping.printed_words("AMBER Amber", {"AMBER": "Amber"})["Amber"], 2)
 
 
+class InputsRead(unittest.TestCase):
+    """Which files a SyncTeX range that prints no word of its own may have printed from: the preamble's inputs and those
+    in the environments around the range, as the names TeX tries."""
+
+    def test_names_are_the_ones_tex_tries_each_once(self):
+        """\\input{x} tries x.tex then x, \\include{x} reads x.tex, a name ending in .tex is read as written; a
+        repeat, a commented one and a longer command name read nothing new."""
+        lines = [
+            r"\input{metadata} \input{metadata}",
+            r"\include{chapter}",
+            r"\input {figures/diagram.tex}",
+            r"% \input{ghost}",
+            r"\inputencoding{latin1}",
+        ]
+        self.assertEqual(
+            mapping.input_names(lines, [(1, 5)]),
+            [("metadata.tex", "metadata"), ("chapter.tex",), ("figures/diagram.tex",)],
+        )
+
+    def test_a_command_name_written_out_reads_nothing(self):
+        """\\string\\input and \\noexpand\\input write the command's name, as a log message does: TeX opens no file."""
+        lines = [
+            r"\typeout{Example: \string\input{example}}",
+            r"\edef\x{\noexpand\input{later}}",
+            r"\typeout{\string \input{spaced}}",
+        ]
+        self.assertEqual(mapping.input_names(lines, [(1, 3)]), [])
+
+    def test_an_image_line_prints_the_words_of_its_image(self):
+        """\\includegraphics prints what its image holds, so it is no line without words of its own; \\maketitle, a
+        commented image command and one whose name a log message writes out are."""
+        lines = [
+            r"\includegraphics{logo.pdf}",
+            r"\maketitle % \includegraphics{logo}",
+            r"\typeout{\string \includegraphics{logo.pdf}}\maketitle",
+        ]
+        self.assertFalse(mapping.prints_no_word(lines, 1, 1))
+        self.assertTrue(mapping.prints_no_word(lines, 2, 3))
+
+    def test_the_spans_are_the_preamble_and_the_environments_around(self):
+        """The preamble down to the \\begin{document} line and the outermost of up to three environments around SyncTeX's range;
+        the document environment is none of them, so a body line alone is its own span."""
+        lines = [
+            r"\documentclass{article}",
+            r"\input{metadata}",
+            r"\begin{document}",
+            r"\begin{figure}",
+            r"\begin{tikzpicture}",
+            r"\input{diagram}",
+            r"\end{tikzpicture}",
+            r"\end{figure}",
+            r"\maketitle",
+            r"\end{document}",
+        ]
+        self.assertEqual(mapping.input_spans(lines, (7, 7)), [(1, 3), (4, 8)])
+        self.assertEqual(mapping.input_spans(lines, (9, 9)), [(1, 3), (9, 9)])
+        self.assertEqual(mapping.input_spans(lines[3:8], (4, 4)), [(1, 5)])
+
+
 # ---------------------------------------------------------------- through server.py's wiring
 #
 # The range ladder on the fixture manuscript with the server's default float environments. These classes load
