@@ -28,6 +28,7 @@ from limn.pins.location.mapping import (
     strip_comment,
     synctex_range,
     text_above_item,
+    text_candidate_lines,
     without_text_above,
 )
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
@@ -613,7 +614,7 @@ class TokenCache:
 
     The composition root makes one per process; picks from several request threads share it under its lock."""
 
-    _entry: dict[tuple[str, int, int], tuple[dict[str, int], str]] = field(default_factory=dict)
+    _entry: dict[tuple[str, int, int], tuple[dict[str, int], str, int]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def weights(self, text: str, lines: Sequence[str], key: tuple[str, int, int]) -> TokenWeights:
@@ -621,8 +622,8 @@ class TokenCache:
 
         Without weighting, common words like "target"/"data"/"training" dominate the score, so a selection that
         actually picked the Nomenclature can come out scoring high overlap with a body paragraph too (observed).
-        The rarer a token, the more power it has to pin down a location; a word on more than 5% of the lines is
-        dropped. A number the file does not hold is dropped too: a \\ref printed it, no line can contain it, and weighed as
+        A token on just one line stays eligible even in a short file. A word on multiple lines is dropped if it
+        occurs on more than 5% of eligible lines. A number the file does not hold is dropped too: a \\ref printed it, no line can contain it, and weighed as
         the rarest of all "5.5" took a right place to 34%. Those it holds weigh together no more than the lightest word beside
         them: they can tell two rows with the same label apart, but a printed "3.2" matching an unrelated 3.2 outweighed every
         word and took a drag whose line held all of its words to another paragraph. A word the file lacks stays, because it says
@@ -633,18 +634,19 @@ class TokenCache:
             entry = self._entry.get(key)
         if entry is None:
             df: dict[str, int] = {}
-            for ln in lines:
+            eligible_count = 0
+            for _, ln, _ in text_candidate_lines(lines):
+                eligible_count += 1
                 for t in set(TOKEN_RE.findall(ln)):
                     df[t] = df.get(t, 0) + 1
-            entry = (df, "\n".join(lines))
+            entry = (df, "\n".join(lines), max(1, eligible_count // 20))
             with self._lock:
                 self._entry.clear()
                 self._entry[key] = entry
-        df, whole = entry
-        n = max(1, len(lines))
+        df, whole, frequency_limit = entry
         kept = [(t, df.get(t, 0)) for t in {t for t in TOKEN_RE.findall(text) if len(t) >= 2}]
         # a word scattered across the whole manuscript names no place
-        kept = [(t, freq) for t, freq in kept if freq <= n * 0.05]
+        kept = [(t, freq) for t, freq in kept if freq <= frequency_limit]
         kept = [(t, freq) for t, freq in kept if freq or not NUMBER_RE.fullmatch(t) or t in whole]
         numbers = sum(1 for t, _ in kept if NUMBER_RE.fullmatch(t))
         lightest = min((1.0 / (1.0 + freq) for t, freq in kept if not NUMBER_RE.fullmatch(t)), default=numbers)

@@ -13,6 +13,7 @@ import ast
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from limn.pins.location import mapping
 from limn.pins.location.mapping import find_level
@@ -147,6 +148,269 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range([], self.lines, (14, 14), self.envs)
         self.assertEqual((t.via, t.raw_lo, t.raw_hi, t.score, t.weak, t.split), ("synctex", 14, 14, None, False, None))
         self.assertEqual((t.lo, t.hi, t.kind, t.default_level), (12, 16, "float", "env"))
+
+    def test_unprinted_words_cannot_take_a_pick_from_a_macro(self):
+        """A macro prints the selected words. A literal copy in skipped source cannot place the drag or score a rung."""
+        for hidden in (
+            (r"  \iffalse % \fi", r"\ifnum 1=2 \fi", "Saffron koala", r"\fi"),
+            (r"\begin{comment}", r"\endinput", "Saffron koala", r"\end{comment}"),
+            (r"\endinput % local to this file", "Saffron koala"),
+            ("% Saffron koala",),
+        ):
+            with self.subTest(hidden=hidden):
+                lines = (r"\species \genus", "", "Further observations.", "", *hidden)
+                picked = mapping.trace_range(self.weights("Saffron", "koala"), lines, (1, 1), self.envs)
+                self.assertEqual((picked.via, picked.raw_lo, picked.score), ("synctex", 1, 0.0))
+                self.assertIsNone(mapping.trace_range(self.weights("Saffron", "koala"), lines, None, self.envs))
+
+    def test_skipped_duplicates_leave_one_visible_line_for_a_word(self):
+        """The outer else branch prints, including the text on its opening line."""
+        lines = (r"\iffalse", r"\iftrue \else Beyond \fi", r"\else Beyond", r"\fi", "", r"\end{frontmatter}")
+        picked = mapping.trace_range(self.weights("Beyond"), lines, (6, 6), self.envs)
+        self.assertEqual((picked.via, picked.raw_lo, picked.raw_hi), ("text", 3, 3))
+
+    def test_a_skipped_neighbour_cannot_give_synctex_a_tie(self):
+        """Only the visible occurrence can place the drag, even when the hidden occurrence adjoins the SyncTeX hit."""
+        lines = ("Saffron koala", "", "Unrelated.", r"\iffalse Saffron koala \fi")
+        picked = mapping.trace_range(self.weights("Saffron", "koala"), lines, (3, 3), self.envs)
+        self.assertEqual((picked.via, picked.raw_lo, picked.score), ("text", 1, 1.0))
+
+    def test_literal_text_and_escaped_percent_stay_visible(self):
+        """Directives inside verbatim and printed percent signs cannot hide the rest of the source."""
+        lines = (r"\begin{verbatim}", r"\endinput", r"\end{verbatim}", r"\verb|%| at 50\% Saffron koala")
+        picked = mapping.trace_range(self.weights("Saffron", "koala"), lines, None, self.envs)
+        self.assertEqual((picked.via, picked.raw_lo, picked.score), ("text", 4, 1.0))
+
+    def test_only_conditional_commands_nest_in_a_false_branch(self):
+        """Known and declared conditionals nest in skipped text; lookalike macros do not. An unclosed skip stays visible."""
+        lines = (
+            r"\newif\ifknown",
+            r"\iffalse \iff \ifthenelse \newif\ifunseen \newif\ifknown \fi",
+            r"\ifknown \fi \if@flag \fi \ifnum 0=1 \fi",
+            r"\fi Visible wombat",
+            r"\iffalse",
+            "Unclosed wallaby",
+        )
+        codes = {i: code.strip() for i, code, _ in mapping.text_candidate_lines(lines)}
+        self.assertEqual(codes, {0: lines[0], 3: "Visible wombat", 4: lines[4], 5: lines[5]})
+        declared_in_skip = (r"\iffalse\newif\ifunseen\fi", r"\iffalse\ifunseen", "Hidden", r"\fi", "Visible")
+        self.assertEqual([code for _, code, _ in mapping.text_candidate_lines(declared_in_skip)], ["Visible"])
+        unclosed_else = (r"\iffalse", "Recovered", r"\else", "Visible")
+        self.assertEqual([code for _, code, _ in mapping.text_candidate_lines(unclosed_else)], list(unclosed_else))
+
+    def test_comment_end_accepts_a_trailing_comment_and_requires_a_close(self):
+        """A closed comment disappears, while an unterminated block cannot mask the rest of a file."""
+        lines = (
+            r"\begin{comment}",
+            "Hidden",
+            r"  \end{comment}  % note",
+            "Visible",
+            r"\begin{comment}",
+            "Also visible",
+        )
+        self.assertEqual([code for _, code, _ in mapping.text_candidate_lines(lines)], list(lines[3:]))
+
+    def test_printed_comment_opener_hides_no_prose(self):
+        """A comment opener printed inside an argument opens nothing; the directive on its own line still does."""
+        for mention in (r"\texttt{\detokenize{\begin{comment}}}", r"Write \texttt{\detokenize{\begin{comment}}} here"):
+            with self.subTest(mention=mention):
+                lines = (mention, "Visible wombat", r"\begin{comment}", "Hidden duplicate", r"\end{comment}")
+                visible = mapping.trace_range(self.weights("Visible", "wombat"), lines, None, self.envs)
+                self.assertEqual((visible.raw_lo, visible.raw_hi), (2, 2))
+                self.assertIsNone(mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+
+    def test_comment_opener_after_code_on_its_line_still_hides(self):
+        """An opener outside the arguments and options opened on its line runs wherever it stands, in a group or after
+        brackets of text too; one in an argument or an option is not run. A closer with none of its kind open on the line
+        closes nothing."""
+        for head in (
+            "Visible text. ",
+            r"\vspace{1em}",
+            r"\noindent",
+            "}",
+            r"See \cite[p.~3]{a} ",
+            "(0,1] ",
+            "On $(0,1]$ and $[2,3)$ we stop. ",
+            "[0, 1) ",
+            r"text {\em more ",
+            r"Use \texttt{\def} and {\em more ",
+        ):
+            with self.subTest(head=head):
+                lines = (head + r"\begin{comment}", "Hidden duplicate", r"\end{comment}", "Tail")
+                candidates = list(mapping.text_candidate_lines(lines))
+                self.assertEqual([(i, code) for i, code, _ in candidates], [(0, head), (3, "Tail")])
+        for argument in (
+            r"\newcommand{\x}{\begin{comment}}",
+            r"\foo[\begin{comment}]",
+            r"\newcommand{\x}[1][\begin{comment}]{#1}",
+            r"For x in (0,1] see \texttt{\begin{comment}}",
+            r"} \texttt{\begin{comment}}",
+            r"\texttt{a {b} \begin{comment}}",
+            r"\foo[a [b] c \begin{comment}]",
+            r"\foo {\begin{comment}}",
+            r"\def\x#1{\begin{comment}}",
+            r"\long\gdef\x(#1,#2){\begin{comment}}",
+        ):
+            with self.subTest(argument=argument):
+                lines = (argument, "Visible wombat", r"\begin{comment}", "Hidden", r"\end{comment}")
+                self.assertEqual([i for i, _, _ in mapping.text_candidate_lines(lines)], [0, 1])
+
+    def test_endinput_respects_conditional_and_environment_depth(self):
+        """An endinput guard or an opaque file body cannot remove later manuscript text."""
+        for name in ("filecontents", "filecontents*"):
+            with self.subTest(name=name):
+                lines = (
+                    r"\ifdefined\ifx",
+                    r"\endinput",
+                    r"\fi",
+                    r"\begin{document}",
+                    r"\endinput",
+                    r"\end{document}",
+                    rf"\begin{{{name}}}{{out.tex}}",
+                    r"\iffalse",
+                    r"\endinput",
+                    "Hidden copy",
+                    rf"\end{{{name}}}",
+                    "Visible here",
+                    r"\endinput",
+                    "Past the end",
+                )
+                candidates = dict((i, code) for i, code, _ in mapping.text_candidate_lines(lines))
+                self.assertEqual(candidates.get(11), "Visible here")
+                self.assertTrue(set(candidates).isdisjoint({6, 7, 8, 9, 10, 12, 13}))
+
+    def test_figure_comment_label_scores_the_synctex_rungs(self):
+        """A drawing label recorded in an eligible comment supports the figure pick and its displayed confidence."""
+        lines = (r"\begin{figure}", r"\caption{Model} % Detector voltage", r"\end{figure}")
+        picked = mapping.trace_range(self.weights("Detector", "voltage"), lines, (2, 2), self.envs)
+        self.assertEqual((picked.via, picked.score, picked.weak), ("synctex", 1.0, False))
+        self.assertTrue(all(level["score"] == 1.0 for level in picked.levels))
+
+    def test_commands_resume_on_the_same_line_after_fi_and_endinput(self):
+        """False branches can reopen after fi. A leading endinput still prints the remainder of its own line."""
+        lines = (r"\iffalse Left.\fi Middle \iffalse Hidden", r"\fi Right", r"\endinput Last words", "Past the end")
+        self.assertEqual(
+            [code.strip() for _, code, _ in mapping.text_candidate_lines(lines)], ["Middle", "Right", "Last words"]
+        )
+
+    def test_spaced_verb_delimiters_protect_literal_percent(self):
+        """Spaces after verb and verb* precede the delimiter; the percent after the literal starts a real comment."""
+        for command in (r"\verb", r"\verb*"):
+            with self.subTest(command=command):
+                line = command + "  |a b%c| Visible words % note"
+                self.assertEqual(list(mapping.text_candidate_lines([line])), [(0, line[: line.rindex("%")], line)])
+
+    def test_skipped_tex_reads_raw_conditionals_even_after_literal_commands(self):
+        """Skipped TeX never executes string, verb, or newif. The fi is structural in all three spellings."""
+        for closing in (r"\string\fi", r"\verb|\fi|", r"\newif\fi"):
+            with self.subTest(closing=closing):
+                lines = (r"\iffalse", "Hidden duplicate", closing, "Visible wombat")
+                self.assertIsNone(mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+                visible = mapping.trace_range(self.weights("Visible", "wombat"), lines, None, self.envs)
+                self.assertEqual(visible.raw_lo, 4)
+
+    def test_ifx_consumes_two_tokens_before_counting_conditionals(self):
+        """Conditional names used as ifx operands do not keep a later top-level endinput inside a guard."""
+        for comparison in (
+            (r"\ifx\foo\undefined",),
+            (r"\ifx\ifdraft\undefined",),
+            (r"\ifx\undefined % next operand", r"\ifdraft"),
+            (r"\ifx A\ifdraft",),
+        ):
+            with self.subTest(comparison=comparison):
+                lines = (r"\newif\ifdraft", *comparison, r"\fi", r"\endinput", "Hidden duplicate")
+                self.assertIsNone(mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+
+    def test_filecontents_needs_a_directive_opener_and_closes_before_trailing_code(self):
+        """A literal mention never starts a body, a real closer can carry a suffix, and an unclosed body is uncertain."""
+        for name in ("filecontents", "filecontents*"):
+            with self.subTest(name=name):
+                mention = r"\texttt{\detokenize{\begin{" + name + "}}}"
+                opening = rf"\begin{{{name}}}{{example.tex}}"
+                lines = (
+                    mention,
+                    "First visible",
+                    opening,
+                    "Hidden duplicate",
+                    rf"\end{{{name}}}\relax",
+                    "Second visible",
+                    opening,
+                    "Visible at EOF",
+                )
+                candidates = dict((i, code) for i, code, _ in mapping.text_candidate_lines(lines))
+                self.assertEqual(candidates, {i: lines[i] for i in (0, 1, 5, 6, 7)})
+
+    def test_comment_after_skipped_branch_keeps_the_synctex_figure_pick(self):
+        """Only the comment survives the false branch; its label distinguishes the figure from the repeated prose."""
+        lines = (
+            r"\begin{figure}",
+            r"\caption{Model}",
+            r"\iffalse discarded\fi % Detector voltage",
+            r"\end{figure}",
+            "",
+            "Detector voltage increased.",
+        )
+        picked = mapping.trace_range(self.weights("Detector", "voltage"), lines, (2, 2), self.envs)
+        self.assertEqual((picked.via, picked.raw_lo, picked.score, picked.weak), ("synctex", 2, 1.0, False))
+
+    def test_plain_prose_bypasses_control_token_scanning(self):
+        """Plain prose needs no TeX tokenization, including a plain percent comment on a Korean source line."""
+        lines = ("Plain prose", "한글 본문 % 메모")
+        with patch.object(mapping, "CONTROL_TOKEN_RE", wraps=mapping.CONTROL_TOKEN_RE) as scanner:
+            self.assertEqual(
+                list(mapping.text_candidate_lines(lines)), [(0, lines[0], lines[0]), (1, "한글 본문 ", lines[1])]
+            )
+            scanner.search.assert_not_called()
+
+    def test_blank_line_supplies_ifx_par_operand(self):
+        """A blank input line compares equal to par; a comment-only line supplies no token to that comparison."""
+        for blank in ("", " \t "):
+            with self.subTest(blank=blank):
+                lines = (
+                    r"\ifx\par",
+                    blank,
+                    r"\iffalse",
+                    "Hidden duplicate",
+                    r"\fi",
+                    r"\fi",
+                    "Visible wombat",
+                    "",
+                    "Hidden duplicate",
+                )
+                picked = mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs)
+                self.assertEqual((picked.raw_lo, picked.raw_hi), (9, 9))
+        lines = (
+            r"\newif\ifdraft",
+            r"\ifx\undefined",
+            "  % no operand",
+            r"\ifdraft",
+            r"\fi",
+            r"\endinput",
+            "Hidden duplicate",
+        )
+        self.assertIsNone(mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+
+    def test_group_prefix_allows_an_executable_filecontents_opener(self):
+        """Group and no-op prefixes execute a file writer; the same opener printed inside an argument cannot do so."""
+        begin, end = r"\begin{filecontents*}{outfile.txt}", r"\end{filecontents*}"
+        for prefix in (r"\begingroup", "{", r" \relax \bgroup "):
+            with self.subTest(prefix=prefix):
+                lines = (
+                    prefix + begin,
+                    "Hidden duplicate",
+                    end,
+                    r"\endgroup",
+                    "Visible wombat",
+                    "",
+                    "Hidden duplicate",
+                )
+                picked = mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs)
+                self.assertEqual((picked.raw_lo, picked.raw_hi), (7, 7))
+        for mention in (r"\texttt{" + begin + "}", r"\detokenize{" + begin + "}", r"\verb|" + begin + "|"):
+            with self.subTest(mention=mention):
+                lines = (mention, "Visible wombat", end)
+                picked = mapping.trace_range(self.weights("Visible", "wombat"), lines, None, self.envs)
+                self.assertEqual(picked.raw_lo, 2)
 
     def test_one_word_on_one_line_corrects_a_line_without_text(self):
         """A word of the title, which SyncTeX names by \\end{frontmatter}: on one line of the file it is enough there."""

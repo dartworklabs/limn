@@ -9,8 +9,8 @@ themselves are described in docs/handbook/domain.md.
 """
 
 import re
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
 
@@ -170,6 +170,309 @@ def paired_lines(built: Sequence[str], now: Sequence[str]) -> list[int | None]:
     shift = len(now) - len(built)
     between = _paired_between(built, now, head, tail)
     return [i if i < head else i + shift if i >= mid_end else between.get(i) for i in range(len(built))]
+
+
+CONTROL_TOKEN_RE = re.compile(r"\\(?:[A-Za-z@]+|.)|%")
+# TeX, e-TeX and common engine primitives that open a conditional. \iff and \ifthenelse are macros.
+CONDITIONALS = frozenset(
+    [
+        r"\if",
+        r"\ifx",
+        r"\ifcat",
+        r"\ifnum",
+        r"\ifdim",
+        r"\ifodd",
+        r"\ifvmode",
+        r"\ifhmode",
+        r"\ifmmode",
+        r"\ifinner",
+        r"\ifvoid",
+        r"\ifhbox",
+        r"\ifvbox",
+        r"\ifeof",
+        r"\iftrue",
+        r"\iffalse",
+        r"\ifcase",
+        r"\ifdefined",
+        r"\ifcsname",
+        r"\iffontchar",
+        r"\ifincsname",
+        r"\ifpdfprimitive",
+        r"\ifpdfabsnum",
+        r"\ifpdfabsdim",
+        r"\ifprimitive",
+        r"\ifabsnum",
+        r"\ifabsdim",
+        r"\ifcondition",
+    ]
+)
+OPAQUE_ENVS = frozenset({"comment", "filecontents", "filecontents*"})
+# A file writer opens only from a directive at the head of its line, where group braces and commands may precede it.
+# A comment opener also executes anywhere else on its line outside the arguments and options opened there
+# (\vspace{1em}\begin{comment}). Inside one it is printed or defined but not run: \texttt{\detokenize{\begin{comment}}},
+# \newcommand{\x}[1][\begin{comment}]{#1}, \def\x#1{\begin{comment}}. A brace or bracket opens an argument or option only
+# right after a command or an argument that just closed, or as the body after a \def's parameter text; elsewhere it is a
+# group or text, as in {\em ...} or $[0,1)$.
+OPAQUE_DIRECTIVE_RE = re.compile(
+    r"(?:[\s{}]|\\(?:begingroup|endgroup|bgroup|egroup|relax)(?![A-Za-z@]))*\\begin\{(?:filecontents\*?|comment)\}"
+)
+# The braces and brackets a line with a comment opener opens and closes before it (_LineArguments).
+GROUP_MARK_RE = re.compile(r"[][{}]")
+# Primitives whose parameter text ends at the first brace, which opens the body they store and do not run.
+DEFINERS = frozenset({r"\def", r"\gdef", r"\edef", r"\xdef"})
+
+
+def _after_literal(line: str, token: re.Match[str]) -> int:
+    """The cursor after a visible control word, including any literal argument that must not be scanned."""
+    pos = token.end()
+    if token[0] == r"\verb":
+        pos += line.startswith("*", pos)
+        while pos < len(line) and line[pos].isspace():
+            pos += 1
+        close = line.find(line[pos : pos + 1], pos + 1)
+        return len(line) if close < 0 else close + 1
+    if token[0] in (r"\url", r"\nolinkurl", r"\path", r"\href", r"\string") and (
+        literal := LITERAL_ARG_RE.match(line, token.start())
+    ):
+        return literal.end()
+    return pos
+
+
+def _candidate_code(line: str) -> str:
+    if "%" not in line:
+        return line
+    if "\\" not in line:
+        return line.partition("%")[0]
+    pos = 0
+    while token := CONTROL_TOKEN_RE.search(line, pos):
+        if token[0] == "%":
+            return line[: token.start()]
+        pos = _after_literal(line, token)
+    return line
+
+
+@dataclass
+class _ControlOperands:
+    """Unexpanded operands of a visible ifx, ifdefined or newif, which may continue on the next line."""
+
+    remaining: int
+    declare: bool = False
+    skip_space: bool = True
+
+    def read(self, line: str, pos: int, known: set[str]) -> int:
+        """Consume control sequences and character tokens; a control word absorbs its following spaces."""
+        while self.remaining and pos < len(line):
+            char = line[pos]
+            if char == "%":
+                return len(line)
+            if char.isspace():
+                pos += 1
+                if self.skip_space:
+                    continue
+                self.skip_space = True
+            elif char == "\\" and (token := CONTROL_TOKEN_RE.match(line, pos)):
+                pos = token.end()
+                self.skip_space = token[0][1].isalpha() or token[0][1] == "@"
+                if self.declare and token[0].startswith(r"\if"):
+                    known.add(token[0])
+            else:
+                pos += 1
+                self.skip_space = False
+            self.remaining -= 1
+        if self.remaining and not self.skip_space:
+            self.remaining -= 1  # The line end after a character token supplies one space.
+            self.skip_space = True
+        return pos
+
+
+@dataclass
+class _LineArguments:
+    """The braces and brackets open on a line with a comment opener, each marked by whether it opened an argument or
+    option, read up to the opener."""
+
+    braces: list[bool] = field(default_factory=list)
+    brackets: list[bool] = field(default_factory=list)
+    command_end: int = -1
+    body: int = -1  # the brace depth where a \def-family command waits for the brace of its body, -1 for none
+
+    def read(self, line: str, start: int, end: int) -> None:
+        """Push and pop the braces and brackets of line[start:end], which holds no backslash, so each is a real one (\\{
+        and \\[ are control tokens). One opens an argument or option right after the last command, spaces between, or
+        right after a closing brace or bracket; the first brace after a \\def's parameter text, at the \\def's own depth,
+        opens its body (a \\def named in an argument that closes, \\texttt{\\def}, waits for none). Elsewhere it opens a
+        group or is text. A closer with none of its kind open on the line ends a group from a line above or is text, as in
+        (0,1]: it closes nothing here."""
+        for mark in GROUP_MARK_RE.finditer(line, start, end):
+            char = mark[0]
+            if char in "{[":
+                head = mark.start()
+                while head > 0 and line[head - 1] in " \t":
+                    head -= 1
+                argument = head == self.command_end or (head > 0 and line[head - 1] in "}]")
+                if char == "{":
+                    self.braces.append(argument or self.body == len(self.braces))
+                    self.body = -1
+                else:
+                    self.brackets.append(argument)
+            elif stack := self.braces if char == "}" else self.brackets:
+                stack.pop()
+                if len(self.braces) < self.body:
+                    self.body = -1
+
+    def command(self, token: re.Match[str]) -> None:
+        """Note the control token that follows what was read."""
+        self.command_end = token.end()
+        if token[0] in DEFINERS:
+            self.body = len(self.braces)
+
+    def inside(self) -> bool:
+        """Whether an argument or option is open."""
+        return any(self.braces) or any(self.brackets)
+
+
+@dataclass
+class _TextExclusion:
+    """A half-open source interval. An unfinished conditional or comment has no confirmed end."""
+
+    start: tuple[int, int]
+    end: tuple[int, int] | None = None
+
+
+def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[int], int]:
+    """Find skipped regions in source order, verbatim lines and the number of input lines read."""
+    excluded: list[_TextExclusion] = []
+    verbatim: set[int] = set()
+    known = set(CONDITIONALS)
+    conditions: list[_TextExclusion | None] = []
+    hidden_depth = env_depth = 0
+    operands: _ControlOperands | None = None
+    literal_env = ""
+    for row, line in enumerate(lines):
+        if literal_env:
+            closing = rf"\end{{{literal_env}}}"
+            if literal_env in OPAQUE_ENVS:
+                closed = (
+                    line.partition("%")[0].strip() == closing
+                    if literal_env == "comment"
+                    else line.lstrip().startswith(closing)
+                )
+                if closed:
+                    excluded[-1].end = (row, len(line))
+                    literal_env = ""
+            else:
+                verbatim.add(row)
+                if line.lstrip().startswith(closing):
+                    literal_env = ""
+            continue
+
+        if operands is None and "\\" not in line:
+            continue
+        first = len(line) - len(line.lstrip())
+        if operands is not None and first == len(line):
+            operands.remaining -= 1  # A blank input line contributes the control token \par.
+            operands.skip_space = True
+            if not operands.remaining:
+                operands = None
+            continue
+        if line.startswith("%", first):
+            continue
+        commented = r"\begin{comment}" in line
+        directive = OPAQUE_DIRECTIVE_RE.match(line) if commented or r"\begin{filecontents" in line else None
+        resumed = False
+        pos = 0
+        arguments = _LineArguments()
+        while pos < len(line):
+            if operands is not None:
+                pos = operands.read(line, pos, known)
+                if operands.remaining:
+                    break
+                operands = None
+            token = CONTROL_TOKEN_RE.search(line, pos)
+            if not token or token[0] == "%":
+                break
+            if commented and not hidden_depth:
+                arguments.read(line, pos, token.start())
+                arguments.command(token)
+            name = token[0]
+            pos = token.end()
+            if not hidden_depth:
+                pos = _after_literal(line, token)
+                if pos > token.end():
+                    continue
+            if name == r"\newif" and not hidden_depth:
+                operands = _ControlOperands(1, declare=True)
+            elif name in known or name.startswith(r"\if@"):
+                skip = None
+                if name == r"\iffalse" and not hidden_depth and (token.start() == first or resumed):
+                    skip = _TextExclusion((row, token.start()))
+                    excluded.append(skip)
+                    hidden_depth = len(conditions) + 1
+                conditions.append(skip)
+                if not hidden_depth and name in (r"\ifdefined", r"\ifx"):
+                    operands = _ControlOperands(2 if name == r"\ifx" else 1)
+            elif name in (r"\fi", r"\else") and conditions:
+                if hidden_depth == len(conditions):
+                    excluded[-1].end = (row, token.end())
+                    hidden_depth = 0
+                    resumed = True
+                if name == r"\fi":
+                    conditions.pop()
+            elif hidden_depth:
+                continue
+            elif name == r"\endinput" and not conditions and not env_depth and (token.start() == first or resumed):
+                excluded.append(_TextExclusion((row, token.start()), (row, token.end())))
+                return excluded, verbatim, row + 1
+            elif name in (r"\begin", r"\end") and (env := ENV_TOK_RE.match(line, token.start())):
+                env_name = env[2]
+                if name == r"\end":
+                    if env_name not in OPAQUE_ENVS:
+                        env_depth = max(0, env_depth - 1)
+                elif env_name in OPAQUE_ENVS:
+                    at_head = directive is not None and directive.end() == env.end()
+                    if not at_head and (env_name != "comment" or arguments.inside()):
+                        continue
+                    literal_env = env_name
+                    excluded.append(_TextExclusion((row, token.start())))
+                    break
+                elif env_name in VERBATIM_ENVS:
+                    verbatim.add(row)
+                    if line.find(rf"\end{{{env_name}}}", env.end()) < 0:
+                        literal_env = env_name
+                    break
+                else:
+                    env_depth += 1
+
+    # An else may have resumed visible text before EOF without a matching fi confirming that exclusion.
+    for skip in conditions:
+        if skip is not None:
+            skip.end = None
+    return excluded, verbatim, len(lines)
+
+
+def text_candidate_lines(lines: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+    """Yield (zero-based index, candidate code, eligible original including its comment), in source order."""
+    excluded, verbatim, count = _text_exclusions(lines)
+    cuts: dict[int, list[tuple[int, int]]] = {}
+    for region in excluded:
+        if region.end is None:
+            continue
+        first, start = region.start
+        last, end = region.end
+        for row in range(first, last + 1):
+            cuts.setdefault(row, []).append((start if row == first else 0, end if row == last else len(lines[row])))
+    for row in range(count):
+        line = lines[row]
+        if row in cuts:
+            pos = 0
+            pieces: list[str] = []
+            for start, end in cuts[row]:
+                pieces.append(line[pos:start])
+                pos = end
+            pieces.append(line[pos:])
+            line = " ".join(piece for piece in pieces if piece)
+        code = line if row in verbatim else _candidate_code(line)
+        if row not in cuts or line.strip():
+            yield row, code, line
 
 
 def score_range(tw: TokenWeights, lines: Sequence[str], lo: int, hi: int) -> float:
@@ -1645,10 +1948,20 @@ def trace_range(
         # SyncTeX's ends that the drag is not on (the line that closed its paragraph) would widen the ladder past it.
         words = printed if printed is not None else {t: 1 for t, _ in tw}
         trimmed = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
-        cands.append(("synctex", trimmed[0], trimmed[1], score_range(tw, lines, synctex[0], synctex[1])))
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = trimmed is not None and draws_picture(lines, trimmed)
-    alt = None if picture else by_text(tw, lines, synctex[0] if synctex else None)
+    codes: list[str] = []
+    texts: list[str] = []
+    if tw and not picture:
+        codes = [""] * len(lines)
+        texts = [""] * len(lines)
+        for index, code, original in text_candidate_lines(lines):
+            codes[index] = code
+            texts[index] = original
+    if synctex and trimmed:
+        sync_score = score_range(tw, texts, *synctex)
+        cands.append(("synctex", trimmed[0], trimmed[1], sync_score))
+    alt = None if picture else by_text(tw, codes, synctex[0] if synctex else None)
     if alt:
         cands.append(("text", alt[0], alt[1], alt[2]))
     if not cands:
@@ -1669,8 +1982,8 @@ def trace_range(
     # above it, so the raw line alone would say 0% of a table holding every word.
     measured = bool(tw) and not picture
     for level in lad["levels"]:
-        level["score"] = round(score_range(tw, lines, level["lo"], level["hi"]), 2) if measured else None
-    score = score_range(tw, lines, lo, hi) if measured else None
+        level["score"] = round(score_range(tw, texts, level["lo"], level["hi"]), 2) if measured else None
+    score = score_range(tw, texts, lo, hi) if measured else None
     weak = score is not None and score < WEAK_SCORE
     # If both expand into the same block, the two paths haven't actually diverged - no disagreement.
     split = (
