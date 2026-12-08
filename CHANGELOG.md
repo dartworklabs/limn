@@ -20,8 +20,8 @@ changed. What an agent can notice is in `POST /api/pick`:
   - A Latin word of four or more letters printed wholly in capitals is weighed as the file's spelling when the file
     writes it in exactly one spelling, never in capitals, and on no more than one in twenty of its eligible lines (at
     least one line).
-  - A word the file writes in capitals (an acronym), in two spellings, or on more lines stays as printed, so it matches
-    no line and the drag's other words decide.
+  - A word the file writes in capitals (an acronym), in two spellings, or on more lines stays as printed. Unless the
+    file writes it in capitals, it then matches no line and the drag's other words decide.
   - When a confident answer without a split warning has a run of lines outside its range that holds the drag's words,
     as whole words, about as well, the answer carries the split warning naming both. This check runs when the text
     path wins over another candidate, when SyncTeX wins on lines that hold none of the words, and when SyncTeX's lines
@@ -33,11 +33,11 @@ changed. What an agent can notice is in `POST /api/pick`:
   - When SyncTeX's range prints no word of its own and sets no image, Limn reads the files named by `\input{…}` or
     `\include{…}` in the preamble and in up to three environments around the range. The pick moves to one of them only
     when that file's confident answer beats SyncTeX's file's answer, and every other file's confident answer, by a
-    margin, and no line of another file read there, or of SyncTeX's file outside the range, holds the words about as
-    well.
-  - Otherwise the answer stays in SyncTeX's file as it was. A sentence there that holds the words about as well as the
-    other file carries the split warning naming its line and SyncTeX's, unless it has one already or covers SyncTeX's
-    line.
+    margin, and no run of lines in another file read there, or in SyncTeX's file outside the range, holds the words
+    about as well.
+  - Otherwise the answer stays in SyncTeX's file as it was. When it is a confident text-path answer, such as a sentence
+    that repeats the words, and the other file holds them about as well, it carries the split warning naming its line
+    and SyncTeX's, unless it has one already or covers SyncTeX's line.
   - The pick does not move when more than eight names are read there, a name points outside the manuscript tree, or a
     file named there cannot be read as UTF-8 text. A bibliography print command reads no file, and a single dragged
     word never moves the pick to another file.
