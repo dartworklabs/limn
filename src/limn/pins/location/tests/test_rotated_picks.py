@@ -134,22 +134,44 @@ class RotatedPicks(Base):
         self.assertGreater((y + h) * height, (top + bottom) / 2)
 
     @needs_tex("latexmk", "pdflatex", "pdfinfo", "pdftoppm", "pdftotext", "synctex")
-    def test_shifted_media_origin_preserves_pick_and_forward_mark(self):
-        """Independent text bounds locate the bottom input on a rotated page whose two PDF boxes coincide."""
+    def test_rotated_media_box_shares_the_upright_anchor(self):
+        """A quarter turn of the same MediaBox rotates the upright marks and preserves its inverse answers."""
+        for media in ("36 72 648 864", "0 72 612 792"):
+            attrs = f"/MediaBox [{media}] /CropBox [{media}]"
+            upright = {}
+            for angle in (0, 90):
+                words, _, page = self.build_page(preamble=rf"\pdfpageattr{{/Rotate {angle} {attrs}}}")
+                for file, word in (("top.tex", "Scarlet"), ("bottom.tex", "Ochre")):
+                    x0, y0, x1, y1 = words[word]
+                    boxes = self.snippet_boxes(file)
+                    self.assertEqual(len(boxes), 1)
+                    x, y, w, h = boxes[0]["frac"]
+                    name = pick(dict(page=page, x0=x0 - 2, x1=x1 + 2, y0=y0 - 2, y1=y1 + 2)).get("name")
+                    if angle == 0:
+                        upright[file] = ((1 - y - h, x, h, w), name)
+                        continue
+                    with self.subTest(media=media, word=word):
+                        expected, upright_name = upright[file]
+                        for actual, value in zip((x, y, w, h), expected, strict=True):
+                            self.assertAlmostEqual(actual, value)
+                        self.assertEqual(name, upright_name)
+
+    @needs_tex("latexmk", "pdflatex", "pdfinfo", "pdftoppm", "pdftotext", "synctex")
+    def test_bottom_trim_preserves_the_printed_word_on_a_turned_page(self):
+        """With the top of letter paper untouched, both marks still cover their independent Poppler word boxes."""
         words, size, page = self.build_page(
-            r"\pdfpageattr{/Rotate 90 /MediaBox [36 72 648 864] /CropBox [36 72 648 864]}"
+            preamble=r"\pdfpageattr{/Rotate 90 /MediaBox [0 72 612 792] /CropBox [0 72 612 792]}"
         )
-        x0, y0, x1, y1 = words["Ochre"]
-        with self.subTest(direction="inverse"):
-            got = pick(dict(page=page, x0=x0 - 2, x1=x1 + 2, y0=y0 - 2, y1=y1 + 2))
-            self.assertEqual(got.get("name"), "bottom.tex", got)
-        with self.subTest(direction="forward"):
-            boxes = self.snippet_boxes("bottom.tex")
-            self.assertEqual(len(boxes), 1)
-            x, y, w, h = boxes[0]["frac"]
-            self.assertTrue(
-                x < (x0 + x1) / (2 * size["pt_w"]) < x + w and y < (y0 + y1) / (2 * size["pt_h"]) < y + h, boxes
-            )
+        for file, word in (("top.tex", "Scarlet"), ("bottom.tex", "Ochre")):
+            with self.subTest(file=file):
+                x0, y0, x1, y1 = words[word]
+                boxes = self.snippet_boxes(file)
+                self.assertEqual(len(boxes), 1)
+                x, y, w, h = boxes[0]["frac"]
+                self.assertTrue(x < (x0 + x1) / (2 * size["pt_w"]) < x + w, boxes)
+                self.assertTrue(y < (y0 + y1) / (2 * size["pt_h"]) < y + h, boxes)
+                got = pick(dict(page=page, x0=x0 - 2, x1=x1 + 2, y0=y0 - 2, y1=y1 + 2))
+                self.assertEqual(got.get("name"), file)
 
     @needs_tex("latexmk", "pdflatex", "pdfinfo", "pdftoppm", "pdftotext", "synctex")
     def test_legacy_pdf_uses_its_own_geometry(self):

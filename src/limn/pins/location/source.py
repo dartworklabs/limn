@@ -167,7 +167,8 @@ def _reported_geometry(pdf: Path, report: bytes) -> PageGeometry | None:
             continue
         width, height = x1 - x0, y1 - y0
         if isfinite(width) and isfinite(height) and width > 0 and height > 0:
-            papers[page] = PageFrame(width, height, 90 if angle == b"90" else 180 if angle == b"180" else 270, -x0, y0)
+            # SyncTeX uses the same top-left anchor as on upright pages. MediaBox does not give TeX's shipout height.
+            papers[page] = PageFrame(width, height, 90 if angle == b"90" else 180 if angle == b"180" else 270)
     if not papers:
         return None
 
