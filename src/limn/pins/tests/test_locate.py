@@ -954,6 +954,18 @@ class PickOutcomes(Base):
                     self.picked_at(self.pick((name, 5, 5), "AMBER VOLE"))[:4], ("main.tex", "synctex", 5, 5)
                 )
 
+    def test_command_names_are_no_place(self):
+        """A title of the words input and include: the \\input and \\include lines of the body print neither word, so
+        the title's definition is the one place."""
+        main = self.PREAMBLE_MAIN.replace("Garnet zebra methods.\n", "\\input{intro}\n\\include{chapter}\n")
+        self.write_preamble_input(
+            main=main, metadata="\\title{\\texttt{input} and \\texttt{include}}\n\\author{Alice Example}\n"
+        )
+        for name in ("intro.tex", "chapter.tex"):
+            (self.src / name).write_text("Ordinary prose.\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 4, 4), "input and include")
+        self.assertEqual(self.picked_at(got), ("metadata.tex", "text", 1, 1, 1.0, False, None))
+
     def test_a_title_with_a_slash_is_a_place(self):
         """metadata.tex writes a title holding a slash twice, so it answers nothing; its text is still a place for the
         words another input writes once, and the pick stays weak."""

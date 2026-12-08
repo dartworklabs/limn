@@ -2284,11 +2284,12 @@ class Weighed:
 
 def _place_lines(lines: Sequence[str], fold: bool) -> list[str]:
     """Each line's code as the text path reads it (text_candidate_lines) without the keys and files of reference and
-    file commands (keyless), "" for a line TeX skips, in lower case when fold: a label or reference key that spells
-    the words is no place for them."""
+    file commands (keyless) and without command names (COMMAND_RE), "" for a line TeX skips, in lower case when fold:
+    a label key that spells the words, or \\input when the words are "input", is no place for them."""
     places = [""] * len(lines)
     for index, code, _original in text_candidate_lines(lines):
-        places[index] = keyless(code).lower() if fold else keyless(code)
+        place = COMMAND_RE.sub(" ", keyless(code))
+        places[index] = place.lower() if fold else place
     return places
 
 
