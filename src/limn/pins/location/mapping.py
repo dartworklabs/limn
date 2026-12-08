@@ -2325,7 +2325,7 @@ def other_file(
     assert chosen.traced is not None
     mine = here.score or 0.0
     # A word printed in capitals (amsart's title) may be written in any case, so its places are sought in any case.
-    fold = any(t.isupper() for t in TOKEN_RE.findall(text))
+    fold = any(m.group().isupper() for m in TOKEN_RE.finditer(text))
     tw = [(t.lower(), w) for t, w in chosen.tw] if fold else chosen.tw
     if (
         best - mine >= SPLIT_MARGIN
