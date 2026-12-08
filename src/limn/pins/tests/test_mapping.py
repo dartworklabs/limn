@@ -10,6 +10,7 @@ Run: uv run pytest -q src/limn/pins/tests/test_mapping.py
 """
 
 import ast
+import time
 import unittest
 from pathlib import Path
 
@@ -264,6 +265,115 @@ class Ladder(Base):
         lad = mapping.compute_levels(lines, 17, 17, ps.APP.C.envs)
         para = find_level(lad["levels"], "para")
         self.assertEqual(para["hi"], 17)
+
+    def test_para_stays_inside_the_document_body(self):
+        """A paragraph with no blank line between it and \\begin{document} or \\end{document} stops at that line: the
+        preamble above (with no blank line, back to \\documentclass) and the \\end line are not the paragraph's."""
+        lines = [
+            "\\documentclass{article}",
+            "\\usepackage{amsmath}",
+            "\\begin{document}",
+            "First words.",
+            "",
+            "Last words.",
+            "\\end{document}",
+        ]
+        for line, want in ((4, (4, 4)), (6, (6, 6))):
+            with self.subTest(line=line):
+                lad = mapping.compute_levels(lines, line, line, ps.APP.C.envs)
+                self.assertEqual((lad["default_level"], lad["lo"], lad["hi"]), ("para", *want))
+        one = ["\\documentclass{article}", "\\begin{document}", "Only words.", "\\end{document}"]
+        lad = mapping.compute_levels(one, 3, 3, ps.APP.C.envs)
+        self.assertEqual((lad["lo"], lad["hi"]), (3, 3))
+        # a drag SyncTeX puts on the \begin line itself keeps that line
+        lad = mapping.compute_levels(one, 2, 3, ps.APP.C.envs)
+        self.assertEqual((lad["lo"], lad["hi"]), (2, 3))
+
+    def test_a_document_line_that_holds_text_stays_in_its_paragraph(self):
+        """Text sharing a line with \\begin{document} or \\end{document} is the paragraph's: the paragraph keeps that
+        line (and still stops there)."""
+        lines = [
+            "\\documentclass{article}",
+            "\\begin{document} First words.",
+            "Middle words.",
+            "Last words. \\end{document}",
+        ]
+        lad = mapping.compute_levels(lines, 3, 3, ps.APP.C.envs)
+        self.assertEqual((lad["lo"], lad["hi"]), (2, 4))
+
+    def test_a_document_pair_that_is_printed_text_bounds_nothing(self):
+        """\\begin{document} and \\end{document} written as text - after other words on the line or a \\verb (even
+        an \\end paired with the real \\begin), or in a verbatim block - are no document body, so they hold no
+        paragraph in."""
+        chapter = [
+            "Open with \\verb|\\begin{document}|,",
+            "write the text,",
+            "and close with \\verb|\\end{document}|.",
+        ]
+        lad = mapping.compute_levels(chapter, 2, 2, ps.APP.C.envs)
+        self.assertEqual((lad["lo"], lad["hi"]), (1, 3))
+        shown = [
+            "\\documentclass{article}",
+            "\\begin{document}",
+            "A minimal file:",
+            "\\begin{verbatim}",
+            "\\begin{document}",
+            "Hello",
+            "world",
+            "\\end{document}",
+            "\\end{verbatim}",
+            "\\end{document}",
+        ]
+        lad = mapping.compute_levels(shown, 6, 6, ps.APP.C.envs)
+        para = find_level(lad["levels"], "para")
+        self.assertEqual((para["lo"], para["hi"]), (5, 8))
+        printed_end = [
+            "\\documentclass{article}",
+            "\\begin{document}",
+            "First sentence.",
+            "Write \\verb|\\end{document}| here.",
+            "Last sentence.",
+            "\\end{document}",
+        ]
+        lad = mapping.compute_levels(printed_end, 3, 3, ps.APP.C.envs)
+        para = find_level(lad["levels"], "para")
+        self.assertLessEqual(para["lo"], 3)
+        self.assertGreaterEqual(para["hi"], 5)
+        verb_then_end = [
+            "\\documentclass{article}",
+            "\\begin{document}",
+            "First sentence.",
+            "Write \\verb|x| here. \\end{document} % end",
+            "Trailing text.",
+        ]
+        for drag in (3, 4):
+            with self.subTest(drag=drag):
+                lad = mapping.compute_levels(verb_then_end, drag, drag, ps.APP.C.envs)
+                para = find_level(lad["levels"], "para")
+                self.assertEqual((para["lo"], para["hi"]), (3, 4))
+
+    def test_the_code_end_of_the_document_skips_verb_text_and_comments(self):
+        """end_document_at finds \\end{document} as env_spans reads it (spaces in the braces too), but not in a
+        \\verb's text - whatever its delimiter, a % or a star included - nor after the line's comment; in linear
+        time."""
+        self.assertEqual(mapping.end_document_at("\\end{document}"), 0)
+        self.assertEqual(mapping.end_document_at("Close here. \\end{ document }"), 12)
+        self.assertEqual(mapping.end_document_at("\\verb|x| then \\end{document} % end"), 14)
+        self.assertEqual(mapping.end_document_at("\\% \\end{document}"), 3)
+        for line in (
+            "Write \\verb|\\end{document}| here.",
+            "Write \\verb|\\end{document}%| here.",
+            "Write \\verb**\\end{document}* here.",
+            "Write \\verb+\\end{document}",
+            "Text % \\end{document}",
+            "\\end{documents}",
+        ):
+            with self.subTest(line):
+                self.assertEqual(mapping.end_document_at(line), -1)
+        long = "\\verb" * 20_000 + "\\end{document}"
+        started = time.perf_counter()
+        mapping.end_document_at(long)
+        self.assertLess(time.perf_counter() - started, 1.0)
 
     def test_an_item_is_the_default_and_its_list_one_rung_up(self):
         """With the float environments `limn serve` runs with, a drag on one item of an itemize or an enumerate
