@@ -232,6 +232,7 @@ class TraceRange(unittest.TestCase):
             "On $(0,1]$ and $[2,3)$ we stop. ",
             "[0, 1) ",
             r"text {\em more ",
+            r"Use \texttt{\def} and {\em more ",
         ):
             with self.subTest(head=head):
                 lines = (head + r"\begin{comment}", "Hidden duplicate", r"\end{comment}", "Tail")

@@ -293,14 +293,15 @@ class _LineArguments:
     braces: list[bool] = field(default_factory=list)
     brackets: list[bool] = field(default_factory=list)
     command_end: int = -1
-    body: bool = False  # a \def-family command waits for the brace of its body
+    body: int = -1  # the brace depth where a \def-family command waits for the brace of its body, -1 for none
 
     def read(self, line: str, start: int, end: int) -> None:
         """Push and pop the braces and brackets of line[start:end], which holds no backslash, so each is a real one (\\{
         and \\[ are control tokens). One opens an argument or option right after the last command, spaces between, or
-        right after a closing brace or bracket; the first brace after a \\def's parameter text opens its body. Elsewhere it
-        opens a group or is text. A closer with none of its kind open on the line ends a group from a line above or is
-        text, as in (0,1]: it closes nothing here."""
+        right after a closing brace or bracket; the first brace after a \\def's parameter text, at the \\def's own depth,
+        opens its body (a \\def named in an argument that closes, \\texttt{\\def}, waits for none). Elsewhere it opens a
+        group or is text. A closer with none of its kind open on the line ends a group from a line above or is text, as in
+        (0,1]: it closes nothing here."""
         for mark in GROUP_MARK_RE.finditer(line, start, end):
             char = mark[0]
             if char in "{[":
@@ -309,17 +310,20 @@ class _LineArguments:
                     head -= 1
                 argument = head == self.command_end or (head > 0 and line[head - 1] in "}]")
                 if char == "{":
-                    self.braces.append(argument or self.body)
-                    self.body = False
+                    self.braces.append(argument or self.body == len(self.braces))
+                    self.body = -1
                 else:
                     self.brackets.append(argument)
             elif stack := self.braces if char == "}" else self.brackets:
                 stack.pop()
+                if len(self.braces) < self.body:
+                    self.body = -1
 
     def command(self, token: re.Match[str]) -> None:
         """Note the control token that follows what was read."""
         self.command_end = token.end()
-        self.body = self.body or token[0] in DEFINERS
+        if token[0] in DEFINERS:
+            self.body = len(self.braces)
 
     def inside(self) -> bool:
         """Whether an argument or option is open."""
