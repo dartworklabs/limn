@@ -588,6 +588,24 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range([("Sensor", 0.5), ("Array", 0.5)], lines, (3, 3), self.envs)
         self.assertEqual((t.via, t.weak, t.split), ("synctex", False, None))
 
+    def test_a_word_left_in_capitals_lets_another_heading_be_named(self):
+        """SENSOR stays as printed (the source writes Sensor and sensor), so the other words decide: SyncTeX's heading
+        holds them, and so does the heading the drag is on. SyncTeX's line lacks the capitals word, so the other heading,
+        as good, is named; with every word on SyncTeX's line nothing is named."""
+        lines = (
+            r"\section{Sensor Drift During Accelerated Thermal Cycling}",
+            "",
+            "A sensor was installed in each chamber.",
+            "",
+            r"\section{Drift During Accelerated Thermal Cycling}",
+            "",
+        ) + ("Unrelated prose.",) * 60
+        words = [("Drift", 1 / 3), ("During", 1 / 3), ("Accelerated", 1 / 3), ("Thermal", 1 / 3), ("Cycling", 1 / 3)]
+        t = mapping.trace_range([("SENSOR", 1.0), *words], lines, (5, 5), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.weak, t.split), ("synctex", 5, False, (5, 1)))
+        t = mapping.trace_range(words, lines, (5, 5), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("synctex", 5, 1.0, None))
+
     def test_a_word_printed_in_capitals_counts_with_its_spelling(self):
         """AMBER and Amber printed together are two printings of the word the file writes Amber."""
         self.assertEqual(mapping.printed_words("AMBER Amber", {"AMBER": "Amber"})["Amber"], 2)
