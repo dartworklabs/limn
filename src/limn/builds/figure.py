@@ -18,6 +18,7 @@ import contextlib
 import dataclasses
 import hashlib
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -312,10 +313,18 @@ def settled_record(D: BuildDoc) -> str | None:
         return None
 
 
+# A signature as _pair_signature writes it: the map's stat signature (engine.stat_signature) and digest, a bar, then the
+# PDF's stat signature or NO_FILE.
+_STAT_SIGNATURE = r"-?[0-9]+:[0-9]+:[0-9]+"
+_SIGNATURE_SHAPE = re.compile(
+    "%s:[0-9a-f]{%d}\\|(?:%s|%s)" % (_STAT_SIGNATURE, MAP_DIGEST_HEX, _STAT_SIGNATURE, re.escape(NO_FILE))
+)
+
+
 def unreadable_record_signature(D: BuildDoc) -> str | None:
     """For a settled record (SIG_FILE) that is there but cannot be decoded, the signature on its first line when that
-    line is intact, else ""; None when the record is absent, unreadable as a file, or decodes. Whether the record was a
-    rejection is lost either way (pending_import)."""
+    line is intact and has a signature's shape (_pair_signature), else ""; None when the record is absent, unreadable as
+    a file, or decodes. Whether the record was a rejection is lost either way (pending_import)."""
     try:
         raw = (D.dir / SIG_FILE).read_bytes()
     except OSError:
@@ -324,7 +333,7 @@ def unreadable_record_signature(D: BuildDoc) -> str | None:
         raw.decode("utf-8")
     except UnicodeDecodeError:
         first = raw.partition(b"\n")[0].decode("utf-8", errors="replace").strip()
-        return "" if "\ufffd" in first else first
+        return first if _SIGNATURE_SHAPE.fullmatch(first) else ""
     return None
 
 
