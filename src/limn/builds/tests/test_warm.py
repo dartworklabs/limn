@@ -28,6 +28,11 @@ from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoCloc
 from helpers import Base, needs_tex, req, split_resp
 
 
+def NO_FILES(_name: str) -> bool:
+    """No file of any name is in the folder latexmk runs in (vouched's is_file)."""
+    return False
+
+
 @dataclass
 class WarmDoc:
     """A LaTeX document as the build sees it (the BuildDoc protocol), every path given: the main .tex sits in a
@@ -163,7 +168,7 @@ class KeptPaths(unittest.TestCase):
         """vouched needs every condition: a warm copy, exit 0, no timeout, a PDF that was there and that this run did
         not write, and the last target exactly <stem>.pdf. Dropping any one of them refuses."""
         line, sig = "Latexmk: All targets (main.pdf) are up-to-date\n", (1, 2, 3)
-        self.assertTrue(warm.vouched(line, "main", True, 0, False, sig, sig))
+        self.assertTrue(warm.vouched(line, "main", True, 0, False, sig, sig, NO_FILES))
         for name, args in (
             ("cold copy", (line, "main", False, 0, False, sig, sig)),
             ("exit 12", (line, "main", True, 12, False, sig, sig)),
@@ -173,9 +178,40 @@ class KeptPaths(unittest.TestCase):
             ("out_dir", ("Latexmk: All targets (build/main.pdf) are up-to-date\n", "main", True, 0, False, sig, sig)),
             ("jobname", ("Latexmk: All targets (other.pdf) are up-to-date\n", "main", True, 0, False, sig, sig)),
             ("no line", ("", "main", True, 0, False, sig, sig)),
+            ("no PDF target", ("Latexmk: All targets (main.xdv) are up-to-date\n", "main", True, 0, False, sig, sig)),
         ):
             with self.subTest(name):
-                self.assertFalse(warm.vouched(*args))
+                self.assertFalse(warm.vouched(*args, NO_FILES))
+        xe = "Latexmk: All targets (main.xdv main.pdf) are up-to-date\n"
+        self.assertTrue(warm.vouched(xe, "main", True, 0, False, sig, sig, {"main.xdv"}.__contains__))
+
+    def test_the_targets_are_the_pdf_and_the_steps_to_it(self):
+        """main_targets takes exactly the target list of one way to <stem>.pdf - alone, or after the .xdv (XeLaTeX), the
+        .dvi, or the .dvi and .ps (DVI modes) latexmk makes on the way - when those files are there, a stem with a space
+        too; any other list refuses: another folder or stem, another order, a name twice, a step file that is not there,
+        and a line that also reads as the one file a -jobname named."""
+        steps = {"main.xdv", "main.dvi", "main.ps", "my paper.xdv"}.__contains__
+        for found in ("main.pdf", "main.xdv main.pdf", "main.dvi main.ps main.pdf", "main.dvi main.pdf"):
+            with self.subTest(found):
+                self.assertTrue(warm.main_targets(found, "main", steps))
+        self.assertTrue(warm.main_targets("my paper.xdv my paper.pdf", "my paper", steps))
+        for found in (
+            "",
+            "main.xdv",
+            "build/main.pdf",
+            "main.pdf other.pdf",
+            "main.pdfx",
+            "main.pdf main.xdv",
+            "main.ps main.dvi main.pdf",
+            "main.xdv main.xdv main.xdv main.pdf",
+            "main.pdf main.pdf",
+        ):
+            with self.subTest(found):
+                self.assertFalse(warm.main_targets(found, "main", steps))
+        self.assertTrue(warm.main_targets("main.pdf", "main", NO_FILES))
+        self.assertFalse(warm.main_targets("main.xdv main.pdf", "main", NO_FILES), "no main.xdv: not a step")
+        jobname = {"main.xdv", "main.xdv main.pdf"}.__contains__
+        self.assertFalse(warm.main_targets("main.xdv main.pdf", "main", jobname), "one file of that whole name")
 
 
 FDB = """# Fdb version 4
@@ -263,6 +299,10 @@ class ReadsDigest(unittest.TestCase):
                 ["$pdflatex = 'lualatex %O %S';\n", "$pdflatex = \"xelatex %O %S\";\n$makeindex='mendex';\n"]
             ),
             {"pdflatex": "xelatex", "bibtex": "bibtex", "biber": "biber", "makeindex": "mendex"},
+        )
+        self.assertEqual(
+            warm.tool_names(["$xelatex = 'xelatex-dev %O %S';\n"], warm.ENGINE_TOOL_VARS),
+            {**{v: v for v in (*warm.TOOL_VARS, *warm.ENGINE_TOOL_VARS)}, "xelatex": "xelatex-dev"},
         )
         self.assertEqual(warm.tool_names([]), {v: v for v in warm.TOOL_VARS})
         ilg = "This is makeindex, version 2.17\nScanning style file ./out/style.ist...done (3 attributes redefined).\n"
@@ -364,6 +404,51 @@ class RcFiles(unittest.TestCase):
                 self.assertEqual(chosen["root"], D.build / "latexmkrc")
                 with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "missing")}):
                     self.assertIsNone(dict(build_engine._rc_paths(D))["system"])  # set but missing: none at all
+
+    @unittest.skipUnless(shutil.which("perl"), "needs perl")
+    def test_limns_rc_stops_a_latexmk_without_its_routines(self):
+        """Without latexmk's rc reading routines Limn's system rc reads no rc file and stops the build."""
+        run = subprocess.run(
+            ["perl", "-e", "do $ARGV[0]; print $@", str(build_engine.ENGINE_RC_FILE)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertIn("lacks the routines", run.stdout)
+
+    def test_the_names_come_from_the_environment_as_latexmk_takes_them(self):
+        """A relative $LATEXMKRCSYS names a file in the folder latexmk runs in; an empty $XDG_CONFIG_HOME leaves only
+        ~/.latexmkrc, as does an unset one without a ~/.config folder; with no $HOME (nor $USERPROFILE) no user rc."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            for f in (home / ".latexmkrc", home / ".config" / "latexmk" / "latexmkrc"):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("", encoding="utf-8")
+            D = WarmDoc(src=root / "ms", main=root / "ms" / "main.tex", dir=root / "state")
+            D.out.mkdir(parents=True)
+            (D.out / "sys.rc").write_text("", encoding="utf-8")
+
+            def chosen(env: dict[str, str]) -> dict[str, Path | None]:
+                with mock.patch.dict(os.environ, env, clear=True):
+                    return dict(build_engine._rc_paths(D))
+
+            self.assertEqual(chosen({"LATEXMKRCSYS": "sys.rc"})["system"], D.out / "sys.rc")
+            self.assertEqual(chosen({"HOME": str(home), "XDG_CONFIG_HOME": ""})["user"], home / ".latexmkrc")
+            self.assertEqual(chosen({"HOME": str(home)})["user"], home / ".config" / "latexmk" / "latexmkrc")
+            self.assertEqual(chosen({"USERPROFILE": str(home), "XDG_CONFIG_HOME": ""})["user"], home / ".latexmkrc")
+            (home / ".config" / "latexmk" / "latexmkrc").unlink()
+            (home / ".config" / "latexmk").rmdir()
+            (home / ".config").rmdir()
+            self.assertEqual(chosen({"HOME": str(home)})["user"], home / ".latexmkrc")
+            self.assertIsNone(chosen({})["user"])
+            xdg = root / "xdg"
+            (xdg / "latexmk").mkdir(parents=True)
+            (xdg / "latexmk" / "latexmkrc").write_text("", encoding="utf-8")
+            self.assertIsNone(chosen({"XDG_CONFIG_HOME": str(xdg)})["user"])  # no home: no user rc, XDG or not
+            (D.out / "0" / "latexmk").mkdir(parents=True)
+            (D.out / "0" / "latexmk" / "latexmkrc").write_text("", encoding="utf-8")
+            self.assertEqual(chosen({"HOME": str(home), "XDG_CONFIG_HOME": "0"})["user"], home / ".latexmkrc")
 
 
 class CopyKeeps(unittest.TestCase):
@@ -771,6 +856,12 @@ TEX_DOC = r"""\documentclass{article}
 See section~\ref{sec:a}. WORD.
 \end{document}
 """
+# Prints which engine typeset it: XeTeX and LuaTeX each define a primitive pdfTeX lacks.
+ENGINE_DOC = r"""\documentclass{article}
+\begin{document}
+\ifdefined\XeTeXversion ENGINEXETEX\else\ifdefined\directlua ENGINELUATEX\else ENGINEPDFTEX\fi\fi
+\end{document}
+"""
 
 
 class WarmWithLatexmk(unittest.TestCase):
@@ -826,6 +917,173 @@ class WarmWithLatexmk(unittest.TestCase):
         fls = self.D.dir / res.build / "main.fls"
         self.assertEqual(fls.read_bytes(), (self.D.out / "main.fls").read_bytes())
         self.assertGreaterEqual(fls.stat().st_mtime, started - 1)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex", "lualatex")
+    def test_the_engine_a_latexmkrc_chooses_makes_the_pdf(self):
+        """latexmk reads a latexmkrc before its switches, and the build keeps the way to a PDF that rc chose: $pdf_mode 5
+        is XeTeX and 4 LuaTeX. An rc that chose none, or asked for DVI only, gets pdflatex's PDF and no DVI run, as a
+        manuscript without an rc does."""
+        self.main.write_text(ENGINE_DOC, encoding="utf-8")
+        rc = self.main.parent / ".latexmkrc"
+        for text, engine in (
+            ("$pdf_mode = 5;\n", "XETEX"),
+            ("$pdf_mode = 4;\n", "LUATEX"),
+            ("$pdf_mode\n  = 5;\n", "XETEX"),
+            ("$dvi_mode = 1;\n", "PDFTEX"),
+            (None, "PDFTEX"),
+        ):
+            with self.subTest(rc=text):
+                if text is None:
+                    rc.unlink()
+                else:
+                    rc.write_text(text, encoding="utf-8")
+                res = self.tracked()
+                self.assertIsInstance(res, BuildOk)
+                self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), [engine])
+                self.assertNotIn("rule 'latex'", (self.D.dir / "build.log").read_text())
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "lualatex")
+    def test_a_system_rc_alone_does_not_choose_the_engine(self):
+        """The machine's system rc ($LATEXMKRCSYS here) with $pdf_mode = 4: with no rc in the manuscript, or with one
+        that sets no mode (a message that merely spells '$pdf_mode = 5'), the build is pdflatex's, as before - a
+        machine-wide setting never switches a manuscript to another engine. A mode the manuscript's rc sets wins, and
+        the manuscript's rc sees the mode unset, as latexmk with no system rc shows it ($pdf_mode ||= 5 is XeLaTeX)."""
+        self.main.write_text(ENGINE_DOC, encoding="utf-8")
+        sysrc = Path(self.tmp.name) / "LatexMk"
+        sysrc.write_text("$pdf_mode = 4;\n", encoding="utf-8")
+        rc = self.main.parent / ".latexmkrc"
+        for text, engine in (
+            (None, "PDFTEX"),
+            ("warn 'Set $pdf_mode = 5 to enable XeLaTeX' if 0;\n", "PDFTEX"),
+            ("$pdf_mode = 5;\n", "XETEX"),
+            ("$pdf_mode ||= 5;\n", "XETEX"),
+        ):
+            with self.subTest(rc=text):
+                if text is not None:
+                    rc.write_text(text, encoding="utf-8")
+                with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(sysrc)}):
+                    res = self.tracked()
+                self.assertIsInstance(res, BuildOk)
+                self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), [engine])
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex")
+    def test_the_rc_files_are_read_as_latexmk_reads_them(self):
+        """Through Limn's system rc, latexmk still reads the rc files its own way: a system rc that sets $auto_rc_use = 0
+        keeps the manuscript's rc from running at all, and a manuscript rc that puts a switch in front of the command
+        line (unshift @ARGV) builds as it does under a plain latexmk."""
+        self.main.write_text(ENGINE_DOC, encoding="utf-8")
+        rc = self.main.parent / ".latexmkrc"
+        sysrc = Path(self.tmp.name) / "LatexMk"
+        sysrc.write_text("$auto_rc_use = 0;\n", encoding="utf-8")
+        rc.write_text("$pdf_mode = 5;\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(sysrc)}):
+            res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), ["PDFTEX"])
+        rc.write_text('$pdf_mode = 5;\nunshift @ARGV, "-silent";\n', encoding="utf-8")
+        res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), ["XETEX"])
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex", "lualatex")
+    def test_the_machines_rc_sees_what_the_server_gave_latexmk(self):
+        """The machine's system rc runs with the $LATEXMKRCSYS and the system rc list the server gave latexmk, and its
+        tools see no variable of Limn's: an rc that reads a companion file beside itself builds. A $LATEXMKRCSYS that
+        names no file gets latexmk's warning and no system rc. A system rc that is the manuscript's own rc
+        ($LATEXMKRCSYS=./.latexmkrc) still chooses the engine, read once, and a user rc read after it does not."""
+        self.main.write_text(ENGINE_DOC, encoding="utf-8")
+        machine = Path(self.tmp.name) / "machine"
+        machine.mkdir()
+        (machine / "companion.pl").write_text("$pdf_mode = 4;\n1;\n", encoding="utf-8")
+        sysrc = machine / "LatexMk"
+        sysrc.write_text(
+            "use File::Basename;\n"
+            "die 'no machine rc' unless $ENV{LATEXMKRCSYS} eq '%s' && $rc_system_files[0] eq '%s';\n"
+            "die 'a Limn variable' if exists $ENV{LIMN_LATEXMKRCSYS};\n"
+            "my $companion = dirname($ENV{LATEXMKRCSYS}) . '/companion.pl';\n"
+            "do $companion or die 'no companion';\n" % (sysrc, sysrc),
+            encoding="utf-8",
+        )
+        rc = self.main.parent / ".latexmkrc"
+        rc.write_text("$pdf_mode ||= 5;\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(sysrc)}):
+            res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), ["XETEX"])
+        rc.write_text("$pdf_mode = 4;\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(machine / "missing")}):
+            res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), ["LUATEX"])
+        self.assertIn("but the file doesn't exist", (self.D.dir / "build.log").read_text())
+        rc.write_text(
+            "$pdf_mode ||= 5;\npush @limn_reads, 1;\ndie 'read twice' if @limn_reads > 1;\n", encoding="utf-8"
+        )
+        home = Path(self.tmp.name) / "home"
+        home.mkdir()
+        (home / ".latexmkrc").write_text("$pdf_mode = 4;\n", encoding="utf-8")
+        for env in ({}, {"HOME": str(home), "XDG_CONFIG_HOME": ""}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, {"LATEXMKRCSYS": "./.latexmkrc", **env}):
+                res = self.tracked()
+                self.assertIsInstance(res, BuildOk)
+                self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), ["XETEX"])
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex")
+    def test_a_warm_xelatex_build_keeps_its_xdv_and_latexmk_vouches_for_it(self):
+        """An rc that asks for XeLaTeX and an XDV file: the build still ends in a PDF, the .xdv stays in the copy with
+        the other byproducts, and a rebuild that only changes the dpi compiles nothing - latexmk's up-to-date line
+        names main.xdv and main.pdf, and that vouches for the PDF it kept."""
+        self.main.write_text(ENGINE_DOC, encoding="utf-8")
+        (self.main.parent / ".latexmkrc").write_text("$pdf_mode = 5;\n$xdv_mode = 1;\n", encoding="utf-8")
+        first = self.tracked()
+        self.assertIsInstance(first, BuildOk)
+        self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(first)), ["XETEX"])
+        self.assertTrue((self.D.out / "main.xdv").is_file())
+        res = self.tracked(dpi=60)
+        self.assertIsInstance(res, BuildOk)
+        idle = (self.D.dir / "build.log").read_text()
+        self.assertNotIn("Run number", idle)
+        self.assertEqual(warm.up_to_date_target(idle), "main.xdv main.pdf")
+        self.assertNotEqual(res.build, first.build)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
+    def test_a_jobname_that_reads_as_two_targets_does_not_vouch_for_the_old_pdf(self):
+        """latexmk prints 'All targets (main.xdv main.pdf)' for XeLaTeX's two targets and for the one PDF of a -jobname
+        'main.xdv main'. After an edit, a rebuild under that jobname leaves main.pdf as it was; the build must not
+        publish that old PDF as the edit's (the rc reads the jobname from the environment, so its bytes stay the same
+        and the copy stays warm)."""
+        rc = self.main.parent / ".latexmkrc"
+        rc.write_text("$jobname = $ENV{LIMN_TEST_JOBNAME} if $ENV{LIMN_TEST_JOBNAME};\n", encoding="utf-8")
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.edit("WORD", "NEWWORD")
+        with mock.patch.dict(os.environ, {"LIMN_TEST_JOBNAME": "main.xdv main"}):
+            res = self.tracked()
+        self.assertEqual(warm.up_to_date_target((self.D.dir / "build.log").read_text()), "main.xdv main.pdf")
+        self.assertNotIsInstance(res, BuildOk)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex")
+    def test_a_xelatex_jobname_that_reads_as_targets_does_not_vouch_for_the_old_pdf(self):
+        """The same with XeLaTeX: a -jobname 'main.xdv main' prints 'main.xdv main.xdv main.xdv main.pdf', no route's
+        list, so the old PDF of an XeLaTeX build is not published as the edit's."""
+        rc = self.main.parent / ".latexmkrc"
+        rc.write_text(
+            "$pdf_mode = 5;\n$jobname = $ENV{LIMN_TEST_JOBNAME} if $ENV{LIMN_TEST_JOBNAME};\n", encoding="utf-8"
+        )
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.edit("WORD", "NEWWORD")
+        with mock.patch.dict(os.environ, {"LIMN_TEST_JOBNAME": "main.xdv main"}):
+            res = self.tracked()
+        self.assertNotIsInstance(res, BuildOk)
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
+    def test_a_file_of_a_step_name_the_manuscript_ships_stays_in_the_copy(self):
+        """A manuscript that ships a main.dvi of its own keeps nothing between builds (warm.kept_paths), and its file
+        is the manuscript's: the cold first build must not remove it from the copy before latexmk runs."""
+        (self.main.parent / "main.dvi").write_bytes(b"shipped\n")
+        self.edit("WORD.", "WORD. \\IfFileExists{main.dvi}{SHIPPEDFOUND}{SHIPPEDMISSING}")
+        res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        self.assertIn("SHIPPEDFOUND", self.text_of(res))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_a_renamed_label_resolves_in_the_warm_build(self):
@@ -976,11 +1234,11 @@ class WarmWithLatexmk(unittest.TestCase):
         compiled, after = (self.D.dir / "build.log").read_text(), build_engine._signature(pdf)
         self.assertIn("Run number 1 of rule 'pdflatex'", compiled)
         self.assertEqual(warm.up_to_date_target(compiled), "main.pdf")
-        self.assertFalse(warm.vouched(compiled, "main", True, 0, False, before, after))
+        self.assertFalse(warm.vouched(compiled, "main", True, 0, False, before, after, NO_FILES))
         self.assertIsInstance(self.tracked(dpi=60), BuildOk)
         idle = (self.D.dir / "build.log").read_text()
         self.assertNotIn("Run number", idle)
-        self.assertTrue(warm.vouched(idle, "main", True, 0, False, after, build_engine._signature(pdf)))
+        self.assertTrue(warm.vouched(idle, "main", True, 0, False, after, build_engine._signature(pdf), NO_FILES))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
     def test_a_package_outside_the_tree_on_texinputs_rebuilds_when_it_changes(self):
