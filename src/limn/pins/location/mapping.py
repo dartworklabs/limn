@@ -10,7 +10,7 @@ themselves are described in docs/handbook/domain.md.
 
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
 
@@ -210,13 +210,16 @@ OPAQUE_ENVS = frozenset({"comment", "filecontents", "filecontents*"})
 # A file writer opens only from a directive at the head of its line, where group braces and commands may precede it.
 # A comment opener also executes anywhere else on its line outside the arguments and options opened there
 # (\vspace{1em}\begin{comment}). Inside one it is printed or defined but not run: \texttt{\detokenize{\begin{comment}}},
-# \newcommand{\x}[1][\begin{comment}]{#1}. A brace or bracket opens an argument or option only right after a command or
-# an argument that just closed; elsewhere it is a group or text, as in {\em ...} or $[0,1)$.
+# \newcommand{\x}[1][\begin{comment}]{#1}, \def\x#1{\begin{comment}}. A brace or bracket opens an argument or option only
+# right after a command or an argument that just closed, or as the body after a \def's parameter text; elsewhere it is a
+# group or text, as in {\em ...} or $[0,1)$.
 OPAQUE_DIRECTIVE_RE = re.compile(
     r"(?:[\s{}]|\\(?:begingroup|endgroup|bgroup|egroup|relax)(?![A-Za-z@]))*\\begin\{(?:filecontents\*?|comment)\}"
 )
-# The braces and brackets a line with a comment opener opens and closes before it (_track_arguments).
+# The braces and brackets a line with a comment opener opens and closes before it (_LineArguments).
 GROUP_MARK_RE = re.compile(r"[][{}]")
+# Primitives whose parameter text ends at the first brace, which opens the body they store and do not run.
+DEFINERS = frozenset({r"\def", r"\gdef", r"\edef", r"\xdef"})
 
 
 def _after_literal(line: str, token: re.Match[str]) -> int:
@@ -282,23 +285,45 @@ class _ControlOperands:
         return pos
 
 
-def _track_arguments(
-    line: str, start: int, end: int, command_end: int, braces: list[bool], brackets: list[bool]
-) -> None:
-    """Push and pop the braces and brackets of line[start:end], which holds no backslash, so each is a real one (\\{ and
-    \\[ are control tokens). One opens an argument or option right after the command ending at command_end, spaces
-    between, or right after a closing brace or bracket; elsewhere it opens a group or is text. A closer with none of its
-    kind open on the line ends a group from a line above or is text, as in (0,1]: it closes nothing here."""
-    for mark in GROUP_MARK_RE.finditer(line, start, end):
-        char = mark[0]
-        if char in "{[":
-            head = mark.start()
-            while head > 0 and line[head - 1] in " \t":
-                head -= 1
-            argument = head == command_end or (head > 0 and line[head - 1] in "}]")
-            (braces if char == "{" else brackets).append(argument)
-        elif stack := braces if char == "}" else brackets:
-            stack.pop()
+@dataclass
+class _LineArguments:
+    """The braces and brackets open on a line with a comment opener, each marked by whether it opened an argument or
+    option, read up to the opener."""
+
+    braces: list[bool] = field(default_factory=list)
+    brackets: list[bool] = field(default_factory=list)
+    command_end: int = -1
+    body: bool = False  # a \def-family command waits for the brace of its body
+
+    def read(self, line: str, start: int, end: int) -> None:
+        """Push and pop the braces and brackets of line[start:end], which holds no backslash, so each is a real one (\\{
+        and \\[ are control tokens). One opens an argument or option right after the last command, spaces between, or
+        right after a closing brace or bracket; the first brace after a \\def's parameter text opens its body. Elsewhere it
+        opens a group or is text. A closer with none of its kind open on the line ends a group from a line above or is
+        text, as in (0,1]: it closes nothing here."""
+        for mark in GROUP_MARK_RE.finditer(line, start, end):
+            char = mark[0]
+            if char in "{[":
+                head = mark.start()
+                while head > 0 and line[head - 1] in " \t":
+                    head -= 1
+                argument = head == self.command_end or (head > 0 and line[head - 1] in "}]")
+                if char == "{":
+                    self.braces.append(argument or self.body)
+                    self.body = False
+                else:
+                    self.brackets.append(argument)
+            elif stack := self.braces if char == "}" else self.brackets:
+                stack.pop()
+
+    def command(self, token: re.Match[str]) -> None:
+        """Note the control token that follows what was read."""
+        self.command_end = token.end()
+        self.body = self.body or token[0] in DEFINERS
+
+    def inside(self) -> bool:
+        """Whether an argument or option is open."""
+        return any(self.braces) or any(self.brackets)
 
 
 @dataclass
@@ -351,9 +376,7 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
         directive = OPAQUE_DIRECTIVE_RE.match(line) if commented or r"\begin{filecontents" in line else None
         resumed = False
         pos = 0
-        braces: list[bool] = []  # each brace and bracket open on the line: whether it opened an argument or option
-        brackets: list[bool] = []
-        command_end = -1
+        arguments = _LineArguments()
         while pos < len(line):
             if operands is not None:
                 pos = operands.read(line, pos, known)
@@ -364,8 +387,8 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
             if not token or token[0] == "%":
                 break
             if commented and not hidden_depth:
-                _track_arguments(line, pos, token.start(), command_end, braces, brackets)
-                command_end = token.end()
+                arguments.read(line, pos, token.start())
+                arguments.command(token)
             name = token[0]
             pos = token.end()
             if not hidden_depth:
@@ -402,7 +425,7 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
                         env_depth = max(0, env_depth - 1)
                 elif env_name in OPAQUE_ENVS:
                     at_head = directive is not None and directive.end() == env.end()
-                    if not at_head and (env_name != "comment" or any(braces) or any(brackets)):
+                    if not at_head and (env_name != "comment" or arguments.inside()):
                         continue
                     literal_env = env_name
                     excluded.append(_TextExclusion((row, token.start())))

@@ -246,6 +246,8 @@ class TraceRange(unittest.TestCase):
             r"\texttt{a {b} \begin{comment}}",
             r"\foo[a [b] c \begin{comment}]",
             r"\foo {\begin{comment}}",
+            r"\def\x#1{\begin{comment}}",
+            r"\long\gdef\x(#1,#2){\begin{comment}}",
         ):
             with self.subTest(argument=argument):
                 lines = (argument, "Visible wombat", r"\begin{comment}", "Hidden", r"\end{comment}")
