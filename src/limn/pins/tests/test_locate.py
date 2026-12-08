@@ -422,13 +422,14 @@ class PickOutcomes(Base):
 
     def test_biblatex_entries_are_pinned_to_their_print_command(self):
         """biblatex leaves no .bbl in SyncTeX: its entries are numbered with the print command, or with the line TeX read
-        while the command looked for its option. Those lines are answered as lines, with or without the build's source
-        record, so a reviewer can still leave a note on an entry; the pin's quote names the entry."""
+        while the command looked for its option. Either way the entry is answered as the print command's line, with or
+        without the build's source record, so a reviewer can still leave a note on an entry; the pin's quote names the
+        entry. A different command on the next line (\\printindex) prints, and is its own line."""
         name = str(ps.APP.docs[0].build / "main.tex")
-        for command, after in (
-            (r"\printbibliography", r"\end{document}"),
-            (r"\printbibliography[heading=none]", r"\printindex"),
-            (r"\bibbysection", r"\end{refsection}"),
+        for command, after, at_after in (
+            (r"\printbibliography", r"\end{document}", 2),
+            (r"\printbibliography[heading=none]", r"\printindex", 3),
+            (r"\bibbysection", r"\end{refsection}", 2),
         ):
             with self.subTest(command=command, after=after):
                 self.main.write_text("Copper marmot spectra.\n" + command + "\n" + after + "\n")
@@ -436,42 +437,59 @@ class PickOutcomes(Base):
                 for kept in (True, False):
                     if not kept:
                         (ps.APP.docs[0].dir / "pages" / built_source.SOURCE_NAME).unlink()
-                    for line in (2, 3):
+                    for line, want in ((2, 2), (3, at_after)):
                         got = self.pick((name, line, line), "Sherman tracer gas techniques for measuring ventilation")
                         assert isinstance(got, pick_resolve.Picked), (kept, line, got)
-                        self.assertEqual((got.traced.raw_lo, got.traced.raw_hi), (line, line), (kept, line))
+                        self.assertEqual((got.traced.raw_lo, got.traced.raw_hi), (want, want), (kept, line))
 
     def test_prose_repeating_an_entry_does_not_take_its_pin(self):
         """A sentence that repeats an entry's words does not take the pin from the print command or the textless lines
-        after it: those lines hold none of the words, so the answer stays on them with a score that says so."""
+        after it, nor lend it a score from its paragraph or the line next to it: the pin is the command's line, which
+        holds none of the words, and the answer says so."""
         name = str(ps.APP.docs[0].build / "main.tex")
-        for command in (
-            r"\printbibliography",
-            r"  \printbibliography [heading=none, title={Works [cited]}] % References",
-            r"\printshorthands",
-            r"\bibbysection",
-        ):
-            self.main.write_text("Copper marmot spectra.\n\n" + command + "\n\n% Close later.\n\\end{document}\n")
-            for lo, hi in ((3, 3), (6, 6), (3, 6)):
-                with self.subTest(command=command, lo=lo, hi=hi):
-                    got = self.pick((name, lo, hi), "marmot spectra")
-                    assert isinstance(got, pick_resolve.Picked), got
-                    self.assertEqual(got.traced.via, "synctex")
-                    self.assertGreaterEqual(got.traced.raw_lo, 3)
-                    self.assertEqual(got.traced.score, 0.0)
+        for gap in ("\n", ""):
+            for command in (
+                r"\printbibliography",
+                r"  \printbibliography [heading=none, title={Works [cited]}] % References",
+                "\\printbibliography\n  [heading=none]",
+                r"\printshorthands",
+                r"\bibbysection",
+            ):
+                self.main.write_text(
+                    "Copper marmot spectra.\n" + gap + command + "\n\n% Close later.\n\\end{document}\n"
+                )
+                top = 2 + len(gap)
+                bottom = top + command.count("\n")
+                end = bottom + 3
+                for lo, hi in ((top, top), (bottom, bottom), (end, end), (top, end)):
+                    with self.subTest(gap=gap, command=command, lo=lo, hi=hi):
+                        got = self.pick((name, lo, hi), "marmot spectra")
+                        assert isinstance(got, pick_resolve.Picked), got
+                        traced = got.traced
+                        self.assertEqual((traced.via, traced.raw_lo, traced.lo, traced.hi), ("synctex", top, top, top))
+                        self.assertEqual((traced.score, traced.weak), (0.0, True))
 
     def test_an_entry_whose_print_command_was_since_removed_has_no_source(self):
         """The print command is recognized in the lines the viewed PDF was built from: once the checkout drops it, the
-        entry has no line to go to, and the prose that repeats its words is not one."""
+        entry has no line to go to - not the prose that repeats its words, nor the line TeX read after the command -
+        and a kept command is followed to where it moved."""
         name = str(ps.APP.docs[0].build / "main.tex")
-        self.main.write_text("Copper marmot spectra.\n\\printbibliography\n\\end{document}\n")
+        self.main.write_text("Copper marmot spectra.\n\n\\printbibliography\n\n\\end{document}\n")
         self.keep_built()
-        self.main.write_text("Inserted paragraph.\nCopper marmot spectra.\n\\end{document}\n")
-        self.assertEqual(self.pick((name, 2, 2), "marmot spectra"), pick_resolve.NoSourceHere())
+        self.main.write_text("Inserted paragraph.\n\nCopper marmot spectra.\n\n\\end{document}\n")
+        for line in (3, 4, 5):
+            with self.subTest(line=line):
+                self.assertEqual(self.pick((name, line, line), "marmot spectra"), pick_resolve.NoSourceHere())
+        self.main.write_text("Inserted paragraph.\n\nCopper marmot spectra.\n\n\\printbibliography\n\\end{document}\n")
+        for line in (3, 4, 5):
+            with self.subTest(kept=line):
+                got = self.pick((name, line, line), "marmot spectra")
+                assert isinstance(got, pick_resolve.Picked), got
+                self.assertEqual((got.traced.via, got.traced.raw_lo, got.traced.raw_hi), ("synctex", 5, 5))
 
     def test_prose_and_other_commands_are_picked_around_a_bibliography(self):
-        """An appendix, headings, and a different print command end the bibliography's textless lines: there the
-        text path competes as anywhere else."""
+        """An appendix, headings, an environment's end and a different print command end the bibliography's textless
+        lines: there the text path competes as anywhere else."""
         name = str(ps.APP.docs[0].build / "main.tex")
         self.main.write_text(
             "Copper marmot spectra.\n"
@@ -481,13 +499,23 @@ class PickOutcomes(Base):
             "Copper marmot spectra again.\n"
             "\\end{document}\n"
         )
-        for lo, hi in ((1, 1), (4, 4), (5, 5), (6, 6), (2, 4)):
+        for lo, hi, via, raw in (
+            (1, 1, "synctex", 1),
+            (4, 4, "synctex", 4),
+            (5, 5, "synctex", 5),
+            (2, 4, "synctex", 4),
+        ):
             with self.subTest(lo=lo, hi=hi):
-                self.assertIsInstance(self.pick((name, lo, hi), "marmot spectra"), pick_resolve.Picked)
+                got = self.pick((name, lo, hi), "marmot spectra")
+                assert isinstance(got, pick_resolve.Picked), got
+                self.assertEqual((got.traced.via, got.traced.raw_lo), (via, raw))
         for command in (
             r"% \printbibliography",
             r"\printbibliographyname",
             "\\printbibliography\n\\printindex",
+            "\\printbibliography[heading=none]\n\\end{lastheading}",
+            "\\printbibliography[heading=none]\n[heading=none]",
+            "\\printbibliography\n\n[heading=none]",
         ):
             with self.subTest(command=command):
                 self.main.write_text("Copper marmot spectra.\n\n" + command + "\n")
@@ -501,7 +529,9 @@ class PickOutcomes(Base):
         ):
             with self.subTest(command=command):
                 self.main.write_text("Copper marmot spectra.\n" + command + "\n")
-                self.assertIsInstance(self.pick((name, 2, 2), "marmot spectra"), pick_resolve.Picked)
+                got = self.pick((name, 2, 2), "marmot spectra")
+                assert isinstance(got, pick_resolve.Picked), got
+                self.assertEqual((got.traced.via, got.traced.raw_lo, got.traced.weak), ("synctex", 2, False))
 
     def test_a_traced_selection_carries_its_range_and_build_facts(self):
         """SyncTeX's line in the build copy is traced back to the checkout; the facts the answer needs are values."""

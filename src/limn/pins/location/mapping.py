@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from typing import Any, Literal, TypeAlias, get_args
+from typing import Any, Literal, TypeAlias, cast, get_args
 
 from limn.platform.text import flat as flat, truncate_quote as truncate_quote
 from limn.platform.values import is_int
@@ -1922,36 +1922,49 @@ def draws_picture(lines: Sequence[str], synctex: tuple[int, int]) -> bool:
     )
 
 
-_BIBLIOGRAPHY_PRINT = re.compile(
-    r"\\(?:printbibliography|printshorthands|bibbysection|bibbysegment|bibbycategory)(?:[ \t]*" + BRACKETS + r")?"
-)
-# Only cross known nonprinting syntax. A bare command such as \printindex, \ref or a manuscript macro can print.
+_BIBLIOGRAPHY_NAME = r"\\(?:printbibliography|printshorthands|bibbysection|bibbysegment|bibbycategory)"
+_BIBLIOGRAPHY_PRINT = re.compile(_BIBLIOGRAPHY_NAME + r"(?:[ \t]*" + BRACKETS + r")?")
+_BIBLIOGRAPHY_BARE = re.compile(_BIBLIOGRAPHY_NAME)
+# The command's option alone on the next line: TeX skips the line end while it looks for the option.
+_BIBLIOGRAPHY_OPTION = re.compile(BRACKETS)
+# Only cross known nonprinting syntax. A bare command such as \printindex, \ref or a manuscript macro can print, and so
+# can an environment's end code, except for the document and the bibliography's own sections.
 _BIBLIOGRAPHY_GAP = re.compile(
-    r"(?:[ \t{}]|\\(?:end|label)[ \t]*\{[^{}\\]*\}|\\(?:appendix|clearpage|endgroup|newpage|par|relax)(?![A-Za-z@]))*"
+    r"(?:[ \t{}]|\\end[ \t]*\{(?:document|refsection|refsegment)\}|\\label[ \t]*\{[^{}\\]*\}"
+    r"|\\(?:appendix|clearpage|endgroup|newpage|par|relax)(?![A-Za-z@]))*"
 )
 
 
-def prints_bibliography(lines: Sequence[str], synctex: tuple[int, int]) -> bool:
-    """Whether the inclusive, 1-based SyncTeX range belongs to a standalone biblatex print command.
+def bibliography_command(lines: Sequence[str], synctex: tuple[int, int]) -> tuple[int, int] | None:
+    """The lines of the standalone biblatex print command(s) the inclusive, 1-based SyncTeX range belongs to, or None.
 
     biblatex typesets its entries from the .bbl, which SyncTeX never names: the entries are numbered by the command
     that printed them, or by a later line TeX read while looking for an option or breaking a paragraph. Walk back
-    across blank lines, comments and nonprinting syntax, stopping at any other content. A range that includes other
-    content can belong to that content. Each source line is read at most once.
+    across blank lines, comments and nonprinting syntax, stopping at any other content; an option alone on a line
+    belongs to a bare command on the line right above it. A range that includes other content can belong to that
+    content. Each source line is read at most once.
     """
     lo, hi = synctex
     if not 1 <= lo <= hi <= len(lines):
-        return False
-    printing = False
+        return None
+    found: list[int] = []
+    option_below = False
     for number in range(hi, 0, -1):
         code = strip_comment(lines[number - 1]).strip()
-        if _BIBLIOGRAPHY_PRINT.fullmatch(code):
-            printing = True
+        if option_below:
+            if not _BIBLIOGRAPHY_BARE.fullmatch(code):
+                return None
+            found.append(number)
+            option_below = False
+        elif _BIBLIOGRAPHY_PRINT.fullmatch(code):
+            found.append(number)
+        elif _BIBLIOGRAPHY_OPTION.fullmatch(code):
+            option_below = True
         elif not _BIBLIOGRAPHY_GAP.fullmatch(code):
-            return False
-        if number <= lo and printing:
-            return True
-    return False
+            return None
+        if number <= lo and found and not option_below:
+            return min(found), max(found)
+    return None
 
 
 def trace_range(
@@ -1978,8 +1991,9 @@ def trace_range(
     the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
 
     by_words=False leaves SyncTeX alone in the contest, for a range the caller knows the drag's words cannot be in
-    (a generated bibliography, prints_bibliography): a sentence elsewhere that repeats them would take the pin with a
-    full score. Each rung still measures the drag's words, so the answer stays as unsure as it is."""
+    (a generated bibliography's print command, bibliography_command): a sentence elsewhere that repeats them would
+    take the pin with a full score. The default is then that range itself, measured on its own lines: the paragraph
+    rung or a neighbouring line could hold a sentence that repeats the words and lend the answer its score."""
     cands: list[tuple[Via, int, int, float]] = []
     trimmed = None
     if synctex:
@@ -2022,6 +2036,16 @@ def trace_range(
     for level in lad["levels"]:
         level["score"] = round(score_range(tw, texts, level["lo"], level["hi"]), 2) if measured else None
     score = score_range(tw, texts, lo, hi) if measured else None
+    if not by_words:
+        levels = cast("list[Level]", lad["levels"])
+        own = find_level(levels, "raw")
+        assert own is not None
+        lo, hi = max(1, min(raw_lo, len(lines))), max(1, min(raw_hi, len(lines)))
+        lad["default_level"], lad["kind"] = own["level"], "paragraph"
+        alone = [""] * len(texts)
+        alone[lo - 1 : hi] = texts[lo - 1 : hi]
+        score = score_range(tw, alone, lo, hi) if measured else None
+        own["score"] = round(score, 2) if score is not None else None
     weak = score is not None and score < WEAK_SCORE
     # If both expand into the same block, the two paths haven't actually diverged - no disagreement.
     split = (
