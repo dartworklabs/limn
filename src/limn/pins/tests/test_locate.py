@@ -557,6 +557,46 @@ class PickOutcomes(Base):
         assert isinstance(got, pick_resolve.Picked), got
         self.assertEqual((got.traced.via, got.traced.raw_lo), ("synctex", 7))
 
+    def test_an_option_that_moved_to_another_print_command_takes_no_pin(self):
+        """Each print command is matched whole, with the option TeX reads from its next line: one whose option now
+        belongs to another command, whose next-line option below the drag's lines changed, or an unfiltered one inserted
+        where the build's had its option on the next line, prints other entries."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        self.main.write_text(
+            "Copper marmot spectra.\n\n\\printshorthands\n[keyword=a]\n\\label{middle}\n\\printbibliography\n\n"
+            "\\end{document}\n"
+        )
+        self.keep_built()
+        self.main.write_text(
+            "Copper marmot spectra.\n\n\\label{middle}\n\\printbibliography\n[keyword=a]\n\\end{document}\n"
+        )
+        self.assertEqual(self.pick((name, 3, 6), "marmot spectra"), pick_resolve.NoSourceHere())
+        self.main.write_text(
+            "Copper marmot spectra.\n\n\\printbibliography[keyword=a]\n\\label{middle}\n\\printbibliography\n"
+            "% option\n[keyword=b]\n\\end{document}\n"
+        )
+        self.keep_built()
+        for option, picked in (("[keyword=b]", True), ("[keyword=c]", False)):
+            with self.subTest(option=option):
+                self.main.write_text(
+                    "Copper marmot spectra.\n\n\\label{middle}\n\\printbibliography\n% option, edited\n"
+                    + option
+                    + "\n\\end{document}\n"
+                )
+                got = self.pick((name, 3, 5), "marmot spectra")
+                if picked:
+                    assert isinstance(got, pick_resolve.Picked), got
+                    self.assertEqual((got.traced.via, got.traced.raw_lo), ("synctex", 4))
+                else:
+                    self.assertEqual(got, pick_resolve.NoSourceHere())
+        filtered = "Copper marmot spectra.\n\n\\printbibliography\n[keyword=a]\n"
+        self.main.write_text(filtered + "\\printbibliography[keyword=b]\n\\end{document}\n")
+        self.keep_built()
+        for inserted in ("\\printbibliography\n", "\\printbibliography % unfiltered\n"):
+            with self.subTest(inserted=inserted):
+                self.main.write_text(filtered + inserted + "\\printbibliography[keyword=b]\n\\end{document}\n")
+                self.assertEqual(self.pick((name, 3, 5), "marmot spectra"), pick_resolve.NoSourceHere())
+
     def test_an_entry_whose_print_command_was_since_removed_has_no_source(self):
         """The print command is recognized in the lines the viewed PDF was built from: once the checkout drops it, the
         entry has no line to go to - not the prose that repeats its words, nor the line TeX read after the command -

@@ -16,7 +16,7 @@ from limn.pins.location.mapping import (
     MarkPiece,
     Traced,
     bibliography_command,
-    bibliography_printing_code,
+    bibliography_commands,
     built_ranges,
     carry_range,
     norm,
@@ -229,11 +229,12 @@ PickRefusal: TypeAlias = (
 
 
 def _outlived(built: Sequence[str], lines: Sequence[str], command: tuple[int, int], kept: tuple[int, int]) -> bool:
-    """Whether every line of kept (lines today) that prints has the code of a printing line of the build's print command
-    (command, in built; bibliography_printing_code). Code, not the line diff: the diff can miss a line repeated all over
-    the file (carry_range), and an edited comment changes nothing printed."""
-    printed = set(bibliography_printing_code(built, command))
-    return all(code in printed for code in bibliography_printing_code(lines, kept))
+    """Whether every print command in kept (lines today) is one of the build's print commands (command, in built), each
+    taken whole with its option (bibliography_commands): an option that moved to another command prints other entries.
+    Code, not the line diff: the diff can miss a line repeated all over the file (carry_range), and an edited comment
+    changes nothing printed."""
+    printed = set(bibliography_commands(built, command))
+    return all(code in printed for code in bibliography_commands(lines, kept))
 
 
 def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.PickedElement | PickedRegion | PickRefusal:

@@ -1973,12 +1973,28 @@ def bibliography_command(lines: Sequence[str], synctex: tuple[int, int]) -> tupl
     return None
 
 
-def bibliography_printing_code(lines: Sequence[str], span: tuple[int, int]) -> list[str]:
-    """The code (without its comment) of each line of span, a print command's lines (bibliography_command), that prints:
-    the commands and their options, not the nonprinting syntax between them."""
+def bibliography_commands(lines: Sequence[str], span: tuple[int, int]) -> list[str]:
+    """What each print command whose line is in span (a print command's lines, bibliography_command) prints by: its
+    code without the comment, with the option TeX reads from a later line joined on - past comment lines, and past the
+    end of span, where bibliography_command leaves a last command's option."""
     lo, hi = span
-    codes = (strip_comment(lines[number - 1]).strip() for number in range(lo, hi + 1))
-    return [code for code in codes if not _BIBLIOGRAPHY_GAP.fullmatch(code)]
+    commands: list[str] = []
+    for number in range(lo, hi + 1):
+        code = strip_comment(lines[number - 1]).strip()
+        if not _BIBLIOGRAPHY_PRINT.fullmatch(code):
+            continue
+        ahead = number
+        while _BIBLIOGRAPHY_BARE.fullmatch(code) and ahead < len(lines):
+            line = lines[ahead]
+            option = strip_comment(line).strip()
+            ahead += 1
+            if not option and line.strip():
+                continue  # a comment line: TeX goes on looking for the option past it
+            if _BIBLIOGRAPHY_OPTION.fullmatch(option):
+                code += option
+            break
+        commands.append(code)
+    return commands
 
 
 def trace_range(
