@@ -2155,7 +2155,10 @@ def trace_range(
     )
     # The text path's answer is no surer than the other place in the file that holds the drag's words as well; nor is
     # SyncTeX's answer on lines whose code holds none of them as words, scored by the line beside it (a sentence after
-    # \\maketitle) - a comment there, or a longer word holding their letters, says nothing about the place.
+    # \\maketitle) - a comment there, or a longer word holding their letters, says nothing about the place - nor one
+    # whose code lacks a word printed in capitals: a word the source writes in two cases stays as printed and matches
+    # no line, so the rest of the words decide, and another heading may hold them as well.
+    held = [any(_holds_word(t, code) for code in codes[raw_lo - 1 : raw_hi]) for t, _ in tw] if via == "synctex" else []
     if (
         split is None
         and not weak
@@ -2163,7 +2166,8 @@ def trace_range(
         and (
             (via == "text" and alt is not None)
             or (
-                via == "synctex" and not any(_holds_word(t, code) for code in codes[raw_lo - 1 : raw_hi] for t, _ in tw)
+                via == "synctex"
+                and (not any(held) or any(t.isupper() and not h for (t, _), h in zip(tw, held, strict=True)))
             )
         )
     ):
