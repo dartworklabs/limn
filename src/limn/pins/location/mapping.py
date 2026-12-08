@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from typing import Any, Literal, TypeAlias, cast, get_args
+from typing import Any, Literal, TypeAlias, get_args
 
 from limn.platform.text import flat as flat, truncate_quote as truncate_quote
 from limn.platform.values import is_int
@@ -2033,19 +2033,17 @@ def trace_range(
     # choose any, and the answer gives the default's: SyncTeX names a table's cells by its \\end line, whose words are the rows
     # above it, so the raw line alone would say 0% of a table holding every word.
     measured = bool(tw) and not picture
+    if not by_words:
+        # The command's own lines are the default, and every rung is measured on them alone: no line of the manuscript
+        # holds a generated entry's words, and a sentence in the paragraph or next to it would lend them its score.
+        lo, hi = max(1, min(raw_lo, len(lines))), max(1, min(raw_hi, len(lines)))
+        texts = [text if lo <= number <= hi else "" for number, text in enumerate(texts, 1)]
+        own = find_level(rung_ladder(lines, raw_lo, raw_hi, envs)[0], "raw")
+        assert own is not None
+        lad["default_level"], lad["kind"] = own["level"], "paragraph"
     for level in lad["levels"]:
         level["score"] = round(score_range(tw, texts, level["lo"], level["hi"]), 2) if measured else None
     score = score_range(tw, texts, lo, hi) if measured else None
-    if not by_words:
-        levels = cast("list[Level]", lad["levels"])
-        own = find_level(levels, "raw")
-        assert own is not None
-        lo, hi = max(1, min(raw_lo, len(lines))), max(1, min(raw_hi, len(lines)))
-        lad["default_level"], lad["kind"] = own["level"], "paragraph"
-        alone = [""] * len(texts)
-        alone[lo - 1 : hi] = texts[lo - 1 : hi]
-        score = score_range(tw, alone, lo, hi) if measured else None
-        own["score"] = round(score, 2) if score is not None else None
     weak = score is not None and score < WEAK_SCORE
     # If both expand into the same block, the two paths haven't actually diverged - no disagreement.
     split = (
