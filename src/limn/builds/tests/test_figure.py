@@ -149,6 +149,12 @@ class Signatures(FigureTree):
             "%d:%d:%d:%s|%d:%d:%d" % (m.st_mtime_ns, m.st_size, m.st_ino, digest, p.st_mtime_ns, p.st_size, p.st_ino),
         )
 
+    def test_an_undecodable_settled_record_counts_as_absent(self):
+        """An unreadable signature leaves the figure pair unsettled."""
+        self.assertIsNone(figure.settled_record(self.doc))
+        (self.doc.dir / figure.SIG_FILE).write_bytes(b"\xff")
+        self.assertIsNone(figure.settled_record(self.doc))
+
     def test_no_signature_without_a_map(self):
         """A figure document whose map is missing has nothing to look at."""
         self.producer.write(self.pdf, MINI_PDF)

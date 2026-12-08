@@ -304,10 +304,11 @@ def read_figure_import(D: BuildDoc, looks: MapLooks | None = None) -> FigureImpo
 
 def settled_record(D: BuildDoc) -> str | None:
     """What the watch last settled for D as written (SIG_FILE in D's state folder): the signature, then REJECTED_MARK on
-    a second line when it is a rejection; None before any. The import compares it whole (still_pending)."""
+    a second line when it is a rejection. None when the record is absent or unreadable. The import compares it whole
+    (still_pending)."""
     try:
         return (D.dir / SIG_FILE).read_text(encoding="utf-8").strip() or None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 
@@ -358,10 +359,10 @@ def still_pending(D: BuildDoc, ready: FigureImport, looks: MapLooks) -> bool:
 def command_record(D: BuildDoc) -> tuple[str, str | None] | None:
     """The last finished run of figure document D's build command as recorded (COMMAND_HEAD_FILE): the short commit it
     ran for - checked out when it started; '-' outside git - and the command path it ran, as configured (None in a
-    record written before the path was kept). None before any run finished."""
+    record written before the path was kept). None when the record is absent or unreadable."""
     try:
         text = (D.dir / COMMAND_HEAD_FILE).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     head, newline, path = text.partition("\n")
     head = head.strip()

@@ -861,6 +861,26 @@ class ProcessRuntime(Base):
             fresh.RT.stop(timeout=5)
         self.assertEqual([t.is_alive() for t in fresh.RT.threads], [False] * len(fresh.RT.threads))
 
+    def test_prepare_uses_legacy_pages_when_build_state_cannot_be_decoded(self):
+        """Startup restores the legacy page folder and seeds history despite unreadable state markers."""
+        doc = ps.APP.docs[0]
+        pages = doc.dir / "pages"
+        pages.mkdir(parents=True, exist_ok=True)
+        (pages / doc.pdf_name).write_bytes(minimal_pdf())
+        (pages / "page-1.png").write_bytes(blank_png(10, 10))
+        for name in ("pages.cur", "builds.json", "built_at.txt", "built_src_mtime.txt", "head.txt"):
+            (doc.dir / name).write_bytes(b"\xff")
+        fresh = ApplicationFixture(ps.APP.C, ps.new_runtime(ps.APP.RT.viewer))
+        self.addCleanup(fresh.RT.stop)
+
+        self.assertIsNone(fresh.prepare(None, True))
+
+        restored = fresh.docs[0]
+        self.assertEqual(limn_build.cur_pages(restored), pages)
+        entry = limn_build.load_builds(restored)["by"]["pages"]
+        self.assertTrue(entry["seeded"])
+        self.assertIsNone(entry["finished_at"])
+
     def test_failed_watch_start_does_not_mask_error_during_cleanup(self):
         """A second watch that cannot start is not joined, while the first started watch still stops."""
         rt = self.runtime()

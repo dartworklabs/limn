@@ -208,12 +208,12 @@ def valid_build_name(v: object) -> TypeGuard[str]:
 def cur_pages(D: BuildDoc) -> Path:
     """The page-image directory to show right now. Pointed to by the pages.cur pointer.
 
-    If the pointer is absent, the legacy layout (<state>/pages/) is used as-is - migrated without a rebuild.
+    If the pointer is absent or unusable, use the legacy layout (<state>/pages/).
     Per-document (D.dir - the state folder root for a single document)."""
     base = D.dir
     try:
         name = (base / "pages.cur").read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         name = ""
     if name and PAGES_DIR_RE.fullmatch(name) and (base / name).is_dir():
         return base / name
@@ -775,17 +775,15 @@ def state_update(D: BuildDoc, **kw: Any) -> None:
 def state_snapshot(D: BuildDoc) -> dict[str, Any]:
     """The shape GET /api/build returns. If a build is running, elapsed_s is re-measured against the current time.
     The render's count of pages drawn (the state's "drawn", a PagesDrawn) is answered as `progress`, {done, total}
-    while a running build renders and null otherwise (completion.render_progress)."""
+    while a running build renders and null otherwise (completion.render_progress).
+    If the in-memory build time is absent, try the on-disk marker."""
     with D.bstate_lock:
         d = dict(D.bstate)
     t0 = d.pop("start_ts", None)
     d["progress"] = render_progress(d.get("state"), d.get("phase"), d.pop("drawn", None))
     d["elapsed_s"] = round(time.time() - t0, 1) if d.get("state") == "running" and t0 else d.get("elapsed_s") or 0.0
     if d.get("built_at") is None:
-        try:
-            d["built_at"] = (D.dir / "built_at.txt").read_text().strip()
-        except OSError:
-            d["built_at"] = None
+        d["built_at"] = read_built_at(D)
     return d
 
 
@@ -982,18 +980,18 @@ def seed_builds(D: BuildDoc, state_dir: Path) -> None:
 
 
 def read_built_at(D: BuildDoc) -> str | None:
-    """When D's page images were last committed (built_at.txt), or None if never."""
+    """When D's page images were last committed, or None if built_at.txt is absent or unreadable."""
     try:
         return (D.dir / "built_at.txt").read_text().strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 
 def read_head(D: BuildDoc) -> str | None:
-    """The short git hash of the manuscript D's page images came from (head.txt; '-' outside git), or None if never built."""
+    """The short git hash of the manuscript D's page images came from ('-' outside git), or None if head.txt is absent or unreadable."""
     try:
         return (D.dir / "head.txt").read_text().strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 

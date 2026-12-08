@@ -1502,6 +1502,23 @@ class WarmWithLatexmk(unittest.TestCase):
         with mock.patch.object(build_engine, "run_logged", side_effect=AssertionError("latexmk ran")):
             self.assertIsInstance(self.tracked(), BuildUnchanged)
 
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_an_unchanged_manuscript_republishes_missing_build_artifacts(self):
+        """A normal rebuild publishes both artifacts again if either is missing from the current pages."""
+        first = self.tracked()
+        self.assertIsInstance(first, BuildOk)
+        published = self.D.dir / first.build
+        for name in ("main.pdf", "main.synctex.gz"):
+            with self.subTest(name=name):
+                (published / name).unlink()
+                rebuilt = self.tracked()
+                self.assertIsInstance(rebuilt, BuildOk)
+                self.assertNotEqual(rebuilt.build, published.name)
+                published = self.D.dir / rebuilt.build
+                self.assertEqual(build.cur_pages(self.D), published)
+                self.assertTrue((published / "main.pdf").is_file())
+                self.assertTrue((published / "main.synctex.gz").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

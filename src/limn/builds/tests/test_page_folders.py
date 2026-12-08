@@ -68,6 +68,39 @@ class Fixture(unittest.TestCase):
         self.rr = Doc("rr", "Reply", "tex", src / "rr", src / "rr" / "rr.tex", paths=paths)
 
 
+class PageState(Fixture):
+    """Read legacy pages and build metadata even when a state file is unreadable."""
+
+    def test_unusable_pointer_selects_legacy_pages(self):
+        """An undecodable pointer or invalid target name resolves just like an absent pointer."""
+        publish(self.ms, B1, [(300, 150)])
+        legacy = self.ms.dir / "pages"
+        legacy.mkdir()
+        ptr = self.ms.dir / "pages.cur"
+        ptr.unlink()
+        self.assertEqual(artifacts.cur_pages(self.ms), legacy)
+        for bad in (b"pages-\xff\xfe", b"../pages"):
+            with self.subTest(pointer=bad):
+                ptr.write_bytes(bad)
+                self.assertEqual(artifacts.cur_pages(self.ms), legacy)
+
+    def test_undecodable_build_markers_are_absent(self):
+        """Invalid UTF-8 in the time or commit marker leaves that value unknown."""
+        self.ms.dir.mkdir(parents=True)
+        for name, read in (("built_at.txt", artifacts.read_built_at), ("head.txt", artifacts.read_head)):
+            with self.subTest(name=name):
+                self.assertIsNone(read(self.ms))
+                (self.ms.dir / name).write_bytes(b"\xff")
+                self.assertIsNone(read(self.ms))
+
+    def test_build_status_ignores_an_undecodable_time_marker(self):
+        """The status snapshot also has no build time when the marker cannot be decoded."""
+        self.ms.dir.mkdir(parents=True)
+        self.assertIsNone(artifacts.state_snapshot(self.ms)["built_at"])
+        (self.ms.dir / "built_at.txt").write_bytes(b"\xff")
+        self.assertIsNone(artifacts.state_snapshot(self.ms)["built_at"])
+
+
 class ReadingAFolder(Fixture):
     """read_folder_pages and count_folder_pages: what one look at a page folder gives."""
 

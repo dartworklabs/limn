@@ -376,6 +376,12 @@ class WhenItRuns(CommandTree):
         log = self.figs / "runs.txt"
         return log.read_text(encoding="utf-8") if log.exists() else ""
 
+    def test_an_undecodable_command_record_counts_as_absent(self):
+        """An unreadable marker gives no evidence that the command finished."""
+        self.assertIsNone(figure.command_record(self.doc))
+        (self.doc.dir / figure.COMMAND_HEAD_FILE).write_bytes(b"\xff")
+        self.assertIsNone(figure.command_record(self.doc))
+
     def test_without_no_build_startup_always_runs_the_command(self):
         """Pages that stand for the checkout do not stop it: the command runs (here an unchanged rebuild)."""
         self.first_build()
