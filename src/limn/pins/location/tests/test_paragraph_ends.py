@@ -1940,10 +1940,17 @@ class RealLuaLatex(unittest.TestCase):
 
     @needs_tex("lualatex", "synctex", "pdftotext")
     def test_an_items_mark_stays_below_the_text_above_it(self):
-        """Each item of LUA_DOC's list, and the whole list, draws a mark from its own first printed line (above that
-        line's foot, below the last printed line of the text above it) to its own last (within 4 pt of that line's
-        foot, above the first word printed after it). `synctex view` answers each later \\item line with the last
-        printed line of the item before it too, and drawn as it comes an item's mark would cover that line."""
+        """Each item of LUA_DOC's list, and the list's items together, draws a mark from its own first printed line
+        (above that line's foot, below the last printed line of the text above it) to its own last (within 4 pt of that
+        line's foot, above the first word printed after it). `synctex view` answers each later \\item line with the
+        last printed line of the item before it too, and drawn as it comes an item's mark would cover that line.
+
+        The items together are lines 14-16, the lines the list's own range 13-17 asks (its \\begin and \\end are not
+        asked, source.environment_delimiters), so both ranges are answered with the same boxes. They are asked as a
+        range of their own because 13-17 draws those boxes only while they make at most ENV_BOX_LIMIT pieces, the limit
+        of a whole environment's mark, and how many pieces this list makes depends on the TeX build: measured, TeX Live
+        2026's LuaTeX prints the three items as one piece and TeX Live 2022's as three, which leaves 13-17 unmarked
+        there on main as well, while 14-16 keeps the three pieces."""
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder / "d.tex").write_text(LUA_DOC, encoding="utf-8")
@@ -1968,7 +1975,7 @@ class RealLuaLatex(unittest.TestCase):
                 ((14, 14), "Etaword", "Zetaword", "Thetaword"),
                 ((15, 15), "Thetaword", "Etaword", "Iotaword"),
                 ((16, 16), "Iotaword", "Thetaword", "Kappaword"),
-                ((13, 17), "Etaword", "Zetaword", "Kappaword"),
+                ((14, 16), "Etaword", "Zetaword", "Kappaword"),
             ):
                 with self.subTest(lo=lo, hi=hi):
                     top, bottom = next((y0, y1) for _x0, y0, _x1, y1, w in words if w == first_word)
