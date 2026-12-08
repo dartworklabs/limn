@@ -59,7 +59,9 @@ class TurnedPage:
         assert self.body is not None
         px, top, _, h = self.body
         py = top + h
-        return PageFrame(self.paper.height, self.paper.width, 0, self.paper.height - py - px, px - py)
+        return PageFrame(
+            self.paper.height, self.paper.width, 0, self.paper.height - py - px - self.paper.dy, px - py + self.paper.dx
+        )
 
     def source_rect(self, x0: float, y0: float, x1: float, y1: float) -> Rect:
         """Undo the turn of the selected block before sampling its lines. A glyph may overhang its box."""

@@ -42,6 +42,7 @@ from limn.builds.artifacts import (
 )
 from limn.platform.files import atomic_write
 from limn.platform.git import run_git
+from limn.platform.pdf import page_report
 
 
 def latex_errors(text: str) -> list[dict[str, Any]]:
@@ -688,7 +689,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
         # manuscript's text sources this build read, and whatever else its SyncTeX names as an input.
         kept = built_source.collect(D.build, _sources_read(D, scan, made), _synctex_named(D, syn))
         notes[built_source.SOURCE_NAME] = built_source.encode(kept)
-    newdir = render_pages(D, pdf, extra, cfg.dpi, notes=notes)
+    newdir = render_pages(D, pdf, extra, cfg.dpi, notes=notes, remember_geometry=cfg.remember_geometry)
     if isinstance(newdir, PagesNotRendered):
         return failed(newdir.kind, newdir.detail)
     # the manuscript is measured against this build's recorder file from the moment the pointer names its pages
@@ -732,10 +733,13 @@ def _last_line(err: bytes) -> str:
     return lines[-1].strip()[:200] if lines else ""
 
 
-def page_count(pdf: Path, timeout: float) -> int | str:
+def page_count(pdf: Path, timeout: float, on_report: Callable[[bytes], None] | None = None) -> int | str:
     """The number of pages pdfinfo reads in pdf, or why there is none (a detail for PagesNotRendered render)."""
     try:
-        r = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, timeout=timeout, check=False)
+        if on_report is None:
+            r = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, timeout=timeout, check=False)
+        else:
+            r = page_report(pdf, timeout)
     except FileNotFoundError:
         return "pdfinfo not found"
     except subprocess.TimeoutExpired:
@@ -745,6 +749,8 @@ def page_count(pdf: Path, timeout: float) -> int | str:
     m = re.search(rb"^Pages:\s+(\d+)\s*$", r.stdout, re.MULTILINE)
     if m is None:
         return "pdfinfo gave no page count"
+    if on_report is not None:
+        on_report(r.stdout)
     return int(m.group(1)) or "the PDF has no pages"
 
 
@@ -778,7 +784,12 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float) -> st
 
 
 def draw_pages(
-    pdf: Path, folder: Path, dpi: int, workers: int, on_drawn: Callable[[PagesDrawn], None] | None = None
+    pdf: Path,
+    folder: Path,
+    dpi: int,
+    workers: int,
+    on_drawn: Callable[[PagesDrawn], None] | None = None,
+    on_report: Callable[[bytes], None] | None = None,
 ) -> str | None:
     """Draw every page of pdf into folder as page-<n>.png, n zero-padded to the page count's digits as
     `pdftoppm -png` names them, with at most `workers` pdftoppm processes at once, page 1 first. None when every page
@@ -788,7 +799,7 @@ def draw_pages(
     page written, in the order pages finish. The calls are serialized, so the counts it hears only grow; a PDF without
     a page count gets none, and a failed page stops them short of n."""
     deadline = time.monotonic() + RENDER_TIMEOUT_S
-    n = page_count(pdf, max(0.001, deadline - time.monotonic()))
+    n = page_count(pdf, max(0.001, deadline - time.monotonic()), on_report)
     if isinstance(n, str):
         return n
     width = len(str(n))
@@ -868,6 +879,7 @@ def render_pages(
     workers: int | None = None,
     notes: Mapping[str, str] | None = None,
     on_snapshot: Callable[[_PdfSnapshot], None] | None = None,
+    remember_geometry: Callable[[Path, bytes], None] | None = None,
 ) -> Path | PagesNotRendered:
     """Stage one immutable PDF input, render its pages and publish it with companions and notes.
 
@@ -898,12 +910,14 @@ def render_pages(
             return PagesNotRendered("pdf_copy", str(e))
         if on_snapshot is not None:
             on_snapshot(snapshot)
+        reports: list[bytes] = []
         why = draw_pages(
             staged_pdf,
             part,
             dpi,
             render_workers() if workers is None else workers,
             lambda c: build.state_update(D, drawn=c),
+            reports.append if remember_geometry is not None else None,
         )
         if why is not None:
             return PagesNotRendered("render", why)
@@ -919,6 +933,8 @@ def render_pages(
             os.rename(part, newdir)
         except OSError as e:
             return PagesNotRendered("render", "page folder not published: %s" % e)
+        if reports and remember_geometry is not None:
+            remember_geometry(newdir / D.pdf_name, reports[0])
         return newdir
     finally:
         shutil.rmtree(part, ignore_errors=True)

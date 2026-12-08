@@ -7,7 +7,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from functools import cache
+from functools import lru_cache
 from math import isfinite
 from pathlib import Path
 from typing import TypeAlias
@@ -32,6 +32,7 @@ from limn.pins.location.mapping import (
 )
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
+from limn.platform.pdf import page_report
 
 NUMBER_RE = re.compile(r"\d+\.\d+")
 # One word of `pdftotext -bbox`, its box in points from the page's top left.
@@ -144,52 +145,97 @@ def _landscape_body(rows: Sequence[Box], page: int) -> Rect | None:
 PageGeometry: TypeAlias = Callable[[int], TurnedPage | None]
 
 
-def page_geometry(pdf: Path | None) -> PageGeometry:
-    """Bind a lazy page lookup to the same published PDF used by edit/view; remember pages for this answer."""
+# Page information follows arbitrary PDF metadata. Later, real page records override earlier namesakes.
+_PAGE_ROTATION = re.compile(rb"^Page +([0-9]{1,10}) rot:[ \t]+(-?\d+)[ \t]*\r?$", re.MULTILINE)
+_MEDIA_BOX = re.compile(rb"^Page +([0-9]{1,10}) MediaBox:[ \t]+([^\r\n]+)", re.MULTILINE)
 
-    @cache
-    def read(page: int) -> TurnedPage | None:
-        """Read the physical MediaBox size and clockwise page rotation from Poppler's per-page report."""
-        if pdf is None or not pdf.is_file():
-            return None
+
+def _reported_geometry(pdf: Path, report: bytes) -> PageGeometry | None:
+    """Only turned pages need geometry. For /Rotate 90 resolve the landscape body on its first use."""
+    angles = {int(row[1]): row[2] for row in _PAGE_ROTATION.finditer(report)}
+    if not any(angle in (b"90", b"180", b"270") for angle in angles.values()):
+        return None
+    papers: dict[int, PageFrame] = {}
+    for row in _MEDIA_BOX.finditer(report):
+        page = int(row[1])
+        angle = angles.get(page)
+        if angle not in (b"90", b"180", b"270"):
+            continue
         try:
-            result = subprocess.run(
-                ["pdfinfo", "-box", "-f", str(page), "-l", str(page), str(pdf)],
-                capture_output=True,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        # The actual page report comes after arbitrary PDF metadata. Use its last rotation/MediaBox pair.
-        reports = list(
-            re.finditer(
-                rb"^Page +[0-9]+ rot:[ \t]+(-?\d+)[ \t]*\r?\nPage +[0-9]+ MediaBox:[ \t]+([^\r\n]+)",
-                result.stdout,
-                re.MULTILINE,
-            )
-        )
-        if result.returncode or not reports:
-            return None
-        rotation, bounds = reports[-1][1], reports[-1][2]
-        if rotation not in (b"90", b"180", b"270"):
-            return None
-        try:
-            x0, y0, x1, y1 = map(float, bounds.split())
+            x0, y0, x1, y1 = map(float, row[2].split())
         except ValueError:
-            return None
+            continue
         width, height = x1 - x0, y1 - y0
-        if not (isfinite(width) and isfinite(height) and width > 0 and height > 0):
+        if isfinite(width) and isfinite(height) and width > 0 and height > 0:
+            papers[page] = PageFrame(width, height, 90 if angle == b"90" else 180 if angle == b"180" else 270, -x0, y0)
+    if not papers:
+        return None
+
+    @lru_cache(maxsize=256)
+    def read(page: int) -> TurnedPage | None:
+        """Resolve only a queried rotated page, sharing its frame among picks, snippets and stored marks."""
+        paper = papers.get(page)
+        if paper is None:
             return None
-        if rotation != b"90":
-            return TurnedPage(PageFrame(width, height, 180 if rotation == b"180" else 270))
-        # The page margin belongs to the output routine. Ask its source line for the enclosing shipout boxes,
-        # with the page hint since one output line can ship several pages.
+        if paper.rotation != 90:
+            return TurnedPage(paper)
+        # The page margin belongs to the output routine. Ask for its boxes on this specific sheet.
         origin = synctex_edit(pdf, page, 0, 0)
         rows = [] if origin is None else synctex_view(pdf, origin[0], origin[1], page_hint=page)
-        return TurnedPage(PageFrame(width, height, 90), _landscape_body(rows, page))
+        return TurnedPage(paper, _landscape_body(rows, page))
 
     return read
+
+
+_PdfKey: TypeAlias = tuple[Path, int, int, int, int]
+
+
+def _pdf_key(pdf: Path) -> _PdfKey | None:
+    """Distinguish a published PDF and replacements of a mutable legacy PDF at the same path."""
+    try:
+        st = pdf.stat()
+    except OSError:
+        return None
+    return pdf, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+@dataclass
+class PageGeometryCache:
+    """One run's last 16 PDF versions; an entry of None records a successful report with no turned pages."""
+
+    _entries: dict[_PdfKey, PageGeometry | None] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def _keep(self, key: _PdfKey, report: bytes) -> PageGeometry | None:
+        """Keep only parsed geometry, never the full report. Called under the cache lock."""
+        geometry = _reported_geometry(key[0], report)
+        self._entries[key] = geometry
+        if len(self._entries) > 16:
+            del self._entries[next(iter(self._entries))]
+        return geometry
+
+    def remember(self, pdf: Path, report: bytes) -> None:
+        """Seed from the renderer's own pdfinfo call after its staged PDF acquires the published path."""
+        key = _pdf_key(pdf)
+        if key is not None:
+            with self._lock:
+                self._keep(key, report)
+
+    def read(self, pdf: Path) -> PageGeometry | None:
+        """Read all pages once after a restart, eviction or legacy file change. Tool failures can be retried."""
+        key = _pdf_key(pdf)
+        if key is None:
+            return None
+        with self._lock:
+            if key in self._entries:
+                return self._entries[key]
+            try:
+                report = page_report(pdf, 10)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            if report.returncode != 0 or _pdf_key(pdf) != key:
+                return None
+            return self._keep(key, report.stdout)
 
 
 def by_synctex(
@@ -363,9 +409,9 @@ def boxes_for_range(
     against that page's box, and the fractions by that page's width and height. A document with a landscape appendix
     or an \\includepdf page has pages of different sizes, and one size for the whole answer would put every mark on
     such a page in the wrong place and clip it to the first page's box - and would answer a pick (which knows the
-    page dragged on) and a snippet (which knows no page) different fractions for the same lines. The padding stays
-    one leading for the whole range, measured over every page's boxes: it is a property of the text, and
-    mapping.range_pad only ever compares boxes on one page anyway. The piece count is the whole answer's, checked
+    page dragged on) and a snippet (which knows no page) different fractions for the same lines. Upright pages share
+    the range's leading. A range with a turned page measures padding per page and frame, so differing coordinate
+    origins never become line spacing. The piece count is the whole answer's, checked
     after the pages are joined, so a range that crosses a page cannot answer twice the limit; the pieces come page by
     page in ascending order, so the (page, y, x) order mapping.merge_boxes gives inside a page is the order of the
     answer, and the first piece is still the topmost piece of the earliest page.
@@ -420,6 +466,8 @@ def boxes_for_range(
     sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
     turned = {p: geometry(p) for p in sizes} if geometry is not None else {}
 
+    has_turn = any(turned.values())
+
     def frame(row: Box) -> PageFrame:
         """Measure line height and join pieces in the coordinate frame of the line itself."""
         p, x, y, w, h = row
@@ -428,26 +476,64 @@ def boxes_for_range(
 
     def drawable(rows: Sequence[Box]) -> list[Box]:
         """Ignore container boxes and rows on pages absent from the build."""
-        return [r for r in rows if r[0] in sizes and line_boxes([r], frame(r).height)]
+        if has_turn:
+            return [r for r in rows if r[0] in sizes and line_boxes([r], frame(r).height)]
+        return [r for r in rows if r[0] in sizes and line_boxes([r], sizes[r[0]][1])]
 
     first, rest = drawable(first), drawable(rest)
     above = text_above_item(now if built is None else built, asked[0])
     if above is not None:
         first = without_text_above(first, read(pdf, tex, above), rest)
+    rows = [*first, *rest]
+    piece_limit = min(limit, ENV_BOX_LIMIT) if own else limit
+    if not has_turn:
+        by_page: dict[int, list[Box]] = {}
+        for row in rows:
+            by_page.setdefault(row[0], []).append(row)
+        pad = range_pad([row for p in sorted(by_page) for row in by_page[p]])
+        upright: list[MarkPiece] = []
+        for p in sorted(by_page):
+            page_w, page_h = sizes[p]
+            here = by_page[p]
+            for _, x, y, w, h in merge_boxes(here, pad, page_w, page_h, len(here)):
+                upright.append((p, (x / page_w, y / page_h, w / page_w, h / page_h)))
+        return () if len(upright) > piece_limit else tuple(upright)
+
+    body_lines: dict[int, list[Rect]] = {}
+    for p, x, y, w, h in rows:
+        turn = turned.get(p)
+        if turn is not None and turn.body is not None and turn.frame(x + w / 2, y + h / 2) != turn.paper:
+            body_lines.setdefault(p, []).append((x, y, w, h))
+
     kept: dict[tuple[int, PageFrame], list[Box]] = {}
-    for row in [*first, *rest]:
+    for row in rows:
         p, x, y, w, h = row
         plane = frame(row)
+        turn = turned.get(p)
+        if (
+            turn is not None
+            and plane == turn.paper
+            and any(
+                # A lineno number ends at the body line's edge. CLI float rounding can leave a hairline gap.
+                h <= line_h
+                and w < line_w
+                and y < top + line_h
+                and top < y + h
+                and (abs(x + w - left) < 0.001 or abs(left + line_w - x) < 0.001)
+                for left, top, line_w, line_h in body_lines.get(p, ())
+            )
+        ):
+            continue
         kept.setdefault((p, plane), []).append((p, x + plane.dx, y + plane.dy, w, h))
-    pad = range_pad([row for group in kept.values() for row in group])
     pieces: list[MarkPiece] = []
     for (page, plane), here in kept.items():
+        pad = range_pad(here)
         page_w, page_h = sizes[page]
         for _, x, y, w, h in merge_boxes(here, pad, plane.width, plane.height, len(here)):
             x, y, w, h = plane.display((x, y, w, h))
             pieces.append((page, (x / page_w, y / page_h, w / page_w, h / page_h)))
     pieces.sort(key=lambda piece: (piece[0], piece[1][1], piece[1][0]))
-    return () if len(pieces) > (min(limit, ENV_BOX_LIMIT) if own else limit) else tuple(pieces)
+    return () if len(pieces) > piece_limit else tuple(pieces)
 
 
 # ---------------------------------------------------------------- Reverse mapping 2: rendered text
