@@ -23,7 +23,7 @@ from limn.builds import artifacts as build
 from limn.builds.answer import BUILD_FAILURES
 from limn.pins.editing.values import NOTE_MAX
 from limn.pins.location import resolve as pick_resolve
-from limn.pins.location.http import PICK_REFUSALS
+from limn.pins.location.http import PICK_REFUSALS, pick_answer
 from limn.pins.location.service import PinLocationService
 from limn.platform.diagnostics import BoundedDiagnostics
 from limn.revisions import core as revisions
@@ -485,6 +485,24 @@ class ErrText(unittest.TestCase):
                 UI_EN["reason:conflict"],
             ],
         )
+
+    def test_english_names_the_place_to_edit_for_each_generated_output(self):
+        """en: each generated_file refusal of a pick (location.http.pick_answer) reads as its own English sentence -
+        the index, glossary and code each name their own input; the .bbl/.bib one, whose server text carries the
+        suffix, and an unknown generated_file sentence read as the reason's message."""
+        bodies = [
+            pick_answer(pick_resolve.GeneratedIndex()),
+            pick_answer(pick_resolve.GeneratedGlossary()),
+            pick_answer(pick_resolve.GeneratedCode()),
+            pick_answer(pick_resolve.GeneratedFile(".bbl")),
+            {"error": "다른 생성물입니다.", "reason": "generated_file"},
+        ]
+        self.assertTrue(all(b["reason"] == "generated_file" for b in bodies))
+        out = self.run_js("en", "[%s].map(errText)" % ",".join(json.dumps(b, ensure_ascii=False) for b in bodies))
+        self.assertEqual(out, [UI_EN[b["error"]] for b in bodies[:3]] + [UI_EN["reason:generated_file"]] * 2)
+        self.assertEqual(len(set(out[:3])), 3)
+        self.assertTrue(all(re.search("[가-힣]", text) is None for text in out))
+        self.assertIn(r"\index", out[0])
 
     def test_korean_shows_the_server_text_unchanged(self):
         """ko: exactly the server's error text, whatever the reason."""

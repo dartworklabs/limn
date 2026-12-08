@@ -2466,12 +2466,13 @@ class BottomActionRow(ViewerBase):
     def test_the_save_row_is_on_the_screen_bottom_under_a_short_list(self):
         """411x908 phone and 768x1024 tablet sheet, every section shut and the sheet raised to its top, so its content is
         shorter than the sheet: the save row ends on the screen's bottom edge, not under the list."""
-        # a tap's pick, without a line of dragged text: the content stays shorter than the sheet
+        # A one-line range with no quoted text keeps the content shorter than the sheet.
         self.PICK = {"quote": ""}
         for w, h in ((411, 908), (768, 1024)):
             with self.subTest(w=w):
                 page = self.view(phone(w, h), prefs=SECTIONS_SHUT)
                 self.compose(page)
+                page.click('#c-levels [data-level="raw"]')
                 page.evaluate("setSheetFraction(1)")
                 settle(page)
                 f = page.evaluate(FOOTERS)
@@ -2666,13 +2667,13 @@ class RangeLadderAndCaption(ViewerBase):
         self.assertNotIn("직접", page.inner_text("#composer"))
 
     def test_two_rungs_show_the_ladder_named_range_and_the_caption_leaves_the_name_to_it(self):
-        """The fixture's pick (dragged line L5, paragraph L1-L40): the ladder shows under the caption, named '범위', its
-        segments '드래그한 줄 · 1줄' and '문단 · 40줄'; the caption does not repeat the pressed segment's name."""
+        """The fixture's pick (dragged line L5, paragraph L3-L39): the ladder shows under the caption, named '범위', its
+        segments '드래그한 줄 · 1줄' and '문단 · 37줄'; the caption does not repeat the pressed segment's name."""
         page = self.view(phone(411, 908))
         self.compose(page)
         got = page.evaluate(RANGE_BLOCK, "#composer")
         self.assertEqual((got["ladder"], got["name"]), (True, "범위"))
-        self.assertEqual(got["rungs"], ["드래그한 줄 · 1줄", "문단 · 40줄"])
+        self.assertEqual(got["rungs"], ["드래그한 줄 · 1줄", "문단 · 37줄"])
         self.assertRegex(got["cap"], r"^범위 L\d+(-L\d+)? · \d+줄$")
         lad, cap = (page.locator("#composer " + s).bounding_box() for s in (".seg[data-rungs]", ".rg-cap"))
         self.assertGreaterEqual(lad["y"], cap["y"] + cap["height"] - 1)
@@ -3083,7 +3084,7 @@ class RangeExcerpt(ViewerBase):
     under the finger. The mouse desktop sets its range the same way (the owner's pick 1b): the stepper is gone."""
 
     def compose(self, page):
-        """A touch selection through the real pick path (the paragraph L1-L40 of the fixture); waits for the composer."""
+        """Select a paragraph through the real touch pick path and wait for the composer."""
         page.evaluate("()=>{LAST_POINTER='touch'; pick({page:1,x0:10,y0:10,x1:200,y1:60});}")
         page.wait_for_function("COMPOSE.current&&!COMPOSE.picking")
         settle(page)
@@ -3117,8 +3118,9 @@ class RangeExcerpt(ViewerBase):
         )
 
     def test_line_one_and_the_last_line_have_no_dimmed_neighbour(self):
-        """The paragraph L1-L40 is the whole 40-line file: no dimmed line above line 1 or below line 40, its middle folded;
+        """A chapter's only paragraph spans L1-L40: no dimmed line above line 1 or below line 40, its middle folded;
         '−' on L1 makes L2-L40 and a dimmed L1 comes back above it."""
+        self.main.write_text("".join(f"Line {n} of the chapter.\n" for n in range(1, 41)), encoding="utf-8")
         page = self.view(phone(411, 908))
         self.compose(page)
         page.click('#c-levels [data-level="para"]')

@@ -486,16 +486,15 @@ LEVELS = [
     },
     {"level": "para", "lo": 4, "hi": 6, "n": 3, "label": "문단", "snippet": "    4  Line 4 of the demo manuscript."},
     {"level": "env", "lo": 3, "hi": 9, "n": 7, "label": "환경 figure", "env": "figure", "snippet": "    3  Line 3."},
-    # The whole file, which is also the paragraph rung of every ladder the fixture's server builds (its manuscript has
-    # no blank line), so one answer about any range holds this one too.
+    # This outer rung spans the demo's single body paragraph, so the snippet ladder for L3-L9 also answers it.
     {
         "level": "env2",
-        "lo": 1,
-        "hi": 40,
-        "n": 40,
+        "lo": 3,
+        "hi": 39,
+        "n": 37,
         "label": "환경 figure (바깥)",
         "env": "figure",
-        "snippet": "    1  x",
+        "snippet": "    3  Line 3 of the demo manuscript.",
     },
 ]
 # What each range prints as, by its lines: the paragraph one piece, the environment two and a taller first one, the
@@ -505,7 +504,7 @@ PIECES = {
     (4, 6): [{"page": 1, "frac": [0.125, 0.25, 0.5, 0.125]}],
     (3, 9): [{"page": 1, "frac": [0.125, 0.25, 0.5, 0.25]}, {"page": 2, "frac": SECOND}],
     (4, 7): [{"page": 1, "frac": [0.125, 0.25, 0.5, 0.1875]}],
-    (1, 40): [{"page": 1, "frac": [0.125, 0.125, 0.5, 0.5]}],
+    (3, 39): [{"page": 1, "frac": [0.125, 0.125, 0.5, 0.5]}],
 }
 # Presses a control and reads the selection's boxes in the same task, before any answer to that press can arrive: what
 # the person sees the instant they press, which settling would hide.
@@ -718,7 +717,8 @@ class SelectionBoxesOnScreen(BrowserBase):
         self.assertEqual(self.asked, [])  # the pick answered its own default rung
         self.rung(page, "env")
         self.assertEqual(self.asked, [(3, 9)])
-        self.rung(page, "env2")  # the whole file: the (3, 9) ladder carried it
+        self.rung(page, "env2")  # L3-L39 was answered alongside L3-L9
+        self.assertAlmostEqual(self.height(page), 0.5, places=2)
         self.rung(page, "env")
         self.rung(page, "para")
         self.assertEqual(self.asked, [(3, 9)])

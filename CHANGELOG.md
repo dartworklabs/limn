@@ -1,5 +1,59 @@
 # Changelog
 
+## Unreleased
+
+The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
+changed. What an agent can notice is that `POST /api/pick` answers a drag on a generated index, glossary or minted
+listing with `generated_file` instead of `synctex_outside`, with an `error` sentence that names the input to edit.
+
+### Fixed
+
+- **A drag on a generated index, glossary or minted listing says where to edit it.** SyncTeX names these regions by
+  the files the build generated (for example `.ind`, `.gls`, `.acr`, `.nls`, or files under `_minted` or `_minted-…`
+  directories), which lie in the build copy and not in the manuscript, so `pick` answered `synctex_outside` with the
+  build path and asked for a rebuild that could not help. It now answers `generated_file` with a sentence naming the input: the `\index` entry, the term's
+  definition, or the code or the source file it includes. The English viewer shows the matching English sentence. A
+  manuscript's own file of the same name is still picked as itself, and biblatex bibliography entries are still
+  pinned to the lines of their print command.
+
+## 0.4.72 — 2026-12-08
+
+The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
+changed. What an agent can notice is that `POST /api/pick` answers some drags with a narrower default range: a
+LuaLaTeX drag at a paragraph's end no longer takes the next heading, box or figure, a drag on one list item defaults to
+that item, and a paragraph right before a list and the text right after one each default to themselves. The whole
+list stays one rung up in `levels`, and a paragraph with its list is reached by widening `lines`. Rolling back gives
+the wider defaults again; stored pins are not touched either way.
+
+### Fixed
+
+- **A LuaLaTeX drag's pin range stays inside its paragraph (#570, closes #569).** LuaTeX's SyncTeX names the end of a
+  paragraph's last printed line, and the gap below it, by the line that ended the paragraph: the blank line after it,
+  the next `\item`, the `\end{itemize}`. A drag over a sentence then came back with that line in its range, and the
+  paragraph rung widened into the next section heading, heading box or figure, also under custom heading macros.
+  `pick` now drops such end lines when the drag is not on them, reading each line by what it can print (comments,
+  command and environment names, options, reference and citation keys and file names print nothing; math lines at the
+  range's end stay), and the paragraph rung no longer widens past a blank line the range starts or ends on. pdfLaTeX
+  and XeLaTeX builds did not show the closing line.
+
+### Changed
+
+- **A drag on one list item defaults to that item (#571).** `itemize` and `enumerate` are in the default
+  `--float-envs`, so a drag anywhere in a list defaulted to the whole list. Inside a list, the `para` rung now stops
+  at the dragged item, from its `\item` line to the line before the next `\item` (an inner list's items are its own),
+  and that rung is the default; the whole list stays the `env` rung above it. An `\item` at the head of a line in a
+  verbatim block is text. The item's mark on the page no longer covers the paragraph or item above it: LuaTeX's
+  SyncTeX answers an `\item` line with the last printed line of the text above too, and that line is now left out of
+  the `\item` line's answer when it prints above the item's own lines.
+- **A paragraph right before a list, and text right after one, default to themselves (#572).** LaTeX ends a paragraph
+  where a list in its text begins and prints the text after the list as a new, unindented paragraph, but the
+  paragraph rung read only blank lines. A drag on a paragraph that a list follows with no blank line between, or on
+  the text on the line after a list's `\end`, defaulted to the paragraph, the list and the text together. The rung now
+  stops before such a list's `\begin` line and starts after its `\end` line. Only a list standing on lines of its own
+  in the paragraph's text does this: a list inside a box or a command's argument set in the text (`minipage`,
+  `\parbox`, `\footnote`), inside a list the drag starts outside, printed by a verbatim block, set inline
+  (`inparaenum`, enumitem's `itemize*`) or sharing a line with other text stays in the paragraph, as an equation does.
+
 ## 0.4.71 — 2026-12-05
 
 The agent contract gains additive things only: no HTTP path or field is added, none is removed or changed, no state

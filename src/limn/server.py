@@ -269,7 +269,10 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         maps=lambda: resources().figure_maps,
         pages=lambda: resources().page_folders,
         figure_shown=lambda: pins.commands.refresh_pins_md(),
-        marks=range_boxes,
+        marks=lambda doc, file, built, now, pdf, pages: range_boxes(
+            doc, file, built, now, pdf, pages, pins.commands.geometry
+        ),
+        remember_geometry=lambda pdf, report: pins.commands.geometry.remember(pdf, report),
     )
     pins = assemble_pins(
         settings=settings,

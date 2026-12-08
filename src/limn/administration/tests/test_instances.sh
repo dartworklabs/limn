@@ -153,8 +153,9 @@ export STUB_STATE="$T/stub-state" STUB_ACTIVE="" STUB_RESTART_FAIL="" STUB_DIES_
 
 ms="$T/ms/paper-x/manuscript"
 mkdir -p "$ms"
-printf '\\documentclass{article}\n\\begin{document}x\\end{document}\n' > "$ms/main.tex"
+printf '%s\n' '\newcommand{\pct}{\%} \documentclass{article}' '\begin{document}x\end{document}' > "$ms/main.tex"
 printf '%% \\documentclass{article} (comment)\n' > "$ms/notes.tex"
+printf '%20000s\\documentclass{article}\n' '' > "$ms/late.tex"
 
 echo "── 1. name validation ──"
 for bad in Bad serve -x 'a/b' 'a b' ''; do
@@ -174,7 +175,7 @@ chk "add --no-start succeeds" "[[ $rc -eq 0 ]]"
 env_a="$T/src/paper-a.env"
 chk "the source config is created in the source dir" "[[ -f '$env_a' ]]"
 chk "the home config is a symlink pointing at the source" "[[ -L '$T/config/paper-a.env' && \$(readlink '$T/config/paper-a.env') == '$env_a' ]]"
-chk "auto-detects the main .tex (ignores \\\\documentclass inside a comment)" "grep -qx 'MAIN=main.tex' '$env_a'"
+chk "auto-detects the class after an escaped percent and ignores commented or late classes" "grep -qx 'MAIN=main.tex' '$env_a'"
 chk "picks the first free pair (18008↔18108), avoiding the ledger/serve/LISTEN" "grep -qx 'TS_PORT=18008' '$env_a' && grep -qx 'PORT=18108' '$env_a'"
 chk "wraps values containing whitespace in quotes" "grep -qx 'LABEL=\"Paper A\"' '$env_a'"
 chk "wraps values containing # in quotes too" "grep -qx 'ACCENT=\"#1f77b4\"' '$env_a'"
@@ -742,6 +743,42 @@ chk "prints the auto-detected result line by line" \
 chk "DOCS is stored in ms, rr, hl, cl order" \
     "grep -qx 'DOCS=ms=본문:manuscript::2nd/main_v2.tex;rr=답변서:submission/review_response/review_response.tex;hl=하이라이트:submission/highlights/highlights.tex;cl=커버레터:submission/cover_letter/cover_letter.tex' '$env_std'"
 chk "the auto-detect path also leaves no MAIN line" "! grep -q '^MAIN=' '$env_std'"
+
+# The root document makes falling back from a broken round scan look like a successful registration.
+scan_ms="$T/scan-paper"
+mkdir -p "$scan_ms/manuscript/2nd"
+printf '%s\n' '\documentclass{article}' > "$scan_ms/other.tex"
+printf '%s\n' '\documentclass{article}' > "$scan_ms/manuscript/2nd/paper.tex"
+printf '%s\n' '\documentclass{article}' > "$scan_ms/manuscript/2nd/unreadable.tex"
+chmod 000 "$scan_ms/manuscript/2nd/unreadable.tex"
+if [[ ! -r "$scan_ms/manuscript/2nd/unreadable.tex" ]]; then
+    out=$("$PV" add scan-readable --manuscript "$scan_ms" --port 19429 --ts-port 19329 --no-start 2>&1)
+    rc=$?
+    chk "an unreadable sibling does not hide the readable round main" \
+        "[[ $rc -eq 0 ]] && grep -qx 'DOCS=ms=본문:manuscript::2nd/paper.tex' '$T/src/scan-readable.env' && ! grep -q 'PermissionError' <<< \"\$out\""
+else
+    printf '  · this user can read mode-000 files — skipping the unreadable sibling check\n'
+fi
+
+cat > "$T/bin/python-scan-fails" << 'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == -I && "$2" == -c && "$3" == *'from limn.administration.serve_documents import detect_main'* && "$5" == "$SCAN_FAIL_MODE" ]]; then
+    printf 'scanner interpreter failed\n' >&2
+    exit 23
+fi
+exec "$PY" "$@"
+STUB
+chmod +x "$T/bin/python-scan-fails"
+out=$(SCAN_FAIL_MODE=candidates LIMN_PYTHON="$T/bin/python-scan-fails" \
+    "$PV" add scan-broken --manuscript "$scan_ms" --port 19430 --ts-port 19330 --no-start 2>&1)
+rc=$?
+chk "a failed round scanner stops registration before writing a config" \
+    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken.env' && ! -e '$T/config/scan-broken.env' ]] && grep -q 'automatic main .tex detection failed' <<< \"\$out\""
+out=$(SCAN_FAIL_MODE=one LIMN_PYTHON="$T/bin/python-scan-fails" \
+    "$PV" add scan-broken-root --manuscript "$ms" --port 19431 --ts-port 19331 --no-start 2>&1)
+rc=$?
+chk "a failed top-level scanner stops registration before writing a config" \
+    "[[ $rc -ne 0 && ! -e '$T/src/scan-broken-root.env' && ! -e '$T/config/scan-broken-root.env' ]] && grep -q 'automatic main .tex detection failed' <<< \"\$out\""
 
 out=$("$PV" add std-explicit --manuscript "$std" --port 19103 --ts-port 19003 --no-serve --no-start \
     --doc 'x=문서:submission/highlights/highlights.tex' 2>&1)

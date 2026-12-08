@@ -31,7 +31,7 @@ from limn.pins.location.lookup import (
 from limn.pins.location.position import EstContext, pin_est
 from limn.pins.location.resolve import PickContext
 from limn.pins.location.service import PinLocationService
-from limn.pins.location.source import TokenCache
+from limn.pins.location.source import PageGeometryCache, TokenCache
 from limn.pins.mentions import note_tags as pin_note_tags
 from limn.pins.model import EventType, Pin, Record, TrashedPin
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
@@ -181,6 +181,7 @@ class PinCommands:
     editing_requests: EditingRequests = field(init=False)
     pin_listing: PinListing = field(init=False)
     pin_markdown: PinMarkdown = field(init=False)
+    geometry: PageGeometryCache = field(default_factory=PageGeometryCache, init=False)
     location_service: PinLocationService = field(init=False)
 
     @property
@@ -221,6 +222,7 @@ class PinCommands:
                 self.RT.token_cache,
                 self.overlaps_for_range,
                 self.build_view,
+                self.geometry,
             )
         )
 

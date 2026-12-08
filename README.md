@@ -47,11 +47,11 @@ Requires Python ≥ 3.10, [uv](https://docs.astral.sh/uv/), a TeX distribution w
 (`latexmk`/`pdflatex`) and Poppler (`pdftoppm`, `pdfinfo`).
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.71
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.72
 limn version
 ```
 
-With SSH access to GitHub, `git+ssh://git@github.com/dartworklabs/limn@v0.4.71` works too.
+With SSH access to GitHub, `git+ssh://git@github.com/dartworklabs/limn@v0.4.72` works too.
 
 ## Run one server
 
@@ -70,6 +70,10 @@ limn serve --manuscript ~/papers/paper2 --main main.tex --port 18300
 limn serve --manuscript ~/papers/paper2 \
   --doc 'ms=Manuscript:manuscript/main.tex' --doc 'rr=Response:submission/review_response/review_response.tex'
 ```
+
+`--main` takes a top-level LaTeX file. For a nested `.tex` that reads shared inputs, use
+`--doc 'main=Manuscript:.::manuscript/main.tex'` to keep the original manuscript root. For a nested LaTeX
+main with another suffix, give its containing folder as `--manuscript` and its filename as `--main`.
 
 It listens on `127.0.0.1` by default. Share the tailscale instance with
 `tailscale serve --bg --https=18200 http://127.0.0.1:18300` and open its tailnet HTTPS address so the browser receives
@@ -165,7 +169,7 @@ Personal data in the imported history was replaced with placeholders.
 Nothing is deleted; ports, tailnet addresses and pins carry over.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.71
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.72
 limn migrate --dry-run            # plan: ~/.config/pin-viewer/<name>.env -> ~/.config/limn/<name>.env
 limn migrate                      # copy configs (idempotent; old files stay)
 # per instance:

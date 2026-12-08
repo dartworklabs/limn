@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import shlex
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -632,14 +634,31 @@ def doc_awaiting_map_line(key: str, path: str) -> str:
     return "note   %-10s no figure map yet (%s) - the startup build runs its build command first" % (key, path)
 
 
+# Preserve a pair of backslashes or an escaped percent, then discard an unescaped percent through the end of its line.
+TEX_COMMENT_RE = re.compile(r"(\\\\|\\%)|%[^\n]*")
+
+
+def main_candidates(src: Path) -> list[Path]:
+    """List readable non-hidden top-level .tex files with a document class outside comments in the first 20,000 chars."""
+    cands: list[Path] = []
+    for path in sorted(src.glob("*.tex")):
+        if path.name.startswith("."):
+            continue
+        try:
+            if not path.is_file():
+                continue
+            with path.open(encoding="utf-8", errors="ignore") as source:
+                preamble = source.read(20000)
+        except OSError:
+            continue
+        if r"\documentclass" in TEX_COMMENT_RE.sub(r"\1", preamble):
+            cands.append(path)
+    return cands
+
+
 def detect_main(src: Path) -> Path | StartupRefused:
-    """Find the top-level .tex. If it's ambiguous, don't guess - refuse with the candidates. A dotfile (.draft.tex) is
-    never one: it is not the manuscript, and the shell's detect_main (a bash glob) never lists it either."""
-    cands = [
-        p
-        for p in sorted(src.glob("*.tex"))
-        if not p.name.startswith(".") and "\\documentclass" in p.read_text(encoding="utf-8", errors="ignore")[:20000]
-    ]
+    """Select the unique LaTeX main, or refuse with the candidate list."""
+    cands = main_candidates(src)
     if len(cands) == 1:
         return cands[0]
     how = "found none" if not cands else "found several"
@@ -669,9 +688,9 @@ def pick_documents(
     src: Path, specs: Sequence[str], main: str | None, builds: Sequence[str] = ()
 ) -> RunDocuments | StartupRefused:
     """The documents of a command line with manuscript folder src (already resolved), or the refusal, in this order: a
-    missing manuscript folder, --doc together with --main, a bad --doc, a --main ending in .md or a text suffix, no or several top-level
-    .tex files, a --main that does not exist. The run's main file is the first --doc document whose kind builds from
-    source, else the first document's.
+    missing manuscript folder, --doc together with --main, a bad --doc, an unsupported --main suffix, no unique
+    detected main, a missing or dot-named main, or a --main outside the manuscript root folder. The run's main file is
+    the first --doc document whose kind builds from source, else the first document's.
 
     --main names the LaTeX main of a single-document run, which builds; it never makes a Markdown or text document. A
     .md there (any case) is refused with the --doc form that registers one (ADR-0025), and so is a text suffix
@@ -709,7 +728,22 @@ def pick_documents(
     if not main_file.exists():
         return StartupRefused("Top-level .tex does not exist: %s" % main_file)
     refused = main_dot_refusal(src, main_file)
-    return refused if refused is not None else RunDocuments(None, main_file)
+    if refused is not None:
+        return refused
+    if main:
+        # Preserve a top-level symlink's filename, which is the name latexmk receives inside the build copy.
+        main_file = main_file.parent.resolve() / main_file.name
+        if main_file.parent != src:
+            message = "--main은 원고 폴더 바로 아래의 파일이어야 합니다."
+            if name_suffix(main_file.resolve().name) != ".tex":
+                folder = shlex.quote(str(main_file.parent))
+                filename = shlex.quote(main_file.name)
+                message += f" 파일이 있는 폴더를 --manuscript {folder} --main {filename} 형식으로 지정하세요."
+            elif main_file.is_relative_to(src):
+                doc = shlex.quote(f"main=본문:.::{main_file.relative_to(src)}")
+                message += f" 하위 폴더의 메인은 --doc {doc} 형식으로 지정하세요."
+            return StartupRefused(message)
+    return RunDocuments(None, main_file)
 
 
 def served_files(picked: RunDocuments) -> list[tuple[str, Path]]:

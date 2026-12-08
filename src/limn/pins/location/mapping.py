@@ -925,6 +925,9 @@ ITEM_RE = re.compile(r"\s*\\item(?![A-Za-z@])")
 VERBATIM_ENVS = frozenset(
     {"verbatim", "verbatim*", "Verbatim", "Verbatim*", "BVerbatim", "LVerbatim", "lstlisting", "minted", "comment"}
 )
+# Lists set inline, in the run of a paragraph's text (paralist's, and enumitem's starred ones of its inline option):
+# they end no paragraph (ends_paragraph).
+INLINE_LISTS = frozenset({"inparaenum", "inparaitem", "inparadesc", "itemize*", "enumerate*", "description*"})
 # A heading command with its title, which is no paragraph: a run-in \paragraph{...}'s body after it on the line is one.
 HEADING_RE = re.compile(
     r"\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?(?:" + GAP + BRACKETS + r")?" + GAP + BRACES
@@ -1575,6 +1578,76 @@ def item_bounds(
     return start, stop
 
 
+def is_list(lines: Sequence[str], spans: Sequence[tuple[int, int, str]], k: int) -> bool:
+    """Whether spans[k] (env_spans, in its order) is a list: not a verbatim block, with an \\item line of its own
+    strictly between its \\begin and \\end lines. An \\item on those two lines is not read. One inside an environment
+    nested in it is that environment's, also where the two open on one line: env_spans lists an environment when it
+    closes, inner ones first, so a span listed before k and lying within k's lines is nested in it."""
+    first, last, name = spans[k]
+    if name in VERBATIM_ENVS:
+        return False
+    inner = [(a, b) for a, b, _name in spans[:k] if first <= a and b <= last]
+    return any(
+        ITEM_RE.match(lines[j - 1]) is not None and not any(a < j <= b for a, b in inner)
+        for j in range(first + 1, last)
+    )
+
+
+def left_open(lines: Sequence[str], a: int, b: int) -> bool:
+    """Whether lines a to b - 1 (1-based) leave open a group in braces they open. A brace closing a group opened above
+    line a does not cancel one opened after it (} goes on\\footnote{ leaves the note open)."""
+    depth = low = 0
+    for i in range(a, b):
+        opens, closes = brace_depth(lines[i - 1])
+        low = min(low, depth - closes)
+        depth += opens
+    return depth > low
+
+
+def closes_above(lines: Sequence[str], a: int, b: int) -> bool:
+    """Whether lines a to b - 1 (1-based) close a group in braces opened above line a (} goes on. closes the
+    \\parbox{ a list above it sits in, also one opened above the paragraph's first line)."""
+    depth = 0
+    for i in range(a, b):
+        opens, closes = brace_depth(lines[i - 1])
+        if depth - closes < 0:
+            return True
+        depth += opens
+    return False
+
+
+def ends_paragraph(lines: Sequence[str], spans: Sequence[tuple[int, int, str]], k: int, lo: int, start: int) -> bool:
+    """Whether spans[k] (env_spans, in its order) is a list that ends the paragraph a drag from line lo is in, or
+    starts it after its \\end, that paragraph's text running from line start (1-based) on: a list (is_list) not set
+    inline (INLINE_LISTS), on lines of its own (its \\begin first on its line and its \\end last but for a comment, no
+    other \\begin or \\end of its name on either line), outside every group in braces opened from line start on
+    (left_open) and, for a list above line lo, every group opened above the line after its \\end that a brace from
+    there to line lo closes (closes_above), and with every environment around it but document opening above line lo
+    and closing below it, none of them a verbatim block.
+
+    So a list inside a box set in the text that the drag starts outside, or on the line it opens or closes (a
+    minipage), inside a list the drag starts outside, or in a command's argument opened or closed in the paragraph
+    (\\parbox{..}{..}, \\footnote{..}) is part of it, and one a verbatim block holds is text it prints. One with text
+    before its \\begin or after its \\end, or another list of its name opening or closing on those lines, cannot be cut
+    from it by whole lines. A drag inside such a box or argument is in a paragraph of its own there, which a list in it
+    ends, or starts after it, the same way."""
+    first, last, name = spans[k]
+    if name in INLINE_LISTS or not is_list(lines, spans, k):
+        return False
+    own = r"\\(begin|end)\{%s\}" % re.escape(name)
+    head, tail = strip_comment(lines[first - 1]), strip_comment(lines[last - 1])
+    alone = (
+        re.match(r"\s*\\begin\{%s\}" % re.escape(name), head) is not None
+        and re.findall(own, head) == ["begin"]
+        and re.search(r"\\end\{%s\}\s*$" % re.escape(name), tail) is not None
+        and re.findall(own, tail) == ["end"]
+    )
+    if not alone or left_open(lines, start, first) or (last < lo and closes_above(lines, last + 1, lo + 1)):
+        return False
+    around = [(a, b, name) for a, b, name in spans[k + 1 :] if a <= first and last <= b and name != "document"]
+    return all(a < lo < b and name not in VERBATIM_ENVS for a, b, name in around)
+
+
 def trim_comments(lines: Sequence[str], a: int, b: int) -> tuple[int, int]:
     """Trims leading/trailing pure-comment lines (starting with %). Does nothing if every line is a comment.
 
@@ -1603,6 +1676,56 @@ def env_spans(lines: Sequence[str]) -> list[tuple[int, int, str]]:
                     del stack[k:]
                     break
     return spans
+
+
+def end_document_at(line: str) -> int:
+    """Where line's code ends the document environment - an \\end{document} as env_spans reads it (ENV_TOK_RE) - or -1.
+    A \\verb's text (from the character after it, after a star, to that character's next use) and the line's comment
+    (from an unescaped %) are no code. It takes time linear in the line's length."""
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if char == "%":
+            return -1
+        if char != "\\":
+            i += 1
+            continue
+        if line.startswith("verb", i + 1) and not line[i + 5 : i + 6].isalpha():
+            at = i + 6 if line[i + 5 : i + 6] == "*" else i + 5
+            close = line.find(line[at : at + 1], at + 1) if at < len(line) else -1
+            if close < 0:
+                return -1
+            i = close + 1
+            continue
+        token = ENV_TOK_RE.match(line, i)
+        if token is not None and token.group(1) == "end" and token.group(2).strip() == "document":
+            return i
+        # A backslash escapes the character after it, a backslash or a % included.
+        i += 2
+    return -1
+
+
+def document_body(lines: Sequence[str], spans: Sequence[tuple[int, int, str]]) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) a paragraph of the document body may hold, from spans (env_spans): those between
+    \\begin{document} and \\end{document}, and the \\begin or \\end line too when text of the body shares it (after
+    the \\begin, before the \\end). None when lines have no document body - an \\input chapter, or a pair that is only
+    printed: one whose \\begin is not the first thing on its line (\\verb|\\begin{document}|), whose \\end is no code
+    of its line (end_document_at: in a \\verb's text, which env_spans pairs with the real \\begin), or that lies inside
+    another environment (a verbatim block showing a file)."""
+    for a, b, name in spans:
+        if name != "document" or any(c <= a and b <= d and (c, d) != (a, b) for c, d, _name in spans):
+            continue
+        opened = re.match(r"\s*\\begin\{\s*document\s*\}(.*)", strip_comment(lines[a - 1]))
+        if opened is None:
+            continue
+        closing = lines[b - 1]
+        cut = end_document_at(closing)
+        if cut < 0:
+            continue
+        first = a if opened.group(1).strip() else a + 1
+        last = b if closing[:cut].strip() else b - 1
+        return first, last
+    return None
 
 
 def snippet(lines: Sequence[str], lo: int, hi: int, cap: int = 80) -> str:
@@ -1684,6 +1807,12 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         (s for s in spans if s[0] <= raw_lo <= s[1] and s[2] != "document"), key=lambda s: (s[1] - s[0], -s[0])
     )
     pa, pb = para_bounds(lines, raw_lo, raw_hi)
+    # Nor does it leave the document body. document is no environment rung, but the preamble above its \begin line
+    # and its \end line are no paragraph's: with no blank line in the preamble, the first paragraph reached back to
+    # \documentclass, and the last one took in \end{document}.
+    body = document_body(lines, spans)
+    if body and body[0] - 1 <= raw_lo and raw_hi <= body[1] + 1:
+        pa, pb = max(pa, body[0]), min(pb, body[1])
     item = None
     if encl:
         # A paragraph never crosses the innermost enclosing environment. If the drag is strictly inside that
@@ -1703,13 +1832,16 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
             pa, pb = raw_lo, raw_hi
     # Also never half-overlaps an environment outside the drag (a paragraph right after \end{table*} was
     # swallowing the table's tail). An environment fully contained in the paragraph (an equation with no
-    # blank-line break) is left as-is.
-    for a, b, name in spans:
+    # blank-line break) is left as-is, but for a list: LaTeX ends a paragraph where a list in its text begins and
+    # starts a new one after it (ends_paragraph), so the paragraph right before one, with no blank line between, stops
+    # there, and the text right after one starts after it.
+    start = pa
+    for k, (a, b, name) in enumerate(spans):
         if name == "document" or a <= raw_lo <= b:
             continue
-        if b < raw_lo and a < pa <= b:
+        if b < raw_lo and pa <= b and (a < pa or ends_paragraph(lines, spans, k, raw_lo, start)):
             pa = b + 1
-        elif a > raw_hi and a <= pb < b:
+        elif a > raw_hi and a <= pb and (pb < b or ends_paragraph(lines, spans, k, raw_lo, start)):
             pb = a - 1
     pa, pb = min(pa, raw_lo), max(pb, raw_hi)
     pa, pb = trim_comments(lines, pa, pb)

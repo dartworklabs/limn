@@ -1438,7 +1438,7 @@ class AsyncBuild(Base):
         doc = ps.APP.docs[0]
         entered, release = threading.Event(), threading.Event()
 
-        def controlled_compile(cmd, cwd, timeout):
+        def controlled_compile(cmd, cwd, timeout, env=None):
             """Hold the external compiler boundary until the HTTP running response is observed."""
             entered.set()
             if not release.wait(10):

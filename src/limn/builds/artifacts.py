@@ -190,6 +190,7 @@ class BuildConfig:
     state: Path
     dpi: int
     timeout: int
+    remember_geometry: Callable[[Path, bytes], None] | None = None
 
 
 class ManuscriptCopyError(Exception):

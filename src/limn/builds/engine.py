@@ -42,6 +42,7 @@ from limn.builds.artifacts import (
 )
 from limn.platform.files import atomic_write
 from limn.platform.git import run_git
+from limn.platform.pdf import page_report
 
 
 def latex_errors(text: str) -> list[dict[str, Any]]:
@@ -200,7 +201,122 @@ def _copy_ignore(
     return ignore
 
 
-LATEXMK_ARGS = ("-pdf", "-synctex=1", "-interaction=nonstopmode")  # latexmk's switches; part of every build's recipe
+# latexmk's switches after the ones that choose how a PDF is made (latexmk_args); with them, part of every build's recipe
+LATEXMK_SWITCHES = ("-synctex=1", "-interaction=nonstopmode")
+# The switches every build ran with before the cold digest named them (_cold_digest): a build with exactly these keeps
+# the digest it had. Any other - another engine, a project rc's -e code, a changed LATEXMK_SWITCHES - is in the digest.
+PLAIN_SWITCHES = ("-pdf", "-synctex=1", "-interaction=nonstopmode")
+# What runs after the rc files of a manuscript that holds its own latexmkrc (after_rc): a PDF the way that rc chose with
+# $pdf_mode (4 lualatex, 5 xelatex, 2 and 3 through DVI), by the main file's engine line or pdflatex when it set no mode,
+# none of the outputs that are not a PDF, as -pdf turns them off, and every output in the folder latexmk runs in under
+# the main file's name: an $out_dir, $aux_dir, $out2_dir or $jobname of the rc would put the PDF, its SyncTeX and the
+# recorder file where the build does not look for them.
+PDF_UNLESS_CHOSEN = "unless ($pdf_mode) { $pdf_mode = %d; } $dvi_mode = $hnt_mode = $postscript_mode = $xdv_mode = 0;"
+OUTPUT_HERE = "$out_dir = $aux_dir = $out2_dir = $jobname = '';"
+# An editor's engine line among the main file's first MAGIC_LINES lines - "% !TEX program = xelatex" (TeXShop, TeXworks,
+# TeXstudio, LaTeX Workshop; "TS-program" too) - and the $pdf_mode and latexmk switch each engine it names means.
+# The line names the engine by its whole value, up to a % comment: "xelatex-dev" is not "xelatex". Only the first
+# MAGIC_HEAD bytes of the file are read, whatever its size.
+MAGIC_LINES = 20
+MAGIC_HEAD = 64 * 1024
+_MAGIC_PROGRAM = re.compile(r"\s*%\s*!\s*TeX\s+(?:TS-)?program\s*=(.*)", re.IGNORECASE)
+MAGIC_MODES = {"pdflatex": 1, "lualatex": 4, "xelatex": 5}
+# -pdfxe leaves an $xdv_mode a machine's rc set; -xdv- turns it off, as -pdf and -pdflua do themselves.
+MODE_SWITCHES = {1: ("-pdf",), 4: ("-pdflua",), 5: ("-pdfxe", "-xdv-")}
+# The system rc such a build runs latexmk with (latexmk_env): it reads the machine's and the manuscript's rc files as
+# latexmk does, and sets the output modes back to unset between them.
+ENGINE_RC_FILE = Path(__file__).with_name("limn_latexmkrc.pl")
+# Where ENGINE_RC_FILE finds the server's own LATEXMKRCSYS, which it reads in that variable's place.
+MACHINE_RCSYS = "LIMN_LATEXMKRCSYS"
+
+
+def _is_file_in(folder: Path) -> Callable[[str], bool]:
+    """Whether a name is a plain file in folder; a name the system cannot look up (too long) is none."""
+
+    def is_file(name: str) -> bool:
+        try:
+            return (folder / name).is_file()
+        except OSError:
+            return False
+
+    return is_file
+
+
+def _project_rc(D: BuildDoc) -> Path | None:
+    """The latexmkrc latexmk reads from the folder it runs in for D (_rc_paths), or None."""
+    return dict(_rc_paths(D)).get("project")
+
+
+def magic_pdf_mode(text: str) -> int | None:
+    """The $pdf_mode the first engine line among text's first MAGIC_LINES lines names (MAGIC_MODES), or None: no such
+    line, or an engine Limn does not build with."""
+    for line in text.removeprefix("\ufeff").splitlines()[:MAGIC_LINES]:
+        if (found := _MAGIC_PROGRAM.match(line)) is not None:
+            return MAGIC_MODES.get(found.group(1).split("%", 1)[0].strip().lower())
+    return None
+
+
+def _head_text(f: Path, size: int) -> str | None:
+    """f's whole lines within its first size bytes as text (bytes that are not UTF-8 replaced) when it is a plain file
+    - a link to one counts, a folder, FIFO or device does not and is never read - else None. A line the limit cuts is
+    left out, so a cut name never reads as a shorter one."""
+    try:
+        fd = os.open(f, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            data = fh.read(size + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > size:
+        data = data[: data.rfind(b"\n", 0, size + 1) + 1]
+    return data.decode("utf-8", errors="replace")
+
+
+def magic_mode(D: BuildDoc) -> int | None:
+    """magic_pdf_mode of D's main file as the copy holds it before latexmk runs, or None when it cannot be read. A build
+    reads it once: an rc may rewrite the copied file while latexmk runs, and the switches and the recipe must name the
+    same engine."""
+    text = _head_text(D.out / D.main.name, MAGIC_HEAD)
+    return magic_pdf_mode(text) if text is not None else None
+
+
+def after_rc(mode: int) -> str:
+    """The -e code for a build with a project rc: PDF_UNLESS_CHOSEN with mode for a mode the rc left unset, then
+    OUTPUT_HERE."""
+    return (PDF_UNLESS_CHOSEN % mode) + " " + OUTPUT_HERE
+
+
+def latexmk_args(D: BuildDoc, magic: int | None) -> tuple[str, ...]:
+    """The switches latexmk runs D's build with. latexmk reads its rc files (system, user, then the project's in the
+    folder it runs in) before its switches, so -pdf undoes the engine a manuscript's latexmkrc chose. Without a project
+    rc the switches are -pdf and LATEXMK_SWITCHES, as they always were - or -pdfxe or -pdflua when the main file's
+    engine line (magic, as magic_mode read it) names XeLaTeX or LuaLaTeX. With one, after_rc's -e code takes -pdf's
+    place, its mode for an rc that sets none from that line too, and latexmk_env has latexmk read its rc files through
+    ENGINE_RC_FILE, so the machine's $pdf_mode never chooses the engine (a system rc with $pdf_mode = 4 would otherwise
+    build every such manuscript on the machine with LuaLaTeX)."""
+    mode = magic or 1
+    if _project_rc(D) is None:
+        return (*MODE_SWITCHES[mode], *LATEXMK_SWITCHES)
+    return ("-e", after_rc(mode), *LATEXMK_SWITCHES)
+
+
+def latexmk_env(D: BuildDoc) -> dict[str, str] | None:
+    """The environment latexmk runs D's build in: the server's own (None) without a project rc; with one, the server's
+    with LATEXMKRCSYS naming ENGINE_RC_FILE and the server's LATEXMKRCSYS, if it has one, moved to MACHINE_RCSYS."""
+    if _project_rc(D) is None:
+        return None
+    env = dict(os.environ)
+    env.pop(MACHINE_RCSYS, None)
+    if "LATEXMKRCSYS" in env:
+        env[MACHINE_RCSYS] = env["LATEXMKRCSYS"]
+    env["LATEXMKRCSYS"] = str(ENGINE_RC_FILE)
+    return env
 
 
 def compile_tex(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, force: bool = False) -> FinishedBuild:
@@ -380,23 +496,37 @@ def _rc_token(f: Path) -> bytes | None:
 
 
 def _first_existing(paths: list[str]) -> str | None:
-    """The first of paths that exists (a link to something counts), as latexmk's read_first_rc_file_in_list picks it."""
-    return next((f for f in paths if f and os.path.exists(f)), None)
+    """The first of paths that exists and is no folder (a link to a file counts), as latexmk's
+    read_first_rc_file_in_list picks it: it warns of a folder of an rc file's name and goes on."""
+    return next((f for f in paths if f and os.path.exists(f) and not os.path.isdir(f)), None)
+
+
+def _perl_true(value: str) -> bool:
+    """Is value true as Perl tests a string: neither empty nor "0"."""
+    return value not in ("", "0")
 
 
 def _rc_paths(D: BuildDoc) -> list[tuple[str, Path | None]]:
     """The latexmkrc files latexmk 4.87 reads for D, in its reading order, as (role, file or None when it reads none):
     the system one ($LATEXMKRCSYS when set, else the first of SYSTEM_RC_FILES that exists), the user's (the first of
     $XDG_CONFIG_HOME/latexmk/latexmkrc and ~/.latexmkrc), and the project's in the folder it runs in (the first of
-    .latexmkrc and latexmkrc) - and, as the warm copy keeps it alike, the build root's chosen the same way. Which file is
-    chosen is part of the digest: a file appearing ahead of the one read changes it."""
-    sysrc = os.environ.get("LATEXMKRCSYS")
-    system = _first_existing([sysrc] if sysrc is not None else list(SYSTEM_RC_FILES))
-    user: str | None = None
-    with contextlib.suppress(RuntimeError, KeyError):
-        home = Path.home()
-        xdg = os.environ.get("XDG_CONFIG_HOME") or str(home / ".config")
-        user = _first_existing([os.path.join(xdg, "latexmk", "latexmkrc"), str(home / ".latexmkrc")])
+    .latexmkrc and latexmkrc) - and, as the warm copy keeps it alike, the build root's chosen the same way. The names
+    come from the environment as latexmk takes them: $HOME (else $USERPROFILE; with neither, no user rc at all),
+    $XDG_CONFIG_HOME as given even when empty (unset, ~/.config when that folder exists), each candidate only when
+    Perl takes its folder for true (not empty, not "0"), and a relative name from the folder latexmk runs in. Which
+    file is chosen is part of the digest: a file appearing ahead of the one read changes it."""
+    env = os.environ
+    sysrc = env.get("LATEXMKRCSYS")
+    system = _first_existing([os.path.join(D.out, sysrc)] if sysrc is not None else list(SYSTEM_RC_FILES))
+    home = env.get("HOME", env.get("USERPROFILE", ""))
+    if "XDG_CONFIG_HOME" in env:
+        xdg = env["XDG_CONFIG_HOME"]
+    else:
+        xdg = home + "/.config" if home and os.path.isdir(os.path.join(D.out, home + "/.config")) else ""
+    user_rc = [
+        f for f, folder in ((xdg + "/latexmk/latexmkrc", xdg), (home + "/.latexmkrc", home)) if _perl_true(folder)
+    ]
+    user = _first_existing([os.path.join(D.out, f) for f in user_rc]) if home else None
     chosen: list[tuple[str, str | None]] = [("system", system), ("user", user)]
     for role, folder in (("project", D.out), ("root", D.build)):
         if role == "root" and folder == D.out:
@@ -420,14 +550,24 @@ def _resolve_styles(D: BuildDoc, spelled: list[str], tracked: frozenset[str]) ->
     )
 
 
-def _cold_digest(D: BuildDoc, styles: list[str]) -> str:
-    """warm.cold_digest as the machine and the copy are now: every latexmkrc latexmk may read (_rc_paths) by its bytes;
-    latexmk and each tool the rc files name (warm.tool_names) by the real path PATH gives and that file's stat; and
+def _cold_digest(D: BuildDoc, styles: list[str], magic: int | None) -> str:
+    """warm.cold_digest as the machine and the copy are now: every latexmkrc latexmk may read (_rc_paths) by its bytes,
+    with ENGINE_RC_FILE when a project rc has latexmk read them through it; latexmk and each tool the rc files name (warm.tool_names) by the real path PATH gives and that file's stat; and
     styles - side tools' style files - by their bytes inside the copy, their stat outside it."""
     chosen = _rc_paths(D)
     rc = [("%s=%s" % (role, f or "-"), _rc_token(f) if f else None) for role, f in chosen]
+    if dict(chosen).get("project") is not None:
+        rc.append(("engine=%s" % ENGINE_RC_FILE.name, _rc_token(ENGINE_RC_FILE)))
+    # Switches other than the plain -pdf ones (latexmk_args: another engine, the -e code of a project rc) are part of
+    # the recipe: latexmk's database does not track them, and it would find the targets other switches made up to date.
+    # A manuscript built with -pdf leaves them out, so its digest stays what it was.
+    args = latexmk_args(D, magic)
+    if args != PLAIN_SWITCHES:
+        rc.append(("latexmk=%s" % json.dumps(list(args)), None))
+    other_engine = magic not in (None, 1)
     texts = [t for t in (_read_text(f) for _role, f in chosen if f is not None) if t is not None]
-    names = {"latexmk": "latexmk", **warm.tool_names(texts)}
+    extra = warm.ENGINE_TOOL_VARS if other_engine or dict(chosen).get("project") is not None else ()
+    names = {"latexmk": "latexmk", **warm.tool_names(texts, extra)}
     tools: list[tuple[str, bytes | None]] = []
     for var, prog in sorted(names.items()):
         found = shutil.which(prog)
@@ -568,12 +708,14 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     stored = _stored_recipe(cur)
     stored_reads = warm.stored_reads(stored) if (cur / (D.main.stem + ".fls")).is_file() else None
     digest_now = _reads_digest(D, stored_reads) if stored_reads is not None else None
-    cold_now = _cold_digest(D, warm.stored_styles(stored))
+    magic = magic_mode(D)
+    cold_now = _cold_digest(D, warm.stored_styles(stored), magic)
+    args = latexmk_args(D, magic)
     if not force and scan is not None and stored_reads is not None and digest_now is not None:
         cur_reads = build.read_in_scan(scan, build.build_inputs(D, cur.name))
         seen = build.fingerprint_of(build.without_apart(D, scan, cur_reads))
         pages = len(list(cur.glob("page-*.png")))
-        holds = warm.recipe_matches(stored, cfg.dpi, main_rel, LATEXMK_ARGS, digest_now, cold_now)
+        holds = warm.recipe_matches(stored, cfg.dpi, main_rel, args, digest_now, cold_now)
         if pages and holds and warm.keeps_pages(build.load_builds(D), cur.name, seen):
             compiled_at = max(compiled_at, build.newest_read_apart(D, scan, cur_reads))
             head = keep_head(D)
@@ -582,7 +724,9 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     # Go cold on a recipe-level change: what latexmk does not track - an rc file, the toolchain PATH gives, a side tool's
     # style file - differs from the build on screen (or that build left no recipe), so the kept byproducts may not meet
     # this run: latexmk would find its targets up to date and keep the old PDF.
-    if not force and warm.goes_cold(stored, cold_now):
+    # Only a copy that kept byproducts holds any: without them (the manuscript ships a file of a byproduct's name, a
+    # main.bbl or main.dvi), the copy step removed every file the manuscript lacks, and that file is the manuscript's.
+    if not force and keep and warm.goes_cold(stored, cold_now):
         clear_byproducts(D)
 
     pdf = D.out / (D.main.stem + ".pdf")
@@ -602,7 +746,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     changed_reads = digest_now is not None and isinstance(stored, dict) and stored.get("digest") != digest_now
     rerun = ["-g"] if digest_now is None or changed_reads else []
     # A single document runs in the build root as before; a --doc document runs in the folder holding its main .tex (Doc.out).
-    rc, out, timed_out = run_logged(["latexmk", *LATEXMK_ARGS, *rerun, D.main.name], D.out, cfg.timeout)
+    rc, out, timed_out = run_logged(["latexmk", *args, *rerun, D.main.name], D.out, cfg.timeout, env=latexmk_env(D))
     with contextlib.suppress(OSError):
         atomic_write(D.dir / "build.log", out)
     tail = "\n".join(out.splitlines()[-40:])[-4000:]
@@ -622,7 +766,9 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     # manuscript then and still do. latexmk prints its up-to-date line after every successful run, so the line alone
     # proves nothing: this run must have left the PDF untouched, and latexmk's target must be exactly <main>.pdf
     # (warm.vouched; an $out_dir or -jobname names another).
-    settled = warm.vouched(out, D.main.stem, bool(keep), rc, timed_out, before[pdf], _signature(pdf))
+    settled = warm.vouched(
+        out, D.main.stem, bool(keep), rc, timed_out, before[pdf], _signature(pdf), _is_file_in(D.out)
+    )
 
     def current(f: Path) -> bool:
         """f is a plain file this run wrote, or one that latexmk vouched for (settled)."""
@@ -676,11 +822,11 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     recipe = warm.recipe(
         cfg.dpi,
         main_rel,
-        LATEXMK_ARGS,
+        args,
         made,
         _reads_digest(D, made) if made is not None else None,
         styles,
-        _cold_digest(D, styles),
+        _cold_digest(D, styles, magic),
     )
     notes = {warm.RECIPE_NAME: json.dumps(recipe, ensure_ascii=False)}
     if scan is not None:
@@ -688,7 +834,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
         # manuscript's text sources this build read, and whatever else its SyncTeX names as an input.
         kept = built_source.collect(D.build, _sources_read(D, scan, made), _synctex_named(D, syn))
         notes[built_source.SOURCE_NAME] = built_source.encode(kept)
-    newdir = render_pages(D, pdf, extra, cfg.dpi, notes=notes)
+    newdir = render_pages(D, pdf, extra, cfg.dpi, notes=notes, remember_geometry=cfg.remember_geometry)
     if isinstance(newdir, PagesNotRendered):
         return failed(newdir.kind, newdir.detail)
     # the manuscript is measured against this build's recorder file from the moment the pointer names its pages
@@ -732,10 +878,13 @@ def _last_line(err: bytes) -> str:
     return lines[-1].strip()[:200] if lines else ""
 
 
-def page_count(pdf: Path, timeout: float) -> int | str:
+def page_count(pdf: Path, timeout: float, on_report: Callable[[bytes], None] | None = None) -> int | str:
     """The number of pages pdfinfo reads in pdf, or why there is none (a detail for PagesNotRendered render)."""
     try:
-        r = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, timeout=timeout, check=False)
+        if on_report is None:
+            r = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, timeout=timeout, check=False)
+        else:
+            r = page_report(pdf, timeout)
     except FileNotFoundError:
         return "pdfinfo not found"
     except subprocess.TimeoutExpired:
@@ -745,6 +894,8 @@ def page_count(pdf: Path, timeout: float) -> int | str:
     m = re.search(rb"^Pages:\s+(\d+)\s*$", r.stdout, re.MULTILINE)
     if m is None:
         return "pdfinfo gave no page count"
+    if on_report is not None:
+        on_report(r.stdout)
     return int(m.group(1)) or "the PDF has no pages"
 
 
@@ -778,7 +929,12 @@ def draw_page(pdf: Path, page: int, dpi: int, dest: Path, deadline: float) -> st
 
 
 def draw_pages(
-    pdf: Path, folder: Path, dpi: int, workers: int, on_drawn: Callable[[PagesDrawn], None] | None = None
+    pdf: Path,
+    folder: Path,
+    dpi: int,
+    workers: int,
+    on_drawn: Callable[[PagesDrawn], None] | None = None,
+    on_report: Callable[[bytes], None] | None = None,
 ) -> str | None:
     """Draw every page of pdf into folder as page-<n>.png, n zero-padded to the page count's digits as
     `pdftoppm -png` names them, with at most `workers` pdftoppm processes at once, page 1 first. None when every page
@@ -788,7 +944,7 @@ def draw_pages(
     page written, in the order pages finish. The calls are serialized, so the counts it hears only grow; a PDF without
     a page count gets none, and a failed page stops them short of n."""
     deadline = time.monotonic() + RENDER_TIMEOUT_S
-    n = page_count(pdf, max(0.001, deadline - time.monotonic()))
+    n = page_count(pdf, max(0.001, deadline - time.monotonic()), on_report)
     if isinstance(n, str):
         return n
     width = len(str(n))
@@ -868,6 +1024,7 @@ def render_pages(
     workers: int | None = None,
     notes: Mapping[str, str] | None = None,
     on_snapshot: Callable[[_PdfSnapshot], None] | None = None,
+    remember_geometry: Callable[[Path, bytes], None] | None = None,
 ) -> Path | PagesNotRendered:
     """Stage one immutable PDF input, render its pages and publish it with companions and notes.
 
@@ -898,12 +1055,14 @@ def render_pages(
             return PagesNotRendered("pdf_copy", str(e))
         if on_snapshot is not None:
             on_snapshot(snapshot)
+        reports: list[bytes] = []
         why = draw_pages(
             staged_pdf,
             part,
             dpi,
             render_workers() if workers is None else workers,
             lambda c: build.state_update(D, drawn=c),
+            reports.append if remember_geometry is not None else None,
         )
         if why is not None:
             return PagesNotRendered("render", why)
@@ -919,6 +1078,8 @@ def render_pages(
             os.rename(part, newdir)
         except OSError as e:
             return PagesNotRendered("render", "page folder not published: %s" % e)
+        if reports and remember_geometry is not None:
+            remember_geometry(newdir / D.pdf_name, reports[0])
         return newdir
     finally:
         shutil.rmtree(part, ignore_errors=True)
