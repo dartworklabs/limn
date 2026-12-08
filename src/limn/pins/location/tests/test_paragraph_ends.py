@@ -269,8 +269,30 @@ def test_a_line_of_math_commands_at_the_ranges_last_line_stays():
         assert mapping.drop_closing_lines([], {"Rareword": 1}, linked, 1, 2) == (1, 2), link
     printing = ["\\def\\myref#1{#1}", "Rareword before \\myref{$x", "  \\alpha", "+ y$} here."]
     assert mapping.drop_closing_lines([], {"Rareword": 1}, printing, 2, 3) == (2, 3)
-    labeled = ["See \\label{eq:$x%", "y}, the result holds and $z +", "  \\alpha", "+ w$ here."]
-    assert mapping.drop_closing_lines([], {"result": 1}, labeled, 2, 3) == (2, 3)
+    for key, rest in (("eq:$x", "y}"), ("eq:$x", "$y}"), ("eq:x", "$y}")):
+        labeled = [f"See \\label{{{key}%", f"{rest}, the result holds and $z +", "  \\alpha", "+ w$ here."]
+        assert mapping.drop_closing_lines([], {"result": 1}, labeled, 2, 3) == (2, 3), labeled
+    for rest in ("y}", "$y}"):
+        above = ["See \\label{eq:$x%", rest, "the result holds and $z +", "  \\alpha", "+ w$ here."]
+        assert mapping.drop_closing_lines([], {"result": 1}, above, 3, 4) == (3, 4), above
+
+
+def test_a_key_left_open_holds_the_lines_below_up_to_its_brace():
+    """A reference or citation key left open at a line's end (\\label{eq:$x%) holds the lines below up to its }, no
+    delimiter in it: an escaped \\} or \\% and a comment go on with the key, a blank line ends it, a { in it ends the
+    key's reading so the line reads as holding no key, and the key's text is read in the math open around it
+    (stop-time review: the $ on a \\label key's second line opened math, and the \\alpha below lost the math it sat
+    in)."""
+    key = mapping.KEY_OPEN
+    assert mapping.math_spans("See \\label{eq:$x% note", "") == (key, False)
+    assert mapping.math_spans("a = \\label{eq:x", "$") == (key + "$", True)
+    assert mapping.math_spans("$y% note", key) == (key, False)
+    assert mapping.math_spans("% note", key + "$") == (key + "$", False)
+    assert mapping.math_spans("  eq:b%", key + "\\end") == (key + "\\end", True)
+    assert mapping.math_spans("$y\\}\\%$z}, then $w", key) == ("$", True)
+    assert mapping.math_spans("y}, then", key + "$") == ("$", True)
+    assert mapping.math_spans("a{b}c}, then $w", key) == ("$", True)
+    assert mapping.math_spans("", key + "$") == ("", False)
 
 
 def test_a_line_of_math_commands_at_the_ranges_first_line_goes():
@@ -372,6 +394,9 @@ MATH_PARTS = (
     "\\eqref{a$}",
     "\\href[o]{a$}",
     "\\cite[\\%]{a$}",
+    "\\label{a",
+    "}",
+    "{",
     "\\string$",
     "\\\\[2pt]",
     "\\displaybreak",
@@ -386,11 +411,12 @@ def test_a_line_holding_nothing_read_all_in_math_holds_nothing_in_math_under_any
     math whatever math is open at its start, so the check a last line gets before the lines above the range are read
     changes no answer (review round 21: checked as if in a math environment, \\end{math} \\alpha closed math before
     \\alpha, though under an inline $ it closes nothing, and the $ of \\label{eq:$x} opened math under no closer and
-    none under UNCLOSED)."""
+    none under UNCLOSED), a key left open above it (KEY_OPEN) included."""
     line = "".join(parts)
     if not mapping.math_spans(line, mapping.UNCLOSED)[1]:
-        for closer in ("", "$", "$$", "\\]", "\\)", "\\end"):
-            assert not mapping.math_spans(line, closer)[1], (line, closer)
+        for math in ("", "$", "$$", "\\]", "\\)", "\\end"):
+            for closer in (math, mapping.KEY_OPEN + math):
+                assert not mapping.math_spans(line, closer)[1], (line, closer)
 
 
 def test_no_math_is_read_for_a_paragraph_past_the_reach_and_none_for_a_line_that_cannot_print_in_it():

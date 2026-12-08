@@ -521,20 +521,28 @@ MATH_ENV_RE = re.compile(
 # \href[pdfnewwindow]{https://a.org/$x%20y} after its options, or \url|https://a.org/$x| with any other delimiter (a *
 # too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, read
 # with an escaped character in it as it is (\label{eq:$x}, \eqref{eq\}$x}, \citep[p.~3]{..}, \cite[50\%]{..}): that of
-# \label or a standard reference or citation command up to its closing brace, the line's comment or the line's end
-# (\label{eq:$x% going on below), and that of another command named like one only where it closes on its line, if need
-# be by its first } even after a \, since a macro of the author's named so may print its argument (\myref{$x); and the
-# token \string prints as it is (\string$, \string\(), though not a %, which starts a comment.
+# \label or a standard reference or citation command (KEY_COMMAND) up to its closing brace, the line's comment or the
+# line's end, where it runs on below (\label{eq:$x% going on below: the match's open group, KEY_OPEN), and that of
+# another command named like one only where it closes on its line, if need be by its first } even after a \, since a
+# macro of the author's named so may print its argument (\myref{$x); and the token \string prints as it is (\string$,
+# \string\(), though not a %, which starts a comment.
+KEY_COMMAND = r"\\(?:label|(?:eq|page|auto|name|v|c|C)?ref|(?:no)?cite[pt]?)"
 LITERAL_ARG_RE = re.compile(
     r"\\(?:url|nolinkurl|path|href(?:\s*\[(?:[^][%\\]|\\.)*\])?)\s*\{[^{}]*\}"
-    r"|\\(?:label|(?:eq|page|auto|name|v|c|C)?ref|(?:no)?cite[pt]?)\*?(?:\s*\[(?:[^][%\\]|\\.)*\])*"
-    r"\s*\{(?:[^{}%\\]|\\.)*(?:\}|(?=%)|$)"
+    r"|" + KEY_COMMAND + r"\*?(?:\s*\[(?:[^][%\\]|\\.)*\])*\s*\{(?:[^{}%\\]|\\.)*(?:\}|(?P<open>(?=%)|$))"
     r"|\\(?:[A-Za-z]*ref|cite[A-Za-z]*)\*?(?:\s*\[(?:[^][%\\]|\\.)*\])*\s*\{(?:(?:[^{}%\\]|\\.)*|[^{}%]*)\}"
-    r"|\\(?:url|nolinkurl|path)\s*([^\sA-Za-z{]).*?(?:\1|$)|\\string\s*(?:\\(?:[A-Za-z@]+|.)|[^%])"
+    r"|\\(?:url|nolinkurl|path)\s*(?P<mark>[^\sA-Za-z{]).*?(?:(?P=mark)|$)|\\string\s*(?:\\(?:[A-Za-z@]+|.)|[^%])"
 )
+# Put before a closer (math_spans): the line above ends in a reference or citation key left open (LITERAL_ARG_RE), and
+# the closer names the math open around the key.
+KEY_OPEN = "{"
+# What of a line the key left open above holds (math_spans): up to its } (the shut group), or all of the line to its
+# comment or end, the key running on; no match where a { or a \ at the line's end comes first.
+KEY_REST_RE = re.compile(r"(?:[^{}%\\]|\\.)*(?:(?P<shut>\})|(?=%)|$)")
 # Where math may open or close on a line (math_spans): a $, a \[, \], \( or \), a math environment's \begin or
-# \end, or a \verb, whose text may hold a $. A line without one leaves math as it is.
-MATH_MARK_RE = re.compile(r"\$|\\[][()]|\\verb|" + MATH_ENV_RE.pattern)
+# \end, a \verb, whose text may hold a $, or a reference or citation command, whose key may run on below holding one.
+# A line without one leaves math as it is.
+MATH_MARK_RE = re.compile(r"\$|\\[][()]|\\verb|" + KEY_COMMAND + "|" + MATH_ENV_RE.pattern)
 # What a line in math may hold and print nothing visible (math_spans): an equation's \label{eq:energy}, \nonumber and
 # \notag, which only drop its number, style, limit and spacing commands, a line break with its spacing (\\[2pt]),
 # \displaybreak and column marks; and an environment's \begin or \end and an \item, which the text's lists and floats
@@ -727,12 +735,14 @@ def math_spans(line: str, closer: str) -> tuple[str, bool]:
     other math changes nothing (the $ of \\text{$x$} in an equation, the \\( \\) of \\mbox{\\(y\\)} in
     $x+\\mbox{\\(y\\)}$). \\[ and \\], \\( and \\), and a math environment's \\begin and \\end (MATH_ENV_RE) open and
     close math. A \\verb's text, a URL or path argument, a reference or citation key, the token after \\string
-    (LITERAL_ARG_RE) and an escaped character (\\$, \\\\[2pt]) are no delimiter. A line in math prints symbols though its
-    commands print no word (\\alpha), but what prints nothing visible there (SILENT_IN_MATH_RE: \\label{eq:energy},
-    \\nonumber, \\displaystyle, a line break's \\\\[2pt], an environment's \\begin or \\end) is not counted, so a
-    \\begin{equation} or \\end{equation} line holds nothing in math. A comment line keeps math as
-    it is, and a blank line closes it: LaTeX stops with an error at a paragraph break in math. It takes time linear in
-    the line's length."""
+    (LITERAL_ARG_RE) and an escaped character (\\$, \\\\[2pt]) are no delimiter. A key left open at the line's end
+    (\\label{eq:$x%) holds the lines below up to its } (KEY_REST_RE): the closer returned then starts with KEY_OPEN
+    before the one for the math open around the key, and the key's text is read in that math. A line in math prints
+    symbols though its commands print no word (\\alpha), but what prints nothing visible there (SILENT_IN_MATH_RE:
+    \\label{eq:energy}, \\nonumber, \\displaystyle, a line break's \\\\[2pt], an environment's \\begin or \\end) is not
+    counted, so a \\begin{equation} or \\end{equation} line holds nothing in math. A comment line keeps math and a key
+    as they are, and a blank line closes both: LaTeX stops with an error at a paragraph break in math or in a key. It
+    takes time linear in the line's length."""
     if not line.strip():
         return "", False
     text = line
@@ -743,6 +753,13 @@ def math_spans(line: str, closer: str) -> tuple[str, bool]:
         return bool(SILENT_IN_MATH_RE.sub(" ", part).strip())
 
     start = i = 0
+    if closer.startswith(KEY_OPEN):
+        # A key left open above holds the line up to its }, read in the math open around it with no delimiter in it.
+        closer = closer[len(KEY_OPEN) :]
+        if (rest := KEY_REST_RE.match(text)) is not None:
+            if rest.group("shut") is None:
+                return KEY_OPEN + closer, bool(closer) and prints(text[: rest.end()])
+            i = rest.end()
     while i < len(text):
         char = text[i]
         if char == "%":
@@ -762,8 +779,11 @@ def math_spans(line: str, closer: str) -> tuple[str, bool]:
             close = text.find(text[at : at + 1], at + 1) if at < len(text) else -1
             i = len(text) if close < 0 else close + 1
             continue
-        elif (url := LITERAL_ARG_RE.match(text, i)) is not None:
-            i = url.end()
+        elif (literal := LITERAL_ARG_RE.match(text, i)) is not None:
+            if literal.group("open") is not None:
+                # The key runs on below and holds the rest of the line.
+                return KEY_OPEN + closer, held or (bool(closer) and prints(text[start : literal.end()]))
+            i = literal.end()
             continue
         elif (env := MATH_ENV_RE.match(text, i)) is not None:
             end = env.end()
@@ -1021,8 +1041,9 @@ def drop_closing_lines(
     def range_math() -> list[bool]:
         """Whether anything that prints in math sits in math on each line of the range (math_spans), read once in this
         call. Math open at the range's first line is read from the first line of its paragraph, as math spans no blank
-        line, and a line above the range without a delimiter (MATH_MARK_RE) is not parsed; where the paragraph runs on
-        more than MATH_REACH lines above the range, no line is read and none is in math."""
+        line, and a line above the range without a delimiter (MATH_MARK_RE) is not parsed unless a key left open above
+        holds it; where the paragraph runs on more than MATH_REACH lines above the range, no line is read and none is in
+        math."""
         if not math:
             first = lo
             while first > 1 and first > lo - MATH_REACH and lines[first - 2].strip():
@@ -1032,7 +1053,7 @@ def drop_closing_lines(
             else:
                 closer = ""
                 for line in lines[first - 1 : lo - 1]:
-                    if MATH_MARK_RE.search(line):
+                    if closer.startswith(KEY_OPEN) or MATH_MARK_RE.search(line):
                         closer = math_spans(line, closer)[0]
                 for line in lines[lo - 1 : hi]:
                     closer, held = math_spans(line, closer)
