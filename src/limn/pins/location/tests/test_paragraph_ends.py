@@ -956,6 +956,33 @@ def test_the_body_of_a_run_in_heading_ended_its_paragraph():
     assert trace(lines, (2, 5), [], ("scale",)) == (1, 5, "para", 1, 6)
 
 
+@pytest.mark.parametrize("command", [r"\paragraph", r"\subparagraph*"])
+def test_a_run_in_heading_pick_includes_the_heading_when_synctex_names_the_body(command):
+    """TeX prints the title with the body below it, but the title's words come from its own source line."""
+    lines = (r"\begin{document}", f"{command}{{Velvet Ibex}}", "Cinnamon otter whiskers.", r"\end{document}")
+    picked = mapping.trace_range(weights("Velvet", "Ibex"), lines, (3, 3), ENVS, Counter(("Velvet", "Ibex")))
+    assert picked is not None
+    assert (picked.raw_lo, picked.raw_hi) == (2, 2)
+    assert picked.lo <= 2 <= picked.hi
+    assert picked.split is None
+
+
+def test_a_pick_on_the_body_immediately_below_a_run_in_heading_stays_on_the_body():
+    """The heading's presence should not move a drag on body words off the line that prints them."""
+    lines = (r"\begin{document}", r"\paragraph{Velvet Ibex}", "Cinnamon otter whiskers.", r"\end{document}")
+    picked = mapping.trace_range(weights("Cinnamon", "otter"), lines, (3, 3), ENVS, Counter(("Cinnamon", "otter")))
+    assert picked is not None
+    assert (picked.via, picked.lo, picked.hi) == ("synctex", 3, 3)
+
+
+def test_a_tied_display_pick_keeps_the_synctex_range():
+    """SyncTeX can name a display by its closing line, and that line selects the full environment."""
+    lines = (r"\begin{align}", r"d &= \text{cobalt wren}", r"\end{align}")
+    picked = mapping.trace_range(weights("cobalt", "wren"), lines, (3, 3), ENVS, Counter(("cobalt", "wren")))
+    assert picked is not None
+    assert (picked.via, picked.raw_lo, picked.raw_hi, picked.default_level) == ("synctex", 3, 3, "env")
+
+
 def test_a_bracket_after_a_command_that_takes_no_option_is_printed_text():
     """{\\small [scale]} prints its bracket, with or without the space, because a size declaration takes no option, so
     the line holding it accounts for the drag's word and the paragraph above stays out (review round 7)."""
