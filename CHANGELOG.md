@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.4.75 — 2026-12-09
+
+The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
+changed. What an agent can notice is in `POST /api/pick`:
+
+- A drag on a word printed in capitals, such as an author acmart prints as AMBER VOLE, can pick the line that writes
+  it, in the case described under Fixed, instead of answering at 0% with the weak-match warning.
+- A drag on a title, author or abstract defined in a file the preamble `\input`s, or on an externalized TikZ picture's
+  label, can pick that file's line instead of a main-file line at 0% with the weak-match warning.
+- More answers carry the existing split warning: when another run of lines holds the drag's words about as well as the
+  answer, as described under Fixed.
+
+### Fixed
+
+- **A word printed in capitals is matched as the source writes it (#589).** Text matching is case-sensitive, so a drag
+  over an author that acmart prints in capitals matched no source line. The pick fell back to SyncTeX, which points at
+  `\maketitle`, and answered at 0% with the weak-match warning.
+  - A Latin word of four or more letters printed wholly in capitals is weighed as the file's spelling when the file
+    writes it in exactly one spelling, never in capitals, and on no more than 1/20 of its eligible lines.
+  - A word the file writes in capitals (an acronym), in two spellings, or too often stays as printed. A word in two
+    spellings keeps its 0% warning.
+  - When a run of lines outside the answer's range holds the drag's words, as whole words, about as well as the answer,
+    the answer carries the split warning naming both. This check runs when the text path wins, when SyncTeX wins on
+    lines that hold none of the words, and when SyncTeX's lines lack a word printed in capitals.
+- **Words printed from a file read in the preamble are found in that file (#590).** A title, author or abstract defined
+  in a file the preamble `\input`s prints at `\maketitle` or `\begin{abstract}`, and an externalized TikZ picture's
+  label prints from its own PDF. SyncTeX names main-file lines that hold none of the words, so the pick answered at 0%
+  with the weak-match warning.
+  - When SyncTeX's range prints no word of its own, Limn reads the files named by `\input{…}` or `\include{…}` in the
+    preamble and in up to three environments around the range. The pick moves to one of them only when that file's
+    best answer beats SyncTeX's file's and every other file's by a margin, and no other place holds the words about as
+    well.
+  - Otherwise the answer stays where it was: 0% with the weak-match warning, or the split warning when a sentence
+    repeats the words.
+  - It does not search when more than eight files are named there, a name points outside the manuscript tree, or a
+    file named there cannot be read as UTF-8 text. It does not search for a line of prose, an image line, a
+    bibliography print command or a single word either.
+
+### Tests
+
+- **The TeX pick corpus checks these cases exactly (#589, #590).** `acmart-author` and `preamble-input` move from
+  `honest` to `exact`, and a new `external-tikz` case covers an externalized TikZ label, for 41 cases in all.
+
 ## 0.4.74 — 2026-12-09
 
 The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
