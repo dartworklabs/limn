@@ -451,6 +451,113 @@ class RcFiles(unittest.TestCase):
             self.assertEqual(chosen({"HOME": str(home), "XDG_CONFIG_HOME": "0"})["user"], home / ".latexmkrc")
 
 
+class EngineLine(unittest.TestCase):
+    """engine.magic_pdf_mode and latexmk_args: an editor's engine line in the main file chooses the engine when no
+    latexmkrc does."""
+
+    def test_the_engine_line_spellings_editors_write(self):
+        """TeXShop, TeXworks, TeXstudio and LaTeX Workshop spellings, in any case and spacing, after a BOM; only the
+        first engine line among the first MAGIC_LINES lines counts, by its whole name up to a comment, and an engine Limn
+        does not build with is none."""
+        cases = (
+            ("% !TEX program = xelatex\n", 5),
+            ("%!TeX TS-program=LuaLaTeX\n", 4),
+            ("  % ! TEX program = pdflatex\n", 1),
+            ("\ufeff% !TEX program = xelatex\n", 5),
+            ("% !TEX root = paper.tex\n% !TEX program = lualatex\n", 4),
+            ("% !TEX program = latexmk\n", None),
+            ("% !TEX program = xelatex-dev\n% !TEX program = xelatex\n", None),
+            ("% !TEX program = lualatex2\n", None),
+            ("% !TEX program = XeLaTeX   % for fontspec\n", 5),
+            ("% !TEX program = xelatex\n% !TEX program = lualatex\n", 5),
+            ("% !TEX encoding = UTF-8\n", None),
+            ("\\documentclass{article} % !TEX program = xelatex\n", None),
+            ("\n" * build_engine.MAGIC_LINES + "% !TEX program = xelatex\n", None),
+        )
+        for text, mode in cases:
+            with self.subTest(text=text):
+                self.assertEqual(build_engine.magic_pdf_mode(text), mode)
+
+    def test_the_switches_follow_the_engine_line(self):
+        """No latexmkrc: -pdfxe or -pdflua for an XeLaTeX or LuaLaTeX line, -pdf otherwise. With a project rc, the -e
+        code fills an unset mode from the line and puts every output back in the run folder under the main name."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            D = WarmDoc(src=root / "ms", main=root / "ms" / "main.tex", dir=root / "state")
+            D.out.mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "none")}):
+                for line, switches in (
+                    ("xelatex", ("-pdfxe", "-xdv-")),
+                    ("lualatex", ("-pdflua",)),
+                    ("pdflatex", ("-pdf",)),
+                    (None, ("-pdf",)),
+                ):
+                    with self.subTest(line=line):
+                        text = ("%% !TEX program = %s\n" % line if line else "") + "\\documentclass{article}\n"
+                        (D.out / "main.tex").write_text(text, encoding="utf-8")
+                        args = build_engine.latexmk_args(D, build_engine.magic_mode(D))
+                        self.assertEqual(args, (*switches, *build_engine.LATEXMK_SWITCHES))
+                (D.out / ".latexmkrc").write_text("", encoding="utf-8")
+                (D.out / "main.tex").write_text("% !TEX program = xelatex\n", encoding="utf-8")
+                args = build_engine.latexmk_args(D, build_engine.magic_mode(D))
+                self.assertEqual(args[0], "-e")
+                self.assertIn("$pdf_mode = 5;", args[1])
+                self.assertIn(build_engine.OUTPUT_HERE, args[1])
+
+    def test_an_engine_line_off_pdflatex_is_part_of_the_recipe(self):
+        """The cold digest changes when an engine line moves the build to XeLaTeX or LuaLaTeX, and not for a pdflatex
+        line, so a manuscript that names pdflatex keeps its warm copy."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            D = WarmDoc(src=root / "ms", main=root / "ms" / "main.tex", dir=root / "state")
+            D.out.mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "none")}):
+                plain = build_engine._cold_digest(D, [], None)
+                self.assertEqual(build_engine._cold_digest(D, [], 1), plain)
+                xe = build_engine._cold_digest(D, [], 5)
+                self.assertEqual(len({plain, xe, build_engine._cold_digest(D, [], 4)}), 3)
+
+    def test_the_engine_line_of_a_large_main_file_is_read(self):
+        """Only the head of the main file is read, so a main file of any size names its engine; a folder, a FIFO or a
+        missing file names none."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            D = WarmDoc(src=root / "ms", main=root / "ms" / "main.tex", dir=root / "state")
+            D.out.mkdir(parents=True)
+            main = D.out / "main.tex"
+            self.assertIsNone(build_engine.magic_mode(D))
+            main.write_text("% !TEX program = xelatex\n" + "x" * (2 * 1024 * 1024) + "\n", encoding="utf-8")
+            self.assertEqual(build_engine.magic_mode(D), 5)
+            line = "% !TEX program = xelatex"
+            pad = "%" + "x" * (build_engine.MAGIC_HEAD - len(line) - 2) + "\n"
+            for tail, mode in (("-dev\n", None), ("\n", 5)):  # a name the limit cuts is none; one it ends is whole
+                with self.subTest(tail=tail):
+                    main.write_text(pad + line + tail, encoding="utf-8")
+                    self.assertEqual(build_engine.magic_mode(D), mode)
+            main.unlink()
+            os.mkfifo(main)
+            self.assertIsNone(build_engine.magic_mode(D))
+            main.unlink()
+            main.mkdir()
+            self.assertIsNone(build_engine.magic_mode(D))
+
+    def test_switches_other_than_plain_pdf_are_part_of_the_recipe(self):
+        """The -e code of a project rc is part of the cold digest, so another Limn's code goes cold; a manuscript built
+        with the plain -pdf switches keeps the digest it had, and one built with any other switches has another."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            D = WarmDoc(src=root / "ms", main=root / "ms" / "main.tex", dir=root / "state")
+            D.out.mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"LATEXMKRCSYS": str(root / "none")}):
+                plain = build_engine._cold_digest(D, [], None)
+                with mock.patch.object(build_engine, "LATEXMK_SWITCHES", ("-synctex=1", "-file-line-error")):
+                    self.assertNotEqual(build_engine._cold_digest(D, [], None), plain)
+                (D.out / ".latexmkrc").write_text("", encoding="utf-8")
+                now = build_engine._cold_digest(D, [], None)
+                with mock.patch.object(build_engine, "OUTPUT_HERE", ""):
+                    self.assertNotEqual(build_engine._cold_digest(D, [], None), now)
+
+
 class CopyKeeps(unittest.TestCase):
     """copy_manuscript with kept paths, with rsync and with the copytree fallback."""
 
@@ -1028,6 +1135,77 @@ class WarmWithLatexmk(unittest.TestCase):
                 self.assertIsInstance(res, BuildOk)
                 self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), ["XETEX"])
 
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex", "lualatex")
+    def test_the_main_files_engine_line_chooses_the_engine_no_rc_chose(self):
+        """An editor's engine line (% !TEX program = ...) builds with that engine without a latexmkrc, and with one that
+        sets no mode; a mode the rc sets wins over the line."""
+        rc = self.main.parent / ".latexmkrc"
+        for line, text, engine in (
+            ("xelatex", None, "XETEX"),
+            ("lualatex", None, "LUATEX"),
+            ("xelatex", "$bibtex_use = 2;\n", "XETEX"),
+            ("xelatex", "$pdf_mode = 4;\n", "LUATEX"),
+        ):
+            with self.subTest(line=line, rc=text):
+                self.main.write_text("%% !TEX program = %s\n%s" % (line, ENGINE_DOC), encoding="utf-8")
+                if text is None:
+                    rc.unlink(missing_ok=True)
+                else:
+                    rc.write_text(text, encoding="utf-8")
+                res = self.tracked()
+                self.assertIsInstance(res, BuildOk)
+                self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), [engine])
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex")
+    def test_the_switches_and_the_recipe_name_the_engine_line_read_before_latexmk(self):
+        """An rc that rewrites the copied main file's engine line while latexmk runs: the build ran with the line the
+        copy held before latexmk, and its recipe names that engine too, so a source edit to the rewritten engine goes
+        cold."""
+        self.main.write_text("% !TEX program = xelatex\n" + ENGINE_DOC, encoding="utf-8")
+        (self.main.parent / ".latexmkrc").write_text(
+            "open(my $in, '<', 'main.tex') or die; my $t = do { local $/; <$in> }; close $in;\n"
+            "$t =~ s/program = xelatex/program = lualatex/; open(my $out, '>', 'main.tex') or die; print $out $t;\n"
+            "close $out;\n",
+            encoding="utf-8",
+        )
+        res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        self.assertEqual(re.findall(r"ENGINE(\w+)", self.text_of(res)), ["XETEX"])
+        stored = json.loads((self.D.dir / res.build / warm.RECIPE_NAME).read_text())
+        self.assertFalse(warm.goes_cold(stored, build_engine._cold_digest(self.D, [], 5)))
+        self.assertTrue(warm.goes_cold(stored, build_engine._cold_digest(self.D, [], 4)))
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
+    def test_a_build_on_screen_made_with_other_switches_goes_cold(self):
+        """A build on screen made with other latexmk switches - here an earlier Limn's -e code, which left an rc's
+        output folders in place: the kept byproducts are cleared and latexmk compiles, instead of finding the targets
+        that earlier run made up to date."""
+        (self.main.parent / ".latexmkrc").write_text("$bibtex_use = 2;\n", encoding="utf-8")
+        with mock.patch.object(build_engine, "OUTPUT_HERE", ""):
+            self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertIsInstance(self.tracked(), BuildOk)
+        self.assertIn("Run number 1 of rule", (self.D.dir / "build.log").read_text())
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
+    def test_a_latexmkrc_that_moves_the_outputs_builds_in_the_run_folder(self):
+        """A manuscript's latexmkrc that sends the outputs elsewhere ($out_dir, $aux_dir, $out2_dir) or names them
+        otherwise ($jobname) still builds: Limn's -e code puts them back in the folder latexmk runs in under the main
+        file's name, where the build reads the PDF, its SyncTeX, the .aux and the recorder file, and an edit stays warm."""
+        (self.main.parent / ".latexmkrc").write_text(
+            "$out_dir = 'build';\n$aux_dir = 'aux';\n$out2_dir = 'out2';\n$jobname = 'paper';\n", encoding="utf-8"
+        )
+        first = self.tracked()
+        self.assertIsInstance(first, BuildOk)
+        for name in ("main.pdf", "main.synctex.gz", "main.aux", "main.fls"):
+            self.assertTrue((self.D.out / name).is_file(), name)
+        for folder in ("build", "aux", "out2"):
+            self.assertFalse((self.D.out / folder).exists(), folder)
+        self.edit("WORD", "OUTDIRWORD")
+        res = self.tracked()
+        self.assertIsInstance(res, BuildOk)
+        self.assertIn("OUTDIRWORD", self.text_of(res))
+        self.assertEqual(self.pdflatex_runs(), 1)
+
     @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext", "xelatex")
     def test_a_warm_xelatex_build_keeps_its_xdv_and_latexmk_vouches_for_it(self):
         """An rc that asks for XeLaTeX and an XDV file: the build still ends in a PDF, the .xdv stays in the copy with
@@ -1051,9 +1229,9 @@ class WarmWithLatexmk(unittest.TestCase):
         """latexmk prints 'All targets (main.xdv main.pdf)' for XeLaTeX's two targets and for the one PDF of a -jobname
         'main.xdv main'. After an edit, a rebuild under that jobname leaves main.pdf as it was; the build must not
         publish that old PDF as the edit's (the rc reads the jobname from the environment, so its bytes stay the same
-        and the copy stays warm)."""
+        and the copy stays warm; it puts the switch after Limn's -e code, which would put a $jobname back)."""
         rc = self.main.parent / ".latexmkrc"
-        rc.write_text("$jobname = $ENV{LIMN_TEST_JOBNAME} if $ENV{LIMN_TEST_JOBNAME};\n", encoding="utf-8")
+        rc.write_text('push @ARGV, "-jobname=$ENV{LIMN_TEST_JOBNAME}" if $ENV{LIMN_TEST_JOBNAME};\n', encoding="utf-8")
         self.assertIsInstance(self.tracked(), BuildOk)
         self.edit("WORD", "NEWWORD")
         with mock.patch.dict(os.environ, {"LIMN_TEST_JOBNAME": "main.xdv main"}):
@@ -1067,7 +1245,8 @@ class WarmWithLatexmk(unittest.TestCase):
         list, so the old PDF of an XeLaTeX build is not published as the edit's."""
         rc = self.main.parent / ".latexmkrc"
         rc.write_text(
-            "$pdf_mode = 5;\n$jobname = $ENV{LIMN_TEST_JOBNAME} if $ENV{LIMN_TEST_JOBNAME};\n", encoding="utf-8"
+            '$pdf_mode = 5;\npush @ARGV, "-jobname=$ENV{LIMN_TEST_JOBNAME}" if $ENV{LIMN_TEST_JOBNAME};\n',
+            encoding="utf-8",
         )
         self.assertIsInstance(self.tracked(), BuildOk)
         self.edit("WORD", "NEWWORD")
@@ -1210,11 +1389,12 @@ class WarmWithLatexmk(unittest.TestCase):
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_an_out_dir_in_latexmkrc_fails_instead_of_showing_the_old_pdf(self):
-        """(C) A latexmkrc that sets $out_dir sends latexmk's PDF elsewhere: an edit then fails as no_pdf and the
-        screen keeps the first build, never a BuildOk that publishes the PDF left in the copy."""
+        """(C) A latexmkrc that sends latexmk's PDF elsewhere past Limn's -e code (a -outdir switch it pushes after
+        Limn's switches): an edit then fails as no_pdf and the screen keeps the first build, never a BuildOk that
+        publishes the PDF left in the copy."""
         first = self.tracked()
         self.assertIsInstance(first, BuildOk)
-        (self.main.parent / "latexmkrc").write_text("$out_dir = 'build';\n", encoding="utf-8")
+        (self.main.parent / "latexmkrc").write_text("push @ARGV, '-outdir=build';\n", encoding="utf-8")
         self.edit("WORD", "OUTDIRWORD")
         res = self.tracked()
         self.assertIsInstance(res, BuildFailed)
