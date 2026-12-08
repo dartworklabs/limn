@@ -214,6 +214,8 @@ OPAQUE_ENVS = frozenset({"comment", "filecontents", "filecontents*"})
 OPAQUE_DIRECTIVE_RE = re.compile(
     r"(?:[\s{}]|\\(?:begingroup|endgroup|bgroup|egroup|relax)(?![A-Za-z@]))*\\begin\{(?:filecontents\*?|comment)\}"
 )
+# The braces and brackets a line with a comment opener opens and closes before it.
+GROUP_MARK_RE = re.compile(r"[][{}]")
 
 
 def _after_literal(line: str, token: re.Match[str]) -> int:
@@ -325,11 +327,10 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
             continue
         if line.startswith("%", first):
             continue
-        directive = (
-            OPAQUE_DIRECTIVE_RE.match(line) if r"\begin{filecontents" in line or r"\begin{comment}" in line else None
-        )
+        commented = r"\begin{comment}" in line
+        directive = OPAQUE_DIRECTIVE_RE.match(line) if commented or r"\begin{filecontents" in line else None
         resumed = False
-        pos = opened = 0
+        pos = braces = brackets = 0
         while pos < len(line):
             if operands is not None:
                 pos = operands.read(line, pos, known)
@@ -339,11 +340,19 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
             token = CONTROL_TOKEN_RE.search(line, pos)
             if not token or token[0] == "%":
                 break
-            if not hidden_depth:
+            if commented and not hidden_depth:
                 # Between control tokens there is no backslash, so every brace or bracket there is a real one (\{ and
-                # \[ are tokens).
-                gap = line[pos : token.start()]
-                opened += gap.count("{") + gap.count("[") - gap.count("}") - gap.count("]")
+                # \[ are tokens). A closer with none of its kind open on the line ends a group from a line above, or is
+                # prose as in (0,1]: it cancels no opener after it.
+                for mark in GROUP_MARK_RE.finditer(line, pos, token.start()):
+                    if mark[0] == "{":
+                        braces += 1
+                    elif mark[0] == "[":
+                        brackets += 1
+                    elif mark[0] == "}":
+                        braces = max(0, braces - 1)
+                    else:
+                        brackets = max(0, brackets - 1)
             name = token[0]
             pos = token.end()
             if not hidden_depth:
@@ -380,7 +389,7 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
                         env_depth = max(0, env_depth - 1)
                 elif env_name in OPAQUE_ENVS:
                     at_head = directive is not None and directive.end() == env.end()
-                    if not at_head and (env_name != "comment" or opened > 0):
+                    if not at_head and (env_name != "comment" or braces or brackets):
                         continue
                     literal_env = env_name
                     excluded.append(_TextExclusion((row, token.start())))

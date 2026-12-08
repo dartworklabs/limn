@@ -220,8 +220,8 @@ class TraceRange(unittest.TestCase):
 
     def test_comment_opener_after_code_on_its_line_still_hides(self):
         """An opener outside the braces and brackets opened on its line runs wherever it stands; one in an argument or
-        an option is not run."""
-        for head in ("Visible text. ", r"\vspace{1em}", r"\noindent", "}", r"See \cite[p.~3]{a} "):
+        an option is not run. A closer with none of its kind open on the line cancels no opener after it."""
+        for head in ("Visible text. ", r"\vspace{1em}", r"\noindent", "}", r"See \cite[p.~3]{a} ", "(0,1] "):
             with self.subTest(head=head):
                 lines = (head + r"\begin{comment}", "Hidden duplicate", r"\end{comment}", "Tail")
                 candidates = list(mapping.text_candidate_lines(lines))
@@ -230,6 +230,8 @@ class TraceRange(unittest.TestCase):
             r"\newcommand{\x}{\begin{comment}}",
             r"\foo[\begin{comment}]",
             r"\newcommand{\x}[1][\begin{comment}]{#1}",
+            r"For x in (0,1] see \texttt{\begin{comment}}",
+            r"} \texttt{\begin{comment}}",
         ):
             with self.subTest(argument=argument):
                 lines = (argument, "Visible wombat", r"\begin{comment}", "Hidden", r"\end{comment}")
