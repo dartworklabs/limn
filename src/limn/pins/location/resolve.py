@@ -227,6 +227,14 @@ PickRefusal: TypeAlias = (
 )
 
 
+def _outlived(built: Sequence[str], lines: Sequence[str], command: tuple[int, int], kept: tuple[int, int]) -> bool:
+    """Whether every line with text in kept (lines today) is a line of the build's print command (command, in built)
+    carried over unchanged (carry_range pairs it with an equal line)."""
+    carried = (carry_range(built, lines, number, number) for number in range(command[0], command[1] + 1))
+    unchanged = {place.lo for place in carried if place is not None}
+    return all(number in unchanged for number in range(kept[0], kept[1] + 1) if lines[number - 1].strip())
+
+
 def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.PickedElement | PickedRegion | PickRefusal:
     """Dragged region -> source line range + range ladder, for document D and a selection parsed by
     limn.pins.location.input.parse_pick: the region of a document whose pins are regions (D.view_only;
@@ -319,11 +327,13 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         synctex = None if carried is None else (carried.lo, carried.hi)
         stands = carried is not None and carried.whole
     # What survives of a print command's lines must still hold one: a \label left between two deleted commands is no
-    # entry, and a command that survived the other's deletion answers alone. A command above the carried lines printed
-    # other entries.
+    # entry. A command that outlived the other's deletion answers alone, but only a command the build had: one inserted
+    # since, or one above the carried lines, printed other entries.
     if command is not None and synctex is not None:
         kept = bibliography_command(lines, synctex)
-        synctex = kept if kept is not None and kept[0] >= synctex[0] else None
+        if kept != synctex and (kept is None or built is None or not _outlived(built, lines, command, kept)):
+            kept = None
+        synctex = kept
     tw = ctx.tokens.weights(rtext, lines, source.file_key(found))
     traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext), by_words=command is None)
     if traced is None:

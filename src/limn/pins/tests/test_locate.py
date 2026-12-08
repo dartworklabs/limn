@@ -498,7 +498,7 @@ class PickOutcomes(Base):
 
     def test_a_print_command_that_outlives_its_neighbour_keeps_the_pick(self):
         """Deleting one of two print commands a drag spans leaves the other as the answer, alone; a command above the
-        carried lines printed other entries and does not take them."""
+        carried lines, or one inserted since the build, printed other entries and does not take them."""
         name = str(ps.APP.docs[0].build / "main.tex")
         first, second = "\\printbibliography[keyword=a]\n", "\\printbibliography[keyword=b]\n"
         self.main.write_text("Copper marmot spectra.\n\n" + first + "\\label{middle}\n" + second + "\\end{document}\n")
@@ -509,10 +509,15 @@ class PickOutcomes(Base):
                 got = self.pick((name, 3, 5), "marmot spectra")
                 assert isinstance(got, pick_resolve.Picked), got
                 self.assertEqual((got.traced.via, got.traced.raw_lo, got.traced.raw_hi), ("synctex", line, line))
-        self.main.write_text(
-            "Copper marmot spectra.\n\\printbibliography[keyword=c]\n\n\\label{middle}\n\\end{document}\n"
-        )
-        self.assertEqual(self.pick((name, 3, 5), "marmot spectra"), pick_resolve.NoSourceHere())
+        inserted = "\\printbibliography[keyword=c]\n"
+        for now in (
+            "Copper marmot spectra.\n" + inserted + "\n\\label{middle}\n",
+            "Copper marmot spectra.\n\n\\label{middle}\n" + inserted + second,
+            "Copper marmot spectra.\n\n" + first + inserted + "\\label{middle}\n",
+        ):
+            with self.subTest(now=now):
+                self.main.write_text(now + "\\end{document}\n")
+                self.assertEqual(self.pick((name, 3, 5), "marmot spectra"), pick_resolve.NoSourceHere())
 
     def test_an_entry_whose_print_command_was_since_removed_has_no_source(self):
         """The print command is recognized in the lines the viewed PDF was built from: once the checkout drops it, the
