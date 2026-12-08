@@ -722,7 +722,8 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     # The no-change skip: the copy, read as the build on screen read its manuscript (that build's .fls), has that build's
     # fingerprint, and that build's recipe (its page folder's recipe.json: dpi, main file, switches, and the files it
     # read with their digest) still holds over the copy and the machine now, after an ok last build - so its pages are
-    # what this build would make. A build on screen without a .fls or a recipe (recorder off, an older Limn) is rebuilt.
+    # what this build would make. The published PDF and SyncTeX must also be plain files. A build on screen without
+    # a .fls or a recipe (recorder off, an older Limn) is rebuilt.
     cur = build.cur_pages(D)
     stored = _stored_recipe(cur)
     stored_reads = warm.stored_reads(stored) if (cur / (D.main.stem + ".fls")).is_file() else None
@@ -735,7 +736,13 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
         seen = build.fingerprint_of(build.without_apart(D, scan, cur_reads))
         pages = len(list(cur.glob("page-*.png")))
         holds = warm.recipe_matches(stored, cfg.dpi, main_rel, args, digest_now, cold_now)
-        if pages and holds and warm.keeps_pages(build.load_builds(D), cur.name, seen):
+        if (
+            pages
+            and holds
+            and _signature(cur / D.pdf_name) is not None
+            and _signature(cur / (D.main.stem + ".synctex.gz")) is not None
+            and warm.keeps_pages(build.load_builds(D), cur.name, seen)
+        ):
             compiled_at = max(compiled_at, build.newest_read_apart(D, scan, cur_reads))
             head = keep_head(D)
             return BuildUnchanged(round(time.time() - t0, 1), pulled, compiled_at, seen, head, cur.name, pages)
@@ -761,9 +768,11 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     # latexmk can skip hashing a source whose size and whole-second mtime match its database. Limn's recorded-input
     # digest compares the copy's bytes, so a changed digest must force rules even for that metadata collision. Without
     # trusted reads (recorder off or a shipped .fls), the same shortcut is unproven and must also force rules. -g keeps
-    # warm byproducts; dpi-only rebuilds with unchanged trusted reads still reuse the PDF without compiling.
+    # warm byproducts; dpi-only rebuilds with unchanged trusted reads still reuse the PDF without compiling. latexmk does
+    # not track SyncTeX either: a warm copy that lost it would be up to date to latexmk and the run would end no_synctex,
+    # so a missing SyncTeX also forces rules.
     changed_reads = digest_now is not None and isinstance(stored, dict) and stored.get("digest") != digest_now
-    rerun = ["-g"] if digest_now is None or changed_reads else []
+    rerun = ["-g"] if digest_now is None or changed_reads or before[syn] is None else []
     # A single document runs in the build root as before; a --doc document runs in the folder holding its main .tex (Doc.out).
     rc, out, timed_out = run_logged(["latexmk", *args, *rerun, D.main.name], D.out, cfg.timeout, env=latexmk_env(D))
     with contextlib.suppress(OSError):
@@ -1203,13 +1212,13 @@ def render_pdf_doc(D: BuildDoc, cfg: BuildConfig) -> BuildOk | BuildFailed | Bui
 
 def pdf_changed(D: BuildDoc) -> bool:
     """Has view-only document D's PDF changed since its page images were last rendered (or have they never been
-    rendered)? False when the PDF is missing - there is nothing to render."""
+    rendered)? An unreadable signature counts as absent. False when the PDF is missing."""
     sig = pdf_signature(D)
     if sig is None:
         return False
     try:
         done = (D.dir / "pdf_sig.txt").read_text().strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         done = ""
     return sig != done
 

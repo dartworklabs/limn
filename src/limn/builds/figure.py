@@ -18,6 +18,7 @@ import contextlib
 import dataclasses
 import hashlib
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -304,11 +305,36 @@ def read_figure_import(D: BuildDoc, looks: MapLooks | None = None) -> FigureImpo
 
 def settled_record(D: BuildDoc) -> str | None:
     """What the watch last settled for D as written (SIG_FILE in D's state folder): the signature, then REJECTED_MARK on
-    a second line when it is a rejection; None before any. The import compares it whole (still_pending)."""
+    a second line when it is a rejection. None when the record is absent or unreadable. The import compares it whole
+    (still_pending)."""
     try:
         return (D.dir / SIG_FILE).read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+# A signature as _pair_signature writes it: the map's stat signature (engine.stat_signature) and digest, a bar, then the
+# PDF's stat signature or NO_FILE.
+_STAT_SIGNATURE = r"-?[0-9]+:[0-9]+:[0-9]+"
+_SIGNATURE_SHAPE = re.compile(
+    "%s:[0-9a-f]{%d}\\|(?:%s|%s)" % (_STAT_SIGNATURE, MAP_DIGEST_HEX, _STAT_SIGNATURE, re.escape(NO_FILE))
+)
+
+
+def unreadable_record_signature(D: BuildDoc) -> str | None:
+    """For a settled record (SIG_FILE) that is there but cannot be decoded, the signature on its first line when that
+    line is intact and has a signature's shape (_pair_signature), else ""; None when the record is absent, unreadable as
+    a file, or decodes. Whether the record was a rejection is lost either way (pending_import)."""
+    try:
+        raw = (D.dir / SIG_FILE).read_bytes()
     except OSError:
         return None
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        first = raw.partition(b"\n")[0].decode("utf-8", errors="replace").strip()
+        return first if _SIGNATURE_SHAPE.fullmatch(first) else ""
+    return None
 
 
 def settled_signature(D: BuildDoc) -> str | None:
@@ -358,10 +384,10 @@ def still_pending(D: BuildDoc, ready: FigureImport, looks: MapLooks) -> bool:
 def command_record(D: BuildDoc) -> tuple[str, str | None] | None:
     """The last finished run of figure document D's build command as recorded (COMMAND_HEAD_FILE): the short commit it
     ran for - checked out when it started; '-' outside git - and the command path it ran, as configured (None in a
-    record written before the path was kept). None before any run finished."""
+    record written before the path was kept). None when the record is absent or unreadable."""
     try:
         text = (D.dir / COMMAND_HEAD_FILE).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     head, newline, path = text.partition("\n")
     head = head.strip()
@@ -444,8 +470,10 @@ def pending_import(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> Fi
     """The verified pair figure document D should import now, or None. first is startup: D is then also imported when
     its files did not change but it has no page images at dpi. None when the map is missing, when nothing changed since
     the settled signature, or when the files do not agree - then the deferral's signature is settled and one line
-    naming the reason goes to stderr, so no build and no failure is recorded and the next change is looked at. The
-    read refreshes looks with the name the parse it checked gives, and the deferral's signature follows watch_signature's rule
+    naming the reason goes to stderr, so no build and no failure is recorded and the next change is looked at. None
+    also when the settled record cannot be decoded and its first line does not show that the files changed since:
+    whether they are a failed run's is then unknown, so they are rejected like one (reject_pair_on_disk) until a file
+    changes. The read refreshes looks with the name the parse it checked gives, and the deferral's signature follows watch_signature's rule
     (read_figure_import), so right after a deferral watch_signature(D, looks) is the settled signature: the next tick
     reads the map to sign it, but parses nothing, opens no PDF and logs nothing until one of the two files changes.
 
@@ -455,6 +483,17 @@ def pending_import(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> Fi
     0059-figure-document-builds.md D6). The pair returned carries the settled signature it was read against
     (FigureImport.settled_at_read)."""
     if not files_changed(D, looks, dpi, first=first):
+        return None
+    lost = unreadable_record_signature(D)
+    if lost is not None and lost in ("", watch_signature(D, looks)):
+        # The record that said whether these files are a failed run's is lost, and nothing shows they changed since it
+        # was written. Importing them could publish that run's output; reject them instead, as a failed run's
+        # (reject_pair_on_disk), until a file changes. Files whose signature moved past an intact first line are new.
+        reject_pair_on_disk(D, looks)
+        print(
+            "figure %s: not imported (settled record unreadable) - waiting for the next change" % D.main,
+            file=sys.stderr,
+        )
         return None
     settled = settled_record(D)
     found = read_figure_import(D, looks)
