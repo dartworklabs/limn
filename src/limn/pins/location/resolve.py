@@ -340,8 +340,10 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         ):
             kept = None
         synctex = kept
-    tw = ctx.tokens.weights(rtext, lines, source.file_key(found))
-    traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext), by_words=command is None)
+    key = source.file_key(found)
+    tw = ctx.tokens.weights(rtext, lines, key)
+    printed = printed_words(rtext, ctx.tokens.spellings(rtext, lines, key))
+    traced = trace_range(tw, lines, synctex, ctx.envs, printed, by_words=command is None)
     if traced is None:
         return NoSourceHere()
     marks = range_boxes(

@@ -517,6 +517,35 @@ def by_text(tw: TokenWeights, lines: Sequence[str], near: int | None = None) -> 
     return lo + 1, hi + 1, score_range(tw, lines, lo + 1, hi + 1)
 
 
+def text_rival(tw: TokenWeights, lines: Sequence[str], chosen: tuple[int, int], score: float) -> int | None:
+    """The first line (1-based) of another place in lines that holds the drag's weighed words about as well as the text
+    path's answer, or None. chosen and score are by_text's lines and score on the same lines.
+
+    A place is a run of lines that each hold a weighed word, as by_text grows its answer, apart from chosen; it is
+    about as good when its score (score_range) is less than SPLIT_MARGIN below score. Of several, the best scoring
+    and then the first. by_text breaks a tie by nearness to SyncTeX's line, which says little when that line holds
+    none of the words (\\maketitle): a name repeated in a sentence is then as good a place as the \\author line."""
+    if not tw:
+        return None
+    scores = [sum(w for t, w in tw if t in ln) for ln in lines]
+    best: tuple[float, int] | None = None
+    start = 0
+    while start < len(scores):
+        if scores[start] <= 0:
+            start += 1
+            continue
+        end = start
+        while end + 1 < len(scores) and scores[end + 1] > 0:
+            end += 1
+        lo, hi = start + 1, end + 1
+        if hi < chosen[0] or lo > chosen[1]:
+            found = score_range(tw, lines, lo, hi)
+            if score - found < SPLIT_MARGIN and (best is None or found > best[0]):
+                best = (found, lo)
+        start = end + 1
+    return None if best is None else best[1]
+
+
 # ---------------------------------------------------------------- A pin's mark: boxes on the PDF
 
 # One box on the PDF: (page, x, y, w, h) in PDF points from the page's top left, as SyncTeX's forward search gives it.
@@ -945,10 +974,16 @@ def word_counts(text: str) -> dict[str, int]:
     return counts
 
 
-def printed_words(text: str) -> dict[str, int]:
+def printed_words(text: str, spellings: Mapping[str, Sequence[str]] | None = None) -> dict[str, int]:
     """Every word token of a drag's printed text with how often it was printed (word_counts), the common ones its
-    weights leave out included."""
-    return word_counts(text)
+    weights leave out included. spellings maps a word printed in capitals to the spellings the file writes it in
+    (limn.pins.location.source.TokenCache.spellings): each counts as printed as often as the word, so a line holding
+    the word as the file writes it holds a word the drag printed, as the drag's weights already say."""
+    counts = word_counts(text)
+    for word, written in (spellings or {}).items():
+        for spelling in written:
+            counts[spelling] = max(counts.get(spelling, 0), counts.get(word, 0))
+    return counts
 
 
 def printable(line: str) -> str:
@@ -1897,7 +1932,9 @@ class Traced:
     score is None when there was nothing to weigh, a picture's region or words so common they name no place: no measure,
     not a 0% match. weak is set when the region's text was weighed but the best score is below WEAK_SCORE. split, only when not weak,
     names the winner's and the loser's first lines when both paths scored within SPLIT_MARGIN and the loser's line lies
-    outside the chosen range - the two paths point at different places."""
+    outside the chosen range - the two paths point at different places. When the text path won and no such loser is
+    named, split names the text answer's first line and another place outside the chosen range that holds the drag's
+    words about as well (text_rival): the words point at two places."""
 
     via: Via
     raw_lo: int
@@ -2100,6 +2137,11 @@ def trace_range(
         and not (lo <= cands[1][1] <= hi)
         else None
     )
+    # The text path's answer is no surer than the other place in the file that holds the drag's words as well.
+    if split is None and not weak and via == "text" and alt is not None:
+        rival = text_rival(tw, codes, (alt[0], alt[1]), alt[2])
+        if rival is not None and not lo <= rival <= hi:
+            split = (raw_lo, rival)
     return Traced(via, raw_lo, raw_hi, score, lo, hi, lad["kind"], lad["levels"], lad["default_level"], weak, split)
 
 

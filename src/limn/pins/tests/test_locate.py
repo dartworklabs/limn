@@ -194,6 +194,49 @@ class TokenWeights(unittest.TestCase):
         self.assertAlmostEqual(dict(cache.weights("alpha", other, ("f", 2, 1)))["alpha"], 1 / 3)
 
 
+class PrintedInCapitals(unittest.TestCase):
+    """A class may print a word in capitals the manuscript writes otherwise (acmart's author names and headings, a
+    running head). Such a word the file lacks as printed is weighed as the file writes it."""
+
+    LINES = [r"\title{Quartz Kestrel}", r"\author{Amber Vole}", r"\section{Introduction}"] + ["filler"] * 37
+
+    def weights(self, text, lines=None):
+        """TokenCache's weights of text against lines (the fixture by default)."""
+        return dict(pick_source.TokenCache().weights(text, self.LINES if lines is None else lines, ("f", 1, 1)))
+
+    def test_a_capitalized_word_the_file_lacks_weighs_as_the_file_writes_it(self):
+        """AMBER VOLE printed for \\author{Amber Vole}: each word weighs as the file's spelling, by its own line count."""
+        self.assertEqual(self.weights("AMBER VOLE"), {"Amber": 0.5, "Vole": 0.5})
+
+    def test_a_capitalized_word_the_file_holds_as_printed_stays(self):
+        """An acronym the file writes in capitals is that word, and its lower-case look-alike elsewhere is not."""
+        lines = ["HVAC plant", "the hvac loop"] + ["filler"] * 38
+        self.assertEqual(self.weights("HVAC", lines), {"HVAC": 0.5})
+
+    def test_only_a_word_printed_wholly_in_capitals_is_refolded(self):
+        """A word printed in mixed case that the file lacks keeps its full weight, as a word of another file would."""
+        lines = ["amber light"] + ["filler"] * 39
+        self.assertEqual(self.weights("Amber", lines), {"Amber": 1.0})
+
+    def test_the_spellings_of_one_word_share_its_weight(self):
+        """INTRODUCTION for a heading the file writes Introduction and prose that writes introduction: either line is
+        where it may come from, so the two spellings split the word's weight (1 / (1 + 2 lines))."""
+        lines = [r"\section{Introduction}", "this introduction"] + ["filler"] * 38
+        got = self.weights("INTRODUCTION", lines)
+        self.assertEqual(set(got), {"Introduction", "introduction"})
+        for weight in got.values():
+            self.assertAlmostEqual(weight, 1 / 6)
+
+    def test_a_capitalized_word_common_in_any_case_stays_as_printed(self):
+        """A word whose spellings are on more than 5% of the lines is left as printed, a word the file lacks: dropped,
+        it would leave the drag nothing to weigh and SyncTeX's line no 0% to warn with. The same holds in a short file
+        for a name on two lines."""
+        lines = ["Energy here", "energy there", "Energy again"] + ["filler"] * 37
+        self.assertEqual(self.weights("ENERGY GRID", lines), {"ENERGY": 1.0, "GRID": 1.0})
+        short = [r"\author{Amber Vole}", r"\maketitle", "", "By Amber Vole.", r"\end{document}"]
+        self.assertEqual(self.weights("AMBER VOLE", short), {"AMBER": 1.0, "VOLE": 1.0})
+
+
 class Overlaps(unittest.TestCase):
     """Overlaps count each open line pin in the file the locator finds for it now, else its stored file."""
 
@@ -683,6 +726,51 @@ class PickOutcomes(Base):
         self.assertEqual(got.quote, " ".join(text.split())[:159] + "…")
         short = self.pick((str(ps.APP.docs[0].build / "main.tex"), 8, 8), "x" * 160)
         self.assertEqual(short.quote, "x" * 160)
+
+    ACMART = (
+        "\\documentclass[manuscript,nonacm]{acmart}\n"
+        "\\settopmatter{printacmref=false}\n"
+        "\\title{Quartz Kestrel}\n"
+        "\\author{Amber Vole}\n"
+        "\\affiliation{\\institution{Sable Gecko}\\city{Elmwood}\\country{Canada}}\n"
+        "\\begin{document}\n"
+        "\\begin{abstract}\n"
+        "Indigo marmot spectra.\n"
+        "\\end{abstract}\n"
+        "\\maketitle\n"
+        "\n"
+        "Magenta otter body.\n"
+        "\\end{document}\n"
+    )
+
+    def test_an_author_printed_in_capitals_is_picked_at_its_line(self):
+        """acmart prints \\author{Amber Vole} as AMBER VOLE, which SyncTeX names by \\maketitle: the author's line is the
+        answer, with the drag's words all there, and the quote keeps what was printed."""
+        self.main.write_text(self.ACMART)
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), "AMBER VOLE")
+        assert isinstance(got, pick_resolve.Picked), got
+        traced = got.traced
+        self.assertEqual((traced.via, traced.raw_lo, traced.raw_hi, traced.score), ("text", 4, 4, 1.0))
+        self.assertEqual((traced.weak, traced.split, got.quote), (False, None, "AMBER VOLE"))
+
+    def test_an_author_repeated_in_prose_is_no_sure_pick(self):
+        """The same name in a sentence below: the drag's words are in two places. In a file long enough to weigh them
+        the answer names both lines; in a short one a name on two lines is too common to weigh, and SyncTeX's line keeps
+        its 0% and the warning."""
+        prose = self.ACMART.replace("Magenta otter body.", "Magenta otter body by Amber Vole.")
+        name = str(ps.APP.docs[0].build / "main.tex")
+        self.main.write_text(prose)
+        got = self.pick((name, 10, 10), "AMBER VOLE")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual(
+            (got.traced.via, got.traced.raw_lo, got.traced.score, got.traced.weak), ("synctex", 10, 0.0, True)
+        )
+        filler = "\n" + "".join(f"Filler line {n} about walruses.\n" for n in range(40))
+        self.main.write_text(prose.replace("\\end{document}\n", filler + "\\end{document}\n"))
+        got = self.pick((name, 10, 10), "AMBER VOLE")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.weak), ("text", False))
+        self.assertEqual(sorted(got.traced.split or ()), [4, 12])
 
 
 # ---------------------------------------------------------------- location estimation (.est) — server-side judgment

@@ -37,6 +37,9 @@ from limn.platform.pdf import page_report
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
 NUMBER_RE = re.compile(r"\d+\.\d+")
+# A word token printed wholly in capitals: a class or font may print so a word the manuscript writes otherwise (acmart's
+# author names and section headings, amsart's title, a running head).
+CAPITALS_RE = re.compile(r"[A-Z]{4,}")
 # One word of `pdftotext -bbox`, its box in points from the page's top left.
 WORD_BOX_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')
 
@@ -628,14 +631,86 @@ def file_key(path: ManuscriptFile) -> tuple[str, int, int]:
     return (str(path), metadata.st_mtime_ns, metadata.st_size) if metadata is not None else (str(path), 0, 0)
 
 
+@dataclass(frozen=True)
+class _FileWords:
+    """What weighing a drag reads of one file version (TokenCache): on how many eligible lines (text_candidate_lines)
+    each word token is (df); for each Latin word in lower case, on how many lines it is in any case and the spellings
+    the file writes it in (folded); the whole text, comments included (whole); and the line count past which a word
+    names no place (limit, 5% of the eligible lines and at least 1)."""
+
+    df: dict[str, int]
+    folded: dict[str, tuple[int, tuple[str, ...]]]
+    whole: str
+    limit: int
+
+
+def _tokens(text: str) -> list[str]:
+    """The word tokens (TOKEN_RE) of text in order, repeats included."""
+    return [m.group() for m in TOKEN_RE.finditer(text)]
+
+
+def _file_words(lines: Sequence[str]) -> _FileWords:
+    """Count lines' word tokens for _FileWords, reading each eligible line once."""
+    df: dict[str, int] = {}
+    folded_lines: dict[str, int] = {}
+    spellings: dict[str, set[str]] = {}
+    eligible_count = 0
+    for _, ln, _ in text_candidate_lines(lines):
+        eligible_count += 1
+        tokens = set(_tokens(ln))
+        for t in tokens:
+            df[t] = df.get(t, 0) + 1
+            if t.isascii() and t.isalpha():
+                spellings.setdefault(t.lower(), set()).add(t)
+        for word in {t.lower() for t in tokens if t.isascii() and t.isalpha()}:
+            folded_lines[word] = folded_lines.get(word, 0) + 1
+    folded = {word: (folded_lines[word], tuple(sorted(written))) for word, written in spellings.items()}
+    return _FileWords(df, folded, "\n".join(lines), max(1, eligible_count // 20))
+
+
+def _spellings(text: str, words: _FileWords) -> dict[str, tuple[str, ...]]:
+    """Each word token of text printed wholly in capitals (CAPITALS_RE) that the file nowhere writes so, comments
+    included, mapped to the spellings the file writes it in - for those it writes in any case on no more lines than a
+    word may be on and still name a place (words.limit). A word on more lines stays as printed, a word the file lacks:
+    dropped as common, it would leave the drag with nothing to weigh, and SyncTeX's line on a short file with no
+    measure where the word as printed gives it a 0% match and its warning."""
+    found: dict[str, tuple[str, ...]] = {}
+    for t in set(_tokens(text)):
+        if CAPITALS_RE.fullmatch(t) and t not in words.whole and t.lower() in words.folded:
+            count, written = words.folded[t.lower()]
+            if count <= words.limit:
+                found[t] = written
+    return found
+
+
 @dataclass
 class TokenCache:
     """The document frequencies of one file's word tokens, kept for the last file weighed (one entry).
 
     The composition root makes one per process; picks from several request threads share it under its lock."""
 
-    _entry: dict[tuple[str, int, int], tuple[dict[str, int], str, int]] = field(default_factory=dict)
+    _entry: dict[tuple[str, int, int], _FileWords] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def _words(self, lines: Sequence[str], key: tuple[str, int, int]) -> _FileWords:
+        """The counts of the file identified by key (file_key()), counted from lines when the cache holds another.
+
+        The cache key is (path, mtime_ns, size) - id(lines) gets reused once the list is garbage-collected
+        and can pick up another file's frequencies."""
+        with self._lock:
+            entry = self._entry.get(key)
+        if entry is None:
+            entry = _file_words(lines)
+            with self._lock:
+                self._entry.clear()
+                self._entry[key] = entry
+        return entry
+
+    def spellings(self, text: str, lines: Sequence[str], key: tuple[str, int, int]) -> dict[str, tuple[str, ...]]:
+        """The words of the region text printed in capitals that the file (lines, identified by key) lacks as printed,
+        each mapped to the spellings the file writes it in - the words weights() weighs as those spellings. A class
+        that prints an author's name or a heading in capitals prints words the manuscript writes otherwise."""
+        return _spellings(text, self._words(lines, key))
 
     def weights(self, text: str, lines: Sequence[str], key: tuple[str, int, int]) -> TokenWeights:
         """Weights the region text's word tokens by rarity in lines (the file identified by key, file_key()).
@@ -648,29 +723,36 @@ class TokenCache:
         them: they can tell two rows with the same label apart, but a printed "3.2" matching an unrelated 3.2 outweighed every
         word and took a drag whose line held all of its words to another paragraph. A word the file lacks stays, because it says
         something: the drag may be on another file, which is what the score is there to catch.
-        The cache key is (path, mtime_ns, size) - id(lines) gets reused once the list is garbage-collected
-        and can pick up another file's frequencies."""
-        with self._lock:
-            entry = self._entry.get(key)
-        if entry is None:
-            df: dict[str, int] = {}
-            eligible_count = 0
-            for _, ln, _ in text_candidate_lines(lines):
-                eligible_count += 1
-                for t in set(TOKEN_RE.findall(ln)):
-                    df[t] = df.get(t, 0) + 1
-            entry = (df, "\n".join(lines), max(1, eligible_count // 20))
-            with self._lock:
-                self._entry.clear()
-                self._entry[key] = entry
-        df, whole, frequency_limit = entry
-        kept = [(t, df.get(t, 0)) for t in {t for t in TOKEN_RE.findall(text) if len(t) >= 2}]
+
+        A word printed in capitals that the file lacks as printed but writes in another case (spellings()) is weighed
+        as the file writes it: by the lines holding it in any case, each spelling taking an equal share of its
+        weight, as either may be the one printed. acmart prints \\author{Amber Vole} as AMBER VOLE, which matched no
+        line and left the author's pin on \\maketitle at 0%. A word the file writes in capitals somewhere is that
+        word (an acronym), one printed in mixed case is matched as printed, and one too common in any case to name a
+        place stays as printed (_spellings)."""
+        words = self._words(lines, key)
+        refolded = _spellings(text, words)
+        # Each word with its line count and its share of the weight: a word printed as the file writes it is itself;
+        # a refolded one is its spellings.
+        kept: dict[str, tuple[int, float]] = {
+            t: (words.df.get(t, 0), 1.0) for t in _tokens(text) if len(t) >= 2 and t not in refolded
+        }
+        for word, written in refolded.items():
+            for spelling in written:
+                kept.setdefault(spelling, (words.folded[word.lower()][0], 1.0 / len(written)))
         # a word scattered across the whole manuscript names no place
-        kept = [(t, freq) for t, freq in kept if freq <= frequency_limit]
-        kept = [(t, freq) for t, freq in kept if freq or not NUMBER_RE.fullmatch(t) or t in whole]
-        numbers = sum(1 for t, _ in kept if NUMBER_RE.fullmatch(t))
-        lightest = min((1.0 / (1.0 + freq) for t, freq in kept if not NUMBER_RE.fullmatch(t)), default=numbers)
+        kept = {t: (freq, part) for t, (freq, part) in kept.items() if freq <= words.limit}
+        kept = {
+            t: (freq, part)
+            for t, (freq, part) in kept.items()
+            if freq or not NUMBER_RE.fullmatch(t) or t in words.whole
+        }
+        numbers = sum(1 for t in kept if NUMBER_RE.fullmatch(t))
+        lightest = min(
+            (part / (1.0 + freq) for t, (freq, part) in kept.items() if not NUMBER_RE.fullmatch(t)), default=numbers
+        )
         share = lightest / max(1, numbers)
         return [
-            (t, min(1.0 / (1.0 + freq), share) if NUMBER_RE.fullmatch(t) else 1.0 / (1.0 + freq)) for t, freq in kept
+            (t, min(1.0 / (1.0 + freq), share) if NUMBER_RE.fullmatch(t) else part / (1.0 + freq))
+            for t, (freq, part) in kept.items()
         ]

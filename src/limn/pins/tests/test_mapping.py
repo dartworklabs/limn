@@ -506,6 +506,29 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range(tw, self.lines, (8, 8), self.envs)
         self.assertEqual((t.lo, t.hi, t.split), (8, 9, None))
 
+    def test_a_text_answer_with_another_place_as_good_is_split(self):
+        """The drag's words on two lines apart, SyncTeX naming neither: the text answer takes one (here the first of two
+        as near SyncTeX's line) and names the other, as two paths that disagree are named. A name repeated in prose
+        leaves neither a sure place."""
+        lines = (
+            r"\title{Quartz Kestrel}",
+            r"\author{Amber Vole}",
+            r"\begin{document}",
+            r"\maketitle",
+            "",
+            "As Amber Vole showed, otters swim.",
+            "",
+            r"\end{document}",
+        )
+        t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 1 / 3)], lines, (4, 4), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score, t.weak, t.split), ("text", 2, 1.0, False, (2, 6)))
+
+    def test_a_text_answer_with_a_weaker_place_elsewhere_is_not_split(self):
+        """Another line holding fewer of the drag's words (by more than SPLIT_MARGIN) is no rival place."""
+        lines = (r"\author{Amber Vole}", r"\begin{document}", r"\maketitle", "", "Amber light.", r"\end{document}")
+        t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 0.5)], lines, (3, 3), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("text", 1, 1.0, None))
+
 
 # ---------------------------------------------------------------- through server.py's wiring
 #
