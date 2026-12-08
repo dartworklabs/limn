@@ -452,6 +452,7 @@ class PickOutcomes(Base):
                 r"\printbibliography",
                 r"  \printbibliography [heading=none, title={Works [cited]}] % References",
                 "\\printbibliography\n  [heading=none]",
+                "\\printbibliography\n% Options below.\n[heading=none]",
                 r"\printshorthands",
                 r"\bibbysection",
             ):
@@ -468,6 +469,32 @@ class PickOutcomes(Base):
                         traced = got.traced
                         self.assertEqual((traced.via, traced.raw_lo, traced.lo, traced.hi), ("synctex", top, top, top))
                         self.assertEqual((traced.score, traced.weak), (0.0, True))
+
+    def test_an_entry_in_a_refcontext_is_pinned_to_its_print_command(self):
+        """biblatex's refcontext environment prints nothing when it closes, so SyncTeX naming its \\end line still
+        means the print command above it, not a sentence that repeats the entry."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        self.main.write_text(
+            "Copper marmot spectra.\n\n\\begin{refcontext}[sorting=nyt]\n\\printbibliography\n\\end{refcontext}\n"
+        )
+        got = self.pick((name, 5, 5), "marmot spectra")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.raw_lo, got.traced.lo, got.traced.hi), ("synctex", 4, 4, 4))
+
+    def test_a_label_left_between_deleted_print_commands_is_no_source(self):
+        """A drag across entries of two print commands keeps both; once the checkout deletes both, the \\label that sat
+        between them survives the carry but prints no entry."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        self.main.write_text(
+            "Copper marmot spectra.\n\n\\printbibliography[keyword=a]\n\\label{middle}\n"
+            "\\printbibliography[keyword=b]\n\\end{document}\n"
+        )
+        self.keep_built()
+        got = self.pick((name, 3, 5), "marmot spectra")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.raw_lo), ("synctex", 3))
+        self.main.write_text("Copper marmot spectra.\n\n\\label{middle}\n\\end{document}\n")
+        self.assertEqual(self.pick((name, 3, 5), "marmot spectra"), pick_resolve.NoSourceHere())
 
     def test_an_entry_whose_print_command_was_since_removed_has_no_source(self):
         """The print command is recognized in the lines the viewed PDF was built from: once the checkout drops it, the

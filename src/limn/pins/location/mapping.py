@@ -1930,7 +1930,7 @@ _BIBLIOGRAPHY_OPTION = re.compile(BRACKETS)
 # Only cross known nonprinting syntax. A bare command such as \printindex, \ref or a manuscript macro can print, and so
 # can an environment's end code, except for the document and the bibliography's own sections.
 _BIBLIOGRAPHY_GAP = re.compile(
-    r"(?:[ \t{}]|\\end[ \t]*\{(?:document|refsection|refsegment)\}|\\label[ \t]*\{[^{}\\]*\}"
+    r"(?:[ \t{}]|\\end[ \t]*\{(?:document|refsection|refsegment|refcontext)\}|\\label[ \t]*\{[^{}\\]*\}"
     r"|\\(?:appendix|clearpage|endgroup|newpage|par|relax)(?![A-Za-z@]))*"
 )
 
@@ -1941,7 +1941,7 @@ def bibliography_command(lines: Sequence[str], synctex: tuple[int, int]) -> tupl
     biblatex typesets its entries from the .bbl, which SyncTeX never names: the entries are numbered by the command
     that printed them, or by a later line TeX read while looking for an option or breaking a paragraph. Walk back
     across blank lines, comments and nonprinting syntax, stopping at any other content; an option alone on a line
-    belongs to a bare command on the line right above it. A range that includes other content can belong to that
+    belongs to a bare command above it with only comment lines between. A range that includes other content can belong to that
     content. Each source line is read at most once.
     """
     lo, hi = synctex
@@ -1950,8 +1950,12 @@ def bibliography_command(lines: Sequence[str], synctex: tuple[int, int]) -> tupl
     found: list[int] = []
     option_below = False
     for number in range(hi, 0, -1):
-        code = strip_comment(lines[number - 1]).strip()
+        line = lines[number - 1]
+        code = strip_comment(line).strip()
         if option_below:
+            # A comment line ends without a space, so TeX goes on looking for the option past it; a blank line ends it.
+            if not code and line.strip():
+                continue
             if not _BIBLIOGRAPHY_BARE.fullmatch(code):
                 return None
             found.append(number)

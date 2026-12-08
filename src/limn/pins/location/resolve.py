@@ -318,6 +318,9 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         carried = carry_range(built, lines, synctex[0], synctex[1])
         synctex = None if carried is None else (carried.lo, carried.hi)
         stands = carried is not None and carried.whole
+    # What survives of a print command's lines must still be print commands: a \label between two of them is no entry.
+    if command is not None and synctex is not None and bibliography_command(lines, synctex) != synctex:
+        synctex = None
     tw = ctx.tokens.weights(rtext, lines, source.file_key(found))
     traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext), by_words=command is None)
     if traced is None:
