@@ -374,6 +374,49 @@ def merge_boxes(rows: Sequence[Box], pad: float, page_w: float, page_h: float, l
     return sorted(grown, key=lambda b: (b[0], b[2], b[1]))
 
 
+def text_above_item(lines: Sequence[str], first: int) -> int | None:
+    """When line `first` (1-based) of lines starts a list item (ITEM_RE): the nearest line above it that may print a
+    word, the text whose boxes the item's mark leaves out (without_text_above). None when `first` starts no item or
+    no line above it may print one.
+
+    LuaTeX's SyncTeX tags the last printed lines of a paragraph or an item with the line that ends them, and an \\item
+    line ends the one before it, so `synctex view` answers the \\item line with those lines as well as its own.
+    Measured: a build of a manuscript class answered a list's first item with the two printed lines of the paragraph
+    above the list and its second item with the first item's line, and a plain article answers each later item with
+    the last printed line of the item before it. A line may print a word when something is left of it without its
+    comment, options, environment names and command names (printable, strip_options, BARE_RE), so a blank or comment
+    line, the list's own \\begin with its options and the \\end of a list nested in the item before are passed over."""
+    if ITEM_RE.match(lines[first - 1]) is None:
+        return None
+    return next(
+        (k for k in range(first - 1, 0, -1) if BARE_RE.fullmatch(printable(strip_options(lines[k - 1]))) is None),
+        None,
+    )
+
+
+def without_text_above(first: Sequence[Box], above: Sequence[Box], rest: Sequence[Box]) -> list[Box]:
+    """first - what the \\item line that starts a range answers - without the boxes that the text above the item
+    (text_above_item) answers as well; first as it came when that would not leave the range's own. rest is what the
+    range's later lines answer, all of it the range's own. first and rest hold only boxes a mark draws (the caller
+    drops the rest first): a box drawn nowhere, such as one of no height in the page's top margin, is no evidence of
+    where the range prints, and as the range's earliest box it would keep the text above in the mark.
+
+    An item starts a printed line of its own below the text above it, so none of that text's boxes is the item's. The
+    shared boxes go only when every one of them prints before every box that is the range's own - the rest of first,
+    and rest - on an earlier page or higher on the same page, and there is such a box. That guards the item's own
+    lines against a line read as the text above that answers them too (a list's \\begin line answers its first item's
+    lines under enumitem's topsep=0pt, measured, and a line of list settings written beside it may as well): a shared
+    box a later line answers too is one of the range's own, and none prints before itself. It keeps first as it came
+    where the text above prints lower than the item, in the column before it. rest also tells a bare \\item line,
+    which answers only the item above it, from the item whose words stand on the line below it."""
+    theirs = set(above)
+    shared = [row for row in first if row in theirs]
+    own = [row for row in first if row not in theirs] + list(rest)
+    if not shared or not own or max((r[0], r[2]) for r in shared) >= min((r[0], r[2]) for r in own):
+        return list(first)
+    return [row for row in first if row not in theirs]
+
+
 def mark_wire(pieces: Sequence[MarkPiece]) -> list[dict[str, int | list[float]]]:
     """A mark on the wire: [{"page": <1-based>, "frac": [x, y, w, h]}, ...] in the order the pieces came.
 
@@ -572,6 +615,13 @@ JOIN = "\0"
 JOINS_RE = re.compile(JOIN + "+")
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
+# A line that starts a list item: \item, with or without a label, after any indentation - not \itemsep or the like.
+ITEM_RE = re.compile(r"\s*\\item(?![A-Za-z@])")
+# Environments whose lines TeX prints as they are written: an \item at the head of one of their lines is text, not a list
+# item (rung_ladder).
+VERBATIM_ENVS = frozenset(
+    {"verbatim", "verbatim*", "Verbatim", "Verbatim*", "BVerbatim", "LVerbatim", "lstlisting", "minted", "comment"}
+)
 # A heading command with its title, which is no paragraph: a run-in \paragraph{...}'s body after it on the line is one.
 HEADING_RE = re.compile(
     r"\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?(?:" + GAP + BRACKETS + r")?" + GAP + BRACES
@@ -1198,6 +1248,30 @@ def para_bounds(lines: Sequence[str], lo: int, hi: int) -> tuple[int, int]:
     return a, b
 
 
+def item_bounds(
+    lines: Sequence[str], spans: Sequence[tuple[int, int, str]], first: int, last: int, lo: int, hi: int
+) -> tuple[int, int] | None:
+    """The lines of the list items lo..hi are on, where first..last (1-based, inclusive) is the inside of the
+    environment that holds them and spans are the file's environments (env_spans): from the \\item line that heads lo's
+    item to the line before the first \\item below hi, or to last. Each \\item starts a paragraph in LaTeX, so a drag on
+    one item is not on the next.
+
+    An \\item inside an environment nested in first..last (a list inside an item) heads an item of that list, not of
+    this one; a line that opens one with \\item before its \\begin is this list's. None when no \\item of this
+    environment's own is at or above lo: first..last is not a list, or lo is above its first item."""
+    inner = [(a, b) for a, b, _name in spans if first <= a and b <= last]
+
+    def heads_item(k: int) -> bool:
+        """Whether line k starts an item of this environment's own."""
+        return ITEM_RE.match(lines[k - 1]) is not None and not any(a < k <= b for a, b in inner)
+
+    start = next((k for k in range(lo, first - 1, -1) if heads_item(k)), None)
+    if start is None:
+        return None
+    stop = next((k - 1 for k in range(hi + 1, last + 1) if heads_item(k)), last)
+    return start, stop
+
+
 def trim_comments(lines: Sequence[str], a: int, b: int) -> tuple[int, int]:
     """Trims leading/trailing pure-comment lines (starting with %). Does nothing if every line is a comment.
 
@@ -1271,7 +1345,9 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
     """The range ladder as values: every rung, the default rung, and the kind.
 
     The rungs are the dragged line / the paragraph (trailing comments excluded) / the enclosing environments,
-    innermost to outermost, up to 3 levels. envs are the float environments (--float-envs) a selection expands to.
+    innermost to outermost, up to 3 levels. envs are the float environments (--float-envs) a selection expands to by
+    default. In a list the paragraph rung never runs past the items the drag is on (item_bounds), and it is the default
+    there, the list being the environment rung above it.
 
     Snippets are included up front so the client can switch levels without a server round trip. There is no
     section level - that would easily produce hundred-line ranges, against the "hand over only a line range" principle."""
@@ -1305,6 +1381,7 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         (s for s in spans if s[0] <= raw_lo <= s[1] and s[2] != "document"), key=lambda s: (s[1] - s[0], -s[0])
     )
     pa, pb = para_bounds(lines, raw_lo, raw_hi)
+    item = None
     if encl:
         # A paragraph never crosses the innermost enclosing environment. If the drag is strictly inside that
         # environment, the \begin/\end lines are also excluded - otherwise a "paragraph" inside a table would
@@ -1312,6 +1389,12 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         ea, eb = encl[0][0], encl[0][1]
         if ea < raw_lo and raw_hi < eb:
             ea, eb = ea + 1, eb - 1
+            # Nor, in a list, the item the drag is on: the whole list is the environment rung above it. A verbatim
+            # block's \item lines are text it prints, and head no item.
+            if encl[0][2] not in VERBATIM_ENVS:
+                item = item_bounds(lines, spans, ea, eb, raw_lo, raw_hi)
+            if item:
+                ea, eb = item
         pa, pb = max(pa, ea), min(pb, eb)
         if pa > pb:
             pa, pb = raw_lo, raw_hi
@@ -1338,6 +1421,9 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         add(key, a, b, "환경 %s%s" % (name, suffix), env=name)
 
     ea, eb, kind = expand_block(lines, raw_lo, raw_hi, envs)
+    # A drag on a list's items defaults to them, even where the list or a box around it is a float environment.
+    if item:
+        kind = "paragraph"
     default: Level | None = None
     if kind in ("float", "block"):
         for lv in levels:

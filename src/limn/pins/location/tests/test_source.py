@@ -322,3 +322,163 @@ def test_a_delimiter_line_that_also_carries_ink_is_still_asked(monkeypatch):
         calls = viewing(monkeypatch, rows)
         for_range(lines, 1, 3)
         assert calls == asked, lines
+
+
+# ---------------------------------------------------------------- A range that starts with a list item
+
+# LuaTeX's SyncTeX tags the last printed lines of a paragraph or an item with the line that ends them, and an \item line
+# ends the one before it: `synctex view` answers an \item line with those lines as well as its own. Measured on a build
+# of a manuscript class, a list's first item came back with the two printed lines of the paragraph above the list, and
+# its second item with the first item's line, in these shapes; a plain article answers each later item with the last
+# printed line of the item before it (test_paragraph_ends.RealLuaLatex).
+ITEMS = [
+    "The paragraph above the list, printed on two lines.",
+    "\\begin{itemize}",
+    "  \\item First item.",
+    "  \\item Second item.",
+    "\\end{itemize}",
+]
+PARAGRAPH = [(1, 54.51, 302.08, 486.0, 9.79), (1, 54.51, 318.0, 486.0, 8.71)]
+FIRST_ITEM = [(1, 58.51, 336.02, 482.0, 8.69)]
+SECOND_ITEM = [(1, 58.51, 354.98, 482.0, 9.87)]
+ITEM_ROWS = {1: PARAGRAPH, 2: PARAGRAPH + FIRST_ITEM, 3: PARAGRAPH + FIRST_ITEM, 4: FIRST_ITEM + SECOND_ITEM}
+
+
+def own_mark(monkeypatch, lines, lo, hi, rows):
+    """The mark of lines lo..hi when the tool answers each line with `rows` - its own printed lines and no other -
+    checked to be a mark at all, so an answer of none never passes for it."""
+    viewing(monkeypatch, rows)
+    pieces = for_range(lines, lo, hi)
+    assert pieces
+    return pieces
+
+
+def test_an_items_mark_leaves_out_the_text_above_it(monkeypatch):
+    """The first item alone and the second alone each draw the mark of their own printed lines: the paragraph's two
+    lines that the first \\item line answers, and the first item's line that the second answers, are the text above
+    the item and no part of it."""
+    for lo, own in ((3, {3: FIRST_ITEM}), (4, {4: SECOND_ITEM})):
+        expected = own_mark(monkeypatch, ITEMS, lo, lo, own)
+        viewing(monkeypatch, ITEM_ROWS)
+        assert for_range(ITEMS, lo, lo) == expected, lo
+
+
+def test_a_lists_mark_leaves_out_the_paragraph_above_it(monkeypatch):
+    """The whole list - its environment rung, asked without its own \\begin and \\end - draws its items alone, not the
+    paragraph above the list that its first \\item line answers too. Two items in a row keep the first item's line
+    that the second answers: it is the range's own, and only the text above the range's first line is left out."""
+    expected = own_mark(monkeypatch, ITEMS, 3, 4, {3: FIRST_ITEM, 4: FIRST_ITEM + SECOND_ITEM})
+    viewing(monkeypatch, ITEM_ROWS)
+    assert for_range(ITEMS, 2, 5) == expected
+    assert for_range(ITEMS, 3, 4) == expected
+
+
+def test_a_paragraphs_mark_keeps_the_line_it_shares_with_the_line_above(monkeypatch):
+    """Only a range that starts with an \\item line leaves anything out. A line in the middle of a paragraph starts on
+    the printed line where the sentence above it ends, and that printed line is as much its own as the line above's."""
+    lines = ["Alpha sentence that runs on", "Beta sentence that ends here.", "Gamma."]
+    shared = (1, 56.0, 316.0, 480.0, 9.0)
+    rows = {1: [(1, 56.0, 300.0, 480.0, 9.0), shared], 2: [shared, (1, 56.0, 332.0, 480.0, 9.0)]}
+    expected = own_mark(monkeypatch, lines, 2, 2, {2: rows[2]})
+    viewing(monkeypatch, rows)
+    assert for_range(lines, 2, 2) == expected
+
+
+def test_the_text_above_an_item_is_the_nearest_line_that_prints_words(monkeypatch):
+    """Between an item and the text above it may stand lines that print no words - a comment, a blank line, the list's
+    \\begin with its options, the \\end of a list nested in the item before. The text above is the nearest line past
+    them: the paragraph before the list, the nested list's last item (not the outer item above it)."""
+    above = [(1, 56.0, 300.0, 480.0, 9.0)]
+    item = [(1, 62.0, 320.0, 474.0, 9.0)]
+    cases = (
+        (["The paragraph above.", "% a note", "", "\\begin{enumerate}[label=(\\alph*)]", "\\item The item."], 1),
+        (
+            [
+                "\\item Outer item.",
+                "  \\begin{itemize}",
+                "  \\item Nested item.",
+                "  \\end{itemize}",
+                "\\item The item.",
+            ],
+            3,
+        ),
+    )
+    for lines, text in cases:
+        last = len(lines)
+        expected = own_mark(monkeypatch, lines, last, last, {last: item})
+        rows = {1: [(1, 56.0, 280.0, 480.0, 9.0)], text: above, last: above + item}
+        viewing(monkeypatch, rows)
+        assert for_range(lines, last, last) == expected, lines
+
+
+def test_an_item_keeps_its_own_lines_when_the_line_above_answers_them(monkeypatch):
+    """Should the line read as the text above answer the item's own printed lines - a list's \\begin line answers its
+    first item's under enumitem's topsep=0pt (measured), so a line of list settings written beside it may too - or
+    print below the item, in the column before it, the item keeps everything the tool gave it: what it shares with the
+    line above is left out only when all of it prints above every line that is the item's alone, and one such line
+    is left."""
+    settings = ["The paragraph above.", "\\begin{itemize}\\setlength{\\itemsep}{0pt}", "\\item The item."]
+    columns = ["The paragraph above, ending low in the first column.", "\\begin{itemize}", "\\item The item."]
+    low = (1, 56.0, 700.0, 230.0, 9.0)
+    item = (1, 310.0, 80.0, 230.0, 9.0)
+    for lines, rows in (
+        (settings, {2: PARAGRAPH + FIRST_ITEM, 3: PARAGRAPH + FIRST_ITEM}),
+        (columns, {1: [low], 3: [low, item]}),
+    ):
+        expected = own_mark(monkeypatch, lines, 3, 3, {3: rows[3]})
+        viewing(monkeypatch, rows)
+        assert for_range(lines, 3, 3) == expected, lines
+
+
+def test_the_text_above_an_item_is_found_in_the_lines_the_build_read(monkeypatch):
+    """A line written above the list since the build moves today's numbers one down. The item's mark is still its own,
+    because the text above it is found among the lines that build read, where the tool's numbers stand."""
+    now = ["A line written since the build.", *ITEMS]
+    expected = own_mark(monkeypatch, ITEMS, 3, 3, {3: FIRST_ITEM})
+    viewing(monkeypatch, ITEM_ROWS)
+    assert source.boxes_for_range(Path("main.pdf"), "main.tex", ITEMS, now, 4, 4, A4, BOX_LIMIT) == expected
+
+
+def test_an_items_later_lines_keep_what_they_answer(monkeypatch):
+    """Only what the \\item line itself answers is weighed against the text above. Here a line of list settings above
+    the item answers the item's first printed line, as the \\item line does, and the item's second source line answers
+    that printed line too, with the item's second: both printed lines are the range's, and the mark keeps them."""
+    lines = [
+        "The paragraph above.",
+        "\\begin{itemize}\\setlength{\\itemsep}{0pt}",
+        "\\item The item starts on this line",
+        "and goes on to a second printed line.",
+    ]
+    first, second = FIRST_ITEM[0], SECOND_ITEM[0]
+    rows = {2: [first], 3: [first], 4: [first, second]}
+    expected = own_mark(monkeypatch, lines, 3, 4, {3: [first], 4: [first, second]})
+    viewing(monkeypatch, rows)
+    assert for_range(lines, 3, 4) == expected
+
+
+def test_an_item_whose_text_starts_below_its_item_line_leaves_out_the_text_above(monkeypatch):
+    """A bare \\item line with the item's words on the line below answers only the last printed line of the item
+    before it. What the range's later lines answer is the item's own, so that line still prints above all of the
+    item's, and the mark is the item's own line alone."""
+    lines = ["\\begin{itemize}", "\\item The item above.", "\\item", "The item's words on the line below."]
+    rows = {2: FIRST_ITEM, 3: FIRST_ITEM, 4: SECOND_ITEM}
+    expected = own_mark(monkeypatch, lines, 3, 4, {4: SECOND_ITEM})
+    viewing(monkeypatch, rows)
+    assert for_range(lines, 3, 4) == expected
+
+
+@pytest.mark.parametrize("line", (2, 3))
+def test_a_sizeless_box_of_the_item_is_no_evidence_for_it(monkeypatch, line):
+    """A line of the item - its \\item line or the line after it - answers a box of no height in the page's top margin
+    as well as its own (SyncTeX answers some lines with such boxes; mapping.line_boxes). The mark never draws it, so it
+    does not count as the range's own: the item above, which the \\item line answers too, still prints before every box
+    the mark draws, and is left out."""
+    lines = ["\\item The item above.", "\\item The item starts on this line", "and goes on to a second printed line."]
+    margin = (1, 56.0, 40.0, 35.4, 0.0)
+    third = (1, 58.51, 374.0, 482.0, 9.87)
+    own = {2: SECOND_ITEM, 3: [third]}
+    own[line] = [margin, *own[line]]
+    expected = own_mark(monkeypatch, lines, 2, 3, own)
+    rows = {**own, 1: FIRST_ITEM, 2: FIRST_ITEM + own[2]}
+    viewing(monkeypatch, rows)
+    assert for_range(lines, 2, 3) == expected
