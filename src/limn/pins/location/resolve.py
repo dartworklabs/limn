@@ -1,5 +1,6 @@
 """Resolve a PDF drag to a source range or a view-only region."""
 
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -311,7 +312,16 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext))
     if traced is None:
         return NoSourceHere()
-    marks = range_boxes(D, found.path, built, lines, pdf, request.pages, ctx.geometry).pieces
+    marks = range_boxes(
+        D,
+        found.path,
+        built,
+        lines,
+        pdf,
+        request.pages,
+        publication.input_names(found.path),
+        geometry_cache=ctx.geometry,
+    ).pieces
 
     return Picked(
         file=found.path,
@@ -348,6 +358,7 @@ def range_boxes(
     now: Sequence[str],
     pdf: Path,
     pages: Sequence[tuple[float, float]],
+    names: Sequence[str] = (),
     geometry_cache: source.PageGeometryCache | None = None,
 ) -> RangeAsker:
     """Where a range of manuscript file `file` prints on `pdf`, bound to the facts of one answer: an asker whose
@@ -365,18 +376,25 @@ def range_boxes(
     computation directly (docs/adr/0049-pin-marks-follow-the-range.md).
 
     A line is read from SyncTeX once per answer, not once per rung: the ladder's rungs nest, so a snippet's three
-    rungs ask for the drag's own line three times and for the paragraph's lines twice, and each call is a process
+    rungs ask for the drag's own line three times and for the paragraph's lines twice, and each name tried costs a process
     (13 ms measured on a 35-page document). The line diff of the two line lists is read once for the binding too, for
     the same reason: it does not depend on the range, and a listing asks one range per pin of the file. Both memos
     live in this binding, so they are gone when the answer is - a GET changes nothing that outlives it, and a cache
     across requests is the pin listing's to add, not this route's."""
     geometry_cache = geometry_cache or source.PageGeometryCache()
     tex = source.build_copy_name(D.build, D.src, file)
+
+    # SyncTeX ignores dot components, but repeated separators and ".." can identify distinct tags.
+    def redundant(name: str) -> bool:
+        absolute = os.path.join(D.out, name)
+        return "/".join(part for part in absolute.split("/") if part != ".") == tex
+
+    aliases = tuple(name for name in names if not redundant(name))
     into_build = None if built is None else built_ranges(built, now)
     seen: dict[tuple[str, int], list[Box]] = {}
 
     def view(on: Path, named: str, line: int) -> list[Box]:
-        """That line's boxes, read once per (file name, line) for this answer."""
+        """Read each literal name and line once across this answer's ranges."""
         key = (named, line)
         if key not in seen:
             seen[key] = source.synctex_view(on, named, line)
@@ -405,6 +423,7 @@ def range_boxes(
             view,
             into_build=into_build,
             geometry=geometry_cache.read(pdf),
+            names=aliases,
         )
 
     return RangeAsker(in_build, pieces)

@@ -35,6 +35,7 @@ from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report
 
+FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
 NUMBER_RE = re.compile(r"\d+\.\d+")
 # One word of `pdftotext -bbox`, its box in points from the page's top left.
 WORD_BOX_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')
@@ -289,7 +290,10 @@ def build_copy_name(build: Path, src: Path, file: Path) -> str:
     though the file does lie below it, and SyncTeX is then asked for a name no build recorded - the mark vanishes with
     no signal while the source record lookup beside it still succeeds. A file that really does not lie below the build
     root has no name in the copy at all - the copy holds that root's tree - and there the checkout path is the closest
-    name there is; losing a mark is the cost of being wrong about it, and failing the pick would be a far larger one."""
+    name there is; losing a mark is the cost of being wrong about it, and failing the pick would be a far larger one.
+
+    boxes_for_range always queries this canonical name. It also queries the same file's other recorded spellings
+    from the publication's inputs (Publication.input_names) within FORWARD_EXTRA_ATTEMPTS."""
     try:
         return str(build / file.resolve().relative_to(src.resolve()))
     except (ValueError, OSError, RuntimeError):
@@ -394,6 +398,7 @@ def boxes_for_range(
     view: LineBoxes | None = None,
     into_build: BuiltRange | None = None,
     geometry: PageGeometry | None = None,
+    names: Sequence[str] = (),
 ) -> tuple[MarkPiece, ...]:
     """Where lines lo..hi (1-based, inclusive) of the file as it is today (now) print on the PDF of the build that
     read `built`: the mark's pieces as (page, frac) pairs, each frac a box in fractions of its own page. Empty when
@@ -461,9 +466,25 @@ def boxes_for_range(
     asked = [i + shift for i in range(lo, hi + 1) if i not in own and strip_comment(now[i - 1]).strip()]
     if not asked or len(asked) > FORWARD_LINES_MAX:
         return ()
+    above = text_above_item(now if built is None else built, asked[0])
+    line_count = len(asked) + int(above is not None)
+    aliases = tuple(dict.fromkeys(name for name in names if name != tex))
+    if line_count * len(aliases) > FORWARD_EXTRA_ATTEMPTS:
+        aliases = ()
     read = synctex_view if view is None else view
-    first = read(pdf, tex, asked[0])
-    rest = [row for line in asked[1:] for row in read(pdf, tex, line)]
+
+    def occurrences(line: int) -> list[Box]:
+        """The full canonical result, plus each distinct box contributed by affordable alias queries."""
+        rows = read(pdf, tex, line)
+        if not aliases:
+            return rows
+        distinct = dict.fromkeys(rows)
+        for alias in aliases:
+            distinct.update(dict.fromkeys(read(pdf, alias, line)))
+        return list(distinct)
+
+    first = occurrences(asked[0])
+    rest = [row for line in asked[1:] for row in occurrences(line)]
     # A page the build has no usable size for is left out: its boxes cannot become fractions of anything.
     sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
     turned = {p: geometry(p) for p in sizes} if geometry is not None else {}
@@ -483,9 +504,8 @@ def boxes_for_range(
         return [r for r in rows if r[0] in sizes and line_boxes([r], sizes[r[0]][1])]
 
     first, rest = drawable(first), drawable(rest)
-    above = text_above_item(now if built is None else built, asked[0])
     if above is not None:
-        first = without_text_above(first, read(pdf, tex, above), rest)
+        first = without_text_above(first, occurrences(above), rest)
     rows = [*first, *rest]
     piece_limit = min(limit, ENV_BOX_LIMIT) if own else limit
     if not has_turn:

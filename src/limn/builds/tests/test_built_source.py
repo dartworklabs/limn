@@ -18,6 +18,7 @@ from hypothesis import given, settings, strategies as st
 
 from limn.builds import artifacts as build, built_source, engine
 from limn.builds.artifacts import BuildOk
+from limn.platform import synctex
 from limn.platform.files import ManuscriptFile, file_in_tree, tex_lines
 
 from helpers import TEX, Base, needs_tex, ps
@@ -177,7 +178,7 @@ class SynctexInputs(Folder):
             + b"xInput:9:/not/a/name\nInput:nine:/not/a/name\nInput:42:rel/\xed\x95\x9c.ltx\n"
         )
         self.assertEqual(
-            built_source.synctex_inputs(self.synctex(body)),
+            synctex.synctex_inputs(self.synctex(body)),
             ("/copy/./main.tex", "/copy/./fig/plot.tikz", "/copy/./main.aux", "/copy/./tab/rows.txt", "rel/한.ltx"),
         )
 
@@ -190,7 +191,7 @@ class SynctexInputs(Folder):
         body = before + pad + b"Input:7:/copy/./fig/over_the_boundary.pgf\n" + filler * 3 + b"Input:8:/copy/last.txt"
         self.assertEqual(len(before + pad), 1024 * 1024 - 10)
         self.assertEqual(
-            built_source.synctex_inputs(self.synctex(body)), ("/copy/./fig/over_the_boundary.pgf", "/copy/last.txt")
+            synctex.synctex_inputs(self.synctex(body)), ("/copy/./fig/over_the_boundary.pgf", "/copy/last.txt")
         )
 
     def test_a_file_that_is_not_a_synctex_file_names_nothing(self):
@@ -198,20 +199,20 @@ class SynctexInputs(Folder):
         line longer than SYNCTEX_LINE_MAX_BYTES: each is None, never a partial list."""
         body = self.HEAD + b"Input:1:/copy/./main.tex\n" + self.TAIL
         good = self.synctex(body)
-        self.assertEqual(built_source.synctex_inputs(good), ("/copy/./main.tex",))
+        self.assertEqual(synctex.synctex_inputs(good), ("/copy/./main.tex",))
         plain = self.put("plain.synctex.gz", body)
         cut = self.put("cut.synctex.gz", good.read_bytes()[:-12])
         (self.root / "dir.synctex.gz").mkdir()
         os.symlink(good, self.root / "link.synctex.gz")
         for path in (plain, cut, self.root / "none.synctex.gz", self.root / "dir.synctex.gz"):
-            self.assertIsNone(built_source.synctex_inputs(path), path.name)
-        self.assertIsNone(built_source.synctex_inputs(self.root / "link.synctex.gz"))
-        with mock.patch.object(built_source, "SYNCTEX_MAX_BYTES", len(body) - 1):
-            self.assertIsNone(built_source.synctex_inputs(good))
-        with mock.patch.object(built_source, "SYNCTEX_MAX_BYTES", len(body)):
-            self.assertEqual(built_source.synctex_inputs(good), ("/copy/./main.tex",))
-        with mock.patch.object(built_source, "SYNCTEX_LINE_MAX_BYTES", 8):
-            self.assertIsNone(built_source.synctex_inputs(self.synctex(body + b"a line with no end")))
+            self.assertIsNone(synctex.synctex_inputs(path), path.name)
+        self.assertIsNone(synctex.synctex_inputs(self.root / "link.synctex.gz"))
+        with mock.patch.object(synctex, "SYNCTEX_MAX_BYTES", len(body) - 1):
+            self.assertIsNone(synctex.synctex_inputs(good))
+        with mock.patch.object(synctex, "SYNCTEX_MAX_BYTES", len(body)):
+            self.assertEqual(synctex.synctex_inputs(good), ("/copy/./main.tex",))
+        with mock.patch.object(synctex, "SYNCTEX_LINE_MAX_BYTES", 8):
+            self.assertIsNone(synctex.synctex_inputs(self.synctex(body + b"a line with no end")))
 
     @given(
         st.lists(
@@ -225,7 +226,7 @@ class SynctexInputs(Folder):
         body = b"SyncTeX Version:1\n" + b"".join(
             b"Input:%d:%s\n" % (n, name.encode("utf-8")) for n, name in enumerate(listed)
         )
-        self.assertEqual(built_source.synctex_inputs(self.synctex(body)), tuple(dict.fromkeys(listed)))
+        self.assertEqual(synctex.synctex_inputs(self.synctex(body)), tuple(dict.fromkeys(listed)))
 
     @given(st.binary(max_size=400), st.booleans())
     @settings(max_examples=80, deadline=None)
@@ -233,7 +234,7 @@ class SynctexInputs(Folder):
         """Bytes that are no SyncTeX file, gzipped or not: a tuple of names or None, never an exception."""
         path = self.root / "any.synctex.gz"
         path.write_bytes(gzip.compress(raw) if packed else raw)
-        got = built_source.synctex_inputs(path)
+        got = synctex.synctex_inputs(path)
         self.assertTrue(got is None or all(isinstance(name, str) for name in got))
 
 
@@ -256,7 +257,7 @@ class NamedByTheBuild(Folder):
         body = b"SyncTeX Version:1\n" + b"".join(b"Input:%d:%s\n" % (n, os.fsencode(x)) for n, x in enumerate(names, 1))
         syn = self.root / "paper" / "main.synctex.gz"
         syn.write_bytes(gzip.compress(body))
-        return engine._synctex_named(self.doc, syn)
+        return list(engine._synctex_named(self.doc, syn))
 
     def test_a_name_inside_the_copy_is_named_by_its_path_there(self):
         """An absolute name with TeX's /./, a name relative to the folder latexmk ran in and one that climbs out of
@@ -285,7 +286,7 @@ class NamedByTheBuild(Folder):
         """A file that is not gzip: no names, so the record keeps the scan's files alone."""
         syn = self.root / "paper" / "main.synctex.gz"
         syn.write_bytes(b"Input:1:main.tex\n")
-        self.assertEqual(engine._synctex_named(self.doc, syn), [])
+        self.assertEqual(engine._synctex_named(self.doc, syn), {})
 
 
 class Lines(Folder):
@@ -331,6 +332,69 @@ class Record(Folder):
         self.assertEqual(built_source.built_lines(self.root, "main.tex"), ())
         self.assertIsNone(built_source.built_lines(self.root, "other.tex"))
         self.assertIsNone(built_source.built_lines(self.root, "../copy/sec/a.tex"))
+
+    def test_optional_field_preserves_lines_when_missing_or_malformed(self):
+        """An old or invalid alias table uses the canonical name and still supplies the source lines."""
+        for extra in ({}, {"inputs": []}, {"inputs": {"main.tex": {"names": [42], "identity": [1, 2]}}}):
+            raw = json.dumps({"format": 1, "files": {"main.tex": ["one"]}, **extra})
+            (self.root / "source.json").write_text(raw)
+            sources = built_source.PublicationSources(self.root, self.root, built_source.SourceRecordCache())
+            self.assertEqual(sources.lines(self.root / "main.tex"), ("one",))
+            self.assertEqual(sources.names(self.root / "main.tex"), ())
+
+    def test_oversized_utf8_input_is_never_a_cli_argument(self):
+        """A multibyte name over 4096 bytes is excluded independently of the source lines."""
+        oversized = "한" * 1366
+        self.write(
+            json.dumps(
+                {
+                    "format": 1,
+                    "files": {"main.tex": ["one"]},
+                    "inputs": {"main.tex": {"names": [oversized], "identity": [1, 2]}},
+                }
+            )
+        )
+        sources = built_source.PublicationSources(self.root, self.root, built_source.SourceRecordCache())
+        self.assertEqual(sources.lines(self.root / "main.tex"), ("one",))
+        self.assertNotIn(oversized, sources.names(self.root / "main.tex"))
+
+    def test_exact_key_wins_and_ambiguous_fold_has_no_alias(self):
+        """Case-fold collisions include all published files, even a key without recorded input names."""
+        files = {"Main.tex": ["first"], "MAIN.tex": ["second"], "Only.tex": ["one"]}
+        inputs = {k: {"names": ["./" + k], "overflow": False} for k in ("Main.tex", "Only.tex")}
+        self.write(json.dumps({"format": 1, "files": files, "inputs": inputs}))
+        sources = built_source.PublicationSources(self.root, self.root, built_source.SourceRecordCache())
+        for key, expected in (
+            ("Main.tex", ("./Main.tex",)),
+            ("MAIN.tex", ()),
+            ("main.tex", ()),
+            ("only.tex", ()),  # Neither manuscript spelling exists.
+        ):
+            self.assertEqual(sources.names(self.root / key), expected)
+        self.assertIsNone(sources.lines(self.root / "main.tex"))
+        self.assertEqual(sources.lines(self.root / "MAIN.tex"), ("second",))
+
+    def test_names_fit_remaining_record_bytes_without_losing_source_lines(self):
+        """Multibyte names cannot push a readable format-1 record over its existing size limit."""
+        files = {"main.tex": ["ink"]}
+        extra = {"main.tex": built_source.InputNames(("./한.tex",))}
+        complete = built_source.encode(files, extra)
+        self.assertIn("inputs", json.loads(complete))
+        with mock.patch.object(built_source, "RECORD_MAX_BYTES", len(complete.encode()) - 1):
+            self.assertEqual(built_source.encode(files, extra), built_source.encode(files))
+
+    def test_record_replacement_invalidates_the_index_even_at_the_same_size_and_mtime(self):
+        """A new inode under the same publication path supplies its own aliases."""
+        files = {"main.tex": ["one"]}
+        path = self.root / "source.json"
+        cache = built_source.SourceRecordCache()
+        for name in ("first.tex", "other.tex"):
+            incoming = self.root / "incoming"
+            incoming.write_text(built_source.encode(files, {"main.tex": built_source.InputNames((name,))}))
+            os.utime(incoming, ns=(1000000000, 1000000000))
+            incoming.replace(path)
+            sources = built_source.PublicationSources(self.root, self.root, cache)
+            self.assertEqual(sources.names(self.root / "main.tex"), (name,))
 
     def test_a_folder_without_a_record_has_none(self):
         """A build made before builds kept their source."""

@@ -11,14 +11,14 @@ import stat
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from limn.builds import artifacts as build, built_source, holds, png, warm
+from limn.builds import artifacts as build, built_source, holds, png, source_parse, warm
 from limn.builds.artifacts import (
     BUILD_EXCLUDE_DIRS,
     PAGES_DIR_RE,
@@ -40,6 +40,7 @@ from limn.builds.artifacts import (
     PagesDrawn,
     PagesNotRendered,
 )
+from limn.platform import synctex
 from limn.platform.files import atomic_write
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
@@ -614,32 +615,50 @@ def _sources_read(D: BuildDoc, scan: Mapping[str, build.ScannedSource], made: wa
     return [rel for rel in scan if rel in read]
 
 
-def _synctex_named(D: BuildDoc, syn: Path) -> list[str]:
-    """The manuscript files this build's SyncTeX file syn names as its inputs (built_source.synctex_inputs), as
+def _synctex_named(D: BuildDoc, syn: Path, scanned: Iterable[str] = ()) -> dict[str, source_parse.InputNames]:
+    """The manuscript files this build's SyncTeX file syn names as its inputs (synctex.synctex_inputs), as
     'a/b.tikz' below the build copy: every file a SyncTeX answer of this build can point at, whatever its suffix - a
     .tikz, .pgf, .txt or .ltx read with \\input, a listing printed from its file - which the suffixes of the scan
     (_sources_read) leave out. A name is taken from the folder latexmk ran in when it is relative, and kept when it
     lies inside the copy - named by where it really lies there, the name a pick knows it by - and the manuscript has a
     plain file at that path. So a file latexmk or a tool made in the copy alone (an .aux, a .toc) is left out; one the
     checkout also holds (the leftovers of a compile run there) is named, as a pick on it is answered from that file.
-    Empty when the SyncTeX file names nothing that can be read (built_source.synctex_inputs) or the copy's root cannot
+    Empty when the SyncTeX file names nothing that can be read (synctex.synctex_inputs) or the copy's root cannot
     be resolved; the record then holds the scan's files alone."""
-    listed = built_source.synctex_inputs(syn)
-    if listed is None:
-        return []
+    listed = synctex.synctex_inputs(syn)
+    if not listed:
+        return {}
     try:
         base = D.build.resolve()
     except (OSError, RuntimeError):
-        return []
-    named: dict[str, None] = {}
+        return {}
+    # Path.resolve can retain input casing on a case-insensitive volume. The scan has the directory spelling.
+    keys: dict[tuple[int, int], str] = {}
+    for key in scanned:
+        ident = built_source.identity(base / key)
+        if ident is not None:
+            keys.setdefault(ident, key)
+    named: dict[str, source_parse.InputNames] = {}
     for name in listed:
         try:
-            rel = Path(os.path.join(D.out, name)).resolve().relative_to(base).as_posix()
+            path = (D.out / name).resolve()
+            rel = path.relative_to(base).as_posix()
         except (ValueError, OSError, RuntimeError):
             continue
-        if rel != "." and _signature(D.src / rel) is not None:
-            named.setdefault(rel, None)
-    return list(named)
+        ident = built_source.identity(path)
+        if ident is None:
+            continue
+        key = keys.get(ident, rel)
+        if _signature(D.src / key) is None:
+            continue
+        entry = named.setdefault(key, source_parse.InputNames(()))
+        if not entry.overflow and source_parse.valid_name(name):
+            named[key] = (
+                source_parse.InputNames((), True)
+                if len(entry.names) == source_parse.FORWARD_NAMES_MAX
+                else source_parse.InputNames((*entry.names, name))
+            )
+    return named
 
 
 def _stored_recipe(folder: Path) -> object:
@@ -832,8 +851,9 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     if scan is not None:
         # The lines SyncTeX numbers: the copy's files as latexmk left them, kept with the pages for later picks - the
         # manuscript's text sources this build read, and whatever else its SyncTeX names as an input.
-        kept = built_source.collect(D.build, _sources_read(D, scan, made), _synctex_named(D, syn))
-        notes[built_source.SOURCE_NAME] = built_source.encode(kept)
+        inputs = _synctex_named(D, syn, scan)
+        kept = built_source.collect(D.build, _sources_read(D, scan, made), inputs)
+        notes[built_source.SOURCE_NAME] = built_source.encode(kept, inputs)
     newdir = render_pages(D, pdf, extra, cfg.dpi, notes=notes, remember_geometry=cfg.remember_geometry)
     if isinstance(newdir, PagesNotRendered):
         return failed(newdir.kind, newdir.detail)

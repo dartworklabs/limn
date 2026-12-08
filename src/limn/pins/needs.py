@@ -18,6 +18,8 @@ from limn.pins.element import ElementFrac
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
+    from limn.platform.text import SyncTeXInputName
+
     # Named only in an annotation: importing it at run time would load the HTTP parser and the file module with every
     # pure pin module that names a build fact.
     from limn.web.parse import DocumentFacts
@@ -59,6 +61,11 @@ class BuildOnScreen(Protocol):
     @property
     def latex_running(self) -> bool:
         """Whether that running build is in its LaTeX phase."""
+        ...
+
+    @property
+    def input_names(self) -> Callable[[Path], Sequence[SyncTeXInputName]]:
+        """Literal SyncTeX names of a source file when the selected build was published."""
         ...
 
     @property

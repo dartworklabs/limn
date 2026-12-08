@@ -11,6 +11,7 @@ a mark over text the range does not hold.
 Run: uv run pytest -q src/limn/pins/location/tests/test_pick_boxes.py
 """
 
+import os
 from unittest import mock
 
 from limn.builds import built_source
@@ -124,6 +125,66 @@ class PickBoxes(Base):
         self.assertEqual((body["lo"], body["hi"], body["default_level"]), (8, 9, "para"))
         self.assertEqual(self.default_entry(body)["boxes"], ONE_PIECE)
         self.assertEqual(self.calls, [(self.built_tex(), 8), (self.built_tex(), 9)])
+
+    def test_forward_uses_the_literals_from_the_publication(self):
+        """Different published aliases yield the two lines. An unrelated input cannot contribute."""
+        first = str(self.D.build) + "/./alias.tex"
+        second = "./another-alias.tex"
+        files = {"main.tex": TEX.splitlines(), "other.tex": ["Other."]}
+        names = {
+            "main.tex": built_source.InputNames((first, second)),
+            "other.tex": built_source.InputNames(("other.tex",)),
+        }
+        (self.pages / "source.json").write_text(built_source.encode(files, names))
+
+        def view(pdf, name, line):
+            """Model tags that yield different boxes for the same physical file."""
+            if name == "other.tex":
+                return [(1, 0.0, 10.0, 100.0, 12.0)]
+            return [TWO_LINES[line]] if (name, line) in ((first, 8), (second, 9)) else []
+
+        with mock.patch.object(pick_source, "synctex_view", view):
+            answer = location_http.pick_answer(self.picked(8, 9))
+        self.assertEqual(self.default_entry(answer).get("boxes"), ONE_PIECE)
+
+    def test_forward_lookup_does_not_open_the_synctex_input_table(self):
+        """A pick can use the private publication record without an extra decompression of the SyncTeX file."""
+        self.keep_built_source()
+        (self.pages / self.D.pdf_name).touch()
+        sidecar = self.pages / "main.synctex.gz"
+        with mock.patch.object(os, "open", wraps=os.open) as opened, self.viewed(TWO_LINES):
+            answer = location_http.pick_answer(self.picked(8, 9))
+        self.assertEqual(self.default_entry(answer).get("boxes"), ONE_PIECE)
+        self.assertFalse(any(call.args[0] == sidecar for call in opened.call_args_list))
+
+    def test_within_budget_mark_includes_the_canonical_query(self):
+        """An occurrence returned only for main's literal query survives alongside the recorded alias."""
+        pdf = self.pages / self.D.pdf_name
+        names = ("./alias.tex",)
+        lines = ["Printed line."]
+
+        def view(on, name, line):
+            """Each tag prints the line on a different page."""
+            return [(2 if name == self.built_tex() else 1, 50.0, 100.0, 90.0, 10.0)]
+
+        with mock.patch.object(pick_source, "synctex_view", view):
+            ask = pick_resolve.range_boxes(self.D, self.main, lines, lines, pdf, PAGES * 2, names)
+            self.assertEqual({page for page, _ in ask.pieces(1, 1)}, {1, 2})
+
+    def test_over_budget_range_equals_canonical_only_with_no_extra_calls(self):
+        """When a union exceeds the budget, the complete canonical result has main's process count."""
+        names = [f"./alias{i}.tex" for i in range(8)]
+        pdf = self.pages / self.D.pdf_name
+        lines = ["Printed line."] * 40
+        with self.viewed({1: TWO_LINES[8]}):
+            canonical = pick_resolve.range_boxes(self.D, self.main, lines, lines, pdf, PAGES)
+            expected = canonical.pieces(1, 40)
+            self.assertTrue(expected)
+            original_calls = self.calls.copy()
+            self.calls.clear()
+            ask = pick_resolve.range_boxes(self.D, self.main, lines, lines, pdf, PAGES, names)
+            self.assertEqual(ask.pieces(1, 40), expected)
+        self.assertEqual(self.calls, original_calls)
 
     def test_a_pick_has_no_boxes_when_the_forward_pass_is_silent(self):
         """A build whose .synctex.gz is gone or holds nothing for those lines: the key is absent, never an empty

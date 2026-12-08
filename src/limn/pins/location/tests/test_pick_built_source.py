@@ -9,7 +9,10 @@ runs a real build and asks over the pick's HTTP entry.
 Run: uv run pytest -q src/limn/pins/location/tests/test_pick_built_source.py
 """
 
+import json
 import os
+import subprocess
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 from limn.builds import artifacts as limn_build, built_source, holds
@@ -21,7 +24,7 @@ from limn.pins.location import (
     source as pick_source,
 )
 
-from helpers import TEX, Base, needs_tex, pick, ps
+from helpers import TEX, Base, needs_tex, pick, ps, req, split_resp
 
 BODY = ["Body line seven betaunique.", "Body line eight gammaunique."]  # lines 8-9 of TEX
 ADDED = "\\section{Intro}\nAdded one.\n\nAdded two.\nAdded three.\n\n"  # five lines more than the heading alone
@@ -256,3 +259,166 @@ class RealBuild(Base):
         self.assertEqual(dragged(after), text)
         self.assertEqual((after["raw_lo"], after["raw_hi"]), (before["raw_lo"] + 5, before["raw_hi"] + 5))
         self.assertEqual(after["warn"], "")
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_pick_marks_the_word_read_through_a_file_symlink(self):
+        """The default range carries a box containing the printed word's centre on its page."""
+        self.D = ps.APP.docs[0]
+        body = self.src / "body.tex"
+        body.write_text("Printed quokka phrase.\n", encoding="utf-8")
+        (self.src / "alias.tex").symlink_to(body.name)
+        self.main.write_text(
+            "\\documentclass{article}\n\\begin{document}\n\\input{alias}\n\\end{document}\n", encoding="utf-8"
+        )
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        self.assertEqual(self.marked_pages(1, "quokka"), {1})
+
+    def marked_pages(self, number, phrase, filename="body.tex"):
+        """Drag the printed word on the selected page and return all marks at its position."""
+        pages = limn_build.cur_pages(self.D)
+        pdf = limn_build.cur_pdf(self.D, pages)
+        xml = subprocess.check_output(["pdftotext", "-bbox", str(pdf), "-"])
+        page = ET.fromstring(xml).findall(".//{*}page")[number - 1]
+        word = next(w for w in page.iterfind(".//{*}word") if w.text == phrase)
+        x0, y0, x1, y1 = (float(word.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax"))
+        answer = pick(dict(page=number, pdf_build=pages.name, x0=x0, y0=y0, x1=x1, y1=y1))
+        self.assertEqual((answer["file"], answer["lo"], answer["hi"]), (str(self.src / filename), 1, 1))
+        cx = (x0 + x1) / (2 * float(page.attrib["width"]))
+        cy = (y0 + y1) / (2 * float(page.attrib["height"]))
+        rung = next(r for r in answer["levels"] if r["level"] == answer["default_level"])
+        return {b["page"] for b in rung.get("boxes", []) if self.contains(b["frac"], cx, cy)}
+
+    @staticmethod
+    def contains(frac, cx, cy):
+        """The mark includes the centre of the selected word."""
+        x, y, w, h = frac
+        return x <= cx <= x + w and y <= cy <= y + h
+
+    def build_repeated_input(self, target="body.tex", third=False):
+        """Publish the alias and direct input on separate pages, optionally followed by an unrelated input."""
+        self.D = ps.APP.docs[0]
+        for name, phrase in (("body.tex", "quokka"), ("other.tex", "wombat")):
+            (self.src / name).write_text(phrase + ". Done.\n", encoding="utf-8")
+        (self.src / "alias.tex").symlink_to(target)
+        self.main.write_text(
+            "\\documentclass{article}\n\\begin{document}\n\\input{alias}\n\\newpage\n"
+            "\\input{body}\n" + ("\\newpage\n\\input{other}\n" if third else "") + "\\end{document}\n",
+            encoding="utf-8",
+        )
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_drag_on_second_occurrence_marks_both_inputs(self):
+        """The second occurrence has its own mark even though the alias is listed first."""
+        self.build_repeated_input()
+        self.assertEqual(self.marked_pages(2, "quokka."), {1, 2})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_retargeted_build_copy_link_keeps_publication_marks(self):
+        """Repointing a build-copy link leaves a pick on the unrelated third page alone."""
+        self.build_repeated_input(third=True)
+        link = self.D.build / "alias.tex"
+        link.unlink()
+        link.symlink_to("other.tex")
+        self.assertEqual(self.marked_pages(3, "wombat.", "other.tex"), {3})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_case_only_target_spelling_marks_both_inputs(self):
+        """Case-folding volumes recognize the same source under either spelling."""
+        probe = self.src / "case-probe"
+        probe.touch()
+        if not (self.src / "CASE-PROBE").exists():
+            self.skipTest("volume distinguishes filename case")
+        self.build_repeated_input("BODY.tex")
+        self.assertEqual(self.marked_pages(2, "quokka."), {1, 2})
+
+    def snippet_pages(self, filename):
+        """Pages covered by the published first line when read through the normal snippet route."""
+        url = f"/api/snippet?file={filename}&lo=1&hi=1&levels=1&boxes=1"
+        code, _, out = split_resp(self.talk(req("GET", url)))
+        self.assertEqual(code, 200, out)
+        return {box["page"] for rung in json.loads(out)["levels"] for box in rung.get("boxes", [])}
+
+    def build_slash_inputs(self, inputs):
+        """Publish the same source on successive pages through the exact input names given."""
+        self.D = ps.APP.docs[0]
+        (self.src / "sec").mkdir()
+        (self.src / "sec/a.tex").write_text("Chapter text.\n")
+        body = "\\newpage\n".join(f"\\input{{{name}}}\n" for name in inputs)
+        self.main.write_text("\\documentclass{article}\n\\begin{document}\n" + body + "\\end{document}\n")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_double_slash_input_marks_both_spellings(self):
+        """A repeated separator introduces a distinct SyncTeX tag on page one."""
+        self.build_slash_inputs(["sec//a", "sec/a"])
+        self.assertEqual(self.snippet_pages("sec/a.tex"), {1, 2})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_double_slash_input_without_canonical_tag(self):
+        """The only occurrence still prints under its literal double slash."""
+        self.build_slash_inputs(["sec//a"])
+        self.assertEqual(self.snippet_pages("sec/a.tex"), {1})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_different_case_sensitive_file_has_no_mark(self):
+        """An unpublished file with different case and identical bytes has no printed occurrence."""
+        self.build_repeated_input()
+        other = self.src / "BODY.tex"
+        if other.exists():
+            self.skipTest("volume folds filename case")
+        other.write_bytes((self.src / "body.tex").read_bytes())
+        self.assertEqual(self.snippet_pages("BODY.tex"), set())
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_dot_spelled_inputs_need_one_forward_call_per_range(self):
+        """Forty ordinary inputs queried once each produce the same forty page marks as canonical lookup."""
+        self.D = ps.APP.docs[0]
+        chapters = [f"c{i}.tex" for i in range(40)]
+        for name in chapters:
+            (self.src / name).write_text("Chapter text.\n")
+        body = "\\newpage\n".join(f"\\input{{./{name}}}\n" for name in chapters)
+        self.main.write_text("\\documentclass{article}\n\\begin{document}\n" + body + "\\end{document}\n")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        record = json.loads((limn_build.cur_pages(self.D) / "source.json").read_text())
+        for name in chapters:
+            self.assertTrue(any("./" in literal for literal in record["inputs"][name]["names"]))
+        with mock.patch.object(pick_source, "synctex_view", wraps=pick_source.synctex_view) as view:
+            for page, name in enumerate(chapters, 1):
+                self.assertEqual(self.snippet_pages(name), {page})
+        self.assertEqual([c.args[1] for c in view.call_args_list], [str(self.D.build / name) for name in chapters])
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_ninth_input_keeps_canonical_page_instead_of_first_eight(self):
+        """Once literal names overflow their limit, page nine is the canonical query's whole answer."""
+        self.D = ps.APP.docs[0]
+        (self.src / "body.tex").write_text("quokka. Done.\n")
+        names = [f"alias{i}" for i in range(8)]
+        for name in names:
+            (self.src / f"{name}.tex").symlink_to("body.tex")
+        body = "\\newpage\n".join(f"\\input{{{name}}}\n" for name in [*names, "body"])
+        self.main.write_text("\\documentclass{article}\n\\begin{document}\n" + body + "\\end{document}\n")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        self.assertEqual(self.marked_pages(9, "quokka."), {9})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_renamed_file_does_not_inherit_a_published_mark(self):
+        """Moving the printed source to an unpublished key must not move its snippet boxes with its inode."""
+        self.build_repeated_input()
+        source = self.src / "body.tex"
+        renamed = self.src / "unprinted.tex"
+        source.rename(renamed)
+        source.write_bytes(renamed.read_bytes())
+        self.assertEqual(self.snippet_pages("unprinted.tex"), set())
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_case_only_snippet_after_atomic_save_keeps_both_pages(self):
+        """The unique published spelling survives a checkout inode change on a case-insensitive volume."""
+        self.build_repeated_input()
+        source = self.src / "body.tex"
+        if not (self.src / "BODY.tex").exists():
+            self.skipTest("volume distinguishes filename case")
+        replacement = self.src / "saved"
+        replacement.write_bytes(source.read_bytes())
+        replacement.replace(source)
+        self.assertEqual(self.snippet_pages("BODY.tex"), {1, 2})

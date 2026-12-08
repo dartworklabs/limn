@@ -70,6 +70,7 @@ NEEDS_IMPORTS = {
     "typing",
     "limn.pins.element",  # the element box shape; pure (src/limn/pins/tests/test_element.py)
     "limn.runtime.documents",  # Doc, the argument of every build question
+    "limn.platform.text",  # SyncTeXInputName, the literal input name one question answers; under TYPE_CHECKING only (checked below)
     "limn.web.parse",  # DocumentFacts, the boundary type one question answers; under TYPE_CHECKING only (checked below)
 }
 
@@ -136,7 +137,7 @@ class NeedsPurity(unittest.TestCase):
     declares."""
 
     def test_the_needs_module_imports_no_feature_and_no_effect(self):
-        """needs.py imports typing helpers, the pure element shape and the two boundary types its questions name - no
+        """needs.py imports typing helpers, the pure element shape and the three boundary types its questions name - no
         feature package and no module that does I/O."""
         tree = ast.parse((PINS_DIR / "needs.py").read_text(encoding="utf-8"))
         imported = set()
@@ -148,12 +149,12 @@ class NeedsPurity(unittest.TestCase):
         self.assertLessEqual(imported, NEEDS_IMPORTS)
 
     def test_loading_the_needs_module_loads_no_http_or_file_module(self):
-        """Importing needs.py in a fresh interpreter loads neither the HTTP layer nor the file module: the boundary
-        type it names (limn.web.parse.DocumentFacts) is imported for type checking only, so the pure pin modules
-        that name a build fact do not pull those in at run time."""
+        """DocumentFacts and SyncTeXInputName are imported only for type checking. Loading needs.py in a fresh
+        interpreter leaves the HTTP layer, file module and literal input name module unloaded."""
         code = "import sys, limn.pins.needs; print(*sorted(m for m in sys.modules if m.startswith('limn.')))"
         loaded = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
         self.assertIn("limn.pins.needs", loaded)
+        self.assertNotIn("limn.platform.text", loaded)
         self.assertEqual([m for m in loaded if m.startswith("limn.web") or m == "limn.platform.files"], [])
 
 

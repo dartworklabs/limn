@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from limn.builds.values import Json
+from limn.platform.text import SyncTeXInputName
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
@@ -61,6 +62,7 @@ class Publication:
     running: bool
     latex_running: bool
     built_lines: Callable[[Path], Sequence[str] | None]
+    input_names: Callable[[Path], Sequence[SyncTeXInputName]]
 
 
 @dataclass(frozen=True)
@@ -151,7 +153,7 @@ MarkBoxes: TypeAlias = Callable[[str, int, int, LinesHold], MarkPieces]
 # the build kept no record), the file as it is today, that build's PDF and every page of it as (width, height) in
 # points -> the askers for the ranges of that file. Binding it once per file is what keeps the build facts read once.
 MarkComputation: TypeAlias = Callable[
-    [Doc, Path, Sequence[str] | None, Sequence[str], Path, Sequence[tuple[float, float]]], MarkBinding
+    [Doc, Path, Sequence[str] | None, Sequence[str], Path, Sequence[tuple[float, float]], Sequence[str]], MarkBinding
 ]
 
 
