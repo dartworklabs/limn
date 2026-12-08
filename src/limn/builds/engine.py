@@ -202,10 +202,26 @@ def _copy_ignore(
 
 # latexmk's switches after the ones that choose how a PDF is made (latexmk_args); with them, part of every build's recipe
 LATEXMK_SWITCHES = ("-synctex=1", "-interaction=nonstopmode")
-# What runs after the rc files of a manuscript that holds its own latexmkrc: a PDF the way that rc chose with $pdf_mode
-# (4 lualatex, 5 xelatex, 2 and 3 through DVI), by pdflatex when it set no mode, and none of the outputs that are not a
-# PDF, as -pdf turns them off.
-PDF_UNLESS_CHOSEN = "unless ($pdf_mode) { $pdf_mode = 1; } $dvi_mode = $hnt_mode = $postscript_mode = $xdv_mode = 0;"
+# The switches every build ran with before the cold digest named them (_cold_digest): a build with exactly these keeps
+# the digest it had. Any other - another engine, a project rc's -e code, a changed LATEXMK_SWITCHES - is in the digest.
+PLAIN_SWITCHES = ("-pdf", "-synctex=1", "-interaction=nonstopmode")
+# What runs after the rc files of a manuscript that holds its own latexmkrc (after_rc): a PDF the way that rc chose with
+# $pdf_mode (4 lualatex, 5 xelatex, 2 and 3 through DVI), by the main file's engine line or pdflatex when it set no mode,
+# none of the outputs that are not a PDF, as -pdf turns them off, and every output in the folder latexmk runs in under
+# the main file's name: an $out_dir, $aux_dir, $out2_dir or $jobname of the rc would put the PDF, its SyncTeX and the
+# recorder file where the build does not look for them.
+PDF_UNLESS_CHOSEN = "unless ($pdf_mode) { $pdf_mode = %d; } $dvi_mode = $hnt_mode = $postscript_mode = $xdv_mode = 0;"
+OUTPUT_HERE = "$out_dir = $aux_dir = $out2_dir = $jobname = '';"
+# An editor's engine line among the main file's first MAGIC_LINES lines - "% !TEX program = xelatex" (TeXShop, TeXworks,
+# TeXstudio, LaTeX Workshop; "TS-program" too) - and the $pdf_mode and latexmk switch each engine it names means.
+# The line names the engine by its whole value, up to a % comment: "xelatex-dev" is not "xelatex". Only the first
+# MAGIC_HEAD bytes of the file are read, whatever its size.
+MAGIC_LINES = 20
+MAGIC_HEAD = 64 * 1024
+_MAGIC_PROGRAM = re.compile(r"\s*%\s*!\s*TeX\s+(?:TS-)?program\s*=(.*)", re.IGNORECASE)
+MAGIC_MODES = {"pdflatex": 1, "lualatex": 4, "xelatex": 5}
+# -pdfxe leaves an $xdv_mode a machine's rc set; -xdv- turns it off, as -pdf and -pdflua do themselves.
+MODE_SWITCHES = {1: ("-pdf",), 4: ("-pdflua",), 5: ("-pdfxe", "-xdv-")}
 # The system rc such a build runs latexmk with (latexmk_env): it reads the machine's and the manuscript's rc files as
 # latexmk does, and sets the output modes back to unset between them.
 ENGINE_RC_FILE = Path(__file__).with_name("limn_latexmkrc.pl")
@@ -230,15 +246,63 @@ def _project_rc(D: BuildDoc) -> Path | None:
     return dict(_rc_paths(D)).get("project")
 
 
-def latexmk_args(D: BuildDoc) -> tuple[str, ...]:
+def magic_pdf_mode(text: str) -> int | None:
+    """The $pdf_mode the first engine line among text's first MAGIC_LINES lines names (MAGIC_MODES), or None: no such
+    line, or an engine Limn does not build with."""
+    for line in text.removeprefix("\ufeff").splitlines()[:MAGIC_LINES]:
+        if (found := _MAGIC_PROGRAM.match(line)) is not None:
+            return MAGIC_MODES.get(found.group(1).split("%", 1)[0].strip().lower())
+    return None
+
+
+def _head_text(f: Path, size: int) -> str | None:
+    """f's whole lines within its first size bytes as text (bytes that are not UTF-8 replaced) when it is a plain file
+    - a link to one counts, a folder, FIFO or device does not and is never read - else None. A line the limit cuts is
+    left out, so a cut name never reads as a shorter one."""
+    try:
+        fd = os.open(f, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            data = fh.read(size + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > size:
+        data = data[: data.rfind(b"\n", 0, size + 1) + 1]
+    return data.decode("utf-8", errors="replace")
+
+
+def magic_mode(D: BuildDoc) -> int | None:
+    """magic_pdf_mode of D's main file as the copy holds it before latexmk runs, or None when it cannot be read. A build
+    reads it once: an rc may rewrite the copied file while latexmk runs, and the switches and the recipe must name the
+    same engine."""
+    text = _head_text(D.out / D.main.name, MAGIC_HEAD)
+    return magic_pdf_mode(text) if text is not None else None
+
+
+def after_rc(mode: int) -> str:
+    """The -e code for a build with a project rc: PDF_UNLESS_CHOSEN with mode for a mode the rc left unset, then
+    OUTPUT_HERE."""
+    return (PDF_UNLESS_CHOSEN % mode) + " " + OUTPUT_HERE
+
+
+def latexmk_args(D: BuildDoc, magic: int | None) -> tuple[str, ...]:
     """The switches latexmk runs D's build with. latexmk reads its rc files (system, user, then the project's in the
     folder it runs in) before its switches, so -pdf undoes the engine a manuscript's latexmkrc chose. Without a project
-    rc the switches are -pdf and LATEXMK_SWITCHES, as they always were. With one, PDF_UNLESS_CHOSEN takes -pdf's place,
-    and latexmk_env has latexmk read its rc files through ENGINE_RC_FILE, so the machine's $pdf_mode never chooses the
-    engine (a system rc with $pdf_mode = 4 would otherwise build every such manuscript on the machine with LuaLaTeX)."""
+    rc the switches are -pdf and LATEXMK_SWITCHES, as they always were - or -pdfxe or -pdflua when the main file's
+    engine line (magic, as magic_mode read it) names XeLaTeX or LuaLaTeX. With one, after_rc's -e code takes -pdf's
+    place, its mode for an rc that sets none from that line too, and latexmk_env has latexmk read its rc files through
+    ENGINE_RC_FILE, so the machine's $pdf_mode never chooses the engine (a system rc with $pdf_mode = 4 would otherwise
+    build every such manuscript on the machine with LuaLaTeX)."""
+    mode = magic or 1
     if _project_rc(D) is None:
-        return ("-pdf", *LATEXMK_SWITCHES)
-    return ("-e", PDF_UNLESS_CHOSEN, *LATEXMK_SWITCHES)
+        return (*MODE_SWITCHES[mode], *LATEXMK_SWITCHES)
+    return ("-e", after_rc(mode), *LATEXMK_SWITCHES)
 
 
 def latexmk_env(D: BuildDoc) -> dict[str, str] | None:
@@ -446,7 +510,7 @@ def _rc_paths(D: BuildDoc) -> list[tuple[str, Path | None]]:
     the system one ($LATEXMKRCSYS when set, else the first of SYSTEM_RC_FILES that exists), the user's (the first of
     $XDG_CONFIG_HOME/latexmk/latexmkrc and ~/.latexmkrc), and the project's in the folder it runs in (the first of
     .latexmkrc and latexmkrc) - and, as the warm copy keeps it alike, the build root's chosen the same way. The names
-    come from the environment as latexmk 4.88 takes them: $HOME (else $USERPROFILE; with neither, no user rc at all),
+    come from the environment as latexmk takes them: $HOME (else $USERPROFILE; with neither, no user rc at all),
     $XDG_CONFIG_HOME as given even when empty (unset, ~/.config when that folder exists), each candidate only when
     Perl takes its folder for true (not empty, not "0"), and a relative name from the folder latexmk runs in. Which
     file is chosen is part of the digest: a file appearing ahead of the one read changes it."""
@@ -485,7 +549,7 @@ def _resolve_styles(D: BuildDoc, spelled: list[str], tracked: frozenset[str]) ->
     )
 
 
-def _cold_digest(D: BuildDoc, styles: list[str]) -> str:
+def _cold_digest(D: BuildDoc, styles: list[str], magic: int | None) -> str:
     """warm.cold_digest as the machine and the copy are now: every latexmkrc latexmk may read (_rc_paths) by its bytes,
     with ENGINE_RC_FILE when a project rc has latexmk read them through it; latexmk and each tool the rc files name (warm.tool_names) by the real path PATH gives and that file's stat; and
     styles - side tools' style files - by their bytes inside the copy, their stat outside it."""
@@ -493,8 +557,15 @@ def _cold_digest(D: BuildDoc, styles: list[str]) -> str:
     rc = [("%s=%s" % (role, f or "-"), _rc_token(f) if f else None) for role, f in chosen]
     if dict(chosen).get("project") is not None:
         rc.append(("engine=%s" % ENGINE_RC_FILE.name, _rc_token(ENGINE_RC_FILE)))
+    # Switches other than the plain -pdf ones (latexmk_args: another engine, the -e code of a project rc) are part of
+    # the recipe: latexmk's database does not track them, and it would find the targets other switches made up to date.
+    # A manuscript built with -pdf leaves them out, so its digest stays what it was.
+    args = latexmk_args(D, magic)
+    if args != PLAIN_SWITCHES:
+        rc.append(("latexmk=%s" % json.dumps(list(args)), None))
+    other_engine = magic not in (None, 1)
     texts = [t for t in (_read_text(f) for _role, f in chosen if f is not None) if t is not None]
-    extra = warm.ENGINE_TOOL_VARS if dict(chosen).get("project") is not None else ()
+    extra = warm.ENGINE_TOOL_VARS if other_engine or dict(chosen).get("project") is not None else ()
     names = {"latexmk": "latexmk", **warm.tool_names(texts, extra)}
     tools: list[tuple[str, bytes | None]] = []
     for var, prog in sorted(names.items()):
@@ -636,8 +707,9 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     stored = _stored_recipe(cur)
     stored_reads = warm.stored_reads(stored) if (cur / (D.main.stem + ".fls")).is_file() else None
     digest_now = _reads_digest(D, stored_reads) if stored_reads is not None else None
-    cold_now = _cold_digest(D, warm.stored_styles(stored))
-    args = latexmk_args(D)
+    magic = magic_mode(D)
+    cold_now = _cold_digest(D, warm.stored_styles(stored), magic)
+    args = latexmk_args(D, magic)
     if not force and scan is not None and stored_reads is not None and digest_now is not None:
         cur_reads = build.read_in_scan(scan, build.build_inputs(D, cur.name))
         seen = build.fingerprint_of(build.without_apart(D, scan, cur_reads))
@@ -753,7 +825,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
         made,
         _reads_digest(D, made) if made is not None else None,
         styles,
-        _cold_digest(D, styles),
+        _cold_digest(D, styles, magic),
     )
     notes = {warm.RECIPE_NAME: json.dumps(recipe, ensure_ascii=False)}
     if scan is not None:
