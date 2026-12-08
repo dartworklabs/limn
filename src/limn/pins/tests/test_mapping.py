@@ -632,15 +632,23 @@ class InputsRead(unittest.TestCase):
 
     def test_a_command_name_written_out_reads_nothing(self):
         """\\string\\input and \\noexpand\\input write the command's name, as a log message does: TeX opens no file."""
-        lines = [r"\typeout{Example: \string\input{example}}", r"\edef\x{\noexpand\input{later}}"]
-        self.assertEqual(mapping.input_names(lines, [(1, 2)]), [])
+        lines = [
+            r"\typeout{Example: \string\input{example}}",
+            r"\edef\x{\noexpand\input{later}}",
+            r"\typeout{\string \input{spaced}}",
+        ]
+        self.assertEqual(mapping.input_names(lines, [(1, 3)]), [])
 
     def test_an_image_line_prints_the_words_of_its_image(self):
-        """\\includegraphics prints what its image holds, so it is no line without words of its own; \\maketitle and a
-        commented image command are."""
-        lines = [r"\includegraphics{logo.pdf}", r"\maketitle % \includegraphics{logo}"]
+        """\\includegraphics prints what its image holds, so it is no line without words of its own; \\maketitle, a
+        commented image command and one whose name a log message writes out are."""
+        lines = [
+            r"\includegraphics{logo.pdf}",
+            r"\maketitle % \includegraphics{logo}",
+            r"\typeout{\string \includegraphics{logo.pdf}}\maketitle",
+        ]
         self.assertFalse(mapping.prints_no_word(lines, 1, 1))
-        self.assertTrue(mapping.prints_no_word(lines, 2, 2))
+        self.assertTrue(mapping.prints_no_word(lines, 2, 3))
 
     def test_the_spans_are_the_preamble_and_the_environments_around(self):
         """The preamble down to the \\begin{document} line and the outermost of up to three environments around SyncTeX's range;

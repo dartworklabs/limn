@@ -938,6 +938,47 @@ class PickOutcomes(Base):
         got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "Sapphire Jackal")
         self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 5, 5, 0.0, True, None))
 
+    def test_a_lower_case_title_printed_in_capitals_is_a_place(self):
+        """amsart prints the title in capitals: metadata.tex writes it in lower case twice, so it answers nothing, and
+        another input writes the capitals. The lower-case title is a place for the capitals as well, and the pick stays
+        weak."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{glossary}\n"),
+            metadata="\\title{amber vole}\n\\newcommand{\\runningtitle}{amber vole}\n",
+        )
+        (self.src / "glossary.tex").write_text("\\newcommand{\\projectname}{AMBER VOLE}\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "AMBER VOLE")
+        self.assertEqual(self.picked_at(got)[:4], ("main.tex", "synctex", 5, 5))
+
+    def test_keys_and_written_out_commands_leave_the_title_its_pick(self):
+        """A label or reference key that spells the title, a log message that writes \\string \\input{example} with a
+        space, and one that writes out \\includegraphics on the \\maketitle line print none of the words: the title's
+        definition is still the one place."""
+        labels = "\\newcommand{\\markproject}{\\label{Sapphire-Jackal}}\n\\newcommand{\\seeproject}{\\ref{Sapphire-Jackal}}\n"
+        (self.src / "example.tex").write_text("\\newcommand{\\ExampleTitle}{Sapphire Jackal}\n")
+        for label, main, line in (
+            ("keys", self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{labels}\n"), 5),
+            (
+                "logged input",
+                self.PREAMBLE_MAIN.replace(
+                    "\\begin{document}\n", "\\typeout{\\string \\input{example}}\n\\begin{document}\n"
+                ),
+                5,
+            ),
+            (
+                "logged image",
+                self.PREAMBLE_MAIN.replace(
+                    "\\maketitle\n", "\\typeout{\\string\\includegraphics{logo.pdf}}\\maketitle\n"
+                ),
+                4,
+            ),
+        ):
+            with self.subTest(label=label):
+                self.write_preamble_input(main=main)
+                (self.src / "labels.tex").write_text(labels)
+                got = self.pick((str(ps.APP.docs[0].build / "main.tex"), line, line), "Sapphire Jackal")
+                self.assertEqual(self.picked_at(got), ("metadata.tex", "text", 1, 1, 1.0, False, None))
+
     def test_a_logged_input_name_reads_no_file(self):
         """A log message that writes \\string\\input{example} opens no file: example.tex, which holds the words, is no
         candidate, and the pick stays weak at SyncTeX's line."""

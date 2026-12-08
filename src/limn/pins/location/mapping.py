@@ -2179,15 +2179,18 @@ def trace_range(
 
 # ---------------------------------------------------------------- Words printed from another file
 
-# A file a line reads: \input{name} or \include{name}, the command's name and the name in braces. \string\input and
-# \noexpand\input write the command's name and read nothing.
+# A file a line reads: \input{name} or \include{name}, the command's name and the name in braces, after the \string
+# or \noexpand that writes the command's name instead (group 1, None when absent), which reads nothing.
 INPUT_RE = re.compile(
-    r"(?<!\\string)(?<!\\noexpand)\\(input|include)(?![A-Za-z@])[ \t]*\{[ \t]*([^{}\\%\s][^{}\\%]*?)[ \t]*\}"
+    r"(?:(\\(?:string|noexpand))[ \t]*)?"
+    r"\\(input|include)(?![A-Za-z@])[ \t]*\{[ \t]*([^{}\\%\s][^{}\\%]*?)[ \t]*\}"
 )
 INPUTS_SPANS_ENVS = 3  # the environments around SyncTeX's range whose \input files are read, as the ladder climbs
-# A command that sets an image: the words an image prints are in the PDF image, in no manuscript file.
+# A command that sets an image: the words an image prints are in the PDF image, in no manuscript file. Group 1 is the
+# \string or \noexpand that writes the command's name instead, None when absent.
 IMAGE_RE = re.compile(
-    r"\\(includegraphics|includepdf|includesvg|includeinkscape|includestandalone|epsfig|epsfbox|psfig|pgfimage)"
+    r"(?:(\\(?:string|noexpand))[ \t]*)?"
+    r"\\(?:includegraphics|includepdf|includesvg|includeinkscape|includestandalone|epsfig|epsfbox|psfig|pgfimage)"
     r"(?![A-Za-z@])"
 )
 
@@ -2198,7 +2201,8 @@ def prints_no_word(lines: Sequence[str], lo: int, hi: int) -> bool:
     line and \\end{tikzpicture} print what is defined or drawn elsewhere; a line of prose prints its own words, and
     \\includegraphics the words of its image."""
     return all(
-        TOKEN_RE.search(printable(lines[n - 1])) is None and IMAGE_RE.search(strip_comment(lines[n - 1])) is None
+        TOKEN_RE.search(printable(lines[n - 1])) is None
+        and all(m.group(1) is not None for m in IMAGE_RE.finditer(strip_comment(lines[n - 1])))
         for n in range(max(1, lo), min(hi, len(lines)) + 1)
     )
 
@@ -2239,7 +2243,9 @@ def input_names(lines: Sequence[str], spans: Sequence[tuple[int, int]]) -> list[
         if index + 1 not in wanted:
             continue
         for m in INPUT_RE.finditer(strip_comment(original)):
-            command, name = m.group(1), m.group(2)
+            written, command, name = m.group(1), m.group(2), m.group(3)
+            if written is not None:
+                continue
             if name.endswith(".tex"):
                 names: tuple[str, ...] = (name,)
             elif command == "include":
@@ -2268,12 +2274,13 @@ class Weighed:
     traced: Traced | None
 
 
-def _code_lines(lines: Sequence[str]) -> list[str]:
-    """Each line's code as the text path reads it (text_candidate_lines), "" for a line TeX skips."""
-    codes = [""] * len(lines)
+def _place_lines(lines: Sequence[str], fold: bool) -> list[str]:
+    """What of each line may print (printable over its code as the text path reads it, text_candidate_lines), "" for
+    a line TeX skips, in lower case when fold: a label or reference key that spells the words is no place for them."""
+    places = [""] * len(lines)
     for index, code, _original in text_candidate_lines(lines):
-        codes[index] = code
-    return codes
+        places[index] = printable(code).lower() if fold else printable(code)
+    return places
 
 
 def other_file(
@@ -2285,8 +2292,10 @@ def other_file(
 
     An answer there counts when it is not weak. The best of them is the pick when its score beats here's and every
     other file's by SPLIT_MARGIN or more, and no other place holds its words about as well (text_rival, with its
-    weights): no line of another file read there, whatever its own answer - a file that writes the words twice weighs
-    them as common and may answer nothing - and no line of home outside SyncTeX's range. here is then SyncTeX's line
+    weights, over what each line may print, so a label key that spells them is none): no line of another file read
+    there, whatever its own answer - a file that writes the words twice weighs them as common and may answer nothing -
+    and no line of home outside SyncTeX's range. When a word was printed in capitals, places are sought in any case: a
+    class that prints the title in capitals prints a title written in lower case as well. here is then SyncTeX's line
     holding none of the words, or a sentence holding fewer of them. Short of that, the words are about as much in two
     places, and the answer does not move: a text answer here - a sentence that repeats a title its preamble input
     defines - names its first line and SyncTeX's as split, unless it has a split already or holds SyncTeX's line;
@@ -2304,12 +2313,15 @@ def other_file(
     best, index, chosen = sure[0]
     assert chosen.traced is not None
     mine = here.score or 0.0
+    # A word printed in capitals (amsart's title) may be written in any case, so its places are sought in any case.
+    fold = any(t.isupper() for t, _ in chosen.tw)
+    tw = [(t.lower(), w) for t, w in chosen.tw] if fold else chosen.tw
     if (
         best - mine >= SPLIT_MARGIN
         and all(best - score >= SPLIT_MARGIN for score, _i, _w in sure[1:])
-        and text_rival(chosen.tw, _code_lines(home), synctex, best) is None
+        and text_rival(tw, _place_lines(home, fold), synctex, best) is None
         and all(
-            text_rival(chosen.tw, _code_lines(w.lines), (0, 0), best) is None for i, w in enumerate(there) if i != index
+            text_rival(tw, _place_lines(w.lines, fold), (0, 0), best) is None for i, w in enumerate(there) if i != index
         )
     ):
         return InOtherFile(index, chosen.traced)
