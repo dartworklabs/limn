@@ -218,14 +218,11 @@ class PrintedInCapitals(unittest.TestCase):
         lines = ["amber light"] + ["filler"] * 39
         self.assertEqual(self.weights("Amber", lines), {"Amber": 1.0})
 
-    def test_the_spellings_of_one_word_share_its_weight(self):
-        """INTRODUCTION for a heading the file writes Introduction and prose that writes introduction: either line is
-        where it may come from, so the two spellings split the word's weight (1 / (1 + 2 lines))."""
+    def test_a_word_written_in_two_cases_stays_as_printed(self):
+        """INTRODUCTION for a heading the file writes Introduction and prose that writes introduction: either may be
+        what was printed, and a line holding both would outscore the heading, so the word stays as printed."""
         lines = [r"\section{Introduction}", "this introduction"] + ["filler"] * 38
-        got = self.weights("INTRODUCTION", lines)
-        self.assertEqual(set(got), {"Introduction", "introduction"})
-        for weight in got.values():
-            self.assertAlmostEqual(weight, 1 / 6)
+        self.assertEqual(self.weights("INTRODUCTION", lines), {"INTRODUCTION": 1.0})
 
     def test_a_capitalized_word_common_in_any_case_stays_as_printed(self):
         """A word whose spellings are on more than 5% of the lines is left as printed, a word the file lacks: dropped,
@@ -771,6 +768,31 @@ class PickOutcomes(Base):
         assert isinstance(got, pick_resolve.Picked), got
         self.assertEqual((got.traced.via, got.traced.weak), ("text", False))
         self.assertEqual(sorted(got.traced.split or ()), [4, 12])
+
+    def acmart_with(self, body):
+        """The acmart manuscript with body in place of its blank line after \\maketitle, and 40 filler lines to weigh by."""
+        filler = "\n" + "".join(f"Filler line {n} about walruses.\n" for n in range(40))
+        text = self.ACMART.replace("\\maketitle\n\n", "\\maketitle\n" + body + "\n")
+        self.main.write_text(text.replace("\\end{document}\n", filler + "\\end{document}\n"))
+
+    def test_a_name_also_written_in_lower_case_is_no_sure_pick(self):
+        """A sentence that writes the name in both cases holds more spellings than the author's line: neither is the
+        printed capitals' sure place, so the words stay as printed and SyncTeX's line keeps its 0% and the warning."""
+        self.acmart_with("\nAmber Vole used the words amber and vole.")
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for text in ("AMBER VOLE", "AMBER"):
+            with self.subTest(text=text):
+                got = self.pick((name, 10, 10), text)
+                assert isinstance(got, pick_resolve.Picked), got
+                self.assertEqual((got.traced.via, got.traced.score, got.traced.weak), ("synctex", 0.0, True))
+
+    def test_a_name_repeated_next_to_maketitle_is_no_sure_pick(self):
+        """The sentence right after \\maketitle repeats the author's name and lends SyncTeX's line its score, but that
+        line holds none of the words: the author's line, outside the answer, holds them as well and is named."""
+        self.acmart_with("As Amber Vole showed, otters swim.")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), "AMBER VOLE")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.weak, got.traced.split), ("synctex", False, (10, 4)))
 
 
 # ---------------------------------------------------------------- location estimation (.est) — server-side judgment

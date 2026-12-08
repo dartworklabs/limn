@@ -517,17 +517,26 @@ def by_text(tw: TokenWeights, lines: Sequence[str], near: int | None = None) -> 
     return lo + 1, hi + 1, score_range(tw, lines, lo + 1, hi + 1)
 
 
-def text_rival(tw: TokenWeights, lines: Sequence[str], chosen: tuple[int, int], score: float) -> int | None:
-    """The first line (1-based) of another place in lines that holds the drag's weighed words about as well as the text
-    path's answer, or None. chosen and score are by_text's lines and score on the same lines.
+def _holds_word(token: str, text: str) -> bool:
+    """Whether text holds token as a word of its own: not inside a longer Latin word (Amber in Ambergris, Vole in
+    Voles). A Korean word may carry its particle (거리는), so only Latin letters bound it."""
+    return re.search(r"(?<![A-Za-z])" + re.escape(token) + r"(?![A-Za-z])", text) is not None
 
-    A place is a run of lines that each hold a weighed word, as by_text grows its answer, apart from chosen; it is
-    about as good when its score (score_range) is less than SPLIT_MARGIN below score. Of several, the best scoring
-    and then the first. by_text breaks a tie by nearness to SyncTeX's line, which says little when that line holds
-    none of the words (\\maketitle): a name repeated in a sentence is then as good a place as the \\author line."""
+
+def text_rival(tw: TokenWeights, lines: Sequence[str], chosen: tuple[int, int], score: float) -> int | None:
+    """The first line (1-based) of another place in lines that holds the drag's weighed words about as well as the
+    answer, or None. chosen is the answer's lines, every line its range takes in, and score the answer's score.
+
+    A place is a run of lines that each hold a weighed word as a word of its own (_holds_word), as by_text grows its
+    answer, wholly outside chosen; it is about as good when its score, one line on each side included as score_range
+    measures, is less than SPLIT_MARGIN below score. Of several, the best scoring and then the first. Words inside
+    longer words (Ambergris Voles) make no place: the warning would doubt a right answer on a coincidence of letters.
+    by_text breaks a tie by nearness to SyncTeX's line, which says little when that line holds none of the words
+    (\\maketitle): a name repeated in a sentence is then as good a place as the \\author line."""
     if not tw:
         return None
-    scores = [sum(w for t, w in tw if t in ln) for ln in lines]
+    scores = [sum(w for t, w in tw if _holds_word(t, ln)) for ln in lines]
+    total = sum(w for _, w in tw)
     best: tuple[float, int] | None = None
     start = 0
     while start < len(scores):
@@ -539,7 +548,8 @@ def text_rival(tw: TokenWeights, lines: Sequence[str], chosen: tuple[int, int], 
             end += 1
         lo, hi = start + 1, end + 1
         if hi < chosen[0] or lo > chosen[1]:
-            found = score_range(tw, lines, lo, hi)
+            blob = " ".join(lines[max(0, lo - 2) : hi + 1])
+            found = sum(w for t, w in tw if _holds_word(t, blob)) / total
             if score - found < SPLIT_MARGIN and (best is None or found > best[0]):
                 best = (found, lo)
         start = end + 1
@@ -974,15 +984,15 @@ def word_counts(text: str) -> dict[str, int]:
     return counts
 
 
-def printed_words(text: str, spellings: Mapping[str, Sequence[str]] | None = None) -> dict[str, int]:
+def printed_words(text: str, spellings: Mapping[str, str] | None = None) -> dict[str, int]:
     """Every word token of a drag's printed text with how often it was printed (word_counts), the common ones its
-    weights leave out included. spellings maps a word printed in capitals to the spellings the file writes it in
-    (limn.pins.location.source.TokenCache.spellings): each counts as printed as often as the word, so a line holding
-    the word as the file writes it holds a word the drag printed, as the drag's weights already say."""
+    weights leave out included. spellings maps a word printed in capitals to the spelling the file writes it in
+    (limn.pins.location.source.TokenCache.spellings): the spelling counts the word's printings on top of its own, so a
+    line holding the word as the file writes it holds a word the drag printed, as the drag's weights already say, and
+    AMBER and Amber printed together are two printings that one line holding Amber does not account for."""
     counts = word_counts(text)
-    for word, written in (spellings or {}).items():
-        for spelling in written:
-            counts[spelling] = max(counts.get(spelling, 0), counts.get(word, 0))
+    for word, spelling in (spellings or {}).items():
+        counts[spelling] = counts.get(spelling, 0) + counts.get(word, 0)
     return counts
 
 
@@ -2137,10 +2147,19 @@ def trace_range(
         and not (lo <= cands[1][1] <= hi)
         else None
     )
-    # The text path's answer is no surer than the other place in the file that holds the drag's words as well.
-    if split is None and not weak and via == "text" and alt is not None:
-        rival = text_rival(tw, codes, (alt[0], alt[1]), alt[2])
-        if rival is not None and not lo <= rival <= hi:
+    # The text path's answer is no surer than the other place in the file that holds the drag's words as well; nor is
+    # SyncTeX's answer on lines that hold none of them, scored by the line beside it (a sentence after \\maketitle).
+    if (
+        split is None
+        and not weak
+        and score is not None
+        and (
+            (via == "text" and alt is not None)
+            or (via == "synctex" and score_range(tw, texts, raw_lo, raw_hi, include_neighbors=False) == 0)
+        )
+    ):
+        rival = text_rival(tw, codes, (min(raw_lo, lo), max(raw_hi, hi)), score)
+        if rival is not None:
             split = (raw_lo, rival)
     return Traced(via, raw_lo, raw_hi, score, lo, hi, lad["kind"], lad["levels"], lad["default_level"], weak, split)
 
