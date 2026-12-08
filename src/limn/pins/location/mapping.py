@@ -209,34 +209,67 @@ CONDITIONALS = frozenset(
 OPAQUE_ENVS = frozenset({"comment", "filecontents", "filecontents*"})
 
 
-def _candidate_tokens(line: str) -> Iterator[re.Match[str]]:
-    """Control tokens outside inline literal text, up to and including the first comment marker."""
-    pos = 0
-    while match := CONTROL_TOKEN_RE.search(line, pos):
-        name = match[0]
-        pos = match.end()
-        if name == r"\verb":
-            pos += line.startswith("*", pos)
-            while pos < len(line) and line[pos].isspace():
-                pos += 1
-            close = line.find(line[pos : pos + 1], pos + 1)
-            pos = len(line) if close < 0 else close + 1
-        elif name in (r"\url", r"\nolinkurl", r"\path", r"\href", r"\string") and (
-            literal := LITERAL_ARG_RE.match(line, match.start())
-        ):
-            pos = literal.end()
-        else:
-            yield match
-            if name == "%":
-                return
+def _after_literal(line: str, token: re.Match[str]) -> int:
+    """The cursor after a visible control word, including any literal argument that must not be scanned."""
+    pos = token.end()
+    if token[0] == r"\verb":
+        pos += line.startswith("*", pos)
+        while pos < len(line) and line[pos].isspace():
+            pos += 1
+        close = line.find(line[pos : pos + 1], pos + 1)
+        return len(line) if close < 0 else close + 1
+    if token[0] in (r"\url", r"\nolinkurl", r"\path", r"\href", r"\string") and (
+        literal := LITERAL_ARG_RE.match(line, token.start())
+    ):
+        return literal.end()
+    return pos
 
 
 def _candidate_code(line: str) -> str:
-    if "%" in line:
-        for token in _candidate_tokens(line):
-            if token[0] == "%":
-                return line[: token.start()]
+    if "%" not in line:
+        return line
+    if "\\" not in line:
+        return line.partition("%")[0]
+    pos = 0
+    while token := CONTROL_TOKEN_RE.search(line, pos):
+        if token[0] == "%":
+            return line[: token.start()]
+        pos = _after_literal(line, token)
     return line
+
+
+@dataclass
+class _ControlOperands:
+    """Unexpanded operands of a visible ifx, ifdefined or newif, which may continue on the next line."""
+
+    remaining: int
+    declare: bool = False
+    skip_space: bool = True
+
+    def read(self, line: str, pos: int, known: set[str]) -> int:
+        """Consume control sequences and character tokens; a control word absorbs its following spaces."""
+        while self.remaining and pos < len(line):
+            char = line[pos]
+            if char == "%":
+                return len(line)
+            if char.isspace():
+                pos += 1
+                if self.skip_space:
+                    continue
+                self.skip_space = True
+            elif char == "\\" and (token := CONTROL_TOKEN_RE.match(line, pos)):
+                pos = token.end()
+                self.skip_space = token[0][1].isalpha() or token[0][1] == "@"
+                if self.declare and token[0].startswith(r"\if"):
+                    known.add(token[0])
+            else:
+                pos += 1
+                self.skip_space = False
+            self.remaining -= 1
+        if self.remaining and not self.skip_space:
+            self.remaining -= 1  # The line end after a character token supplies one space.
+            self.skip_space = True
+        return pos
 
 
 @dataclass
@@ -254,13 +287,18 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
     known = set(CONDITIONALS)
     conditions: list[_TextExclusion | None] = []
     hidden_depth = env_depth = 0
-    operand = ""
+    operands: _ControlOperands | None = None
     literal_env = ""
     for row, line in enumerate(lines):
         if literal_env:
             closing = rf"\end{{{literal_env}}}"
             if literal_env in OPAQUE_ENVS:
-                if line.partition("%")[0].strip() == closing:
+                closed = (
+                    line.partition("%")[0].strip() == closing
+                    if literal_env == "comment"
+                    else line.lstrip().startswith(closing)
+                )
+                if closed:
                     excluded[-1].end = (row, len(line))
                     literal_env = ""
             else:
@@ -269,25 +307,28 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
                     literal_env = ""
             continue
 
-        first = len(line) - len(line.lstrip())
-        if first == len(line) or line[first] == "%":
+        if operands is None and "\\" not in line:
             continue
+        first = len(line) - len(line.lstrip())
         resumed = False
-        previous = 0
-        for token in _candidate_tokens(line):
-            name = token[0]
-            if operand and line[previous : token.start()].strip():
-                operand = ""  # A character before this control token already supplied the operand.
-            previous = token.end()
-            if name == "%":
+        pos = 0
+        while pos < len(line):
+            if operands is not None:
+                pos = operands.read(line, pos, known)
+                if operands.remaining:
+                    break
+                operands = None
+            token = CONTROL_TOKEN_RE.search(line, pos)
+            if not token or token[0] == "%":
                 break
-            if operand:
-                if operand == r"\newif" and name.startswith(r"\if") and not hidden_depth:
-                    known.add(name)
-                operand = ""
-                continue
-            if name == r"\newif":
-                operand = name
+            name = token[0]
+            pos = token.end()
+            if not hidden_depth:
+                pos = _after_literal(line, token)
+                if pos > token.end():
+                    continue
+            if name == r"\newif" and not hidden_depth:
+                operands = _ControlOperands(1, declare=True)
             elif name in known or name.startswith(r"\if@"):
                 skip = None
                 if name == r"\iffalse" and not hidden_depth and (token.start() == first or resumed):
@@ -295,8 +336,8 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
                     excluded.append(skip)
                     hidden_depth = len(conditions) + 1
                 conditions.append(skip)
-                if name == r"\ifdefined" and not hidden_depth:
-                    operand = name
+                if not hidden_depth and name in (r"\ifdefined", r"\ifx"):
+                    operands = _ControlOperands(2 if name == r"\ifx" else 1)
             elif name in (r"\fi", r"\else") and conditions:
                 if hidden_depth == len(conditions):
                     excluded[-1].end = (row, token.end())
@@ -312,12 +353,13 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
             elif name in (r"\begin", r"\end") and (env := ENV_TOK_RE.match(line, token.start())):
                 env_name = env[2]
                 if name == r"\end":
-                    env_depth = max(0, env_depth - 1)
+                    if env_name not in OPAQUE_ENVS:
+                        env_depth = max(0, env_depth - 1)
                 elif env_name in OPAQUE_ENVS:
+                    if token.start() != first and env_name != "comment":
+                        continue
                     literal_env = env_name
-                    # An unterminated filecontents body is still file data. An unterminated comment is uncertain.
-                    end = None if env_name == "comment" else (len(lines) - 1, len(lines[-1]))
-                    excluded.append(_TextExclusion((row, token.start()), end))
+                    excluded.append(_TextExclusion((row, token.start())))
                     break
                 elif env_name in VERBATIM_ENVS:
                     verbatim.add(row)
@@ -326,9 +368,6 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
                     break
                 else:
                     env_depth += 1
-        else:
-            if operand and line[previous:].strip():
-                operand = ""
 
     # An else may have resumed visible text before EOF without a matching fi confirming that exclusion.
     for skip in conditions:
@@ -359,7 +398,7 @@ def text_candidate_lines(lines: Sequence[str]) -> Iterator[tuple[int, str, str]]
             pieces.append(line[pos:])
             line = " ".join(piece for piece in pieces if piece)
         code = line if row in verbatim else _candidate_code(line)
-        if row not in cuts or code.strip():
+        if row not in cuts or line.strip():
             yield row, code, line
 
 

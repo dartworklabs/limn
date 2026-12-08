@@ -12,6 +12,7 @@ Run: uv run pytest -q src/limn/pins/tests/test_mapping.py
 import ast
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from limn.pins.location import mapping
 from limn.pins.location.mapping import find_level
@@ -180,10 +181,10 @@ class TraceRange(unittest.TestCase):
         self.assertEqual((picked.via, picked.raw_lo, picked.score), ("text", 4, 1.0))
 
     def test_only_conditional_commands_nest_in_a_false_branch(self):
-        """Known and declared conditionals nest; lookalikes and newif operands do not. An unclosed skip stays visible."""
+        """Known and declared conditionals nest in skipped text; lookalike macros do not. An unclosed skip stays visible."""
         lines = (
             r"\newif\ifknown",
-            r"\iffalse \iff \ifthenelse \newif\ifunseen \newif\ifknown",
+            r"\iffalse \iff \ifthenelse \newif\ifunseen \newif\ifknown \fi",
             r"\ifknown \fi \if@flag \fi \ifnum 0=1 \fi",
             r"\fi Visible wombat",
             r"\iffalse",
@@ -252,6 +253,68 @@ class TraceRange(unittest.TestCase):
             with self.subTest(command=command):
                 line = command + "  |a b%c| Visible words % note"
                 self.assertEqual(list(mapping.text_candidate_lines([line])), [(0, line[: line.rindex("%")], line)])
+
+    def test_skipped_tex_reads_raw_conditionals_even_after_literal_commands(self):
+        """Skipped TeX never executes string, verb, or newif. The fi is structural in all three spellings."""
+        for closing in (r"\string\fi", r"\verb|\fi|", r"\newif\fi"):
+            with self.subTest(closing=closing):
+                lines = (r"\iffalse", "Hidden duplicate", closing, "Visible wombat")
+                self.assertIsNone(mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+                visible = mapping.trace_range(self.weights("Visible", "wombat"), lines, None, self.envs)
+                self.assertEqual(visible.raw_lo, 4)
+
+    def test_ifx_consumes_two_tokens_before_counting_conditionals(self):
+        """Conditional names used as ifx operands do not keep a later top-level endinput inside a guard."""
+        for comparison in (
+            (r"\ifx\foo\undefined",),
+            (r"\ifx\ifdraft\undefined",),
+            (r"\ifx\undefined % next operand", r"\ifdraft"),
+            (r"\ifx A\ifdraft",),
+        ):
+            with self.subTest(comparison=comparison):
+                lines = (r"\newif\ifdraft", *comparison, r"\fi", r"\endinput", "Hidden duplicate")
+                self.assertIsNone(mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+
+    def test_filecontents_needs_a_directive_opener_and_closes_before_trailing_code(self):
+        """A literal mention never starts a body, a real closer can carry a suffix, and an unclosed body is uncertain."""
+        for name in ("filecontents", "filecontents*"):
+            with self.subTest(name=name):
+                mention = r"\texttt{\detokenize{\begin{" + name + "}}}"
+                opening = rf"\begin{{{name}}}{{example.tex}}"
+                lines = (
+                    mention,
+                    "First visible",
+                    opening,
+                    "Hidden duplicate",
+                    rf"\end{{{name}}}\relax",
+                    "Second visible",
+                    opening,
+                    "Visible at EOF",
+                )
+                candidates = dict((i, code) for i, code, _ in mapping.text_candidate_lines(lines))
+                self.assertEqual(candidates, {i: lines[i] for i in (0, 1, 5, 6, 7)})
+
+    def test_comment_after_skipped_branch_keeps_the_synctex_figure_pick(self):
+        """Only the comment survives the false branch; its label distinguishes the figure from the repeated prose."""
+        lines = (
+            r"\begin{figure}",
+            r"\caption{Model}",
+            r"\iffalse discarded\fi % Detector voltage",
+            r"\end{figure}",
+            "",
+            "Detector voltage increased.",
+        )
+        picked = mapping.trace_range(self.weights("Detector", "voltage"), lines, (2, 2), self.envs)
+        self.assertEqual((picked.via, picked.raw_lo, picked.score, picked.weak), ("synctex", 2, 1.0, False))
+
+    def test_plain_prose_bypasses_control_token_scanning(self):
+        """Plain prose needs no TeX tokenization, including a plain percent comment on a Korean source line."""
+        lines = ("Plain prose", "한글 본문 % 메모")
+        with patch.object(mapping, "CONTROL_TOKEN_RE", wraps=mapping.CONTROL_TOKEN_RE) as scanner:
+            self.assertEqual(
+                list(mapping.text_candidate_lines(lines)), [(0, lines[0], lines[0]), (1, "한글 본문 ", lines[1])]
+            )
+            scanner.search.assert_not_called()
 
     def test_one_word_on_one_line_corrects_a_line_without_text(self):
         """A word of the title, which SyncTeX names by \\end{frontmatter}: on one line of the file it is enough there."""
