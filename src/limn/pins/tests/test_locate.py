@@ -342,12 +342,12 @@ class PickOutcomes(Base):
         self.assertEqual(self.pick(None, ""), pick_resolve.NoSourceHere())
 
     def test_known_build_outputs_point_to_their_editable_inputs(self):
-        """The same suffix outside the build or in an editable source file has different provenance."""
+        """The same suffix outside the build, under a relative SyncTeX name or in an editable source file has different
+        provenance."""
         build = ps.APP.docs[0].build
         for name, hint in (
             (str(build / "paper.ind"), r"\index"),
             (str(build / ".aux" / "paper.ind"), r"\index"),
-            ("./aux/paper.ind", r"\index"),
             (str(build / "paper.gls"), "용어"),
             (str(build / "paper.acr"), "용어"),
             (str(build / "paper.nls"), "용어"),
@@ -360,6 +360,7 @@ class PickOutcomes(Base):
                 self.assertEqual(body.get("reason"), "generated_file")
                 self.assertIn(hint, body["error"])
         self.assertIsInstance(self.pick(("/elsewhere/paper.ind", 1, 1), "x"), pick_resolve.SynctexOutside)
+        self.assertIsInstance(self.pick(("./aux/paper.ind", 1, 1), "x"), pick_resolve.SynctexOutside)
         (self.src / "paper.ind").write_text("Editable entry.\n")
         (self.src / "_minted").mkdir()
         (self.src / "_minted" / "listing.tex").write_text("Editable listing.\n")
@@ -399,6 +400,7 @@ class PickOutcomes(Base):
             (r"\bibbysection", r"\end{document}"),
             (r"\printbibliography", r"\printindex"),
             (r"\printbibliography", r"\appendix"),
+            (r"\printbibliography", r"\end{refsection}"),
         ):
             with self.subTest(command=command, after=after):
                 self.main.write_text("Copper marmot spectra.\n" + command + " % sources\n\n" + after + "\nEnd.\n")
@@ -410,14 +412,17 @@ class PickOutcomes(Base):
                 self.assertIsInstance(self.pick((name, 1, 1), "Copper marmot spectra"), pick_resolve.Picked)
 
     def test_lines_that_only_look_like_a_printed_bibliography_stay_pinnable(self):
-        """A heading-only command, a title written on the command, a command shown in a listing, a heading after the
-        bibliography and a build without its source record are answered with lines, as before."""
+        """A heading-only command, a title written on the command (in words or as it is), a command shown in a listing,
+        a heading after the bibliography, an environment end that may print its own text and a build without its source
+        record are answered with lines, as before."""
         name = str(ps.APP.docs[0].build / "main.tex")
         for text, line, words in (
             ("Copper marmot spectra.\n\\printbibheading\n\\end{document}\n", 2, ""),
             ("Copper marmot.\n\\printbibliography[title={Field records}]\n\\end{document}\n", 2, "Field records"),
             ("Copper marmot.\n\\begin{lstlisting}\n\\printbibliography\n\\end{lstlisting}\n", 3, ""),
             ("Copper marmot.\n\\printbibliography\n\\section{Appendix}\nMarmot appendix.\n", 3, "Appendix"),
+            ("Copper marmot.\n\\printbibliography[title={AI [1]}]\n\\end{document}\n", 2, "AI [1]"),
+            ("\\begin{sources}\n\\printbibliography\n\\end{sources}\n", 3, "Editorial colophon."),
         ):
             with self.subTest(text=text):
                 self.main.write_text(text)

@@ -184,10 +184,13 @@ class GeneratedCode:
 def _build_output(name: str, build: Path) -> GeneratedIndex | GeneratedGlossary | GeneratedCode | None:
     """The tool output SyncTeX's file name `name` is, when that file lies inside the build copy `build`; None for any
     other file. Asked only after the manuscript lookup missed, so a manuscript's own .ind or _minted file is answered
-    as itself. A relative name is the build's, read from the build copy. Reads no file."""
+    as itself. A relative name says nothing certain about which folder it is in, so it is no tool output here. Reads no
+    file."""
     named = Path(name)
+    if not named.is_absolute():
+        return None
     try:
-        relative = (named if named.is_absolute() else build / named).resolve().relative_to(build.resolve())
+        relative = named.resolve().relative_to(build.resolve())
     except (ValueError, OSError, RuntimeError):
         return None
     if relative.suffix in (".idx", ".ind"):
@@ -205,9 +208,11 @@ def _build_output(name: str, build: Path) -> GeneratedIndex | GeneratedGlossary 
 # (\printbibliography[title={Field [A] records}]). \printbibheading prints only a heading, so its line stays pinnable.
 _PRINT_BIB = re.compile(r"\\(?:printbibliography|bibbysection)(?![A-Za-z@])\s*(?:" + BRACKETS + r")?")
 # A line TeX may have read while the print command looked for its option, which prints nothing of its own: SyncTeX
-# then numbers the last entries with this line (\printbibliography followed by \printindex or \end{document}).
+# then numbers the last entries with this line (\printbibliography followed by \printindex or \end{document}). Other
+# environments' ends are left out: a closing code may print text.
 _AFTER_PRINT = re.compile(
-    r"\\end\s*\{[^{}]*\}|\\(?:appendix|backmatter|clearpage|cleardoublepage|newpage|printindex)(?![A-Za-z@])"
+    r"\\end\s*\{(?:document|refsection|refsegment)\}"
+    r"|\\(?:appendix|backmatter|clearpage|cleardoublepage|newpage|printindex)(?![A-Za-z@])"
 )
 
 
@@ -215,7 +220,8 @@ def _printed_bibliography(lines: Sequence[str], lo: int, hi: int, text: str) -> 
     """Whether SyncTeX's lines lo..hi of the build's lines are the bibliography a print command printed: line hi is a
     standalone print command, or a line TeX read while looking for its option (_AFTER_PRINT) with only blank and
     comment lines back to one, and lo is not above that command. A command inside a verbatim block is text, and a drag
-    whose printed words are all written on the command's line is its title option (title={...}), both pinnable."""
+    whose printed words are all written on the command's line, or whose printed text stands on it as it is, is its title
+    option (title={...}): both pinnable."""
     if not 1 <= lo <= hi <= len(lines):
         return False
     at = hi - 1
@@ -231,8 +237,9 @@ def _printed_bibliography(lines: Sequence[str], lo: int, hi: int, text: str) -> 
         return False
     if any(a < at + 1 < b and name in VERBATIM_ENVS for a, b, name in env_spans(lines)):
         return False
-    words, written = printed_words(text), word_counts(strip_comment(lines[at]))
-    return not (words and all(w in written for w in words))
+    command = strip_comment(lines[at])
+    words, written, said = printed_words(text), word_counts(command), norm(text)
+    return not ((words and all(w in written for w in words)) or (said and said in norm(command)))
 
 
 @dataclass(frozen=True)
