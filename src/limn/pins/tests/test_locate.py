@@ -918,6 +918,17 @@ class PickOutcomes(Base):
         got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "Sapphire Jackal")
         self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 5, 5, 0.0, True, None))
 
+    def test_an_unreadable_input_leaves_the_pick(self):
+        """metadata.tex is not UTF-8 and cannot be read, though it may define the title; another input holds the words in
+        an unused macro. That file is no sure place, and the pick stays weak at SyncTeX's line."""
+        self.write_preamble_input(
+            main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{draft}\n")
+        )
+        (self.src / "metadata.tex").write_bytes(b"\\title{Sapphire Jackal}\n% caf\xe9\n")
+        (self.src / "draft.tex").write_text("\\newcommand{\\oldtitle}{Sapphire Jackal}\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "Sapphire Jackal")
+        self.assertEqual(self.picked_at(got), ("main.tex", "synctex", 5, 5, 0.0, True, None))
+
     def test_an_image_line_keeps_its_pick(self):
         """SyncTeX names the \\includegraphics line of a logo whose PDF prints the title's words: the words are the
         image's, and the preamble input that defines the title does not take its pin."""

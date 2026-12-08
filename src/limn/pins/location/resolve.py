@@ -35,7 +35,15 @@ from limn.pins.location.mapping import (
 from limn.pins.location.range import RangeBoxes
 from limn.pins.location.source import TokenCache
 from limn.pins.needs import BuildAnswers, BuildOnScreen
-from limn.platform.files import BadPath, ManuscriptFile, NotAFile, OutsideTree, file_in_tree, tex_lines
+from limn.platform.files import (
+    BadPath,
+    ManuscriptFile,
+    ManuscriptReadError,
+    NotAFile,
+    OutsideTree,
+    file_in_tree,
+    tex_lines,
+)
 from limn.runtime.documents import Doc, to_source
 
 
@@ -396,8 +404,9 @@ INPUTS_READ = 8  # the files read where SyncTeX's range lies that one pick weigh
 
 @dataclass(frozen=True)
 class NotAllRead:
-    """Some file read where SyncTeX's range lies cannot be weighed (_inputs_read): there are more than INPUTS_READ, or
-    one is named outside the manuscript tree. A file left unweighed may hold the words as well as the one weighed."""
+    """Some file read where SyncTeX's range lies cannot be weighed (_inputs_read): there are more than INPUTS_READ, one
+    is named outside the manuscript tree, or one cannot be read (not UTF-8). A file left unweighed may hold the words
+    as well as the one weighed."""
 
 
 def _text_traced(
@@ -435,8 +444,8 @@ def _inputs_read(
     folder, where latexmk runs. Not found itself, none twice, none without readable lines. A name that is no file in
     the tree (glyphtounicode, which TeX finds in its own tree) reads nothing.
 
-    NotAllRead when there are more names than INPUTS_READ, so a preamble that reads many files costs no reads, or a
-    name lies outside the tree, which the server does not read. Reads those files."""
+    NotAllRead when there are more names than INPUTS_READ, so a preamble that reads many files costs no reads, a
+    name lies outside the tree, which the server does not read, or a file cannot be read. Reads those files."""
     names = input_names(lines, input_spans(lines, synctex))
     if len(names) > INPUTS_READ:
         return NotAllRead()
@@ -447,7 +456,10 @@ def _inputs_read(
             match file_in_tree(str(D.main.parent / name), ctx.root, ctx.state):
                 case ManuscriptFile() as file if file.path not in seen:
                     seen.add(file.path)
-                    text = tex_lines(file)
+                    try:
+                        text, _mtime = file.snapshot_checked()
+                    except ManuscriptReadError:
+                        return NotAllRead()
                     if text:
                         read.append((file, text))
                     break
