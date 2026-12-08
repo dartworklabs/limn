@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.72 — 2026-12-08
 
 The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
 changed. What an agent can notice is that `POST /api/pick` answers some drags with a narrower default range: a
