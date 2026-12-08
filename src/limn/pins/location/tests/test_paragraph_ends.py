@@ -1782,6 +1782,22 @@ def test_a_box_around_a_list_does_not_take_the_default_from_its_item():
     assert (default, rungs_["env2"]) == ("para", (3, 16))
 
 
+def test_an_item_written_in_verbatim_is_text_and_takes_no_default():
+    """A line that starts with \\item inside a verbatim block prints as it is written and heads no item: a drag on it
+    gets the ladder it had before items were read - the block's paragraph, and the float box around it as the
+    default."""
+    lines = (
+        "\\begin{minipage}{\\linewidth}",
+        "Example:",
+        "\\begin{verbatim}",
+        "\\item one",
+        "\\item two",
+        "\\end{verbatim}",
+        "\\end{minipage}",
+    )
+    assert ladder(lines, 4, 4) == ("env2", {"raw": (4, 4), "para": (4, 5), "env": (3, 6), "env2": (1, 7)})
+
+
 def test_a_drag_from_a_lists_end_line_still_defaults_to_the_list():
     """A range that starts on the list's \\end line is on no item (the last item's last word kept that line), so the
     list, a float environment, stays the default, as test_an_end_line_that_ended_the_last_item_stays_for_its_last_word
@@ -1924,10 +1940,10 @@ class RealLuaLatex(unittest.TestCase):
 
     @needs_tex("lualatex", "synctex", "pdftotext")
     def test_an_items_mark_stays_below_the_text_above_it(self):
-        """Each item of LUA_DOC's list, and the whole list, draws a mark that starts on the item's own first printed
-        line (above that line's foot) and below the last printed line of the text above it. `synctex view` answers
-        each later \\item line with the last printed line of the item before it too, and drawn as it comes an item's
-        mark would cover that line."""
+        """Each item of LUA_DOC's list, and the whole list, draws a mark from its own first printed line (above that
+        line's foot, below the last printed line of the text above it) to its own last (within 4 pt of that line's
+        foot, above the first word printed after it). `synctex view` answers each later \\item line with the last
+        printed line of the item before it too, and drawn as it comes an item's mark would cover that line."""
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder / "d.tex").write_text(LUA_DOC, encoding="utf-8")
@@ -1948,16 +1964,18 @@ class RealLuaLatex(unittest.TestCase):
             words = [
                 (float(a), float(b), float(c), float(d), w) for a, b, c, d, w in source.WORD_BOX_RE.findall(printed)
             ]
-            for (lo, hi), first_word, word_above in (
-                ((14, 14), "Etaword", "Zetaword"),
-                ((15, 15), "Thetaword", "Etaword"),
-                ((16, 16), "Iotaword", "Thetaword"),
-                ((13, 17), "Etaword", "Zetaword"),
+            for (lo, hi), first_word, word_above, word_after in (
+                ((14, 14), "Etaword", "Zetaword", "Thetaword"),
+                ((15, 15), "Thetaword", "Etaword", "Iotaword"),
+                ((16, 16), "Iotaword", "Thetaword", "Kappaword"),
+                ((13, 17), "Etaword", "Zetaword", "Kappaword"),
             ):
                 with self.subTest(lo=lo, hi=hi):
                     top, bottom = next((y0, y1) for _x0, y0, _x1, y1, w in words if w == first_word)
                     start = next(y0 for _x0, y0, _x1, _y1, w in words if w == word_above)
                     above = max(y1 for _x0, y0, _x1, y1, _w in words if start <= y0 < top - 1.0)
+                    after = next(y0 for _x0, y0, _x1, _y1, w in words if w == word_after)
+                    foot = max(y1 for _x0, y0, _x1, y1, _w in words if top <= y0 < after - 1.0)
                     pieces = source.boxes_for_range(
                         pdf, str(folder / "d.tex"), None, lines, lo, hi, (page,), mapping.BOX_LIMIT
                     )
@@ -1965,6 +1983,9 @@ class RealLuaLatex(unittest.TestCase):
                     first = min(y for _page, (_x, y, _w, _h) in pieces) * page[1]
                     self.assertGreater(first, above, pieces)
                     self.assertLess(first, bottom, pieces)
+                    last = max(y + h for _page, (_x, y, _w, h) in pieces) * page[1]
+                    self.assertGreater(last, foot - 4.0, pieces)
+                    self.assertLess(last, after, pieces)
 
     @staticmethod
     def built_figure_doc(folder: Path) -> tuple[Path, list[str], list[tuple[float, float, float, float, str]]]:

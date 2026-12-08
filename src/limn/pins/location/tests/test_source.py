@@ -437,3 +437,20 @@ def test_the_text_above_an_item_is_found_in_the_lines_the_build_read(monkeypatch
     expected = own_mark(monkeypatch, ITEMS, 3, 3, {3: FIRST_ITEM})
     viewing(monkeypatch, ITEM_ROWS)
     assert source.boxes_for_range(Path("main.pdf"), "main.tex", ITEMS, now, 4, 4, A4, BOX_LIMIT) == expected
+
+
+def test_an_items_later_lines_keep_what_they_answer(monkeypatch):
+    """Only what the \\item line itself answers is weighed against the text above. Here a line of list settings above
+    the item answers the item's first printed line, as the \\item line does, and the item's second source line answers
+    that printed line too, with the item's second: both printed lines are the range's, and the mark keeps them."""
+    lines = [
+        "The paragraph above.",
+        "\\begin{itemize}\\setlength{\\itemsep}{0pt}",
+        "\\item The item starts on this line",
+        "and goes on to a second printed line.",
+    ]
+    first, second = FIRST_ITEM[0], SECOND_ITEM[0]
+    rows = {2: [first], 3: [first], 4: [first, second]}
+    expected = own_mark(monkeypatch, lines, 3, 4, {3: [first], 4: [first, second]})
+    viewing(monkeypatch, rows)
+    assert for_range(lines, 3, 4) == expected

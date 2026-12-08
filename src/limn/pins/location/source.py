@@ -293,11 +293,12 @@ def boxes_for_range(
     A range that is one whole environment is asked without its own \\begin and \\end lines (environment_delimiters),
     and its pieces are limited to ENV_BOX_LIMIT: with those lines gone every float measured is one piece.
 
-    A range whose first line asked starts a list item leaves out what the text above that item answers as well
-    (text_above_item, without_text_above): `synctex view` answers an \\item line with the last printed lines of the
-    paragraph or item before it too, and drawn they would stretch an item's mark over the text above it. That line is
-    chosen in the lines the build read, as the range's own are, so the answer stays a function of the range in those
-    lines - what builds.artifacts.RangeBoxCache keys it by - and it costs one call more.
+    A range whose first line asked starts a list item takes out of that \\item line's answer what the text above the
+    item answers as well (text_above_item, without_text_above): `synctex view` answers an \\item line with the last
+    printed lines of the paragraph or item before it too, and drawn they would stretch an item's mark over the text
+    above it. The range's later lines keep all they answer - what they share with the text above is their own printed
+    line. The text above is chosen in the lines the build read, as the range's own are, so the answer stays a function
+    of the range in those lines - what builds.artifacts.RangeBoxCache keys it by - and it costs one call more.
 
     A line with no text once its comment is stripped is skipped, which is correctness and not thrift: `synctex view`
     answers a blank line through its ancestor search, and measured on a two-column 10 pt A4 document a blank line
@@ -324,12 +325,12 @@ def boxes_for_range(
     if not asked or len(asked) > FORWARD_LINES_MAX:
         return ()
     read = synctex_view if view is None else view
-    rows: list[Box] = []
-    for line in asked:
-        rows.extend(read(pdf, tex, line))
+    rows = list(read(pdf, tex, asked[0]))
     above = text_above_item(now if built is None else built, asked[0])
     if above is not None:
         rows = without_text_above(rows, read(pdf, tex, above))
+    for line in asked[1:]:
+        rows.extend(read(pdf, tex, line))
     sizes: dict[int, tuple[float, float]] = {}
     on_page: dict[int, list[Box]] = {}
     for row in rows:

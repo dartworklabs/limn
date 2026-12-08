@@ -395,15 +395,16 @@ def text_above_item(lines: Sequence[str], first: int) -> int | None:
 
 
 def without_text_above(rows: Sequence[Box], above: Sequence[Box]) -> list[Box]:
-    """rows - the boxes of a range that starts with a list item - without the boxes that the text above the item
-    (text_above_item) answers as well; rows as they came when that would not leave the item's own.
+    """rows - what an \\item line answers - without the boxes that the text above the item (text_above_item) answers
+    as well; rows as they came when that would not leave the item's own.
 
     An item starts a printed line of its own below the text above it, so none of that text's boxes is the item's. The
     shared boxes go only when every one of them prints before every other box of rows - an earlier page, or higher on
     the same page - and at least one other box is left. That guards the item's own lines against a line read as the
     text above that answers them too (a list's \\begin line answers its first item's lines under enumitem's
     topsep=0pt, measured, and a line of list settings written beside it may as well), and it keeps the rows as they
-    came where the text above prints lower than the item, in the column before it."""
+    came where the text above prints lower than the item, in the column before it. Only the \\item line's answer is
+    weighed (boxes_for_range): what the item's later lines answer is theirs."""
     theirs = set(above)
     shared = [row for row in rows if row in theirs]
     own = [row for row in rows if row not in theirs]
@@ -612,6 +613,11 @@ PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
 # A line that starts a list item: \item, with or without a label, after any indentation - not \itemsep or the like.
 ITEM_RE = re.compile(r"\s*\\item(?![A-Za-z@])")
+# Environments whose lines TeX prints as they are written: an \item at the head of one of their lines is text, not a list
+# item (rung_ladder).
+VERBATIM_ENVS = frozenset(
+    {"verbatim", "verbatim*", "Verbatim", "Verbatim*", "BVerbatim", "LVerbatim", "lstlisting", "minted", "comment"}
+)
 # A heading command with its title, which is no paragraph: a run-in \paragraph{...}'s body after it on the line is one.
 HEADING_RE = re.compile(
     r"\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?(?:" + GAP + BRACKETS + r")?" + GAP + BRACES
@@ -1379,8 +1385,10 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         ea, eb = encl[0][0], encl[0][1]
         if ea < raw_lo and raw_hi < eb:
             ea, eb = ea + 1, eb - 1
-            # Nor, in a list, the item the drag is on: the whole list is the environment rung above it.
-            item = item_bounds(lines, spans, ea, eb, raw_lo, raw_hi)
+            # Nor, in a list, the item the drag is on: the whole list is the environment rung above it. A verbatim
+            # block's \item lines are text it prints, and head no item.
+            if encl[0][2] not in VERBATIM_ENVS:
+                item = item_bounds(lines, spans, ea, eb, raw_lo, raw_hi)
             if item:
                 ea, eb = item
         pa, pb = max(pa, ea), min(pb, eb)
