@@ -16,7 +16,6 @@ from limn.pins.location.resolve import (
     Picked,
     PickedRegion,
     PickRefusal,
-    PrintedBibliography,
     SourceUnreadable,
     SynctexOutside,
 )
@@ -118,7 +117,6 @@ PICK_REFUSALS: dict[type[PickRefusal], tuple[str, str]] = {
     GeneratedFile: ("여기는 생성 파일(%s)입니다. 참고문헌은 .bib 나 본문 \\cite 를 고쳐야 합니다.", "generated_file"),
     GeneratedCode: ("빌드가 생성한 코드입니다. 원고에서 해당 코드나 불러온 소스 파일을 고치세요.", "generated_file"),
     GeneratedGlossary: ("빌드가 생성한 용어 목록입니다. 원고에서 해당 용어의 정의를 고치세요.", "generated_file"),
-    PrintedBibliography: ("빌드가 생성한 참고문헌입니다. .bib 항목이나 본문의 \\cite 를 고치세요.", "generated_file"),
     GeneratedIndex: ("빌드가 생성한 색인입니다. 원고에서 해당 \\index 항목을 고치세요.", "generated_file"),
     SynctexOutside: ("SyncTeX 가 원고 밖 파일을 가리킵니다(%s). PDF 재빌드 뒤 다시 골라 보세요.", "synctex_outside"),
     SourceUnreadable: ("원문 파일을 읽지 못했습니다: %s", "source_unreadable"),
@@ -151,7 +149,7 @@ def pick_answer(result: Picked | PickedElement | PickedRegion | PickRefusal) -> 
             return _pick_refusal(result, suffix)
         case SynctexOutside(path=path) | SourceUnreadable(path=path):
             return _pick_refusal(result, path)
-        case PrintedBibliography() | NoSourceHere() | GeneratedCode() | GeneratedGlossary() | GeneratedIndex():
+        case NoSourceHere() | GeneratedCode() | GeneratedGlossary() | GeneratedIndex():
             return _pick_refusal(result)
 
 

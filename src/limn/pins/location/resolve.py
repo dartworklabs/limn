@@ -1,6 +1,5 @@
 """Resolve a PDF drag to a source range or a view-only region."""
 
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -11,22 +10,17 @@ from limn.pins.element import PinElement
 from limn.pins.location import figure, source
 from limn.pins.location.mapping import (
     BOX_LIMIT,
-    BRACKETS,
-    VERBATIM_ENVS,
     Box,
     BuiltRange,
     MarkPiece,
     Traced,
     built_ranges,
     carry_range,
-    env_spans,
     norm,
     printed_words,
     snippet,
-    strip_comment,
     trace_range,
     truncate_quote,
-    word_counts,
 )
 from limn.pins.location.range import RangeBoxes
 from limn.pins.location.source import TokenCache
@@ -162,11 +156,6 @@ class GeneratedFile:
 
 
 @dataclass(frozen=True)
-class PrintedBibliography:
-    """SyncTeX attributes typeset bibliography entries to the manuscript's print command."""
-
-
-@dataclass(frozen=True)
 class GeneratedIndex:
     """Index output without an editable manuscript counterpart."""
 
@@ -204,44 +193,6 @@ def _build_output(name: str, build: Path) -> GeneratedIndex | GeneratedGlossary 
     return None
 
 
-# A biblatex command that prints bibliography entries, alone on its line with an option that may hold groups
-# (\printbibliography[title={Field [A] records}]). \printbibheading prints only a heading, so its line stays pinnable.
-_PRINT_BIB = re.compile(r"\\(?:printbibliography|bibbysection)(?![A-Za-z@])\s*(?:" + BRACKETS + r")?")
-# A line TeX may have read while the print command looked for its option, which prints nothing of its own: SyncTeX
-# then numbers the last entries with this line (\printbibliography followed by \printindex or \end{document}). Other
-# environments' ends are left out: a closing code may print text.
-_AFTER_PRINT = re.compile(
-    r"\\end\s*\{(?:document|refsection|refsegment)\}"
-    r"|\\(?:appendix|backmatter|clearpage|cleardoublepage|newpage|printindex)(?![A-Za-z@])"
-)
-
-
-def _printed_bibliography(lines: Sequence[str], lo: int, hi: int, text: str) -> bool:
-    """Whether SyncTeX's lines lo..hi of the build's lines are the bibliography a print command printed: line hi is a
-    standalone print command, or a line TeX read while looking for its option (_AFTER_PRINT) with only blank and
-    comment lines back to one, and lo is not above that command. A command inside a verbatim block is text, and a drag
-    whose printed words are all written on the command's line, or whose printed text stands on it as it is, is its title
-    option (title={...}): both pinnable."""
-    if not 1 <= lo <= hi <= len(lines):
-        return False
-    at = hi - 1
-    if _PRINT_BIB.fullmatch(strip_comment(lines[at]).strip()) is None:
-        if _AFTER_PRINT.fullmatch(strip_comment(lines[at]).strip()) is None:
-            return False
-        at -= 1
-        while at >= 0 and (not lines[at].strip() or lines[at].lstrip().startswith("%")):
-            at -= 1
-        if at < 0 or _PRINT_BIB.fullmatch(strip_comment(lines[at]).strip()) is None:
-            return False
-    if lo < at + 1:
-        return False
-    if any(a < at + 1 < b and name in VERBATIM_ENVS for a, b, name in env_spans(lines)):
-        return False
-    command = strip_comment(lines[at])
-    words, written, said = printed_words(text), word_counts(command), norm(text)
-    return not ((words and all(w in written for w in words)) or (said and said in norm(command)))
-
-
 @dataclass(frozen=True)
 class SynctexOutside:
     """SyncTeX points at a file that is not in the manuscript tree (path as mapped back from the build copy)."""
@@ -265,7 +216,6 @@ class NoSourceHere:
 # (limn.pins.location.http.PICK_REFUSALS).
 PickRefusal: TypeAlias = (
     GeneratedFile
-    | PrintedBibliography
     | GeneratedIndex
     | GeneratedGlossary
     | GeneratedCode
@@ -353,10 +303,6 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
     # the region's words placed the drag.
     built = publication.built_lines(found.path)
-    # Judged on the lines the build read only: on today's lines an edit since the build could make SyncTeX's numbers
-    # name a print command the drag never touched.
-    if synctex and built is not None and _printed_bibliography(built, *synctex, rtext):
-        return PrintedBibliography()
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
         synctex = None if carried is None else (carried.lo, carried.hi)

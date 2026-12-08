@@ -488,23 +488,21 @@ class ErrText(unittest.TestCase):
 
     def test_english_names_the_place_to_edit_for_each_generated_output(self):
         """en: each generated_file refusal of a pick (location.http.pick_answer) reads as its own English sentence -
-        the index, glossary, code and printed bibliography each name their own input; the .bbl/.bib one, whose server
-        text carries the suffix, and an unknown generated_file sentence read as the reason's message."""
+        the index, glossary and code each name their own input; the .bbl/.bib one, whose server text carries the
+        suffix, and an unknown generated_file sentence read as the reason's message."""
         bodies = [
             pick_answer(pick_resolve.GeneratedIndex()),
             pick_answer(pick_resolve.GeneratedGlossary()),
             pick_answer(pick_resolve.GeneratedCode()),
-            pick_answer(pick_resolve.PrintedBibliography()),
             pick_answer(pick_resolve.GeneratedFile(".bbl")),
             {"error": "다른 생성물입니다.", "reason": "generated_file"},
         ]
         self.assertTrue(all(b["reason"] == "generated_file" for b in bodies))
         out = self.run_js("en", "[%s].map(errText)" % ",".join(json.dumps(b, ensure_ascii=False) for b in bodies))
-        self.assertEqual(out, [UI_EN[b["error"]] for b in bodies[:4]] + [UI_EN["reason:generated_file"]] * 2)
-        self.assertEqual(len(set(out[:4])), 4)
+        self.assertEqual(out, [UI_EN[b["error"]] for b in bodies[:3]] + [UI_EN["reason:generated_file"]] * 2)
+        self.assertEqual(len(set(out[:3])), 3)
         self.assertTrue(all(re.search("[가-힣]", text) is None for text in out))
         self.assertIn(r"\index", out[0])
-        self.assertIn(".bib", out[3])
 
     def test_korean_shows_the_server_text_unchanged(self):
         """ko: exactly the server's error text, whatever the reason."""

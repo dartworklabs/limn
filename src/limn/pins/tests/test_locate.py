@@ -389,48 +389,25 @@ class PickOutcomes(Base):
         record = {"main.tex": self.main.read_text(encoding="utf-8").splitlines()}
         (pages / built_source.SOURCE_NAME).write_text(built_source.encode(record), encoding="utf-8")
 
-    def test_printed_bibliography_refuses_even_when_words_also_match_prose(self):
-        """SyncTeX numbers the entries with the print command, or with the line TeX read while it looked for the
-        command's option; neither is the place to edit an entry."""
+    def test_biblatex_entries_are_pinned_to_their_print_command(self):
+        """biblatex leaves no .bbl in SyncTeX: its entries are numbered with the print command, or with the line TeX read
+        while the command looked for its option. Those lines are answered as lines, with or without the build's source
+        record, so a reviewer can still leave a note on an entry; the pin's quote names the entry."""
         name = str(ps.APP.docs[0].build / "main.tex")
         for command, after in (
             (r"\printbibliography", r"\end{document}"),
-            (r"\printbibliography[heading=none]", r"\end{document}"),
-            (r"\printbibliography[title={Field [A] records}]", r"\end{document}"),
-            (r"\bibbysection", r"\end{document}"),
-            (r"\printbibliography", r"\printindex"),
-            (r"\printbibliography", r"\appendix"),
-            (r"\printbibliography", r"\end{refsection}"),
+            (r"\printbibliography[heading=none]", r"\printindex"),
+            (r"\bibbysection", r"\end{refsection}"),
         ):
             with self.subTest(command=command, after=after):
-                self.main.write_text("Copper marmot spectra.\n" + command + " % sources\n\n" + after + "\nEnd.\n")
+                self.main.write_text("Copper marmot spectra.\n" + command + "\n" + after + "\n")
                 self.keep_built()
-                for line in (2, 4):
-                    body = location_http.pick_answer(self.pick((name, line, line), "Copper marmot spectra"))
-                    self.assertEqual(body.get("reason"), "generated_file")
-                    self.assertIn(".bib", body["error"])
-                self.assertIsInstance(self.pick((name, 1, 1), "Copper marmot spectra"), pick_resolve.Picked)
-
-    def test_lines_that_only_look_like_a_printed_bibliography_stay_pinnable(self):
-        """A heading-only command, a title written on the command (in words or as it is), a command shown in a listing,
-        a heading after the bibliography, an environment end that may print its own text and a build without its source
-        record are answered with lines, as before."""
-        name = str(ps.APP.docs[0].build / "main.tex")
-        for text, line, words in (
-            ("Copper marmot spectra.\n\\printbibheading\n\\end{document}\n", 2, ""),
-            ("Copper marmot.\n\\printbibliography[title={Field records}]\n\\end{document}\n", 2, "Field records"),
-            ("Copper marmot.\n\\begin{lstlisting}\n\\printbibliography\n\\end{lstlisting}\n", 3, ""),
-            ("Copper marmot.\n\\printbibliography\n\\section{Appendix}\nMarmot appendix.\n", 3, "Appendix"),
-            ("Copper marmot.\n\\printbibliography[title={AI [1]}]\n\\end{document}\n", 2, "AI [1]"),
-            ("\\begin{sources}\n\\printbibliography\n\\end{sources}\n", 3, "Editorial colophon."),
-        ):
-            with self.subTest(text=text):
-                self.main.write_text(text)
-                self.keep_built()
-                self.assertIsInstance(self.pick((name, line, line), words), pick_resolve.Picked)
-        self.main.write_text("Copper marmot spectra.\n\\printbibliography\n\\end{document}\n")
-        (ps.APP.docs[0].dir / "pages" / built_source.SOURCE_NAME).unlink()
-        self.assertIsInstance(self.pick((name, 2, 2), "Sherman tracer techniques"), pick_resolve.Picked)
+                for line in (2, 3):
+                    got = self.pick((name, line, line), "Sherman tracer gas techniques for measuring ventilation")
+                    self.assertIsInstance(got, pick_resolve.Picked)
+                (ps.APP.docs[0].dir / "pages" / built_source.SOURCE_NAME).unlink()
+                got = self.pick((name, 2, 2), "Sherman tracer gas techniques for measuring ventilation")
+                self.assertIsInstance(got, pick_resolve.Picked)
 
     def test_a_traced_selection_carries_its_range_and_build_facts(self):
         """SyncTeX's line in the build copy is traced back to the checkout; the facts the answer needs are values."""
