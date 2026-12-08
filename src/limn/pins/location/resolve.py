@@ -11,23 +11,27 @@ from limn.pins.element import PinElement
 from limn.pins.location import figure, source
 from limn.pins.location.mapping import (
     BOX_LIMIT,
+    BRACKETS,
+    VERBATIM_ENVS,
     Box,
     BuiltRange,
     MarkPiece,
     Traced,
     built_ranges,
     carry_range,
+    env_spans,
     norm,
     printed_words,
     snippet,
     strip_comment,
     trace_range,
     truncate_quote,
+    word_counts,
 )
 from limn.pins.location.range import RangeBoxes
 from limn.pins.location.source import TokenCache
 from limn.pins.needs import BuildAnswers, BuildOnScreen
-from limn.platform.files import ManuscriptFile, NotAFile, file_in_tree, tex_lines
+from limn.platform.files import ManuscriptFile, NotAFile, OutsideTree, file_in_tree, tex_lines
 from limn.runtime.documents import Doc, to_source
 
 
@@ -177,16 +181,15 @@ class GeneratedCode:
     """Highlighted code emitted by minted or Pygments in the build copy."""
 
 
-def _build_output(
-    named: Path, build: Path
-) -> GeneratedFile | GeneratedIndex | GeneratedGlossary | GeneratedCode | None:
-    """Recognize tool outputs only inside this build copy, after the manuscript lookup missed."""
+def _build_output(name: str, build: Path) -> GeneratedIndex | GeneratedGlossary | GeneratedCode | None:
+    """The tool output SyncTeX's file name `name` is, when that file lies inside the build copy `build`; None for any
+    other file. Asked only after the manuscript lookup missed, so a manuscript's own .ind or _minted file is answered
+    as itself. A relative name is the build's, read from the build copy. Reads no file."""
+    named = Path(name)
     try:
-        relative = named.resolve().relative_to(build.resolve())
+        relative = (named if named.is_absolute() else build / named).resolve().relative_to(build.resolve())
     except (ValueError, OSError, RuntimeError):
         return None
-    if relative.suffix in (".bib", ".bbl"):
-        return GeneratedFile(relative.suffix)
     if relative.suffix in (".idx", ".ind"):
         return GeneratedIndex()
     if relative.suffix in (".glo", ".gls", ".acn", ".acr", ".nlo", ".nls"):
@@ -198,19 +201,38 @@ def _build_output(
     return None
 
 
-_PRINT_BIB = re.compile(r"\\(?:printbibliography|printbibheading|bibbysection)(?:\s*\[[^\]]*\])?")
+# A biblatex command that prints bibliography entries, alone on its line with an option that may hold groups
+# (\printbibliography[title={Field [A] records}]). \printbibheading prints only a heading, so its line stays pinnable.
+_PRINT_BIB = re.compile(r"\\(?:printbibliography|bibbysection)(?![A-Za-z@])\s*(?:" + BRACKETS + r")?")
+# A line TeX may have read while the print command looked for its option, which prints nothing of its own: SyncTeX
+# then numbers the last entries with this line (\printbibliography followed by \printindex or \end{document}).
+_AFTER_PRINT = re.compile(
+    r"\\end\s*\{[^{}]*\}|\\(?:appendix|backmatter|clearpage|cleardoublepage|newpage|printindex)(?![A-Za-z@])"
+)
 
 
-def _printed_bibliography(lines: Sequence[str], lo: int, hi: int) -> bool:
-    """Recognize a standalone print command, including TeX looking ahead to the document terminator."""
+def _printed_bibliography(lines: Sequence[str], lo: int, hi: int, text: str) -> bool:
+    """Whether SyncTeX's lines lo..hi of the build's lines are the bibliography a print command printed: line hi is a
+    standalone print command, or a line TeX read while looking for its option (_AFTER_PRINT) with only blank and
+    comment lines back to one, and lo is not above that command. A command inside a verbatim block is text, and a drag
+    whose printed words are all written on the command's line is its title option (title={...}), both pinnable."""
     if not 1 <= lo <= hi <= len(lines):
         return False
-    last = hi - 1
-    if strip_comment(lines[last]).strip() == r"\end{document}":
-        last -= 1
-        while last >= 0 and (not lines[last].strip() or lines[last].lstrip().startswith("%")):
-            last -= 1
-    return last >= 0 and lo >= last + 1 and _PRINT_BIB.fullmatch(strip_comment(lines[last]).strip()) is not None
+    at = hi - 1
+    if _PRINT_BIB.fullmatch(strip_comment(lines[at]).strip()) is None:
+        if _AFTER_PRINT.fullmatch(strip_comment(lines[at]).strip()) is None:
+            return False
+        at -= 1
+        while at >= 0 and (not lines[at].strip() or lines[at].lstrip().startswith("%")):
+            at -= 1
+        if at < 0 or _PRINT_BIB.fullmatch(strip_comment(lines[at]).strip()) is None:
+            return False
+    if lo < at + 1:
+        return False
+    if any(a < at + 1 < b and name in VERBATIM_ENVS for a, b, name in env_spans(lines)):
+        return False
+    words, written = printed_words(text), word_counts(strip_comment(lines[at]))
+    return not (words and all(w in written for w in words))
 
 
 @dataclass(frozen=True)
@@ -306,15 +328,15 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     sy = source.by_synctex(pdf, page, x0, y0, x1, y1, geometry(page) if geometry is not None else None)
 
     src = to_source(D, sy[0]) if sy else D.main
+    if src.suffix in (".bbl", ".bib"):
+        return GeneratedFile(src.suffix)
     found = file_in_tree(str(src), ctx.root, ctx.state)
     if not isinstance(found, ManuscriptFile):
-        if found == NotAFile() and sy:
-            generated = _build_output(Path(sy[0]), D.build)
+        if found in (NotAFile(), OutsideTree()) and sy:
+            generated = _build_output(sy[0], D.build)
             if generated is not None:
                 return generated
         return SynctexOutside(src)
-    if src.suffix in (".bbl", ".bib"):
-        return GeneratedFile(src.suffix)
     lines = tex_lines(found)
     if not lines:
         return SourceUnreadable(found.path)
@@ -324,7 +346,9 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
     # the region's words placed the drag.
     built = publication.built_lines(found.path)
-    if synctex and _printed_bibliography(built if built is not None else lines, *synctex):
+    # Judged on the lines the build read only: on today's lines an edit since the build could make SyncTeX's numbers
+    # name a print command the drag never touched.
+    if synctex and built is not None and _printed_bibliography(built, *synctex, rtext):
         return PrintedBibliography()
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
