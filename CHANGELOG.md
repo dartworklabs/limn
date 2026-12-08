@@ -1,20 +1,83 @@
 # Changelog
 
-## Unreleased
+## 0.4.73 — 2026-12-08
 
 The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
-changed. What an agent can notice is that `POST /api/pick` answers a drag on a generated index, glossary or minted
-listing with `generated_file` instead of `synctex_outside`, with an `error` sentence that names the input to edit.
+changed. What an agent can notice is in `POST /api/pick` and in line pins' `boxes`:
+
+- A drag on a generated index, glossary or minted listing answers `generated_file` instead of `synctex_outside`, with
+  an `error` sentence that names the input to edit.
+- A drag on a rotated page picks the line it is on.
+- A drag on a body paragraph no longer defaults into the preamble or `\end{document}`.
+- A text-path match no longer lands on a copy of the words that TeX never printed.
+- A line pin on a file read under another name (`../`, `./`, `//`, a symlink, another case) carries `boxes`.
 
 ### Fixed
 
-- **A drag on a generated index, glossary or minted listing says where to edit it.** SyncTeX names these regions by
-  the files the build generated (for example `.ind`, `.gls`, `.acr`, `.nls`, or files under `_minted` or `_minted-…`
-  directories), which lie in the build copy and not in the manuscript, so `pick` answered `synctex_outside` with the
-  build path and asked for a rebuild that could not help. It now answers `generated_file` with a sentence naming the input: the `\index` entry, the term's
-  definition, or the code or the source file it includes. The English viewer shows the matching English sentence. A
-  manuscript's own file of the same name is still picked as itself, and biblatex bibliography entries are still
-  pinned to the lines of their print command.
+- **A drag on a generated index, glossary or minted listing says where to edit it (#580).** SyncTeX names these
+  regions by the files the build generated (for example `.ind`, `.gls`, `.acr`, `.nls`, or files under `_minted` or
+  `_minted-…` directories), which lie in the build copy and not in the manuscript, so `pick` answered
+  `synctex_outside` with the build path and asked for a rebuild that could not help. It now answers `generated_file`
+  with a sentence naming the input: the `\index` entry, the term's definition, or the code or the source file it
+  includes. The English viewer shows the matching English sentence. A manuscript's own file of the same name is still
+  picked as itself, and biblatex bibliography entries are still pinned to the lines of their print command.
+- **A manuscript's latexmkrc chooses the engine again (#574).** latexmk reads its rc files before its switches, so the
+  `-pdf` Limn passed undid a project `latexmkrc` that set `$pdf_mode = 5` (XeLaTeX) or `4` (LuaLaTeX), and a fontspec
+  manuscript failed to build.
+  - With a project rc, latexmk now reads the machine's, the user's and the project's rc files through Limn's own system
+    rc. Limn fills in only a `$pdf_mode` that none of them set, so the project's engine wins.
+  - A machine rc's `$pdf_mode` no longer moves every manuscript to another engine.
+  - Without a project rc the build is the same as before and stays warm across the upgrade.
+  - A manuscript's own `main.bbl` or `main.dvi` is no longer removed from the build copy when the build recipe changes.
+- **An editor's engine line and a latexmkrc's output folders are honoured (#575).**
+  - An editor's engine comment (`% !TEX program = xelatex` or `lualatex`, also `TS-program`) in the main file's first
+    20 lines now chooses the engine. Limn used pdfLaTeX, so a fontspec manuscript that relied on such a line failed.
+    A `$pdf_mode` set in a project `latexmkrc` still wins.
+  - A project `latexmkrc` that sets `$out_dir`, `$aux_dir`, `$out2_dir` or `$jobname` no longer moves the PDF, its
+    SyncTeX, the `.aux` or the recorder file away from where the build reads them. Before, such a build failed as
+    `no_pdf` or lost its labels.
+  - Manuscripts built with plain `-pdf` stay warm across the upgrade.
+- **Picks and line marks land right on rotated pages (#577).** On a page the PDF turns with `/Rotate`, most often a
+  `pdflscape` landscape table or figure, a drag went to another line or file, and line-pin marks were drawn elsewhere
+  on the page.
+  - A drag is now turned back to unrotated coordinates before the SyncTeX lookup, and `pdflscape`'s rotated body is
+    undone too.
+  - Marks are merged where the lines lie horizontally, then turned to the page. Marginal line numbers (`lineno`) no
+    longer stretch them.
+  - Upright pages are unchanged. A page whose MediaBox is translated as a whole can still put picks and marks off the
+    printed text, as on upright pages.
+- **The text path matches only source lines TeX can print (#578).** When SyncTeX's answer is weak (Beamer overlays and
+  columns, a drag across a figure), `pick` also matches the dragged words against the source and takes the better
+  score.
+  - A copy of the phrase inside an `\iffalse` branch, a `comment` environment, a `filecontents` body or after
+    `\endinput` won that match with full confidence, though TeX never printed it. Those lines are no longer
+    candidates.
+  - Words that appear on many lines of a short Beamer file are no longer dropped from the score, so a frame's
+    distinctive word picks the right frame.
+- **A paragraph pin stays inside the document body (#579).** In a manuscript whose preamble has no blank line, a drag on
+  the first body paragraph defaulted to a range reaching back to `\documentclass`, and a drag on the last paragraph
+  took in `\end{document}`.
+  - The paragraph rung now stops at the body.
+  - A `\begin{document}` or `\end{document}` line stays in the range when body text shares the line or the drag is on
+    it.
+  - An `\input` chapter is unchanged.
+- **Line pins get boxes on files read under another name (#582).** Forward SyncTeX answers only for an input name
+  spelled exactly as TeX recorded it. A pin on a file read as `\input{../shared/defs}`, `\input{./sec/a}` or
+  `\input{sec//a}`, through a symlink, or in another case on a case-insensitive volume had the right lines but no box
+  on the page.
+  - A LaTeX build now records each file's literal input names in its private `source.json` (optional field `inputs`,
+    ADR-0060), and the forward lookup asks those names beside the canonical one.
+  - A range asks for at most 8 extra lookups. Builds published before this release keep the old behaviour until they
+    are rebuilt.
+
+### Changed
+
+- **`limn serve` refuses a nested `--main`, and main detection ignores comments (#581).**
+  - `--main paper/main.tex` built at the manuscript root, not in `paper/`, so the main's relative inputs did not
+    resolve. Startup now refuses a nested `.tex` main and prints a `--doc` argument that keeps the manuscript root as
+    the copy scope and builds in the main's folder.
+  - Automatic main detection no longer counts a `\documentclass` inside a `%` comment, and it skips unreadable files.
+    `limn add` uses the same detector as `limn serve`.
 
 ## 0.4.72 — 2026-12-08
 
