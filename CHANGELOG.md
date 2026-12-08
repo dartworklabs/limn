@@ -18,25 +18,29 @@ changed. What an agent can notice is in `POST /api/pick`:
   over an author that acmart prints in capitals matched no source line. The pick fell back to SyncTeX, which points at
   `\maketitle`, and answered at 0% with the weak-match warning.
   - A Latin word of four or more letters printed wholly in capitals is weighed as the file's spelling when the file
-    writes it in exactly one spelling, never in capitals, and on no more than 1/20 of its eligible lines.
-  - A word the file writes in capitals (an acronym), in two spellings, or too often stays as printed. A word in two
-    spellings keeps its 0% warning.
-  - When a run of lines outside the answer's range holds the drag's words, as whole words, about as well as the answer,
-    the answer carries the split warning naming both. This check runs when the text path wins, when SyncTeX wins on
-    lines that hold none of the words, and when SyncTeX's lines lack a word printed in capitals.
+    writes it in exactly one spelling, never in capitals, and on no more than one in twenty of its eligible lines (at
+    least one line).
+  - A word the file writes in capitals (an acronym), in two spellings, or on more lines stays as printed, so it matches
+    no line and the drag's other words decide.
+  - When a confident answer without a split warning has a run of lines outside its range that holds the drag's words,
+    as whole words, about as well, the answer carries the split warning naming both. This check runs when the text
+    path wins over another candidate, when SyncTeX wins on lines that hold none of the words, and when SyncTeX's lines
+    lack a word printed in capitals.
 - **Words printed from a file read in the preamble are found in that file (#590).** A title, author or abstract defined
   in a file the preamble `\input`s prints at `\maketitle` or `\begin{abstract}`, and an externalized TikZ picture's
   label prints from its own PDF. SyncTeX names main-file lines that hold none of the words, so the pick answered at 0%
   with the weak-match warning.
-  - When SyncTeX's range prints no word of its own, Limn reads the files named by `\input{…}` or `\include{…}` in the
-    preamble and in up to three environments around the range. The pick moves to one of them only when that file's
-    best answer beats SyncTeX's file's and every other file's by a margin, and no other place holds the words about as
+  - When SyncTeX's range prints no word of its own and sets no image, Limn reads the files named by `\input{…}` or
+    `\include{…}` in the preamble and in up to three environments around the range. The pick moves to one of them only
+    when that file's confident answer beats SyncTeX's file's answer, and every other file's confident answer, by a
+    margin, and no line of another file read there, or of SyncTeX's file outside the range, holds the words about as
     well.
-  - Otherwise the answer stays where it was: 0% with the weak-match warning, or the split warning when a sentence
-    repeats the words.
-  - It does not search when more than eight files are named there, a name points outside the manuscript tree, or a
-    file named there cannot be read as UTF-8 text. It does not search for a line of prose, an image line, a
-    bibliography print command or a single word either.
+  - Otherwise the answer stays in SyncTeX's file as it was. A sentence there that holds the words about as well as the
+    other file carries the split warning naming its line and SyncTeX's, unless it has one already or covers SyncTeX's
+    line.
+  - The pick does not move when more than eight names are read there, a name points outside the manuscript tree, or a
+    file named there cannot be read as UTF-8 text. A bibliography print command reads no file, and a single dragged
+    word never moves the pick to another file.
 
 ### Tests
 
