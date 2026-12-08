@@ -475,11 +475,12 @@ def text_candidate_lines(lines: Sequence[str]) -> Iterator[tuple[int, str, str]]
             yield row, code, line
 
 
-def score_range(tw: TokenWeights, lines: Sequence[str], lo: int, hi: int) -> float:
-    """Scores 0-1 how much of the region's characters a candidate line range contains."""
+def score_range(tw: TokenWeights, lines: Sequence[str], lo: int, hi: int, *, include_neighbors: bool = True) -> float:
+    """Score the share of the drag's weighted words in the range, normally including one line on each side."""
     if not tw:
         return 0.0
-    blob = " ".join(lines[max(0, lo - 2) : hi + 1])
+    slack = int(include_neighbors)
+    blob = " ".join(lines[max(0, lo - 1 - slack) : hi + slack])
     return sum(w for t, w in tw if t in blob) / sum(w for _, w in tw)
 
 
@@ -918,6 +919,7 @@ JOIN = "\0"
 JOINS_RE = re.compile(JOIN + "+")
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
+RUN_IN_HEADING_RE = re.compile(r"\s*\\(?:sub)?paragraph(?![A-Za-z@])")
 # A line that starts a list item: \item, with or without a label, after any indentation - not \itemsep or the like.
 ITEM_RE = re.compile(r"\s*\\item(?![A-Za-z@])")
 # Environments whose lines TeX prints as they are written: an \item at the head of one of their lines is text, not a list
@@ -1983,8 +1985,9 @@ def trace_range(
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
     either as a conditional fallback would leave no way to catch SyncTeX being silently wrong (inside minipage/tabular).
-    On a tie SyncTeX wins - it is the only one that is right in a region with no text (a figure). None when neither
-    path gives a range.
+    On a tie SyncTeX normally wins. When the text range starts with a run-in heading and ends just above SyncTeX's
+    range, the text range wins if its own lines hold more of the weighted words. TeX sets the heading in the line
+    SyncTeX names by the body below it. None when neither path gives a range.
 
     SyncTeX's answer is its range without the lines at its ends that the drag is not on (drop_closing_lines), judged by
     tw and printed, every word of the drag's text (printed_words); without printed, the weighed words stand for it. The
@@ -2022,7 +2025,20 @@ def trace_range(
         cands.append(("text", alt[0], alt[1], alt[2]))
     if not cands:
         return None
-    cands.sort(key=lambda c: (-c[3], c[0] != "synctex"))
+    # The stable sort keeps SyncTeX first on a tie. For a run-in heading and its body, compare the source words
+    # without the neighboring lines: the body scored for the heading words immediately above it.
+    cands.sort(key=lambda c: -c[3])
+    if (
+        alt is not None
+        and synctex is not None
+        and len(cands) == 2
+        and cands[0][3] == cands[1][3]
+        and alt[1] + 1 == synctex[0]
+        and RUN_IN_HEADING_RE.match(codes[alt[0] - 1])
+        and score_range(tw, codes, alt[0], alt[1], include_neighbors=False)
+        > score_range(tw, texts, *synctex, include_neighbors=False)
+    ):
+        cands.reverse()
     via, raw_lo, raw_hi, best = cands[0]
     lad = compute_levels(lines, raw_lo, raw_hi, envs)
     # SyncTeX's range starts above SyncTeX's answer only where it took in the line above a kept blank first line, the
