@@ -1924,12 +1924,89 @@ def draws_picture(lines: Sequence[str], synctex: tuple[int, int]) -> bool:
     )
 
 
+_BIBLIOGRAPHY_NAME = r"\\(?:printbibliography|printshorthands|bibbysection|bibbysegment|bibbycategory)"
+_BIBLIOGRAPHY_PRINT = re.compile(_BIBLIOGRAPHY_NAME + r"(?:[ \t]*" + BRACKETS + r")?")
+_BIBLIOGRAPHY_BARE = re.compile(_BIBLIOGRAPHY_NAME)
+# The command's option alone on the next line: TeX skips the line end while it looks for the option.
+_BIBLIOGRAPHY_OPTION = re.compile(BRACKETS)
+# Only cross known nonprinting syntax. A bare command such as \printindex, \ref or a manuscript macro can print, and so
+# can an environment's end code, except for the document and the bibliography's own sections.
+_BIBLIOGRAPHY_GAP = re.compile(
+    r"(?:[ \t{}]|\\end[ \t]*\{(?:document|refsection|refsegment|refcontext)\}|\\label[ \t]*\{[^{}\\]*\}"
+    r"|\\(?:appendix|clearpage|endgroup|newpage|par|relax)(?![A-Za-z@]))*"
+)
+
+
+def bibliography_command(lines: Sequence[str], synctex: tuple[int, int]) -> tuple[int, int] | None:
+    """The lines of the standalone biblatex print command(s) the inclusive, 1-based SyncTeX range belongs to, or None.
+
+    biblatex typesets its entries from the .bbl, which SyncTeX never names: the entries are numbered by the command
+    that printed them, or by a later line TeX read while looking for an option or breaking a paragraph. Walk back
+    across blank lines, comments and nonprinting syntax, stopping at any other content; an option alone on a line
+    belongs to a bare command above it with only comment lines between. A range that includes other content can belong to that
+    content. Each source line is read at most once.
+    """
+    lo, hi = synctex
+    if not 1 <= lo <= hi <= len(lines):
+        return None
+    found: list[int] = []
+    option_below = False
+    for number in range(hi, 0, -1):
+        line = lines[number - 1]
+        code = strip_comment(line).strip()
+        if option_below:
+            # A comment line ends without a space, so TeX goes on looking for the option past it; a blank line ends it.
+            if not code and line.strip():
+                continue
+            if not _BIBLIOGRAPHY_BARE.fullmatch(code):
+                return None
+            found.append(number)
+            option_below = False
+        elif _BIBLIOGRAPHY_PRINT.fullmatch(code):
+            found.append(number)
+        elif _BIBLIOGRAPHY_OPTION.fullmatch(code):
+            option_below = True
+        elif not _BIBLIOGRAPHY_GAP.fullmatch(code):
+            return None
+        if number <= lo and found and not option_below:
+            return min(found), max(found)
+    return None
+
+
+def bibliography_commands(lines: Sequence[str], span: tuple[int, int]) -> list[str]:
+    """What each print command whose line is in span (a print command's lines, bibliography_command) prints by: its
+    code without the comment, with the option TeX reads from the start of a later line joined on - past comment lines,
+    and past the end of span, where bibliography_command leaves a last command's option. What follows the option on its
+    line is not the command's."""
+    lo, hi = span
+    commands: list[str] = []
+    for number in range(lo, hi + 1):
+        code = strip_comment(lines[number - 1]).strip()
+        if not _BIBLIOGRAPHY_PRINT.fullmatch(code):
+            continue
+        ahead = number
+        while _BIBLIOGRAPHY_BARE.fullmatch(code) and ahead < len(lines):
+            line = lines[ahead]
+            option = strip_comment(line).strip()
+            ahead += 1
+            if not option and line.strip():
+                continue  # a comment line: TeX goes on looking for the option past it
+            found = _BIBLIOGRAPHY_OPTION.match(option)
+            if found is not None:
+                code += found.group()
+            break
+        commands.append(code)
+    return commands
+
+
 def trace_range(
     tw: TokenWeights,
     lines: Sequence[str],
     synctex: tuple[int, int] | None,
     envs: Sequence[str],
     printed: Mapping[str, int] | None = None,
+    *,
+    by_words: bool = True,
 ) -> Traced | None:
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
@@ -1944,7 +2021,12 @@ def trace_range(
     label key (observed: the picture's own words), and scoring the narrower range would hand a figure's pin to a
     paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
     around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
-    the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all."""
+    the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
+
+    by_words=False leaves SyncTeX alone in the contest, for a range the caller knows the drag's words cannot be in
+    (a generated bibliography's print command, bibliography_command): a sentence elsewhere that repeats them would
+    take the pin with a full score. The default is then that range itself, measured on its own lines: the paragraph
+    rung or a neighbouring line could hold a sentence that repeats the words and lend the answer its score."""
     cands: list[tuple[Via, int, int, float]] = []
     trimmed = None
     if synctex:
@@ -1964,7 +2046,7 @@ def trace_range(
     if synctex and trimmed:
         sync_score = score_range(tw, texts, *synctex)
         cands.append(("synctex", trimmed[0], trimmed[1], sync_score))
-    alt = None if picture else by_text(tw, codes, synctex[0] if synctex else None)
+    alt = None if picture or not by_words else by_text(tw, codes, synctex[0] if synctex else None)
     if alt:
         cands.append(("text", alt[0], alt[1], alt[2]))
     if not cands:
@@ -1997,6 +2079,14 @@ def trace_range(
     # choose any, and the answer gives the default's: SyncTeX names a table's cells by its \\end line, whose words are the rows
     # above it, so the raw line alone would say 0% of a table holding every word.
     measured = bool(tw) and not picture
+    if not by_words:
+        # The command's own lines are the default, and every rung is measured on them alone: no line of the manuscript
+        # holds a generated entry's words, and a sentence in the paragraph or next to it would lend them its score.
+        lo, hi = max(1, min(raw_lo, len(lines))), max(1, min(raw_hi, len(lines)))
+        texts = [text if lo <= number <= hi else "" for number, text in enumerate(texts, 1)]
+        own = find_level(rung_ladder(lines, raw_lo, raw_hi, envs)[0], "raw")
+        assert own is not None
+        lad["default_level"], lad["kind"] = own["level"], "paragraph"
     for level in lad["levels"]:
         level["score"] = round(score_range(tw, texts, level["lo"], level["hi"]), 2) if measured else None
     score = score_range(tw, texts, lo, hi) if measured else None

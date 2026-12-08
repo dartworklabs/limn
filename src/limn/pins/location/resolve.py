@@ -1,6 +1,7 @@
 """Resolve a PDF drag to a source range or a view-only region."""
 
 import os
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -15,6 +16,8 @@ from limn.pins.location.mapping import (
     BuiltRange,
     MarkPiece,
     Traced,
+    bibliography_command,
+    bibliography_commands,
     built_ranges,
     carry_range,
     norm,
@@ -226,6 +229,14 @@ PickRefusal: TypeAlias = (
 )
 
 
+def _outlived(built: Sequence[str], lines: Sequence[str], command: tuple[int, int], kept: tuple[int, int]) -> bool:
+    """Whether the print commands in kept (lines today) are the build's (command, in built), each taken whole with its
+    option (bibliography_commands) and none more often than the build had it: an option that moved to another command,
+    or a copy inserted since, prints other entries or none the drag saw. Code, not the line diff: the diff can miss a
+    line repeated all over the file (carry_range), and an edited comment changes nothing printed."""
+    return not Counter(bibliography_commands(lines, kept)) - Counter(bibliography_commands(built, command))
+
+
 def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.PickedElement | PickedRegion | PickRefusal:
     """Dragged region -> source line range + range ladder, for document D and a selection parsed by
     limn.pins.location.input.parse_pick: the region of a document whose pins are regions (D.view_only;
@@ -245,6 +256,12 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     edit made since the build does not put the answer on whatever moved into those numbers. A range whose text is gone
     leaves SyncTeX without an answer: the text path may still find the words, and NoSourceHere is the answer when it
     does not. A build without the record (made by an older Limn) is answered with SyncTeX's numbers as they are.
+
+    biblatex's entries are numbered by the .tex line that printed them, which holds none of their words. They are
+    still answered as that line, so a reviewer can leave a note on an entry, but the text path does not compete: a
+    sentence that repeats an entry's title would otherwise take the pin with a full score. The print command is
+    recognized in the lines the build read and replaces SyncTeX's range before it is carried, so the line TeX read
+    after it is not what the pin follows, and a command deleted since leaves no source.
 
     The page directory is the build on screen at drag time (pdf_build, META.pages_build). A drag made after a rebuild
     finishes but before the viewer switches pages uses coordinates from the old layout, so it's traced back
@@ -304,12 +321,27 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
     # the region's words placed the drag.
     built = publication.built_lines(found.path)
+    command = None if synctex is None else bibliography_command(built if built is not None else lines, synctex)
+    if command is not None:
+        synctex = command
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
         synctex = None if carried is None else (carried.lo, carried.hi)
         stands = carried is not None and carried.whole
+    # What survives of a print command's lines must still hold one: a \label left between two deleted commands is no
+    # entry. A command that outlived the other's deletion answers alone, but only commands the build had: one inserted
+    # since with other code, or one above the carried lines, printed other entries.
+    if command is not None and synctex is not None:
+        kept = bibliography_command(lines, synctex)
+        if (
+            kept is not None
+            and built is not None
+            and (kept[0] < synctex[0] or not _outlived(built, lines, command, kept))
+        ):
+            kept = None
+        synctex = kept
     tw = ctx.tokens.weights(rtext, lines, source.file_key(found))
-    traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext))
+    traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext), by_words=command is None)
     if traced is None:
         return NoSourceHere()
     marks = range_boxes(
