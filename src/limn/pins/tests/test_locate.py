@@ -498,11 +498,14 @@ class PickOutcomes(Base):
 
     def test_a_print_command_that_outlives_its_neighbour_keeps_the_pick(self):
         """Deleting one of two print commands a drag spans leaves the other as the answer, alone; a command above the
-        carried lines, or one inserted since the build, printed other entries and does not take them."""
+        carried lines, or one inserted since the build even between the two, printed other entries and does not take
+        them. A \\label inserted between the two prints nothing and changes nothing."""
         name = str(ps.APP.docs[0].build / "main.tex")
         first, second = "\\printbibliography[keyword=a]\n", "\\printbibliography[keyword=b]\n"
         self.main.write_text("Copper marmot spectra.\n\n" + first + "\\label{middle}\n" + second + "\\end{document}\n")
         self.keep_built()
+        unchanged = self.pick((name, 3, 5), "marmot spectra")
+        assert isinstance(unchanged, pick_resolve.Picked), unchanged
         for kept, line in ((first + "\\label{middle}\n", 3), ("\\label{middle}\n" + second, 4)):
             with self.subTest(line=line):
                 self.main.write_text("Copper marmot spectra.\n\n" + kept + "\\end{document}\n")
@@ -514,10 +517,20 @@ class PickOutcomes(Base):
             "Copper marmot spectra.\n" + inserted + "\n\\label{middle}\n",
             "Copper marmot spectra.\n\n\\label{middle}\n" + inserted + second,
             "Copper marmot spectra.\n\n" + first + inserted + "\\label{middle}\n",
+            "Copper marmot spectra.\n\n" + first + inserted + second,
         ):
             with self.subTest(now=now):
                 self.main.write_text(now + "\\end{document}\n")
                 self.assertEqual(self.pick((name, 3, 5), "marmot spectra"), pick_resolve.NoSourceHere())
+        self.main.write_text(
+            "Copper marmot spectra.\n\n" + first + "\\label{middle}\n\\label{more}\n" + second + "\\end{document}\n"
+        )
+        got = self.pick((name, 3, 5), "marmot spectra")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.raw_lo), ("synctex", 3))
+        self.assertEqual(
+            (got.traced.raw_hi, got.traced.lo, got.traced.hi), (unchanged.traced.raw_hi, 3, unchanged.traced.hi)
+        )
 
     def test_an_entry_whose_print_command_was_since_removed_has_no_source(self):
         """The print command is recognized in the lines the viewed PDF was built from: once the checkout drops it, the

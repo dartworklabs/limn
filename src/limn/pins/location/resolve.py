@@ -16,6 +16,7 @@ from limn.pins.location.mapping import (
     MarkPiece,
     Traced,
     bibliography_command,
+    bibliography_printing_lines,
     built_ranges,
     carry_range,
     norm,
@@ -228,11 +229,11 @@ PickRefusal: TypeAlias = (
 
 
 def _outlived(built: Sequence[str], lines: Sequence[str], command: tuple[int, int], kept: tuple[int, int]) -> bool:
-    """Whether every line with text in kept (lines today) is a line of the build's print command (command, in built)
-    carried over unchanged (carry_range pairs it with an equal line)."""
+    """Whether every line of kept (lines today) that prints (bibliography_printing_lines) is a line of the build's print
+    command (command, in built) carried over unchanged (carry_range pairs it with an equal line)."""
     carried = (carry_range(built, lines, number, number) for number in range(command[0], command[1] + 1))
     unchanged = {place.lo for place in carried if place is not None}
-    return all(number in unchanged for number in range(kept[0], kept[1] + 1) if lines[number - 1].strip())
+    return all(number in unchanged for number in bibliography_printing_lines(lines, kept))
 
 
 def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.PickedElement | PickedRegion | PickRefusal:
@@ -327,11 +328,11 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         synctex = None if carried is None else (carried.lo, carried.hi)
         stands = carried is not None and carried.whole
     # What survives of a print command's lines must still hold one: a \label left between two deleted commands is no
-    # entry. A command that outlived the other's deletion answers alone, but only a command the build had: one inserted
+    # entry. A command that outlived the other's deletion answers alone, but only commands the build had: one inserted
     # since, or one above the carried lines, printed other entries.
     if command is not None and synctex is not None:
         kept = bibliography_command(lines, synctex)
-        if kept != synctex and (kept is None or built is None or not _outlived(built, lines, command, kept)):
+        if kept is not None and built is not None and not _outlived(built, lines, command, kept):
             kept = None
         synctex = kept
     tw = ctx.tokens.weights(rtext, lines, source.file_key(found))
