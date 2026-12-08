@@ -572,6 +572,8 @@ JOIN = "\0"
 JOINS_RE = re.compile(JOIN + "+")
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
+# A line that starts a list item: \item, with or without a label, after any indentation - not \itemsep or the like.
+ITEM_RE = re.compile(r"\s*\\item(?![A-Za-z@])")
 # A heading command with its title, which is no paragraph: a run-in \paragraph{...}'s body after it on the line is one.
 HEADING_RE = re.compile(
     r"\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?(?:" + GAP + BRACKETS + r")?" + GAP + BRACES
@@ -1198,6 +1200,30 @@ def para_bounds(lines: Sequence[str], lo: int, hi: int) -> tuple[int, int]:
     return a, b
 
 
+def item_bounds(
+    lines: Sequence[str], spans: Sequence[tuple[int, int, str]], first: int, last: int, lo: int, hi: int
+) -> tuple[int, int] | None:
+    """The lines of the list items lo..hi are on, where first..last (1-based, inclusive) is the inside of the
+    environment that holds them and spans are the file's environments (env_spans): from the \\item line that heads lo's
+    item to the line before the first \\item below hi, or to last. Each \\item starts a paragraph in LaTeX, so a drag on
+    one item is not on the next.
+
+    An \\item inside an environment nested in first..last (a list inside an item) heads an item of that list, not of
+    this one; a line that opens one with \\item before its \\begin is this list's. None when no \\item of this
+    environment's own is at or above lo: first..last is not a list, or lo is above its first item."""
+    inner = [(a, b) for a, b, _name in spans if first <= a and b <= last]
+
+    def heads_item(k: int) -> bool:
+        """Whether line k starts an item of this environment's own."""
+        return ITEM_RE.match(lines[k - 1]) is not None and not any(a < k <= b for a, b in inner)
+
+    start = next((k for k in range(lo, first - 1, -1) if heads_item(k)), None)
+    if start is None:
+        return None
+    stop = next((k - 1 for k in range(hi + 1, last + 1) if heads_item(k)), last)
+    return start, stop
+
+
 def trim_comments(lines: Sequence[str], a: int, b: int) -> tuple[int, int]:
     """Trims leading/trailing pure-comment lines (starting with %). Does nothing if every line is a comment.
 
@@ -1271,7 +1297,9 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
     """The range ladder as values: every rung, the default rung, and the kind.
 
     The rungs are the dragged line / the paragraph (trailing comments excluded) / the enclosing environments,
-    innermost to outermost, up to 3 levels. envs are the float environments (--float-envs) a selection expands to.
+    innermost to outermost, up to 3 levels. envs are the float environments (--float-envs) a selection expands to by
+    default. In a list the paragraph rung never runs past the items the drag is on (item_bounds), and it is the default
+    there, the list being the environment rung above it.
 
     Snippets are included up front so the client can switch levels without a server round trip. There is no
     section level - that would easily produce hundred-line ranges, against the "hand over only a line range" principle."""
@@ -1305,6 +1333,7 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         (s for s in spans if s[0] <= raw_lo <= s[1] and s[2] != "document"), key=lambda s: (s[1] - s[0], -s[0])
     )
     pa, pb = para_bounds(lines, raw_lo, raw_hi)
+    item = None
     if encl:
         # A paragraph never crosses the innermost enclosing environment. If the drag is strictly inside that
         # environment, the \begin/\end lines are also excluded - otherwise a "paragraph" inside a table would
@@ -1312,6 +1341,10 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         ea, eb = encl[0][0], encl[0][1]
         if ea < raw_lo and raw_hi < eb:
             ea, eb = ea + 1, eb - 1
+            # Nor, in a list, the item the drag is on: the whole list is the environment rung above it.
+            item = item_bounds(lines, spans, ea, eb, raw_lo, raw_hi)
+            if item:
+                ea, eb = item
         pa, pb = max(pa, ea), min(pb, eb)
         if pa > pb:
             pa, pb = raw_lo, raw_hi
@@ -1338,6 +1371,9 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         add(key, a, b, "환경 %s%s" % (name, suffix), env=name)
 
     ea, eb, kind = expand_block(lines, raw_lo, raw_hi, envs)
+    # A drag on a list's items defaults to them, even where the list or a box around it is a float environment.
+    if item:
+        kind = "paragraph"
     default: Level | None = None
     if kind in ("float", "block"):
         for lv in levels:

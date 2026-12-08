@@ -1699,6 +1699,144 @@ def test_a_lone_blank_line_is_not_widened_into_the_paragraphs_on_both_sides():
     assert (para["lo"], para["hi"]) == (6, 6)
 
 
+# ---------------------------------------------------------------- A drag on one item of a list
+
+# A numbered list in a box: a first item wrapped onto a second source line with a list of its own, and a labelled
+# second item of two paragraphs. The box holds one more line, so it is a rung of its own.
+NESTED_LIST = (
+    "Lead paragraph.",  # 1
+    "",  # 2
+    "\\begin{minipage}{\\linewidth}",  # 3
+    "\\small",  # 4
+    "\\begin{enumerate}",  # 5
+    "  \\item Firstitem starts here",  # 6
+    "    and wraps onto this line.",  # 7
+    "    \\begin{itemize}",  # 8
+    "      \\item Innerone sits inside.",  # 9
+    "      \\item Innertwo sits inside.",  # 10
+    "    \\end{itemize}",  # 11
+    "  \\item[(b)] Seconditem has a label.",  # 12
+    "",  # 13
+    "    Its second paragraph.",  # 14
+    "\\end{enumerate}",  # 15
+    "\\end{minipage}",  # 16
+)
+
+
+def ladder(
+    lines: tuple[str, ...], lo: int, hi: int, envs: tuple[str, ...] = ENVS
+) -> tuple[str, dict[str, tuple[int, int]]]:
+    """The default rung's name and every rung as name -> (lo, hi) of the ladder over lo..hi."""
+    rungs_, default, _kind = mapping.rung_ladder(lines, lo, hi, envs)
+    return default["level"], {lv["level"]: (lv["lo"], lv["hi"]) for lv in rungs_}
+
+
+def test_a_drag_on_an_item_defaults_to_that_item():
+    """The first item, not the whole list: the list is the environment rung one step above it."""
+    t = traced(("Itemone",), (11, 12))
+    assert (t.default_level, t.lo, t.hi, t.kind) == ("para", 11, 11, "paragraph")
+    assert rungs(t)["env"] == (10, 13)
+
+
+def test_an_item_runs_from_its_item_line_to_the_next_items():
+    """An item's wrapped second line takes in its \\item line above, and its own list; an \\item of that inner list
+    heads no item of the outer one. The box and the outer list stay rungs above."""
+    default, rungs_ = ladder(NESTED_LIST, 7, 7)
+    assert default == "para"
+    assert (rungs_["para"], rungs_["env"], rungs_["env2"]) == ((6, 11), (5, 15), (3, 16))
+
+
+def test_an_item_inside_an_inner_list_is_its_own_rung():
+    """An item of the inner list defaults to itself, under the inner list, the outer list and the box."""
+    default, rungs_ = ladder(NESTED_LIST, 10, 10)
+    assert default == "para"
+    assert (rungs_["para"], rungs_["env"], rungs_["env2"], rungs_["env3"]) == ((10, 10), (8, 11), (5, 15), (3, 16))
+
+
+def test_a_paragraph_of_an_item_stops_at_its_blank_lines():
+    """An item of two paragraphs: each paragraph is the paragraph rung, as anywhere, and the label does not widen it."""
+    assert ladder(NESTED_LIST, 12, 12)[1]["para"] == (12, 12)
+    assert ladder(NESTED_LIST, 14, 14)[1]["para"] == (14, 14)
+
+
+def test_a_drag_over_two_items_takes_both_whole_and_no_third():
+    """A drag from the first item's wrapped line onto the second's \\item line runs from the first's \\item line to the
+    second's wrapped line, and stops before the third item."""
+    lines = (
+        "\\begin{itemize}",  # 1
+        "  \\item Oneword starts",  # 2
+        "    and goes on.",  # 3
+        "  \\item Twoword starts",  # 4
+        "    and goes on.",  # 5
+        "  \\item Threeword.",  # 6
+        "\\end{itemize}",  # 7
+    )
+    assert ladder(lines, 3, 4) == ("para", {"raw": (3, 4), "para": (2, 5), "env": (1, 7)})
+    assert ladder(NESTED_LIST, 7, 12)[1]["para"] == (6, 12)
+
+
+def test_a_box_around_a_list_does_not_take_the_default_from_its_item():
+    """The box is a float environment and the list is not, but the list between it and the drag is nearer: the item is
+    the default."""
+    default, rungs_ = ladder(NESTED_LIST, 14, 14, ("minipage",))
+    assert (default, rungs_["env2"]) == ("para", (3, 16))
+
+
+def test_a_drag_from_a_lists_end_line_still_defaults_to_the_list():
+    """A range that starts on the list's \\end line is on no item (the last item's last word kept that line), so the
+    list, a float environment, stays the default, as test_an_end_line_that_ended_the_last_item_stays_for_its_last_word
+    traces."""
+    default, rungs_ = ladder(PROPOSAL, 13, 15)
+    assert (default, rungs_[default]) == ("env", (10, 13))
+
+
+@st.composite
+def item_lists(draw: st.DrawFn) -> tuple[list[str], dict[tuple[int, int], list[int]]]:
+    """A paragraph, an itemize of one to three items and a paragraph: each item one to three lines, some with a second
+    paragraph after a blank line, some with an itemize of their own. Returns the lines and, for each list, its
+    \\begin and \\end lines -> the lines of its own \\item."""
+    lines = ["Lead paragraph."]
+    lists: dict[tuple[int, int], list[int]] = {}
+
+    def items(depth: int) -> None:
+        """Append one itemize, nested inside an item when depth is 1."""
+        begin = len(lines) + 1
+        lines.append("\\begin{itemize}")
+        heads = []
+        for _ in range(draw(st.integers(1, 3))):
+            heads.append(len(lines) + 1)
+            lines.append("\\item Itemword %d." % len(lines))
+            lines.extend("goes on." for _ in range(draw(st.integers(0, 2))))
+            if draw(st.booleans()):
+                lines.extend(("", "Another paragraph."))
+            if depth == 0 and draw(st.booleans()):
+                items(1)
+        lines.append("\\end{itemize}")
+        lists[(begin, len(lines))] = heads
+
+    items(0)
+    lines.append("Closing paragraph.")
+    return lines, lists
+
+
+@given(item_lists(), st.data())
+def test_a_drag_inside_a_list_defaults_to_the_items_it_is_on(doc, data):
+    """Whatever the items: a drag whose ends lie in one list, on its own items' lines, defaults to the paragraph rung,
+    which holds the drag, stays inside the list, starts no higher than the item the drag starts in and takes in no
+    \\item of that list the drag is not on."""
+    lines, lists = doc
+    (begin, end), heads = data.draw(st.sampled_from(sorted(lists.items())))
+    inner = [(a, b) for a, b in lists if begin < a and b < end]
+    own = [k for k in range(begin + 1, end) if not any(a <= k <= b for a, b in inner)]
+    lo, hi = sorted((data.draw(st.sampled_from(own)), data.draw(st.sampled_from(own))))
+    default, rungs_ = ladder(tuple(lines), lo, hi)
+    para_lo, para_hi = rungs_["para"]
+    assert default == "para"
+    assert begin < para_lo <= lo <= hi <= para_hi < end
+    assert para_lo >= max(k for k in heads if k <= lo)
+    assert all(lo <= k <= hi for k in heads if para_lo < k <= para_hi)
+
+
 # ---------------------------------------------------------------- A real LuaLaTeX build
 
 
@@ -1743,7 +1881,8 @@ class RealLuaLatex(unittest.TestCase):
     @needs_tex("lualatex", "synctex", "pdftotext")
     def test_a_drag_over_a_block_traces_to_the_blocks_lines(self):
         """A drag from a block's first printed line to its last, running past the text to the right edge of the text
-        block: the raw lines are the block's own, and a paragraph's default rung is that paragraph."""
+        block: the raw lines are the block's own, a paragraph's default rung is that paragraph, and an item's is that
+        item, under the whole list."""
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder / "d.tex").write_text(LUA_DOC, encoding="utf-8")
@@ -1779,6 +1918,9 @@ class RealLuaLatex(unittest.TestCase):
                     self.assertEqual((t.raw_lo, t.raw_hi), (first, last), (sy, text))
                     if first_word == "Alphaword":
                         self.assertEqual((t.default_level, t.lo, t.hi), ("para", first, last), (sy, text))
+                    if first_word in ("Etaword", "Thetaword"):
+                        self.assertEqual((t.default_level, t.lo, t.hi), ("para", first, last), (sy, text))
+                        self.assertEqual(rungs(t)["env"], (13, 17), (sy, text))
 
     @staticmethod
     def built_figure_doc(folder: Path) -> tuple[Path, list[str], list[tuple[float, float, float, float, str]]]:

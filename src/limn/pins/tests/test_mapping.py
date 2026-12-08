@@ -265,6 +265,17 @@ class Ladder(Base):
         para = find_level(lad["levels"], "para")
         self.assertEqual(para["hi"], 17)
 
+    def test_an_item_is_the_default_and_its_list_one_rung_up(self):
+        """With the float environments `limn serve` runs with, a drag on one item of an itemize or an enumerate
+        defaults to that item; the whole list stays the environment rung."""
+        for name in ("itemize", "enumerate"):
+            with self.subTest(name):
+                lines = ["Lead.", "", "\\begin{%s}" % name, "\\item One.", "\\item Two.", "\\end{%s}" % name]
+                lad = mapping.compute_levels(lines, 4, 4, ps.APP.C.envs)
+                self.assertEqual((lad["default_level"], lad["lo"], lad["hi"], lad["kind"]), ("para", 4, 4, "paragraph"))
+                env = find_level(lad["levels"], "env")
+                self.assertEqual((env["lo"], env["hi"]), (3, 6))
+
 
 # ---------------------------------------------------------------- pin_rel_path: a stored pin's file under the current root (v0.3.2, ADR-0006)
 
