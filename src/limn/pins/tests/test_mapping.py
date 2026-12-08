@@ -529,6 +529,39 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 0.5)], lines, (3, 3), self.envs)
         self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("text", 1, 1.0, None))
 
+    def test_a_rival_inside_the_answers_range_hides_none_outside(self):
+        """The words again inside the answer's paragraph are no other place, and do not hide the one further down."""
+        lines = (
+            "Quartz Kestrel Sable again.",
+            "The sentence continues.",
+            "Quartz Kestrel Sable more.",
+            "",
+            "Other words here.",
+            "",
+            "Quartz Kestrel Sable.",
+        )
+        t = mapping.trace_range([("Quartz", 0.25), ("Kestrel", 0.25), ("Sable", 0.25)], lines, None, self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.lo, t.hi, t.split), ("text", 1, 1, 3, (1, 7)))
+
+    def test_a_place_within_the_split_margin_is_named_and_one_beyond_is_not(self):
+        """Another line holding the heavier word alone scores 0.9 against the answer's 1.0, inside SPLIT_MARGIN, and is
+        named; at 0.85 it is not."""
+        lines = ("Quartz Kestrel.", "", "Filler one.", "Filler two.", "", "Quartz alone.", "", "Filler three.")
+        for heavy, split in ((0.9, (1, 6)), (0.85, None)):
+            with self.subTest(heavy=heavy):
+                t = mapping.trace_range([("Quartz", heavy), ("Kestrel", 1 - heavy)], lines, None, self.envs)
+                self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("text", 1, 1.0, split))
+
+    def test_the_words_inside_longer_words_are_no_rival(self):
+        """Ambergris Voles holds Amber and Vole only inside longer words: no other place for the author's name."""
+        lines = (r"\author{Amber Vole}", r"\begin{document}", r"\maketitle", "", "Ambergris Voles.", r"\end{document}")
+        t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 1 / 3)], lines, (3, 3), self.envs)
+        self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("text", 1, 1.0, None))
+
+    def test_a_word_printed_in_capitals_counts_with_its_spelling(self):
+        """AMBER and Amber printed together are two printings of the word the file writes Amber."""
+        self.assertEqual(mapping.printed_words("AMBER Amber", {"AMBER": "Amber"})["Amber"], 2)
+
 
 # ---------------------------------------------------------------- through server.py's wiring
 #
