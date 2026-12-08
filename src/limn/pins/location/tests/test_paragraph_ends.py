@@ -1922,6 +1922,50 @@ class RealLuaLatex(unittest.TestCase):
                         self.assertEqual((t.default_level, t.lo, t.hi), ("para", first, last), (sy, text))
                         self.assertEqual(rungs(t)["env"], (13, 17), (sy, text))
 
+    @needs_tex("lualatex", "synctex", "pdftotext")
+    def test_an_items_mark_stays_below_the_text_above_it(self):
+        """Each item of LUA_DOC's list, and the whole list, draws a mark that starts on the item's own first printed
+        line (above that line's foot) and below the last printed line of the text above it. `synctex view` answers
+        each later \\item line with the last printed line of the item before it too, and drawn as it comes an item's
+        mark would cover that line."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "d.tex").write_text(LUA_DOC, encoding="utf-8")
+            subprocess.run(
+                ["lualatex", "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", "d.tex"],
+                cwd=folder,
+                check=True,
+                capture_output=True,
+                timeout=300,
+            )
+            pdf, lines = folder / "d.pdf", LUA_DOC.splitlines()
+            printed = subprocess.run(
+                ["pdftotext", "-bbox", "-f", "1", "-l", "1", str(pdf), "-"], capture_output=True, text=True, check=True
+            ).stdout
+            size = re.search(r'<page width="([\d.]+)" height="([\d.]+)"', printed)
+            assert size is not None
+            page = (float(size.group(1)), float(size.group(2)))
+            words = [
+                (float(a), float(b), float(c), float(d), w) for a, b, c, d, w in source.WORD_BOX_RE.findall(printed)
+            ]
+            for (lo, hi), first_word, word_above in (
+                ((14, 14), "Etaword", "Zetaword"),
+                ((15, 15), "Thetaword", "Etaword"),
+                ((16, 16), "Iotaword", "Thetaword"),
+                ((13, 17), "Etaword", "Zetaword"),
+            ):
+                with self.subTest(lo=lo, hi=hi):
+                    top, bottom = next((y0, y1) for _x0, y0, _x1, y1, w in words if w == first_word)
+                    start = next(y0 for _x0, y0, _x1, _y1, w in words if w == word_above)
+                    above = max(y1 for _x0, y0, _x1, y1, _w in words if start <= y0 < top - 1.0)
+                    pieces = source.boxes_for_range(
+                        pdf, str(folder / "d.tex"), None, lines, lo, hi, (page,), mapping.BOX_LIMIT
+                    )
+                    self.assertTrue(pieces)
+                    first = min(y for _page, (_x, y, _w, _h) in pieces) * page[1]
+                    self.assertGreater(first, above, pieces)
+                    self.assertLess(first, bottom, pieces)
+
     @staticmethod
     def built_figure_doc(folder: Path) -> tuple[Path, list[str], list[tuple[float, float, float, float, str]]]:
         """Build FIGURE_DOC (with its picture PICTURE_DOC) in folder with LuaLaTeX: its PDF, its source lines and the

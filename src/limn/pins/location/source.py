@@ -26,6 +26,8 @@ from limn.pins.location.mapping import (
     range_pad,
     strip_comment,
     synctex_range,
+    text_above_item,
+    without_text_above,
 )
 from limn.platform.files import ManuscriptFile
 
@@ -291,6 +293,12 @@ def boxes_for_range(
     A range that is one whole environment is asked without its own \\begin and \\end lines (environment_delimiters),
     and its pieces are limited to ENV_BOX_LIMIT: with those lines gone every float measured is one piece.
 
+    A range whose first line asked starts a list item leaves out what the text above that item answers as well
+    (text_above_item, without_text_above): `synctex view` answers an \\item line with the last printed lines of the
+    paragraph or item before it too, and drawn they would stretch an item's mark over the text above it. That line is
+    chosen in the lines the build read, as the range's own are, so the answer stays a function of the range in those
+    lines - what builds.artifacts.RangeBoxCache keys it by - and it costs one call more.
+
     A line with no text once its comment is stripped is skipped, which is correctness and not thrift: `synctex view`
     answers a blank line through its ancestor search, and measured on a two-column 10 pt A4 document a blank line
     answered 17 boxes which were the printed lines of the paragraph *before* it (another answered 44, the page and
@@ -319,6 +327,9 @@ def boxes_for_range(
     rows: list[Box] = []
     for line in asked:
         rows.extend(read(pdf, tex, line))
+    above = text_above_item(now if built is None else built, asked[0])
+    if above is not None:
+        rows = without_text_above(rows, read(pdf, tex, above))
     sizes: dict[int, tuple[float, float]] = {}
     on_page: dict[int, list[Box]] = {}
     for row in rows:

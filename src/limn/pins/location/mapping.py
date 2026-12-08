@@ -374,6 +374,44 @@ def merge_boxes(rows: Sequence[Box], pad: float, page_w: float, page_h: float, l
     return sorted(grown, key=lambda b: (b[0], b[2], b[1]))
 
 
+def text_above_item(lines: Sequence[str], first: int) -> int | None:
+    """When line `first` (1-based) of lines starts a list item (ITEM_RE): the nearest line above it that may print a
+    word, the text whose boxes the item's mark leaves out (without_text_above). None when `first` starts no item or
+    no line above it may print one.
+
+    LuaTeX's SyncTeX tags the last printed lines of a paragraph or an item with the line that ends them, and an \\item
+    line ends the one before it, so `synctex view` answers the \\item line with those lines as well as its own.
+    Measured: a build of a manuscript class answered a list's first item with the two printed lines of the paragraph
+    above the list and its second item with the first item's line, and a plain article answers each later item with
+    the last printed line of the item before it. A line may print a word when something is left of it without its
+    comment, options, environment names and command names (printable, strip_options, BARE_RE), so a blank or comment
+    line, the list's own \\begin with its options and the \\end of a list nested in the item before are passed over."""
+    if ITEM_RE.match(lines[first - 1]) is None:
+        return None
+    return next(
+        (k for k in range(first - 1, 0, -1) if BARE_RE.fullmatch(printable(strip_options(lines[k - 1]))) is None),
+        None,
+    )
+
+
+def without_text_above(rows: Sequence[Box], above: Sequence[Box]) -> list[Box]:
+    """rows - the boxes of a range that starts with a list item - without the boxes that the text above the item
+    (text_above_item) answers as well; rows as they came when that would not leave the item's own.
+
+    An item starts a printed line of its own below the text above it, so none of that text's boxes is the item's. The
+    shared boxes go only when every one of them prints before every other box of rows - an earlier page, or higher on
+    the same page - and at least one other box is left. That guards the item's own lines against a line read as the
+    text above that answers them too (a list's \\begin line answers its first item's lines under enumitem's
+    topsep=0pt, measured, and a line of list settings written beside it may as well), and it keeps the rows as they
+    came where the text above prints lower than the item, in the column before it."""
+    theirs = set(above)
+    shared = [row for row in rows if row in theirs]
+    own = [row for row in rows if row not in theirs]
+    if not shared or not own or max((r[0], r[2]) for r in shared) >= min((r[0], r[2]) for r in own):
+        return list(rows)
+    return own
+
+
 def mark_wire(pieces: Sequence[MarkPiece]) -> list[dict[str, int | list[float]]]:
     """A mark on the wire: [{"page": <1-based>, "frac": [x, y, w, h]}, ...] in the order the pieces came.
 
