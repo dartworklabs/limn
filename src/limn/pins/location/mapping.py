@@ -1375,6 +1375,56 @@ def env_spans(lines: Sequence[str]) -> list[tuple[int, int, str]]:
     return spans
 
 
+def end_document_at(line: str) -> int:
+    """Where line's code ends the document environment - an \\end{document} as env_spans reads it (ENV_TOK_RE) - or -1.
+    A \\verb's text (from the character after it, after a star, to that character's next use) and the line's comment
+    (from an unescaped %) are no code. It takes time linear in the line's length."""
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if char == "%":
+            return -1
+        if char != "\\":
+            i += 1
+            continue
+        if line.startswith("verb", i + 1) and not line[i + 5 : i + 6].isalpha():
+            at = i + 6 if line[i + 5 : i + 6] == "*" else i + 5
+            close = line.find(line[at : at + 1], at + 1) if at < len(line) else -1
+            if close < 0:
+                return -1
+            i = close + 1
+            continue
+        token = ENV_TOK_RE.match(line, i)
+        if token is not None and token.group(1) == "end" and token.group(2).strip() == "document":
+            return i
+        # A backslash escapes the character after it, a backslash or a % included.
+        i += 2
+    return -1
+
+
+def document_body(lines: Sequence[str], spans: Sequence[tuple[int, int, str]]) -> tuple[int, int] | None:
+    """The lines (1-based, inclusive) a paragraph of the document body may hold, from spans (env_spans): those between
+    \\begin{document} and \\end{document}, and the \\begin or \\end line too when text of the body shares it (after
+    the \\begin, before the \\end). None when lines have no document body - an \\input chapter, or a pair that is only
+    printed: one whose \\begin is not the first thing on its line (\\verb|\\begin{document}|), whose \\end is no code
+    of its line (end_document_at: in a \\verb's text, which env_spans pairs with the real \\begin), or that lies inside
+    another environment (a verbatim block showing a file)."""
+    for a, b, name in spans:
+        if name != "document" or any(c <= a and b <= d and (c, d) != (a, b) for c, d, _name in spans):
+            continue
+        opened = re.match(r"\s*\\begin\{\s*document\s*\}(.*)", strip_comment(lines[a - 1]))
+        if opened is None:
+            continue
+        closing = lines[b - 1]
+        cut = end_document_at(closing)
+        if cut < 0:
+            continue
+        first = a if opened.group(1).strip() else a + 1
+        last = b if closing[:cut].strip() else b - 1
+        return first, last
+    return None
+
+
 def snippet(lines: Sequence[str], lo: int, hi: int, cap: int = 80) -> str:
     """Lines lo..hi (1-based, inclusive) numbered in a 5-wide column; beyond cap lines, a Korean "(N줄 더)" tail."""
     chunk = lines[lo - 1 : hi]
@@ -1454,6 +1504,12 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
         (s for s in spans if s[0] <= raw_lo <= s[1] and s[2] != "document"), key=lambda s: (s[1] - s[0], -s[0])
     )
     pa, pb = para_bounds(lines, raw_lo, raw_hi)
+    # Nor does it leave the document body. document is no environment rung, but the preamble above its \begin line
+    # and its \end line are no paragraph's: with no blank line in the preamble, the first paragraph reached back to
+    # \documentclass, and the last one took in \end{document}.
+    body = document_body(lines, spans)
+    if body and body[0] - 1 <= raw_lo and raw_hi <= body[1] + 1:
+        pa, pb = max(pa, body[0]), min(pb, body[1])
     item = None
     if encl:
         # A paragraph never crosses the innermost enclosing environment. If the drag is strictly inside that
