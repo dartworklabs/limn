@@ -10,7 +10,7 @@ themselves are described in docs/handbook/domain.md.
 
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
 
@@ -2143,6 +2143,106 @@ def trace_range(
         if rival is not None and not lo <= rival <= hi:
             split = (raw_lo, rival)
     return Traced(via, raw_lo, raw_hi, score, lo, hi, lad["kind"], lad["levels"], lad["default_level"], weak, split)
+
+
+# ---------------------------------------------------------------- Words printed from another file
+
+# A file a line reads: \input{name} or \include{name}, the command's name and the name in braces.
+INPUT_RE = re.compile(r"\\(input|include)(?![A-Za-z@])[ \t]*\{[ \t]*([^{}\\%\s][^{}\\%]*?)[ \t]*\}")
+INPUTS_SPANS_ENVS = 3  # the environments around SyncTeX's range whose \input files are read, as the ladder climbs
+
+
+def prints_no_word(lines: Sequence[str], lo: int, hi: int) -> bool:
+    """Whether lines lo..hi (1-based, inclusive) print no word of their own: what of each line may print (printable)
+    holds no word token. \\maketitle, \\begin{abstract}, a macro alone on its line and \\end{tikzpicture} print what
+    is defined or drawn elsewhere; a line of prose prints its own words."""
+    return all(TOKEN_RE.search(printable(lines[n - 1])) is None for n in range(max(1, lo), min(hi, len(lines)) + 1))
+
+
+def input_spans(lines: Sequence[str], synctex: tuple[int, int]) -> list[tuple[int, int]]:
+    """The lines (1-based, inclusive spans) whose \\input files may hold what SyncTeX's range printed without words of
+    its own (prints_no_word): the preamble of a file with a document body, where a file defining the title, the authors
+    or an abstract macro is read for \\maketitle to print, and SyncTeX's range with the environments around it, up to
+    INPUTS_SPANS_ENVS as the range ladder climbs, where an externalized picture's file is read inside its tikzpicture.
+
+    An \\input elsewhere in the body prints its own words, which SyncTeX names in that file, so it is not read: a
+    chapter that repeats a title in a sentence is no place for the title's pin."""
+    spans = env_spans(lines)
+    out: list[tuple[int, int]] = []
+    body = document_body(lines, spans)
+    if body is not None and body[0] > 1:
+        out.append((1, body[0] - 1))
+    lo, hi = synctex
+    around = sorted(
+        ((a, b) for a, b, name in spans if a <= lo and hi <= b and name != "document"), key=lambda s: s[1] - s[0]
+    )[:INPUTS_SPANS_ENVS]
+    out.append((min(lo, around[-1][0]), max(hi, around[-1][1])) if around else (lo, hi))
+    return out
+
+
+def input_names(lines: Sequence[str], spans: Sequence[tuple[int, int]]) -> list[tuple[str, ...]]:
+    """The files \\input{name} and \\include{name} on the lines of spans (1-based, inclusive) read, in source order and
+    each once, as the names TeX tries in turn: name.tex, then name, for \\input of a name without the .tex suffix;
+    name.tex for \\include; the name as written when it ends in .tex. Names are relative to the folder TeX runs in.
+
+    What TeX does not read reads nothing: a comment, an \\iffalse branch, a comment or filecontents environment
+    (text_candidate_lines). TeX's own \\input name without braces, \\import and \\subfile are not read."""
+    wanted = {n for lo, hi in spans for n in range(lo, hi + 1)}
+    found: list[tuple[str, ...]] = []
+    for index, _code, original in text_candidate_lines(lines):
+        if index + 1 not in wanted:
+            continue
+        for m in INPUT_RE.finditer(strip_comment(original)):
+            command, name = m.group(1), m.group(2)
+            if name.endswith(".tex"):
+                names: tuple[str, ...] = (name,)
+            elif command == "include":
+                names = (name + ".tex",)
+            else:
+                names = (name + ".tex", name)
+            if names not in found:
+                found.append(names)
+    return found
+
+
+@dataclass(frozen=True)
+class InOtherFile:
+    """The pick is traced, the text path's answer in the index-th of the other files weighed (other_file)."""
+
+    index: int
+    traced: Traced
+
+
+def other_file(here: Traced, synctex: tuple[int, int], there: Sequence[Traced | None]) -> Traced | InOtherFile:
+    """The answer for a SyncTeX range that prints no word of its own (prints_no_word): here, the answer in SyncTeX's
+    file, as it is or with the split warning, or the answer in one of the files read where that range lies
+    (input_names over input_spans). there holds the text path's answer in each of those files (trace_range without
+    SyncTeX), None for a file the drag's words do not place.
+
+    An answer there counts when it is not weak. The best of them is the pick when its score beats here's and every
+    other file's by SPLIT_MARGIN or more: here is then SyncTeX's line holding none of the words, or a sentence holding
+    fewer of them. Short of that, the words are about as much in two places, and the answer does not move: a text
+    answer here - a sentence that repeats a title its preamble input defines - names its first line and SyncTeX's as
+    split, unless it has a split already or holds SyncTeX's line; SyncTeX's weak answer keeps its warning."""
+    sure = sorted(
+        ((t.score, i, t) for i, t in enumerate(there) if t is not None and t.score is not None and not t.weak),
+        key=lambda s: -s[0],
+    )
+    if not sure:
+        return here
+    best, index, traced = sure[0]
+    mine = here.score or 0.0
+    if best - mine >= SPLIT_MARGIN and all(best - score >= SPLIT_MARGIN for score, _i, _t in sure[1:]):
+        return InOtherFile(index, traced)
+    if (
+        here.via == "text"
+        and not here.weak
+        and here.split is None
+        and best > mine - SPLIT_MARGIN
+        and not here.lo <= synctex[0] <= here.hi
+    ):
+        return replace(here, split=(here.raw_lo, synctex[0]))
+    return here
 
 
 # ---------------------------------------------------------------- Anchors
