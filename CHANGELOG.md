@@ -3,11 +3,13 @@
 ## 0.4.74 — 2026-12-09
 
 The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
-changed. What an agent can notice is in `POST /api/pick`:
+changed. What an agent can notice:
 
-- A drag on a biblatex bibliography entry is pinned to the line of its print command, with a low score and the
-  weak-match warning, instead of a sentence elsewhere that repeats the entry's title.
-- A drag on a run-in heading (`\paragraph`, `\subparagraph`) picks the heading's line.
+- In `POST /api/pick`, a drag on a biblatex bibliography entry answers with the line of its print command, scored on
+  that line's own text, instead of a sentence elsewhere that repeats the entry's title.
+- In `POST /api/pick`, a drag on a run-in heading (`\paragraph`, `\subparagraph`) that tied with the body line below it
+  picks the heading's line.
+- `GET /api/build` answers `built_at: null` instead of failing when the on-disk build time cannot be decoded.
 
 ### Fixed
 
@@ -16,22 +18,27 @@ changed. What an agent can notice is in `POST /api/pick`:
   `\bibbysegment` or `\bibbycategory` line, or at a textless line TeX read after it. When the manuscript's prose
   repeated an entry's title, the text path pinned the entry to that sentence with score 1.0 and no warning: a
   confidently wrong answer.
-  - The pin now goes to the print command line itself, and the text path does not compete. The answer keeps its low
-    score and the weak-match warning. Entries are still not refused.
-  - Once the checkout no longer holds the command the build printed the entry with, the pick answers
-    `no_source_here`. That covers a deleted command, an inserted one, a copy, and an option moved to another command.
-  - Edited comments around the command change nothing.
+  - The pin now goes to the print command line or lines the drag covers, and the text path does not compete. The
+    score is measured on the command line's own text, so it is low and the answer carries the weak-match warning
+    whenever that text holds measurable words.
+  - An entry whose print command still stands is not refused. If a drag covers two commands and one was deleted since
+    the build, the one left answers.
+  - When the checkout no longer holds a command the build printed the entry with, the pick answers `no_source_here`.
+    That covers a deleted command, an inserted one, a copy, and an option moved to another command. Edited comments
+    around the command change nothing.
 - **A run-in heading's pick holds its line (#584).** TeX prints a `\paragraph` or `\subparagraph` heading on the first
   line of its body, so SyncTeX names the body's line. A drag on the heading tied between SyncTeX's body line and the
-  text path's heading line, and the pin defaulted to the body with a split warning. When the two paths tie, the text
-  range sits right above SyncTeX's, and its first line is a run-in heading, the candidate whose own lines hold more of
-  the dragged words now wins.
+  text path's heading line, and the pin defaulted to the body with a split warning. Now, when the two paths tie and the
+  text range ends right above SyncTeX's and starts with a run-in heading, the candidate whose own lines hold more of
+  the dragged words wins.
 - **A published PDF or SyncTeX file that went missing is built again (#586).** The no-change skip only checked the page
   images and the recipe, so after the current page folder lost its PDF or SyncTeX every rebuild answered unchanged, and
-  picks kept failing until a forced rebuild. The skip now also needs both files in place. Otherwise the normal rebuild
-  runs, and latexmk is forced to rerun when the SyncTeX file is missing.
+  picks kept failing until a forced rebuild. The skip now also needs both to be plain files (not missing, not
+  symlinks). Otherwise the normal rebuild runs and republishes them. latexmk is forced to rerun its rules when the
+  build copy's SyncTeX is missing too, since latexmk does not track it.
 - **An undecodable state file no longer stops the server (#586).** `pages.cur`, `built_at.txt`, `head.txt`,
   `pdf_sig.txt` and figure command records that are not UTF-8 raised an error at startup. They now count as missing.
+  A view-only PDF whose signature cannot be decoded is rendered again.
 - **A figure document's failed build output stays off screen when its record is damaged (#586).** When the settled
   record (`pdf_sig.txt`) cannot be decoded, the files on disk are rejected like a failed run's until they change. The
   exception is a record whose first line is an intact signature naming other files: those files are new and are
@@ -40,10 +47,13 @@ changed. What an agent can notice is in `POST /api/pick`:
 ### Tests
 
 - **A real TeX pick corpus runs in CI (#587, ADR-0061).** The existing `tex` job builds 40 small manuscripts through
-  Limn and drags 60 printed phrases through `/api/pick`, without adding to its TeX install. Each answer must name the
-  right file and line, or carry the weak-match warning or a declared refusal, never a confident wrong line. Cases
-  cover engines and latexmk settings, multi-file layouts, document classes, floats and tables, inactive duplicates,
-  encodings and rebuilds. The job takes under a minute longer.
+  Limn and drags 60 printed phrases through `/api/pick`, without adding to its TeX install.
+  - An `exact` pick must name the right file and line without the weak-match warning.
+  - An `honest` pick may instead carry the weak-match warning, answer `no_source_here`, or give a refusal the case
+    allows. It must never give a confident wrong line.
+  - Cases cover engines and latexmk settings, multi-file layouts, document classes, floats and tables, inactive
+    duplicates, encodings and rebuilds.
+  - In the PR's CI runs the job took under a minute longer.
 
 ## 0.4.73 — 2026-12-08
 
