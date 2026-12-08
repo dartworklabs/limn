@@ -173,6 +173,13 @@ def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, 
     return (page_w, page_h) if page_w > 0 and page_h > 0 else None
 
 
+def _drawable(rows: Sequence[Box], sizes: dict[int, tuple[float, float]]) -> list[Box]:
+    """The rows of `rows` a mark draws, in their order: those on a page `sizes` holds a usable (width, height) for
+    (_page_size) that are the size of a line on it (mapping.line_boxes, which weighs each row on its own). Every other
+    row is dropped before a mark is drawn, so it is no evidence of where a range prints either (without_text_above)."""
+    return [row for row in rows if row[0] in sizes and line_boxes([row], sizes[row[0]][1])]
+
+
 def _only_arguments(text: str, start: int) -> bool:
     """True when text[start:] is nothing but whitespace and balanced {...} and [...] groups: the arguments of an
     environment's \\begin, such as {@{}lcc@{}}, {p{3cm}c}, [htbp] or [t]{0.45\\textwidth}.
@@ -297,7 +304,8 @@ def boxes_for_range(
     item answers as well (text_above_item, without_text_above): `synctex view` answers an \\item line with the last
     printed lines of the paragraph or item before it too, and drawn they would stretch an item's mark over the text
     above it. The range's later lines keep all they answer - what they share with the text above is their own printed
-    line - and are the evidence of what is the range's own: a bare \\item line answers only the item above it. The
+    line - and are the evidence of what is the range's own: a bare \\item line answers only the item above it. Only
+    the boxes a mark draws (_drawable) are weighed, so a box of no height in the page's margin is no such evidence. The
     text above is chosen in the lines the build read, as the range's own are, so the answer stays a function of the
     range in those lines - what builds.artifacts.RangeBoxCache keys it by - and it costs one call more.
 
@@ -328,19 +336,15 @@ def boxes_for_range(
     read = synctex_view if view is None else view
     first = read(pdf, tex, asked[0])
     rest = [row for line in asked[1:] for row in read(pdf, tex, line)]
+    # A page the build has no usable size for is left out: its boxes cannot become fractions of anything.
+    sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
+    first, rest = _drawable(first, sizes), _drawable(rest, sizes)
     above = text_above_item(now if built is None else built, asked[0])
     if above is not None:
         first = without_text_above(first, read(pdf, tex, above), rest)
-    rows = [*first, *rest]
-    sizes: dict[int, tuple[float, float]] = {}
-    on_page: dict[int, list[Box]] = {}
-    for row in rows:
-        size = _page_size(pages, row[0])
-        if size is None:  # a page the build has no usable size for: its boxes cannot become fractions of anything
-            continue
-        sizes[row[0]] = size
-        on_page.setdefault(row[0], []).append(row)
-    kept = {page: line_boxes(here, sizes[page][1]) for page, here in on_page.items()}
+    kept: dict[int, list[Box]] = {}
+    for row in [*first, *rest]:
+        kept.setdefault(row[0], []).append(row)
     pad = range_pad([row for page in sorted(kept) for row in kept[page]])
     pieces: list[MarkPiece] = []
     for page in sorted(kept):

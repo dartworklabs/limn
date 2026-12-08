@@ -397,7 +397,9 @@ def text_above_item(lines: Sequence[str], first: int) -> int | None:
 def without_text_above(first: Sequence[Box], above: Sequence[Box], rest: Sequence[Box]) -> list[Box]:
     """first - what the \\item line that starts a range answers - without the boxes that the text above the item
     (text_above_item) answers as well; first as it came when that would not leave the range's own. rest is what the
-    range's later lines answer, all of it the range's own.
+    range's later lines answer, all of it the range's own. first and rest hold only boxes a mark draws (the caller
+    drops the rest first): a box drawn nowhere, such as one of no height in the page's top margin, is no evidence of
+    where the range prints, and as the range's earliest box it would keep the text above in the mark.
 
     An item starts a printed line of its own below the text above it, so none of that text's boxes is the item's. The
     shared boxes go only when every one of them prints before every box that is the range's own - the rest of first,

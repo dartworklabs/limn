@@ -465,3 +465,20 @@ def test_an_item_whose_text_starts_below_its_item_line_leaves_out_the_text_above
     expected = own_mark(monkeypatch, lines, 3, 4, {4: SECOND_ITEM})
     viewing(monkeypatch, rows)
     assert for_range(lines, 3, 4) == expected
+
+
+@pytest.mark.parametrize("line", (2, 3))
+def test_a_sizeless_box_of_the_item_is_no_evidence_for_it(monkeypatch, line):
+    """A line of the item - its \\item line or the line after it - answers a box of no height in the page's top margin
+    as well as its own (SyncTeX answers some lines with such boxes; mapping.line_boxes). The mark never draws it, so it
+    does not count as the range's own: the item above, which the \\item line answers too, still prints before every box
+    the mark draws, and is left out."""
+    lines = ["\\item The item above.", "\\item The item starts on this line", "and goes on to a second printed line."]
+    margin = (1, 56.0, 40.0, 35.4, 0.0)
+    third = (1, 58.51, 374.0, 482.0, 9.87)
+    own = {2: SECOND_ITEM, 3: [third]}
+    own[line] = [margin, *own[line]]
+    expected = own_mark(monkeypatch, lines, 2, 3, own)
+    rows = {**own, 1: FIRST_ITEM, 2: FIRST_ITEM + own[2]}
+    viewing(monkeypatch, rows)
+    assert for_range(lines, 2, 3) == expected
