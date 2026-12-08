@@ -165,6 +165,20 @@ class Signatures(FigureTree):
         self.producer.write(self.map, map_bytes(figure_map(OTHER_PDF)))
         self.assertIsInstance(self.pending(), figure.FigureImport)
 
+    def test_a_new_export_past_an_undecodable_record_is_imported_when_its_first_line_shows_the_change(self):
+        """A pair the producer wrote after the record was damaged is new if the record's intact first line names other
+        files; with that line damaged too, nothing shows the change and the files are rejected until the next one."""
+        self.producer.render()
+        old = figure.watch_signature(self.doc, self.looks)
+        record = self.doc.dir / figure.SIG_FILE
+        self.producer.write(self.pdf, OTHER_PDF)
+        self.producer.write(self.map, map_bytes(figure_map(OTHER_PDF)))
+        record.write_bytes(old.encode() + b"\nrejected\xff")
+        self.assertIsInstance(self.pending(), figure.FigureImport)
+        record.write_bytes(b"\xff" + old.encode() + b"\nrejected")
+        self.assertIsNone(self.pending())
+        self.assertTrue(figure.settled_rejected(self.doc))
+
     def test_no_signature_without_a_map(self):
         """A figure document whose map is missing has nothing to look at."""
         self.producer.write(self.pdf, MINI_PDF)

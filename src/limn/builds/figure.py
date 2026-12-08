@@ -312,16 +312,20 @@ def settled_record(D: BuildDoc) -> str | None:
         return None
 
 
-def settled_record_unreadable(D: BuildDoc) -> bool:
-    """Whether D's settled record (SIG_FILE) is there but cannot be decoded: what it settled, and whether that was a
-    rejection, is lost (pending_import)."""
+def unreadable_record_signature(D: BuildDoc) -> str | None:
+    """For a settled record (SIG_FILE) that is there but cannot be decoded, the signature on its first line when that
+    line is intact, else ""; None when the record is absent, unreadable as a file, or decodes. Whether the record was a
+    rejection is lost either way (pending_import)."""
     try:
-        (D.dir / SIG_FILE).read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        return True
+        raw = (D.dir / SIG_FILE).read_bytes()
     except OSError:
-        return False
-    return False
+        return None
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        first = raw.partition(b"\n")[0].decode("utf-8", errors="replace").strip()
+        return "" if "\ufffd" in first else first
+    return None
 
 
 def settled_signature(D: BuildDoc) -> str | None:
@@ -458,8 +462,9 @@ def pending_import(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> Fi
     its files did not change but it has no page images at dpi. None when the map is missing, when nothing changed since
     the settled signature, or when the files do not agree - then the deferral's signature is settled and one line
     naming the reason goes to stderr, so no build and no failure is recorded and the next change is looked at. None
-    also when the settled record cannot be decoded: whether the files are a failed run's is then unknown, so they are
-    rejected like one (reject_pair_on_disk) until a file changes. The read refreshes looks with the name the parse it checked gives, and the deferral's signature follows watch_signature's rule
+    also when the settled record cannot be decoded and its first line does not show that the files changed since:
+    whether they are a failed run's is then unknown, so they are rejected like one (reject_pair_on_disk) until a file
+    changes. The read refreshes looks with the name the parse it checked gives, and the deferral's signature follows watch_signature's rule
     (read_figure_import), so right after a deferral watch_signature(D, looks) is the settled signature: the next tick
     reads the map to sign it, but parses nothing, opens no PDF and logs nothing until one of the two files changes.
 
@@ -470,9 +475,11 @@ def pending_import(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> Fi
     (FigureImport.settled_at_read)."""
     if not files_changed(D, looks, dpi, first=first):
         return None
-    if settled_record_unreadable(D):
-        # The record that said whether these files are a failed run's is lost. Importing them could publish that run's
-        # output; reject them instead, as a failed run's (reject_pair_on_disk), until a file changes or a build settles.
+    lost = unreadable_record_signature(D)
+    if lost is not None and lost in ("", watch_signature(D, looks)):
+        # The record that said whether these files are a failed run's is lost, and nothing shows they changed since it
+        # was written. Importing them could publish that run's output; reject them instead, as a failed run's
+        # (reject_pair_on_disk), until a file changes. Files whose signature moved past an intact first line are new.
         reject_pair_on_disk(D, looks)
         print(
             "figure %s: not imported (settled record unreadable) - waiting for the next change" % D.main,
