@@ -246,10 +246,11 @@ def test_a_line_of_math_stays():
 def test_a_line_of_math_commands_at_the_ranges_last_line_stays():
     """A line in displayed math whose commands print symbols and no word (\\alpha) stays as the range's last line, the
     drag having gone on into the equation: math opened in the range by an environment, \\[ or $$, or above the range,
-    a comment line between, or by a $ after an \\href whose URL holds a % that starts no comment; an \\end{equation}
-    line below it, and a \\medskip below an equation or \\[ \\] math closed, still go (review round 19: a drag on a
-    sentence and the equation below a blank line lost the equation, and the blank line kept the paragraph rung from
-    reaching it)."""
+    a comment line between, or by a $ after an \\href whose URL holds a % that starts no comment or in an argument left
+    open on its line (\\myref{$x, which a macro named like a reference may print); an \\end{equation} line below it,
+    and a \\medskip below an equation or \\[ \\] math closed, still go (review round 19: a drag on a sentence and the
+    equation below a blank line lost the equation, and the blank line kept the paragraph rung from reaching it; a
+    stop-time review: reading such an argument as a key to the line's end lost the \\alpha below it)."""
     eq = ("Rareword before the equation.", "", "\\begin{equation}", "% a note", "\\alpha", "\\end{equation}")
     printed = {"Rareword": 1, "before": 1, "equation": 1}
     assert trace(eq, (1, 5), [("Rareword", 0.5)], printed) == (1, 5, "para", 1, 6)
@@ -265,6 +266,8 @@ def test_a_line_of_math_commands_at_the_ranges_last_line_stays():
     for link in ("\\href[pdfnewwindow]{https://a.org/%20}", "\\href[page=\\%]{https://a.org/%20}"):
         linked = [f"Rareword at {link}{{site}} where $x =", "  \\alpha", "+ y$ holds."]
         assert mapping.drop_closing_lines([], {"Rareword": 1}, linked, 1, 2) == (1, 2), link
+    printing = ["\\def\\myref#1{#1}", "Rareword before \\myref{$x", "  \\alpha", "+ y$} here."]
+    assert mapping.drop_closing_lines([], {"Rareword": 1}, printing, 2, 3) == (2, 3)
 
 
 def test_a_line_of_math_commands_at_the_ranges_first_line_goes():
@@ -286,8 +289,8 @@ def test_what_prints_nothing_in_math_or_only_looks_like_math_keeps_no_line():
     break's \\\\, the \\(y\\) or math environment of an \\mbox inside $...$, the $y$ of a \\text inside $$...$$, a
     reference or citation key, the $ \\string prints - or below a blank line under a stray $, goes as it did before math
     was read, and so does one below a line whose $ a comment holds (after \\string%, in a citation's or an \\href's
-    option broken over two lines) or a \\url delimited with *, an \\href's URL after its options, a key or option with an
-    escaped character (\\%, \\}) or a key running on to the next line holds; so does a row break with its spacing
+    option broken over two lines) or a \\url delimited with *, an \\href's URL after its options or a key or option with
+    an escaped character (\\%, \\}, \\}% before a key going on below) holds; so does a row break with its spacing
     (\\\\[2pt]) or a \\displaybreak below a line of math commands, which stays (review rounds 19 to 24: a row break's [2pt]
     read as printing kept its line and lost the \\alpha above it)."""
     styled = ("Rareword ends here.", "", "\\begin{equation}", "\\displaystyle", "x+y", "\\end{equation}", "")
@@ -327,8 +330,6 @@ def test_what_prints_nothing_in_math_or_only_looks_like_math_keeps_no_line():
         ("See \\cite[50\\%]{energy$}.", "The result holds."),
         ("See \\eqref{eq\\}$x}.", "The result holds."),
         ("See \\label{eq:$x\\}%", "}, the result holds."),
-        ("See \\label{eq:$x", "y}, the result holds."),
-        ("See \\href{https://a.org/$x", "y}{site}, the result holds."),
     ):
         assert mapping.drop_closing_lines([], {"result": 1}, [first, second, "\\medskip"], 2, 3) == (2, 2), first
     for brk in ("\\\\[2pt]", "\\\\*[3pt]", "\\\\ [2pt]", "\\displaybreak[1]"):
