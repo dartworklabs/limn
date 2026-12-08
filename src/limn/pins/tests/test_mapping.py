@@ -147,6 +147,38 @@ class TraceRange(unittest.TestCase):
         self.assertEqual((t.via, t.raw_lo, t.raw_hi, t.score, t.weak, t.split), ("synctex", 14, 14, None, False, None))
         self.assertEqual((t.lo, t.hi, t.kind, t.default_level), (12, 16, "float", "env"))
 
+    def test_unprinted_words_cannot_take_a_pick_from_a_macro(self):
+        """A macro prints the selected words. A literal copy in skipped source cannot place the drag or score a rung."""
+        for hidden in (
+            (r"  \iffalse % \fi", r"\ifnum 1=2 \fi", "Saffron koala", r"\fi"),
+            (r"\begin{comment}", r"\endinput", "Saffron koala", r"\end{comment}"),
+            (r"\endinput % local to this file", "Saffron koala"),
+            ("% Saffron koala",),
+        ):
+            with self.subTest(hidden=hidden):
+                lines = (r"\species \genus", "", "Further observations.", "", *hidden)
+                picked = mapping.trace_range(self.weights("Saffron", "koala"), lines, (1, 1), self.envs)
+                self.assertEqual((picked.via, picked.raw_lo, picked.score), ("synctex", 1, 0.0))
+                self.assertIsNone(mapping.trace_range(self.weights("Saffron", "koala"), lines, None, self.envs))
+
+    def test_skipped_duplicates_leave_one_visible_line_for_a_word(self):
+        """The outer else branch prints, including the text on its opening line."""
+        lines = (r"\iffalse", r"\iftrue \else Beyond \fi", r"\else Beyond", r"\fi", "", r"\end{frontmatter}")
+        picked = mapping.trace_range(self.weights("Beyond"), lines, (6, 6), self.envs)
+        self.assertEqual((picked.via, picked.raw_lo, picked.raw_hi), ("text", 3, 3))
+
+    def test_a_skipped_neighbour_cannot_give_synctex_a_tie(self):
+        """Only the visible occurrence can place the drag, even when the hidden occurrence adjoins the SyncTeX hit."""
+        lines = ("Saffron koala", "", "Unrelated.", r"\iffalse Saffron koala \fi")
+        picked = mapping.trace_range(self.weights("Saffron", "koala"), lines, (3, 3), self.envs)
+        self.assertEqual((picked.via, picked.raw_lo, picked.score), ("text", 1, 1.0))
+
+    def test_literal_text_and_escaped_percent_stay_visible(self):
+        """Directives inside verbatim and printed percent signs cannot hide the rest of the source."""
+        lines = (r"\begin{verbatim}", r"\endinput", r"\end{verbatim}", r"\verb|%| at 50\% Saffron koala")
+        picked = mapping.trace_range(self.weights("Saffron", "koala"), lines, None, self.envs)
+        self.assertEqual((picked.via, picked.raw_lo, picked.score), ("text", 4, 1.0))
+
     def test_one_word_on_one_line_corrects_a_line_without_text(self):
         """A word of the title, which SyncTeX names by \\end{frontmatter}: on one line of the file it is enough there."""
         lines = ("\\title{Beyond the start}", "body", "\\end{frontmatter}") + ("filler",) * 40

@@ -9,7 +9,7 @@ themselves are described in docs/handbook/domain.md.
 """
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Literal, TypeAlias, get_args
@@ -172,11 +172,84 @@ def paired_lines(built: Sequence[str], now: Sequence[str]) -> list[int | None]:
     return [i if i < head else i + shift if i >= mid_end else between.get(i) for i in range(len(built))]
 
 
+FALSE_START_RE = re.compile(r"\s*\\iffalse(?![A-Za-z@])")
+CONTROL_TOKEN_RE = re.compile(r"\\(?:[A-Za-z@]+|.)|%")
+
+
+def _candidate_code(line: str) -> str:
+    """Skip a percent escaped by a control symbol or printed inside inline verbatim text or a URL."""
+    if "%" not in line:
+        return line
+    pos = 0
+    while match := CONTROL_TOKEN_RE.search(line, pos):
+        name = match[0]
+        if name == "%":
+            return line[: match.start()]
+        pos = match.end()
+        if name == r"\verb":
+            pos += line.startswith("*", pos)
+            close = line.find(line[pos : pos + 1], pos + 1)
+            pos = len(line) if close < 0 else close + 1
+        elif name in (r"\url", r"\nolinkurl", r"\path", r"\href"):
+            literal = LITERAL_ARG_RE.match(line, match.start())
+            if literal:
+                pos = literal.end()
+    return line
+
+
+def text_candidate_lines(lines: Sequence[str]) -> Iterator[tuple[int, str, str]]:
+    """Yield (zero-based index, candidate text, original text including its comment) for eligible lines.
+
+    Only a leading literal \\iffalse opens a skipped branch. Within it TeX-like control words starting with
+    'if' nest; the outer \\else or \\fi resumes matching, including the rest of that line. Literal environments
+    print their body as written; the comment environment discards its body instead."""
+    depth = 0
+    literal_env = ""
+    for index, line in enumerate(lines):
+        if literal_env == "comment":
+            if line.strip() == r"\end{comment}":
+                literal_env = ""
+            continue
+        if literal_env:
+            if line.lstrip().startswith(rf"\end{{{literal_env}}}"):
+                literal_env = ""
+            yield index, line, line
+            continue
+        if depth or FALSE_START_RE.match(line):
+            for command in CONTROL_TOKEN_RE.finditer(line):
+                name = command[0]
+                if name == "%":
+                    break
+                if name.startswith(r"\if"):
+                    depth += 1
+                elif name == r"\fi" or (depth == 1 and name == r"\else"):
+                    depth -= 1
+                    if not depth:
+                        line = line[command.end() :]
+                        break
+            if depth or not line.strip():
+                continue
+        code = _candidate_code(line)
+        directive = code.strip()
+        if directive == r"\endinput":
+            break
+        opening = ENV_TOK_RE.match(directive)
+        if opening and opening[1] == "begin" and opening[2] in VERBATIM_ENVS:
+            if opening[2] == "comment":
+                literal_env = "comment"
+                continue
+            if rf"\end{{{opening[2]}}}" not in directive[opening.end() :]:
+                literal_env = opening[2]
+        yield index, code, line
+
+
 def score_range(tw: TokenWeights, lines: Sequence[str], lo: int, hi: int) -> float:
     """Scores 0-1 how much of the region's characters a candidate line range contains."""
-    if not tw:
-        return 0.0
-    blob = " ".join(lines[max(0, lo - 2) : hi + 1])
+    return _word_overlap(tw, lines[max(0, lo - 2) : hi + 1]) if tw else 0.0
+
+
+def _word_overlap(tw: TokenWeights, excerpt: Sequence[str]) -> float:
+    blob = " ".join(excerpt)
     return sum(w for t, w in tw if t in blob) / sum(w for _, w in tw)
 
 
@@ -1513,10 +1586,20 @@ def trace_range(
         # SyncTeX's ends that the drag is not on (the line that closed its paragraph) would widen the ladder past it.
         words = printed if printed is not None else {t: 1 for t, _ in tw}
         trimmed = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
-        cands.append(("synctex", trimmed[0], trimmed[1], score_range(tw, lines, synctex[0], synctex[1])))
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
     picture = trimmed is not None and draws_picture(lines, trimmed)
-    alt = None if picture else by_text(tw, lines, synctex[0] if synctex else None)
+    codes: list[str] = []
+    sync_excerpt: list[str] = []
+    if tw and not picture:
+        codes = [""] * len(lines)
+        for index, code, original in text_candidate_lines(lines):
+            codes[index] = code
+            if synctex and synctex[0] - 2 <= index <= synctex[1]:
+                sync_excerpt.append(original)
+    if trimmed:
+        sync_score = _word_overlap(tw, sync_excerpt) if sync_excerpt else 0.0
+        cands.append(("synctex", trimmed[0], trimmed[1], sync_score))
+    alt = None if picture else by_text(tw, codes, synctex[0] if synctex else None)
     if alt:
         cands.append(("text", alt[0], alt[1], alt[2]))
     if not cands:
@@ -1537,8 +1620,8 @@ def trace_range(
     # above it, so the raw line alone would say 0% of a table holding every word.
     measured = bool(tw) and not picture
     for level in lad["levels"]:
-        level["score"] = round(score_range(tw, lines, level["lo"], level["hi"]), 2) if measured else None
-    score = score_range(tw, lines, lo, hi) if measured else None
+        level["score"] = round(score_range(tw, codes, level["lo"], level["hi"]), 2) if measured else None
+    score = score_range(tw, codes, lo, hi) if measured else None
     weak = score is not None and score < WEAK_SCORE
     # If both expand into the same block, the two paths haven't actually diverged - no disagreement.
     split = (
