@@ -396,10 +396,13 @@ jobs:
         # depends on - apt only recommends it, and this install takes no recommendations. texlive-latex-recommended
         # is not named because texlive-publishers depends on it. A corpus case names the class file it needs and
         # needs_tex_files fails the job if the file is not here, so this list and the corpus cannot drift apart.
+        # texlive-luatex holds luaotfload, which the lualatex format loads: the pick tests build with LuaLaTeX
+        # because its SyncTeX names a paragraph's closing line where pdflatex's does not
+        # (src/limn/pins/location/tests/test_paragraph_ends.py).
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            latexmk texlive-latex-base texlive-plain-generic texlive-xetex texlive-publishers \
+            latexmk texlive-latex-base texlive-plain-generic texlive-xetex texlive-luatex texlive-publishers \
             texlive-fonts-recommended latexdiff poppler-utils bubblewrap
       - name: Let bwrap create user namespaces
         # Ubuntu 24.04 (kernel.apparmor_restrict_unprivileged_userns=1) denies unprivileged user namespaces to any

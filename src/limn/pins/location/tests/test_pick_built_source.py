@@ -134,11 +134,12 @@ class PickAfterAnEdit(Base):
 
     def test_a_build_without_the_record_is_answered_with_synctex_s_numbers_and_the_stale_sentence(self):
         """A build made before builds kept their source: the answer is SyncTeX's lines as they are, and the stale
-        sentence says they may be off."""
+        sentence says they may be off. Lines 9-10 are both text in today's file, so no end of the range is a line that
+        closed a paragraph (mapping.drop_closing_lines) and the numbers come back untouched."""
         self.edit("\\section{Intro}\n", ADDED)
-        got = self.pick(8, 9)
+        got = self.pick(9, 10)
         self.assertIsInstance(got, pick_resolve.Picked)
-        self.assertEqual((got.traced.via, got.traced.raw_lo, got.traced.raw_hi), ("synctex", 8, 9))
+        self.assertEqual((got.traced.via, got.traced.raw_lo, got.traced.raw_hi), ("synctex", 9, 10))
         self.assertEqual(location_http.pick_answer(got)["warn"], STALE)
 
     def test_a_record_that_does_not_hold_the_file_or_cannot_be_read_counts_as_none(self):
@@ -156,8 +157,8 @@ class PickAfterAnEdit(Base):
         ):
             record.unlink(missing_ok=True)
             make()
-            got = self.pick(8, 9)
-            self.assertEqual((got.traced.raw_lo, got.traced.raw_hi), (8, 9))
+            got = self.pick(9, 10)  # both lines text in today's file, as in the test above
+            self.assertEqual((got.traced.raw_lo, got.traced.raw_hi), (9, 10))
 
 
 class RealBuild(Base):
@@ -193,7 +194,8 @@ class RealBuild(Base):
         holds.set_hold(self.D, first, 1.0, "agent")  # keeps the first build's folder through the two rebuilds
         before = pick(self.drag(first))
         dragged = self.raw_lines(before)
-        self.assertTrue(any("unique" in line for line in dragged), before)
+        # the drag is over the first paragraph's printed line
+        self.assertTrue(any("rarewordalpha" in line for line in dragged), before)
         text = self.main.read_text(encoding="utf-8")
         self.main.write_text(text.replace("\\section{Intro}\n", ADDED, 1), encoding="utf-8")
         unbuilt = pick(self.drag(first))
@@ -246,7 +248,8 @@ class RealBuild(Base):
         before = pick(self.drag(first))
         self.assertEqual((before["file"], before["via"]), (str(parts / "body.txt"), "synctex"), before)
         text = dragged(before)
-        self.assertTrue(any("unique" in line for line in text), before)
+        # the drag is over the first paragraph's printed line
+        self.assertTrue(any("rarewordalpha" in line for line in text), before)
         (parts / "body.txt").write_text("".join("%% added %d\n" % i for i in range(5)) + body, encoding="utf-8")
         after = pick(self.drag(first))
         self.assertEqual((after["file"], after["via"]), (str(parts / "body.txt"), "synctex"), after)

@@ -21,6 +21,10 @@ FLOAT_KINDS = ("figure", "table", "algorithm")
 
 
 ENV_TOK_RE = re.compile(r"\\(begin|end)\{([^{}]+)\}")
+# A word token worth weighting: a Hangul word of 2+ syllables, a Latin word of 4+ letters, or a decimal number.
+TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{4,}|\d+\.\d+")
+# A LaTeX command's name (\item, \textbf, \nrfbox): it prints no word, so a line's words are read without it.
+COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 
 # A word token of the selected text and its rarity weight (features.pins.location.source.TokenCache.weights()).
 TokenWeights: TypeAlias = Sequence[tuple[str, float]]
@@ -429,8 +433,717 @@ def _in_built(at: Mapping[int, int], now: Sequence[str], lo: int, hi: int) -> tu
 # ---------------------------------------------------------------- Block expansion and the range ladder
 
 WITHOUT_TEXT_RE = re.compile(r"\s*(\\end\{[^{}]*\}\W*)?")  # blank, or the end of an environment
+# What prints no word of its own on a source line: an environment's \begin{name} or \end{name} (ENV_TOK_RE), the keys
+# a reference, citation or bibliography command names and the file a command reads, however they are spelled
+# (KEY_COMMAND_RE: \label{pipeline}, \cite{doe}, \includegraphics{response}), any other key or path argument - a
+# colon, a slash or a file extension in one unspaced word ({fig:concept}, {figures/a}, {a.pdf}, {.4\linewidth}; not
+# {Overview.}) - and a command's name (COMMAND_RE). drop_closing_lines reads a line without them.
+KEY_ARG_RE = re.compile(r"\{[^{}\s]*(?::|/|\.[A-Za-z0-9])[^{}\s]*\}")
+# An escaped character (\{, \%, \\), which opens and closes no group.
+ESCAPE = r"\\[\s\S]"
+
+
+def nested_braces(depth: int) -> str:
+    """A pattern for a group in braces with groups nested in it up to depth levels deep, escaped braces (ESCAPE) opening
+    and closing none. depth is at least 1."""
+    group = r"\{(?:[^{}\\]|" + ESCAPE + r")*\}"
+    for _ in range(depth - 1):
+        group = r"\{(?:[^{}\\]|" + ESCAPE + "|" + group + r")*\}"
+    return group
+
+
+# An argument's contents in braces and an option's in brackets, with groups nested in them up to six levels deep
+# ({Calibration with \mbox{\texttt{config.yaml}}}, [{\emph{Logarithmic scale}}], [title={A [b] c}], [{using \{}],
+# [see {\emph{\textbf{\textit{note}}}}]).
+BRACES = nested_braces(6)
+BRACKETS = r"\[(?:[^\[\]{}\\]|" + ESCAPE + "|" + BRACES + r")*\]"
+# A multiple citation's note in parentheses, with groups in it that may hold parentheses (\parencites(see {(online)})()).
+PARENS = r"\((?:[^(){}\\]|" + ESCAPE + "|" + BRACES + r")*\)"
+# The space TeX skips before a command's option: spaces and one line end (\includegraphics [scale=.7]); a blank line
+# ends the paragraph instead. An option on the next line is read with UNSURE_RE.
+GAP = r"[ \t]*(?:\n[ \t]*)?"
+# A reference, citation, bibliography or file command with its options and the keys or file it names
+# (unkeyed): \label{pipeline}, \subref{a}, \cite[p.~3]{doe}, \parencites(see)(){smith}{jones}, \bibitem{doe},
+# \includegraphics{\detokenize{a b.pdf}}. \citetext prints its argument, so it is text.
+KEYED = (
+    r"label|ref|eqref|pageref|autoref|cref|Cref|nameref|vref|subref|labelcref|cpageref|bibitem"
+    r"|(?!citetext(?![A-Za-z@]))[A-Za-z]*cite[A-Za-z]*|includegraphics|input|include|bibliography"
+)
+KEY_COMMAND_RE = re.compile(
+    r"\\(?:[A-Za-z]*cites\*?(?:" + GAP + PARENS + r")*(?:(?:" + GAP + BRACKETS + r")*" + GAP + BRACES + r")+"
+    r"|(?:" + KEYED + r")\*?(?:" + GAP + BRACKETS + r")*\s*" + BRACES + r")"
+)
+# A note in parentheses, an option or a braced argument, read in turn along a command (unkeyed).
+ARGUMENT_RE = re.compile(PARENS + "|" + BRACKETS + "|" + BRACES)
+# Commands after which a bracket prints ({\small [scale]}, \ldots [n], \left[a, b\right], A\xrightarrow[\text{heat}]{k}
+# B): size, shape and family declarations, alignment, spacing, math delimiters, a few symbols, which take no option,
+# and the extensible arrows, which print theirs under the arrow.
+NO_OPTION = (
+    r"tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|mdseries|itshape|slshape"
+    r"|scshape|upshape|rmfamily|sffamily|ttfamily|normalfont|selectfont|em|bf|it|tt|rm|sf|sc|sl|centering|raggedright"
+    r"|raggedleft|noindent|indent|par|newline|quad|qquad|enspace|enskip|thinspace|negthinspace|hfill|vfill|smallskip"
+    r"|medskip|bigskip|ldots|dots|LaTeX|TeX|today|relax|left|right|middle|big|Big|bigg|Bigg|bigl|bigr|Bigl|Bigr|biggl"
+    r"|biggr|Biggl|Biggr"
+    r"|x[A-Za-z]*(?:arrow|harpoon[a-z]*|mapsto|equal)"
+)
+# The options in brackets after an environment's \begin{name} or a command's name, and the one after a line break,
+# across the space TeX skips (GAP): \begin{figure}[h!], \includegraphics [scale=.7], \\[2pt]. They set how it typesets
+# and print nothing of their own (strip_options). A bracket elsewhere is printed text: in prose ("errors [interquartile
+# range]", \\[1ex] [a]), after a command that takes no option (NO_OPTION: {\small [scale]}), an item's label
+# (\item[white]) and a citation's note (\cite[p.~3], \parencite[see][]). A bibliography label (\bibitem[Doe]) may print
+# (UNSURE_RE). An escaped \[ opens displayed math.
+OPTION_RE = re.compile(
+    r"(\\begin\{[^{}]*\}|\\(?!(?:item|bibitem|[A-Za-z]*cite[A-Za-z]*|" + NO_OPTION + r")(?![A-Za-z@]))[A-Za-z@]+\*?)"
+    r"(?:" + GAP + BRACKETS + r")+|(\\\\\*?)" + GAP + BRACKETS
+)
+# What may print nothing, so it accounts for no word of another line, though the line holding it may print it
+# (sure_words): a bibliography label, which LaTeX's standard style prints and natbib's author-year style does not
+# (\bibitem[IPCC(2021)]), and a bracket starting a line, which may be the option of a command on the line above
+# (\includegraphics / [scale=.7]{a.pdf}, \caption% / [Short]{Long}). Either half of a label or option broken over two
+# lines may print nothing as well (broken_halves).
+UNSURE_RE = re.compile(r"(\\bibitem\*?)" + GAP + BRACKETS + r"|^[ \t]*" + BRACKETS, re.MULTILINE)
+# A bracket that may open a label or option, with what opens it: an environment's \begin{name}, a command's name or a
+# line break before it, across spaces and tabs, or the line's start. After a command that takes no option (NO_OPTION:
+# \noindent [Earlier) a bracket is printed text.
+OPENER_RE = re.compile(
+    r"(?:\\(?:begin\{[^{}]*\}|(?!(?:" + NO_OPTION + r")(?![A-Za-z@]))[A-Za-z@]+\*?|\\\*?)[ \t]*|^[ \t]*)\["
+)
+# Math closed on the line it opens on ($x$, \(x\in(0,1]\)), whose brackets close nothing; an escaped \$ in it closes none.
+MATH_RE = re.compile(r"\$(?:[^$\\\n]|\\[^\n])*\$|\\\((?:[^\\\n]|\\[^)\n])*\\\)")
+# What is left of a line with nothing printable: space, braces, backslashes, stars, tildes and column marks.
+BARE_RE = re.compile(r"[\s{}\\*~&]*")
+# A displayed or inline math environment's \begin or \end (math_spans): what stands between them sits in math.
+MATH_ENV_RE = re.compile(
+    r"\\(begin|end)\s*\{\s*(?:equation|align|alignat|flalign|gather|multline|eqnarray|math|displaymath|dmath|dgroup"
+    r"|darray)\*?\s*\}"
+)
+# What may hold a $ and opens no math, as TeX reads it (math_spans): a URL or path argument, \url{https://a.org/$x},
+# \href[pdfnewwindow]{https://a.org/$x%20y} after its options, or \url|https://a.org/$x| with any other delimiter (a *
+# too), which runs to the delimiter's next use or the line's end; a reference or citation key after any options, read
+# with an escaped character in it as it is (\label{eq:$x}, \eqref{eq\}$x}, \citep[p.~3]{..}, \cite[50\%]{..}): that of
+# \label or a standard reference or citation command (KEY_COMMAND) up to its closing brace, the line's comment or the
+# line's end, where it runs on below (\label{eq:$x% going on below: the match's open group, KEY_OPEN), and that of
+# another command named like one only where it closes on its line, if need be by its first } even after a \, since a
+# macro of the author's named so may print its argument (\myref{$x); and the token \string prints as it is (\string$,
+# \string\(), though not a %, which starts a comment.
+KEY_COMMAND = r"\\(?:label|(?:eq|page|auto|name|v|c|C)?ref|(?:no)?cite[pt]?)"
+LITERAL_ARG_RE = re.compile(
+    r"\\(?:url|nolinkurl|path|href(?:\s*\[(?:[^][%\\]|\\.)*\])?)\s*\{[^{}]*\}"
+    r"|" + KEY_COMMAND + r"\*?(?:\s*\[(?:[^][%\\]|\\.)*\])*\s*\{(?:[^{}%\\]|\\.)*(?:\}|(?P<open>(?=%)|$))"
+    r"|\\(?:[A-Za-z]*ref|cite[A-Za-z]*)\*?(?:\s*\[(?:[^][%\\]|\\.)*\])*\s*\{(?:(?:[^{}%\\]|\\.)*|[^{}%]*)\}"
+    r"|\\(?:url|nolinkurl|path)\s*(?P<mark>[^\sA-Za-z{]).*?(?:(?P=mark)|$)|\\string\s*(?:\\(?:[A-Za-z@]+|.)|[^%])"
+)
+# Put before a closer (math_spans): the line above ends in a reference or citation key left open (LITERAL_ARG_RE), and
+# the closer names the math open around the key.
+KEY_OPEN = "{"
+# What of a line the key left open above holds (math_spans): up to its } (the shut group), or all of the line to its
+# comment or end, the key running on; no match where a { or a \ at the line's end comes first.
+KEY_REST_RE = re.compile(r"(?:[^{}%\\]|\\.)*(?:(?P<shut>\})|(?=%)|$)")
+# Where math may open or close on a line (math_spans): a $, a \[, \], \( or \), a math environment's \begin or
+# \end, a \verb, whose text may hold a $, or a reference or citation command, whose key may run on below holding one.
+# A line without one leaves math as it is.
+MATH_MARK_RE = re.compile(r"\$|\\[][()]|\\verb|" + KEY_COMMAND + "|" + MATH_ENV_RE.pattern)
+# What a line in math may hold and print nothing visible (math_spans): an equation's \label{eq:energy}, \nonumber and
+# \notag, which only drop its number, style, limit and spacing commands, a line break with its spacing (\\[2pt]),
+# \displaybreak and column marks; and an environment's \begin or \end and an \item, which the text's lists and floats
+# hold (a matrix's \begin{pmatrix} line prints its parenthesis and is read so too).
+SILENT_IN_MATH_RE = re.compile(
+    r"\\label\s*\{[^{}]*\}|\\(?:begin|end)\s*\{[^{}]*\}|\\(?:nonumber|notag|displaystyle|textstyle|scriptstyle"
+    r"|scriptscriptstyle|limits|nolimits|allowdisplaybreaks|quad|qquad|item)(?![A-Za-z@])\*?|\\[,;:! ]"
+    r"|\\\\\*?(?:\s*\[[^][]*\])?|\\displaybreak(?![A-Za-z@])(?:\s*\[[^][]*\])?|&"
+)
+# How many lines above a range drop_closing_lines reads for math left open at its first line (math_spans): where the
+# range's paragraph runs on further, no math is read, so the read stays short on any file.
+MATH_REACH = 200
+# A closer no delimiter matches: math_spans reads all of a line under it as in math, so a line it finds nothing
+# printing on holds nothing in math under any closer.
+UNCLOSED = "unclosed"
+# A line drawing a picture, in any of \includegraphics's forms (starred, a space before its argument).
+PICTURE_RE = re.compile(r"\\includegraphics(?![A-Za-z@])")
+# A command that prints its argument as text, so what looks like a key or path in it is printed: \url{https://...},
+# \path{results/a.csv}, \texttt{src/main.py}, a run-in label \textbf{Baseline:}, \citetext{arXiv:2401.12345}. Other keys
+# (\label{fig:pipeline}, \ref, \cite) print nothing.
+PRINTED_ARG_RE = re.compile(
+    r"\\(url|nolinkurl|path|text|textbf|textit|textsl|textsc|textrm|textsf|texttt|textmd|textup|textnormal|emph"
+    r"|underline|mbox|fbox|citetext)\*?\s*\{([^{}]*)\}"
+)
+# Where a text command stood on either side of its argument (own_words), until what meets there is known (joined).
+JOIN = "\0"
+JOINS_RE = re.compile(JOIN + "+")
 PICTURE_LINE_RE = re.compile(r"\\includegraphics(\[[^\]]*\])?\{[^{}]*\}")
 SECTION_RE = re.compile(r"\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?[\[{]")
+# A heading command with its title, which is no paragraph: a run-in \paragraph{...}'s body after it on the line is one.
+HEADING_RE = re.compile(
+    r"\\(?:part|chapter|section|subsection|subsubsection|paragraph)\*?(?:" + GAP + BRACKETS + r")?" + GAP + BRACES
+)
+
+
+def word_counts(text: str) -> dict[str, int]:
+    """Every word token (TOKEN_RE) of text with how often it occurs."""
+    counts: dict[str, int] = {}
+    for m in TOKEN_RE.finditer(text):
+        w = m.group(0)
+        counts[w] = counts.get(w, 0) + 1
+    return counts
+
+
+def printed_words(text: str) -> dict[str, int]:
+    """Every word token of a drag's printed text with how often it was printed (word_counts), the common ones its
+    weights leave out included."""
+    return word_counts(text)
+
+
+def printable(line: str) -> str:
+    """What of a source line may print words: the line without its comment, environment names, the keys and files of
+    reference and file commands (keyless), other key or path arguments and command names (unnamed)."""
+    return unnamed(keyless(line))
+
+
+def keyless(text: str) -> str:
+    """A source text without its comments, environment names, and the keys and files of reference and file commands
+    (KEY_COMMAND_RE, unkeyed)."""
+    return KEY_COMMAND_RE.sub(unkeyed, ENV_TOK_RE.sub(" ", strip_comment(text)))
+
+
+def unnamed(text: str) -> str:
+    """A source text without its key or path arguments (KEY_ARG_RE) and command names, each replaced by a space."""
+    return COMMAND_RE.sub(" ", KEY_ARG_RE.sub(" ", text))
+
+
+def unkeyed(m: re.Match[str]) -> str:
+    """A key command (KEY_COMMAND_RE) with each key or file it names replaced by a space; its name, options and notes in
+    parentheses stay, as a citation's note prints, groups in it included, but for the keys a reference in them names
+    (Section~\\ref{a})."""
+    return ARGUMENT_RE.sub(
+        lambda a: KEY_COMMAND_RE.sub(unkeyed, a.group(0)) if a.group(0)[0] in "[(" else " ", m.group(0)
+    )
+
+
+def brace_depth(line: str) -> tuple[int, int]:
+    """How a source line moves the brace depth, its comment, escaped braces (\\{) and line breaks (\\\\) aside: the
+    groups it opens minus those it closes, and how many groups opened on lines above it it closes - the depth's lowest
+    point, so a caption closed where a note opens (runs.}\\parbox{4cm}{) closes one though it opens as many."""
+    depth = low = 0
+    for char in re.sub(r"\\[{}]", "", re.sub(r"\\\\", "", strip_comment(line))):
+        if char in "{}":
+            depth += 1 if char == "{" else -1
+            low = min(low, depth)
+    return depth, -low
+
+
+def source_start(lines: Sequence[str], i: int) -> int:
+    """The first line (1-based) of what SyncTeX names line i for: the line where the groups line i closes opened.
+
+    TeX reads a command's argument whole before printing it, so SyncTeX names the line closing the argument for words
+    printed from any of its lines: a drag on a two-line caption's first line came back as its second (observed with
+    LuaLaTeX). A line closing no group opened above it starts there itself; one closing more than the file opened
+    starts at the first line."""
+    need = brace_depth(lines[i - 1])[1]
+    first, opened = i, 0
+    while opened < need and first > 1:
+        first -= 1
+        opened += brace_depth(lines[first - 1])[0]
+    return first
+
+
+def source_of(lines: Sequence[str], i: int) -> str:
+    """Line i (1-based) with the lines above it back to its source_start, joined by newlines."""
+    return "\n".join(lines[source_start(lines, i) - 1 : i])
+
+
+def own_words(text: str) -> dict[str, int]:
+    """Every word a source text may print with how often (printable), the arguments its text commands print as written
+    (PRINTED_ARG_RE) read as text though they look like a key or path, the innermost first, so one nested in another
+    (\\textbf{\\emph{Open}}) still meets what it prints beside. A citation's keys go first (keyless), as a text command
+    in its note may guard a bracket ([see \\emph{the [CLS] token}]) that unwrapping it would leave bare; a note is read
+    with groups nested up to six levels deep in it (BRACES)."""
+    text = keyless(text)
+    unwrapped = PRINTED_ARG_RE.sub(unwrap, text)
+    while unwrapped != text:
+        text, unwrapped = unwrapped, PRINTED_ARG_RE.sub(unwrap, unwrapped)
+    return word_counts(unnamed(JOINS_RE.sub(joined, unwrapped)))
+
+
+def unwrap(m: re.Match[str]) -> str:
+    """A text command (PRINTED_ARG_RE) as the argument it prints: set apart by spaces where the command sets it in
+    delimiters of its own (\\citetext, in the citation's parentheses), else marked on either side (JOIN) until what
+    meets there is known (joined)."""
+    edge = " " if m.group(1) == "citetext" else JOIN
+    return edge + m.group(2) + edge
+
+
+def joined(m: re.Match[str]) -> str:
+    """Nothing where text commands stood between letters or digits they print together (a run of JOIN:
+    Open\\texttt{FOAM} and \\textsf{Open}\\texttt{FOAM} print OpenFOAM), else a space, so the group around one
+    ({\\texttt{a.yaml}}) reads as no key and a command's name before it (\\centering\\texttt{x}, \\emph{see \\S}tests)
+    takes in no letter."""
+    text, start, end = m.string, m.start(), m.end()
+    letters = start > 0 and end < len(text) and text[start - 1].isalnum() and text[end].isalnum()
+    return "" if letters and not ends_in_command(text, start) else " "
+
+
+def ends_in_command(text: str, at: int) -> bool:
+    """Whether text[:at] ends in a command's name (\\centering, \\S), which a letter glued to it would lengthen."""
+    i = at
+    while i > 0 and ("a" <= text[i - 1].lower() <= "z" or text[i - 1] == "@"):
+        i -= 1
+    return 0 < i < at and text[i - 1] == "\\"
+
+
+def strip_options(text: str) -> str:
+    """A source text without its options (OPTION_RE), each replaced by a space; the command, environment or line break
+    they follow stays."""
+    return OPTION_RE.sub(lambda m: (m.group(1) or m.group(2) or "") + " ", text)
+
+
+def brace_ends(line: str, start: int = 0) -> dict[int, int]:
+    """Where each group in braces that opens and closes on line from index start on closes: the index of its } by that
+    of its {. start is a character the line is read from, not one an escape (\\{, \\}) takes in; an escaped character
+    opens and closes none, and a brace whose partner is on another line or before start pairs with none. A pair found
+    from start is the pair found from the line's start, as what pairs with a { depends only on what follows it."""
+    ends: dict[int, int] = {}
+    opened: list[int] = []
+    i = start
+    while i < len(line):
+        if line[i] == "\\":
+            i += 2
+            continue
+        if line[i] == "{":
+            opened.append(i)
+        elif line[i] == "}" and opened:
+            ends[opened.pop()] = i
+        i += 1
+    return ends
+
+
+def escaped(line: str, at: int) -> bool:
+    """Whether the character at index at of line is escaped: an odd run of backslashes is just before it (\\], not
+    \\\\]). The runs before different characters that are not backslashes share no backslash, so reading the run before
+    each of them takes time linear in the line's length."""
+    run = 0
+    while run < at and line[at - run - 1] == "\\":
+        run += 1
+    return run % 2 == 1
+
+
+def math_spans(line: str, closer: str) -> tuple[str, bool]:
+    """The delimiter that closes the math open at the end of a source line, "" when none is open, given the one that
+    closes the math open at its start (closer); and whether anything that prints in math sits in math on the line.
+
+    Outside the line's comment (from an unescaped %, a line break's \\\\% included), $ and $$ open math that the same
+    one closes, a $ closing inline math before it reads as half of a $$ ($x$$$y$$ is two formulas); a delimiter met in
+    other math changes nothing (the $ of \\text{$x$} in an equation, the \\( \\) of \\mbox{\\(y\\)} in
+    $x+\\mbox{\\(y\\)}$). \\[ and \\], \\( and \\), and a math environment's \\begin and \\end (MATH_ENV_RE) open and
+    close math. A \\verb's text, a URL or path argument, a reference or citation key, the token after \\string
+    (LITERAL_ARG_RE) and an escaped character (\\$, \\\\[2pt]) are no delimiter. A key left open at the line's end
+    (\\label{eq:$x%) holds the lines below up to its } (KEY_REST_RE): the closer returned then starts with KEY_OPEN
+    before the one for the math open around the key, and the key's text is read in that math. A line in math prints
+    symbols though its commands print no word (\\alpha), but what prints nothing visible there (SILENT_IN_MATH_RE:
+    \\label{eq:energy}, \\nonumber, \\displaystyle, a line break's \\\\[2pt], an environment's \\begin or \\end) is not
+    counted, so a \\begin{equation} or \\end{equation} line holds nothing in math. A comment line keeps math and a key
+    as they are, and a blank line closes both: LaTeX stops with an error at a paragraph break in math or in a key. It
+    takes time linear in the line's length."""
+    if not line.strip():
+        return "", False
+    text = line
+    held = False
+
+    def prints(part: str) -> bool:
+        """Whether part, a stretch of the line in math, holds anything that prints there (SILENT_IN_MATH_RE)."""
+        return bool(SILENT_IN_MATH_RE.sub(" ", part).strip())
+
+    start = i = 0
+    if closer.startswith(KEY_OPEN):
+        # A key left open above holds the line up to its }, read in the math open around it with no delimiter in it.
+        closer = closer[len(KEY_OPEN) :]
+        if (rest := KEY_REST_RE.match(text)) is not None:
+            if rest.group("shut") is None:
+                return KEY_OPEN + closer, bool(closer) and prints(text[: rest.end()])
+            i = rest.end()
+    while i < len(text):
+        char = text[i]
+        if char == "%":
+            # An unescaped % starts the line's comment: an escaped one (\%, not \\%) was skipped below.
+            break
+        if char == "$":
+            # A $ closes inline math before it reads as half of a $$.
+            end = i + 2 if text.startswith("$$", i) and closer != "$" else i + 1
+            mark = text[i:end]
+            after = "" if closer == mark else closer or mark
+        elif char != "\\":
+            i += 1
+            continue
+        elif text.startswith("verb", i + 1) and not text[i + 5 : i + 6].isalpha():
+            # \verb's text runs from the character after it (after a star) to that character's next use.
+            at = i + 6 if text[i + 5 : i + 6] == "*" else i + 5
+            close = text.find(text[at : at + 1], at + 1) if at < len(text) else -1
+            i = len(text) if close < 0 else close + 1
+            continue
+        elif (literal := LITERAL_ARG_RE.match(text, i)) is not None:
+            if literal.group("open") is not None:
+                # The key runs on below and holds the rest of the line.
+                return KEY_OPEN + closer, held or (bool(closer) and prints(text[start : literal.end()]))
+            i = literal.end()
+            continue
+        elif (env := MATH_ENV_RE.match(text, i)) is not None:
+            end = env.end()
+            after = (closer or "\\end") if env.group(1) == "begin" else "" if closer == "\\end" else closer
+        elif text[i + 1 : i + 2] in ("[", "("):
+            end = i + 2
+            after = closer or "\\" + ("]" if text[i + 1] == "[" else ")")
+        elif text[i + 1 : i + 2] in ("]", ")"):
+            end = i + 2
+            after = "" if closer == text[i:end] else closer
+        else:
+            # A backslash escapes the character after it, a backslash included.
+            i += 2
+            continue
+        if after != closer:
+            held = held or (bool(closer) and prints(text[start:i]))
+            closer, start = after, end
+        i = end
+    return closer, held or (bool(closer) and prints(text[start:i]))
+
+
+def open_half(line: str) -> int:
+    """Where the first half of a label or option broken over two lines starts on line, a source line without its comment:
+    the opener (OPENER_RE) of the first bracket that no ] after it on the line closes (\\bibitem[International
+    Standards), or -1 for none. A ] in a group in braces that opens after the bracket ([Short {A [b] c}) or an escaped
+    \\] closes nothing. It takes time linear in the line's length and reads the line only from the first opener's
+    bracket on, so a long line without one costs a search for one, and one without a [ less."""
+    if "[" not in line:
+        return -1
+    # Openers are found as the search below reaches them, so one that comes back early reads no later one.
+    openers = (opener for opener in OPENER_RE.finditer(line) if not escaped(line, opener.end() - 1))
+    first = next(openers, None)
+    if first is None:
+        return -1
+    # No ] before the first bracket closes one, and a group opened before it keeps no ] from closing one after it.
+    start = first.end() - 1
+    ends = brace_ends(line, start)
+    # Each ] from start on with where the innermost group in braces around it that opens from start on opens (-1 for
+    # none).
+    closers: list[tuple[int, int]] = []
+    groups: list[int] = []
+    i = start
+    while i < len(line):
+        char = line[i]
+        if char == "\\":
+            i += 2
+            continue
+        if char == "{" and i in ends:
+            groups.append(i)
+        elif char == "}" and groups and ends[groups[-1]] == i:
+            groups.pop()
+        elif char == "]":
+            closers.append((i, groups[-1] if groups else -1))
+        i += 1
+    # From each ] on, the earliest place an innermost group around one opens: a later ] closes a bracket at b where
+    # that place is before b, as no group opened after b holds it.
+    earliest = [len(line)] * (len(closers) + 1)
+    for k in range(len(closers) - 1, -1, -1):
+        earliest[k] = min(earliest[k + 1], closers[k][1])
+    k = 0
+    opener: re.Match[str] | None = first
+    while opener is not None:
+        bracket = opener.end() - 1
+        while k < len(closers) and closers[k][0] < bracket:
+            k += 1
+        if earliest[k] >= bracket:
+            return opener.start()
+        opener = next(openers, None)
+    return -1
+
+
+def close_half(line: str) -> int:
+    """Where the second half of a label or option broken over two lines ends on line, a source line without its comment
+    just below the first (open_half): the first ] from the line's start outside groups in braces ({X] Calibration}]) and
+    math closed on the line (MATH_RE: Calibration $x$]), or -1 where a bracket, displayed math or math left open comes
+    before any."""
+    ends = brace_ends(line)
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if char == "]":
+            return i
+        if char == "[" or line.startswith("\\[", i):
+            return -1
+        if char == "$" or line.startswith("\\(", i):
+            math = MATH_RE.match(line, i)
+            if math is None:
+                return -1
+            i = math.end()
+        elif char == "\\":
+            i += 2
+        elif char == "{" and i in ends:
+            i = ends[i] + 1
+        else:
+            i += 1
+    return -1
+
+
+def only_comment(line: str) -> bool:
+    """Whether line is a comment and nothing more, which TeX reads past as if the lines around it were one."""
+    return "%" in line and not strip_comment(line).strip()
+
+
+def line_above(lines: Sequence[str], number: int) -> int:
+    """The number (1-based) of the nearest line above line number that is more than a comment (only_comment); 0 for
+    none."""
+    for i in range(number - 2, -1, -1):
+        if not only_comment(lines[i]):
+            return i + 1
+    return 0
+
+
+def lines_above(lines: Sequence[str], first: int, last: int) -> list[int]:
+    """line_above of each line from first to last (1-based, first <= last), the one of line first + k at index k, found
+    in one pass down from first's, so a block of comment lines is read once however many lines it is above."""
+    above = line_above(lines, first)
+    found = [above]
+    for i in range(first + 1, last + 1):
+        if not only_comment(lines[i - 2]):
+            above = i - 1
+        found.append(above)
+    return found
+
+
+def leaves_open(line: str) -> bool:
+    """Whether line, a source line comment and all, leaves the first half of a label or option open (open_half). A line
+    without a % has no comment to take off, which is found without reading it further."""
+    return open_half(strip_comment(line) if "%" in line else line) >= 0
+
+
+def broken_halves(text: str, *, opened: bool = False) -> str:
+    """text, a source text whose first line comes below a line that leaves the first half of a label or option open or
+    not (opened: leaves_open), without its comments and without both halves of a label or option broken over two lines,
+    which may print nothing, each half replaced by a space: a line's first half (open_half: \\bibitem[International
+    Standards) and the next line's second (close_half: (2021)]{iso}), across lines that are only a comment. Below no
+    first half, a bracket that starts a line is printed text (lie in (0,1].)."""
+    kept: list[str] = []
+    for source in text.split("\n"):
+        line = strip_comment(source)
+        if only_comment(source):
+            kept.append(line)
+            continue
+        end = close_half(line) if opened else -1
+        if end >= 0:
+            line = " " + line[end + 1 :]
+        start = open_half(line)
+        opened = start >= 0
+        kept.append(line[:start] + " " if opened else line)
+    return "\n".join(kept)
+
+
+def sure_words(text: str, above: str = "") -> dict[str, int]:
+    """The words a source text prints for sure, with how often: its own_words outside its options, without what may print
+    nothing (UNSURE_RE) and without either half of a label or option broken over two lines (broken_halves) - text's own
+    lines, or the first's and the line above it (above, "" for none). Only these account for a word another line
+    holds."""
+    return sure_words_below(text, leaves_open(above))
+
+
+def sure_words_below(text: str, opened: bool) -> dict[str, int]:
+    """sure_words of text below a line that leaves the first half of a label or option open or not (opened: leaves_open),
+    for a caller that reads each line above once for all the texts below it."""
+    return own_words(
+        UNSURE_RE.sub(lambda m: (m.group(1) or "") + " ", strip_options(broken_halves(text, opened=opened)))
+    )
+
+
+def drop_closing_lines(
+    tw: TokenWeights, printed: Mapping[str, int], lines: Sequence[str], lo: int, hi: int
+) -> tuple[int, int]:
+    """SyncTeX's range lo..hi (1-based, inclusive) without the lines at its ends that the drag is not on.
+
+    LuaTeX's SyncTeX names the space at the end of a paragraph's last printed line, and the gap below it, by the line
+    that ended the paragraph - the blank line after it, the next \\item, the \\end of its list or the \\begin of one that
+    follows - and scatters other points onto such lines further off, \\end{document} among them. A drag across a last line
+    came back with that line too, and the paragraph rung widened from it ran on into the next block (observed: a
+    heading, a figure, a whole list, and a list above the heading box a drag was on, saved at 0%).
+
+    printed is every word token of the drag's printed text with its count (printed_words). A line drawing a picture
+    (PICTURE_RE) never goes, nor one holding a weighed word (tw). An end line with nothing printable but options
+    (printable, BARE_RE: blank, a comment, a bare \\begin, \\end or \\item) goes unless it holds a word the drag
+    printed. A line with something in math prints symbols though its commands print no word (math_spans: \\alpha in an
+    equation, opened in the range or above it): as the range's last line it stays, the drag having gone on into the
+    equation, and as its first line it goes like any such line, as SyncTeX may name a drag on the paragraph below an
+    equation for the equation. A line goes otherwise only on three counts together: it holds a word the drag did not
+    print, every word the drag printed that it holds is accounted for by the rest of the range, and another line of
+    the range is the drag's - it holds a weighed word, or every word it has was printed. The lines
+    that ended the drag's paragraph follow it, so the range's first line goes on these counts only when it holds no word
+    the drag printed: one that does is where the drag begins, though a line below repeats the word (a caption the
+    paragraph under the figure quotes). A blank or \\end line (WITHOUT_TEXT_RE) stays when the line above it holds,
+    outside options and a heading's title (HEADING_RE: no paragraph, though a run-in \\paragraph's body after it is), a
+    word the drag printed more often than the rest of the range prints it for sure (sure_words) - from the first line of
+    an argument one of its lines closes, every time it holds the word counted: it ended that line's paragraph, and
+    SyncTeX named it for the paragraph's last word (a drag on "more." came back from the blank line after it to an [h!]
+    figure's picture). A blank first line so kept hands the range to the line above it, which the paragraph rung would
+    not widen to from a blank edge (para_bounds); it only adds that line, as trace_range defaults to the paragraph rung
+    where the line's environment would leave out the rest. The range takes in no other line outside SyncTeX's. A word
+    printed n times is accounted for by n other lines printing it for sure (sure_words): a line may hold a word twice
+    and print one of them, and an option (OPTION_RE: [colback=white], [scale=.7], written after a space or not) may
+    print nothing; a bracket in prose or after a command that takes none, an \\item's label or a citation's note prints.
+    What may or may not print (UNSURE_RE: a bibliography label, a bracket starting a line; broken_halves: either half
+    of one broken over two lines) counts for the line holding it and accounts for no other line's word, so reading it
+    either way keeps a line rather than losing the drag's. So a line of common words the drag printed stays though its weights left them out, the next item goes
+    though it shares a common word with the drag's item, and a file too small to weigh any word still loses the next
+    item it never printed. One line always stays, so a lone \\end line naming a table's cells or a title is weighed as
+    it came, and a range none of whose lines is the drag's is left whole for the text path to judge.
+    A range outside the file is returned as it is (compute_levels clamps).
+
+    A command may print an argument that looks like a key or path (PRINTED_ARG_RE: \\url, \\path, \\texttt, a run-in
+    \\textbf{Baseline:}): what in it looks like a key or path never makes a line foreign, but those the drag printed are
+    the line's own, so a line holding only such an argument stays when the drag printed it; one glued to a letter prints
+    with it as one word, nested or not (Open\\texttt{FOAM}, \\textbf{\\emph{Open}}\\texttt{FOAM}), but for \\citetext's,
+    which sits in the citation's parentheses. The keys a reference, citation or bibliography command names and the file
+    a command reads print nothing, however they are spelled (KEY_COMMAND_RE: \\label{pipeline}, though a \\label is
+    often named after its figure, \\parencites(see {(online)})(){smith}{jones}, whose notes print); in any other command
+    an argument is a key only by its colon, slash or extension (KEY_ARG_RE). The words of an argument the line closes,
+    and a picture in it, are the line's own too (source_of): SyncTeX names the line for all of them, so a two-line
+    caption's second line stays when the drag printed only the first."""
+    if not 1 <= lo <= hi <= len(lines):
+        return lo, hi
+    texts = [printable(line) for line in lines[lo - 1 : hi]]
+    counts = [word_counts(text) for text in texts]
+    # What SyncTeX names each line for: the line with the argument it closes (source_of).
+    sources = [source_of(lines, i) for i in range(lo, hi + 1)]
+    # Every word a line may print, the keys and paths its commands print included: those the drag printed are the line's.
+    loose = [own_words(text) for text in sources]
+    # The words of what SyncTeX names each line for, outside options (which may print nothing): the drag begins there.
+    firm = [own_words(strip_options(text)) for text in sources]
+    starts = [source_start(lines, i) for i in range(lo, hi + 1)]
+    # The number of the line each line of the range is read below (lines_above, 0 for none).
+    aboves = lines_above(lines, lo, hi)
+    found_above: dict[int, int] = {}
+    # Whether a line leaves a bracket open, by its number: comment lines in a row are all read below one line.
+    found_open: dict[int, bool] = {}
+
+    def opened_above(number: int) -> bool:
+        """Whether the line above line number (line_above), a line of the range or one a line of the range is named
+        for, leaves the first half of a label or option open (leaves_open). The line is taken from aboves for a line of
+        the range and found once for one above it, and each line is read once in this call."""
+        if number >= lo:
+            above = aboves[number - lo]
+        else:
+            if number not in found_above:
+                found_above[number] = line_above(lines, number)
+            above = found_above[number]
+        if above not in found_open:
+            found_open[above] = above > 0 and leaves_open(lines[above - 1])
+        return found_open[above]
+
+    # Whether anything that prints in math sits in math on each line of the range (range_math), and on a line asked
+    # about (in_math), found when first asked.
+    math: list[bool] = []
+    found_math: dict[int, bool] = {}
+
+    def range_math() -> list[bool]:
+        """Whether anything that prints in math sits in math on each line of the range (math_spans), read once in this
+        call. Math open at the range's first line is read from the first line of its paragraph, as math spans no blank
+        line, and a line above the range without a delimiter (MATH_MARK_RE) is not parsed unless a key left open above
+        holds it; where the paragraph runs on more than MATH_REACH lines above the range, no line is read and none is in
+        math."""
+        if not math:
+            first = lo
+            while first > 1 and first > lo - MATH_REACH and lines[first - 2].strip():
+                first -= 1
+            if first > 1 and lines[first - 2].strip():
+                math.extend([False] * (hi - lo + 1))
+            else:
+                closer = ""
+                for line in lines[first - 1 : lo - 1]:
+                    if closer.startswith(KEY_OPEN) or MATH_MARK_RE.search(line):
+                        closer = math_spans(line, closer)[0]
+                for line in lines[lo - 1 : hi]:
+                    closer, held = math_spans(line, closer)
+                    math.append(held)
+        return math
+
+    def in_math(i: int) -> bool:
+        """Whether anything that prints in math sits in math on line i of the range (range_math), found once for each
+        line in this call. A line that would hold nothing in math were all of it in math (UNCLOSED) reads no other
+        line."""
+        if i not in found_math:
+            found_math[i] = math_spans(lines[i - 1], UNCLOSED)[1] and range_math()[i - lo]
+        return found_math[i]
+
+    # The words a line prints for sure (sure_words): they account for the drag's words on other lines.
+    sure = [sure_words_below(lines[i - 1], opened_above(i)) for i in range(lo, hi + 1)]
+
+    def held(rest: range) -> dict[str, int]:
+        """Every word the lines of rest print for sure with how often: each line once, from the first line of what
+        SyncTeX names any of them for (source_start) to the last (sure_words)."""
+        if not rest:
+            return {}
+        first = min(starts[j - lo] for j in rest)
+        return sure_words_below("\n".join(lines[first - 1 : rest.stop - 1]), opened_above(first))
+
+    holds = [any(t in text for t, _ in tw) for text in texts]
+    foreign = [any(w not in printed for w in c) for c in counts]
+    drags = [holds[k] or (bool(counts[k]) and not foreign[k]) for k in range(len(texts))]
+    # What each line is on its own (closes, stays, bare), by its number: the loop below asks again about a line it keeps
+    # at one end while it trims the other, and a line is read once in this call.
+    found_closes: dict[int, bool] = {}
+    found_stays: dict[int, bool] = {}
+    found_bare: dict[int, bool] = {}
+
+    def closes(i: int) -> bool:
+        """Whether line i is blank or an \\end line (WITHOUT_TEXT_RE), outside its comment."""
+        if i not in found_closes:
+            found_closes[i] = WITHOUT_TEXT_RE.fullmatch(strip_comment(lines[i - 1])) is not None
+        return found_closes[i]
+
+    def stays(i: int) -> bool:
+        """Whether line i of the range never goes: it holds a weighed word, or what SyncTeX names it for draws a
+        picture (PICTURE_RE)."""
+        if i not in found_stays:
+            k = i - lo
+            found_stays[i] = holds[k] or PICTURE_RE.search(strip_comment(sources[k])) is not None
+        return found_stays[i]
+
+    def bare(i: int) -> bool:
+        """Whether line i of the range holds no word the drag printed and nothing printable but options (BARE_RE)."""
+        if i not in found_bare:
+            mine = any(w in printed for w in loose[i - lo])
+            found_bare[i] = not mine and BARE_RE.fullmatch(printable(strip_options(lines[i - 1]))) is not None
+        return found_bare[i]
+
+    def ends_above(i: int, rest: range) -> bool:
+        """Whether line i, blank or an \\end line, ended the paragraph above it for a word the drag printed there: the
+        line above holds, outside options and a heading's title (HEADING_RE, which is no paragraph), a word the drag
+        printed more often than the lines of rest print it for sure (held), every time they hold it counted."""
+        if i < 2 or not closes(i):
+            return False
+        above = own_words(strip_options(HEADING_RE.sub(" ", source_of(lines, i - 1))))
+        rest_words = held(rest)
+        return any(w in printed and rest_words.get(w, 0) < printed[w] for w in above)
+
+    def goes(i: int, rest: range) -> bool:
+        """Whether line i, an end of the range left, is not the drag while the lines of rest stay."""
+        k = i - lo
+        if stays(i) or ends_above(i, rest):
+            return False
+        # A last line in math is where the drag went on; a first line may be where SyncTeX names a drag below it for.
+        if bare(i) and not (i >= rest.stop and in_math(i)):
+            return True
+        mine = [w for w in loose[k] if w in printed]
+        if i < rest.start and any(w in printed for w in firm[k]):
+            return False
+        accounted = all(sum(1 for j in rest if w in sure[j - lo]) >= printed[w] for w in mine)
+        return foreign[k] and accounted and any(drags[j - lo] for j in rest)
+
+    a, b = lo, hi
+    while a < b:
+        if goes(b, range(a, b)):
+            b -= 1
+        elif goes(a, range(a + 1, b + 1)):
+            a += 1
+        else:
+            break
+    if a > 1 and not lines[a - 1].strip() and ends_above(a, range(a + 1, b + 1)):
+        a -= 1
+    return a, b
 
 
 def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) -> tuple[int, int, BlockKind]:
@@ -471,13 +1184,17 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
 
 
 def para_bounds(lines: Sequence[str], lo: int, hi: int) -> tuple[int, int]:
-    """Expands to the nearest blank line. A section-heading line (\\section/\\subsection/...) is never crossed in either direction."""
+    """Expands lo..hi (1-based, inside the file) to the nearest blank line. A section-heading line (\\section/
+    \\subsection/...) is never crossed in either direction, and a range that starts or ends on a blank line is not
+    widened on that side: the blank line is already the paragraph's edge, and widening past it took in the next block."""
     n = len(lines)
     a, b = lo, hi
-    while a > 1 and lines[a - 2].strip() and not SECTION_RE.match(lines[a - 2]):
-        a -= 1
-    while b < n and lines[b].strip() and not SECTION_RE.match(lines[b]):
-        b += 1
+    if not (1 <= a <= n and not lines[a - 1].strip()):
+        while a > 1 and lines[a - 2].strip() and not SECTION_RE.match(lines[a - 2]):
+            a -= 1
+    if not (1 <= b <= n and not lines[b - 1].strip()):
+        while b < n and lines[b].strip() and not SECTION_RE.match(lines[b]):
+            b += 1
     return a, b
 
 
@@ -537,6 +1254,17 @@ def compute_levels(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequenc
     is Any, and a rung's own line numbers are what the snippet asks its marks by (limn.pins.location.range)."""
     levels, default, kind = rung_ladder(lines, raw_lo, raw_hi, envs)
     return {"levels": levels, "default_level": default["level"], "lo": default["lo"], "hi": default["hi"], "kind": kind}
+
+
+def holding_default(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[str]) -> tuple[Level, str]:
+    """The default rung and kind (rung_ladder) for a default that must hold raw_lo..raw_hi: rung_ladder's own where it
+    does, else the paragraph rung, which always does - where rung_ladder's is the environment that closes on raw_lo."""
+    levels, default, kind = rung_ladder(lines, raw_lo, raw_hi, envs)
+    if default["lo"] <= raw_lo <= raw_hi <= default["hi"]:
+        return default, kind
+    para = find_level(levels, "para")
+    assert para is not None  # rung_ladder always adds the paragraph rung
+    return para, "paragraph" if para["level"] == "para" else kind
 
 
 def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[str]) -> tuple[list[Level], Level, str]:
@@ -674,18 +1402,34 @@ def draws_picture(lines: Sequence[str], synctex: tuple[int, int]) -> bool:
 
 
 def trace_range(
-    tw: TokenWeights, lines: Sequence[str], synctex: tuple[int, int] | None, envs: Sequence[str]
+    tw: TokenWeights,
+    lines: Sequence[str],
+    synctex: tuple[int, int] | None,
+    envs: Sequence[str],
+    printed: Mapping[str, int] | None = None,
 ) -> Traced | None:
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
     either as a conditional fallback would leave no way to catch SyncTeX being silently wrong (inside minipage/tabular).
     On a tie SyncTeX wins - it is the only one that is right in a region with no text (a figure). None when neither
-    path gives a range."""
+    path gives a range.
+
+    SyncTeX's answer is its range without the lines at its ends that the drag is not on (drop_closing_lines), judged by
+    tw and printed, every word of the drag's text (printed_words); without printed, the weighed words stand for it. The
+    paths still compete on SyncTeX's range as it came: a line dropped there may hold the drag's words in a comment or a
+    label key (observed: the picture's own words), and scoring the narrower range would hand a figure's pin to a
+    paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
+    around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
+    the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all."""
     cands: list[tuple[Via, int, int, float]] = []
+    trimmed = None
     if synctex:
-        cands.append(("synctex", synctex[0], synctex[1], score_range(tw, lines, synctex[0], synctex[1])))
+        # SyncTeX's ends that the drag is not on (the line that closed its paragraph) would widen the ladder past it.
+        words = printed if printed is not None else {t: 1 for t, _ in tw}
+        trimmed = drop_closing_lines(tw, words, lines, synctex[0], synctex[1])
+        cands.append(("synctex", trimmed[0], trimmed[1], score_range(tw, lines, synctex[0], synctex[1])))
     # On a picture SyncTeX is sure, and the picture's words matching some sentence elsewhere would only take the pin away.
-    picture = synctex is not None and draws_picture(lines, synctex)
+    picture = trimmed is not None and draws_picture(lines, trimmed)
     alt = None if picture else by_text(tw, lines, synctex[0] if synctex else None)
     if alt:
         cands.append(("text", alt[0], alt[1], alt[2]))
@@ -694,6 +1438,13 @@ def trace_range(
     cands.sort(key=lambda c: (-c[3], c[0] != "synctex"))
     via, raw_lo, raw_hi, best = cands[0]
     lad = compute_levels(lines, raw_lo, raw_hi, envs)
+    # SyncTeX's range starts above SyncTeX's answer only where it took in the line above a kept blank first line, the
+    # paragraph that line ended (drop_closing_lines); that may only add the line. Where that line closes an environment,
+    # the environment's rung would be the default without the lines below it, so the paragraph rung, which holds every
+    # line of the range, is the default, as on main.
+    if via == "synctex" and synctex and raw_lo < synctex[0]:
+        default, kind = holding_default(lines, raw_lo, raw_hi, envs)
+        lad["default_level"], lad["lo"], lad["hi"], lad["kind"] = default["level"], default["lo"], default["hi"], kind
     lo, hi = lad["lo"], lad["hi"]
     # The paths compete on their raw lines; each rung then says how much of the drag is in its own lines, as the person can
     # choose any, and the answer gives the default's: SyncTeX names a table's cells by its \\end line, whose words are the rows

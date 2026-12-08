@@ -17,6 +17,7 @@ from limn.pins.location.mapping import (
     built_ranges,
     carry_range,
     norm,
+    printed_words,
     snippet,
     trace_range,
     truncate_quote,
@@ -255,7 +256,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         synctex = None if carried is None else (carried.lo, carried.hi)
         stands = carried is not None and carried.whole
     tw = ctx.tokens.weights(rtext, lines, source.file_key(found))
-    traced = trace_range(tw, lines, synctex, ctx.envs)
+    traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext))
     if traced is None:
         return NoSourceHere()
     marks = range_boxes(D, found.path, built, lines, pdf, request.pages).pieces
