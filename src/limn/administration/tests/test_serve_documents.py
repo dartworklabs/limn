@@ -116,6 +116,31 @@ class BuildsFromSourceAtStartup(StartupTree):
         self.assertEqual(got.main, self.ms / "main.tex")
 
 
+class SingleMainAtStartup(StartupTree):
+    """How a single-document run selects its main LaTeX file."""
+
+    def test_nested_main_is_refused_even_with_a_root_namesake(self):
+        """A nested --main is refused with a usable --doc argument whether or not its basename exists at the root."""
+        for basename in ("main.tex", "other.tex"):
+            nested = self.ms / "sub" / basename
+            nested.write_text(TEX, encoding="utf-8")
+            for main in (f"sub/{basename}", str(nested)):
+                with self.subTest(main=main):
+                    got = serve_documents.pick_documents(self.ms, [], main)
+                    self.assertIsInstance(got, StartupRefused)
+                    self.assertIn(f"--doc 'main=본문:sub/{basename}'", got.message)
+
+    def test_auto_detection_ignores_documentclass_in_comments(self):
+        """Full-line and trailing comments are ignored, but an escaped percent does not hide a real command."""
+        main = self.ms / "main.tex"
+        main.write_text(r"\newcommand{\pct}{\%} " + TEX, encoding="utf-8")
+        (self.ms / "chapter.tex").write_text(
+            "% " + TEX + r"\newcommand{\pct}{\%} % \documentclass{report}" + "\n" + r"\\% \documentclass{book}" + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(serve_documents.pick_documents(self.ms, [], None), RunDocuments(None, main))
+
+
 class MarkdownAtStartup(StartupTree):
     """A Markdown document builds nothing, so the two startup decisions treat it as they treat a view-only PDF, and
     --main never makes one."""

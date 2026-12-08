@@ -429,7 +429,7 @@ class Documents(unittest.TestCase):
         self.assertEqual(only_pdf.main, self.ms / "view.pdf")
         self.assertEqual(startup_documents.pick_documents(self.ms, [], None), RunDocuments(None, self.ms / "main.tex"))
         self.assertEqual(
-            startup_documents.pick_documents(self.ms, [], "sub/r.tex"), RunDocuments(None, self.ms / "sub" / "r.tex")
+            startup_documents.pick_documents(self.ms, [], "main.tex"), RunDocuments(None, self.ms / "main.tex")
         )
 
     def test_state_dir(self):
