@@ -558,6 +558,21 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 1 / 3)], lines, (3, 3), self.envs)
         self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("text", 1, 1.0, None))
 
+    def test_a_comment_on_synctexs_line_does_not_hide_the_rival(self):
+        """SyncTeX's \\maketitle line holds the words only inside longer words of a comment: it still holds none of
+        them, so the sentence beside it that lends its score does not hide the author's line."""
+        lines = (r"\author{Amber Vole}", "", "", r"\maketitle % Ambergris Voles", "Amber Vole appeared.", "")
+        lines += ("Filler paragraph.",) * 40
+        t = mapping.trace_range([("Amber", 1 / 3), ("Vole", 1 / 3)], lines, (4, 4), self.envs)
+        self.assertEqual((t.via, t.weak, t.split), ("synctex", False, (4, 1)))
+
+    def test_words_inside_identifiers_with_digits_are_no_rival(self):
+        """Sensor2 and Array2 are identifiers, not the words Sensor and Array: no other place for them."""
+        lines = ("Sensor2 Array2 are diagnostic identifiers.", "", r"\maketitle", "Sensor Array is calibrated.", "")
+        lines += ("Filler paragraph.",) * 40
+        t = mapping.trace_range([("Sensor", 0.5), ("Array", 0.5)], lines, (3, 3), self.envs)
+        self.assertEqual((t.via, t.weak, t.split), ("synctex", False, None))
+
     def test_a_word_printed_in_capitals_counts_with_its_spelling(self):
         """AMBER and Amber printed together are two printings of the word the file writes Amber."""
         self.assertEqual(mapping.printed_words("AMBER Amber", {"AMBER": "Amber"})["Amber"], 2)

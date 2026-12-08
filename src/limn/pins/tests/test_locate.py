@@ -218,11 +218,15 @@ class PrintedInCapitals(unittest.TestCase):
         lines = ["amber light"] + ["filler"] * 39
         self.assertEqual(self.weights("Amber", lines), {"Amber": 1.0})
 
-    def test_a_word_written_in_two_cases_stays_as_printed(self):
-        """INTRODUCTION for a heading the file writes Introduction and prose that writes introduction: either may be
-        what was printed, and a line holding both would outscore the heading, so the word stays as printed."""
-        lines = [r"\section{Introduction}", "this introduction"] + ["filler"] * 38
-        self.assertEqual(self.weights("INTRODUCTION", lines), {"INTRODUCTION": 1.0})
+    def test_a_word_written_in_two_cases_is_weighed_as_its_capitalized_spelling(self):
+        """INTRODUCTION AND OUTLOOK for a heading the file writes Introduction and Outlook and prose that writes them in
+        lower case: a class puts headings, titles and names in capitals, which the source capitalizes, so each word is
+        weighed as that one spelling, never both - a line holding both would outscore the heading. Two spellings with
+        no capitalized one leave the word as printed."""
+        lines = [r"\section{Introduction and Outlook}", r"\section{Methods}", "This introduction.", "The outlook."]
+        lines += ["filler"] * 36
+        self.assertEqual(self.weights("INTRODUCTION AND OUTLOOK", lines), {"Introduction": 1 / 3, "Outlook": 1 / 3})
+        self.assertEqual(self.weights("ENOSE", ["eNose here", "enose there"] + ["filler"] * 38), {"ENOSE": 1.0})
 
     def test_a_capitalized_word_common_in_any_case_stays_as_printed(self):
         """A word whose spellings are on more than 5% of the lines is left as printed, a word the file lacks: dropped,
@@ -776,15 +780,17 @@ class PickOutcomes(Base):
         self.main.write_text(text.replace("\\end{document}\n", filler + "\\end{document}\n"))
 
     def test_a_name_also_written_in_lower_case_is_no_sure_pick(self):
-        """A sentence that writes the name in both cases holds more spellings than the author's line: neither is the
-        printed capitals' sure place, so the words stay as printed and SyncTeX's line keeps its 0% and the warning."""
+        """A sentence that writes the name in both cases holds no more of it than the author's line, as the words are
+        weighed as their capitalized spelling alone: both lines are named. One word alone is too little to leave
+        SyncTeX's line, which keeps its 0% and the warning."""
         self.acmart_with("\nAmber Vole used the words amber and vole.")
         name = str(ps.APP.docs[0].build / "main.tex")
-        for text in ("AMBER VOLE", "AMBER"):
-            with self.subTest(text=text):
-                got = self.pick((name, 10, 10), text)
-                assert isinstance(got, pick_resolve.Picked), got
-                self.assertEqual((got.traced.via, got.traced.score, got.traced.weak), ("synctex", 0.0, True))
+        got = self.pick((name, 10, 10), "AMBER VOLE")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.weak, sorted(got.traced.split or ())), ("text", False, [4, 12]))
+        got = self.pick((name, 10, 10), "AMBER")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.score, got.traced.weak), ("synctex", 0.0, True))
 
     def test_a_name_repeated_next_to_maketitle_is_no_sure_pick(self):
         """The sentence right after \\maketitle repeats the author's name and lends SyncTeX's line its score, but that

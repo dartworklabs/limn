@@ -673,15 +673,21 @@ def _spellings(text: str, words: _FileWords) -> dict[str, str]:
     included, mapped to the one spelling the file writes it in - for those it writes in any case on no more lines than
     a word may be on and still name a place (words.limit). A word on more lines stays as printed, a word the file lacks:
     dropped as common, it would leave the drag with nothing to weigh, and SyncTeX's line on a short file with no
-    measure where the word as printed gives it a 0% match and its warning. So does a word the file writes in two
-    spellings (Introduction, introduction): either may be what was printed, and a line holding both would outscore the
-    line holding the one that was."""
+    measure where the word as printed gives it a 0% match and its warning.
+
+    A word the file writes in two spellings (Introduction, introduction) is the one capitalized: a class puts headings,
+    titles and names in capitals, which the source capitalizes, and weighed as both spellings a line holding both would
+    outscore the line holding the one that was printed. With no capitalized spelling, or more than one (eNose, enose),
+    the word stays as printed."""
     found: dict[str, str] = {}
     for t in set(_tokens(text)):
         if CAPITALS_RE.fullmatch(t) and t not in words.whole and t.lower() in words.folded:
             count, written = words.folded[t.lower()]
+            capitalized = [w for w in written if w[0].isupper() and w[1:].islower()]
             if count <= words.limit and len(written) == 1:
                 found[t] = written[0]
+            elif count <= words.limit and len(capitalized) == 1:
+                found[t] = capitalized[0]
     return found
 
 
@@ -730,7 +736,7 @@ class TokenCache:
         weighed as the file writes it, by the lines holding it in any case. acmart prints \\author{Amber Vole} as AMBER
         VOLE, which matched no line and left the author's pin on \\maketitle at 0%. A word the file writes in capitals
         somewhere is that word (an acronym), one printed in mixed case is matched as printed, and one too common in any
-        case to name a place or written in two spellings stays as printed (_spellings)."""
+        case to name a place stays as printed; of two spellings, the capitalized one is weighed (_spellings)."""
         words = self._words(lines, key)
         refolded = _spellings(text, words)
         # Each word with its line count: a word printed as the file writes it is itself; a refolded one its spelling.
