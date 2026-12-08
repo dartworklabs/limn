@@ -1975,8 +1975,9 @@ def bibliography_command(lines: Sequence[str], synctex: tuple[int, int]) -> tupl
 
 def bibliography_commands(lines: Sequence[str], span: tuple[int, int]) -> list[str]:
     """What each print command whose line is in span (a print command's lines, bibliography_command) prints by: its
-    code without the comment, with the option TeX reads from a later line joined on - past comment lines, and past the
-    end of span, where bibliography_command leaves a last command's option."""
+    code without the comment, with the option TeX reads from the start of a later line joined on - past comment lines,
+    and past the end of span, where bibliography_command leaves a last command's option. What follows the option on its
+    line is not the command's."""
     lo, hi = span
     commands: list[str] = []
     for number in range(lo, hi + 1):
@@ -1990,8 +1991,9 @@ def bibliography_commands(lines: Sequence[str], span: tuple[int, int]) -> list[s
             ahead += 1
             if not option and line.strip():
                 continue  # a comment line: TeX goes on looking for the option past it
-            if _BIBLIOGRAPHY_OPTION.fullmatch(option):
-                code += option
+            found = _BIBLIOGRAPHY_OPTION.match(option)
+            if found is not None:
+                code += found.group()
             break
         commands.append(code)
     return commands

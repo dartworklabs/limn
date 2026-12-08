@@ -576,7 +576,7 @@ class PickOutcomes(Base):
             "% option\n[keyword=b]\n\\end{document}\n"
         )
         self.keep_built()
-        for option, picked in (("[keyword=b]", True), ("[keyword=c]", False)):
+        for option, picked in (("[keyword=b]", True), ("[keyword=b]\\relax", True), ("[keyword=c]", False)):
             with self.subTest(option=option):
                 self.main.write_text(
                     "Copper marmot spectra.\n\n\\label{middle}\n\\printbibliography\n% option, edited\n"
