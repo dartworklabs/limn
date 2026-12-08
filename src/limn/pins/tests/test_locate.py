@@ -498,8 +498,8 @@ class PickOutcomes(Base):
 
     def test_a_print_command_that_outlives_its_neighbour_keeps_the_pick(self):
         """Deleting one of two print commands a drag spans leaves the other as the answer, alone; a command above the
-        carried lines, or one inserted since the build even between the two, printed other entries and does not take
-        them. A \\label inserted between the two prints nothing and changes nothing."""
+        carried lines, or one inserted since the build even between the two and even as a copy of one of them, printed
+        other entries and does not take them. A \\label inserted between the two prints nothing and changes nothing."""
         name = str(ps.APP.docs[0].build / "main.tex")
         first, second = "\\printbibliography[keyword=a]\n", "\\printbibliography[keyword=b]\n"
         self.main.write_text("Copper marmot spectra.\n\n" + first + "\\label{middle}\n" + second + "\\end{document}\n")
@@ -519,6 +519,8 @@ class PickOutcomes(Base):
             "Copper marmot spectra.\n\n\\label{middle}\n" + inserted + second,
             "Copper marmot spectra.\n\n" + first + inserted + "\\label{middle}\n",
             "Copper marmot spectra.\n\n" + first + inserted + second,
+            "Copper marmot spectra.\n\n" + first + "\\label{middle}\n" + first + second,
+            "Copper marmot spectra.\n\n" + first + first + "\\label{middle}\n",
         ):
             with self.subTest(now=now):
                 self.main.write_text(now + "\\end{document}\n")

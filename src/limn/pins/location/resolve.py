@@ -1,6 +1,7 @@
 """Resolve a PDF drag to a source range or a view-only region."""
 
 import os
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -229,12 +230,11 @@ PickRefusal: TypeAlias = (
 
 
 def _outlived(built: Sequence[str], lines: Sequence[str], command: tuple[int, int], kept: tuple[int, int]) -> bool:
-    """Whether every print command in kept (lines today) is one of the build's print commands (command, in built), each
-    taken whole with its option (bibliography_commands): an option that moved to another command prints other entries.
-    Code, not the line diff: the diff can miss a line repeated all over the file (carry_range), and an edited comment
-    changes nothing printed."""
-    printed = set(bibliography_commands(built, command))
-    return all(code in printed for code in bibliography_commands(lines, kept))
+    """Whether the print commands in kept (lines today) are the build's (command, in built), each taken whole with its
+    option (bibliography_commands) and none more often than the build had it: an option that moved to another command,
+    or a copy inserted since, prints other entries or none the drag saw. Code, not the line diff: the diff can miss a
+    line repeated all over the file (carry_range), and an edited comment changes nothing printed."""
+    return not Counter(bibliography_commands(lines, kept)) - Counter(bibliography_commands(built, command))
 
 
 def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.PickedElement | PickedRegion | PickRefusal:
