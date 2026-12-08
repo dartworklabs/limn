@@ -573,6 +573,21 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range([("Sensor", 0.5), ("Array", 0.5)], lines, (3, 3), self.envs)
         self.assertEqual((t.via, t.weak, t.split), ("synctex", False, None))
 
+    def test_a_korean_word_after_a_digit_is_still_a_word(self):
+        """3차원 holds the word 차원: a Korean word is bounded only by Latin letters, so the heading that writes it is
+        the other place SyncTeX's \\maketitle answer, scored by the sentence below, is named with."""
+        lines = (r"\maketitle", "3 차원 열전달 모델을 비교한다.", "", "", r"\section{3차원 열전달}", "")
+        lines += ("Filler paragraph.",) * 40
+        t = mapping.trace_range([("차원", 0.5), ("열전달", 0.5)], lines, (1, 1), self.envs)
+        self.assertEqual((t.via, t.weak, t.split), ("synctex", False, (1, 5)))
+
+    def test_words_inside_identifiers_with_fullwidth_digits_are_no_rival(self):
+        """A fullwidth digit (Sensor２) bounds a Latin word as an ASCII one does."""
+        lines = ("Sensor２ Array２ are diagnostic identifiers.", "", r"\maketitle", "Sensor Array is calibrated.", "")
+        lines += ("Filler paragraph.",) * 40
+        t = mapping.trace_range([("Sensor", 0.5), ("Array", 0.5)], lines, (3, 3), self.envs)
+        self.assertEqual((t.via, t.weak, t.split), ("synctex", False, None))
+
     def test_a_word_printed_in_capitals_counts_with_its_spelling(self):
         """AMBER and Amber printed together are two printings of the word the file writes Amber."""
         self.assertEqual(mapping.printed_words("AMBER Amber", {"AMBER": "Amber"})["Amber"], 2)
