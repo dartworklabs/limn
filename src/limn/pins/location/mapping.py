@@ -2180,9 +2180,10 @@ def prints_no_word(lines: Sequence[str], lo: int, hi: int) -> bool:
 
 def input_spans(lines: Sequence[str], synctex: tuple[int, int]) -> list[tuple[int, int]]:
     """The lines (1-based, inclusive spans) whose \\input files may hold what SyncTeX's range printed without words of
-    its own (prints_no_word): the preamble of a file with a document body, where a file defining the title, the authors
-    or an abstract macro is read for \\maketitle to print, and SyncTeX's range with the environments around it, up to
-    INPUTS_SPANS_ENVS as the range ladder climbs, where an externalized picture's file is read inside its tikzpicture.
+    its own (prints_no_word): the preamble of a file with a document body, down to its \\begin{document} line, where a
+    file defining the title, the authors or an abstract macro is read for \\maketitle to print, and SyncTeX's range
+    with the environments around it, up to INPUTS_SPANS_ENVS as the range ladder climbs, where an externalized
+    picture's file is read inside its tikzpicture.
 
     An \\input elsewhere in the body prints its own words, which SyncTeX names in that file, so it is not read: a
     chapter that repeats a title in a sentence is no place for the title's pin."""

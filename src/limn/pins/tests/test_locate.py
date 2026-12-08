@@ -890,6 +890,20 @@ class PickOutcomes(Base):
                 got = self.pick(synctex, "Sapphire Jackal")
                 self.assertEqual(self.picked_at(got)[:2] + self.picked_at(got)[4:6], ("main.tex", "synctex", 0.0, True))
 
+    def test_a_pick_weighs_at_most_eight_input_files(self):
+        """A preamble that reads many files costs a bounded number of reads: the ninth file read is not weighed, and
+        the eighth is."""
+        reads = "".join(f"\\input{{part{n}}}\n" for n in range(9))
+        for n in range(9):
+            (self.src / f"part{n}.tex").write_text(f"\\newcommand{{\\part{n}}}{{Filler {n}}}\n")
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for last, found in ((8, "main.tex"), (7, "part7.tex")):
+            with self.subTest(last=last):
+                self.write_preamble_input(main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", reads))
+                (self.src / f"part{last}.tex").write_text("\\title{Sapphire Jackal}\n")
+                self.assertEqual(self.picked_at(self.pick((name, 12, 12), "Sapphire Jackal"))[0], found)
+                (self.src / f"part{last}.tex").write_text(f"\\newcommand{{\\part{last}}}{{Filler {last}}}\n")
+
     def test_prose_repeating_a_preamble_title_is_no_sure_pick(self):
         """main.tex repeats the title in a sentence and its preamble input defines it: the sentence is the text path's
         answer, but the definition holds the words as well, so the answer names the sentence and SyncTeX's line."""

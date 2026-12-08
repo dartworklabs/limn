@@ -1,11 +1,13 @@
 {
-  "guards": "A title and abstract macro defined in a separate file.",
+  "guards": "A title, author and abstract macro defined in a file the preamble reads map to their defining lines, and body text maps exactly.",
   "tex_files": [
     "article.cls"
   ],
   "main": "main.tex",
   "picks": [
-    {"phrase": "Sapphire Jackal", "file": "metadata.tex", "line": 1, "oracle": "honest", "range": "raw"},
-    {"phrase": "Bronze raccoon", "file": "metadata.tex", "line": 4, "oracle": "honest", "range": "raw"}
+    {"phrase": "Sapphire Jackal", "file": "metadata.tex", "line": 1, "oracle": "exact", "range": "raw"},
+    {"phrase": "Copper Meerkat", "file": "metadata.tex", "line": 2, "oracle": "exact", "range": "raw"},
+    {"phrase": "Bronze raccoon", "file": "metadata.tex", "line": 4, "oracle": "exact", "range": "raw"},
+    {"phrase": "Garnet zebra", "file": "main.tex", "line": 10, "oracle": "exact", "range": "raw"}
   ]
 }
