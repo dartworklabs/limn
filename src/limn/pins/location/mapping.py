@@ -518,9 +518,10 @@ def by_text(tw: TokenWeights, lines: Sequence[str], near: int | None = None) -> 
 
 
 def _holds_word(token: str, text: str) -> bool:
-    """Whether text holds token as a word of its own: not inside a longer Latin word (Amber in Ambergris, Vole in
-    Voles). A Korean word may carry its particle (거리는), so only Latin letters bound it."""
-    return re.search(r"(?<![A-Za-z])" + re.escape(token) + r"(?![A-Za-z])", text) is not None
+    """Whether text holds token as a word of its own: not inside a longer Latin word or identifier (Amber in
+    Ambergris, Vole in Voles, Sensor in Sensor2). A Korean word may carry its particle (거리는), so only Latin letters
+    and digits bound it."""
+    return re.search(r"(?<![A-Za-z0-9])" + re.escape(token) + r"(?![A-Za-z0-9])", text) is not None
 
 
 def text_rival(tw: TokenWeights, lines: Sequence[str], chosen: tuple[int, int], score: float) -> int | None:
@@ -2148,14 +2149,17 @@ def trace_range(
         else None
     )
     # The text path's answer is no surer than the other place in the file that holds the drag's words as well; nor is
-    # SyncTeX's answer on lines that hold none of them, scored by the line beside it (a sentence after \\maketitle).
+    # SyncTeX's answer on lines whose code holds none of them as words, scored by the line beside it (a sentence after
+    # \\maketitle) - a comment there, or a longer word holding their letters, says nothing about the place.
     if (
         split is None
         and not weak
         and score is not None
         and (
             (via == "text" and alt is not None)
-            or (via == "synctex" and score_range(tw, texts, raw_lo, raw_hi, include_neighbors=False) == 0)
+            or (
+                via == "synctex" and not any(_holds_word(t, code) for code in codes[raw_lo - 1 : raw_hi] for t, _ in tw)
+            )
         )
     ):
         rival = text_rival(tw, codes, (min(raw_lo, lo), max(raw_hi, hi)), score)
