@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from limn.builds import artifacts
@@ -136,6 +137,7 @@ def assemble_builds(
     pages: PageFolderCache | Callable[[], PageFolderCache] | None = None,
     figure_shown: Callable[[], None] = lambda: None,
     marks: MarkComputation = no_marks,
+    remember_geometry: Callable[[Path, bytes], None] | None = None,
 ) -> BuildSubsystem:
     """Assemble build reads, commands, routes, and startup without import-time adapters.
 
@@ -148,7 +150,9 @@ def assemble_builds(
     from limn.builds.routes import HOLD_PATH, POST_PATH, get, post, post_hold
     from limn.web.routes import PostDocRoute, RouteBundle
 
-    commands = BuildCommands(requests or BuildRequests(settings, pull, docs, now, describe, figure_shown))
+    commands = BuildCommands(
+        requests or BuildRequests(settings, pull, docs, now, describe, figure_shown, remember_geometry)
+    )
     routes = RouteBundle(
         get=(lambda request: get(request.path, request.query, request.doc, header_text),),
         post_documents=(

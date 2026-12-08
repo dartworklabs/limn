@@ -68,7 +68,9 @@ class PinLocationService:
             publication = ctx.builds.publication(doc, on_screen.build, ctx.state)
             built = publication.built_lines(rng.file)
             if built is not None:
-                boxes = range_boxes(doc, rng.file, built, rng.lines, publication.pdf, on_screen.pages).pieces
+                boxes = range_boxes(
+                    doc, rng.file, built, rng.lines, publication.pdf, on_screen.pages, ctx.geometry
+                ).pieces
         return source_range.snippet_api(
             rng,
             levels,

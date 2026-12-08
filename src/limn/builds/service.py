@@ -6,6 +6,7 @@ import time
 import traceback
 from collections.abc import Callable, Sequence
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from limn.builds import artifacts as build, engine, figure, holds, run
@@ -40,6 +41,7 @@ class BuildRequests:
         now: Callable[[], str],
         describe: Describe,
         figure_shown: Callable[[], None] = lambda: None,
+        remember_geometry: Callable[[Path, bytes], None] | None = None,
     ) -> None:
         """Bind run facts as call-time lookups so a new setting or runtime is seen on the next build, and start this
         run's memo of figure maps. figure_shown is the composition root's hook, called once each time an import puts a
@@ -50,6 +52,7 @@ class BuildRequests:
         self.now = now
         self.describe = describe
         self.figure_shown = figure_shown
+        self.remember_geometry: Callable[[Path, bytes], None] | None = remember_geometry
         self.figure_looks = figure.MapLooks()  # this run's memo of each figure document's map parse (figure.MapLooks)
         self.diagnostics: BoundedDiagnostics = (
             diagnostics  # where the manuscript watch reports a failure, once per cause
@@ -63,7 +66,7 @@ class BuildRequests:
     def config(self) -> BuildConfig:
         """Current state folder, dpi and timeout for one build."""
         c = self.settings()
-        return BuildConfig(state=c.state, dpi=c.dpi, timeout=c.timeout)
+        return BuildConfig(state=c.state, dpi=c.dpi, timeout=c.timeout, remember_geometry=self.remember_geometry)
 
     def compile(self, doc: Doc, force: bool = False) -> FinishedBuild:
         """Compile one LaTeX document, pulling its repository first when configured; force builds cold and never
