@@ -95,7 +95,7 @@ limn add paper2 --manuscript ~/papers/paper2 --git-pull --label Paper2
 # 2. 출력된 조각을 그 논문 저장소의 AGENTS.md 에 붙인다(다시 보기: limn snippet paper2)
 ```
 
-`--main`과 `--doc`을 생략하면 문서를 자동 탐지한다(다음 절). 표준 구조가 아니면 `limn serve`와 같은 탐지로 원고 폴더 맨 위에서 주석 밖에 `\documentclass`가 있는 `.tex` 하나를 찾는다. 후보가 하나일 때만 등록한다([operations.md](operations.md) §실행 인자). `--label`을 생략하면 원고 저장소 이름(`origin` URL 끝)을 쓴다.
+`--main`과 `--doc`을 생략하면 문서를 자동 탐지한다(다음 절). 표준 구조가 아니면 `limn serve`와 같은 탐지로 원고 폴더 맨 위에서 주석 밖에 `\documentclass`가 있는 `.tex` 하나를 찾는다. 후보가 하나일 때만 등록한다([operations.md](operations.md) §실행 인자). 탐지 프로그램이 실패하면 설정 파일을 쓰기 전에 멈춘다. `--label`을 생략하면 원고 저장소 이름(`origin` URL 끝)을 쓴다.
 
 `limn add`가 받는 옵션은 다음과 같다.
 

@@ -26,7 +26,7 @@ from limn.administration.serve_documents import (
 )
 from limn.builds.artifacts import BuildConfig, BuildOk
 from limn.builds.engine import compile_tex
-from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, RunPaths
+from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, Doc, RunPaths
 from limn.runtime.startup import StartupRefused
 
 from helpers import needs_tex
@@ -145,6 +145,27 @@ class SingleMainAtStartup(StartupTree):
         self.assertIsInstance(got, StartupRefused)
         self.assertIn(f"--manuscript {shlex.quote(str(folder))} --main paper.sty", got.message)
         self.assertEqual(serve_documents.pick_documents(folder, [], "paper.sty"), RunDocuments(None, main))
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
+    def test_nested_tex_symlink_to_style_builds_by_following_the_hint(self):
+        """The printed hint keeps the .tex alias as --main when --doc would resolve it to a text document."""
+        folder = self.ms / "sub"
+        (folder / "draft.sty").write_text(TEX.replace("\nx\n", "\nWords from the linked draft.\n"), encoding="utf-8")
+        (folder / "main.tex").symlink_to("draft.sty")
+        refused = serve_documents.pick_documents(self.ms, [], "sub/main.tex")
+        self.assertIsInstance(refused, StartupRefused)
+        self.assertIn("--manuscript ", refused.message)
+        hint = shlex.split(refused.message[refused.message.index("--manuscript ") :])[:4]
+        self.assertEqual(hint, ["--manuscript", str(folder), "--main", "main.tex"])
+        manuscript = Path(hint[1])
+        picked = serve_documents.pick_documents(manuscript, [], hint[3])
+        self.assertIsInstance(picked, RunDocuments)
+        paths = RunPaths(manuscript, picked.main, self.paths.state)
+        doc = Doc("main", "Body", legacy=True, paths=paths)
+        result = compile_tex(doc, BuildConfig(paths.state, dpi=72, timeout=30), None)
+        self.assertIsInstance(result, BuildOk, result)
+        pdf = doc.dir / result.build / doc.pdf_name
+        self.assertIn("Words from the linked draft.", subprocess.check_output(["pdftotext", str(pdf), "-"], text=True))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
     def test_nested_tex_hint_builds_with_an_input_above_the_main_folder(self):

@@ -639,13 +639,18 @@ TEX_COMMENT_RE = re.compile(r"(\\\\|\\%)|%[^\n]*")
 
 
 def main_candidates(src: Path) -> list[Path]:
-    """List non-hidden top-level .tex files with an uncommented document class in their first 20,000 characters."""
+    """List readable non-hidden top-level .tex files with a document class outside comments in the first 20,000 chars."""
     cands: list[Path] = []
     for path in sorted(src.glob("*.tex")):
-        if path.name.startswith(".") or not path.is_file():
+        if path.name.startswith("."):
             continue
-        with path.open(encoding="utf-8", errors="ignore") as source:
-            preamble = source.read(20000)
+        try:
+            if not path.is_file():
+                continue
+            with path.open(encoding="utf-8", errors="ignore") as source:
+                preamble = source.read(20000)
+        except OSError:
+            continue
         if r"\documentclass" in TEX_COMMENT_RE.sub(r"\1", preamble):
             cands.append(path)
     return cands
@@ -730,7 +735,7 @@ def pick_documents(
         main_file = main_file.parent.resolve() / main_file.name
         if main_file.parent != src:
             message = "--main은 원고 폴더 바로 아래의 파일이어야 합니다."
-            if name_suffix(main_file.name) != ".tex":
+            if name_suffix(main_file.resolve().name) != ".tex":
                 folder = shlex.quote(str(main_file.parent))
                 filename = shlex.quote(main_file.name)
                 message += f" 파일이 있는 폴더를 --manuscript {folder} --main {filename} 형식으로 지정하세요."
