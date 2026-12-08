@@ -9,10 +9,13 @@ pins the full refusal list and its messages.
 Run: uv run pytest -q src/limn/administration/tests/test_serve_documents.py
 """
 
+import shlex
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from helpers import needs_tex
 from limn.administration import serve_documents
 from limn.administration.serve_documents import (
     DocExtendedWrongKind,
@@ -22,6 +25,8 @@ from limn.administration.serve_documents import (
     DocOutsideManuscript,
     RunDocuments,
 )
+from limn.builds.artifacts import BuildConfig, BuildOk
+from limn.builds.engine import compile_tex
 from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, RunPaths
 from limn.runtime.startup import StartupRefused
 
@@ -128,7 +133,35 @@ class SingleMainAtStartup(StartupTree):
                 with self.subTest(main=main):
                     got = serve_documents.pick_documents(self.ms, [], main)
                     self.assertIsInstance(got, StartupRefused)
-                    self.assertIn(f"--doc 'main=본문:sub/{basename}'", got.message)
+                    self.assertIn(f"--doc 'main=본문:.::sub/{basename}'", got.message)
+
+    def test_nested_non_tex_main_keeps_single_document_build(self):
+        """A nested LaTeX source with a .sty suffix keeps --main and names its folder as the new manuscript root."""
+        folder = self.ms / "sub"
+        main = folder / "paper.sty"
+        main.write_text(TEX, encoding="utf-8")
+        got = serve_documents.pick_documents(self.ms, [], "sub/paper.sty")
+        self.assertIsInstance(got, StartupRefused)
+        self.assertIn(f"--manuscript {shlex.quote(str(folder))} --main paper.sty", got.message)
+        self.assertEqual(serve_documents.pick_documents(folder, [], "paper.sty"), RunDocuments(None, main))
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo", "pdftotext")
+    def test_nested_tex_hint_builds_with_an_input_above_the_main_folder(self):
+        """Following the suggested --doc builds the nested main with its shared input from the manuscript root."""
+        main = self.ms / "sub" / "main.tex"
+        main.write_text(TEX.replace("\nx\n", "\n\\input{../shared.tex}\n"), encoding="utf-8")
+        (self.ms / "shared.tex").write_text("Words from the shared input.\n", encoding="utf-8")
+        refused = serve_documents.pick_documents(self.ms, [], "sub/main.tex")
+        self.assertIsInstance(refused, StartupRefused)
+        hint = shlex.split(refused.message.split("--doc ", 1)[1])[0]
+        picked = serve_documents.pick_documents(self.ms, [hint], None)
+        self.assertIsInstance(picked, RunDocuments)
+        doc = serve_documents.docs_of(picked.docs, self.paths)[0]
+        result = compile_tex(doc, BuildConfig(self.paths.state, dpi=72, timeout=30), None)
+        self.assertIsInstance(result, BuildOk, result)
+        pdf = doc.dir / result.build / doc.pdf_name
+        rendered = subprocess.check_output(["pdftotext", str(pdf), "-"], text=True)
+        self.assertIn("Words from the shared input.", rendered)
 
     def test_auto_detection_ignores_documentclass_in_comments(self):
         """Full-line and trailing comments are ignored, but an escaped percent does not hide a real command."""

@@ -638,19 +638,22 @@ def doc_awaiting_map_line(key: str, path: str) -> str:
 TEX_COMMENT_RE = re.compile(r"(\\\\|\\%)|%[^\n]*")
 
 
-def detect_main(src: Path) -> Path | StartupRefused:
-    """Find the non-hidden top-level .tex with an uncommented document class in its first 20,000 characters.
-
-    Refuse with the candidate list when there is no unique main.
-    """
+def main_candidates(src: Path) -> list[Path]:
+    """List non-hidden top-level .tex files with an uncommented document class in their first 20,000 characters."""
     cands: list[Path] = []
     for path in sorted(src.glob("*.tex")):
-        if path.name.startswith("."):
+        if path.name.startswith(".") or not path.is_file():
             continue
         with path.open(encoding="utf-8", errors="ignore") as source:
             preamble = source.read(20000)
         if r"\documentclass" in TEX_COMMENT_RE.sub(r"\1", preamble):
             cands.append(path)
+    return cands
+
+
+def detect_main(src: Path) -> Path | StartupRefused:
+    """Select the unique LaTeX main, or refuse with the candidate list."""
+    cands = main_candidates(src)
     if len(cands) == 1:
         return cands[0]
     how = "found none" if not cands else "found several"
@@ -727,8 +730,12 @@ def pick_documents(
         main_file = main_file.parent.resolve() / main_file.name
         if main_file.parent != src:
             message = "--main은 원고 폴더 바로 아래의 파일이어야 합니다."
-            if main_file.is_relative_to(src):
-                doc = shlex.quote(f"main=본문:{main_file.relative_to(src)}")
+            if name_suffix(main_file.name) != ".tex":
+                folder = shlex.quote(str(main_file.parent))
+                filename = shlex.quote(main_file.name)
+                message += f" 파일이 있는 폴더를 --manuscript {folder} --main {filename} 형식으로 지정하세요."
+            elif main_file.is_relative_to(src):
+                doc = shlex.quote(f"main=본문:.::{main_file.relative_to(src)}")
                 message += f" 하위 폴더의 메인은 --doc {doc} 형식으로 지정하세요."
             return StartupRefused(message)
     return RunDocuments(None, main_file)

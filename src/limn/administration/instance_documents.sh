@@ -277,21 +277,17 @@ git_commit_time() {
 # file_mtime <file> — modification time (unix epoch).
 file_mtime() { stat_fmt %Y %m "$1"; }
 
-# detect_main_for_round <round dir> — uses detect_main as-is, but if there are multiple candidates
+# detect_main_for_round <round dir> — uses the same candidates as detect_main, but if there are several
 # (e.g. a leftover prior manuscript with its own \documentclass still sitting in the same round
 # folder), picks the file with the most recent git commit time (falls back to mtime if the file is
 # outside git or untracked). If even the times tie, doesn't guess — dies, showing the candidate list
 # and pointing to --doc. If there are zero candidates, fails as-is (treated as a non-standard layout,
 # and the caller falls back to the old detection).
 detect_main_for_round() {
-    local d=$1 out cands=() f
-    out=$(detect_main "$d" 2> /dev/null) && {
-        printf '%s' "$out"
-        return 0
-    }
-    for f in "$d"/*.tex; do
-        [[ -f "$f" ]] && grep -qE '^[^%]*\\documentclass' "$f" && cands+=("$f")
-    done
+    local d=$1 cands=() f
+    while IFS= read -r -d '' f; do
+        cands+=("$f")
+    done < <(main_detection_py candidates "$d")
     ((${#cands[@]} > 0)) || return 1
     if ((${#cands[@]} == 1)); then
         printf '%s' "$(basename "${cands[0]}")"

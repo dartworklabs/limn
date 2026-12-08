@@ -95,7 +95,7 @@ limn add paper2 --manuscript ~/papers/paper2 --git-pull --label Paper2
 # 2. 출력된 조각을 그 논문 저장소의 AGENTS.md 에 붙인다(다시 보기: limn snippet paper2)
 ```
 
-`--main`과 `--doc`을 생략하면 문서를 자동 탐지한다(다음 절). 표준 구조가 아니면 원고 폴더 맨 위에서 `\documentclass`가 있는 `.tex` 하나를 찾는다. 두 개 이상이면 추측하지 않고 멈춘다. `--label`을 생략하면 원고 저장소 이름(`origin` URL 끝)을 쓴다.
+`--main`과 `--doc`을 생략하면 문서를 자동 탐지한다(다음 절). 표준 구조가 아니면 `limn serve`와 같은 탐지로 원고 폴더 맨 위에서 주석 밖에 `\documentclass`가 있는 `.tex` 하나를 찾는다. 후보가 하나일 때만 등록한다([operations.md](operations.md) §실행 인자). `--label`을 생략하면 원고 저장소 이름(`origin` URL 끝)을 쓴다.
 
 `limn add`가 받는 옵션은 다음과 같다.
 
@@ -149,7 +149,7 @@ limn add paper2 --manuscript ~/papers/paper2 --ui-lang ko
 본문은 다음 순서로 고른다.
 
 1. 라운드는 `manuscript/` 아래에서 맨 앞 숫자가 가장 큰 폴더다(`1st`·`2nd`…). 숫자로 시작하지 않는 폴더는 무시한다.
-2. 라운드 폴더에서 `\documentclass`가 있는 `.tex`가 하나면 그 파일이다.
+2. 라운드 폴더에서도 `limn serve`와 같은 탐지로 후보를 찾는다. 주석 밖에 `\documentclass`가 있는 `.tex`가 하나면 그 파일이다.
 3. 후보가 여럿이면 가장 최근에 커밋된 파일을 고른다. git 밖이거나 추적되지 않은 파일은 수정 시각으로 비교한다.
 4. 시각까지 같으면 추측하지 않고 오류로 멈춘다. 그때는 `--doc`으로 직접 준다.
 

@@ -988,19 +988,29 @@ default_label() { # manuscript git repo name — the tail of the origin URL, or 
     [[ -n "$top" ]] && printf '%s' "$(basename "$top")"
 }
 
-detect_main() { # if exactly one top-level .tex in the manuscript dir has \documentclass, that one
-    local m=$1 cands=() f
-    for f in "$m"/*.tex; do
-        [[ -f "$f" ]] && grep -qE '^[^%]*\\documentclass' "$f" && cands+=("$(basename "$f")")
-    done
-    if [[ ${#cands[@]} -eq 1 ]]; then
-        printf '%s' "${cands[0]}"
-        return 0
-    fi
-    printf 'top-level .tex %s — specify one with --main: %s\n' \
-        "$([[ ${#cands[@]} -eq 0 ]] && echo 'not found' || echo 'found multiple')" "${cands[*]:-(none)}" >&2
-    return 1
+# main_detection_py <one|candidates> <dir> — use the server's TeX detector from the installed package. Round
+# detection receives NUL-delimited paths so it can apply its date tie-break without splitting filenames.
+main_detection_py() {
+    "$PYTHON" -I -c 'import os
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from limn.administration.serve_documents import detect_main, main_candidates
+
+src = Path(sys.argv[3])
+if sys.argv[2] == "candidates":
+    for path in main_candidates(src):
+        sys.stdout.buffer.write(os.fsencode(path) + b"\0")
+else:
+    found = detect_main(src)
+    if not isinstance(found, Path):
+        print(found.message, file=sys.stderr)
+        sys.exit(found.status)
+    sys.stdout.buffer.write(os.fsencode(found.name))' "$_PKG_ROOT" "$@"
 }
+
+# detect_main <dir> — print the unique main filename, or refuse with the same candidate list as limn serve.
+detect_main() { main_detection_py one "$1"; }
 
 # stat_fmt <GNU format> <BSD format> <file> — one stat(1) field on GNU (Linux: stat -c) or BSD/macOS (stat -f). BSD
 # stat rejects -c, so the GNU form fails there and the BSD form runs; on GNU the -c form succeeds for any existing file.

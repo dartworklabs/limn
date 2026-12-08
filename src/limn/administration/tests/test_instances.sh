@@ -153,8 +153,9 @@ export STUB_STATE="$T/stub-state" STUB_ACTIVE="" STUB_RESTART_FAIL="" STUB_DIES_
 
 ms="$T/ms/paper-x/manuscript"
 mkdir -p "$ms"
-printf '\\documentclass{article}\n\\begin{document}x\\end{document}\n' > "$ms/main.tex"
+printf '%s\n' '\newcommand{\pct}{\%} \documentclass{article}' '\begin{document}x\end{document}' > "$ms/main.tex"
 printf '%% \\documentclass{article} (comment)\n' > "$ms/notes.tex"
+printf '%20000s\\documentclass{article}\n' '' > "$ms/late.tex"
 
 echo "── 1. name validation ──"
 for bad in Bad serve -x 'a/b' 'a b' ''; do
@@ -174,7 +175,7 @@ chk "add --no-start succeeds" "[[ $rc -eq 0 ]]"
 env_a="$T/src/paper-a.env"
 chk "the source config is created in the source dir" "[[ -f '$env_a' ]]"
 chk "the home config is a symlink pointing at the source" "[[ -L '$T/config/paper-a.env' && \$(readlink '$T/config/paper-a.env') == '$env_a' ]]"
-chk "auto-detects the main .tex (ignores \\\\documentclass inside a comment)" "grep -qx 'MAIN=main.tex' '$env_a'"
+chk "auto-detects the class after an escaped percent and ignores commented or late classes" "grep -qx 'MAIN=main.tex' '$env_a'"
 chk "picks the first free pair (18008↔18108), avoiding the ledger/serve/LISTEN" "grep -qx 'TS_PORT=18008' '$env_a' && grep -qx 'PORT=18108' '$env_a'"
 chk "wraps values containing whitespace in quotes" "grep -qx 'LABEL=\"Paper A\"' '$env_a'"
 chk "wraps values containing # in quotes too" "grep -qx 'ACCENT=\"#1f77b4\"' '$env_a'"

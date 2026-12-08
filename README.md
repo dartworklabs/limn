@@ -71,6 +71,10 @@ limn serve --manuscript ~/papers/paper2 \
   --doc 'ms=Manuscript:manuscript/main.tex' --doc 'rr=Response:submission/review_response/review_response.tex'
 ```
 
+`--main` takes a top-level LaTeX file. For a nested `.tex` that reads shared inputs, use
+`--doc 'main=Manuscript:.::manuscript/main.tex'` to keep the original manuscript root. For a nested LaTeX
+main with another suffix, give its containing folder as `--manuscript` and its filename as `--main`.
+
 It listens on `127.0.0.1` by default. Share the tailscale instance with
 `tailscale serve --bg --https=18200 http://127.0.0.1:18300` and open its tailnet HTTPS address so the browser receives
 your person identity. With default authentication, opening the loopback address without identity headers uses the
