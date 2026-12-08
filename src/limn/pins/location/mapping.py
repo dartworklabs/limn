@@ -533,31 +533,37 @@ def text_rival(tw: TokenWeights, lines: Sequence[str], chosen: tuple[int, int], 
     """The first line (1-based) of another place in lines that holds the drag's weighed words about as well as the
     answer, or None. chosen is the answer's lines, every line its range takes in, and score the answer's score.
 
-    A place is a run of lines that each hold a weighed word as a word of its own (_holds_word), as by_text grows its
-    answer, wholly outside chosen; it is about as good when its score, one line on each side included as score_range
-    measures, is less than SPLIT_MARGIN below score. Of several, the best scoring and then the first. Words inside
-    longer words (Ambergris Voles) make no place: the warning would doubt a right answer on a coincidence of letters.
-    by_text breaks a tie by nearness to SyncTeX's line, which says little when that line holds none of the words
-    (\\maketitle): a name repeated in a sentence is then as good a place as the \\author line."""
+    A place is a run of lines outside chosen that each hold a weighed word as a word of its own (_holds_word), as
+    by_text grows its answer; a run that reaches into chosen is cut where chosen starts and ends, so a heading right
+    below the answer's heading is a place of its own. It is about as good when its score, one line on each side outside
+    chosen included as score_range measures, is less than SPLIT_MARGIN below score. Of several, the best scoring and
+    then the first. Words inside longer words (Ambergris Voles) make no place: the warning would doubt a right answer on
+    a coincidence of letters. by_text breaks a tie by nearness to SyncTeX's line, which says little when that line
+    holds none of the words (\\maketitle): a name repeated in a sentence is then as good a place as the \\author
+    line."""
     if not tw:
         return None
-    scores = [sum(w for t, w in tw if _holds_word(t, ln)) for ln in lines]
     total = sum(w for _, w in tw)
+
+    def outside(number: int) -> bool:
+        """Whether line number (1-based) lies outside chosen."""
+        return number < chosen[0] or number > chosen[1]
+
+    held = [outside(n) and any(_holds_word(t, ln) for t, _ in tw) for n, ln in enumerate(lines, 1)]
     best: tuple[float, int] | None = None
     start = 0
-    while start < len(scores):
-        if scores[start] <= 0:
+    while start < len(held):
+        if not held[start]:
             start += 1
             continue
         end = start
-        while end + 1 < len(scores) and scores[end + 1] > 0:
+        while end + 1 < len(held) and held[end + 1]:
             end += 1
         lo, hi = start + 1, end + 1
-        if hi < chosen[0] or lo > chosen[1]:
-            blob = " ".join(lines[max(0, lo - 2) : hi + 1])
-            found = sum(w for t, w in tw if _holds_word(t, blob)) / total
-            if score - found < SPLIT_MARGIN and (best is None or found > best[0]):
-                best = (found, lo)
+        blob = " ".join(lines[n - 1] for n in range(max(1, lo - 1), min(len(lines), hi + 1) + 1) if outside(n))
+        found = sum(w for t, w in tw if _holds_word(t, blob)) / total
+        if score - found < SPLIT_MARGIN and (best is None or found > best[0]):
+            best = (found, lo)
         start = end + 1
     return None if best is None else best[1]
 
@@ -2157,10 +2163,12 @@ def trace_range(
     # SyncTeX's answer on lines whose code holds none of them as words, scored by the line beside it (a sentence after
     # \\maketitle) - a comment there, or a longer word holding their letters, says nothing about the place - nor one
     # whose code lacks a word printed in capitals: a word the source writes in two cases stays as printed and matches
-    # no line, so the rest of the words decide, and another heading may hold them as well.
+    # no line, so the rest of the words decide, and another heading may hold them as well. A print command's entry
+    # (by_words=False) is no file's words, so no sentence elsewhere is another place for it.
     held = [any(_holds_word(t, code) for code in codes[raw_lo - 1 : raw_hi]) for t, _ in tw] if via == "synctex" else []
     if (
-        split is None
+        by_words
+        and split is None
         and not weak
         and score is not None
         and (

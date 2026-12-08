@@ -606,6 +606,35 @@ class TraceRange(unittest.TestCase):
         t = mapping.trace_range(words, lines, (5, 5), self.envs)
         self.assertEqual((t.via, t.raw_lo, t.score, t.split), ("synctex", 5, 1.0, None))
 
+    def test_a_heading_right_below_the_answer_is_a_place_of_its_own(self):
+        """The dragged \\subsection sits right below SyncTeX's \\section, so the two lines hold the words as one run;
+        the run is cut at the answer, and the subsection, as good, is named. A subsection right below holding one word
+        borrows none from the answer's line and is no place."""
+        tail = ("", "A sensor was installed in each chamber.", "") + ("Unrelated prose.",) * 60
+        words = [("Drift", 1 / 3), ("During", 1 / 3), ("Accelerated", 1 / 3), ("Thermal", 1 / 3), ("Cycling", 1 / 3)]
+        heading = r"\section{Drift During Accelerated Thermal Cycling}"
+        for below, split in (
+            (r"\subsection{Sensor Drift During Accelerated Thermal Cycling}", (1, 2)),
+            (r"\subsection{Drift Methods}", None),
+        ):
+            with self.subTest(below=below):
+                t = mapping.trace_range([("SENSOR", 1.0), *words], (heading, below, *tail), (1, 1), self.envs)
+                self.assertEqual((t.via, t.raw_lo, t.weak, t.split), ("synctex", 1, False, split))
+
+    def test_a_print_commands_entry_has_no_other_place(self):
+        """A generated bibliography's print command (by_words=False) lacks a capitals word of the drag, and a sentence
+        holds the words: the entry is no file's words, so the sentence is not named."""
+        lines = (
+            "The NASA reports cover Accelerated Thermal Cycling.",
+            "",
+            "",
+            "",
+            r"\printbibliography[title={Accelerated Thermal Cycling}]",
+        ) + ("Unrelated prose.",) * 60
+        tw = [("Accelerated", 0.5), ("Thermal", 0.5), ("Cycling", 0.5), ("NASA", 0.5)]
+        t = mapping.trace_range(tw, lines, (5, 5), self.envs, by_words=False)
+        self.assertEqual((t.via, t.raw_lo, t.weak, t.split), ("synctex", 5, False, None))
+
     def test_a_word_printed_in_capitals_counts_with_its_spelling(self):
         """AMBER and Amber printed together are two printings of the word the file writes Amber."""
         self.assertEqual(mapping.printed_words("AMBER Amber", {"AMBER": "Amber"})["Amber"], 2)
