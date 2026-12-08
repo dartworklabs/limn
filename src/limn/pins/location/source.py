@@ -7,6 +7,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from math import isfinite
 from pathlib import Path
 from typing import TypeAlias
@@ -29,6 +30,7 @@ from limn.pins.location.mapping import (
     text_above_item,
     without_text_above,
 )
+from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
 
 NUMBER_RE = re.compile(r"\d+\.\d+")
@@ -64,7 +66,7 @@ def synctex_edit(pdf: Path, page: int, x: float, y: float) -> tuple[str, int] | 
     return None
 
 
-def synctex_view(pdf: Path, tex: str, line: int) -> list[Box]:
+def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None) -> list[Box]:
     """The PDF boxes SyncTeX prints for one source line, as (page, x, y, w, h) in points from the page's top left,
     exactly as read and in printed order; empty when the line has none, the tool is missing or it times out (10 s).
 
@@ -82,7 +84,14 @@ def synctex_view(pdf: Path, tex: str, line: int) -> list[Box]:
     wire is guarded the same way (limn.platform.values.wire_value for a stored one)."""
     try:
         out = subprocess.run(
-            ["synctex", "view", "-i", "%d:0:%s" % (line, tex), "-o", str(pdf)],
+            [
+                "synctex",
+                "view",
+                "-i",
+                f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}",
+                "-o",
+                str(pdf),
+            ],
             capture_output=True,
             text=True,
             timeout=10,
@@ -111,18 +120,95 @@ def synctex_view(pdf: Path, tex: str, line: int) -> list[Box]:
     return boxes
 
 
-def by_synctex(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float) -> tuple[str, int, int] | None:
+def _landscape_body(rows: Sequence[Box], page: int) -> Rect | None:
+    """Identify lscape's quarter-turned output box among the shipout line's SyncTeX boxes.
+
+    Its pivot is the outer box's lower right. The inner box shares its baseline, and its height is the
+    distance from the outer left to that pivot. pdfTeX and LuaTeX report zero inner width, XeTeX includes
+    the turned width in both the inner and the enclosing hbox. Use the CLI's point precision to compare
+    their common edges. Ordinary article page and column boxes lack this pair.
+    """
+    boxes = [(x, y + h, w, h) for p, x, y, w, h in rows if p == page and h > 0]
+    by_baseline: dict[tuple[float, float], set[tuple[float, float]]] = {}
+    for x, bottom, w, h in boxes:
+        by_baseline.setdefault((round(bottom, 6), w), set()).add((x, h))
+    for x, bottom, w, h in sorted(boxes, key=lambda row: row[2] * row[3], reverse=True):
+        for inner_w in (0.0, h):
+            for pivot, body_h in by_baseline.get((round(bottom, 6), inner_w), ()):
+                # The CLI prints floats: the sum of two edges need only agree within a thousandth of a point.
+                if abs(pivot - x - body_h) < 0.001 and abs(body_h + inner_w - w) < 0.001:
+                    return pivot, bottom - body_h, h, body_h
+    return None
+
+
+PageGeometry: TypeAlias = Callable[[int], TurnedPage | None]
+
+
+def page_geometry(pdf: Path | None) -> PageGeometry:
+    """Bind a lazy page lookup to the same published PDF used by edit/view; remember pages for this answer."""
+
+    @cache
+    def read(page: int) -> TurnedPage | None:
+        """Read the physical MediaBox size and clockwise page rotation from Poppler's per-page report."""
+        if pdf is None or not pdf.is_file():
+            return None
+        try:
+            result = subprocess.run(
+                ["pdfinfo", "-box", "-f", str(page), "-l", str(page), str(pdf)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        # The actual page report comes after arbitrary PDF metadata. Use its last rotation/MediaBox pair.
+        reports = list(
+            re.finditer(
+                rb"^Page +[0-9]+ rot:[ \t]+(-?\d+)[ \t]*\r?\nPage +[0-9]+ MediaBox:[ \t]+([^\r\n]+)",
+                result.stdout,
+                re.MULTILINE,
+            )
+        )
+        if result.returncode or not reports:
+            return None
+        rotation, bounds = reports[-1][1], reports[-1][2]
+        if rotation not in (b"90", b"180", b"270"):
+            return None
+        try:
+            x0, y0, x1, y1 = map(float, bounds.split())
+        except ValueError:
+            return None
+        width, height = x1 - x0, y1 - y0
+        if not (isfinite(width) and isfinite(height) and width > 0 and height > 0):
+            return None
+        if rotation != b"90":
+            return TurnedPage(PageFrame(width, height, 180 if rotation == b"180" else 270))
+        # The page margin belongs to the output routine. Ask its source line for the enclosing shipout boxes,
+        # with the page hint since one output line can ship several pages.
+        origin = synctex_edit(pdf, page, 0, 0)
+        rows = [] if origin is None else synctex_view(pdf, origin[0], origin[1], page_hint=page)
+        return TurnedPage(PageFrame(width, height, 90), _landscape_body(rows, page))
+
+    return read
+
+
+def by_synctex(
+    pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float, turned: TurnedPage | None = None
+) -> tuple[str, int, int] | None:
     """The SyncTeX candidate for a box: (file, lo, hi), or None when no sample point maps anywhere.
 
     Samples a grid over the box (2-5 columns, 2-6 rows by its size); mapping.synctex_range chooses
     the file most samples land in and the densest cluster of their lines."""
+    if turned is not None:
+        x0, y0, x1, y1 = turned.source_rect(x0, y0, x1, y1)
     w, h = x1 - x0, y1 - y0
     nx = max(2, min(5, int(w / 40) + 2))
     ny = max(2, min(6, int(h / 14) + 2))
     hits = []
     for i in range(nx):
         for j in range(ny):
-            r = synctex_edit(pdf, page, x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny)
+            x, y = x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny
+            r = synctex_edit(pdf, page, x, y)
             if r:
                 hits.append(r)
     return synctex_range(hits)
@@ -171,13 +257,6 @@ def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, 
         return None
     page_w, page_h = pages[page - 1]
     return (page_w, page_h) if page_w > 0 and page_h > 0 else None
-
-
-def _drawable(rows: Sequence[Box], sizes: dict[int, tuple[float, float]]) -> list[Box]:
-    """The rows of `rows` a mark draws, in their order: those on a page `sizes` holds a usable (width, height) for
-    (_page_size) that are the size of a line on it (mapping.line_boxes, which weighs each row on its own). Every other
-    row is dropped before a mark is drawn, so it is no evidence of where a range prints either (without_text_above)."""
-    return [row for row in rows if row[0] in sizes and line_boxes([row], sizes[row[0]][1])]
 
 
 def _only_arguments(text: str, start: int) -> bool:
@@ -266,6 +345,7 @@ def boxes_for_range(
     limit: int,
     view: LineBoxes | None = None,
     into_build: BuiltRange | None = None,
+    geometry: PageGeometry | None = None,
 ) -> tuple[MarkPiece, ...]:
     """Where lines lo..hi (1-based, inclusive) of the file as it is today (now) print on the PDF of the build that
     read `built`: the mark's pieces as (page, frac) pairs, each frac a box in fractions of its own page. Empty when
@@ -305,7 +385,7 @@ def boxes_for_range(
     printed lines of the paragraph or item before it too, and drawn they would stretch an item's mark over the text
     above it. The range's later lines keep all they answer - what they share with the text above is their own printed
     line - and are the evidence of what is the range's own: a bare \\item line answers only the item above it. Only
-    the boxes a mark draws (_drawable) are weighed, so a box of no height in the page's margin is no such evidence. The
+    the boxes a mark draws (line_boxes) are weighed, so a box of no height in the page's margin is no such evidence. The
     text above is chosen in the lines the build read, as the range's own are, so the answer stays a function of the
     range in those lines - what builds.artifacts.RangeBoxCache keys it by - and it costs one call more.
 
@@ -338,22 +418,35 @@ def boxes_for_range(
     rest = [row for line in asked[1:] for row in read(pdf, tex, line)]
     # A page the build has no usable size for is left out: its boxes cannot become fractions of anything.
     sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
-    first, rest = _drawable(first, sizes), _drawable(rest, sizes)
+    turned = {p: geometry(p) for p in sizes} if geometry is not None else {}
+
+    def frame(row: Box) -> PageFrame:
+        """Measure line height and join pieces in the coordinate frame of the line itself."""
+        p, x, y, w, h = row
+        page_turn = turned.get(p)
+        return PageFrame(*sizes[p]) if page_turn is None else page_turn.frame(x + w / 2, y + h / 2)
+
+    def drawable(rows: Sequence[Box]) -> list[Box]:
+        """Ignore container boxes and rows on pages absent from the build."""
+        return [r for r in rows if r[0] in sizes and line_boxes([r], frame(r).height)]
+
+    first, rest = drawable(first), drawable(rest)
     above = text_above_item(now if built is None else built, asked[0])
     if above is not None:
         first = without_text_above(first, read(pdf, tex, above), rest)
-    kept: dict[int, list[Box]] = {}
+    kept: dict[tuple[int, PageFrame], list[Box]] = {}
     for row in [*first, *rest]:
-        kept.setdefault(row[0], []).append(row)
-    pad = range_pad([row for page in sorted(kept) for row in kept[page]])
+        p, x, y, w, h = row
+        plane = frame(row)
+        kept.setdefault((p, plane), []).append((p, x + plane.dx, y + plane.dy, w, h))
+    pad = range_pad([row for group in kept.values() for row in group])
     pieces: list[MarkPiece] = []
-    for page in sorted(kept):
-        here = kept[page]
+    for (page, plane), here in kept.items():
         page_w, page_h = sizes[page]
-        # len(here) as the per-page cap: the limit is the whole answer's, checked below, and a page never merges into
-        # more pieces than it has boxes, so this call never gives up on its own.
-        for _, x, y, w, h in merge_boxes(here, pad, page_w, page_h, len(here)):
+        for _, x, y, w, h in merge_boxes(here, pad, plane.width, plane.height, len(here)):
+            x, y, w, h = plane.display((x, y, w, h))
             pieces.append((page, (x / page_w, y / page_h, w / page_w, h / page_h)))
+    pieces.sort(key=lambda piece: (piece[0], piece[1][1], piece[1][0]))
     return () if len(pieces) > (min(limit, ENV_BOX_LIMIT) if own else limit) else tuple(pieces)
 
 

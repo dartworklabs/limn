@@ -234,7 +234,8 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         return replace(region, el=fallback.el, fallback=fallback.reason, path_names=fallback.path_names)
     if D.view_only:
         return _pick_region(D, pdir, page, (x0, y0, x1, y1), (pw, ph), frac, rtext, ctx.root, publication)
-    sy = source.by_synctex(pdf, page, x0, y0, x1, y1)
+    geometry = source.page_geometry(pdir / D.pdf_name)
+    sy = source.by_synctex(pdf, page, x0, y0, x1, y1, geometry(page))
 
     src = to_source(D, sy[0]) if sy else D.main
     if src.suffix in (".bbl", ".bib"):
@@ -259,7 +260,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext))
     if traced is None:
         return NoSourceHere()
-    marks = range_boxes(D, found.path, built, lines, pdf, request.pages).pieces
+    marks = range_boxes(D, found.path, built, lines, pdf, request.pages, geometry).pieces
 
     return Picked(
         file=found.path,
@@ -296,6 +297,7 @@ def range_boxes(
     now: Sequence[str],
     pdf: Path,
     pages: Sequence[tuple[float, float]],
+    geometry: source.PageGeometry | None = None,
 ) -> RangeAsker:
     """Where a range of manuscript file `file` prints on `pdf`, bound to the facts of one answer: an asker whose
     `pieces` takes (lo, hi) and gives the mark's pieces, empty when there is none, and whose `built` gives the lines
@@ -317,6 +319,7 @@ def range_boxes(
     the same reason: it does not depend on the range, and a listing asks one range per pin of the file. Both memos
     live in this binding, so they are gone when the answer is - a GET changes nothing that outlives it, and a cache
     across requests is the pin listing's to add, not this route's."""
+    page_geometry = geometry or source.page_geometry(pdf if pdf.parent != D.out else None)
     tex = source.build_copy_name(D.build, D.src, file)
     into_build = None if built is None else built_ranges(built, now)
     seen: dict[tuple[str, int], list[Box]] = {}
@@ -339,7 +342,9 @@ def range_boxes(
 
     def pieces(lo: int, hi: int) -> tuple[MarkPiece, ...]:
         """The pieces of lines lo..hi, each as fractions of the page it prints on."""
-        return source.boxes_for_range(pdf, tex, built, now, lo, hi, pages, BOX_LIMIT, view, into_build=into_build)
+        return source.boxes_for_range(
+            pdf, tex, built, now, lo, hi, pages, BOX_LIMIT, view, into_build=into_build, geometry=page_geometry
+        )
 
     return RangeAsker(in_build, pieces)
 
