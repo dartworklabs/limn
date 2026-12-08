@@ -316,6 +316,56 @@ class TraceRange(unittest.TestCase):
             )
             scanner.search.assert_not_called()
 
+    def test_blank_line_supplies_ifx_par_operand(self):
+        """A blank input line compares equal to par; a comment-only line supplies no token to that comparison."""
+        for blank in ("", " \t "):
+            with self.subTest(blank=blank):
+                lines = (
+                    r"\ifx\par",
+                    blank,
+                    r"\iffalse",
+                    "Hidden duplicate",
+                    r"\fi",
+                    r"\fi",
+                    "Visible wombat",
+                    "",
+                    "Hidden duplicate",
+                )
+                picked = mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs)
+                self.assertEqual((picked.raw_lo, picked.raw_hi), (9, 9))
+        lines = (
+            r"\newif\ifdraft",
+            r"\ifx\undefined",
+            "  % no operand",
+            r"\ifdraft",
+            r"\fi",
+            r"\endinput",
+            "Hidden duplicate",
+        )
+        self.assertIsNone(mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+
+    def test_group_prefix_allows_an_executable_filecontents_opener(self):
+        """Group and no-op prefixes execute a file writer; the same opener printed inside an argument cannot do so."""
+        begin, end = r"\begin{filecontents*}{outfile.txt}", r"\end{filecontents*}"
+        for prefix in (r"\begingroup", "{", r" \relax \bgroup "):
+            with self.subTest(prefix=prefix):
+                lines = (
+                    prefix + begin,
+                    "Hidden duplicate",
+                    end,
+                    r"\endgroup",
+                    "Visible wombat",
+                    "",
+                    "Hidden duplicate",
+                )
+                picked = mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs)
+                self.assertEqual((picked.raw_lo, picked.raw_hi), (7, 7))
+        for mention in (r"\texttt{" + begin + "}", r"\detokenize{" + begin + "}", r"\verb|" + begin + "|"):
+            with self.subTest(mention=mention):
+                lines = (mention, "Visible wombat", end)
+                picked = mapping.trace_range(self.weights("Visible", "wombat"), lines, None, self.envs)
+                self.assertEqual(picked.raw_lo, 2)
+
     def test_one_word_on_one_line_corrects_a_line_without_text(self):
         """A word of the title, which SyncTeX names by \\end{frontmatter}: on one line of the file it is enough there."""
         lines = ("\\title{Beyond the start}", "body", "\\end{frontmatter}") + ("filler",) * 40

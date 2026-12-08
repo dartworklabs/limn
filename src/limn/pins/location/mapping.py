@@ -207,6 +207,9 @@ CONDITIONALS = frozenset(
     ]
 )
 OPAQUE_ENVS = frozenset({"comment", "filecontents", "filecontents*"})
+FILECONTENTS_DIRECTIVE_RE = re.compile(
+    r"(?:[\s{}]|\\(?:begingroup|endgroup|bgroup|egroup|relax)(?![A-Za-z@]))*\\begin\{filecontents\*?\}"
+)
 
 
 def _after_literal(line: str, token: re.Match[str]) -> int:
@@ -310,6 +313,15 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
         if operands is None and "\\" not in line:
             continue
         first = len(line) - len(line.lstrip())
+        if operands is not None and first == len(line):
+            operands.remaining -= 1  # A blank input line contributes the control token \par.
+            operands.skip_space = True
+            if not operands.remaining:
+                operands = None
+            continue
+        if line.startswith("%", first):
+            continue
+        filecontents = FILECONTENTS_DIRECTIVE_RE.match(line) if r"\begin{filecontents" in line else None
         resumed = False
         pos = 0
         while pos < len(line):
@@ -356,7 +368,7 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
                     if env_name not in OPAQUE_ENVS:
                         env_depth = max(0, env_depth - 1)
                 elif env_name in OPAQUE_ENVS:
-                    if token.start() != first and env_name != "comment":
+                    if env_name != "comment" and (not filecontents or filecontents.end() != env.end()):
                         continue
                     literal_env = env_name
                     excluded.append(_TextExclusion((row, token.start())))
