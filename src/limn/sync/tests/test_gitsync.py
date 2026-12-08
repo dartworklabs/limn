@@ -639,11 +639,11 @@ class GitPullBuildIntegration(Base):
         set_config(git_pull=True)
         original_run_logged = build_engine.run_logged
 
-        def bump_then_run(cmd, cwd, timeout):
+        def bump_then_run(cmd, cwd, timeout, env=None):
             """Change source mtime at the compile boundary, then run the real command."""
             # edit the source after copy finishes (during the latex phase)
             os.utime(self.main, (time.time() + 50, time.time() + 50))
-            return original_run_logged(cmd, cwd, timeout)
+            return original_run_logged(cmd, cwd, timeout, env=env)
 
         def fake_pull():
             """Keep HEAD unchanged so the test isolates edits after the copy phase."""
@@ -700,7 +700,7 @@ class AutomaticMainSync(Base):
         """Keep real workers running at the external compiler boundary, then await lock cleanup."""
         release = threading.Event()
 
-        def compile_failure(cmd, cwd, timeout):
+        def compile_failure(cmd, cwd, timeout, env=None):
             """Return a deterministic compiler failure once running state has been observed."""
             if not release.wait(10):
                 raise TimeoutError("test did not release compiler")

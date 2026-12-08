@@ -10,7 +10,7 @@ clear them, and the next build is cold. Pure: names and decisions only; limn.bui
 import hashlib
 import os
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
@@ -35,13 +35,24 @@ BYPRODUCT_SUFFIXES = (
     ".spl",
     ".toc",
     ".vrb",
+    ".xdv",
+    ".dvi",
+    ".ps",
 )
+# The files latexmk names as targets on its way to the PDF when the rc's $pdf_mode goes through DVI (3, 2) or XDV (5),
+# in the order its up-to-date line lists them before <stem>.pdf: kept between builds with the other byproducts, and
+# allowed in that line (main_targets).
+STEP_ROUTES = ((), (".xdv",), (".dvi",), (".dvi", ".ps"))
 OUTPUT_SUFFIXES = (".pdf", ".synctex.gz")  # the build's own output; the copy already never touches *.synctex.gz
 # The project rc files latexmk reads from the folder it runs in; the build root's are counted too (warm.cold_digest).
 LATEXMKRC_NAMES = ("latexmkrc", ".latexmkrc")
 # The tools a latexmk run may start, as rc variables whose command's first word names the program: -pdf runs $pdflatex,
 # and bibtex, biber and makeindex run when the document needs them. Each defaults to its own name.
 TOOL_VARS = ("pdflatex", "bibtex", "biber", "makeindex")
+# The tools of the other ways to a PDF a manuscript's own latexmkrc may choose with $pdf_mode: $lualatex (4), $xelatex
+# and $xdvipdfmx (5), $latex with $dvipdf (3) or with $dvips and $ps2pdf (2). Only a build with a project rc counts them
+# (engine._cold_digest), so an update of a converter no pdfLaTeX build runs never sends such a build cold.
+ENGINE_TOOL_VARS = ("lualatex", "xelatex", "xdvipdfmx", "latex", "dvipdf", "dvips", "ps2pdf")
 _ILG_STYLE = "Scanning style file "  # makeindex: "Scanning style file ./style.ist.done (...)" - one dot per few lines
 _BLG_STYLE = "The style file: "  # bibtex: "The style file: plain.bst"
 _WORD_END = frozenset(" \t'\";")
@@ -163,12 +174,13 @@ def cold_digest(rc_files: Tokens, tools: Tokens, styles: Tokens) -> str:
     return _digest(((b"rc", rc_files), (b"tools", tools), (b"styles", styles)))
 
 
-def tool_names(rc_texts: Sequence[str]) -> dict[str, str]:
-    """The program each of TOOL_VARS runs, from rc texts in the order latexmk reads them (a later assignment wins): the
+def tool_names(rc_texts: Sequence[str], extra: Sequence[str] = ()) -> dict[str, str]:
+    """The program each of TOOL_VARS and extra runs, from rc texts in the order latexmk reads them (a later assignment
+    wins): the
     first word of a `$pdflatex = '...'` style assignment ('xelatex' for "$pdflatex = 'xelatex %O %S'"), else the
     variable's own name. Only a simple quoted assignment is read; anything else leaves the default, and the rc's own
     bytes are in the cold digest anyway."""
-    names = {var: var for var in TOOL_VARS}
+    names = {var: var for var in (*TOOL_VARS, *extra)}
     for text in rc_texts:
         for line in text.splitlines():  # line by line, in linear time, whatever the rc holds
             stripped = line.lstrip()
@@ -308,20 +320,37 @@ def vouched(
     timed_out: bool,
     pdf_before: tuple[int, int, int] | None,
     pdf_after: tuple[int, int, int] | None,
+    is_file: Callable[[str], bool],
 ) -> bool:
     """May a build publish what latexmk left in a warm copy (the PDF, SyncTeX, .aux) as its own, although this run wrote
     none of it? Only when all hold: the copy is warm, latexmk exited 0 and did not time out, the PDF was there before
     the run and this run did not write it (pdf_before == pdf_after, each its (mtime_ns, size, inode)), and the last
-    up-to-date line names exactly <stem>.pdf - an $out_dir, $aux_dir or -jobname of a latexmkrc names another target,
-    and then the PDF in the copy is not the one latexmk built."""
+    up-to-date line names <stem>.pdf and nothing else but the steps to it (main_targets; is_file answers for a name in
+    the folder latexmk runs in) - an $out_dir, $aux_dir or -jobname of a latexmkrc names another target, and then the
+    PDF in the copy is not the one latexmk built."""
+    found = up_to_date_target(latexmk_output)
     return (
         warm_copy
         and rc == 0
         and not timed_out
         and pdf_before is not None
         and pdf_after == pdf_before
-        and up_to_date_target(latexmk_output) == stem + ".pdf"
+        and found is not None
+        and main_targets(found, stem, is_file)
     )
+
+
+def main_targets(found: str, stem: str, is_file: Callable[[str], bool]) -> bool:
+    """Is found - the targets of latexmk's up-to-date line, joined by spaces - exactly what one way to <stem>.pdf lists
+    (STEP_ROUTES: 'main.pdf', 'main.xdv main.pdf' for XeLaTeX, 'main.dvi main.pdf', 'main.dvi main.ps main.pdf')? The
+    line does not quote its names, so a route with steps also needs each step file to be in the folder (is_file) and the
+    whole of found not to name one file there: a -jobname of 'main.xdv main' prints 'main.xdv main.pdf' for its one
+    PDF."""
+    for steps in STEP_ROUTES:
+        names = [stem + s for s in (*steps, ".pdf")]
+        if found == " ".join(names):
+            return not steps or (all(is_file(n) for n in names[:-1]) and not is_file(found))
+    return False
 
 
 def keeps_pages(history: dict[str, Any], current: str, fingerprint: str | None) -> bool:

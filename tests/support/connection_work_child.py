@@ -62,7 +62,7 @@ def serve_interrupted_work(directory, scenario, gate_address):
         else:
             real_atomic_write(path, text)
 
-    def build_runner(command, cwd, timeout):
+    def build_runner(command, cwd, timeout, env=None):
         """Hold the actual compile workflow on a supervisor-owned subprocess before TeX or render execution."""
         with socket.create_connection(gate_address, timeout=5) as client:
             client.settimeout(None)
@@ -70,7 +70,7 @@ def serve_interrupted_work(directory, scenario, gate_address):
             observation("work-held", command=command, cwd=str(cwd), before_render_executor=not render_entered.is_set())
             assert client.recv(2) == b"go", "Build input gate closed unexpectedly"
             hold_work.set()
-        return real_runner(command, cwd, timeout)
+        return real_runner(command, cwd, timeout, env=env)
 
     def observe_render(*args, **kwargs):
         """Observe actual entry to the owned rendering adapter before it creates an executor."""
