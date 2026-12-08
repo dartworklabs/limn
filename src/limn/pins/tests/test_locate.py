@@ -940,14 +940,29 @@ class PickOutcomes(Base):
 
     def test_a_lower_case_title_printed_in_capitals_is_a_place(self):
         """amsart prints the title in capitals: metadata.tex writes it in lower case twice, so it answers nothing, and
-        another input writes the capitals. The lower-case title is a place for the capitals as well, and the pick stays
-        weak."""
+        another input writes it in capitals or capitalized, which that file's weights take as the printed spelling. The
+        lower-case title is a place for the capitals all the same, and the pick stays weak."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for written in ("AMBER VOLE", "Amber Vole"):
+            with self.subTest(written=written):
+                self.write_preamble_input(
+                    main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{glossary}\n"),
+                    metadata="\\title{amber vole}\n\\newcommand{\\runningtitle}{amber vole}\n",
+                )
+                (self.src / "glossary.tex").write_text("\\newcommand{\\projectname}{" + written + "}\n")
+                self.assertEqual(
+                    self.picked_at(self.pick((name, 5, 5), "AMBER VOLE"))[:4], ("main.tex", "synctex", 5, 5)
+                )
+
+    def test_a_title_with_a_slash_is_a_place(self):
+        """metadata.tex writes a title holding a slash twice, so it answers nothing; its text is still a place for the
+        words another input writes once, and the pick stays weak."""
         self.write_preamble_input(
             main=self.PREAMBLE_MAIN.replace("\\input{metadata}\n", "\\input{metadata}\n\\input{glossary}\n"),
-            metadata="\\title{amber vole}\n\\newcommand{\\runningtitle}{amber vole}\n",
+            metadata="\\title{Precision/Recall}\n\\newcommand{\\runningtitle}{Precision/Recall}\n",
         )
-        (self.src / "glossary.tex").write_text("\\newcommand{\\projectname}{AMBER VOLE}\n")
-        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "AMBER VOLE")
+        (self.src / "glossary.tex").write_text("\\newcommand{\\metricpair}{Precision and Recall}\n")
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 5, 5), "Precision/Recall")
         self.assertEqual(self.picked_at(got)[:4], ("main.tex", "synctex", 5, 5))
 
     def test_keys_and_written_out_commands_leave_the_title_its_pick(self):

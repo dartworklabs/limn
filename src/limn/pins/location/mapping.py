@@ -2283,27 +2283,29 @@ class Weighed:
 
 
 def _place_lines(lines: Sequence[str], fold: bool) -> list[str]:
-    """What of each line may print (printable over its code as the text path reads it, text_candidate_lines), "" for
-    a line TeX skips, in lower case when fold: a label or reference key that spells the words is no place for them."""
+    """Each line's code as the text path reads it (text_candidate_lines) without the keys and files of reference and
+    file commands (keyless), "" for a line TeX skips, in lower case when fold: a label or reference key that spells
+    the words is no place for them."""
     places = [""] * len(lines)
     for index, code, _original in text_candidate_lines(lines):
-        places[index] = printable(code).lower() if fold else printable(code)
+        places[index] = keyless(code).lower() if fold else keyless(code)
     return places
 
 
 def other_file(
-    here: Traced, home: Sequence[str], synctex: tuple[int, int], there: Sequence[Weighed]
+    here: Traced, home: Sequence[str], synctex: tuple[int, int], there: Sequence[Weighed], text: str
 ) -> Traced | InOtherFile:
     """The answer for a SyncTeX range that prints no word of its own (prints_no_word): here, the answer in SyncTeX's
     file, whose lines are home, as it is or with the split warning, or the answer in one of the files read where that
-    range lies (input_names over input_spans), each in there.
+    range lies (input_names over input_spans), each in there. text is the region's printed text.
 
     An answer there counts when it is not weak. The best of them is the pick when its score beats here's and every
     other file's by SPLIT_MARGIN or more, and no other place holds its words about as well (text_rival, with its
-    weights, over what each line may print, so a label key that spells them is none): no line of another file read
-    there, whatever its own answer - a file that writes the words twice weighs them as common and may answer nothing -
-    and no line of home outside SyncTeX's range. When a word was printed in capitals, places are sought in any case: a
-    class that prints the title in capitals prints a title written in lower case as well. here is then SyncTeX's line
+    weights, over each line's code without reference keys, so a label key that spells them is none): no line of
+    another file read there, whatever its own answer - a file that writes the words twice weighs them as common and
+    may answer nothing - and no line of home outside SyncTeX's range. When text holds a word printed in capitals,
+    places are sought in any case: a class that prints the title in capitals prints a title written in lower case as
+    well, whatever spelling the chosen file's weights gave the word. here is then SyncTeX's line
     holding none of the words, or a sentence holding fewer of them. Short of that, the words are about as much in two
     places, and the answer does not move: a text answer here - a sentence that repeats a title its preamble input
     defines - names its first line and SyncTeX's as split, unless it has a split already or holds SyncTeX's line;
@@ -2322,7 +2324,7 @@ def other_file(
     assert chosen.traced is not None
     mine = here.score or 0.0
     # A word printed in capitals (amsart's title) may be written in any case, so its places are sought in any case.
-    fold = any(t.isupper() for t, _ in chosen.tw)
+    fold = any(t.isupper() for t in TOKEN_RE.findall(text))
     tw = [(t.lower(), w) for t, w in chosen.tw] if fold else chosen.tw
     if (
         best - mine >= SPLIT_MARGIN

@@ -356,7 +356,8 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             case NotAllRead():
                 pass
             case list() as read:
-                match other_file(traced, lines, synctex, [_weighed(rtext, file, text, ctx) for file, text in read]):
+                weighed = [_weighed(rtext, file, text, ctx) for file, text in read]
+                match other_file(traced, lines, synctex, weighed, rtext):
                     case InOtherFile(index=index, traced=there):
                         found, lines = read[index]
                         traced = there
