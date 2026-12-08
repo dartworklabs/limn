@@ -340,6 +340,24 @@ class RealBuild(Base):
         return {box["page"] for rung in json.loads(out)["levels"] for box in rung.get("boxes", [])}
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_dot_spelled_inputs_need_one_forward_call_per_range(self):
+        """Forty ordinary inputs queried once each produce the same forty page marks as canonical lookup."""
+        self.D = ps.APP.docs[0]
+        chapters = [f"c{i}.tex" for i in range(40)]
+        for name in chapters:
+            (self.src / name).write_text("Chapter text.\n")
+        body = "\\newpage\n".join(f"\\input{{./{name}}}\n" for name in chapters)
+        self.main.write_text("\\documentclass{article}\n\\begin{document}\n" + body + "\\end{document}\n")
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        record = json.loads((limn_build.cur_pages(self.D) / "source.json").read_text())
+        for name in chapters:
+            self.assertTrue(any("./" in literal for literal in record["inputs"][name]["names"]))
+        with mock.patch.object(pick_source, "synctex_view", wraps=pick_source.synctex_view) as view:
+            for page, name in enumerate(chapters, 1):
+                self.assertEqual(self.snippet_pages(name), {page})
+        self.assertEqual([c.args[1] for c in view.call_args_list], [str(self.D.build / name) for name in chapters])
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_ninth_input_keeps_canonical_page_instead_of_first_eight(self):
         """Once literal names overflow their limit, page nine is the canonical query's whole answer."""
         self.D = ps.APP.docs[0]

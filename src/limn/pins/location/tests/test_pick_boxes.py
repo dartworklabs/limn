@@ -129,7 +129,7 @@ class PickBoxes(Base):
     def test_forward_uses_the_literals_from_the_publication(self):
         """Different published aliases yield the two lines. An unrelated input cannot contribute."""
         first = str(self.D.build) + "/./alias.tex"
-        second = "./main.tex"
+        second = "./another-alias.tex"
         files = {"main.tex": TEX.splitlines(), "other.tex": ["Other."]}
         names = {
             "main.tex": built_source.InputNames((first, second)),

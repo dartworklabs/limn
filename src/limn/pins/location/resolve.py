@@ -323,6 +323,8 @@ def range_boxes(
     across requests is the pin listing's to add, not this route's."""
     geometry_cache = geometry_cache or source.PageGeometryCache()
     tex = source.build_copy_name(D.build, D.src, file)
+    # Path drops redundant dots but preserves "..", which SyncTeX can require literally.
+    aliases = tuple(name for name in names if str(D.out / name) != tex)
     into_build = None if built is None else built_ranges(built, now)
     seen: dict[tuple[str, int], list[Box]] = {}
 
@@ -356,7 +358,7 @@ def range_boxes(
             view,
             into_build=into_build,
             geometry=geometry_cache.read(pdf),
-            names=names,
+            names=aliases,
         )
 
     return RangeAsker(in_build, pieces)
