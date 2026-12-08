@@ -441,6 +441,68 @@ class PickOutcomes(Base):
                         assert isinstance(got, pick_resolve.Picked), (kept, line, got)
                         self.assertEqual((got.traced.raw_lo, got.traced.raw_hi), (line, line), (kept, line))
 
+    def test_prose_repeating_an_entry_does_not_take_its_pin(self):
+        """A sentence that repeats an entry's words does not take the pin from the print command or the textless lines
+        after it: those lines hold none of the words, so the answer stays on them with a score that says so."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        for command in (
+            r"\printbibliography",
+            r"  \printbibliography [heading=none, title={Works [cited]}] % References",
+            r"\printshorthands",
+            r"\bibbysection",
+        ):
+            self.main.write_text("Copper marmot spectra.\n\n" + command + "\n\n% Close later.\n\\end{document}\n")
+            for lo, hi in ((3, 3), (6, 6), (3, 6)):
+                with self.subTest(command=command, lo=lo, hi=hi):
+                    got = self.pick((name, lo, hi), "marmot spectra")
+                    assert isinstance(got, pick_resolve.Picked), got
+                    self.assertEqual(got.traced.via, "synctex")
+                    self.assertGreaterEqual(got.traced.raw_lo, 3)
+                    self.assertEqual(got.traced.score, 0.0)
+
+    def test_an_entry_whose_print_command_was_since_removed_has_no_source(self):
+        """The print command is recognized in the lines the viewed PDF was built from: once the checkout drops it, the
+        entry has no line to go to, and the prose that repeats its words is not one."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        self.main.write_text("Copper marmot spectra.\n\\printbibliography\n\\end{document}\n")
+        self.keep_built()
+        self.main.write_text("Inserted paragraph.\nCopper marmot spectra.\n\\end{document}\n")
+        self.assertEqual(self.pick((name, 2, 2), "marmot spectra"), pick_resolve.NoSourceHere())
+
+    def test_prose_and_other_commands_are_picked_around_a_bibliography(self):
+        """An appendix, headings, and a different print command end the bibliography's textless lines: there the
+        text path competes as anywhere else."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        self.main.write_text(
+            "Copper marmot spectra.\n"
+            "\\printbibliography\n"
+            "\\appendix\n"
+            "\\section{Copper marmot spectra}\n"
+            "Copper marmot spectra again.\n"
+            "\\end{document}\n"
+        )
+        for lo, hi in ((1, 1), (4, 4), (5, 5), (6, 6), (2, 4)):
+            with self.subTest(lo=lo, hi=hi):
+                self.assertIsInstance(self.pick((name, lo, hi), "marmot spectra"), pick_resolve.Picked)
+        for command in (
+            r"% \printbibliography",
+            r"\printbibliographyname",
+            "\\printbibliography\n\\printindex",
+        ):
+            with self.subTest(command=command):
+                self.main.write_text("Copper marmot spectra.\n\n" + command + "\n")
+                line = 3 + command.count("\n")
+                got = self.pick((name, line, line), "marmot spectra")
+                assert isinstance(got, pick_resolve.Picked), got
+                self.assertEqual((got.traced.via, got.traced.raw_lo), ("text", 1))
+        for command in (
+            r"\printbibheading[title={Copper marmot spectra}]",
+            r"\printbibliography Copper marmot spectra.",
+        ):
+            with self.subTest(command=command):
+                self.main.write_text("Copper marmot spectra.\n" + command + "\n")
+                self.assertIsInstance(self.pick((name, 2, 2), "marmot spectra"), pick_resolve.Picked)
+
     def test_a_traced_selection_carries_its_range_and_build_facts(self):
         """SyncTeX's line in the build copy is traced back to the checkout; the facts the answer needs are values."""
         got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 8, 8), "Body line seven betaunique.")

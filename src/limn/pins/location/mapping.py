@@ -1922,12 +1922,46 @@ def draws_picture(lines: Sequence[str], synctex: tuple[int, int]) -> bool:
     )
 
 
+_BIBLIOGRAPHY_PRINT = re.compile(
+    r"\\(?:printbibliography|printshorthands|bibbysection|bibbysegment|bibbycategory)(?:[ \t]*" + BRACKETS + r")?"
+)
+# Only cross known nonprinting syntax. A bare command such as \printindex, \ref or a manuscript macro can print.
+_BIBLIOGRAPHY_GAP = re.compile(
+    r"(?:[ \t{}]|\\(?:end|label)[ \t]*\{[^{}\\]*\}|\\(?:appendix|clearpage|endgroup|newpage|par|relax)(?![A-Za-z@]))*"
+)
+
+
+def prints_bibliography(lines: Sequence[str], synctex: tuple[int, int]) -> bool:
+    """Whether the inclusive, 1-based SyncTeX range belongs to a standalone biblatex print command.
+
+    biblatex typesets its entries from the .bbl, which SyncTeX never names: the entries are numbered by the command
+    that printed them, or by a later line TeX read while looking for an option or breaking a paragraph. Walk back
+    across blank lines, comments and nonprinting syntax, stopping at any other content. A range that includes other
+    content can belong to that content. Each source line is read at most once.
+    """
+    lo, hi = synctex
+    if not 1 <= lo <= hi <= len(lines):
+        return False
+    printing = False
+    for number in range(hi, 0, -1):
+        code = strip_comment(lines[number - 1]).strip()
+        if _BIBLIOGRAPHY_PRINT.fullmatch(code):
+            printing = True
+        elif not _BIBLIOGRAPHY_GAP.fullmatch(code):
+            return False
+        if number <= lo and printing:
+            return True
+    return False
+
+
 def trace_range(
     tw: TokenWeights,
     lines: Sequence[str],
     synctex: tuple[int, int] | None,
     envs: Sequence[str],
     printed: Mapping[str, int] | None = None,
+    *,
+    by_words: bool = True,
 ) -> Traced | None:
     """Pit SyncTeX's range (lo, hi in lines, or None when it gave none) and the text's range (by_text, searched near
     SyncTeX's line) against each other on equal footing and expand the better one into the range ladder. Treating
@@ -1941,7 +1975,11 @@ def trace_range(
     label key (observed: the picture's own words), and scoring the narrower range would hand a figure's pin to a
     paragraph that repeats them. Only the picture test reads the narrower range: a picture line and the closing lines
     around it is a picture. The line above SyncTeX's range that drop_closing_lines may take in only adds a line: where
-    the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all."""
+    the default it gives would leave out the rest of the range, the default is the paragraph rung, which holds it all.
+
+    by_words=False leaves SyncTeX alone in the contest, for a range the caller knows the drag's words cannot be in
+    (a generated bibliography, prints_bibliography): a sentence elsewhere that repeats them would take the pin with a
+    full score. Each rung still measures the drag's words, so the answer stays as unsure as it is."""
     cands: list[tuple[Via, int, int, float]] = []
     trimmed = None
     if synctex:
@@ -1961,7 +1999,7 @@ def trace_range(
     if synctex and trimmed:
         sync_score = score_range(tw, texts, *synctex)
         cands.append(("synctex", trimmed[0], trimmed[1], sync_score))
-    alt = None if picture else by_text(tw, codes, synctex[0] if synctex else None)
+    alt = None if picture or not by_words else by_text(tw, codes, synctex[0] if synctex else None)
     if alt:
         cands.append(("text", alt[0], alt[1], alt[2]))
     if not cands:

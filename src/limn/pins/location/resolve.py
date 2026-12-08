@@ -19,6 +19,7 @@ from limn.pins.location.mapping import (
     carry_range,
     norm,
     printed_words,
+    prints_bibliography,
     snippet,
     trace_range,
     truncate_quote,
@@ -246,6 +247,11 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     leaves SyncTeX without an answer: the text path may still find the words, and NoSourceHere is the answer when it
     does not. A build without the record (made by an older Limn) is answered with SyncTeX's numbers as they are.
 
+    biblatex's entries are numbered by the .tex line that printed them, which holds none of their words. They are
+    still answered as that line, so a reviewer can leave a note on an entry, but the text path does not compete: a
+    sentence that repeats an entry's title would otherwise take the pin with a full score. The print command is
+    recognized in the lines the build read, before the range is carried, so a later edit cannot hide it.
+
     The page directory is the build on screen at drag time (pdf_build, META.pages_build). A drag made after a rebuild
     finishes but before the viewer switches pages uses coordinates from the old layout, so it's traced back
     against that build's PDF and returned as pdf_build in the response - the viewer carries that value
@@ -304,12 +310,13 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     # Read whichever path wins: the forward pass below needs that build's lines even when SyncTeX gave no range and
     # the region's words placed the drag.
     built = publication.built_lines(found.path)
+    bibliography = synctex is not None and prints_bibliography(built if built is not None else lines, synctex)
     if synctex is not None and built is not None:
         carried = carry_range(built, lines, synctex[0], synctex[1])
         synctex = None if carried is None else (carried.lo, carried.hi)
         stands = carried is not None and carried.whole
     tw = ctx.tokens.weights(rtext, lines, source.file_key(found))
-    traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext))
+    traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext), by_words=not bibliography)
     if traced is None:
         return NoSourceHere()
     marks = range_boxes(
