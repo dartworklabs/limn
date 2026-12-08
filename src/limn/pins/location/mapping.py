@@ -207,8 +207,10 @@ CONDITIONALS = frozenset(
     ]
 )
 OPAQUE_ENVS = frozenset({"comment", "filecontents", "filecontents*"})
-FILECONTENTS_DIRECTIVE_RE = re.compile(
-    r"(?:[\s{}]|\\(?:begingroup|endgroup|bgroup|egroup|relax)(?![A-Za-z@]))*\\begin\{filecontents\*?\}"
+# An opaque body opens only from a directive at the head of its line: a mention printed inside an argument, as in
+# \texttt{\detokenize{\begin{comment}}}, executes nothing, and the comment package wants its opener on its own line.
+OPAQUE_DIRECTIVE_RE = re.compile(
+    r"(?:[\s{}]|\\(?:begingroup|endgroup|bgroup|egroup|relax)(?![A-Za-z@]))*\\begin\{(?:filecontents\*?|comment)\}"
 )
 
 
@@ -321,7 +323,9 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
             continue
         if line.startswith("%", first):
             continue
-        filecontents = FILECONTENTS_DIRECTIVE_RE.match(line) if r"\begin{filecontents" in line else None
+        directive = (
+            OPAQUE_DIRECTIVE_RE.match(line) if r"\begin{filecontents" in line or r"\begin{comment}" in line else None
+        )
         resumed = False
         pos = 0
         while pos < len(line):
@@ -368,7 +372,7 @@ def _text_exclusions(lines: Sequence[str]) -> tuple[list[_TextExclusion], set[in
                     if env_name not in OPAQUE_ENVS:
                         env_depth = max(0, env_depth - 1)
                 elif env_name in OPAQUE_ENVS:
-                    if env_name != "comment" and (not filecontents or filecontents.end() != env.end()):
+                    if not directive or directive.end() != env.end():
                         continue
                     literal_env = env_name
                     excluded.append(_TextExclusion((row, token.start())))

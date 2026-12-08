@@ -209,6 +209,15 @@ class TraceRange(unittest.TestCase):
         )
         self.assertEqual([code for _, code, _ in mapping.text_candidate_lines(lines)], list(lines[3:]))
 
+    def test_printed_comment_opener_hides_no_prose(self):
+        """A comment opener printed inside an argument opens nothing; the directive on its own line still does."""
+        for mention in (r"\texttt{\detokenize{\begin{comment}}}", r"Write \texttt{\detokenize{\begin{comment}}} here"):
+            with self.subTest(mention=mention):
+                lines = (mention, "Visible wombat", r"\begin{comment}", "Hidden duplicate", r"\end{comment}")
+                visible = mapping.trace_range(self.weights("Visible", "wombat"), lines, None, self.envs)
+                self.assertEqual((visible.raw_lo, visible.raw_hi), (2, 2))
+                self.assertIsNone(mapping.trace_range(self.weights("Hidden", "duplicate"), lines, None, self.envs))
+
     def test_endinput_respects_conditional_and_environment_depth(self):
         """An endinput guard or an opaque file body cannot remove later manuscript text."""
         for name in ("filecontents", "filecontents*"):
