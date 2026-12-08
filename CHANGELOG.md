@@ -9,9 +9,9 @@ listing with `generated_file` instead of `synctex_outside`, with an `error` sent
 ### Fixed
 
 - **A drag on a generated index, glossary or minted listing says where to edit it.** SyncTeX names these regions by
-  the files the build generated (`.ind`, `.gls`, `.acr`, `.nls`, files under `_minted*`), which lie in the build copy
-  and not in the manuscript, so `pick` answered `synctex_outside` with the build path and asked for a rebuild that
-  could not help. It now answers `generated_file` with a sentence naming the input: the `\index` entry, the term's
+  the files the build generated (for example `.ind`, `.gls`, `.acr`, `.nls`, or files under `_minted` or `_minted-…`
+  directories), which lie in the build copy and not in the manuscript, so `pick` answered `synctex_outside` with the
+  build path and asked for a rebuild that could not help. It now answers `generated_file` with a sentence naming the input: the `\index` entry, the term's
   definition, or the code or the source file it includes. The English viewer shows the matching English sentence. A
   manuscript's own file of the same name is still picked as itself, and biblatex bibliography entries are still
   pinned to the lines of their print command.

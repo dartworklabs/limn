@@ -402,12 +402,13 @@ class PickOutcomes(Base):
             with self.subTest(command=command, after=after):
                 self.main.write_text("Copper marmot spectra.\n" + command + "\n" + after + "\n")
                 self.keep_built()
-                for line in (2, 3):
-                    got = self.pick((name, line, line), "Sherman tracer gas techniques for measuring ventilation")
-                    self.assertIsInstance(got, pick_resolve.Picked)
-                (ps.APP.docs[0].dir / "pages" / built_source.SOURCE_NAME).unlink()
-                got = self.pick((name, 2, 2), "Sherman tracer gas techniques for measuring ventilation")
-                self.assertIsInstance(got, pick_resolve.Picked)
+                for kept in (True, False):
+                    if not kept:
+                        (ps.APP.docs[0].dir / "pages" / built_source.SOURCE_NAME).unlink()
+                    for line in (2, 3):
+                        got = self.pick((name, line, line), "Sherman tracer gas techniques for measuring ventilation")
+                        assert isinstance(got, pick_resolve.Picked), (kept, line, got)
+                        self.assertEqual((got.traced.raw_lo, got.traced.raw_hi), (line, line), (kept, line))
 
     def test_a_traced_selection_carries_its_range_and_build_facts(self):
         """SyncTeX's line in the build copy is traced back to the checkout; the facts the answer needs are values."""
