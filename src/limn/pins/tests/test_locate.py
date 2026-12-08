@@ -515,6 +515,7 @@ class PickOutcomes(Base):
         inserted = "\\printbibliography[keyword=c]\n"
         for now in (
             "Copper marmot spectra.\n" + inserted + "\n\\label{middle}\n",
+            "Copper marmot spectra.\n" + second + "\n\\label{middle}\n",
             "Copper marmot spectra.\n\n\\label{middle}\n" + inserted + second,
             "Copper marmot spectra.\n\n" + first + inserted + "\\label{middle}\n",
             "Copper marmot spectra.\n\n" + first + inserted + second,
@@ -531,6 +532,30 @@ class PickOutcomes(Base):
         self.assertEqual(
             (got.traced.raw_hi, got.traced.lo, got.traced.hi), (unchanged.traced.raw_hi, 3, unchanged.traced.hi)
         )
+
+    def test_edited_comments_around_a_repeated_option_keep_the_pick(self):
+        """The print command's lines are recognized by their code, not by the line diff: the diff can miss an option
+        line repeated all over a long file, and edited comments around it change nothing printed."""
+        name = str(ps.APP.docs[0].build / "main.tex")
+        option = "[heading=none]\n"
+        commands = (
+            "\\printbibliography[keyword=a]\n\\printbibliography\n% before option\n"
+            + option
+            + "% after option\n\\printbibliography[keyword=b]\n"
+        )
+        appendix = "".join(f"% Bibliography {i}\n\\printbibliography\n{option}\n" for i in range(5))
+        filler = "".join(f"% Manuscript line {i}\n" for i in range(200))
+        built = (
+            "% original introduction\nCopper marmot spectra.\n\n" + commands + filler + appendix + "% original ending\n"
+        )
+        self.main.write_text(built)
+        self.keep_built()
+        now = built.replace("% original", "% revised").replace("% before", "% edited before")
+        now = now.replace("% after", "% edited after")
+        self.main.write_text(now)
+        got = self.pick((name, 4, 9), "marmot spectra")
+        assert isinstance(got, pick_resolve.Picked), got
+        self.assertEqual((got.traced.via, got.traced.raw_lo), ("synctex", 7))
 
     def test_an_entry_whose_print_command_was_since_removed_has_no_source(self):
         """The print command is recognized in the lines the viewed PDF was built from: once the checkout drops it, the

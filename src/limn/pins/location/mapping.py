@@ -1973,15 +1973,12 @@ def bibliography_command(lines: Sequence[str], synctex: tuple[int, int]) -> tupl
     return None
 
 
-def bibliography_printing_lines(lines: Sequence[str], span: tuple[int, int]) -> list[int]:
-    """The lines of span, a print command's lines (bibliography_command), that print: the commands and their options,
-    not the nonprinting syntax between them."""
+def bibliography_printing_code(lines: Sequence[str], span: tuple[int, int]) -> list[str]:
+    """The code (without its comment) of each line of span, a print command's lines (bibliography_command), that prints:
+    the commands and their options, not the nonprinting syntax between them."""
     lo, hi = span
-    return [
-        number
-        for number in range(lo, hi + 1)
-        if not _BIBLIOGRAPHY_GAP.fullmatch(strip_comment(lines[number - 1]).strip())
-    ]
+    codes = (strip_comment(lines[number - 1]).strip() for number in range(lo, hi + 1))
+    return [code for code in codes if not _BIBLIOGRAPHY_GAP.fullmatch(code)]
 
 
 def trace_range(
