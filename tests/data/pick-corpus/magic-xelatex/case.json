@@ -1,0 +1,14 @@
+{
+  "guards": "A TeX program comment selects XeLaTeX.",
+  "tex_files": [
+    "article.cls",
+    "fontspec.sty"
+  ],
+  "tools": [
+    "xelatex"
+  ],
+  "main": "paper.tex",
+  "picks": [
+    {"phrase": "silver quokka", "file": "paper.tex", "line": 5, "oracle": "exact", "range": "raw"}
+  ]
+}

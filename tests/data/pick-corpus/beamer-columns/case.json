@@ -1,0 +1,10 @@
+{
+  "guards": "A Beamer block title in a column in a short source file.",
+  "tex_files": [
+    "beamer.cls"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Copper Kestrel", "file": "main.tex", "line": 7, "oracle": "exact", "range": "raw"}
+  ]
+}

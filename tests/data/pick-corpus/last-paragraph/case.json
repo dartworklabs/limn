@@ -1,0 +1,9 @@
+{
+  "guards": "The final paragraph's default range stops before the closing command.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "narwhal pangolin", "file": "main.tex", "line": 6, "oracle": "exact", "range": "default", "default_within": [6, 6]}
+  ]
+}

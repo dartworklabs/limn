@@ -149,6 +149,40 @@ class Signatures(FigureTree):
             "%d:%d:%d:%s|%d:%d:%d" % (m.st_mtime_ns, m.st_size, m.st_ino, digest, p.st_mtime_ns, p.st_size, p.st_ino),
         )
 
+    def test_an_undecodable_settled_record_rejects_the_files_until_they_change(self):
+        """A record that cannot be decoded may have been a failed run's rejection: the files on disk are rejected like
+        one, at startup too, and the next pair the producer writes is imported."""
+        self.producer.render()
+        record = self.doc.dir / figure.SIG_FILE
+        record.write_bytes(figure.watch_signature(self.doc, self.looks).encode() + b"\nrejected\xff")
+        self.assertIsNone(figure.settled_record(self.doc))
+        for first in (True, False):
+            with self.subTest(first=first):
+                self.assertIsNone(self.pending(first=first))
+                self.assertTrue(figure.settled_rejected(self.doc))
+                self.assertEqual(figure.settled_signature(self.doc), figure.watch_signature(self.doc, self.looks))
+        self.producer.write(self.pdf, OTHER_PDF)
+        self.producer.write(self.map, map_bytes(figure_map(OTHER_PDF)))
+        self.assertIsInstance(self.pending(), figure.FigureImport)
+
+    def test_a_new_export_past_an_undecodable_record_is_imported_when_its_first_line_shows_the_change(self):
+        """A pair the producer wrote after the record was damaged is new if the record's intact first line names other
+        files; with that line damaged too, or not a signature at all, nothing shows the change and the files are
+        rejected until the next one."""
+        self.producer.render()
+        old = figure.watch_signature(self.doc, self.looks)
+        assert old is not None
+        record = self.doc.dir / figure.SIG_FILE
+        self.producer.write(self.pdf, OTHER_PDF)
+        self.producer.write(self.map, map_bytes(figure_map(OTHER_PDF)))
+        record.write_bytes(old.encode() + b"\nrejected\xff")
+        self.assertIsInstance(self.pending(), figure.FigureImport)
+        for damaged in (b"\xff" + old.encode() + b"\nrejected", b"garbage\nrejected\xff", old[:-1].encode() + b"\xff"):
+            with self.subTest(damaged=damaged):
+                record.write_bytes(damaged)
+                self.assertIsNone(self.pending())
+                self.assertTrue(figure.settled_rejected(self.doc))
+
     def test_no_signature_without_a_map(self):
         """A figure document whose map is missing has nothing to look at."""
         self.producer.write(self.pdf, MINI_PDF)

@@ -1,0 +1,9 @@
+{
+  "guards": "A commented class declaration does not compete with the real main.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "chapter.tex", "line": 2, "oracle": "exact", "range": "raw"}
+  ]
+}

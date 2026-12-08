@@ -1,0 +1,9 @@
+{
+  "guards": "A source file reached through an in-tree symlink.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "canonical.tex", "line": 1, "oracle": "exact", "range": "raw"}
+  ]
+}

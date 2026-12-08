@@ -1,0 +1,29 @@
+{
+  "guards": "A rebuild picks the line shifted by inserted comments.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "picks": [
+    {"phrase": "zebra quokka", "file": "parts/one.tex", "line": 3, "oracle": "exact", "range": "raw"}
+  ],
+  "rebuild": {
+    "edits": [
+      {
+        "file": "parts/one.tex",
+        "replace": [
+          "A zebra",
+          "% inserted north\n% inserted south\n% inserted west\nA zebra"
+        ]
+      }
+    ],
+    "picks": [
+      {
+        "phrase": "zebra quokka",
+        "file": "parts/one.tex",
+        "line": 6,
+        "oracle": "exact",
+        "range": "raw"
+      }
+    ]
+  }
+}

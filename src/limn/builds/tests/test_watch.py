@@ -135,6 +135,13 @@ class SameTickRewrites(unittest.TestCase):
         recorded = (self.doc.dir / "pdf_sig.txt").read_text(encoding="utf-8")
         self.assertEqual(recorded, "%d:%d:%d" % (st.st_mtime_ns, st.st_size, st.st_ino))
 
+    def test_an_undecodable_pdf_signature_counts_as_absent(self):
+        """An unreadable signature calls for a redraw, as when the PDF has never been rendered."""
+        self.doc.dir.mkdir(parents=True)
+        self.assertTrue(engine.pdf_changed(self.doc))
+        (self.doc.dir / "pdf_sig.txt").write_bytes(b"\xff")
+        self.assertTrue(engine.pdf_changed(self.doc))
+
     def test_reading_or_changing_the_mode_of_the_pdf_leaves_its_signature(self):
         """Only the file's version moves the signature: a read (atime) and a chmod (ctime) do not."""
         before = engine.pdf_signature(self.doc)

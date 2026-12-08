@@ -1,0 +1,11 @@
+{
+  "guards": "Publisher frontmatter title and abstract.",
+  "tex_files": [
+    "elsarticle.cls"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Cobalt Axolotl", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw"},
+    {"phrase": "Turquoise marmot", "file": "main.tex", "line": 8, "oracle": "exact", "range": "raw"}
+  ]
+}

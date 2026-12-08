@@ -1,0 +1,21 @@
+{
+  "guards": "The first paragraph's default range stops before the preamble.",
+  "tex_files": [
+    "amsmath.sty",
+    "array.sty",
+    "article.cls",
+    "booktabs.sty",
+    "enumitem.sty",
+    "geometry.sty",
+    "graphicx.sty",
+    "longtable.sty",
+    "microtype.sty",
+    "multicol.sty",
+    "url.sty",
+    "xcolor.sty"
+  ],
+  "main": "paper.tex",
+  "picks": [
+    {"phrase": "silver quokka", "file": "paper.tex", "line": 15, "oracle": "exact", "range": "default", "default_within": [15, 15]}
+  ]
+}

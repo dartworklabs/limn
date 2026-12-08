@@ -393,7 +393,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ├── builds.json               # 빌드 이력(build id·원고 지문·seq·마지막 결과) — 위치 추정·build_seq 원천
 ├── pages-<build_id>/         # page-*.png + 짝이 맞는 PDF·synctex·aux 사본, latexmk 의 .fls, 빌드 방식 recipe.json, 빌드가 읽은 원고 줄 source.json(그림 문서는 지도 사본 figmap.json 과 지도가 가리키는 스크립트의 줄 source.json) (현재와 직전 1개만 유지, 붙잡힌 빌드는 PNG 를 지우고 slim.json 을 둔 채 남김)
 ├── holds.json                # 빌드 붙잡기 — 빌드 이름별 끝 시각·설정 시각·요청자·붙잡은 쪽(holder)별 끝(빌드 8개·빌드당 몫 16개·7일, 끝난 몫은 읽고 쓸 때 버림, 원자적 교체)
-├── pages/                    # 옛 배치 — pages.cur 가 없으면 이것을 그대로 쓴다
+├── pages/                    # 옛 배치 — pages.cur 가 없거나 유효한 쪽 폴더를 가리키지 않으면 이 경로를 쓴다
 ├── pins.jsonl                # 현재 핀 전체(매번 원자적으로 다시 씀)
 ├── pins.seq                  # 마지막으로 발급한 id
 ├── pins.dropped.jsonl        # 휴지통: 삭제한 핀(restore 원천). 30일 지난 항목은 기동·삭제·되살리기 때 빠진다
