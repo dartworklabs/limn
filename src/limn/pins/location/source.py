@@ -33,9 +33,8 @@ from limn.pins.location.mapping import (
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report
-from limn.platform.synctex import synctex_inputs
 
-FORWARD_NAMES_MAX = 8  # Bound subprocess attempts per line, even for a file included through many aliases.
+FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
 NUMBER_RE = re.compile(r"\d+\.\d+")
 # One word of `pdftotext -bbox`, its box in points from the page's top left.
 WORD_BOX_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')
@@ -283,24 +282,6 @@ def build_copy_name(build: Path, src: Path, file: Path) -> str:
         return str(file)
 
 
-def recorded_names(pdf: Path, out: Path, canonical: str) -> tuple[str, ...]:
-    """The published input spellings for this file, relative names interpreted where TeX ran."""
-    listed = synctex_inputs(pdf.with_suffix(".synctex.gz"))
-    matches: list[str] = []
-    if listed:
-        try:
-            target = Path(canonical).resolve()
-        except (OSError, RuntimeError, ValueError):
-            return (canonical,)
-        for name in listed:
-            with contextlib.suppress(OSError, RuntimeError, ValueError):
-                if (out / name).resolve() == target:
-                    matches.append(name)
-                    if len(matches) == FORWARD_NAMES_MAX:
-                        break
-    return tuple(matches) or (canonical,)
-
-
 def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, float] | None:
     """The (width, height) in points of page `page` (1-based) of a build, or None when the page list has no usable
     size for it: a page number beyond the pages that build left (a .synctex.gz older than the page images), or one the
@@ -399,6 +380,7 @@ def boxes_for_range(
     view: LineBoxes | None = None,
     into_build: BuiltRange | None = None,
     geometry: PageGeometry | None = None,
+    name_count: int = 1,
 ) -> tuple[MarkPiece, ...]:
     """Where lines lo..hi (1-based, inclusive) of the file as it is today (now) print on the PDF of the build that
     read `built`: the mark's pieces as (page, frac) pairs, each frac a box in fractions of its own page. Empty when
@@ -466,6 +448,10 @@ def boxes_for_range(
     asked = [i + shift for i in range(lo, hi + 1) if i not in own and strip_comment(now[i - 1]).strip()]
     if not asked or len(asked) > FORWARD_LINES_MAX:
         return ()
+    above = text_above_item(now if built is None else built, asked[0])
+    line_count = len(asked) + int(above is not None)
+    if line_count * (name_count - 1) > FORWARD_EXTRA_ATTEMPTS:
+        return ()
     read = synctex_view if view is None else view
     first = read(pdf, tex, asked[0])
     rest = [row for line in asked[1:] for row in read(pdf, tex, line)]
@@ -488,7 +474,6 @@ def boxes_for_range(
         return [r for r in rows if r[0] in sizes and line_boxes([r], sizes[r[0]][1])]
 
     first, rest = drawable(first), drawable(rest)
-    above = text_above_item(now if built is None else built, asked[0])
     if above is not None:
         first = without_text_above(first, read(pdf, tex, above), rest)
     rows = [*first, *rest]

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeAlias, runtime_checkable
 
 from limn.pins.element import ElementFrac
+from limn.platform.text import SyncTeXInputName
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
@@ -59,6 +60,11 @@ class BuildOnScreen(Protocol):
     @property
     def latex_running(self) -> bool:
         """Whether that running build is in its LaTeX phase."""
+        ...
+
+    @property
+    def input_names(self) -> Callable[[Path], Sequence[SyncTeXInputName]]:
+        """Literal SyncTeX names of a source file when the selected build was published."""
         ...
 
     @property

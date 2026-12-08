@@ -162,6 +162,7 @@ def no_marks(
     _now: Sequence[str],
     _pdf: Path,
     _pages: Sequence[tuple[float, float]],
+    _names: Sequence[str],
 ) -> MarkBinding:
     """The forward pass of a run whose composition root injected none (the standalone query bindings and the tests of
     other slices): no range is read back into the build's lines, so no answer carries a mark, nothing is kept and no
@@ -200,6 +201,8 @@ class BuildQueries:
     marks: Callable[[], artifacts.RangeBoxCache] = field(default_factory=own_marks)
     compute_marks: MarkComputation = no_marks
     pages: Callable[[], artifacts.PageFolderCache] = field(default_factory=own_pages)
+
+    source_records: built_source.SourceRecordCache = field(default_factory=built_source.SourceRecordCache)
 
     def published_head(self, doc: Doc) -> str:
         """Answer synchronization's publication identity; absent/unreadable markers are unknown."""
@@ -303,11 +306,7 @@ class BuildQueries:
         build's source record (built_source) for a manuscript file named by its checkout path."""
         pages = doc.dir / name
 
-        def built_lines(file: Path) -> tuple[str, ...] | None:
-            """The lines of manuscript file `file` as build `name` read it, or None when its record has none."""
-            key = built_source.source_key(doc.src, file)
-            return None if key is None else built_source.built_lines(pages, key)
-
+        sources = built_source.PublicationSources(doc.src, pages, self.source_records)
         pdf = artifacts.cur_pdf(doc, pages)
         region = (
             artifacts.build_figure_pdf(doc, name, lambda d, n: self.maps().get(d, n)) if doc.has_element_map else None
@@ -322,7 +321,8 @@ class BuildQueries:
             artifacts.source_newer(doc, state, name) > 2,
             running,
             running and b["phase"] == "latex",
-            built_lines,
+            sources.lines,
+            sources.names,
         )
 
     def position(self, doc: Doc) -> PositionHistory:
@@ -392,18 +392,23 @@ class BuildQueries:
             return None
         pdf = artifacts.cur_pdf(doc, pages)
         cache, compute = self.marks(), self.compute_marks
+        sources = built_source.PublicationSources(doc.src, pages, self.source_records)
         askers: dict[str, tuple[Sequence[str], MarkBinding] | None] = {}
 
         def bind(file: str) -> tuple[Sequence[str], MarkBinding] | None:
             """The file as it is today and the computation bound to that file's two line lists, read once for this
             answer; None when the build kept no record of the file or the file itself cannot be read as text."""
             key = built_source.source_key(doc.src, Path(file))
-            built = None if key is None else built_source.built_lines(pages, key)
+            built = sources.lines(Path(file))
             if key is None or built is None:
                 return None
             raw = built_source.read_below(doc.src, key, built_source.FILE_MAX_BYTES)
             now = None if raw is None else built_source.text_lines(raw)
-            return None if now is None else (now, compute(doc, Path(file), built, now, pdf, sizes))
+            return (
+                None
+                if now is None
+                else (now, compute(doc, Path(file), built, now, pdf, sizes, sources.names(Path(file))))
+            )
 
         def answer(file: str, lo: int, hi: int, holds: LinesHold) -> MarkPieces:
             """The run's answer for one range: nothing unless the caller's check holds for the file's lines as this

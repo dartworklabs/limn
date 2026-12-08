@@ -7,6 +7,8 @@ import stat
 import zlib
 from pathlib import Path
 
+from limn.platform.text import SyncTeXInputName
+
 # The bytes of a SyncTeX file, decompressed, that are scanned for its inputs; a longer one names none. A manuscript of
 # a few hundred pages writes tens of MB, scanned in a fraction of a second.
 SYNCTEX_MAX_BYTES = 256 * 1024 * 1024
@@ -16,7 +18,7 @@ SYNCTEX_LINE_MAX_BYTES = 1024 * 1024
 _SYNCTEX_INPUT = re.compile(rb"^Input:\d+:(.+)$", re.MULTILINE)
 
 
-def synctex_inputs(path: Path) -> tuple[str, ...] | None:
+def synctex_inputs(path: Path) -> tuple[SyncTeXInputName, ...] | None:
     """The files the SyncTeX file at path (gzip) lists as its inputs - every "Input:<tag>:<name>" line, which TeX
     writes for each file it reads as input whatever the suffix - as the names stand there, each once, in the order
     listed. These are all the files a SyncTeX answer of that build can name.
@@ -50,4 +52,4 @@ def synctex_inputs(path: Path) -> tuple[str, ...] | None:
         return None
     finally:
         os.close(descriptor)
-    return tuple(os.fsdecode(name) for name in names)
+    return tuple(SyncTeXInputName(os.fsdecode(name)) for name in names)

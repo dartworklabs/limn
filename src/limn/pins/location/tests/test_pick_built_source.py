@@ -270,22 +270,63 @@ class RealBuild(Base):
             "\\documentclass{article}\n\\begin{document}\n\\input{alias}\n\\end{document}\n", encoding="utf-8"
         )
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+        self.assertEqual(self.marked_pages(1, "quokka"), {1})
+
+    def marked_pages(self, number, phrase, filename="body.tex"):
+        """Drag the printed word on the selected page and return all marks at its position."""
         pages = limn_build.cur_pages(self.D)
         pdf = limn_build.cur_pdf(self.D, pages)
         xml = subprocess.check_output(["pdftotext", "-bbox", str(pdf), "-"])
-        page = ET.fromstring(xml).find(".//{*}page")
-        word = next(w for w in page.iterfind(".//{*}word") if w.text == "quokka")
+        page = ET.fromstring(xml).findall(".//{*}page")[number - 1]
+        word = next(w for w in page.iterfind(".//{*}word") if w.text == phrase)
         x0, y0, x1, y1 = (float(word.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax"))
-        answer = pick(dict(page=1, pdf_build=pages.name, x0=x0, y0=y0, x1=x1, y1=y1))
-        self.assertEqual((answer["file"], answer["lo"], answer["hi"]), (str(body), 1, 1))
+        answer = pick(dict(page=number, pdf_build=pages.name, x0=x0, y0=y0, x1=x1, y1=y1))
+        self.assertEqual((answer["file"], answer["lo"], answer["hi"]), (str(self.src / filename), 1, 1))
         cx = (x0 + x1) / (2 * float(page.attrib["width"]))
         cy = (y0 + y1) / (2 * float(page.attrib["height"]))
         rung = next(r for r in answer["levels"] if r["level"] == answer["default_level"])
-        self.assertTrue(
-            any(
-                b["page"] == 1 and x <= cx <= x + w and y <= cy <= y + h
-                for b in rung.get("boxes", [])
-                for x, y, w, h in [b["frac"]]
-            ),
-            rung,
+        return {b["page"] for b in rung.get("boxes", []) if self.contains(b["frac"], cx, cy)}
+
+    @staticmethod
+    def contains(frac, cx, cy):
+        """The mark includes the centre of the selected word."""
+        x, y, w, h = frac
+        return x <= cx <= x + w and y <= cy <= y + h
+
+    def build_repeated_input(self, target="body.tex", third=False):
+        """Publish the alias and direct input on separate pages, optionally followed by an unrelated input."""
+        self.D = ps.APP.docs[0]
+        for name, phrase in (("body.tex", "quokka"), ("other.tex", "wombat")):
+            (self.src / name).write_text(phrase + ". Done.\n", encoding="utf-8")
+        (self.src / "alias.tex").symlink_to(target)
+        self.main.write_text(
+            "\\documentclass{article}\n\\begin{document}\n\\input{alias}\n\\newpage\n"
+            "\\input{body}\n" + ("\\newpage\n\\input{other}\n" if third else "") + "\\end{document}\n",
+            encoding="utf-8",
         )
+        self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_drag_on_second_occurrence_marks_both_inputs(self):
+        """The second occurrence has its own mark even though the alias is listed first."""
+        self.build_repeated_input()
+        self.assertEqual(self.marked_pages(2, "quokka."), {1, 2})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_retargeted_build_copy_link_keeps_publication_marks(self):
+        """Repointing a build-copy link leaves a pick on the unrelated third page alone."""
+        self.build_repeated_input(third=True)
+        link = self.D.build / "alias.tex"
+        link.unlink()
+        link.symlink_to("other.tex")
+        self.assertEqual(self.marked_pages(3, "wombat.", "other.tex"), {3})
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_case_only_target_spelling_marks_both_inputs(self):
+        """Case-folding volumes recognize the same source under either spelling."""
+        probe = self.src / "case-probe"
+        probe.touch()
+        if not (self.src / "CASE-PROBE").exists():
+            self.skipTest("volume distinguishes filename case")
+        self.build_repeated_input("BODY.tex")
+        self.assertEqual(self.marked_pages(2, "quokka."), {1, 2})

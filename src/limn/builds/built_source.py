@@ -22,11 +22,17 @@ import io
 import json
 import os
 import stat
-from collections.abc import Iterable, Mapping
+import threading
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
+from limn.builds.source_parse import SOURCE_FORMAT, InputNames, PublishedInputs, is_utf8
+from limn.platform.text import SyncTeXInputName
+
 SOURCE_NAME = "source.json"  # the record, in the page folder of a LaTeX build or a figure import
-SOURCE_FORMAT = 1
+_load_json: Callable[[bytes], object] = json.loads
 # The suffixes of the manuscript's source list (artifacts.SRC_TEX_EXTS) a pick answers lines in: a .bib is refused
 # (GeneratedFile) and a .bst is never TeX input.
 LINE_SUFFIXES = (".tex", ".sty", ".cls")
@@ -90,8 +96,8 @@ def collect(root: Path, sources: Iterable[str], named: Iterable[str] = ()) -> di
     manuscript's own text out of the record. A name that is not UTF-8 (a file named in another encoding, which the
     file system hands over with surrogates) is left out: the record is written as UTF-8 and could not hold it. A file
     that does not qualify is left out; a pick on it then uses the build's numbers as they are."""
-    first = sorted({rel for rel in sources if _suffix(rel) in LINE_SUFFIXES and _is_utf8(rel)})
-    then = sorted({rel for rel in named if _suffix(rel) not in REFUSED_SUFFIXES and _is_utf8(rel)} - set(first))
+    first = sorted({rel for rel in sources if _suffix(rel) in LINE_SUFFIXES and is_utf8(rel)})
+    then = sorted({rel for rel in named if _suffix(rel) not in REFUSED_SUFFIXES and is_utf8(rel)} - set(first))
     kept: dict[str, list[str]] = {}
     total = 0
     for rel in (*first, *then):
@@ -109,18 +115,32 @@ def _suffix(rel: str) -> str:
     return os.path.splitext(rel)[1].lower()
 
 
-def _is_utf8(rel: str) -> bool:
-    """Whether the name rel can be written as UTF-8: False for one holding a lone surrogate."""
+def identity(path: Path, *, follow: bool = True) -> tuple[int, int] | None:
+    """Device and inode of a regular file; a checkout source must itself be a regular file."""
     try:
-        rel.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
+        st = path.stat() if follow else path.lstat()
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
 
-def encode(files: Mapping[str, list[str]]) -> str:
-    """The text of a record holding files (collect's answer)."""
-    return json.dumps({"format": SOURCE_FORMAT, "files": files}, ensure_ascii=False)
+def encode(files: Mapping[str, list[str]], inputs: Mapping[str, InputNames] | None = None) -> str:
+    """Serialize the source lines first. Add published input names within the remaining record byte budget."""
+    body = json.dumps({"format": SOURCE_FORMAT, "files": files}, ensure_ascii=False)
+    if not inputs:
+        return body
+    prefix = ', "inputs": {'
+    remaining = RECORD_MAX_BYTES - len(body.encode("utf-8")) - len(prefix) - 1
+    entries: list[str] = []
+    for key, entry in inputs.items():
+        if key not in files:
+            continue
+        encoded = json.dumps({key: entry._asdict()}, ensure_ascii=False)[1:-1]
+        size = len(encoded.encode("utf-8")) + (2 if entries else 0)
+        if size <= remaining:
+            entries.append(encoded)
+            remaining -= size
+    return body[:-1] + prefix + ", ".join(entries) + "}}" if entries else body
 
 
 def source_key(src: Path, file: Path) -> str | None:
@@ -138,13 +158,23 @@ def built_lines(pages: Path, key: str) -> tuple[str, ...] | None:
     None when the folder has no record, the record is not a plain file of at most RECORD_MAX_BYTES, is not JSON of this
     format, or does not hold the file as a list of strings. Nothing is looked up on disk by key: it only names an entry
     of the parsed record."""
+    return record_lines(read_record(pages), key)
+
+
+def read_record(pages: Path) -> object:
+    """Decode the bounded private record once for a publication read."""
     raw = read_below(pages, SOURCE_NAME, RECORD_MAX_BYTES)
     if raw is None:
         return None
     try:
-        record = json.loads(raw)
+        record = _load_json(raw)
     except (ValueError, RecursionError):
         return None
+    return record
+
+
+def record_lines(record: object, key: str) -> tuple[str, ...] | None:
+    """The source lines for one key, independent of any optional field."""
     if not isinstance(record, dict) or record.get("format") != SOURCE_FORMAT:
         return None
     files = record.get("files")
@@ -152,3 +182,88 @@ def built_lines(pages: Path, key: str) -> tuple[str, ...] | None:
     if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
         return None
     return tuple(lines)
+
+
+@dataclass(frozen=True)
+class SourceSnapshot:
+    """Source lines and alias index decoded from the same publication record."""
+
+    record: object
+
+    @cached_property
+    def inputs(self) -> PublishedInputs:
+        """Validate the optional index only when a query needs it."""
+        return PublishedInputs(self.record)
+
+
+def _signature(pages: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = (pages / SOURCE_NAME).lstat()
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) if stat.S_ISREG(st.st_mode) else None
+
+
+@dataclass
+class SourceRecordCache:
+    """Keep one publication of at most 1 MiB per run. Larger records are shared only within a request."""
+
+    _key: tuple[Path, tuple[int, int, int, int]] | None = None
+    _snapshot: SourceSnapshot = field(default_factory=lambda: SourceSnapshot(None))
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def read(self, pages: Path) -> SourceSnapshot:
+        """Reuse a private record while its file signature holds; never cache a read across a replacement."""
+        signature = _signature(pages)
+        if signature is None:
+            return SourceSnapshot(None)
+        key = (pages, signature)
+        with self._lock:
+            if key == self._key:
+                return self._snapshot
+        snapshot = SourceSnapshot(read_record(pages))
+        if signature[2] <= 1024 * 1024 and signature == _signature(pages):
+            with self._lock:
+                self._key, self._snapshot = key, snapshot
+        return snapshot
+
+
+class PublicationSources:
+    """Share one private source record across every file measured in a publication query."""
+
+    def __init__(self, src: Path, pages: Path, cache: SourceRecordCache) -> None:
+        """Bind to one publication; requests that need no lines incur no read."""
+        self.src: Path = src
+        self.pages: Path = pages
+        self.cache: SourceRecordCache = cache
+
+    @cached_property
+    def snapshot(self) -> SourceSnapshot:
+        """The selected publication; stable through this read even if the cache evicts it."""
+        return self.cache.read(self.pages)
+
+    def lines(self, file: Path) -> tuple[str, ...] | None:
+        """Read a checkout file's published lines by canonical key or equivalent physical file."""
+        key = source_key(self.src, file)
+        if key is None:
+            return None
+        lines = record_lines(self.snapshot.record, key)
+        if lines is None:
+            equivalent = self._recorded_key(key, file)
+            if equivalent != key:
+                return record_lines(self.snapshot.record, equivalent)
+        return lines
+
+    def _recorded_key(self, key: str, file: Path) -> str:
+        inputs = self.snapshot.inputs
+        if key in inputs.by_key or not inputs.by_identity:
+            return key
+        ident = identity(file)
+        return key if ident is None else inputs.by_identity.get(ident, key)
+
+    def names(self, file: Path) -> tuple[SyncTeXInputName, ...]:
+        """Literal CLI inputs from this publication, empty for a legacy or absent record."""
+        key = source_key(self.src, file)
+        if key is None:
+            return ()
+        return self.snapshot.inputs.by_key.get(self._recorded_key(key, file), ())

@@ -11,14 +11,14 @@ import stat
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from limn.builds import artifacts as build, built_source, holds, png, warm
+from limn.builds import artifacts as build, built_source, holds, png, source_parse, warm
 from limn.builds.artifacts import (
     BUILD_EXCLUDE_DIRS,
     PAGES_DIR_RE,
@@ -615,7 +615,7 @@ def _sources_read(D: BuildDoc, scan: Mapping[str, build.ScannedSource], made: wa
     return [rel for rel in scan if rel in read]
 
 
-def _synctex_named(D: BuildDoc, syn: Path) -> list[str]:
+def _synctex_named(D: BuildDoc, syn: Path, scanned: Iterable[str] = ()) -> dict[str, source_parse.InputNames]:
     """The manuscript files this build's SyncTeX file syn names as its inputs (synctex.synctex_inputs), as
     'a/b.tikz' below the build copy: every file a SyncTeX answer of this build can point at, whatever its suffix - a
     .tikz, .pgf, .txt or .ltx read with \\input, a listing printed from its file - which the suffixes of the scan
@@ -626,21 +626,36 @@ def _synctex_named(D: BuildDoc, syn: Path) -> list[str]:
     Empty when the SyncTeX file names nothing that can be read (synctex.synctex_inputs) or the copy's root cannot
     be resolved; the record then holds the scan's files alone."""
     listed = synctex.synctex_inputs(syn)
-    if listed is None:
-        return []
+    if not listed:
+        return {}
     try:
         base = D.build.resolve()
     except (OSError, RuntimeError):
-        return []
-    named: dict[str, None] = {}
+        return {}
+    # Path.resolve can retain input casing on a case-insensitive volume. The scan has the directory spelling.
+    keys: dict[tuple[int, int], str] = {}
+    for key in scanned:
+        ident = built_source.identity(base / key)
+        if ident is not None:
+            keys.setdefault(ident, key)
+    named: dict[str, source_parse.InputNames] = {}
     for name in listed:
         try:
-            rel = Path(os.path.join(D.out, name)).resolve().relative_to(base).as_posix()
+            path = (D.out / name).resolve()
+            rel = path.relative_to(base).as_posix()
         except (ValueError, OSError, RuntimeError):
             continue
-        if rel != "." and _signature(D.src / rel) is not None:
-            named.setdefault(rel, None)
-    return list(named)
+        ident = built_source.identity(path)
+        if ident is None or not source_parse.is_utf8(name):
+            continue
+        key = keys.get(ident, rel)
+        original = built_source.identity(D.src / key, follow=False)
+        if original is None:
+            continue
+        entry = named.get(key, source_parse.InputNames((), original))
+        if len(entry.names) < source_parse.FORWARD_NAMES_MAX:
+            named[key] = source_parse.InputNames((*entry.names, name), original)
+    return named
 
 
 def _stored_recipe(folder: Path) -> object:
@@ -833,8 +848,9 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     if scan is not None:
         # The lines SyncTeX numbers: the copy's files as latexmk left them, kept with the pages for later picks - the
         # manuscript's text sources this build read, and whatever else its SyncTeX names as an input.
-        kept = built_source.collect(D.build, _sources_read(D, scan, made), _synctex_named(D, syn))
-        notes[built_source.SOURCE_NAME] = built_source.encode(kept)
+        inputs = _synctex_named(D, syn, scan)
+        kept = built_source.collect(D.build, _sources_read(D, scan, made), inputs)
+        notes[built_source.SOURCE_NAME] = built_source.encode(kept, inputs)
     newdir = render_pages(D, pdf, extra, cfg.dpi, notes=notes, remember_geometry=cfg.remember_geometry)
     if isinstance(newdir, PagesNotRendered):
         return failed(newdir.kind, newdir.detail)

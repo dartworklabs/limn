@@ -1,6 +1,9 @@
 """Whitespace normalization and bounded text, independent of any capability."""
 
-from typing import TypeAlias
+from typing import NewType, TypeAlias
+
+# The literal file name recorded by TeX. Normalizing this string can select a different input tag.
+SyncTeXInputName = NewType("SyncTeXInputName", str)
 
 # Text a person writes and no code reads for meaning: a note, a reply, a close reason. Decision, model and protocol
 # modules name such a value FreeText instead of str; it is the reviewed exception of the primitive-type rule

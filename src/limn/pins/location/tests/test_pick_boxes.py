@@ -11,7 +11,7 @@ a mark over text the range does not hold.
 Run: uv run pytest -q src/limn/pins/location/tests/test_pick_boxes.py
 """
 
-import gzip
+import os
 from unittest import mock
 
 from limn.builds import built_source
@@ -126,15 +126,16 @@ class PickBoxes(Base):
         self.assertEqual(self.default_entry(body)["boxes"], ONE_PIECE)
         self.assertEqual(self.calls, [(self.built_tex(), 8), (self.built_tex(), 9)])
 
-    def test_forward_uses_each_matching_recorded_spelling_until_a_line_answers(self):
-        """Different aliases yield the two lines. An unrelated input must not contribute its box."""
-        self.D.build.mkdir(parents=True, exist_ok=True)
-        (self.D.build / "alias.tex").symlink_to("main.tex")
+    def test_forward_uses_the_literals_from_the_publication(self):
+        """Different published aliases yield the two lines. An unrelated input cannot contribute."""
         first = str(self.D.build) + "/./alias.tex"
         second = "./main.tex"
-        (self.pages / self.D.pdf_name).touch()
-        listed = f"Input:1:other.tex\nInput:2:{first}\nInput:3:{second}\n"
-        (self.pages / "main.synctex.gz").write_bytes(gzip.compress(listed.encode()))
+        files = {"main.tex": TEX.splitlines(), "other.tex": ["Other."]}
+        names = {
+            "main.tex": built_source.InputNames((first, second), (1, 1)),
+            "other.tex": built_source.InputNames(("other.tex",), (1, 2)),
+        }
+        (self.pages / "source.json").write_text(built_source.encode(files, names))
 
         def view(pdf, name, line):
             """Model tags that yield different boxes for the same physical file."""
@@ -145,6 +146,26 @@ class PickBoxes(Base):
         with mock.patch.object(pick_source, "synctex_view", view):
             answer = location_http.pick_answer(self.picked(8, 9))
         self.assertEqual(self.default_entry(answer).get("boxes"), ONE_PIECE)
+
+    def test_forward_lookup_does_not_open_the_synctex_input_table(self):
+        """A pick can use the private publication record without an extra decompression of the SyncTeX file."""
+        self.keep_built_source()
+        (self.pages / self.D.pdf_name).touch()
+        sidecar = self.pages / "main.synctex.gz"
+        with mock.patch.object(os, "open", wraps=os.open) as opened, self.viewed(TWO_LINES):
+            answer = location_http.pick_answer(self.picked(8, 9))
+        self.assertEqual(self.default_entry(answer).get("boxes"), ONE_PIECE)
+        self.assertFalse(any(call.args[0] == sidecar for call in opened.call_args_list))
+
+    def test_forty_lines_share_one_alias_attempt_budget(self):
+        """A range too expensive to measure gets no partial mark and costs at most 48 processes."""
+        names = [f"./alias{i}.tex" for i in range(8)]
+        pdf = self.pages / self.D.pdf_name
+        lines = ["Printed line."] * 40
+        with self.viewed({1: TWO_LINES[8]}):
+            ask = pick_resolve.range_boxes(self.D, self.main, lines, lines, pdf, PAGES, names)
+            self.assertFalse(ask.pieces(1, 40))
+        self.assertLessEqual(len(self.calls), 48)
 
     def test_a_pick_has_no_boxes_when_the_forward_pass_is_silent(self):
         """A build whose .synctex.gz is gone or holds nothing for those lines: the key is absent, never an empty

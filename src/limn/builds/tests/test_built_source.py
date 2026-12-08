@@ -257,7 +257,7 @@ class NamedByTheBuild(Folder):
         body = b"SyncTeX Version:1\n" + b"".join(b"Input:%d:%s\n" % (n, os.fsencode(x)) for n, x in enumerate(names, 1))
         syn = self.root / "paper" / "main.synctex.gz"
         syn.write_bytes(gzip.compress(body))
-        return engine._synctex_named(self.doc, syn)
+        return list(engine._synctex_named(self.doc, syn))
 
     def test_a_name_inside_the_copy_is_named_by_its_path_there(self):
         """An absolute name with TeX's /./, a name relative to the folder latexmk ran in and one that climbs out of
@@ -286,7 +286,7 @@ class NamedByTheBuild(Folder):
         """A file that is not gzip: no names, so the record keeps the scan's files alone."""
         syn = self.root / "paper" / "main.synctex.gz"
         syn.write_bytes(b"Input:1:main.tex\n")
-        self.assertEqual(engine._synctex_named(self.doc, syn), [])
+        self.assertEqual(engine._synctex_named(self.doc, syn), {})
 
 
 class Lines(Folder):
@@ -332,6 +332,37 @@ class Record(Folder):
         self.assertEqual(built_source.built_lines(self.root, "main.tex"), ())
         self.assertIsNone(built_source.built_lines(self.root, "other.tex"))
         self.assertIsNone(built_source.built_lines(self.root, "../copy/sec/a.tex"))
+
+    def test_optional_field_preserves_lines_when_missing_or_malformed(self):
+        """An old or invalid alias table uses the canonical name and still supplies the source lines."""
+        for extra in ({}, {"inputs": []}, {"inputs": {"main.tex": {"names": [42], "identity": [1, 2]}}}):
+            raw = json.dumps({"format": 1, "files": {"main.tex": ["one"]}, **extra})
+            (self.root / "source.json").write_text(raw)
+            sources = built_source.PublicationSources(self.root, self.root, built_source.SourceRecordCache())
+            self.assertEqual(sources.lines(self.root / "main.tex"), ("one",))
+            self.assertEqual(sources.names(self.root / "main.tex"), ())
+
+    def test_names_fit_remaining_record_bytes_without_losing_source_lines(self):
+        """Multibyte names cannot push a readable format-1 record over its existing size limit."""
+        files = {"main.tex": ["ink"]}
+        extra = {"main.tex": built_source.InputNames(("./한.tex",), (1, 7))}
+        complete = built_source.encode(files, extra)
+        self.assertIn("inputs", json.loads(complete))
+        with mock.patch.object(built_source, "RECORD_MAX_BYTES", len(complete.encode()) - 1):
+            self.assertEqual(built_source.encode(files, extra), built_source.encode(files))
+
+    def test_record_replacement_invalidates_the_index_even_at_the_same_size_and_mtime(self):
+        """A new inode under the same publication path supplies its own aliases."""
+        files = {"main.tex": ["one"]}
+        path = self.root / "source.json"
+        cache = built_source.SourceRecordCache()
+        for name in ("first.tex", "other.tex"):
+            incoming = self.root / "incoming"
+            incoming.write_text(built_source.encode(files, {"main.tex": built_source.InputNames((name,), (1, 2))}))
+            os.utime(incoming, ns=(1000000000, 1000000000))
+            incoming.replace(path)
+            sources = built_source.PublicationSources(self.root, self.root, cache)
+            self.assertEqual(sources.names(self.root / "main.tex"), (name,))
 
     def test_a_folder_without_a_record_has_none(self):
         """A build made before builds kept their source."""

@@ -261,7 +261,7 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     traced = trace_range(tw, lines, synctex, ctx.envs, printed_words(rtext))
     if traced is None:
         return NoSourceHere()
-    marks = range_boxes(D, found.path, built, lines, pdf, request.pages, ctx.geometry).pieces
+    marks = range_boxes(D, found.path, built, lines, pdf, request.pages, publication.input_names(found.path), geometry_cache=ctx.geometry).pieces
 
     return Picked(
         file=found.path,
@@ -298,6 +298,7 @@ def range_boxes(
     now: Sequence[str],
     pdf: Path,
     pages: Sequence[tuple[float, float]],
+    names: Sequence[str] = (),
     geometry_cache: source.PageGeometryCache | None = None,
 ) -> RangeAsker:
     """Where a range of manuscript file `file` prints on `pdf`, bound to the facts of one answer: an asker whose
@@ -321,22 +322,17 @@ def range_boxes(
     live in this binding, so they are gone when the answer is - a GET changes nothing that outlives it, and a cache
     across requests is the pin listing's to add, not this route's."""
     geometry_cache = geometry_cache or source.PageGeometryCache()
-    tex = source.build_copy_name(D.build, D.src, file)
+    tex = names[0] if names else source.build_copy_name(D.build, D.src, file)
     into_build = None if built is None else built_ranges(built, now)
     seen: dict[int, list[Box]] = {}
-    names: tuple[str, ...] = ()
 
     def view(on: Path, named: str, line: int) -> list[Box]:
-        """Read the input table on first use and reuse completed line answers across rungs."""
-        nonlocal names
+        """All distinct occurrences for this line across the publication's input tags."""
         if line not in seen:
-            if not names:
-                names = source.recorded_names(on, D.out, named)
-            seen[line] = []
-            for alias in names:
-                if boxes := source.synctex_view(on, alias, line):
-                    seen[line] = boxes
-                    break
+            if len(names) > 1:
+                seen[line] = list(dict.fromkeys(box for alias in names for box in source.synctex_view(on, alias, line)))
+            else:
+                seen[line] = source.synctex_view(on, named, line)
         return seen[line]
 
     def in_build(lo: int, hi: int) -> tuple[int, int] | None:
@@ -362,6 +358,7 @@ def range_boxes(
             view,
             into_build=into_build,
             geometry=geometry_cache.read(pdf),
+            name_count=max(1, len(names)),
         )
 
     return RangeAsker(in_build, pieces)
