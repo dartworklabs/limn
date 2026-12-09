@@ -4038,7 +4038,8 @@ class FrontendArchive(unittest.TestCase):
             ),
             sq(body),
         )
-        self.assertIn("doneListed.slice().reverse().map(doneCard)", body)
+        self.assertIn(sq("const doneRows=doneListed.slice().reverse();"), sq(body))
+        self.assertIn("doneRows.map(doneCard)", body)
         # the same list functions (listDone/listDropped) are used for document switching and the "all documents" toggle too
         self.assertIn(sq("const openListed=listOpen(),doneListed=listDone(),droppedListed=listDropped();"), sq(body))
 

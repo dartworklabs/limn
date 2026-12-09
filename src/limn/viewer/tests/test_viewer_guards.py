@@ -922,8 +922,9 @@ class GuardRules(unittest.TestCase):
         self.assertEqual(got, [7, None, None])
 
     def test_a_kept_pick_focus_goes_back_unless_its_control_is_disabled(self):
-        """restorePickFocus (pins/flow-review-pick.ts) gives the focus back to the kept control - a link has no
-        disabled state - and to [골라서 확인] when the control is disabled or is no HTML element."""
+        """restoreRowFocus (pins/view-review-pick.ts) gives the focus back to the kept control - a link has no
+        disabled state - and to the first shown fallback ([골라서 확인]) when the control is disabled or is no HTML
+        element, else to the last fallback."""
         got = self.run_js(
             r"""
             const FOCUSED = [];
@@ -933,18 +934,21 @@ class GuardRules(unittest.TestCase):
             let FOUND = [];
             const body = {};
             const document = { activeElement: body, body, querySelectorAll: () => FOUND };
-            const $ = (selector) => (selector === '#review-pick' ? pick : new HTMLElement('toggle'));
+            const toggle = Object.assign(new HTMLElement('toggle'), { hidden: false });
             """,
-            extract_js_fn("restorePickFocus"),
+            extract_js_fn("restoreRowFocus"),
             r"""
             for (const found of [[link], [disabledBox], [{ name: 'svg', focus() { FOCUSED.push('svg'); } }]]) {
               FOUND = found;
-              restorePickFocus({ sel: 'x', i: 0 });
+              restoreRowFocus({ sel: 'x', i: 0 }, [pick, toggle]);
             }
+            pick.hidden = true;
+            FOUND = [disabledBox];
+            restoreRowFocus({ sel: 'x', i: 0 }, [pick, toggle]);
             console.log(JSON.stringify(FOCUSED));
             """,
         )
-        self.assertEqual(got, ["link", "pick", "pick"])
+        self.assertEqual(got, ["link", "pick", "pick", "toggle"])
 
     def test_only_a_checkbox_in_the_review_section_ticks_a_result(self):
         """tickChangedBox (pins/flow-review-pick.ts) ticks for a change of a checkbox inside the review section; any

@@ -78,6 +78,7 @@ interface PageElements {
   'doc-select-wrap': HTMLDivElement;
   'done-h': HTMLSpanElement;
   'done-list': HTMLDivElement;
+  'done-read': HTMLButtonElement;
   'done-toggle': HTMLButtonElement;
   'empty': HTMLDivElement;
   'grip': HTMLDivElement;

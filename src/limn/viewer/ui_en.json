@@ -1702,6 +1702,8 @@
   "other": "{n} updates"
  },
  "골라서 확인": "Pick to confirm",
+ "결과로 읽기": "Read results",
+ "완료한 핀의 요청과 에이전트의 설명, 바뀐 줄을 줄로 모아 읽습니다": "Shows each done pin's request, the agent's explanation and the changed lines as one row, all at once",
  "결과를 줄로 모아 읽고, 고른 핀을 함께 확인합니다": "Shows each result as a row, so you can read them and confirm the ones you pick together",
  "바뀐 줄 {at}": "changed {at}",
  "(판정만)": "(verdict only)",

@@ -23,7 +23,8 @@ body.compact .rv-row{padding-left:calc(var(--ink) - var(--edge))}   /* the compa
 .rv-row.on{background:color-mix(in srgb,var(--primary) 8%,transparent)}
 .rv-row.flash{animation:pinflash 1.2s ease-in-out 1}   /* reached from a #N, a mark or a notice (gotoPinRef, jumpToCard), as a card is */
 .rv-l1{display:flex;align-items:center;gap:var(--space-2)}
-label.rv-ck{flex:1;min-width:0;display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-sm);cursor:pointer}
+.rv-ck{flex:1;min-width:0;display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-sm)}
+label.rv-ck{cursor:pointer}
 .rv-row.off label.rv-ck{cursor:default}
 /* The first line's text is trimmed to its cap height, so the box beside it is centred on its letters in any font; padding-block
    gives the ink above the cap height and under the baseline back to the box that clips a long place to an ellipsis. */
@@ -52,3 +53,9 @@ label.rv-ck{flex:1;min-width:0;display:flex;align-items:center;gap:var(--space-2
    their press areas, so the top of [모두 고르기] is not the section toggle's. */
 body.lay-narrow #sec-review.rv-picking>.sec-head>.sp{min-height:39px}
 body.lay-narrow .rv-bar{margin-top:var(--space-2)}
+/* The done section while it reads (pins/view-done-read.ts): the same rows, read only. A check stands where the box does,
+   the 14px icon and colour of a done archive row, so every line starts at the picking rows' x; the request is shown whole,
+   as written, since reading the results is what the rows are for. */
+.ck.rv-done{color:var(--status-closed)}
+.ck.rv-done>.ic{visibility:visible;width:14px;height:14px;color:inherit}
+.rv-ask.rv-whole{overflow:visible;white-space:pre-wrap;overflow-wrap:anywhere}
