@@ -71,6 +71,7 @@ import { recomputeOverlap, renderOverlapBanner } from '../composer/view-overlap.
 import { mentionsMe } from './view-card-parts.ts';
 import { doneCard, drawTrash, openTrash, listDropped } from './view-cards.ts';
 import { drawReviewPick } from './view-review-pick.ts';
+import { drawDoneRead } from './view-done-read.ts';
 import { marksShow } from './input-hide-marks.ts';
 import { renderAssignNew } from '../composer/input-mentions.ts';
 import { parkReply, renderReplyOutcome, replyNote } from './view-reply.ts';
@@ -372,10 +373,11 @@ function drawPins() {
     doneListed.map((pin) => pin.id),
     DONE_ALL.map((pin) => pin.id),
   );
-  if (SECTION_OPEN.done)
+  const doneRows = doneListed.slice().reverse();
+  if (!drawDoneRead(doneRows, SECTION_OPEN.done) && SECTION_OPEN.done)
     setHtml(
       $('#done-list'),
-      doneListed.length ? html`${doneListed.slice().reverse().map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
+      doneRows.length ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
     );
   if ($('#trash').open) drawTrash();
   if (REPLY) {

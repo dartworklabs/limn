@@ -245,6 +245,8 @@ import { MESSAGE_OPEN } from './pins/view-card-parts.ts';
 import './pins/flow-claims.ts';
 import { tickRel, ARC_OPEN, openTrash } from './pins/view-cards.ts';
 import { REVIEW_PICK } from './pins/view-review-pick.ts';
+import { DONE_READ } from './pins/view-done-read.ts';
+import { setDoneReading } from './pins/flow-done-read.ts';
 import { confirmTicked, setReviewPicking, goToReviewCard } from './pins/flow-review-pick.ts';
 import {
   watchPinPlacement,
@@ -840,6 +842,9 @@ document.addEventListener('click', (event) => {
     case 'review-pick':
       setReviewPicking(!REVIEW_PICK);
       break;
+    case 'done-read':
+      setDoneReading(!DONE_READ);
+      break; // reading the done pins as result rows (pins/flow-done-read.ts)
     case 'rv-go':
       confirmTicked();
       break;
@@ -1265,6 +1270,11 @@ document.addEventListener('keydown', (event) => {
       setReviewPicking(false);
       return;
     } // the review section's pick, from inside it (pins/flow-review-pick.ts)
+    if (DONE_READ && target && target.closest && target.closest('#sec-done')) {
+      event.preventDefault();
+      setDoneReading(false);
+      return;
+    } // the done section's reading, from inside it (pins/flow-done-read.ts)
     // The 701-900px overlay panel covers the document: Esc collapses it (a selection above is cancelled first).
     if (LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN) {
       event.preventDefault();

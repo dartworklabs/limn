@@ -25880,11 +25880,12 @@ function canPickReviews(list) {
   return canConfirmReview() && list.length >= 2 && list.some(showsResult);
 }
 
-// One result row of a pin (the review section while it picks). Its box is named by its first line (#N · place · page)
-// and described by its explanation. The explanation folds at six lines as a thread post does (messageBody, [더 보기]);
-// the reference and the changed lines are a line under it, each kept whole. A row with no result has its box disabled
-// and offers [카드에서 확인] on its first line, beside [변경 보기].
-function resultRow(pin) {
+// One result row of a pin: the review section's while it picks, or (read) the done section's while it reads. A picking
+// row's box is named by its first line (#N · place · page) and described by its explanation; a reading row has a check
+// where the box stands and its whole request. The explanation folds at six lines as a thread post does (messageBody,
+// [더 보기]); the reference and the changed lines are a line under it, each kept whole. A picking row with no result has
+// its box disabled and offers [카드에서 확인] on its first line, beside [변경 보기].
+function resultRow(pin, read = false) {
   const ok = showsResult(pin),
     on = !!REVIEW_PICK && REVIEW_PICK.has(pin.id),
     first = String(pin.note || '')
@@ -25906,20 +25907,26 @@ function resultRow(pin) {
     : html`<span class="dim">${translate(pin.suggest ? '(제안 문안만)' : verdictOf(pin) ? '(판정만)' : '(메모 없음)')}</span>`;
   const facts = [pin.close_ref ? String(pin.close_ref) : '', changedLinesText(pin)].filter(Boolean),
     reply = String(pin.close_reply || '').trim();
-  const card = ok
-    ? ''
-    : html`<button type="button" class="arc-orig-t rv-act hit" data-act="rv-card" data-tip="${translate('고르기를 끝내고 이 핀의 카드로 갑니다. 카드에서 결과를 보고 확인하세요')}">${translate('카드에서 확인')}</button>`;
+  const card =
+    ok || read
+      ? ''
+      : html`<button type="button" class="arc-orig-t rv-act hit" data-act="rv-card" data-tip="${translate('고르기를 끝내고 이 핀의 카드로 갑니다. 카드에서 결과를 보고 확인하세요')}">${translate('카드에서 확인')}</button>`;
   const said = !ok
     ? html`<span class="dim">${translate('설명 없이 닫힘')}</span>`
     : html`${reply ? messageBody({ text: reply, mentions: pin.mentions }, 'rv:' + pin.id) : html`<div class="dim">${translate('설명 없음')}</div>`}\
 ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, index) => html`${index ? ' · ' : ''}<span>${fact}</span>`)}</div>` : ''}`;
-  return html`<div class="rv-row${on ? ' on' : ''}${ok ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
-<div class="rv-l1"><label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\
-${lucideIcon('check')}${lucideIcon('minus')}</span><span class="rv-h"><span class="rv-no">#${pin.id}</span> · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}</label>\
-${card}<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button></div>\
+  const head = html`<span class="rv-h"><span class="rv-no">#${pin.id}</span> · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}`;
+  const lead = read
+    ? html`<span class="rv-ck"><span class="ck rv-done" aria-hidden="true">${lucideIcon('check')}</span>${head}</span>`
+    : html`<label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\
+${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
+  const note = String(pin.note || '').trim(),
+    request = read && note ? fmtText(note, pin.mentions) : ask;
+  return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
+<div class="rv-l1">${lead}${card}<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button></div>\
 <div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
-<span class="rv-k">${translate('요청')}</span><span class="rv-ask" translate="no">${ask}</span>\
-<span class="rv-k">${translate('설명')}</span><div class="rv-ans" id="rv-a-${pin.id}">${said}</div></div></div>`;
+<span class="rv-k">${translate('요청')}</span><span class="rv-ask${read ? ' rv-whole' : ''}" translate="no">${request}</span>\
+<span class="rv-k">${translate('설명')}</span><div class="rv-ans"${read ? '' : html` id="rv-a-${pin.id}"`}>${said}</div></div></div>`;
 }
 
 // The head's second line while the section picks: [모두 고르기 (N)] (half-ticked while some are) and [N건 확인]. Hidden
@@ -25944,10 +25951,10 @@ function drawPickBar(list) {
   findElement(document, '#rv-all', HTMLInputElement).indeterminate = tickedCount > 0 && !all;
 }
 
-// What has the focus in the picking section, as a redraw can find it again: a row's box, or a control of the row by its
+// What has the focus in a section of result rows, as a redraw can find it again: a row's box, or a control of the row by its
 // data-act and its place among the row's controls of that act (two #N in an explanation are both 'pin-ref'), or one of
 // the bar's controls by its id. null when the focus is elsewhere.
-function findPickFocus() {
+function findRowFocus() {
   const focused = focusedElement();
   if (!focused) return null;
   const row = findClosest(focused, '.rv-row[data-id]', HTMLElement),
@@ -25959,17 +25966,19 @@ function findPickFocus() {
   }
   return focused.closest('#rv-bar') && focused.id ? { sel: '#' + CSS.escape(focused.id), i: 0 } : null;
 }
-// Gives the focus back after a redraw to what findPickFocus found (the same place among its kind, else the first), or -
-// that gone or disabled - to [골라서 확인], else to the section's toggle. Only when the redraw dropped the focus to the
+// Gives the focus back after a redraw to what findRowFocus found (the same place among its kind, else the first), or -
+// that gone or disabled - to the first of the fallbacks that is shown. Only when the redraw dropped the focus to the
 // page.
-function restorePickFocus(kept) {
+function restoreRowFocus(kept, fallbacks) {
   const focused = document.activeElement;
   if (!kept || (focused && focused !== document.body)) return;
   const all = document.querySelectorAll(kept.sel),
     found = all[Math.max(0, kept.i)] || all[0] || null,
-    target = found instanceof HTMLElement ? found : null,
-    pick = $('#review-pick');
-  const to = target && !('disabled' in target && target.disabled) ? target : !pick.hidden ? pick : $('#review-toggle');
+    target = found instanceof HTMLElement ? found : null;
+  const to =
+    target && !('disabled' in target && target.disabled)
+      ? target
+      : fallbacks.find((fallback) => !fallback.hidden) || fallbacks[fallbacks.length - 1];
   to.focus({ preventScroll: true });
 }
 
@@ -25979,7 +25988,7 @@ function restorePickFocus(kept) {
 // goes. Returns whether it drew rows (else drawPins draws the cards).
 function drawReviewPick(list) {
   const can = canPickReviews(list),
-    keep = REVIEW_PICK ? findPickFocus() : null;
+    keep = REVIEW_PICK ? findRowFocus() : null;
   if (REVIEW_PICK && (!can || !SECTION_OPEN.review)) {
     REVIEW_PICK = null;
     if (keep) $('#review-toggle').focus({ preventScroll: true });
@@ -25998,9 +26007,37 @@ function drawReviewPick(list) {
   setHtml(pickButton, html`${REVIEW_PICK ? lucideIcon('check') : ''}${translate('골라서 확인')}`);
   $('#sec-review').classList.toggle('rv-picking', !!REVIEW_PICK);
   drawPickBar(list);
-  if (REVIEW_PICK) setHtml($('#review-pins'), html`${orderPins(list, ORDER).map(resultRow)}`);
-  restorePickFocus(keep);
+  if (REVIEW_PICK) setHtml($('#review-pins'), html`${orderPins(list, ORDER).map((pin) => resultRow(pin))}`);
+  restoreRowFocus(keep, [$('#review-pick'), $('#review-toggle')]);
   return !!REVIEW_PICK;
+}
+
+// The done section's result rows (docs/handbook/viewer.md §보관함): [결과로 읽기] in its head shows every done pin it
+// lists as a result row - what was asked, what the agent said, the reference and the changed lines - all at once, read
+// only, instead of archive rows whose request and explanation open one by one.
+
+// Whether the done section shows its pins as result rows. Not remembered: a reload shows archive rows again, as a
+// review pick ends with the page.
+let DONE_READ = false;
+function setDoneRead(value) {
+  DONE_READ = value;
+}
+
+// Draws the done section's head button and, while it reads, its rows; drawPins calls it with the pins the section lists
+// (in the order it draws them) and whether the section is expanded. Reading ends when the section is collapsed or lists
+// no pin, so a row is never left reading out of sight. Returns whether it drew rows (else drawPins draws archive rows).
+function drawDoneRead(list, open) {
+  if (DONE_READ && (!open || !list.length)) DONE_READ = false;
+  const keep = DONE_READ ? findRowFocus() : null,
+    button = $('#done-read');
+  // The head's toggle keeps its name, as [골라서 확인] does: pressed, it is filled and leads with a check.
+  button.hidden = !list.length;
+  button.setAttribute('aria-pressed', String(DONE_READ));
+  setHtml(button, html`${DONE_READ ? lucideIcon('check') : ''}${translate('결과로 읽기')}`);
+  $('#sec-done').classList.toggle('rv-reading', DONE_READ);
+  if (DONE_READ) setHtml($('#done-list'), html`${list.map((pin) => resultRow(pin, true))}`);
+  restoreRowFocus(keep, [$('#done-read'), $('#done-toggle')]);
+  return DONE_READ;
 }
 
 // ------------------------ Hiding the pin marks for a look at the page itself (docs/handbook/viewer.md §핀 표시 숨기기)
@@ -27327,10 +27364,11 @@ function drawPins() {
     doneListed.map((pin) => pin.id),
     DONE_ALL.map((pin) => pin.id),
   );
-  if (SECTION_OPEN.done)
+  const doneRows = doneListed.slice().reverse();
+  if (!drawDoneRead(doneRows, SECTION_OPEN.done) && SECTION_OPEN.done)
     setHtml(
       $('#done-list'),
-      doneListed.length ? html`${doneListed.slice().reverse().map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
+      doneRows.length ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
     );
   if ($('#trash').open) drawTrash();
   if (REPLY) {
@@ -39533,6 +39571,25 @@ function tickClaims() {
 }
 setInterval(tickClaims, 30000);
 
+// ------------------------------------------- Reading the done pins as result rows (docs/handbook/viewer.md §보관함)
+// [결과로 읽기] (#done-read) in the done section's head turns its archive rows into result rows and back
+// (pins/view-done-read.ts draws them).
+
+// Starts (on) or ends reading. Starting opens a collapsed section (and keeps it open, as [골라서 확인] does) and brings
+// the section to the top of the list; the focus stays on [결과로 읽기], which is not redrawn away.
+function setDoneReading(on) {
+  setDoneRead(on);
+  if (on && !SECTION_OPEN.done) {
+    setSectionOpen('done', true);
+    savePrefs({ sec: SECTION_OPEN });
+  }
+  drawPins();
+  // the section, not its head: a stuck head is where it is shown already and would not scroll
+  if (on) $('#sec-done').scrollIntoView({ block: 'start' });
+  const button = $('#done-read');
+  if (!button.hidden && button.getClientRects().length) button.focus({ preventScroll: true });
+}
+
 // ------------------------------------------- Confirming several pins awaiting review from their result rows (ADR-0035)
 // The review section's [골라서 확인] (#review-pick) turns its cards into result rows: a box with #N and the place, the
 // badges, what was asked, what the agent said (its explanation, reference and changed lines) and [변경 보기]. A person
@@ -41310,6 +41367,9 @@ document.addEventListener('click', (event) => {
     case 'review-pick':
       setReviewPicking(!REVIEW_PICK);
       break;
+    case 'done-read':
+      setDoneReading(!DONE_READ);
+      break; // reading the done pins as result rows (pins/flow-done-read.ts)
     case 'rv-go':
       confirmTicked();
       break;
@@ -41735,6 +41795,11 @@ document.addEventListener('keydown', (event) => {
       setReviewPicking(false);
       return;
     } // the review section's pick, from inside it (pins/flow-review-pick.ts)
+    if (DONE_READ && target && target.closest && target.closest('#sec-done')) {
+      event.preventDefault();
+      setDoneReading(false);
+      return;
+    } // the done section's reading, from inside it (pins/flow-done-read.ts)
     // The 701-900px overlay panel covers the document: Esc collapses it (a selection above is cancelled first).
     if (LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN) {
       event.preventDefault();

@@ -51,11 +51,12 @@ function canPickReviews(list: Pin[]): boolean {
   return canConfirmReview() && list.length >= 2 && list.some(showsResult);
 }
 
-// One result row of a pin (the review section while it picks). Its box is named by its first line (#N · place · page)
-// and described by its explanation. The explanation folds at six lines as a thread post does (messageBody, [더 보기]);
-// the reference and the changed lines are a line under it, each kept whole. A row with no result has its box disabled
-// and offers [카드에서 확인] on its first line, beside [변경 보기].
-function resultRow(pin: Pin): Html {
+// One result row of a pin: the review section's while it picks, or (read) the done section's while it reads. A picking
+// row's box is named by its first line (#N · place · page) and described by its explanation; a reading row has a check
+// where the box stands and its whole request. The explanation folds at six lines as a thread post does (messageBody,
+// [더 보기]); the reference and the changed lines are a line under it, each kept whole. A picking row with no result has
+// its box disabled and offers [카드에서 확인] on its first line, beside [변경 보기].
+function resultRow(pin: Pin, read = false): Html {
   const ok = showsResult(pin),
     on = !!REVIEW_PICK && REVIEW_PICK.has(pin.id),
     first = String(pin.note || '')
@@ -77,20 +78,26 @@ function resultRow(pin: Pin): Html {
     : html`<span class="dim">${translate(pin.suggest ? '(제안 문안만)' : verdictOf(pin) ? '(판정만)' : '(메모 없음)')}</span>`;
   const facts = [pin.close_ref ? String(pin.close_ref) : '', changedLinesText(pin)].filter(Boolean),
     reply = String(pin.close_reply || '').trim();
-  const card = ok
-    ? ''
-    : html`<button type="button" class="arc-orig-t rv-act hit" data-act="rv-card" data-tip="${translate('고르기를 끝내고 이 핀의 카드로 갑니다. 카드에서 결과를 보고 확인하세요')}">${translate('카드에서 확인')}</button>`;
+  const card =
+    ok || read
+      ? ''
+      : html`<button type="button" class="arc-orig-t rv-act hit" data-act="rv-card" data-tip="${translate('고르기를 끝내고 이 핀의 카드로 갑니다. 카드에서 결과를 보고 확인하세요')}">${translate('카드에서 확인')}</button>`;
   const said = !ok
     ? html`<span class="dim">${translate('설명 없이 닫힘')}</span>`
     : html`${reply ? messageBody({ text: reply, mentions: pin.mentions }, 'rv:' + pin.id) : html`<div class="dim">${translate('설명 없음')}</div>`}\
 ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, index) => html`${index ? ' · ' : ''}<span>${fact}</span>`)}</div>` : ''}`;
-  return html`<div class="rv-row${on ? ' on' : ''}${ok ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
-<div class="rv-l1"><label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\
-${lucideIcon('check')}${lucideIcon('minus')}</span><span class="rv-h"><span class="rv-no">#${pin.id}</span> · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}</label>\
-${card}<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button></div>\
+  const head = html`<span class="rv-h"><span class="rv-no">#${pin.id}</span> · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}`;
+  const lead = read
+    ? html`<span class="rv-ck"><span class="ck rv-done" aria-hidden="true">${lucideIcon('check')}</span>${head}</span>`
+    : html`<label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\
+${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
+  const note = String(pin.note || '').trim(),
+    request = read && note ? fmtText(note, pin.mentions) : ask;
+  return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
+<div class="rv-l1">${lead}${card}<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button></div>\
 <div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
-<span class="rv-k">${translate('요청')}</span><span class="rv-ask" translate="no">${ask}</span>\
-<span class="rv-k">${translate('설명')}</span><div class="rv-ans" id="rv-a-${pin.id}">${said}</div></div></div>`;
+<span class="rv-k">${translate('요청')}</span><span class="rv-ask${read ? ' rv-whole' : ''}" translate="no">${request}</span>\
+<span class="rv-k">${translate('설명')}</span><div class="rv-ans"${read ? '' : html` id="rv-a-${pin.id}"`}>${said}</div></div></div>`;
 }
 
 // The head's second line while the section picks: [모두 고르기 (N)] (half-ticked while some are) and [N건 확인]. Hidden
@@ -115,10 +122,10 @@ function drawPickBar(list: Pin[]) {
   findElement(document, '#rv-all', HTMLInputElement).indeterminate = tickedCount > 0 && !all;
 }
 
-// What has the focus in the picking section, as a redraw can find it again: a row's box, or a control of the row by its
+// What has the focus in a section of result rows, as a redraw can find it again: a row's box, or a control of the row by its
 // data-act and its place among the row's controls of that act (two #N in an explanation are both 'pin-ref'), or one of
 // the bar's controls by its id. null when the focus is elsewhere.
-function findPickFocus(): { sel: string; i: number } | null {
+function findRowFocus(): { sel: string; i: number } | null {
   const focused = focusedElement();
   if (!focused) return null;
   const row = findClosest(focused, '.rv-row[data-id]', HTMLElement),
@@ -130,17 +137,19 @@ function findPickFocus(): { sel: string; i: number } | null {
   }
   return focused.closest('#rv-bar') && focused.id ? { sel: '#' + CSS.escape(focused.id), i: 0 } : null;
 }
-// Gives the focus back after a redraw to what findPickFocus found (the same place among its kind, else the first), or -
-// that gone or disabled - to [골라서 확인], else to the section's toggle. Only when the redraw dropped the focus to the
+// Gives the focus back after a redraw to what findRowFocus found (the same place among its kind, else the first), or -
+// that gone or disabled - to the first of the fallbacks that is shown. Only when the redraw dropped the focus to the
 // page.
-function restorePickFocus(kept: { sel: string; i: number } | null) {
+function restoreRowFocus(kept: { sel: string; i: number } | null, fallbacks: HTMLElement[]) {
   const focused = document.activeElement;
   if (!kept || (focused && focused !== document.body)) return;
   const all = document.querySelectorAll(kept.sel),
     found = all[Math.max(0, kept.i)] || all[0] || null,
-    target = found instanceof HTMLElement ? found : null,
-    pick = $('#review-pick');
-  const to = target && !('disabled' in target && target.disabled) ? target : !pick.hidden ? pick : $('#review-toggle');
+    target = found instanceof HTMLElement ? found : null;
+  const to =
+    target && !('disabled' in target && target.disabled)
+      ? target
+      : fallbacks.find((fallback) => !fallback.hidden) || fallbacks[fallbacks.length - 1];
   to.focus({ preventScroll: true });
 }
 
@@ -150,7 +159,7 @@ function restorePickFocus(kept: { sel: string; i: number } | null) {
 // goes. Returns whether it drew rows (else drawPins draws the cards).
 function drawReviewPick(list: Pin[]): boolean {
   const can = canPickReviews(list),
-    keep = REVIEW_PICK ? findPickFocus() : null;
+    keep = REVIEW_PICK ? findRowFocus() : null;
   if (REVIEW_PICK && (!can || !SECTION_OPEN.review)) {
     REVIEW_PICK = null;
     if (keep) $('#review-toggle').focus({ preventScroll: true });
@@ -169,9 +178,9 @@ function drawReviewPick(list: Pin[]): boolean {
   setHtml(pickButton, html`${REVIEW_PICK ? lucideIcon('check') : ''}${translate('골라서 확인')}`);
   $('#sec-review').classList.toggle('rv-picking', !!REVIEW_PICK);
   drawPickBar(list);
-  if (REVIEW_PICK) setHtml($('#review-pins'), html`${orderPins(list, ORDER).map(resultRow)}`);
-  restorePickFocus(keep);
+  if (REVIEW_PICK) setHtml($('#review-pins'), html`${orderPins(list, ORDER).map((pin) => resultRow(pin))}`);
+  restoreRowFocus(keep, [$('#review-pick'), $('#review-toggle')]);
   return !!REVIEW_PICK;
 }
 
-export { REVIEW_PICK, drawReviewPick, showsResult, setReviewPick };
+export { REVIEW_PICK, drawReviewPick, findRowFocus, restoreRowFocus, resultRow, showsResult, setReviewPick };

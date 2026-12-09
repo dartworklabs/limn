@@ -80,6 +80,7 @@ OTHERS = {
     ("pins/flow-reply.ts", "openReply"): 1,
     ("pins/flow-review-pick.ts", "confirmTicked"): 1,
     ("pins/flow-review-pick.ts", "setReviewPicking"): 1,
+    ("pins/flow-done-read.ts", "setDoneReading"): 1,
     ("revisions/input.ts", "mountRevisionPdf"): 1,
     ("revisions/input.ts", "restoreRevisionAnchor"): 2,
     ("revisions/flow.ts", "highlightPinLines"): 1,

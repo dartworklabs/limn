@@ -11,7 +11,7 @@
    sticky, and a stuck head is where it shows already, so scrolling the head moved nothing. Under the compact tool bar
    (--stick-top) the section stops that far down, so its head stands under the bar and its first card under the head - at
    0 the head stuck under the bar and covered the first card's top. */
-#sec-review{scroll-margin-top:var(--stick-top,0px)}
+#sec-review,#sec-done{scroll-margin-top:var(--stick-top,0px)}
 /* scroll-margin-top pairs with revealList()'s scrollIntoView({block:'start'}) - without it, the browser aligns this header's
    "static in-flow position" to the top of the viewport (0), but the sticky calculation then renders it pushed back down by stick-top.
    The next row's in-flow position lands in that empty gap (0 to stick-top) and got completely hidden under #bar1 (a touch regression). */
