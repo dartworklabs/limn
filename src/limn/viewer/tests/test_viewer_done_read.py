@@ -14,7 +14,7 @@ from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.security.access import LOCAL_ACTOR
 
-from helpers import add_pin, ps
+from helpers import add_pin, edit_stored, ps
 from helpers_access import ALICE, actor
 from helpers_authority import post_authority
 from helpers_browser import MEASURE, BrowserBase, fonts_ready, settle
@@ -65,6 +65,18 @@ class DoneReadBase(BrowserBase):
         ps.APP.pin_lifecycle.close_pin(
             pid, post_authority(store, dict(LOCAL_ACTOR), "close", pid), CloseRequest(**request)
         )
+
+    def confirm(self, pid):
+        """Confirm pin pid as Alice: it moves to the done section."""
+        store = ps.APP.pin_lifecycle.context().store
+        ps.APP.pin_lifecycle.confirm_pin(pid, post_authority(store, A, "confirm", pid))
+
+    def add_done(self, lo, note, **request):
+        """One more of Alice's pins at line lo, closed with request and confirmed; returns its id."""
+        pid = add_pin({"file": str(self.main), "lo": lo, "hi": lo, "page": 1, "note": note}, A).record["id"]
+        self.close(pid, **request)
+        self.confirm(pid)
+        return pid
 
     def done_page(self, open_done=True, **device):
         """The viewer as Alice with the pin panel open, and the done section expanded unless open_done is false."""
@@ -180,6 +192,107 @@ class DoneReadFlows(DoneReadBase):
             ),
             [self.p2, "change"],
         )
+
+    def test_a_review_pick_that_ends_leaves_the_focus_in_the_done_rows(self):
+        """With the review section picking and the done section reading, a sync that ends the pick (one review pin left)
+        leaves the focus on the done row's control it was on: each section finds and gives back only its own focus."""
+        other = add_pin({"file": str(self.main), "lo": 36, "hi": 36, "page": 1, "note": "eta"}, A).record["id"]
+        self.close(other, reply="eta fixed")
+        page = self.done_page()
+        page.click("#review-pick")
+        page.wait_for_selector("#review-pins .rv-row")
+        self.read(page)
+        page.keyboard.press("Shift")
+        page.focus('#done-list .rv-row[data-id="%d"] .rv-chg' % self.p2)
+        self.confirm(other)
+        page.evaluate("loadPins()")
+        page.wait_for_function("() => REVIEW_PICK === null")
+        settle(page)
+        self.assertEqual(
+            page.evaluate(
+                "[+document.activeElement.closest('.rv-row').dataset.id, document.activeElement.dataset.act]"
+            ),
+            [self.p2, "change"],
+        )
+
+    def test_starting_to_read_parks_an_open_reply_as_a_draft(self):
+        """A reply being written on a done pin is parked when the reading starts - a result row has no place for it - so
+        one Esc on a row ends the reading, and the pin's [답글] brings the text back."""
+        page = self.done_page()
+        page.click('#done-list .arc-row[data-id="%d"] [data-act=reply-open]' % self.p1)
+        page.fill("#done-list .r-text", "draft words")
+        self.read(page)
+        self.assertEqual(page.evaluate("document.querySelectorAll('#list .r-text').length"), 0)
+        page.keyboard.press("Shift")
+        page.focus('#done-list .rv-row[data-id="%d"] .rv-chg' % self.p1)
+        page.keyboard.press("Escape")
+        settle(page)
+        self.assertFalse(page.evaluate("DONE_READ"))
+        page.click('#done-list .arc-row[data-id="%d"] [data-act=reply-open]' % self.p1)
+        self.assertEqual(page.input_value("#done-list .r-text"), "draft words")
+
+    def test_a_reference_alone_shows_on_its_row(self):
+        """A pin closed with a reference and nothing else shows the reference, as its archive row does, and '설명 없음'."""
+        pid = self.add_done(36, "eta", ref="PR #12")
+        page = self.done_page()
+        self.read(page)
+        text = {r["id"]: r["text"] for r in self.rows(page)}[pid]
+        self.assertIn("PR #12", text)
+        self.assertIn("설명 없음", text)
+        self.assertNotIn("설명 없이 닫힘", text)
+
+    def test_the_request_keeps_its_indents_and_wraps_a_long_word_on_a_phone(self):
+        """The whole request keeps its line breaks and indents as written, and a long word with no break wraps inside the
+        row on a 390px phone instead of running past the panel."""
+        pid = self.add_done(36, "eta first\n    indented second\n" + "x" * 160, reply="eta fixed")
+        page = self.done_page(**DEVICES["phone"])
+        self.read(page)
+        page.evaluate(
+            "id => document.querySelector('#done-list .rv-row[data-id=\"' + id + '\"]').scrollIntoView()", pid
+        )
+        got = page.evaluate(
+            """id => {const r = document.querySelector('#done-list .rv-row[data-id="' + id + '"]'), a = r.querySelector('.rv-ask'),
+              l = document.querySelector('#list');
+              return {text: a.innerText, row: r.scrollWidth <= r.clientWidth, list: l.scrollWidth <= l.clientWidth,
+                inside: a.getBoundingClientRect().right <= r.getBoundingClientRect().right + 0.5};}""",
+            pid,
+        )
+        self.assertIn("eta first\n    indented second\n", got["text"])
+        self.assertTrue(got["row"] and got["list"] and got["inside"], got)
+
+    def test_a_redraw_keeps_the_row_being_read_where_it_stands(self):
+        """A sync that makes a row above the view taller (its pin's explanation now five lines) leaves the rows in view
+        where they stood on screen (listKeep: the first row in view keeps its place)."""
+        for lo in range(5, 37, 4):
+            self.add_done(lo, "more %d" % lo, reply="fixed %d" % lo)
+        page = self.done_page()
+        self.read(page)
+        ids = page.evaluate("[...document.querySelectorAll('#done-list .rv-row')].map(r => +r.dataset.id)")
+        read = ids[8]
+        y = "id => document.querySelector('#done-list .rv-row[data-id=\"' + id + '\"]').getBoundingClientRect().top"
+        page.evaluate(
+            "id => document.querySelector('#done-list .rv-row[data-id=\"' + id + '\"]').scrollIntoView({block: 'center'})",
+            read,
+        )
+        settle(page)
+        above = page.evaluate(
+            """() => {const top = document.querySelector('#list').getBoundingClientRect().top;
+              return +[...document.querySelectorAll('#done-list .rv-row')].filter(r => r.getBoundingClientRect().bottom < top)
+                .pop().dataset.id;}"""
+        )
+        before = page.evaluate(y, read)
+        edit_stored(
+            lambda rows: [
+                r.update(close_reply="\n".join("line %d" % i for i in range(5))) for r in rows if r["id"] == above
+            ]
+        )
+        page.evaluate("loadPins()")
+        page.wait_for_function(
+            "id => (document.querySelector('#done-list .rv-row[data-id=\"' + id + '\"] .rv-ans') || {}).innerText.includes('line 4')",
+            arg=above,
+        )
+        settle(page)
+        self.assertAlmostEqual(page.evaluate(y, read), before, delta=1)
 
     def test_a_pin_reference_reaches_its_row_while_reading(self):
         """A '#N' of a done pin while the section reads goes to that pin's result row and flashes it; by keyboard the focus

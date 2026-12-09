@@ -58,4 +58,4 @@ body.lay-narrow .rv-bar{margin-top:var(--space-2)}
    as written, since reading the results is what the rows are for. */
 .ck.rv-done{color:var(--status-closed)}
 .ck.rv-done>.ic{visibility:visible;width:14px;height:14px;color:inherit}
-.rv-ask.rv-whole{overflow:visible;white-space:pre-line}
+.rv-ask.rv-whole{overflow:visible;white-space:pre-wrap;overflow-wrap:anywhere}

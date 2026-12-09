@@ -54,8 +54,9 @@ function canPickReviews(list: Pin[]): boolean {
 // One result row of a pin: the review section's while it picks, or (read) the done section's while it reads. A picking
 // row's box is named by its first line (#N · place · page) and described by its explanation; a reading row has a check
 // where the box stands and its whole request. The explanation folds at six lines as a thread post does (messageBody,
-// [더 보기]); the reference and the changed lines are a line under it, each kept whole. A picking row with no result has
-// its box disabled and offers [카드에서 확인] on its first line, beside [변경 보기].
+// [더 보기]); the reference and the changed lines are a line under it, each kept whole. A reading row shows them even when
+// the close said nothing else. A picking row with no result has its box disabled and offers [카드에서 확인] on its first
+// line, beside [변경 보기].
 function resultRow(pin: Pin, read = false): Html {
   const ok = showsResult(pin),
     on = !!REVIEW_PICK && REVIEW_PICK.has(pin.id),
@@ -82,9 +83,10 @@ function resultRow(pin: Pin, read = false): Html {
     ok || read
       ? ''
       : html`<button type="button" class="arc-orig-t rv-act hit" data-act="rv-card" data-tip="${translate('고르기를 끝내고 이 핀의 카드로 갑니다. 카드에서 결과를 보고 확인하세요')}">${translate('카드에서 확인')}</button>`;
-  const said = !ok
-    ? html`<span class="dim">${translate('설명 없이 닫힘')}</span>`
-    : html`${reply ? messageBody({ text: reply, mentions: pin.mentions }, 'rv:' + pin.id) : html`<div class="dim">${translate('설명 없음')}</div>`}\
+  const said =
+    !ok && !(read && facts.length)
+      ? html`<span class="dim">${translate('설명 없이 닫힘')}</span>`
+      : html`${reply ? messageBody({ text: reply, mentions: pin.mentions }, 'rv:' + pin.id) : html`<div class="dim">${translate('설명 없음')}</div>`}\
 ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, index) => html`${index ? ' · ' : ''}<span>${fact}</span>`)}</div>` : ''}`;
   const head = html`<span class="rv-h"><span class="rv-no">#${pin.id}</span> · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}`;
   const lead = read
@@ -122,14 +124,15 @@ function drawPickBar(list: Pin[]) {
   findElement(document, '#rv-all', HTMLInputElement).indeterminate = tickedCount > 0 && !all;
 }
 
-// What has the focus in a section of result rows, as a redraw can find it again: a row's box, or a control of the row by its
-// data-act and its place among the row's controls of that act (two #N in an explanation are both 'pin-ref'), or one of
-// the bar's controls by its id. null when the focus is elsewhere.
-function findRowFocus(): { sel: string; i: number } | null {
+// What has the focus in the section of result rows scope (#sec-review or #sec-done), as a redraw can find it again: a
+// row's box, or a control of the row by its data-act and its place among the row's controls of that act (two #N in an
+// explanation are both 'pin-ref'), or one of the bar's controls by its id. null when the focus is elsewhere - in the
+// other section's rows too, so one section's redraw never takes the other's focus.
+function findRowFocus(scope: HTMLElement): { sel: string; i: number } | null {
   const focused = focusedElement();
-  if (!focused) return null;
+  if (!focused || !scope.contains(focused)) return null;
   const row = findClosest(focused, '.rv-row[data-id]', HTMLElement),
-    at = row ? '.rv-row[data-id="' + row.dataset.id + '"] ' : '';
+    at = row ? '#' + CSS.escape(scope.id) + ' .rv-row[data-id="' + row.dataset.id + '"] ' : '';
   if (row && focused.matches('input[data-pick]')) return { sel: at + 'input[data-pick]', i: 0 };
   if (row && focused.dataset.act) {
     const selector = at + '[data-act="' + CSS.escape(focused.dataset.act) + '"]';
@@ -159,7 +162,7 @@ function restoreRowFocus(kept: { sel: string; i: number } | null, fallbacks: HTM
 // goes. Returns whether it drew rows (else drawPins draws the cards).
 function drawReviewPick(list: Pin[]): boolean {
   const can = canPickReviews(list),
-    keep = REVIEW_PICK ? findRowFocus() : null;
+    keep = REVIEW_PICK ? findRowFocus($('#sec-review')) : null;
   if (REVIEW_PICK && (!can || !SECTION_OPEN.review)) {
     REVIEW_PICK = null;
     if (keep) $('#review-toggle').focus({ preventScroll: true });
