@@ -26015,6 +26015,146 @@ function drawReviewPick(list) {
   return !!REVIEW_PICK;
 }
 
+// The done section's result rows (docs/handbook/viewer.md §보관함): [결과로 읽기] in its head shows every done pin it
+// lists as a result row - what was asked, what the agent said, the reference and the changed lines - all at once, read
+// only, instead of archive rows whose request and explanation open one by one.
+
+// Whether the done section shows its pins as result rows. Not remembered: a reload shows archive rows again, as a
+// review pick ends with the page.
+let DONE_READ = false;
+function setDoneRead(value) {
+  DONE_READ = value;
+}
+
+// Draws the done section's head button and, while it reads, its rows; drawPins calls it with the pins the section lists
+// (in the order it draws them) and whether the section is expanded. Reading ends when the section is collapsed or lists
+// no pin, so a row is never left reading out of sight, and when a reply box is open on a pin it lists (an undone reply
+// comes back into its box), as a result row has no place for it - starting to read parks such a reply first
+// (setDoneReading). Returns whether it drew rows (else drawPins draws archive rows).
+function drawDoneRead(list, open) {
+  const replying = !!REPLY && list.some((pin) => pin.id === REPLY?.id);
+  if (DONE_READ && (!open || !list.length || replying)) DONE_READ = false;
+  const keep = DONE_READ ? findRowFocus($('#sec-done')) : null,
+    button = $('#done-read');
+  // The head's toggle keeps its name, as [골라서 확인] does: pressed, it is filled and leads with a check.
+  button.hidden = !list.length;
+  button.setAttribute('aria-pressed', String(DONE_READ));
+  setHtml(button, html`${DONE_READ ? lucideIcon('check') : ''}${translate('결과로 읽기')}`);
+  $('#sec-done').classList.toggle('rv-reading', DONE_READ);
+  if (DONE_READ) setHtml($('#done-list'), html`${list.map((pin) => resultRow(pin, true))}`);
+  restoreRowFocus(keep, [$('#done-read'), $('#done-toggle')]);
+  return DONE_READ;
+}
+
+// ------------------------ Hiding the pin marks for a look at the page itself (docs/handbook/viewer.md §핀 표시 숨기기)
+// A pin's mark lies over what it marks - a box and a badge on a PDF page, a tinted line and a gutter badge on the
+// Markdown and text surfaces - so a pinned figure is seen through the mark. To judge how it was fixed the marks can be
+// taken off:
+// - H, pressed and let go, turns them off, and on again; held, it flips them only for as long as it is down
+//   (MARKS_HOLD_MS).
+// - [더보기]'s switch [핀 표시] does the same on a touch screen; it closes the sheet so the page shows.
+// While they are off the status line says so and offers [다시 보이기]. A card's [보기], which goes to a pin's mark,
+// brings them back. A save's or an append's undo chip sits on its mark and stays on show there, the marks still off
+// (components.css). Off is this page's state only (never stored): a reload shows every mark. Only the marks go. The
+// pins, the cards, the page verdict lines and the selection box are as they were.
+const MARKS = { off: false, held: null };
+const MARKS_HOLD_MS = 350; // a press this long is a look, not a switch
+const MARKS_SOURCE = 'marks-off'; // the status line's one reminder (sourceEntry)
+// Whether a keydown is the marks key: the key that types h, alone, whatever its place on the layout. A key that types
+// no Latin letter (a Hangul jamo, an input method's 'Process') counts by its place: the physical H key. Pure.
+function marksKey(event) {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+  const key = event.key || '';
+  return /^[a-z]$/i.test(key) ? key.toLowerCase() === 'h' : event.code === 'KeyH';
+}
+// What a press of the marks key that lasted ms does to the marks, off or not before it: a short one switches them, a
+// long one was only a look and leaves them as they were. Returns whether they are off after it. Pure.
+function marksAfterPress(off, ms) {
+  return ms >= MARKS_HOLD_MS ? off : !off;
+}
+// Shows the page with or without its marks, for now: the class the styles read (components.css, md-surface.css). The
+// state itself (MARKS.off), the switch and the reminder are marksSet's. A hidden badge gives up the focus.
+function marksLook(off) {
+  const focused = document.activeElement;
+  // A badge with the focus would keep it unseen: the focus goes to the document area, as after a search (searchToPage).
+  if (off && focused && focused.closest('.mark,.md-badges') && !focused.closest('.nt-chip')) searchToPage();
+  document.body.classList.toggle('marks-off', off);
+}
+// Paints [더보기]'s switch from the state: on while the marks show.
+function drawMarksSwitch() {
+  const marksSwitch = $('#m-marks');
+  marksSwitch.setAttribute('aria-checked', String(!MARKS.off));
+  marksSwitch.dataset.tip = MARKS.off
+    ? '핀 표시가 숨겨져 있습니다. 누르면 다시 보입니다 (H)'
+    : '누르면 쪽 위의 핀 표시를 숨깁니다. 핀과 카드는 그대로입니다 (H)';
+}
+// Turns the marks off or on for good: the look, the switch, and the status line's reminder - put there when they go
+// off, taken away when they come back; the line's cap never pushes it off (keep), and closed with its [x] it leaves the
+// marks off with the switch as their trace. Says the change to a screen reader (the reminder reads itself). No request
+// is sent.
+function marksSet(off) {
+  const was = MARKS.off;
+  MARKS.off = off;
+  MARKS.held = null;
+  marksLook(off);
+  drawMarksSwitch();
+  if (off)
+    lineNote(
+      '핀 표시를 숨겼습니다',
+      NOTICE_KIND.INFO,
+      { label: '다시 보이기', tip: '쪽 위의 핀 표시를 다시 보입니다 (H)', fn: () => marksSet(false) },
+      { life: NOTICE_LIFE.STICKY, source: MARKS_SOURCE, keep: true },
+    );
+  else {
+    sourceOk(MARKS_SOURCE);
+    if (was) quietNote('핀 표시를 다시 보입니다');
+  }
+}
+// The marks come back because the way leads to one of them (a card's [보기]). Nothing when they already show.
+function marksShow() {
+  if (MARKS.off || MARKS.held) marksSet(false);
+}
+// The marks key goes down: the marks flip at once, so a look starts with the press. Not in a text field, under a dialog
+// or in the changes view (no marks there), and a repeat of a held key is the same press.
+function marksKeyDown(event) {
+  if (event.isComposing || !marksKey(event)) return;
+  const target = event.target,
+    inField =
+      target instanceof HTMLElement &&
+      (target.tagName === 'TEXTAREA' ||
+        target.tagName === 'INPUT' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable);
+  if (inField || document.querySelector('dialog[open]') || document.body.classList.contains('revision-open')) return;
+  event.preventDefault();
+  if (event.repeat || MARKS.held) return;
+  MARKS.held = { code: event.code, at: event.timeStamp };
+  marksLook(!MARKS.off);
+}
+// The marks key comes up: a short press was a switch, a long one a look (marksAfterPress).
+function marksKeyUp(event) {
+  const held = MARKS.held;
+  if (!held || event.code !== held.code) return;
+  const off = marksAfterPress(MARKS.off, event.timeStamp - held.at);
+  if (off === MARKS.off) {
+    MARKS.held = null;
+    marksLook(off);
+  } else marksSet(off);
+}
+// A press whose key never comes up here (the window lost the focus, the tab was hidden) was a look: the marks are as
+// before.
+function marksPressLost() {
+  if (!MARKS.held) return;
+  MARKS.held = null;
+  marksLook(MARKS.off);
+}
+window.addEventListener('keyup', marksKeyUp);
+window.addEventListener('blur', marksPressLost);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) marksPressLost();
+});
+drawMarksSwitch();
+
 // The reply box, its predicted outcome and the draft kept as it closes.
 
 // Mirrors limn.pins.lifecycle.rules.reopens_on_reply(): an open pin never changes; an explicit override (true/false)
@@ -26134,146 +26274,6 @@ function parkReply() {
   else REPLY_DRAFT.delete('reply:' + REPLY.id);
   setReply(null);
 }
-
-// The done section's result rows (docs/handbook/viewer.md §보관함): [결과로 읽기] in its head shows every done pin it
-// lists as a result row - what was asked, what the agent said, the reference and the changed lines - all at once, read
-// only, instead of archive rows whose request and explanation open one by one.
-
-// Whether the done section shows its pins as result rows. Not remembered: a reload shows archive rows again, as a
-// review pick ends with the page.
-let DONE_READ = false;
-function setDoneRead(value) {
-  DONE_READ = value;
-}
-
-// Draws the done section's head button and, while it reads, its rows; drawPins calls it with the pins the section lists
-// (in the order it draws them) and whether the section is expanded. Reading ends when the section is collapsed or lists
-// no pin, so a row is never left reading out of sight. A reply open on a pin it lists is parked as a draft (its [답글]
-// brings the text back), as a result row has no place for it. Returns whether it drew rows (else drawPins draws archive
-// rows).
-function drawDoneRead(list, open) {
-  if (DONE_READ && (!open || !list.length)) DONE_READ = false;
-  const keep = DONE_READ ? findRowFocus($('#sec-done')) : null,
-    button = $('#done-read');
-  // The head's toggle keeps its name, as [골라서 확인] does: pressed, it is filled and leads with a check.
-  button.hidden = !list.length;
-  button.setAttribute('aria-pressed', String(DONE_READ));
-  setHtml(button, html`${DONE_READ ? lucideIcon('check') : ''}${translate('결과로 읽기')}`);
-  $('#sec-done').classList.toggle('rv-reading', DONE_READ);
-  if (DONE_READ && REPLY && list.some((pin) => pin.id === REPLY?.id)) parkReply();
-  if (DONE_READ) setHtml($('#done-list'), html`${list.map((pin) => resultRow(pin, true))}`);
-  restoreRowFocus(keep, [$('#done-read'), $('#done-toggle')]);
-  return DONE_READ;
-}
-
-// ------------------------ Hiding the pin marks for a look at the page itself (docs/handbook/viewer.md §핀 표시 숨기기)
-// A pin's mark lies over what it marks - a box and a badge on a PDF page, a tinted line and a gutter badge on the
-// Markdown and text surfaces - so a pinned figure is seen through the mark. To judge how it was fixed the marks can be
-// taken off:
-// - H, pressed and let go, turns them off, and on again; held, it flips them only for as long as it is down
-//   (MARKS_HOLD_MS).
-// - [더보기]'s switch [핀 표시] does the same on a touch screen; it closes the sheet so the page shows.
-// While they are off the status line says so and offers [다시 보이기]. A card's [보기], which goes to a pin's mark,
-// brings them back. A save's or an append's undo chip sits on its mark and stays on show there, the marks still off
-// (components.css). Off is this page's state only (never stored): a reload shows every mark. Only the marks go. The
-// pins, the cards, the page verdict lines and the selection box are as they were.
-const MARKS = { off: false, held: null };
-const MARKS_HOLD_MS = 350; // a press this long is a look, not a switch
-const MARKS_SOURCE = 'marks-off'; // the status line's one reminder (sourceEntry)
-// Whether a keydown is the marks key: the key that types h, alone, whatever its place on the layout. A key that types
-// no Latin letter (a Hangul jamo, an input method's 'Process') counts by its place: the physical H key. Pure.
-function marksKey(event) {
-  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
-  const key = event.key || '';
-  return /^[a-z]$/i.test(key) ? key.toLowerCase() === 'h' : event.code === 'KeyH';
-}
-// What a press of the marks key that lasted ms does to the marks, off or not before it: a short one switches them, a
-// long one was only a look and leaves them as they were. Returns whether they are off after it. Pure.
-function marksAfterPress(off, ms) {
-  return ms >= MARKS_HOLD_MS ? off : !off;
-}
-// Shows the page with or without its marks, for now: the class the styles read (components.css, md-surface.css). The
-// state itself (MARKS.off), the switch and the reminder are marksSet's. A hidden badge gives up the focus.
-function marksLook(off) {
-  const focused = document.activeElement;
-  // A badge with the focus would keep it unseen: the focus goes to the document area, as after a search (searchToPage).
-  if (off && focused && focused.closest('.mark,.md-badges') && !focused.closest('.nt-chip')) searchToPage();
-  document.body.classList.toggle('marks-off', off);
-}
-// Paints [더보기]'s switch from the state: on while the marks show.
-function drawMarksSwitch() {
-  const marksSwitch = $('#m-marks');
-  marksSwitch.setAttribute('aria-checked', String(!MARKS.off));
-  marksSwitch.dataset.tip = MARKS.off
-    ? '핀 표시가 숨겨져 있습니다. 누르면 다시 보입니다 (H)'
-    : '누르면 쪽 위의 핀 표시를 숨깁니다. 핀과 카드는 그대로입니다 (H)';
-}
-// Turns the marks off or on for good: the look, the switch, and the status line's reminder - put there when they go
-// off, taken away when they come back; the line's cap never pushes it off (keep), and closed with its [x] it leaves the
-// marks off with the switch as their trace. Says the change to a screen reader (the reminder reads itself). No request
-// is sent.
-function marksSet(off) {
-  const was = MARKS.off;
-  MARKS.off = off;
-  MARKS.held = null;
-  marksLook(off);
-  drawMarksSwitch();
-  if (off)
-    lineNote(
-      '핀 표시를 숨겼습니다',
-      NOTICE_KIND.INFO,
-      { label: '다시 보이기', tip: '쪽 위의 핀 표시를 다시 보입니다 (H)', fn: () => marksSet(false) },
-      { life: NOTICE_LIFE.STICKY, source: MARKS_SOURCE, keep: true },
-    );
-  else {
-    sourceOk(MARKS_SOURCE);
-    if (was) quietNote('핀 표시를 다시 보입니다');
-  }
-}
-// The marks come back because the way leads to one of them (a card's [보기]). Nothing when they already show.
-function marksShow() {
-  if (MARKS.off || MARKS.held) marksSet(false);
-}
-// The marks key goes down: the marks flip at once, so a look starts with the press. Not in a text field, under a dialog
-// or in the changes view (no marks there), and a repeat of a held key is the same press.
-function marksKeyDown(event) {
-  if (event.isComposing || !marksKey(event)) return;
-  const target = event.target,
-    inField =
-      target instanceof HTMLElement &&
-      (target.tagName === 'TEXTAREA' ||
-        target.tagName === 'INPUT' ||
-        target.tagName === 'SELECT' ||
-        target.isContentEditable);
-  if (inField || document.querySelector('dialog[open]') || document.body.classList.contains('revision-open')) return;
-  event.preventDefault();
-  if (event.repeat || MARKS.held) return;
-  MARKS.held = { code: event.code, at: event.timeStamp };
-  marksLook(!MARKS.off);
-}
-// The marks key comes up: a short press was a switch, a long one a look (marksAfterPress).
-function marksKeyUp(event) {
-  const held = MARKS.held;
-  if (!held || event.code !== held.code) return;
-  const off = marksAfterPress(MARKS.off, event.timeStamp - held.at);
-  if (off === MARKS.off) {
-    MARKS.held = null;
-    marksLook(off);
-  } else marksSet(off);
-}
-// A press whose key never comes up here (the window lost the focus, the tab was hidden) was a look: the marks are as
-// before.
-function marksPressLost() {
-  if (!MARKS.held) return;
-  MARKS.held = null;
-  marksLook(MARKS.off);
-}
-window.addEventListener('keyup', marksKeyUp);
-window.addEventListener('blur', marksPressLost);
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) marksPressLost();
-});
-drawMarksSwitch();
 
 // --------------------------------------- Pins changed elsewhere: what the status line says between two list refreshes
 // A pin the review changes message names: its number and who confirmed or reopened it.
@@ -39581,9 +39581,11 @@ setInterval(tickClaims, 30000);
 // [결과로 읽기] (#done-read) in the done section's head turns its archive rows into result rows and back
 // (pins/view-done-read.ts draws them).
 
-// Starts (on) or ends reading. Starting opens a collapsed section (and keeps it open, as [골라서 확인] does) and brings
-// the section to the top of the list; the focus stays on [결과로 읽기], which is not redrawn away.
+// Starts (on) or ends reading. Starting parks a reply being written on a done pin as a draft (its [답글] brings the text
+// back; a result row has no place for the box), opens a collapsed section (and keeps it open, as [골라서 확인] does) and
+// brings the section to the top of the list; the focus stays on [결과로 읽기], which is not redrawn away.
 function setDoneReading(on) {
+  if (on && REPLY && DONE_ALL.some((pin) => pin.id === REPLY?.id)) parkReply();
   setDoneRead(on);
   if (on && !SECTION_OPEN.done) {
     setSectionOpen('done', true);

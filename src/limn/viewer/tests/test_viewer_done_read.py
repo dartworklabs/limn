@@ -231,6 +231,18 @@ class DoneReadFlows(DoneReadBase):
         page.click('#done-list .arc-row[data-id="%d"] [data-act=reply-open]' % self.p1)
         self.assertEqual(page.input_value("#done-list .r-text"), "draft words")
 
+    def test_a_reply_box_opened_while_reading_ends_the_reading_and_keeps_its_text(self):
+        """A reply box that opens on a done pin while the section reads (an undone reply comes back into its box) ends the
+        reading, so the archive row shows the box, and the draft it opens with is not lost."""
+        page = self.done_page()
+        page.click('#done-list .arc-row[data-id="%d"] [data-act=reply-open]' % self.p1)
+        page.fill("#done-list .r-text", "kept words")
+        self.read(page)
+        page.evaluate("id => openReply(id)", self.p1)
+        settle(page)
+        self.assertFalse(page.evaluate("DONE_READ"))
+        self.assertEqual(page.input_value('#done-list .arc-row[data-id="%d"] .r-text' % self.p1), "kept words")
+
     def test_a_reference_alone_shows_on_its_row(self):
         """A pin closed with a reference and nothing else shows the reference, as its archive row does, and '설명 없음'."""
         pid = self.add_done(36, "eta", ref="PR #12")
