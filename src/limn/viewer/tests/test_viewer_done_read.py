@@ -243,6 +243,20 @@ class DoneReadFlows(DoneReadBase):
         self.assertFalse(page.evaluate("DONE_READ"))
         self.assertEqual(page.input_value('#done-list .arc-row[data-id="%d"] .r-text' % self.p1), "kept words")
 
+    def test_a_reading_a_reply_ends_gives_the_focus_to_the_button(self):
+        """A sync that ends the reading because a pin with an open reply box joined the section (confirmed elsewhere) gives
+        the focus on a result row to [결과로 읽기] instead of dropping it to the page."""
+        page = self.done_page()
+        page.evaluate("id => openReply(id)", self.waiting)
+        self.read(page)
+        page.keyboard.press("Shift")
+        page.focus('#done-list .rv-row[data-id="%d"] .rv-chg' % self.p2)
+        self.confirm(self.waiting)
+        page.evaluate("loadPins()")
+        page.wait_for_function("() => !DONE_READ")
+        settle(page)
+        self.assertEqual(page.evaluate("document.activeElement.id"), "done-read")
+
     def test_a_reference_alone_shows_on_its_row(self):
         """A pin closed with a reference and nothing else shows the reference, as its archive row does, and '설명 없음'."""
         pid = self.add_done(36, "eta", ref="PR #12")

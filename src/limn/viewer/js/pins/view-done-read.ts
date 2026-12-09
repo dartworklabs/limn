@@ -20,10 +20,14 @@ function setDoneRead(value: boolean) {
 // comes back into its box), as a result row has no place for it - starting to read parks such a reply first
 // (setDoneReading). Returns whether it drew rows (else drawPins draws archive rows).
 function drawDoneRead(list: Pin[], open: boolean): boolean {
-  const replying = !!REPLY && list.some((pin) => pin.id === REPLY?.id);
-  if (DONE_READ && (!open || !list.length || replying)) DONE_READ = false;
-  const keep = DONE_READ ? findRowFocus($('#sec-done')) : null,
+  const replying = !!REPLY && list.some((pin) => pin.id === REPLY?.id),
+    keep = DONE_READ ? findRowFocus($('#sec-done')) : null,
     button = $('#done-read');
+  // A reading that ends here while a row has the focus gives it to [결과로 읽기], which stays while the section lists a pin.
+  if (DONE_READ && (!open || !list.length || replying)) {
+    DONE_READ = false;
+    if (keep && list.length) button.focus({ preventScroll: true });
+  }
   // The head's toggle keeps its name, as [골라서 확인] does: pressed, it is filled and leads with a check.
   button.hidden = !list.length;
   button.setAttribute('aria-pressed', String(DONE_READ));
