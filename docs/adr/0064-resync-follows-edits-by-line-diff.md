@@ -4,10 +4,10 @@
 | --- | --- |
 | **번호** | ADR-0064 |
 | **제목** | 열린 줄 핀은 직전 판과의 줄 diff로 따라가고, 사본이 없을 때만 가려서 찾는다 — 확신하지 못하면 `lost` |
-| **상태** | 제안 |
+| **상태** | 승인됨 (2026-12-18, 소유자 결정 — #598) |
 | **결정일** | 2026-12-18 |
 | **결정자** | Limn 소유자. 앵커 재동기화 진단을 보고 방향 다섯(직전 사본과의 diff, 문맥으로 가리고 못 가리면 `lost`, 꼬리 창 ±k, quote 가중 검증, 벤치마크)을 골랐다. 설계 문서를 보고 세 가지를 승인했다. 첫째는 설계와 재시작 직후 `lost` 가 느는 trade-off이고, 둘째는 재시작 때 옛 자리 규칙을 켜는 것, 셋째는 이 ADR을 남기는 것이다 |
-| **출처** | [spec](../superpowers/specs/2026-12-17-resync-anchor-accuracy-design.md)과 그 시제품 벤치 |
+| **출처** | [spec](../superpowers/specs/2026-12-17-resync-anchor-accuracy-design.md)과 그 시제품 벤치. 구현 PR [#598](https://github.com/dartworklabs/limn/pull/598) |
 
 ## 맥락
 
