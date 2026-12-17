@@ -90,8 +90,8 @@ class BuildDoc(BuildStateHolder, Protocol):
 
     The paths say where the manuscript is and where this document's artifacts go; the rest are the document's
     own build resources - one build at a time (lock), the progress/error state the viewer polls (bstate and
-    its lock, from BuildStateHolder), the builds.json read-modify-write lock (builds_lock) and the 2-second
-    src_mtime memo (mcache, a [key, value, measured-at] list) and its lock."""
+    its lock, from BuildStateHolder), the builds.json read-modify-write lock (builds_lock), the holds.json one
+    (holds_lock) and the 2-second src_mtime memo (mcache, a [key, value, measured-at] list) and its lock."""
 
     @property
     def src(self) -> Path:
@@ -151,6 +151,12 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def builds_lock(self) -> threading.Lock:
         """Guards the read-modify-write of builds.json."""
+
+    @property
+    def holds_lock(self) -> threading.Lock:
+        """Guards the read-modify-write of holds.json and the page-directory retention decided under it
+        (limn.builds.holds)."""
+        ...
 
     @property
     def mcache(self) -> list[Any]:

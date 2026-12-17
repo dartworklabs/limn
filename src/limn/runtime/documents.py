@@ -325,6 +325,7 @@ class Doc:
         self.bstate = bstate if bstate is not None else fresh_build_state()
         self.bstate_lock = bstate_lock or threading.Lock()
         self.builds_lock = builds_lock or threading.Lock()
+        self.holds_lock: threading.Lock = threading.Lock()
         self.mcache = list(mcache) if mcache is not None else [None, 0.0, 0.0]
         self.mcache_lock = threading.Lock()
         self.mcache_epoch = 0
@@ -342,6 +343,12 @@ class Doc:
         self._registered = (_resolved_once(registered[0]), _resolved_once(registered[1]))
         manuscript = _resolved_once(paths.src)
         self._registered_manuscript = paths.src if manuscript is None else manuscript
+
+    def write_fences(self) -> tuple[threading.Lock, ...]:
+        """The locks this document's state writers hold while they write, in the order they take them: one build at a
+        time (lock), builds.json (builds_lock), and holds.json with the page retention decided under it (holds_lock).
+        RuntimeResources.stop takes them before it lets the run's state folder go."""
+        return (self.lock, self.builds_lock, self.holds_lock)
 
     @property
     def src(self) -> Path:

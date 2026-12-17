@@ -74,7 +74,8 @@ class SyncService:
                 try:
                     run.start_due_commands(c.docs, c.command_due, c.start_build)
                 except Exception as e:  # the build's own failure is the one to report; this one is only noted
-                    print("warning: figure builds a pull left due were not started: %r" % e, file=sys.stderr)
+                    with contextlib.suppress(OSError, ValueError):  # a closed or broken stderr must not replace it
+                        print("warning: figure builds a pull left due were not started: %r" % e, file=sys.stderr)
             raise
         if record.get("state") in ("ok", "up_to_date"):
             run.start_due_commands(c.docs, c.command_due, c.start_build)

@@ -94,6 +94,20 @@ class Retention(AccessBase):
             [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)],
         )
 
+    def test_a_hold_is_written_under_the_documents_own_lock_which_fences_its_state_folder(self):
+        """set_hold waits for the document's holds lock, and that lock is among the ones a stopping run takes before it
+        lets the state folder go (Doc.write_fences), so a hold request still running cannot write after the stop."""
+        with self.D.holds_lock:
+            writer = threading.Thread(target=holds.set_hold, args=(self.D, B1, 1.0, "alice"), daemon=True)
+            writer.start()
+            writer.join(0.2)
+            self.assertTrue(writer.is_alive())
+            self.assertFalse((self.D.dir / holds.HOLDS_NAME).exists())
+        writer.join(5)
+        self.assertFalse(writer.is_alive())
+        self.assertIn(B1, holds.held_builds(self.D))
+        self.assertIn(self.D.holds_lock, self.D.write_fences())
+
     def test_an_expired_hold_keeps_nothing(self):
         """A hold that ended is dropped from holds.json and its build is deleted on the next commit, as unheld."""
         past = datetime.now().astimezone() - timedelta(days=3)

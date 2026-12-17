@@ -443,6 +443,9 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     (a fresh clone) gets a note under its startup line (doc_awaiting_map_line)."""
     environment = app.environment
     environment.docs[:] = documents or [Doc(DEFAULT_DOC_KEY, "본문", legacy=True, paths=environment.C.paths)]
+    # Before any build can start: the locks each document's writers hold fence the state folder when the run stops
+    # (RuntimeResources.stop), even when a later step of this startup fails.
+    environment.RT.write_fences.extend(fence for doc in environment.docs for fence in doc.write_fences())
     app.pins.startup.initialize_sequence()
     app.pins.startup.learn_record_folders()
     for doc in environment.docs:
@@ -554,8 +557,6 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     app.environment.RT.folder_holds.append(hold)
     try:
         prepared = prepare(app, run.docs, a.no_build)
-        # prepare() settled the run's documents; their build locks fence the folder at stop (RuntimeResources.stop).
-        app.environment.RT.write_fences.extend(doc.lock for doc in app.environment.docs)
         if prepared is not None:
             app.environment.RT.stop()
             return prepared

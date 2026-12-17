@@ -71,7 +71,8 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     threads: list[threading.Thread] = field(default_factory=list)
     # The run's hold on its state folder (<state>/.serve.lock), given by server.start(); released by stop().
     folder_holds: list[FolderHold] = field(default_factory=list)
-    # The documents' build locks, given by server.start(): stop() takes them before it lets the folder go.
+    # The locks each document's writers hold (Doc.write_fences), given by server.prepare() before any build starts:
+    # stop() takes them before it lets the folder go.
     write_fences: list[WriteFence] = field(default_factory=list)
 
     def start_thread(self, target: Callable[..., object], *args: object) -> None:
@@ -86,10 +87,11 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
         (folder_holds), so another run may write it.
 
         The folder is let go only when nothing of this run can write it any more: every registered thread has ended,
-        and stop() has taken, within timeout, every lock a writer holds while it writes - the documents' build locks
-        (write_fences; a background build holds its document's), then pin_lock (pins.jsonl, pins.md, the trash) and
-        events_lock (events.jsonl), in the order writers take them. Those locks then stay taken: a stopped run writes
-        nothing more, even from a request thread that was still running. When a thread is still alive or a lock
+        and stop() has taken, within timeout, every lock a writer holds while it writes - each document's build,
+        builds.json and holds.json locks (write_fences), then pin_lock (pins.jsonl, pins.md, the trash) and events_lock
+        (events.jsonl), in the order writers take them. Those locks then stay taken: a stopped run writes none of those
+        files more, even from a request thread that was still running. Revision jobs and the people and access files
+        are guarded by their own cross-process file locks and are not fenced here. When a thread is still alive or a lock
         cannot be taken in time, the locks taken are given back and the hold stays until the process exits, which
         releases it. A run that holds no folder takes no lock; stopping again does nothing more."""
         self.stopping.set()

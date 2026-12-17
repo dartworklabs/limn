@@ -1008,6 +1008,45 @@ class ProcessRuntime(Base):
         probe.join(5)
         self.assertEqual(taken, [False])
 
+    def test_a_startup_that_fails_after_a_build_started_keeps_the_state_folder_while_that_build_runs(self):
+        """prepare() starts the first document's build, then the second document's initialization fails: the cleanup's
+        stop() must still find the first document's locks among the fences, so the folder is not let go while that
+        build can still write it; once the build ends, stop() lets it go."""
+        fresh = ApplicationFixture(ps.APP.C, ps.new_runtime(ps.APP.RT.viewer))
+        first, second = (ps.Doc(key, key, legacy=True, paths=fresh.C.paths) for key in ("one", "two"))
+        building, finish = threading.Event(), threading.Event()
+
+        def build(doc):
+            """Hold the document's build lock as a background build does, until told to finish."""
+            with doc.lock:
+                building.set()
+                finish.wait(10)
+
+        def init_doc(_requests, doc, _no_build, _wait):
+            """Start the first document's build in the background; fail on the second."""
+            if doc is second:
+                raise RuntimeError("second document cannot start")
+            threading.Thread(target=build, args=(doc,), daemon=True).start()
+            self.assertTrue(building.wait(5))
+            return object()
+
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / ".serve.lock"
+            fresh.RT.folder_holds.append(hold_exclusively(lock))
+            with (
+                mock.patch.object(BuildRequests, "init_doc", init_doc),
+                mock.patch("builtins.print"),
+                self.assertRaisesRegex(RuntimeError, "second document cannot start"),
+            ):
+                fresh.prepare([first, second], True)
+            fresh.RT.stop(timeout=0.2)
+            self.assertIsInstance(hold_exclusively(lock), HeldElsewhere)
+            finish.set()
+            fresh.RT.stop(timeout=5)
+            other = hold_exclusively(lock)
+            self.assertIsInstance(other, FolderHold)
+            other.release()
+
     def test_prepare_starts_the_manuscript_watch_without_documents_and_stop_ends_it(self):
         """A run started without --doc has the manuscript watch too: prepare() starts it on the run's stop event,
         and stop() ends it with the other watches."""

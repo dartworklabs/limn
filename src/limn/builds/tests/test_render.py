@@ -37,6 +37,7 @@ class RenderDoc:
     bstate: dict = field(default_factory=lambda: {"state": "running"})
     bstate_lock: threading.Lock = field(default_factory=threading.Lock)
     builds_lock: threading.Lock = field(default_factory=threading.Lock)
+    holds_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 def rect_pdf(pages: int, size: tuple[int, int] = (200, 300)) -> bytes:

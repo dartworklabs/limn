@@ -119,6 +119,28 @@ class RefreshWatched(unittest.TestCase):
             raise OSError("copy broke")
         self.assertIn("not started", "".join(str(call) for call in stderr.write.call_args_list))
 
+    def test_a_warning_that_cannot_be_written_does_not_hide_the_builds_failure(self):
+        """The build breaks, starting the due command breaks, and stderr cannot be written either: the build's own
+        exception is still the one raised."""
+        self.fig.build_command = Path("figs/build.sh")
+
+        def cannot_start(doc):
+            """Starting a build fails, as a thread that cannot be created does."""
+            raise RuntimeError("can't start new thread")
+
+        service = self.service(
+            git=self.up_to_date_git, start_build=cannot_start, command_due=lambda doc: doc is self.fig
+        )
+        broken = mock.Mock()
+        broken.write.side_effect = OSError("stderr is gone")
+        with (
+            mock.patch("sys.stderr", broken),
+            self.assertRaisesRegex(OSError, "copy broke"),
+            service.checkout(),
+        ):
+            raise OSError("copy broke")
+        broken.write.assert_called()
+
     def kinds(self):
         """The kinds of the logged calls, in order."""
         return [entry[0] for entry in self.log]
