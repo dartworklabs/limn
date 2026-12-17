@@ -20,6 +20,7 @@ from limn.builds.artifacts import (
     FinishedBuild,
     ViewOnlyNoRebuild,
 )
+from limn.builds.engine import Checkout
 from limn.builds.figure import FigureImport
 from limn.platform.diagnostics import BoundedDiagnostics, diagnostics
 from limn.platform.effects import changed
@@ -36,7 +37,7 @@ class BuildRequests:
     def __init__(
         self,
         settings: Callable[[], RunConfig],
-        pull: Callable[[], Json],
+        pull: Checkout,
         docs: Callable[[], Sequence[Doc]],
         now: Callable[[], str],
         describe: Describe,

@@ -71,6 +71,7 @@ from helpers import (
     page_for,
     pick,
     ps,
+    pulled,
     record_of,
     records,
     req,
@@ -1752,14 +1753,14 @@ class MultiDoc(Base):
             return UpToDate(None)
 
         with mock.patch.object(gitsync, "pull", side_effect=fake_pull):  # the fresh Runtime's pull share (Base)
-            a = ps.APP.sync_service.repo_pull()
-            b = ps.APP.sync_service.repo_pull()
+            a = pulled(ps.APP.sync_service)
+            b = pulled(ps.APP.sync_service)
         self.assertEqual(len(calls), 1)  # once per repository
         self.assertNotIn("shared", a)
         self.assertTrue(b["shared"])
         ps.APP.set_docs(None)
         with mock.patch.object(gitsync, "pull", side_effect=fake_pull):
-            ps.APP.sync_service.repo_pull(), ps.APP.sync_service.repo_pull()
+            pulled(ps.APP.sync_service), pulled(ps.APP.sync_service)
         self.assertEqual(len(calls), 3)  # single document: once per build (unchanged from before)
 
     @needs_tex("pdftoppm")

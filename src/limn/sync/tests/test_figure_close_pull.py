@@ -27,7 +27,7 @@ from limn.security.access import LOCAL_ACTOR
 from limn.sync.run import PullShare, SyncWatch, settle_command
 from limn.sync.service import SyncContext, SyncService
 
-from helpers import add_pin, minimal_pdf, ps, set_config
+from helpers import add_pin, minimal_pdf, ps, pulled, set_config
 from helpers_access import ALICE, ALICE_ACTOR, AccessBase
 from helpers_authority import post_authority
 from helpers_figure import FIGURE_SPEC, FigureRepo, fake_poppler, make_figure_set_docs
@@ -490,9 +490,9 @@ class CommandCloseThroughTheServer(AccessBase):
         self.assertEqual((code, answer["state"]), (200, "review"), answer)
 
     def test_a_latex_rebuilds_pull_starts_the_figure_command(self):
-        """A LaTeX rebuild's pull (the sync service's repo_pull) fast-forwards the figure's source: the figure command
+        """A LaTeX rebuild's pull (the sync service's checkout) fast-forwards the figure's source: the figure command
         it left due is started at once, its render reaches the screen, and the command is no longer due."""
-        self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+        self.assertEqual(pulled(ps.APP.sync_service)["state"], "ok")
         self.builds_done([self.fig])
         self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v2"))
         self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), self.merged[:7])
@@ -502,7 +502,7 @@ class CommandCloseThroughTheServer(AccessBase):
         """The LaTeX rebuild's pull lands while the figure document is busy, so the command it left due does not start;
         the close's round then finds nothing new to pull, yet runs the due command and waits for its render."""
         with self.fig.lock:
-            self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+            self.assertEqual(pulled(ps.APP.sync_service)["state"], "ok")
         self.assertEqual(self.repo.head(), self.merged)
         self.close()
         self.assertEqual(self.seen, [(["review_requested"], self.merged, minimal_pdf("fig v2"))])
@@ -595,7 +595,7 @@ class CommandCloseThroughTheServer(AccessBase):
         deadline = time.monotonic() + 10
         while not (root / "copied").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
-        self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+        self.assertEqual(pulled(ps.APP.sync_service)["state"], "ok")
         self.assertEqual(self.repo.head(), newer)
         go.touch()
         self.builds_done([self.fig])

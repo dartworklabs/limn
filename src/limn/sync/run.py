@@ -2,7 +2,8 @@
 §재빌드 전 원격 main 당겨오기 (`--git-pull`)).
 
 A pull fast-forwards the manuscript repository to its upstream before a build copies it (pull), a rebuild of one
-document pulls once per build and several documents share one pull per repository (repo_pull with a PullShare), and
+document pulls once per build and several documents share one pull per repository and copy while no other pull can
+move the checkout (held_checkout with a PullShare), and
 the watch checks remote main right after startup and every SYNC_EVERY_S, rebuilding the LaTeX documents that fell
 behind (SyncWatch). What git's answers mean and what the watch does next are limn.sync.rules's pure rules; this module runs
 git and keeps the process's state.
@@ -12,11 +13,12 @@ documents, whether --git-pull is on, the git runner (limn.platform.git.git: no s
 timeout per call), the clock and the build starter on every call, and owns the one PullShare and SyncWatch of the process.
 """
 
+import contextlib
 import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar
@@ -158,7 +160,7 @@ def within(git: Git, deadline: float, ticks: Clock) -> Git:
 
 class PullShare:
     """The process's one --git-pull per repository: a lock that serializes pulls, and the last pull with when it ran
-    (the clock's seconds). Owned by the composition root; repo_pull and SyncWatch.once share it."""
+    (the clock's seconds). Owned by the composition root; held_checkout and SyncWatch.once share it."""
 
     def __init__(self) -> None:
         """No pull yet: the next shared pull runs."""
@@ -171,22 +173,30 @@ class PullShare:
         self.at, self.last = at, outcome
 
 
-def repo_pull(
+@contextlib.contextmanager
+def held_checkout(
     share: PullShare, several: bool, run: Callable[[], PullOutcome], clock: Clock, window: float = PULL_SHARE_S
-) -> Json:
-    """A build's pull, as its `pull` record. One document (several False) pulls on every build, unshared. With several
-    documents the pulls are serialized, and a pull another document's build made within `window` seconds is reused
-    with shared=True instead of pulling again - so two documents rebuilding at once never collide on git fetch/merge
-    (.git/index.lock), and the tree never changes while one of them copies it."""
+) -> Iterator[Json]:
+    """A build's pull, as its `pull` record, and the stretch in which the build reads HEAD and copies the checkout.
+
+    One document (several False) pulls on every build, unshared, and holds nothing: its pulls only ever run under its own
+    build lock (its builds, the watch's rounds). With several documents the pull runs under the share's lock, and a pull
+    another document's build made within `window` seconds is reused with shared=True instead of pulling again - so two
+    documents rebuilding at once never collide on git fetch/merge (.git/index.lock). The lock stays held until the
+    caller leaves the block: no other document's pull moves the checkout while this build reads its HEAD and copies it
+    (docs/handbook/build-sync.md §여러 문서에서의 pull). Callers take it after their own build lock; nothing that holds
+    the share's lock waits for a build lock."""
     if not several:
-        return pull_record(run())
+        yield pull_record(run())
+        return
     with share.lock:
         last = share.last
         if last is not None and clock() - share.at < window:
-            return dict(pull_record(last), shared=True)
+            yield dict(pull_record(last), shared=True)
+            return
         outcome = run()
         share.remember(outcome, clock())
-        return pull_record(outcome)
+        yield pull_record(outcome)
 
 
 def start_due_commands(docs: Iterable[Doc], due: Callable[[Doc], bool], start_build: Callable[[Doc], object]) -> None:

@@ -13,10 +13,11 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TypeAlias
 
 from limn.builds import artifacts as build, built_source, holds, png, source_parse, warm
 from limn.builds.artifacts import (
@@ -44,6 +45,10 @@ from limn.platform import synctex
 from limn.platform.files import atomic_write
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
+
+# The --git-pull step of a LaTeX build (the sync capability's checkout, injected by the composition root): entering it
+# pulls and gives the pull record; until it is left, no other pull moves the checkout.
+Checkout: TypeAlias = Callable[[], AbstractContextManager[Json]]
 
 
 def latex_errors(text: str) -> list[dict[str, Any]]:
@@ -320,10 +325,13 @@ def latexmk_env(D: BuildDoc) -> dict[str, str] | None:
     return env
 
 
-def compile_tex(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, force: bool = False) -> FinishedBuild:
+def compile_tex(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool = False) -> FinishedBuild:
     """Builds D with -synctex=1 from a copy, leaving the original untouched, then renders pages into a new directory and only swaps the pointer.
 
-    pull is the --git-pull step (None when the flag is off); its record is the outcome's pull. Outcomes: CopyFailed
+    pull is the --git-pull step (None when the flag is off): entering it pulls and gives the pull record (the outcome's
+    pull), and until it is left no other pull moves the checkout. The commit checked out inside it, read before the copy,
+    is the one head.txt and the outcome's head name - never the one checked out when the pages are swapped, which another
+    document's pull may have moved meanwhile (docs/handbook/build-sync.md §여러 문서에서의 pull). Outcomes: CopyFailed
     (the copy could not be trusted, nothing compiled), BuildFailed (no new PDF, a timeout, no SyncTeX, or the pages
     could not be rendered - the screen keeps the old PDF), BuildOkWithErrors (a new PDF with LaTeX errors, '! '
     lines), BuildOk (no errors) and BuildUnchanged (the copy is the manuscript of the ok build on screen: nothing ran).
@@ -682,7 +690,7 @@ def _signature(f: Path) -> tuple[int, int, int] | None:
     return (st.st_mtime_ns, st.st_size, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
 
-def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, force: bool) -> FinishedBuild:
+def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) -> FinishedBuild:
     """Pull and copy the manuscript, skip a proven unchanged build, otherwise compile and publish its pages.
 
     Changed or unknown recorded inputs force latexmk's rules while retaining warm byproducts, so unchanged file
@@ -690,25 +698,27 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     """
     t0 = time.time()
     D.build.mkdir(parents=True, exist_ok=True)
-    pulled: Json | None = None
 
-    # --git-pull fast-forwards to remote main before the copy step (docs/handbook/build-sync.md §pull 단계).
+    # --git-pull fast-forwards to remote main before the copy step (docs/handbook/build-sync.md §pull 단계), and no other
+    # pull moves the checkout until the copy is made: the commit read here is the one this build compiles.
     if pull is not None:
         build.state_update(D, phase="pull")
-        pulled = pull()
-        build.state_update(D, phase="copy")
-    # mtime of the manuscript this build will actually compile - after the pull if there was one (a
-    # fast-forward can bump the .tex mtime), otherwise measured now (right before the copy). run_tracked()
-    # commits this value to built_src_mtime/history - using the build start time (before the pull) instead
-    # caused the new mtime from the pull to be misread as "not built yet", leaving the "manuscript modified"
-    # badge on even right after a success.
-    compiled_at = build.src_mtime(D, cfg.state, force=True)
+    with pull() if pull is not None else contextlib.nullcontext(None) as pulled:
+        if pull is not None:
+            build.state_update(D, phase="copy")
+        built_head = checked_out_head(D)
+        # mtime of the manuscript this build will actually compile - after the pull if there was one (a
+        # fast-forward can bump the .tex mtime), otherwise measured now (right before the copy). run_tracked()
+        # commits this value to built_src_mtime/history - using the build start time (before the pull) instead
+        # caused the new mtime from the pull to be misread as "not built yet", leaving the "manuscript modified"
+        # badge on even right after a success.
+        compiled_at = build.src_mtime(D, cfg.state, force=True)
 
-    keep = _kept(D)
-    try:
-        copy_manuscript(D.src, D.build, cfg.state, keep)
-    except ManuscriptCopyError as e:
-        return CopyFailed(str(e), round(time.time() - t0, 1), pulled, compiled_at)
+        keep = _kept(D)
+        try:
+            copy_manuscript(D.src, D.build, cfg.state, keep)
+        except ManuscriptCopyError as e:
+            return CopyFailed(str(e), round(time.time() - t0, 1), pulled, compiled_at)
     # The scan is taken from the copy - these are exactly the files this build actually compiles (the original can still
     # change meanwhile). The files another document owns are scanned too, because which of them the build reads is only
     # known after latexmk; the fingerprint and the baseline are chosen from this scan below.
@@ -744,7 +754,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
             and warm.keeps_pages(build.load_builds(D), cur.name, seen)
         ):
             compiled_at = max(compiled_at, build.newest_read_apart(D, scan, cur_reads))
-            head = keep_head(D)
+            head = keep_head(D, built_head)
             return BuildUnchanged(round(time.time() - t0, 1), pulled, compiled_at, seen, head, cur.name, pages)
 
     # Go cold on a recipe-level change: what latexmk does not track - an rc file, the toolchain PATH gives, a side tool's
@@ -867,7 +877,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Callable[[], Json] | None, for
     if isinstance(newdir, PagesNotRendered):
         return failed(newdir.kind, newdir.detail)
     # the manuscript is measured against this build's recorder file from the moment the pointer names its pages
-    head_short = commit_pages(D, newdir, lambda: build.expire_src_mtime(D))
+    head_short = commit_pages(D, newdir, lambda: build.expire_src_mtime(D), head=built_head)
     pages = len(list(newdir.glob("page-*.png")))
     elapsed_s = round(time.time() - t0, 1)
     if errors:

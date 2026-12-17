@@ -263,7 +263,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
     documents_subsystem: DocumentsSubsystem
     builds = assemble_builds(
         settings,
-        lambda: sync.service.repo_pull(),
+        lambda: sync.service.checkout(),
         lambda: docs,
         timestamp,
         maps=lambda: resources().figure_maps,

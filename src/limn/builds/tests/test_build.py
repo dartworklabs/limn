@@ -10,6 +10,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_build.py
 """
 
 import ast
+import contextlib
 import json
 import os
 import subprocess
@@ -511,8 +512,8 @@ class Outcomes(unittest.TestCase):
     def test_pull_record_rides_along(self):
         """The --git-pull step's record is the outcome's pull, success or failure."""
         record = {"state": "up_to_date", "reason": None, "head_before": "a", "head_after": "a"}
-        self.assertEqual(self.compile(pull=lambda: record).pull, record)
-        self.assertEqual(self.compile("nopdf", pull=lambda: record).pull, record)
+        self.assertEqual(self.compile(pull=lambda: contextlib.nullcontext(record)).pull, record)
+        self.assertEqual(self.compile("nopdf", pull=lambda: contextlib.nullcontext(record)).pull, record)
 
     def test_a_rebuild_within_the_same_second_gets_a_page_directory_of_its_own(self):
         """Page directories are named by the second (pages-<YYYYmmddHHMMSS>); a rebuild within the same second takes the

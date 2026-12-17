@@ -435,6 +435,13 @@ def with_settings(c: RunConfig, **over) -> RunConfig:
     return dataclasses.replace(c, **over)
 
 
+def pulled(service) -> dict:
+    """The pull record of a LaTeX build's --git-pull step (the sync service's checkout), as a build outside any copy
+    would take it: enter the held stretch and leave it at once."""
+    with service.checkout() as record:
+        return record
+
+
 def set_config(mod=None, **over) -> None:
     """Bind the server copy (default ps) to its run settings with `over` replaced (with_settings), as a restart with
     those options would. When a run path (src, main, state) changes and the copy serves the single document, that
