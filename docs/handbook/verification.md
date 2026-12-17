@@ -73,6 +73,12 @@ Limn에서 "테스트가 녹색"은 합격의 필요조건이지 충분조건이
 
 같은 문구가 여러 번 찍히면 `occurrence`에 PDF에서 센 차례를 적는다. `page`를 지정하면 드래그와 응답의 쪽을 그 값과 대조하고, 같은 쪽에서 구별해야 하는 문구는 `y_fraction_within`에 쪽 높이 대비 세로 위치의 허용 구간을 적는다. latexmk 출력 설정 사례는 로그에서 설정값을 확인하고, Limn이 표준화한 위치에 산출물이 생겼는지 본 뒤 문구를 고른다. 재빌드를 검증하려면 `rebuild`에 편집과 편집 뒤 확인할 선택을 적는다. CI에서는 도구나 선언한 파일이 빠져도 실패로 센다. CI와 같은 작업자 두 개로 실행하는 명령은 `LIMN_TEST_REQUIRE_TEX=1 uv run pytest -q -m tex -n 2 src/limn/pins/location/tests/test_pick_corpus.py`다. [ADR-0061 D1–D2 및 Trade-off](../adr/0061-real-tex-pick-corpus.md#trade-off)
 
+### 줄 맞춤과 pick의 정확도 벤치
+
+[재앵커링 벤치](../../src/limn/pins/location/tests/test_resync_bench.py)는 일반 시험이다. 생성한 LaTeX 원고([`tests/support/helpers_resync.py`](../../tests/support/helpers_resync.py))는 줄마다 편집을 거쳐도 남는 숨은 번호를 지녀, 무작위 편집 뒤 핀의 참 자리를 안다. 저장마다 모든 열린 핀을 `sync_all` 처럼 다시 맞추고 정답·근사·맞은 lost(글이 지워짐)·틀린 lost(글이 남음)·조용한 오답으로 센다. 경우는 둘이다. 서버가 떠 있으면 저장마다 편집 1개나 5개이고 직전 판이 사본으로 남는다. 재시작이면 편집 10개를 지난 뒤 꺼진 동안 편집 1개나 5개를 하고 사본 없이 한 번 맞춘다. 핀 혼합은 실제 비율과 스트레스 둘이다. 서버가 떠 있으면 조용한 오답이 0이어야 한다. 고친 것과 바꾼 것을 가를 수 없는 편집(제자리 교체, 복사한 블록 고쳐 쓰기)을 거친 핀의 오답은 따로 세고 상한만 둔다. 정답 비율의 하한과 재시작의 오답·틀린 lost 상한은 실측에 여유를 둔 값이라, 회귀가 그 경계를 넘으면 실패한다. 시드는 5000번부터라 기준값을 고른 시드와 겹치지 않는다. 한 코어로 약 9초다. [ADR-0063 D1–D6](../adr/0063-resync-follows-edits-by-line-diff.md#결정)
+
+[pick 정확도 벤치](../../src/limn/pins/location/tests/test_pick_bench.py)는 `tex` 표식 시험이다. 번호 붙은 낱말로 만든 2단 논문을 시드로 생성해 Limn으로 빌드한다. 한 인쇄 줄에서 이웃한 두 낱말 150쌍을 좁은 드래그와 넓은 드래그로 고른다. 두 낱말은 원문에서 한 줄이나 이웃한 두 줄에 있다. 기본 범위는 300번 모두 두 낱말의 줄을 품어야 하고, 빗나가면 반드시 경고가 있어야 한다. 2단 쪽에서는 SyncTeX 원시 범위의 몇 %가 한 줄 어긋나고 기본 범위가 그것을 고친다. 그래서 원시 범위에는 하한(95%)만 둔다. 다른 TeX Live의 줄바꿈이 고르는 쌍을 바꾸므로 실측보다 낮게 둔다.
+
 ### 선택형 연결 입장과 실패 종료
 
 연결 제어 검사는 기존 Python 게이트가 수집한다. [`test_connection_policy.py`](../../src/limn/web/tests/test_connection_policy.py)는 생성한 수명 시퀀스에서 양의 N의 capacity, 한 번의 반환, 오래되거나 다른 리스너 token의 무효성과 stop의 불가역성을 확인한다. [`test_connections.py`](../../src/limn/web/tests/test_connections.py)·[`test_connection_fatal.py`](../../src/limn/web/tests/test_connection_fatal.py)는 실제 IPv4·IPv6 TCP, native worker와 소유 adapter의 fault·barrier로 pending·active·idle 수명, 포화 전송 close, 물리적 정리 뒤 복구, pending 진입 금지와 claimed lease 보유를 확인한다. IPv6는 실제 bind가 address-family unavailable errno로 실패할 때만 건너뛰고 그 밖의 기동 실패는 실패다. 거부는 HTTP 전에 닫히므로 상태 코드·JSON 오류를 만들지 않는다. 소유권은 HTTP 전송이 맡고 신원·기능 비용 제한과 분리한다. 출처: [ADR-0016 D1–D3](../adr/0016-optional-connection-admission.md#d1-생략하면-기존-동작인-명시적-선택).

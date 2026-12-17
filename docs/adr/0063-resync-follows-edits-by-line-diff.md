@@ -47,7 +47,7 @@
 
 ## 결과
 
-- `pins/location/follow.py` 가 사본(`SyncedCopies`), diff 따라가기, 옮긴 블록 찾기, 가려서 찾기를 맡고, `resync` 와 `sync_all` 이 그것을 부른다. `find_line` 은 변경 보기와 `anchor_holds` 가 계속 쓴다.
+- `pins/location/position.py` 가 diff 따라가기와 옮긴 블록 찾기(`follow_by_diff`), 가려서 찾기(`find_anchor`)를 맡고, `pins/location/copies_store.py` 가 사본(`SyncedCopies`)을 맡는다. `resync` 와 `sync_all` 이 그것을 부르고, `sync_all` 은 같은 판에 맞춘 핀들의 diff를 한 번만 센다(`Previous`). 쓰는 곳이 없어진 `find_line` 은 걷었다. 변경 보기는 자기 규칙을 쓴다.
 - 변경 보기(`revisions/scope.py`)의 닫힌 핀 hunk 귀속은 자기 규칙(기록된 줄에 가장 가까운 줄)을 그대로 쓴다. api.md의 "`sync_all()` 과 같은 규칙" 문장은 그 규칙을 직접 적도록 고친다.
 - 재앵커링 벤치(일반 시험)와 pick 정확도 벤치(`tex` 표식)가 회귀를 잡는다.
 - Handbook의 domain.md(§줄 번호 재동기화, §줄 맞춤의 한계), architecture.md(실행별 메모리 캐시), api.md(`anchor` 행), verification.md를 같은 변경에서 고친다.

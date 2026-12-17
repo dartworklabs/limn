@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+The agent contract is unchanged: no HTTP path, field, state name, `sync` value or `pins.md` row is added, removed or
+changed. What an agent can notice is how open line pins follow edits to the manuscript:
+
+- A pin is marked lost (`stale: true`, `sync: "lost"`) where it used to move silently onto other text: when its text
+  was deleted, or when several blocks of the same shape (figures, tables, equations) fit its anchor and nothing tells
+  them apart.
+- A pin that follows an edit has its `anchor` taken again from the lines it holds now.
+- The first re-sync after a server restart marks more pins lost when the manuscript was edited while the server was
+  down.
+
+### Fixed
+
+- **Open line pins no longer move silently onto other text when the manuscript is edited (ADR-0063).** Re-sync took
+  the line equal to a pin's anchor head nearest to the old place, with no distance limit, and the tail the same way.
+  With the default float environments a head such as `\begin{figure}[t]` recurs in most files, so lines inserted
+  above a figure, or a figure deleted, put the pin on a neighbouring figure, and the next re-sync confirmed it.
+  - While the server runs, it keeps in memory the lines of each file as its pins were last synced (two versions a
+    file, at most 4 Mi characters a version and 32 Mi in all, nothing on disk). A pin follows an edit by a line diff
+    against that version, and only when the diff shows the range keeps a line of its own; otherwise the pin is lost.
+    A range the diff calls deleted is not searched for again.
+  - Without that version (after a restart, or for a lost pin) the anchor is searched among candidates: the head must
+    match exactly, an `\begin{X}` head takes its matching `\end{X}`, other tails are taken only within the old
+    length plus or minus max(10, that length), and several candidates are told apart by the pin's quote (only for a
+    pin placed by a pick). A lost pin comes back only on an exact head.
+  - On generated manuscripts the share of pins left silently on other text after a save falls from 5.8–13.3% to 0 on
+    a running server, and from 4.9–11.5% to 0.1–0.3% on the first re-sync after a restart. That re-sync marks lost
+    4.8–10.2% of pins whose text is still there, up from 3.5–4.8% (the share of pins a real server held).
+
+### Tests
+
+- A re-anchoring bench re-syncs every open pin after every save on generated manuscripts and counts exact, lost and
+  silently wrong placements, with no silent wrong placement allowed on a running server.
+- A pick accuracy bench (`tex`) builds a generated two-column paper and requires every default range of 300 drags to
+  hold the dragged words' lines.
+
 ## 0.4.76 — 2026-12-18
 
 The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or

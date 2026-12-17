@@ -97,6 +97,8 @@
 
 `find_line` 은 변경 보기와 `anchor_holds` 가 계속 쓰므로 남긴다.
 
+> **구현에서 바뀐 자리(2026-12-18).** 모듈 역할 검사(`tools/check_fitness.py`)가 역할 없는 새 모듈을 막는다. 그래서 순수 규칙은 `position.py` 에 두었다. `follow_lines`·`moved_lines` 는 `follow_by_diff` 하나가 되었고 `find_anchor` 도 거기 있다. `SyncedCopies` 는 영속 역할의 새 모듈 `pins/location/copies_store.py` 에 두었다. quote 가중은 실행의 `TokenCache` 대신 `sync_all` 호출마다 파일당 하나를 만들어 경로만 열쇠로 잰다. 실행 캐시의 열쇠는 이 읽기와 따로 잰 stat이라 더 새 파일을 가리킬 수 있기 때문이다. 같은 판에 맞춘 핀들의 diff는 한 번만 센다(`Previous`). 변경 보기는 자기 `_find_line` 을 쓰고 `anchor_holds` 는 `_line_is` 를 써서, `find_line` 은 쓰는 곳이 없어 걷었다. 벤치 생성기는 `tests/support/helpers_resync.py` 에 있다.
+
 ### 데이터 흐름
 
 ```text
