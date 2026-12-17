@@ -1,12 +1,12 @@
 # 설계: 루프백 Origin 의 포트를 보고, 저장소 URL 에서 자격 증명을 뺀다
 
-> **상태: 승인 대기.** 결정 기록은 ADR(번호는 머지 시점의 가장 큰 번호 다음)로 남긴다. 승인 전에는 코드를 고치지 않는다([workflow.md](../../handbook/workflow.md) §기본 경로의 HARD-GATE — Host·Origin 검사는 보안 경계다).
+> **상태: 승인됨** (2026-12-17, Limn 소유자, 이 세션의 선택 창). 승인한 판은 커밋 `a6149fcc` 의 이 문서이고, 그 뒤에는 이 상태 줄, §소유자가 고른 것, 재현 문장을 일반화한 한 문장만 고쳤다. 결정 기록은 ADR(번호는 머지 시점의 가장 큰 번호 다음)로 남긴다.
 
 ## 의도와 왜
 
 두 결함을 고친다. 둘 다 `main`(`a7955f59`, Limn 0.4.75)의 실서버에서 재현했다.
 
-1. **다른 루프백 포트의 페이지가 본문 없는 POST 로 핀을 바꾼다.** 루프백 `Host` 로 온 요청의 `Origin` 은 루프백 이름이기만 하면 통과하고 포트는 보지 않는다([operations.md](../../handbook/operations.md) §교차 출처 요청). 본문이 없는 POST 는 `Content-Type` 없이도 받는다([api.md](../../handbook/api.md) §요청 형식과 경계 — 에이전트의 `curl -X POST …/close` 때문에 지키는 계약이다). 두 규칙이 겹치면, 같은 기기에서 다른 포트로 뜬 웹 페이지(개발 서버, 노트북 서버 등)가 사용자의 브라우저를 통해 preflight 없는 본문 없는 POST 를 보낼 수 있다. 본문 없이 되는 동작은 닫기·다시 열기·확인·잡기·놓기·지우기·되살리기·영구 삭제·재빌드다. `--auth local` 과 `--auth tailscale` 모두에서 `Origin: http://localhost:5173`·`http://[::1]:9999` 의 `close` 가 `200` 이었다. operations.md §첫 배포와 알려진 한계는 이것을 SSH `-L` 지원과 맞바꾼 한계로 적고 있다.
+1. **다른 루프백 포트의 페이지가 본문 없는 POST 로 핀을 바꾼다.** 루프백 `Host` 로 온 요청의 `Origin` 은 루프백 이름이기만 하면 통과하고 포트는 보지 않는다([operations.md](../../handbook/operations.md) §교차 출처 요청). 본문이 없는 POST 는 `Content-Type` 없이도 받는다([api.md](../../handbook/api.md) §요청 형식과 경계 — 에이전트의 `curl -X POST …/close` 때문에 지키는 계약이다). 두 규칙이 겹치면, 같은 기기에서 다른 포트로 뜬 웹 페이지(개발 서버, 노트북 서버 등)가 사용자의 브라우저를 통해 preflight 없는 본문 없는 POST 를 보낼 수 있다. 본문 없이 되는 동작은 닫기·다시 열기·확인·잡기·놓기·지우기·되살리기·영구 삭제·재빌드다. `--auth local` 과 `--auth tailscale` 두 방식에서 모두 재현했다. operations.md §첫 배포와 알려진 한계는 이것을 SSH `-L` 지원과 맞바꾼 한계로 적고 있다.
 2. **git origin URL 안의 자격 증명이 모든 독자에게 보인다.** 서버는 시작할 때 `git remote get-url origin` 을 그대로 저장하고, 그 값을 `/api/meta` 의 `repo`, 디스크와 HTTP `pins.md` 의 `논문: … · 저장소: …` 줄로 낸다. origin 이 `https://x-access-token:<토큰>@github.com/…` 이면 `viewer` 를 포함한 모든 독자가 토큰을 읽는다. `limn snippet` 이 찍어 AGENTS.md 에 붙이라고 주는 문단에도 같은 URL 이 그대로 들어간다.
 
 ## 첫 결함이 맞바꾼 이유를 다시 확인한 결과
@@ -122,7 +122,8 @@ HTTP(실제 `ThreadingHTTPServer` 를 띄우는 기존 시험 틀):
 
 필요하다. 보안 경계(Origin 검사)를 바꾸고, 이전 결정(포트를 보지 않는다)을 되돌리기 때문이다([workflow.md](../../handbook/workflow.md) §결정 기록). `제안` 으로 쓰고 머지 직전 마지막 커밋에서 `승인됨` 으로 올린다.
 
-## 열린 질문
+## 소유자가 고른 것
 
-1. `Sec-Fetch-Site` 검사를 함께 넣을까(선택안 A) 아니면 포트 비교만 할까(선택안 B)?
-2. 공개 방식: 비공개 보안 공지(GitHub Security Advisory)를 거칠까, 일반 PR 로 갈까?
+1. **Origin 검사: 선택안 A.** 포트 비교에 더해 POST 의 `Sec-Fetch-Site` 를 본다. 포트 비교만 하는 선택안 B 와 허용 Origin 실행 인자는 고르지 않았다.
+2. **저장소 URL: ssh 사용자 이름은 남긴다.** 모든 사용자 정보를 지우는 안은 고르지 않았다.
+3. **공개 방식: 비공개 보안 공지 초안과 공개 PR.** 보안 공지 초안을 먼저 만들고, 수정은 공개 PR 로 낸다. PR·커밋에는 중립 문구만 쓰고 단계별 재현은 쓰지 않는다. 릴리스 직후 공지에 고친 판과 영향 범위를 채우며, 게시와 CVE 요청은 소유자가 정한다([workflow.md](../../handbook/workflow.md) §릴리스 4번).

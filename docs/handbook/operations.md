@@ -276,7 +276,7 @@ ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
 | 브라우저 탭 제목 | `<이름표> · 원고 핀 · 열린 N` |
 | 파비콘 | 이름표도 강조색도 싣지 않는다. 모든 인스턴스가 같은 Limn 파비콘(먹 둥근 사각형 위 i)이고 탭은 제목으로 가른다([viewer.md](viewer.md) §마크와 파비콘) |
 | `GET /api/meta` | `label`·`accent`·`repo`(git origin URL, 없으면 `null`) 필드 |
-| `<state_dir>/pins.md` 머리(디스크와 `GET /pins.md` 둘 다) | `원고:` 줄 다음에 `논문: <이름표> · 저장소: <repo 또는 (없음)>` 한 줄. `저장소`가 있으면 안내 문단에 "처리 전 `git remote get-url origin` 확인, 다르면 멈춘다"가 붙는다. 다른 논문의 핀을 잘못 처리하는 사고를 막기 위해서다 |
+| `<state_dir>/pins.md` 머리(디스크와 `GET /pins.md` 둘 다) | `원고:` 줄 다음에 `논문: <이름표> · 저장소: <repo 또는 (없음)>` 한 줄. repo는 원고의 git origin URL에서 `사용자:비밀번호@`를 뺀 값이다(ssh 사용자 이름은 남긴다). 모든 독자가 읽는 값이라 토큰이 실리지 않게 한다([ADR-0062](../adr/0062-loopback-origin-port-and-repo-credentials.md) D3). `저장소`가 있으면 안내 문단에 "처리 전 `git remote get-url origin` 확인, 다르면 멈춘다"가 붙는다. 다른 논문의 핀을 잘못 처리하는 사고를 막기 위해서다 |
 
 기본 이름표는 40자에서 잘리고, 직접 준 `--label`이 40자를 넘으면 기동을 멈춘다. 둘 다 HTML 이스케이프한다. `--accent`는 `#` 뒤 6자리 16진수만 받고, 그 외 형식이면 기동을 멈춘다.
 
@@ -305,17 +305,24 @@ Limn은 미공개 원고와 공저자의 메모를 다룬다. 그래서 기본�
 
 ### 교차 출처 요청
 
-`Origin`이 있으면 **Host 종류에 따라** 검사를 가른다. 조건을 못 맞추면 `403`이다.
+`Origin`이 있으면 **Host 종류에 따라** 검사를 가른다. 조건을 못 맞추면 `403 bad_origin`이다.
 
 | Host | Origin 조건 |
 | --- | --- |
-| 루프백 | Origin도 루프백 이름(`127.0.0.1`·`localhost`·`::1`)이어야 한다. **포트는 보지 않는다** |
-| 루프백 | `*.ts.net` Origin은 받지 않는다 |
+| 루프백 | Origin이 루프백 이름이고, 이름과 포트가 Host와 같아야 한다. 이름은 소문자로 바꾸고 끝의 점을 떼어 비교하며, 생략된 포트는 Origin scheme의 기본값으로 채운다(`http://localhost` = `localhost:80`). `localhost`와 `127.0.0.1`은 서로 다른 출처다 |
 | `*.ts.net` | Origin이 그 호스트와 이름·포트가 같아야 한다. 생략된 포트는 scheme 기본값으로 정규화한다(`https://h.ts.net` = `https://h.ts.net:443`) |
+| `--public-host` 이름 | Origin이 `https://<그 이름>`이고 설정한 포트(주지 않았으면 443)여야 한다 |
+| 없음(HTTP/1.0) | Origin이 있으면 받지 않는다. 브라우저는 언제나 Host를 보낸다 |
 
-루프백 Host에서 포트를 보지 않는 이유는 SSH `-L` 때문이다. 포워딩 뒤에서는 Origin과 Host의 포트가 서버 포트와 다르다.
+루프백 Host에서 포트까지 보는 이유는 같은 기기의 다른 포트에 뜬 웹 페이지(개발 서버 등) 때문이다. 본문 없는 POST는 `Content-Type` 없이도 받으므로(에이전트 계약, [api.md](api.md) §요청 형식과 경계) 브라우저가 preflight 없이 보낸다. 포트를 보지 않으면 그런 페이지가 사용자 브라우저를 통해 `close`·`drop`·`purge` 같은 요청을 보낼 수 있다.
 
-루프백 Host에 `*.ts.net` Origin을 받지 않는 이유는 이렇다. `tailscale serve`는 Host를 보존하므로 이 조합은 정상 경로가 아니다. 받으면 다른 tailnet의 Funnel 공개 페이지가 로컬 사용자 브라우저를 통해 `close`·`clear` 같은 본문 없는 POST를 preflight 없이 보낼 수 있다.
+SSH `-L`과 그 밖의 TCP 전달(VS Code 포트 전달, socat, `kubectl port-forward`)은 이 규칙에 걸리지 않는다. 이런 전달은 브라우저가 보낸 Host를 그대로 넘기므로 Host와 Origin이 모두 브라우저 쪽 포트를 싣고 서로 같다. 서버의 바인드 포트는 어느 쪽과도 비교하지 않는다. 걸리는 것은 루프백에서 Host를 바꿔 쓰는 HTTP 프록시(nginx 기본 `proxy_pass`, 개발 서버 프록시의 `changeOrigin`)뿐이다. 그런 프록시는 Host를 보존하게 하거나(nginx `proxy_set_header Host $http_host`) `--no-origin-check`로 띄운다.
+
+루프백 Host에 `*.ts.net` Origin은 이름이 달라 통과하지 못한다. `tailscale serve`는 Host를 보존하므로 이 조합은 정상 경로가 아니다. 받으면 다른 tailnet의 Funnel 공개 페이지가 로컬 사용자 브라우저를 통해 본문 없는 POST를 preflight 없이 보낼 수 있다.
+
+**POST의 `Sec-Fetch-Site`.** POST에 `Sec-Fetch-Site`가 있고 그 값이 `same-origin`·`none`이 아니면 Origin이 맞아도 `403 bad_origin`이다. 브라우저는 다른 사이트에서 보낸 요청에 `cross-site`를, 같은 호스트의 다른 포트에서 보낸 요청에 `same-site`를 단다. Origin 검사에 겹쳐 두는 두 번째 방어다. 헤더가 없는 요청(에이전트·curl·옛 브라우저)은 이 검사를 받지 않고, GET은 값과 무관하게 지난다(GET은 영속 상태를 쓰지 않는다, [architecture.md](architecture.md) 불변식 10). `--no-origin-check`는 이 검사도 끈다.
+
+규칙과 그 이유의 결정 기록은 [ADR-0062](../adr/0062-loopback-origin-port-and-repo-credentials.md) D1·D2다.
 
 ### 모든 요청의 Host
 
@@ -331,7 +338,7 @@ Host에서 포트를 보지 않는 이유도 SSH `-L`이다. `-L 9000:127.0.0.1:
 
 > **주의**
 >
-> 루프백 Origin의 포트를 보지 않으므로, 같은 기기의 다른 로컬 웹앱(`http://localhost:3000` 등)이 사용자 브라우저를 통해 보내는 POST는 막지 못한다. SSH `-L` 지원과 맞바꾼 선택이다.
+> 루프백에서 Host를 바꿔 쓰는 HTTP 프록시를 거쳐 브라우저로 열면 POST가 `403 bad_origin`이다(§교차 출처 요청). 프록시가 Host를 보존하게 하는 것이 먼저이고, `--no-origin-check`는 Origin과 `Sec-Fetch-Site` 검사를 모두 끄므로 다른 로컬 웹앱의 요청도 다시 받게 된다.
 
 ## `tailscale serve` 뒤에서
 
