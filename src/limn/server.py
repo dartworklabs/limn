@@ -538,9 +538,11 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     run = configure_run(a, access_opts)
     if isinstance(run, StartupRefused):
         return run
-    hold = hold_state(run.config.state)
-    if isinstance(hold, StartupRefused):
-        return hold
+    match hold_state(run.config.state):
+        case StartupRefused() as refused:
+            return refused
+        case FolderHold() as hold:
+            pass
     try:
         app = assemble_application(
             run.config,

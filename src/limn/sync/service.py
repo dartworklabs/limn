@@ -3,7 +3,7 @@
 import contextlib
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,7 +52,7 @@ class SyncService:
     context: Callable[[], SyncContext]
 
     @contextlib.contextmanager
-    def checkout(self) -> Iterator[Json]:
+    def checkout(self) -> Generator[Json]:
         """A LaTeX build's pull record, shared briefly across documents of one manuscript, held while the build reads
         HEAD and copies the checkout (run.held_checkout: with several documents no other pull moves the checkout until
         the block ends). Its fast-forward may bring a figure document's source too: once the block ends, every figure

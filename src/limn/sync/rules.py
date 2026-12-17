@@ -114,25 +114,6 @@ def is_dirty(porcelain: str) -> bool:
     return bool(porcelain.strip())
 
 
-def merge_refusal(rc: int | None, ancestor_rc: int | None, locked: bool, head: str | None) -> PullRefusal:
-    """Why a `git merge --ff-only @{u}` that did not succeed (rc nonzero, or None when it ran out of time or could not
-    start) merged nothing, from `git merge-base --is-ancestor HEAD @{u}` (ancestor_rc: 0 when HEAD is behind the
-    upstream, 1 when it is not, anything else or None when git could not say) and whether git's index.lock was left in
-    the repository (locked).
-
-    merge_timeout when the merge did not finish; skipped:diverged only when the histories really parted (HEAD is not
-    an ancestor of the upstream); locked when they had not and a lock file stopped the fast-forward (a git killed while
-    writing, another git at work); merge_failed for any other failure - git refused a fast-forward the history allows
-    (an untracked file it would overwrite, no permission), or the ancestry could not be read."""
-    if rc is None:
-        return PullFailed("merge_timeout", head)
-    if ancestor_rc == 1:
-        return PullSkipped("diverged", head)
-    if ancestor_rc == 0 and locked:
-        return PullFailed("locked", head)
-    return PullFailed("merge_failed", head)
-
-
 def merged(before: str | None, rc: int | None, out: str) -> Pulled | UpToDate:
     """The outcome of a fast-forward that succeeded, from `git rev-parse HEAD` after it: Pulled when HEAD moved,
     UpToDate when it did not or can no longer be read."""

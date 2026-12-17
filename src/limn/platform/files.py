@@ -87,6 +87,8 @@ def store_lock(state: Path, name: str) -> Iterator[None]:
 class FolderHold:
     """This process's exclusive lock on one lock file (hold_exclusively): held until release() or the process ends."""
 
+    _fd: int
+
     def __init__(self, fd: int) -> None:
         """Own fd, an open descriptor of the lock file whose exclusive flock this process holds."""
         self._fd = fd

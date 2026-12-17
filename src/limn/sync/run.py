@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar
@@ -39,7 +39,6 @@ from limn.sync.rules import (
     head_of,
     initial_status,
     is_dirty,
-    merge_refusal,
     merged,
     needs_figure_build,
     needs_rebuild,
@@ -148,17 +147,23 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
 
 def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> PullRefusal:
     """Why the fast-forward of the repository at root merged nothing (rc: the merge's status, None when it ran out of
-    time), as rules.merge_refusal decides it: after a merge that finished, ask git whether HEAD is behind the upstream
-    and, when it is, whether index.lock was left where git keeps it (`rev-parse --git-path`, so a linked worktree's own
-    lock is the one seen). A merge that ran out of time asks git nothing more."""
+    time or could not start). A merge that ran out of time is error:merge_timeout and asks git nothing more. After one
+    that finished, `git merge-base --is-ancestor HEAD @{u}` says whether the histories parted: exit 1 (HEAD is not an
+    ancestor of the upstream) is skipped:diverged. Exit 0 means a fast-forward was possible, so something else stopped
+    it: error:locked when git's index.lock was left where git keeps it (`rev-parse --git-path`, so a linked worktree's
+    own lock is the one seen - a git killed while writing, another git at work), otherwise error:merge_failed (an
+    untracked file it would overwrite, no permission). An ancestry check that fails or cannot run is merge_failed too:
+    divergence is said only when git said it."""
     if rc is None:
-        return merge_refusal(None, None, False, head)
+        return PullFailed("merge_timeout", head)
     ancestor, _, _ = git(["-C", root, "merge-base", "--is-ancestor", "HEAD", "@{u}"], root)
-    locked = False
+    if ancestor == 1:
+        return PullSkipped("diverged", head)
     if ancestor == 0:
         at, out, _ = git(["-C", root, "rev-parse", "--git-path", "index.lock"], root)
-        locked = at == 0 and bool(out.strip()) and (Path(root) / out.strip()).exists()
-    return merge_refusal(rc, ancestor, locked, head)
+        if at == 0 and out.strip() and (Path(root) / out.strip()).exists():
+            return PullFailed("locked", head)
+    return PullFailed("merge_failed", head)
 
 
 def within(git: Git, deadline: float, ticks: Clock) -> Git:
@@ -194,7 +199,7 @@ class PullShare:
 @contextlib.contextmanager
 def held_checkout(
     share: PullShare, several: bool, run: Callable[[], PullOutcome], clock: Clock, window: float = PULL_SHARE_S
-) -> Iterator[Json]:
+) -> Generator[Json]:
     """A build's pull, as its `pull` record, and the stretch in which the build reads HEAD and copies the checkout.
 
     One document (several False) pulls on every build, unshared, and holds nothing: its pulls only ever run under its own
