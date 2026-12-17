@@ -4,10 +4,10 @@
 | --- | --- |
 | **번호** | ADR-0062 |
 | **제목** | 루프백 Origin 은 Host 와 같은 이름·포트여야 하고, 저장소 URL 은 자격 증명을 뺀다 |
-| **상태** | 제안 |
+| **상태** | 승인됨 (2026-12-17, 소유자 결정 — #595) |
 | **결정일** | 2026-12-17 |
 | **결정자** | Limn 소유자. 2026-12-17 저장소 전체 진단에서 찾은 두 결함을 두고, Origin 검사 두 안(포트 비교에 `Sec-Fetch-Site` 를 더하기, 포트 비교만) 가운데 앞의 것을, 저장소 URL 두 안(ssh 사용자 이름은 남기기, 사용자 정보를 모두 지우기) 가운데 앞의 것을 골랐다 |
-| **출처** | [설계 문서](../superpowers/specs/2026-12-17-loopback-origin-port-and-repo-credentials-design.md) |
+| **출처** | [설계 문서](../superpowers/specs/2026-12-17-loopback-origin-port-and-repo-credentials-design.md). 구현 PR [#595](https://github.com/dartworklabs/limn/pull/595) |
 
 ## 맥락
 
