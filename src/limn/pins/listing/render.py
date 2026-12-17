@@ -893,7 +893,7 @@ def pins_md_text(page: PinsMdInput) -> str:
         guidance += " · 원격: `curl -s %s/pins.md`" % base
     if page.repo:
         guidance += (
-            " · 처리 전 자기 체크아웃의 `git remote get-url origin` 이 위 저장소와 같은지 확인. "
+            " · 처리 전 자기 체크아웃의 `git remote get-url origin` 이 위 저장소와 같은지 확인(URL 의 `사용자:비밀번호@` 는 빼고 본다). "
             "다르면 다른 논문의 핀이니 멈춘다"
         )
     if n_region:
