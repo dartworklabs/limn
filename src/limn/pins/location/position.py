@@ -314,11 +314,11 @@ def follow_by_diff(
 def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
     """The 1-based range prev[first..last] (0-based) is carried to by the diff, when it keeps a line of its own."""
     pairs = diff.pairs
-    start, end = _start(prev, now, pairs, first, last), _end(prev, now, pairs, last, first)
+    start, end = _start(pairs, first, last, len(now)), _end(pairs, last, first, len(now))
     if start is None or end is None or end < start:
         return None
     trusted = any(diff.kept(i) for i in range(first, last + 1)) or any(
-        diff.once[i] and _replaced_alike(prev, now, pairs, i) for i in range(first, last + 1)
+        diff.once[i] and _replaced_alike(prev, now, pairs, i, (start, end)) for i in range(first, last + 1)
     )
     if not trusted and all(pairs[i] is not None for i in range(first, last + 1)):
         trusted = _runs_anchored(diff, first, last)
@@ -330,14 +330,15 @@ def _settled(
     prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], old: tuple[int, int], new: tuple[int, int]
 ) -> tuple[int, int] | None:
     """new, the diff's ends (0-based in now) of the range old (0-based in prev), unless the lines between them hold
-    one of the range's own lines more often than the range itself does and a whole block is nearer the range: the
-    place the range's lines stand whole at the shift of one of its paired lines, missing fewer of them than new takes
-    in lines that are not the range's. That place must match more of them than any other such place and more than
-    half, else None; None too when finding it would take over SETTLE_CELLS comparisons. Equal lines pair in order, so
-    two copies of a block - one inserted right before or after the range, a copy pasted beside it, a block moved in
-    after the range's last line - can pair the range's first lines with one copy and its last with the other, and
-    the range would take in both; a line added inside the range that it already holds (a second \\midrule) is not
-    two copies, and the whole block that skips it misses more lines than the one line new takes in."""
+    one of the range's own lines more often than the range itself does. Then the place where the range's lines stand
+    whole, at the shift of one of its paired lines, must match more of them than any other such place and more than
+    half, else None (None too when finding it would take over SETTLE_CELLS comparisons); the range goes there when it
+    misses fewer of them than new takes in lines that are not the range's, and keeps new otherwise. Equal lines pair
+    in order, so two copies of a block - one inserted right before or after the range, a copy pasted beside it, a
+    block moved in after the range's last line - can pair the range's first lines with one copy and its last with the
+    other, and the range would take in both; a line added inside the range that it already holds (a second
+    \\midrule) is not two copies, and the whole block that skips it misses more lines than the one line new takes
+    in."""
     first, last = old
     start, end = new
     own = _counts(prev[first : last + 1])
@@ -360,10 +361,10 @@ def _settled(
     if not scored:
         return None
     best, shift = scored[0]
-    if size - best >= (end - start + 1) - len(paired):  # the diff's ends are off by no more lines
-        return new
     if 2 * best <= size or (len(scored) > 1 and scored[1][0] == best):
         return None
+    if size - best >= (end - start + 1) - len(paired):  # the diff's ends are off by no more lines
+        return new
     return first + shift, last + shift
 
 
@@ -396,35 +397,29 @@ def _stretch(pairs: Sequence[int | None], i: int, size: int) -> tuple[int, int, 
     return a + 1, b - 1, 0 if left is None else left + 1, size - 1 if right is None else right - 1
 
 
-def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, last: int) -> int | None:
+def _start(pairs: Sequence[int | None], i: int, last: int, size: int) -> int | None:
     """The line of now (0-based) the range's first line i goes to: its pair, the first line of the range still there
     when its stretch was deleted, or the line of the stretch that replaced it as far from the stretch's end - from the
-    range's paired lines after it - as i was: lines that arrived above the range stay outside it. When only the line
-    as far from the stretch's start keeps most of i's words (_similar), that one: it is i reworded."""
+    range's paired lines after it - as i was: lines that arrived above the range stay outside it."""
     pair = pairs[i]
     if pair is not None:
         return pair
-    start, end, first_now, last_now = _stretch(pairs, i, len(now))
+    _, end, first_now, last_now = _stretch(pairs, i, size)
     if last_now < first_now:
         return next((p for p in pairs[i : last + 1] if p is not None), None)
-    return _alike_first(prev[i], now, max(first_now, last_now - (end - i)), min(last_now, first_now + (i - start)))
+    return max(first_now, last_now - (end - i))
 
 
-def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, first: int) -> int | None:
+def _end(pairs: Sequence[int | None], i: int, first: int, size: int) -> int | None:
     """The line of now (0-based) the range's last line i goes to, as _start does from the other end: as far from the
-    stretch's start as i was, or as far from its end when only that one is i reworded."""
+    stretch's start as i was."""
     pair = pairs[i]
     if pair is not None:
         return pair
-    start, end, first_now, last_now = _stretch(pairs, i, len(now))
+    start, _, first_now, last_now = _stretch(pairs, i, size)
     if last_now < first_now:
         return next((p for p in reversed(pairs[first : i + 1]) if p is not None), None)
-    return _alike_first(prev[i], now, min(last_now, first_now + (i - start)), max(first_now, last_now - (end - i)))
-
-
-def _alike_first(old: str, now: Sequence[str], usual: int, other: int) -> int:
-    """usual, unless only other of the two lines of now keeps most of old's words (_similar)."""
-    return other if _similar(old, now[other]) and not _similar(old, now[usual]) else usual
+    return min(last_now, first_now + (i - start))
 
 
 def _once(lines: Sequence[str]) -> list[bool]:
@@ -436,16 +431,20 @@ def _once(lines: Sequence[str]) -> list[bool]:
     return [bool(t) and counts[t] == 1 for t in texts]
 
 
-def _replaced_alike(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int) -> bool:
-    """Whether unpaired line i of prev was replaced by a line of mostly its words (_similar): the line of the stretch
-    that replaced it as far from the stretch's start as i was, or as far from its end."""
+def _replaced_alike(
+    prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, answer: tuple[int, int]
+) -> bool:
+    """Whether unpaired line i of prev was replaced by a line of mostly its words (_similar) inside answer (0-based
+    first and last lines of now): the line of the stretch that replaced it as far from the stretch's start as i was,
+    or as far from its end. A line left outside the answer vouches for nothing in it - two sentences that differ in
+    their subject keep half their words, and words cannot tell a rewording from its neighbour."""
     if pairs[i] is not None:
         return False
     first, last, first_now, last_now = _stretch(pairs, i, len(now))
     if last_now < first_now:
         return False
     near = {min(last_now, first_now + (i - first)), max(first_now, last_now - (last - i))}
-    return any(_similar(prev[i], now[j]) for j in near)
+    return any(answer[0] <= j <= answer[1] and _similar(prev[i], now[j]) for j in near)
 
 
 def _words(line: str) -> set[str]:

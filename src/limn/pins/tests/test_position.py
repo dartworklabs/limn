@@ -385,12 +385,40 @@ class DiffFollow(unittest.TestCase):
         now = prev[:6] + ["\\midrule"] + prev[6:]
         self.assertEqual(position.follow_by_diff(prev, now, 2, 8), (2, 9))
 
-    def test_a_reworded_first_line_stays_the_range_s_first_line(self):
-        """The first line is reworded and a sentence arrives after it: the range starts at the reworded line, whose
-        likeness is what vouches for it, and takes in the new sentence."""
+    def test_a_reworded_line_vouches_only_from_inside_the_answer(self):
+        """The first line is reworded and a sentence arrives after it in the same stretch: the range starts at the
+        new sentence, as lines that arrive are placed, and the reworded line, left outside, cannot vouch for it."""
         prev = ["Heat pumps carry heat from a cold source.", "\\medskip", "\\medskip"]
         now = ["Heat pumps carry heat from a colder source.", "A new sentence arrives here.", *prev[1:]]
-        self.assertEqual(position.follow_by_diff(prev, now, 1, 2), (1, 3))
+        self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
+
+    def test_a_neighbour_reworded_alike_does_not_take_the_pin(self):
+        """Two sentences that differ in their subject are rewritten as three: the pinned control-group sentence keeps
+        no word, while the treatment-group one now shares half of its words. Words cannot tell a rewording from a
+        neighbour, so the pin is lost rather than put on the treatment group; with a line of its own kept beside it,
+        it follows to its own place."""
+        prev = [FILLER[0], "Treatment group improved", "Control group showed no improvement", FILLER[1]]
+        now = [FILLER[0], "Trial results", "Treatment group showed improvement", "Controls remained stable", FILLER[1]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 3, 3))
+        self.assertEqual(position.follow_by_diff(prev, now, 3, 4), (4, 5))
+
+    def test_two_figures_where_the_whole_block_matches_no_majority_are_lost(self):
+        """A pinned figure loses two lines and another figure arrives right after it: the diff pairs the range's
+        \\end{figure} with the new figure's, and no whole-block place matches most of the range, so the pin is lost
+        rather than spread over both figures."""
+        brine = ["\\begin{figure}", "\\caption{Brine}", "\\label{fig:brine}", "\\centering", "\\end{figure}"]
+        prev = [FILLER[0], *brine, FILLER[1]]
+        now = [
+            FILLER[0],
+            brine[0],
+            brine[1],
+            brine[4],
+            "\\begin{figure}",
+            "\\caption{Water}",
+            "\\end{figure}",
+            FILLER[1],
+        ]
+        self.assertIsNone(position.follow_by_diff(prev, now, 2, 6))
 
     def test_settling_two_copies_is_bounded(self):
         """Every line of a long range but its first now stands twice, each pair at its own shift: settling which copy

@@ -420,21 +420,21 @@ class Chain:
 
     def edit(self, n: int) -> None:
         """n edits, saved as one version; a pin whose block an edit made ambiguous is marked so. So is a pin whose
-        block was copied and then changed in place within the save: the copy, one line changed, keeps as many of the
-        old lines as the original now does, or more, so no diff can tell which is the pin's."""
+        block was copied and then changed in place within the save, while that copy is still there at the save: the
+        copy, one line changed, keeps as many of the old lines as the original now does, or more, so no diff can tell
+        which is the pin's. A copy made after the change copies the changed block and confuses nothing new."""
         copies: dict[int, int] = {}  # the copies made in this save: a copy's line id to its original's
-        changed: list[frozenset[int]] = []  # the blocks changed in place after a copy of theirs was made
+        changed: list[tuple[frozenset[int], dict[int, int]]] = []  # blocks changed in place, with the copies before
         for _ in range(n):
             known = set(self.corpus.copy_of)
             self.doc, touched, edited = edit(self.corpus, self.doc)
-            copies.update((lid, self.corpus.copy_of[lid]) for lid in self.corpus.copy_of.keys() - known)
             if edited & set(copies.values()):
-                changed.append(edited)
+                changed.append((edited, dict(copies)))
+            copies.update((lid, self.corpus.copy_of[lid]) for lid in self.corpus.copy_of.keys() - known)
             self._mark(touched)
         alive = {line.lid for line in self.doc}
-        survives = {original for copy, original in copies.items() if copy in alive}
-        for block in changed:
-            if block & survives:  # its copy is still there to be taken for it
+        for block, before in changed:
+            if block & {original for copy, original in before.items() if copy in alive}:  # a copy to take for it
                 self._mark(block)
         self.version += 1
 

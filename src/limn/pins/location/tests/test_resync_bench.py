@@ -30,7 +30,7 @@ LIVE_CHAINS = 30  # 30 saves each
 RESTART_CHAINS = 60
 EDITS = 30
 # The share (%) of exact answers a live server keeps at least: measured, less two points.
-LIVE_EXACT = {(1, "real"): 91, (5, "real"): 90, (1, "stress"): 90, (5, "stress"): 89}
+LIVE_EXACT = {(1, "real"): 91, (5, "real"): 89, (1, "stress"): 90, (5, "stress"): 89}
 AMBIGUOUS_MAX = 0.5  # % of live observations a pin on an ambiguously edited block may be wrong
 RESTART_WRONG_MAX = 1.0  # % of restart observations wrong, ambiguous ones included
 # The share (%) of pins lost after a restart while their text is there: measured, plus two points.
@@ -122,6 +122,15 @@ def test_a_copy_deleted_within_the_save_leaves_nothing_to_confuse(monkeypatch):
     chain = Chain.made(SEED, "real")
     monkeypatch.setattr(helpers_resync, "edit", scripted(chain, ["copy", "change", "drop"]))
     chain.edit(3)
+    assert chain.ambiguous[0] is False
+
+
+def test_only_a_copy_made_before_the_change_confuses_it(monkeypatch):
+    """A block copied, changed in place, its copy deleted and the changed block copied again, all in one save: the
+    copy left was made from the changed block, after the change, so nothing marks the pin ambiguous."""
+    chain = Chain.made(SEED, "real")
+    monkeypatch.setattr(helpers_resync, "edit", scripted(chain, ["copy", "change", "drop", "copy"]))
+    chain.edit(4)
     assert chain.ambiguous[0] is False
 
 
