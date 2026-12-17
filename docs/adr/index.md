@@ -67,6 +67,7 @@
 | [ADR-0061](0061-real-tex-pick-corpus.md) | 실제 TeX 원고의 PDF 선택 회귀를 기존 검사에서 잡는다 | 기존 `tex` 작업에서 원고를 빌드해 PDF 문구를 고르고, 예상 파일·줄 또는 불확실성을 알리는 답을 확인한다 | 승인됨 (2026-12-08, 소유자 결정 — #587) | — | — |
 | [ADR-0062](0062-loopback-origin-port-and-repo-credentials.md) | 루프백 Origin 은 Host 와 같은 이름·포트여야 하고, 저장소 URL 은 자격 증명을 뺀다 | 루프백 `Host` 의 `Origin` 은 이름·포트가 `Host` 와 같아야 하고, `Sec-Fetch-Site` 가 `same-origin`·`none` 이 아닌 POST 는 `403 bad_origin` 이며, 서버가 저장하는 origin URL 은 `사용자:비밀번호@` 를 뺀다(ssh 사용자 이름은 남긴다) | 승인됨 (2026-12-17, 소유자 결정 — #595) | — | — |
 | [ADR-0063](0063-build-sync-hardening.md) | 빌드는 복사한 커밋을 적고, merge 실패의 까닭을 가르며, 상태 폴더 하나에 서버 하나를 둔다 | 복사가 끝날 때까지 다른 문서의 pull을 막고 그때 읽은 HEAD를 적으며, merge 실패를 `diverged`·`merge_timeout`·`locked`·`merge_failed` 로 가르고, `.serve.lock` 으로 두 번째 서버를 거절하며, 깨진 `builds.json` 은 보존한 뒤 새로 쓴다 | 승인됨 (2026-12-17, 소유자 결정 — #597) | — | — |
+| [ADR-0063](0063-resync-follows-edits-by-line-diff.md) | 열린 줄 핀은 직전 판과의 줄 diff로 따라가고, 사본이 없을 때만 가려서 찾는다 — 확신하지 못하면 `lost` | 서버가 떠 있는 동안 메모리의 직전 판과 줄 diff로 따라가 믿을 수 있을 때만 옮기고 앵커를 다시 뜨며, 사본이 없으면 머리 후보를 꼬리 창·quote(`via` 있는 핀)·옛 자리로 가려 찾고, 가리지 못하면 `lost` 로 둔다. 새 필드·상태·저장은 없다 | 제안 | — | — |
 
 ## 읽는 법
 
