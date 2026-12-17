@@ -18,7 +18,9 @@ from typing import Any, Literal, TypeAlias
 Json: TypeAlias = dict[str, Any]
 
 SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged"]
-FailReason: TypeAlias = Literal["fetch_timeout", "fetch_failed", "status_failed"]
+FailReason: TypeAlias = Literal[
+    "fetch_timeout", "fetch_failed", "status_failed", "merge_timeout", "locked", "merge_failed"
+]
 SyncState: TypeAlias = Literal["updated", "current", "blocked", "error"]
 
 
@@ -52,7 +54,8 @@ class PullSkipped:
 
 @dataclass(frozen=True)
 class PullFailed:
-    """A git call the pull depends on failed or ran out of time (fetch, status); nothing was merged."""
+    """A git call the pull depends on failed or ran out of time (fetch, status, a fast-forward the history allowed or
+    could not be checked: merge_timeout, locked, merge_failed); nothing was merged."""
 
     reason: FailReason
     head: str | None

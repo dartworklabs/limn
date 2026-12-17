@@ -17,7 +17,6 @@ with them. See docs/handbook/build-sync.md §쪽 폴더 보존과 빌드 붙잡�
 import contextlib
 import json
 import re
-import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -40,10 +39,6 @@ HOLDER_MAX = 64
 # The shape of POST /api/pin's idem (limn.pins.idem), kept here because a build module imports nothing a pin module
 # owns: ASCII letters, digits, '_' and '-' only, and \Z keeps a trailing newline out.
 _HOLDER_RE = re.compile(r"[A-Za-z0-9_-]{%d,%d}\Z" % (HOLDER_MIN, HOLDER_MAX))
-
-# One lock for every document's read-modify-write of holds.json: POST /api/hold and engine.commit_pages run on
-# different threads, and both are rare and short.
-_LOCK = threading.Lock()
 
 
 def is_holder(value: object) -> bool:
@@ -157,14 +152,14 @@ def _write(D: BuildDoc, holds: dict[str, Hold]) -> None:
 
 @contextmanager
 def retention(D: BuildDoc, now: datetime | None = None) -> Iterator[set[str]]:
-    """Hold the holds lock while the caller decides which of D's page directories to keep, and give it the names of
-    the builds held and unexpired at `now` (by any share). engine.commit_pages deletes and slims inside this block, and
+    """Hold D's holds lock (D.holds_lock) while the caller decides which of D's page directories to keep, and give it
+    the names of the builds held and unexpired at `now` (by any share). engine.commit_pages deletes and slims inside this block, and
     set_hold checks that its build is still there under the same lock, so a hold answered 200 is never on a directory
     that a commit then deletes: either the commit runs first and the hold finds the directory gone (HoldBuildGone), or
     the hold runs first and the commit sees it. Rewrites the file when it held an expired or malformed entry or share;
     a failed rewrite only leaves those for the next read to drop."""
     now = now or _now()
-    with _LOCK:
+    with D.holds_lock:
         live, dropped = _read(D, now)
         if dropped:
             with contextlib.suppress(OSError):
@@ -193,7 +188,7 @@ def set_hold(
     there under the lock (see retention). The caller checks name (valid_build_name), days (a finite number from 0 to
     MAX_DAYS) and holder (ANONYMOUS or is_holder)."""
     now = now or _now()
-    with _LOCK:
+    with D.holds_lock:
         if not (D.dir / name).is_dir():
             raise HoldBuildGone(name)
         live, _dropped = _read(D, now)

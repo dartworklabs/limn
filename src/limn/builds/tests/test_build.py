@@ -10,6 +10,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_build.py
 """
 
 import ast
+import contextlib
 import json
 import os
 import subprocess
@@ -111,6 +112,7 @@ class PlainDoc:
     bstate: dict = field(default_factory=lambda: {"state": "idle", "seq": 0})
     bstate_lock: threading.Lock = field(default_factory=threading.Lock)
     builds_lock: threading.Lock = field(default_factory=threading.Lock)
+    holds_lock: threading.Lock = field(default_factory=threading.Lock)
     mcache: list = field(default_factory=lambda: [None, 0.0, 0.0])
     mcache_lock: threading.Lock = field(default_factory=threading.Lock)
     mcache_epoch: int = 0
@@ -221,6 +223,35 @@ class LatexErrors(unittest.TestCase):
     def test_at_most_five_errors(self):
         """A runaway log is cut to five errors."""
         self.assertEqual(len(build_engine.latex_errors("! e\n" * 9)), 5)
+
+
+class CompileTimeout(unittest.TestCase):
+    """run_logged's timeout: the group is killed and the build ends, whatever outlives it."""
+
+    @staticmethod
+    def stop(pidfile: Path) -> None:
+        """Kill the grandchild named in pidfile if it is still there (test cleanup)."""
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pidfile.read_text()), 9)
+
+    def test_a_process_that_left_the_group_does_not_hold_a_timed_out_build(self):
+        """A grandchild in its own session keeps the output pipe open after the group is killed: the build still ends
+        soon after its timeout, as a timeout."""
+        with tempfile.TemporaryDirectory() as folder:
+            pidfile = Path(folder) / "pid"
+            code = (
+                "import subprocess, sys, time\n"
+                "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True)\n"
+                "open(%r, 'w').write(str(c.pid)); time.sleep(30)\n" % str(pidfile)
+            )
+            started = time.monotonic()
+            try:
+                rc, out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path(folder), 1)
+            finally:
+                self.stop(pidfile)  # while the folder, and the pid in it, still exist
+            self.assertLess(time.monotonic() - started, 15)
+            self.assertEqual((rc, timed_out), (None, True))
+            self.assertIn("시간 초과", out)
 
 
 class TwoDocumentsAtOnce(unittest.TestCase):
@@ -511,8 +542,8 @@ class Outcomes(unittest.TestCase):
     def test_pull_record_rides_along(self):
         """The --git-pull step's record is the outcome's pull, success or failure."""
         record = {"state": "up_to_date", "reason": None, "head_before": "a", "head_after": "a"}
-        self.assertEqual(self.compile(pull=lambda: record).pull, record)
-        self.assertEqual(self.compile("nopdf", pull=lambda: record).pull, record)
+        self.assertEqual(self.compile(pull=lambda: contextlib.nullcontext(record)).pull, record)
+        self.assertEqual(self.compile("nopdf", pull=lambda: contextlib.nullcontext(record)).pull, record)
 
     def test_a_rebuild_within_the_same_second_gets_a_page_directory_of_its_own(self):
         """Page directories are named by the second (pages-<YYYYmmddHHMMSS>); a rebuild within the same second takes the
@@ -706,6 +737,124 @@ class RebuildAnswer(unittest.TestCase):
 
 class HistoryRestore(unittest.TestCase):
     """A damaged history file cannot prevent a document from starting or leak malformed fields into build status."""
+
+    def history_of(self, root: Path) -> tuple[PlainDoc, Path]:
+        """A document over root/main.tex whose state folder holds a history of two builds; returns it and the file."""
+        state = root / "state"
+        state.mkdir()
+        main = root / "main.tex"
+        main.write_text("text", encoding="utf-8")
+        doc = PlainDoc(root, main, state)
+        for name in ("pages-20260101000000", "pages-20260101000001"):
+            build.record_build(doc, {"state": "ok"}, {"build": name, "src_mtime": 1.0, "src_hash": "h"})
+        return doc, state / "builds.json"
+
+    def test_a_broken_history_is_kept_aside_before_a_build_writes_a_new_one(self):
+        """A history that is not JSON is copied to builds.json.corrupt-<time>.bak, byte for byte, before the next build
+        writes its entry over it; the copy is the only one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, history = self.history_of(Path(tmp))
+            broken = history.read_bytes()[:-20]
+            history.write_bytes(broken)
+            with mock.patch("sys.stderr"):
+                build.record_build(doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0})
+            kept = sorted(history.parent.glob("builds.json.corrupt-*.bak"))
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0].read_bytes(), broken)
+            self.assertEqual(list(build.load_builds(doc)["by"]), ["pages-20260101000002"])
+
+    def test_a_history_that_cannot_be_read_is_not_written_over(self):
+        """A read that fails (an I/O error, no permission) may be passing: the build records nothing this time, keeps
+        counting its seq in memory, and leaves the history file as it was."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, history = self.history_of(Path(tmp))
+            before = history.read_bytes()
+            real = Path.read_bytes
+
+            def unreadable(path):
+                """builds.json cannot be read; any other file reads as usual."""
+                if path == history:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return real(path)
+
+            doc.bstate["seq"] = 2  # what the running server counted, as seed_builds and each build leave it
+            with mock.patch.object(Path, "read_bytes", unreadable), mock.patch("sys.stderr"):
+                seq = build.record_build(doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0})
+                build.confirm_build(doc, "pages-20260101000001", 2.0)
+            self.assertEqual(history.read_bytes(), before)
+            self.assertEqual(seq, 3)
+            self.assertEqual(list(history.parent.glob("builds.json.corrupt-*.bak")), [])
+
+    def test_a_broken_history_that_cannot_be_kept_aside_is_not_written_over(self):
+        """When the copy of a broken history cannot be made (a full disk, a read-only folder), the broken file is the
+        only copy of whatever it held: the build leaves it in place and records nothing this time."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, history = self.history_of(Path(tmp))
+            history.write_bytes(b"{not json")
+            with (
+                mock.patch.object(build, "_keep_aside", side_effect=OSError(28, "No space left on device")),
+                mock.patch("sys.stderr"),
+            ):
+                build.record_build(doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0})
+            self.assertEqual(history.read_bytes(), b"{not json")
+
+    def test_a_startup_over_a_broken_history_keeps_it_aside_only_when_it_writes(self):
+        """seed_builds writes only when the current pages are missing from the history. With no pages it writes
+        nothing and keeps nothing aside; with pages it keeps the broken file aside once and seeds a new history."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            main = root / "main.tex"
+            main.write_text("text", encoding="utf-8")
+            doc = PlainDoc(root, main, state)
+            history = state / "builds.json"
+            history.write_bytes(b"[]")
+
+            with mock.patch("sys.stderr"):
+                build.seed_builds(doc, state)
+            self.assertEqual(history.read_bytes(), b"[]")
+            self.assertEqual(list(state.glob("builds.json.corrupt-*.bak")), [])
+
+            pages = state / "pages-20260101000000"
+            pages.mkdir()
+            (pages / "page-1.png").write_bytes(b"png")
+            (state / "pages.cur").write_text(pages.name, encoding="utf-8")
+            with mock.patch("sys.stderr"):
+                build.seed_builds(doc, state)
+            self.assertEqual([p.read_bytes() for p in state.glob("builds.json.corrupt-*.bak")], [b"[]"])
+            self.assertEqual(list(build.load_builds(doc)["by"]), ["pages-20260101000000"])
+
+    def test_a_startup_whose_first_read_fails_for_a_moment_does_not_seed_a_build_twice(self):
+        """seed_builds decides from the guarded read, not the plain one: when the plain read fails once (an I/O error
+        that passes) and the guarded read finds the current build in the history, nothing is added or rewritten."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            main = root / "main.tex"
+            main.write_text("text", encoding="utf-8")
+            doc = PlainDoc(root, main, state)
+            pages = state / "pages-20260101000000"
+            pages.mkdir()
+            (pages / "page-1.png").write_bytes(b"png")
+            (state / "pages.cur").write_text(pages.name, encoding="utf-8")
+            build.record_build(doc, {"state": "ok"}, {"build": pages.name, "src_mtime": 1.0, "src_hash": "h"})
+            history = state / "builds.json"
+            before = history.read_bytes()
+            real, failed = Path.read_bytes, []
+
+            def fails_once(path):
+                """builds.json cannot be read the first time; later reads, and other files, read as usual."""
+                if path == history and not failed:
+                    failed.append(path)
+                    raise OSError(5, "Input/output error", str(path))
+                return real(path)
+
+            with mock.patch.object(Path, "read_bytes", fails_once), mock.patch("sys.stderr"):
+                build.seed_builds(doc, state)
+            self.assertEqual(failed, [history])
+            self.assertEqual(history.read_bytes(), before)
 
     def test_saved_errors_and_elapsed_time_survive_restart(self):
         """A valid failure's display errors, duration and pull record survive writing and restoring history."""

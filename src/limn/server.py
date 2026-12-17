@@ -61,7 +61,7 @@ from limn.pins import (
     assemble_pins,
     range_boxes,
 )
-from limn.platform.files import vendor_file as find_vendor_file
+from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
 from limn.platform.git import git as _git
 from limn.platform.tailnet import read_directory as read_tailnet_directory
 from limn.revisions import (
@@ -74,6 +74,7 @@ from limn.runtime import documents as runtime_documents, startup
 from limn.runtime.args import doc_build_values, serve_parser
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
+from limn.runtime.paths import SERVE_LOCK_FILE
 from limn.runtime.resources import RuntimeResources
 from limn.runtime.startup import APP_NAME as APP_NAME, StartupRefused, app_version as app_version
 from limn.security import access, routes as access_routes
@@ -263,7 +264,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
     documents_subsystem: DocumentsSubsystem
     builds = assemble_builds(
         settings,
-        lambda: sync.service.repo_pull(),
+        lambda: sync.service.checkout(),
         lambda: docs,
         timestamp,
         maps=lambda: resources().figure_maps,
@@ -442,6 +443,9 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     (a fresh clone) gets a note under its startup line (doc_awaiting_map_line)."""
     environment = app.environment
     environment.docs[:] = documents or [Doc(DEFAULT_DOC_KEY, "본문", legacy=True, paths=environment.C.paths)]
+    # Before any build can start: the locks each document's writers hold fence the state folder when the run stops
+    # (RuntimeResources.stop), even when a later step of this startup fails.
+    environment.RT.write_fences.extend(fence for doc in environment.docs for fence in doc.write_fences())
     app.pins.startup.initialize_sequence()
     app.pins.startup.learn_record_folders()
     for doc in environment.docs:
@@ -504,6 +508,24 @@ class StartedServer:
     runtime: RunResources
 
 
+def hold_state(state: Path) -> FolderHold | StartupRefused:
+    """This process's hold on the state folder (its lock file, limn.runtime.paths.SERVE_LOCK_FILE), or the refusal to
+    start when another run holds it: two servers writing one folder each rewrite pins.jsonl from what they read and
+    lose the other's pins (docs/handbook/operations.md §상태 파일 배치). The refusal's status is 1, so a service manager
+    restarts into it - a restart whose old process is still ending gets the folder on a later try. Makes the folder
+    when it is not there."""
+    state.mkdir(parents=True, exist_ok=True)
+    lock = state / SERVE_LOCK_FILE
+    match hold_exclusively(lock):
+        case FolderHold() as hold:
+            return hold
+        case HeldElsewhere():
+            return StartupRefused(
+                "another limn serve is using the state folder %s (it holds %s); stop that server, or give this one "
+                "another --state-dir" % (state, lock.name)
+            )
+
+
 def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     """Every startup step, in order, until one refuses: the access options (limn.runtime.startup.access_options: main() stops
     before any build, so a misconfigured unit fails fast), the --port probe, the run settings and documents,
@@ -519,9 +541,20 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     run = configure_run(a, access_opts)
     if isinstance(run, StartupRefused):
         return run
-    app = assemble_application(
-        run.config, new_runtime(serve_viewer(read_viewer(), run.config.label, run.config.accent, run.config.ui_lang))
-    )
+    match hold_state(run.config.state):
+        case StartupRefused() as refused:
+            return refused
+        case FolderHold() as hold:
+            pass
+    try:
+        app = assemble_application(
+            run.config,
+            new_runtime(serve_viewer(read_viewer(), run.config.label, run.config.accent, run.config.ui_lang)),
+        )
+    except BaseException:
+        hold.release()
+        raise
+    app.environment.RT.folder_holds.append(hold)
     try:
         prepared = prepare(app, run.docs, a.no_build)
         if prepared is not None:

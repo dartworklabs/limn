@@ -45,6 +45,7 @@ class WarmDoc:
     bstate: dict = field(default_factory=lambda: {"state": "idle", "seq": 0})
     bstate_lock: threading.Lock = field(default_factory=threading.Lock)
     builds_lock: threading.Lock = field(default_factory=threading.Lock)
+    holds_lock: threading.Lock = field(default_factory=threading.Lock)
     mcache: list = field(default_factory=lambda: [None, 0.0, 0.0])
     mcache_lock: threading.Lock = field(default_factory=threading.Lock)
     mcache_epoch: int = 0

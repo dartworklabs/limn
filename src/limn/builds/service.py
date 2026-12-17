@@ -36,7 +36,7 @@ class BuildRequests:
     def __init__(
         self,
         settings: Callable[[], RunConfig],
-        pull: Callable[[], Json],
+        pull: engine.Checkout,
         docs: Callable[[], Sequence[Doc]],
         now: Callable[[], str],
         describe: Describe,

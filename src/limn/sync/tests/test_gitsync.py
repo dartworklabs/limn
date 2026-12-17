@@ -29,7 +29,7 @@ from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
 from limn.sync import run as gitsync
 from limn.sync.rules import Pulled, PullFailed, PullSkipped, UpToDate
-from limn.sync.run import PullShare, SyncWatch, pull, repo_pull
+from limn.sync.run import PullShare, SyncWatch, held_checkout, pull
 
 from helpers import Base, needs_tex, ps, set_config
 
@@ -177,6 +177,26 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, False, gitrun.git), PullSkipped("diverged", before))
         self.assertEqual(self._head(d), before)
 
+    def test_a_lock_left_in_the_repository_is_not_divergence(self):
+        """A fast-forward that a leftover .git/index.lock stops (a git killed mid-write) is error:locked, not
+        skipped:diverged: the history can fast-forward, the repository cannot be written."""
+        d = self._clone("c5l")
+        self._push_change("c6l", "g.txt")
+        (d / ".git" / "index.lock").write_text("", encoding="utf-8")
+        before = self._head(d)
+        self.assertEqual(pull(d, False, gitrun.git), PullFailed("locked", before))
+        self.assertEqual(self._head(d), before)
+
+    def test_a_fast_forward_refused_for_another_reason_is_merge_failed(self):
+        """An untracked file the upstream commit would overwrite stops the fast-forward though the history allows it:
+        error:merge_failed, and the file is left alone."""
+        d = self._clone("c5u")
+        self._push_change("c6u", "g.txt")
+        (d / "g.txt").write_text("untracked here\n", encoding="utf-8")
+        before = self._head(d)
+        self.assertEqual(pull(d, False, gitrun.git), PullFailed("merge_failed", before))
+        self.assertEqual((d / "g.txt").read_text(encoding="utf-8"), "untracked here\n")
+
     def test_no_upstream_is_skipped(self):
         """A branch without @{u} is skipped."""
         d = self._clone("c7")
@@ -237,6 +257,17 @@ class ScriptedPull(unittest.TestCase):
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("status_failed", A))
         self.assertNotIn("merge --ff-only @{u}", git.calls)
 
+    def test_a_merge_that_ran_out_of_time_is_merge_timeout(self):
+        """A merge that did not finish (rc None) is error:merge_timeout; nothing more is asked of git."""
+        git = ScriptedGit(dict(SCRIPT, **{"merge --ff-only @{u}": (None, "", "")}))
+        self.assertEqual(pull(Path("/repo"), False, git), PullFailed("merge_timeout", A))
+        self.assertEqual(git.calls[-1], "merge --ff-only @{u}")
+
+    def test_a_merge_whose_ancestry_check_fails_is_merge_failed(self):
+        """When git cannot say whether HEAD is behind the upstream, the failed merge is error:merge_failed."""
+        failed = {"merge --ff-only @{u}": (128, "", "fatal"), "merge-base --is-ancestor HEAD @{u}": (None, "", "")}
+        self.assertEqual(pull(Path("/repo"), False, ScriptedGit(dict(SCRIPT, **failed))), PullFailed("merge_failed", A))
+
     def test_missing_git_reads_as_not_git(self):
         """A git that cannot start (rc None everywhere) is skipped:not_git - the pull never raises."""
         self.assertEqual(pull(Path("/nowhere"), False, lambda args, cwd: (None, "", "")), PullSkipped("not_git", None))
@@ -254,8 +285,14 @@ class FakeClock:
         return self.now
 
 
+def repo_pull(share, several, run, clock):
+    """A build's pull record through held_checkout, leaving the held stretch at once."""
+    with held_checkout(share, several, run, clock) as record:
+        return record
+
+
 class SharedPull(unittest.TestCase):
-    """repo_pull(): one pull per repository for several documents, every build for one."""
+    """held_checkout(): one pull per repository for several documents, every build for one."""
 
     def test_one_document_pulls_every_time_and_records_nothing(self):
         """Unshared: each call runs the pull; the share is untouched."""
@@ -612,13 +649,14 @@ class GitPullBuildIntegration(Base):
         # The measurement must happen after pull (before copy).
         set_config(git_pull=True)
 
+        @contextlib.contextmanager
         def fake_pull():
-            """Advance the source mtime like a fast-forward before returning its commit range."""
+            """Advance the source mtime like a fast-forward before giving its commit range."""
             # simulate a git fast-forward — pushes the .tex mtime forward like a real merge would.
             os.utime(self.main, (time.time() + 50, time.time() + 50))
-            return {"state": "ok", "head_before": "aaa1111", "head_after": "bbb2222"}
+            yield {"state": "ok", "head_before": "aaa1111", "head_after": "bbb2222"}
 
-        with mock.patch.object(ps.APP.sync_service, "repo_pull", side_effect=fake_pull):
+        with mock.patch.object(ps.APP.sync_service, "checkout", side_effect=fake_pull):
             res = ps.APP.build_requests.build_all(ps.APP.docs[0])
         self.assertIsInstance(res, BuildOk)
         ps.APP.docs[0].mcache[2] = 0.0
@@ -645,12 +683,13 @@ class GitPullBuildIntegration(Base):
             os.utime(self.main, (time.time() + 50, time.time() + 50))
             return original_run_logged(cmd, cwd, timeout, env=env)
 
+        @contextlib.contextmanager
         def fake_pull():
             """Keep HEAD unchanged so the test isolates edits after the copy phase."""
-            return {"state": "up_to_date", "head_before": "aaa1111", "head_after": "aaa1111"}
+            yield {"state": "up_to_date", "head_before": "aaa1111", "head_after": "aaa1111"}
 
         with (
-            mock.patch.object(ps.APP.sync_service, "repo_pull", side_effect=fake_pull),
+            mock.patch.object(ps.APP.sync_service, "checkout", side_effect=fake_pull),
             mock.patch.object(build_engine, "run_logged", side_effect=bump_then_run),
         ):
             res = ps.APP.build_requests.build_all(ps.APP.docs[0])
@@ -660,8 +699,9 @@ class GitPullBuildIntegration(Base):
         self.assertIs(m["stale_build"], True)
 
 
-class AutomaticMainSync(Base):
-    """The server watch pulls a real local upstream and persists actual scheduled builds."""
+class UpstreamCheckout(Base):
+    """The manuscript as a clean main checkout tracking a local bare origin, with a second clone that publishes upstream
+    changes; --git-pull on."""
 
     def setUp(self):
         """Track local main from the manuscript, with a second clone for upstream changes."""
@@ -716,6 +756,10 @@ class AutomaticMainSync(Base):
                     if acquired:
                         doc.lock.release()
                     self.assertTrue(acquired, "build worker did not release its document")
+
+
+class AutomaticMainSync(UpstreamCheckout):
+    """The server watch pulls a real local upstream and persists actual scheduled builds."""
 
     def test_new_head_schedules_each_tex_document_once(self):
         """A real fast-forward schedules one persisted build per LaTeX document and none for the PDF."""
@@ -804,3 +848,120 @@ class AutomaticMainSync(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AskedLock:
+    """A lock that sets `asked` whenever a thread asks for it, then behaves as the lock it wraps (test double for
+    PullShare.lock, to know a competing pull has reached it)."""
+
+    def __init__(self, lock, asked):
+        """Wrap lock; asked is set on every acquire."""
+        self.lock, self.asked = lock, asked
+
+    def acquire(self, blocking=True, timeout=-1):
+        """Note the request, then take the wrapped lock."""
+        self.asked.set()
+        return self.lock.acquire(blocking, timeout)
+
+    def release(self):
+        """Give the wrapped lock back."""
+        self.lock.release()
+
+    def locked(self):
+        """Whether the wrapped lock is held."""
+        return self.lock.locked()
+
+    def __enter__(self):
+        """Take the lock, as `with lock:` does."""
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        """Give the lock back."""
+        self.release()
+
+
+class PullDuringAnotherBuild(UpstreamCheckout):
+    """A manual rebuild of one document pulls while another document builds (docs/handbook/build-sync.md §여러 문서에서의
+    pull): the building document's pages must name the commit they were copied from, never one pulled after."""
+
+    def _two_documents(self):
+        """Two LaTeX documents over the one manuscript, both rebuilt under --git-pull."""
+        docs = [
+            Doc("ms", "Body", src=self.src, main=self.main, paths=ps.APP.C.paths),
+            Doc("hl", "Highlights", src=self.src, main=self.main, paths=ps.APP.C.paths),
+        ]
+        ps.APP.set_docs(docs)
+        return docs
+
+    def _other_rebuild_pulls(self, upstream_moved: bool = False, starting: threading.Event | None = None):
+        """Another document's rebuild pulling past the shared window (PULL_SHARE_S): upstream moved meanwhile (moved
+        here unless upstream_moved says it already was). starting is set just before the pull asks for the checkout."""
+        if not upstream_moved:
+            self._advance_upstream()
+        ps.APP.RT.pull_share.at = 0.0
+        if starting is not None:
+            starting.set()
+        with ps.APP.sync_service.checkout() as record:
+            return record
+
+    @needs_tex("latexmk", "pdftoppm")
+    def test_a_pull_during_latexmk_leaves_the_built_commit_in_head_txt(self):
+        """Document A copies commit X; while its latexmk runs, B's rebuild fast-forwards to Y. A's head.txt names X,
+        so the next watch round still finds A behind Y and rebuilds it."""
+        built, _ = self._two_documents()
+        before = self._git(self.src, "rev-parse", "--short", "HEAD")
+        original = build_engine.run_logged
+        pulled = []
+
+        def pull_then_compile(cmd, cwd, timeout, env=None):
+            """B's rebuild pulls once, as A's latexmk starts on the copy of X."""
+            if not pulled:
+                pulled.append(self._other_rebuild_pulls())
+            return original(cmd, cwd, timeout, env=env)
+
+        with mock.patch.object(build_engine, "run_logged", side_effect=pull_then_compile):
+            res = ps.APP.build_requests.build_all(built)
+        self.assertIsInstance(res, BuildOk)
+        self.assertEqual(pulled[0]["state"], "ok")
+        self.assertNotEqual(self._git(self.src, "rev-parse", "--short", "HEAD"), before)
+        self.assertEqual((built.dir / "head.txt").read_text().strip(), before)
+        self.assertEqual(res.head, before)
+
+    @needs_tex("latexmk", "pdftoppm")
+    def test_another_documents_pull_waits_while_a_document_copies(self):
+        """Document A copies the checkout while B's rebuild pulls past the shared window: B's fast-forward waits until
+        A's copy is made, so A compiles and names one commit."""
+        built, _ = self._two_documents()
+        before = self._git(self.src, "rev-parse", "--short", "HEAD")
+        original = build_engine.copy_manuscript
+        pulls: list = []
+        racer: list[threading.Thread] = []
+
+        def copy_while_another_pulls(src, dest, state, keep=()):
+            """A holds the shared lock as it copies. With upstream already moved, start B's pull and wait until B asks
+            for that lock; B is still waiting for it a second later and HEAD has not moved. Then make A's copy."""
+            share = ps.APP.RT.pull_share
+            self.assertTrue(share.lock.locked(), "A copies without holding the shared pull lock")
+            self._advance_upstream()
+            asked = threading.Event()
+            share.lock = AskedLock(share.lock, asked)
+            racer.append(threading.Thread(target=lambda: pulls.append(self._other_rebuild_pulls(True)), daemon=True))
+            racer[0].start()
+            self.assertTrue(asked.wait(10), "B's pull never asked for the shared lock")
+            racer[0].join(1.0)
+            self.assertTrue(racer[0].is_alive(), "B's pull did not wait for A's copy")
+            self.assertEqual(self._git(self.src, "rev-parse", "--short", "HEAD"), before)
+            original(src, dest, state, keep)
+
+        lock = ps.APP.RT.pull_share.lock
+        try:
+            with mock.patch.object(build_engine, "copy_manuscript", side_effect=copy_while_another_pulls):
+                res = ps.APP.build_requests.build_all(built)
+            racer[0].join(10)
+        finally:
+            ps.APP.RT.pull_share.lock = lock
+        self.assertIsInstance(res, BuildOk)
+        self.assertEqual(pulls[0]["state"], "ok")
+        self.assertEqual((built.dir / "head.txt").read_text().strip(), before)
+        self.assertNotIn("Upstream change", (built.build / "main.tex").read_text())

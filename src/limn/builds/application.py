@@ -30,6 +30,7 @@ from limn.builds.contracts import (
     PinBuildQueries,
     RevisionBuildQueries,
 )
+from limn.builds.engine import Checkout
 from limn.builds.queries import BuildQueries, no_marks
 from limn.builds.service import BuildRequests
 from limn.runtime.config import RunConfig
@@ -126,7 +127,7 @@ class BuildSubsystem:
 
 def assemble_builds(
     settings: Callable[[], RunConfig],
-    pull: Callable[[], Json],
+    pull: Checkout,
     docs: Callable[[], Sequence[Doc]],
     now: Callable[[], str],
     describe: Describe = build_failure_log,

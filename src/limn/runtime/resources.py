@@ -1,11 +1,13 @@
 """Process-owned locks, caches and long-lived thread registry."""
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Protocol, TypeVar
 
 from limn.platform.effects import require_writer
+from limn.platform.files import FolderHold
 from limn.platform.tailnet import DirectoryCache
 from limn.security import access, people_store as people
 from limn.security.access_store import AccessFile, UnusableWarning
@@ -19,6 +21,18 @@ Tokens = TypeVar("Tokens", covariant=True)
 Maps = TypeVar("Maps", covariant=True)
 Lines = TypeVar("Lines", covariant=True)
 Pages = TypeVar("Pages", covariant=True)
+
+
+class WriteFence(Protocol):
+    """A lock every writer of one kind of state-folder file holds while it writes (a document's build lock)."""
+
+    def acquire(self, blocking: bool = ..., timeout: float = ...) -> bool:
+        """Take the lock, waiting at most timeout seconds; whether it was taken."""
+        ...
+
+    def release(self) -> None:
+        """Give the lock back."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -55,6 +69,11 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     )
     stopping: threading.Event = field(default_factory=threading.Event)
     threads: list[threading.Thread] = field(default_factory=list)
+    # The run's hold on its state folder (<state>/.serve.lock), given by server.start(); released by stop().
+    folder_holds: list[FolderHold] = field(default_factory=list)
+    # The locks each document's writers hold (Doc.write_fences), given by server.prepare() before any build starts:
+    # stop() takes them before it lets the folder go.
+    write_fences: list[WriteFence] = field(default_factory=list)
 
     def start_thread(self, target: Callable[..., object], *args: object) -> None:
         """Start and register one daemon that exits after ``stopping`` is set."""
@@ -64,7 +83,30 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
         self.threads.append(thread)
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Stop registered background work and join each thread once."""
+        """Stop registered background work and join each thread once, then let the run's state folder go
+        (folder_holds), so another run may write it.
+
+        The folder is let go only when nothing of this run can write it any more: every registered thread has ended,
+        and stop() has taken, within timeout, every lock a writer holds while it writes - each document's build,
+        builds.json and holds.json locks (write_fences), then pin_lock (pins.jsonl, pins.md, the trash) and events_lock
+        (events.jsonl), in the order writers take them. Those locks then stay taken: a stopped run writes none of those
+        files more, even from a request thread that was still running. Revision jobs and the people and access files
+        are guarded by their own cross-process file locks and are not fenced here. When a thread is still alive or a lock
+        cannot be taken in time, the locks taken are given back and the hold stays until the process exits, which
+        releases it. A run that holds no folder takes no lock; stopping again does nothing more."""
         self.stopping.set()
         for thread in self.threads:
             thread.join(timeout)
+        holds = [hold for hold in self.folder_holds if hold.held]
+        if not holds or any(thread.is_alive() for thread in self.threads):
+            return
+        deadline = time.monotonic() + timeout
+        taken: list[WriteFence] = []
+        for fence in [*self.write_fences, self.pin_lock, self.events_lock]:
+            if not fence.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                for back in reversed(taken):
+                    back.release()
+                return
+            taken.append(fence)
+        for hold in holds:
+            hold.release()

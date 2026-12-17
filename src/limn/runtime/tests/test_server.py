@@ -22,6 +22,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,7 @@ from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.listing.projection import pin_state
 from limn.pins.location import source as pick_source
 from limn.platform import files
+from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively
 from limn.runtime import startup
 from limn.runtime.startup import StartupRefused
 from limn.security.access import LOCAL_ACTOR
@@ -71,6 +73,7 @@ from helpers import (
     page_for,
     pick,
     ps,
+    pulled,
     record_of,
     records,
     req,
@@ -949,6 +952,101 @@ class ProcessRuntime(Base):
         self.assertGreater(len(rounds), 0)
         rt.stop(timeout=0)
 
+    def test_stop_keeps_the_state_folder_while_a_thread_is_still_running(self):
+        """A thread that outlives its join may still write the state folder: stop() keeps the run's hold on it, so a
+        second server is still refused. Once every thread has ended, the next stop() lets the folder go."""
+        rt = self.runtime()
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / ".serve.lock"
+            rt.folder_holds.append(hold_exclusively(lock))
+            finish = threading.Event()
+            rt.start_thread(finish.wait, 10)  # ignores the run's stop event, like a long maintenance pass
+            rt.stop(timeout=0.05)
+            self.assertIsInstance(hold_exclusively(lock), HeldElsewhere)
+            finish.set()
+            rt.stop(timeout=5)
+            other = hold_exclusively(lock)
+            self.assertIsInstance(other, FolderHold)
+            other.release()
+
+    def test_stop_keeps_the_state_folder_while_a_build_or_pin_write_is_in_flight(self):
+        """A background build holds its document's build lock and a request thread holds the pin lock while they write:
+        stop() keeps the folder while either cannot be taken in time and gives back what it took. Once it can take
+        them all it lets the folder go and keeps them, so the stopped run writes nothing more."""
+        rt = self.runtime()
+        build_lock = threading.Lock()
+        rt.write_fences.append(build_lock)
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / ".serve.lock"
+            rt.folder_holds.append(hold_exclusively(lock))
+            for busy in (build_lock, rt.pin_lock):
+                with self.subTest(busy=busy):
+                    held, done = threading.Event(), threading.Event()
+
+                    def write(lock=busy, held=held, done=done):
+                        """Hold the lock as a writer does, until told to finish."""
+                        with lock:
+                            held.set()
+                            done.wait(10)
+
+                    writer = threading.Thread(target=write)
+                    writer.start()
+                    self.assertTrue(held.wait(5))
+                    rt.stop(timeout=0.1)
+                    self.assertIsInstance(hold_exclusively(lock), HeldElsewhere)
+                    self.assertFalse(build_lock.locked() and busy is not build_lock, "a lock taken was kept")
+                    done.set()
+                    writer.join(5)
+            rt.stop(timeout=5)
+            other = hold_exclusively(lock)
+            self.assertIsInstance(other, FolderHold)
+            other.release()
+        self.assertTrue(build_lock.locked())
+        taken: list[bool] = []
+        probe = threading.Thread(target=lambda: taken.append(rt.pin_lock.acquire(blocking=False)))
+        probe.start()
+        probe.join(5)
+        self.assertEqual(taken, [False])
+
+    def test_a_startup_that_fails_after_a_build_started_keeps_the_state_folder_while_that_build_runs(self):
+        """prepare() starts the first document's build, then the second document's initialization fails: the cleanup's
+        stop() must still find the first document's locks among the fences, so the folder is not let go while that
+        build can still write it; once the build ends, stop() lets it go."""
+        fresh = ApplicationFixture(ps.APP.C, ps.new_runtime(ps.APP.RT.viewer))
+        first, second = (ps.Doc(key, key, legacy=True, paths=fresh.C.paths) for key in ("one", "two"))
+        building, finish = threading.Event(), threading.Event()
+
+        def build(doc):
+            """Hold the document's build lock as a background build does, until told to finish."""
+            with doc.lock:
+                building.set()
+                finish.wait(10)
+
+        def init_doc(_requests, doc, _no_build, _wait):
+            """Start the first document's build in the background; fail on the second."""
+            if doc is second:
+                raise RuntimeError("second document cannot start")
+            threading.Thread(target=build, args=(doc,), daemon=True).start()
+            self.assertTrue(building.wait(5))
+            return object()
+
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / ".serve.lock"
+            fresh.RT.folder_holds.append(hold_exclusively(lock))
+            with (
+                mock.patch.object(BuildRequests, "init_doc", init_doc),
+                mock.patch("builtins.print"),
+                self.assertRaisesRegex(RuntimeError, "second document cannot start"),
+            ):
+                fresh.prepare([first, second], True)
+            fresh.RT.stop(timeout=0.2)
+            self.assertIsInstance(hold_exclusively(lock), HeldElsewhere)
+            finish.set()
+            fresh.RT.stop(timeout=5)
+            other = hold_exclusively(lock)
+            self.assertIsInstance(other, FolderHold)
+            other.release()
+
     def test_prepare_starts_the_manuscript_watch_without_documents_and_stop_ends_it(self):
         """A run started without --doc has the manuscript watch too: prepare() starts it on the run's stop event,
         and stop() ends it with the other watches."""
@@ -1084,9 +1182,46 @@ class ProcessRuntime(Base):
                 for thread in threads:
                     thread.join(5)
 
+    def test_a_second_server_on_the_same_state_folder_is_refused_until_the_first_stops(self):
+        """Two runs writing one state folder would each rewrite pins.jsonl from what it read and lose the other's pins:
+        start() takes the folder's lock (<state>/.serve.lock), a second start on that folder is refused with status 1
+        before anything is assembled, and the folder is free again once the first run stops."""
+        config = run_config(self.src, self.main, self.src.parent / "shared", port=0)
+        assembled = []
+
+        def prepare(app, _docs, _no_build):
+            """Count the runs that got as far as their store and builds."""
+            assembled.append(app)
+            return None
+
+        with (
+            mock.patch.object(ps.startup, "access_options", return_value=config.access),
+            mock.patch.object(ps, "configure_run", return_value=ps.RunStart(config, None)),
+            mock.patch.object(ps, "read_viewer"),
+            mock.patch.object(ps, "serve_viewer", return_value=viewer_assemble.ServedViewer("", "", {})),
+            mock.patch.object(ps, "prepare", autospec=True, side_effect=prepare),
+            mock.patch.object(ps, "report"),
+            mock.patch.object(ps, "listen", side_effect=lambda app: mock.Mock()),
+        ):
+            first = ps.start(mock.Mock(port=0, no_build=True))
+            self.assertIsInstance(first, ps.StartedServer)
+            try:
+                second = ps.start(mock.Mock(port=0, no_build=True))
+                self.assertIsInstance(second, StartupRefused)
+                self.assertEqual(second.status, 1)
+                self.assertIn(str(config.state), second.message)
+                self.assertEqual(len(assembled), 1)
+                self.assertEqual(stat.S_IMODE((config.state / ".serve.lock").stat().st_mode), 0o600)
+            finally:
+                first.runtime.stop()
+            third = ps.start(mock.Mock(port=0, no_build=True))
+            self.assertIsInstance(third, ps.StartedServer)
+            third.runtime.stop()
+
     def test_failed_second_start_stops_only_its_own_watch(self):
         """A later startup failure cleans its own watch without ending an earlier run's watch."""
         config = run_config(self.src, self.main, self.src.parent / "run", port=0)
+        other = run_config(self.src, self.main, self.src.parent / "run2", port=0)
         apps = []
 
         def prepare(app, _docs, _no_build):
@@ -1097,7 +1232,7 @@ class ProcessRuntime(Base):
 
         with (
             mock.patch.object(ps.startup, "access_options", return_value=config.access),
-            mock.patch.object(ps, "configure_run", return_value=ps.RunStart(config, None)),
+            mock.patch.object(ps, "configure_run", side_effect=[ps.RunStart(config, None), ps.RunStart(other, None)]),
             mock.patch.object(ps, "read_viewer"),
             mock.patch.object(ps, "serve_viewer", return_value=viewer_assemble.ServedViewer("", "", {})),
             mock.patch.object(ps, "prepare", autospec=True, side_effect=prepare),
@@ -1752,14 +1887,14 @@ class MultiDoc(Base):
             return UpToDate(None)
 
         with mock.patch.object(gitsync, "pull", side_effect=fake_pull):  # the fresh Runtime's pull share (Base)
-            a = ps.APP.sync_service.repo_pull()
-            b = ps.APP.sync_service.repo_pull()
+            a = pulled(ps.APP.sync_service)
+            b = pulled(ps.APP.sync_service)
         self.assertEqual(len(calls), 1)  # once per repository
         self.assertNotIn("shared", a)
         self.assertTrue(b["shared"])
         ps.APP.set_docs(None)
         with mock.patch.object(gitsync, "pull", side_effect=fake_pull):
-            ps.APP.sync_service.repo_pull(), ps.APP.sync_service.repo_pull()
+            pulled(ps.APP.sync_service), pulled(ps.APP.sync_service)
         self.assertEqual(len(calls), 3)  # single document: once per build (unchanged from before)
 
     @needs_tex("pdftoppm")

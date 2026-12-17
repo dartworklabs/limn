@@ -27,7 +27,7 @@ from limn.security.access import LOCAL_ACTOR
 from limn.sync.run import PullShare, SyncWatch, settle_command
 from limn.sync.service import SyncContext, SyncService
 
-from helpers import add_pin, minimal_pdf, ps, set_config
+from helpers import add_pin, minimal_pdf, ps, pulled, set_config
 from helpers_access import ALICE, ALICE_ACTOR, AccessBase
 from helpers_authority import post_authority
 from helpers_figure import FIGURE_SPEC, FigureRepo, fake_poppler, make_figure_set_docs
@@ -87,6 +87,59 @@ class RefreshWatched(unittest.TestCase):
         if "status" in args:
             return 0, "", ""
         return 0, "a" * 40, ""
+
+    def test_a_build_that_breaks_inside_its_checkout_still_starts_the_due_command(self):
+        """A LaTeX build's pull that found the checkout up to date leaves fig's command due; when the build then fails
+        unexpectedly while it still holds the checkout (its copy raised), the command starts anyway, after the block,
+        and the build's exception still reaches the caller."""
+        self.fig.build_command = Path("figs/build.sh")
+        service = self.service(git=self.up_to_date_git, command_due=lambda doc: doc is self.fig)
+        with self.assertRaises(RuntimeError), service.checkout() as record:
+            self.assertEqual(record["state"], "up_to_date")
+            raise RuntimeError("copy broke")
+        self.assertIn(("build", "fig"), self.log)
+
+    def test_a_due_command_that_cannot_start_does_not_hide_the_builds_failure(self):
+        """The build breaks inside its checkout and starting fig's due command breaks too: the build's own exception is
+        the one raised, and the second failure is only warned."""
+        self.fig.build_command = Path("figs/build.sh")
+
+        def cannot_start(doc):
+            """Starting a build fails, as a thread that cannot be created does."""
+            raise RuntimeError("can't start new thread")
+
+        service = self.service(
+            git=self.up_to_date_git, start_build=cannot_start, command_due=lambda doc: doc is self.fig
+        )
+        with (
+            mock.patch("sys.stderr") as stderr,
+            self.assertRaisesRegex(OSError, "copy broke"),
+            service.checkout(),
+        ):
+            raise OSError("copy broke")
+        self.assertIn("not started", "".join(str(call) for call in stderr.write.call_args_list))
+
+    def test_a_warning_that_cannot_be_written_does_not_hide_the_builds_failure(self):
+        """The build breaks, starting the due command breaks, and stderr cannot be written either: the build's own
+        exception is still the one raised."""
+        self.fig.build_command = Path("figs/build.sh")
+
+        def cannot_start(doc):
+            """Starting a build fails, as a thread that cannot be created does."""
+            raise RuntimeError("can't start new thread")
+
+        service = self.service(
+            git=self.up_to_date_git, start_build=cannot_start, command_due=lambda doc: doc is self.fig
+        )
+        broken = mock.Mock()
+        broken.write.side_effect = OSError("stderr is gone")
+        with (
+            mock.patch("sys.stderr", broken),
+            self.assertRaisesRegex(OSError, "copy broke"),
+            service.checkout(),
+        ):
+            raise OSError("copy broke")
+        broken.write.assert_called()
 
     def kinds(self):
         """The kinds of the logged calls, in order."""
@@ -490,9 +543,9 @@ class CommandCloseThroughTheServer(AccessBase):
         self.assertEqual((code, answer["state"]), (200, "review"), answer)
 
     def test_a_latex_rebuilds_pull_starts_the_figure_command(self):
-        """A LaTeX rebuild's pull (the sync service's repo_pull) fast-forwards the figure's source: the figure command
+        """A LaTeX rebuild's pull (the sync service's checkout) fast-forwards the figure's source: the figure command
         it left due is started at once, its render reaches the screen, and the command is no longer due."""
-        self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+        self.assertEqual(pulled(ps.APP.sync_service)["state"], "ok")
         self.builds_done([self.fig])
         self.assertEqual((cur_pages(self.fig) / "figures.pdf").read_bytes(), minimal_pdf("fig v2"))
         self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), self.merged[:7])
@@ -502,7 +555,7 @@ class CommandCloseThroughTheServer(AccessBase):
         """The LaTeX rebuild's pull lands while the figure document is busy, so the command it left due does not start;
         the close's round then finds nothing new to pull, yet runs the due command and waits for its render."""
         with self.fig.lock:
-            self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+            self.assertEqual(pulled(ps.APP.sync_service)["state"], "ok")
         self.assertEqual(self.repo.head(), self.merged)
         self.close()
         self.assertEqual(self.seen, [(["review_requested"], self.merged, minimal_pdf("fig v2"))])
@@ -595,7 +648,7 @@ class CommandCloseThroughTheServer(AccessBase):
         deadline = time.monotonic() + 10
         while not (root / "copied").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
-        self.assertEqual(ps.APP.sync_service.repo_pull()["state"], "ok")
+        self.assertEqual(pulled(ps.APP.sync_service)["state"], "ok")
         self.assertEqual(self.repo.head(), newer)
         go.touch()
         self.builds_done([self.fig])

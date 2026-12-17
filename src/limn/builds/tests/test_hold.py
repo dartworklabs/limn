@@ -30,6 +30,23 @@ KEPT = ("main.pdf", "main.synctex.gz", "main.aux", "main.fls", "recipe.json", "s
 HA, HB = "holder-a-0123456789", "holder-b-0123456789"  # two browsers' holder keys
 
 
+class AskedLock:
+    """A lock that sets `asked` when a thread asks for it, then behaves as the lock it wraps (`with` only)."""
+
+    def __init__(self, lock, asked):
+        """Wrap lock; asked is set on every `with`."""
+        self.lock, self.asked = lock, asked
+
+    def __enter__(self):
+        """Note the request, then take the wrapped lock."""
+        self.asked.set()
+        return self.lock.__enter__()
+
+    def __exit__(self, *exc):
+        """Give the wrapped lock back."""
+        return self.lock.__exit__(*exc)
+
+
 def iso(t):
     """A stored time, as holds.json keeps it."""
     return t.isoformat(timespec="seconds")
@@ -93,6 +110,26 @@ class Retention(AccessBase):
             [(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)],
             [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)],
         )
+
+    def test_a_hold_is_written_under_the_documents_own_lock_which_fences_its_state_folder(self):
+        """set_hold asks for the document's holds lock and waits while it is held, and that lock is among the ones a
+        stopping run takes before it lets the state folder go (Doc.write_fences), so a hold request still running
+        cannot write after the stop."""
+        asked = threading.Event()
+        real = self.D.holds_lock
+        self.D.holds_lock = AskedLock(real, asked)
+        self.addCleanup(setattr, self.D, "holds_lock", real)
+        with real:
+            writer = threading.Thread(target=holds.set_hold, args=(self.D, B1, 1.0, "alice"), daemon=True)
+            writer.start()
+            self.assertTrue(asked.wait(5), "set_hold never asked for the document's holds lock")
+            writer.join(0.1)
+            self.assertTrue(writer.is_alive())
+            self.assertFalse((self.D.dir / holds.HOLDS_NAME).exists())
+        writer.join(5)
+        self.assertFalse(writer.is_alive())
+        self.assertIn(B1, holds.held_builds(self.D))
+        self.assertIn(self.D.holds_lock, self.D.write_fences())
 
     def test_an_expired_hold_keeps_nothing(self):
         """A hold that ended is dropped from holds.json and its build is deleted on the next commit, as unheld."""

@@ -1,8 +1,10 @@
 """Bind one run's documents, Git runner and build starter to synchronization."""
 
+import contextlib
+import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,17 +52,33 @@ class SyncService:
 
     context: Callable[[], SyncContext]
 
-    def repo_pull(self) -> Json:
-        """A build's pull record, shared briefly across documents of one manuscript. A LaTeX rebuild pulls this way, and
-        its fast-forward may bring a figure document's source too: every figure document whose build command that left
-        due gets its build started (run.start_due_commands; docs/adr/0059-figure-document-builds.md D4)."""
+    @contextlib.contextmanager
+    def checkout(self) -> Generator[Json]:
+        """A LaTeX build's pull record, shared briefly across documents of one manuscript, held while the build reads
+        HEAD and copies the checkout (run.held_checkout: with several documents no other pull moves the checkout until
+        the block ends). Its fast-forward may bring a figure document's source too: once the block ends, every figure
+        document whose build command that left due gets its build started (run.start_due_commands; docs/adr/
+        0059-figure-document-builds.md D4). That happens also when the block ends in an exception (a copy that broke
+        unexpectedly), which then still propagates: the pull happened either way. If starting them fails too, that
+        failure is warned on stderr and the block's exception is the one raised."""
         c = self.context()
-        record = run.repo_pull(
-            c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git), c.clock
-        )
+        pulled: Json | None = None
+        try:
+            with run.held_checkout(
+                c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git), c.clock
+            ) as record:
+                pulled = record
+                yield record
+        except BaseException:
+            if pulled is not None and pulled.get("state") in ("ok", "up_to_date"):
+                try:
+                    run.start_due_commands(c.docs, c.command_due, c.start_build)
+                except Exception as e:  # the build's own failure is the one to report; this one is only noted
+                    with contextlib.suppress(OSError, ValueError):  # a closed or broken stderr must not replace it
+                        print("warning: figure builds a pull left due were not started: %r" % e, file=sys.stderr)
+            raise
         if record.get("state") in ("ok", "up_to_date"):
             run.start_due_commands(c.docs, c.command_due, c.start_build)
-        return record
 
     def status(self) -> Json:
         """The current remote main watch status for GET /api/meta."""
