@@ -33,7 +33,7 @@
 ### 2. git 프로세스 그룹과 merge 실패의 까닭
 
 - `run_git` 은 `Popen` + `communicate(timeout)` 으로 바꾸고, 시간이 넘으면 `os.killpg` 로 그룹 전체를 죽인 뒤 정해진 짧은 시간만 출력을 거둔다. 호출자에게는 지금처럼 `subprocess.TimeoutExpired` 를 던진다(계약 유지).
-- `merge --ff-only` 가 0이 아닌 코드로 끝나면 `git merge-base --is-ancestor HEAD @{u}` 로 까닭을 가른다. 판단은 순수 규칙(`sync/rules.py`)이 한다.
+- `merge --ff-only` 가 0이 아닌 코드로 끝나면 `git merge-base --is-ancestor HEAD @{u}` 로 까닭을 가른다. git의 답을 읽는 일이라 `pull()` 의 다른 단계처럼 셸(`sync/run.py` 의 `refused_merge`)이 한다.
 
 | 경우 | 결과 |
 | --- | --- |
@@ -47,7 +47,7 @@
 
 ### 3. 상태 폴더 하나에 서버 하나
 
-- 기동은 설정을 읽은 직후, 핀 저장소와 빌드를 준비하기 전에 `<state_dir>/.serve.lock` 을 열어(없으면 만들고 `0600`) `flock(LOCK_EX | LOCK_NB)` 을 건다. 잡지 못하면 `limn serve: 다른 서버가 이 상태 폴더를 쓰고 있습니다: <state_dir>` 로 상태 1로 끝난다. 상태 1이므로 systemd 유닛은 다시 시도한다 — 재시작 중 옛 프로세스가 아직 끝나지 않은 경우를 넘기기 위해서다.
+- 기동은 설정을 읽은 직후, 핀 저장소와 빌드를 준비하기 전에 `<state_dir>/.serve.lock` 을 열어(없으면 만들고 `0600`) `flock(LOCK_EX | LOCK_NB)` 을 건다. 잡지 못하면 `another limn serve is using the state folder <state_dir> (it holds .serve.lock); …` 를 알리고 상태 1로 끝난다. 상태 1이므로 systemd 유닛은 다시 시도한다 — 재시작 중 옛 프로세스가 아직 끝나지 않은 경우를 넘기기 위해서다.
 - 잠금은 프로세스가 살아 있는 동안 쥐고, 실행의 종료(`RT.stop()`)에서 서술자를 닫아 푼다. 프로세스가 죽으면 커널이 푼다. 파일은 비어 있고 지우지 않는다.
 - `limn token`·`limn member` 같은 CLI는 이 잠금을 보지 않는다. 이들은 지금처럼 파일별 잠금(`.people.lock` 등)으로 서버와 함께 쓴다.
 - 판 섞기의 한계: 이 잠금을 모르는 옛 판 서버와 새 판 서버가 같은 폴더를 쓰면 막지 못한다.
@@ -57,7 +57,7 @@
 - 읽는 쪽(`load_builds`)은 지금처럼 빈 이력을 답한다(위치 추정은 보수적으로 남는다).
 - 쓰는 세 곳(`record_build`·`confirm_build`·`seed_builds`)은 쓰기 전용 읽기를 거친다.
   - 파일이 없음: 빈 이력에서 시작해 쓴다(지금과 같음).
-  - 읽기 실패(`FileNotFoundError` 밖의 `OSError`): 이번에는 쓰지 않는다. stderr에 한 번 경고한다. `seq` 는 지금처럼 메모리에서 오른다. 다음 쓰기가 다시 읽는다. 일시적 I/O 오류가 이력을 지우지 않게 하기 위해서다.
+  - 읽기 실패(`FileNotFoundError` 밖의 `OSError`): 이번에는 쓰지 않는다. 쓰기를 건너뛸 때마다 stderr에 경고한다. `seq` 는 지금처럼 메모리에서 오른다. 다음 쓰기가 다시 읽는다. 일시적 I/O 오류가 이력을 지우지 않게 하기 위해서다.
   - 깨진 내용(UTF-8·JSON이 아님, 객체가 아님): 원본을 `builds.json.corrupt-<시각>.bak` 으로 복사해 보존한 뒤 빈 이력에서 시작해 쓴다. 보존이 실패하면 쓰지 않는다. 핀 파일의 `pins.jsonl.corrupt-<시각>.bak` 과 같은 방식이다.
 
 ### 선택 항목
@@ -67,7 +67,7 @@
 
 ## 범위
 
-`src/limn/builds/engine.py`·`artifacts.py`·`service.py`, `src/limn/sync/run.py`·`rules.py`·`service.py`, `src/limn/platform/git.py`·`files.py`, `src/limn/runtime/resources.py`, `src/limn/server.py` 와 각 시험, Handbook(build-sync.md, api.md, operations.md, domain.md, architecture.md 의 해당 문장), ADR 하나.
+`src/limn/builds/engine.py`·`artifacts.py`·`service.py`, `src/limn/sync/run.py`·`rules.py`·`service.py`, `src/limn/platform/git.py`·`files.py`·`process.py`(새 파일, 프로세스 그룹 끝내기), `src/limn/runtime/resources.py`·`paths.py`, `src/limn/server.py` 와 각 시험, Handbook(build-sync.md, api.md, operations.md, domain.md, architecture.md 의 해당 문장), ADR 하나.
 
 ## 비범위
 
@@ -94,5 +94,5 @@
 
 ## 검증
 
-- 실패 시험 먼저: 두 문서 인스턴스에서 A의 latexmk 중 B가 당기는 경우(`head.txt` 가 복사한 커밋), A가 복사하는 동안 B의 pull이 기다리는 경우, 시간 초과한 git이 띄운 자식이 남지 않는 경우(`GIT_SSH_COMMAND` 로 띄운 가짜 ssh), `index.lock` 이 남은 merge·갈라진 merge·시간 초과 merge의 사유, 두 번째 서버의 기동 거절과 첫 서버 종료 뒤의 기동, 깨진 `builds.json` 의 보존과 읽기 실패 때 쓰지 않음.
+- 실패 시험 먼저: 두 문서 인스턴스에서 A의 latexmk 중 B가 당기는 경우(`head.txt` 가 복사한 커밋), A가 복사하는 동안 B의 pull이 기다리는 경우, 시간 초과한 git이 띄운 자식이 남지 않는 경우(셸 별칭이 띄운 `sleep`), 그룹을 떠난 손자가 출력 파이프를 쥐어도 시간 초과한 빌드가 끝나는 경우, `index.lock` 이 남은 merge·갈라진 merge·시간 초과 merge의 사유, 두 번째 서버의 기동 거절과 첫 서버 종료 뒤의 기동, 깨진 `builds.json` 의 보존과 읽기 실패 때 쓰지 않음.
 - [CLAUDE.md](../../../CLAUDE.md) §검증의 게이트 전체(셸 시험과 shellcheck 포함).

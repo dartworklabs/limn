@@ -398,6 +398,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ├── build/                    # rsync 사본 + latexmk 산출물 (원본 체크아웃 아님)
 ├── pages.cur                 # 지금 쪽 이미지 디렉토리 이름(포인터, 원자적 교체)
 ├── builds.json               # 빌드 이력(build id·원고 지문·seq·마지막 결과) — 위치 추정·build_seq 원천
+├── builds.json.corrupt-*.bak  # 빌드 이력이 깨졌을 때 다음 쓰기 전 원본 보존(조건부, 권한 0600)
 ├── pages-<build_id>/         # page-*.png + 짝이 맞는 PDF·synctex·aux 사본, latexmk 의 .fls, 빌드 방식 recipe.json, 빌드가 읽은 원고 줄 source.json(그림 문서는 지도 사본 figmap.json 과 지도가 가리키는 스크립트의 줄 source.json) (현재와 직전 1개만 유지, 붙잡힌 빌드는 PNG 를 지우고 slim.json 을 둔 채 남김)
 ├── holds.json                # 빌드 붙잡기 — 빌드 이름별 끝 시각·설정 시각·요청자·붙잡은 쪽(holder)별 끝(빌드 8개·빌드당 몫 16개·7일, 끝난 몫은 읽고 쓸 때 버림, 원자적 교체)
 ├── pages/                    # 옛 배치 — pages.cur 가 없거나 유효한 쪽 폴더를 가리키지 않으면 이 경로를 쓴다
@@ -411,6 +412,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ├── access.json               # 접근 관리 플래그 — 켜져 있으면 `people.json` 이 입장의 정본이다(원자적 교체, 권한 0600, 전환 전에는 없다)
 ├── tokens.json               # 에이전트 API 토큰 — SHA-256 해시만, 권한 0600, `limn token` 이 쓴다(첫 토큰 전에는 없다)
 ├── .people.lock · .tokens.lock   # 위 세 파일의 프로세스 간 잠금(서버와 CLI 가 동시에 쓸 수 있다. `access.json` 은 `.people.lock` 아래에서 쓴다)
+├── .serve.lock               # 이 폴더를 쓰는 서버의 배타 잠금 — 비어 있는 파일, 권한 0600, 지우지 않는다
 ├── events.jsonl              # mention·review_requested·replied·reopened·assigned·dropped·cleared·purged 기록(추가 전용, 최근 5000건, 바깥으로 보내지 않는다)
 ├── audit.jsonl · .audit.lock # 감사 기록 — clear·purge·토큰 발급/폐기·멤버 추가/역할/제거(덧붙이기만, 자르지 않음, 권한 0600, 첫 기록 전에는 없다)
 ├── build.log
@@ -420,6 +422,10 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ```
 
 `built_src_mtime.txt`가 쓰이는 자동 동기화 배지는 [build-sync.md](build-sync.md) §자동 동기화에서 설명한다.
+
+**상태 폴더 하나에 서버 하나.** `limn serve` 는 설정을 읽은 직후 `<state_dir>/.serve.lock` 을 열고(없으면 만들고) 배타 `flock` 을 건다. 이미 다른 프로세스가 쥐고 있으면 `another limn serve is using the state folder <state_dir> (it holds .serve.lock); stop that server, or give this one another --state-dir` 를 알리고 상태 1로 끝난다. 두 서버가 같은 폴더를 쓰면 각자 읽은 `pins.jsonl` 을 덮어써 핀이 사라지기 때문이다([domain.md](domain.md) §저장소 안전성). systemd 유닛은 상태 1을 다시 시도하므로, 재시작 때 옛 프로세스가 아직 끝나지 않았어도 뒤의 시도가 폴더를 얻는다. 잠금은 실행이 끝날 때 풀리고, 프로세스가 죽으면 커널이 푼다. 남은 파일은 잠금이 아니므로 지우지 않아도 된다. `limn token`·`limn member` 는 이 잠금을 보지 않고 파일별 잠금으로 서버와 함께 쓴다. 이 잠금을 모르는 옛 판 서버와 새 판 서버는 서로 막지 못한다. 출처: [ADR-0062](../adr/0062-build-sync-hardening.md) D3.
+
+`builds.json` 을 읽지 못하면(권한, I/O 오류) 서버는 그 파일을 덮어쓰지 않는다. 그동안 끝난 빌드는 이력에 남지 않고 stderr에 경고가 찍힌다. 내용이 깨졌으면 다음 쓰기가 원본을 `builds.json.corrupt-<시각>.bak` 으로 보존하고 새 이력을 시작한다. 되살리려면 서버를 멈추고 보존본을 고쳐 `builds.json` 으로 되돌린다([build-sync.md](build-sync.md) §비동기 재빌드).
 
 `people.json`·`access.json`·`tokens.json`은 접근 제어의 상태다. `people.json`의 각 사람에게는 `role` 필드가 있을 수 있고(`owner`·`editor`·`viewer`·`agent`), 없으면 editor다. `access.json`은 `{"version":1,"managed":<불린>,"managed_at":"<시각>","managed_by":"<로그인>"}` 모양이고, 입장 판정이 읽는 것은 `managed`뿐이다. 켜져 있으면 그 인스턴스는 **관리 모드**이고 `people.json`이 입장의 정본이 된다(아래 '관리 모드'). 파일이 없으면 관리하지 않는 것이고 판정은 `--members-only`·`--allow` 그대로다. `tokens.json`에는 토큰 원문이 아니라 해시만 남으므로 토큰을 잃으면 새로 만든다. 세 파일 모두 권한 `0600` 으로 쓴다. 이미 있는 `people.json` 을 남이 쓸 수 있으면 서버가 기동 때 `0600` 으로 좁히고 한 번 기록한다. 서버와 `limn token`·`limn member` 명령이 이 파일들을 동시에 고칠 수 있어서 `.people.lock`·`.tokens.lock`으로 프로세스 사이 쓰기를 잠근다(`access.json`은 `people.json`과 같은 `.people.lock` 아래에서, `people.json`을 먼저 쓴 뒤에 쓴다). 돌고 있는 서버는 다음 요청부터 바뀐 내용을 읽으므로 재시작이 필요 없다. 권한만 바꿔도(`chmod`) 다시 읽는다.
 
