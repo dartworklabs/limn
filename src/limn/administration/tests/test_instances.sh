@@ -188,6 +188,23 @@ chk "the snippet tells agents on this machine to send the token file (ADR-0007),
     "grep -qF 'Authorization: Bearer \$(cat $T/config/paper-a.token)' <<< \"\$out\" && grep -qF 'limn token create paper-a --save' <<< \"\$out\" && ! grep -q 'limn_' <<< \"\$out\""
 chk "--no-start doesn't touch the unit or serve" "! grep -qE 'systemctl .*(enable|start)|tailscale serve --' '$STUB_LOG'"
 
+# The snippet is pasted into a repository's AGENTS.md, so the origin it names carries no credentials (ADR-0062): the
+# same rule as the server's redact_remote_url (REMOTE_URL_REDACTIONS in src/limn/runtime/tests/test_startup.py).
+git -C "$ms" init -q
+for pair in \
+    'https://x-access-token:ghp_FAKE123@github.com/example/paper.git https://github.com/example/paper.git' \
+    'ssh://git:secret@github.com:2222/example/paper.git ssh://git@github.com:2222/example/paper.git' \
+    'git@github.com:example/paper.git git@github.com:example/paper.git'; do
+    read -r given kept <<< "$pair"
+    git -C "$ms" remote remove origin 2> /dev/null
+    git -C "$ms" remote add origin "$given"
+    out=$("$PV" snippet paper-a 2>&1)
+    chk "the snippet names the origin $given as $kept" "grep -qF \"manuscript repo: \\\`$kept\\\`\" <<< \"\$out\" && ! grep -qE 'FAKE123|secret' <<< \"\$out\""
+done
+chk "the snippet tells agents to compare origins without their user info" "grep -qF 'user@\` or \`user:password@' <<< \"\$out\""
+git -C "$ms" remote remove origin
+rm -rf "${ms:?}/.git"
+
 out=$("$PV" add paper-b --manuscript "$ms" --no-start 2>&1)
 chk "the second add gets the next free pair (18009↔18109)" "grep -qx 'TS_PORT=18009' '$T/src/paper-b.env' && grep -qx 'PORT=18109' '$T/src/paper-b.env'"
 chk "label omitted → falls back to the name when it's not a git repo" "grep -qx 'LABEL=paper-b' '$T/src/paper-b.env'"

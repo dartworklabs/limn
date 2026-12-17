@@ -28,6 +28,11 @@ What the server does defend against:
 
 - DNS rebinding and cross-site requests: `Host` and `Origin` are checked (loopback, `*.ts.net`, and names given
   with `--public-host`; `--no-origin-check` turns this off — use it only if a proxy forwards unexpected values).
+  A loopback `Origin` must name the `Host`'s own name and port, so a page served from another port of the same
+  machine cannot change pins through the user's browser; SSH `-L` and other TCP forwarding keep working because they
+  pass the browser's `Host` through. A `POST` whose `Sec-Fetch-Site` is neither `same-origin` nor `none` is refused too.
+- Credentials in the manuscript's git remote: the origin URL every reader sees (`/api/meta` `repo`, the `pins.md`
+  header, `limn snippet`) has its user info (`user@` or `user:password@`) removed; an ssh user name stays.
 - Forged identity headers: they are ignored unless the TCP peer is loopback (`tailscale`) or a configured proxy
   (`trusted-proxy`).
 - Path traversal: static files are limited by name to the vendored PDF.js modules and the vendored Pretendard font

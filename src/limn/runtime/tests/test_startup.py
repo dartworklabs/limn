@@ -24,6 +24,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from hypothesis import given, strategies as st
+
 from limn.administration import serve_documents as startup_documents
 from limn.administration.document_claims_service import CLAIMS_REFUSED_STATUS
 from limn.administration.serve_documents import (
@@ -849,6 +851,84 @@ class Parser(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- instance label (§Running multiple manuscript instances at once)
+
+
+# Each origin URL shape and what the server keeps of it (redact_remote_url). The same table drives the shell's
+# redaction in src/limn/administration/tests/test_instances.sh (limn snippet); keep the two in step.
+REMOTE_URL_REDACTIONS = [
+    ("https://x-access-token:ghp_FAKE123@github.com/example/paper.git", "https://github.com/example/paper.git"),
+    ("https://ghp_FAKE123@github.com/example/paper.git", "https://github.com/example/paper.git"),
+    ("https://user:p@ss@word@git.example.com:8443/paper.git", "https://git.example.com:8443/paper.git"),
+    ("http://alice@[::1]:3000/paper", "http://[::1]:3000/paper"),
+    ("ssh://git@github.com/example/paper.git", "ssh://git@github.com/example/paper.git"),
+    ("ssh://git:secret@github.com:2222/example/paper.git", "ssh://git@github.com:2222/example/paper.git"),
+    ("git+ssh://git:secret@host/paper.git", "git+ssh://git@host/paper.git"),
+    ("SSH://git:secret@host/paper.git", "SSH://git@host/paper.git"),
+    ("git@github.com:example/paper.git", "git@github.com:example/paper.git"),
+    ("https://github.com/example/paper.git", "https://github.com/example/paper.git"),
+    ("https://github.com/example/p@per.git", "https://github.com/example/p@per.git"),
+    ("/srv/git/paper.git", "/srv/git/paper.git"),
+    ("file:///srv/git/paper.git", "file:///srv/git/paper.git"),
+]
+
+
+class RedactRemoteUrl(unittest.TestCase):
+    """The origin URL the server keeps and shows to every reader carries no credentials (docs/adr/0062)."""
+
+    def test_each_url_shape(self):
+        """user:password@ goes from URLs with a scheme; an ssh user name stays (an account, not a secret); scp-style
+        remotes, local paths and URLs without user info, including an '@' in the path, are kept as they are."""
+        for url, kept in REMOTE_URL_REDACTIONS:
+            self.assertEqual(startup.redact_remote_url(url), kept, url)
+
+    @given(
+        scheme=st.sampled_from(["http", "https", "ftp", "ssh", "git+ssh"]),
+        user=st.text(st.characters(blacklist_characters=":/?#[]", blacklist_categories=("Cs", "Cc")), min_size=1),
+        secret=st.text(st.characters(blacklist_characters="/?#", blacklist_categories=("Cs", "Cc")), min_size=6),
+        path=st.text(st.characters(blacklist_characters="#?", blacklist_categories=("Cs", "Cc")), max_size=20),
+    )
+    def test_no_password_survives_and_redaction_is_stable(self, scheme, user, secret, path):
+        """For any URL with user:secret@, the kept authority is the host alone (an ssh scheme: user@host), the path is
+        kept as it was, and redacting again changes nothing."""
+        url = "%s://%s:%s@host.example:22/%s" % (scheme, user, secret, path)
+        kept = startup.redact_remote_url(url)
+        authority = "%s@host.example:22" % user if scheme in startup.SSH_SCHEMES else "host.example:22"
+        self.assertEqual(kept, "%s://%s/%s" % (scheme, authority, path))
+        self.assertEqual(startup.redact_remote_url(kept), kept)
+
+    def test_the_server_keeps_the_redacted_origin(self):
+        """git_remote_url, what /api/meta, pins.md and the default label read, hands out the redacted value."""
+        if not shutil.which("git"):
+            self.skipTest("git not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "repo"
+            src.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=src, check=True)
+            url = "https://x-access-token:ghp_FAKE123@github.com/example/paper-x.git"
+            subprocess.run(["git", "remote", "add", "origin", url], cwd=src, check=True)
+            self.assertEqual(startup.git_remote_url(src), "https://github.com/example/paper-x.git")
+            self.assertEqual(startup.default_label(src, startup.git_remote_url(src)), "paper-x")
+
+    def test_the_run_settings_hold_no_credentials(self):
+        """configure_run, the one place a run's settings are made, keeps the redacted origin as RunConfig.repo - the
+        value /api/meta's repo and both pins.md headers read - and nothing of the token anywhere in the settings."""
+        if not shutil.which("git"):
+            self.skipTest("git not available")
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "ms"
+            src.mkdir()
+            (src / "main.tex").write_text(TEX, encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=src, check=True)
+            url = "https://x-access-token:ghp_FAKE123@github.com/example/paper-x.git"
+            subprocess.run(["git", "remote", "add", "origin", url], cwd=src, check=True)
+            a = ps.build_arg_parser().parse_args(
+                ["--manuscript", str(src), "--state-dir", str(Path(d) / "st"), "--no-build"]
+            )
+            got = ps.configure_run(a, DEFAULT_ACCESS)
+            assert isinstance(got, ps.RunStart), got
+            self.assertEqual(got.config.repo, "https://github.com/example/paper-x.git")
+            self.assertEqual(got.config.label, "paper-x")
+            self.assertNotIn("FAKE123", repr(got.config))
 
 
 class RepoNameFromUrl(unittest.TestCase):

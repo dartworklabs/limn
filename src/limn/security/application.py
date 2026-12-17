@@ -42,6 +42,10 @@ class RequestGuards:
         """Return whether ``Origin`` is on the admitted side of ``Host``."""
         return access.origin_ok(origin, host, self.config.access.public_hosts)
 
+    def fetch_site_ok(self, method: str, value: str | None) -> bool:
+        """Return whether a request's ``Sec-Fetch-Site`` lets it change state."""
+        return access.fetch_site_ok(method, value)
+
     def identify(self, headers: Message, peer: str) -> access.Principal:
         """Identify one request from headers, peer and current file-backed facts."""
         return access.identify(headers, peer, self.config.access_settings, self.lookups())

@@ -97,7 +97,11 @@ cmd_snippet() {
     [[ -n "$url" ]] || url="https://<device>.<tailnet>.ts.net:$C_TS_PORT/"
     url=${url%/}
     tokfile=$(shell_path "$(token_file_of "$n")")
-    origin=$(git -C "$C_MANUSCRIPT" remote get-url origin 2> /dev/null || echo '(manuscript dir is not a git repo)')
+    if origin=$(git -C "$C_MANUSCRIPT" remote get-url origin 2> /dev/null); then
+        origin=$(redact_url "$origin") || die "could not read the manuscript's origin URL"
+    else
+        origin='(manuscript dir is not a git repo)'
+    fi
     local doclist=""
     if [[ -n "$C_DOCS" ]]; then
         doclist=$'\n'"- Docs: $(doc_keys "$C_DOCS") — \`pins.md\` is split into per-document subsections. To open a specific document directly, use \`$url/#doc=<key>\`"
@@ -114,8 +118,9 @@ cmd_snippet() {
     and hands over. Through the tailnet address it is required unless the machine is signed in as a person: a request with neither gets 403.
 - Pin list: \`curl -s -H "Authorization: Bearer \$(cat $tokfile)" http://127.0.0.1:$C_PORT/pins.md\` on the serving machine,
   \`curl -s -H "Authorization: Bearer \$LIMN_TOKEN" $url/pins.md\` from elsewhere.
-- **Check this first**: does the repo (manuscript path) at the top of pins.md match \`git remote get-url origin\` for this checkout?
-  If not, this is the viewer for a different paper — don't act on it. This viewer's manuscript repo: \`$origin\`
+- **Check this first**: does the repo (manuscript path) at the top of pins.md match \`git remote get-url origin\` for this checkout,
+  leaving out its user info (\`user@\` or \`user:password@\`; an ssh user name stays)? If not, this is the viewer for a different paper — don't act on it.
+  This viewer's manuscript repo: \`$origin\`
 - **One instance per document**: before reusing or starting a Limn instance for this repo, read \`.limn/claims.json\` at
   the repo root. Use the URL that claims the document; never start another instance for a claimed document. If that
   URL does not answer, ask the owner.

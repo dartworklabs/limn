@@ -358,7 +358,8 @@ def tighten_state_perms(people_file: Path) -> None:
 
 
 def git_remote_url(src: Path) -> str | None:
-    """git origin URL of --manuscript. None if it isn't a git repo or has no origin - a failure never blocks startup."""
+    """git origin URL of --manuscript with its credentials removed (redact_remote_url): every reader sees this value in
+    /api/meta and pins.md. None if it isn't a git repo or has no origin - a failure never blocks startup."""
     if not shutil.which("git"):
         return None
     try:
@@ -366,7 +367,29 @@ def git_remote_url(src: Path) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     url = r.stdout.strip()
-    return url if r.returncode == 0 and url else None
+    return redact_remote_url(url) if r.returncode == 0 and url else None
+
+
+# Schemes whose user name is the account to log in as, not a secret: kept so the URL still reads as the agent's own
+# `git remote get-url origin`.
+SSH_SCHEMES = frozenset({"ssh", "git+ssh", "ssh+git"})
+
+
+def redact_remote_url(url: str) -> str:
+    """url without the credentials a remote may embed (docs/adr/0062). In a URL with a scheme, the user info - everything
+    before the last '@' of the authority, which ends at the first '/', '?' or '#' - goes, so a token as the user name
+    or the password never reaches a reader; an ssh scheme keeps the user name and drops only a password. A URL with no
+    scheme (scp-style user@host:path, a local path) has no user info to remove and is returned unchanged, as is a URL
+    whose authority has no '@'."""
+    scheme, sep, rest = url.partition("://")
+    if not sep or not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", scheme):
+        return url
+    end = min((i for i in map(rest.find, "/?#") if i >= 0), default=len(rest))
+    userinfo, at, hostport = rest[:end].rpartition("@")
+    if not at:
+        return url
+    user = userinfo.partition(":")[0] if scheme.lower() in SSH_SCHEMES else ""
+    return "%s://%s%s%s" % (scheme, user + "@" if user else "", hostport, rest[end:])
 
 
 def repo_name_from_url(url: str) -> str:

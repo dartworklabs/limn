@@ -579,6 +579,15 @@ from limn.administration.document_claims_application import main
 sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$@"
 }
 
+# redact_url <url> — the origin URL without the credentials it may embed, by the server's own rule
+# (limn.runtime.startup.redact_remote_url, docs/adr/0062): the snippet is pasted into a repository's AGENTS.md.
+redact_url() {
+    "$PYTHON" -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from limn.runtime.startup import redact_remote_url
+print(redact_remote_url(sys.argv[2]))' "$_PKG_ROOT" "$1"
+}
+
 # sibling_ports <name> — "<other>=<tailnet port>" for every other instance in this config folder published on the
 # tailnet (its AUTH lets limn publish it with tailscale serve: serve_allowed_for) with a tailnet port.
 sibling_ports() {

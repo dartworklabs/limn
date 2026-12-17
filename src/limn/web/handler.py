@@ -234,9 +234,11 @@ class Handler(BaseHTTPRequestHandler):
 
         - Host: every request must have a loopback name (':' then a port) or *.ts.net.
           DNS rebinding is a browser reaching 127.0.0.1 via evil.example, which shows up in Host.
-        - Origin: if present, must be loopback when Host is loopback (port irrelevant - SSH -L), or the same
-          origin as that host when Host is *.ts.net (origin_ok).
-          A browser always attaches Origin to a cross-origin POST. curl/agents send no Origin, so this has no effect on them."""
+        - Origin: if present, must be the origin of the Host the request arrived on - the same loopback name and port
+          (SSH -L keeps the browser's Host, so a forwarded port matches), the same *.ts.net host, or a --public-host
+          (origin_ok). A browser always attaches Origin to a cross-origin POST.
+        - Sec-Fetch-Site: a POST a browser marks as sent from another site, another local port included, is refused
+          (fetch_site_ok). curl/agents send neither header, so these checks have no effect on them."""
         # --no-origin-check: an escape hatch for when the observed path differs from expectations
         config = self.app.settings()
         self._check_singleton_headers(config.access)
@@ -251,6 +253,11 @@ class Handler(BaseHTTPRequestHandler):
         if origin is not None and not self.app.guards.origin_ok(origin, host):
             raise HTTPError(
                 403, "다른 출처의 요청은 받지 않습니다: %s" % self.app.header_text(origin)[:100], reason="bad_origin"
+            )
+        site = self.headers.get("Sec-Fetch-Site")
+        if not self.app.guards.fetch_site_ok(self.command, site):
+            raise HTTPError(
+                403, "다른 출처의 요청은 받지 않습니다: %s" % self.app.header_text(site)[:100], reason="bad_origin"
             )
 
     def _guard(self) -> Json:

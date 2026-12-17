@@ -132,6 +132,29 @@ class Smuggling(Base):
         self.assertEqual(list(ps.APP.C.state.glob("pins_*.jsonl.bak")), [])
 
 
+class OriginUrlCredentials(Base):
+    """A manuscript whose git origin embeds a token: what every reader gets - /api/meta's repo, GET /pins.md and the
+    disk pins.md - names the repository without the token (docs/adr/0062 D3)."""
+
+    def test_no_reader_output_carries_the_token(self):
+        if not startup.shutil.which("git"):
+            self.skipTest("git not available")
+        subprocess.run(["git", "init", "-q"], cwd=self.src, check=True)
+        url = "https://x-access-token:ghp_FAKE123@github.com/example/paper-x.git"
+        subprocess.run(["git", "remote", "add", "origin", url], cwd=self.src, check=True)
+        set_config(repo=startup.git_remote_url(self.src))  # as configure_run sets RunConfig.repo
+        self.add()
+        meta = json.loads(self.talk(req("GET", "/api/meta")).split(b"\r\n\r\n", 1)[1])
+        http_md = self.talk(req("GET", "/pins.md")).split(b"\r\n\r\n", 1)[1].decode("utf-8")
+        disk_md = ps.APP.C.pins_md.read_text(encoding="utf-8")
+        self.assertEqual(meta["repo"], "https://github.com/example/paper-x.git")
+        for text in (http_md, disk_md):
+            self.assertIn("저장소: https://github.com/example/paper-x.git", text)
+        for text in (json.dumps(meta), http_md, disk_md):
+            self.assertNotIn("FAKE123", text)
+            self.assertNotIn("x-access-token", text)
+
+
 class CrossOrigin(Base):
     """Browser writes require an allowed origin, host, and content type."""
 
@@ -204,17 +227,106 @@ class CrossOrigin(Base):
         self.assertTrue(ps.APP.host_ok("box.tail1234.ts.net"))
         self.assertTrue(ps.APP.host_ok("box.tail1234.ts.net:443"))
 
-    def test_origin_ok_loopback_host_accepts_any_loopback_port(self):
-        # design: if Host is loopback, Origin only needs to be loopback too (port doesn't
-        # matter — with SSH -L, Host/Origin ports differ from the server's bound port. Observed: after
-        # forwarding 18110->18106, every POST got 403).
-        self.assertTrue(ps.APP.origin_ok("http://127.0.0.1:9000", "localhost:9000"))
-        self.assertTrue(ps.APP.origin_ok("http://localhost:18999", "127.0.0.1:18999"))
-        self.assertTrue(ps.APP.origin_ok("http://127.0.0.1:18110", "localhost:18106"))
+    def test_origin_ok_loopback_host_requires_the_same_name_and_port(self):
+        """A loopback Host takes only the Origin a browser sends for that very address: same loopback name, same
+        port. SSH -L and other TCP forwarding keep the browser's Host, so Host and Origin both carry the forwarded
+        port and still match; a page on another local port (a dev server) does not."""
+        self.assertTrue(ps.APP.origin_ok("http://localhost:9000", "localhost:9000"))  # SSH -L 9000 -> 18999
+        self.assertTrue(ps.APP.origin_ok("http://127.0.0.1:18999", "127.0.0.1:18999"))
         self.assertTrue(ps.APP.origin_ok("http://[::1]:9000", "[::1]:9000"))
-        self.assertTrue(ps.APP.origin_ok("http://127.0.0.1:18999", None))
+        self.assertFalse(ps.APP.origin_ok("http://localhost:5173", "127.0.0.1:18999"))
+        self.assertFalse(ps.APP.origin_ok("http://[::1]:9999", "[::1]:18999"))
+        self.assertFalse(ps.APP.origin_ok("http://127.0.0.1:18110", "localhost:18106"))
+        self.assertFalse(ps.APP.origin_ok("http://localhost:18999", "127.0.0.1:18999"))
+        self.assertFalse(ps.APP.origin_ok("http://127.0.0.1:18999", None))
         self.assertFalse(ps.APP.origin_ok("http://evil.example:18999", "localhost:18999"))
         self.assertFalse(ps.APP.origin_ok("null", "localhost:18999"))
+
+    def trashed(self):
+        """The ids in the Trash file, as written."""
+        f = ps.APP.C.state / "pins.dropped.jsonl"
+        return [json.loads(line)["id"] for line in f.read_text().splitlines() if line.strip()] if f.exists() else []
+
+    def body_less_posts_from(self, origin):
+        """Add two pins, drop the second same-origin (for purge), then send close and drop of the first and purge of
+        the second with no body from `origin`. Returns each route with its status line, the first pin after them,
+        and whether the second is still in the Trash."""
+        kept, dropped = self.add(), self.add()
+        self.assertIn(b" 200 ", self.talk(req("POST", "/api/pins/%d/drop" % dropped, headers=self.SAME)))
+        out = []
+        for path in ("/api/pins/%d/close" % kept, "/api/pins/%d/drop" % kept, "/api/pins/%d/purge" % dropped):
+            line = self.talk(req("POST", path, headers={"Origin": origin})).split(b"\r\n", 1)[0]
+            out.append((path.rsplit("/", 1)[1], line))
+        return out, self.pin(kept), dropped in self.trashed()
+
+    SAME = {"Origin": "http://127.0.0.1:18999"}
+
+    def assert_refused_and_unchanged(self):
+        """Each body-less POST from another loopback port is refused with 403 and writes nothing."""
+        for origin in ("http://localhost:5173", "http://127.0.0.1:9999"):
+            with self.subTest(origin=origin):
+                out, pin, still_trashed = self.body_less_posts_from(origin)
+                self.assertEqual([b" 403 " in line for _, line in out], [True, True, True], out)
+                self.assertIsNotNone(pin)
+                self.assertFalse(pin.get("done"))
+                self.assertTrue(still_trashed)
+
+    def test_body_less_posts_from_another_loopback_port_change_nothing_under_tailscale(self):
+        """The defect: an empty-body POST needs no Content-Type, so a page on another local port could close, drop or
+        purge pins through the user's browser. Under tailscale such a request is the loopback agent."""
+        self.assert_refused_and_unchanged()
+
+    def test_body_less_posts_from_another_loopback_port_change_nothing_under_local(self):
+        """The same under --auth local, where every loopback request is the owner (who may purge)."""
+        set_config(auth="local", agent_loopback=False)
+        self.assert_refused_and_unchanged()
+
+    def test_body_less_posts_from_the_same_origin_still_work(self):
+        """The viewer's own empty-body POSTs (same host:port) still close, drop and purge (owner under local)."""
+        set_config(auth="local", agent_loopback=False)
+        out, pin, still_trashed = self.body_less_posts_from("http://127.0.0.1:18999")
+        self.assertEqual([b" 200 " in line for _, line in out], [True, True, True], out)
+        self.assertIsNone(pin)
+        self.assertFalse(still_trashed)
+
+    def test_a_cross_site_fetch_metadata_post_is_refused(self):
+        """A POST whose Sec-Fetch-Site says the browser sent it from another site (same-site covers another port of
+        the same host) is refused even with a matching Origin; same-origin, none and no header at all pass, and GETs
+        are never judged by it."""
+        pid = self.add()
+        for value in ("same-site", "cross-site", "Cross-Site"):
+            with self.subTest(value=value):
+                out = self.talk(
+                    req(
+                        "POST",
+                        "/api/pins/%d/close" % pid,
+                        headers={"Origin": "http://127.0.0.1:18999", "Sec-Fetch-Site": value},
+                    )
+                )
+                self.assertIn(b" 403 ", out)
+                self.assertIn(b'"reason": "bad_origin"', out)
+                self.assertFalse(self.pin(pid).get("done"))
+        self.assertIn(b" 200 ", self.talk(req("GET", "/api/meta", headers={"Sec-Fetch-Site": "cross-site"})))
+        for value in ("same-origin", "none", None):
+            with self.subTest(value=value):
+                h = {"Origin": "http://127.0.0.1:18999"}
+                if value is not None:
+                    h["Sec-Fetch-Site"] = value
+                self.assertIn(b" 200 ", self.talk(req("POST", "/api/pins/%d/close" % pid, headers=h)))
+                self.assertIn(b" 200 ", self.talk(req("POST", "/api/pins/%d/reopen" % pid, headers=h)))
+
+    def test_an_agent_without_origin_or_fetch_metadata_is_unchanged(self):
+        """curl-shaped requests (no Origin, no Sec-Fetch-Site, no body) keep working."""
+        pid = self.add()
+        self.assertIn(b" 200 ", self.talk(req("POST", "/api/pins/%d/close" % pid)))
+        self.assertTrue(self.pin(pid).get("done"))
+
+    def test_the_no_origin_check_switch_also_skips_fetch_metadata(self):
+        """--no-origin-check, the escape hatch for unexpected proxy values, turns both checks off."""
+        set_config(origin_check=False)
+        pid = self.add()
+        h = {"Origin": "http://localhost:5173", "Sec-Fetch-Site": "same-site"}
+        self.assertIn(b" 200 ", self.talk(req("POST", "/api/pins/%d/close" % pid, headers=h)))
 
     def test_origin_ok_loopback_host_rejects_tailnet_origin(self):
         # bug (should -> design 3): a loopback Host accepted a *.ts.net Origin, so a public Funnel page
