@@ -53,7 +53,7 @@ uv run pytest -q -rs
 
 `--allow`를 지정하면 `Tailscale-User-Login` 헤더가 **있는데** 목록 밖인 요청은 `403`을 받는다. 신원 헤더 없이 루프백 `Host`로 온 요청(에이전트의 `curl`)은 목록을 거치지 않고, loopback 에이전트가 켜져 있을 때만 들어온다(아래 '접근 제어 인자' 소절). 토큰을 단 요청도 목록을 거치지 않는다. 신원 헤더 없이 `*.ts.net` `Host`로 온 요청은 `--allow`·`--members-only` 설정과 무관하게 `403`이다. tailscale은 **태그 장치**와 funnel 요청에 신원 헤더를 붙이지 않으므로, 이런 요청을 로컬로 치면 목록을 우회할 수 있기 때문이다. `--tailnet-agent`는 이런 요청을 `로컬/에이전트`로 받게 하지만, 목록이 있으면 여전히 막힌다.
 
-`--no-origin-check`는 앞의 프록시가 예상 밖의 `Host`나 `Origin`을 넘겨 UI 요청이 전부 `403`일 때만 쓴다. `tailscale serve`의 MagicDNS 짧은 이름이나 `*.ts.net`이 아닌 사용자 도메인, 그리고 `Host`를 보존하게 고칠 수 없는 루프백 HTTP 프록시(§Host·Origin 검사)가 그런 경우다. 이 인자는 Origin과 `Sec-Fetch-Site` 검사를 모두 끈다.
+`--no-origin-check`는 앞의 프록시가 `Host`나 `Origin`을 예상 밖의 값으로 넘겨 UI 요청이 `403`으로 거부될 때만 쓴다. `tailscale serve`의 MagicDNS 짧은 이름이나 `*.ts.net`이 아닌 사용자 도메인, 그리고 `Host`를 보존하게 고칠 수 없는 루프백 HTTP 프록시(§Host·Origin 검사)가 그런 경우다. 뒤의 경우는 화면은 열리고 변경(POST)만 `403`이다. 이 인자는 `Host`·`Origin`·`Sec-Fetch-Site` 검사를 모두 끈다.
 
 `--git-pull`의 자동 동기화가 더러운 작업 트리, 분기, 업스트림 없음 같은 이유로 막히면 뷰어 화면에 사유를 표시한다.
 
@@ -338,7 +338,7 @@ Host에서 포트를 보지 않는 이유도 SSH `-L`이다. `-L 9000:127.0.0.1:
 
 > **주의**
 >
-> 루프백에서 Host를 바꿔 쓰는 HTTP 프록시를 거쳐 브라우저로 열면 POST가 `403 bad_origin`이다(§교차 출처 요청). 프록시가 Host를 보존하게 하는 것이 먼저이고, `--no-origin-check`는 Origin과 `Sec-Fetch-Site` 검사를 모두 끄므로 다른 로컬 웹앱의 요청도 다시 받게 된다.
+> 루프백에서 Host를 바꿔 쓰는 HTTP 프록시를 거쳐 브라우저로 열면 POST가 `403 bad_origin`이다(§교차 출처 요청). 프록시가 Host를 보존하게 하는 것이 먼저이고, `--no-origin-check`는 `Host`·`Origin`·`Sec-Fetch-Site` 검사를 모두 끄므로 다른 로컬 웹앱의 요청과 DNS rebinding도 다시 막지 못한다.
 
 ## `tailscale serve` 뒤에서
 
