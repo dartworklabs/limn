@@ -116,7 +116,7 @@ HTTP(실제 `ThreadingHTTPServer` 를 띄우는 기존 시험 틀):
 
 ## 문서
 
-같은 PR 에서 현재형으로 고친다: [operations.md](../../handbook/operations.md) §교차 출처 요청·§첫 배포와 알려진 한계, [api.md](../../handbook/api.md) §요청 형식과 경계(필요하면)와 `pins.md` 머리 줄 설명, [SECURITY.md](../../../SECURITY.md) 의 방어 목록, `skill/SKILL.md`·`skill/SKILL.ko.md` 의 저장소 확인 문장, [CHANGELOG.md](../../../CHANGELOG.md).
+같은 PR 에서 현재형으로 고친다: [operations.md](../../handbook/operations.md) §교차 출처 요청·§첫 배포와 알려진 한계, [api.md](../../handbook/api.md) §요청 형식과 경계(필요하면)와 `pins.md` 머리 줄 설명, [SECURITY.md](../../../SECURITY.md) 의 방어 목록, `skill/SKILL.md`·`skill/SKILL.ko.md` 의 저장소 확인 문장. [CHANGELOG.md](../../../CHANGELOG.md) 는 이 저장소의 관례대로 릴리스 커밋에서 적는다(호환 안내와 토큰 교체 권고 포함).
 
 ## ADR
 

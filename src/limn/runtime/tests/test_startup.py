@@ -888,12 +888,12 @@ class RedactRemoteUrl(unittest.TestCase):
         path=st.text(st.characters(blacklist_characters="#?", blacklist_categories=("Cs", "Cc")), max_size=20),
     )
     def test_no_password_survives_and_redaction_is_stable(self, scheme, user, secret, path):
-        """For any URL with user:secret@, the kept URL contains no secret after its host, redacting again changes
-        nothing, and the host and path are kept."""
+        """For any URL with user:secret@, the kept authority is the host alone (an ssh scheme: user@host), the path is
+        kept as it was, and redacting again changes nothing."""
         url = "%s://%s:%s@host.example:22/%s" % (scheme, user, secret, path)
         kept = startup.redact_remote_url(url)
-        self.assertTrue(kept.endswith("host.example:22/" + path), kept)
-        self.assertNotIn(":" + secret + "@", kept)
+        authority = "%s@host.example:22" % user if scheme in startup.SSH_SCHEMES else "host.example:22"
+        self.assertEqual(kept, "%s://%s/%s" % (scheme, authority, path))
         self.assertEqual(startup.redact_remote_url(kept), kept)
 
     def test_the_server_keeps_the_redacted_origin(self):

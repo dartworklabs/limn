@@ -119,7 +119,7 @@ cmd_snippet() {
 - Pin list: \`curl -s -H "Authorization: Bearer \$(cat $tokfile)" http://127.0.0.1:$C_PORT/pins.md\` on the serving machine,
   \`curl -s -H "Authorization: Bearer \$LIMN_TOKEN" $url/pins.md\` from elsewhere.
 - **Check this first**: does the repo (manuscript path) at the top of pins.md match \`git remote get-url origin\` for this checkout,
-  leaving out any \`user:password@\` in the URL? If not, this is the viewer for a different paper — don't act on it.
+  leaving out its user info (\`user@\` or \`user:password@\`; an ssh user name stays)? If not, this is the viewer for a different paper — don't act on it.
   This viewer's manuscript repo: \`$origin\`
 - **One instance per document**: before reusing or starting a Limn instance for this repo, read \`.limn/claims.json\` at
   the repo root. Use the URL that claims the document; never start another instance for a claimed document. If that

@@ -340,7 +340,7 @@ class Recorder:
 
 class GuardOrder(AccessBase):
     """Every route passes the same checks in the same order before it touches anything: the body is read (size and
-    framing) before the handler reads any App member, then Host/Origin, identify, admit and - for a POST -
+    framing) before the handler reads any App member, then Host/Origin/Sec-Fetch-Site, identify, admit and - for a POST -
     check_role, and no other member is read before them (docs/handbook/architecture.md, the access boundary)."""
 
     def send(self, method, path, headers=None, body=b"", peer="127.0.0.1"):
@@ -382,14 +382,18 @@ class GuardOrder(AccessBase):
         self.assertEqual(set(ps.APP.other_posts), {"/api/clear", *MEMBER_OPERATIONS})
 
     def test_every_route_checks_host_identity_admission_and_role_first(self):
-        """An admitted request reads C (origin check on), host_ok, [origin_ok], identify, admit and, for a POST,
-        check_role - before any other member."""
+        """An admitted request reads C (origin check on), host_ok, [origin_ok], fetch_site_ok, identify, admit and,
+        for a POST, check_role - before any other member."""
         for origin in (None, "http://127.0.0.1:18999"):
             for method, path in self.routes():
                 with self.subTest(method=method, path=path, origin=origin):
                     headers = {"Origin": origin} if origin else {}
                     _, log = self.send(method, path, headers, b"{}" if method == "POST" else b"")
-                    first = ["settings", "host_ok"] + (["origin_ok"] if origin else []) + ["identify", "admit"]
+                    first = (
+                        ["settings", "host_ok"]
+                        + (["origin_ok"] if origin else [])
+                        + ["fetch_site_ok", "identify", "admit"]
+                    )
                     first += ["check_role"] if method == "POST" else []
                     self.assertEqual(log[: len(first)], first)
 
@@ -407,12 +411,13 @@ class GuardOrder(AccessBase):
                     (403, ["settings", "host_ok", "header_text", "policies"]),
                 )
                 self.assertEqual(
-                    self.send(method, path, peer="100.64.0.9"), (401, ["settings", "host_ok", "identify", "policies"])
+                    self.send(method, path, peer="100.64.0.9"),
+                    (401, ["settings", "host_ok", "fetch_site_ok", "identify", "policies"]),
                 )
                 if method == "POST" and path not in ("/api/pick", "/api/revision-build"):
                     self.assertEqual(
                         self.send(method, path, carol, b"{}"),
-                        (403, ["settings", "host_ok", "identify", "admit", "check_role", "policies"]),
+                        (403, ["settings", "host_ok", "fetch_site_ok", "identify", "admit", "check_role", "policies"]),
                     )
 
 

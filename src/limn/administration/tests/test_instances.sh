@@ -201,7 +201,7 @@ for pair in \
     out=$("$PV" snippet paper-a 2>&1)
     chk "the snippet names the origin $given as $kept" "grep -qF \"manuscript repo: \\\`$kept\\\`\" <<< \"\$out\" && ! grep -qE 'FAKE123|secret' <<< \"\$out\""
 done
-chk "the snippet tells agents to compare origins without user:password@" "grep -qF 'user:password@' <<< \"\$out\""
+chk "the snippet tells agents to compare origins without their user info" "grep -qF 'user@\` or \`user:password@' <<< \"\$out\""
 git -C "$ms" remote remove origin
 rm -rf "${ms:?}/.git"
 

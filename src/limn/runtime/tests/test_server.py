@@ -132,6 +132,29 @@ class Smuggling(Base):
         self.assertEqual(list(ps.APP.C.state.glob("pins_*.jsonl.bak")), [])
 
 
+class OriginUrlCredentials(Base):
+    """A manuscript whose git origin embeds a token: what every reader gets - /api/meta's repo, GET /pins.md and the
+    disk pins.md - names the repository without the token (docs/adr/0062 D3)."""
+
+    def test_no_reader_output_carries_the_token(self):
+        if not startup.shutil.which("git"):
+            self.skipTest("git not available")
+        subprocess.run(["git", "init", "-q"], cwd=self.src, check=True)
+        url = "https://x-access-token:ghp_FAKE123@github.com/example/paper-x.git"
+        subprocess.run(["git", "remote", "add", "origin", url], cwd=self.src, check=True)
+        set_config(repo=startup.git_remote_url(self.src))  # as configure_run sets RunConfig.repo
+        self.add()
+        meta = json.loads(self.talk(req("GET", "/api/meta")).split(b"\r\n\r\n", 1)[1])
+        http_md = self.talk(req("GET", "/pins.md")).split(b"\r\n\r\n", 1)[1].decode("utf-8")
+        disk_md = ps.APP.C.pins_md.read_text(encoding="utf-8")
+        self.assertEqual(meta["repo"], "https://github.com/example/paper-x.git")
+        for text in (http_md, disk_md):
+            self.assertIn("저장소: https://github.com/example/paper-x.git", text)
+        for text in (json.dumps(meta), http_md, disk_md):
+            self.assertNotIn("FAKE123", text)
+            self.assertNotIn("x-access-token", text)
+
+
 class CrossOrigin(Base):
     """Browser writes require an allowed origin, host, and content type."""
 

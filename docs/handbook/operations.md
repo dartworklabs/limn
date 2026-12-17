@@ -53,7 +53,7 @@ uv run pytest -q -rs
 
 `--allow`를 지정하면 `Tailscale-User-Login` 헤더가 **있는데** 목록 밖인 요청은 `403`을 받는다. 신원 헤더 없이 루프백 `Host`로 온 요청(에이전트의 `curl`)은 목록을 거치지 않고, loopback 에이전트가 켜져 있을 때만 들어온다(아래 '접근 제어 인자' 소절). 토큰을 단 요청도 목록을 거치지 않는다. 신원 헤더 없이 `*.ts.net` `Host`로 온 요청은 `--allow`·`--members-only` 설정과 무관하게 `403`이다. tailscale은 **태그 장치**와 funnel 요청에 신원 헤더를 붙이지 않으므로, 이런 요청을 로컬로 치면 목록을 우회할 수 있기 때문이다. `--tailnet-agent`는 이런 요청을 `로컬/에이전트`로 받게 하지만, 목록이 있으면 여전히 막힌다.
 
-`--no-origin-check`는 실제 `tailscale serve`가 예상 밖의 `Host`나 `Origin`을 넘겨 UI 요청이 전부 `403`일 때만 쓴다. MagicDNS 짧은 이름이나 `*.ts.net`이 아닌 사용자 도메인이 그런 경우다.
+`--no-origin-check`는 앞의 프록시가 예상 밖의 `Host`나 `Origin`을 넘겨 UI 요청이 전부 `403`일 때만 쓴다. `tailscale serve`의 MagicDNS 짧은 이름이나 `*.ts.net`이 아닌 사용자 도메인, 그리고 `Host`를 보존하게 고칠 수 없는 루프백 HTTP 프록시(§Host·Origin 검사)가 그런 경우다. 이 인자는 Origin과 `Sec-Fetch-Site` 검사를 모두 끈다.
 
 `--git-pull`의 자동 동기화가 더러운 작업 트리, 분기, 업스트림 없음 같은 이유로 막히면 뷰어 화면에 사유를 표시한다.
 
@@ -276,7 +276,7 @@ ss -ltnp 2>/dev/null | grep ":<port> " || lsof -i tcp:<port>
 | 브라우저 탭 제목 | `<이름표> · 원고 핀 · 열린 N` |
 | 파비콘 | 이름표도 강조색도 싣지 않는다. 모든 인스턴스가 같은 Limn 파비콘(먹 둥근 사각형 위 i)이고 탭은 제목으로 가른다([viewer.md](viewer.md) §마크와 파비콘) |
 | `GET /api/meta` | `label`·`accent`·`repo`(git origin URL, 없으면 `null`) 필드 |
-| `<state_dir>/pins.md` 머리(디스크와 `GET /pins.md` 둘 다) | `원고:` 줄 다음에 `논문: <이름표> · 저장소: <repo 또는 (없음)>` 한 줄. repo는 원고의 git origin URL에서 `사용자:비밀번호@`를 뺀 값이다(ssh 사용자 이름은 남긴다). 모든 독자가 읽는 값이라 토큰이 실리지 않게 한다([ADR-0062](../adr/0062-loopback-origin-port-and-repo-credentials.md) D3). `저장소`가 있으면 안내 문단에 "처리 전 `git remote get-url origin` 확인, 다르면 멈춘다"가 붙는다. 다른 논문의 핀을 잘못 처리하는 사고를 막기 위해서다 |
+| `<state_dir>/pins.md` 머리(디스크와 `GET /pins.md` 둘 다) | `원고:` 줄 다음에 `논문: <이름표> · 저장소: <repo 또는 (없음)>` 한 줄. repo는 원고의 git origin URL에서 사용자 정보(`사용자@`·`사용자:비밀번호@`)를 뺀 값이다(ssh 사용자 이름은 남긴다). 모든 독자가 읽는 값이라 토큰이 실리지 않게 한다([ADR-0062](../adr/0062-loopback-origin-port-and-repo-credentials.md) D3). `저장소`가 있으면 안내 문단에 "처리 전 `git remote get-url origin` 확인, 다르면 멈춘다"가 붙는다. 다른 논문의 핀을 잘못 처리하는 사고를 막기 위해서다 |
 
 기본 이름표는 40자에서 잘리고, 직접 준 `--label`이 40자를 넘으면 기동을 멈춘다. 둘 다 HTML 이스케이프한다. `--accent`는 `#` 뒤 6자리 16진수만 받고, 그 외 형식이면 기동을 멈춘다.
 

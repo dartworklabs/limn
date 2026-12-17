@@ -1365,7 +1365,7 @@ class InstanceIdInPinsMd(Base):
         md = ps.APP.C.pins_md.read_text(encoding="utf-8")
         self.assertIn("git remote get-url origin", md)
         self.assertIn("다르면 다른 논문의 핀이니 멈춘다", md)
-        self.assertIn("URL 의 `사용자:비밀번호@` 는 빼고 본다", md)
+        self.assertIn("URL 의 사용자 정보 `사용자@`·`사용자:비밀번호@` 는 빼고 본다", md)
 
     def test_guidance_omits_remote_check_without_repo(self):
         set_config(label="paper-a", repo=None)
