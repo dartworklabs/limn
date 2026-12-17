@@ -66,7 +66,7 @@
 | [ADR-0060](0060-published-synctex-input-names.md) | 게시 원고 기록에 SyncTeX 입력 이름을 함께 남긴다 | LaTeX 빌드가 쪽 폴더의 `source.json`(형식 1 그대로)에 선택 필드 `inputs` 로 파일마다 TeX이 적은 SyncTeX 입력 이름을 표기 그대로 남긴다(장치·아이노드로 `files` 키에 붙이고, 여덟 개를 넘으면 `overflow`). 줄 핀의 상자는 정규 경로를 늘 조회하고, `./` 만 다른 이름을 뺀 별칭을 한 범위에 여덟 번까지 더 조회해 같은 상자를 한 번만 센다. 필드가 없거나 잘못됐거나 넘쳤으면 정규 경로만 쓰고 `files` 의 줄은 그대로 읽는다. 에이전트 계약은 그대로다 | 승인됨 (2026-12-08, 소유자 결정 — #582) | — | — |
 | [ADR-0061](0061-real-tex-pick-corpus.md) | 실제 TeX 원고의 PDF 선택 회귀를 기존 검사에서 잡는다 | 기존 `tex` 작업에서 원고를 빌드해 PDF 문구를 고르고, 예상 파일·줄 또는 불확실성을 알리는 답을 확인한다 | 승인됨 (2026-12-08, 소유자 결정 — #587) | — | — |
 | [ADR-0062](0062-loopback-origin-port-and-repo-credentials.md) | 루프백 Origin 은 Host 와 같은 이름·포트여야 하고, 저장소 URL 은 자격 증명을 뺀다 | 루프백 `Host` 의 `Origin` 은 이름·포트가 `Host` 와 같아야 하고, `Sec-Fetch-Site` 가 `same-origin`·`none` 이 아닌 POST 는 `403 bad_origin` 이며, 서버가 저장하는 origin URL 은 `사용자:비밀번호@` 를 뺀다(ssh 사용자 이름은 남긴다) | 승인됨 (2026-12-17, 소유자 결정 — #595) | — | — |
-| [ADR-0062](0062-build-sync-hardening.md) | 빌드는 복사한 커밋을 적고, merge 실패의 까닭을 가르며, 상태 폴더 하나에 서버 하나를 둔다 | 복사가 끝날 때까지 다른 문서의 pull을 막고 그때 읽은 HEAD를 적으며, merge 실패를 `diverged`·`merge_timeout`·`locked`·`merge_failed` 로 가르고, `.serve.lock` 으로 두 번째 서버를 거절하며, 깨진 `builds.json` 은 보존한 뒤 새로 쓴다 | 제안 | — | — |
+| [ADR-0063](0063-build-sync-hardening.md) | 빌드는 복사한 커밋을 적고, merge 실패의 까닭을 가르며, 상태 폴더 하나에 서버 하나를 둔다 | 복사가 끝날 때까지 다른 문서의 pull을 막고 그때 읽은 HEAD를 적으며, merge 실패를 `diverged`·`merge_timeout`·`locked`·`merge_failed` 로 가르고, `.serve.lock` 으로 두 번째 서버를 거절하며, 깨진 `builds.json` 은 보존한 뒤 새로 쓴다 | 제안 | — | — |
 
 ## 읽는 법
 
