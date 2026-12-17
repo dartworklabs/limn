@@ -33,6 +33,8 @@ from limn.runtime import startup
 from limn.sync import run as gitsync
 from limn.sync.rules import UpToDate
 
+from helpers_process import process_gone
+
 SRC = Path(gitrun.__file__).resolve().parents[1]
 
 # The server's environment in these tests: variables that would send git elsewhere, inject configuration or prompt.
@@ -106,18 +108,6 @@ class Environment(unittest.TestCase):
             git_command("log -1")
 
 
-def ended(pid: int, within: float = 3.0) -> bool:
-    """Whether process pid has ended within `within` seconds."""
-    deadline = time.monotonic() + within
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.05)
-    return False
-
-
 def kill_quietly(pid: int) -> None:
     """Kill pid if it is still there (test cleanup)."""
     with contextlib.suppress(OSError):
@@ -161,7 +151,7 @@ class GitOutcome(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 10)
             pid = int(pidfile.read_text())
             self.addCleanup(kill_quietly, pid)
-            self.assertTrue(ended(pid), "a process git started outlived its timeout")
+            self.assertTrue(process_gone(pid), "a process git started outlived its timeout")
 
     def test_invalid_command_remains_a_programming_error(self):
         """The execution-failure outcome must not swallow command-shape defects."""

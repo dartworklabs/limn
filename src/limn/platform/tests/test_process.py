@@ -15,17 +15,7 @@ from pathlib import Path
 
 from limn.platform.process import end_group
 
-
-def gone(pid: int, within: float = 3.0) -> bool:
-    """Whether process pid has ended (or is a zombie being reaped) within `within` seconds."""
-    deadline = time.monotonic() + within
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.05)
-    return False
+from helpers_process import process_gone
 
 
 def stop(pid: int) -> None:
@@ -73,6 +63,17 @@ class EndGroup(unittest.TestCase):
             start_new_session=True,
         )
 
+    def test_a_killed_child_not_yet_reaped_counts_as_gone(self):
+        """A killed child its parent has not reaped is a zombie, which os.kill(pid, 0) still finds: the check the
+        timeout tests use counts it as gone, so they measure the kill, not how soon something reaps it."""
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            os.kill(child.pid, signal.SIGKILL)
+            self.assertTrue(process_gone(child.pid), "a zombie was taken for a running process")
+            os.kill(child.pid, 0)  # still there, unreaped: the case the check is for
+        finally:
+            child.wait(5)
+
     def test_the_children_of_the_process_end_with_it(self):
         """A child the process started in its group ends too."""
         with tempfile.TemporaryDirectory() as folder:
@@ -87,7 +88,7 @@ class EndGroup(unittest.TestCase):
             self.addCleanup(stop, child)
             end_group(p, 5.0)
             self.assertIsNotNone(p.returncode)
-            self.assertTrue(gone(child), "the child outlived its group")
+            self.assertTrue(process_gone(child), "the child outlived its group")
 
     def test_a_pipe_held_outside_the_group_is_waited_for_a_bounded_time(self):
         """A grandchild in its own session keeps the output pipe open: end_group stops reading after drain_s."""
