@@ -554,6 +554,8 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     app.environment.RT.folder_holds.append(hold)
     try:
         prepared = prepare(app, run.docs, a.no_build)
+        # prepare() settled the run's documents; their build locks fence the folder at stop (RuntimeResources.stop).
+        app.environment.RT.write_fences.extend(doc.lock for doc in app.environment.docs)
         if prepared is not None:
             app.environment.RT.stop()
             return prepared

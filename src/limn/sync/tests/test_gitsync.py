@@ -850,6 +850,37 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class AskedLock:
+    """A lock that sets `asked` whenever a thread asks for it, then behaves as the lock it wraps (test double for
+    PullShare.lock, to know a competing pull has reached it)."""
+
+    def __init__(self, lock, asked):
+        """Wrap lock; asked is set on every acquire."""
+        self.lock, self.asked = lock, asked
+
+    def acquire(self, blocking=True, timeout=-1):
+        """Note the request, then take the wrapped lock."""
+        self.asked.set()
+        return self.lock.acquire(blocking, timeout)
+
+    def release(self):
+        """Give the wrapped lock back."""
+        self.lock.release()
+
+    def locked(self):
+        """Whether the wrapped lock is held."""
+        return self.lock.locked()
+
+    def __enter__(self):
+        """Take the lock, as `with lock:` does."""
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        """Give the lock back."""
+        self.release()
+
+
 class PullDuringAnotherBuild(UpstreamCheckout):
     """A manual rebuild of one document pulls while another document builds (docs/handbook/build-sync.md §여러 문서에서의
     pull): the building document's pages must name the commit they were copied from, never one pulled after."""
@@ -908,24 +939,28 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         racer: list[threading.Thread] = []
 
         def copy_while_another_pulls(src, dest, state, keep=()):
-            """With upstream already moved, start B's pull and wait until it asks for the checkout; A still holds the
-            shared lock, so B's pull is still waiting a second later and HEAD has not moved. Then make A's copy."""
+            """A holds the shared lock as it copies. With upstream already moved, start B's pull and wait until B asks
+            for that lock; B is still waiting for it a second later and HEAD has not moved. Then make A's copy."""
+            share = ps.APP.RT.pull_share
+            self.assertTrue(share.lock.locked(), "A copies without holding the shared pull lock")
             self._advance_upstream()
-            starting = threading.Event()
-            racer.append(
-                threading.Thread(target=lambda: pulls.append(self._other_rebuild_pulls(True, starting)), daemon=True)
-            )
+            asked = threading.Event()
+            share.lock = AskedLock(share.lock, asked)
+            racer.append(threading.Thread(target=lambda: pulls.append(self._other_rebuild_pulls(True)), daemon=True))
             racer[0].start()
-            self.assertTrue(starting.wait(10), "B's pull did not start")
-            self.assertTrue(ps.APP.RT.pull_share.lock.locked(), "A copies without holding the shared pull lock")
+            self.assertTrue(asked.wait(10), "B's pull never asked for the shared lock")
             racer[0].join(1.0)
             self.assertTrue(racer[0].is_alive(), "B's pull did not wait for A's copy")
             self.assertEqual(self._git(self.src, "rev-parse", "--short", "HEAD"), before)
             original(src, dest, state, keep)
 
-        with mock.patch.object(build_engine, "copy_manuscript", side_effect=copy_while_another_pulls):
-            res = ps.APP.build_requests.build_all(built)
-        racer[0].join(10)
+        lock = ps.APP.RT.pull_share.lock
+        try:
+            with mock.patch.object(build_engine, "copy_manuscript", side_effect=copy_while_another_pulls):
+                res = ps.APP.build_requests.build_all(built)
+            racer[0].join(10)
+        finally:
+            ps.APP.RT.pull_share.lock = lock
         self.assertIsInstance(res, BuildOk)
         self.assertEqual(pulls[0]["state"], "ok")
         self.assertEqual((built.dir / "head.txt").read_text().strip(), before)

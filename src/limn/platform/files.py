@@ -93,6 +93,11 @@ class FolderHold:
         """Own fd, an open descriptor of the lock file whose exclusive flock this process holds."""
         self._fd = fd
 
+    @property
+    def held(self) -> bool:
+        """Whether this process still holds the lock (release() has not run)."""
+        return self._fd >= 0
+
     def release(self) -> None:
         """Close the descriptor, which releases the lock. Releasing again does nothing."""
         fd, self._fd = self._fd, -1

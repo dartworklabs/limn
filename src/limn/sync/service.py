@@ -1,6 +1,7 @@
 """Bind one run's documents, Git runner and build starter to synchronization."""
 
 import contextlib
+import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
@@ -58,7 +59,8 @@ class SyncService:
         the block ends). Its fast-forward may bring a figure document's source too: once the block ends, every figure
         document whose build command that left due gets its build started (run.start_due_commands; docs/adr/
         0059-figure-document-builds.md D4). That happens also when the block ends in an exception (a copy that broke
-        unexpectedly), which then still propagates: the pull happened either way."""
+        unexpectedly), which then still propagates: the pull happened either way. If starting them fails too, that
+        failure is warned on stderr and the block's exception is the one raised."""
         c = self.context()
         pulled: Json | None = None
         try:
@@ -67,9 +69,15 @@ class SyncService:
             ) as record:
                 pulled = record
                 yield record
-        finally:
+        except BaseException:
             if pulled is not None and pulled.get("state") in ("ok", "up_to_date"):
-                run.start_due_commands(c.docs, c.command_due, c.start_build)
+                try:
+                    run.start_due_commands(c.docs, c.command_due, c.start_build)
+                except Exception as e:  # the build's own failure is the one to report; this one is only noted
+                    print("warning: figure builds a pull left due were not started: %r" % e, file=sys.stderr)
+            raise
+        if record.get("state") in ("ok", "up_to_date"):
+            run.start_due_commands(c.docs, c.command_due, c.start_build)
 
     def status(self) -> Json:
         """The current remote main watch status for GET /api/meta."""

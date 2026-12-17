@@ -969,6 +969,45 @@ class ProcessRuntime(Base):
             self.assertIsInstance(other, FolderHold)
             other.release()
 
+    def test_stop_keeps_the_state_folder_while_a_build_or_pin_write_is_in_flight(self):
+        """A background build holds its document's build lock and a request thread holds the pin lock while they write:
+        stop() keeps the folder while either cannot be taken in time and gives back what it took. Once it can take
+        them all it lets the folder go and keeps them, so the stopped run writes nothing more."""
+        rt = self.runtime()
+        build_lock = threading.Lock()
+        rt.write_fences.append(build_lock)
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / ".serve.lock"
+            rt.folder_holds.append(hold_exclusively(lock))
+            for busy in (build_lock, rt.pin_lock):
+                with self.subTest(busy=busy):
+                    held, done = threading.Event(), threading.Event()
+
+                    def write(lock=busy, held=held, done=done):
+                        """Hold the lock as a writer does, until told to finish."""
+                        with lock:
+                            held.set()
+                            done.wait(10)
+
+                    writer = threading.Thread(target=write)
+                    writer.start()
+                    self.assertTrue(held.wait(5))
+                    rt.stop(timeout=0.1)
+                    self.assertIsInstance(hold_exclusively(lock), HeldElsewhere)
+                    self.assertFalse(build_lock.locked() and busy is not build_lock, "a lock taken was kept")
+                    done.set()
+                    writer.join(5)
+            rt.stop(timeout=5)
+            other = hold_exclusively(lock)
+            self.assertIsInstance(other, FolderHold)
+            other.release()
+        self.assertTrue(build_lock.locked())
+        taken: list[bool] = []
+        probe = threading.Thread(target=lambda: taken.append(rt.pin_lock.acquire(blocking=False)))
+        probe.start()
+        probe.join(5)
+        self.assertEqual(taken, [False])
+
     def test_prepare_starts_the_manuscript_watch_without_documents_and_stop_ends_it(self):
         """A run started without --doc has the manuscript watch too: prepare() starts it on the run's stop event,
         and stop() ends it with the other watches."""
