@@ -529,7 +529,8 @@ def _text(value: object) -> str:
 
 
 def _matches(needle: str, text: str) -> bool:
-    """find_line()'s matching on one line: equal, or holding the first 40 characters of a needle of 12 or more."""
+    """An anchor line's matching on one line, as anchor_holds and anchor_stands match (mapping._line_is): equal, or
+    holding the first 40 characters of a needle of 12 or more."""
     key = partial_key(needle) if needle else None
     return bool(needle) and (text == needle or (key is not None and key in text))
 

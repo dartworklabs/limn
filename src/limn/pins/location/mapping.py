@@ -2374,34 +2374,17 @@ def anchor_of(lines: Sequence[str], lo: int, hi: int, marker: str = "%") -> dict
     }
 
 
-def find_line(nlines: Sequence[str], needle: object, near: int) -> int | None:
-    """The 1-based line in nlines (already norm()-ed) that holds needle, nearest to line near.
-
-    An exact match wins; a needle of 12+ characters falls back to its first 40 characters as a substring.
-    None when needle is empty, not a string, or found nowhere.
-    """
-    if not isinstance(needle, str) or not needle:
-        return None
-    cands = [i for i, t in enumerate(nlines) if t == needle]
-    key = partial_key(needle)
-    if not cands and key is not None:
-        cands = [i for i, t in enumerate(nlines) if key in t]
-    if not cands:
-        return None
-    return min(cands, key=lambda i: abs(i + 1 - near)) + 1
-
-
 def anchor_holds(anchor: Mapping[str, Any], lo: int, nlines: Sequence[str]) -> bool:
-    """Is the anchor's head line still where the pin's lo says (line lo + head_off, 1-based), by find_line()'s matching
-    (the whole norm()-ed line, or its first 40 characters for a head of 12 or more)? head_off that is not an integer in
+    """Is the anchor's head line still where the pin's lo says (line lo + head_off, 1-based), by an anchor line's
+    matching (_line_is: the whole norm()-ed line, or its first 40 characters for a head of 12 or more)? head_off that is not an integer in
     0..9999 counts as 0, like a legacy anchor. False for a missing head or a line outside nlines."""
     return _line_is(anchor.get("head"), lo + anchor_offset(anchor.get("head_off")), nlines)
 
 
 def anchor_stands(anchor: Mapping[str, object] | None, lo: int, hi: int, lines: Sequence[str]) -> bool:
     """Are a stored pin's lines lo..hi of lines (a file's lines, as read or already norm()-ed) still its text: its
-    anchor's head line at lo + head_off and its tail line at hi - tail_off (1-based), each by find_line()'s matching
-    (the whole norm()-ed line, or its first 40 characters for a line of 12 or more)? Only those two lines are
+    anchor's head line at lo + head_off and its tail line at hi - tail_off (1-based), each by an anchor line's
+    matching (_line_is: the whole norm()-ed line, or its first 40 characters for a line of 12 or more)? Only those two lines are
     normalised, so a listing can ask it for every pin of a long file. The gate a stored pin passes before its mark is
     measured (docs/handbook/domain.md §줄 핀의 상자 — 범위가 차지하는 영역).
 
@@ -2418,8 +2401,8 @@ def anchor_stands(anchor: Mapping[str, object] | None, lo: int, hi: int, lines: 
 
 
 def _line_is(needle: object, line: int, lines: Sequence[str]) -> bool:
-    """Is 1-based line `line` of lines the anchor line needle, by find_line()'s matching on that line norm()-ed (norm is
-    idempotent, so lines may already be)? False for a needle that is not a non-empty string and for a line outside
+    """Is 1-based line `line` of lines the anchor line needle: that line norm()-ed (norm is idempotent, so lines may
+    already be) equal to it, or holding its partial_key? False for a needle that is not a non-empty string and for a line outside
     lines."""
     i = line - 1
     if not isinstance(needle, str) or not needle or not 0 <= i < len(lines):
@@ -2430,7 +2413,8 @@ def _line_is(needle: object, line: int, lines: Sequence[str]) -> bool:
 
 def partial_key(needle: str) -> str | None:
     """The part of an anchor line that may match inside a norm()-ed line of the file: its first 40 characters when
-    it has 12 or more, else None - a shorter line only matches a whole line (find_line, anchor_holds)."""
+    it has 12 or more, else None - a shorter line only matches a whole line (anchor_holds, anchor_stands, and the
+    re-sync's search in limn.pins.location.position)."""
     return needle[:40] if len(needle) >= 12 else None
 
 
