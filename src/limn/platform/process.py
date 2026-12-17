@@ -20,12 +20,14 @@ def end_group(process: subprocess.Popen[str], drain_s: float = DRAIN_S) -> tuple
 
     Returns what it wrote to its piped stdout and stderr ("" for a stream not piped), read for at most drain_s seconds
     after the kill; when a process outside the group still holds a pipe by then, the pipes are closed and ("", "") is
-    returned. A group that already ended is reaped the same way. Never raises for the process's state."""
+    returned. So is ("", "") when the output cut off by the kill cannot be decoded (a multibyte character split in
+    text mode): the caller is ending the process for its own reason, which a decoding error must not hide. A group that
+    already ended is reaped the same way. Never raises for the process's state or output."""
     with contextlib.suppress(OSError):
         os.killpg(process.pid, signal.SIGKILL)
     try:
         out, err = process.communicate(timeout=drain_s)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, ValueError):
         for stream in (process.stdout, process.stderr):
             if stream is not None:
                 with contextlib.suppress(OSError):

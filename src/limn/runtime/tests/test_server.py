@@ -44,6 +44,7 @@ from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.listing.projection import pin_state
 from limn.pins.location import source as pick_source
 from limn.platform import files
+from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively
 from limn.runtime import startup
 from limn.runtime.startup import StartupRefused
 from limn.security.access import LOCAL_ACTOR
@@ -950,6 +951,23 @@ class ProcessRuntime(Base):
         self.assertEqual([t.is_alive() for t in rt.threads], [False, False])
         self.assertGreater(len(rounds), 0)
         rt.stop(timeout=0)
+
+    def test_stop_keeps_the_state_folder_while_a_thread_is_still_running(self):
+        """A thread that outlives its join may still write the state folder: stop() keeps the run's hold on it, so a
+        second server is still refused. Once every thread has ended, the next stop() lets the folder go."""
+        rt = self.runtime()
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / ".serve.lock"
+            rt.folder_holds.append(hold_exclusively(lock))
+            finish = threading.Event()
+            rt.start_thread(finish.wait, 10)  # ignores the run's stop event, like a long maintenance pass
+            rt.stop(timeout=0.05)
+            self.assertIsInstance(hold_exclusively(lock), HeldElsewhere)
+            finish.set()
+            rt.stop(timeout=5)
+            other = hold_exclusively(lock)
+            self.assertIsInstance(other, FolderHold)
+            other.release()
 
     def test_prepare_starts_the_manuscript_watch_without_documents_and_stop_ends_it(self):
         """A run started without --doc has the manuscript watch too: prepare() starts it on the run's stop event,

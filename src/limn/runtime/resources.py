@@ -68,12 +68,14 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
 
     def stop(self, timeout: float = 5.0) -> None:
         """Stop registered background work and join each thread once, then release the run's hold on its state folder
-        (folder_holds), so another run may write the folder; the hold is released even when a join fails. A hold released
-        once is not released again."""
+        (folder_holds), so another run may write the folder. The hold is released only when every registered thread
+        has ended: a thread still running after its join (a long maintenance pass) may still write the folder, so the
+        hold stays until the process exits, which releases it. A failed join keeps it too. A hold released once is not
+        released again."""
         self.stopping.set()
-        try:
-            for thread in self.threads:
-                thread.join(timeout)
-        finally:
-            for hold in self.folder_holds:
-                hold.release()
+        for thread in self.threads:
+            thread.join(timeout)
+        if any(thread.is_alive() for thread in self.threads):
+            return
+        for hold in self.folder_holds:
+            hold.release()

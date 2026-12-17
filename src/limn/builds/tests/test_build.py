@@ -244,8 +244,10 @@ class CompileTimeout(unittest.TestCase):
                 "open(%r, 'w').write(str(c.pid)); time.sleep(30)\n" % str(pidfile)
             )
             started = time.monotonic()
-            rc, out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path(folder), 1)
-            self.addCleanup(self.stop, pidfile)
+            try:
+                rc, out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path(folder), 1)
+            finally:
+                self.stop(pidfile)  # while the folder, and the pid in it, still exist
             self.assertLess(time.monotonic() - started, 15)
             self.assertEqual((rc, timed_out), (None, True))
             self.assertIn("시간 초과", out)
@@ -821,6 +823,37 @@ class HistoryRestore(unittest.TestCase):
                 build.seed_builds(doc, state)
             self.assertEqual([p.read_bytes() for p in state.glob("builds.json.corrupt-*.bak")], [b"[]"])
             self.assertEqual(list(build.load_builds(doc)["by"]), ["pages-20260101000000"])
+
+    def test_a_startup_whose_first_read_fails_for_a_moment_does_not_seed_a_build_twice(self):
+        """seed_builds decides from the guarded read, not the plain one: when the plain read fails once (an I/O error
+        that passes) and the guarded read finds the current build in the history, nothing is added or rewritten."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            main = root / "main.tex"
+            main.write_text("text", encoding="utf-8")
+            doc = PlainDoc(root, main, state)
+            pages = state / "pages-20260101000000"
+            pages.mkdir()
+            (pages / "page-1.png").write_bytes(b"png")
+            (state / "pages.cur").write_text(pages.name, encoding="utf-8")
+            build.record_build(doc, {"state": "ok"}, {"build": pages.name, "src_mtime": 1.0, "src_hash": "h"})
+            history = state / "builds.json"
+            before = history.read_bytes()
+            real, failed = Path.read_bytes, []
+
+            def fails_once(path):
+                """builds.json cannot be read the first time; later reads, and other files, read as usual."""
+                if path == history and not failed:
+                    failed.append(path)
+                    raise OSError(5, "Input/output error", str(path))
+                return real(path)
+
+            with mock.patch.object(Path, "read_bytes", fails_once), mock.patch("sys.stderr"):
+                build.seed_builds(doc, state)
+            self.assertEqual(failed, [history])
+            self.assertEqual(history.read_bytes(), before)
 
     def test_saved_errors_and_elapsed_time_survive_restart(self):
         """A valid failure's display errors, duration and pull record survive writing and restoring history."""

@@ -863,10 +863,14 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         ps.APP.set_docs(docs)
         return docs
 
-    def _other_rebuild_pulls(self):
-        """Another document's rebuild pulling past the shared window (PULL_SHARE_S): upstream moved meanwhile."""
-        self._advance_upstream()
+    def _other_rebuild_pulls(self, upstream_moved: bool = False, starting: threading.Event | None = None):
+        """Another document's rebuild pulling past the shared window (PULL_SHARE_S): upstream moved meanwhile (moved
+        here unless upstream_moved says it already was). starting is set just before the pull asks for the checkout."""
+        if not upstream_moved:
+            self._advance_upstream()
         ps.APP.RT.pull_share.at = 0.0
+        if starting is not None:
+            starting.set()
         with ps.APP.sync_service.checkout() as record:
             return record
 
@@ -904,9 +908,16 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         racer: list[threading.Thread] = []
 
         def copy_while_another_pulls(src, dest, state, keep=()):
-            """Start B's pull, give it time to land, then make A's copy."""
-            racer.append(threading.Thread(target=lambda: pulls.append(self._other_rebuild_pulls())))
+            """With upstream already moved, start B's pull and wait until it asks for the checkout; A still holds the
+            shared lock, so B's pull is still waiting a second later and HEAD has not moved. Then make A's copy."""
+            self._advance_upstream()
+            starting = threading.Event()
+            racer.append(
+                threading.Thread(target=lambda: pulls.append(self._other_rebuild_pulls(True, starting)), daemon=True)
+            )
             racer[0].start()
+            self.assertTrue(starting.wait(10), "B's pull did not start")
+            self.assertTrue(ps.APP.RT.pull_share.lock.locked(), "A copies without holding the shared pull lock")
             racer[0].join(1.0)
             self.assertTrue(racer[0].is_alive(), "B's pull did not wait for A's copy")
             self.assertEqual(self._git(self.src, "rev-parse", "--short", "HEAD"), before)

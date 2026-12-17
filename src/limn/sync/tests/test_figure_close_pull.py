@@ -88,6 +88,17 @@ class RefreshWatched(unittest.TestCase):
             return 0, "", ""
         return 0, "a" * 40, ""
 
+    def test_a_build_that_breaks_inside_its_checkout_still_starts_the_due_command(self):
+        """A LaTeX build's pull that found the checkout up to date leaves fig's command due; when the build then fails
+        unexpectedly while it still holds the checkout (its copy raised), the command starts anyway, after the block,
+        and the build's exception still reaches the caller."""
+        self.fig.build_command = Path("figs/build.sh")
+        service = self.service(git=self.up_to_date_git, command_due=lambda doc: doc is self.fig)
+        with self.assertRaises(RuntimeError), service.checkout() as record:
+            self.assertEqual(record["state"], "up_to_date")
+            raise RuntimeError("copy broke")
+        self.assertIn(("build", "fig"), self.log)
+
     def kinds(self):
         """The kinds of the logged calls, in order."""
         return [entry[0] for entry in self.log]

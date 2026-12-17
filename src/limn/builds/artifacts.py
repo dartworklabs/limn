@@ -1078,6 +1078,8 @@ def seed_builds(D: BuildDoc, state_dir: Path) -> None:
         w = _history_for_write(D) if seeding else None
         if w is not None:
             h = w
+        # The guarded read decides: a first read that failed for a moment must not seed a build the history holds.
+        if w is not None and cur.name not in h["by"]:
             bsm = read_built_src_mtime(D)
             ref = bsm
             if ref is None:

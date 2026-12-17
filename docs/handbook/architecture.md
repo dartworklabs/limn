@@ -63,7 +63,7 @@ runtime/ · security/ · platform/ · web/   기능 구현을 import하지 않�
 - 빌드 실패 문구는 `builds/answer.py`, 비교·핀 범위 실패 문구는 `revisions/answer.py`가 소유한다. 공통 HTTP 오류 모듈은 이 기능들을 import하지 않는다.
 - 기능 서비스는 실행별 협력자·설정·문서를 인자로 받는다. 서버의 현재 문서·잠금·시계를 전역으로 읽지 않는다. `PinContext`는 저장·시계·알림·감사 협력자를 묶고 `PinStore.transact()`가 쓰기 순서를 집행한다.
 - 예상된 거절은 결과 값으로 전달하고 기능의 HTTP 입구가 상태 코드로 바꾼다. 신원·권한 실패와 요청 크기 초과는 `HTTPError`로 처리기에서 즉시 거부한다.
-- `RuntimeResources`는 실행별 잠금·캐시·감시 스레드를 소유한다. 그림 지도의 파싱(`figure_maps`), 핀 줄의 파싱(`pin_lines`), 화면 빌드의 쪽(`page_folders`)이 그 캐시이고 모두 메모리에만 있다. 기능 자원의 구체 타입은 조립 지점에서 연결하므로 실행 경계가 기능을 import하지 않는다. 서버 두 벌의 상태는 서로 공유하지 않는다. 감시 스레드는 넷까지다. 핀 유지와 원고 감시는 실행마다 늘 있고, 파일 문서 감시는 `--doc`가 있을 때, 원격 감시는 `--git-pull`일 때 있다. 모두 기동이 시작하고 실행의 종료 이벤트로 멈춘다. 상태 폴더의 배타 잠금(`.serve.lock`, `platform/files.py` 의 `hold_exclusively`)도 실행이 쥐고(`folder_holds`), 감시 스레드를 멈춘 뒤 푼다. 한 상태 폴더를 두 서버가 쓰지 않게 하기 위해서다([operations.md](operations.md) §상태 파일 배치). `Doc`은 원고 수정 시각의 기억이 놓이는 자리(기억 칸과 그 잠금, 세대, 요약이 물은 시각, 감시가 잰 시각, 측정 잠금, 그것들을 재는 시계 한 쌍)를 주고, 그 규칙은 빌드가 소유한다([build-sync.md](build-sync.md) §원고 변화 감지). 시작 도중 실패하면 그 실행에서 시작한 감시만 정리한다. 소켓 닫기가 실패해도 감시 스레드를 정리하고 최초 오류를 보존한다.
+- `RuntimeResources`는 실행별 잠금·캐시·감시 스레드를 소유한다. 그림 지도의 파싱(`figure_maps`), 핀 줄의 파싱(`pin_lines`), 화면 빌드의 쪽(`page_folders`)이 그 캐시이고 모두 메모리에만 있다. 기능 자원의 구체 타입은 조립 지점에서 연결하므로 실행 경계가 기능을 import하지 않는다. 서버 두 벌의 상태는 서로 공유하지 않는다. 감시 스레드는 넷까지다. 핀 유지와 원고 감시는 실행마다 늘 있고, 파일 문서 감시는 `--doc`가 있을 때, 원격 감시는 `--git-pull`일 때 있다. 모두 기동이 시작하고 실행의 종료 이벤트로 멈춘다. 상태 폴더의 배타 잠금(`.serve.lock`, `platform/files.py` 의 `hold_exclusively`)도 실행이 쥐고(`folder_holds`), 종료 때 등록한 스레드가 모두 끝났을 때만 푼다. 기다린 뒤에도 남은 스레드가 있으면 그 스레드가 아직 폴더를 쓸 수 있으므로 쥔 채 두고, 프로세스가 끝날 때 커널이 푼다. 한 상태 폴더를 두 서버가 쓰지 않게 하기 위해서다([operations.md](operations.md) §상태 파일 배치). `Doc`은 원고 수정 시각의 기억이 놓이는 자리(기억 칸과 그 잠금, 세대, 요약이 물은 시각, 감시가 잰 시각, 측정 잠금, 그것들을 재는 시계 한 쌍)를 주고, 그 규칙은 빌드가 소유한다([build-sync.md](build-sync.md) §원고 변화 감지). 시작 도중 실패하면 그 실행에서 시작한 감시만 정리한다. 소켓 닫기가 실패해도 감시 스레드를 정리하고 최초 오류를 보존한다.
 
 선택형 TCP 입장 상한은 HTTP 전송인 `web/connection_policy.py`·`web/connections.py`가 소유한다. `runtime/args.py`·`config.py`는 양의 수치 또는 생략(`None`)만 전달하고, `server.listen()`이 기존 `Server`·`Server6` 또는 bounded listener를 고른다. 생략 경로의 admission과 thread 시작 실패 동작은 그대로다. 인증이나 기능별 quota와 분리하는 이유는 연결이 신원 판단 전에 생기고 프록시의 연결 하나에 여러 사람의 요청이 실리기 때문이다. 출처: [ADR-0016 D1–D3](../adr/0016-optional-connection-admission.md#d1-생략하면-기존-동작인-명시적-선택).
 
@@ -133,7 +133,7 @@ Python의 비공개 이름은 런타임 접근을 봉인하지 않는다. 검사
 
 ### 5. 원본 원고는 서버가 고치지 않는다
 
-빌드는 사본에서 하고, `--git-pull`은 `main`에서 `--ff-only`만 한다. rebase나 merge 커밋을 대신 만들지 않는다. git 호출은 모두 `limn/platform/git.py`를 거친다. 셸 없이 인자 목록으로, stdin과 제어 터미널 없이, `GIT_TERMINAL_PROMPT=0`과 서버의 `GIT_*` 변수를 뺀 환경에서, 시간 제한을 두고 돈다. 시간을 넘기면 git이 띄운 프로세스 그룹 전체를 끝낸다(`limn/platform/process.py`). 사용자 입력은 인자에 끼워 넣지 않는다. 상세는 [build-sync.md](build-sync.md) §git 프로세스다.
+빌드는 사본에서 하고, `--git-pull`은 `--ff-only`만 한다. 원격 main 자동 확인은 `main`이 `*/main`을 따를 때만 당기고, 재빌드의 pull은 지금 브랜치의 업스트림으로 당긴다. rebase나 merge 커밋을 대신 만들지 않는다. git 호출은 모두 `limn/platform/git.py`를 거친다. 셸 없이 인자 목록으로, stdin과 제어 터미널 없이, `GIT_TERMINAL_PROMPT=0`과 서버의 `GIT_*` 변수를 뺀 환경에서, 시간 제한을 두고 돈다. 시간을 넘기면 git이 띄운 프로세스 그룹 전체를 끝낸다(`limn/platform/process.py`). 사용자 입력은 인자에 끼워 넣지 않는다. 상세는 [build-sync.md](build-sync.md) §git 프로세스다.
 
 ### 6. 옛 상태 디렉터리는 쓰기 마이그레이션 없이 읽는다
 

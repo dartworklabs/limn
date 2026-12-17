@@ -57,14 +57,19 @@ class SyncService:
         HEAD and copies the checkout (run.held_checkout: with several documents no other pull moves the checkout until
         the block ends). Its fast-forward may bring a figure document's source too: once the block ends, every figure
         document whose build command that left due gets its build started (run.start_due_commands; docs/adr/
-        0059-figure-document-builds.md D4)."""
+        0059-figure-document-builds.md D4). That happens also when the block ends in an exception (a copy that broke
+        unexpectedly), which then still propagates: the pull happened either way."""
         c = self.context()
-        with run.held_checkout(
-            c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git), c.clock
-        ) as record:
-            yield record
-        if record.get("state") in ("ok", "up_to_date"):
-            run.start_due_commands(c.docs, c.command_due, c.start_build)
+        pulled: Json | None = None
+        try:
+            with run.held_checkout(
+                c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git), c.clock
+            ) as record:
+                pulled = record
+                yield record
+        finally:
+            if pulled is not None and pulled.get("state") in ("ok", "up_to_date"):
+                run.start_due_commands(c.docs, c.command_due, c.start_build)
 
     def status(self) -> Json:
         """The current remote main watch status for GET /api/meta."""
