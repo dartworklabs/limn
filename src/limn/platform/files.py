@@ -84,6 +84,45 @@ def store_lock(state: Path, name: str) -> Iterator[None]:
         os.close(fd)  # closing the descriptor releases the lock
 
 
+class FolderHold:
+    """This process's exclusive lock on one lock file (hold_exclusively): held until release() or the process ends."""
+
+    def __init__(self, fd: int) -> None:
+        """Own fd, an open descriptor of the lock file whose exclusive flock this process holds."""
+        self._fd = fd
+
+    def release(self) -> None:
+        """Close the descriptor, which releases the lock. Releasing again does nothing."""
+        fd, self._fd = self._fd, -1
+        if fd >= 0:
+            os.close(fd)
+
+
+@dataclass(frozen=True)
+class HeldElsewhere:
+    """Another open file - another process, or another hold in this one - holds the lock on path."""
+
+    path: Path
+
+
+def hold_exclusively(path: Path) -> FolderHold | HeldElsewhere:
+    """Take the exclusive lock (flock) on the lock file at path, creating it empty (0600) when it is not there, without
+    waiting: a FolderHold this process keeps until it releases it or ends, or HeldElsewhere when another open file holds
+    it. The descriptor is not inherited by child processes (os.open's default), so a build's processes that outlive the
+    server cannot keep the lock. Raises OSError when the file cannot be opened (its folder is missing, no permission)."""
+    require_writer()
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return HeldElsewhere(path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return FolderHold(fd)
+
+
 @dataclass(frozen=True)
 class BadPath:
     """Not a usable path: not a string, empty, longer than PATH_MAX_CHARS, or containing a NUL."""

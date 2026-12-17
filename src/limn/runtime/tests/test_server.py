@@ -22,6 +22,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1085,9 +1086,46 @@ class ProcessRuntime(Base):
                 for thread in threads:
                     thread.join(5)
 
+    def test_a_second_server_on_the_same_state_folder_is_refused_until_the_first_stops(self):
+        """Two runs writing one state folder would each rewrite pins.jsonl from what it read and lose the other's pins:
+        start() takes the folder's lock (<state>/.serve.lock), a second start on that folder is refused with status 1
+        before anything is assembled, and the folder is free again once the first run stops."""
+        config = run_config(self.src, self.main, self.src.parent / "shared", port=0)
+        assembled = []
+
+        def prepare(app, _docs, _no_build):
+            """Count the runs that got as far as their store and builds."""
+            assembled.append(app)
+            return None
+
+        with (
+            mock.patch.object(ps.startup, "access_options", return_value=config.access),
+            mock.patch.object(ps, "configure_run", return_value=ps.RunStart(config, None)),
+            mock.patch.object(ps, "read_viewer"),
+            mock.patch.object(ps, "serve_viewer", return_value=viewer_assemble.ServedViewer("", "", {})),
+            mock.patch.object(ps, "prepare", autospec=True, side_effect=prepare),
+            mock.patch.object(ps, "report"),
+            mock.patch.object(ps, "listen", side_effect=lambda app: mock.Mock()),
+        ):
+            first = ps.start(mock.Mock(port=0, no_build=True))
+            self.assertIsInstance(first, ps.StartedServer)
+            try:
+                second = ps.start(mock.Mock(port=0, no_build=True))
+                self.assertIsInstance(second, StartupRefused)
+                self.assertEqual(second.status, 1)
+                self.assertIn(str(config.state), second.message)
+                self.assertEqual(len(assembled), 1)
+                self.assertEqual(stat.S_IMODE((config.state / ".serve.lock").stat().st_mode), 0o600)
+            finally:
+                first.runtime.stop()
+            third = ps.start(mock.Mock(port=0, no_build=True))
+            self.assertIsInstance(third, ps.StartedServer)
+            third.runtime.stop()
+
     def test_failed_second_start_stops_only_its_own_watch(self):
         """A later startup failure cleans its own watch without ending an earlier run's watch."""
         config = run_config(self.src, self.main, self.src.parent / "run", port=0)
+        other = run_config(self.src, self.main, self.src.parent / "run2", port=0)
         apps = []
 
         def prepare(app, _docs, _no_build):
@@ -1098,7 +1136,7 @@ class ProcessRuntime(Base):
 
         with (
             mock.patch.object(ps.startup, "access_options", return_value=config.access),
-            mock.patch.object(ps, "configure_run", return_value=ps.RunStart(config, None)),
+            mock.patch.object(ps, "configure_run", side_effect=[ps.RunStart(config, None), ps.RunStart(other, None)]),
             mock.patch.object(ps, "read_viewer"),
             mock.patch.object(ps, "serve_viewer", return_value=viewer_assemble.ServedViewer("", "", {})),
             mock.patch.object(ps, "prepare", autospec=True, side_effect=prepare),

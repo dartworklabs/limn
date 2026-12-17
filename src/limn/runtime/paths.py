@@ -7,6 +7,8 @@ PEOPLE_FILE = "people.json"
 ACCESS_FILE = "access.json"
 EVENTS_FILE = "events.jsonl"
 AUDIT_FILE = "audit.jsonl"
+# The state folder's lock: the one `limn serve` that writes the folder holds it while it runs (empty, 0600).
+SERVE_LOCK_FILE = ".serve.lock"
 
 
 @dataclass(frozen=True)

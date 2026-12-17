@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
 
 from limn.platform.effects import require_writer
+from limn.platform.files import FolderHold
 from limn.platform.tailnet import DirectoryCache
 from limn.security import access, people_store as people
 from limn.security.access_store import AccessFile, UnusableWarning
@@ -55,6 +56,8 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     )
     stopping: threading.Event = field(default_factory=threading.Event)
     threads: list[threading.Thread] = field(default_factory=list)
+    # The run's hold on its state folder (<state>/.serve.lock), given by server.start(); released by stop().
+    folder_holds: list[FolderHold] = field(default_factory=list)
 
     def start_thread(self, target: Callable[..., object], *args: object) -> None:
         """Start and register one daemon that exits after ``stopping`` is set."""
@@ -64,7 +67,13 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
         self.threads.append(thread)
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Stop registered background work and join each thread once."""
+        """Stop registered background work and join each thread once, then release the run's hold on its state folder
+        (folder_holds), so another run may write the folder; the hold is released even when a join fails. A hold released
+        once is not released again."""
         self.stopping.set()
-        for thread in self.threads:
-            thread.join(timeout)
+        try:
+            for thread in self.threads:
+                thread.join(timeout)
+        finally:
+            for hold in self.folder_holds:
+                hold.release()
