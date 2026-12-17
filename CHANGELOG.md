@@ -20,20 +20,29 @@ changed. What an agent can notice is how open line pins follow edits to the manu
   above a figure, or a figure deleted, put the pin on a neighbouring figure, and the next re-sync confirmed it.
   - While the server runs, it keeps in memory the lines of each file as its pins were last synced (two versions a
     file, at most 4 Mi characters a version and 32 Mi in all, nothing on disk). A pin follows an edit by a line diff
-    against that version, and only when the diff shows the range keeps a line of its own; otherwise the pin is lost.
-    A range the diff calls deleted is not searched for again.
-  - Without that version (after a restart, or for a lost pin) the anchor is searched among candidates: the head must
-    match exactly, an `\begin{X}` head takes its matching `\end{X}`, other tails are taken only within the old
-    length plus or minus max(10, that length), and several candidates are told apart by the pin's quote (only for a
-    pin placed by a pick). A lost pin comes back only on an exact head.
-  - On generated manuscripts the share of pins left silently on other text after a save falls from 5.8–13.3% to 0 on
-    a running server, and from 4.9–11.5% to 0.1–0.3% on the first re-sync after a restart. That re-sync marks lost
-    4.8–10.2% of pins whose text is still there, up from 3.5–4.8% (the share of pins a real server held).
+    against that version, and only when the diff shows the range keeps a line of its own: a line found once in that
+    version and once in the file now, a line reworded with most of its words kept, or neighbours that hold one.
+    Otherwise the pin is lost. A range the diff calls deleted is not searched for again.
+  - Without that version (after a restart, for a lost pin, or for a pin synced at a version the server no longer
+    keeps) the anchor is searched among candidates. A head is matched whole, or by its first 40 characters only at
+    the pin's old place; a `\begin{X}` head takes its matching `\end{X}`, other tails are looked for only within
+    max(10, the old head-to-tail distance) lines of where the head puts them, and with no head left a tail found
+    once that holds words is used. The pin's quote (only for a pin placed by a pick, and only when it has two or more
+    weighted words, matched as whole words) tells candidates apart; a head that names nothing, such as
+    `\begin{figure}[t]`, is kept only where the anchor still stands as it was. A lost pin comes back only on a head
+    equal to its own, and, unless its quote chose it, with its tail found as it is too.
+  - On generated manuscripts (the re-anchoring bench below, pins in the proportions a real server held) the share
+    of pins left silently on other text after a save falls from 6.0–7.4% to 0 on a running server; an edit no rule
+    can tell from replacing a block (a block replaced in place, a copied block rewritten, a block copied and changed
+    in place in one save) can still move a pin, 0.01–0.03% of placements over 300 generated manuscripts. On the first
+    re-sync after a restart it falls from 5.2–7.0% to 0.2–0.3%, and that re-sync marks lost 4.8–10.2% of pins whose
+    text is still there, up from 3.5–4.8%.
 
 ### Tests
 
 - A re-anchoring bench re-syncs every open pin after every save on generated manuscripts and counts exact, lost and
-  silently wrong placements, with no silent wrong placement allowed on a running server.
+  silently wrong placements: none is allowed on a running server, outside the edits no rule can tell from a
+  replacement, which are counted apart under a ceiling.
 - A pick accuracy bench (`tex`) builds a generated two-column paper and requires every default range of 300 drags to
   hold the dragged words' lines.
 
