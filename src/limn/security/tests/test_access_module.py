@@ -567,7 +567,35 @@ class Hosts(unittest.TestCase):
         for origin, host in cases:
             self.assertFalse(access.origin_ok(origin, host, self.PUBLIC), (origin, host))
         self.assertTrue(access.origin_ok("https://alt.example.com:8443", "alt.example.com", self.PUBLIC))
-        self.assertTrue(access.origin_ok("http://127.0.0.1:18110", None, self.PUBLIC))
+
+    def test_a_loopback_origin_must_name_the_host_and_port_the_request_arrived_on(self):
+        """With a loopback Host the Origin is a browser's own origin only if its name and port are the Host's (a
+        missing port is the Origin scheme's default). Another local port, another loopback name and a request with no
+        Host at all are refused; a forwarded port (SSH -L keeps the browser's Host) passes."""
+        same = [
+            ("http://127.0.0.1:18300", "127.0.0.1:18300"),
+            ("http://localhost:9000", "localhost:9000"),
+            ("http://LOCALHOST.:9000", "localhost:9000"),
+            ("http://[::1]:18300", "[::1]:18300"),
+            ("http://localhost", "localhost"),
+            ("http://localhost", "localhost:80"),
+            ("http://localhost:80", "localhost"),
+            ("https://localhost", "localhost:443"),
+        ]
+        for origin, host in same:
+            self.assertTrue(access.origin_ok(origin, host, self.PUBLIC), (origin, host))
+        other = [
+            ("http://localhost:5173", "localhost:18300"),
+            ("http://127.0.0.1:18110", "localhost:18106"),
+            ("http://[::1]:9999", "[::1]:18300"),
+            ("http://localhost:18300", "127.0.0.1:18300"),
+            ("http://[::1]:18300", "127.0.0.1:18300"),
+            ("http://localhost:443", "localhost"),
+            ("http://127.0.0.1:18300", None),
+            ("http://127.0.0.1:18300", ""),
+        ]
+        for origin, host in other:
+            self.assertFalse(access.origin_ok(origin, host, self.PUBLIC), (origin, host))
 
     def test_the_pins_md_base_follows_the_host_kind(self):
         """*.ts.net as sent, a public host with its configured port, else the loopback URL on the server port."""

@@ -322,11 +322,14 @@ def parse_public_hosts(values: Sequence[object] | None) -> tuple[HostEntry, ...]
 def origin_ok(origin: str, host: str | None, public_hosts: Sequence[HostEntry]) -> bool:
     """Is Origin on the same side as the Host this request arrived on? The rule branches on the kind of Host.
 
-    - Host is loopback: Origin must also be loopback. The port is never checked - forwarding via SSH -L
-      makes the browser's Origin/Host port differ from the server's bind port (observed: an 18110->18106
-      POST got a 403). There is no legitimate path for a *.ts.net Origin to arrive with a loopback Host
-      (tailscale serve preserves Host, confirmed in SKILL.md) - accepting one would let another tailnet's
-      public Funnel page CSRF the local user's browser (observed: 200).
+    - Host is loopback: Origin must be a loopback name with the Host's very name and port (a missing port falls back to
+      the Origin scheme's default) - the origin a browser sends for the address it opened. Any loopback port would let
+      a page on another local port (a dev server) send a body-less POST, which needs no preflight, through the user's
+      browser (docs/adr/0062). SSH -L and other TCP forwarding pass the browser's Host through, so Host and Origin
+      both carry the forwarded port and still match; the bind port is never compared. Only an HTTP proxy that rewrites
+      Host differs, and it must keep Host or run with --no-origin-check. A *.ts.net Origin never matches a loopback
+      Host (tailscale serve preserves Host), which keeps another tailnet's public Funnel page out.
+    - No Host at all (HTTP/1.0): a browser always sends Host, so an Origin without one is refused.
     - Host is *.ts.net: Origin must match that host's name and port (a missing port falls back to the scheme default).
     - Host is a --public-host name: Origin must be https://<that name> on the configured port (443 if none was given).
     A request with no Origin (curl/agent/same-origin GET) never reaches this function."""
@@ -339,15 +342,31 @@ def origin_ok(origin: str, host: str | None, public_hosts: Sequence[HostEntry]) 
         return False
     name = u.hostname.lower().rstrip(".")
     hname, hport = split_host(host or "")
-    if not hname or hname in LOOPBACK:  # no Host at all (HTTP/1.0) is treated as loopback - the stricter side
-        return name in LOOPBACK
-    if hname.endswith(".ts.net"):
-        dflt = DEFAULT_PORT[u.scheme]
+    dflt = DEFAULT_PORT[u.scheme]
+    if not hname:
+        return False
+    if hname in LOOPBACK or hname.endswith(".ts.net"):
         return name == hname and (oport or dflt) == (hport or dflt)
     ph = public_host(hname, public_hosts)
     if ph is not None:
         return u.scheme == "https" and name == ph[0] and (oport or 443) == (ph[1] or 443)
     return False
+
+
+# The Sec-Fetch-Site values a browser sends for a request a page of this very origin made ('same-origin') or the user
+# made directly ('none'). Anything else - 'same-site' (another port or subdomain of the same host), 'cross-site', an
+# unknown value - did not come from Limn's own page.
+OWN_FETCH_SITES = frozenset({"same-origin", "none"})
+
+
+def fetch_site_ok(method: str, value: str | None) -> bool:
+    """May a request with this Sec-Fetch-Site change state? Only POST changes state (every GET is read-only, ADR-0027),
+    so a GET always passes. A POST without the header (an agent, curl, an older browser) passes - Origin is the check
+    that does not depend on it; a POST a browser marks as sent from another site, another local port included, does
+    not (docs/adr/0062)."""
+    if method != "POST" or value is None:
+        return True
+    return value.strip().lower() in OWN_FETCH_SITES
 
 
 def remote_base_for(host_raw: str, public_hosts: Sequence[HostEntry], port: int) -> str:
