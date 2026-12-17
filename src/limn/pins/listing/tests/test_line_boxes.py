@@ -320,14 +320,19 @@ class StoredLinesThatNoLongerHoldThePin(ListingBase):
         self.assertEqual(sorted({line for _, line in self.calls}), [8, 9])
 
     def test_a_lost_open_pin_loses_its_mark(self):
-        """Lines added above and the pin's own first line rewritten: line matching cannot find the head, marks the pin
-        lost and keeps L8-L9, which now hold the first paragraph's text. No mark is measured for those numbers."""
+        """Lines added above and both of the pin's own lines rewritten: line matching finds neither its head nor its
+        tail, marks the pin lost and keeps L8-L9, which now hold the first paragraph's text. No mark is measured for
+        those numbers."""
         self.keep_built_source()
         pid = self.add(8, 9)
+        new = {
+            "Body line seven betaunique.": "A sentence nobody pinned.",
+            "Body line eight gammaunique.": "Another sentence nobody pinned.",
+        }
 
         def rewrite(text):
-            """Replace the body paragraph's first line with new words."""
-            return [("A sentence nobody pinned." if line == "Body line seven betaunique." else line) for line in text]
+            """Replace the body paragraph's two lines with new words."""
+            return [new.get(line, line) for line in text]
 
         self.shift(["inserted 1", "inserted 2", "inserted 3"], rewrite)
         with self.viewed(BODY_BOXES):

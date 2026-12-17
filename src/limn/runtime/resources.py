@@ -21,6 +21,7 @@ Tokens = TypeVar("Tokens", covariant=True)
 Maps = TypeVar("Maps", covariant=True)
 Lines = TypeVar("Lines", covariant=True)
 Pages = TypeVar("Pages", covariant=True)
+Copies = TypeVar("Copies", covariant=True)
 
 
 class WriteFence(Protocol):
@@ -36,12 +37,13 @@ class WriteFence(Protocol):
 
 
 @dataclass(frozen=True)
-class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, Lines, Pages]):
+class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, Lines, Pages, Copies]):
     """Mutable resources owned by one server process, grouped by lifecycle. The feature resources (viewer ...
-    page_folders) are typed by the composition root, which makes them; this module imports no feature. pin_lines is
-    what the run's read-only pin readers keep of the pin files' lines (limn.pins.store.PinLines), and page_folders
-    what its build queries keep of the page folders on screen (limn.builds.artifacts.PageFolderCache): each is memory
-    only, bounded where it is defined, gone with the run and never shared between two runs."""
+    pin_copies) are typed by the composition root, which makes them; this module imports no feature. pin_lines is
+    what the run's read-only pin readers keep of the pin files' lines (limn.pins.store.PinLines), page_folders
+    what its build queries keep of the page folders on screen (limn.builds.artifacts.PageFolderCache), and pin_copies
+    the lines each manuscript file had at its last pin re-sync (limn.pins.location.copies_store.SyncedCopies): each
+    is memory only, bounded where it is defined, gone with the run and never shared between two runs."""
 
     viewer: Viewer
     scope_cache: Scope
@@ -52,6 +54,7 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     figure_maps: Maps
     pin_lines: Lines
     page_folders: Pages
+    pin_copies: Copies
     pin_lock: threading.RLock = field(default_factory=threading.RLock)
     people_lock: threading.Lock = field(default_factory=threading.Lock)
     events_lock: threading.Lock = field(default_factory=threading.Lock)

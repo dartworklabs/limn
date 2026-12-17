@@ -32,8 +32,10 @@ from limn.pins.location import (
     resolve as pick_resolve,
     source as pick_source,
 )
+from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.mapping import anchor_of
 from limn.pins.model import parse_pin
+from limn.platform.files import ManuscriptFile, ManuscriptReadError
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import TEX, Base, add_pin, edit_pin, needs_tex, ps, records, req, write_records
@@ -143,6 +145,104 @@ class SyncAll(unittest.TestCase):
         self.assertFalse(locate.sync_all(pins, self.locator))
         self.assertFalse(locate.sync_all([parse_pin(dict(pin, synced_at=0))], lambda r: None))
         self.assertIs(pins[0], kept)
+
+
+def figure(tag):
+    """A float figure whose head and tail lines repeat in every figure (the default --float-envs anchor)."""
+    return [
+        "\\begin{figure}[t]",
+        "\\centering",
+        "\\includegraphics{figs/%s}" % tag,
+        "\\caption{%s.}" % tag,
+        "\\end{figure}",
+    ]
+
+
+class SyncAllCopies(unittest.TestCase):
+    """sync_all keeps each file's version in the run's copies and follows a pin by a line diff against the version
+    it was synced at (ADR-0064 D1); without that version it searches by the anchor (D4)."""
+
+    def setUp(self):
+        """Two figures with the same head and tail lines; a pin on the second, synced at the file as written."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.tex = self.root / "main.tex"
+        # 1 paragraph, 3-7 alpha figure, 9 paragraph, 11-15 beta figure, 17 paragraph
+        self.lines = ["Intro."] + [""] + figure("alpha") + ["", "Middle."] + [""] + figure("beta") + ["", "End."]
+        self.write(self.lines, 1_000_000.0)
+        self.rec = {"id": 1, "file": str(self.tex), "lo": 11, "hi": 15, "anchor": anchor_of(self.lines, 11, 15)}
+        self.rec["synced_at"] = os.stat(self.tex).st_mtime
+
+    def tearDown(self):
+        """Removes the manuscript."""
+        self.tmp.cleanup()
+
+    def write(self, lines, mtime):
+        """Writes lines as the manuscript, its mtime set to mtime."""
+        self.tex.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.utime(self.tex, (mtime, mtime))
+
+    def locator(self, r):
+        """Places every line pin at main.tex under the root."""
+        return locate.locate_file(str(self.tex), None, self.root, self.root / "state", None)
+
+    def test_sync_all_follows_by_diff_with_the_run_copies(self):
+        """A call at the version the pin was synced at keeps that version; 25 lines inserted above both figures,
+        the next call carries the pin onto beta's new lines, though both figures share its anchor."""
+        copies = SyncedCopies()
+        pins = [parse_pin(self.rec)]
+        self.assertFalse(locate.sync_all(pins, self.locator, copies=copies))
+        self.write(["Inserted line %d." % i for i in range(25)] + self.lines, 1_000_010.0)
+        self.assertTrue(locate.sync_all(pins, self.locator, copies=copies))
+        r = pins[0].record
+        self.assertEqual((r["lo"], r["hi"], r["sync"], r.get("stale")), (36, 40, "moved +25", None))
+        self.assertIsNotNone(copies.get(str(self.tex), 1_000_010.0))
+
+    def test_sync_all_without_copies_searches(self):
+        """The same edit with no version kept (a restarted run): two figures fit the anchor and nothing tells them
+        apart, so the pin is lost at its old lines rather than put on either."""
+        pins = [parse_pin(self.rec)]
+        self.assertFalse(locate.sync_all(pins, self.locator, copies=SyncedCopies()))
+        self.write(["Inserted line %d." % i for i in range(25)] + self.lines, 1_000_010.0)
+        self.assertTrue(locate.sync_all(pins, self.locator, copies=SyncedCopies()))
+        r = pins[0].record
+        self.assertEqual((r["lo"], r["hi"], r["sync"], r["stale"]), (11, 15, "lost", True))
+
+    def test_the_version_a_dropped_batch_synced_at_is_still_kept(self):
+        """A transaction that fails after its re-sync stores nothing: its pins keep the version they were synced at.
+        After one more edit that version is the older of the two kept, and the pin still follows by the diff."""
+        copies = SyncedCopies()
+        stored = [parse_pin(self.rec)]
+        locate.sync_all(list(stored), self.locator, copies=copies)
+        self.write(["First added line."] + self.lines, 1_000_010.0)
+        locate.sync_all(list(stored), self.locator, copies=copies)  # its re-matched pins are dropped
+        self.write(["Second added line.", "First added line."] + self.lines, 1_000_020.0)
+        self.assertTrue(locate.sync_all(stored, self.locator, copies=copies))
+        r = stored[0].record
+        self.assertEqual((r["lo"], r["hi"], r["sync"]), (13, 17, "moved +2"))
+
+    def test_the_diff_is_counted_once_per_version(self):
+        """Two pins synced at the same version of one file: one line diff serves both."""
+        copies = SyncedCopies()
+        alpha = dict(self.rec, id=2, lo=3, hi=7, anchor=anchor_of(self.lines, 3, 7))
+        pins = [parse_pin(self.rec), parse_pin(alpha)]
+        locate.sync_all(pins, self.locator, copies=copies)
+        self.write(["Inserted line."] + self.lines, 1_000_010.0)
+        with mock.patch.object(position, "paired_lines", wraps=mapping.paired_lines) as diff:
+            self.assertTrue(locate.sync_all(pins, self.locator, copies=copies))
+        self.assertEqual(diff.call_count, 1)
+        self.assertEqual([(p.record["lo"], p.record["hi"]) for p in pins], [(12, 16), (4, 8)])
+
+    def test_a_failed_read_keeps_no_copy(self):
+        """A located file that cannot be read discards the call: no version is kept for any file."""
+        copies = SyncedCopies()
+        pins = [parse_pin(dict(self.rec, synced_at=0))]
+        unreadable = mock.patch.object(
+            ManuscriptFile, "snapshot_checked", side_effect=ManuscriptReadError("unreadable")
+        )
+        with unreadable, self.assertRaises(ManuscriptReadError):
+            locate.sync_all(pins, self.locator, copies=copies)
+        self.assertIsNone(copies.get(str(self.tex), os.stat(self.tex).st_mtime))
 
 
 class TokenWeights(unittest.TestCase):

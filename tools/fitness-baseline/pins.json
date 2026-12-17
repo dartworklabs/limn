@@ -108,7 +108,7 @@
   },
   "pins/location/mapping.py": {
     "role-unknown": 1,
-    "isinstance": 3
+    "isinstance": 2
   },
   "pins/location/position.py": {
     "role-unknown": 1,

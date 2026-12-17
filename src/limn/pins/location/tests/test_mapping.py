@@ -250,7 +250,8 @@ def test_anchor_stands_reads_the_offsets_of_comment_lines_at_the_edges():
 
 def test_anchor_stands_matches_a_line_as_line_matching_does():
     """A line of 12 or more characters stands when its first 40 are in the line (an edit at its end keeps it); a
-    shorter one only as the whole line - find_line's rule, so line matching and this judgment agree."""
+    shorter one only as the whole line - the rule the re-sync's search matches by, so line matching and this judgment
+    agree."""
     long_head = "x" * 45
     lines = ["x" * 40 + " edited ending", "end"]
     assert anchor_stands({"head": long_head, "tail": "end"}, 1, 2, lines)

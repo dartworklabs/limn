@@ -49,6 +49,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "assemble_documents",
         "PinLines",
         "PinSubsystem",
+        "SyncedCopies",
         "TokenCache",
         "assemble_pins",
         "range_boxes",

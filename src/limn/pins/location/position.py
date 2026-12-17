@@ -7,19 +7,35 @@ Three rules, each a computation over values the caller has already read:
   the same manuscript. The wall clock is never read; the facts arrive as an EstContext from the build owner.
 - **Overlap** - how open line pins of one file relate to each other (overlaps_by_id) and to a not-yet-saved
   selection (selection_rel, overlaps_for_range). Computed on every read, never stored.
-- **Anchor re-sync** - where a pin's lines are after the manuscript was edited (follow_anchor), and the open pin
-  that results (resync).
+- **Anchor re-sync** - where a pin's lines are after the manuscript was edited: by a line diff against the copy the
+  pin was last matched on (follow_by_diff), else by its anchor told apart from look-alikes (find_anchor), and the open
+  pin that results (resync).
 
 Nothing here reads files, the clock, subprocesses or HTTP (coding rule R1). The build owner interprets build history. limn.pins.location.lookup reads checked source files, asks the build
 queries and applies the resulting position facts.
 """
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, TypeAlias, final
 
-from limn.pins.location.mapping import anchor_holds, anchor_of, anchor_offset, comment_marker, find_line
+from limn.pins.location.mapping import (
+    TOKEN_RE,
+    TokenWeights,
+    anchor_holds,
+    anchor_of,
+    anchor_offset,
+    anchor_stands,
+    comment_marker,
+    norm,
+    pair_stretches,
+    paired_lines,
+    partial_key,
+    score_range,
+    strip_comment,
+)
 from limn.pins.model import LineSpan, OpenPin, Pin
 from limn.pins.thread import rev_after
 from limn.platform.values import is_finite_num
@@ -203,40 +219,514 @@ def overlaps_for_range(
 # ---------------------------------------------------------------- Anchors and re-syncing
 
 
+# ---------------------------------------------------------------- Following an edit by line diff
+#
+# While the server runs, the lines a file had when its pins were last matched are kept in memory (SyncedCopies). A line
+# diff against that copy follows a range through any edit that keeps one of its own lines - an answer the diff vouches
+# for. A repeated anchor line cannot fool it: each line is paired with its own old self (ADR-0064 D1, D2).
+
+# How alike an edited line must stay to its old self: the share of words the two hold in common, of those either holds.
+SIMILAR_WORDS = 0.5
+# An old line needs this many words before its likeness says anything.
+SIMILAR_MIN_WORDS = 3
+# How far outside a range a run of paired lines may reach for a line that occurs once.
+RUN_REACH = 2
+# The most line comparisons settling two copies makes for one pin; past it the pin is lost.
+SETTLE_CELLS = 250_000
+
+_OPTION_RE = re.compile(r"\[[^\]]*\]")
+_COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
+
+
 @dataclass(frozen=True)
-class Followed:
-    """The anchor was found: the pin's lines are now lo..hi, and sync says how far they moved ("ok" or "moved +N")."""
+class LineDiff:
+    """A file's previous lines diffed to its lines now: each previous line's 0-based pair in now, or None
+    (line_pairs), and which lines occur once - among the previous lines (once) and among those of now (alone)."""
+
+    pairs: Sequence[int | None]
+    once: Sequence[bool]
+    alone: Sequence[bool]
+
+    def kept(self, i: int) -> bool:
+        """Whether previous line i occurs once and is paired with a line that occurs once now: a line of the range's own
+        that the diff carried. A line that occurs twice now (a block copied beside the range) may be paired with
+        the copy."""
+        pair = self.pairs[i]
+        return self.once[i] and pair is not None and self.alone[pair]
+
+
+def line_diff(prev: Sequence[str], now: Sequence[str]) -> LineDiff:
+    """The line diff a pin follows from prev to now (LineDiff)."""
+    return LineDiff(line_pairs(prev, now), _once(prev), _once(now))
+
+
+def line_pairs(prev: Sequence[str], now: Sequence[str]) -> list[int | None]:
+    """For each line of prev the 0-based line of now it is paired with, or None - the pairing pick carries ranges by
+    (paired_lines), each unpaired run paired again within itself (pair_stretches)."""
+    return pair_stretches(prev, now, paired_lines(prev, now))
+
+
+@final
+class Previous:
+    """A file's lines as its pins were last matched on them (the run's copy, limn.pins.location.copies_store) and
+    their line diff to now, the file as read now (line_diff). The diff is counted at the first pin that follows by
+    it and shared by the others: one re-sync diffs the same two versions for every pin on the file."""
+
+    def __init__(self, lines: Sequence[str], now: Sequence[str]) -> None:
+        """The copy lines, to be diffed against now when a pin first asks."""
+        self.lines: Sequence[str] = lines
+        self._now: Sequence[str] = now
+        self._diff: LineDiff | None = None
+
+    @property
+    def diff(self) -> LineDiff:
+        """line_diff(lines, now), counted once."""
+        if self._diff is None:
+            self._diff = line_diff(self.lines, self._now)
+        return self._diff
+
+
+def follow_by_diff(
+    prev: Sequence[str], now: Sequence[str], lo: int, hi: int, diff: LineDiff | None = None
+) -> tuple[int, int] | None:
+    """Where lines lo..hi (1-based, inclusive) of prev - the file as the pin was last matched on it - are in now, or
+    None when the line diff cannot vouch for an answer: the pin is lost.
+
+    The diff (line_diff) pairs each line with an equal line, in order. When no line of the range is paired, its whole
+    text found once among the lines that arrived is a moved block, if that text holds a line that occurs once in prev;
+    a copy that stood elsewhere before is paired with its own old self and is not taken. Otherwise the range's first and
+    last lines go to their pairs; an unpaired one goes to the first (or last) line of the range still there when its
+    stretch was deleted, and, when the stretch was replaced, to the line as far from the range's paired lines as it was
+    - lines that arrived beyond the range's edge stay outside it - unless the line as far from the stretch's other end
+    keeps most of its words: lost (_edge_in_doubt). When the answer holds two copies of the range's lines, the range
+    goes where its lines stand whole, or is lost (_settled). The answer counts only when it holds something of the
+    range's own (LineDiff.kept: a line that occurs once, paired with a line that occurs once now): (1) the pair of such
+    a line, (2) a line of mostly the same words that replaced a line occurring once, or (3) the diff's own answer,
+    every line of the range paired and each one's run of paired neighbours, reaching at most RUN_REACH lines past the
+    range, holding such a line. A figure replaced in place pairs only its structure lines, which every figure holds,
+    and is lost. diff is line_diff(prev, now) when the caller has counted it already (Previous)."""
+    if not 1 <= lo <= hi <= len(prev):
+        return None
+    diff = line_diff(prev, now) if diff is None else diff
+    arrived = _arrived(prev, now, diff, lo - 1, hi - 1)
+    return arrived if arrived is not None else _carried(prev, now, diff, lo - 1, hi - 1)
+
+
+def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
+    """The 1-based range prev[first..last] (0-based) is carried to by the diff, when the place holds a line of the
+    range's own: what vouches for a place is checked on the place the range goes to, not on the span the diff gave
+    before _settled chose between two copies."""
+    pairs = diff.pairs
+    start, end = _start(prev, now, pairs, first, last), _end(prev, now, pairs, last, first)
+    if start is None or end is None or end < start:
+        return None
+    settled = _settled(prev, now, pairs, (first, last), (start, end))
+    if settled is None:
+        return None
+    s, e = settled
+    lines = range(first, last + 1)
+    trusted = any(diff.kept(i) and (pair := pairs[i]) is not None and s <= pair <= e for i in lines) or any(
+        diff.once[i] and _replaced_alike(prev, now, pairs, i, settled) for i in lines
+    )
+    if not trusted and settled == (start, end) and all(pairs[i] is not None for i in lines):
+        trusted = _runs_anchored(diff, first, last)
+    return (s + 1, e + 1) if trusted else None
+
+
+def _settled(
+    prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], old: tuple[int, int], new: tuple[int, int]
+) -> tuple[int, int] | None:
+    """new, the diff's ends (0-based in now) of the range old (0-based in prev), unless the lines between them hold
+    one of the range's own lines more often than the range itself does. Then the place where the range's lines stand
+    whole, at the shift of one of its paired lines, must match more of them than any other such place and more than
+    half, else None (None too when finding it would take over SETTLE_CELLS comparisons); the range goes there when it
+    misses fewer of them than new takes in lines that are not the range's, and keeps new otherwise. Equal lines pair
+    in order, so two copies of a block - one inserted right before or after the range, a copy pasted beside it, a
+    block moved in after the range's last line - can pair the range's first lines with one copy and its last with the
+    other, and the range would take in both; a line added inside the range that it already holds (a second
+    \\midrule) is not two copies, and the whole block that skips it misses more lines than the one line new takes
+    in."""
+    first, last = old
+    start, end = new
+    own = _counts(prev[first : last + 1])
+    there = _counts(now[start : end + 1])
+    if all(there.get(t, 0) <= n for t, n in own.items()):
+        return new
+    size = last - first + 1
+    paired = [pair - i for i in range(first, last + 1) if (pair := pairs[i]) is not None]
+    shifts = set(paired)
+    if size * len(shifts) > SETTLE_CELLS:
+        return None
+    scored = sorted(
+        (
+            (_matched(prev, now, old, shift), shift)
+            for shift in shifts
+            if first + shift >= 0 and last + shift < len(now)
+        ),
+        reverse=True,
+    )
+    if not scored:
+        return None
+    best, shift = scored[0]
+    if 2 * best <= size or (len(scored) > 1 and scored[1][0] == best):
+        return None
+    if size - best >= (end - start + 1) - len(paired):  # the diff's ends are off by no more lines
+        return new
+    return first + shift, last + shift
+
+
+def _counts(lines: Sequence[str]) -> dict[str, int]:
+    """How often each line occurs (norm()-ed, blank lines left out)."""
+    counts: dict[str, int] = {}
+    for line in lines:
+        text = norm(line)
+        if text:
+            counts[text] = counts.get(text, 0) + 1
+    return counts
+
+
+def _matched(prev: Sequence[str], now: Sequence[str], old: tuple[int, int], shift: int) -> int:
+    """How many lines of prev[old] (0-based, inclusive) stand as they are in now, shift lines away."""
+    return sum(1 for j in range(old[0], old[1] + 1) if now[j + shift] == prev[j])
+
+
+def _stretch(pairs: Sequence[int | None], i: int, size: int) -> tuple[int, int, int, int]:
+    """The unpaired stretch of prev around line i (0-based): its first and last line, and the first and last line of now
+    between the pairs on either side (last < first when the stretch was deleted). size is len(now)."""
+    a = i
+    while a >= 0 and pairs[a] is None:
+        a -= 1
+    b = i
+    while b < len(pairs) and pairs[b] is None:
+        b += 1
+    left = pairs[a] if a >= 0 else None
+    right = pairs[b] if b < len(pairs) else None
+    return a + 1, b - 1, 0 if left is None else left + 1, size - 1 if right is None else right - 1
+
+
+def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, last: int) -> int | None:
+    """The line of now (0-based) the range's first line i goes to: its pair, the first line of the range still there
+    when its stretch was deleted, or the line of the stretch that replaced it as far from the stretch's end - from the
+    range's paired lines after it - as i was: lines that arrived above the range stay outside it. None when the line
+    as far from the stretch's start keeps most of i's words (_edge_in_doubt)."""
+    pair = pairs[i]
+    if pair is not None:
+        return pair
+    start, end, first_now, last_now = _stretch(pairs, i, len(now))
+    if last_now < first_now:
+        return next((p for p in pairs[i : last + 1] if p is not None), None)
+    usual = max(first_now, last_now - (end - i))
+    return None if _edge_in_doubt(prev[i], now, usual, min(last_now, first_now + (i - start))) else usual
+
+
+def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, first: int) -> int | None:
+    """The line of now (0-based) the range's last line i goes to, as _start does from the other end: as far from the
+    stretch's start as i was, or None when the line as far from its end may be i reworded (_edge_in_doubt)."""
+    pair = pairs[i]
+    if pair is not None:
+        return pair
+    start, end, first_now, last_now = _stretch(pairs, i, len(now))
+    if last_now < first_now:
+        return next((p for p in reversed(pairs[first : i + 1]) if p is not None), None)
+    usual = min(last_now, first_now + (i - start))
+    return None if _edge_in_doubt(prev[i], now, usual, max(first_now, last_now - (end - i))) else usual
+
+
+def _edge_in_doubt(old: str, now: Sequence[str], usual: int, other: int) -> bool:
+    """Whether the range's edge line old, replaced in a stretch that changed length, may have gone to other rather
+    than usual (lines of now): other keeps most of old's words (_similar). Then old was either reworded with lines
+    added on the range's side of it, or a neighbour was reworded into its words - two sentences that differ in their
+    subject keep half their words - and words cannot tell which, nor which of the two is old when usual keeps them
+    too."""
+    return usual != other and _similar(old, now[other])
+
+
+def _once(lines: Sequence[str]) -> list[bool]:
+    """For each line, whether its text (norm()-ed, not blank) occurs on no other line."""
+    texts = [norm(t) for t in lines]
+    counts: dict[str, int] = {}
+    for t in texts:
+        counts[t] = counts.get(t, 0) + 1
+    return [bool(t) and counts[t] == 1 for t in texts]
+
+
+def _replaced_alike(
+    prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, answer: tuple[int, int]
+) -> bool:
+    """Whether unpaired line i of prev was replaced by a line of mostly its words (_similar) inside answer (0-based
+    first and last lines of now): the line of the stretch that replaced it as far from the stretch's start as i was,
+    or as far from its end. A line left outside the answer vouches for nothing in it - two sentences that differ in
+    their subject keep half their words, and words cannot tell a rewording from its neighbour."""
+    if pairs[i] is not None:
+        return False
+    first, last, first_now, last_now = _stretch(pairs, i, len(now))
+    if last_now < first_now:
+        return False
+    near = {min(last_now, first_now + (i - first)), max(first_now, last_now - (last - i))}
+    return any(answer[0] <= j <= answer[1] and _similar(prev[i], now[j]) for j in near)
+
+
+def _words(line: str) -> set[str]:
+    """The words of a line (TOKEN_RE) outside command names and [...] options."""
+    return set(TOKEN_RE.findall(_COMMAND_RE.sub(" ", _OPTION_RE.sub(" ", line))))
+
+
+def _similar(old: str, new: str) -> bool:
+    """Whether new keeps mostly old's words: at least SIMILAR_WORDS of the words either holds are in both, for an old
+    line of SIMILAR_MIN_WORDS words or more. By words, not characters: two image paths that differ in a name and a
+    number are alike character by character, and a figure replaced in place would be followed."""
+    a, b = _words(old), _words(new)
+    return len(a) >= SIMILAR_MIN_WORDS and len(a & b) / len(a | b) >= SIMILAR_WORDS
+
+
+def _runs_anchored(diff: LineDiff, first: int, last: int) -> bool:
+    """Whether every line of the range first..last (0-based, all paired) sits in a run of lines paired next to one
+    another that holds a line the diff kept (LineDiff.kept), a run reaching at most RUN_REACH lines past either end of
+    the range. One pass numbers the runs, so a long run of one repeated line is not walked again for each of its
+    lines."""
+    pairs = diff.pairs
+    floor, ceiling = max(0, first - RUN_REACH), min(len(pairs) - 1, last + RUN_REACH)
+    run: list[int] = []  # the run number of each line from floor
+    held: list[bool] = []  # whether each run holds a line the diff kept
+    for k in range(floor, ceiling + 1):
+        if k > floor and _next_to(pairs, k - 1, k):
+            held[-1] = held[-1] or diff.kept(k)
+        else:
+            held.append(diff.kept(k))
+        run.append(len(held) - 1)
+    return all(held[run[i - floor]] for i in range(first, last + 1))
+
+
+def _next_to(pairs: Sequence[int | None], a: int, b: int) -> bool:
+    """Whether lines a and b = a + 1 of prev are both paired, with lines next to each other in now."""
+    pa, pb = pairs[a], pairs[b]
+    return pa is not None and pb is not None and pb == pa + 1
+
+
+def _arrived(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
+    """Where prev[first..last] (0-based) went when no line of it is paired: its whole text found once among the lines
+    of now no pair points at - a moved block - as a 1-based range. The text must hold a line that occurs once in prev:
+    a line every figure holds (\\centering) found unpaired elsewhere is another block's. The block is looked for only
+    where that line now stands, and not at all (None) when checking those places would take over SETTLE_CELLS
+    comparisons: the search runs under the pin lock."""
+    pairs = diff.pairs
+    if any(pairs[i] is not None for i in range(first, last + 1)) or not any(diff.once[first : last + 1]):
+        return None
+    old = [norm(t) for t in prev[first : last + 1]]
+    if not any(old):
+        return None
+    key = next(i for i in range(first, last + 1) if diff.once[i]) - first
+    taken = {p for p in pairs if p is not None}
+    fresh = [norm(t) for t in now]
+    n = len(old)
+    starts = [j - key for j, t in enumerate(fresh) if t == old[key] and key <= j <= len(fresh) - n + key]
+    if len(starts) * n > SETTLE_CELLS:
+        return None
+    hits = [s for s in starts if all(j not in taken and fresh[j] == old[j - s] for j in range(s, s + n))]
+    return (hits[0] + 1, hits[0] + n) if len(hits) == 1 else None
+
+
+# ---------------------------------------------------------------- Finding an anchor without a copy
+#
+# After a restart, for a pin matched on another version, a lost pin or a moved checkout there is no copy to diff
+# against, and the anchor is looked up in the file. A head line that recurs (\begin{figure}[t]) does not say which one
+# is the pin's; the candidates are told apart by the drag's words or by the pin still standing where it was, and a pin
+# that cannot be told apart is lost (ADR-0064 D4-D6).
+
+# The drag's words a candidate must hold (score_range) to be chosen, and how far it must lead the next candidate.
+QUOTE_SCORE = 0.5
+QUOTE_LEAD = 0.2
+# The fewest weighted words a quote chooses by: one word names no place, as a pick's by_text needs two.
+QUOTE_WORDS = 2
+# The least half-width of the window the tail is looked for in around where the head puts it.
+TAIL_WINDOW = 10
+
+_BEGIN_RE = re.compile(r"\\begin\{([^}]+)\}")
+_END_RE = re.compile(r"\\end\{([^}]+)\}")
+_ENV_LINE_RE = re.compile(r"\\(?:begin|end)\{[^}]*\}")
+
+
+@dataclass(frozen=True)
+class Found:
+    """The anchor was found at lo..hi. exact: its head and tail lines were both found as they are, so the anchor can be
+    taken again from these lines without changing what it names."""
 
     lo: int
     hi: int
-    sync: str
+    exact: bool
+
+
+def find_anchor(
+    anchor: Mapping[str, object],
+    lo: int,
+    hi: int,
+    nlines: Sequence[str],
+    lines: Sequence[str],
+    weights: TokenWeights,
+    stale: bool,
+) -> Found | None:
+    """Where the pin at lo..hi with anchor is in the file whose lines are lines (nlines norm()-ed), or None: lost.
+
+    The candidates are the lines equal to the head. Without one, a pin not yet lost tries the first 40 characters of
+    a head that names its place at its old place only - elsewhere they may start another paragraph, and those of
+    \\begin{figure} start \\begin{figure}[t] - and then the lines equal to its tail. Each candidate's range ends at
+    the \\end that pairs with a \\begin head, else at the tail found within max(TAIL_WINDOW, d) lines of where the
+    head puts it (d: the old head-to-tail distance), else at the old length.
+
+    weights are the drag's words (the pin's quote; empty when the pin has none to use), counted as whole words. With
+    QUOTE_WORDS of them or more, a candidate scoring QUOTE_SCORE that leads the next by QUOTE_LEAD is chosen, else one
+    exact head that names its place (its words were edited). With fewer, as without them, one exact head that names
+    its place is taken; a tail alone only when it names its place and is the only one; and a head that names nothing
+    (\\begin{figure}[t]) only where the anchor's head and tail still stand as they are at lo..hi. A lost pin (stale)
+    comes back only on a head equal to its own with its tail found as it is too, even where its quote chose it: its
+    old place may hold other text by now, and a copy of its block made before its text was edited is the one place
+    left with its old head, which no other candidate contests. A range cut shorter than its anchor (its tail line would come before
+    its head line) is lost: its anchor no longer says where it is."""
+    head, tail = _text(anchor.get("head")), _text(anchor.get("tail"))
+    ho, to = anchor_offset(anchor.get("head_off")), anchor_offset(anchor.get("tail_off"))
+    reach = (hi - to) - (lo + ho)
+    if reach < 0:  # the range was cut shorter than its anchor: its lines no longer say where the range is
+        return None
+    shape = _Shape(head, tail, ho, to, reach, hi - lo, _env_of(head, tail))
+    kind = "exact"
+    heads = [i for i, t in enumerate(nlines) if head and t == head]
+    old = lo + ho - 1
+    key = partial_key(head) if head else None
+    if not heads and not stale and key is not None and _strong(head) and 0 <= old < len(nlines) and key in nlines[old]:
+        heads, kind = [old], "partial"
+    if heads:
+        found = [_from_head(shape, nlines, h, kind == "exact") for h in heads]
+    elif tail and not stale:
+        found, kind = [_from_tail(shape, len(nlines), t) for t, text in enumerate(nlines) if text == tail], "tail"
+    else:
+        found = []
+    if not found:
+        return None
+    one = found[0] if kind == "exact" and len(found) == 1 and _strong(head) and (found[0].exact or not stale) else None
+    if len(weights) >= QUOTE_WORDS:
+        scored = sorted(
+            (
+                (score_range(weights, lines, f.lo, f.hi, include_neighbors=False, whole_words=True), n)
+                for n, f in enumerate(found)
+            ),
+            reverse=True,
+        )
+        best, runner_up = scored[0][0], scored[1][0] if len(scored) > 1 else 0.0
+        if best >= QUOTE_SCORE and best - runner_up >= QUOTE_LEAD:
+            chosen = found[scored[0][1]]
+            return chosen if chosen.exact or not stale else None  # a lost pin needs its tail as it is, quote or not
+        return one
+    if kind == "tail":
+        return found[0] if len(found) == 1 and _strong(tail) else None
+    if kind == "partial" or one is not None:
+        return found[0]
+    return Found(lo, hi, True) if not stale and _stands_as_it_was(shape, lo, hi, nlines) else None
 
 
 @dataclass(frozen=True)
-class AnchorLost:
-    """The anchor's head line is no longer near the pin: its lines cannot be followed (stale, sync "lost")."""
+class _Shape:
+    """What find_anchor knows of the pin's range: its anchor lines and offsets, the head-to-tail distance, the
+    range's length less one, and the environment a \\begin head and its \\end tail name (None otherwise)."""
+
+    head: str
+    tail: str
+    head_off: int
+    tail_off: int
+    reach: int
+    span: int
+    env: str | None
 
 
-def follow_anchor(anchor: Mapping[str, Any], lo: int, hi: int, nlines: Sequence[str]) -> Followed | AnchorLost:
-    """Where a pin recorded at lo..hi with anchor is in the file whose normalised lines are nlines.
+def _from_head(shape: _Shape, nlines: Sequence[str], h: int, exact: bool) -> Found:
+    """The range of a candidate head on line h (0-based): to its paired \\end, or to the tail within the window, or the
+    old length."""
+    if shape.env is not None:
+        t = _env_end(nlines, h, shape.env)
+    else:
+        k = max(TAIL_WINDOW, shape.reach)
+        aim = h + shape.reach
+        near = [j for j in range(max(h, aim - k), min(len(nlines), aim + k + 1)) if _matches(shape.tail, nlines[j])]
+        as_is = [j for j in near if nlines[j] == shape.tail]  # a tail as it is before one by its first 40 characters
+        t = min(as_is or near, key=lambda j: abs(j - aim)) if near else None
+    new_lo = max(1, h + 1 - shape.head_off)
+    new_hi = t + 1 + shape.tail_off if t is not None else new_lo + shape.span
+    new_hi = max(new_lo, min(len(nlines), new_hi))
+    return Found(new_lo, new_hi, exact and t is not None and nlines[t] == shape.tail)
 
-    The head line is looked up near where it was (lo plus its offset); the tail near where it would be after the same
-    shift. A tail found before the head keeps the old span. The result is clamped to the file (1..len)."""
-    ho, to = anchor_offset(anchor.get("head_off")), anchor_offset(anchor.get("tail_off"))  # 0 for a legacy anchor
-    span = hi - lo
-    head = find_line(nlines, anchor.get("head", ""), lo + ho)
-    if head is None:
-        return AnchorLost()
-    n = max(1, len(nlines))
-    new_lo = max(1, head - ho)
-    tail = find_line(nlines, anchor.get("tail", ""), hi - to + (new_lo - lo))
-    new_hi = tail + to if tail is not None and tail >= head else new_lo + span
-    new_hi = max(new_lo, min(n, new_hi))
-    return Followed(new_lo, new_hi, "ok" if (new_lo, new_hi) == (lo, hi) else "moved %+d" % (new_lo - lo))
+
+def _from_tail(shape: _Shape, size: int, t: int) -> Found:
+    """The range of a candidate tail on line t (0-based), the head the old distance above it."""
+    new_lo = max(1, t - shape.reach + 1 - shape.head_off)
+    return Found(new_lo, max(new_lo, min(size, t + 1 + shape.tail_off)), False)
+
+
+def _stands_as_it_was(shape: _Shape, lo: int, hi: int, nlines: Sequence[str]) -> bool:
+    """Whether the anchor's head and tail are at lo..hi as they are, not only by their first 40 characters: a longer
+    head of another block (\\begin{figure}[t] for \\begin{figure}) holds those."""
+    h, t = lo + shape.head_off - 1, hi - shape.tail_off - 1
+    return (
+        bool(shape.head and shape.tail)
+        and 0 <= h < len(nlines)
+        and 0 <= t < len(nlines)
+        and (nlines[h], nlines[t]) == (shape.head, shape.tail)
+    )
+
+
+def _text(value: object) -> str:
+    """An anchor line as stored, or "" for a value that is not a string."""
+    match value:
+        case str():
+            return value
+        case object():
+            return ""
+
+
+def _matches(needle: str, text: str) -> bool:
+    """An anchor line's matching on one line, as anchor_holds and anchor_stands match (mapping._line_is): equal, or
+    holding the first 40 characters of a needle of 12 or more."""
+    key = partial_key(needle) if needle else None
+    return bool(needle) and (text == needle or (key is not None and key in text))
+
+
+def _env_of(head: str, tail: str) -> str | None:
+    """The environment a head starting with \\begin{X} and a tail that is \\end{X} name, else None."""
+    begin, end = _BEGIN_RE.match(head), _END_RE.fullmatch(tail)
+    return begin.group(1) if begin and end and begin.group(1) == end.group(1) else None
+
+
+def _env_end(nlines: Sequence[str], h: int, name: str) -> int | None:
+    """The line (0-based) of the \\end{name} that closes the \\begin{name} on line h, counting nested ones and not
+    those in a comment."""
+    depth = 0
+    for j in range(h, len(nlines)):
+        code = strip_comment(nlines[j])
+        depth += sum(1 for m in _BEGIN_RE.finditer(code) if m.group(1) == name)
+        depth -= sum(1 for m in _END_RE.finditer(code) if m.group(1) == name)
+        if depth <= 0:
+            return j
+    return None
+
+
+def _strong(line: str) -> bool:
+    """Whether a line names its place by itself: a word is left outside \\begin/\\end, [...] options and command
+    names. \\begin{figure}[t] and \\centering name nothing; a caption or a sentence does."""
+    return bool(_words(_ENV_LINE_RE.sub(" ", line)))
+
+
+def no_weights(_quote: str) -> TokenWeights:
+    """No words to weigh a quote by: the default of a caller that has no file version to weigh it in."""
+    return ()
 
 
 def resync(
-    pin: OpenPin, span: LineSpan, lines: Sequence[str], nlines: Sequence[str], mtime: float, path: str
+    pin: OpenPin,
+    span: LineSpan,
+    lines: Sequence[str],
+    nlines: Sequence[str],
+    mtime: float,
+    path: str,
+    prev: Previous | None = None,
+    weigh: Callable[[str], TokenWeights] = no_weights,
 ) -> OpenPin | None:
     """Open line pin `pin`, placed at span (its core.place), re-matched against its file as read now - the file at
     path (where the pin's file is found today, ADR-0006), its lines, their normalised form nlines and its mtime.
@@ -249,9 +739,14 @@ def resync(
     - A pin that selected only blank lines (empty anchor) has nothing to follow.
     - When the file is not newer than synced_at the pin is left alone - unless path is another file than the stored
       one (a moved checkout: synced_at was measured on the old file) and the anchor no longer holds at lo.
-    - Otherwise its lines follow the anchor (follow_anchor): moved lines or a lost anchor bump rev; a re-match on a
-      moved record writes path into `file`, so lines, synced_at and file describe one file again. `file_rel` is never
-      added here."""
+    - Otherwise prev - the file's lines as the pin was last matched on them, when the caller kept them, diffed
+      against lines (Previous) - is followed (follow_by_diff) if the pin is not lost, the record is not moved and its
+      anchor stands in prev at lo..hi; the anchor is then taken again from the lines it follows to. Without such a
+      copy the anchor is looked up
+      (find_anchor), with the words of the pin's quote weighed by weigh only for a pin placed by a pick (via): an edit
+      of lo/hi drops via and keeps a quote of the old place. The anchor is taken again there only when its head and
+      tail were found as they are. Moved lines or a lost anchor bump rev; a re-match on a moved record writes path into
+      `file`, so lines, synced_at and file describe one file again. `file_rel` is never added here."""
     moved = path != span.file  # measured on another file than the stored one (ADR-0006)
     anchor = pin.core.anchor
     if anchor is None:  # backfill a legacy pin saved without an anchor, once
@@ -267,16 +762,25 @@ def resync(
     if synced_at >= mtime and (not moved or anchor_holds(anchor, span.lo, nlines)):
         return None
     out = dict(pin.record)
-    match follow_anchor(anchor, span.lo, span.hi, nlines):
-        case AnchorLost():
-            out["stale"], out["sync"] = True, "lost"
-            after = (span.lo, span.hi, True)
-        case Followed(lo=lo, hi=hi, sync=sync):
-            out["sync"] = sync
-            out["lo"], out["hi"] = lo, hi
-            out.pop("stale", None)
-            after = (lo, hi, False)
-    if after != (span.lo, span.hi, bool(pin.core.stale)):
+    stale = bool(pin.core.stale)
+    if prev is not None and not moved and not stale and anchor_stands(anchor, span.lo, span.hi, prev.lines):
+        carried = follow_by_diff(prev.lines, lines, span.lo, span.hi, prev.diff)
+        found = None if carried is None else Found(carried[0], carried[1], True)
+    else:
+        quote = _text(pin.record.get("quote"))
+        words = weigh(quote) if quote and pin.core.via else ()
+        found = find_anchor(anchor, span.lo, span.hi, nlines, lines, words, stale)
+    if found is None:
+        out["stale"], out["sync"] = True, "lost"
+        after = (span.lo, span.hi, True)
+    else:
+        out["sync"] = "ok" if (found.lo, found.hi) == (span.lo, span.hi) else "moved %+d" % (found.lo - span.lo)
+        out["lo"], out["hi"] = found.lo, found.hi
+        out.pop("stale", None)
+        if found.exact:
+            out["anchor"] = anchor_of(lines, found.lo, found.hi, comment_marker(path)) or anchor
+        after = (found.lo, found.hi, False)
+    if after != (span.lo, span.hi, stale):
         out["rev"] = rev_after(pin.core.rev)
     if moved:
         out["file"] = path  # the new numbers describe this file

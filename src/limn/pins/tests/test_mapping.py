@@ -81,7 +81,8 @@ class SynctexRange(unittest.TestCase):
 
 
 class AnchorMatching(unittest.TestCase):
-    """find_line and anchor_holds match an anchor line by one rule (partial_key), and read offsets by anchor_offset."""
+    """anchor_holds and anchor_stands match an anchor line by one rule (partial_key), and read offsets by
+    anchor_offset."""
 
     def test_partial_key_is_the_first_40_characters_of_12_or_more(self):
         """A line of 12 characters or more may match by its first 40; a shorter one only whole."""
@@ -89,14 +90,14 @@ class AnchorMatching(unittest.TestCase):
         self.assertEqual(mapping.partial_key("x" * 12), "x" * 12)
         self.assertEqual(mapping.partial_key("y" * 50), "y" * 40)
 
-    def test_find_line_and_anchor_holds_accept_the_same_partial_match(self):
-        """A long head found inside a longer line by find_line also holds there; a short one does neither."""
+    def test_anchor_holds_and_anchor_stands_accept_the_same_partial_match(self):
+        """A long head inside a longer line holds and stands there; a short one does neither."""
         long_head, short_head = "a" * 45, "short"
         nlines = ["intro", "a" * 40 + " and more", "short line"]
-        self.assertEqual(mapping.find_line(nlines, long_head, 2), 2)
         self.assertTrue(mapping.anchor_holds({"head": long_head, "head_off": 0}, 2, nlines))
-        self.assertIsNone(mapping.find_line(nlines, short_head, 3))
+        self.assertTrue(mapping.anchor_stands({"head": long_head, "tail": "intro"}, 2, 1, nlines))
         self.assertFalse(mapping.anchor_holds({"head": short_head, "head_off": 0}, 3, nlines))
+        self.assertFalse(mapping.anchor_stands({"head": short_head, "tail": "intro"}, 3, 1, nlines))
 
     def test_anchor_offset_accepts_only_an_int_in_0_to_9999(self):
         """A bool, a negative, 10000 or a string reads as 0 - as does a missing offset."""
@@ -902,7 +903,7 @@ class PinRelPathRule(unittest.TestCase):
         self.assertEqual(mapping.file_tails("//p/./s//x.tex"), ["p/s/x.tex", "s/x.tex", "x.tex"])
 
     def test_anchor_holds_only_where_the_head_line_is(self):
-        """anchor_holds() checks the head at lo + head_off with find_line()'s matching; a bad offset counts as 0."""
+        """anchor_holds() checks the head at lo + head_off by an anchor line's matching; a bad offset counts as 0."""
         nlines = ["a", "Sentence number 5 about topic5.", "c"]
         anchor = {"head": "Sentence number 5 about topic5.", "head_off": 1}
         self.assertTrue(mapping.anchor_holds(anchor, 1, nlines))

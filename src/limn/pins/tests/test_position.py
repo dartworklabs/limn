@@ -15,7 +15,8 @@ from pathlib import Path
 from limn.builds.queries import position_basis
 from limn.pins.location import position
 from limn.pins.location.mapping import anchor_of, norm
-from limn.pins.location.position import AnchorLost, Followed
+from limn.pins.location.position import Found
+from limn.pins.location.source import TokenCache
 from limn.pins.model import LineSpan, OpenPin, parse_pin
 
 POSITION_PY = Path(position.__file__)
@@ -24,6 +25,7 @@ PURE_IMPORTS = {
     "collections.abc",
     "dataclasses",
     "datetime",
+    "re",
     "typing",
     "limn.pins.location.mapping",
     "limn.pins.thread",
@@ -50,10 +52,11 @@ def stored_file(pin):
     return pin.core.place.file
 
 
-def resync_record(r, lines, nlines, mtime, path):
+def resync_record(r, lines, nlines, mtime, path, prev=None, weigh=position.no_weights):
     """resync of the open line pin record r parses to, as the record it writes (None when nothing changes)."""
     pin = parse_pin(r)
-    new = position.resync(pin, pin.core.place, lines, nlines, mtime, path)
+    kept = None if prev is None else position.Previous(prev, lines)
+    new = position.resync(pin, pin.core.place, lines, nlines, mtime, path, kept, weigh)
     return None if new is None else new.record
 
 
@@ -205,17 +208,6 @@ class AnchorResync(unittest.TestCase):
             **extra,
         )
 
-    def test_follow_anchor_after_lines_inserted_above(self):
-        """Two lines inserted above: the range moves down by two, and says so."""
-        edited = ["new a", "new b"] + LINES
-        got = position.follow_anchor(anchor_of(LINES, 2, 3), 2, 3, [norm(t) for t in edited])
-        self.assertEqual(got, Followed(4, 5, "moved +2"))
-
-    def test_follow_anchor_loses_a_deleted_head(self):
-        """The head line is gone: the anchor is lost."""
-        edited = [t for t in LINES if t != "alpha line one"]
-        self.assertEqual(position.follow_anchor(anchor_of(LINES, 2, 3), 2, 3, [norm(t) for t in edited]), AnchorLost())
-
     def test_resync_leaves_a_pin_alone_when_the_file_is_not_newer(self):
         """synced_at >= mtime on the stored file: nothing to do (None)."""
         self.assertIsNone(resync_record(self.pin(), LINES, [norm(t) for t in LINES], 100.0, "/ms/main.tex"))
@@ -239,8 +231,8 @@ class AnchorResync(unittest.TestCase):
         self.assertEqual((new["lo"], new["hi"], new["sync"], new["rev"], new["synced_at"]), (2, 3, "ok", 2, 200.0))
 
     def test_resync_lost_anchor_marks_stale(self):
-        """The anchor's head is gone: stale, sync "lost", rev+1, the old numbers kept."""
-        edited = [t for t in LINES if t != "alpha line one"]
+        """The anchor's lines are gone: stale, sync "lost", rev+1, the old numbers kept."""
+        edited = [t for t in LINES if t not in ("alpha line one", "beta line two")]
         new = resync_record(self.pin(), edited, [norm(t) for t in edited], 200.0, "/ms/main.tex")
         self.assertEqual((new["lo"], new["hi"], new["stale"], new["sync"], new["rev"]), (2, 3, True, "lost", 3))
 
@@ -270,6 +262,453 @@ class AnchorResync(unittest.TestCase):
         new = resync_record(self.pin(), shifted, [norm(t) for t in shifted], 50.0, "/new/main.tex")
         self.assertEqual((new["lo"], new["file"], new["synced_at"]), (3, "/new/main.tex", 50.0))
         self.assertNotIn("file_rel", new)
+
+
+def figure(tag, caption):
+    """A float figure whose structure lines repeat in every figure and whose image and caption name it."""
+    return [
+        "\\begin{figure}[t]",
+        "\\centering",
+        "\\includegraphics[width=\\linewidth]{figs/%s}" % tag,
+        "\\caption{%s}" % caption,
+        "\\end{figure}",
+    ]
+
+
+FILLER = ["Filler sentence number %d keeps the lines apart." % i for i in range(25)]
+ALPHA = figure("alpha-1", "Measured coefficient of performance over the winter season.")
+BETA = figure("beta-2", "Defrost cycles counted per night during the cold spell.")
+MIDDLE = "The second figure shows the defrost cycles recorded at night."
+# 1-2 paragraph, 4-8 alpha, 10 middle paragraph, 12-16 beta, 18 closing paragraph.
+DOC = (
+    ["Heat pumps move heat from a cold source to a warm sink.", "Their efficiency depends on the lift between them."]
+    + [""]
+    + ALPHA
+    + ["", MIDDLE, ""]
+    + BETA
+    + ["", "We close with the limits of the measurement campaign."]
+)
+
+
+def align(rows, first):
+    """An align environment of rows numbered from first, each row its own line."""
+    return (
+        ["\\begin{align}"]
+        + ["a_{%d} &= b_{%d} + c \\\\" % (k, k) for k in range(first, first + rows)]
+        + ["\\end{align}"]
+    )
+
+
+class DiffFollow(unittest.TestCase):
+    """follow_by_diff: a range of the previous copy carried to the file now, only when the diff can vouch for it."""
+
+    def test_lines_inserted_above_move_the_range(self):
+        """Twenty-five lines above two figures with the same structure lines: beta's pin goes to beta, not alpha."""
+        self.assertEqual(position.follow_by_diff(DOC, FILLER + DOC, 12, 16), (37, 41))
+
+    def test_a_deleted_figure_is_lost(self):
+        """Beta and its blank line are gone: no line of the range survives, and alpha is not taken for it."""
+        now = DOC[:11] + DOC[17:]
+        self.assertIsNone(position.follow_by_diff(DOC, now, 12, 16))
+
+    def test_an_edited_one_line_paragraph_is_followed(self):
+        """The only line of a pinned paragraph is reworded keeping most of its words: the pin stays on it."""
+        now = list(DOC)
+        now[9] = "The second figure now shows the defrost cycles recorded at night and noon."
+        self.assertEqual(position.follow_by_diff(DOC, now, 10, 10), (10, 10))
+
+    def test_an_in_place_replacement_is_lost(self):
+        """Beta replaced by another figure in its place: its structure lines pair, but no line only beta held does,
+        and the new image path is not likeness - the pin does not follow onto the new figure."""
+        gamma = figure("gamma-7", "Something entirely different about the compressor sound.")
+        now = DOC[:11] + gamma + DOC[16:]
+        self.assertIsNone(position.follow_by_diff(DOC, now, 12, 16))
+
+    def test_a_one_word_line_pin_follows_through_its_neighbours(self):
+        """A pin on beta's \\centering alone, a line every figure holds: the run of paired lines around it reaches
+        beta's image line, which occurs once, so lines inserted above carry it."""
+        self.assertEqual(position.follow_by_diff(DOC, FILLER + DOC, 13, 13), (38, 38))
+
+    def test_a_moved_block_is_found_where_it_arrived(self):
+        """The middle paragraph cut and pasted after the closing paragraph: found where it arrived."""
+        now = DOC[:9] + DOC[11:] + [MIDDLE]
+        self.assertEqual(position.follow_by_diff(DOC, now, 10, 10), (len(now), len(now)))
+
+    def test_a_block_that_already_had_a_twin_is_not_relocated(self):
+        """The middle paragraph also stood after the closing one; deleting the pinned one leaves the twin, which is
+        paired with its own old self and so is not taken for the pinned one."""
+        prev = DOC + [MIDDLE]
+        now = DOC[:9] + DOC[11:] + [MIDDLE]
+        self.assertIsNone(position.follow_by_diff(prev, now, 10, 10))
+
+    def test_rows_cut_from_an_align_shrink_the_range(self):
+        """Six of eight rows cut from an align followed by another align: the range ends at its own \\end{align}."""
+        prev = FILLER[:10] + align(8, 0) + ["Between the two systems."] + align(4, 20)
+        now = FILLER[:10] + align(8, 0)[:3] + align(8, 0)[9:] + ["Between the two systems."] + align(4, 20)
+        self.assertEqual(position.follow_by_diff(prev, now, 11, 20), (11, 14))
+
+    def test_a_figure_inserted_right_before_does_not_stretch_the_range(self):
+        """Beta inserted just before the pinned alpha: the shared start pairs alpha's first lines with beta's, but
+        alpha's own lines stand whole after beta, so the pin stays on alpha alone."""
+        prev = [FILLER[0]] + ALPHA + [FILLER[1]]
+        now = [FILLER[0]] + BETA + ALPHA + [FILLER[1]]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 6), (7, 11))
+
+    def test_a_line_every_figure_holds_is_not_taken_for_a_moved_block(self):
+        """Beta deleted and a table added above alpha with its own \\centering, which no line pairs with: a pin on
+        beta's \\centering, a line alpha holds too, is lost rather than moved onto the table's."""
+        table = ["\\begin{table}[t]", "\\centering", "\\begin{tabular}{ll}", "a & b \\\\", "\\end{tabular}"]
+        now = DOC[:3] + table + ["\\end{table}", ""] + DOC[3:11] + DOC[17:]
+        self.assertIsNone(position.follow_by_diff(DOC, now, 13, 13))
+
+    def test_a_line_moved_away_is_followed_rather_than_its_lookalike(self):
+        """The pinned line is moved three lines down and a line of nearly the same words takes its place: the pin
+        goes where its own line arrived."""
+        prev = ["Monthly heating costs for winter"] + FILLER[:4]
+        now = ["Monthly heating costs for summer"] + FILLER[:3] + ["Monthly heating costs for winter"] + FILLER[3:4]
+        self.assertEqual(position.follow_by_diff(prev, now, 1, 1), (5, 5))
+
+    def test_a_long_run_of_one_repeated_line_is_checked_in_linear_time(self):
+        """Twenty thousand equal lines between two unique ones, one line appended: carried, and each line's run is
+        not rescanned for every line of it."""
+        n = 20000
+        prev = ["Unique first line."] + ["same line"] * n + ["Unique last line."]
+        started = time.perf_counter()
+        self.assertEqual(position.follow_by_diff(prev, prev + ["Appended."], 2, n + 1), (2, n + 1))
+        self.assertLess(time.perf_counter() - started, 2.0)
+
+    def test_a_line_inserted_that_the_range_already_holds_stays_inside_it(self):
+        """A second \\midrule added inside a pinned table: the range holds one of its lines twice, which is not two
+        copies of the table, so it keeps both ends."""
+        table = ["\\begin{tabular}{ll}", "\\toprule", "a & b \\\\", "\\midrule", "c & d \\\\", "\\bottomrule"]
+        prev = [FILLER[0]] + table + ["\\end{tabular}", FILLER[1]]
+        now = prev[:6] + ["\\midrule"] + prev[6:]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 8), (2, 9))
+
+    def test_a_reworded_line_vouches_only_from_inside_the_answer(self):
+        """The first line is reworded and a sentence arrives after it in the same stretch: the range starts at the
+        new sentence, as lines that arrive are placed, and the reworded line, left outside, cannot vouch for it."""
+        prev = ["Heat pumps carry heat from a cold source.", "\\medskip", "\\medskip"]
+        now = ["Heat pumps carry heat from a colder source.", "A new sentence arrives here.", *prev[1:]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
+
+    def test_a_neighbour_reworded_alike_does_not_take_the_pin(self):
+        """Two sentences that differ in their subject are rewritten as three: the pinned control-group sentence keeps
+        no word, while the treatment-group one now shares half of its words. Words cannot tell a rewording from a
+        neighbour, so the pin is lost rather than put on the treatment group, even with a line of its own kept
+        beside it."""
+        prev = [FILLER[0], "Treatment group improved", "Control group showed no improvement", FILLER[1]]
+        now = [FILLER[0], "Trial results", "Treatment group showed improvement", "Controls remained stable", FILLER[1]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 3, 3))
+        self.assertIsNone(position.follow_by_diff(prev, now, 3, 4))
+
+    def test_a_reworded_edge_with_a_line_added_inside_is_lost(self):
+        """The first line is reworded and a sentence arrives between it and the \\medskip that vouches for the range:
+        whether the sentence or the reworded line starts the range, words cannot tell - a neighbour reworded alike
+        looks the same - so the pin is lost rather than started on the new sentence."""
+        prev = ["Heat pumps carry heat from a cold source.", "\\medskip", *FILLER[:2]]
+        now = ["Heat pumps carry heat from a colder source.", "Solar panels produce electricity.", *prev[1:]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
+
+    def test_an_edge_both_new_lines_keep_the_words_of_is_lost(self):
+        """The first line is reworded and a neighbour sentence of mostly its words arrives after it: both keep most
+        of its words, so either may be it reworded, and the pin is lost rather than started on the neighbour."""
+        prev = ["Winter heating demand rose", "End of section"]
+        now = ["Winter heating demand increased", "Summer heating demand rose", "End of section"]
+        self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
+
+    def test_a_line_kept_on_the_file_s_first_line_vouches(self):
+        """The pinned range starts on the file's first line, which is kept, and loses its last line: its pair is
+        line 0 of now, which vouches as any other line does."""
+        prev = ["Winter heating demand rose", "End of section"]
+        self.assertEqual(position.follow_by_diff(prev, prev[:1], 1, 2), (1, 1))
+
+    def test_a_line_left_outside_the_settled_block_vouches_for_nothing(self):
+        """A figure arrives before the pinned one, which loses its \\centering and gets its caption reworded: the
+        caption vouches for the diff's span over both figures, but the whole block that matches most of the range is
+        the new figure, which the caption is not in, so the pin is lost rather than put on the new figure."""
+        heat = ["\\begin{figure}", "\\centering", "\\caption{Heat pump output over the winter season}", "\\end{figure}"]
+        solar = ["\\begin{figure}", "\\centering", "\\caption{Solar panel yield}", "\\end{figure}"]
+        prev = [FILLER[0], "\\centering", FILLER[1], *heat, FILLER[2]]
+        reworded = "\\caption{Heat pump output over the cold winter season}"
+        now = [FILLER[0], "\\centering", FILLER[1], *solar, heat[0], reworded, heat[3], FILLER[2]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 4, 7))
+
+    def test_two_figures_where_the_whole_block_matches_no_majority_are_lost(self):
+        """A pinned figure loses two lines and another figure arrives right after it: the diff pairs the range's
+        \\end{figure} with the new figure's, and no whole-block place matches most of the range, so the pin is lost
+        rather than spread over both figures."""
+        brine = ["\\begin{figure}", "\\caption{Brine}", "\\label{fig:brine}", "\\centering", "\\end{figure}"]
+        prev = [FILLER[0], *brine, FILLER[1]]
+        now = [
+            FILLER[0],
+            brine[0],
+            brine[1],
+            brine[4],
+            "\\begin{figure}",
+            "\\caption{Water}",
+            "\\end{figure}",
+            FILLER[1],
+        ]
+        self.assertIsNone(position.follow_by_diff(prev, now, 2, 6))
+
+    def test_settling_two_copies_is_bounded(self):
+        """Every line of a long range but its first now stands twice, each pair at its own shift: settling which copy
+        is the range's would compare every shift with every line, so past a bound the pin is lost, quickly."""
+        n = 6000
+        prev = ["Distinct line number %d." % i for i in range(n)]
+        now = prev[:1] + [line for line in prev[1:] for _ in range(2)]
+        diff = position.line_diff(prev, now)
+        started = time.perf_counter()
+        self.assertIsNone(position.follow_by_diff(prev, now, 1, n, diff))
+        self.assertLess(time.perf_counter() - started, 0.2)
+
+    def test_looking_for_a_long_deleted_range_as_a_moved_block_is_bounded(self):
+        """Thirty thousand pinned lines deleted from a ninety-thousand-line file: no line of the range is paired, so its
+        text is looked for as a block moved elsewhere, only where a line the range held once now stands, not by
+        comparing the range with the file at every line; the pin is lost, quickly."""
+        n = 30000
+        prev = ["Line before %d." % i for i in range(n)] + ["Pinned line %d." % i for i in range(n)]
+        prev += ["Line after %d." % i for i in range(n)]
+        now = prev[:n] + prev[2 * n :]
+        diff = position.line_diff(prev, now)
+        started = time.perf_counter()
+        self.assertIsNone(position.follow_by_diff(prev, now, n + 1, 2 * n, diff))
+        self.assertLess(time.perf_counter() - started, 0.5)
+
+
+def weigh(text, lines):
+    """The drag text's word weights in lines, as a pick weighs them (TokenCache.weights)."""
+    return TokenCache().weights(text, lines, ("test", 0, 0))
+
+
+def nested_list(inner):
+    """An itemize holding an itemize of inner items."""
+    return (
+        ["\\begin{itemize}", "\\item Outer first remark opens the list.", "\\begin{itemize}"]
+        + ["\\item Inner aside number %d." % k for k in range(inner)]
+        + ["\\end{itemize}", "\\item Outer last remark here.", "\\end{itemize}"]
+    )
+
+
+# 9 a paragraph that starts like the pinned one, 40-41 the pinned paragraph.
+SETUP = "We now describe the setup used in the field trial."
+TRIAL = FILLER[:8] + [SETUP[:-1] + ", briefly."] + FILLER[8:25] + FILLER[:13] + [SETUP, "The trial lasted two winters."]
+
+
+class AnchorSearch(unittest.TestCase):
+    """find_anchor: the pin's anchor looked up without a copy, taken only where the candidates can be told apart."""
+
+    def find(self, prev, lo, hi, now, weights=(), stale=False):
+        """find_anchor of prev's anchor for lo..hi in now."""
+        return position.find_anchor(anchor_of(prev, lo, hi), lo, hi, [norm(t) for t in now], now, weights, stale)
+
+    def test_quote_tells_repeated_figure_heads_apart(self):
+        """Beta's caption words choose beta among figures that share every structure line."""
+        now = FILLER + DOC
+        self.assertEqual(
+            self.find(DOC, 12, 16, now, weigh("Defrost cycles counted per night during the cold spell.", now)),
+            Found(37, 41, True),
+        )
+
+    def test_without_quote_a_weak_head_stays_only_where_it_stands(self):
+        """No quote: the figure stays while its anchor stands where it was; once beta is deleted, the one figure left
+        is not taken for it."""
+        now = DOC[:-1] + ["We close with the limits of the campaign."]
+        self.assertEqual(self.find(DOC, 12, 16, now), Found(12, 16, True))
+        self.assertIsNone(self.find(DOC, 12, 16, DOC[:11] + DOC[17:]))
+
+    def test_a_strong_unique_head_is_taken_without_quote(self):
+        """A paragraph whose head line occurs once is followed by its head alone."""
+        self.assertEqual(self.find(DOC, 1, 2, FILLER[:7] + DOC), Found(8, 9, True))
+
+    def test_the_tail_is_searched_only_in_its_window(self):
+        """The pinned paragraph's last line was reworded; the same last line further down is outside the window, so
+        the old length is kept instead of stretching the pin to it."""
+        para = ["Opening line of the pinned paragraph.", "Its middle line.", "See the table below."]
+        prev = para + FILLER
+        now = para[:2] + ["See the tables below."] + FILLER + ["See the table below."]
+        self.assertEqual(self.find(prev, 1, 3, now), Found(1, 3, False))
+
+    def test_an_environment_pairs_its_own_end(self):
+        """An itemize around another: the outer \\begin pairs with its own \\end, not the nearer inner one."""
+        prev = FILLER[:3] + nested_list(1)
+        now = FILLER[:8] + nested_list(4)
+        lo, hi = 4, 3 + len(nested_list(1))
+        self.assertEqual(
+            self.find(prev, lo, hi, now, weigh("Outer first remark opens the list.", now)), Found(9, 18, True)
+        )
+
+    def test_a_partial_head_match_counts_only_at_the_old_place(self):
+        """The pinned head was rewritten; another paragraph starts with its first 40 characters. That paragraph is
+        not taken: the pin is found by its own last line."""
+        now = TRIAL[:39] + ["Here we describe the apparatus."] + TRIAL[40:]
+        self.assertEqual(self.find(TRIAL, 40, 41, now), Found(40, 41, False))
+
+    def test_a_stale_pin_returns_only_on_an_exact_strong_head(self):
+        """A lost pin is not found by its last line, only by a head that occurs once and names its place."""
+        now = TRIAL[:39] + ["Here we describe the apparatus."] + TRIAL[40:]
+        self.assertIsNone(self.find(TRIAL, 40, 41, now, stale=True))
+        self.assertEqual(self.find(DOC, 1, 2, FILLER[:7] + DOC, stale=True), Found(8, 9, True))
+
+    def test_a_weak_tail_alone_finds_nothing(self):
+        """The figure's head was changed: its \\end{figure} alone, a line every figure holds, finds nothing."""
+        prev = DOC[:11] + ["\\begin{figure}[b]"] + DOC[12:]
+        now = DOC[:11] + ["\\begin{figure}[h]"] + DOC[12:]
+        self.assertIsNone(self.find(prev, 12, 16, now))
+
+    def test_the_old_place_needs_its_own_head_not_a_longer_one(self):
+        """A [t] figure inserted where the pinned \\begin{figure} figure stood: its head holds the pinned head's
+        text, but the old place rule asks for the head as it was, so the pin is lost rather than kept on it."""
+        prev = ["\\begin{figure}"] + BETA[1:] + [FILLER[0]]
+        self.assertIsNone(self.find(prev, 1, 5, ALPHA + prev))
+
+    def test_a_commented_end_does_not_close_the_environment(self):
+        """A commented-out \\end{figure} inside the pinned figure does not end its range there."""
+        prev = [FILLER[0]] + BETA
+        now = [FILLER[1], FILLER[0]] + BETA[:3] + ["% \\end{figure}"] + BETA[3:]
+        found = self.find(prev, 2, 6, now, weigh("Defrost cycles counted per night during the cold spell.", now))
+        self.assertEqual(found, Found(3, 8, True))
+
+    def test_an_exact_tail_wins_over_a_nearer_partial_one(self):
+        """A line starting like the pinned paragraph's last line comes nearer than that line itself: the range
+        ends at the exact one."""
+        tail = "This closing sentence is long enough to have a partial key of forty characters."
+        prev = ["Opening line of the pinned paragraph here.", "Middle line.", tail]
+        now = prev[:2] + [tail[:40] + " but then says something else.", "Inserted line.", tail]
+        self.assertEqual(self.find(prev, 1, 3, now), Found(1, 5, True))
+
+    def test_an_anchor_that_does_not_fit_its_range_cannot_place_it(self):
+        """A stored range cut shorter than its anchor - its tail, or even its head, past hi - says nothing about where
+        the range is: lost, not placed by the tail alone or off its own head."""
+        anchor = {"head": "Alpha", "tail": "Omega", "head_off": 0, "tail_off": 2}
+        now = ["Omega", "unrelated", "wrong"]
+        self.assertIsNone(position.find_anchor(anchor, 1, 1, now, now, (), False))
+        anchor = {"head": "Alpha", "tail": "Omega", "head_off": 2, "tail_off": 0}
+        now = ["wrong", "other", "Alpha"]
+        self.assertIsNone(position.find_anchor(anchor, 1, 1, now, now, (), False))
+
+    def test_a_head_without_words_is_not_matched_by_its_first_40_characters(self):
+        """The pinned \\begin{figure} block was replaced by a \\begin{figure}[t] one: the old head is a prefix of the
+        new, but it names nothing, so the other figure is not taken for the pin's."""
+        prev = ["\\begin{figure}", "\\caption{Brine}", "\\end{figure}"]
+        now = ["\\begin{figure}[t]", "\\caption{Water}", "\\end{figure}"]
+        self.assertIsNone(self.find(prev, 1, 3, now))
+        self.assertIsNone(self.find(prev, 1, 3, now, weigh("Brine", now)))
+
+    def test_quote_words_count_only_as_whole_words(self):
+        """The pinned figure's one-word caption is gone; another figure's caption holds it inside a longer word. A lost
+        pin does not come back on it."""
+        prev = [FILLER[0]] + figure("one", "heat pump") + [FILLER[1]] + figure("two", "wheat pumpkin") + [FILLER[2]]
+        now = prev[:1] + prev[6:]
+        self.assertIsNone(self.find(prev, 2, 6, now, weigh("heat pump", now), stale=True))
+
+    def test_a_quote_of_one_word_does_not_choose(self):
+        """The pinned figure is gone; another figure's caption holds the quote's one word. One word names no place (a
+        pick needs two, by_text), so the lost pin does not come back on it."""
+        prev = [FILLER[0]] + figure("one", "Brine") + [FILLER[1]] + figure("two", "Glycol brine mixtures") + [FILLER[2]]
+        now = prev[:1] + prev[6:]
+        self.assertIsNone(self.find(prev, 2, 6, now, weigh("brine", now), stale=True))
+
+    def test_a_lost_pin_needs_its_tail_when_the_quote_does_not_decide(self):
+        """The pinned block is gone; another block has the same strong head, and the quote's words are nowhere: the
+        head alone does not bring the lost pin back."""
+        prev = ["Summary", "Alpha benefits", "Summary", "Beta risks"]
+        now = prev[:2] + ["Unrelated appended line."]
+        self.assertIsNone(self.find(prev, 3, 4, now, weigh("Beta risks", now), stale=True))
+        self.assertIsNone(self.find(prev, 3, 4, now, stale=True))
+
+    def test_a_lost_pin_needs_its_tail_even_with_one_candidate_the_quote_matches(self):
+        """The pinned paragraph was copied, then its first line rewritten: the copy is the one line equal to the old
+        head and alone holds two of the quote's words, but its last line differs. With no other candidate the quote chose
+        nothing, so the lost pin does not come back on the copy."""
+        para = ["Heat pumps move heat from cold air.", "Their output falls as the air cools.", "Defrost adds load."]
+        prev = [FILLER[0], *para, FILLER[1]]
+        copy = [para[0], para[1], "Defrost adds a little load at night."]
+        now = [FILLER[0], "Heat pumps draw warmth from colder air.", *para[1:], FILLER[1], *copy, FILLER[2]]
+        quote = " ".join(para)
+        self.assertIsNone(self.find(prev, 2, 4, now, weigh(quote, now), stale=True))
+
+
+class ResyncPaths(unittest.TestCase):
+    """resync: a diff against the copy the pin was last matched on when there is one, the checked search otherwise."""
+
+    def pin(self, lines, lo, hi, **extra):
+        """An open pin on lines lo..hi with its anchor, synced at mtime 100."""
+        record = {"id": 1, "file": "/ms/main.tex", "lo": lo, "hi": hi, "anchor": anchor_of(lines, lo, hi)}
+        return dict(record, synced_at=100.0, rev=2, **extra)
+
+    def sync(self, record, now, prev=None, weigh=position.no_weights, path="/ms/main.tex"):
+        """The record resync writes for the file now at mtime 200."""
+        return resync_record(record, now, [norm(t) for t in now], 200.0, path, prev, weigh)
+
+    def test_diff_follows_and_retakes_the_anchor(self):
+        """The pinned paragraph's first line is reworded: the pin stays on it and its anchor is the new line; nothing
+        moved, so rev stays."""
+        now = ["Heat pumps carry heat from a cold source up to a warm sink."] + DOC[1:]
+        new = self.sync(self.pin(DOC, 1, 2), now, prev=DOC)
+        self.assertEqual((new["lo"], new["hi"], new["sync"], new["rev"]), (1, 2, "ok", 2))
+        self.assertEqual(new["anchor"], anchor_of(now, 1, 2))
+
+    def test_diff_gone_is_lost_without_searching(self):
+        """Beta is deleted: the diff says its lines are gone, so the pin is lost even though alpha has the same head
+        and the drag's words are never weighed."""
+        asked = []
+        new = self.sync(
+            self.pin(DOC, 12, 16, quote="Defrost cycles", via="synctex"),
+            DOC[:11] + DOC[17:],
+            prev=DOC,
+            weigh=lambda quote: asked.append(quote) or (),
+        )
+        self.assertEqual((new["lo"], new["hi"], new["stale"], new["sync"], new["rev"]), (12, 16, True, "lost", 3))
+        self.assertEqual(asked, [])
+
+    def test_without_a_copy_the_search_decides(self):
+        """No copy: beta's pin is found among the figures by its caption words, and lost without them."""
+        now = FILLER + DOC
+        caption = "Defrost cycles counted per night during the cold spell."
+        found = self.sync(self.pin(DOC, 12, 16, quote=caption, via="synctex"), now, weigh=lambda q: weigh(q, now))
+        self.assertEqual((found["lo"], found["hi"], found["sync"]), (37, 41, "moved +25"))
+        lost = self.sync(self.pin(DOC, 12, 16), now)
+        self.assertEqual((lost["lo"], lost["stale"], lost["sync"]), (12, True, "lost"))
+
+    def test_quote_is_ignored_without_via(self):
+        """A quote on a pin without via may name an older place (an edit of lo/hi drops via and keeps the quote):
+        it is never weighed."""
+        asked = []
+        now = FILLER + DOC
+        new = self.sync(
+            self.pin(DOC, 12, 16, quote="Defrost cycles"), now, weigh=lambda quote: asked.append(quote) or ()
+        )
+        self.assertEqual((asked, new["sync"]), ([], "lost"))
+
+    def test_a_copy_where_the_anchor_does_not_stand_is_not_used(self):
+        """A copy whose lines at lo..hi are not the pin's (two writes in one mtime tick) is not diffed: the search
+        finds the pin."""
+        now = FILLER + DOC
+        new = self.sync(self.pin(DOC, 1, 2), now, prev=FILLER)
+        self.assertEqual((new["lo"], new["hi"]), (26, 27))
+
+    def test_moved_record_takes_the_search_path(self):
+        """A record located elsewhere (a moved checkout) is never diffed: without words beta's pin is lost, and the
+        file is the located one."""
+        new = self.sync(self.pin(DOC, 12, 16), FILLER + DOC, prev=DOC, path="/new/main.tex")
+        self.assertEqual((new["sync"], new["file"]), ("lost", "/new/main.tex"))
+
+    def test_a_stale_pin_is_not_followed_by_diff(self):
+        """A lost pin is looked up, not diffed: its old place may hold other text. Without words, the figure stays
+        lost and its record does not move."""
+        new = self.sync(self.pin(DOC, 12, 16, stale=True, sync="lost"), FILLER + DOC, prev=DOC)
+        self.assertEqual((new["lo"], new["stale"], new["sync"], new["rev"]), (12, True, "lost", 2))
+
+    def test_retaken_anchor_skips_comment_lines(self):
+        """The anchor taken again after a diff skips the comment lines at the range's edge, as anchor_of does."""
+        prev = ["% TODO tidy this paragraph", "Alpha sentence of the pin.", "Beta sentence of the pin."]
+        now = ["A new opening line."] + prev[:2] + ["Beta sentence of the pin, reworded slightly."]
+        new = self.sync(self.pin(prev, 1, 3), now, prev=prev)
+        self.assertEqual((new["lo"], new["hi"]), (2, 4))
+        self.assertEqual(new["anchor"]["head_off"], 1)
+        self.assertEqual(new["anchor"]["tail"], "Beta sentence of the pin, reworded slightly.")
 
 
 class SelectionRelation(unittest.TestCase):
