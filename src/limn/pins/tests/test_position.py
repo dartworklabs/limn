@@ -377,6 +377,32 @@ class DiffFollow(unittest.TestCase):
         self.assertEqual(position.follow_by_diff(prev, prev + ["Appended."], 2, n + 1), (2, n + 1))
         self.assertLess(time.perf_counter() - started, 2.0)
 
+    def test_a_line_inserted_that_the_range_already_holds_stays_inside_it(self):
+        """A second \\midrule added inside a pinned table: the range holds one of its lines twice, which is not two
+        copies of the table, so it keeps both ends."""
+        table = ["\\begin{tabular}{ll}", "\\toprule", "a & b \\\\", "\\midrule", "c & d \\\\", "\\bottomrule"]
+        prev = [FILLER[0]] + table + ["\\end{tabular}", FILLER[1]]
+        now = prev[:6] + ["\\midrule"] + prev[6:]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 8), (2, 9))
+
+    def test_a_reworded_first_line_stays_the_range_s_first_line(self):
+        """The first line is reworded and a sentence arrives after it: the range starts at the reworded line, whose
+        likeness is what vouches for it, and takes in the new sentence."""
+        prev = ["Heat pumps carry heat from a cold source.", "\\medskip", "\\medskip"]
+        now = ["Heat pumps carry heat from a colder source.", "A new sentence arrives here.", *prev[1:]]
+        self.assertEqual(position.follow_by_diff(prev, now, 1, 2), (1, 3))
+
+    def test_settling_two_copies_is_bounded(self):
+        """Every line of a long range but its first now stands twice, each pair at its own shift: settling which copy
+        is the range's would compare every shift with every line, so past a bound the pin is lost, quickly."""
+        n = 6000
+        prev = ["Distinct line number %d." % i for i in range(n)]
+        now = prev[:1] + [line for line in prev[1:] for _ in range(2)]
+        diff = position.line_diff(prev, now)
+        started = time.perf_counter()
+        self.assertIsNone(position.follow_by_diff(prev, now, 1, n, diff))
+        self.assertLess(time.perf_counter() - started, 0.2)
+
 
 def weigh(text, lines):
     """The drag text's word weights in lines, as a pick weighs them (TokenCache.weights)."""
@@ -479,11 +505,23 @@ class AnchorSearch(unittest.TestCase):
         now = prev[:2] + [tail[:40] + " but then says something else.", "Inserted line.", tail]
         self.assertEqual(self.find(prev, 1, 3, now), Found(1, 5, True))
 
-    def test_a_range_shorter_than_its_anchor_finds_no_tail(self):
-        """A range that was cut to its head keeps an anchor whose tail lies past it: the tail alone cannot place it."""
+    def test_an_anchor_that_does_not_fit_its_range_cannot_place_it(self):
+        """A stored range cut shorter than its anchor - its tail, or even its head, past hi - says nothing about where
+        the range is: lost, not placed by the tail alone or off its own head."""
         anchor = {"head": "Alpha", "tail": "Omega", "head_off": 0, "tail_off": 2}
         now = ["Omega", "unrelated", "wrong"]
         self.assertIsNone(position.find_anchor(anchor, 1, 1, now, now, (), False))
+        anchor = {"head": "Alpha", "tail": "Omega", "head_off": 2, "tail_off": 0}
+        now = ["wrong", "other", "Alpha"]
+        self.assertIsNone(position.find_anchor(anchor, 1, 1, now, now, (), False))
+
+    def test_a_head_without_words_is_not_matched_by_its_first_40_characters(self):
+        """The pinned \\begin{figure} block was replaced by a \\begin{figure}[t] one: the old head is a prefix of the
+        new, but it names nothing, so the other figure is not taken for the pin's."""
+        prev = ["\\begin{figure}", "\\caption{Brine}", "\\end{figure}"]
+        now = ["\\begin{figure}[t]", "\\caption{Water}", "\\end{figure}"]
+        self.assertIsNone(self.find(prev, 1, 3, now))
+        self.assertIsNone(self.find(prev, 1, 3, now, weigh("Brine", now)))
 
     def test_quote_words_count_only_as_whole_words(self):
         """The pinned figure's one-word caption is gone; another figure's caption holds it inside a longer word. A lost

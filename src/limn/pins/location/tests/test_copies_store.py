@@ -44,6 +44,14 @@ def test_a_key_read_again_with_other_lines_is_given_up():
     assert copies.get("main.tex", 1.0) is None
 
 
+def test_a_key_read_again_too_large_to_keep_is_given_up_too():
+    """The second read at the same mtime is over the cap: it is not kept, and the first is not used for it either."""
+    copies = SyncedCopies(version_chars=20)
+    copies.put("main.tex", 1.0, ["Head", "old", "Tail"])
+    copies.put("main.tex", 1.0, ["Head", "new", "Tail", "padding past the cap"])
+    assert copies.get("main.tex", 1.0) is None
+
+
 def test_the_copy_is_not_the_callers_list():
     """The caller changing its list afterwards does not change the kept version."""
     copies = SyncedCopies()

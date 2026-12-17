@@ -56,23 +56,26 @@ class SyncedCopies:
 
     def put(self, path: str, mtime: float, lines: Sequence[str]) -> None:
         """Keep lines as path's version at mtime, unless the version is over the cap or past the total by itself.
-        The same key with the same lines stays; with other lines it is given up. The oldest version of path goes
-        past `versions`, then the least recently used paths past the total, then path's older versions."""
+        The same key with the same lines stays; with other lines, over the cap or not, it is given up. The oldest
+        version of path goes past `versions`, then the least recently used paths past the total, then path's older
+        versions."""
         chars = _chars(lines)
         size = len(path) + chars
-        if chars > self._version_chars or size > self._total_chars:
-            return
         with self._lock:
-            kept = self._paths.setdefault(path, OrderedDict())
-            self._paths.move_to_end(path)
-            if mtime in kept:
-                held = kept[mtime]
+            held_by = self._paths.get(path)
+            if held_by is not None and mtime in held_by:
+                held = held_by[mtime]
                 if held is not None and held != tuple(lines):
-                    kept[mtime] = None
+                    held_by[mtime] = None
                     self._drop(path, mtime)
                     self._sizes[(path, mtime)] = len(path)
                     self._total += len(path)
+                self._paths.move_to_end(path)
                 return
+            if chars > self._version_chars or size > self._total_chars:
+                return
+            kept = self._paths.setdefault(path, OrderedDict())
+            self._paths.move_to_end(path)
             kept[mtime] = tuple(lines)
             self._sizes[(path, mtime)] = size
             self._total += size
