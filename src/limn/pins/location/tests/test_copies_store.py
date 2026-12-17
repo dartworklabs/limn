@@ -1,4 +1,4 @@
-"""The run's copies of the lines each file had at its last re-sync (copies_store.SyncedCopies, ADR-0063 D1).
+"""The run's copies of the lines each file had at its last re-sync (copies_store.SyncedCopies, ADR-0064 D1).
 
 Run: uv run pytest -q src/limn/pins/location/tests/test_copies_store.py
 """

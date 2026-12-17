@@ -1,4 +1,4 @@
-"""The lines each manuscript file had when its pins were last re-synced, kept in memory for one run (ADR-0063 D1).
+"""The lines each manuscript file had when its pins were last re-synced, kept in memory for one run (ADR-0064 D1).
 
 The re-sync (limn.pins.location.lookup.sync_all) puts the version of a file it read and, at the next edit, gets
 the version a pin was synced against by the pin's synced_at, to follow the pin's lines by a line diff. Nothing is

@@ -223,7 +223,7 @@ def overlaps_for_range(
 #
 # While the server runs, the lines a file had when its pins were last matched are kept in memory (SyncedCopies). A line
 # diff against that copy follows a range through any edit that keeps one of its own lines - an answer the diff vouches
-# for. A repeated anchor line cannot fool it: each line is paired with its own old self (ADR-0063 D1, D2).
+# for. A repeated anchor line cannot fool it: each line is paired with its own old self (ADR-0064 D1, D2).
 
 # How alike an edited line must stay to its old self: the share of words the two hold in common, of those either holds.
 SIMILAR_WORDS = 0.5
@@ -527,7 +527,7 @@ def _arrived(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int
 # After a restart, for a pin matched on another version, a lost pin or a moved checkout there is no copy to diff
 # against, and the anchor is looked up in the file. A head line that recurs (\begin{figure}[t]) does not say which one
 # is the pin's; the candidates are told apart by the drag's words or by the pin still standing where it was, and a pin
-# that cannot be told apart is lost (ADR-0063 D4-D6).
+# that cannot be told apart is lost (ADR-0064 D4-D6).
 
 # The drag's words a candidate must hold (score_range) to be chosen, and how far it must lead the next candidate.
 QUOTE_SCORE = 0.5

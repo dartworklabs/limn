@@ -438,7 +438,7 @@ def sync_all(
     left alone. Each file is read once per call. A located file read failure raises ManuscriptReadError;
     the store must discard this batch rather than persist anchors inferred from empty text.
 
-    copies is the run's (ADR-0063 D1): each pin gets the version of its file it was synced at, if kept, to follow
+    copies is the run's (ADR-0064 D1): each pin gets the version of its file it was synced at, if kept, to follow
     its lines by a line diff, counted once per version (Previous); once every pin is re-matched each file read is kept as its version at its mtime -
     after every read succeeded, so a failed call keeps nothing. A quote is weighed by the words of the file read
     now, counted once per file per call (TokenCache keyed by the path alone: the run's shared cache is keyed by a

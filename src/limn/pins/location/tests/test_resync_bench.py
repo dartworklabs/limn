@@ -1,5 +1,5 @@
 """Re-anchoring bench: generated manuscripts under random edits, every open pin re-synced after every save and
-classified against where its text really is (docs/adr/0063-resync-follows-edits-by-line-diff.md,
+classified against where its text really is (docs/adr/0064-resync-follows-edits-by-line-diff.md,
 docs/handbook/verification.md).
 
 A wrong answer said to be right - a pin moved onto other text without being marked lost - is the failure this bench

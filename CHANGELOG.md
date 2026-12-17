@@ -14,7 +14,7 @@ changed. What an agent can notice is how open line pins follow edits to the manu
 
 ### Fixed
 
-- **Open line pins no longer move silently onto other text when the manuscript is edited (ADR-0063).** Re-sync took
+- **Open line pins no longer move silently onto other text when the manuscript is edited (ADR-0064).** Re-sync took
   the line equal to a pin's anchor head nearest to the old place, with no distance limit, and the tail the same way.
   With the default float environments a head such as `\begin{figure}[t]` recurs in most files, so lines inserted
   above a figure, or a figure deleted, put the pin on a neighbouring figure, and the next re-sync confirmed it.

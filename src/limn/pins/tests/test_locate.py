@@ -160,7 +160,7 @@ def figure(tag):
 
 class SyncAllCopies(unittest.TestCase):
     """sync_all keeps each file's version in the run's copies and follows a pin by a line diff against the version
-    it was synced at (ADR-0063 D1); without that version it searches by the anchor (D4)."""
+    it was synced at (ADR-0064 D1); without that version it searches by the anchor (D4)."""
 
     def setUp(self):
         """Two figures with the same head and tail lines; a pin on the second, synced at the file as written."""

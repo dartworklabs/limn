@@ -1,5 +1,5 @@
 """Generated LaTeX manuscripts whose lines keep a hidden identity across edits, for the re-anchoring bench
-(src/limn/pins/location/tests/test_resync_bench.py, docs/adr/0063-resync-follows-edits-by-line-diff.md).
+(src/limn/pins/location/tests/test_resync_bench.py, docs/adr/0064-resync-follows-edits-by-line-diff.md).
 
 Every line carries its text, a line id and a block id. An edited line keeps its line id, so a pin's true place after
 any edits is the span of its surviving line ids. The words are made of syllables: nothing here is a real manuscript.

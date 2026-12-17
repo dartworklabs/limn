@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3 standard library only (`difflib` via `paired_lines`, `re`, `math`, `threading`), pytest/unittest, basedpyright, ruff.
 
-**Spec:** `docs/superpowers/specs/2026-12-17-resync-anchor-accuracy-design.md` (approved 2026-12-18). Decision record: `docs/adr/0063-resync-follows-edits-by-line-diff.md` (제안). Prototype with every rule and the numbers: `~/scratch/limn-resync-2026-12-17/proto/algos.py` (`proposal`, `carry`, `relocate`, `search`, `_ranges`, `_strong`, `similar`, `env_end`), `gen.py`, `scen.py`, `bench.py`.
+**Spec:** `docs/superpowers/specs/2026-12-17-resync-anchor-accuracy-design.md` (approved 2026-12-18). Decision record: `docs/adr/0064-resync-follows-edits-by-line-diff.md` (제안). Prototype with every rule and the numbers: `~/scratch/limn-resync-2026-12-17/proto/algos.py` (`proposal`, `carry`, `relocate`, `search`, `_ranges`, `_strong`, `similar`, `env_end`), `gen.py`, `scen.py`, `bench.py`.
 
 ## Global Constraints
 
@@ -163,11 +163,11 @@
 
 **Files:**
 - Modify: `docs/handbook/domain.md` (§줄 번호 재동기화 (`anchor`), §줄 맞춤의 한계), `docs/handbook/architecture.md` (`RuntimeResources` cache list), `docs/handbook/api.md` (`anchor` row; the §변경 보기 sentence "`sync_all()` 과 같은 규칙" states the nearest-line rule directly), `docs/handbook/verification.md` (the two benches), `CHANGELOG.md`, the spec's structure table (copies module, per-call weights).
-- [ ] Write present-tense Korean text citing ADR-0063 D1–D7 where a paragraph comes from it; run `uv run pytest -q tests/architecture` and `uv run python tools/page_elements.py --check`. Commit `docs: describe re-sync by line diff and checked anchor search`.
+- [ ] Write present-tense Korean text citing ADR-0064 D1–D7 where a paragraph comes from it; run `uv run pytest -q tests/architecture` and `uv run python tools/page_elements.py --check`. Commit `docs: describe re-sync by line diff and checked anchor search`.
 
 ### Task 9: Gates, review, PR
 
 - [ ] Run each CLAUDE.md gate one at a time; commit the lowered `.basedpyright/baseline.json` and fitness baseline if they fell.
 - [ ] Codex review `gpt-6.3-astra` (round 1 effort xhigh; re-reviews medium on changed lines only); verify any cited SHA exists before acting.
 - [ ] Rebase on origin/main, open the PR with bench before/after and gate summary, link it, wait for CI.
-- [ ] Last commit before merge: ADR-0063 `제안 → 승인됨` and its index row.
+- [ ] Last commit before merge: ADR-0064 `제안 → 승인됨` and its index row.
