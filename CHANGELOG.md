@@ -24,13 +24,14 @@ changed. What an agent can notice is how open line pins follow edits to the manu
     version and once in the file now, a line reworded with most of its words kept, or neighbours that hold one.
     Otherwise the pin is lost. A range the diff calls deleted is not searched for again.
   - Without that version (after a restart, for a lost pin, or for a pin synced at a version the server no longer
-    keeps) the anchor is searched among candidates. A head is matched whole, or by its first 40 characters only at
-    the pin's old place; a `\begin{X}` head takes its matching `\end{X}`, other tails are looked for only within
-    max(10, the old head-to-tail distance) lines of where the head puts them, and with no head left a tail found
-    once that holds words is used. The pin's quote (only for a pin placed by a pick, and only when it has two or more
-    weighted words, matched as whole words) tells candidates apart; a head that names nothing, such as
+    keeps) the anchor is searched among candidates. A head is matched whole, or, when it holds words, by its first 40
+    characters only at the pin's old place; a `\begin{X}` head takes its matching `\end{X}`, other tails are looked
+    for only within max(10, the old head-to-tail distance) lines of where the head puts them, and with no head left a
+    tail found once that holds words is used. The pin's quote (only for a pin placed by a pick, and only when it has
+    two or more weighted words, matched as whole words) tells candidates apart; a head that names nothing, such as
     `\begin{figure}[t]`, is kept only where the anchor still stands as it was. A lost pin comes back only on a head
-    equal to its own, and, unless its quote chose it, with its tail found as it is too.
+    equal to its own, and, unless its quote chose it, with its tail found as it is too. A pin whose range was cut
+    shorter than its anchor (its tail line would come before its head line) is lost.
   - On generated manuscripts (the re-anchoring bench below, pins in the proportions a real server held) the share
     of pins left silently on other text after a save falls from 6.0–7.4% to 0 on a running server; an edit no rule
     can tell from replacing a block (a block replaced in place, a copied block rewritten, a block copied and changed
