@@ -55,7 +55,8 @@ def stored_file(pin):
 def resync_record(r, lines, nlines, mtime, path, prev=None, weigh=position.no_weights):
     """resync of the open line pin record r parses to, as the record it writes (None when nothing changes)."""
     pin = parse_pin(r)
-    new = position.resync(pin, pin.core.place, lines, nlines, mtime, path, prev, weigh)
+    kept = None if prev is None else position.Previous(prev, lines)
+    new = position.resync(pin, pin.core.place, lines, nlines, mtime, path, kept, weigh)
     return None if new is None else new.record
 
 

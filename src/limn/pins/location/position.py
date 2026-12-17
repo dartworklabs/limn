@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, TypeAlias, final
 
 from limn.pins.location.mapping import (
     TOKEN_RE,
@@ -234,7 +234,29 @@ _OPTION_RE = re.compile(r"\[[^\]]*\]")
 _COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 
 
-def follow_by_diff(prev: Sequence[str], now: Sequence[str], lo: int, hi: int) -> tuple[int, int] | None:
+@final
+class Previous:
+    """A file's lines as its pins were last matched on them (the run's copy, limn.pins.location.copies_store) and
+    their line diff to now, the file as read now (paired_lines). The diff is counted at the first pin that follows by
+    it and shared by the others: one re-sync diffs the same two versions for every pin on the file."""
+
+    def __init__(self, lines: Sequence[str], now: Sequence[str]) -> None:
+        """The copy lines, to be diffed against now when a pin first asks."""
+        self.lines: Sequence[str] = lines
+        self._now: Sequence[str] = now
+        self._pairs: list[int | None] | None = None
+
+    @property
+    def pairs(self) -> list[int | None]:
+        """paired_lines(lines, now), counted once."""
+        if self._pairs is None:
+            self._pairs = paired_lines(self.lines, self._now)
+        return self._pairs
+
+
+def follow_by_diff(
+    prev: Sequence[str], now: Sequence[str], lo: int, hi: int, pairs: Sequence[int | None] | None = None
+) -> tuple[int, int] | None:
     """Where lines lo..hi (1-based, inclusive) of prev - the file as the pin was last matched on it - are in now, or
     None when the line diff cannot vouch for an answer: the pin is lost.
 
@@ -245,10 +267,11 @@ def follow_by_diff(prev: Sequence[str], now: Sequence[str], lo: int, hi: int) ->
     words, or (3) every line is paired and each one's run of paired neighbours, reaching at most RUN_REACH lines past the
     range, holds a line that occurs once. A figure replaced in place pairs only its structure lines, which every figure
     holds, and is lost. When no line of the range is paired, its whole text found once among the lines that arrived is
-    a moved block; a copy that stood elsewhere before is paired with its own old self and is not taken."""
+    a moved block; a copy that stood elsewhere before is paired with its own old self and is not taken. pairs is
+    paired_lines(prev, now) when the caller has counted it already (Previous)."""
     if not 1 <= lo <= hi <= len(prev):
         return None
-    pairs = paired_lines(prev, now)
+    pairs = paired_lines(prev, now) if pairs is None else pairs
     carried = _carried(prev, now, pairs, lo - 1, hi - 1)
     return carried if carried is not None else _arrived(prev, now, pairs, lo - 1, hi - 1)
 
@@ -546,7 +569,7 @@ def resync(
     nlines: Sequence[str],
     mtime: float,
     path: str,
-    prev: Sequence[str] | None = None,
+    prev: Previous | None = None,
     weigh: Callable[[str], TokenWeights] = no_weights,
 ) -> OpenPin | None:
     """Open line pin `pin`, placed at span (its core.place), re-matched against its file as read now - the file at
@@ -560,8 +583,8 @@ def resync(
     - A pin that selected only blank lines (empty anchor) has nothing to follow.
     - When the file is not newer than synced_at the pin is left alone - unless path is another file than the stored
       one (a moved checkout: synced_at was measured on the old file) and the anchor no longer holds at lo.
-    - Otherwise prev - the file's lines as the pin was last matched on them, when the caller kept them - is diffed
-      against lines (follow_by_diff) if the pin is not lost, the record is not moved and its anchor stands in prev at
+    - Otherwise prev - the file's lines as the pin was last matched on them, when the caller kept them, diffed
+      against lines (Previous) - is followed (follow_by_diff) if the pin is not lost, the record is not moved and its anchor stands in prev at
       lo..hi; the anchor is then taken again from the lines it follows to. Without such a copy the anchor is looked up
       (find_anchor), with the words of the pin's quote weighed by weigh only for a pin placed by a pick (via): an edit
       of lo/hi drops via and keeps a quote of the old place. The anchor is taken again there only when its head and
@@ -583,8 +606,8 @@ def resync(
         return None
     out = dict(pin.record)
     stale = bool(pin.core.stale)
-    if prev is not None and not moved and not stale and anchor_stands(anchor, span.lo, span.hi, prev):
-        carried = follow_by_diff(prev, lines, span.lo, span.hi)
+    if prev is not None and not moved and not stale and anchor_stands(anchor, span.lo, span.hi, prev.lines):
+        carried = follow_by_diff(prev.lines, lines, span.lo, span.hi, prev.pairs)
         found = None if carried is None else Found(carried[0], carried[1], True)
     else:
         quote = _text(pin.record.get("quote"))

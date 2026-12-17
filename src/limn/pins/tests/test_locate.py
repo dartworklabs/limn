@@ -208,6 +208,31 @@ class SyncAllCopies(unittest.TestCase):
         r = pins[0].record
         self.assertEqual((r["lo"], r["hi"], r["sync"], r["stale"]), (11, 15, "lost", True))
 
+    def test_the_version_a_dropped_batch_synced_at_is_still_kept(self):
+        """A transaction that fails after its re-sync stores nothing: its pins keep the version they were synced at.
+        After one more edit that version is the older of the two kept, and the pin still follows by the diff."""
+        copies = SyncedCopies()
+        stored = [parse_pin(self.rec)]
+        locate.sync_all(list(stored), self.locator, copies=copies)
+        self.write(["First added line."] + self.lines, 1_000_010.0)
+        locate.sync_all(list(stored), self.locator, copies=copies)  # its re-matched pins are dropped
+        self.write(["Second added line.", "First added line."] + self.lines, 1_000_020.0)
+        self.assertTrue(locate.sync_all(stored, self.locator, copies=copies))
+        r = stored[0].record
+        self.assertEqual((r["lo"], r["hi"], r["sync"]), (13, 17, "moved +2"))
+
+    def test_the_diff_is_counted_once_per_version(self):
+        """Two pins synced at the same version of one file: one line diff serves both."""
+        copies = SyncedCopies()
+        alpha = dict(self.rec, id=2, lo=3, hi=7, anchor=anchor_of(self.lines, 3, 7))
+        pins = [parse_pin(self.rec), parse_pin(alpha)]
+        locate.sync_all(pins, self.locator, copies=copies)
+        self.write(["Inserted line."] + self.lines, 1_000_010.0)
+        with mock.patch.object(position, "paired_lines", wraps=mapping.paired_lines) as diff:
+            self.assertTrue(locate.sync_all(pins, self.locator, copies=copies))
+        self.assertEqual(diff.call_count, 1)
+        self.assertEqual([(p.record["lo"], p.record["hi"]) for p in pins], [(12, 16), (4, 8)])
+
     def test_a_failed_read_keeps_no_copy(self):
         """A located file that cannot be read discards the call: no version is kept for any file."""
         copies = SyncedCopies()

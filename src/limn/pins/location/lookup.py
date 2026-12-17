@@ -14,7 +14,7 @@ from typing import Any, NamedTuple, Protocol, TypeAlias, final
 from limn.pins.location import position
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.mapping import TokenWeights, norm, pin_rel_path
-from limn.pins.location.position import EstContext, resync
+from limn.pins.location.position import EstContext, Previous, resync
 from limn.pins.location.source import TokenCache
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
 from limn.pins.needs import BuildAnswers
@@ -439,12 +439,13 @@ def sync_all(
     the store must discard this batch rather than persist anchors inferred from empty text.
 
     copies is the run's (ADR-0063 D1): each pin gets the version of its file it was synced at, if kept, to follow
-    its lines by a line diff; once every pin is re-matched each file read is kept as its version at its mtime -
+    its lines by a line diff, counted once per version (Previous); once every pin is re-matched each file read is kept as its version at its mtime -
     after every read succeeded, so a failed call keeps nothing. A quote is weighed by the words of the file read
     now, counted once per file per call (TokenCache keyed by the path alone: the run's shared cache is keyed by a
     stat taken apart from this read, which could describe a newer file)."""
     changed = False
     cache: dict[Path, tuple[list[str], list[str], float, Callable[[str], TokenWeights]]] = {}
+    kept: dict[tuple[Path, float], Previous | None] = {}  # each file version a pin was synced at, diffed once
     for i, pin in enumerate(pins):
         match pin:
             case OpenPin(core=PinCore(place=LineSpan() as span)):
@@ -459,7 +460,13 @@ def sync_all(
             ls, mtime = loc.source.snapshot_checked()
             cache[f] = (ls, [norm(t) for t in ls], mtime, _weigher(ls, str(f)))
         lines, nlines, mtime, weigh = cache[f]
-        prev = None if copies is None else copies.get(str(f), pin.core.synced_at)
+        prev = None
+        if copies is not None and pin.core.synced_at is not None:
+            at = (f, pin.core.synced_at)
+            if at not in kept:
+                copy = copies.get(str(f), pin.core.synced_at)
+                kept[at] = None if copy is None else Previous(copy, lines)
+            prev = kept[at]
         new = resync(pin, span, lines, nlines, mtime, str(f), prev, weigh)
         if new is not None:
             pins[i] = keep_pages(new, has_pages(new.record))
