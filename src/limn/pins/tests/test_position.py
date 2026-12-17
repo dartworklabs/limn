@@ -15,7 +15,8 @@ from pathlib import Path
 from limn.builds.queries import position_basis
 from limn.pins.location import position
 from limn.pins.location.mapping import anchor_of, norm
-from limn.pins.location.position import AnchorLost, Followed
+from limn.pins.location.position import AnchorLost, Followed, Found
+from limn.pins.location.source import TokenCache
 from limn.pins.model import LineSpan, OpenPin, parse_pin
 
 POSITION_PY = Path(position.__file__)
@@ -355,6 +356,85 @@ class DiffFollow(unittest.TestCase):
         prev = FILLER[:10] + align(8, 0) + ["Between the two systems."] + align(4, 20)
         now = FILLER[:10] + align(8, 0)[:3] + align(8, 0)[9:] + ["Between the two systems."] + align(4, 20)
         self.assertEqual(position.follow_by_diff(prev, now, 11, 20), (11, 14))
+
+
+def weigh(text, lines):
+    """The drag text's word weights in lines, as a pick weighs them (TokenCache.weights)."""
+    return TokenCache().weights(text, lines, ("test", 0, 0))
+
+
+def nested_list(inner):
+    """An itemize holding an itemize of inner items."""
+    return (
+        ["\\begin{itemize}", "\\item Outer first remark here.", "\\begin{itemize}"]
+        + ["\\item Inner aside number %d." % k for k in range(inner)]
+        + ["\\end{itemize}", "\\item Outer last remark here.", "\\end{itemize}"]
+    )
+
+
+# 9 a paragraph that starts like the pinned one, 40-41 the pinned paragraph.
+SETUP = "We now describe the setup used in the field trial."
+TRIAL = FILLER[:8] + [SETUP[:-1] + ", briefly."] + FILLER[8:25] + FILLER[:13] + [SETUP, "The trial lasted two winters."]
+
+
+class AnchorSearch(unittest.TestCase):
+    """find_anchor: the pin's anchor looked up without a copy, taken only where the candidates can be told apart."""
+
+    def find(self, prev, lo, hi, now, weights=(), stale=False):
+        """find_anchor of prev's anchor for lo..hi in now."""
+        return position.find_anchor(anchor_of(prev, lo, hi), lo, hi, [norm(t) for t in now], now, weights, stale)
+
+    def test_quote_tells_repeated_figure_heads_apart(self):
+        """Beta's caption words choose beta among figures that share every structure line."""
+        now = FILLER + DOC
+        self.assertEqual(
+            self.find(DOC, 12, 16, now, weigh("Defrost cycles counted per night during the cold spell.", now)),
+            Found(37, 41, True),
+        )
+
+    def test_without_quote_a_weak_head_stays_only_where_it_stands(self):
+        """No quote: the figure stays while its anchor stands where it was; once beta is deleted, the one figure left
+        is not taken for it."""
+        now = DOC[:-1] + ["We close with the limits of the campaign."]
+        self.assertEqual(self.find(DOC, 12, 16, now), Found(12, 16, True))
+        self.assertIsNone(self.find(DOC, 12, 16, DOC[:11] + DOC[17:]))
+
+    def test_a_strong_unique_head_is_taken_without_quote(self):
+        """A paragraph whose head line occurs once is followed by its head alone."""
+        self.assertEqual(self.find(DOC, 1, 2, FILLER[:7] + DOC), Found(8, 9, True))
+
+    def test_the_tail_is_searched_only_in_its_window(self):
+        """The pinned paragraph's last line was reworded; the same last line further down is outside the window, so
+        the old length is kept instead of stretching the pin to it."""
+        para = ["Opening line of the pinned paragraph.", "Its middle line.", "See the table below."]
+        prev = para + FILLER
+        now = para[:2] + ["See the tables below."] + FILLER + ["See the table below."]
+        self.assertEqual(self.find(prev, 1, 3, now), Found(1, 3, False))
+
+    def test_an_environment_pairs_its_own_end(self):
+        """An itemize around another: the outer \\begin pairs with its own \\end, not the nearer inner one."""
+        prev = FILLER[:3] + nested_list(1)
+        now = FILLER[:8] + nested_list(4)
+        lo, hi = 4, 3 + len(nested_list(1))
+        self.assertEqual(self.find(prev, lo, hi, now, weigh("Outer first remark here.", now)), Found(9, 18, True))
+
+    def test_a_partial_head_match_counts_only_at_the_old_place(self):
+        """The pinned head was rewritten; another paragraph starts with its first 40 characters. That paragraph is
+        not taken: the pin is found by its own last line."""
+        now = TRIAL[:39] + ["Here we describe the apparatus."] + TRIAL[40:]
+        self.assertEqual(self.find(TRIAL, 40, 41, now), Found(40, 41, False))
+
+    def test_a_stale_pin_returns_only_on_an_exact_strong_head(self):
+        """A lost pin is not found by its last line, only by a head that occurs once and names its place."""
+        now = TRIAL[:39] + ["Here we describe the apparatus."] + TRIAL[40:]
+        self.assertIsNone(self.find(TRIAL, 40, 41, now, stale=True))
+        self.assertEqual(self.find(DOC, 1, 2, FILLER[:7] + DOC, stale=True), Found(8, 9, True))
+
+    def test_a_weak_tail_alone_finds_nothing(self):
+        """The figure's head was changed: its \\end{figure} alone, a line every figure holds, finds nothing."""
+        prev = DOC[:11] + ["\\begin{figure}[b]"] + DOC[12:]
+        now = DOC[:11] + ["\\begin{figure}[h]"] + DOC[12:]
+        self.assertIsNone(self.find(prev, 12, 16, now))
 
 
 class SelectionRelation(unittest.TestCase):
