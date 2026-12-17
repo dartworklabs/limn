@@ -24,6 +24,7 @@ PURE_IMPORTS = {
     "collections.abc",
     "dataclasses",
     "datetime",
+    "re",
     "typing",
     "limn.pins.location.mapping",
     "limn.pins.thread",
@@ -270,6 +271,90 @@ class AnchorResync(unittest.TestCase):
         new = resync_record(self.pin(), shifted, [norm(t) for t in shifted], 50.0, "/new/main.tex")
         self.assertEqual((new["lo"], new["file"], new["synced_at"]), (3, "/new/main.tex", 50.0))
         self.assertNotIn("file_rel", new)
+
+
+def figure(tag, caption):
+    """A float figure whose structure lines repeat in every figure and whose image and caption name it."""
+    return [
+        "\\begin{figure}[t]",
+        "\\centering",
+        "\\includegraphics[width=\\linewidth]{figs/%s}" % tag,
+        "\\caption{%s}" % caption,
+        "\\end{figure}",
+    ]
+
+
+FILLER = ["Filler sentence number %d keeps the lines apart." % i for i in range(25)]
+ALPHA = figure("alpha-1", "Measured coefficient of performance over the winter season.")
+BETA = figure("beta-2", "Defrost cycles counted per night during the cold spell.")
+MIDDLE = "The second figure shows the defrost cycles recorded at night."
+# 1-2 paragraph, 4-8 alpha, 10 middle paragraph, 12-16 beta, 18 closing paragraph.
+DOC = (
+    ["Heat pumps move heat from a cold source to a warm sink.", "Their efficiency depends on the lift between them."]
+    + [""]
+    + ALPHA
+    + ["", MIDDLE, ""]
+    + BETA
+    + ["", "We close with the limits of the measurement campaign."]
+)
+
+
+def align(rows, first):
+    """An align environment of rows numbered from first, each row its own line."""
+    return (
+        ["\\begin{align}"]
+        + ["a_{%d} &= b_{%d} + c \\\\" % (k, k) for k in range(first, first + rows)]
+        + ["\\end{align}"]
+    )
+
+
+class DiffFollow(unittest.TestCase):
+    """follow_by_diff: a range of the previous copy carried to the file now, only when the diff can vouch for it."""
+
+    def test_lines_inserted_above_move_the_range(self):
+        """Twenty-five lines above two figures with the same structure lines: beta's pin goes to beta, not alpha."""
+        self.assertEqual(position.follow_by_diff(DOC, FILLER + DOC, 12, 16), (37, 41))
+
+    def test_a_deleted_figure_is_lost(self):
+        """Beta and its blank line are gone: no line of the range survives, and alpha is not taken for it."""
+        now = DOC[:11] + DOC[17:]
+        self.assertIsNone(position.follow_by_diff(DOC, now, 12, 16))
+
+    def test_an_edited_one_line_paragraph_is_followed(self):
+        """The only line of a pinned paragraph is reworded keeping most of its words: the pin stays on it."""
+        now = list(DOC)
+        now[9] = "The second figure now shows the defrost cycles recorded at night and noon."
+        self.assertEqual(position.follow_by_diff(DOC, now, 10, 10), (10, 10))
+
+    def test_an_in_place_replacement_is_lost(self):
+        """Beta replaced by another figure in its place: its structure lines pair, but no line only beta held does,
+        and the new image path is not likeness - the pin does not follow onto the new figure."""
+        gamma = figure("gamma-7", "Something entirely different about the compressor sound.")
+        now = DOC[:11] + gamma + DOC[16:]
+        self.assertIsNone(position.follow_by_diff(DOC, now, 12, 16))
+
+    def test_a_one_word_line_pin_follows_through_its_neighbours(self):
+        """A pin on beta's \\centering alone, a line every figure holds: the run of paired lines around it reaches
+        beta's image line, which occurs once, so lines inserted above carry it."""
+        self.assertEqual(position.follow_by_diff(DOC, FILLER + DOC, 13, 13), (38, 38))
+
+    def test_a_moved_block_is_found_where_it_arrived(self):
+        """The middle paragraph cut and pasted after the closing paragraph: found where it arrived."""
+        now = DOC[:9] + DOC[11:] + [MIDDLE]
+        self.assertEqual(position.follow_by_diff(DOC, now, 10, 10), (len(now), len(now)))
+
+    def test_a_block_that_already_had_a_twin_is_not_relocated(self):
+        """The middle paragraph also stood after the closing one; deleting the pinned one leaves the twin, which is
+        paired with its own old self and so is not taken for the pinned one."""
+        prev = DOC + [MIDDLE]
+        now = DOC[:9] + DOC[11:] + [MIDDLE]
+        self.assertIsNone(position.follow_by_diff(prev, now, 10, 10))
+
+    def test_rows_cut_from_an_align_shrink_the_range(self):
+        """Six of eight rows cut from an align followed by another align: the range ends at its own \\end{align}."""
+        prev = FILLER[:10] + align(8, 0) + ["Between the two systems."] + align(4, 20)
+        now = FILLER[:10] + align(8, 0)[:3] + align(8, 0)[9:] + ["Between the two systems."] + align(4, 20)
+        self.assertEqual(position.follow_by_diff(prev, now, 11, 20), (11, 14))
 
 
 class SelectionRelation(unittest.TestCase):

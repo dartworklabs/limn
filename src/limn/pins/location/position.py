@@ -14,12 +14,22 @@ Nothing here reads files, the clock, subprocesses or HTTP (coding rule R1). The 
 queries and applies the resulting position facts.
 """
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, TypeAlias
 
-from limn.pins.location.mapping import anchor_holds, anchor_of, anchor_offset, comment_marker, find_line
+from limn.pins.location.mapping import (
+    TOKEN_RE,
+    anchor_holds,
+    anchor_of,
+    anchor_offset,
+    comment_marker,
+    find_line,
+    norm,
+    paired_lines,
+)
 from limn.pins.model import LineSpan, OpenPin, Pin
 from limn.pins.thread import rev_after
 from limn.platform.values import is_finite_num
@@ -215,6 +225,167 @@ class Followed:
 @dataclass(frozen=True)
 class AnchorLost:
     """The anchor's head line is no longer near the pin: its lines cannot be followed (stale, sync "lost")."""
+
+
+# ---------------------------------------------------------------- Following an edit by line diff
+#
+# While the server runs, the lines a file had when its pins were last matched are kept in memory (SyncedCopies). A line
+# diff against that copy follows a range through any edit that keeps one of its own lines - an answer the diff vouches
+# for. A repeated anchor line cannot fool it: each line is paired with its own old self (ADR-0063 D1, D2).
+
+# How alike an edited line must stay to its old self: the share of words the two hold in common, of those either holds.
+SIMILAR_WORDS = 0.5
+# An old line needs this many words before its likeness says anything.
+SIMILAR_MIN_WORDS = 3
+# How far outside a range a run of paired lines may reach for a line that occurs once.
+RUN_REACH = 2
+
+_OPTION_RE = re.compile(r"\[[^\]]*\]")
+_COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
+
+
+def follow_by_diff(prev: Sequence[str], now: Sequence[str], lo: int, hi: int) -> tuple[int, int] | None:
+    """Where lines lo..hi (1-based, inclusive) of prev - the file as the pin was last matched on it - are in now, or
+    None when the line diff cannot vouch for an answer: the pin is lost.
+
+    The diff (paired_lines) pairs each line with an equal line, in order. The range's first and last lines go to their
+    pairs; an unpaired one goes to the first (or last) line of the range still there when its stretch was deleted, and
+    to the same share of the new stretch when it was replaced. The answer counts only when the range keeps something
+    of its own: (1) a line that occurs once in prev is paired, (2) such a line was replaced by a line of mostly the same
+    words, or (3) every line is paired and each one's run of paired neighbours, reaching at most RUN_REACH lines past the
+    range, holds a line that occurs once. A figure replaced in place pairs only its structure lines, which every figure
+    holds, and is lost. When no line of the range is paired, its whole text found once among the lines that arrived is
+    a moved block; a copy that stood elsewhere before is paired with its own old self and is not taken."""
+    if not 1 <= lo <= hi <= len(prev):
+        return None
+    pairs = paired_lines(prev, now)
+    carried = _carried(prev, now, pairs, lo - 1, hi - 1)
+    return carried if carried is not None else _arrived(prev, now, pairs, lo - 1, hi - 1)
+
+
+def _carried(
+    prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], first: int, last: int
+) -> tuple[int, int] | None:
+    """The 1-based range prev[first..last] (0-based) is carried to by the diff, when it keeps a line of its own."""
+    start, end = _start(pairs, first, last, len(now)), _end(pairs, last, first, len(now))
+    if start is None or end is None or end < start:
+        return None
+    once = _once(prev)
+    trusted = any(pairs[i] is not None and once[i] for i in range(first, last + 1)) or any(
+        once[i] and _replaced_alike(prev, now, pairs, i) for i in range(first, last + 1)
+    )
+    if not trusted and all(pairs[i] is not None for i in range(first, last + 1)):
+        trusted = all(_anchored_run(pairs, once, i, first, last) for i in range(first, last + 1))
+    return (start + 1, end + 1) if trusted else None
+
+
+def _stretch(pairs: Sequence[int | None], i: int, size: int) -> tuple[int, int, int, int]:
+    """The unpaired stretch of prev around line i (0-based): its first and last line, and the first and last line of now
+    between the pairs on either side (last < first when the stretch was deleted). size is len(now)."""
+    a = i
+    while a >= 0 and pairs[a] is None:
+        a -= 1
+    b = i
+    while b < len(pairs) and pairs[b] is None:
+        b += 1
+    left = pairs[a] if a >= 0 else None
+    right = pairs[b] if b < len(pairs) else None
+    return a + 1, b - 1, 0 if left is None else left + 1, size - 1 if right is None else right - 1
+
+
+def _start(pairs: Sequence[int | None], i: int, last: int, size: int) -> int | None:
+    """The line of now (0-based) the range's first line i goes to: its pair, the first line of the range still there
+    when its stretch was deleted, or the same share of the stretch that replaced it."""
+    pair = pairs[i]
+    if pair is not None:
+        return pair
+    first, end, first_now, last_now = _stretch(pairs, i, size)
+    if last_now < first_now:
+        return next((p for p in pairs[i : last + 1] if p is not None), None)
+    return first_now + (i - first) * (last_now - first_now + 1) // (end - first + 1)
+
+
+def _end(pairs: Sequence[int | None], i: int, first: int, size: int) -> int | None:
+    """The line of now (0-based) the range's last line i goes to, as _start does from the other end."""
+    pair = pairs[i]
+    if pair is not None:
+        return pair
+    start, end, first_now, last_now = _stretch(pairs, i, size)
+    if last_now < first_now:
+        return next((p for p in reversed(pairs[first : i + 1]) if p is not None), None)
+    span = end - start + 1
+    return first_now + ((i - start + 1) * (last_now - first_now + 1) + span - 1) // span - 1
+
+
+def _once(lines: Sequence[str]) -> list[bool]:
+    """For each line, whether its text (norm()-ed, not blank) occurs on no other line."""
+    texts = [norm(t) for t in lines]
+    counts: dict[str, int] = {}
+    for t in texts:
+        counts[t] = counts.get(t, 0) + 1
+    return [bool(t) and counts[t] == 1 for t in texts]
+
+
+def _replaced_alike(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int) -> bool:
+    """Whether unpaired line i of prev was replaced by a line of mostly its words: the line of now at the same share
+    of the stretch that replaced it (_similar)."""
+    if pairs[i] is not None:
+        return False
+    first, last, first_now, last_now = _stretch(pairs, i, len(now))
+    if last_now < first_now:
+        return False
+    j = first_now + (i - first) * (last_now - first_now + 1) // (last - first + 1)
+    return _similar(prev[i], now[j])
+
+
+def _words(line: str) -> set[str]:
+    """The words of a line (TOKEN_RE) outside command names and [...] options."""
+    return set(TOKEN_RE.findall(_COMMAND_RE.sub(" ", _OPTION_RE.sub(" ", line))))
+
+
+def _similar(old: str, new: str) -> bool:
+    """Whether new keeps mostly old's words: at least SIMILAR_WORDS of the words either holds are in both, for an old
+    line of SIMILAR_MIN_WORDS words or more. By words, not characters: two image paths that differ in a name and a
+    number are alike character by character, and a figure replaced in place would be followed."""
+    a, b = _words(old), _words(new)
+    return len(a) >= SIMILAR_MIN_WORDS and len(a & b) / len(a | b) >= SIMILAR_WORDS
+
+
+def _anchored_run(pairs: Sequence[int | None], once: Sequence[bool], i: int, first: int, last: int) -> bool:
+    """Whether paired line i of the range sits in a run of lines paired next to one another that holds a line
+    occurring once, the run reaching at most RUN_REACH lines past either end of the range."""
+    floor, ceiling = max(0, first - RUN_REACH), min(len(pairs) - 1, last + RUN_REACH)
+    a = b = i
+    while a > floor and _next_to(pairs, a - 1, a):
+        a -= 1
+    while b < ceiling and _next_to(pairs, b, b + 1):
+        b += 1
+    return any(once[k] for k in range(a, b + 1))
+
+
+def _next_to(pairs: Sequence[int | None], a: int, b: int) -> bool:
+    """Whether lines a and b = a + 1 of prev are both paired, with lines next to each other in now."""
+    pa, pb = pairs[a], pairs[b]
+    return pa is not None and pb is not None and pb == pa + 1
+
+
+def _arrived(
+    prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], first: int, last: int
+) -> tuple[int, int] | None:
+    """Where prev[first..last] (0-based) went when no line of it is paired: its whole text found once among the lines
+    of now no pair points at - a moved block - as a 1-based range."""
+    if any(pairs[i] is not None for i in range(first, last + 1)):
+        return None
+    old = [norm(t) for t in prev[first : last + 1]]
+    if not any(old):
+        return None
+    taken = {p for p in pairs if p is not None}
+    fresh = [norm(t) for t in now]
+    n = len(old)
+    hits = [
+        s for s in range(len(fresh) - n + 1) if fresh[s : s + n] == old and not any(j in taken for j in range(s, s + n))
+    ]
+    return (hits[0] + 1, hits[0] + n) if len(hits) == 1 else None
 
 
 def follow_anchor(anchor: Mapping[str, Any], lo: int, hi: int, nlines: Sequence[str]) -> Followed | AnchorLost:
