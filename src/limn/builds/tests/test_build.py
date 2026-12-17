@@ -735,6 +735,93 @@ class RebuildAnswer(unittest.TestCase):
 class HistoryRestore(unittest.TestCase):
     """A damaged history file cannot prevent a document from starting or leak malformed fields into build status."""
 
+    def history_of(self, root: Path) -> tuple[PlainDoc, Path]:
+        """A document over root/main.tex whose state folder holds a history of two builds; returns it and the file."""
+        state = root / "state"
+        state.mkdir()
+        main = root / "main.tex"
+        main.write_text("text", encoding="utf-8")
+        doc = PlainDoc(root, main, state)
+        for name in ("pages-20260101000000", "pages-20260101000001"):
+            build.record_build(doc, {"state": "ok"}, {"build": name, "src_mtime": 1.0, "src_hash": "h"})
+        return doc, state / "builds.json"
+
+    def test_a_broken_history_is_kept_aside_before_a_build_writes_a_new_one(self):
+        """A history that is not JSON is copied to builds.json.corrupt-<time>.bak, byte for byte, before the next build
+        writes its entry over it; the copy is the only one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, history = self.history_of(Path(tmp))
+            broken = history.read_bytes()[:-20]
+            history.write_bytes(broken)
+            with mock.patch("sys.stderr"):
+                build.record_build(doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0})
+            kept = sorted(history.parent.glob("builds.json.corrupt-*.bak"))
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0].read_bytes(), broken)
+            self.assertEqual(list(build.load_builds(doc)["by"]), ["pages-20260101000002"])
+
+    def test_a_history_that_cannot_be_read_is_not_written_over(self):
+        """A read that fails (an I/O error, no permission) may be passing: the build records nothing this time, keeps
+        counting its seq in memory, and leaves the history file as it was."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, history = self.history_of(Path(tmp))
+            before = history.read_bytes()
+            real = Path.read_bytes
+
+            def unreadable(path):
+                """builds.json cannot be read; any other file reads as usual."""
+                if path == history:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return real(path)
+
+            doc.bstate["seq"] = 2  # what the running server counted, as seed_builds and each build leave it
+            with mock.patch.object(Path, "read_bytes", unreadable), mock.patch("sys.stderr"):
+                seq = build.record_build(doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0})
+                build.confirm_build(doc, "pages-20260101000001", 2.0)
+            self.assertEqual(history.read_bytes(), before)
+            self.assertEqual(seq, 3)
+            self.assertEqual(list(history.parent.glob("builds.json.corrupt-*.bak")), [])
+
+    def test_a_broken_history_that_cannot_be_kept_aside_is_not_written_over(self):
+        """When the copy of a broken history cannot be made (a full disk, a read-only folder), the broken file is the
+        only copy of whatever it held: the build leaves it in place and records nothing this time."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, history = self.history_of(Path(tmp))
+            history.write_bytes(b"{not json")
+            with (
+                mock.patch.object(build, "_keep_aside", side_effect=OSError(28, "No space left on device")),
+                mock.patch("sys.stderr"),
+            ):
+                build.record_build(doc, {"state": "ok"}, {"build": "pages-20260101000002", "src_mtime": 1.0})
+            self.assertEqual(history.read_bytes(), b"{not json")
+
+    def test_a_startup_over_a_broken_history_keeps_it_aside_only_when_it_writes(self):
+        """seed_builds writes only when the current pages are missing from the history. With no pages it writes
+        nothing and keeps nothing aside; with pages it keeps the broken file aside once and seeds a new history."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            main = root / "main.tex"
+            main.write_text("text", encoding="utf-8")
+            doc = PlainDoc(root, main, state)
+            history = state / "builds.json"
+            history.write_bytes(b"[]")
+
+            with mock.patch("sys.stderr"):
+                build.seed_builds(doc, state)
+            self.assertEqual(history.read_bytes(), b"[]")
+            self.assertEqual(list(state.glob("builds.json.corrupt-*.bak")), [])
+
+            pages = state / "pages-20260101000000"
+            pages.mkdir()
+            (pages / "page-1.png").write_bytes(b"png")
+            (state / "pages.cur").write_text(pages.name, encoding="utf-8")
+            with mock.patch("sys.stderr"):
+                build.seed_builds(doc, state)
+            self.assertEqual([p.read_bytes() for p in state.glob("builds.json.corrupt-*.bak")], [b"[]"])
+            self.assertEqual(list(build.load_builds(doc)["by"]), ["pages-20260101000000"])
+
     def test_saved_errors_and_elapsed_time_survive_restart(self):
         """A valid failure's display errors, duration and pull record survive writing and restoring history."""
         with tempfile.TemporaryDirectory() as tmp:

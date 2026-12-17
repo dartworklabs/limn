@@ -51,6 +51,7 @@ from limn.builds.values import (
     RenderFailureKind as RenderFailureKind,
     ViewOnlyNoRebuild as ViewOnlyNoRebuild,
 )
+from limn.platform.effects import require_writer
 from limn.platform.files import PATH_MAX_CHARS, atomic_write
 from limn.platform.values import is_finite_num, is_int, is_num
 from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
@@ -830,11 +831,58 @@ def _valid_build_entry(b: object) -> bool:
     )
 
 
-def load_builds(D: BuildDoc) -> dict[str, Any]:
-    """{seq, builds, last, by}. Empty history if the file is missing or broken - the server still runs without history (estimation just stays conservative)."""
+HISTORY_FILE = "builds.json"
+
+
+@dataclass(frozen=True)
+class HistoryMissing:
+    """builds.json does not exist yet: the history starts empty and may be written."""
+
+
+@dataclass(frozen=True)
+class HistoryUnreadable:
+    """builds.json exists but could not be read (an I/O error, no permission). The cause may pass, so nothing may write
+    over it this time; ``error`` says why, for the warning."""
+
+    error: OSError
+
+
+@dataclass(frozen=True)
+class HistoryBroken:
+    """builds.json was read but is not a history (not JSON, or JSON that is not an object). ``raw`` is the bytes read,
+    for the copy kept aside before a write replaces them."""
+
+    raw: bytes
+
+
+@dataclass(frozen=True)
+class HistoryRead:
+    """builds.json held a JSON object; ``data`` is the history parsed from it (_parsed_builds)."""
+
+    data: Json
+
+
+HistoryFile: TypeAlias = HistoryMissing | HistoryUnreadable | HistoryBroken | HistoryRead
+
+
+def _read_history(D: BuildDoc) -> HistoryFile:
+    """Read D's builds.json once and say which of the four cases it is. Never raises."""
     try:
-        d = json.loads((D.dir / "builds.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+        raw = (D.dir / HISTORY_FILE).read_bytes()
+    except FileNotFoundError:
+        return HistoryMissing()
+    except OSError as e:
+        return HistoryUnreadable(e)
+    h = _parsed_builds(raw)
+    return HistoryRead(h) if h is not None else HistoryBroken(raw)
+
+
+def _parsed_builds(raw: bytes) -> Json | None:
+    """{seq, builds, last, by} from builds.json's bytes, dropping fields and entries the server cannot trust; None if
+    the bytes are not a JSON object (or not UTF-8)."""
+    try:
+        d = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
         d = None
     out = _empty_builds()
     if isinstance(d, dict):
@@ -844,25 +892,98 @@ def load_builds(D: BuildDoc) -> dict[str, Any]:
             out["builds"] = [b for b in d["builds"] if _valid_build_entry(b)]
         if isinstance(d.get("last"), dict):
             out["last"] = d["last"]
+    else:
+        return None
     out["by"] = {b["build"]: b for b in out["builds"]}
     return out
+
+
+def _no_builds() -> Json:
+    """The empty history, as load_builds and _history_for_write give it: no seq, no builds, no last, an empty index."""
+    return dict(_empty_builds(), by={})
+
+
+def load_builds(D: BuildDoc) -> Json:
+    """{seq, builds, last, by} for reading. Empty history if the file is missing, unreadable or broken - the server
+    still runs without history (estimation just stays conservative). Writers use _history_for_write instead, which
+    never writes over a history it could not read."""
+    match _read_history(D):
+        case HistoryRead(data):
+            return data
+        case HistoryMissing() | HistoryUnreadable() | HistoryBroken():
+            return _no_builds()
+
+
+def _keep_aside(D: BuildDoc, raw: bytes) -> Path:
+    """Write raw to a new <dir>/builds.json.corrupt-<local time>.bak (or -1, -2, ... if that name is taken), mode 0600,
+    and return its path. The name is created exclusively, so an earlier copy is never overwritten. Raises OSError if
+    the copy cannot be written whole; a partial copy is removed."""
+    require_writer()
+    stem = "%s.corrupt-%s" % (HISTORY_FILE, time.strftime("%Y%m%d-%H%M%S"))
+    k = 0
+    while True:
+        path = D.dir / ("%s%s.bak" % (stem, "-%d" % k if k else ""))
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            k += 1
+            continue
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError:
+            with contextlib.suppress(OSError):
+                path.unlink()
+            raise
+        return path
+
+
+def _history_for_write(D: BuildDoc) -> Json | None:
+    """The history a writer starts from, or None when it must not write this time. Missing: the empty history. Read:
+    that history. Unreadable: None, with a warning - the file is left for a later read. Broken: its bytes are kept
+    aside first (_keep_aside) and the empty history is returned; if they cannot be kept, None, with a warning, so the
+    only copy is never replaced. Callers hold D.builds_lock."""
+    match _read_history(D):
+        case HistoryMissing():
+            return _no_builds()
+        case HistoryRead(data):
+            return data
+        case HistoryUnreadable(error):
+            print("warning: build history not updated, it could not be read: %s" % error, file=sys.stderr)
+            return None
+        case HistoryBroken(raw):
+            try:
+                kept = _keep_aside(D, raw)
+            except OSError as e:
+                print(
+                    "warning: build history not updated, it is broken and could not be kept aside: %s" % e,
+                    file=sys.stderr,
+                )
+                return None
+            print("warning: build history was broken; kept it as %s and started a new one" % kept.name, file=sys.stderr)
+            return _no_builds()
 
 
 def _write_builds(D: BuildDoc, h: dict[str, Any]) -> None:
     """Write the history, keeping the last BUILDS_KEEP builds. A failed write only warns - the build itself already succeeded."""
     body = {"seq": h["seq"], "last": h["last"], "builds": h["builds"][-BUILDS_KEEP:]}
     try:
-        atomic_write(D.dir / "builds.json", json.dumps(body, ensure_ascii=False, indent=1) + "\n")
+        atomic_write(D.dir / HISTORY_FILE, json.dumps(body, ensure_ascii=False, indent=1) + "\n")
     except OSError as e:
         print("warning: failed to write build history: %s" % e, file=sys.stderr)
 
 
 def record_build(D: BuildDoc, last: dict[str, Any], ent: dict[str, Any] | None) -> int:
-    """Add one finished build to the history and return the new seq. seq still advances (in memory) even if the write fails."""
+    """Add one finished build to the history and return the new seq. seq still advances (in memory) even if the
+    history cannot be read or written; an unreadable history is left as it is (_history_for_write)."""
     with D.builds_lock:
-        h = load_builds(D)
+        h = _history_for_write(D)
         with D.bstate_lock:
-            seq: int = max(h["seq"], int(D.bstate.get("seq") or 0)) + 1
+            seq: int = max(h["seq"] if h is not None else 0, int(D.bstate.get("seq") or 0)) + 1
+        if h is None:
+            return seq
         h["seq"] = seq
         h["last"] = dict(last, seq=seq, build=ent["build"] if ent else None)
         if ent:
@@ -876,9 +997,11 @@ def confirm_build(D: BuildDoc, name: str, src_mtime: float) -> None:
     """A rebuild found build `name`'s manuscript unchanged at src_mtime (limn.builds.values.BuildUnchanged): move that
     build's history entry src_mtime there, so the "manuscript modified" badge (build_ref_mtime) measures from it. The
     content is the same, so the build stands for the manuscript as it is now. Nothing else in the history changes: no
-    seq, no last. An entry that is gone (or a history that cannot be written) is left as it is."""
+    seq, no last. An entry that is gone (or a history that cannot be read or written) is left as it is."""
     with D.builds_lock:
-        h = load_builds(D)
+        h = _history_for_write(D)
+        if h is None:
+            return
         ent = h["by"].get(name)
         if ent is None:
             return
@@ -945,11 +1068,16 @@ def seed_builds(D: BuildDoc, state_dir: Path) -> None:
     been edited since, so the current manuscript's fingerprint is adopted as that build's fingerprint - this
     keeps the first pin placed after startup from being misjudged as estimated on a "rebuild that didn't
     change the manuscript". If it can't be determined, the fingerprint is left empty (that build's pins fall
-    back to conservative estimation after the next build)."""
+    back to conservative estimation after the next build). A history that cannot be read is not written over, and a
+    broken one is kept aside before the seed entry starts a new one (_history_for_write)."""
     with D.builds_lock:
         h = load_builds(D)
         cur = cur_pages(D)
-        if cur.is_dir() and cur.name not in h["by"] and any(cur.glob("page-*.png")):
+        # Only a write needs the guarded read (it keeps a broken file aside); a startup that writes nothing reads plainly.
+        seeding = cur.is_dir() and cur.name not in h["by"] and any(cur.glob("page-*.png"))
+        w = _history_for_write(D) if seeding else None
+        if w is not None:
+            h = w
             bsm = read_built_src_mtime(D)
             ref = bsm
             if ref is None:
