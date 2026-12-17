@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.4.76 — 2026-12-18
+
+The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
+changed. What an agent can notice:
+
+- The `repo` value in `GET /api/meta` and the repository on the `pins.md` header line leave out an origin URL's user
+  information (`user@` or `user:password@`; an ssh user name stays), and the `pins.md` guidance sentence that asks an
+  agent to compare its own `git remote get-url origin` says to compare without it.
+- A request that sends neither `Origin` nor `Sec-Fetch-Site`, as agents and `curl` do, is checked as before.
+
+### Security
+
+- **A loopback instance takes browser writes only from its own address and port** (GHSA-hrm4-jcg2-p4c8, ADR-0062,
+  #595). When a request arrived on a loopback `Host`, any loopback `Origin` passed whatever its port, so a page served
+  from another port on the same machine could change pins through the user's browser. Now:
+  - a loopback `Host`'s `Origin` must name the same loopback name and port (an omitted port is the `Origin` scheme's
+    default), and a request with an `Origin` but no `Host` is refused. SSH `-L`, plain TCP forwarding,
+    `tailscale serve` and `--public-host` work as before;
+  - a `POST` whose `Sec-Fetch-Site` is present and is not `same-origin` or `none` is refused with `403 bad_origin`.
+    `--no-origin-check` turns this check off together with the `Host` and `Origin` checks;
+  - a loopback HTTP proxy that rewrites `Host` (nginx's default `proxy_pass`, a dev-server proxy's `changeOrigin`) now
+    gets `403 bad_origin` on the viewer's writes. Keep the `Host` header in the proxy, or start with
+    `--no-origin-check`.
+- **Credentials in the manuscript's origin URL are no longer shown to readers** (GHSA-hrm4-jcg2-p4c8, ADR-0062, #595).
+  The server stored `git remote get-url origin` as it was and showed it to every reader, `viewer` included, in
+  `/api/meta`, `pins.md` and the `limn snippet` text. It now keeps the URL without user information: everything
+  before the last `@` of the address is dropped, except that an `ssh`, `git+ssh` or `ssh+git` URL keeps its user
+  name. An scp-style address (`user@host:path`) and a URL without user information are unchanged.
+  - The server cannot change copies written before this release: an older `pins.md`, a backup, or an AGENTS.md that
+    committed a `limn snippet`. If an instance ran from a manuscript whose origin held a token, rotate that token.
+
+### Added
+
+- **Read done pins as result rows (#592).** The done section's head has **[결과로 읽기] / Read results**. While it is
+  pressed, every done pin the section lists shows as one read-only result row: the whole request, the agent's
+  explanation (folded at six lines), the reference and the changed lines, and [변경 보기]. Pressing it again, folding
+  the section or pressing Esc inside it ends reading. Review-waiting pins and [골라서 확인] are unchanged.
+
 ## 0.4.75 — 2026-12-09
 
 The agent contract is unchanged: no HTTP path, field, state name, `reason` code or `pins.md` row is added, removed or
