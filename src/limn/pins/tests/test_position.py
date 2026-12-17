@@ -15,7 +15,7 @@ from pathlib import Path
 from limn.builds.queries import position_basis
 from limn.pins.location import position
 from limn.pins.location.mapping import anchor_of, norm
-from limn.pins.location.position import AnchorLost, Followed, Found
+from limn.pins.location.position import Found
 from limn.pins.location.source import TokenCache
 from limn.pins.model import LineSpan, OpenPin, parse_pin
 
@@ -52,10 +52,10 @@ def stored_file(pin):
     return pin.core.place.file
 
 
-def resync_record(r, lines, nlines, mtime, path):
+def resync_record(r, lines, nlines, mtime, path, prev=None, weigh=position.no_weights):
     """resync of the open line pin record r parses to, as the record it writes (None when nothing changes)."""
     pin = parse_pin(r)
-    new = position.resync(pin, pin.core.place, lines, nlines, mtime, path)
+    new = position.resync(pin, pin.core.place, lines, nlines, mtime, path, prev, weigh)
     return None if new is None else new.record
 
 
@@ -207,17 +207,6 @@ class AnchorResync(unittest.TestCase):
             **extra,
         )
 
-    def test_follow_anchor_after_lines_inserted_above(self):
-        """Two lines inserted above: the range moves down by two, and says so."""
-        edited = ["new a", "new b"] + LINES
-        got = position.follow_anchor(anchor_of(LINES, 2, 3), 2, 3, [norm(t) for t in edited])
-        self.assertEqual(got, Followed(4, 5, "moved +2"))
-
-    def test_follow_anchor_loses_a_deleted_head(self):
-        """The head line is gone: the anchor is lost."""
-        edited = [t for t in LINES if t != "alpha line one"]
-        self.assertEqual(position.follow_anchor(anchor_of(LINES, 2, 3), 2, 3, [norm(t) for t in edited]), AnchorLost())
-
     def test_resync_leaves_a_pin_alone_when_the_file_is_not_newer(self):
         """synced_at >= mtime on the stored file: nothing to do (None)."""
         self.assertIsNone(resync_record(self.pin(), LINES, [norm(t) for t in LINES], 100.0, "/ms/main.tex"))
@@ -241,8 +230,8 @@ class AnchorResync(unittest.TestCase):
         self.assertEqual((new["lo"], new["hi"], new["sync"], new["rev"], new["synced_at"]), (2, 3, "ok", 2, 200.0))
 
     def test_resync_lost_anchor_marks_stale(self):
-        """The anchor's head is gone: stale, sync "lost", rev+1, the old numbers kept."""
-        edited = [t for t in LINES if t != "alpha line one"]
+        """The anchor's lines are gone: stale, sync "lost", rev+1, the old numbers kept."""
+        edited = [t for t in LINES if t not in ("alpha line one", "beta line two")]
         new = resync_record(self.pin(), edited, [norm(t) for t in edited], 200.0, "/ms/main.tex")
         self.assertEqual((new["lo"], new["hi"], new["stale"], new["sync"], new["rev"]), (2, 3, True, "lost", 3))
 
@@ -435,6 +424,87 @@ class AnchorSearch(unittest.TestCase):
         prev = DOC[:11] + ["\\begin{figure}[b]"] + DOC[12:]
         now = DOC[:11] + ["\\begin{figure}[h]"] + DOC[12:]
         self.assertIsNone(self.find(prev, 12, 16, now))
+
+
+class ResyncPaths(unittest.TestCase):
+    """resync: a diff against the copy the pin was last matched on when there is one, the checked search otherwise."""
+
+    def pin(self, lines, lo, hi, **extra):
+        """An open pin on lines lo..hi with its anchor, synced at mtime 100."""
+        record = {"id": 1, "file": "/ms/main.tex", "lo": lo, "hi": hi, "anchor": anchor_of(lines, lo, hi)}
+        return dict(record, synced_at=100.0, rev=2, **extra)
+
+    def sync(self, record, now, prev=None, weigh=position.no_weights, path="/ms/main.tex"):
+        """The record resync writes for the file now at mtime 200."""
+        return resync_record(record, now, [norm(t) for t in now], 200.0, path, prev, weigh)
+
+    def test_diff_follows_and_retakes_the_anchor(self):
+        """The pinned paragraph's first line is reworded: the pin stays on it and its anchor is the new line; nothing
+        moved, so rev stays."""
+        now = ["Heat pumps carry heat from a cold source up to a warm sink."] + DOC[1:]
+        new = self.sync(self.pin(DOC, 1, 2), now, prev=DOC)
+        self.assertEqual((new["lo"], new["hi"], new["sync"], new["rev"]), (1, 2, "ok", 2))
+        self.assertEqual(new["anchor"], anchor_of(now, 1, 2))
+
+    def test_diff_gone_is_lost_without_searching(self):
+        """Beta is deleted: the diff says its lines are gone, so the pin is lost even though alpha has the same head
+        and the drag's words are never weighed."""
+        asked = []
+        new = self.sync(
+            self.pin(DOC, 12, 16, quote="Defrost cycles", via="synctex"),
+            DOC[:11] + DOC[17:],
+            prev=DOC,
+            weigh=lambda quote: asked.append(quote) or (),
+        )
+        self.assertEqual((new["lo"], new["hi"], new["stale"], new["sync"], new["rev"]), (12, 16, True, "lost", 3))
+        self.assertEqual(asked, [])
+
+    def test_without_a_copy_the_search_decides(self):
+        """No copy: beta's pin is found among the figures by its caption words, and lost without them."""
+        now = FILLER + DOC
+        caption = "Defrost cycles counted per night during the cold spell."
+        found = self.sync(self.pin(DOC, 12, 16, quote=caption, via="synctex"), now, weigh=lambda q: weigh(q, now))
+        self.assertEqual((found["lo"], found["hi"], found["sync"]), (37, 41, "moved +25"))
+        lost = self.sync(self.pin(DOC, 12, 16), now)
+        self.assertEqual((lost["lo"], lost["stale"], lost["sync"]), (12, True, "lost"))
+
+    def test_quote_is_ignored_without_via(self):
+        """A quote on a pin without via may name an older place (an edit of lo/hi drops via and keeps the quote):
+        it is never weighed."""
+        asked = []
+        now = FILLER + DOC
+        new = self.sync(
+            self.pin(DOC, 12, 16, quote="Defrost cycles"), now, weigh=lambda quote: asked.append(quote) or ()
+        )
+        self.assertEqual((asked, new["sync"]), ([], "lost"))
+
+    def test_a_copy_where_the_anchor_does_not_stand_is_not_used(self):
+        """A copy whose lines at lo..hi are not the pin's (two writes in one mtime tick) is not diffed: the search
+        finds the pin."""
+        now = FILLER + DOC
+        new = self.sync(self.pin(DOC, 1, 2), now, prev=FILLER)
+        self.assertEqual((new["lo"], new["hi"]), (26, 27))
+
+    def test_moved_record_takes_the_search_path(self):
+        """A record located elsewhere (a moved checkout) is never diffed: without words beta's pin is lost, and the
+        file is the located one."""
+        new = self.sync(self.pin(DOC, 12, 16), FILLER + DOC, prev=DOC, path="/new/main.tex")
+        self.assertEqual((new["sync"], new["file"]), ("lost", "/new/main.tex"))
+
+    def test_a_stale_pin_is_not_followed_by_diff(self):
+        """A lost pin is looked up, not diffed: its old place may hold other text. Without words, the figure stays
+        lost and its record does not move."""
+        new = self.sync(self.pin(DOC, 12, 16, stale=True, sync="lost"), FILLER + DOC, prev=DOC)
+        self.assertEqual((new["lo"], new["stale"], new["sync"], new["rev"]), (12, True, "lost", 2))
+
+    def test_retaken_anchor_skips_comment_lines(self):
+        """The anchor taken again after a diff skips the comment lines at the range's edge, as anchor_of does."""
+        prev = ["% TODO tidy this paragraph", "Alpha sentence of the pin.", "Beta sentence of the pin."]
+        now = ["A new opening line."] + prev[:2] + ["Beta sentence of the pin, reworded slightly."]
+        new = self.sync(self.pin(prev, 1, 3), now, prev=prev)
+        self.assertEqual((new["lo"], new["hi"]), (2, 4))
+        self.assertEqual(new["anchor"]["head_off"], 1)
+        self.assertEqual(new["anchor"]["tail"], "Beta sentence of the pin, reworded slightly.")
 
 
 class SelectionRelation(unittest.TestCase):

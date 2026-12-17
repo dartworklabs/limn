@@ -520,12 +520,13 @@ class SuggestOverHttp(Base):
         )
 
     def test_the_state_follows_the_file_and_the_pins_place(self):
-        """Editing the paragraph makes the state changed; when the pin then loses its place it is unknown."""
+        """Editing the paragraph makes the state changed; when the paragraph is then deleted and the pin loses its
+        place, it is unknown."""
         pid = self.add()
         self.post("/api/pins/%d/edit" % pid, {"base_rev": 0, "suggest": {"base": FIRST_PARAGRAPH, "text": "x"}})
         self.main.write_text(TEX.replace("First paragraph line two.", "First paragraph line 2."), encoding="utf-8")
         self.assertEqual(self.get_pin(pid)["suggest_state"], "changed")
-        self.main.write_text(TEX.replace("First paragraph line one about rarewordalpha.\n", ""), encoding="utf-8")
+        self.main.write_text(TEX.replace(FIRST_PARAGRAPH + "\n", ""), encoding="utf-8")
         ps.APP.assembly.pins.startup.maintain()
         shown = self.get_pin(pid)
         self.assertEqual((shown.get("stale"), shown["suggest_state"]), (True, "unknown"))

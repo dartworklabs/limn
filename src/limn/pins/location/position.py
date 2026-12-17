@@ -7,8 +7,9 @@ Three rules, each a computation over values the caller has already read:
   the same manuscript. The wall clock is never read; the facts arrive as an EstContext from the build owner.
 - **Overlap** - how open line pins of one file relate to each other (overlaps_by_id) and to a not-yet-saved
   selection (selection_rel, overlaps_for_range). Computed on every read, never stored.
-- **Anchor re-sync** - where a pin's lines are after the manuscript was edited (follow_anchor), and the open pin
-  that results (resync).
+- **Anchor re-sync** - where a pin's lines are after the manuscript was edited: by a line diff against the copy the
+  pin was last matched on (follow_by_diff), else by its anchor told apart from look-alikes (find_anchor), and the open
+  pin that results (resync).
 
 Nothing here reads files, the clock, subprocesses or HTTP (coding rule R1). The build owner interprets build history. limn.pins.location.lookup reads checked source files, asks the build
 queries and applies the resulting position facts.
@@ -28,7 +29,6 @@ from limn.pins.location.mapping import (
     anchor_offset,
     anchor_stands,
     comment_marker,
-    find_line,
     norm,
     paired_lines,
     partial_key,
@@ -215,20 +215,6 @@ def overlaps_for_range(
 
 
 # ---------------------------------------------------------------- Anchors and re-syncing
-
-
-@dataclass(frozen=True)
-class Followed:
-    """The anchor was found: the pin's lines are now lo..hi, and sync says how far they moved ("ok" or "moved +N")."""
-
-    lo: int
-    hi: int
-    sync: str
-
-
-@dataclass(frozen=True)
-class AnchorLost:
-    """The anchor's head line is no longer near the pin: its lines cannot be followed (stale, sync "lost")."""
 
 
 # ---------------------------------------------------------------- Following an edit by line diff
@@ -547,26 +533,20 @@ def _strong(line: str) -> bool:
     return bool(_words(_ENV_LINE_RE.sub(" ", line)))
 
 
-def follow_anchor(anchor: Mapping[str, Any], lo: int, hi: int, nlines: Sequence[str]) -> Followed | AnchorLost:
-    """Where a pin recorded at lo..hi with anchor is in the file whose normalised lines are nlines.
-
-    The head line is looked up near where it was (lo plus its offset); the tail near where it would be after the same
-    shift. A tail found before the head keeps the old span. The result is clamped to the file (1..len)."""
-    ho, to = anchor_offset(anchor.get("head_off")), anchor_offset(anchor.get("tail_off"))  # 0 for a legacy anchor
-    span = hi - lo
-    head = find_line(nlines, anchor.get("head", ""), lo + ho)
-    if head is None:
-        return AnchorLost()
-    n = max(1, len(nlines))
-    new_lo = max(1, head - ho)
-    tail = find_line(nlines, anchor.get("tail", ""), hi - to + (new_lo - lo))
-    new_hi = tail + to if tail is not None and tail >= head else new_lo + span
-    new_hi = max(new_lo, min(n, new_hi))
-    return Followed(new_lo, new_hi, "ok" if (new_lo, new_hi) == (lo, hi) else "moved %+d" % (new_lo - lo))
+def no_weights(quote: str) -> TokenWeights:
+    """No words to weigh a quote by: the default of a caller that has no file version to weigh it in."""
+    return ()
 
 
 def resync(
-    pin: OpenPin, span: LineSpan, lines: Sequence[str], nlines: Sequence[str], mtime: float, path: str
+    pin: OpenPin,
+    span: LineSpan,
+    lines: Sequence[str],
+    nlines: Sequence[str],
+    mtime: float,
+    path: str,
+    prev: Sequence[str] | None = None,
+    weigh: Callable[[str], TokenWeights] = no_weights,
 ) -> OpenPin | None:
     """Open line pin `pin`, placed at span (its core.place), re-matched against its file as read now - the file at
     path (where the pin's file is found today, ADR-0006), its lines, their normalised form nlines and its mtime.
@@ -579,9 +559,13 @@ def resync(
     - A pin that selected only blank lines (empty anchor) has nothing to follow.
     - When the file is not newer than synced_at the pin is left alone - unless path is another file than the stored
       one (a moved checkout: synced_at was measured on the old file) and the anchor no longer holds at lo.
-    - Otherwise its lines follow the anchor (follow_anchor): moved lines or a lost anchor bump rev; a re-match on a
-      moved record writes path into `file`, so lines, synced_at and file describe one file again. `file_rel` is never
-      added here."""
+    - Otherwise prev - the file's lines as the pin was last matched on them, when the caller kept them - is diffed
+      against lines (follow_by_diff) if the pin is not lost, the record is not moved and its anchor stands in prev at
+      lo..hi; the anchor is then taken again from the lines it follows to. Without such a copy the anchor is looked up
+      (find_anchor), with the words of the pin's quote weighed by weigh only for a pin placed by a pick (via): an edit
+      of lo/hi drops via and keeps a quote of the old place. The anchor is taken again there only when its head and
+      tail were found as they are. Moved lines or a lost anchor bump rev; a re-match on a moved record writes path into
+      `file`, so lines, synced_at and file describe one file again. `file_rel` is never added here."""
     moved = path != span.file  # measured on another file than the stored one (ADR-0006)
     anchor = pin.core.anchor
     if anchor is None:  # backfill a legacy pin saved without an anchor, once
@@ -597,16 +581,25 @@ def resync(
     if synced_at >= mtime and (not moved or anchor_holds(anchor, span.lo, nlines)):
         return None
     out = dict(pin.record)
-    match follow_anchor(anchor, span.lo, span.hi, nlines):
-        case AnchorLost():
-            out["stale"], out["sync"] = True, "lost"
-            after = (span.lo, span.hi, True)
-        case Followed(lo=lo, hi=hi, sync=sync):
-            out["sync"] = sync
-            out["lo"], out["hi"] = lo, hi
-            out.pop("stale", None)
-            after = (lo, hi, False)
-    if after != (span.lo, span.hi, bool(pin.core.stale)):
+    stale = bool(pin.core.stale)
+    if prev is not None and not moved and not stale and anchor_stands(anchor, span.lo, span.hi, prev):
+        carried = follow_by_diff(prev, lines, span.lo, span.hi)
+        found = None if carried is None else Found(carried[0], carried[1], True)
+    else:
+        quote = _text(pin.record.get("quote"))
+        words = weigh(quote) if quote and pin.core.via else ()
+        found = find_anchor(anchor, span.lo, span.hi, nlines, lines, words, stale)
+    if found is None:
+        out["stale"], out["sync"] = True, "lost"
+        after = (span.lo, span.hi, True)
+    else:
+        out["sync"] = "ok" if (found.lo, found.hi) == (span.lo, span.hi) else "moved %+d" % (found.lo - span.lo)
+        out["lo"], out["hi"] = found.lo, found.hi
+        out.pop("stale", None)
+        if found.exact:
+            out["anchor"] = anchor_of(lines, found.lo, found.hi, comment_marker(path)) or anchor
+        after = (found.lo, found.hi, False)
+    if after != (span.lo, span.hi, stale):
         out["rev"] = rev_after(pin.core.rev)
     if moved:
         out["file"] = path  # the new numbers describe this file
