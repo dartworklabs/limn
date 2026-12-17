@@ -297,8 +297,8 @@ def follow_by_diff(
     a copy that stood elsewhere before is paired with its own old self and is not taken. Otherwise the range's first and
     last lines go to their pairs; an unpaired one goes to the first (or last) line of the range still there when its
     stretch was deleted, and, when the stretch was replaced, to the line as far from the range's paired lines as it was
-    - lines that arrived beyond the range's edge stay outside it - unless only the line as far from the stretch's other
-    end keeps most of its words: lost (_edge_in_doubt). When the answer holds two copies of the range's lines, the range
+    - lines that arrived beyond the range's edge stay outside it - unless the line as far from the stretch's other end
+    keeps most of its words: lost (_edge_in_doubt). When the answer holds two copies of the range's lines, the range
     goes where its lines stand whole, or is lost (_settled). The answer counts only when it holds something of the
     range's own (LineDiff.kept: a line that occurs once, paired with a line that occurs once now): (1) the pair of such
     a line, (2) a line of mostly the same words that replaced a line occurring once, or (3) the diff's own answer,
@@ -325,7 +325,7 @@ def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int
         return None
     s, e = settled
     lines = range(first, last + 1)
-    trusted = any(diff.kept(i) and s <= (pairs[i] or -1) <= e for i in lines) or any(
+    trusted = any(diff.kept(i) and (pair := pairs[i]) is not None and s <= pair <= e for i in lines) or any(
         diff.once[i] and _replaced_alike(prev, now, pairs, i, settled) for i in lines
     )
     if not trusted and settled == (start, end) and all(pairs[i] is not None for i in lines):
@@ -407,8 +407,8 @@ def _stretch(pairs: Sequence[int | None], i: int, size: int) -> tuple[int, int, 
 def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, last: int) -> int | None:
     """The line of now (0-based) the range's first line i goes to: its pair, the first line of the range still there
     when its stretch was deleted, or the line of the stretch that replaced it as far from the stretch's end - from the
-    range's paired lines after it - as i was: lines that arrived above the range stay outside it. None when only the
-    line as far from the stretch's start keeps most of i's words (_edge_in_doubt)."""
+    range's paired lines after it - as i was: lines that arrived above the range stay outside it. None when the line
+    as far from the stretch's start keeps most of i's words (_edge_in_doubt)."""
     pair = pairs[i]
     if pair is not None:
         return pair
@@ -421,7 +421,7 @@ def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None],
 
 def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, first: int) -> int | None:
     """The line of now (0-based) the range's last line i goes to, as _start does from the other end: as far from the
-    stretch's start as i was, or None when only the line as far from its end is i reworded (_edge_in_doubt)."""
+    stretch's start as i was, or None when the line as far from its end may be i reworded (_edge_in_doubt)."""
     pair = pairs[i]
     if pair is not None:
         return pair
@@ -434,10 +434,11 @@ def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i
 
 def _edge_in_doubt(old: str, now: Sequence[str], usual: int, other: int) -> bool:
     """Whether the range's edge line old, replaced in a stretch that changed length, may have gone to other rather
-    than usual (lines of now): only other keeps most of old's words (_similar). Then old was either reworded with
-    lines added on the range's side of it, or a neighbour was reworded into its words - two sentences that differ in
-    their subject keep half their words - and words cannot tell which."""
-    return usual != other and _similar(old, now[other]) and not _similar(old, now[usual])
+    than usual (lines of now): other keeps most of old's words (_similar). Then old was either reworded with lines
+    added on the range's side of it, or a neighbour was reworded into its words - two sentences that differ in their
+    subject keep half their words - and words cannot tell which, nor which of the two is old when usual keeps them
+    too."""
+    return usual != other and _similar(old, now[other])
 
 
 def _once(lines: Sequence[str]) -> list[bool]:

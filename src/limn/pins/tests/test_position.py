@@ -410,6 +410,19 @@ class DiffFollow(unittest.TestCase):
         now = ["Heat pumps carry heat from a colder source.", "Solar panels produce electricity.", *prev[1:]]
         self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
 
+    def test_an_edge_both_new_lines_keep_the_words_of_is_lost(self):
+        """The first line is reworded and a neighbour sentence of mostly its words arrives after it: both keep most
+        of its words, so either may be it reworded, and the pin is lost rather than started on the neighbour."""
+        prev = ["Winter heating demand rose", "End of section"]
+        now = ["Winter heating demand increased", "Summer heating demand rose", "End of section"]
+        self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
+
+    def test_a_line_kept_on_the_file_s_first_line_vouches(self):
+        """The pinned range starts on the file's first line, which is kept, and loses its last line: its pair is
+        line 0 of now, which vouches as any other line does."""
+        prev = ["Winter heating demand rose", "End of section"]
+        self.assertEqual(position.follow_by_diff(prev, prev[:1], 1, 2), (1, 1))
+
     def test_a_line_left_outside_the_settled_block_vouches_for_nothing(self):
         """A figure arrives before the pinned one, which loses its \\centering and gets its caption reworded: the
         caption vouches for the diff's span over both figures, but the whole block that matches most of the range is

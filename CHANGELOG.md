@@ -22,9 +22,9 @@ changed. What an agent can notice is how open line pins follow edits to the manu
     file, at most 4 Mi characters a version and 32 Mi in all, nothing on disk). A pin follows an edit by a line diff
     against that version, and only when the place it goes to keeps a line of the range's own: a line found once in
     that version and once in the file now, a line reworded with most of its words kept, or neighbours that hold one.
-    Otherwise the pin is lost. So is a pin whose first or last line was reworded with a line added beside it inside
-    the range, which reads the same as a neighbouring sentence reworded into its words. A range the diff calls deleted
-    is not searched for again.
+    Otherwise the pin is lost. So is a pin whose first or last line was reworded, keeping most of its words, with a
+    line added beside it inside the range, which reads the same as a neighbouring sentence reworded into its words. A
+    range the diff calls deleted is not searched for again.
   - Without that version (after a restart, for a lost pin, or for a pin synced at a version the server no longer
     keeps) the anchor is searched among candidates. A head is matched whole, or, when it holds words, by its first 40
     characters only at the pin's old place; a `\begin{X}` head takes its matching `\end{X}`, other tails are looked
