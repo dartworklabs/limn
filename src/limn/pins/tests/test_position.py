@@ -347,6 +347,36 @@ class DiffFollow(unittest.TestCase):
         now = FILLER[:10] + align(8, 0)[:3] + align(8, 0)[9:] + ["Between the two systems."] + align(4, 20)
         self.assertEqual(position.follow_by_diff(prev, now, 11, 20), (11, 14))
 
+    def test_a_figure_inserted_right_before_does_not_stretch_the_range(self):
+        """Beta inserted just before the pinned alpha: the shared start pairs alpha's first lines with beta's, but
+        alpha's own lines stand whole after beta, so the pin stays on alpha alone."""
+        prev = [FILLER[0]] + ALPHA + [FILLER[1]]
+        now = [FILLER[0]] + BETA + ALPHA + [FILLER[1]]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 6), (7, 11))
+
+    def test_a_line_every_figure_holds_is_not_taken_for_a_moved_block(self):
+        """Beta deleted and a table added above alpha with its own \\centering, which no line pairs with: a pin on
+        beta's \\centering, a line alpha holds too, is lost rather than moved onto the table's."""
+        table = ["\\begin{table}[t]", "\\centering", "\\begin{tabular}{ll}", "a & b \\\\", "\\end{tabular}"]
+        now = DOC[:3] + table + ["\\end{table}", ""] + DOC[3:11] + DOC[17:]
+        self.assertIsNone(position.follow_by_diff(DOC, now, 13, 13))
+
+    def test_a_line_moved_away_is_followed_rather_than_its_lookalike(self):
+        """The pinned line is moved three lines down and a line of nearly the same words takes its place: the pin
+        goes where its own line arrived."""
+        prev = ["Monthly heating costs for winter"] + FILLER[:4]
+        now = ["Monthly heating costs for summer"] + FILLER[:3] + ["Monthly heating costs for winter"] + FILLER[3:4]
+        self.assertEqual(position.follow_by_diff(prev, now, 1, 1), (5, 5))
+
+    def test_a_long_run_of_one_repeated_line_is_checked_in_linear_time(self):
+        """Twenty thousand equal lines between two unique ones, one line appended: carried, and each line's run is
+        not rescanned for every line of it."""
+        n = 20000
+        prev = ["Unique first line."] + ["same line"] * n + ["Unique last line."]
+        started = time.perf_counter()
+        self.assertEqual(position.follow_by_diff(prev, prev + ["Appended."], 2, n + 1), (2, n + 1))
+        self.assertLess(time.perf_counter() - started, 2.0)
+
 
 def weigh(text, lines):
     """The drag text's word weights in lines, as a pick weighs them (TokenCache.weights)."""
@@ -356,7 +386,7 @@ def weigh(text, lines):
 def nested_list(inner):
     """An itemize holding an itemize of inner items."""
     return (
-        ["\\begin{itemize}", "\\item Outer first remark here.", "\\begin{itemize}"]
+        ["\\begin{itemize}", "\\item Outer first remark opens the list.", "\\begin{itemize}"]
         + ["\\item Inner aside number %d." % k for k in range(inner)]
         + ["\\end{itemize}", "\\item Outer last remark here.", "\\end{itemize}"]
     )
@@ -406,7 +436,9 @@ class AnchorSearch(unittest.TestCase):
         prev = FILLER[:3] + nested_list(1)
         now = FILLER[:8] + nested_list(4)
         lo, hi = 4, 3 + len(nested_list(1))
-        self.assertEqual(self.find(prev, lo, hi, now, weigh("Outer first remark here.", now)), Found(9, 18, True))
+        self.assertEqual(
+            self.find(prev, lo, hi, now, weigh("Outer first remark opens the list.", now)), Found(9, 18, True)
+        )
 
     def test_a_partial_head_match_counts_only_at_the_old_place(self):
         """The pinned head was rewritten; another paragraph starts with its first 40 characters. That paragraph is
@@ -425,6 +457,55 @@ class AnchorSearch(unittest.TestCase):
         prev = DOC[:11] + ["\\begin{figure}[b]"] + DOC[12:]
         now = DOC[:11] + ["\\begin{figure}[h]"] + DOC[12:]
         self.assertIsNone(self.find(prev, 12, 16, now))
+
+    def test_the_old_place_needs_its_own_head_not_a_longer_one(self):
+        """A [t] figure inserted where the pinned \\begin{figure} figure stood: its head holds the pinned head's
+        text, but the old place rule asks for the head as it was, so the pin is lost rather than kept on it."""
+        prev = ["\\begin{figure}"] + BETA[1:] + [FILLER[0]]
+        self.assertIsNone(self.find(prev, 1, 5, ALPHA + prev))
+
+    def test_a_commented_end_does_not_close_the_environment(self):
+        """A commented-out \\end{figure} inside the pinned figure does not end its range there."""
+        prev = [FILLER[0]] + BETA
+        now = [FILLER[1], FILLER[0]] + BETA[:3] + ["% \\end{figure}"] + BETA[3:]
+        found = self.find(prev, 2, 6, now, weigh("Defrost cycles counted per night during the cold spell.", now))
+        self.assertEqual(found, Found(3, 8, True))
+
+    def test_an_exact_tail_wins_over_a_nearer_partial_one(self):
+        """A line starting like the pinned paragraph's last line comes nearer than that line itself: the range
+        ends at the exact one."""
+        tail = "This closing sentence is long enough to have a partial key of forty characters."
+        prev = ["Opening line of the pinned paragraph here.", "Middle line.", tail]
+        now = prev[:2] + [tail[:40] + " but then says something else.", "Inserted line.", tail]
+        self.assertEqual(self.find(prev, 1, 3, now), Found(1, 5, True))
+
+    def test_a_range_shorter_than_its_anchor_finds_no_tail(self):
+        """A range that was cut to its head keeps an anchor whose tail lies past it: the tail alone cannot place it."""
+        anchor = {"head": "Alpha", "tail": "Omega", "head_off": 0, "tail_off": 2}
+        now = ["Omega", "unrelated", "wrong"]
+        self.assertIsNone(position.find_anchor(anchor, 1, 1, now, now, (), False))
+
+    def test_quote_words_count_only_as_whole_words(self):
+        """The pinned figure's one-word caption is gone; another figure's caption holds it inside a longer word. A lost
+        pin does not come back on it."""
+        prev = [FILLER[0]] + figure("one", "heat pump") + [FILLER[1]] + figure("two", "wheat pumpkin") + [FILLER[2]]
+        now = prev[:1] + prev[6:]
+        self.assertIsNone(self.find(prev, 2, 6, now, weigh("heat pump", now), stale=True))
+
+    def test_a_quote_of_one_word_does_not_choose(self):
+        """The pinned figure is gone; another figure's caption holds the quote's one word. One word names no place (a
+        pick needs two, by_text), so the lost pin does not come back on it."""
+        prev = [FILLER[0]] + figure("one", "Brine") + [FILLER[1]] + figure("two", "Glycol brine mixtures") + [FILLER[2]]
+        now = prev[:1] + prev[6:]
+        self.assertIsNone(self.find(prev, 2, 6, now, weigh("brine", now), stale=True))
+
+    def test_a_lost_pin_needs_its_tail_when_the_quote_does_not_decide(self):
+        """The pinned block is gone; another block has the same strong head, and the quote's words are nowhere: the
+        head alone does not bring the lost pin back."""
+        prev = ["Summary", "Alpha benefits", "Summary", "Beta risks"]
+        now = prev[:2] + ["Unrelated appended line."]
+        self.assertIsNone(self.find(prev, 3, 4, now, weigh("Beta risks", now), stale=True))
+        self.assertIsNone(self.find(prev, 3, 4, now, stale=True))
 
 
 class ResyncPaths(unittest.TestCase):

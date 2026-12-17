@@ -172,6 +172,36 @@ def paired_lines(built: Sequence[str], now: Sequence[str]) -> list[int | None]:
     return [i if i < head else i + shift if i >= mid_end else between.get(i) for i in range(len(built))]
 
 
+# The most line comparisons pair_stretches spends on one stretch: lines of built times lines of now.
+STRETCH_CELLS = 250_000
+
+
+def pair_stretches(built: Sequence[str], now: Sequence[str], pairs: Sequence[int | None]) -> list[int | None]:
+    """pairs (paired_lines(built, now)) with each run of unpaired lines of built paired again with the run of now
+    between the same two pairs. difflib over a whole file leaves a line the file holds often (\\end{equation}, a blank
+    line) unpaired unless a match runs through it; within the run it is compared like any line. A run larger than
+    STRETCH_CELLS comparisons is left as it was."""
+    out = list(pairs)
+    i = 0
+    while i < len(out):
+        if out[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < len(out) and out[j] is None:
+            j += 1
+        left = out[i - 1] if i > 0 else None
+        right = out[j] if j < len(out) else None
+        start, stop = 0 if left is None else left + 1, len(now) if right is None else right
+        if 0 < (j - i) * (stop - start) <= STRETCH_CELLS:
+            matcher = SequenceMatcher(None, built[i:j], now[start:stop], autojunk=False)
+            for a, b, size in matcher.get_matching_blocks():
+                for k in range(size):
+                    out[i + a + k] = start + b + k
+        i = j
+    return out
+
+
 CONTROL_TOKEN_RE = re.compile(r"\\(?:[A-Za-z@]+|.)|%")
 # TeX, e-TeX and common engine primitives that open a conditional. \iff and \ifthenelse are macros.
 CONDITIONALS = frozenset(
@@ -475,13 +505,24 @@ def text_candidate_lines(lines: Sequence[str]) -> Iterator[tuple[int, str, str]]
             yield row, code, line
 
 
-def score_range(tw: TokenWeights, lines: Sequence[str], lo: int, hi: int, *, include_neighbors: bool = True) -> float:
-    """Score the share of the drag's weighted words in the range, normally including one line on each side."""
+def score_range(
+    tw: TokenWeights,
+    lines: Sequence[str],
+    lo: int,
+    hi: int,
+    *,
+    include_neighbors: bool = True,
+    whole_words: bool = False,
+) -> float:
+    """Score the share of the drag's weighted words in the range, normally including one line on each side. A word
+    counts wherever its letters appear, or with whole_words only as a word of its own (_holds_word): the re-sync,
+    choosing among places by an old quote, must not take heat for wheat."""
     if not tw:
         return 0.0
     slack = int(include_neighbors)
     blob = " ".join(lines[max(0, lo - 1 - slack) : hi + slack])
-    return sum(w for t, w in tw if t in blob) / sum(w for _, w in tw)
+    held = sum(w for t, w in tw if (_holds_word(t, blob) if whole_words else t in blob))
+    return held / sum(w for _, w in tw)
 
 
 def one_word_will_do(tw: TokenWeights, lines: Sequence[str], near: int | None) -> bool:
