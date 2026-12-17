@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -312,7 +313,9 @@ class CallSites(unittest.TestCase):
         (state / "pages-1").mkdir(parents=True)
         head = self.assert_hygienic(
             "build_engine.commit_pages",
-            lambda: build_engine.commit_pages(SimpleNamespace(dir=state, src=repo), state / "pages-1"),
+            lambda: build_engine.commit_pages(
+                SimpleNamespace(dir=state, src=repo, holds_lock=threading.Lock()), state / "pages-1"
+            ),
         )
         self.assertEqual(head, second[: len(head)])
         url = self.assert_hygienic("startup.git_remote_url", lambda: startup.git_remote_url(repo))
