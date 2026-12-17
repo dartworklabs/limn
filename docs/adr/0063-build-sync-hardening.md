@@ -4,8 +4,8 @@
 | --- | --- |
 | **번호** | ADR-0063 |
 | **제목** | 빌드는 복사한 커밋을 적고, merge 실패의 까닭을 가르며, 상태 폴더 하나에 서버 하나를 둔다 |
-| **상태** | 제안 |
-| **출처** | 저장소 전체 진단(기준 커밋 `a7955f59`)의 빌드·동기화 결함 네 건과 그 설계 문서 [2026-12-17-build-sync-hardening-design.md](../superpowers/specs/2026-12-17-build-sync-hardening-design.md) |
+| **상태** | 승인됨 (2026-12-17, 소유자 결정 — #597) |
+| **출처** | 저장소 전체 진단(기준 커밋 `a7955f59`)의 빌드·동기화 결함 네 건과 그 설계 문서 [2026-12-17-build-sync-hardening-design.md](../superpowers/specs/2026-12-17-build-sync-hardening-design.md). 구현 PR [#597](https://github.com/dartworklabs/limn/pull/597) |
 
 ## 맥락
 
