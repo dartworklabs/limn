@@ -463,6 +463,19 @@ class DiffFollow(unittest.TestCase):
         self.assertIsNone(position.follow_by_diff(prev, now, 1, n, diff))
         self.assertLess(time.perf_counter() - started, 0.2)
 
+    def test_looking_for_a_long_deleted_range_as_a_moved_block_is_bounded(self):
+        """Thirty thousand pinned lines deleted from a ninety-thousand-line file: no line of the range is paired, so its
+        text is looked for as a block moved elsewhere, only where a line the range held once now stands, not by
+        comparing the range with the file at every line; the pin is lost, quickly."""
+        n = 30000
+        prev = ["Line before %d." % i for i in range(n)] + ["Pinned line %d." % i for i in range(n)]
+        prev += ["Line after %d." % i for i in range(n)]
+        now = prev[:n] + prev[2 * n :]
+        diff = position.line_diff(prev, now)
+        started = time.perf_counter()
+        self.assertIsNone(position.follow_by_diff(prev, now, n + 1, 2 * n, diff))
+        self.assertLess(time.perf_counter() - started, 0.5)
+
 
 def weigh(text, lines):
     """The drag text's word weights in lines, as a pick weighs them (TokenCache.weights)."""

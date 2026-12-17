@@ -506,19 +506,23 @@ def _next_to(pairs: Sequence[int | None], a: int, b: int) -> bool:
 def _arrived(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
     """Where prev[first..last] (0-based) went when no line of it is paired: its whole text found once among the lines
     of now no pair points at - a moved block - as a 1-based range. The text must hold a line that occurs once in prev:
-    a line every figure holds (\\centering) found unpaired elsewhere is another block's."""
+    a line every figure holds (\\centering) found unpaired elsewhere is another block's. The block is looked for only
+    where that line now stands, and not at all (None) when checking those places would take over SETTLE_CELLS
+    comparisons: the search runs under the pin lock."""
     pairs = diff.pairs
     if any(pairs[i] is not None for i in range(first, last + 1)) or not any(diff.once[first : last + 1]):
         return None
     old = [norm(t) for t in prev[first : last + 1]]
     if not any(old):
         return None
+    key = next(i for i in range(first, last + 1) if diff.once[i]) - first
     taken = {p for p in pairs if p is not None}
     fresh = [norm(t) for t in now]
     n = len(old)
-    hits = [
-        s for s in range(len(fresh) - n + 1) if fresh[s : s + n] == old and not any(j in taken for j in range(s, s + n))
-    ]
+    starts = [j - key for j, t in enumerate(fresh) if t == old[key] and key <= j <= len(fresh) - n + key]
+    if len(starts) * n > SETTLE_CELLS:
+        return None
+    hits = [s for s in starts if all(j not in taken and fresh[j] == old[j - s] for j in range(s, s + n))]
     return (hits[0] + 1, hits[0] + n) if len(hits) == 1 else None
 
 
