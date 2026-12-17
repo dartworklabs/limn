@@ -18,7 +18,9 @@ from typing import Any, Literal, TypeAlias
 Json: TypeAlias = dict[str, Any]
 
 SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged"]
-FailReason: TypeAlias = Literal["fetch_timeout", "fetch_failed", "status_failed"]
+FailReason: TypeAlias = Literal[
+    "fetch_timeout", "fetch_failed", "status_failed", "merge_timeout", "locked", "merge_failed"
+]
 SyncState: TypeAlias = Literal["updated", "current", "blocked", "error"]
 
 
@@ -52,7 +54,8 @@ class PullSkipped:
 
 @dataclass(frozen=True)
 class PullFailed:
-    """A git call the pull depends on failed or ran out of time (fetch, status); nothing was merged."""
+    """A git call the pull depends on failed or ran out of time (fetch, status, a fast-forward the history allowed or
+    could not be checked: merge_timeout, locked, merge_failed); nothing was merged."""
 
     reason: FailReason
     head: str | None
@@ -109,6 +112,25 @@ def tracks_main(rc: int | None, branch: str, upstream: str) -> bool:
 def is_dirty(porcelain: str) -> bool:
     """True when `git status --porcelain --untracked-files=no` lists a change to a tracked file."""
     return bool(porcelain.strip())
+
+
+def merge_refusal(rc: int | None, ancestor_rc: int | None, locked: bool, head: str | None) -> PullRefusal:
+    """Why a `git merge --ff-only @{u}` that did not succeed (rc nonzero, or None when it ran out of time or could not
+    start) merged nothing, from `git merge-base --is-ancestor HEAD @{u}` (ancestor_rc: 0 when HEAD is behind the
+    upstream, 1 when it is not, anything else or None when git could not say) and whether git's index.lock was left in
+    the repository (locked).
+
+    merge_timeout when the merge did not finish; skipped:diverged only when the histories really parted (HEAD is not
+    an ancestor of the upstream); locked when they had not and a lock file stopped the fast-forward (a git killed while
+    writing, another git at work); merge_failed for any other failure - git refused a fast-forward the history allows
+    (an untracked file it would overwrite, no permission), or the ancestry could not be read."""
+    if rc is None:
+        return PullFailed("merge_timeout", head)
+    if ancestor_rc == 1:
+        return PullSkipped("diverged", head)
+    if ancestor_rc == 0 and locked:
+        return PullFailed("locked", head)
+    return PullFailed("merge_failed", head)
 
 
 def merged(before: str | None, rc: int | None, out: str) -> Pulled | UpToDate:

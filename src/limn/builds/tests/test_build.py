@@ -224,6 +224,33 @@ class LatexErrors(unittest.TestCase):
         self.assertEqual(len(build_engine.latex_errors("! e\n" * 9)), 5)
 
 
+class CompileTimeout(unittest.TestCase):
+    """run_logged's timeout: the group is killed and the build ends, whatever outlives it."""
+
+    @staticmethod
+    def stop(pidfile: Path) -> None:
+        """Kill the grandchild named in pidfile if it is still there (test cleanup)."""
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pidfile.read_text()), 9)
+
+    def test_a_process_that_left_the_group_does_not_hold_a_timed_out_build(self):
+        """A grandchild in its own session keeps the output pipe open after the group is killed: the build still ends
+        soon after its timeout, as a timeout."""
+        with tempfile.TemporaryDirectory() as folder:
+            pidfile = Path(folder) / "pid"
+            code = (
+                "import subprocess, sys, time\n"
+                "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True)\n"
+                "open(%r, 'w').write(str(c.pid)); time.sleep(30)\n" % str(pidfile)
+            )
+            started = time.monotonic()
+            rc, out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path(folder), 1)
+            self.addCleanup(self.stop, pidfile)
+            self.assertLess(time.monotonic() - started, 15)
+            self.assertEqual((rc, timed_out), (None, True))
+            self.assertIn("시간 초과", out)
+
+
 class TwoDocumentsAtOnce(unittest.TestCase):
     """Two documents build concurrently from their own arguments and never touch each other's folders."""
 

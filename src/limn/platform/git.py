@@ -26,6 +26,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from limn.platform.effects import is_reading
+from limn.platform.process import end_group
 
 GIT_TIMEOUT = 30  # seconds - one git call (a history read, a diff, a --git-pull fetch)
 
@@ -64,19 +65,29 @@ def run_git(
     args: Sequence[str], cwd: Path | str, timeout: float, extra_env: Mapping[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run `git <args>` in cwd and wait at most timeout seconds; stdout and stderr are captured as text. The exit
-    status is the caller's to read (never raises for it). Raises subprocess.TimeoutExpired (git is killed) and OSError
-    (git missing, cwd missing), as subprocess.run does."""
-    return subprocess.run(
-        git_command(args),
+    status is the caller's to read (never raises for it). Raises subprocess.TimeoutExpired when git runs out of time -
+    git and every process it started (the ssh of a fetch, a remote helper) are killed first (limn.platform.process.
+    end_group) - and OSError (git missing, cwd missing), as subprocess.run does."""
+    command = git_command(args)
+    process = subprocess.Popen(
+        command,
         cwd=str(cwd),
         stdin=subprocess.DEVNULL,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         env=git_env(extra=extra_env),
-        timeout=timeout,
         start_new_session=True,
-        check=False,
     )
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        end_group(process)
+        raise subprocess.TimeoutExpired(command, timeout) from None
+    except BaseException:
+        end_group(process)
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, out, err)
 
 
 def git(args: Sequence[str], cwd: Path | str, timeout: float = GIT_TIMEOUT) -> tuple[int | None, str, str]:

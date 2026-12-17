@@ -177,6 +177,26 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, False, gitrun.git), PullSkipped("diverged", before))
         self.assertEqual(self._head(d), before)
 
+    def test_a_lock_left_in_the_repository_is_not_divergence(self):
+        """A fast-forward that a leftover .git/index.lock stops (a git killed mid-write) is error:locked, not
+        skipped:diverged: the history can fast-forward, the repository cannot be written."""
+        d = self._clone("c5l")
+        self._push_change("c6l", "g.txt")
+        (d / ".git" / "index.lock").write_text("", encoding="utf-8")
+        before = self._head(d)
+        self.assertEqual(pull(d, False, gitrun.git), PullFailed("locked", before))
+        self.assertEqual(self._head(d), before)
+
+    def test_a_fast_forward_refused_for_another_reason_is_merge_failed(self):
+        """An untracked file the upstream commit would overwrite stops the fast-forward though the history allows it:
+        error:merge_failed, and the file is left alone."""
+        d = self._clone("c5u")
+        self._push_change("c6u", "g.txt")
+        (d / "g.txt").write_text("untracked here\n", encoding="utf-8")
+        before = self._head(d)
+        self.assertEqual(pull(d, False, gitrun.git), PullFailed("merge_failed", before))
+        self.assertEqual((d / "g.txt").read_text(encoding="utf-8"), "untracked here\n")
+
     def test_no_upstream_is_skipped(self):
         """A branch without @{u} is skipped."""
         d = self._clone("c7")
@@ -236,6 +256,17 @@ class ScriptedPull(unittest.TestCase):
         git = ScriptedGit(dict(SCRIPT, **{"status --porcelain --untracked-files=no": (128, "", "fatal")}))
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("status_failed", A))
         self.assertNotIn("merge --ff-only @{u}", git.calls)
+
+    def test_a_merge_that_ran_out_of_time_is_merge_timeout(self):
+        """A merge that did not finish (rc None) is error:merge_timeout; nothing more is asked of git."""
+        git = ScriptedGit(dict(SCRIPT, **{"merge --ff-only @{u}": (None, "", "")}))
+        self.assertEqual(pull(Path("/repo"), False, git), PullFailed("merge_timeout", A))
+        self.assertEqual(git.calls[-1], "merge --ff-only @{u}")
+
+    def test_a_merge_whose_ancestry_check_fails_is_merge_failed(self):
+        """When git cannot say whether HEAD is behind the upstream, the failed merge is error:merge_failed."""
+        failed = {"merge --ff-only @{u}": (128, "", "fatal"), "merge-base --is-ancestor HEAD @{u}": (None, "", "")}
+        self.assertEqual(pull(Path("/repo"), False, ScriptedGit(dict(SCRIPT, **failed))), PullFailed("merge_failed", A))
 
     def test_missing_git_reads_as_not_git(self):
         """A git that cannot start (rc None everywhere) is skipped:not_git - the pull never raises."""

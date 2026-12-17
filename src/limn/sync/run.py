@@ -30,6 +30,7 @@ from limn.sync.rules import (
     Json,
     PullFailed,
     PullOutcome,
+    PullRefusal,
     PullSkipped,
     after_pull,
     deferred,
@@ -38,6 +39,7 @@ from limn.sync.rules import (
     head_of,
     initial_status,
     is_dirty,
+    merge_refusal,
     merged,
     needs_figure_build,
     needs_rebuild,
@@ -111,7 +113,8 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
 
     Order: locate the repo root (skipped:not_git) -> read HEAD -> fetch (error:fetch_failed|fetch_timeout) -> check the
     upstream (skipped:no_upstream) -> with main_only, check branch main tracking */main (skipped:not_main) -> check for
-    a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge (skipped:diverged) -> read HEAD again. A git
+    a dirty tree (error:status_failed, skipped:dirty) -> --ff-only merge (error:merge_timeout, skipped:diverged,
+    error:locked, error:merge_failed; refused_merge) -> read HEAD again. A git
     call that times out or cannot start reads as that step failing. git runs with list arguments (no shell); nothing
     from a request reaches them."""
     rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
@@ -138,9 +141,24 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
         return PullSkipped("dirty", head)
     rc, _, _ = git(["-C", root, "merge", "--ff-only", "@{u}"], root)
     if rc != 0:
-        return PullSkipped("diverged", head)
+        return refused_merge(git, root, rc, head)
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     return merged(head, rc, out)
+
+
+def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> PullRefusal:
+    """Why the fast-forward of the repository at root merged nothing (rc: the merge's status, None when it ran out of
+    time), as rules.merge_refusal decides it: after a merge that finished, ask git whether HEAD is behind the upstream
+    and, when it is, whether index.lock was left where git keeps it (`rev-parse --git-path`, so a linked worktree's own
+    lock is the one seen). A merge that ran out of time asks git nothing more."""
+    if rc is None:
+        return merge_refusal(None, None, False, head)
+    ancestor, _, _ = git(["-C", root, "merge-base", "--is-ancestor", "HEAD", "@{u}"], root)
+    locked = False
+    if ancestor == 0:
+        at, out, _ = git(["-C", root, "rev-parse", "--git-path", "index.lock"], root)
+        locked = at == 0 and bool(out.strip()) and (Path(root) / out.strip()).exists()
+    return merge_refusal(rc, ancestor, locked, head)
 
 
 def within(git: Git, deadline: float, ticks: Clock) -> Git:

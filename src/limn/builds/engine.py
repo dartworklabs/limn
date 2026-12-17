@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import stat
 import subprocess
 import threading
@@ -45,6 +44,7 @@ from limn.platform import synctex
 from limn.platform.files import atomic_write
 from limn.platform.git import run_git
 from limn.platform.pdf import page_report
+from limn.platform.process import end_group
 
 # The --git-pull step of a LaTeX build (the sync capability's checkout, injected by the composition root): entering it
 # pulls and gives the pull record; until it is left, no other pull moves the checkout.
@@ -80,7 +80,9 @@ def run_logged(
     env: Mapping[str, str] | None = None,
     stdin: int | None = None,
 ) -> tuple[int | None, str, bool]:
-    """Runs the whole process group, and kills the whole group on timeout (including pdflatex spawned by latexmk).
+    """Runs the whole process group, and kills the whole group on timeout (including pdflatex spawned by latexmk); the
+    output left after the kill is read for a bounded time only (limn.platform.process.end_group), so a process that
+    left the group cannot hold the build open.
 
     env is the process's environment (None: the server's own, as latexmk gets it) and stdin its standard input (None:
     inherited; subprocess.DEVNULL closes it, as a figure document's build command gets it). Returns (returncode or
@@ -104,10 +106,8 @@ def run_logged(
         out, _ = p.communicate(timeout=timeout)
         return p.returncode, out or "", False
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(p.pid, signal.SIGKILL)
-        out, _ = p.communicate()
-        return None, (out or "") + "\n[시간 초과 %d초 — 빌드를 중단했습니다]" % timeout, True
+        out, _ = end_group(p)
+        return None, out + "\n[시간 초과 %d초 — 빌드를 중단했습니다]" % timeout, True
 
 
 def _rsync_literal(name: str) -> str:

@@ -104,6 +104,18 @@ class ReadingGit(unittest.TestCase):
         self.assertEqual(fetch_failure(None, A), PullFailed("fetch_timeout", A))
         self.assertEqual(fetch_failure(1, None), PullFailed("fetch_failed", None))
 
+    def test_merge_refusal_tells_divergence_from_a_failed_fast_forward(self):
+        """A failed --ff-only merge is skipped:diverged only when HEAD is not an ancestor of the upstream (is-ancestor
+        exit 1); a timeout is merge_timeout, a leftover lock where the history could fast-forward is locked, and any
+        other failure - or an ancestry check that failed - is merge_failed."""
+        self.assertEqual(pull.merge_refusal(None, None, False, A), PullFailed("merge_timeout", A))
+        self.assertEqual(pull.merge_refusal(1, 1, False, A), PullSkipped("diverged", A))
+        self.assertEqual(pull.merge_refusal(1, 1, True, A), PullSkipped("diverged", A))
+        self.assertEqual(pull.merge_refusal(128, 0, True, A), PullFailed("locked", A))
+        self.assertEqual(pull.merge_refusal(1, 0, False, A), PullFailed("merge_failed", A))
+        self.assertEqual(pull.merge_refusal(1, 128, True, None), PullFailed("merge_failed", None))
+        self.assertEqual(pull.merge_refusal(1, None, False, A), PullFailed("merge_failed", A))
+
     def test_tracks_main_needs_branch_main_and_a_main_upstream(self):
         """Only branch main tracking some remote's main passes; a detached HEAD (rc 1) or another branch does not."""
         self.assertTrue(tracks_main(0, "main\n", "origin/main\n"))

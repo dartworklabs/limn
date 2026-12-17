@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -104,6 +105,24 @@ class Environment(unittest.TestCase):
             git_command("log -1")
 
 
+def ended(pid: int, within: float = 3.0) -> bool:
+    """Whether process pid has ended within `within` seconds."""
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def kill_quietly(pid: int) -> None:
+    """Kill pid if it is still there (test cleanup)."""
+    with contextlib.suppress(OSError):
+        os.kill(pid, 9)
+
+
 class GitOutcome(unittest.TestCase):
     """The tuple adapter preserves process output and normalizes execution failures."""
 
@@ -126,8 +145,22 @@ class GitOutcome(unittest.TestCase):
     def test_timeout_discards_partial_output(self):
         """Timed-out processes expose no partial output through the outcome adapter."""
         error = subprocess.TimeoutExpired(["git", "status"], 30, output="partial", stderr="partial error")
-        with mock.patch.object(gitrun.subprocess, "run", side_effect=error):
+        with mock.patch.object(gitrun, "run_git", side_effect=error):
             self.assertEqual(gitrun.git(["status"], Path.cwd()), (None, "", ""))
+
+    def test_a_timeout_ends_every_process_git_started(self):
+        """git runs in its own group: when it runs out of time the processes it started (ssh for a fetch, a remote
+        helper, here a shell alias's sleep) end with it, and run_git raises TimeoutExpired without waiting for them."""
+        with tempfile.TemporaryDirectory() as directory:
+            pidfile = Path(directory) / "pid"
+            alias = "alias.hang=!sleep 20 & echo $! > %s; wait" % pidfile
+            started = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                gitrun.run_git(["--no-pager", "-c", alias, "hang"], directory, 1)
+            self.assertLess(time.monotonic() - started, 10)
+            pid = int(pidfile.read_text())
+            self.addCleanup(kill_quietly, pid)
+            self.assertTrue(ended(pid), "a process git started outlived its timeout")
 
     def test_invalid_command_remains_a_programming_error(self):
         """The execution-failure outcome must not swallow command-shape defects."""
@@ -151,10 +184,11 @@ class NoOtherGitCall(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_gitrun_never_uses_a_shell(self):
-        """gitrun.py's process calls pass no shell argument."""
+        """gitrun.py starts processes only with subprocess.Popen (run_git, open_git), and passes no shell argument."""
         tree = ast.parse(Path(gitrun.__file__).read_text(encoding="utf-8"))
-        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func).startswith("subprocess.")]
-        self.assertEqual(sorted(ast.unparse(c.func) for c in calls), ["subprocess.Popen", "subprocess.run"])
+        starts = {"subprocess.Popen", "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output"}
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) in starts]
+        self.assertEqual(sorted(ast.unparse(c.func) for c in calls), ["subprocess.Popen", "subprocess.Popen"])
         for call in calls:
             self.assertNotIn("shell", {k.arg for k in call.keywords})
 
