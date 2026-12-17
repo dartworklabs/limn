@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.77 — 2026-12-18
 
-The agent contract is unchanged: no HTTP path, field, state name, `sync` value or `pins.md` row is added, removed or
-changed. What an agent can notice is how open line pins follow edits to the manuscript:
+The agent contract is added to and nothing is removed or renamed: three pull `reason` codes are new, and no HTTP path,
+field, state name, `sync` value, `pins.md` row or error text changes. What an agent can notice:
 
 - A pin is marked lost (`stale: true`, `sync: "lost"`) where it used to move silently onto other text: when its text
   was deleted, or when several blocks of the same shape (figures, tables, equations) fit its anchor and nothing tells
@@ -11,13 +11,19 @@ changed. What an agent can notice is how open line pins follow edits to the manu
 - A pin that follows an edit has its `anchor` taken again from the lines it holds now.
 - The first re-sync after a server restart marks more pins lost when the manuscript was edited while the server was
   down.
+- A refused pull (the `pull` of `/api/rebuild`, `/api/build` and `builds.json`, and the remote check's `sync` in
+  `/api/meta`) reads `skipped:diverged` only when the history really parted. A timeout now reads
+  `error:merge_timeout`, an `index.lock` left behind `error:locked`, and any other refusal `error:merge_failed`, so
+  some pulls that read `skipped` now read `error`. Read a code you do not know by its `state`.
+- A second `limn serve` on a state folder another server is using exits with status 1 instead of starting.
 
 ### Fixed
 
-- **Open line pins no longer move silently onto other text when the manuscript is edited (ADR-0064).** Re-sync took
-  the line equal to a pin's anchor head nearest to the old place, with no distance limit, and the tail the same way.
-  With the default float environments a head such as `\begin{figure}[t]` recurs in most files, so lines inserted
-  above a figure, or a figure deleted, put the pin on a neighbouring figure, and the next re-sync confirmed it.
+- **Open line pins no longer move silently onto other text when the manuscript is edited (#598, ADR-0064).** Re-sync
+  took the line equal to a pin's anchor head nearest to the old place, with no distance limit, and the tail the same
+  way. With the default float environments a head such as `\begin{figure}[t]` recurs in most files, so lines
+  inserted above a figure, or a figure deleted, put the pin on a neighbouring figure, and the next re-sync confirmed
+  it.
   - While the server runs, it keeps in memory the lines of each file as its pins were last synced (two versions a
     file, at most 4 Mi characters a version and 32 Mi in all, nothing on disk). A pin follows an edit by a line diff
     against that version, and only when the place it goes to keeps a line of the range's own: a line found once in
@@ -41,6 +47,25 @@ changed. What an agent can notice is how open line pins follow edits to the manu
     in place in one save) can still move a pin, 0.01–0.03% of placements over 300 generated manuscripts. On the first
     re-sync after a restart it falls from 5.2–7.0% to 0.2–0.3%, and that re-sync marks lost 4.8–10.2% of pins whose
     text is still there, up from 3.5–4.8%.
+- **A build's `head` names the commit it copied (#597, ADR-0063).** With several documents and `--git-pull`, another
+  document's pull could move the checkout between this build's pull, its HEAD read and its copy, so `head` and
+  `head.txt` could name a commit the build did not copy, or the copy could mix two commits. The pull, the HEAD read
+  and the copy now run under the shared pull lock; latexmk and page drawing stay outside it. A single document takes
+  no extra lock.
+- **A refused pull says why (#597, ADR-0063).** Every failed `git merge --ff-only` used to read `skipped:diverged`.
+  It now reads `skipped:diverged` only when HEAD is not an ancestor of the upstream, and `error:merge_timeout`,
+  `error:locked` or `error:merge_failed` otherwise (above). A git call that times out has its whole process group
+  ended, not only git. The viewer shows the new codes as they are; their wording comes in a later release.
+- **One server per state folder (#597, ADR-0063).** Two servers started on one state folder wrote pins and builds
+  over each other. `limn serve` now takes an exclusive lock on `<state_dir>/.serve.lock` right after reading its
+  settings and exits with status 1, naming the folder, when another process holds it. A stopping server lets the
+  folder go only after its writers are fenced. A server older than 0.4.77 does not know the lock and is not stopped
+  by it; under systemd a restart's first try can be refused while the old process is still ending, and the retry
+  starts.
+- **A broken `builds.json` no longer erases the build history (#597, ADR-0063).** A history that cannot be read is no
+  longer written over: builds that end meanwhile are not recorded, with a warning on stderr. A broken one is kept as
+  `builds.json.corrupt-<time>.bak` (mode 0600) before a new history starts, and is not written over when it cannot
+  be kept.
 
 ### Tests
 
