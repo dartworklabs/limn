@@ -297,13 +297,14 @@ def follow_by_diff(
     a copy that stood elsewhere before is paired with its own old self and is not taken. Otherwise the range's first and
     last lines go to their pairs; an unpaired one goes to the first (or last) line of the range still there when its
     stretch was deleted, and, when the stretch was replaced, to the line as far from the range's paired lines as it was
-    - lines that arrived beyond the range's edge stay outside it. The answer counts only when the range keeps something
-    of its own (LineDiff.kept: a line that occurs once, paired with a line that occurs once now): (1) such a line, (2) a
-    line that occurs once was replaced by a line of mostly the same words, or (3) every line is paired and each one's
-    run of paired neighbours, reaching at most RUN_REACH lines past the range, holds such a line. A figure replaced in
-    place pairs only its structure lines, which every figure holds, and is lost. When the answer holds two copies of
-    the range's lines, the range goes where its lines stand whole, or is lost (_settled). diff is line_diff(prev, now)
-    when the caller has counted it already (Previous)."""
+    - lines that arrived beyond the range's edge stay outside it - unless only the line as far from the stretch's other
+    end keeps most of its words: lost (_edge_in_doubt). When the answer holds two copies of the range's lines, the range
+    goes where its lines stand whole, or is lost (_settled). The answer counts only when it holds something of the
+    range's own (LineDiff.kept: a line that occurs once, paired with a line that occurs once now): (1) the pair of such
+    a line, (2) a line of mostly the same words that replaced a line occurring once, or (3) the diff's own answer,
+    every line of the range paired and each one's run of paired neighbours, reaching at most RUN_REACH lines past the
+    range, holding such a line. A figure replaced in place pairs only its structure lines, which every figure holds,
+    and is lost. diff is line_diff(prev, now) when the caller has counted it already (Previous)."""
     if not 1 <= lo <= hi <= len(prev):
         return None
     diff = line_diff(prev, now) if diff is None else diff
@@ -312,18 +313,24 @@ def follow_by_diff(
 
 
 def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
-    """The 1-based range prev[first..last] (0-based) is carried to by the diff, when it keeps a line of its own."""
+    """The 1-based range prev[first..last] (0-based) is carried to by the diff, when the place holds a line of the
+    range's own: what vouches for a place is checked on the place the range goes to, not on the span the diff gave
+    before _settled chose between two copies."""
     pairs = diff.pairs
-    start, end = _start(pairs, first, last, len(now)), _end(pairs, last, first, len(now))
+    start, end = _start(prev, now, pairs, first, last), _end(prev, now, pairs, last, first)
     if start is None or end is None or end < start:
         return None
-    trusted = any(diff.kept(i) for i in range(first, last + 1)) or any(
-        diff.once[i] and _replaced_alike(prev, now, pairs, i, (start, end)) for i in range(first, last + 1)
+    settled = _settled(prev, now, pairs, (first, last), (start, end))
+    if settled is None:
+        return None
+    s, e = settled
+    lines = range(first, last + 1)
+    trusted = any(diff.kept(i) and s <= (pairs[i] or -1) <= e for i in lines) or any(
+        diff.once[i] and _replaced_alike(prev, now, pairs, i, settled) for i in lines
     )
-    if not trusted and all(pairs[i] is not None for i in range(first, last + 1)):
+    if not trusted and settled == (start, end) and all(pairs[i] is not None for i in lines):
         trusted = _runs_anchored(diff, first, last)
-    settled = _settled(prev, now, pairs, (first, last), (start, end)) if trusted else None
-    return None if settled is None else (settled[0] + 1, settled[1] + 1)
+    return (s + 1, e + 1) if trusted else None
 
 
 def _settled(
@@ -397,29 +404,40 @@ def _stretch(pairs: Sequence[int | None], i: int, size: int) -> tuple[int, int, 
     return a + 1, b - 1, 0 if left is None else left + 1, size - 1 if right is None else right - 1
 
 
-def _start(pairs: Sequence[int | None], i: int, last: int, size: int) -> int | None:
+def _start(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, last: int) -> int | None:
     """The line of now (0-based) the range's first line i goes to: its pair, the first line of the range still there
     when its stretch was deleted, or the line of the stretch that replaced it as far from the stretch's end - from the
-    range's paired lines after it - as i was: lines that arrived above the range stay outside it."""
+    range's paired lines after it - as i was: lines that arrived above the range stay outside it. None when only the
+    line as far from the stretch's start keeps most of i's words (_edge_in_doubt)."""
     pair = pairs[i]
     if pair is not None:
         return pair
-    _, end, first_now, last_now = _stretch(pairs, i, size)
+    start, end, first_now, last_now = _stretch(pairs, i, len(now))
     if last_now < first_now:
         return next((p for p in pairs[i : last + 1] if p is not None), None)
-    return max(first_now, last_now - (end - i))
+    usual = max(first_now, last_now - (end - i))
+    return None if _edge_in_doubt(prev[i], now, usual, min(last_now, first_now + (i - start))) else usual
 
 
-def _end(pairs: Sequence[int | None], i: int, first: int, size: int) -> int | None:
+def _end(prev: Sequence[str], now: Sequence[str], pairs: Sequence[int | None], i: int, first: int) -> int | None:
     """The line of now (0-based) the range's last line i goes to, as _start does from the other end: as far from the
-    stretch's start as i was."""
+    stretch's start as i was, or None when only the line as far from its end is i reworded (_edge_in_doubt)."""
     pair = pairs[i]
     if pair is not None:
         return pair
-    start, _, first_now, last_now = _stretch(pairs, i, size)
+    start, end, first_now, last_now = _stretch(pairs, i, len(now))
     if last_now < first_now:
         return next((p for p in reversed(pairs[first : i + 1]) if p is not None), None)
-    return min(last_now, first_now + (i - start))
+    usual = min(last_now, first_now + (i - start))
+    return None if _edge_in_doubt(prev[i], now, usual, max(first_now, last_now - (end - i))) else usual
+
+
+def _edge_in_doubt(old: str, now: Sequence[str], usual: int, other: int) -> bool:
+    """Whether the range's edge line old, replaced in a stretch that changed length, may have gone to other rather
+    than usual (lines of now): only other keeps most of old's words (_similar). Then old was either reworded with
+    lines added on the range's side of it, or a neighbour was reworded into its words - two sentences that differ in
+    their subject keep half their words - and words cannot tell which."""
+    return usual != other and _similar(old, now[other]) and not _similar(old, now[usual])
 
 
 def _once(lines: Sequence[str]) -> list[bool]:

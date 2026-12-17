@@ -395,12 +395,31 @@ class DiffFollow(unittest.TestCase):
     def test_a_neighbour_reworded_alike_does_not_take_the_pin(self):
         """Two sentences that differ in their subject are rewritten as three: the pinned control-group sentence keeps
         no word, while the treatment-group one now shares half of its words. Words cannot tell a rewording from a
-        neighbour, so the pin is lost rather than put on the treatment group; with a line of its own kept beside it,
-        it follows to its own place."""
+        neighbour, so the pin is lost rather than put on the treatment group, even with a line of its own kept
+        beside it."""
         prev = [FILLER[0], "Treatment group improved", "Control group showed no improvement", FILLER[1]]
         now = [FILLER[0], "Trial results", "Treatment group showed improvement", "Controls remained stable", FILLER[1]]
         self.assertIsNone(position.follow_by_diff(prev, now, 3, 3))
-        self.assertEqual(position.follow_by_diff(prev, now, 3, 4), (4, 5))
+        self.assertIsNone(position.follow_by_diff(prev, now, 3, 4))
+
+    def test_a_reworded_edge_with_a_line_added_inside_is_lost(self):
+        """The first line is reworded and a sentence arrives between it and the \\medskip that vouches for the range:
+        whether the sentence or the reworded line starts the range, words cannot tell - a neighbour reworded alike
+        looks the same - so the pin is lost rather than started on the new sentence."""
+        prev = ["Heat pumps carry heat from a cold source.", "\\medskip", *FILLER[:2]]
+        now = ["Heat pumps carry heat from a colder source.", "Solar panels produce electricity.", *prev[1:]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 1, 2))
+
+    def test_a_line_left_outside_the_settled_block_vouches_for_nothing(self):
+        """A figure arrives before the pinned one, which loses its \\centering and gets its caption reworded: the
+        caption vouches for the diff's span over both figures, but the whole block that matches most of the range is
+        the new figure, which the caption is not in, so the pin is lost rather than put on the new figure."""
+        heat = ["\\begin{figure}", "\\centering", "\\caption{Heat pump output over the winter season}", "\\end{figure}"]
+        solar = ["\\begin{figure}", "\\centering", "\\caption{Solar panel yield}", "\\end{figure}"]
+        prev = [FILLER[0], "\\centering", FILLER[1], *heat, FILLER[2]]
+        reworded = "\\caption{Heat pump output over the cold winter season}"
+        now = [FILLER[0], "\\centering", FILLER[1], *solar, heat[0], reworded, heat[3], FILLER[2]]
+        self.assertIsNone(position.follow_by_diff(prev, now, 4, 7))
 
     def test_two_figures_where_the_whole_block_matches_no_majority_are_lost(self):
         """A pinned figure loses two lines and another figure arrives right after it: the diff pairs the range's
