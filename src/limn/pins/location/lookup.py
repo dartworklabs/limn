@@ -12,8 +12,10 @@ from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, TypeAlias, final
 
 from limn.pins.location import position
-from limn.pins.location.mapping import norm, pin_rel_path
+from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.mapping import TokenWeights, norm, pin_rel_path
 from limn.pins.location.position import EstContext, resync
+from limn.pins.location.source import TokenCache
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
 from limn.pins.needs import BuildAnswers
 from limn.pins.pages import keep_pages
@@ -413,8 +415,20 @@ def overlaps_for_range(file: str, lo: int, hi: int, pins: Sequence[Pin], locate:
 # ---------------------------------------------------------------- Anchors and re-syncing
 
 
-def sync_all(pins: list[Pin], locate: Locator, has_pages: Callable[[Record], bool] = lambda record: True) -> bool:
-    """If the manuscript is newer than a pin, re-match its line numbers via the anchor (limn.pins.location.position.resync).
+def _weigher(lines: Sequence[str], path: str) -> Callable[[str], TokenWeights]:
+    """A quote's word weights in lines, the file at path as one sync_all call read it (TokenCache.weights): the
+    file's word counts are counted at the first quote weighed and kept for the call."""
+    tokens, key = TokenCache(), (path, 0, 0)
+    return lambda quote: tokens.weights(quote, lines, key)
+
+
+def sync_all(
+    pins: list[Pin],
+    locate: Locator,
+    has_pages: Callable[[Record], bool] = lambda record: True,
+    copies: SyncedCopies | None = None,
+) -> bool:
+    """If the manuscript is newer than a pin, re-match its line numbers (limn.pins.location.position.resync).
     A re-matched pin replaces its old state in pins - written like any pin, so without the page fields of a line pin
     whose document has none (has_pages, limn.pins.pages.keep_pages); returns whether any pin changed. The pin store
     calls this under its lock before every transaction (limn.pins.store.PinStore.sync).
@@ -422,9 +436,15 @@ def sync_all(pins: list[Pin], locate: Locator, has_pages: Callable[[Record], boo
     Open line pins only (a view-only PDF's pin has no lines). The pin's file is the one locate finds (ADR-0006: a moved
     checkout is followed; outside the tree is never read); a pin whose file cannot be located or is not a file now is
     left alone. Each file is read once per call. A located file read failure raises ManuscriptReadError;
-    the store must discard this batch rather than persist anchors inferred from empty text."""
+    the store must discard this batch rather than persist anchors inferred from empty text.
+
+    copies is the run's (ADR-0063 D1): each pin gets the version of its file it was synced at, if kept, to follow
+    its lines by a line diff; once every pin is re-matched each file read is kept as its version at its mtime -
+    after every read succeeded, so a failed call keeps nothing. A quote is weighed by the words of the file read
+    now, counted once per file per call (TokenCache keyed by the path alone: the run's shared cache is keyed by a
+    stat taken apart from this read, which could describe a newer file)."""
     changed = False
-    cache: dict[Path, tuple[list[str], list[str], float]] = {}
+    cache: dict[Path, tuple[list[str], list[str], float, Callable[[str], TokenWeights]]] = {}
     for i, pin in enumerate(pins):
         match pin:
             case OpenPin(core=PinCore(place=LineSpan() as span)):
@@ -437,12 +457,16 @@ def sync_all(pins: list[Pin], locate: Locator, has_pages: Callable[[Record], boo
         f = loc.path
         if f not in cache:
             ls, mtime = loc.source.snapshot_checked()
-            cache[f] = (ls, [norm(t) for t in ls], mtime)
-        lines, nlines, mtime = cache[f]
-        new = resync(pin, span, lines, nlines, mtime, str(f))
+            cache[f] = (ls, [norm(t) for t in ls], mtime, _weigher(ls, str(f)))
+        lines, nlines, mtime, weigh = cache[f]
+        prev = None if copies is None else copies.get(str(f), pin.core.synced_at)
+        new = resync(pin, span, lines, nlines, mtime, str(f), prev, weigh)
         if new is not None:
             pins[i] = keep_pages(new, has_pages(new.record))
             changed = True
+    if copies is not None:
+        for f, (lines, _, mtime, _) in cache.items():
+            copies.put(str(f), mtime, lines)
     return changed
 
 

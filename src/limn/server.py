@@ -57,6 +57,7 @@ from limn.documents import DocumentsSubsystem, MetaSettings, assemble_documents
 from limn.pins import (
     PinLines,
     PinSubsystem,
+    SyncedCopies,
     TokenCache,
     assemble_pins,
     range_boxes,
@@ -103,7 +104,16 @@ from limn.web.routes import merge_routes
 DEFAULT_ENVS = "figure,table,algorithm,equation,align,itemize,enumerate,minipage"
 
 RunResources: TypeAlias = RuntimeResources[
-    ServedViewer, ScopeCache, RevisionJobs, PullShare, SyncWatch, TokenCache, BuildMapCache, PinLines, PageFolderCache
+    ServedViewer,
+    ScopeCache,
+    RevisionJobs,
+    PullShare,
+    SyncWatch,
+    TokenCache,
+    BuildMapCache,
+    PinLines,
+    PageFolderCache,
+    SyncedCopies,
 ]
 
 
@@ -119,6 +129,7 @@ def new_runtime(viewer: ServedViewer) -> RunResources:
         BuildMapCache(),
         PinLines(),
         PageFolderCache(),
+        SyncedCopies(),
     )
 
 

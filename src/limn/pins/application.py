@@ -16,6 +16,7 @@ from limn.pins.revision import RevisionPin, revision_pin as project_revision_pin
 
 if TYPE_CHECKING:
     from limn.pins.editing.http import EditingRequests
+    from limn.pins.location.copies_store import SyncedCopies
     from limn.pins.location.source import TokenCache
     from limn.pins.needs import BuildAnswers, DocumentBoxes, VerdictKeys
     from limn.pins.notice import PinNotice
@@ -164,7 +165,7 @@ def assemble_pins(
     *,
     settings: Callable[[], RunConfig],
     resources: Callable[
-        [], RuntimeResources[object, object, object, object, object, TokenCache, object, PinLines, object]
+        [], RuntimeResources[object, object, object, object, object, TokenCache, object, PinLines, object, SyncedCopies]
     ],
     docs: list[Doc],
     builds: BuildAnswers,

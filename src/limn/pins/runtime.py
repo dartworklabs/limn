@@ -16,6 +16,7 @@ from limn.pins.lifecycle.service import PinLifecycle
 from limn.pins.listing.markdown import PinMarkdown
 from limn.pins.listing.projection import pin_state, public_record as view_public_record, suggest_view
 from limn.pins.listing.service import PinListing
+from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.lookup import (
     Locations,
     Locator as locate_Locator,
@@ -149,7 +150,7 @@ class PinCommands:
 
     settings: Callable[[], RunConfig]
     resources: Callable[
-        [], RuntimeResources[object, object, object, object, object, TokenCache, object, PinLines, object]
+        [], RuntimeResources[object, object, object, object, object, TokenCache, object, PinLines, object, SyncedCopies]
     ]
     docs: list[Doc]
     build_view: BuildAnswers
@@ -195,7 +196,9 @@ class PinCommands:
         return TRASH_DAYS
 
     @property
-    def RT(self) -> RuntimeResources[object, object, object, object, object, TokenCache, object, PinLines, object]:
+    def RT(
+        self,
+    ) -> RuntimeResources[object, object, object, object, object, TokenCache, object, PinLines, object, SyncedCopies]:
         """Read the run's shared transaction and cache resources."""
         return self.resources()
 
@@ -312,7 +315,7 @@ class PinCommands:
         """The store's re-sync (PinStore.sync): stored pins' lines follow their anchors in the .tex files as this instance
         finds them now (limn.pins.location.lookup.sync_all), a re-matched pin of a document without pages written
         without page fields (has_pages)."""
-        return locate_sync_all(pins, self.pin_locator(), self.has_pages)
+        return locate_sync_all(pins, self.pin_locator(), self.has_pages, self.RT.pin_copies)
 
     def maintenance_files(self) -> set[Path]:
         """Find sources of pins in served documents and their main files using metadata only.

@@ -501,7 +501,8 @@ def _text(value: object) -> str:
     match value:
         case str():
             return value
-    return ""
+        case object():
+            return ""
 
 
 def _matches(needle: str, text: str) -> bool:
@@ -533,7 +534,7 @@ def _strong(line: str) -> bool:
     return bool(_words(_ENV_LINE_RE.sub(" ", line)))
 
 
-def no_weights(quote: str) -> TokenWeights:
+def no_weights(_quote: str) -> TokenWeights:
     """No words to weigh a quote by: the default of a caller that has no file version to weigh it in."""
     return ()
 
