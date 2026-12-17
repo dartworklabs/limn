@@ -186,7 +186,13 @@ class NoOtherGitCall(unittest.TestCase):
     def test_gitrun_never_uses_a_shell(self):
         """gitrun.py starts processes only with subprocess.Popen (run_git, open_git), and passes no shell argument."""
         tree = ast.parse(Path(gitrun.__file__).read_text(encoding="utf-8"))
-        starts = {"subprocess.Popen", "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output"}
+        starts = {
+            "subprocess.Popen",
+            "subprocess.run",
+            "subprocess.call",
+            "subprocess.check_call",
+            "subprocess.check_output",
+        }
         calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) in starts]
         self.assertEqual(sorted(ast.unparse(c.func) for c in calls), ["subprocess.Popen", "subprocess.Popen"])
         for call in calls:
