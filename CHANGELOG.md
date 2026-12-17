@@ -21,10 +21,10 @@ changed. What an agent can notice is how open line pins follow edits to the manu
   - While the server runs, it keeps in memory the lines of each file as its pins were last synced (two versions a
     file, at most 4 Mi characters a version and 32 Mi in all, nothing on disk). A pin follows an edit by a line diff
     against that version, and only when the place it goes to keeps a line of the range's own: a line found once in
-    that version and once in the file now, a line reworded with most of its words kept, or neighbours that hold one.
-    Otherwise the pin is lost. So is a pin whose first or last line was reworded, keeping most of its words, with a
-    line added beside it inside the range, which reads the same as a neighbouring sentence reworded into its words. A
-    range the diff calls deleted is not searched for again.
+    that version and once in the file now, a line reworded into a similar one (at least half of the two lines' words
+    in both), or neighbours that hold one. Otherwise the pin is lost. So is a pin whose first or last line was
+    reworded into a similar line with a line added beside it inside the range, which reads the same as a neighbouring
+    sentence reworded into its words. A range the diff calls deleted is not searched for again.
   - Without that version (after a restart, for a lost pin, or for a pin synced at a version the server no longer
     keeps) the anchor is searched among candidates. A head is matched whole, or, when it holds words, by its first 40
     characters only at the pin's old place; a `\begin{X}` head takes its matching `\end{X}`, other tails are looked
@@ -32,7 +32,7 @@ changed. What an agent can notice is how open line pins follow edits to the manu
     tail found once that holds words is used. The pin's quote (only for a pin placed by a pick, and only when it has
     two or more weighted words, matched as whole words) tells candidates apart; a head that names nothing, such as
     `\begin{figure}[t]`, is kept only where the anchor still stands as it was. A lost pin comes back only on a head
-    equal to its own, and, unless its quote chose it, with its tail found as it is too. A pin whose range was cut
+    equal to its own with its tail found as it is too, even where its quote chose it. A pin whose range was cut
     shorter than its anchor (its tail line would come before its head line) is lost.
   - On generated manuscripts (the re-anchoring bench below, pins in the proportions a real server held) the share
     of pins left silently on other text after a save falls from 6.0–7.4% to 0 on a running server; an edit no rule

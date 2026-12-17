@@ -605,6 +605,17 @@ class AnchorSearch(unittest.TestCase):
         self.assertIsNone(self.find(prev, 3, 4, now, weigh("Beta risks", now), stale=True))
         self.assertIsNone(self.find(prev, 3, 4, now, stale=True))
 
+    def test_a_lost_pin_needs_its_tail_even_with_one_candidate_the_quote_matches(self):
+        """The pinned paragraph was copied, then its first line rewritten: the copy is the one line equal to the old
+        head and alone holds two of the quote's words, but its last line differs. With no other candidate the quote chose
+        nothing, so the lost pin does not come back on the copy."""
+        para = ["Heat pumps move heat from cold air.", "Their output falls as the air cools.", "Defrost adds load."]
+        prev = [FILLER[0], *para, FILLER[1]]
+        copy = [para[0], para[1], "Defrost adds a little load at night."]
+        now = [FILLER[0], "Heat pumps draw warmth from colder air.", *para[1:], FILLER[1], *copy, FILLER[2]]
+        quote = " ".join(para)
+        self.assertIsNone(self.find(prev, 2, 4, now, weigh(quote, now), stale=True))
+
 
 class ResyncPaths(unittest.TestCase):
     """resync: a diff against the copy the pin was last matched on when there is one, the checked search otherwise."""

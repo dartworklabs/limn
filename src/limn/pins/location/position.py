@@ -574,8 +574,9 @@ def find_anchor(
     exact head that names its place (its words were edited). With fewer, as without them, one exact head that names
     its place is taken; a tail alone only when it names its place and is the only one; and a head that names nothing
     (\\begin{figure}[t]) only where the anchor's head and tail still stand as they are at lo..hi. A lost pin (stale)
-    comes back only on a head equal to its own, and unless its quote chose it, only with its tail found as it is too:
-    its old place may hold other text by now. A range cut shorter than its anchor (its tail line would come before
+    comes back only on a head equal to its own with its tail found as it is too, even where its quote chose it: its
+    old place may hold other text by now, and a copy of its block made before its text was edited is the one place
+    left with its old head, which no other candidate contests. A range cut shorter than its anchor (its tail line would come before
     its head line) is lost: its anchor no longer says where it is."""
     head, tail = _text(anchor.get("head")), _text(anchor.get("tail"))
     ho, to = anchor_offset(anchor.get("head_off")), anchor_offset(anchor.get("tail_off"))
@@ -608,7 +609,8 @@ def find_anchor(
         )
         best, runner_up = scored[0][0], scored[1][0] if len(scored) > 1 else 0.0
         if best >= QUOTE_SCORE and best - runner_up >= QUOTE_LEAD:
-            return found[scored[0][1]]
+            chosen = found[scored[0][1]]
+            return chosen if chosen.exact or not stale else None  # a lost pin needs its tail as it is, quote or not
         return one
     if kind == "tail":
         return found[0] if len(found) == 1 and _strong(tail) else None
