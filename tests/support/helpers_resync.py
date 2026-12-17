@@ -33,6 +33,8 @@ OPS = [
     "rewrite_block",
 ]
 OP_WEIGHTS = [16, 8, 24, 6, 5, 4, 12, 8, 5, 4]
+# The edits that change a block's own lines where they stand, leaving it fewer of its old lines as they were.
+IN_PLACE = ("modify_line", "rewrite_head", "delete_line", "rewrite_block")
 # The lines of a float or table that name nothing by themselves: a pin on one is a "weak" pin of the real mix.
 WEAK_LINES = ("\\centering", "\\toprule", "\\midrule", "\\bottomrule", "\\end{tabular}")
 PATH = "main.tex"
@@ -196,16 +198,17 @@ def _kind_of(head: str) -> str:
     return "para"
 
 
-def edit(corpus: Corpus, doc: list[Line]) -> tuple[list[Line], frozenset[int]]:
-    """One random edit of doc: the new document, and the line ids of a block the edit made impossible to tell from
-    a replacement - a block replaced in place, or a copied block (or its copy) rewritten. A pin on such a block that
-    lands wrong is counted apart (CATEGORIES's wrong_ambiguous)."""
+def edit(corpus: Corpus, doc: list[Line]) -> tuple[list[Line], frozenset[int], frozenset[int]]:
+    """One random edit of doc: the new document; the line ids of a block the edit made impossible to tell from a
+    replacement - a block replaced in place, or a copied block (or its copy) rewritten - a pin on which that lands
+    wrong is counted apart (CATEGORIES's wrong_ambiguous); and the line ids of a block whose own lines the edit
+    changed where they stand (IN_PLACE), which Chain.edit marks so when the block was copied in the same save."""
     rng = corpus.rng
     op = rng.choices(OPS, OP_WEIGHTS)[0]
     found = blocks(doc)
     bids = [b for b in found if not doc[found[b][0]].text.startswith("\\section")]
     if not bids:
-        return doc, frozenset()
+        return doc, frozenset(), frozenset()
     b = rng.choice(bids)
     idx = found[b]
     texts = [doc[i].text for i in idx]
@@ -240,7 +243,7 @@ def edit(corpus: Corpus, doc: list[Line]) -> tuple[list[Line], frozenset[int]]:
         new[at:at] = chunk
     elif op == "replace_block":
         new[lo : hi + 1] = corpus.block(_kind_of(texts[0]))
-        return new, lids
+        return new, lids, frozenset()
     elif op == "insert_line":
         if len(idx) >= 2:
             at = rng.choice(idx[1:])
@@ -268,8 +271,8 @@ def edit(corpus: Corpus, doc: list[Line]) -> tuple[list[Line], frozenset[int]]:
                 new[i] = Line(mutate(corpus, doc[i].text), doc[i].lid, doc[i].bid)
         copied = set(corpus.copy_of) | set(corpus.copy_of.values())
         if lids & copied:
-            return new, lids | frozenset(corpus.copy_of.get(lid, lid) for lid in lids)
-    return new, frozenset()
+            return new, lids | frozenset(corpus.copy_of.get(lid, lid) for lid in lids), frozenset()
+    return new, frozenset(), lids if op in IN_PLACE and new != doc else frozenset()
 
 
 @dataclass(frozen=True)
@@ -359,10 +362,16 @@ def truth(doc: Sequence[Line], pin: TruePin, copy_of: dict[int, int]) -> tuple[i
     return (min(places), max(places)) if places else None
 
 
+# How many lines past its text, at either end, a range may reach and still count as near: a blank line or a line
+# inserted at its edge, not another block.
+NEAR_SLACK = 2
+
+
 def classify(record: dict[str, object], place: tuple[int, int] | None, ambiguous: bool) -> str:
-    """Where a re-synced pin landed against its true place: exact, near (overlapping), lost_ok (lost, its text is
-    gone), lost_false (lost, its text is there), or wrong (a place that is not its own, said to be right) -
-    wrong_ambiguous for a pin whose block went through an edit nothing can tell from a replacement."""
+    """Where a re-synced pin landed against its true place: exact, near (overlapping it, reaching at most NEAR_SLACK
+    lines past it at either end), lost_ok (lost, its text is gone), lost_false (lost, its text is there), or wrong (a
+    place that is not its own, or one that takes in more, said to be right) - wrong_ambiguous for a pin whose block
+    went through an edit nothing can tell from a replacement."""
     lo, hi, stale = record["lo"], record["hi"], bool(record.get("stale"))
     if place is None:
         return "lost_ok" if stale else "wrong_ambiguous" if ambiguous else "wrong"
@@ -370,7 +379,7 @@ def classify(record: dict[str, object], place: tuple[int, int] | None, ambiguous
         return "lost_false"
     if (lo, hi) == place:
         return "exact"
-    if lo <= place[1] and place[0] <= hi:
+    if lo <= place[1] and place[0] <= hi and place[0] - lo <= NEAR_SLACK and hi - place[1] <= NEAR_SLACK:
         return "near"
     return "wrong_ambiguous" if ambiguous else "wrong"
 
@@ -410,9 +419,16 @@ class Chain:
         return cls(corpus, doc, 1, records, truths, [False] * len(records), {1: lines})
 
     def edit(self, n: int) -> None:
-        """n edits, saved as one version; a pin whose block an edit made ambiguous is marked so."""
+        """n edits, saved as one version; a pin whose block an edit made ambiguous is marked so. So is a pin whose
+        block was copied and then changed in place within the save: the copy, one line changed, keeps as many of the
+        old lines as the original now does, or more, so no diff can tell which is the pin's."""
+        copied: set[int] = set()  # the line ids of the originals of the blocks copied in this save
         for _ in range(n):
-            self.doc, touched = edit(self.corpus, self.doc)
+            known = set(self.corpus.copy_of)
+            self.doc, touched, edited = edit(self.corpus, self.doc)
+            copied |= {self.corpus.copy_of[lid] for lid in self.corpus.copy_of.keys() - known}
+            if edited & copied:
+                touched |= edited
             for i, pin in enumerate(self.truths):
                 if touched & pin.lids:
                     self.ambiguous[i] = True
@@ -420,7 +436,8 @@ class Chain:
 
     def sync(self, sync: Sync, keep: bool) -> list[str]:
         """Re-sync every pin against the version now and return each one's category. keep: the run has the versions
-        it synced at (a live server) - else none (a restarted one). The version now is kept afterwards."""
+        it synced at (a live server) - else none (a restarted one). The version now is kept afterwards. A pin's
+        ambiguity lasts while it stays misplaced: once it lands on its text or is lost, a later wrong place is wrong."""
         lines = [line.text for line in self.doc]
         if not keep:
             self.copies = {}
@@ -429,10 +446,12 @@ class Chain:
                 self.records[i] = new
         self.copies[self.version] = lines
         self.copies = {v: self.copies[v] for v in sorted(self.copies)[-2:]}  # two versions, as the run keeps
-        return [
+        kinds = [
             classify(record, truth(self.doc, pin, self.corpus.copy_of), ambiguous)
             for record, pin, ambiguous in zip(self.records, self.truths, self.ambiguous, strict=True)
         ]
+        self.ambiguous = [a and kind.startswith("wrong") for a, kind in zip(self.ambiguous, kinds, strict=True)]
+        return kinds
 
 
 def run_live(sync: Sync, chains: int, edits: int, batch: int, mix: str, seed0: int) -> collections.Counter[str]:

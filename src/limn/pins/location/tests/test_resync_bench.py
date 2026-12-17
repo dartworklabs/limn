@@ -3,11 +3,12 @@ classified against where its text really is (docs/adr/0063-resync-follows-edits-
 docs/handbook/verification.md).
 
 A wrong answer said to be right - a pin moved onto other text without being marked lost - is the failure this bench
-is for: on a live server, where the run keeps the version each pin was synced at, there is none outside the two edits
-nothing can tell from a replacement (a block replaced in place, a copied block rewritten), counted apart with a
-ceiling. After a restart the re-sync has no copy and searches by the anchor: wrong answers and pins lost while their
-text is there each stay under a ceiling. The bounds are this code's measured shares with a margin; a regression shows
-as a failed bound. Seeds start at 5000, which no threshold was tuned on.
+is for: on a live server, where the run keeps the version each pin was synced at, there is none outside the edits
+nothing can tell from a replacement (a block replaced in place, a copied block rewritten, a block copied and changed
+in place within one save), counted apart with a ceiling. After a restart the re-sync has no copy and searches by the
+anchor: wrong answers and pins lost while their text is there each stay under a ceiling. The bounds are this code's
+measured shares with a margin; a regression shows as a failed bound. Seeds start at 5000, which no threshold was
+tuned on.
 
 Run: uv run pytest -q src/limn/pins/location/tests/test_resync_bench.py -s
 """
@@ -21,14 +22,15 @@ from limn.pins.location.position import Previous, resync
 from limn.pins.location.source import TokenCache
 from limn.pins.model import parse_pin
 
-from helpers_resync import PATH, run_live, run_restart, table
+import helpers_resync
+from helpers_resync import PATH, Chain, classify, run_live, run_restart, table
 
 SEED = 5000
 LIVE_CHAINS = 30  # 30 saves each
 RESTART_CHAINS = 60
 EDITS = 30
 # The share (%) of exact answers a live server keeps at least: measured, less two points.
-LIVE_EXACT = {(1, "real"): 91, (5, "real"): 89, (1, "stress"): 89, (5, "stress"): 87}
+LIVE_EXACT = {(1, "real"): 91, (5, "real"): 89, (1, "stress"): 90, (5, "stress"): 89}
 AMBIGUOUS_MAX = 0.5  # % of live observations a pin on an ambiguously edited block may be wrong
 RESTART_WRONG_MAX = 1.0  # % of restart observations wrong, ambiguous ones included
 # The share (%) of pins lost after a restart while their text is there: measured, plus two points.
@@ -61,6 +63,53 @@ def sync_now(
 def share(tally, *names):
     """The percentage of all observations in the categories named."""
     return 100 * sum(tally[n] for n in names) / sum(tally.values())
+
+
+def test_near_is_a_range_that_strays_at_most_a_couple_of_lines():
+    """A range a line or two off its text is near; one that takes in a whole other block is wrong."""
+    assert classify({"lo": 42, "hi": 48}, (43, 48), False) == "near"
+    assert classify({"lo": 44, "hi": 47}, (43, 48), False) == "near"
+    assert classify({"lo": 37, "hi": 48}, (43, 48), False) == "wrong"
+    assert classify({"lo": 37, "hi": 48}, (43, 48), True) == "wrong_ambiguous"
+
+
+def test_an_ambiguous_edit_excuses_a_pin_only_until_it_is_placed_again():
+    """A pin whose block went through an ambiguous edit is excused while it stays misplaced; once it lands right or
+    is lost, a later wrong placement counts as wrong."""
+    chain = Chain.made(SEED, "real")
+    chain.ambiguous[0] = True
+    chain.sync(lambda records, lines, version, kept: [None] * len(records), keep=True)
+    assert chain.ambiguous[0] is False
+
+
+def scripted(chain, steps):
+    """An edit function for Chain.edit that makes no change but plays steps: "copy" records a copy of the first
+    pin's block, "change" reports that block changed in place."""
+    original = min(chain.truths[0].lids)
+    plays = iter(steps)
+
+    def edit(corpus, doc):
+        step = next(plays)
+        if step == "copy":
+            corpus.copy_of[corpus.new_id()] = original
+        return doc, frozenset(), chain.truths[0].lids if step == "change" else frozenset()
+
+    return edit
+
+
+def test_a_block_copied_and_changed_in_one_save_is_ambiguous(monkeypatch):
+    """A block copied and then changed in place within one save keeps no more of its old lines than its copy does:
+    its pin is marked ambiguous. Changed a save later, after a diff saw the copy arrive, it is not."""
+    chain = Chain.made(SEED, "real")
+    monkeypatch.setattr(helpers_resync, "edit", scripted(chain, ["copy", "change"]))
+    chain.edit(2)
+    assert chain.ambiguous[0] is True
+
+    chain = Chain.made(SEED, "real")
+    monkeypatch.setattr(helpers_resync, "edit", scripted(chain, ["copy", "change"]))
+    chain.edit(1)
+    chain.edit(1)
+    assert chain.ambiguous[0] is False
 
 
 @pytest.mark.parametrize("mix", ["real", "stress"])
