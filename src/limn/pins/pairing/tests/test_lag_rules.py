@@ -1,0 +1,297 @@
+"""Which paragraphs of the source moved ahead of the translation (spec §6), decided from facts built by hand: no git.
+
+The source is kr.tex, the translation en.tex. Commits c0, c1 and c2 are HEAD's history from the oldest; c2 is HEAD.
+"""
+
+from collections.abc import Mapping, Sequence
+
+from limn.pins.pairing.lag_rules import ROWS_HEAD, bases_wanted, compose, lag_rows
+from limn.pins.pairing.model import (
+    Alignment,
+    Base,
+    Block,
+    BlockIndex,
+    Bundle,
+    Changed,
+    CommitId,
+    Count,
+    Edge,
+    FileRel,
+    How,
+    Hunk,
+    LagFacts,
+    Level,
+    LineNo,
+    Rank,
+    Since,
+    SourceLine,
+    Span,
+    Worktree,
+)
+
+KR, EN = FileRel("kr.tex"), FileRel("en.tex")
+C0, C1, C2 = CommitId("c0"), CommitId("c1"), CommitId("c2")
+RANK = {C2: Rank(0), C1: Rank(1), C0: Rank(2)}
+SAME_SECOND = "2026-12-11T09:30:12+09:00"
+COMMITS = {c: Since(c, c + "short", SAME_SECOND) for c in (C0, C1, C2)}
+WT = Worktree()
+NOTHING = Changed(frozenset(), frozenset(), frozenset())
+
+
+def paras(file: FileRel, n: int, text: str = "text") -> tuple[Block, ...]:
+    """n paragraph blocks of two lines each, a blank line between two: lines 1-2, 4-5, 7-8, ..."""
+    return tuple(
+        Block(
+            file,
+            LineNo(1 + 3 * k),
+            LineNo(2 + 3 * k),
+            "para",
+            None,
+            None,
+            False,
+            (SourceLine("%s %d first" % (text, k)), SourceLine("%s %d second" % (text, k))),
+        )
+        for k in range(n)
+    )
+
+
+def bundle(level: Level, source: Sequence[int], translation: Sequence[int], how: How | None = None) -> Bundle:
+    return Bundle(
+        level,
+        how or ("tokens" if level == "block" else "between"),
+        tuple(BlockIndex(i) for i in source),
+        tuple(BlockIndex(j) for j in translation),
+    )
+
+
+def pairs(n: int) -> tuple[Bundle, ...]:
+    return tuple(bundle("block", (k,), (k,)) for k in range(n))
+
+
+def blamed(*blocks: Base) -> tuple[Base, ...]:
+    """A translation file's blame, both lines of block k by blocks[k] and the blank lines between by C0."""
+    out: list[Base] = []
+    for k, base in enumerate(blocks):
+        out += [base, base] + ([C0] if k < len(blocks) - 1 else [])
+    return tuple(out)
+
+
+def changed(*lines: int, removed: Sequence[int] = (), in_text: Sequence[int] = (), file: FileRel = KR) -> Changed:
+    return Changed(
+        frozenset((file, LineNo(n)) for n in lines),
+        frozenset((file, LineNo(k)) for k in [*removed, *in_text]),
+        frozenset((file, LineNo(k)) for k in in_text),
+    )
+
+
+def facts(
+    blame: Sequence[Base], since: Mapping[CommitId, Changed] | None = None, uncommitted: Changed = NOTHING
+) -> LagFacts:
+    full = {c: NOTHING for c in (C0, C1, C2)}
+    full.update(since or {})
+    return LagFacts({EN: tuple(blame)}, RANK, full, uncommitted, COMMITS)
+
+
+def align(source: tuple[Block, ...], translation: tuple[Block, ...], *bundles: Bundle) -> Alignment:
+    return Alignment(source, translation, bundles, partial=False)
+
+
+def test_a_pair_lists_when_the_source_block_changed_after_the_translation_blocks_newest_commit():
+    al = align(paras(KR, 2), paras(EN, 2), *pairs(2))
+    blame = (C0, C1, C0, C0, C0)  # translation block 0: lines by c0 and c1, so its base is c1
+    rows = lag_rows(al, facts(blame, {C1: changed(1), C0: changed(1)}))
+    assert [(r.why, r.level, r.since) for r in rows] == [("changed", "block", COMMITS[C1])]
+    assert rows[0].source.ranges == (Span(KR, LineNo(1), LineNo(2)),)
+    assert rows[0].translation.ranges == (Span(EN, LineNo(1), LineNo(2)),)
+    # The source block changed only before c1 - after c0, the older of the translation block's two commits: not listed.
+    assert lag_rows(al, facts(blame, {C1: NOTHING, C0: changed(1)})) == ()
+
+
+def test_a_group_takes_the_translation_block_changed_longest_ago():
+    al = align(paras(KR, 2), paras(EN, 2), bundle("group", (0, 1), (0, 1)))
+    blame = blamed(C0, C2)  # the second translation paragraph was edited later, on another matter
+    rows = lag_rows(al, facts(blame, {C0: changed(5)}))
+    assert [(r.why, r.level, r.since) for r in rows] == [("changed", "group", COMMITS[C0])]
+    assert rows[0].source.ranges == (Span(KR, LineNo(1), LineNo(5)),)
+
+
+def test_an_empty_translation_side_takes_the_older_of_the_neighbouring_translation_blocks():
+    al = align(
+        paras(KR, 3), paras(EN, 2), bundle("block", (0,), (0,)), bundle("group", (1,), ()), bundle("block", (2,), (1,))
+    )
+    rows = lag_rows(al, facts(blamed(C0, C2), {C0: changed(4)}))
+    assert [(r.why, r.level, r.since) for r in rows] == [("untranslated", "group", COMMITS[C0])]
+    assert rows[0].translation.ranges == () and rows[0].translation.after == Edge(EN, LineNo(2))
+
+
+def test_a_source_only_block_older_than_its_neighbours_is_not_listed():
+    al = align(
+        paras(KR, 3), paras(EN, 2), bundle("block", (0,), (0,)), bundle("group", (1,), ()), bundle("block", (2,), (1,))
+    )
+    # The block was there before both neighbours were last touched: only a change since c1 would list it.
+    assert lag_rows(al, facts(blamed(C1, C2), {C0: changed(4), C1: NOTHING})) == ()
+
+
+def test_an_empty_translation_side_with_no_translation_block_at_all_is_not_listed():
+    al = align(paras(KR, 1), (), bundle("group", (0,), ()))
+    assert lag_rows(al, LagFacts({}, RANK, {}, changed(1), COMMITS)) == ()
+
+
+def test_an_empty_source_side_lists_when_lines_were_removed_there():
+    al = align(
+        paras(KR, 2), paras(EN, 3), bundle("block", (0,), (0,)), bundle("group", (), (1,)), bundle("block", (1,), (2,))
+    )
+    blame = blamed(C0, C1, C0)
+    rows = lag_rows(al, facts(blame, {C1: changed(removed=[2])}))
+    assert [(r.why, r.level, r.since, r.head) for r in rows] == [("source_removed", "group", COMMITS[C1], None)]
+    assert rows[0].source.ranges == () and rows[0].source.after == Edge(KR, LineNo(2))
+    assert rows[0].translation.ranges == (Span(EN, LineNo(4), LineNo(5)),)
+    # A removal elsewhere - inside the second source block - is not the gap's.
+    assert [r.why for r in lag_rows(al, facts(blame, {C1: changed(removed=[4])}))] == []
+
+
+def test_a_removed_line_inside_a_source_block_counts():
+    al = align(paras(KR, 2), paras(EN, 2), *pairs(2))
+    blame = blamed(C0, C0)
+    assert [r.why for r in lag_rows(al, facts(blame, {C0: changed(removed=[1])}))] == ["changed"]
+    # Text lines removed right after a block's last line, no blank line with them: its last sentence went.
+    assert [r.source.ranges[0].lo for r in lag_rows(al, facts(blame, {C0: changed(in_text=[5])}))] == [4]
+    # ... or right before its first line: its first sentence went.
+    assert [r.source.ranges[0].lo for r in lag_rows(al, facts(blame, {C0: changed(in_text=[3])}))] == [4]
+    # A removal with a blank line right after a block was a paragraph of its own: the block did not change.
+    assert lag_rows(al, facts(blame, {C0: changed(removed=[5])})) == ()
+
+
+def test_blank_and_comment_only_changes_do_not_count():
+    al = align(paras(KR, 2), paras(EN, 2), *pairs(2))
+    # The facts never name a blank or comment line (git_queries drops such hunks); a changed line between two blocks
+    # belongs to neither.
+    assert lag_rows(al, facts(blamed(C0, C0), {C0: changed(3)})) == ()
+
+
+def test_a_new_source_file_counts_as_changed_whole():
+    al = align(paras(KR, 1), paras(EN, 1), *pairs(1))
+    whole = Changed(frozenset(), frozenset(), frozenset(), frozenset({KR}))
+    assert [r.why for r in lag_rows(al, facts(blamed(C0), {C0: whole}))] == ["changed"]
+
+
+def test_an_uncommitted_translation_line_makes_the_worktree_the_base():
+    al = align(paras(KR, 1), paras(EN, 1), *pairs(1))
+    blame = (C0, WT)
+    assert bases_wanted(al, {EN: blame}, RANK) == frozenset()
+    assert lag_rows(al, facts(blame, {C0: changed(1)})) == ()
+
+
+def test_uncommitted_changes_on_both_sides_are_unsure():
+    al = align(paras(KR, 1), paras(EN, 1), *pairs(1))
+    rows = lag_rows(al, facts((C0, WT), uncommitted=changed(2)))
+    assert [(r.why, r.since) for r in rows] == [("unsure", None)]
+
+
+def test_a_translation_only_change_is_not_listed():
+    al = align(paras(KR, 1), paras(EN, 1), *pairs(1))
+    assert lag_rows(al, facts(blamed(C2), {C0: changed(1)})) == ()
+
+
+def test_a_later_unrelated_translation_edit_drops_the_row():
+    al = align(paras(KR, 1), paras(EN, 1), *pairs(1))
+    assert [r.why for r in lag_rows(al, facts(blamed(C0), {C0: changed(1)}))] == ["changed"]
+    # The source changed in c1; then an article of the translation paragraph was fixed in c2: the row falls out. This
+    # is the rule (spec §6 이 목록이 말하지 않는 것 1), not a defect.
+    assert lag_rows(al, facts(blamed(C2), {C0: changed(1), C2: NOTHING})) == ()
+
+
+def test_two_commits_of_one_second_are_told_apart_by_order():
+    al = align(paras(KR, 1), paras(EN, 1), *pairs(1))
+    assert COMMITS[C1].at == COMMITS[C2].at
+    assert [r.since for r in lag_rows(al, facts(blamed(C1), {C1: changed(1)}))] == [COMMITS[C1]]
+    assert lag_rows(al, facts(blamed(C2), {C1: changed(1)})) == ()
+
+
+def test_rows_are_in_the_sources_reading_order():
+    source, translation = paras(KR, 3), paras(EN, 4)
+    al = align(
+        source,
+        translation,
+        bundle("block", (1,), (1,)),
+        bundle("group", (), (2,)),
+        bundle("block", (2,), (3,)),
+        bundle("block", (0,), (0,), how="label"),  # a label pair that left the order comes last among the bundles
+    )
+    rows = lag_rows(al, facts(blamed(C0, C0, C0, C0), {C0: changed(1, 4, 7, removed=[5])}))
+    assert [(r.why, r.source.ranges[0].lo if r.source.ranges else None) for r in rows] == [
+        ("changed", 1),
+        ("changed", 4),
+        ("source_removed", None),
+        ("changed", 7),
+    ]
+
+
+def test_head_is_the_first_80_characters_of_the_first_source_block_and_absent_for_an_empty_source_side():
+    long = "가" * 100
+    source = (
+        Block(KR, LineNo(1), LineNo(2), "para", None, None, False, (SourceLine("  첫  줄"), SourceLine(long))),
+        *paras(KR, 1)[0:0],
+    )
+    al = align(source, paras(EN, 1), *pairs(1))
+    (row,) = lag_rows(al, facts(blamed(C0), {C0: changed(1)}))
+    assert row.head == ("첫 줄 " + long)[:ROWS_HEAD] and len(row.head) == ROWS_HEAD
+    al = align(paras(KR, 1), paras(EN, 2), bundle("block", (0,), (0,)), bundle("group", (), (1,)))
+    (row,) = lag_rows(al, facts(blamed(C0, C0), {C0: changed(removed=[2])}))
+    assert row.head is None
+
+
+def test_bases_wanted_names_each_base_commit_once():
+    al = align(paras(KR, 3), paras(EN, 3), *pairs(3))
+    assert bases_wanted(al, {EN: blamed(C0, C1, C0)}, RANK) == frozenset({C0, C1})
+
+
+def hunk(old: int, old_n: int, new: int, new_n: int, file: FileRel = KR) -> Hunk:
+    return Hunk(file, LineNo(old), Count(old_n), LineNo(new), Count(new_n))
+
+
+def worktree(*hunks: Hunk, lines: Sequence[int] = (), removed: Sequence[int] = ()) -> Changed:
+    return Changed(
+        frozenset((KR, LineNo(n)) for n in lines),
+        frozenset((KR, LineNo(k)) for k in removed),
+        frozenset(),
+        hunks=hunks,
+    )
+
+
+def at(found: frozenset[tuple[FileRel, LineNo]], file: FileRel = KR) -> list[int]:
+    return sorted(k for f, k in found if f == file)
+
+
+def test_compose_moves_a_committed_line_by_the_lines_added_and_removed_above_it():
+    committed = changed(5, 9)
+    added = compose(committed, worktree(hunk(2, 0, 3, 2), lines=[3, 4]))  # two lines added after line 2
+    assert at(added.lines) == [3, 4, 7, 11]
+    gone = compose(committed, worktree(hunk(2, 2, 1, 0), removed=[1]))  # lines 2-3 removed
+    assert at(gone.lines) == [3, 7] and at(gone.removed_after) == [1]
+    below = compose(committed, worktree(hunk(12, 1, 12, 3)))  # an edit below both moves neither
+    assert at(below.lines) == [5, 9]
+
+
+def test_compose_gives_a_replaced_committed_line_the_lines_that_took_its_place_and_drops_a_removed_one():
+    assert at(compose(changed(5), worktree(hunk(4, 2, 4, 3))).lines) == [4, 5, 6]
+    assert at(compose(changed(5, 8), worktree(hunk(5, 1, 4, 0))).lines) == [7]
+
+
+def test_compose_moves_removals_and_puts_one_inside_a_replaced_range_after_its_last_new_line():
+    committed = changed(removed=[6], in_text=[1])
+    moved = compose(committed, worktree(hunk(2, 2, 1, 0)))
+    assert at(moved.removed_after) == [1, 4] and at(moved.removed_in_text) == [1]
+    inside = compose(changed(removed=[3]), worktree(hunk(2, 3, 2, 1)))
+    assert at(inside.removed_after) == [2]
+    before_all = compose(changed(removed=[0]), worktree(hunk(0, 0, 1, 2)))
+    assert at(before_all.removed_after) == [0]
+
+
+def test_compose_leaves_other_files_alone_and_keeps_the_working_trees_own_changes():
+    committed = Changed(frozenset({(EN, LineNo(5)), (KR, LineNo(5))}), frozenset(), frozenset(), frozenset({EN}))
+    put = compose(
+        committed, Changed(frozenset({(KR, LineNo(1))}), frozenset(), frozenset(), frozenset({KR}), (hunk(1, 0, 2, 1),))
+    )
+    assert at(put.lines, EN) == [5] and at(put.lines) == [1, 6]
+    assert put.whole == frozenset({EN, KR}) and put.hunks == ()

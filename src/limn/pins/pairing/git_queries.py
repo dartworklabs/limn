@@ -1,0 +1,388 @@
+"""What git says for a translation pair's lag list (spec §6): which repository holds the manuscript, which commit last
+changed each line of a translation file, the order of HEAD's history, how the source files changed from a commit to
+HEAD and from HEAD to the working tree, and a commit's names and time.
+
+Every call goes through limn.platform.git.read_git - the read-only environment named explicitly, since the maintenance
+run reads outside any read scope - with literal pathspecs, core.quotepath off (a file named with spaces or Hangul is
+listed under its own name) and paths relative to the repository's top, so a manuscript in a folder of the repository
+or a linked worktree is read right. One Budget bounds a whole computation: each call may take what is left of it, and
+none starts when nothing is left. A failure is a LagError value, never an exception: a folder git does not take as a
+repository (or no git at all) is no_git, a git that fails is git_failed, the budget spent is timeout. Never writes.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from limn.pins.pairing.model import (
+    Base,
+    Changed,
+    CommitId,
+    Count,
+    FileRel,
+    Hunk,
+    LagError,
+    LineNo,
+    Rank,
+    Since,
+    Worktree,
+)
+from limn.platform.git import read_git
+
+BASES_MAX = 256  # base commits one pair's list measures the source from; past them the list is too_much_history
+GIT_SECONDS = 20.0  # seconds of git one pair's list may take in all
+
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_BLAME_LINE = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64}) \d+ (\d+)(?: \d+)?$")
+_UNCOMMITTED = re.compile(r"^0+$")
+_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+class Budget:
+    """The seconds of git a computation has left, by a monotonic clock."""
+
+    def __init__(self, seconds: float = GIT_SECONDS, clock: Callable[[], float] = time.monotonic) -> None:
+        """A budget of seconds from now."""
+        self._clock: Callable[[], float] = clock
+        self._end: float = clock() + seconds
+
+    def left(self) -> float:
+        """Seconds left; zero or less when spent."""
+        return self._end - self._clock()
+
+
+@dataclass(frozen=True)
+class Repository:
+    """The repository that holds a manuscript: its top folder, its git folder (a linked worktree's own) and the common
+    git folder the refs live in, the ref HEAD names (None when detached), the commit HEAD is (None on a branch with no
+    commit yet), and the manuscript root's path below the top ("" or ending in "/")."""
+
+    top: Path
+    git_dir: Path
+    common_dir: Path
+    head_ref: str | None
+    head: CommitId | None
+    prefix: str
+
+    def ref_files(self) -> tuple[Path, ...]:
+        """The files a commit, a checkout or a ref update changes: HEAD, the branch file it names, packed-refs, and a
+        reftable repository's table list. Stat'ing them notices a commit without running git."""
+        files = [self.git_dir / "HEAD", self.common_dir / "packed-refs", self.common_dir / "reftable" / "tables.list"]
+        if self.head_ref is not None:
+            files.append(self.common_dir / self.head_ref)
+        return tuple(files)
+
+    def path(self, file: FileRel) -> str:
+        """A manuscript file's path below the top."""
+        return self.prefix + file
+
+    def file(self, path: str) -> FileRel | None:
+        """A path below the top as a manuscript file, None when it is outside the manuscript root."""
+        if not path.startswith(self.prefix):
+            return None
+        return FileRel(path[len(self.prefix) :])
+
+
+def _run(cwd: Path, args: Sequence[str], budget: Budget) -> tuple[int, str] | LagError:
+    """git args in cwd within what is left of budget: (exit status, stdout), or why it gave none - timeout when the
+    budget is spent, no_git when git could not start."""
+    left = budget.left()
+    if left <= 0:
+        return "timeout"
+    code, out, _err = read_git(["--literal-pathspecs", "-c", "core.quotepath=off", *args], cwd, left)
+    if code is None:
+        return "timeout" if budget.left() <= 0 else "no_git"
+    return code, out
+
+
+def repository(root: Path, budget: Budget) -> Repository | LagError:
+    """The repository that holds the manuscript root: no_git when git does not take root as inside a working tree
+    (no repository, a bare one, one git refuses to read), or the root is not below the top git names."""
+    got = _run(
+        root, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], budget
+    )
+    match got:
+        case str() as error:
+            return error
+        case (code, out):
+            pass
+    names = out.splitlines()
+    if code != 0 or len(names) < 3:
+        return "no_git"
+    top, git_dir, common_dir = Path(names[0]), Path(names[1]), Path(names[2])
+    try:
+        below = root.resolve().relative_to(top.resolve()).as_posix()
+    except ValueError:
+        return "no_git"
+    head = _run(top, ["rev-parse", "-q", "--verify", "HEAD^{commit}"], budget)
+    match head:
+        case str() as error:
+            return error
+        case (0, out):
+            commit: CommitId | None = CommitId(out.strip())
+        case (1, _out):
+            commit = None
+        case (_code, _out):
+            return "git_failed"
+    ref = _run(top, ["symbolic-ref", "-q", "HEAD"], budget)
+    match ref:
+        case str() as error:
+            return error
+        case (0, out):
+            head_ref: str | None = out.strip()
+        case (1, _out):
+            head_ref = None
+        case (_code, _out):
+            return "git_failed"
+    return Repository(top, git_dir, common_dir, head_ref, commit, "" if below == "." else below + "/")
+
+
+def _names(repo: Repository, out: str) -> frozenset[FileRel]:
+    """The manuscript files of a NUL-separated list of paths below the top."""
+    found = (repo.file(path) for path in out.split("\0") if path)
+    return frozenset(file for file in found if file is not None)
+
+
+def tracked(repo: Repository, files: Sequence[FileRel], budget: Budget) -> frozenset[FileRel] | LagError:
+    """The files of files that git tracks (in its index): a diff sees no other."""
+    if not files:
+        return frozenset()
+    got = _run(repo.top, ["ls-files", "-z", "--", *(repo.path(f) for f in files)], budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            return _names(repo, out)
+        case (_code, _out):
+            return "git_failed"
+
+
+def in_head(repo: Repository, files: Sequence[FileRel], budget: Budget) -> frozenset[FileRel] | LagError:
+    """The files of files that HEAD's commit holds: git blames no other (none on a branch with no commit yet)."""
+    if repo.head is None or not files:
+        return frozenset()
+    got = _run(
+        repo.top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD", "--", *map(repo.path, files)], budget
+    )
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            return _names(repo, out)
+        case (_code, _out):
+            return "git_failed"
+
+
+def blame(repo: Repository, file: FileRel, budget: Budget) -> tuple[Base, ...] | LagError:
+    """The base of each line of today's file (in HEAD's commit): the commit that last changed it, or the working tree
+    for a line not committed. A configured list of revisions to ignore is reset, so every commit counts."""
+    got = _run(repo.top, ["-c", "blame.ignoreRevsFile=", "blame", "--porcelain", "--", repo.path(file)], budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            pass
+        case (_code, _out):
+            return "git_failed"
+    by_line: dict[int, Base] = {}
+    current: tuple[str, int] | None = None
+    for line in out.split("\n"):
+        if line.startswith("\t"):
+            if current is not None:
+                commit, number = current
+                by_line[number] = Worktree() if _UNCOMMITTED.match(commit) else CommitId(commit)
+                current = None
+            continue
+        header = _BLAME_LINE.match(line)
+        if header is not None:
+            current = (header.group(1), int(header.group(2)))
+    last = max(by_line, default=0)
+    return tuple(by_line.get(n, Worktree()) for n in range(1, last + 1))
+
+
+def order(repo: Repository, budget: Budget) -> Mapping[CommitId, Rank] | LagError:
+    """Each commit of HEAD's history by its place in topological order, newest first (HEAD is 0); none on a branch
+    with no commit yet."""
+    if repo.head is None:
+        return {}
+    got = _run(repo.top, ["rev-list", "--topo-order", "HEAD"], budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            return {CommitId(name): Rank(i) for i, name in enumerate(out.split())}
+        case (_code, _out):
+            return "git_failed"
+
+
+def _code(line: str) -> str:
+    """A line as TeX reads it for whether it changed: without its comment (from a % no backslash escapes) and without
+    the white space around."""
+    slashes = 0
+    for i, char in enumerate(line):
+        if char == "%" and slashes % 2 == 0:
+            return line[:i].strip()
+        slashes = slashes + 1 if char == "\\" else 0
+    return line.strip()
+
+
+def _unquote(name: str) -> str:
+    """A path git wrote in C quotes (a name with a quote, a backslash or a control character), as the name."""
+    if not (name.startswith('"') and name.endswith('"') and len(name) >= 2):
+        return name
+    body, out, i = name[1:-1], bytearray(), 0
+    while i < len(body):
+        char = body[i]
+        if char == "\\" and i + 1 < len(body):
+            nxt = body[i + 1]
+            if nxt in _ESCAPES:
+                out.append(_ESCAPES[nxt])
+                i += 2
+                continue
+            digits = body[i + 1 : i + 4]
+            if len(digits) == 3 and all(d in "01234567" for d in digits):
+                out.append(int(digits, 8) & 0xFF)
+                i += 4
+                continue
+        out += char.encode("utf-8", "surrogateescape")
+        i += 1
+    return out.decode("utf-8", "surrogateescape")
+
+
+@dataclass
+class _Found:
+    """What one diff output says, as it is read."""
+
+    lines: set[tuple[FileRel, LineNo]]
+    removed_after: set[tuple[FileRel, LineNo]]
+    removed_in_text: set[tuple[FileRel, LineNo]]
+    hunks: list[Hunk]
+
+
+def _hunk(
+    found: _Found, file: FileRel, at: tuple[int, int, int, int], removed: Sequence[str], added: Sequence[str]
+) -> None:
+    """Add one hunk of file - at: its old first line and count, its new first line and count - to found. Every hunk is
+    kept for carrying lines across it; one whose text is the same once blank lines and comments are set aside counts
+    for no change. An added line with text is changed; lines with text removed with no text line added in their place
+    stand after the line before them (and, past lines added in their place, after the last of those too)."""
+    old, old_n, start, count = at
+    found.hunks.append(Hunk(file, LineNo(old), Count(old_n), LineNo(start), Count(count)))
+    gone, came = [_code(line) for line in removed], [_code(line) for line in added]
+    if [c for c in gone if c] == [c for c in came if c]:
+        return
+    for i, code in enumerate(came):
+        if code:
+            found.lines.add((file, LineNo(start + i)))
+    if not any(gone) or any(came):
+        return
+    blank = any(not line.strip() for line in removed)
+    for k in (start,) if count == 0 else (start - 1, start + count - 1):
+        found.removed_after.add((file, LineNo(k)))
+        if not blank:
+            found.removed_in_text.add((file, LineNo(k)))
+
+
+def _read_diff(repo: Repository, out: str) -> Changed:
+    """The changes a `diff -U0` output names, by the newer version's lines of the manuscript files."""
+    found = _Found(set(), set(), set(), [])
+    file: FileRel | None = None
+    minus = plus = 0
+    at = (0, 0, 0, 0)
+    removed: list[str] = []
+    added: list[str] = []
+    for line in out.split("\n"):
+        if minus > 0 or plus > 0:
+            if line.startswith("-") and minus > 0:
+                removed.append(line[1:])
+                minus -= 1
+            elif line.startswith("+") and plus > 0:
+                added.append(line[1:])
+                plus -= 1
+            elif not line.startswith("\\"):
+                minus = plus = 0
+            if minus == 0 and plus == 0 and file is not None:
+                _hunk(found, file, at, removed, added)
+            continue
+        if line.startswith("diff --git "):
+            file = None
+        elif line.startswith("+++ "):
+            name = _unquote(line[4:].rstrip("\t"))
+            file = None if name == "/dev/null" or not name.startswith("b/") else repo.file(name[2:])
+        elif (hunk := _HUNK.match(line)) is not None:
+            minus, plus = int(hunk.group(2) or "1"), int(hunk.group(4) or "1")
+            at = (int(hunk.group(1)), minus, int(hunk.group(3)), plus)
+            removed, added = [], []
+    return Changed(
+        frozenset(found.lines),
+        frozenset(found.removed_after),
+        frozenset(found.removed_in_text),
+        hunks=tuple(found.hunks),
+    )
+
+
+_DIFF = ("diff", "--no-ext-diff", "--no-renames", "--no-color", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+
+
+def _diff(repo: Repository, revisions: Sequence[str], asked: Sequence[str], budget: Budget) -> Changed | LagError:
+    """`git diff -U0 <revisions> -- <asked>` read as Changed."""
+    got = _run(repo.top, [*_DIFF, "-U0", *revisions, "--", *asked], budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            return _read_diff(repo, out)
+        case (_code, _out):
+            return "git_failed"
+
+
+def uncommitted(
+    repo: Repository, files: Sequence[FileRel], untracked: Iterable[FileRel], budget: Budget
+) -> Changed | LagError:
+    """How today's files differ from HEAD's commit, in today's lines. A file git does not track (untracked) is new
+    whole, and so is every file on a branch with no commit yet."""
+    new = frozenset(untracked)
+    if repo.head is None:
+        return Changed(frozenset(), frozenset(), frozenset(), frozenset(files))
+    asked = [repo.path(f) for f in files if f not in new]
+    if not asked:
+        return Changed(frozenset(), frozenset(), frozenset(), new)
+    read = _diff(repo, ["HEAD"], asked, budget)
+    match read:
+        case str() as error:
+            return error
+        case Changed():
+            return Changed(read.lines, read.removed_after, read.removed_in_text, new, read.hunks)
+
+
+def committed_since(repo: Repository, base: CommitId, files: Sequence[FileRel], budget: Budget) -> Changed | LagError:
+    """How HEAD's commit differs from the commit base for files, in HEAD's lines: the part of a change since base that
+    no edit of the working tree moves, so it can be kept while HEAD stays (lag_service)."""
+    if repo.head is None or not files:
+        return Changed(frozenset(), frozenset(), frozenset())
+    return _diff(repo, [base, repo.head], [repo.path(f) for f in files], budget)
+
+
+def commit_facts(repo: Repository, commits: Iterable[CommitId], budget: Budget) -> Mapping[CommitId, Since] | LagError:
+    """Each commit's full name, short name and committer time (ISO 8601 with its offset)."""
+    asked = sorted(set(commits))
+    if not asked:
+        return {}
+    got = _run(repo.top, ["log", "--no-walk=unsorted", "--format=%H%x00%h%x00%cI", *asked, "--"], budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            pass
+        case (_code, _out):
+            return "git_failed"
+    found: dict[CommitId, Since] = {}
+    for line in out.splitlines():
+        parts = line.split("\0")
+        if len(parts) == 3:
+            found[CommitId(parts[0])] = Since(CommitId(parts[0]), parts[1], parts[2])
+    return found
