@@ -1,21 +1,30 @@
 
-{doc}`help`
-
 ```{toctree}
 :hidden:
-:caption: Getting started
+:caption: Reviewing
 
 self
-install
-start
-files
+first-pin
+review
+viewer
 ```
 
 ```{toctree}
 :hidden:
-:caption: Reviewing together
+:caption: Hosting a review
 
+try
+install
+start
+files
 share
+running
+```
+
+```{toctree}
+:hidden:
+:caption: Working with agents
+
 agent
 ```
 
