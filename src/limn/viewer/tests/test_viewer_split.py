@@ -420,6 +420,26 @@ class Swap(SplitBase):
         self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("ms", "rv"))
         self.assertEqual(page.evaluate(rv_view), kept, "the side's spot left as the main pane's view of it")
 
+    def test_a_view_kept_while_the_swap_finishes_stays(self):
+        page = self.view()
+        page.click("#doc-links [data-doc='rv']")  # rv's meta is kept: the swap's switch shows rv at once
+        page.wait_for_function("DOC==='rv'")
+        page.click("#doc-links [data-doc='ms']")
+        page.wait_for_function("DOC==='ms'")
+        settle(page)
+        self.open_split(page, "rv")
+        held = self.hold(page, "/api/meta", "rv")  # the switch's second read, of rv's latest meta
+        page.click("#split-swap")
+        self.wait_held(page, held)
+        page.wait_for_function("DOC==='rv'")
+        page.evaluate("restoreAnchor({page: 2, frac: 0.5})")
+        page.click("#doc-links [data-doc='ms']")  # leaving rv keeps its view at page 2
+        page.wait_for_function("DOC==='ms'")
+        self.release(held)
+        settle(page)
+        kept = page.evaluate("new Map(JSON.parse(sessionStorage.getItem('pinDocView') || '[]')).get('rv')")
+        self.assertEqual(kept["page"], 2, "the swap put back rv's older view over the one kept since")
+
     def test_the_main_pane_hidden_by_the_changes_view_gives_its_kept_page(self):
         page = self.view()
         page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
@@ -477,6 +497,21 @@ class Redraw(SplitBase):
         self.touch_note("고친 서론")
         page.evaluate("pollLightOnce()")
         page.wait_for_function("document.querySelector('#split-body h1')?.textContent === '고친 서론'", timeout=10000)
+
+    def test_a_failed_redraw_comes_back_at_the_spot(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        self.side_scroll(page, 1200)
+        top = page.evaluate("document.querySelector('#split-body').scrollTop")
+        held = self.hold(page, "/api/source", "nt", answer=lambda route: route.abort())
+        self.touch_note("고친 서론")
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body').textContent.includes('읽지 못했습니다')")
+        held["on"] = False
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body h1')?.textContent === '고친 서론'", timeout=10000)
+        settle(page)
+        self.assertAlmostEqual(page.evaluate("document.querySelector('#split-body').scrollTop"), top, delta=40)
 
     def test_a_failed_read_is_tried_again(self):
         page = self.view()

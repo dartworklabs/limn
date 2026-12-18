@@ -10127,9 +10127,10 @@ function restoreView(view) {
 // page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
 // document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending).
+// (switchPending). Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not
+// happen from one the person has moved on from since).
 async function switchDoc(doc) {
-  if (!doc || doc === DOC || !docInfo(doc)) return;
+  if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
   pageNavigation().leaveSearch(); // the search belongs to the document left (pdf/flow.ts)
@@ -10158,14 +10159,14 @@ async function switchDoc(doc) {
       ).data;
     } catch (error) {
       if (seq === SWITCHSEQ) documentWork().restoreDraft();
-      return;
+      return false;
     } finally {
       if (SWITCH_TO && SWITCH_TO.seq === seq) SWITCH_TO = null;
     }
-    if (seq !== SWITCHSEQ) return;
+    if (seq !== SWITCHSEQ) return false;
     if (navigation !== NAVGEN) {
       documentWork().restoreDraft();
-      return;
+      return false;
     }
   }
   setDoc(doc);
@@ -10194,6 +10195,7 @@ async function switchDoc(doc) {
       }
     } catch (error) {}
   }
+  return true;
 }
 // The switch waiting for its document's meta (switchDoc), or null.
 let SWITCH_TO = null;
@@ -41657,8 +41659,8 @@ function mainSpotNow() {
 // [⇄]: the two panes trade documents, each at the spot the other had. Two documents: the main pane switches to the
 // side's (switchDoc: the draft and an edit stay with the document left) at the side's spot, and the pane then shows
 // the document the main pane left, at its spot. A switch that does not happen leaves both panes as they were, the
-// view the main pane kept for the side's document too; a document chosen in the pane, or the pane closed, while the
-// switch was under way stays as chosen. One document in both panes: the two spots trade.
+// view the main pane kept for the side's document too (unless a view was kept for it since); a document chosen in the
+// pane, the pane closed or another document opened in the main pane while the switch was under way stays as it is. One document in both panes: the two spots trade.
 async function swapPanes() {
   if (!SPLIT.open || !SPLIT.doc || !DOC) return;
   const main = DOC,
@@ -41670,15 +41672,18 @@ async function swapPanes() {
     return;
   }
   const before = keptView(side),
-    turn = SPLIT.turn;
-  if (sideHere) keepView(side, asKeptView(sideHere));
-  await switchDoc(side);
-  if (DOC !== side) {
-    if (before) keepView(side, before);
-    else forgetView(side);
+    turn = SPLIT.turn,
+    lent = sideHere ? asKeptView(sideHere) : null;
+  if (lent) keepView(side, lent);
+  if (!(await switchDoc(side))) {
+    // nothing kept a view of the side document since: the one lent goes back
+    if (lent && keptView(side) === lent) {
+      if (before) keepView(side, before);
+      else forgetView(side);
+    }
     return;
   }
-  if (!SPLIT.open || SPLIT.turn !== turn) return;
+  if (DOC !== side || !SPLIT.open || SPLIT.turn !== turn) return; // moved on since: what the person did stays
   savePrefs({ splitDoc: main });
   await openSideDoc(main, mainHere);
 }
@@ -41705,13 +41710,15 @@ function zoomSide(steps) {
   keepCurrentSideSpot();
 }
 // The light poll noted the documents (documents/flow-polling.ts): the side document is read again - drawn at the
-// pane's spot as the drawing goes in - once its build or source is not the one the pane shows (a read that failed
-// shows none), unless it is being read already.
+// pane's spot as the drawing goes in, or, where a notice stands in its place, at the spot kept before it (sideSpot) -
+// once its build or source is not the one the pane shows (a read that failed shows none), unless it is being read
+// already.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
-  const stamp = noteStamp(SPLIT.doc);
+  const doc = SPLIT.doc,
+    stamp = noteStamp(doc);
   if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
-  void drawSideDoc(SPLIT.doc, nextSplitVisit(), currentSideSpot);
+  void drawSideDoc(doc, nextSplitVisit(), () => currentSideSpot() || sideSpot(doc));
 }
 // The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
 // undefined before it boots.
@@ -41940,7 +41947,11 @@ setVerdictHold({
   composing: isComposingNow,
   afterComposition,
 });
-setDocumentNavigation({ open: switchDoc });
+setDocumentNavigation({
+  open: async (doc) => {
+    await switchDoc(doc);
+  },
+});
 setSplitPane({ docsNoted: refreshSide, sideDoc: shownSideDoc, addressChanged: followSideHash });
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin

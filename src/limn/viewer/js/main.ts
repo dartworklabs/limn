@@ -408,7 +408,11 @@ setVerdictHold({
   composing: isComposingNow,
   afterComposition,
 });
-setDocumentNavigation({ open: switchDoc });
+setDocumentNavigation({
+  open: async (doc) => {
+    await switchDoc(doc);
+  },
+});
 setSplitPane({ docsNoted: refreshSide, sideDoc: shownSideDoc, addressChanged: followSideHash });
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin

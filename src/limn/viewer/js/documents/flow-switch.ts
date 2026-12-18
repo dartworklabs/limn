@@ -469,9 +469,10 @@ function restoreView(view: KeptView | undefined) {
 // page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
 // document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending).
-async function switchDoc(doc: string | undefined) {
-  if (!doc || doc === DOC || !docInfo(doc)) return;
+// (switchPending). Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not
+// happen from one the person has moved on from since).
+async function switchDoc(doc: string | undefined): Promise<boolean> {
+  if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
   pageNavigation().leaveSearch(); // the search belongs to the document left (pdf/flow.ts)
@@ -500,14 +501,14 @@ async function switchDoc(doc: string | undefined) {
       ).data;
     } catch (error) {
       if (seq === SWITCHSEQ) documentWork().restoreDraft();
-      return;
+      return false;
     } finally {
       if (SWITCH_TO && SWITCH_TO.seq === seq) SWITCH_TO = null;
     }
-    if (seq !== SWITCHSEQ) return;
+    if (seq !== SWITCHSEQ) return false;
     if (navigation !== NAVGEN) {
       documentWork().restoreDraft();
-      return;
+      return false;
     }
   }
   setDoc(doc);
@@ -536,6 +537,7 @@ async function switchDoc(doc: string | undefined) {
       }
     } catch (error) {}
   }
+  return true;
 }
 // The switch waiting for its document's meta (switchDoc), or null.
 let SWITCH_TO: { k: string; seq: number; nav: number } | null = null;
