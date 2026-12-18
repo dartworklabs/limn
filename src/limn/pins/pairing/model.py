@@ -30,6 +30,8 @@ How = Literal["label", "tokens", "between", "limit"]
 PlaceHow = Literal["label", "tokens", "between", "limit", "mixed"]
 Side = Literal["source", "translation"]
 PairKey = NewType("PairKey", str)  # "<source key>=<translation key>", as declared and as pairs.json names a pair
+PinId = NewType("PinId", int)
+LagLine = Literal["none", "pending", "unavailable"]  # what a linked pair's head line says of its lag list
 LinkError = Literal[
     "damaged", "unreadable"
 ]  # why a pair reads as unlinked: pairs.json has another shape, or won't open
@@ -211,3 +213,36 @@ class LinkValue:
     error: LinkError | None
     at: FreeText | None
     by: By | None
+
+
+@dataclass(frozen=True)
+class PinPlace:
+    """Where one pin's lines stand in the other document of its pair: that document's key and the place."""
+
+    doc: DocKey
+    place: Place
+
+
+@dataclass(frozen=True)
+class PairLine:
+    """What pins.md's head says of one declared pair: the two documents (name and key), whether the pair is linked
+    and why not against its will (link_error), whether its places wait for an alignment about today's files
+    (places_pending), and what its lag list is (lag; "none" says nothing)."""
+
+    source_name: FreeText
+    source_key: DocKey
+    translation_name: FreeText
+    translation_key: DocKey
+    linked: bool
+    link_error: LinkError | None
+    places_pending: bool
+    lag: LagLine
+
+
+@dataclass(frozen=True)
+class PairsMd:
+    """What one rendering of pins.md says of the translation pairs: one head line per declared pair in declared
+    order, and the pair place of each open pin that has one, by its number."""
+
+    lines: tuple[PairLine, ...]
+    places: Mapping[PinId, PinPlace]

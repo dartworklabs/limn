@@ -2,10 +2,14 @@
 
 import subprocess
 import sys
+import threading
 import unittest
 
 from limn.pins.application import PinReadView
+from limn.pins.maintenance import PinMaintenance
 from limn.pins.model import parse_pin
+
+from helpers import Base, ps
 
 
 class PinReadViewTests(unittest.TestCase):
@@ -76,3 +80,44 @@ class PinReadViewTests(unittest.TestCase):
         )
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
         self.assertEqual((result.returncode, result.stdout.strip()), (0, "[]"), result.stderr)
+
+
+class MaintenanceBeforeLockTest(Base):
+    """A maintenance pass prepares the translation pairs' alignments before it takes the pin lock."""
+
+    def lock_free_elsewhere(self) -> bool:
+        """Whether another thread can take this run's pin lock now (and gives it straight back)."""
+        free: list[bool] = []
+
+        def attempt() -> None:
+            """Try the lock without waiting; release it at once when taken."""
+            taken = ps.APP.RT.pin_lock.acquire(blocking=False)
+            if taken:
+                ps.APP.RT.pin_lock.release()
+            free.append(taken)
+
+        thread = threading.Thread(target=attempt)
+        thread.start()
+        thread.join(5)
+        return free == [True]
+
+    def test_before_lock_runs_outside_the_pin_lock(self) -> None:
+        """before_lock runs first, with the pin lock free, and the pass then converges; the app wires it to the pair
+        service's refresh; a failing before_lock does not stop the pass."""
+        steps: list[str] = []
+        upkeep = PinMaintenance(
+            ps.APP.pin_store, 30, before_lock=lambda: steps.append("free" if self.lock_free_elsewhere() else "held")
+        )
+        upkeep.run()
+        self.assertEqual(steps, ["free"])
+        self.assertTrue(ps.APP.C.pins_md.exists())
+        assembled = ps.APP.assembly.pins
+        self.assertEqual(assembled.startup.maintain.__self__.before_lock, assembled.commands.pairs.refresh)
+
+        def broken() -> None:
+            """A preparation that fails."""
+            raise OSError("unavailable")
+
+        (ps.APP.C.pins_md).unlink()
+        PinMaintenance(ps.APP.pin_store, 30, before_lock=broken).run()
+        self.assertTrue(ps.APP.C.pins_md.exists())

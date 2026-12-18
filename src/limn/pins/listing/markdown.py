@@ -22,6 +22,7 @@ from limn.pins.location.lookup import PinLocation, doc_scope
 from limn.pins.mentions import addressed_to, fyi_mentions_to, thread_round
 from limn.pins.model import DonePin, OpenPin, Pin, Record, is_region_pin, state_of
 from limn.pins.needs import BuildAnswers, FollowElement
+from limn.pins.pairing.model import LinkFile, PairsMd
 from limn.pins.suggestion import SuggestState, suggestion_of
 from limn.pins.thread import pin_reopened_in_round
 from limn.platform.files import tex_lines
@@ -77,6 +78,11 @@ class MarkdownDeps(Protocol):
         """The loadable map of the build on screen of the figure document key names, or None."""
         ...
 
+    def pair_facts(self, pins: Sequence[Pin], links: LinkFile | None) -> PairsMd | None:
+        """What pins.md says of the translation pairs for pins (limn.pins.pairing.service.PairService.md_facts), the
+        link read now or taken from links; None when no pair is declared."""
+        ...
+
 
 @dataclass
 class PinMarkdown:
@@ -99,12 +105,13 @@ class PinMarkdown:
         requester = requester_of(principal.actor, principal.role, self.identity_source(principal))
         return render_pins_md_text(dataclasses.replace(page, requester=requester))
 
-    def pins_md_text(self, pins: Sequence[Pin], base: str | None = None) -> str:
-        """pins.md's text for pins: limn.pins.listing.render.pins_md_text over pins_md_input(pins, base). The store renders with
-        this after every write (base None: the file on disk) and GET /pins.md with the request's base."""
-        return render_pins_md_text(self.pins_md_input(pins, base))
+    def pins_md_text(self, pins: Sequence[Pin], base: str | None = None, links: LinkFile | None = None) -> str:
+        """pins.md's text for pins: limn.pins.listing.render.pins_md_text over pins_md_input(pins, base, links). The store renders with
+        this after every write (base None: the file on disk) and GET /pins.md with the request's base; a link switch
+        passes the link file about to be written (links)."""
+        return render_pins_md_text(self.pins_md_input(pins, base, links))
 
-    def pins_md_input(self, pins: Sequence[Pin], base: str | None = None) -> PinsMdInput:
+    def pins_md_input(self, pins: Sequence[Pin], base: str | None = None, links: LinkFile | None = None) -> PinsMdInput:
         """Everything one rendering of pins.md reads, gathered at the edge: this application's run settings, the documents and their
         build stamps, the clock, this machine's token file, people.json, and per pin what the overlap, @-tag, thread and
         file-location rules decide. base is GET /pins.md's request base, None for the file written to disk.
@@ -121,7 +128,9 @@ class PinMarkdown:
 
         Reads files (people.json, the build stamps, whether the token file exists, the source file of each open
         one-line pin that carries a quote and of each open pin that carries a suggestion - each file read at most
-        once per call - and each figure document's current map) but writes nothing."""
+        once per call - and each figure document's current map) but writes nothing. The translation pairs' facts
+        (pair_facts) come from the link file - read now, or links when given - and from remembered alignments only:
+        no manuscript file is read for them."""
         rows = [pin.record for pin in pins]
         places = self.deps.places()
         rel = places.overlaps_by_id(pins)
@@ -179,6 +188,7 @@ class PinMarkdown:
             now=time.time(),
             updated=datetime.now().astimezone().strftime("%Y-%m-%d %H:%M"),
             token_file=self.existing_token_file_shown(self.deps.C.access.agent_token_file),
+            pairs=self.deps.pair_facts(pins, links),
         )
 
     def _element_facts(

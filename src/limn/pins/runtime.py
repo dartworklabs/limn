@@ -16,6 +16,7 @@ from limn.pins.lifecycle.service import PinLifecycle
 from limn.pins.listing.markdown import PinMarkdown
 from limn.pins.listing.projection import pin_state, public_record as view_public_record, suggest_view
 from limn.pins.listing.service import PinListing
+from limn.pins.location import mapping
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.lookup import (
     Locations,
@@ -34,10 +35,11 @@ from limn.pins.location.resolve import PickContext
 from limn.pins.location.service import PinLocationService
 from limn.pins.location.source import PageGeometryCache, TokenCache
 from limn.pins.mentions import note_tags as pin_note_tags
-from limn.pins.model import EventType, Pin, Record, TrashedPin
+from limn.pins.model import EventType, LineSpan, Pin, Record, Region, TrashedPin
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
 from limn.pins.notice import PinNotice
 from limn.pins.pairing.block_rules import FLOAT_ENVS
+from limn.pins.pairing.model import LinkFile, PairsMd
 from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.pairing.service import PairService, pair_docs
 from limn.pins.record import Broken, parse_record as record_parse_record, parse_trashed as record_parse_trashed
@@ -233,6 +235,7 @@ class PinCommands:
             lambda: FLOAT_ENVS,
             self.latex_parser,
             time.monotonic,
+            lambda pin: self.pin_doc_key(pin.record),
         )
         self.location_service = PinLocationService(
             lambda: PickContext(
@@ -358,7 +361,20 @@ class PinCommands:
                 rel = pin.core.file_rel
                 if isinstance(rel, str) and rel and tree_part(root / rel, root, state) is not None:
                     paths.add(root / rel)
-        return paths
+        return paths | self.pairs.watched()
+
+    def anchor_stands(self, pin: Pin, lines: Sequence[str]) -> bool:
+        """Whether a stored line pin's anchor stands on its stored lines in lines (mapping.anchor_stands); False for a
+        pin that is not a line pin."""
+        match pin.core.place:
+            case LineSpan(lo=lo, hi=hi):
+                return mapping.anchor_stands(pin.core.anchor, lo, hi, lines)
+            case Region() | None:
+                return False
+
+    def pair_facts(self, pins: Sequence[Pin], links: LinkFile | None = None) -> PairsMd | None:
+        """What pins.md says of the translation pairs for pins (PairService.md_facts with anchor_stands)."""
+        return self.pairs.md_facts(pins, self.anchor_stands, links)
 
     def pin_reader(self) -> PinReader:
         """Issue saved-record reads without a sync collaborator or any save operations: a keeping reader over the

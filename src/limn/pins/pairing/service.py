@@ -17,13 +17,36 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.pins.pairing.align_rules import align
+from limn.pins.model import LineSpan, OpenPin, Pin
+from limn.pins.pairing.align_rules import align, place_of
+from limn.pins.pairing.block_rules import overlapping
 from limn.pins.pairing.link_parse import link_value
 from limn.pins.pairing.link_queries import read_links
-from limn.pins.pairing.model import Alignment, EnvName, LinkValue, PairKey, TooLarge
+from limn.pins.pairing.model import (
+    Alignment,
+    DocKey,
+    EnvName,
+    FileRel,
+    LineNo,
+    LinkFile,
+    LinkValue,
+    PairKey,
+    PairLine,
+    PairsMd,
+    PinId,
+    PinPlace,
+    Side,
+    SourceLine,
+    Span,
+    TooLarge,
+)
 from limn.pins.pairing.reading_service import LatexParser, ReadDoc, Unreadable, read_document
 from limn.platform.files import BadPath, FileIdentity, ManuscriptFile, NotAFile, OutsideTree, file_in_tree
 from limn.runtime.documents import Doc, PairDecl
+
+# Whether a stored line pin's anchor stands on its stored lines in lines (a file's lines as the alignment read
+# them): bound by the pins assembly to limn.pins.location.mapping.anchor_stands on the pin's anchor, lo and hi.
+AnchorStands = Callable[[Pin, Sequence[SourceLine]], bool]
 
 FAILED_FOR = 15.0  # seconds a pair that could not be aligned is answered from memory while its main files stay
 
@@ -83,9 +106,12 @@ class PairService:
         floats: Callable[[], frozenset[EnvName]],
         parser: LatexParser,
         clock: Callable[[], float],
+        doc_of: Callable[[Pin], str] = lambda pin: pin.core.doc or "",
     ) -> None:
         """A service over the declared pairs, the link state file, the manuscript tree root and the state folder, the
-        floating environments, the LaTeX parser and a monotonic clock; nothing remembered yet."""
+        floating environments, the LaTeX parser and a monotonic clock; nothing remembered yet. doc_of names the
+        document a pin belongs to (the run binds limn.runtime.documents.pin_doc_key: a pin stored without one is
+        the first document's)."""
         self._pairs: Callable[[], Sequence[PairDocs]] = pairs
         self._links_file: Callable[[], Path] = links_file
         self._root: Callable[[], Path] = root
@@ -93,6 +119,7 @@ class PairService:
         self._floats: Callable[[], frozenset[EnvName]] = floats
         self._parser: LatexParser = parser
         self._clock: Callable[[], float] = clock
+        self._doc_of: Callable[[Pin], str] = doc_of
         self._memory: dict[str, _Kept] = {}
         self._guard: threading.Lock = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
@@ -138,6 +165,103 @@ class PairService:
         files = "-" if kept is None else ";".join(_identity_text(i) for i in kept.files)
         text = "%s|%s|%s" % (value.linked, value.error or "-", files)
         return hashlib.blake2s(text.encode("utf-8", errors="replace"), digest_size=6).hexdigest()
+
+    def md_facts(self, pins: Sequence[Pin], stands: AnchorStands, links: LinkFile | None = None) -> PairsMd | None:
+        """What pins.md says of the pairs for pins, or None when no pair is declared (spec §7, §11).
+
+        The link is read now from pairs.json, or taken from links - the file about to be written, for a switch that
+        draws pins.md under the pin lock before it writes. Only remembered alignments are used (remembered): a
+        linked pair without one about today's files says its places are pending and places no pin; one too large to
+        align places none. A pin gets a place when it is open, a line pin of one of a linked pair's documents, its
+        file was read by the alignment and its anchor stands (stands) on the lines the alignment read. Never reads a
+        manuscript file and never computes."""
+        declared = self._pairs()
+        if not declared:
+            return None
+        file = links if links is not None else read_links(self._links_file())
+        lines: list[PairLine] = []
+        places: dict[PinId, PinPlace] = {}
+        for pair in declared:
+            value = link_value(file, PairKey(pair.decl.key))
+            pending = False
+            if value.linked:
+                match self.remembered(pair):
+                    case Aligned() as now:
+                        for pin in pins:
+                            at = self._pin_place(pair, now, pin, stands)
+                            if at is not None and pin.core.id is not None:
+                                places[PinId(pin.core.id)] = at
+                    case TooLarge():
+                        pass
+                    case Unreadable() | None:
+                        pending = True
+            lines.append(
+                PairLine(
+                    pair.source.name,
+                    DocKey(pair.decl.source),
+                    pair.translation.name,
+                    DocKey(pair.decl.translation),
+                    value.linked,
+                    value.error,
+                    pending,
+                    "none",
+                )
+            )
+        return PairsMd(tuple(lines), places)
+
+    def refresh(self) -> None:
+        """Bring every linked pair's alignment up to today's files (aligned): the maintenance run calls this before
+        it takes the pin lock, so the pins.md it draws has today's places."""
+        for pair in self._pairs():
+            if self.link(pair).linked:
+                self.aligned(pair)
+
+    def watched(self) -> set[Path]:
+        """Every file whose change may change a pair's places: both main files of every pair, every file the
+        remembered alignments read, and the names TeX would have read first that were no file."""
+        out: set[Path] = set()
+        for pair in self._pairs():
+            out.update((pair.source.main, pair.translation.main))
+            with self._guard:
+                kept = self._memory.get(pair.decl.key)
+            if kept is not None:
+                out.update(Path(identity.path) for identity in kept.files)
+                out.update(kept.absent)
+        return out
+
+    def _pin_place(self, pair: PairDocs, now: Aligned, pin: Pin, stands: AnchorStands) -> PinPlace | None:
+        """Where pin stands in the other document of pair by the alignment now, or None: not an open line pin of
+        one of the pair's documents, its file not among the files read, its anchor not standing, or no block."""
+        match pin, pin.core.place:
+            case OpenPin(), LineSpan() as span:
+                pass
+            case _, _:
+                return None
+        doc = self._doc_of(pin)
+        side: Side
+        if doc == pair.decl.source:
+            side, read, other = "source", now.source, pair.decl.translation
+        elif doc == pair.decl.translation:
+            side, read, other = "translation", now.translation, pair.decl.source
+        else:
+            return None
+        rel = self._rel(pin, span)
+        lines = read.lines.get(rel) if rel is not None else None
+        if rel is None or lines is None or not stands(pin, lines):
+            return None
+        blocks = overlapping(read.blocks, Span(rel, LineNo(span.lo), LineNo(span.hi)))
+        place = place_of(now.alignment, side, blocks)
+        return None if place is None else PinPlace(DocKey(other), place)
+
+    def _rel(self, pin: Pin, span: LineSpan) -> FileRel | None:
+        """A line pin's file below the manuscript root: its stored file_rel, else its stored path (span.file) made
+        relative to the root, else None."""
+        if pin.core.file_rel:
+            return FileRel(pin.core.file_rel)
+        try:
+            return FileRel(Path(span.file).relative_to(self._root()).as_posix())
+        except ValueError:
+            return None
 
     def _lock_of(self, key: str) -> threading.Lock:
         """The lock one computation of the pair key holds."""

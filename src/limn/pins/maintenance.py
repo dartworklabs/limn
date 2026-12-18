@@ -31,12 +31,16 @@ class PinMaintenance:
     store: Callable[[], PinStore]
     days: int
     sources: Callable[[], Iterable[Path]] = lambda: ()
+    # Work done before the pin lock is taken, so what is drawn under it is about today's files: the translation pairs'
+    # alignments (limn.pins.pairing.service.PairService.refresh). Its failure is reported and the pass goes on.
+    before_lock: Callable[[], None] = lambda: None
     _running: threading.Lock = field(default_factory=threading.Lock)
     _observed: dict[Path, tuple[int, int, int] | None] = field(default_factory=dict)
     _completed: float = 0.0
 
     def run(self) -> None:
-        """Converge once, keeping originals and the last successful baseline on failure.
+        """Converge once, keeping originals and the last successful baseline on failure. before_lock runs first,
+        outside the pin lock, once this pass holds the run.
 
         Capture source stamps before reading them, so a change during a pass is still pending next tick.
         The JSONL stamp discovers pins added by POST without reading that file on idle ticks.
@@ -45,6 +49,11 @@ class PinMaintenance:
         if not self._running.acquire(blocking=False):
             return
         try:
+            try:
+                self.before_lock()
+            except Exception as error:  # noqa: BLE001 — the pass still converges the pin files
+                text = "warning: pin maintenance could not prepare before the lock: %s" % error
+                diagnostics.emit("pin maintenance before lock:" + type(error).__name__, lambda: text)
             store = self.store()
             with store.lock:
                 observed = {path: signature(path) for path in self.sources()}
