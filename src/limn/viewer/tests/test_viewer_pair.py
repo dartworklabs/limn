@@ -716,6 +716,34 @@ class PairCard(PairDocsBase):
         settle(page)
         self.assertEqual(self.place_requests(), [self.asked_lines(page, pin_id)])
 
+    def test_a_press_back_on_a_pin_still_out_asks_once_and_lands(self):
+        """Pin A pressed, pin B pressed, then A again while both answers are held: A is asked once, and A's answer, the
+        latest press's, switches to en; B's answer after it moves nothing."""
+        first = self.pin()
+        side = SIDES["ms"]["ranges"][0]
+        second = add_pin(
+            {"doc": "ms", "file": str(ps.APP.C.src / side["file"]), "lo": 6, "hi": 6, "page": 1, "note": "m"},
+            actor(ALICE),
+        ).record["id"]
+        self.pin_pairs[second] = dict(self.pin_pairs[first])
+        page = self.view()
+        release_first = self.hold(page, lambda url: "/api/pair-place" in url and "lo=5" in url)
+        release_second = self.hold(page, lambda url: "/api/pair-place" in url and "lo=6" in url)
+        page.click(PAIR_BUTTON % first)
+        page.click(PAIR_BUTTON % second)
+        page.click(PAIR_BUTTON % first)
+        page.wait_for_timeout(200)
+        release_first()
+        page.wait_for_function("DOC==='en'")
+        self.lands(page, SIDES["en"]["y"])
+        switches = page.evaluate("SWITCHSEQ")
+        release_second()
+        page.wait_for_timeout(400)
+        settle(page)
+        self.assertEqual((page.evaluate("DOC"), page.evaluate("SWITCHSEQ")), ("en", switches))
+        asked = [query["lo"] for query in self.place_requests()]
+        self.assertEqual(sorted(asked), [["5"], ["6"]])
+
     def test_none_and_place_error_switch_and_say_why(self):
         """An answer with no place (level none) and one whose place is not in en's build (to.place_error) each still
         switch to en, at its remembered spot with no flash, and the status line says why."""

@@ -241,9 +241,9 @@ function pressLagRow(act: string | undefined, index: number) {
   else if (act === 'lag-pair') void goToSide(roles.translation, row.translation);
 }
 
-// The pin whose [짝 자리 보기] request is out (its document and lines), or null: a press on the same pin sends
-// nothing until it comes, even from a button the list drew again meanwhile.
-let PIN_PLACE_OUT: string | null = null;
+// The [짝 자리 보기] requests out, by the pin's document and lines: a press on a pin whose request is out sends nothing
+// and waits for that answer, even from a button the list drew again meanwhile.
+const PIN_PLACES_OUT = new Map<string, Promise<PairPlaceAnswer>>();
 // Shows answer's place in the document on screen: it stands depth px under the PDF pane's top - at once when the
 // arrival's own draw shows it (instant), else in a glide - and its boxes flash, when the answer gives a place on a page
 // of the build on screen. Its note says why there is none, or that the place is a whole group or section (sayArrival).
@@ -270,23 +270,32 @@ function landPinPlace(answer: PairPlaceAnswer, depth: number, instant: boolean) 
 // partner is on screen already (the list of every document shows the partner's pin). An answer with no place (level
 // none) or none on a page (to.place_error) still shows partner and says why. An answer that comes after another press,
 // a switch or a history traversal shows nothing and says nothing. Nothing is asked while the connection is lost
-// (offlineNow) or while this button's request is out.
+// (offlineNow); a press on a pin whose request is out asks nothing more and takes that answer as its own, the latest
+// press as any other.
 async function showPairPlace(doc: string, range: PairRange, partner: string, button: HTMLElement | null = null) {
-  const out = [doc, range.file, range.lo, range.hi].join('\u0001');
-  if (offlineNow() || PIN_PLACE_OUT === out) return;
-  PIN_PLACE_OUT = out;
-  const press = ++PLACE_PRESSES,
+  if (offlineNow()) return;
+  const out = [doc, range.file, range.lo, range.hi].join('\u0001'),
+    press = ++PLACE_PRESSES,
     seq = SWITCHSEQ,
     navigation = NAVGEN,
     pressPoint = pairPlaces().readingPoint();
+  let asking = PIN_PLACES_OUT.get(out);
+  if (!asking) {
+    const request = askPlaceOfLines(doc, range),
+      done = () => {
+        if (PIN_PLACES_OUT.get(out) === request) PIN_PLACES_OUT.delete(out);
+      };
+    PIN_PLACES_OUT.set(out, request);
+    request.then(done, done);
+    asking = request;
+  }
   if (button) button.setAttribute('aria-busy', 'true');
   let answer: PairPlaceAnswer;
   try {
-    answer = await askPlaceOfLines(doc, range);
+    answer = await asking;
   } catch (error) {
     return; // said by api() (a request that got no answer or an error status): the view stays
   } finally {
-    if (PIN_PLACE_OUT === out) PIN_PLACE_OUT = null;
     if (button) button.removeAttribute('aria-busy');
   }
   if (press !== PLACE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
@@ -322,10 +331,7 @@ function keepPair(doc: string, facts: PairFacts) {
   const entry = docInfo(doc),
     partner = docInfo(facts.doc);
   if (entry) entry.pair = facts;
-  if (partner && partner.pair && partner.pair.doc === doc) {
-    const { linked, link_error, at, by, lag_state, lag_n, pair_rev } = facts;
-    partner.pair = { doc, role: partner.pair.role, linked, link_error, at, by, lag_state, lag_n, pair_rev };
-  }
+  if (partner && partner.pair && partner.pair.doc === doc) partner.pair = { ...facts, doc, role: partner.pair.role };
   forgetPlace();
   touchPair();
 }
