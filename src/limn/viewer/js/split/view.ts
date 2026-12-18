@@ -57,8 +57,8 @@ function drawSplitHead() {
   fitSplitHead();
 }
 // [−][+] give way first (class tight) when the chooser cannot show its document's whole name beside the head's other
-// controls and their room would widen it. A name longer than the chooser's widest (its max-width) keeps [−][+]: giving
-// way would add nothing, and the name ends where the chooser does.
+// controls and their room would widen it. Where giving way would not widen it (the chooser already stands at its widest,
+// its max-width), [−][+] stay, and a longer name ends where the chooser does.
 function fitSplitHead() {
   const head = $('#split-head'),
     chooser = $('#split-doc');
