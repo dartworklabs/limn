@@ -105,11 +105,11 @@
 
   Expected: both are present. If not, STOP.
 - [ ] **Step 2: Check the server answers the viewer depends on.** Start a temporary instance on a temporary folder and port (not 18391) with a declared pair, call each endpoint once, and take the instance down. The checks:
-  - (a) A **line** request to `/api/pair-place` answers `from.page`, `from.y` and `from.pdf_build`. Task 9's row press "goes to the source paragraph" needs them, and the viewer has no other line-to-page route.
-  - (b) When `to.ranges` is empty, `to.page`/`to.y` describe the `after`/`before` line.
+  - (a) A **line** request to `/api/pair-place` answers `from.page`, `from.y`, `from.pdf_build` and `from.boxes`, or `from.place_error`. Task 9's row press "goes to the source paragraph" needs them, and the viewer has no other line-to-page route.
+  - (b) When `to.ranges` is empty, `to.page`, `to.y` and `to.pdf_build` describe the `after` (else `before`) line and `to.boxes` is empty.
   - (c) A light `GET /api/meta?light=1` carries `docs[].pair`.
 
-  If any check fails: STOP. Record it under 열린 질문 and do not guess in the viewer.
+  The spec says (a) and (b) in §4 (recorded under §승인 기록, 승인 뒤 보충 3 and 4), and the server plan tests them in its Task 13. If any check fails: STOP. Record it under 열린 질문 and do not guess in the viewer.
 - [ ] **Step 3: Take the copy §9 leaves open from this list.** The implementation uses these strings as they are. They are not asked in a text dialog: the owner reads them on the rendered PoC (Task 12), and a change is applied in Task 13. Items 1–4 and 7 come from the spec §7 strings.
   1. Switch name and state names:
      - candidates `연결 켜짐` / `연결 꺼짐`;
@@ -129,6 +129,10 @@
   4. `to.place_error` notes:
      - `no_build` → `짝 문서에 빌드가 없어 기억한 자리로 왔습니다`;
      - `not_in_build` → `짝 자리가 빌드에 없어 기억한 자리로 왔습니다`.
+
+     `from.place_error` notes, for a list row that goes to its own document (Task 9):
+     - `no_build` → `빌드가 없어 기억한 자리로 왔습니다`;
+     - `not_in_build` → `그 자리가 빌드에 없어 기억한 자리로 왔습니다`.
   5. Lag section head: candidate `원문이 앞선 문단`, with `계산 중` for pending and `확인 불가({까닭})` for unavailable, using these reasons:
      - `no_git` → `git 저장소가 아님`;
      - `git_failed` → `git 이력을 읽지 못함`;
@@ -167,7 +171,7 @@
 - `PinPair {doc; ranges: PairRange[]; level: 'block'|'group'|'section'; how: string; after?: PairLine; before?: PairLine; more?: true}`.
 - `PairPlaceAnswer`:
   - `{pair; linked; level: 'block'|'group'|'section'|'none'; how?; reason?: 'unlinked'|'pdf_build_gone'|'no_text_here'|'no_source_here'|'source_unreadable'|'pair_too_large'}`;
-  - `from?: {ranges; page; y; pdf_build}`;
+  - `from?: {ranges; page?; y?; pdf_build?; boxes?: MarkPiece[]; place_error?: 'no_build'|'not_in_build'}`;
   - `to?: {ranges; page?; y?; pdf_build?; boxes?: MarkPiece[]; place_error?: 'no_build'|'not_in_build'; after?; before?; more?}`.
 - `LagRow {why; level; source: {ranges; head?; after?; before?}; translation: {ranges; after?; before?}; since: {commit: string; at: string} | null}`.
 - `PairAnswer {pair: PairFacts; blocks: {block; group; section}; lag_state; lag_n; lag_error: string|null; lag: LagRow[]; offset: number; next_offset: number|null}`.
@@ -413,7 +417,7 @@ Steps:
 2. Read the point. Build `key = pointKey(point, META.pages_build, pair_rev)`.
 3. **Memo hit** (`PAIR_MEMO?.key === key && PAIR_MEMO.doc === doc`, and the answer is not `none` and has no `place_error`): call `switchDoc(doc, arrive)`. `arrive` does `placeAt(to.page, to.y, offset)`, then `flashBoxes(to.boxes)`, then `arrivalNote` through `lineNote`. The first draw is the pair place.
 4. **Miss:** capture `asked = {seq, navigation, touches, build, linked}` after `switchDoc` has drawn the remembered spot. Ask `askPlaceAtPoint`. On the answer, apply only if `landingHolds(asked, now, answer, elapsed)`; otherwise drop it silently. A `none` answer, or a `place_error` that arrives inside the window, keeps the spot and shows `arrivalNote`.
-5. `offset = depth + (from.y − point.y) × pageHeight` when `from.page === point.page`, else `depth`.
+5. `offset = depth + (from.y − point.y) × pageHeight` when `from.page === point.page` and `from.pdf_build` is the build the point was read on, else `depth`.
 
 **Prefetch:** `pointerenter` and `focusin` on `#doc-links`, `#doc-pop-list` and `#ns-docs-list` controls whose `data-doc` is the linked partner call `askPlaceAtPoint` once per key and `rememberPlace`.
 
@@ -504,8 +508,15 @@ Steps:
 - Modify: `src/limn/viewer/js/documents/flow-pair.ts`:
   - `loadLag(reset: boolean)` calls `readPair(doc, offset)`; `refreshPair()` calls it with `reset=true` when `pair_rev` moves;
   - `lag-more` appends `next_offset`;
-  - `lag-go` calls `askPlaceOfLines(sourceDoc, source.ranges[0])`, switches to the source with `switchDoc`, then `placeAt(from.page, from.y, readingDepth)` and `flashBoxes`. This depends on Task 0 Step 2a.
-  - `lag-pair` calls `showPairPlace(sourceDoc, source.ranges[0], translationDoc)`.
+  - `goToSide(doc, side)` is the one way a row goes to either of its sides, and it reads only `from`, the asked document's own place:
+    - it calls `askPlaceOfLines(doc, side.ranges[0])`, or asks for the one line of `side.after` (else `side.before`) when the side has no range (`source_removed` has no source range, `untranslated` no translation range);
+    - it switches to `doc` with `switchDoc`, then `placeAt(from.page, from.y, readingDepth)`;
+    - it calls `flashBoxes(from.boxes)` only when the side has a range: the answer for an `after` or `before` line describes the neighbouring block, which is not the place;
+    - on `from.place_error`, or when the answer has no `from`, it switches anyway and says why with the Task 0 #4 note.
+
+    This depends on Task 0 Step 2a.
+  - `lag-go` calls `goToSide(sourceDoc, row.source)`.
+  - `lag-pair` calls `goToSide(translationDoc, row.translation)`.
   - `lag-toggle` flips `LAG.open`.
 - Modify: `src/limn/viewer/js/main.ts`, adding the cases `lag-toggle`, `lag-go`, `lag-pair` and `lag-more`.
 - Test: `test_viewer_pair.py`, class `PairLag`; `src/limn/viewer/tests/test_i18n.py`.
@@ -519,6 +530,9 @@ Steps:
   - `test_no_new_badge_when_collapsed`;
   - `test_row_press_goes_to_the_source_paragraph`;
   - `test_row_pair_button_goes_to_the_translation`;
+  - `test_a_row_without_a_source_range_goes_to_its_after_line_and_flashes_nothing`: a `source_removed` row;
+  - `test_a_row_without_a_translation_range_goes_to_its_after_line_and_flashes_nothing`: an `untranslated` row;
+  - `test_a_side_that_is_not_printed_switches_and_says_why`: `from.place_error: "not_in_build"`;
   - `test_more_reads_the_next_page`: 201 rows; the first answer has `next_offset: 200`; after `더 읽기` there are 201 rows;
   - `test_a_new_pair_rev_reads_from_the_start`;
   - `test_offline_rows_pair_buttons_cannot_be_pressed`;
