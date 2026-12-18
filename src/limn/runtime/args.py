@@ -40,6 +40,12 @@ def doc_build_values(a: argparse.Namespace) -> list[str]:
     return [v for v in raw if type(v) is str] if _is_list(raw) else []
 
 
+def pair_values(a: argparse.Namespace) -> list[str]:
+    """The --pair values of a parsed command line, in order (none when the option was not given), as strings."""
+    raw: object = getattr(a, "pair", None)
+    return [v for v in raw if type(v) is str] if _is_list(raw) else []
+
+
 def serve_parser(description: str, version: str, default_envs: str) -> argparse.ArgumentParser:
     """The `limn serve` argument parser: description is the help's first line, version what --version prints,
     default_envs the --float-envs default. Defaults that come from the environment (LIMN_AGENT_TOKEN_FILE,
@@ -75,6 +81,14 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         "--build-timeout, at startup (with --no-build only when nothing is imported yet, the last build failed or it "
         "last ran for another commit), with --git-pull whenever HEAD is a commit it has not run for yet, and on a "
         "rebuild request; its map and PDF are then imported as always",
+    )
+    ap.add_argument(
+        "--pair",
+        action="append",
+        default=[],
+        metavar="SOURCE=TRANSLATION",
+        help="Declares two LaTeX documents a translation pair (repeatable): SOURCE and TRANSLATION are the keys of "
+        "two --doc documents, both LaTeX documents built from source; a document is in one pair only",
     )
     ap.add_argument("--port", type=int, help="Picks a free port in 18300-18400 if omitted")
     ap.add_argument(

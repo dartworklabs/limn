@@ -43,6 +43,7 @@ from limn.administration import (
     docs_of,
     pick_documents,
     run_doc_builds,
+    run_pairs,
     served_files,
     startup_claims,
 )
@@ -72,7 +73,7 @@ from limn.revisions import (
     assemble_revisions,
 )
 from limn.runtime import documents as runtime_documents, startup
-from limn.runtime.args import doc_build_values, serve_parser
+from limn.runtime.args import doc_build_values, pair_values, serve_parser
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
 from limn.runtime.paths import SERVE_LOCK_FILE
@@ -167,9 +168,10 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
     file that cannot be used warned about on stderr; docs/adr/0058-document-claims.md), the state folder
     (refused when it holds a served document, warned about on stderr when it lies inside the manuscript, and created
     here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
-    the manuscript tree and that state folder), build settings, the port, access lists, the label and accent. The
-    rules are limn.runtime.startup's and limn.administration.serve_documents'; this applies their answers and makes the
-    --doc documents once the paths are known.
+    the manuscript tree and that state folder), the translation pairs (--pair, judged against the documents), build
+    settings, the port, access lists, the label and accent. The rules are limn.runtime.startup's and
+    limn.administration.serve_documents'; this applies their answers and makes the --doc documents once the paths are
+    known.
     """
     src = Path(a.manuscript).expanduser().resolve()
     picked = pick_documents(src, a.doc, a.main, doc_build_values(a))
@@ -194,6 +196,11 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
         case StartupRefused() as refused:
             return refused
         case dict() as builds:
+            pass
+    match run_pairs(pair_values(a), picked.docs):
+        case StartupRefused() as refused:
+            return refused
+        case tuple() as pairs:
             pass
     port = a.port or startup.free_port()
     if isinstance(port, StartupRefused):
@@ -223,6 +230,7 @@ def configure_run(a: argparse.Namespace, access_opts: AccessOptions) -> RunStart
         repo=repo,
         access=access_opts,
         ui_lang=a.ui_lang,
+        pairs=pairs,
     )
     return RunStart(config, docs_of(picked.docs, config.paths, builds) if picked.docs else None)
 

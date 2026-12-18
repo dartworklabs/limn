@@ -26,10 +26,11 @@ from limn.administration.serve_documents import (
 )
 from limn.builds.artifacts import BuildConfig, BuildOk
 from limn.builds.engine import compile_tex
-from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, Doc, RunPaths
+from limn.runtime.args import pair_values, serve_parser
+from limn.runtime.documents import MAP_SUFFIX, NO_APART, TEXT_SUFFIXES, Doc, PairDecl, RunPaths, pair_of
 from limn.runtime.startup import StartupRefused
 
-from helpers import needs_tex
+from helpers import DEFAULT_ACCESS, needs_tex
 
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
 PDF = b"%PDF-1.4\n"
@@ -632,3 +633,146 @@ class DocBuildsAtStartup(unittest.TestCase):
         ):
             with self.subTest(refusal=type(refusal).__name__):
                 self.assertIn("--doc-build", serve_documents.doc_build_refusal_message(refusal))
+
+
+class PairsAtStartup(unittest.TestCase):
+    """--pair SOURCE=TRANSLATION (docs/superpowers/specs/2026-12-18-translation-pair-documents-design.md §1): both keys
+    name documents of the run, differ, and both are LaTeX documents built from source; a document belongs to one pair.
+    parse_pairs is the pure rule; run_pairs turns a refusal into the server's refusal to start."""
+
+    def setUp(self):
+        """A manuscript with four LaTeX bodies, a Markdown note, a view-only PDF and a figure map."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ms = Path(tmp.name).resolve() / "repo"
+        (self.ms / "figs").mkdir(parents=True)
+        for name in ("main.tex", "en.tex", "ja.tex", "fr.tex"):
+            (self.ms / name).write_text(TEX, encoding="utf-8")
+        (self.ms / "notes.md").write_text("# notes\n", encoding="utf-8")
+        (self.ms / "view.pdf").write_bytes(PDF)
+        (self.ms / "figs" / "figures.limnmap.json").write_text("{}", encoding="utf-8")
+        docs = serve_documents.parse_docs(
+            [
+                "ms=본문:main.tex",
+                "en=영문:en.tex",
+                "ja=일문:ja.tex",
+                "fr=불문:fr.tex",
+                "notes=메모:notes.md",
+                "pdf=PDF:view.pdf",
+                "fig=그림:figs/figures.limnmap.json",
+            ],
+            self.ms,
+        )
+        assert isinstance(docs, list), docs
+        self.docs = docs
+
+    def test_pair_names_two_declared_latex_documents(self):
+        """A value names the source, then the translation; the key of the pair is the value."""
+        got = serve_documents.parse_pairs(["ms=en"], self.docs)
+        self.assertEqual(got, (PairDecl("ms", "en"),))
+        self.assertEqual((got[0].source, got[0].translation, got[0].key), ("ms", "en", "ms=en"))
+
+    def test_pairs_keep_the_order_given(self):
+        """Several values give several pairs, in the order of the command line."""
+        self.assertEqual(
+            serve_documents.parse_pairs(["ja=fr", "ms=en"], self.docs), (PairDecl("ja", "fr"), PairDecl("ms", "en"))
+        )
+        self.assertEqual(serve_documents.parse_pairs([], self.docs), ())
+
+    def test_a_value_without_one_equals_sign_is_refused(self):
+        """No '=' or more than one, or an empty side, is PairBadShape."""
+        for raw in ("ms", "ms=en=ja", "=en", "ms=", " = ", ""):
+            with self.subTest(raw=raw):
+                self.assertEqual(serve_documents.parse_pairs([raw], self.docs), serve_documents.PairBadShape(raw))
+
+    def test_an_unknown_key_is_refused(self):
+        """A key no document of the run has - either side - is PairUnknownKey."""
+        self.assertEqual(
+            serve_documents.parse_pairs(["gone=en"], self.docs), serve_documents.PairUnknownKey("gone=en", "gone")
+        )
+        self.assertEqual(
+            serve_documents.parse_pairs(["ms=gone"], self.docs), serve_documents.PairUnknownKey("ms=gone", "gone")
+        )
+        self.assertEqual(serve_documents.parse_pairs(["ms=en"], None), serve_documents.PairUnknownKey("ms=en", "ms"))
+
+    def test_a_document_paired_with_itself_is_refused(self):
+        """Both sides the same key is PairSameDocument."""
+        self.assertEqual(serve_documents.parse_pairs(["ms=ms"], self.docs), serve_documents.PairSameDocument("ms=ms"))
+        self.assertEqual(
+            serve_documents.parse_pairs(["main=main"], None), serve_documents.PairSameDocument("main=main")
+        )
+
+    def test_a_markdown_text_figure_or_view_only_document_is_refused(self):
+        """Only a document built from source (a LaTeX document) is a side of a pair; the value names the key."""
+        for raw, key in (("ms=notes", "notes"), ("pdf=ms", "pdf"), ("ms=fig", "fig"), ("notes=pdf", "notes")):
+            with self.subTest(raw=raw):
+                self.assertEqual(serve_documents.parse_pairs([raw], self.docs), serve_documents.PairNotLatex(raw, key))
+
+    def test_a_document_in_two_pairs_is_refused(self):
+        """A document is in one pair only: as source and translation of two pairs, twice as source, twice as translation."""
+        for values, raw, key in (
+            (["ms=en", "ja=ms"], "ja=ms", "ms"),
+            (["ms=en", "en=ja"], "en=ja", "en"),
+            (["ms=en", "ms=ja"], "ms=ja", "ms"),
+            (["ms=en", "ja=en"], "ja=en", "en"),
+            (["ms=en", "ms=en"], "ms=en", "ms"),
+        ):
+            with self.subTest(values=values):
+                self.assertEqual(
+                    serve_documents.parse_pairs(values, self.docs), serve_documents.PairDocumentTwice(raw, key)
+                )
+
+    def test_a_refused_pair_stops_the_start(self):
+        """run_pairs answers StartupRefused whose text names --pair, the value and the rule; an accepted list passes."""
+        refused = serve_documents.run_pairs(["ms=notes"], self.docs)
+        self.assertIsInstance(refused, StartupRefused)
+        self.assertIn("--pair ms=notes", refused.message)
+        self.assertIn("notes", refused.message)
+        self.assertEqual(serve_documents.run_pairs(["ms=en"], self.docs), (PairDecl("ms", "en"),))
+
+    def test_every_refusal_has_a_message(self):
+        """pair_refusal_message answers a sentence naming --pair for every refusal."""
+        for refusal in (
+            serve_documents.PairBadShape("x"),
+            serve_documents.PairUnknownKey("x=y", "x"),
+            serve_documents.PairSameDocument("x=x"),
+            serve_documents.PairNotLatex("x=y", "y"),
+            serve_documents.PairDocumentTwice("x=y", "y"),
+        ):
+            with self.subTest(refusal=type(refusal).__name__):
+                self.assertIn("--pair", serve_documents.pair_refusal_message(refusal))
+
+    def test_no_pair_argument_gives_no_pairs(self):
+        """A command line without --pair gives no pairs (pair_values, RunConfig.pairs), and pair_of finds nothing."""
+        parsed = serve_parser("d", "v", "figure").parse_args(["--manuscript", str(self.ms)])
+        self.assertEqual(pair_values(parsed), [])
+        self.assertIsNone(pair_of((), "ms"))
+
+    def test_pair_of_finds_the_pair_of_either_side(self):
+        """pair_of answers the pair a key is in, from either side, or None."""
+        pairs = (PairDecl("ms", "en"),)
+        self.assertEqual(pair_of(pairs, "ms"), pairs[0])
+        self.assertEqual(pair_of(pairs, "en"), pairs[0])
+        self.assertIsNone(pair_of(pairs, "ja"))
+
+    def test_configure_run_carries_the_pairs_and_stops_on_a_refused_one(self):
+        """configure_run puts the declared pairs into the run settings; a refused value is a StartupRefused."""
+        from limn import server
+
+        state = self.ms.parent / "state"
+
+        def configure(*extra):
+            """configure_run for two documents and the given extra arguments."""
+            argv = ["--manuscript", str(self.ms), "--state-dir", str(state), "--port", "18300", "--no-build"]
+            argv += ["--doc", "ms=본문:main.tex", "--doc", "en=영문:en.tex", "--doc", "notes=메모:notes.md", *extra]
+            return server.configure_run(server.build_arg_parser().parse_args(argv), DEFAULT_ACCESS)
+
+        got = configure("--pair", "ms=en")
+        assert not isinstance(got, StartupRefused), got
+        self.assertEqual(got.config.pairs, (PairDecl("ms", "en"),))
+        refused = configure("--pair", "ms=notes")
+        self.assertIsInstance(refused, StartupRefused)
+        self.assertIn("--pair ms=notes", refused.message)
+        none = configure()
+        assert not isinstance(none, StartupRefused), none
+        self.assertEqual(none.config.pairs, ())

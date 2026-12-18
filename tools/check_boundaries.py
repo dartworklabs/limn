@@ -36,6 +36,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "docs_of",
         "pick_documents",
         "run_doc_builds",
+        "run_pairs",
         "served_files",
         "startup_claims",
         "BuildSubsystem",
