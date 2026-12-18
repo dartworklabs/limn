@@ -7,7 +7,7 @@
 | **상태** | 제안 |
 | **결정일** | — (제안. 이 결정들을 담은 설계는 소유자가 2026-12-18 승인했다) |
 | **결정자** | Limn 소유자. 스위치의 범위와 밀린 문단의 목록이라는 방향을 고르고(2026-12-18, 대화의 선택 창), 독립 검토를 반영한 설계 문서를 승인했다(2026-12-18). 같은 창에서 근거 있는 쌍만 1:1로 묶기(D5), `agent` 도 스위치를 바꾸기(D3), 꺼져도 `pins.md` 머리 한 줄 남기기(D8)를 따로 확인했다 |
-| **출처** | [spec](../superpowers/specs/2026-12-18-translation-pair-documents-design.md)(승인 기록과 승인 뒤 보충 1–8 포함), 그 §탐색 결과(저장소 밖 시제품으로 구조만의 문단 맞춤을 잰 결과), [plan](../superpowers/plans/2026-12-18-translation-pair-server.md) |
+| **출처** | [spec](../superpowers/specs/2026-12-18-translation-pair-documents-design.md)(승인 기록과 승인 뒤 보충 1–9 포함), 그 §탐색 결과(저장소 밖 시제품으로 구조만의 문단 맞춤을 잰 결과), [plan](../superpowers/plans/2026-12-18-translation-pair-server.md) |
 
 ## 맥락
 
