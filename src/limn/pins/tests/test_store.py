@@ -407,6 +407,93 @@ class IdTest(StoreBase):
         self.assertEqual(list(self.state.glob("pins_*.jsonl.bak")), [])
 
 
+class WriteLinkTest(StoreBase):
+    """write_link (spec §2 쓰기): under the pin lock both new texts are prepared, then pairs.json and pins.md are
+    replaced in that order; a pins.md failure leaves the new link and says so."""
+
+    LINKS = b'{"format": "limn-pairs/1", "links": {"ms=en": {"linked": false}}}\n'
+
+    def md(self, pins):
+        """A pins.md that shows the pins and the link value about to be written."""
+        return "link off\n" + render(pins)
+
+    def test_write_link_replaces_pairs_json_then_pins_md(self):
+        """pairs.json first, then pins.md drawn from the pins read under the lock."""
+        self.put('{"id": 1}\n')
+        order = []
+        real = store.atomic_write
+
+        def spy(path, text, mode=None):
+            """Records which file was replaced, then replaces it."""
+            order.append(path.name)
+            real(path, text, mode)
+
+        with mock.patch.object(store, "atomic_write", side_effect=spy):
+            self.assertIsNone(self.store.write_link(self.LINKS, None, self.md))
+        self.assertEqual(order, ["pairs.json", "pins.md"])
+        self.assertEqual(self.store.files.pairs_json.read_bytes(), self.LINKS)
+        self.assertEqual(self.store.files.pins_md.read_text(encoding="utf-8"), "link off\n#1\n")
+
+    def test_a_failure_while_preparing_changes_neither_file(self):
+        """A renderer that fails writes neither file and leaves no backup."""
+        self.store.files.pairs_json.write_bytes(b"old")
+
+        def boom(pins):
+            """A renderer that fails."""
+            raise RuntimeError("boom")
+
+        with self.assertRaises(RuntimeError):
+            self.store.write_link(self.LINKS, b"old", boom)
+        self.assertEqual(self.store.files.pairs_json.read_bytes(), b"old")
+        self.assertFalse(self.store.files.pins_md.exists())
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["pairs.json"])
+
+    def test_a_pins_md_failure_leaves_the_new_link_and_says_so(self):
+        """When pins.md cannot be replaced the new link stands and the answer is PinsMdNotWritten."""
+        real = store.atomic_write
+
+        def fail_md(path, text, mode=None):
+            """Replaces pairs.json; refuses pins.md."""
+            if path.name == "pins.md":
+                raise OSError("disk full")
+            real(path, text, mode)
+
+        with mock.patch.object(store, "atomic_write", side_effect=fail_md):
+            answer = self.store.write_link(self.LINKS, None, self.md)
+        self.assertIsInstance(answer, store.PinsMdNotWritten)
+        self.assertIn("disk full", answer.error)
+        self.assertEqual(self.store.files.pairs_json.read_bytes(), self.LINKS)
+        self.assertFalse(self.store.files.pins_md.exists())
+
+    def test_the_original_bytes_of_a_damaged_file_are_kept_as_a_bak(self):
+        """With backup the damaged bytes are kept as pairs.json.corrupt-<when>.bak before pairs.json is replaced."""
+        self.store.files.pairs_json.write_bytes(b"\xffnot json")
+        self.store.write_link(self.LINKS, b"\xffnot json", self.md)
+        baks = [p for p in self.state.iterdir() if p.name.startswith("pairs.json.corrupt-")]
+        self.assertEqual(len(baks), 1)
+        self.assertTrue(baks[0].name.endswith(".bak"))
+        self.assertEqual(baks[0].read_bytes(), b"\xffnot json")
+        self.assertEqual(self.store.files.pairs_json.read_bytes(), self.LINKS)
+
+    def test_write_link_is_fenced_when_the_run_stops(self):
+        """After RuntimeResources.stop() holds the pin lock, a link write from another thread waits and writes
+        nothing, as every pin write does."""
+        rt = ps.new_runtime(None)
+        folder = self.state / "held"
+        folder.mkdir()
+        rt.folder_holds.append(files.hold_exclusively(folder / ".serve.lock"))
+        fenced = PinStore(self.store.files, rt.pin_lock, parse_rec, parse_trash, self.sync, render)
+        rt.stop(timeout=1.0)
+        done = threading.Event()
+        thread = threading.Thread(
+            target=lambda: (fenced.write_link(self.LINKS, None, self.md), done.set()), daemon=True
+        )
+        thread.start()
+        self.assertFalse(done.wait(0.3))
+        self.assertFalse(self.store.files.pairs_json.exists())
+        self.assertFalse(self.store.files.pins_md.exists())
+
+
 class HelperTest(unittest.TestCase):
     """The two pure helpers: the stored line format and lookup by id."""
 

@@ -125,6 +125,11 @@ class RunConfig:
         return PinFiles(self.state).seq
 
     @property
+    def pairs_file(self) -> Path:
+        """pairs.json: whether each declared translation pair is linked (the pin store writes it)."""
+        return PinFiles(self.state).pairs_json
+
+    @property
     def pages_ptr(self) -> Path:
         """The pointer to the current page-image directory of the single document."""
         return self.state / "pages.cur"

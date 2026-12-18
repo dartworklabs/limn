@@ -7,8 +7,11 @@ the same thing (docs/superpowers/specs/2026-12-18-translation-pair-documents-des
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, NewType
+from typing import Literal, NewType, TypeAlias
+
+from limn.platform.text import FreeText
 
 DocKey = NewType("DocKey", str)
 FileRel = NewType("FileRel", str)  # POSIX path below the manuscript root, as a pin's file_rel
@@ -26,6 +29,10 @@ Level = Literal["block", "group", "section"]
 How = Literal["label", "tokens", "between", "limit"]
 PlaceHow = Literal["label", "tokens", "between", "limit", "mixed"]
 Side = Literal["source", "translation"]
+PairKey = NewType("PairKey", str)  # "<source key>=<translation key>", as declared and as pairs.json names a pair
+LinkError = Literal[
+    "damaged", "unreadable"
+]  # why a pair reads as unlinked: pairs.json has another shape, or won't open
 
 
 @dataclass(frozen=True)
@@ -143,3 +150,64 @@ class BlockCounts:
     block: Count
     group: Count
     section: Count
+
+
+@dataclass(frozen=True)
+class By:
+    """Who switched a pair's link: the login and display name the request was recorded as."""
+
+    login: FreeText
+    name: FreeText
+
+
+@dataclass(frozen=True)
+class LinkEntry:
+    """One pair's entry of pairs.json: whether it is linked, and when (at, as written; ts, epoch seconds) and by whom
+    it was last switched - each None when the entry does not say."""
+
+    linked: bool
+    at: FreeText | None
+    ts: float | None
+    by: By | None
+
+
+@dataclass(frozen=True)
+class LinkMissing:
+    """pairs.json does not exist: every declared pair is linked."""
+
+
+@dataclass(frozen=True)
+class LinkRead:
+    """pairs.json read and of the limn-pairs/1 shape: the entries by pair key (undeclared keys included), and the
+    file's bytes, which the next write keeps apart from the one entry it changes."""
+
+    entries: Mapping[PairKey, LinkEntry]
+    original: bytes
+
+
+@dataclass(frozen=True)
+class LinkDamaged:
+    """pairs.json opened but is not of the limn-pairs/1 shape: every pair is unlinked; original is kept as a .bak
+    before the next write replaces the file."""
+
+    original: bytes
+
+
+@dataclass(frozen=True)
+class LinkUnreadable:
+    """pairs.json exists but cannot be opened or read (permissions, an I/O error, a folder or a link in its place):
+    every pair is unlinked and nothing is written."""
+
+
+LinkFile: TypeAlias = LinkMissing | LinkRead | LinkDamaged | LinkUnreadable
+
+
+@dataclass(frozen=True)
+class LinkValue:
+    """What a pair's link is now: linked, why it is unlinked against its will (error), and the last switch's time and
+    person when the file records them."""
+
+    linked: bool
+    error: LinkError | None
+    at: FreeText | None
+    by: By | None
