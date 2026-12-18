@@ -49,7 +49,19 @@ declares no pair answers and writes `pins.md` byte for byte as before.
     agreeing.
   - New error codes: `no_pair`, `bad_pair_request`, `file_not_in_doc`, `bad_linked`, `bad_offset`,
     `pins_md_not_written` and `pair_state_unreadable`; `bad_limit` is reused. The skill gains a "Translation pair
-    documents" section. The viewer does not show pairs yet.
+    documents" section.
+  - **The viewer shows the pair.** On a paired document a link switch (`연결 켜짐`/`연결 꺼짐`, who switched it and
+    when in its tip) stands beside the source link, in the documents popover while that link is folded, and in the
+    phone's navigation sheet; viewers and a tab that lost the connection cannot press it. While the link is on, a
+    user tab switch to the partner (a link, the popover, the sheet, the chooser, Ctrl+PgUp/PgDn, Alt+digit) asks the
+    pair place of the point a third down the free PDF area: the remembered spot is drawn at once and an answer that
+    comes within 250 ms, in the same visit, with no input since and on the build on screen, moves the paragraph to
+    the height the leaving one stood at and flashes it; a link hovered or focused asks ahead, so the first draw is
+    the pair place. A group or section place, or none, says so on the status line. A pin card with a pair place
+    gains an icon button `짝 자리 보기`; the pin list gains the section `원문이 앞선 문단` between `검토 대기` and
+    `완료` (rows by 200 with `더 읽기`, `계산 중` or `확인 불가(…)` in its head, never an empty list); side by side
+    opens the linked partner first, and its head gains `짝 자리로`, which moves only the side pane to the pair place
+    of the paragraph the main pane is reading. An instance with no pair sends no pair request and looks as before.
   - Rolling back: an older release does not read `PAIRS`, so its server starts without the pair; an older
     `limn doc add`, `remove` or `build` drops the `PAIRS` line, so declare the pair again after upgrading.
     `pairs.json` keeps its values.
