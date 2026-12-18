@@ -257,7 +257,7 @@ Typst 원고는 `--main main.typ` 또는 `--doc paper=본문:paper::src/main.typ
 
 ## 사용자에게 뷰어 띄워 주기
 
-1. **설치**(한 번): `uv tool install git+https://github.com/dartworklabs/limn@v0.4.77` 뒤 `limn version` 으로 확인한다.
+1. **설치**(한 번): `uv tool install git+https://github.com/dartworklabs/limn@v0.4.78` 뒤 `limn version` 으로 확인한다.
 2. **포트를 확인한다(강제).** 확인 없이 바인딩하지 않는다.
 
    ```bash

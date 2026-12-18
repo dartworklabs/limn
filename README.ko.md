@@ -45,12 +45,12 @@
   [Markdown과 텍스트 파일](docs/README.ko.md#tex-없이-시작하기)에는 둘 다 필요 없습니다.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.77
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.78
 limn version
 ```
 
 셸이 `limn`을 찾지 못하면 `uv tool update-shell`을 실행하고 새 터미널을 엽니다.
-GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.77`을 써도 됩니다.
+GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.78`을 써도 됩니다.
 
 ### Limn 업데이트
 

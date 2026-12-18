@@ -1,14 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.4.78 — 2026-12-19
 
-The agent contract changes in two ways, as the owner approved. One rule changes: which document a `POST /api/pin`
-that names a file and no `doc` is stored under, when LaTeX documents share one folder; a request that names its `doc`
-is answered as before. And translation pair documents are added: three HTTP paths, a `pair` field on document
-entries and on pins, seven error codes and new `pins.md` lines. Nothing is removed or renamed, and an instance that
-declares no pair answers and writes `pins.md` byte for byte as before.
+You can now review Typst manuscripts, read two documents side by side and track which paragraphs of a LaTeX
+translation may need updating. The agent API gains Typst values and translation pair endpoints. For LaTeX
+documents sharing a folder, Limn also changes how it chooses a document when a pin names only a file.
+Existing HTTP paths and fields keep their names.
 
-- **Translation pair documents (ADR-0067, proposed).** Two LaTeX documents that are one paper in two languages can be
+- **Typst manuscripts (ADR-0068).** From the v0.4.78 source tree, run `cargo install --locked --path typst`
+  and put `limn-typst` on the server's PATH. The helper is optional for other document types. You also need
+  Poppler and the fonts your manuscript uses. Install Fontconfig to discover system fonts.
+  - Open a project with `limn serve --manuscript . --main main.typ` or add it alongside another document with
+    `--doc 'paper=Paper:paper::src/main.typ'`. Limn watches local inputs and keeps the last good PDF if a build fails.
+  - Drag over a sentence, equation, table cell or image to pin its source lines, including lines in another file.
+    Adjust the range, ask a question or suggest replacement text. A selection without a clear source can still
+    be saved as a region pin. After a rebuild, Limn uses the source snapshot from the displayed PDF to track edits.
+  - Agents can see `typst` as a document kind, build phase or pick method (`via`). The existing line and region
+    pin formats still apply. Keep package sources in the project and use relative imports. The compiler does
+    not download packages. Translation pairs and comparison PDFs require LaTeX.
+
+- **Translation pair documents (ADR-0067).** Two LaTeX documents that are one paper in two languages can be
   declared a pair: `--pair SOURCE=TRANSLATION` on `limn serve`, the instance key `PAIRS="ms=en"`, set with
   `limn doc pair <instance> <source> <translation> [--restart]` and removed with `limn doc unpair`; `limn doc list`
   shows the pair, `limn doc remove` drops the pair of a document it removes, and every command that rewrites the
@@ -100,6 +111,10 @@ declares no pair answers and writes `pins.md` byte for byte as before.
     document refused as too large, or one that could not be read, is read again once it changes or on the next poll.
   - The button in the document bar gives way first when the bar runs out of room; [⋯] keeps the row. With one
     document there is neither. The agent contract and the page policy are unchanged.
+
+- **User guides and viewer help.** The [English](https://dartworklabs.github.io/limn/) and
+  [Korean](https://dartworklabs.github.io/limn/ko/) guides include illustrated review steps and offline search.
+  Open the guide from the viewer's help menu.
 
 ## 0.4.77 — 2026-12-18
 
