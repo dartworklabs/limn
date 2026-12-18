@@ -139,11 +139,11 @@ def compute_lag(
             return LagComputed(None, error)
         case Repository():
             pass
-    outcome = _rows(repo, alignment, source, translation, history, budget)
+    outcome = rows_in(repo, alignment, source, translation, history, budget)
     return LagComputed(repo, outcome)
 
 
-def _rows(
+def rows_in(
     repo: Repository,
     alignment: Alignment,
     source: Mapping[FileRel, Sequence[SourceLine]],
@@ -151,7 +151,7 @@ def _rows(
     history: KeptHistory,
     budget: Budget,
 ) -> tuple[LagRow, ...] | LagError:
-    """compute_lag's work once the repository is known."""
+    """compute_lag's work once the repository is known (repo, read by git_queries.repository)."""
     files_s, files_t = list(source), list(translation)
     known = git_queries.tracked(repo, files_s, budget)
     match known:

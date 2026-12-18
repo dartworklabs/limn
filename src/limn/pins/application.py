@@ -294,6 +294,7 @@ def assemble_pins(
         commands.maintenance_files,
         before_lock=commands.pairs.refresh,
         before_lock_files=commands.pairs.watched,
+        due=commands.pairs.lag_due,
     )
     startup = PinStartup(commands.init_seq, render, maintenance.run, maintenance.watch, learn_record_folders)
     counts = PinCountQueries(view.counts_by_document, view.state_counts, lambda: change_token(settings().pins_jsonl))

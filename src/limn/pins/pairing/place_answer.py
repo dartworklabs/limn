@@ -1,7 +1,7 @@
-"""What a translation pair place says as JSON (spec §4, §5): pure shaping, imported by the pin record projection and
-the pair routes alike."""
+"""What a translation pair place says as JSON (spec §4, §5), and a lag row (spec §8): pure shaping, imported by the
+pin record projection and the pair routes alike."""
 
-from limn.pins.pairing.model import Edge, NotPrinted, Piece, Place, PlaceFound, PlaceNone, Printed, Where
+from limn.pins.pairing.model import Edge, LagRow, NotPrinted, Piece, Place, PlaceFound, PlaceNone, Printed, Where
 
 
 def _edge_wire(edge: Edge) -> dict[str, object]:
@@ -72,3 +72,30 @@ def place_answer(outcome: PlaceFound | PlaceNone) -> dict[str, object]:
             out["from"] = side_wire(leaving)
             out["to"] = side_wire(arriving)
             return out
+
+
+def _lag_side_wire(place: Place) -> dict[str, object]:
+    """One side of a lag row: ranges ([] for an empty side), then - only when present - after and before."""
+    out: dict[str, object] = {"ranges": [{"file": span.file, "lo": span.lo, "hi": span.hi} for span in place.ranges]}
+    if place.after is not None:
+        out["after"] = _edge_wire(place.after)
+    if place.before is not None:
+        out["before"] = _edge_wire(place.before)
+    return out
+
+
+def lag_row_wire(row: LagRow) -> dict[str, object]:
+    """One row of a pair's lag list (GET /api/pair lag): why, level, the source side - with head, the first characters
+    of its first block, when it has a block - the translation side, and since: the translation side's base commit by
+    the short name git gives it and its time, null for the working tree."""
+    source = _lag_side_wire(row.source)
+    if row.head is not None:
+        source["head"] = row.head
+    since = None if row.since is None else {"commit": row.since.short, "at": row.since.at}
+    return {
+        "why": row.why,
+        "level": row.level,
+        "source": source,
+        "translation": _lag_side_wire(row.translation),
+        "since": since,
+    }

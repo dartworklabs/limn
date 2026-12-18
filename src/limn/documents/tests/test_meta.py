@@ -856,12 +856,33 @@ class PairEntries(Base):
         agree."""
         docs = self.entries(self.get("/api/docs"))
         ms, en = docs["ms"]["pair"], docs["en"]["pair"]
-        self.assertEqual(list(ms), ["doc", "role", "linked", "pair_rev"])
+        self.assertEqual(list(ms), ["doc", "role", "linked", "lag_state", "lag_n", "pair_rev"])
         self.assertEqual((ms["doc"], ms["role"], ms["linked"]), ("en", "source", True))
         self.assertEqual((en["doc"], en["role"], en["linked"]), ("ms", "translation", True))
         self.assertRegex(ms["pair_rev"], "^[0-9a-f]{12}$")
         metas = self.entries(self.get("/api/meta?doc=ms"))
         self.assertEqual((metas["ms"]["pair"], metas["en"]["pair"]), (ms, en))
+
+    def test_the_document_entry_carries_lag_state_lag_n_and_pair_rev(self):
+        """lag_state and lag_n come before pair_rev: pending with no count until the maintenance run computed the list
+        in a repository, then ready with its count - and pair_rev moves with it; the light poll carries the same."""
+        import shutil
+        import subprocess
+
+        if shutil.which("git") is None:
+            self.skipTest("git not available")
+        before = self.entries(self.get("/api/docs"))["ms"]["pair"]
+        self.assertEqual((before["lag_state"], before["lag_n"]), ("pending", None))
+        env = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com"}
+        env.update(GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@example.com")
+        for args in (["init", "-q"], ["add", "--", "kr", "en"], ["commit", "-qm", "both"]):
+            subprocess.run(["git", *args], cwd=self.src, env=env, check=True, capture_output=True)
+        ps.APP.assembly.pins.commands.pairs.refresh()
+        after = self.entries(self.get("/api/docs"))["ms"]["pair"]
+        self.assertEqual((after["lag_state"], after["lag_n"]), ("ready", 0))
+        self.assertEqual(list(after)[-3:], ["lag_state", "lag_n", "pair_rev"])
+        self.assertNotEqual(after["pair_rev"], before["pair_rev"])
+        self.assertEqual(self.entries(self.get("/api/meta?doc=en&light=1"))["ms"]["pair"], after)
 
     def test_an_unpaired_document_entry_has_no_pair(self):
         """nt is in no pair: its entries have no key."""
@@ -880,14 +901,17 @@ class PairEntries(Base):
         by = {"login": "alice@example.com", "name": "Alice Kim"}
         write_links({"ms=en": {"linked": False, "at": "2026-12-18 10:12:03", "ts": 1797556323.4, "by": by}})
         pair = self.entries(self.get("/api/docs"))["ms"]["pair"]
-        self.assertEqual(list(pair), ["doc", "role", "linked", "at", "by", "pair_rev"])
+        self.assertEqual(list(pair), ["doc", "role", "linked", "at", "by", "lag_state", "lag_n", "pair_rev"])
         self.assertEqual((pair["linked"], pair["at"], pair["by"]), (False, "2026-12-18 10:12:03", by))
         write_links({"ms=en": {"linked": "no"}})
         pair = self.entries(self.get("/api/docs"))["ms"]["pair"]
-        self.assertEqual(list(pair), ["doc", "role", "linked", "link_error", "pair_rev"])
+        self.assertEqual(list(pair), ["doc", "role", "linked", "link_error", "lag_state", "lag_n", "pair_rev"])
         self.assertEqual((pair["linked"], pair["link_error"]), (False, "damaged"))
         ps.APP.C.pairs_file.unlink()
-        self.assertEqual(list(self.entries(self.get("/api/docs"))["ms"]["pair"]), ["doc", "role", "linked", "pair_rev"])
+        self.assertEqual(
+            list(self.entries(self.get("/api/docs"))["ms"]["pair"]),
+            ["doc", "role", "linked", "lag_state", "lag_n", "pair_rev"],
+        )
 
     def test_without_pairs_docs_and_meta_are_byte_identical(self):
         """With no pair declared the bodies are those with no pair lookup at all, and the link file is never read."""

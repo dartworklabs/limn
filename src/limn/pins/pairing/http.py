@@ -12,12 +12,13 @@ from limn.pins.pairing.model import (
     LineNo,
     LineRequest,
     LinkRequest,
+    PairPage,
     PlaceFound,
     PlaceNone,
     PlaceOutcome,
     PointRequest,
 )
-from limn.pins.pairing.place_answer import place_answer
+from limn.pins.pairing.place_answer import lag_row_wire, place_answer
 from limn.pins.pairing.service import (
     LinkOutcome,
     LinkSet,
@@ -132,13 +133,26 @@ def blocks_wire(counts: BlockCounts) -> dict[str, object]:
     return {"block": counts.block, "group": counts.group, "section": counts.section}
 
 
-def pair(service: PairFacts, doc: Doc) -> dict[str, object]:
-    """GET /api/pair for doc: its pair's facts as the document entries carry them (brief) and the alignment's bundle
-    counts by level (blocks), both of one alignment (pair_view), or 404 no_pair when doc is in no pair."""
+def pair(service: PairFacts, doc: Doc, page: PairPage) -> dict[str, object]:
+    """GET /api/pair for doc: its pair's facts as the document entries carry them (brief), the alignment's bundle
+    counts by level (blocks) and the lag list - lag_state, lag_n (a number only when ready), lag_error (null unless
+    unavailable) and the rows of page, from its offset at most its limit of them (lag), then the offset and the next
+    page's offset (null when there is no more) - all of one alignment (pair_view); 404 no_pair when doc is in no
+    pair."""
     view = service.pair_view(doc.key)
     if view is None:
         raise HTTPError(404, NO_PAIR % doc.key, reason="no_pair")
-    return {"pair": view.brief, "blocks": blocks_wire(view.blocks)}
+    rows, end = view.lag.rows, page.offset + page.limit
+    return {
+        "pair": view.brief,
+        "blocks": blocks_wire(view.blocks),
+        "lag_state": view.lag.state,
+        "lag_n": len(rows) if view.lag.state == "ready" else None,
+        "lag_error": view.lag.error,
+        "lag": [lag_row_wire(row) for row in rows[page.offset : end]],
+        "offset": page.offset,
+        "next_offset": end if end < len(rows) else None,
+    }
 
 
 def pair_link(service: PairLinks, doc: Doc, request: LinkRequest, authority: object) -> dict[str, object]:
