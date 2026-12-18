@@ -190,6 +190,128 @@ class NoOtherGitCall(unittest.TestCase):
             self.assertNotIn("shell", {k.arg for k in call.keywords})
 
 
+def snapshot(root: Path) -> dict[str, tuple[int, int, int, bytes | None]]:
+    """Bytes, size, inode and nanosecond mtime of every file and folder below root, without following links."""
+    out: dict[str, tuple[int, int, int, bytes | None]] = {}
+    for path in [root, *sorted(root.rglob("*"))]:
+        st = path.lstat()
+        data = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+        out[str(path.relative_to(root))] = (st.st_ino, st.st_size, st.st_mtime_ns, data)
+    return out
+
+
+def plain_git(cwd: Path, *args: str) -> str:
+    """Set up a test repository with the real git, fixed names and dates; its stdout."""
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "GIT_AUTHOR_DATE": "2026-12-11T09:30:12+09:00",
+        "GIT_COMMITTER_DATE": "2026-12-11T09:30:12+09:00",
+    }
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+
+
+@unittest.skipUnless(shutil.which("git"), "git not available")
+class ReadOnlyGit(unittest.TestCase):
+    """read_git: the maintenance run's history reads name the read-only environment themselves (spec open item 1)."""
+
+    def setUp(self):
+        """A repository with two commits of main.tex."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name) / "repo"
+        self.repo.mkdir()
+        plain_git(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "main.tex").write_text("one\ntwo\n", encoding="utf-8")
+        plain_git(self.repo, "add", "main.tex")
+        plain_git(self.repo, "commit", "-qm", "first")
+        self.first = plain_git(self.repo, "rev-parse", "HEAD").strip()
+        (self.repo / "main.tex").write_text("one\ntwo changed\nthree\n", encoding="utf-8")
+        plain_git(self.repo, "commit", "-qam", "second")
+
+    def env_of(self, call) -> dict[str, str]:
+        """The environment a git call gave git, as an alias that prints it shows it."""
+        code, out, _err = call(["-c", "alias.showenv=!env", "showenv"], self.repo, 10)
+        self.assertEqual(code, 0)
+        return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+    def test_read_git_sets_the_read_only_environment_outside_a_read_scope(self):
+        """Outside any read scope read_git still blocks optional locks, lazy fetch and every transport."""
+        env = self.env_of(gitrun.read_git)
+        self.assertEqual(
+            {key: env.get(key) for key in ("GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "GIT_OPTIONAL_LOCKS")},
+            {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_OPTIONAL_LOCKS": "0"},
+        )
+        self.assertEqual(
+            git_env({}, read_only=True)["GIT_OPTIONAL_LOCKS"], "0", "git_env names the environment when asked"
+        )
+
+    def test_git_outside_a_read_scope_is_unchanged(self):
+        """Every other git call outside a read scope keeps the environment it had: no read restriction added."""
+        env = self.env_of(gitrun.git)
+        for key in ("GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "GIT_OPTIONAL_LOCKS"):
+            self.assertNotIn(key, env)
+
+    def test_read_only_git_writes_nothing(self):
+        """blame, diff, rev-list and rev-parse through read_git write nothing under .git, even with a stat-dirty index
+        that a plain status refreshes (the control at the end proves the index was stale)."""
+        main = self.repo / "main.tex"
+        main.write_bytes(main.read_bytes())
+        os.utime(main, ns=(time.time_ns() + 5_000_000_000,) * 2)
+        before = snapshot(self.repo / ".git")
+        for args in (
+            ["blame", "--porcelain", "--", "main.tex"],
+            ["diff", "--no-ext-diff", "--no-renames", "-U0", self.first, "--"],
+            ["rev-list", "--topo-order", "HEAD"],
+            ["rev-parse", "--show-toplevel", "--absolute-git-dir", "HEAD"],
+        ):
+            code, _out, err = gitrun.read_git(args, self.repo, 10)
+            self.assertEqual(code, 0, err)
+        self.assertEqual(snapshot(self.repo / ".git"), before)
+        self.assertEqual(gitrun.git(["status", "--porcelain"], self.repo)[0], 0)
+        self.assertNotEqual(snapshot(self.repo / ".git"), before, "the index was not stale: the test proves nothing")
+
+    def test_read_git_in_a_partial_clone_fetches_nothing(self):
+        """A blob a partial clone lacks is not fetched from its promisor remote, even when the clone's configuration
+        allows the file transport: the read fails and the object store is as it was."""
+        plain_git(self.repo, "config", "uploadpack.allowFilter", "true")
+        clone = Path(self.tmp.name) / "clone"
+        plain_git(
+            Path(self.tmp.name),
+            "clone",
+            "-q",
+            "--no-local",
+            "--no-checkout",
+            "--filter=blob:none",
+            self.repo.as_uri(),
+            str(clone),
+        )
+        plain_git(clone, "config", "protocol.file.allow", "always")
+        before = snapshot(clone / ".git")
+        code, _out, _err = gitrun.read_git(["cat-file", "-p", self.first + ":main.tex"], clone, 10)
+        self.assertNotEqual(code, 0)
+        code, _out, _err = gitrun.read_git(["blame", "--porcelain", self.first, "--", "main.tex"], clone, 10)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(snapshot(clone / ".git"), before)
+        code, out, _err = gitrun.git(["cat-file", "-p", self.first + ":main.tex"], clone)
+        self.assertEqual((code, out), (0, "one\ntwo\n"), "a plain git fetches it: the test proves nothing otherwise")
+
+    def test_read_git_keeps_bytes_that_are_not_utf8(self):
+        """Output that is not UTF-8 never raises: such a byte comes back as a surrogate escape."""
+        code, out, _err = gitrun.read_git(["-c", "alias.raw=!printf 'a\\377b'", "raw"], self.repo, 10)
+        self.assertEqual((code, out), (0, "a\udcffb"))
+
+    def test_read_git_normalizes_start_failure_and_timeout(self):
+        """A git that cannot start, or runs out of time, gives the empty outcome git() gives."""
+        self.assertEqual(gitrun.read_git(["status"], self.repo / "missing", 10), (None, "", ""))
+        error = subprocess.TimeoutExpired(["git", "status"], 1)
+        with mock.patch.object(gitrun, "run_git", side_effect=error):
+            self.assertEqual(gitrun.read_git(["status"], self.repo, 1), (None, "", ""))
+
+
 @unittest.skipUnless(shutil.which("git"), "git not available")
 class CallSites(unittest.TestCase):
     """Each git call site of the package, run against a real repository through a recording fake git."""
