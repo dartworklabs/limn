@@ -32,6 +32,21 @@ declares no pair answers and writes `pins.md` byte for byte as before.
   - **`pins.md`** gets a `번역 짝:` line per pair under `문서:` (also when the link is off, saying to edit only the
     pinned document), a guidance clause for linked pairs, the `번역 짝` marker and a `## 번역 짝` section listing each
     open pin's place, before `## 제안 문안`.
+  - **Paragraphs where the source moved ahead of the translation.** For a linked pair the upkeep run decides from git,
+    before the pin lock, which paired places changed in the source after the commit the translation last changed
+    there: by the order of the commits, never their times, with removed lines counted; a place with uncommitted edits
+    on both sides reads as `unsure`. Its git runs with the read-only environment named explicitly: one `git blame`
+    per translation file, at most 256 base commits and 20 seconds of git per pair; past them the list is
+    unavailable, never partial. It is computed again once its inputs change, at most every 15 seconds while they
+    keep changing, and the 2-second check stats `HEAD`, the branch file, `packed-refs` and a reftable's table list,
+    so a commit alone is noticed. No GET runs git. Document entries' `pair` adds `lag_state` and `lag_n`, and
+    `pair_rev` changes with the list; `GET /api/pair` adds `lag_state`, `lag_n`, `lag_error`, the rows `lag` (`why`,
+    `level`, `source`, `translation`, `since`) paged by `offset` and `limit`, and `next_offset`. `pins.md` adds
+    ` · 원문이 앞선 문단: 다시 계산 중` or ` · 원문이 앞선 문단: 확인 불가(git 이력을 읽지 못함)` to a pair's head
+    line, and a ``## 원문이 앞선 문단 N곳 — `ms` → `en` `` section per pair after `## 제안 문안`, with at most 50
+    rows and then a line naming the request for the rest. The list holds candidates: the skill says to work on it
+    only when the user asks, never to edit the source, and never to report an empty list as the two manuscripts
+    agreeing.
   - New error codes: `no_pair`, `bad_pair_request`, `file_not_in_doc`, `bad_linked`, `bad_offset`,
     `pins_md_not_written` and `pair_state_unreadable`; `bad_limit` is reused. The skill gains a "Translation pair
     documents" section. The viewer does not show pairs yet.

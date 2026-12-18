@@ -7,7 +7,7 @@
 | **상태** | 제안 |
 | **결정일** | — (제안. 이 결정들을 담은 설계는 소유자가 2026-12-18 승인했다) |
 | **결정자** | Limn 소유자. 스위치의 범위와 밀린 문단의 목록이라는 방향을 고르고(2026-12-18, 대화의 선택 창), 독립 검토를 반영한 설계 문서를 승인했다(2026-12-18). 같은 창에서 근거 있는 쌍만 1:1로 묶기(D5), `agent` 도 스위치를 바꾸기(D3), 꺼져도 `pins.md` 머리 한 줄 남기기(D8)를 따로 확인했다 |
-| **출처** | [spec](../superpowers/specs/2026-12-18-translation-pair-documents-design.md)(승인 기록과 승인 뒤 보충 1–9 포함), 그 §탐색 결과(저장소 밖 시제품으로 구조만의 문단 맞춤을 잰 결과), [plan](../superpowers/plans/2026-12-18-translation-pair-server.md) |
+| **출처** | [spec](../superpowers/specs/2026-12-18-translation-pair-documents-design.md)(승인 기록과 승인 뒤 보충 1–10 포함), 그 §탐색 결과(저장소 밖 시제품으로 구조만의 문단 맞춤을 잰 결과), [plan](../superpowers/plans/2026-12-18-translation-pair-server.md) |
 
 ## 맥락
 
@@ -63,6 +63,6 @@
 
 ## 결과
 
-- 새 하위 패키지 `src/limn/pins/pairing/` 이 맞춤 블록(`block_rules.py`), 토큰과 무게(`token_rules.py`), 맞춤과 짝 자리(`align_rules.py`), 문서 읽기(`reading_service.py`), 연결 파일(`link_parse.py`·`link_queries.py`), 실행의 기억과 연결 쓰기(`service.py`), HTTP(`input.py`·`http.py`·`place_answer.py`·`routes.py`)를 맡는다. `pairs.json` 의 쓰기는 `pins/store.py` 의 `PinStore.write_link` 다. 선언은 `runtime/` 의 `--pair` 와 인스턴스 셸의 `PAIRS`·`limn doc pair`·`unpair` 다.
-- 서버와 계약은 둘로 나눠 넣는다. 먼저 넣는 쪽은 D1–D8, D10, D11(선언, 연결, 맞춤, 짝 자리, 핀의 `pair`, 문서 항목의 `pair`, `pins.md` 의 머리 줄·안내·표시·`## 번역 짝`, 스킬)이다. D9의 목록(`GET /api/pair` 의 목록 필드, 문서 항목의 목록 상태, `pins.md` 의 목록 절과 머리 줄의 목록 말, 유지 실행의 git 읽기)은 다음 변경이 더한다. D12의 뷰어는 PoC를 본 뒤에 넣는다.
-- Handbook의 instances.md(§번역 짝 (`PAIRS=`)), operations.md(§실행 인자), domain.md(§번역 짝, §번역 짝의 한계), api.md(§번역 짝 문서, §번역 짝의 줄과 절), build-sync.md(§요청과 독립된 핀 유지), architecture.md(§4, §HTTP 읽기 능력과 유지 실행), viewer.md(§여러 문서 전환), index.md(§파일 지도)를 같은 변경에서 고친다. README·사용 안내서·스킬은 영어·한국어 두 벌을 함께 고친다.
+- 새 하위 패키지 `src/limn/pins/pairing/` 이 맞춤 블록(`block_rules.py`), 토큰과 무게(`token_rules.py`), 맞춤과 짝 자리(`align_rules.py`), 문서 읽기(`reading_service.py`), 연결 파일(`link_parse.py`·`link_queries.py`), 실행의 기억과 연결 쓰기(`service.py`), 원문이 앞선 문단의 판정(`lag_rules.py`)과 그 git 읽기(`git_queries.py`·`lag_service.py`), HTTP(`input.py`·`http.py`·`place_answer.py`·`routes.py`)를 맡는다. 유지 실행의 git은 `platform/git.py` 의 `read_git()` 으로 읽기 전용 환경을 이름으로 청한다. `pairs.json` 의 쓰기는 `pins/store.py` 의 `PinStore.write_link` 다. 선언은 `runtime/` 의 `--pair` 와 인스턴스 셸의 `PAIRS`·`limn doc pair`·`unpair` 다.
+- 서버와 계약은 둘로 나눠 넣는다. 먼저 넣은 쪽은 D1–D8, D10, D11(선언, 연결, 맞춤, 짝 자리, 핀의 `pair`, 문서 항목의 `pair`, `pins.md` 의 머리 줄·안내·표시·`## 번역 짝`, 스킬)이다. 다음 변경이 D9의 목록(`GET /api/pair` 의 목록 필드, 문서 항목의 `lag_state`·`lag_n`, `pins.md` 의 `## 원문이 앞선 문단` 절과 머리 줄의 목록 말, 유지 실행의 git 읽기, 스킬의 목록 단계)을 더한다. D12의 뷰어는 PoC를 본 뒤에 넣는다.
+- Handbook의 instances.md(§번역 짝 (`PAIRS=`)), operations.md(§실행 인자), domain.md(§번역 짝, §원문이 앞선 문단, §번역 짝의 한계), api.md(§번역 짝 문서, §원문이 앞선 문단 목록, §번역 짝의 줄과 절), build-sync.md(§git 프로세스, §요청과 독립된 핀 유지), architecture.md(§4, §HTTP 읽기 능력과 유지 실행), viewer.md(§여러 문서 전환), index.md(§파일 지도)를 같은 변경에서 고친다. README·사용 안내서·스킬은 영어·한국어 두 벌을 함께 고친다.
