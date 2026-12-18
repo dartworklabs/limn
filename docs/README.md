@@ -109,7 +109,7 @@ Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** 
 
 ## The viewer at a glance
 
-<img src="assets/walkthrough/viewer.en.png" width="760" alt="The Limn viewer with a paper on the left, numbered pin marks on the page and the list of open pins on the right.">
+<img src="assets/walkthrough/viewer.en.png" width="760" alt="The viewer with six numbered regions: 1 the toolbar, 2 the outline, 3 the page, 4 the summary, 5 the pin list and 6 a pin card.">
 
 1. **Toolbar.** Switch between **Manuscript** and **Changes** (the history of edits), search the text, rebuild the PDF, go to a page and zoom. **More** (**⋯**) holds the theme, language, notifications, **Trash**, **Download PDF** and **Help**.
 2. **Outline.** Jump to a chapter or section.
@@ -140,7 +140,7 @@ Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** 
 | **Location lost** | The passage's first sentence changed or was deleted, so Limn can't find it. Choose **Edit**, then **Relocate**. |
 | **Location uncertain** | Less than 90% of the text you selected is in the lines Limn found. Check the source lines before relying on them. |
 | **Past location** | Limn can't tell where the pin's lines are in the current PDF, so it draws no mark. Check the line range and note. |
-| **Within #2's range**, **Same range as #2**, **Partially overlaps #2** | Another open pin covers the same lines. Pins in the same range are best fixed together. |
+| **Within #2's range**, **Encloses #2**, **Same range as #2**, **Partially overlaps #2** | Another open pin covers the same lines. Pins in the same range are best fixed together. |
 
 ### On a phone or tablet
 
@@ -211,6 +211,7 @@ To resume in the same terminal, rerun just the last two lines starting with `lim
 
 ## More help
 
+- **Something not working?** · [Troubleshooting](#troubleshooting)
 - **Host a review** · [Install and update](../README.md#install) · [Share a manuscript](../README.md#share-a-manuscript) · [Keep a server running](../README.md#keep-a-server-running) · [Security](../SECURITY.md)
 - **Review other files** · [PDFs, figures, Markdown, text and source code](../README.md#review-other-documents)
 - **Work with an agent** · [Setup](../README.md#work-with-an-agent) · [Agent skill](../skill/SKILL.md)

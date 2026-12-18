@@ -25,5 +25,22 @@ Colours: ink `#15161a`, paper `#fbfaf7`, cream `#f4ede1`, vermilion `#e8452c` (t
 wordmark; replace it with a fresh export. The screenshots show a sample paper ("Sample paper", "A. Author"), no real
 manuscript. GitHub has no API for the social preview: upload `social-preview.png` under Settings, Social preview.
 
+## User guide screenshots
+
+`walkthrough/` holds the screenshots of the user guide ([`docs/README.md`](../README.md),
+[`docs/README.ko.md`](../README.ko.md)), one per interface language (`*.en.png`, `*.ko.png`). They are taken of Limn
+itself on sample documents, at three times their displayed width:
+
+| File | What it shows |
+| --- | --- |
+| `overview` | a pin on the Markdown example of "Try Limn without TeX", with its card |
+| `pdf` | the note box below a selection in a PDF |
+| `step-1` to `step-4` | selecting, writing, saving and replying on a phone, on the same Markdown example |
+| `viewer` | the viewer on a sample paper with pins in every state, its six regions framed and numbered |
+
+The numbers in `viewer` are square ink badges so they do not read as the viewer's round, coloured pin marks; the list
+under the image explains them. Retake a screenshot when the screen it shows changes. The guide build copies every
+screenshot of the language, and `docs/site/test_search.py` checks each one loads and is described.
+
 The Limn logo and name are trademarks of Dartwork and are not covered by the software license
 ([TRADEMARKS.md](../../TRADEMARKS.md)). A fork must replace `brand/` and `social-preview.png` with its own.

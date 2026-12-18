@@ -24,23 +24,45 @@ SITE = ROOT / "docs/site"
 OUTPUT = ROOT / "build/docs"
 GITHUB = "https://github.com/dartworklabs/limn"
 
-# The filenames are also the translation keys for the language switch.
-TOPICS = {
+# Each page is one level-two section. The filenames are also the translation keys for the language switch.
+# GUIDE sections come from docs/README*.md, whose remaining sections form the home page; README sections from
+# the root README*.md.
+GUIDE = {
+    "en": {
+        "first-pin": "Your first pin",
+        "review": "Review and discuss",
+        "viewer": "The viewer at a glance",
+        "try": "Try Limn without TeX",
+        "help": "Troubleshooting",
+    },
+    "ko": {
+        "first-pin": "첫 핀 남기기",
+        "review": "검토하고 대화하기",
+        "viewer": "화면 한눈에 보기",
+        "try": "TeX 없이 시작하기",
+        "help": "문제 해결",
+    },
+}
+README = {
     "en": {
         "install": "Install",
         "start": "Run one server",
         "files": "Review other documents",
         "share": "Share a manuscript",
-        "agent": "For agents",
+        "running": "Keep a server running",
+        "agent": "Work with an agent",
     },
     "ko": {
         "install": "설치",
         "start": "서버 하나 띄우기",
         "files": "다른 문서도 함께 열기",
         "share": "공저자와 원고 공유하기",
+        "running": "서버 계속 실행하기",
         "agent": "에이전트에게 수정 맡기기",
     },
 }
+HOME = {"en": "More help", "ko": "더 알아보기"}
+SWITCH = {"en": "English · [한국어](README.ko.md)", "ko": "[English](README.md) · 한국어"}
 
 
 def sections(path: Path, required: set[str]) -> dict[str, str]:
@@ -95,7 +117,8 @@ def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str
             path, _, fragment = url.partition("#")
             target = (origin.parent / path).resolve() if path else origin
             if local := routes.get((target, fragment)):
-                dest = f"{local}.md"
+                # Within the same page MyST resolves the bare anchor.
+                dest = local.removeprefix(f"{page}.md") if local.startswith(f"{page}.md#") else local
             elif not path:
                 continue  # MyST checks links within the page.
             elif target.parent == ROOT / "docs" and target.name == origin.name:
@@ -112,37 +135,43 @@ def write_sources(source: Path, language: str) -> None:
     name = "README.ko.md" if language == "ko" else "README.md"
     readme = ROOT / name
     guide = ROOT / "docs" / name
-    topics = TOPICS[language]
-    if language == "ko":
-        help_title = "문제 해결"
-        switch = "[English](README.md) · 한국어"
-        required = {"첫 핀 남기기", "TeX 없이 시작하기", "더 알아보기"}
-    else:
-        help_title = "Troubleshooting"
-        switch = "English · [한국어](README.ko.md)"
-        required = {"Your first pin", "Try Limn without TeX", "More help"}
+    home = HOME[language]
 
-    routes = {(readme, github_slugify(title)): page for page, title in topics.items()}
-    routes[guide, github_slugify(help_title)] = "help"
-    root_sections = sections(readme, set(topics.values()))
-    guide_sections = sections(guide, required | {help_title})
-    pages = {page: root_sections[title] for page, title in topics.items()}
-    pages["help"] = guide_sections.pop(help_title)
+    root_sections = sections(readme, set(README[language].values()))
+    guide_sections = sections(guide, set(GUIDE[language].values()) | {home})
+    pages = {page: root_sections[title] for page, title in README[language].items()}
+    origins = dict.fromkeys(pages, readme)
+    for page, title in GUIDE[language].items():
+        pages[page] = guide_sections.pop(title)
+        origins[page] = guide
+    # A new section must be given a page, not appended to the home page unnoticed.
+    if extra := guide_sections.keys() - {"", home}:
+        raise ValueError(f"Sections without a page in {guide}: {', '.join(sorted(extra))}")
     # The header links each page to its translation instead of the GitHub guide.
-    if guide_sections[""].count(switch) != 1:
+    if guide_sections[""].count(SWITCH[language]) != 1:
         raise ValueError(f"Expected a single language switch in {guide}")
-    pages["index"] = "".join(guide_sections.values()).replace(switch, "", 1)
+    pages["index"] = "".join(guide_sections.values()).replace(SWITCH[language], "", 1)
+    origins["index"] = guide
+
+    # A link to a heading goes to the page that now holds it: a page's first heading names the page itself.
+    routes: dict[tuple[Path, str], str] = {}
+    for page, body in pages.items():
+        tokens = MarkdownIt().parse(body)
+        slugs = [github_slugify(tokens[i + 1].content) for i, t in enumerate(tokens) if t.type == "heading_open"]
+        for i, slug in enumerate(slugs):
+            # Like GitHub, a repeated slug keeps pointing at its first heading.
+            routes.setdefault(
+                (origins[page], slug), f"{page}.md" if i == 0 and page != "index" else f"{page}.md#{slug}"
+            )
 
     # Keep GitHub's relative image paths intact in the temporary MyST source tree.
     screenshots = Path("assets/walkthrough")
     (source / screenshots).mkdir(parents=True)
-    for view in ("overview", "pdf", "step-1", "step-2", "step-3", "step-4"):
-        image = screenshots / f"{view}.{language}.png"
-        shutil.copyfile(guide.parent / image, source / image)
+    for image in sorted((guide.parent / screenshots).glob(f"*.{language}.png")):
+        shutil.copyfile(image, source / screenshots / image.name)
 
     for page, body in pages.items():
-        origin = readme if page in topics else guide
-        text = page_source(body, origin, page, routes)
+        text = page_source(body, origins[page], page, routes)
         if page == "index":
             text += (SITE / f"navigation.{language}.md").read_text(encoding="utf-8")
         (source / f"{page}.md").write_text(text, encoding="utf-8")
