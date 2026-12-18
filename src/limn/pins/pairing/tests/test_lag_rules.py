@@ -93,8 +93,9 @@ def facts(
     return LagFacts({EN: tuple(blame)}, RANK, full, uncommitted, COMMITS)
 
 
-def align(source: tuple[Block, ...], translation: tuple[Block, ...], *bundles: Bundle) -> Alignment:
-    return Alignment(source, translation, bundles, partial=False)
+def align(source: tuple[Block, ...], translation: tuple[Block, ...], *bundles: Bundle, moved: int = 0) -> Alignment:
+    """An alignment of bundles; the last moved of them left the reading order (floating environments)."""
+    return Alignment(source, translation, bundles, partial=False, moved=Count(moved))
 
 
 def test_a_pair_lists_when_the_source_block_changed_after_the_translation_blocks_newest_commit():
@@ -149,6 +150,45 @@ def test_an_empty_source_side_lists_when_lines_were_removed_there():
     assert rows[0].translation.ranges == (Span(EN, LineNo(4), LineNo(5)),)
     # A removal elsewhere - inside the second source block - is not the gap's.
     assert [r.why for r in lag_rows(al, facts(blame, {C1: changed(removed=[4])}))] == []
+
+
+def test_an_empty_source_side_reaches_past_a_floating_block_to_the_next_block_in_reading_order():
+    # Source: a paragraph (lines 1-2), a floating figure (4-5), a paragraph (7-8). The figure's pair left the reading
+    # order, so its bundle comes last; the translation paragraph between the two pairs lost its source.
+    al = align(
+        paras(KR, 3),
+        paras(EN, 4),
+        bundle("block", (0,), (0,)),
+        bundle("group", (), (1,)),
+        bundle("block", (2,), (2,)),
+        bundle("block", (1,), (3,), "label"),
+        moved=1,
+    )
+    blame = blamed(C0, C1, C0, C0)
+    # The paragraph removed after the figure, or before it, is the gap's.
+    for k in (5, 6, 2, 3):
+        rows = lag_rows(al, facts(blame, {C1: changed(removed=[k])}))
+        assert [(r.why, r.since) for r in rows] == [("source_removed", COMMITS[C1])], k
+    # A line removed inside the figure is the figure's change, not the gap's.
+    assert lag_rows(al, facts(blame, {C1: changed(removed=[4])})) == ()
+
+
+def test_an_empty_translation_side_takes_the_next_translation_block_in_reading_order():
+    # Translation: a paragraph, a floating figure that left the reading order, a paragraph. The source block kept in
+    # the source alone sits between the two paragraphs, so its neighbours are those, not the figure.
+    al = align(
+        paras(KR, 4),
+        paras(EN, 3),
+        bundle("block", (0,), (0,)),
+        bundle("group", (1,), ()),
+        bundle("block", (2,), (2,)),
+        bundle("block", (3,), (1,), "label"),
+        moved=1,
+    )
+    blame = blamed(C1, C0, C1)  # the figure was last touched longest ago
+    assert lag_rows(al, facts(blame, {C0: changed(4), C1: NOTHING})) == ()
+    rows = lag_rows(al, facts(blame, {C0: changed(4), C1: changed(4)}))
+    assert [(r.why, r.since) for r in rows] == [("untranslated", COMMITS[C1])]
 
 
 def test_a_removed_line_inside_a_source_block_counts():

@@ -129,12 +129,14 @@ class Alignment:
     """Two documents' blocks and the bundles that pair them. Every block is in exactly one bundle.
 
     bundles are in reading order on both sides, then the label pairs that left that order (floating environments and
-    label pairs that cross the anchors), in the source's order. partial: a document was not followed to its end."""
+    label pairs that cross the anchors), in the source's order; moved is how many of the last bundles left it. partial:
+    a document was not followed to its end."""
 
     source: tuple[Block, ...]
     translation: tuple[Block, ...]
     bundles: tuple[Bundle, ...]
     partial: bool
+    moved: Count = Count(0)
 
 
 @dataclass(frozen=True)

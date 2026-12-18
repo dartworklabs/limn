@@ -508,7 +508,7 @@ def align(source: Sequence[Block], translation: Sequence[Block], partial: bool) 
 
     bundles = _absorb(sequence, (held_s, held_t), weight)
     bundles.extend(Bundle("block", "label", (i,), (j,)) for i, j in moved)
-    return Alignment(blocks_s, blocks_t, tuple(bundles), partial)
+    return Alignment(blocks_s, blocks_t, tuple(bundles), partial, Count(len(moved)))
 
 
 def _ranges(blocks: Sequence[Block], indices: Sequence[BlockIndex]) -> list[Span]:

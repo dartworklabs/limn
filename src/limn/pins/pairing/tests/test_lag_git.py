@@ -178,6 +178,17 @@ class LagOnRealRepositories(unittest.TestCase):
         repo.commit(repo.source)
         self.assertIn("source_removed", [r.why for r in repo.rows()])
 
+    def test_a_paragraph_removed_right_after_a_labelled_figure(self):
+        figure = "\\begin{figure}\n\\centering\n%s\n\\caption{%s}\\label{fig:a}\n\\end{figure}"
+        repo = Repo(Path(self.tmp.name) / "figure")
+        with_figure = KR_BLOCKS[1] + "\n\n" + figure % ("그림 내용", "한국어 그림")
+        repo.write(kr(b1=with_figure), en(b1=EN_BLOCKS[1] + "\n\n" + figure % ("figure body", "An English figure")))
+        repo.commit()
+        self.assertEqual(repo.rows(), ())
+        repo.write(kr(b1=with_figure, b2=""))
+        repo.commit(repo.source)
+        self.assertEqual(summary(repo.rows()), [("source_removed", "group", None, 14)])
+
     def test_a_committed_first_sentence_removal_beside_a_comment_added_in_the_working_tree(self):
         self.repo.write(kr(b1="둘째 줄은 값 7 을 말한다."))
         self.repo.commit(self.repo.source)
