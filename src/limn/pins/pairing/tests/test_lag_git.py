@@ -166,6 +166,18 @@ class LagOnRealRepositories(unittest.TestCase):
         self.repo.commit()
         self.assertEqual(summary(self.repo.rows()), [("source_removed", "group", None, 8), ("changed", "block", 8, 10)])
 
+    def test_a_paragraph_removed_beside_an_equation_rewritten_with_as_many_lines(self):
+        equation = "\\begin{equation}\\label{eq:a}\nx = 1\n\\end{equation}"
+        repo = Repo(Path(self.tmp.name) / "equation")
+        repo.write(
+            kr(b2=KR_BLOCKS[2] + "\n" + equation), en(b2=EN_BLOCKS[2] + "\n" + equation.replace("x = 1", "x = 1 "))
+        )
+        repo.commit()
+        self.assertEqual(repo.rows(), ())
+        repo.write(kr(b2="\\begin{equation}\n\\label{eq:a}\nx = 1\n\\end{equation}"))
+        repo.commit(repo.source)
+        self.assertIn("source_removed", [r.why for r in repo.rows()])
+
     def test_a_committed_first_sentence_removal_beside_a_comment_added_in_the_working_tree(self):
         self.repo.write(kr(b1="둘째 줄은 값 7 을 말한다."))
         self.repo.commit(self.repo.source)

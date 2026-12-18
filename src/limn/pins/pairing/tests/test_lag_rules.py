@@ -352,6 +352,11 @@ def test_compose_names_a_large_replaced_range_once():
     assert at(put.lines) == list(range(1, 4001))
 
 
+def test_compose_names_a_large_replaced_range_once_for_the_removals_beside_it():
+    put = compose(changed(removed=range(1, 2001)), worktree(hunk(1, 2000, 1, 4000)))
+    assert at(put.removed_after) == list(range(0, 4001))
+
+
 def test_compose_leaves_other_files_alone_and_keeps_the_working_trees_own_changes():
     committed = Changed(frozenset({(EN, LineNo(5)), (KR, LineNo(5))}), frozenset(), frozenset(), frozenset({EN}))
     put = compose(

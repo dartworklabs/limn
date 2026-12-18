@@ -283,11 +283,12 @@ def _hunk(
 ) -> None:
     """Add one hunk of file - at: its old first line and count, its new first line and count (git's -U0 header) - to
     found. Every hunk is kept for carrying lines across it; one whose text is the same once blank lines and comments
-    are set aside counts for no change. An added line with text is changed. Lines with text count as removed when no
-    text line took their place, or when the hunk lost text lines or blank lines (a paragraph went while the one beside
-    it was edited: git gives the two as one hunk). Where in the hunk they went cannot be told, so the removal stands
-    after every line from the one before the hunk to its last; when no blank line went with them, also right at the
-    two ends (the first or last sentence of a paragraph went)."""
+    are set aside counts for no change. An added line with text is changed. Lines with text removed may have been a
+    paragraph that went while the one beside it was edited (git gives the two as one hunk), and where in the hunk
+    cannot be told: the removal stands after every line from the one before the hunk to its last. Only when no text
+    line took their place or the hunk lost text lines or blank lines does it also stand right at the two ends, and
+    only when no blank line went with them (the first or last sentence of a paragraph went): marking the ends of
+    every rewritten line would list the block beside each edited first or last line."""
     old, old_n, start, count = at
     found.hunks.append(Hunk(file, LineNo(old), Count(old_n), LineNo(start), Count(count)))
     gone, came = [_code(line) for line in removed], [_code(line) for line in added]
@@ -299,11 +300,12 @@ def _hunk(
     text_gone, text_came = sum(1 for c in gone if c), sum(1 for c in came if c)
     blank_gone = sum(1 for line in removed if not line.strip())
     blank_came = sum(1 for line in added if not line.strip())
-    if text_gone == 0 or (text_came > 0 and text_gone <= text_came and blank_gone <= blank_came):
+    if text_gone == 0:
         return
     first, last = (start, start) if count == 0 else (start - 1, start + count - 1)
     found.removed_after.update((file, LineNo(k)) for k in range(first, last + 1))
-    if blank_gone == 0:
+    lost = text_came == 0 or text_gone > text_came or blank_gone > blank_came
+    if lost and blank_gone == 0:
         found.removed_in_text.update(((file, LineNo(first)), (file, LineNo(last))))
 
 

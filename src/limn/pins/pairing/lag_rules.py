@@ -200,15 +200,20 @@ def _carry_after(hunks: Sequence[Hunk], removals: Iterable[int]) -> set[int]:
     place of others may have stood anywhere among them - the lines it was removed from are in neither version - so it
     stands after the line before them and after each of them (after the line before, when the hunk only removed)."""
     out: set[int] = set()
+    named: set[int] = set()
     i = offset = 0
     for k in sorted(set(removals)):
         while i < len(hunks) and _passed(hunks[i], k):
             offset += hunks[i].new_n - hunks[i].old_n
             i += 1
-        near = [h for h in hunks[i : i + 2] if _beside(h, k)]
+        near = [j for j in (i, i + 1) if j < len(hunks) and _beside(hunks[j], k)]
         if not near:
             out.add(k + offset)
-        for hunk in near:
+        for j in near:
+            if j in named:
+                continue
+            named.add(j)
+            hunk = hunks[j]
             first = hunk.new - 1 if hunk.new_n > 0 else hunk.new
             out.update(range(first, max(first, hunk.new + hunk.new_n - 1) + 1))
     return out
