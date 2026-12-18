@@ -41815,11 +41815,13 @@ function depthScrollTop(pageBox, y, depth) {
 }
 // Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
 // page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
-// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor): nothing is on its way to watch.
+// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor), after the jump on its way is
+// ended (endJumpForScroll), whose settling would take them back to its own place: nothing is on its way to watch.
 function placeAtDepth(page, y, depth, instant) {
   const pageBox = document.getElementById('p' + page);
   if (!pageBox) return;
   if (instant) {
+    endJumpForScroll();
     $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
     return;
   }

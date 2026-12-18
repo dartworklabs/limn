@@ -3,7 +3,7 @@
 // pair place of and its depth, the scroll that brings the answer's place to the depth that point stood at, and the
 // flash on the answer's boxes as the pages arrive.
 import { $, findAll } from '../platform/dom.ts';
-import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
+import { arrivalWatch, endJumpForScroll, glideTo } from '../layout/flow-scroll.ts';
 import { META } from '../app/state.ts';
 import { PAIR_TIMING } from '../documents/rules-pair.ts';
 import type { ReadingPoint } from '../documents/state-seams.ts';
@@ -58,11 +58,13 @@ function depthScrollTop(pageBox: HTMLElement, y: number, depth: number) {
 }
 // Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
 // page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
-// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor): nothing is on its way to watch.
+// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor), after the jump on its way is
+// ended (endJumpForScroll), whose settling would take them back to its own place: nothing is on its way to watch.
 function placeAtDepth(page: number, y: number, depth: number, instant?: boolean) {
   const pageBox = document.getElementById('p' + page);
   if (!pageBox) return;
   if (instant) {
+    endJumpForScroll();
     $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
     return;
   }

@@ -30,6 +30,7 @@ SHOWS = {
     ("pdf/flow.ts", "searchBringBack"): 3,
     ("pdf/flow.ts", "searchReveal"): 2,
     ("pdf/input-selection.ts", "revealBox"): 1,
+    ("pdf/view-pair-place.ts", "placeAtDepth"): 1,
     ("verdict/view-panel.ts", "bringPage"): 1,
     ("verdict/view-reason.ts", "showDraftLine"): 1,
     ("verdict/input-lines.ts", "<top>"): 1,
