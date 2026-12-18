@@ -13,17 +13,17 @@ type SideSpot =
   | { page: number; frac: number; line?: undefined; off?: undefined }
   | { line: number; off: number; page?: undefined; frac?: undefined };
 // SPLIT: whether the pane is open and how it stands (orient), the document it shows, its visit (each document opened
-// or drawn again is a new one: an answer of an older visit is dropped), the meta of a PDF document (null for a
-// document drawn from its source) and the source stamp drawn (mtime, for a Markdown or text document), the pages'
-// scale (CSS px per point) and whether it is the fitted one (fit: it follows the pane's width), and the pane's share
-// of the document area.
+// or drawn again is a new one: an answer of an older visit is dropped), its turn (each document chosen, each opening
+// and closing is a new one: a swap still waiting on the main pane's switch gives way to it), the meta of a PDF
+// document (null for a document drawn from its source), the pages' scale (CSS px per point) and whether it is the
+// fitted one (fit: it follows the pane's width), and the pane's share of the document area.
 interface SplitState {
   open: boolean;
   orient: SplitOrient;
   doc: string | null;
   visit: number;
+  turn: number;
   meta: Meta | null;
-  mtime: number | null;
   scale: number;
   fit: boolean;
   share: number;
@@ -33,24 +33,25 @@ const SPLIT: SplitState = {
   orient: SPLIT_ORIENT.ROW,
   doc: null,
   visit: 0,
+  turn: 0,
   meta: null,
-  mtime: null,
   scale: 0,
   fit: true,
   share: SPLIT_SHARE.start,
 };
 function setSplitOpen(open: boolean) {
   SPLIT.open = open;
+  SPLIT.turn++;
 }
 function setSplitOrient(orient: SplitOrient) {
   SPLIT.orient = orient;
 }
-// Shows document doc in the side pane: a new visit, with nothing of the last document's drawn yet.
+// Shows document doc in the side pane: a new visit and turn, with nothing of the last document's drawn yet.
 function setSplitDoc(doc: string | null) {
   SPLIT.doc = doc;
   SPLIT.visit++;
+  SPLIT.turn++;
   SPLIT.meta = null;
-  SPLIT.mtime = null;
 }
 // Starts a new visit of the same document (a draw again after a change); returns it.
 function nextSplitVisit() {
@@ -58,9 +59,6 @@ function nextSplitVisit() {
 }
 function setSplitMeta(meta: Meta | null) {
   SPLIT.meta = meta;
-}
-function setSplitMtime(mtime: number | null) {
-  SPLIT.mtime = mtime;
 }
 function setSplitScale(scale: number, fit: boolean) {
   SPLIT.scale = scale;
@@ -110,7 +108,6 @@ export {
   nextSplitVisit,
   setSplitDoc,
   setSplitMeta,
-  setSplitMtime,
   setSplitOpen,
   setSplitOrient,
   setSplitScale,

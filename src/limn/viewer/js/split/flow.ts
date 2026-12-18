@@ -11,9 +11,11 @@ import { isRefusal } from '../platform/api.ts';
 import { $ } from '../platform/dom.ts';
 import { docInfo, isMarkdownDoc } from '../documents/state.ts';
 import { hashSide, multiDoc, setSideHash } from '../documents/view-tabs.ts';
-import { keepView, keptView, saveView, switchDoc } from '../documents/flow-switch.ts';
+import { forgetView, keepView, keptView, saveView, switchDoc } from '../documents/flow-switch.ts';
 import type { KeptView } from '../documents/flow-switch.ts';
+import { keptSpot } from '../documents/flow-rebuild.ts';
 import { relayout, restoreAnchor, topAnchor } from '../layout/flow.ts';
+import { MARKDOWN_VIEW } from '../markdown/state.ts';
 import { readSpot, readingAnchor, restoreReadingAnchor } from '../markdown/view-reading.ts';
 import { readSideMeta, readSideSource } from './api.ts';
 import {
@@ -23,7 +25,6 @@ import {
   nextSplitVisit,
   setSplitDoc,
   setSplitMeta,
-  setSplitMtime,
   setSplitOpen,
   setSplitShare,
   sideSpot,
@@ -42,8 +43,13 @@ import {
 import { buildSideSource, placeLineSpot, readLineSpot, sideNotice, stopSideParse } from './view-source.ts';
 
 // The build or source stamp of the side document being read now (refreshSide), so that a light poll in the meantime
-// does not start the same read again.
-let SIDE_READING: string | null = null;
+// does not start the same read again; and the stamp of what the pane shows for it - the drawing, the notice of a
+// document too large or of no pages yet - so that the poll reads again once the document changed. A read that failed
+// leaves none: the next poll tries again.
+let SIDE_READING: string | null = null,
+  SIDE_DRAWN: string | null = null;
+// Whether the pane has booted (bootSplit): before, the address's side document is the one to keep (sideDoc).
+let BOOTED = false;
 // The side pane's spot in the document it shows now: its page and place, or its source line; null before it is drawn.
 function currentSideSpot(): SideSpot | null {
   if (!SPLIT.doc) return null;
@@ -55,39 +61,50 @@ function keepCurrentSideSpot() {
   const spot = currentSideSpot();
   if (SPLIT.doc && spot) keepSideSpot(SPLIT.doc, spot);
 }
-// The side document's stamp as the light poll last noted it: its build for a PDF document, its source's for one drawn
-// from its source.
-function noteStamp(doc: string) {
-  const entry = docInfo(doc);
-  if (!entry) return null;
-  return drawnFromSource(doc) ? 'src:' + entry.src_mtime : 'build:' + entry.pages_build;
+// Document doc's stamp: its build for a PDF document, its source's for one drawn from its source (mark); null without
+// one. Pure.
+function sideStamp(doc: string, source: boolean, mark: unknown) {
+  return mark === undefined || mark === null || mark === ''
+    ? null
+    : doc + (source ? ' src:' : ' build:') + String(mark);
 }
-// Reads document doc for the pane's visit and draws it at spot, unless the visit is over by then (another document,
-// the pane closed). What is drawn stays until the new drawing is ready, so a redraw never blinks or jumps. A read that
-// fails says so in the pane's place.
-async function drawSideDoc(doc: string, visit: number, spot: SideSpot | null) {
+// The side document's stamp as the light poll last noted it.
+function noteStamp(doc: string) {
+  const entry = docInfo(doc),
+    source = drawnFromSource(doc);
+  return entry ? sideStamp(doc, source, source ? entry.src_mtime : entry.pages_build) : null;
+}
+// Reads document doc for the pane's visit and draws it at the spot at() gives as the drawing goes in (a redraw reads
+// the pane's spot then: a scroll while the read was under way is kept), unless the visit is over by then (another
+// document, the pane closed). What is drawn stays until the new drawing is ready, so a redraw never blinks or jumps. A
+// read that fails says so in the pane's place.
+async function drawSideDoc(doc: string, visit: number, at: () => SideSpot | null) {
   const live = () => SPLIT.open && SPLIT.doc === doc && SPLIT.visit === visit,
-    body = $('#split-body');
-  SIDE_READING = noteStamp(doc);
+    body = $('#split-body'),
+    asked = noteStamp(doc);
+  SIDE_READING = asked;
   try {
     if (drawnFromSource(doc)) {
       const answer = await readSideSource(doc);
       if (!live()) return;
       if (isRefusal(answer)) {
         body.replaceChildren(sideNotice(translate('이 문서는 너무 커서 옆 칸에 그리지 않습니다')));
-        setSplitMtime(null);
+        SIDE_DRAWN = asked;
         return;
       }
       const text = showsSourceLines((docInfo(doc) || { kind: '' }).kind),
         root = await buildSideSource(doc, answer.lines.map(String), text, live);
       if (!root || !live()) return;
+      const spot = at();
       body.replaceChildren(root);
-      setSplitMtime(answer.src_mtime);
+      SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
       placeLineSpot(spot && typeof spot.line === 'number' ? spot : null);
     } else {
       const meta = await readSideMeta(doc);
       if (!live()) return;
+      const spot = at();
       setSplitMeta(meta);
+      SIDE_DRAWN = sideStamp(doc, false, meta.pages_build);
       if (!meta.pages.length) {
         body.replaceChildren(sideNotice(translate('이 문서에는 아직 그린 쪽이 없습니다')));
         return;
@@ -96,7 +113,9 @@ async function drawSideDoc(doc: string, visit: number, spot: SideSpot | null) {
     }
     keepCurrentSideSpot();
   } catch (error) {
-    if (live()) body.replaceChildren(sideNotice(translate('이 문서를 읽지 못했습니다. 연결을 확인해 주세요')));
+    if (!live()) return;
+    SIDE_DRAWN = null;
+    body.replaceChildren(sideNotice(translate('이 문서를 읽지 못했습니다. 연결을 확인해 주세요')));
   } finally {
     if (SPLIT.visit === visit) SIDE_READING = null;
   }
@@ -115,7 +134,8 @@ function openSideDoc(doc: string, spot: SideSpot | null) {
   body.replaceChildren(wait);
   $('#split-page').textContent = '';
   setSideHash(doc);
-  return drawSideDoc(doc, SPLIT.visit, spot);
+  SIDE_DRAWN = null;
+  return drawSideDoc(doc, SPLIT.visit, () => spot);
 }
 // The document the pane showed last on this device, kept in pinPrefs.splitDoc.
 function rememberedSideDoc() {
@@ -181,48 +201,65 @@ function asKeptView(spot: SideSpot): KeptView {
     ? { page: spot.page, frac: spot.frac, lay: null }
     : { line: spot.line, off: spot.off, lay: LAYOUT };
 }
-// The main pane's kept view as a side spot; null for none.
-function fromKeptView(view: KeptView | undefined): SideSpot | null {
-  if (!view) return null;
-  if (typeof view.page === 'number') return { page: view.page, frac: view.frac };
-  return typeof view.line === 'number' ? { line: view.line, off: view.off } : null;
+// The main pane's reading spot now, as a side spot. While the pane shows: its top page and how far into it, or the
+// line at its top (a Markdown or text document's top while no line stands above the pane's top). While the changes
+// view hides it: the spot it keeps for the way back (keptSpot; the column's MARKDOWN_VIEW.spot). Null for none (the
+// document not drawn yet).
+function mainSpotNow(): SideSpot | null {
+  const shown = $('#left').getClientRects().length > 0;
+  if (isMarkdownDoc()) {
+    if (!shown) {
+      const spot = MARKDOWN_VIEW.spot;
+      return spot && spot.doc === DOC ? { line: spot.line, off: 0 } : null;
+    }
+    if (MARKDOWN_VIEW.shown !== DOC) return null;
+    const anchor = readingAnchor();
+    return anchor ? { line: anchor.line, off: anchor.off } : { line: 0, off: 0 };
+  }
+  const anchor = shown ? topAnchor() : keptSpot();
+  return anchor ? { page: anchor.page, frac: anchor.frac } : null;
 }
 // [⇄]: the two panes trade documents, each at the spot the other had. Two documents: the main pane switches to the
 // side's (switchDoc: the draft and an edit stay with the document left) at the side's spot, and the pane then shows
-// the document the main pane left, at its spot. One document in both panes: the two spots trade.
+// the document the main pane left, at its spot. A switch that does not happen leaves both panes as they were, the
+// view the main pane kept for the side's document too; a document chosen in the pane, or the pane closed, while the
+// switch was under way stays as chosen. One document in both panes: the two spots trade.
 async function swapPanes() {
   if (!SPLIT.open || !SPLIT.doc || !DOC) return;
   const main = DOC,
     side = SPLIT.doc,
-    sideHere = currentSideSpot();
+    sideHere = currentSideSpot(),
+    mainHere = mainSpotNow();
   if (side === main) {
-    swapSpots(sideHere);
+    swapSpots(sideHere, mainHere);
     return;
   }
-  saveView();
-  const mainView = keptView(main);
+  const before = keptView(side),
+    turn = SPLIT.turn;
   if (sideHere) keepView(side, asKeptView(sideHere));
   await switchDoc(side);
-  if (DOC !== side || !SPLIT.open) return; // the switch did not happen: both panes stay as they were
-  savePrefs({ splitDoc: main });
-  await openSideDoc(main, fromKeptView(mainView));
-}
-// One document in both panes: the main pane goes to the side's spot and the side to the main's.
-function swapSpots(sideHere: SideSpot | null) {
-  let mainHere: SideSpot | null = null;
-  if (isMarkdownDoc()) {
-    const anchor = readingAnchor();
-    if (anchor) mainHere = { line: anchor.line, off: anchor.off };
-    if (sideHere && typeof sideHere.line === 'number') {
-      restoreReadingAnchor({ line: sideHere.line, off: sideHere.off, top: 0 });
-      readSpot(true);
-    }
-  } else {
-    const anchor = topAnchor();
-    if (anchor) mainHere = { page: anchor.page, frac: anchor.frac };
-    if (sideHere && typeof sideHere.page === 'number') restoreAnchor({ page: sideHere.page, frac: sideHere.frac });
+  if (DOC !== side) {
+    if (before) keepView(side, before);
+    else forgetView(side);
+    return;
   }
-  saveView();
+  if (!SPLIT.open || SPLIT.turn !== turn) return;
+  savePrefs({ splitDoc: main });
+  await openSideDoc(main, mainHere);
+}
+// One document in both panes: the main pane goes to the side's spot and the side to the main's. While the changes view
+// hides the main pane, only the side moves: the main pane's way back stays its own.
+function swapSpots(sideHere: SideSpot | null, mainHere: SideSpot | null) {
+  if ($('#left').getClientRects().length) {
+    if (isMarkdownDoc()) {
+      if (sideHere && typeof sideHere.line === 'number') {
+        restoreReadingAnchor({ line: sideHere.line, off: sideHere.off, top: 0 });
+        readSpot(true);
+      }
+    } else if (sideHere && typeof sideHere.page === 'number')
+      restoreAnchor({ page: sideHere.page, frac: sideHere.frac });
+    saveView();
+  }
   if (mainHere && typeof mainHere.page === 'number') placePageSpot(mainHere);
   else placeLineSpot(mainHere && typeof mainHere.line === 'number' ? mainHere : null);
   keepCurrentSideSpot();
@@ -232,19 +269,20 @@ function zoomSide(steps: number) {
   zoomSidePages(steps);
   keepCurrentSideSpot();
 }
-// The light poll noted the documents (documents/flow-polling.ts): the side document is drawn again, at its spot, once
-// its build or source is not the one drawn - and not already being read.
+// The light poll noted the documents (documents/flow-polling.ts): the side document is read again - drawn at the
+// pane's spot as the drawing goes in - once its build or source is not the one the pane shows (a read that failed
+// shows none), unless it is being read already.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
-  const doc = SPLIT.doc,
-    entry = docInfo(doc),
-    stamp = noteStamp(doc);
-  if (!entry || stamp === null || stamp === SIDE_READING) return;
-  const drawn = drawnFromSource(doc)
-    ? SPLIT.mtime === null || entry.src_mtime === SPLIT.mtime
-    : !SPLIT.meta || !entry.pages_build || entry.pages_build === SPLIT.meta.pages_build;
-  if (drawn) return;
-  void drawSideDoc(doc, nextSplitVisit(), currentSideSpot());
+  const stamp = noteStamp(SPLIT.doc);
+  if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
+  void drawSideDoc(SPLIT.doc, nextSplitVisit(), currentSideSpot);
+}
+// The document the side pane shows, for the address (documents/view-tabs.ts setHash): null while it is closed,
+// undefined before it boots.
+function shownSideDoc() {
+  if (!BOOTED) return undefined;
+  return SPLIT.open ? SPLIT.doc : null;
 }
 // A relayout of the frame (layout/flow.ts relayout, its areaShared step: before the main pane fits its pages to what is
 // left): the panes stand as the new width allows.
@@ -279,8 +317,10 @@ function setShare(share: number, keep: boolean) {
   restoreAnchor(anchor);
   if (keep) savePrefs({ splitShare: SPLIT.share });
 }
-// The address changed by hand or by a history step: a side document it names is shown (the pane opens for it).
+// The address changed by hand or by a history step (documents/flow-switch.ts followHash, before the main pane's switch):
+// a side document it names is shown (the pane opens for it). Nothing before the pane boots.
 function followSideHash() {
+  if (!BOOTED) return;
   const side = hashSide();
   if (!side || !docInfo(side)) return;
   if (!SPLIT.open) openSplit(side);
@@ -289,21 +329,23 @@ function followSideHash() {
 // At boot, once the main document is drawn: the kept spots and share, [나란히 보기] offered with two documents or more,
 // and the pane opened for a side document the address names.
 function bootSplit() {
+  BOOTED = true;
   loadSideSpots();
   setSplitShare(splitShare(prefs().splitShare));
   offerSplit(multiDoc());
   const side = hashSide();
   if (side && docInfo(side) && multiDoc()) openSplit(side);
   else if (side) setSideHash(null);
-  window.addEventListener('hashchange', followSideHash);
 }
 
 export {
   bootSplit,
   chooseSideDoc,
   closeSplit,
+  followSideHash,
   refreshSide,
   setShare,
+  shownSideDoc,
   sideResized,
   sideScrolled,
   standSplitPanes,

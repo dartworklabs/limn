@@ -296,7 +296,16 @@ import {
   setSplitPane,
   setVerdictHold,
 } from './documents/state-seams.ts';
-import { bootSplit, refreshSide, standSplitPanes, swapPanes, toggleSplit, zoomSide } from './split/flow.ts';
+import {
+  bootSplit,
+  followSideHash,
+  refreshSide,
+  shownSideDoc,
+  standSplitPanes,
+  swapPanes,
+  toggleSplit,
+  zoomSide,
+} from './split/flow.ts';
 import { listenToSplit } from './split/input.ts';
 import { setLineMarks, setLinePick, setTextSurface } from './markdown/state-seams.ts';
 import { buildTextView, textLevels } from './text/view.ts';
@@ -400,7 +409,7 @@ setVerdictHold({
   afterComposition,
 });
 setDocumentNavigation({ open: switchDoc });
-setSplitPane({ docsNoted: refreshSide });
+setSplitPane({ docsNoted: refreshSide, sideDoc: shownSideDoc, addressChanged: followSideHash });
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin
 // list first, then the pages, the Markdown surface, the composer), and the parts of the frame features draw.

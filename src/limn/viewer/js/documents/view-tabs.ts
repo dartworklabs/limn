@@ -17,7 +17,7 @@ import { api } from '../platform/api.ts';
 import { hideTip } from '../platform/tooltip.ts';
 import { $, $$, eventElement, findAll, findElement, findMaybe, focusedElement, isDisabled } from '../platform/dom.ts';
 import { docInfo, pdoc, isMarkdownDoc } from './state.ts';
-import { pageNavigation, markdownSurface, documentNavigation } from './state-seams.ts';
+import { pageNavigation, markdownSurface, documentNavigation, splitPane } from './state-seams.ts';
 import { VIEW_MODE } from '../app/rules-tables.ts';
 function multiDoc() {
   return DOCS.length > 1;
@@ -36,10 +36,12 @@ function docHash(doc: string | null, side: string | null) {
   return '#doc=' + doc + (side ? '&side=' + side : '');
 }
 // Puts #doc=<key> in the address (several documents only) without a new history entry, keeping the entry's state - the
-// back layer's pushed entry must stay recognizable after a document switch. The side pane's &side= stays while it names
-// a document.
+// back layer's pushed entry must stay recognizable after a document switch. The &side= is the side pane's own document
+// (splitPane().sideDoc()) - not the one the address had: a step back to an older entry or a link's new entry names
+// what the pane shows - and before the pane boots, the address's own while it names a document.
 function setHash(doc: string | null) {
-  const side = hashSide();
+  const shown = splitPane().sideDoc(),
+    side = shown === undefined ? hashSide() : shown;
   writeHash(docHash(doc, side && docInfo(side) ? side : null));
 }
 // Puts the side pane's document in the address beside the main one (null takes it out), as setHash does.

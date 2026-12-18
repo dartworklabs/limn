@@ -50,6 +50,7 @@ import {
   markdownSurface,
   pageNavigation,
   pageSurface,
+  splitPane,
 } from './state-seams.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 // The phone's navigation sheet (docs/handbook/viewer.md §모바일 레이아웃): documents, [원고 | 변경사항], the page field
@@ -376,6 +377,11 @@ function keepView(doc: string, view: KeptView) {
   VIEW_BY.set(doc, view);
   saveViews();
 }
+// Forgets the view kept for document doc: the main pane opens it where a document opens without one.
+function forgetView(doc: string) {
+  VIEW_BY.delete(doc);
+  saveViews();
+}
 function saveViews() {
   if (multiDoc()) {
     try {
@@ -588,9 +594,12 @@ window.addEventListener('popstate', () => {
   followHash();
 });
 window.addEventListener('hashchange', followHash);
-// Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already.
+// Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already. The
+// side pane follows the address first (split/flow.ts): a switch to a document already read writes the address at once,
+// with the side document the pane shows.
 function followHash() {
   const doc = hashDoc();
+  splitPane().addressChanged();
   if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc);
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
@@ -611,6 +620,7 @@ export {
   cycleDoc,
   docTitle,
   drawNavigationView,
+  forgetView,
   keepView,
   keptView,
   loadViews,

@@ -48,7 +48,8 @@ or `pins.md` row is added, removed or changed. A request that names its `doc` is
     pointer or arrow keys; the share and the last side document are kept on the device, and each document's spot in
     the side pane for the session.
   - The address names both documents (`#doc=<main>&side=<side>`), so a reload or a shared link opens the two again.
-  - A new build or an edited source is drawn again at the spot the side pane was reading.
+  - A new build or an edited source is drawn again at the spot the side pane has when the new drawing goes in; a
+    document refused as too large, or one that could not be read, is read again once it changes or on the next poll.
   - The button in the document bar gives way first when the bar runs out of room; [⋯] keeps the row. With one
     document there is neither. The agent contract and the page policy are unchanged.
 

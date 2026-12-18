@@ -281,6 +281,12 @@ function documentNavigation(): DocumentNavigation {
 interface SplitPane {
   /** The light poll noted the documents' builds and sources (noteOtherDocs). */
   docsNoted(): void;
+  /** The document the side pane shows: null while it is closed, undefined before it boots (setHash keeps the
+   * address's own then, for the boot to open). */
+  sideDoc(): string | null | undefined;
+  /** The address changed by hand or by a history step (followHash): the pane shows the side document it names first,
+   * so the main pane's switch, which writes the address, keeps that one. */
+  addressChanged(): void;
 }
 let SPLIT_PANE: SplitPane | null = null;
 function setSplitPane(pane: SplitPane) {
