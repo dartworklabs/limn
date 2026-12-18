@@ -94,7 +94,7 @@ class Tree(unittest.TestCase):
 
 
 class RecorderLines(unittest.TestCase):
-    """fls_inputs reads the INPUT lines of a recorder file: only figure-set files inside the build copy, as paths below it."""
+    """fls_inputs reads the INPUT lines of a recorder file: the files inside the build copy, as paths below it."""
 
     ROOT = Path("/b/build")
 
@@ -135,13 +135,13 @@ class RecorderLines(unittest.TestCase):
         )
         self.assertEqual(self.names(text), frozenset())
 
-    def test_only_source_list_suffixes_are_kept_in_any_case(self):
-        """An input of a manuscript-text or figure-set suffix is kept and keeps its case - a .tex may be another LaTeX
-        document's main file, so what the build read of them must be known; an .aux, a .toc or a file with no suffix
-        is no file of the source list."""
-        kept = (".tex", ".TEX", ".sty", ".bib", ".cls", ".bst", ".PDF", ".Png", ".svg")
-        text = "".join("INPUT ./f/a%s\n" % s for s in (*kept, ".aux", ".toc", ""))
-        self.assertEqual(self.names(text), {"f/a" + s for s in kept})
+    def test_every_input_inside_the_copy_is_kept_whatever_its_suffix(self):
+        """An input inside the copy is kept and keeps its case, whatever its suffix: a .tex may be another LaTeX
+        document's main file, and a .tikz or a .csv only one of two documents on a folder reads tells them apart for a
+        file-only request; an .aux or a file with no suffix is kept too and changes no source list."""
+        suffixes = (".tex", ".TEX", ".sty", ".bib", ".PDF", ".Png", ".tikz", ".csv", ".def", ".aux", ".toc", "")
+        text = "".join("INPUT ./f/a%s\n" % s for s in suffixes)
+        self.assertEqual(self.names(text), {"f/a" + s for s in suffixes})
 
     def test_other_lines_are_ignored_and_a_name_keeps_its_spaces(self):
         """PWD, OUTPUT, blank and unknown lines, and CRLF line ends, change nothing; a space in a file name is part of it."""
@@ -1171,10 +1171,11 @@ class OtherMainFile(Tree):
         self.assertIn("english.tex", self.listed(reads=build.build_inputs(self.D)))
 
     def test_what_a_build_read_is_known_for_a_document_that_sets_nothing_apart(self):
-        """build_reads answers from the recorder file whatever the document sets apart; build_inputs stays NO_INPUTS."""
+        """build_reads answers from the recorder file whatever the document sets apart, every file it lists inside the
+        copy (an .aux too); build_inputs stays NO_INPUTS."""
         plain = Doc("ms", "본문", "tex", src=self.src, main=self.src / "main.tex", paths=self.paths)
         self.pages(BUILD1, "INPUT ./main.tex\nINPUT ./sections/intro.tex\nINPUT ./main.aux\n")
-        self.assertEqual(build.build_reads(plain), {"main.tex", "sections/intro.tex"})
+        self.assertEqual(build.build_reads(plain), {"main.tex", "sections/intro.tex", "main.aux"})
         self.assertEqual(build.build_reads(plain, BUILD2), NO_INPUTS)
         self.assertEqual(build.build_reads(plain, "../x"), NO_INPUTS)
         self.assertEqual(build.build_inputs(plain), NO_INPUTS)
@@ -1257,6 +1258,21 @@ class CompileBesideAnotherMainFile(Compiling):
         self.assertLess(build.source_newer(self.D, self.state), 1e-3)
         ahead = self.edit_english()
         self.assertAlmostEqual(build.source_newer(self.D, self.state), ahead - newer, places=2)
+
+    def test_a_build_that_stops_reading_the_other_main_file_starts_from_its_own_list(self):
+        """The build on screen read english.tex, which is then edited 30 seconds ahead; the next build reads main.tex
+        alone. Its baseline is the newest file of its own list, not english.tex's, so an edit of main.tex dated before
+        english.tex's mtime still makes the document stale."""
+        self.assertIsInstance(self.tracked("INPUT ./main.tex\nINPUT ./english.tex\n"), BuildOk)
+        ahead = self.edit_english()
+        res = self.tracked("INPUT ./main.tex\n")
+        self.assertIsInstance(res, BuildOk)
+        self.assertLess(res.src_mtime, ahead - 20)
+        edited = ahead - 10
+        (self.src / "main.tex").write_text("an edit of the document's own main file", encoding="utf-8")
+        os.utime(self.src / "main.tex", (edited, edited))
+        self.D.mcache[2] = 0.0
+        self.assertGreater(build.source_newer(self.D, self.state), 2)
 
     def test_a_build_without_a_recorder_file_still_follows_the_other_main_file(self):
         """latexmk's recorder off: nothing says the build did not read english.tex, so its edit makes the document

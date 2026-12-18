@@ -37,6 +37,8 @@
 - **`.bib` 은 D1의 둘째 단계로 갈리지 않는다.** bibtex·biber가 읽는 파일은 `.fls` 에 없다. 언어별 `.bib` 을 따로 둔 원고에서 `doc` 없는 `.bib` 핀은 목록에서 앞선 문서로 간다.
 - **한 빌드 루트를 쓰는 기존 인스턴스의 동작이 바뀐다.** 본문과 커버레터를 한 폴더에서 빌드하던 인스턴스도 이 규칙을 받는다. 커버레터의 메인 파일을 고쳐도 본문은 '원고 수정됨'이 되지 않고, 본문 탭의 이력에서 그 커밋이 빠진다. 의도한 변화다.
 - **업그레이드 뒤 한 번 추정이 보인다.** 이런 문서의 지문에서 다른 메인 파일이 빠지므로, 업그레이드 전 빌드에 놓인 핀은 업그레이드 뒤 첫 새 빌드에서 원고가 같아도 추정으로 보인다. 그림 폴더 규칙을 넣을 때와 같은 한 번의 효과다.
+- **경로는 글자 그대로 비교한다.** 대소문자를 가리지 않는 파일 시스템(macOS 기본값)에서 `\input{PAPER_KR.TEX}` 처럼 다른 대소문자로 읽으면, 기록 파일의 이름이 메인 파일과 달라 읽지 않은 것으로 본다. 그 문서는 그 파일의 편집을 놓친다. 파일만 준 요청이 `PAPER_EN.TEX` 처럼 다른 대소문자로 메인 파일을 부르면 D1의 첫 단계가 맞지 않는다. Limn의 다른 경로 비교(문서 폴더 깊이, 그림 세트의 읽은 파일)와 같은 한계다. 인스턴스가 도는 Linux는 대소문자를 가린다.
+- **이력의 제외는 그 이름 아래 경로도 뺀다.** Git의 literal 경로는 그 이름의 폴더 아래 파일에도 맞는다. 다른 문서의 메인 파일 이름이 이력의 어느 때 폴더 이름이었으면, 그 폴더 아래 파일만 바꾼 커밋이 이 문서의 이력에서 빠진다.
 - **이런 문서는 측정마다 쪽 포인터와 기록 파일의 `lstat` 한 번을 더 쓴다.** 원고 안에 다른 문서가 없는 문서는 빌드와 무관한 캐시 키 하나를 쓰지만, 이 문서들은 그림 문서를 품은 문서처럼 빌드별 키를 쓴다. 새 디렉토리 훑기는 없고, `.fls` 파싱은 `Doc.input_sets` 캐시가 받는다.
 
 ## 대안
@@ -51,6 +53,7 @@
 ## 결과
 
 - `runtime/documents.py` 의 `ApartPaths` 가 메인 파일 목록(`mains`)을 더 갖고, `apart_paths` 가 빌드 루트가 같은 LaTeX 문서의 메인 파일을 거기에 넣는다. `doc_for_file`·`request_doc` 은 빌드가 읽은 파일을 인자(`reads`)로 받는다. `runtime` 은 `builds` 를 부르지 않고, 조립 지점(`server.py`)이 빌드 쪽의 답(`BuildQueries.source_reads`)을 넘긴다.
-- `builds/artifacts.py` 가 기록 파일의 원고 확장자 줄을 모두 읽고(`fls_inputs`), 기록 파일이 없는 빌드를 가른다(`unrecorded_inputs`·`build_inputs`·`build_reads`). 빌드(`builds/engine.py`)는 같은 규칙으로 `src_hash` 와 기준 시각을 잡는다.
+- `builds/artifacts.py` 가 기록 파일에서 빌드 사본 안의 파일을 확장자와 무관하게 모두 읽고(`fls_inputs`), 기록 파일이 없는 빌드를 가른다(`unrecorded_inputs`·`build_inputs`·`build_reads`). D1의 둘째 단계는 `.tikz`·`.csv` 처럼 원고 목록에 없는 파일에도 적용된다. 빌드(`builds/engine.py`)는 같은 규칙으로 `src_hash` 를 잡고, 기준 시각은 다른 문서의 파일을 하나도 세지 않은 값(`src_mtime_reading_none_apart`)에서 시작해 이번 빌드가 읽은 그 파일만 더한다.
+- 핀이 보는 커밋의 답을 기억하는 캐시(`revision_pin_scope`)는 Git 경로 범위를 키에 넣는다. 같은 커밋이라도 화면 빌드에 따라 경로 범위가 달라지기 때문이다.
 - `revisions/core.py` 의 `revision_scope` 가 뺄 파일을 Git 경로 범위의 제외 항목으로 받고, 빌드 쪽의 답(`BuildQueries.history_apart`)이 `RevisionContext.history_apart` 로 들어온다.
 - Handbook의 api.md(§문서 매개변수 (`doc=`), 변경 보기 행), domain.md(§그림 문서, §알려진 제약), build-sync.md(§원고 변화 감지, §위치 추정)를 같은 변경에서 고친다.

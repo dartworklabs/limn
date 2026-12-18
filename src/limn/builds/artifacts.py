@@ -1154,14 +1154,16 @@ NEVER = float("-inf")  # asked-at and watched-at of a document nobody asked abou
 
 
 def fls_inputs(text: str, cwd: Path, roots: Iterable[Path]) -> frozenset[str]:
-    """The source-list files a latexmk recorder file (.fls) lists as read: its `INPUT <path>` lines, each resolved
-    against cwd - the folder pdflatex ran in - when relative, and kept when it lies strictly below one of roots (the
-    build copy as a path and with symlinks resolved) and carries a suffix of SRC_MTIME_EXTS (any case), as 'a/b.pdf' or
-    'a/b.tex' below that root: the figure-set files, which another document may own as a folder or a PDF, and the
-    manuscript text, one file of which may be another LaTeX document's main file (set_apart). The resolution is lexical
-    (`.` and `..` folded, no file asked), so a file that is gone since is still named; TeX Live's own files, other
-    lines (PWD, OUTPUT), a name with a NUL byte (no file has one; it would only ever be damage), a file of any other
-    suffix (an .aux, a .toc) and anything outside the copy are dropped."""
+    """The files of the manuscript a latexmk recorder file (.fls) lists as read: its `INPUT <path>` lines, each resolved
+    against cwd - the folder pdflatex ran in - when relative, and kept, whatever their suffix, when they lie strictly
+    below one of roots (the build copy as a path and with symlinks resolved), as 'a/b.pdf' or 'a/b.tex' below that
+    root. Among them are the figure-set files, which another document may own as a folder or a PDF, the manuscript
+    text, one file of which may be another LaTeX document's main file (set_apart), and any other file the build read
+    (a .tikz, a .csv), which tells LaTeX documents on one folder apart for a file-only request
+    (limn.runtime.documents.doc_for_file). Every consumer asks membership only, so a file of no source list (an .aux)
+    changes nothing. The resolution is lexical (`.` and `..` folded, no file asked), so a file that is gone since is
+    still named; TeX Live's own files, other lines (PWD, OUTPUT), a name with a NUL byte (no file has one; it would only
+    ever be damage) and anything outside the copy are dropped."""
     bases = [os.path.normpath(str(r)) for r in roots]
     here = os.path.normpath(str(cwd))
     found: set[str] = set()
@@ -1172,8 +1174,6 @@ def fls_inputs(text: str, cwd: Path, roots: Iterable[Path]) -> frozenset[str]:
         if "\x00" in spelled:
             continue
         full = os.path.normpath(spelled if os.path.isabs(spelled) else os.path.join(here, spelled))
-        if os.path.splitext(full)[1].lower() not in SRC_MTIME_EXTS:
-            continue
         for base in bases:
             if full.startswith(base + os.sep):
                 found.add(full[len(base) + 1 :].replace(os.sep, "/"))
@@ -1206,7 +1206,7 @@ def unrecorded_inputs(D: BuildDoc) -> frozenset[str]:
 
 
 def recorded_inputs(D: BuildDoc, fls: Path) -> frozenset[str]:
-    """The source-list files the recorder file at `fls` lists for document D (fls_inputs: relative to D.out, inside
+    """The files of the manuscript the recorder file at `fls` lists for document D (fls_inputs: relative to D.out, inside
     D.build); unrecorded_inputs(D) when the file is absent or unreadable (read_recorder)."""
     text = read_recorder(fls)
     if text is None:
@@ -1215,7 +1215,7 @@ def recorded_inputs(D: BuildDoc, fls: Path) -> frozenset[str]:
 
 
 def _kept_inputs(D: BuildDoc, name: str | None) -> frozenset[str] | None:
-    """The source-list files the recorder file kept with the pages of build `name` of D lists - the build on screen when
+    """The files of the manuscript the recorder file kept with the pages of build `name` of D lists - the build on screen when
     name is None - parsed once per file through the document's own memo (D.input_sets). None when that build kept no
     recorder file Limn reads: a name that is not a page directory, a page directory already removed, a build made
     before the rule or with latexmk's recorder switched off, a file that is not plain or is larger than
@@ -1239,7 +1239,7 @@ def _kept_inputs(D: BuildDoc, name: str | None) -> frozenset[str] | None:
 
 def build_inputs(D: BuildDoc, name: str | None = None) -> frozenset[str]:
     """What build `name` of D read, for D's source list - the build on screen when name is None - as 'a/b.pdf' below the
-    build root: the source-list files its recorder file lists (_kept_inputs, kept with its pages as
+    build root: the files of the manuscript its recorder file lists (_kept_inputs, kept with its pages as
     <D.dir>/<name>/<main>.fls). NO_INPUTS, without touching the disk, for a document that sets nothing apart (D.apart):
     what its build read changes nothing of its list. unrecorded_inputs(D) for a build with no readable recorder file:
     of the files another document owns, such a build read the other LaTeX documents' main files and nothing else."""
@@ -1250,7 +1250,7 @@ def build_inputs(D: BuildDoc, name: str | None = None) -> frozenset[str]:
 
 
 def build_reads(D: BuildDoc, name: str | None = None) -> frozenset[str]:
-    """The source-list files build `name` of D is known to have read - the build on screen when name is None - as
+    """The files of the manuscript build `name` of D is known to have read - the build on screen when name is None - as
     'a/b.tex' below the build root, whether or not D sets anything apart: what its recorder file lists (_kept_inputs),
     and NO_INPUTS for a build with no readable one. Unlike build_inputs it assumes nothing for such a build: it answers
     which document's build read a file (limn.runtime.documents.doc_for_file), where an unknown build read none."""
@@ -1501,20 +1501,40 @@ def _measure(
     memo."""
     with D.mcache_lock:
         epoch = D.mcache_epoch
-    newest = 0.0
-    if not D.builds_from_source:  # not built from a tree: that one file is the manuscript
-        with contextlib.suppress(OSError):
-            newest = D.main.stat().st_mtime
-    else:
-        for _rel, e in iter_sources(D, D.src, state_dir, build_inputs(D, build)):
-            with contextlib.suppress(OSError):
-                newest = max(newest, e.stat().st_mtime)
+    newest = _newest_source(D, state_dir, build_inputs(D, build) if D.builds_from_source else NO_INPUTS)
     with D.mcache_lock:
         if D.mcache_epoch == epoch:  # not measured across an expiry: the answer is still about the build on screen
             D.mcache[0], D.mcache[1], D.mcache[2] = key, newest, D.mcache_clock.wall()
             if by_watch:
                 D.mcache_watched = D.mcache_clock.steady()
     return newest
+
+
+def _newest_source(D: BuildDoc, state_dir: Path, reads: frozenset[str]) -> float:
+    """The newest mtime of D's manuscript under D.src as a build that read `reads` sees it (iter_sources): of the files
+    another document owns, only those of reads count. A document not built from source measures its main file alone;
+    a file or tree that cannot be read counts as 0.0."""
+    newest = 0.0
+    if not D.builds_from_source:  # not built from a tree: that one file is the manuscript
+        with contextlib.suppress(OSError):
+            newest = D.main.stat().st_mtime
+        return newest
+    for _rel, e in iter_sources(D, D.src, state_dir, reads):
+        with contextlib.suppress(OSError):
+            newest = max(newest, e.stat().st_mtime)
+    return newest
+
+
+def src_mtime_reading_none_apart(D: BuildDoc, state_dir: Path) -> float:
+    """src_mtime measured now as if the build had read none of the files another document owns (D.apart): what a build
+    starts its baseline from before latexmk has said which of them it read - newest_read_apart then adds those, from the
+    scan of its copy. Starting from the build on screen instead would keep in the baseline a file that build read and
+    the new one no longer reads, newer than every file of the new list, and an edit made before that file's mtime would
+    not show. Neither read from nor stored in the memo: it is no build's manuscript. For a document that sets nothing
+    apart it is src_mtime(force=True)."""
+    if D.apart.empty:
+        return src_mtime(D, state_dir, force=True)
+    return _newest_source(D, state_dir, NO_INPUTS)
 
 
 def shown_src_mtime(D: BuildDoc, state_dir: Path) -> float:

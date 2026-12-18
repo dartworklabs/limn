@@ -712,7 +712,9 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         # commits this value to built_src_mtime/history - using the build start time (before the pull) instead
         # caused the new mtime from the pull to be misread as "not built yet", leaving the "manuscript modified"
         # badge on even right after a success.
-        compiled_at = build.src_mtime(D, cfg.state, force=True)
+        # The files another document owns count only once latexmk has said this build read them (newest_read_apart
+        # below), not because the build on screen read them.
+        compiled_at = build.src_mtime_reading_none_apart(D, cfg.state)
 
         keep = _kept(D)
         try:

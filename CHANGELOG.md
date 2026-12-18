@@ -12,10 +12,11 @@ or `pins.md` row is added, removed or changed. A request that names its `doc` is
   - **A pin sent with a file and no `doc`** goes to the document whose main file it names, even before that
     document was ever built; a pin on `paper_en.tex` used to be stored under the document listed first. For any
     other file of the folder, a document whose build on screen read the file comes before one whose build did not,
-    and the document listed first takes a file that both builds or neither read. What a build read is its latexmk
-    recorder file; `.bib` files are read by bibtex or biber and are not in it, so they stay with the first
-    document. The earlier rules (a Markdown or text document's own file, the deepest document folder, the kind of
-    file) are unchanged.
+    and the document listed first takes a file that both builds or neither read. What a build read is every file its
+    latexmk recorder file lists, whatever its suffix (a `.tikz` or a `.csv` too); `.bib` files are read by bibtex or
+    biber and are not in it, so they stay with the first document. Paths are compared as spelled, so on a
+    case-insensitive file system a file named in other letter case is not taken as the same file. The earlier rules
+    (a Markdown or text document's own file, the deepest document folder, the kind of file) are unchanged.
   - **Editing one main file no longer marks the other document as changed.** `stale_build`, `src_mtime` and the
     fingerprint behind `est` leave out the main file of another LaTeX document on the same build root, unless the
     document's build on screen read that file (`\input`). Files both documents read (a shared preamble,

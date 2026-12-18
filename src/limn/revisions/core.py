@@ -1269,16 +1269,18 @@ def revision_pin_scope(
     (issue #24) - so a moved or cloned checkout keeps the agent's lines - in the run's registered coordinates, and named
     in the repository lexically (_repo_rel), so a folder replaced by a symlink after startup changes neither the pin's
     file nor its recorded ranges; a path the rule cannot place is dropped and the pin's hunks are inferred as before.
-    Unless the same pin facts were decided for this commit before (ctx.cache), reads the commit's files within one of
-    the cache's slots and decides with revisions.scope.pin_scope(); an unreadable commit is mode "commit" and not
-    stored."""
+    Unless the same pin facts were decided for this commit and path range before (ctx.cache), reads the commit's files
+    within one of the cache's slots and decides with revisions.scope.pin_scope(); an unreadable commit is mode "commit"
+    and not stored."""
     projected = ctx.pins(pid, D.key, lambda path: _repo_rel(D, repo, path))
     if projected is None:
         return PinNotInDoc()
     changes = [
         RepoRange(change.file, change.lo, change.hi) for change in matching_pin_changes(projected, head, revisions)
     ]
-    key = (str(repo), base, head, _scope_facts(projected, changes))
+    # The path range is part of the question: a LaTeX document's range leaves out another document's main file only while
+    # its build on screen does not read it (BuildQueries.history_apart), so the same commit can read other files later.
+    key = (str(repo), base, head, json.dumps(list(paths)), _scope_facts(projected, changes))
     hit = ctx.cache.get(key)
     if hit is not None:
         return hit

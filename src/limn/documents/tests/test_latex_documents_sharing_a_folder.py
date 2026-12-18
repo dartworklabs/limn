@@ -13,6 +13,7 @@ it, with the latexmk recorder file (.fls) that says what it read.
 Run: uv run pytest -q src/limn/documents/tests/test_latex_documents_sharing_a_folder.py
 """
 
+import json
 import shutil
 from pathlib import Path
 
@@ -122,6 +123,16 @@ class FileOnlyRequests(Fixture):
         """sections/intro_en.tex was read by en's build on screen and not by ms's: the pin is en's."""
         self.both_on_screen()
         self.assertEqual(self.pin_doc(INTRO_EN), "en")
+
+    def test_a_file_of_any_suffix_only_one_build_read_goes_to_that_document(self):
+        """A TikZ picture, a data table and a package file \\input only by en's build are en's, as a .tex would be:
+        what a build read is every file its recorder file lists, not only the files of a source list."""
+        for name in ("plot.tikz", "table.csv", "macros.def"):
+            (self.src / FOLDER / name).write_text("line\n", encoding="utf-8")
+        self.on_screen(self.ms, "preamble.tex")
+        self.on_screen(self.en, "plot.tikz", "table.csv", "macros.def")
+        got = [self.pin_doc(FOLDER + "/" + name) for name in ("plot.tikz", "table.csv", "macros.def")]
+        self.assertEqual(got, ["en", "en", "en"])
 
     def test_a_file_both_builds_read_goes_to_the_first_document(self):
         """preamble.tex was read by both builds: the first listed document takes it, as before."""
@@ -286,6 +297,25 @@ class HistoryOfOneLanguage(Fixture):
         self.assertEqual(code, 200, body)
         self.assertIn("paper_en.tex", body["diff"])
         self.assertNotIn("paper_kr.tex", body["diff"])
+
+    def test_a_pins_view_of_a_commit_follows_the_build_on_screen(self):
+        """A pin of en on the line the commit of both main files added asks for that commit while en's build on screen
+        read paper_kr.tex - its other changes hold paper_kr.tex's - then again after a build that does not: the second
+        answer names paper_kr.tex nowhere, the pin's other changes included.
+        The answer remembered for the pin is per Git path range, not per commit alone."""
+        added = len((self.src / EN).read_text(encoding="utf-8").splitlines())  # the line the commit added
+        pin = {"doc": "en", "file": EN, "lo": added, "hi": added, "page": 1, "note": "n"}
+        code, out = self.call("POST", "/api/pin", pin)
+        self.assertEqual(code, 200, out)
+        url = "/api/revision-diff?doc=en&commit=%s&pin=%d" % (self.commits["both"], out["id"])
+        self.on_screen(self.en, "paper_kr.tex", name=BUILD2)
+        code, body = self.call("GET", url)
+        self.assertEqual(code, 200, body)
+        self.assertIn("paper_kr.tex", body["scope"]["other_diff"])
+        self.on_screen(self.en, name=BUILD1)
+        code, body = self.call("GET", url)
+        self.assertEqual(code, 200, body)
+        self.assertNotIn("paper_kr.tex", json.dumps(body))
 
     def test_a_commit_outside_the_documents_history_is_not_read(self):
         """The commit of paper_kr.tex alone is not one of en's: 404 commit_not_recent."""
