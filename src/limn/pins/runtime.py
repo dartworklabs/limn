@@ -37,7 +37,9 @@ from limn.pins.mentions import note_tags as pin_note_tags
 from limn.pins.model import EventType, Pin, Record, TrashedPin
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
 from limn.pins.notice import PinNotice
+from limn.pins.pairing.block_rules import FLOAT_ENVS
 from limn.pins.pairing.reading_service import LatexParser
+from limn.pins.pairing.service import PairService, pair_docs
 from limn.pins.record import Broken, parse_record as record_parse_record, parse_trashed as record_parse_trashed
 from limn.pins.store import KeptPinReader, PinFiles, PinLines, PinReader, PinStore, Row
 from limn.pins.suggestion import suggestion_of
@@ -188,6 +190,8 @@ class PinCommands:
     pin_markdown: PinMarkdown = field(init=False)
     geometry: PageGeometryCache = field(default_factory=PageGeometryCache, init=False)
     location_service: PinLocationService = field(init=False)
+    # The run's translation pairs and the memory of their alignments (limn.pins.pairing.service), made once per run.
+    pairs: PairService = field(init=False)
 
     @property
     def C(self) -> RunConfig:
@@ -221,6 +225,15 @@ class PinCommands:
         )
         self.pin_listing = PinListing(self, TRASH_DAYS)
         self.pin_markdown = PinMarkdown(self, self.known_pin_people, self.build_view, self.identity_source)
+        self.pairs = PairService(
+            lambda: pair_docs(self.C.pairs, self.doc_by_key),
+            lambda: self.C.pairs_file,
+            lambda: self.C.src,
+            lambda: self.C.state,
+            lambda: FLOAT_ENVS,
+            self.latex_parser,
+            time.monotonic,
+        )
         self.location_service = PinLocationService(
             lambda: PickContext(
                 self.C.src,

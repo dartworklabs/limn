@@ -70,12 +70,15 @@ class LatexParser:
 @dataclass(frozen=True)
 class ReadDoc:
     """A document read in reading order: its blocks, the identity of every file read (main file first), each file's
-    lines by its path below the manuscript root, and whether a file was left unread at the file limit."""
+    lines by its path below the manuscript root, and whether a file was left unread at the file limit. absent: the
+    names TeX would have tried first that were no file when the document was read - one that appears there changes
+    what the document reads."""
 
     blocks: tuple[Block, ...]
     files: tuple[FileIdentity, ...]
     lines: Mapping[FileRel, tuple[SourceLine, ...]]
     partial: bool
+    absent: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -97,6 +100,7 @@ class _Reader:
         self.files: list[FileIdentity] = []
         self.lines: dict[FileRel, tuple[SourceLine, ...]] = {}
         self.seen: set[str] = set()
+        self.absent: list[Path] = []
         self.used: int = 0
         self.partial: bool = False
 
@@ -189,6 +193,7 @@ class _Reader:
                             return failed
                         break
                     case NotAFile():
+                        self.absent.append(self.folder / name)
                         continue
                     case BadPath() | OutsideTree():
                         break
@@ -208,4 +213,4 @@ def read_document(
             return Unreadable()
     if failed is not None:
         return failed
-    return ReadDoc(tuple(reader.blocks), tuple(reader.files), dict(reader.lines), reader.partial)
+    return ReadDoc(tuple(reader.blocks), tuple(reader.files), dict(reader.lines), reader.partial, tuple(reader.absent))
