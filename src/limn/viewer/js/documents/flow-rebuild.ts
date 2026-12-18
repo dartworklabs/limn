@@ -39,6 +39,11 @@ function keepSpot() {
   const anchor = topAnchor();
   SPOT = anchor ? { a: anchor, doc: DOC } : null;
 }
+// The spot keepSpot() took, while it is the document on screen's (the side pane's swap reads it, split/flow.ts); null
+// for none.
+function keptSpot() {
+  return SPOT && SPOT.doc === DOC ? SPOT.a : null;
+}
 function returnToSpot() {
   const spot = SPOT;
   SPOT = null;
@@ -191,4 +196,4 @@ function downloadPdf() {
   link.remove();
 }
 
-export { downloadPdf, hideBuildErr, keepSpot, refreshDoc, returnToSpot, showBuildErr, syncBuildErrChip };
+export { downloadPdf, hideBuildErr, keepSpot, keptSpot, refreshDoc, returnToSpot, showBuildErr, syncBuildErrChip };

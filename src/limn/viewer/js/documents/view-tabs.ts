@@ -17,7 +17,7 @@ import { api } from '../platform/api.ts';
 import { hideTip } from '../platform/tooltip.ts';
 import { $, $$, eventElement, findAll, findElement, findMaybe, focusedElement, isDisabled } from '../platform/dom.ts';
 import { docInfo, pdoc, isMarkdownDoc } from './state.ts';
-import { pageNavigation, markdownSurface, documentNavigation } from './state-seams.ts';
+import { pageNavigation, markdownSurface, documentNavigation, splitPane } from './state-seams.ts';
 import { VIEW_MODE } from '../app/rules-tables.ts';
 function multiDoc() {
   return DOCS.length > 1;
@@ -26,11 +26,30 @@ function hashDoc() {
   const match = /(?:^#|[#&])doc=([a-z0-9-]{1,24})(?:&|$)/.exec(window.location.hash || '');
   return match ? match[1] : null;
 }
+// The document the address names for the side pane (&side=<key>, split/flow.ts), or null.
+function hashSide() {
+  const match = /(?:^#|[#&])side=([a-z0-9-]{1,24})(?:&|$)/.exec(window.location.hash || '');
+  return match ? match[1] : null;
+}
+// The address of the documents on screen: #doc=<main>, and &side=<side> while the side pane shows one. Pure.
+function docHash(doc: string | null, side: string | null) {
+  return '#doc=' + doc + (side ? '&side=' + side : '');
+}
 // Puts #doc=<key> in the address (several documents only) without a new history entry, keeping the entry's state - the
-// back layer's pushed entry must stay recognizable after a document switch.
+// back layer's pushed entry must stay recognizable after a document switch. The &side= is the side pane's own document
+// (splitPane().sideDoc()) - not the one the address had: a step back to an older entry or a link's new entry names
+// what the pane shows - and before the pane boots, the address's own while it names a document.
 function setHash(doc: string | null) {
+  const shown = splitPane().sideDoc(),
+    side = shown === undefined ? hashSide() : shown;
+  writeHash(docHash(doc, side && docInfo(side) ? side : null));
+}
+// Puts the side pane's document in the address beside the main one (null takes it out), as setHash does.
+function setSideHash(side: string | null) {
+  writeHash(docHash(DOC, side));
+}
+function writeHash(hash: string) {
   if (!multiDoc()) return;
-  const hash = '#doc=' + doc;
   if (window.location.hash !== hash)
     window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + hash);
 }
@@ -210,8 +229,10 @@ let DOC_FIT = ''; // the row's last fit: a measure that changes nothing writes n
 // shown, then each hidden or shown whole. Nothing that has the focus is hidden to be measured (a hidden control loses
 // it): the links are measured all shown, the button where it stands; a link or the button that has the focus and is
 // left out gives it to the button or the current link. When the fit changes the search is fitted again; an open popover
-// is placed again under its button (which may have moved), or shuts when the button has gone. Where the row is not
-// drawn (the phone, one document) nothing is.
+// is placed again under its button (which may have moved), or shuts when the button has gone. A control marked
+// data-bar-yield ([나란히 보기]) is no part of that room: it stands only where every link fits beside it, and gives way
+// (class bar-yielded) before the first link folds, so the ladder is the bar's without it. Where the row is not drawn
+// (the phone, one document) nothing is.
 function docFit() {
   const row = $('#doc-links'),
     more = $('#doc-more'),
@@ -237,7 +258,12 @@ function docFit() {
     };
     let used = 0,
       controls = 0;
+    const yielding: HTMLElement[] = [];
     for (const control of findAll(bar, ':scope>*', HTMLElement)) {
+      if (control.matches('[data-bar-yield]')) {
+        if (!control.hidden) yielding.push(control);
+        continue;
+      } // measured apart: it stands only where every link fits beside it
       if (control === row || !control.getClientRects().length) continue;
       const style = getComputedStyle(control);
       controls++;
@@ -267,6 +293,23 @@ function docFit() {
       gap = pixels(rowStyle.columnGap),
       seen = new Map<number, number>(),
       was = more.hidden;
+    // A control that yields stands, with the bar's gap before it, only where every link still fits beside it: it gives
+    // way before the first link folds, so the ladder below is the one the bar has without it.
+    const allLinks = widths.reduce((sum, linkWidth) => sum + linkWidth, 0) + gap * Math.max(0, widths.length - 1);
+    let linkRoom = room;
+    for (const control of yielding) {
+      control.classList.remove('bar-yielded');
+      const style = getComputedStyle(control),
+        cost = control.getClientRects().length
+          ? control.getBoundingClientRect().width +
+            pixels(style.marginLeft) +
+            pixels(style.marginRight) +
+            pixels(barStyle.columnGap)
+          : 0,
+        stands = cost > 0 && allLinks <= linkRoom - cost + 0.01;
+      control.classList.toggle('bar-yielded', !stands);
+      if (stands) linkRoom -= cost;
+    }
     const showAs = (mode: string, text: string) => {
       more.dataset.fit = mode;
       label.textContent = text;
@@ -291,16 +334,16 @@ function docFit() {
         tabs.findIndex((link) => link.dataset.doc === DOC),
       ),
       currentEntry = docInfo(tabs[currentIndex].dataset.doc || '') || DOCS[currentIndex];
-    const shown = docTabsShown(widths, gap, currentIndex, room, moreWidth),
+    const shown = docTabsShown(widths, gap, currentIndex, linkRoom, moreWidth),
       hiddenCount = tabs.length - shown.length;
     let mode = 'more',
       cap = '';
     if (!shown.length) {
       const full = width('name', currentEntry.name),
         chrome = width('name', '');
-      mode = docChooser(room, full, chrome, pixels(getComputedStyle(label).fontSize));
-      if (mode === 'name' && full > room) cap = Math.floor(room - moreMargins) + 'px';
-      drop = mode === 'icon' && bar.contains(statusLine) && width('icon', '') > room + 0.5;
+      mode = docChooser(linkRoom, full, chrome, pixels(getComputedStyle(label).fontSize));
+      if (mode === 'name' && full > linkRoom) cap = Math.floor(linkRoom - moreMargins) + 'px';
+      drop = mode === 'icon' && bar.contains(statusLine) && width('icon', '') > linkRoom + 0.5;
     } // the short band's status line gives way: all its words
     tabs.forEach((link, index) => {
       link.hidden = !shown.includes(index);
@@ -318,18 +361,27 @@ function docFit() {
       more.setAttribute('title', docTip(currentEntry));
     }
     more.hidden = mode === 'more' && !hiddenCount;
-    fit = [mode, shown.map((index) => tabs[index].dataset.doc).join(), hiddenCount, cap, currentEntry.name, drop].join(
-      '|',
-    );
+    fit = [
+      mode,
+      shown.map((index) => tabs[index].dataset.doc).join(),
+      hiddenCount,
+      cap,
+      currentEntry.name,
+      drop,
+      yielding.map((control) => control.classList.contains('bar-yielded')).join(),
+    ].join('|');
   } else {
     tabs.forEach((link) => {
       link.hidden = false;
     });
     more.hidden = true;
+    for (const control of findAll(bar, ':scope>[data-bar-yield]', HTMLElement)) control.classList.remove('bar-yielded');
   }
   statusLine.classList.toggle('st-words-off', drop);
   const lost =
-    had instanceof HTMLElement && (row.contains(had) ? had.hidden : !more.hidden ? false : $('#doc-pop').contains(had));
+    had instanceof HTMLElement &&
+    (had.classList.contains('bar-yielded') ||
+      (row.contains(had) ? had.hidden : !more.hidden ? false : $('#doc-pop').contains(had)));
   if (more.hidden) closeDocMenu(false);
   if (lost) {
     const to = more.hidden ? tabs.find((link) => link.getAttribute('aria-current') === 'page') : more;
@@ -636,11 +688,14 @@ function drawPos() {
 export {
   closeDocMenu,
   drawDocTabs,
+  docHash,
   hashDoc,
+  hashSide,
   initialDoc,
   loadDocs,
   multiDoc,
   setHash,
+  setSideHash,
   toggleDocMenu,
   drawDocsMenu,
   drawPos,

@@ -215,4 +215,4 @@ function lineEndsText(ends: Record<string, number> | undefined) {
     { n: formatCount(total), kinds: oddEnds.map(([name, count]) => name + ' ' + formatCount(count)).join(', ') },
   );
 }
-export { textLevels, buildTextView };
+export { textLevels, buildTextView, textLineSpan };

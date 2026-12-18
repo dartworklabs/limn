@@ -50,6 +50,7 @@ import {
   markdownSurface,
   pageNavigation,
   pageSurface,
+  splitPane,
 } from './state-seams.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 // The phone's navigation sheet (docs/handbook/viewer.md §모바일 레이아웃): documents, [원고 | 변경사항], the page field
@@ -367,6 +368,20 @@ function saveView() {
   });
   saveViews();
 }
+// The view the main pane keeps for document doc (VIEW_BY), for the side pane's swap (split/flow.ts); undefined for none.
+function keptView(doc: string) {
+  return VIEW_BY.get(doc);
+}
+// Keeps view as document doc's: the main pane opens doc there next (showDoc), a reload of the tab too (saveViews).
+function keepView(doc: string, view: KeptView) {
+  VIEW_BY.set(doc, view);
+  saveViews();
+}
+// Forgets the view kept for document doc: the main pane opens it where a document opens without one.
+function forgetView(doc: string) {
+  VIEW_BY.delete(doc);
+  saveViews();
+}
 function saveViews() {
   if (multiDoc()) {
     try {
@@ -454,9 +469,10 @@ function restoreView(view: KeptView | undefined) {
 // page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
 // document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending).
-async function switchDoc(doc: string | undefined) {
-  if (!doc || doc === DOC || !docInfo(doc)) return;
+// (switchPending). Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not
+// happen from one the person has moved on from since).
+async function switchDoc(doc: string | undefined): Promise<boolean> {
+  if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
   pageNavigation().leaveSearch(); // the search belongs to the document left (pdf/flow.ts)
@@ -485,14 +501,14 @@ async function switchDoc(doc: string | undefined) {
       ).data;
     } catch (error) {
       if (seq === SWITCHSEQ) documentWork().restoreDraft();
-      return;
+      return false;
     } finally {
       if (SWITCH_TO && SWITCH_TO.seq === seq) SWITCH_TO = null;
     }
-    if (seq !== SWITCHSEQ) return;
+    if (seq !== SWITCHSEQ) return false;
     if (navigation !== NAVGEN) {
       documentWork().restoreDraft();
-      return;
+      return false;
     }
   }
   setDoc(doc);
@@ -521,6 +537,7 @@ async function switchDoc(doc: string | undefined) {
       }
     } catch (error) {}
   }
+  return true;
 }
 // The switch waiting for its document's meta (switchDoc), or null.
 let SWITCH_TO: { k: string; seq: number; nav: number } | null = null;
@@ -579,9 +596,12 @@ window.addEventListener('popstate', () => {
   followHash();
 });
 window.addEventListener('hashchange', followHash);
-// Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already.
+// Opens the document the address names (#doc=), unless it is on screen or a switch to it is on its way already. The
+// side pane follows the address first (split/flow.ts): a switch to a document already read writes the address at once,
+// with the side document the pane shows.
 function followHash() {
   const doc = hashDoc();
+  splitPane().addressChanged();
   if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc);
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
@@ -602,6 +622,9 @@ export {
   cycleDoc,
   docTitle,
   drawNavigationView,
+  forgetView,
+  keepView,
+  keptView,
   loadViews,
   refitFilteredSheet,
   openNavigationSheet,

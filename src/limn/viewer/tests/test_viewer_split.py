@@ -1,0 +1,764 @@
+"""Side by side: a second document in a read-only pane beside the main one (docs/handbook/viewer.md §나란히 보기).
+
+These tests drive the real viewer in Chromium with five documents - the LaTeX manuscript (ms), a figure document (fig),
+a reviewer's view-only PDF (rv), a Markdown note (nt) and a Python file (tx) - and check what a person sees and does:
+[나란히 보기] opens the pane on the next document and the main pane keeps its page; the pane shows a PDF document's
+pages and a Markdown or text document drawn from its source; the two panes scroll apart; [⇄] trades the documents
+with their spots; the address names both documents; the grip moves the share by key; a narrow area stands the panes one
+under the other; a read, a switch or a menu still under way gives way to what the person did meanwhile.
+
+Run: uv run pytest -q src/limn/viewer/tests/test_viewer_split.py
+"""
+
+import json
+import os
+import re
+import time
+from urllib.parse import parse_qs, urlparse
+
+from limn.administration import serve_documents as startup_documents
+
+import helpers_figure
+from helpers import minimal_pdf, ps
+from helpers_browser import VIEWPORTS, BrowserBase, booted, settle, watch_idle
+
+BUILD = helpers_figure.BUILD1
+DOCS = ["ms=본문:main.tex", "rv=리뷰어:reviewer.pdf", "nt=노트:note.md", "tx=코드:check.py"]
+# A Markdown note long enough to scroll: a heading, 80 numbered paragraphs, a second heading.
+NOTE = (
+    "# 서론\n\n"
+    + "\n\n".join("문단 %d. 한국어 원고의 %d번째 문단입니다." % (i, i) for i in range(1, 81))
+    + "\n\n## 방법\n\n마지막 문단입니다. [그림 보기](figs/plot.png)\n"
+)
+CODE = "".join("value_%03d = %d\n" % (i, i) for i in range(1, 201))  # 200 lines of Python
+STATE = "({open: SPLIT.open, doc: SPLIT.doc, orient: SPLIT.orient, main: DOC, hash: location.hash})"
+DESKTOP = VIEWPORTS["desktop 1440x900"]
+PHONE = VIEWPORTS["phone 390x844"]
+NO_CLOSE_WATCHER = "delete window.CloseWatcher;"  # the back layer then pushes a history entry (layout/flow-back.ts)
+HANGUL = re.compile("[\uac00-\ud7a3]")
+# What the side pane's chrome says - the nav bar's button, [더보기]'s row, the grip and the head - but the documents'
+# names (the chooser's options, user text) and the region's name (which ends in one).
+ENGLISH_PARTS = """() => {
+  const out = [], said = el => {
+    for (const name of ['aria-label', 'data-tip', 'title']) if (el.getAttribute(name)) out.push(el.getAttribute(name));
+  };
+  for (const s of ['#split-open', '#m-split', '#split-grip', '#split', '#split-head']) said(document.querySelector(s));
+  for (const el of document.querySelectorAll('#split-head *:not(option)')) said(el);
+  out.push(document.querySelector('#m-split').textContent);
+  return out;
+}"""
+FIRST_VISIT_SEEN = {"coach": {"touch": 1, "mouse": 1, "sel": 1, "side": 1}, "outlineClosed": False}
+
+
+def box(page, selector):
+    """The bounding box of the first element selector matches, as {x, y, width, height}."""
+    return page.evaluate(
+        "s => { const r = document.querySelector(s).getBoundingClientRect();"
+        " return {x: r.left, y: r.top, width: r.width, height: r.height}; }",
+        selector,
+    )
+
+
+class SplitBase(BrowserBase):
+    """BrowserBase serving the five documents, ms, fig and rv each with the two-page build BUILD on screen."""
+
+    SPECS = DOCS
+
+    def setUp(self):
+        super().setUp()
+        src = self.main.parent
+        (src / "reviewer.pdf").write_bytes(minimal_pdf("reviewer"))
+        (src / "note.md").write_text(NOTE, encoding="utf-8")
+        (src / "check.py").write_text(CODE, encoding="utf-8")
+        docs = startup_documents.make_docs(self.SPECS, src, ps.APP.C.paths)
+        assert isinstance(docs, list), docs
+        ms, rv, nt, tx = docs
+        fig = helpers_figure.figure_doc(src, ps.APP.C.paths)
+        self.docs = {"ms": ms, "fig": fig, "rv": rv, "nt": nt, "tx": tx}
+        ps.APP.set_docs([ms, fig, rv, nt, tx])
+        self.addCleanup(ps.APP.set_docs, None)
+        for D in (ms, fig, rv):
+            helpers_figure.viewer_build(D, BUILD, helpers_figure.viewer_map() if D.has_element_map else None)
+        self.note = src / "note.md"
+
+    def view(self, address="#doc=ms", device=None, prefs=None, lang="ko", init=None):
+        """The viewer in lang at address on device (the desktop by default), booted and settled, first-visit hints
+        seen; init runs before the page's own scripts."""
+        context = self.browser.new_context(**(device or DESKTOP))
+        self.addCleanup(context.close)
+        kept = dict(FIRST_VISIT_SEEN, **(prefs or {}))
+        context.add_init_script(
+            "try{if(!sessionStorage.getItem('__t')){sessionStorage.setItem('__t','1');"
+            "localStorage.setItem('pinPrefs',%s);}}catch(e){}" % json.dumps(json.dumps(kept))
+        )
+        if init:
+            context.add_init_script(init)
+        watch_idle(context)
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/*", self.route)
+        page.goto("http://viewer.test/?lang=%s%s" % (lang, address))
+        page.wait_for_function(booted(0), timeout=20000)
+        settle(page)
+        self.addCleanup(lambda: self.assertEqual(errors, []))
+        return page
+
+    def state(self, page):
+        return page.evaluate(STATE)
+
+    def open_split(self, page, doc=None):
+        """Press [나란히 보기] (or [더보기]'s row where the nav bar has no button) and wait until the pane shows its
+        document; with doc, choose that one in the head."""
+        if page.is_visible("#split-open"):
+            page.click("#split-open")
+        else:
+            page.click("#btn-more")
+            page.click("#m-split")
+        self.wait_drawn(page)
+        if doc:
+            self.choose(page, doc)
+
+    def choose(self, page, doc):
+        page.select_option("#split-doc", doc)
+        page.wait_for_function("SPLIT.doc===%s" % json.dumps(doc))
+        self.wait_drawn(page)
+
+    def wait_drawn(self, page):
+        """Wait until the pane has drawn its document: its pages, or its source."""
+        page.wait_for_function(
+            "SPLIT.open && !!document.querySelector('#split-body .sp-pg img, #split-body .sp-md')", timeout=10000
+        )
+        settle(page)
+
+    def side_scroll(self, page, top):
+        page.evaluate("t => { const b = document.querySelector('#split-body'); b.scrollTop = t; }", top)
+        settle(page)
+
+    def main_scroll(self, page):
+        return page.evaluate("document.querySelector('#left').scrollTop")
+
+    def hold(self, page, path, doc, answer=None):
+        """Requests for path naming document doc wait (or, with answer, get answer(route)) until release(held)."""
+        held = {"routes": [], "on": True}
+
+        def match(url):
+            parts = urlparse(url)
+            return parts.path == path and parse_qs(parts.query).get("doc") == [doc]
+
+        def handle(route):
+            if not held["on"]:
+                self.route(route)
+            elif answer:
+                answer(route)
+            else:
+                held["routes"].append(route)
+
+        page.route(match, handle)
+        return held
+
+    def wait_held(self, page, held):
+        end = time.time() + 10
+        while not held["routes"]:
+            self.assertLess(time.time(), end, "no request came to be held")
+            page.wait_for_timeout(20)
+
+    def release(self, held):
+        held["on"] = False
+        for route in held["routes"]:
+            self.route(route)
+        held["routes"].clear()
+
+    def touch_note(self, heading):
+        """Give the note a new first heading and a later mtime, for the light poll to note."""
+        self.note.write_text(NOTE.replace("# 서론", "# " + heading), encoding="utf-8")
+        later = time.time() + 5
+        os.utime(self.note, (later, later))
+
+
+class OpenAndClose(SplitBase):
+    """[나란히 보기] opens the pane beside the main one; [×] closes it; the main pane keeps its page through both."""
+
+    def test_opens_the_next_document_beside_the_main_one(self):
+        page = self.view()
+        whole = box(page, "#pdf-center")
+        self.assertTrue(page.is_visible("#split-open"))
+        self.assertEqual(page.get_attribute("#split-open", "aria-pressed"), "false")
+        self.open_split(page)
+        self.assertEqual(
+            self.state(page), {"open": True, "doc": "fig", "orient": "row", "main": "ms", "hash": "#doc=ms&side=fig"}
+        )
+        self.assertEqual(page.get_attribute("#split-open", "aria-pressed"), "true")
+        self.assertEqual(page.locator("#split-body .sp-pg").count(), 2, "the figure's two pages")
+        self.assertEqual(page.locator("#split .pg").count(), 0, "the side pages are not the main pane's .pg")
+        self.assertEqual(page.locator("#doc .pg").count(), 2, "the main pane still shows its own pages")
+        center, side = box(page, "#pdf-center"), box(page, "#split")
+        self.assertLess(abs(center["width"] - side["width"]), 12, "half and half")
+        self.assertGreaterEqual(side["x"], center["x"] + center["width"] - 1, "the pane stands right of the main one")
+        page.click("#split-close")
+        settle(page)
+        self.assertEqual(self.state(page)["hash"], "#doc=ms")
+        self.assertFalse(page.is_visible("#split"))
+        self.assertFalse(page.is_visible("#split-grip"))
+        self.assertEqual(round(box(page, "#pdf-center")["width"]), round(whole["width"]))
+        self.assertEqual(page.evaluate("document.activeElement.id"), "split-open")
+
+    def test_the_main_pane_keeps_its_page(self):
+        page = self.view()
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        self.open_split(page)
+        anchor = page.evaluate("topAnchor()")
+        self.assertEqual(anchor["page"], 2)
+        self.assertAlmostEqual(anchor["frac"], 0.25, delta=0.02)
+        page.click("#split-close")
+        settle(page)
+        anchor = page.evaluate("topAnchor()")
+        self.assertEqual(anchor["page"], 2)
+        self.assertAlmostEqual(anchor["frac"], 0.25, delta=0.02)
+
+    def test_it_opens_on_the_document_shown_last(self):
+        page = self.view(prefs={"splitDoc": "nt"})
+        self.open_split(page)
+        self.assertEqual(self.state(page)["doc"], "nt")
+
+    def test_the_english_screen_names_the_pane_in_english(self):
+        page = self.view(lang="en")
+        self.open_split(page, "rv")
+        said = page.evaluate(ENGLISH_PARTS)
+        self.assertEqual([text for text in said if HANGUL.search(text)], [], "Hangul left in the side pane's chrome")
+        self.assertEqual(page.get_attribute("#split-body", "aria-label"), "Side pane: 리뷰어")
+
+
+class OpenAndCloseFirefox(OpenAndClose):
+    """The same in Playwright's bundled Firefox."""
+
+    BROWSER_ENGINE = "firefox"
+
+
+class OneDocument(BrowserBase):
+    """An instance with one document offers no side by side."""
+
+    def test_one_document_offers_nothing(self):
+        page = self.open(0, viewport={"width": 1440, "height": 900})
+        self.assertFalse(page.is_visible("#split-open"))
+        page.click("#btn-more")
+        self.assertFalse(page.is_visible("#m-split"))
+
+
+class SidePages(SplitBase):
+    """A PDF document in the pane: its pages, its page indicator, its zoom, and a scroll of its own."""
+
+    def test_pages_indicator_zoom_and_scroll(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.assertEqual(page.inner_text("#split-page"), "1 / 2")
+        self.assertTrue(page.is_visible("#split-zoom-in"))
+        width = box(page, "#split-body .sp-pg")["width"]
+        page.click("#split-zoom-in")
+        settle(page)
+        self.assertGreater(box(page, "#split-body .sp-pg")["width"], width + 10)
+        page.click("#split-zoom-out")
+        settle(page)
+        self.assertAlmostEqual(box(page, "#split-body .sp-pg")["width"], width, delta=2)
+        main = self.main_scroll(page)
+        self.side_scroll(page, 100000)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+        self.assertEqual(self.main_scroll(page), main, "the side pane scrolled alone")
+
+    def test_the_main_pane_scrolls_alone(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 200)
+        side = page.evaluate("document.querySelector('#split-body').scrollTop")
+        page.evaluate("restoreAnchor({page: 2, frac: 0})")
+        settle(page)
+        self.assertEqual(page.evaluate("document.querySelector('#split-body').scrollTop"), side)
+
+    def test_a_new_build_is_drawn_at_the_same_page(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+        helpers_figure.viewer_build(self.docs["rv"], helpers_figure.BUILD2)
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function(
+            "[...document.querySelectorAll('#split-body .sp-pg img')].every(i => i.src.includes(%s))"
+            % json.dumps(helpers_figure.BUILD2),
+            timeout=10000,
+        )
+        settle(page)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+
+    def test_a_narrow_pane_drops_its_zoom_first(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        page.focus("#split-grip")
+        page.keyboard.press("Home")
+        settle(page)
+        self.assertFalse(page.is_visible("#split-zoom-in"), "a 25% pane has no room for [−][+]")
+        self.assertTrue(page.is_visible("#split-doc"))
+        self.assertTrue(page.is_visible("#split-swap"))
+        page.keyboard.press("End")
+        settle(page)
+        self.assertTrue(page.is_visible("#split-zoom-in"))
+
+
+class SidePagesFirefox(SidePages):
+    """The same in Playwright's bundled Firefox."""
+
+    BROWSER_ENGINE = "firefox"
+
+
+class SideSource(SplitBase):
+    """A Markdown or text document in the pane, drawn from its source, again when its source changes."""
+
+    def test_markdown_is_drawn_without_ids(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        self.assertEqual(page.inner_text("#split-body h1"), "서론")
+        self.assertEqual(
+            page.locator(
+                "#split [id]:not(#split-head, #split-doc, #split-page, #split-zoom-out, "
+                "#split-zoom-in, #split-swap, #split-close, #split-body)"
+            ).count(),
+            0,
+        )
+        self.assertFalse(page.is_visible("#split-zoom-in"))
+        self.assertFalse(page.is_visible("#split-page"))
+        self.assertEqual(self.state(page)["main"], "ms")
+        self.assertEqual(page.locator("#md").count(), 0, "the main pane draws no Markdown column")
+
+    def test_text_is_drawn_as_its_lines(self):
+        page = self.view()
+        self.open_split(page, "tx")
+        lines = page.locator("#split-body [data-line]")
+        self.assertEqual(lines.count(), 200)
+        self.assertIn("value_001 = 1", lines.first.inner_text())
+
+    def test_a_changed_source_is_drawn_again(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        self.note.write_text(NOTE.replace("# 서론", "# 고친 서론"), encoding="utf-8")
+        later = time.time() + 5
+        os.utime(self.note, (later, later))
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body h1').textContent === '고친 서론'", timeout=10000)
+
+    def test_the_side_keeps_its_spots_apart_from_the_main_pane(self):
+        page = self.view()
+        main = page.evaluate("sessionStorage.getItem('pinDocView')")
+        self.open_split(page, "nt")
+        self.side_scroll(page, 600)
+        self.assertEqual(page.evaluate("sessionStorage.getItem('pinDocView')"), main)
+        kept = dict(json.loads(page.evaluate("sessionStorage.getItem('splitDocView')")))
+        self.assertGreater(kept["nt"]["line"], 1)
+
+    def test_a_link_to_a_picture_is_the_side_documents(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        href = page.get_attribute("#split-body a.md-asset", "href")
+        self.assertIn("doc=nt", href, "the side pane's picture link names its own document, not the main one")
+
+    def test_each_document_keeps_its_spot(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        self.side_scroll(page, 600)
+        before = page.evaluate("document.querySelector('#split-body').scrollTop")
+        self.choose(page, "rv")
+        self.choose(page, "nt")
+        after = page.evaluate("document.querySelector('#split-body').scrollTop")
+        self.assertAlmostEqual(after, before, delta=30)
+
+
+class Swap(SplitBase):
+    """[⇄] trades the two documents, each at the spot the other pane had; a switch that fails leaves both, a document
+    chosen while the switch is under way stays."""
+
+    def test_the_panes_trade_documents_and_spots(self):
+        page = self.view()
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        page.click("#split-swap")
+        page.wait_for_function("DOC==='rv' && SPLIT.doc==='ms' && !!document.querySelector('#split-body .sp-pg')")
+        settle(page)
+        self.assertEqual(self.state(page)["hash"], "#doc=rv&side=ms")
+        self.assertEqual(page.evaluate("topAnchor()")["page"], 2, "the main pane at the side's page")
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2", "the side pane at the main pane's page")
+
+    def test_a_document_chosen_during_the_swap_stays(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        held = self.hold(page, "/api/meta", "rv")
+        page.click("#split-swap")
+        self.wait_held(page, held)
+        # no settle while a read is held: settle waits for every fetch, and the held one ends unanswered after 8 s
+        page.select_option("#split-doc", "nt")
+        page.wait_for_function("SPLIT.doc==='nt' && !!document.querySelector('#split-body .sp-md')", timeout=10000)
+        self.release(held)
+        page.wait_for_function("DOC==='rv'", timeout=10000)
+        settle(page)
+        self.assertEqual(self.state(page)["doc"], "nt", "the late swap put the main pane's document over the choice")
+        self.assertEqual(self.state(page)["hash"], "#doc=rv&side=nt")
+
+    def test_a_swap_whose_switch_fails_leaves_both_panes(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        rv_view = "JSON.stringify(new Map(JSON.parse(sessionStorage.getItem('pinDocView') || '[]')).get('rv') ?? null)"
+        kept = page.evaluate(rv_view)
+        held = self.hold(page, "/api/meta", "rv")
+        page.click("#split-swap")
+        self.wait_held(page, held)
+        for route in held["routes"]:
+            route.abort()
+        held["routes"].clear()
+        page.wait_for_function("SWITCH_TO===null")
+        settle(page)
+        self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("ms", "rv"))
+        self.assertEqual(page.evaluate(rv_view), kept, "the side's spot left as the main pane's view of it")
+
+    def test_a_second_press_during_a_swap_does_nothing(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        rv_view = "JSON.stringify(new Map(JSON.parse(sessionStorage.getItem('pinDocView') || '[]')).get('rv') ?? null)"
+        kept = page.evaluate(rv_view)
+        held = self.hold(page, "/api/meta", "rv")
+        page.click("#split-swap")
+        self.wait_held(page, held)
+        page.click("#split-swap")
+        end = time.time() + 1.5
+        while time.time() < end:  # abort the switch's read, and a second one should a second swap have asked
+            for route in held["routes"]:
+                route.abort()
+            held["routes"].clear()
+            page.wait_for_timeout(50)
+        page.wait_for_function("SWITCH_TO===null")
+        settle(page)
+        self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("ms", "rv"))
+        self.assertEqual(page.evaluate(rv_view), kept, "a lent view stayed as the side document's own")
+
+    def test_a_view_kept_while_the_swap_finishes_stays(self):
+        page = self.view()
+        page.click("#doc-links [data-doc='rv']")  # rv's meta is kept: the swap's switch shows rv at once
+        page.wait_for_function("DOC==='rv'")
+        page.click("#doc-links [data-doc='ms']")
+        page.wait_for_function("DOC==='ms'")
+        settle(page)
+        self.open_split(page, "rv")
+        held = self.hold(page, "/api/meta", "rv")  # the switch's second read, of rv's latest meta
+        page.click("#split-swap")
+        self.wait_held(page, held)
+        page.wait_for_function("DOC==='rv'")
+        page.evaluate("restoreAnchor({page: 2, frac: 0.5})")
+        page.click("#doc-links [data-doc='ms']")  # leaving rv keeps its view at page 2
+        page.wait_for_function("DOC==='ms'")
+        self.release(held)
+        settle(page)
+        kept = page.evaluate("new Map(JSON.parse(sessionStorage.getItem('pinDocView') || '[]')).get('rv')")
+        self.assertEqual(kept["page"], 2, "the swap put back rv's older view over the one kept since")
+
+    def test_the_main_pane_hidden_by_the_changes_view_gives_its_kept_page(self):
+        page = self.view()
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        self.open_split(page, "rv")
+        page.click("#view-revisions")
+        page.wait_for_function("document.body.classList.contains('revision-open')")
+        page.click("#split-swap")
+        page.wait_for_function("DOC==='rv' && SPLIT.doc==='ms' && !!document.querySelector('#split-body .sp-pg')")
+        settle(page)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2", "the side pane at the page the manuscript kept")
+
+    def test_one_document_in_both_panes_trades_spots(self):
+        page = self.view()
+        self.open_split(page, "ms")
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        page.click("#split-swap")
+        settle(page)
+        self.assertEqual(page.evaluate("topAnchor()")["page"], 1)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+
+
+class Redraw(SplitBase):
+    """The light poll draws the side document again once it changed: at the spot the pane has as the drawing goes in,
+    and after a read that was refused or failed."""
+
+    def test_a_scroll_during_the_read_is_kept(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        self.side_scroll(page, 300)
+        held = self.hold(page, "/api/source", "nt")
+        self.touch_note("고친 서론")
+        page.evaluate("pollLightOnce()")
+        self.wait_held(page, held)
+        top = page.evaluate(  # no settle while the read is held (see above)
+            "() => new Promise(done => { const b = document.querySelector('#split-body'); b.scrollTop = 1500;"
+            " requestAnimationFrame(() => requestAnimationFrame(() => done(b.scrollTop))); })"
+        )
+        self.release(held)
+        page.wait_for_function("document.querySelector('#split-body h1').textContent === '고친 서론'", timeout=10000)
+        settle(page)
+        self.assertAlmostEqual(page.evaluate("document.querySelector('#split-body').scrollTop"), top, delta=40)
+
+    def test_a_refused_source_is_read_again_once_it_changes(self):
+        page = self.view()
+        refusal = lambda route: route.fulfill(  # noqa: E731 - one answer
+            status=413, content_type="application/json", body=json.dumps({"error": "too large"})
+        )
+        held = self.hold(page, "/api/source", "nt", answer=refusal)
+        self.open_split(page)
+        page.select_option("#split-doc", "nt")
+        page.wait_for_function("document.querySelector('#split-body').textContent.includes('너무 커서')")
+        held["on"] = False
+        self.touch_note("고친 서론")
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body h1')?.textContent === '고친 서론'", timeout=10000)
+
+    def test_a_failed_redraw_comes_back_at_the_spot(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        self.side_scroll(page, 1200)
+        top = page.evaluate("document.querySelector('#split-body').scrollTop")
+        held = self.hold(page, "/api/source", "nt", answer=lambda route: route.abort())
+        self.touch_note("고친 서론")
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body').textContent.includes('읽지 못했습니다')")
+        held["on"] = False
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body h1')?.textContent === '고친 서론'", timeout=10000)
+        settle(page)
+        self.assertAlmostEqual(page.evaluate("document.querySelector('#split-body').scrollTop"), top, delta=40)
+
+    def test_a_failed_page_read_comes_back_at_the_page(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+        held = self.hold(page, "/api/meta", "rv", answer=lambda route: route.abort())
+        helpers_figure.viewer_build(self.docs["rv"], helpers_figure.BUILD2)
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body').textContent.includes('읽지 못했습니다')")
+        held["on"] = False
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function(
+            "(() => { const imgs = [...document.querySelectorAll('#split-body .sp-pg img')];"
+            " return imgs.length > 0 && imgs.every(i => i.src.includes(%s)); })()" % json.dumps(helpers_figure.BUILD2),
+            timeout=10000,
+        )
+        settle(page)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2", "the notice in between sent the pane to page 1")
+
+    def test_a_failed_read_is_tried_again(self):
+        page = self.view()
+        held = self.hold(page, "/api/source", "nt", answer=lambda route: route.abort())
+        self.open_split(page)
+        page.select_option("#split-doc", "nt")
+        page.wait_for_function("document.querySelector('#split-body').textContent.includes('읽지 못했습니다')")
+        held["on"] = False
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("!!document.querySelector('#split-body .sp-md')", timeout=10000)
+
+
+class Address(SplitBase):
+    """The address names both documents (#doc=<main>&side=<side>)."""
+
+    def test_the_address_opens_both(self):
+        page = self.view("#doc=ms&side=nt")
+        self.wait_drawn(page)
+        self.assertEqual(self.state(page)["doc"], "nt")
+
+    def test_an_unknown_side_document_is_dropped(self):
+        page = self.view("#doc=ms&side=zz")
+        self.assertFalse(self.state(page)["open"])
+        self.assertEqual(self.state(page)["hash"], "#doc=ms")
+
+    def test_switching_the_main_document_keeps_the_side(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        page.click("#doc-links [data-doc='rv']")
+        page.wait_for_function("DOC==='rv'")
+        settle(page)
+        self.assertEqual(
+            self.state(page), {"open": True, "doc": "nt", "orient": "row", "main": "rv", "hash": "#doc=rv&side=nt"}
+        )
+
+    def test_an_address_naming_both_documents_shows_both(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        page.click("#doc-links [data-doc='rv']")
+        page.wait_for_function("DOC==='rv'")
+        page.click("#doc-links [data-doc='ms']")
+        page.wait_for_function("DOC==='ms'")
+        settle(page)
+        page.evaluate("location.hash = '#doc=rv&side=tx'")  # rv's meta is kept: the switch writes the address at once
+        page.wait_for_function("DOC==='rv' && SPLIT.doc==='tx'", timeout=10000)
+        self.wait_drawn(page)
+        self.assertEqual(self.state(page)["hash"], "#doc=rv&side=tx")
+
+    def test_a_menu_closing_by_history_keeps_the_side(self):
+        page = self.view(device=PHONE, init=NO_CLOSE_WATCHER)
+        page.click("#btn-more")
+        page.wait_for_function("BACK && BACK.kind==='history'")
+        page.click("#m-split")
+        self.wait_drawn(page)
+        page.wait_for_function("!BACK")
+        settle(page)
+        self.assertEqual(self.state(page)["hash"], "#doc=ms&side=" + self.state(page)["doc"])
+
+
+class Keyboard(SplitBase):
+    """The grip moves the pane's share by key and is kept on the device."""
+
+    def test_the_grip_moves_the_share(self):
+        page = self.view()
+        self.open_split(page)
+        page.focus("#split-grip")
+        for key, now in (("ArrowLeft", "55"), ("End", "75"), ("ArrowRight", "70"), ("Home", "25")):
+            page.keyboard.press(key)
+            settle(page)
+            self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), now, key)
+        center, side = box(page, "#pdf-center"), box(page, "#split")
+        self.assertAlmostEqual(side["width"] / (center["width"] + side["width"]), 0.25, delta=0.02)
+        page.dblclick("#split-grip")
+        settle(page)
+        self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "50")
+
+    def test_the_share_is_kept_on_the_device(self):
+        page = self.view(prefs={"splitShare": 0.3})
+        self.open_split(page)
+        self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "30")
+
+
+class Bands(SplitBase):
+    """The panes stand side by side on a wide area and one under the other on a narrow one."""
+
+    def test_a_phone_stands_the_panes_one_under_the_other(self):
+        page = self.view(device=VIEWPORTS["phone 390x844"])
+        self.open_split(page, "nt")
+        self.assertEqual(self.state(page)["orient"], "stack")
+        center, side = box(page, "#pdf-center"), box(page, "#split")
+        self.assertGreaterEqual(side["y"], center["y"] + center["height"] - 1)
+        self.assertGreater(side["height"], 200)
+        self.assertGreater(center["height"], 200)
+
+    def test_the_stacked_panes_keep_to_their_rows(self):
+        page = self.view(device=PHONE)
+        self.open_split(page, "nt")
+        center, left, grip = box(page, "#pdf-center"), box(page, "#left"), box(page, "#split-grip")
+        side, body = box(page, "#split"), box(page, "#split-body")
+        self.assertLessEqual(left["y"] + left["height"], grip["y"] + 1, "the main pane ran under the grip")
+        self.assertLessEqual(left["y"] + left["height"], center["y"] + center["height"] + 1)
+        self.assertLessEqual(body["y"] + body["height"], side["y"] + side["height"] + 1)
+        x, y = side["x"] + side["width"] / 2, body["y"] + body["height"] / 2
+        self.assertTrue(
+            page.evaluate("([x, y]) => !!document.elementFromPoint(x, y).closest('#split')", [x, y]),
+            "a press on the side pane went to the main one",
+        )
+        # A finger's 44px on the grip, centred on the bar across the whole width (.hit, responsive.css).
+        for fx, dy in ((0.25, -18), (0.5, 0), (0.75, 18)):
+            at = [grip["x"] + grip["width"] * fx, grip["y"] + grip["height"] / 2 + dy]
+            self.assertEqual(page.evaluate("([x, y]) => document.elementFromPoint(x, y).id", at), "split-grip", at)
+        # The room at each pane's end stays: the last line or page scrolls up past the pane's middle.
+        for scroller, item in (("#split-body", "[data-line]"), ("#left", ".pg")):
+            with self.subTest(scroller=scroller):
+                page.evaluate("s => { const e = document.querySelector(s); e.scrollTop = e.scrollHeight; }", scroller)
+                settle(page)
+                end = page.evaluate(
+                    "([s, i]) => { const e = document.querySelector(s), all = e.querySelectorAll(i);"
+                    " const last = all[all.length - 1].getBoundingClientRect();"
+                    " return (last.bottom - e.getBoundingClientRect().top) / e.clientHeight; }",
+                    [scroller, item],
+                )
+                self.assertLess(end, 0.5)
+
+    def test_a_wide_tablet_stands_them_side_by_side(self):
+        page = self.view(device=VIEWPORTS["tablet 1024x768"], prefs={"midClosed": True})
+        self.open_split(page)
+        self.assertEqual(self.state(page)["orient"], "row")
+
+    def test_the_pin_panel_narrows_the_area_under_the_bound(self):
+        page = self.view(device=VIEWPORTS["tablet 1024x768"])
+        self.open_split(page)
+        self.assertEqual(self.state(page)["orient"], "stack", "1024 less the pin panel leaves the area under 720px")
+
+    def test_a_narrow_foldable_stands_them_one_under_the_other(self):
+        page = self.view(device=VIEWPORTS["fold inner 673x841"])
+        self.open_split(page)
+        self.assertEqual(self.state(page)["orient"], "stack")
+
+
+class BarRoom(SplitBase):
+    """[나란히 보기] in the nav bar gives way before any document link folds; [더보기] keeps its row. The names are long
+    enough that the narrower desktops fold links."""
+
+    SPECS = [
+        "ms=본문 원고 한국어판 최종:main.tex",
+        "rv=심사위원 의견에 대한 답변서:reviewer.pdf",
+        "nt=작업 노트와 결정 기록:note.md",
+        "tx=그림 생성 스크립트:check.py",
+    ]
+
+    def test_the_button_yields_before_a_link_folds(self):
+        page = self.view()
+        self.assertTrue(page.is_visible("#split-open"), "the 1440 desktop has room for every link and the button")
+        yielded = False
+        for width in (1300, 1200, 1100, 1000, 900, 800, 720):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 900})
+                settle(page)
+                folded = page.is_visible("#doc-more")
+                if folded:
+                    yielded = True
+                    self.assertFalse(page.is_visible("#split-open"), "a link folded while the button stood")
+                page.click("#btn-more")
+                self.assertTrue(page.is_visible("#m-split"))
+                page.keyboard.press("Escape")
+                settle(page)
+        self.assertTrue(yielded, "no width folded a link: the test checks nothing")
+
+
+# What the head's chooser needs for its document's whole name and the width it has: the width the engine itself gives a
+# chooser holding only that name, in the same font and padding (its arrow's room is the engine's own: a phone's
+# Chromium keeps more than the padding for it), against the chooser's width in the head.
+CHOOSER_ROOM = """() => {
+  const c = document.querySelector('#split-doc'), s = getComputedStyle(c), probe = document.createElement('select');
+  for (const k of ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontStretch', 'letterSpacing',
+    'textTransform', 'paddingLeft', 'paddingRight', 'borderLeftStyle', 'borderLeftWidth', 'borderRightStyle',
+    'borderRightWidth', 'appearance']) probe.style[k] = s[k];
+  probe.style.cssText += ';position:absolute;visibility:hidden;width:auto;min-width:0;max-width:none';
+  probe.add(new Option(c.options[c.selectedIndex].text));
+  c.parentElement.append(probe);
+  const need = probe.getBoundingClientRect().width;
+  probe.remove();
+  return {need, room: c.getBoundingClientRect().width,
+          zoom: !!document.querySelector('#split-zoom-in').getClientRects().length};
+}"""
+
+
+class HeadRoom(SplitBase):
+    """The head's chooser shows its document's whole name before [−][+] keep their place: a phone's head clipped a
+    name in the middle of a letter."""
+
+    SPECS = ["ms=본문(한글):main.tex", "rv=본문(영어):reviewer.pdf", "nt=노트:note.md", "tx=코드:check.py"]
+
+    def test_the_name_shows_whole_before_the_zoom(self):
+        for name in ("fold outer 344x882", "phone 390x844", "phone 320x720"):
+            with self.subTest(device=name):
+                page = self.view(device=VIEWPORTS[name])
+                self.open_split(page, "rv")
+                settle(page)
+                fit = page.evaluate(CHOOSER_ROOM)
+                self.assertLessEqual(fit["need"], fit["room"] + 0.5, fit)
+
+    def test_a_wide_pane_keeps_the_zoom(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        settle(page)
+        fit = page.evaluate(CHOOSER_ROOM)
+        self.assertTrue(fit["zoom"], fit)
+        self.assertLessEqual(fit["need"], fit["room"] + 0.5, fit)

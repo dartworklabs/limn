@@ -276,9 +276,31 @@ function documentNavigation(): DocumentNavigation {
   if (!DOCUMENT_NAVIGATION) throw new Error('setDocumentNavigation() has not run: documents cannot open a document');
   return DOCUMENT_NAVIGATION;
 }
+// The side pane (split/flow.ts) shows a document of the instance beside the open one: the light poll tells it that the
+// documents' builds and sources were noted, so it draws its own document again once that one changed.
+interface SplitPane {
+  /** The light poll noted the documents' builds and sources (noteOtherDocs). */
+  docsNoted(): void;
+  /** The document the side pane shows: null while it is closed, undefined before it boots (setHash keeps the
+   * address's own then, for the boot to open). */
+  sideDoc(): string | null | undefined;
+  /** The address changed by hand or by a history step (followHash): the pane shows the side document it names first,
+   * so the main pane's switch, which writes the address, keeps that one. */
+  addressChanged(): void;
+}
+let SPLIT_PANE: SplitPane | null = null;
+function setSplitPane(pane: SplitPane) {
+  SPLIT_PANE = pane;
+}
+function splitPane(): SplitPane {
+  if (!SPLIT_PANE) throw new Error('setSplitPane() has not run: documents has no side pane to tell');
+  return SPLIT_PANE;
+}
 export {
   documentNavigation,
   setDocumentNavigation,
+  setSplitPane,
+  splitPane,
   changesView,
   documentPins,
   documentWork,

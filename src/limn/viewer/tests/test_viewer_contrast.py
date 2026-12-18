@@ -415,6 +415,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     "#doc-select-wrap label": (TEXT, "the documents select's label: no rule shows #doc-select-wrap in any band"),
     "#more .m-l small": (TEXT, "[더보기]'s '지금 밝게' under the system theme: the walk sets the theme"),
     "#revision-more": (TEXT, "the commit list's [더 보기]: needs more commits than one page of the list"),
+    "#split-head": (TEXT, "the side pane's head, its page indicator: the walk opens no side-by-side view"),
     ".ov-no": (TEXT, "the figure overlay's page number: needs a figure with two builds in the changes view"),
     ".ov-none": (TEXT, "the figure overlay's missing page: needs a figure with two builds in the changes view"),
     ".pv button.pv-note .ic-pencil": (

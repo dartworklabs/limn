@@ -22,7 +22,7 @@ function* drawImage(
 ): Generator<void, HTMLElement, void> {
   const raw = String(tokenAttribute(token, 'src') || ''),
     alt = String(token.content || tokenAttribute(token, 'alt') || ''),
-    place = imageSource(raw, documentTreePath());
+    place = imageSource(raw, documentTreePath(context.treeDoc));
   if (place.path) {
     const box = countedElement('span', context),
       img = countedElement('img', context);
@@ -39,7 +39,7 @@ function* drawImage(
     }
     img.addEventListener('load', onImageLoad);
     img.addEventListener('error', onImageError);
-    img.src = imageUrl(DOC, place.path);
+    img.src = imageUrl(context.treeDoc || DOC, place.path);
     box.appendChild(img);
     return box;
   }
@@ -85,7 +85,8 @@ function onImageLoad(event: Event) {
     +(img.getAttribute('height') || 0) === height
   )
     return;
-  const here = box.isConnected && isMarkdownDoc();
+  // An image of the side pane's document (split/view-source.ts) moves nothing in the document view.
+  const here = box.isConnected && isMarkdownDoc() && !box.closest('#split');
   if (here) refreshMovedSpot();
   sizeImage(img, width, height);
   box.classList.add('md-pic-ok');
@@ -134,7 +135,7 @@ function onImageError(event: Event) {
   const plainPath = markHiddenPlain(path);
   fallback.dataset.tip = translateTemplate('그림을 불러오지 못했습니다 · {src}', { src: plainPath });
   fallback.dataset.tipUrl = plainPath;
-  const here = isMarkdownDoc();
+  const here = isMarkdownDoc() && !box.closest('#split'); // the side pane keeps no spot of the main pane's
   if (here) refreshMovedSpot(); // the spot where the pane stands, before the alt text takes the box's place
   box.replaceWith(fallback);
   if (here) afterImageChange();

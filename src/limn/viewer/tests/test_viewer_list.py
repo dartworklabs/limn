@@ -392,7 +392,7 @@ class PinListLoading(unittest.TestCase):
                 function drawPins(){} function marks(){} function docTitle(){}
                 function recomputeOverlap(){} function renderOverlapBanner(){} function parkReply(){} function gotoReview(){}
                 function notifyHandle(){} function updateStaleBadge(){} function updateSyncBadge(){}
-                function noteOtherDocs(){} function pollBuild(){}
+                function noteOtherDocs(){} function pollBuild(){} function bootSplit(){}
                 (async()=>{
                   await boot(); const before={rev:LAST_PINS_REVISION,src:LAST_SRC_MTIME,open:OPEN_ALL.map(p=>p.id)};
                   await pollLightOnce();
@@ -444,7 +444,7 @@ class PinListLoading(unittest.TestCase):
                 function drawNotify(){} function prefs(){return {};}
                 async function loadPins(){pinReads++;return true;}
                 function notifyHandle(){} function updateStaleBadge(){} function updateSyncBadge(){}
-                function noteOtherDocs(){} function pollBuild(){}
+                function noteOtherDocs(){} function pollBuild(){} function bootSplit(){}
                 (async()=>{await boot(); await pollLightOnce();
                   console.log(JSON.stringify({rev:LAST_PINS_REVISION,src:LAST_SRC_MTIME,pinReads}));})();
                 """,
