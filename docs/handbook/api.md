@@ -579,7 +579,7 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 ### 받는 핀과 한도
 
-- **제안을 받는 문서, 곧 LaTeX 문서(`kind:"tex"`), Markdown 문서(`kind:"markdown"`), 텍스트 문서(`kind:"text"`)의 줄 핀만 받는다.** 세 문서의 줄은 사람이 쓰고 손으로 고치는 글과 코드다. 보기 전용 PDF 문서의 핀, 그림 문서의 핀, 영역 핀은 `400 suggest_unsupported` 다. 출처: [ADR-0025 D8](../adr/0025-html-document-surface.md#결정), [ADR-0029 D4](../adr/0029-text-documents.md#결정). 거절 문장은 여전히 `LaTeX·Markdown 문서의 줄 핀에만` 이라고 쓴다. 에이전트가 읽는 문구라 바꾸지 않았고, `reason` 이 정본이다. 그림 스크립트에는 공통 부품과 다시 렌더하는 규칙이 따로 있다. 다른 문서의 `el` 처럼 조용히 버리지 않는다. 버리면 작성자는 자기 글이 저장되지 않은 것을 모른다.
+- **제안을 받는 문서, 곧 LaTeX 문서(`kind:"tex"`), Markdown 문서(`kind:"markdown"`), 텍스트 문서(`kind:"text"`)의 줄 핀만 받는다.** 세 문서의 줄은 사람이 쓰고 손으로 고치는 글과 코드다. 보기 전용 PDF 문서의 핀, 그림 문서의 핀, 영역 핀은 `400 suggest_unsupported` 다. 출처: [ADR-0025 D8](../adr/0025-html-document-surface.md#결정), [ADR-0029 D4](../adr/0029-text-documents.md#결정). 거절 문장은 여전히 `LaTeX·Markdown 문서의 줄 핀에만` 이라고 쓴다. 에이전트가 읽는 문구라 바꾸지 않았고, `reason` 이 정본이다. 영어 화면의 저장 실패 배너는 이 문장 대신 뷰어의 `reason:suggest_unsupported` 번역을 보이므로 세 문서를 모두 말한다. 그림 스크립트에는 공통 부품과 다시 렌더하는 규칙이 따로 있다. 다른 문서의 `el` 처럼 조용히 버리지 않는다. 버리면 작성자는 자기 글이 저장되지 않은 것을 모른다.
 - **줄 범위는 80줄(`SUGGEST_LINES_MAX`) 이하, `base`·`text` 는 각각 16,000자(`SUGGEST_MAX`) 이하다.** 80줄은 스니펫 상한과 같다. 넘으면 `400 suggest_too_long` 이고, 문장에 그 수와 상한이 있다. 범위를 먼저 보고 `base`, `text` 순으로 본다.
 - **`text` 가 `base` 와 같으면 `400 suggest_noop` 이다.**
 - **모양이 틀리면 `400 bad_suggest` 다.** 객체가 아니거나, `base`·`text` 가 빠졌거나, 다른 키가 있거나, 값이 문자열이 아닌 경우다. `POST /api/pin` 의 `null` 은 보내지 않은 것과 같다.

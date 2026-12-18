@@ -33,6 +33,7 @@ from helpers import UI_EN, GatedBuild, add_pin, blank_png, extract_js_fn, js_con
 from helpers_access import ALICE, BOB, actor
 from helpers_authority import post_authority
 from helpers_browser import (
+    MISSES_24,
     MISSES_44,
     ROW_INK,
     SEGMENTS,
@@ -6442,6 +6443,77 @@ class DesktopMoreMenu(ViewerBase):
             page.evaluate("[document.activeElement.id, document.activeElement.matches(':focus-visible')]"),
             ["btn-more", True],
         )
+
+
+# Help's guide link as drawn: its address, how it opens, its words and icon, whether its line is the first thing under help's
+# head, its colour against the primary colour, its underline and how many lines it takes.
+HELP_GUIDE = """() => {const a = document.querySelector('#help-guide'), line = a.closest('p'), cs = getComputedStyle(a);
+  const probe = document.createElement('span'); probe.style.color = 'var(--primary)'; document.body.append(probe);
+  const primary = getComputedStyle(probe).color; probe.remove();
+  return {href: a.href, target: a.target, rel: a.rel.split(/\\s+/).sort(), text: a.textContent.trim(),
+    icons: [...a.querySelectorAll('svg')].map(e => e.getAttribute('class')), first: document.querySelector('#help .ns-head').nextElementSibling === line,
+    primary: cs.color === primary, underline: cs.textDecorationLine, lines: a.getClientRects().length};}"""
+
+
+class HelpGuideLink(ViewerBase):
+    """Help's first line links to the online user guide (docs/handbook/viewer.md §모바일 레이아웃 **도움말의 안내서**). Help is
+    a one-screen summary, so whoever opens it sees the way to the longer guide first: the guide in the language on screen, in
+    a new tab, marked as another site by its icon and as a link by the primary colour and an underline."""
+
+    def open_help(self, device, lang="ko", init=None):
+        """The viewer on device in lang (None: no ?lang=, the saved choice or the browser's) with help open; returns the
+        page."""
+        page = self.view(device, lang=lang, init=init)
+        page.evaluate("openHelp()")
+        page.wait_for_selector("#help[open]")
+        settle(page)
+        return page
+
+    def test_the_first_line_opens_the_guide_in_the_language_on_screen(self):
+        """1400x850, Korean and English by ?lang= and English by the saved choice alone in a Korean browser (a language
+        switch reloads into it): the link right under help's head opens /limn/ko/ or /limn/ in a new tab without the
+        opener or the referrer, reads [사용 안내서] or [User guide] with the external-link icon and no arrow, and stands on
+        one line in the primary colour, underlined."""
+        saved_en = "try{localStorage.setItem('limnLang','en')}catch(e){}"
+        for case, device, lang, init, href, words in (
+            ("ko", DESK, "ko", None, "https://dartworklabs.github.io/limn/ko/", "사용 안내서"),
+            ("en", DESK, "en", None, "https://dartworklabs.github.io/limn/", UI_EN["사용 안내서"]),
+            (
+                "saved en",
+                {**DESK, "locale": "ko-KR"},
+                None,
+                saved_en,
+                "https://dartworklabs.github.io/limn/",
+                UI_EN["사용 안내서"],
+            ),
+        ):
+            with self.subTest(case=case):
+                got = self.open_help(device, lang, init).evaluate(HELP_GUIDE)
+                self.assertEqual(
+                    got,
+                    {
+                        "href": href,
+                        "target": "_blank",
+                        "rel": ["noopener", "noreferrer"],
+                        "text": words,
+                        "icons": ["ic ic-external-link"],
+                        "first": True,
+                        "primary": True,
+                        "underline": "underline",
+                        "lines": 1,
+                    },
+                )
+
+    def test_the_link_answers_a_mouse_in_24px_and_a_finger_in_44px(self):
+        """A mouse hits the link 11.5px around its centre (WCAG 2.5.8) at 1440x900, where help is a centred dialog, and at
+        1024x768, where it is the bottom sheet whose sticky head stands just above the link (it lost 2px there); a finger
+        on a 384px phone hits it in a 44px box."""
+        for device in (MOUSE_WIDE, {"viewport": {"width": 1024, "height": 768}}):
+            with self.subTest(w=device["viewport"]["width"]):
+                page = self.open_help(device)
+                self.assertEqual(page.evaluate(MISSES_24, "#help-guide"), [])
+        page = self.open_help(PHONE)
+        self.assertEqual(page.evaluate(MISSES_44, "#help-guide"), [])
 
 
 # The desktop panel's x-lines as drawn (4a of the cross-resolution pass), each [from the panel's inner left edge, from its right

@@ -679,13 +679,19 @@ class MarkdownSuggestionsOverHttp(MarkdownDocument):
 
     def test_the_refusal_names_markdown_in_either_language(self):
         """The 400 suggest_unsupported body a view-only PDF's pin gets, shown through the viewer's own errText (the
-        reason's English entry in en, the server's Korean text in ko), names Markdown beside LaTeX in both languages."""
+        reason's English entry in en, the server's Korean text in ko), names Markdown beside LaTeX in both languages; the
+        English one also names text documents, which take suggestions too (Doc.takes_suggestions)."""
         (self.src / "review.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
         rv = Doc("rv", "리뷰", "pdf", self.src, self.src / "review.pdf", paths=ps.APP.C.paths)
         ps.APP.set_docs([self.ms, self.nt, rv])
         body = {"doc": "rv", "page": 1, "frac": [0.1, 0.1, 0.2, 0.2], "suggest": {"base": "a", "text": "b"}}
         code, refusal = self.post("/api/pin", body)
         self.assertEqual((code, refusal["reason"]), (400, "suggest_unsupported"), refusal)
+        # the Korean error is an agent contract (docs/handbook/api.md §오류 응답): the viewer's English text is the one to change
+        self.assertEqual(
+            refusal["error"],
+            "제안 수정은 LaTeX·Markdown 문서의 줄 핀에만 둘 수 있습니다 — 보기 전용 PDF·그림 문서의 핀과 영역 핀은 메모로 요청하세요.",
+        )
         if not shutil.which("node"):
             self.skipTest("node not available")
         shown = {
@@ -699,6 +705,7 @@ class MarkdownSuggestionsOverHttp(MarkdownDocument):
             with self.subTest(lang=lang):
                 self.assertIn("LaTeX", text)
                 self.assertIn("Markdown", text)
+        self.assertIn("LaTeX, Markdown or text document", shown["en"])
 
 
 class FileOnlyRouting(Base):
