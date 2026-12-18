@@ -5,8 +5,9 @@ The body's lines are divided so that no line is in two blocks. A heading line is
 that starts at the head of its line is one block from its \\begin line to its \\end line, and owns every line inside
 it - the outermost environment owns the lines. Two kinds of environment make no block: a wrapper (WRAPPER_ENVS), whose
 inside is split by the same rules, and a list (LIST_ENVS), inside which each \\item line starts an item block; their
-own \\begin and \\end lines are in no block. The remaining lines form paragraphs, cut at blank lines and at the edges
-of the other blocks. Blank and comment lines start and end no block: a comment line between two lines of one
+own \\begin and \\end lines are in no block, unless body text shares the line (`\\begin{abstract}First sentence.`,
+`Last sentence.\\end{abstract}`): such a line belongs to the block its text starts or ends. The remaining lines form
+paragraphs, cut at blank lines and at the edges of the other blocks. Blank and comment lines start and end no block: a comment line between two lines of one
 paragraph leaves it whole, as it does in TeX, and one at a paragraph's edge stays out of it.
 
 Alignment blocks are finer than the range ladder's paragraph (docs/handbook/domain.md §범위 사다리): display math
@@ -15,6 +16,7 @@ after text without a blank line is a block of its own here, so the two languages
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from limn.pins.pairing.model import (
@@ -53,6 +55,10 @@ FLOAT_ENVS: frozenset[EnvName] = frozenset(
     )
 )
 DOCUMENT = EnvName("document")
+# A wrapper's or list's opening command with its optional arguments ([label=...] of a list), at the head of its line.
+_OPENING_RE = re.compile(r"^\s*\\begin\s*\{[^{}]*\}(?:\s*\[[^\]]*\])*")
+# Closing commands: what stands before a wrapper's \end on its last line, these taken away, is that line's body text.
+_CLOSING_RE = re.compile(r"\\end\s*\{[^{}]*\}")
 
 
 def bare(name: EnvName) -> EnvName:
@@ -112,15 +118,37 @@ class _Splitter:
             return None
         return span
 
-    def split(self, lo: LineNo, hi: LineNo, in_list: bool) -> None:
-        """Split lines lo..hi into blocks; in_list: they lie inside a list, where \\item starts an item block."""
+    def head_text(self, n: LineNo) -> str | None:
+        """The body text after a wrapper's or list's \\begin on line n, None when there is none or it opens another
+        environment, whose block the line then is not."""
+        rest = _OPENING_RE.sub("", self.lines[n - 1], count=1).strip()
+        return rest if rest and not rest.startswith("\\begin") else None
+
+    def tail_text(self, n: LineNo) -> bool:
+        """Whether line n, a wrapper's or list's last line, holds body text before its \\end."""
+        line = self.lines[n - 1]
+        closings = list(_CLOSING_RE.finditer(line))
+        return bool(closings) and bool(_CLOSING_RE.sub("", line[: closings[-1].start()]).strip())
+
+    def split(self, lo: LineNo, hi: LineNo, in_list: bool, close_at_end: bool = True) -> None:
+        """Split lines lo..hi into blocks; in_list: they lie inside a list, where \\item starts an item block;
+        close_at_end False leaves the paragraph or item of the last lines open, for the line after hi to join."""
         n = lo
         while n <= hi:
             span = self.environment(n, hi)
             name = None if span is None else bare(span.name)
             if span is not None and span.hi > span.lo and (name in WRAPPER_ENVS or name in LIST_ENVS):
+                inner = in_list or name in LIST_ENVS
+                head, tail = self.head_text(span.lo), self.tail_text(span.hi)
                 self.close()
-                self.split(LineNo(span.lo + 1), LineNo(span.hi - 1), in_list or name in LIST_ENVS)
+                if head is not None:
+                    self.extend(span.lo, "item" if inner and head.startswith("\\item") else "para")
+                self.split(LineNo(span.lo + 1), LineNo(span.hi - 1), inner, close_at_end=not tail)
+                if tail and inner and self.facts[span.hi - 1].kind == "item":
+                    self.close()
+                    self.extend(span.hi, "item")
+                elif tail:
+                    self.extend(span.hi, "para")
                 self.close()
                 n = LineNo(span.hi + 1)
                 continue
@@ -141,7 +169,8 @@ class _Splitter:
             elif fact.kind != "comment":
                 self.extend(n, "para")
             n = LineNo(n + 1)
-        self.close()
+        if close_at_end:
+            self.close()
 
 
 def blocks_of(

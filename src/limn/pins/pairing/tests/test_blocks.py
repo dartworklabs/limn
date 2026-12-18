@@ -120,6 +120,20 @@ def test_a_wrapper_makes_no_block_and_its_inside_is_split():
         assert shape(split(text)) == [("para", 2, 2), ("para", 4, 4), ("env", 5, 7)], wrapper
 
 
+def test_body_text_on_a_wrapper_or_list_line_is_kept():
+    """Text after a wrapper's \\begin or before its \\end on the same line is body text TeX prints, so that line
+    belongs to the paragraph or item it starts or ends (PR #605 review: an abstract written on two such lines was no
+    block at all). The commands alone, with a list's option, still leave their line out."""
+    assert shape(split("\\begin{abstract}First sentence.\nSecond sentence.\\end{abstract}")) == [("para", 1, 2)]
+    text = "\\begin{quote}Opening line.\nMore.\n\nLast paragraph\nends here.\\end{quote}\nAfter."
+    assert shape(split(text)) == [("para", 1, 2), ("para", 4, 5), ("para", 6, 6)]
+    assert shape(split("\\begin{abstract}  \nText.\n\\end{abstract}")) == [("para", 2, 2)]
+    text = "\\begin{itemize}\\item first\n\\item second\n\\item third\\end{itemize}"
+    assert shape(split(text)) == [("item", 1, 1), ("item", 2, 2), ("item", 3, 3)]
+    text = "\\begin{enumerate}[label=(\\alph*)]\n\\item a\ncontinued.\\end{enumerate}"
+    assert shape(split(text)) == [("item", 2, 3)]
+
+
 def test_each_item_starts_a_block_and_the_list_lines_belong_to_none():
     text = "\n".join(
         [
@@ -225,7 +239,10 @@ def generated(rng: random.Random, depth: int = 0) -> list[str]:
             out.append("\\item an item")
         elif depth < 3:
             name = rng.choice(["equation", "figure", "abstract", "quote", "itemize", "enumerate", "table*"])
-            out += ["\\begin{%s}" % name, *generated(rng, depth + 1), "\\end{%s}" % name]
+            inside = generated(rng, depth + 1)
+            begin = "\\begin{%s}" % name + ("Head text." if rng.random() < 0.3 else "")
+            end = ("Tail text." if rng.random() < 0.3 else "") + "\\end{%s}" % name
+            out += [begin, *inside, end]
     return out
 
 
