@@ -9,12 +9,14 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_pair_rules.py
 
 import json
 import re
+import unittest
 
 import pytest
 
 from helpers import UI_EN, VIEWER, extract_js_fn, js_const, js_i18n, run_node
 
-RULES = VIEWER / "js" / "documents" / "rules-pair.ts"
+# The pair modules whose Korean strings reach the screen: the rules' notes and words, the requests' `what`.
+PAIR_MODULES = [VIEWER / "js" / "documents" / name for name in ("rules-pair.ts", "api-pair.ts")]
 HANGUL = re.compile(r"[가-힣]")
 FACTS = {
     "doc": "en",
@@ -228,9 +230,9 @@ def test_point_key_rounds_to_three_places():
 
 
 def test_every_korean_string_has_an_english_entry():
-    """Every Korean string rules-pair.ts holds - its tables' values and the strings it translates directly - has an
-    entry in ui_en.json, and each note reads in English with no Korean left."""
-    text = RULES.read_text(encoding="utf-8")
+    """Every Korean string the pair modules hold - the rules' tables and the strings they translate directly, the
+    requests' `what` - has an entry in ui_en.json, and each note reads in English with no Korean left."""
+    text = "".join(path.read_text(encoding="utf-8") for path in PAIR_MODULES)
     strings = {s for s in re.findall(r"'([^'\n]*)'", text) if HANGUL.search(s)}
     assert strings
     assert sorted(s for s in strings if s not in UI_EN) == []
@@ -241,3 +243,85 @@ def test_every_korean_string_has_an_english_entry():
     )
     english = node(["arrivalNote", "lagHead", "switchTip", "lagWhyText", "lagDate"], expr, lang="en")
     assert [e for e in english if HANGUL.search(e.replace("Alice Kim", ""))] == []
+
+
+class PairState(unittest.TestCase):
+    """The one remembered pair-place answer, the pair touches, the lag rows (documents/state-pair.ts) and the pair
+    requests (documents/api-pair.ts), run from the served script under node."""
+
+    def served(self, names, consts, body):
+        """Runs body (statements ending in a console.log of JSON) under node with the served functions names and the
+        constants consts; its value."""
+        js = "\n".join([*(js_const(c) for c in consts), *(extract_js_fn(n) for n in names), body])
+        out = run_node(js)
+        if out is None:
+            pytest.skip("node is not installed")
+        return json.loads(out)
+
+    def test_remember_place_keeps_one_answer(self):
+        """A second remembered answer replaces the first; forgetting leaves none."""
+        body = (
+            "rememberPlace('2 0.123 0.500 pages r1','ms',{pair:'en',linked:true,level:'block'});"
+            "rememberPlace('3 0.200 0.100 pages r1','en',{pair:'ms',linked:true,level:'group'});"
+            "const kept=PAIR_MEMO;forgetPlace();console.log(JSON.stringify([kept,PAIR_MEMO]));"
+        )
+        kept, after = self.served(["rememberPlace", "forgetPlace"], ["PAIR_MEMO"], body)
+        assert kept == {
+            "key": "3 0.200 0.100 pages r1",
+            "doc": "en",
+            "answer": {"pair": "ms", "linked": True, "level": "group"},
+        }
+        assert after is None
+
+    def test_touch_pair_counts(self):
+        """Each touch adds one."""
+        body = "touchPair();touchPair();touchPair();console.log(JSON.stringify(PAIR_TOUCHES));"
+        assert self.served(["touchPair"], ["PAIR_TOUCHES"], body) == 3
+
+    def test_set_lag_keeps_the_section_open_or_closed(self):
+        """setLag replaces the document, rows, next page and error and keeps whether the section is open, which starts
+        open and only setLagOpen changes."""
+        row = {
+            "why": "changed",
+            "level": "block",
+            "source": {"ranges": []},
+            "translation": {"ranges": []},
+            "since": None,
+        }
+        body = (
+            "const first=LAG.open;setLagOpen(false);setLag('ms',[%s],200,null);"
+            "console.log(JSON.stringify([first,LAG]));" % json.dumps(row)
+        )
+        first, lag = self.served(["setLag", "setLagOpen"], ["LAG"], body)
+        assert first is True
+        assert lag == {"doc": "ms", "rows": [row], "next": 200, "error": None, "open": False}
+
+    def test_requests_name_the_document_and_their_query(self):
+        """Each request goes to its endpoint with the document and its own query: a point with its build, a line range,
+        a page of the lag list of 200 rows, and the link with its value in the body."""
+        body = (
+            "const calls=[];async function api(endpoint,options){calls.push([endpoint,options.query||'',options.body||null]);"
+            "return {status:200,data:{}};}"
+            "(async()=>{await askPlaceAtPoint('ms',{page:2,x:0.25,y:0.5},'pages-1');"
+            "await askPlaceOfLines('ms',{file:'kr/main.tex',lo:3,hi:4});await readPair('en',200);await setLink('ms',false);"
+            "console.log(JSON.stringify(calls));})();"
+        )
+        names = ["withDocQuery", "askPlaceAtPoint", "askPlaceOfLines", "readPair", "setLink"]
+        calls = self.served(names, ["LAG_PAGE_ROWS"], "var DOC='ms';" + body)
+        assert calls == [
+            ["GET /api/pair-place", "?page=2&x=0.25&y=0.5&pdf_build=pages-1&doc=ms", None],
+            ["GET /api/pair-place", "?file=kr%2Fmain.tex&lo=3&hi=4&doc=ms", None],
+            ["GET /api/pair", "?offset=200&limit=200&doc=en", None],
+            ["POST /api/pair-link", "?doc=ms", {"doc": "ms", "linked": False}],
+        ]
+
+    def test_set_link_expects_the_named_refusals(self):
+        """POST /api/pair-link comes back with its 403, 500 and 503 bodies rather than throwing, so the switch can say
+        them."""
+        body = (
+            "let seen=null;async function api(endpoint,options){seen=options.expect;return {status:403,data:{error:'x'}};}"
+            "(async()=>{const data=await setLink('ms',true);console.log(JSON.stringify([seen,data]));})();"
+        )
+        expect, data = self.served(["withDocQuery", "setLink"], [], "var DOC='ms';" + body)
+        assert sorted(expect) == [403, 500, 503]
+        assert data == {"error": "x"}

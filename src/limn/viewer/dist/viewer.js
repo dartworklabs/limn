@@ -40949,6 +40949,91 @@ function sectionShown(facts) {
   return facts.lag_state === 'ready' && facts.lag_n !== null && facts.lag_n > 0;
 }
 
+// ------------------------------------------------ Translation pair: its state
+// What the viewer keeps of a translation pair between requests (docs/handbook/viewer.md §여러 문서 전환): the one
+// pair-place answer it remembers, a count of the pair's touches, and the rows of the lag list it has read.
+
+// The one remembered pair-place answer: the key it was asked by (rules-pair.ts pointKey), the document it was asked on
+// and the answer.
+let PAIR_MEMO = null;
+// How many times the pair was touched - the link pressed, or a poll that moved the pair: an answer asked before a touch
+// no longer moves the view (rules-pair.ts landingHolds).
+let PAIR_TOUCHES = 0;
+// The lag list read so far: the document it was read for, its rows, the offset of the next page (null: no more), why
+// it cannot be computed (lag_error), and whether its section is open - open at first and kept in memory only.
+const LAG = { doc: '', rows: [], next: null, error: null, open: true };
+
+// Sets PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1): the answer to the
+// request asked by key on document doc, in place of any other.
+function rememberPlace(key, doc, answer) {
+  PAIR_MEMO = { key, doc, answer };
+}
+// Clears PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1).
+function forgetPlace() {
+  PAIR_MEMO = null;
+}
+// Adds one to PAIR_TOUCHES, which this module declares, for another module that changes it (ADR-0042 D1).
+function touchPair() {
+  PAIR_TOUCHES++;
+}
+// The lag list read for document doc: its rows, the next page's offset and its error; whether the section is open stays.
+function setLag(doc, rows, next, error) {
+  LAG.doc = doc;
+  LAG.rows = rows;
+  LAG.next = next;
+  LAG.error = error;
+}
+// Opens or closes the lag section.
+function setLagOpen(open) {
+  LAG.open = open;
+}
+
+// ------------------------------------------------ Translation pair: its requests
+// The pair paths (docs/handbook/api.md §번역 짝 문서): where a point or a line range of one document stands in the other
+// (GET /api/pair-place), a page of the lag list (GET /api/pair), and the link switch (POST /api/pair-link). Each names
+// its document in the query as withDocQuery() does.
+
+// How many lag rows one GET /api/pair asks for.
+const LAG_PAGE_ROWS = 200;
+
+// The place in the other document of the point (page, x and y as fractions of the page) of document doc on build
+// `build`. Silent: a tab switch that gets no answer stays at the remembered spot. signal ends the request.
+async function askPlaceAtPoint(
+  doc,
+  point,
+  build,
+  signal,
+) {
+  const query = '?page=' + point.page + '&x=' + point.x + '&y=' + point.y + '&pdf_build=' + encodeURIComponent(build);
+  return (
+    await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기', silent: true, signal })
+  ).data;
+}
+// The place in the other document of a line range of document doc.
+async function askPlaceOfLines(doc, range) {
+  const query = '?file=' + encodeURIComponent(range.file) + '&lo=' + range.lo + '&hi=' + range.hi;
+  return (await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기' })).data;
+}
+// The pair of document doc with the page of its lag list that starts at offset. Silent: the lag section says itself
+// what it could not read.
+async function readPair(doc, offset) {
+  const query = '?offset=' + offset + '&limit=' + LAG_PAGE_ROWS;
+  return (await api('GET /api/pair', { query: withDocQuery(query, doc), what: '원문이 앞선 문단 읽기', silent: true }))
+    .data;
+}
+// Switches the link of document doc's pair to linked: the changed pair's facts, or the body of a refusal the switch
+// says itself - not allowed (403), the state written but pins.md not (500), the state file unreadable (503).
+async function setLink(doc, linked) {
+  return (
+    await api('POST /api/pair-link', {
+      query: withDocQuery('', doc),
+      body: { doc, linked },
+      what: '번역 짝 연결 바꾸기',
+      expect: [403, 500, 503],
+    })
+  ).data;
+}
+
 // ------------------------------------------------ Side by side: reading its document
 // The side pane reads its document with the paths the main pane reads one with (docs/handbook/api.md): GET /api/meta
 // for a PDF document's pages, GET /api/source for a Markdown or text document's lines. Nothing is said when a read

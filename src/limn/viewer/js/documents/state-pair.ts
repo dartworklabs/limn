@@ -1,0 +1,52 @@
+// ------------------------------------------------ Translation pair: its state
+// What the viewer keeps of a translation pair between requests (docs/handbook/viewer.md §여러 문서 전환): the one
+// pair-place answer it remembers, a count of the pair's touches, and the rows of the lag list it has read.
+
+// The one remembered pair-place answer: the key it was asked by (rules-pair.ts pointKey), the document it was asked on
+// and the answer.
+interface PairMemo {
+  key: string;
+  doc: string;
+  answer: PairPlaceAnswer;
+}
+let PAIR_MEMO: PairMemo | null = null;
+// How many times the pair was touched - the link pressed, or a poll that moved the pair: an answer asked before a touch
+// no longer moves the view (rules-pair.ts landingHolds).
+let PAIR_TOUCHES = 0;
+// The lag list read so far: the document it was read for, its rows, the offset of the next page (null: no more), why
+// it cannot be computed (lag_error), and whether its section is open - open at first and kept in memory only.
+interface LagList {
+  doc: string;
+  rows: LagRow[];
+  next: number | null;
+  error: string | null;
+  open: boolean;
+}
+const LAG: LagList = { doc: '', rows: [], next: null, error: null, open: true };
+
+// Sets PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1): the answer to the
+// request asked by key on document doc, in place of any other.
+function rememberPlace(key: string, doc: string, answer: PairPlaceAnswer) {
+  PAIR_MEMO = { key, doc, answer };
+}
+// Clears PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1).
+function forgetPlace() {
+  PAIR_MEMO = null;
+}
+// Adds one to PAIR_TOUCHES, which this module declares, for another module that changes it (ADR-0042 D1).
+function touchPair() {
+  PAIR_TOUCHES++;
+}
+// The lag list read for document doc: its rows, the next page's offset and its error; whether the section is open stays.
+function setLag(doc: string, rows: LagRow[], next: number | null, error: string | null) {
+  LAG.doc = doc;
+  LAG.rows = rows;
+  LAG.next = next;
+  LAG.error = error;
+}
+// Opens or closes the lag section.
+function setLagOpen(open: boolean) {
+  LAG.open = open;
+}
+
+export { PAIR_MEMO, PAIR_TOUCHES, LAG, rememberPlace, forgetPlace, touchPair, setLag, setLagOpen };
