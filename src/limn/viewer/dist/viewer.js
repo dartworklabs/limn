@@ -6050,12 +6050,13 @@ function setStatusSync(value) {
 // ------------------------------------------------ What documents asks the features above it
 // documents decides which document is open and when it is drawn, saved, left and refreshed; drawing it, its outline
 // and page list, its search, its Markdown lines and the changes view, the drafts and edits on it, its pins and the
-// browser notifications, the verdict's reading line and the queued pins are the features above (pdf, markdown,
-// revisions, composer, pins, verdict, offline). documents may not import them (docs/handbook/viewer.md §모듈 경계), so each need is a seam here: an
-// interface for what documents asks, a registration function and an accessor. js/main.ts registers every seam once, at
-// its top level before boot() runs (no code that runs while the script loads reaches one), and documents calls the
-// registered function at the point, with the arguments and in the order it called the feature function directly. An
-// accessor called before its registration throws, naming the seam.
+// browser notifications, the verdict's reading line, the queued pins and the pair place on the pages are the features
+// above (pdf, markdown, revisions, composer, pins, verdict, offline). documents may not import them
+// (docs/handbook/viewer.md §모듈 경계), so each need is a seam here: an interface for what documents asks, a
+// registration function and an accessor. js/main.ts registers every seam once, at its top level before boot() runs (no
+// code that runs while the script loads reaches one), and documents calls the registered function at the point, with
+// the arguments and in the order it called the feature function directly. An accessor called before its registration
+// throws, naming the seam.
 
 // The pages of a PDF document (pdf/view-pages.ts, pdf/flow-open.ts, pdf/view-draw.ts): drawing them, their scale and
 // the PDF.js document behind them.
@@ -6193,6 +6194,20 @@ function setSplitPane(pane) {
 function splitPane() {
   if (!SPLIT_PANE) throw new Error('setSplitPane() has not run: documents has no side pane to tell');
   return SPLIT_PANE;
+}
+// Where a pair-place request starts on the pages: a point on a page as fractions of it, how far under the PDF pane's
+// top it stands (px) and the page's height (px).
+// The translation pair's place on the pages (pdf/view-pair-place.ts): the reading point a switch asks the pair place
+// of, the scroll that brings the answer's place to the depth the reading point stood at, and the flash on its boxes.
+let PAIR_PLACES = null;
+// Registers the pair place on the pages; js/main.ts calls it once.
+function setPairPlaces(places) {
+  PAIR_PLACES = places;
+}
+// The registered pair place; throws before setPairPlaces() has run.
+function pairPlaces() {
+  if (!PAIR_PLACES) throw new Error('setPairPlaces() has not run: documents cannot place a pair place on the pages');
+  return PAIR_PLACES;
 }
 
 // ------------------------------------------------ When, as a wall clock reads it
@@ -41247,6 +41262,86 @@ async function applyRepick() {
   } catch (error) {}
 }
 
+// ------------------------------------------------ The translation pair's place on the pages
+// What documents' pairPlaces seam (documents/state-seams.ts) asks of the pages: the reading point a switch asks the
+// pair place of, the scroll that brings the answer's place to the depth that point stood at, and the flash on the
+// answer's boxes as the pages arrive.
+// How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
+const PAIR_FLASH_MS = 1200;
+
+// The point at the middle of the free PDF area (popoverFreeArea), PAIR_TIMING.pointDepth of its height down, read on
+// the page under it. Null when no page is under the point, or no build is on screen (the document is drawn from its
+// source or has never built).
+function pairReadingPoint() {
+  if (!META || !META.pages_build) return null;
+  const area = popoverFreeArea(),
+    x = (area.left + area.right) / 2,
+    y = area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
+  for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
+    const rect = pageElement.getBoundingClientRect();
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+    return {
+      page: Number(pageElement.dataset.page),
+      x: (x - rect.left) / rect.width,
+      y: (y - rect.top) / rect.height,
+      depth: y - $('#left').getBoundingClientRect().top,
+      pageHeight: rect.height,
+    };
+  }
+  return null;
+}
+// #left's scrollTop that puts the place y down a page box depth px under the PDF pane's top, as far as the pages
+// scroll.
+function depthScrollTop(pageBox, y, depth) {
+  const pdfArea = $('#left'),
+    rect = pageBox.getBoundingClientRect(),
+    want = pdfArea.getBoundingClientRect().top + depth;
+  return Math.max(
+    0,
+    Math.min(
+      pdfArea.scrollHeight - pdfArea.clientHeight,
+      Math.round(pdfArea.scrollTop + rect.top + y * rect.height - want),
+    ),
+  );
+}
+// Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
+// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest.
+function placeAtDepth(page, y, depth) {
+  const pageBox = document.getElementById('p' + page);
+  if (!pageBox) return;
+  glideTo(depthScrollTop(pageBox, y, depth));
+  arrivalWatch(() => {
+    const currentBox = document.getElementById('p' + page);
+    return currentBox ? depthScrollTop(currentBox, y, depth) : null;
+  });
+}
+// Takes the flash boxes away and stops waiting for the press that would.
+function clearPairFlash() {
+  document.removeEventListener('pointerdown', clearPairFlash, true);
+  for (const box of findAll($('#doc'), '.sel[data-pair-flash]', HTMLElement)) box.remove();
+}
+// Flashes a box over each piece on its page, as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts
+// showElementBox), marked data-pair-flash. The boxes are no selection: the selection is the composer's own box
+// (COMPOSE.box), which these never become. They go when the flash ends and at the next press, whichever comes first;
+// a flash replaces the one before it.
+function flashPairBoxes(boxes) {
+  clearPairFlash();
+  let drawn = 0;
+  for (const piece of boxes) {
+    const pageElement = document.getElementById('p' + piece.page);
+    if (!pageElement) continue;
+    drawn += 1;
+    const box = newBox(pageElement);
+    box.dataset.pairFlash = '';
+    boxOnFrac(box, piece.frac);
+    void box.offsetWidth;
+    box.classList.add('flash');
+    box.addEventListener('animationend', () => box.remove(), { once: true });
+    if (!box.getAnimations().length) setTimeout(() => box.remove(), PAIR_FLASH_MS);
+  }
+  if (drawn) document.addEventListener('pointerdown', clearPairFlash, { capture: true, once: true });
+}
+
 // ------------------------------------------------ Side by side: reading its document
 // The side pane reads its document with the paths the main pane reads one with (docs/handbook/api.md): GET /api/meta
 // for a PDF document's pages, GET /api/source for a Markdown or text document's lines. Nothing is said when a read
@@ -42427,6 +42522,7 @@ setPageSurface({
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });
+setPairPlaces({ readingPoint: pairReadingPoint, placeAt: placeAtDepth, flashBoxes: flashPairBoxes });
 setPageNavigation({
   leaveSearch: searchLeave,
   fitSearch: searchFit,

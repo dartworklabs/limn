@@ -1,7 +1,8 @@
 """What documents asks the features above it (documents/state-seams.ts, docs/handbook/viewer.md §모듈 경계): documents
 decides which document is open and when it is drawn, saved, left and refreshed, and calls the pages, their outline and
 page list, the Markdown surface, the changes view, the drafts and edits on the page, the pins and their notifications,
-the verdict's hold on the reading line and the queued pins through seams js/main.ts registers.
+the verdict's hold on the reading line, the queued pins and the pair place on the pages through seams js/main.ts
+registers.
 
 test_viewer_platform_seams.py holds that js/main.ts registers every seam once before boot() and that an unregistered one
 throws by name. These tests run documents' own functions under node, wired by js/main.ts's own registration
@@ -15,7 +16,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_documents_seams.py
 import json
 import unittest
 
-from helpers import JS_UPDATE_STUBS, extract_js_fn, js_seams_wired, run_node
+from helpers import JS_UPDATE_STUBS, extract_js_fn, js_seam, js_seam_wired, js_seams_wired, run_node
 from helpers_notices import node_or_skip
 
 DOCUMENT_SEAMS = "documents/state-seams.ts"
@@ -791,6 +792,53 @@ class QueuedPins(unittest.TestCase):
             "const input=statusInput(); console.log(JSON.stringify([input.queued,input.held]));",
         )
         self.assertEqual(got, [3, 1])
+
+
+class PairPlaces(unittest.TestCase):
+    """The pair place on the pages (pdf/view-pair-place.ts): the reading point a pair-place request starts from, the
+    scroll that puts the answer's place at its depth, and the arrival's flash."""
+
+    def setUp(self):
+        """Skip without node."""
+        node_or_skip(self)
+
+    def test_seam_throws_before_registration(self):
+        """pairPlaces() before setPairPlaces() throws an Error naming the setter."""
+        call = (
+            "try{pairPlaces(); console.log(JSON.stringify('returned'));}"
+            "catch(e){console.log(JSON.stringify(e instanceof Error ? e.message : 'not an Error'));}"
+        )
+        self.assertIn("setPairPlaces()", json.loads(run_node(js_seam("setPairPlaces") + "\n" + call)))
+
+    def test_each_member_reaches_its_page_function(self):
+        """main.ts's registration hands each member to the pages' function of its kind, with the arguments and answer as
+        they are."""
+        got = run_node(
+            "\n".join(
+                [
+                    "const LOG=[];",
+                    "function pairReadingPoint(...a){LOG.push(['readingPoint',...a]); return {page:2};}",
+                    "function placeAtDepth(...a){LOG.push(['placeAt',...a]);}",
+                    "function flashPairBoxes(...a){LOG.push(['flashBoxes',...a]);}",
+                    js_seam_wired("setPairPlaces", late=True),
+                    "const point=pairPlaces().readingPoint();",
+                    "pairPlaces().placeAt(2,0.4,120);",
+                    "pairPlaces().flashBoxes([{page:2,frac:[0.1,0.2,0.3,0.04]}]);",
+                    "console.log(JSON.stringify({point,log:LOG}));",
+                ]
+            )
+        )
+        self.assertEqual(
+            json.loads(got),
+            {
+                "point": {"page": 2},
+                "log": [
+                    ["readingPoint"],
+                    ["placeAt", 2, 0.4, 120],
+                    ["flashBoxes", [{"page": 2, "frac": [0.1, 0.2, 0.3, 0.04]}]],
+                ],
+            },
+        )
 
 
 if __name__ == "__main__":

@@ -284,6 +284,7 @@ import { pressPairSwitch } from './documents/flow-pair.ts';
 import { setHtml } from './platform/markup.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
+import { flashPairBoxes, pairReadingPoint, placeAtDepth } from './pdf/view-pair-place.ts';
 import {
   setChangesView,
   setDocumentNavigation,
@@ -293,6 +294,7 @@ import {
   setOfflineQueue,
   setPageNavigation,
   setPageSurface,
+  setPairPlaces,
   setPinNotifications,
   setSplitPane,
   setVerdictHold,
@@ -364,6 +366,7 @@ setPageSurface({
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });
+setPairPlaces({ readingPoint: pairReadingPoint, placeAt: placeAtDepth, flashBoxes: flashPairBoxes });
 setPageNavigation({
   leaveSearch: searchLeave,
   fitSearch: searchFit,

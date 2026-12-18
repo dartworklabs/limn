@@ -1,12 +1,13 @@
 // ------------------------------------------------ What documents asks the features above it
 // documents decides which document is open and when it is drawn, saved, left and refreshed; drawing it, its outline
 // and page list, its search, its Markdown lines and the changes view, the drafts and edits on it, its pins and the
-// browser notifications, the verdict's reading line and the queued pins are the features above (pdf, markdown,
-// revisions, composer, pins, verdict, offline). documents may not import them (docs/handbook/viewer.md §모듈 경계), so each need is a seam here: an
-// interface for what documents asks, a registration function and an accessor. js/main.ts registers every seam once, at
-// its top level before boot() runs (no code that runs while the script loads reaches one), and documents calls the
-// registered function at the point, with the arguments and in the order it called the feature function directly. An
-// accessor called before its registration throws, naming the seam.
+// browser notifications, the verdict's reading line, the queued pins and the pair place on the pages are the features
+// above (pdf, markdown, revisions, composer, pins, verdict, offline). documents may not import them
+// (docs/handbook/viewer.md §모듈 경계), so each need is a seam here: an interface for what documents asks, a
+// registration function and an accessor. js/main.ts registers every seam once, at its top level before boot() runs (no
+// code that runs while the script loads reaches one), and documents calls the registered function at the point, with
+// the arguments and in the order it called the feature function directly. An accessor called before its registration
+// throws, naming the seam.
 
 // The pages of a PDF document (pdf/view-pages.ts, pdf/flow-open.ts, pdf/view-draw.ts): drawing them, their scale and
 // the PDF.js document behind them.
@@ -296,7 +297,40 @@ function splitPane(): SplitPane {
   if (!SPLIT_PANE) throw new Error('setSplitPane() has not run: documents has no side pane to tell');
   return SPLIT_PANE;
 }
+// Where a pair-place request starts on the pages: a point on a page as fractions of it, how far under the PDF pane's
+// top it stands (px) and the page's height (px).
+interface ReadingPoint {
+  page: number;
+  x: number;
+  y: number;
+  depth: number;
+  pageHeight: number;
+}
+// The translation pair's place on the pages (pdf/view-pair-place.ts): the reading point a switch asks the pair place
+// of, the scroll that brings the answer's place to the depth the reading point stood at, and the flash on its boxes.
+interface PairPlaces {
+  /** The point a third down the free PDF area, at its middle, on the page under it; null when no page is there or no
+   * build is on screen. */
+  readingPoint(): ReadingPoint | null;
+  /** Scrolls the pages so that y (a fraction of the page) of page stands depth px under the PDF pane's top. */
+  placeAt(page: number, y: number, depth: number): void;
+  /** Flashes a box over each piece, gone when the flash ends or at the next press. */
+  flashBoxes(boxes: MarkPiece[]): void;
+}
+let PAIR_PLACES: PairPlaces | null = null;
+// Registers the pair place on the pages; js/main.ts calls it once.
+function setPairPlaces(places: PairPlaces) {
+  PAIR_PLACES = places;
+}
+// The registered pair place; throws before setPairPlaces() has run.
+function pairPlaces(): PairPlaces {
+  if (!PAIR_PLACES) throw new Error('setPairPlaces() has not run: documents cannot place a pair place on the pages');
+  return PAIR_PLACES;
+}
+export type { ReadingPoint };
 export {
+  pairPlaces,
+  setPairPlaces,
   documentNavigation,
   setDocumentNavigation,
   setSplitPane,

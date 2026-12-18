@@ -1,5 +1,6 @@
 """The translation pair in the real viewer (docs/handbook/viewer.md §여러 문서 전환): the document entries' pair facts,
-read on boot and on each light poll, what a moved pair_rev does, and the link switch.
+read on boot and on each light poll, what a moved pair_rev does, the link switch, and the pair place on the pages (the
+reading point, the scroll to an answer's place and the arrival's flash).
 
 PairDocsBase (tests/support/helpers_pair.py) serves ms and en as a linked pair through the route, with canned pair
 answers copied from the spec's JSON; the plain BrowserBase run has one document in no pair.
@@ -379,3 +380,128 @@ class PairSwitch(PairDocsBase):
         page.click(SHEET_SWITCH)
         self.pressed_becomes(page, "false", SHEET_SWITCH)
         self.assertTrue(page.evaluate("document.querySelector('#nav-sheet').open"))
+
+
+# The flash boxes on the pages: how many, and each one's flash class and place as written.
+FLASH_BOXES = """() => [...document.querySelectorAll('.sel[data-pair-flash]')].map(b => ({page: b.parentElement.id,
+  flash: b.classList.contains('flash'), place: [b.style.left, b.style.top, b.style.width, b.style.height]}))"""
+# The one paragraph box the canned answers give the source (SIDES['ms'].boxes).
+SOURCE_BOX = {"page": 1, "frac": [0.1, 0.29, 0.8, 0.03]}
+
+
+class PairPlace(PairDocsBase):
+    """The pair place on the pages (pdf/view-pair-place.ts, reached through documents' pairPlaces seam): the reading point
+    a pair-place request starts from, the scroll that puts an answer's place at the depth the reading point stood, and
+    the arrival's flash, which is no selection."""
+
+    def desktop(self):
+        """ms on a 1440x900 window, its one page drawn."""
+        return self.view({"viewport": {"width": 1440, "height": 900}})
+
+    def test_reading_point_is_centre_and_a_third_down(self):
+        """The point is the free area's horizontal centre, a third of its height down, read on the page under it: x the
+        fraction there - about half across the page, which stands a little right of the pane's middle (the mark badges'
+        margin is on its left) -, y the fraction there, depth its px under the pane top, pageHeight the page's px height.
+        No page under the point, or no build on screen, reads no point."""
+        page = self.desktop()
+        got = page.evaluate(
+            """() => {const area = popoverFreeArea(), box = document.getElementById('p1').getBoundingClientRect(),
+              x = (area.left + area.right) / 2, y = area.top + (area.bottom - area.top) / 3;
+              return {point: pairPlaces().readingPoint(), x: (x - box.left) / box.width, y: (y - box.top) / box.height,
+                height: box.height, depth: y - document.querySelector('#left').getBoundingClientRect().top};}"""
+        )
+        point = got["point"]
+        self.assertEqual(point["page"], 1)
+        self.assertAlmostEqual(point["x"], got["x"], places=6)
+        self.assertAlmostEqual(point["x"], 0.5, delta=0.05)
+        self.assertAlmostEqual(point["y"], got["y"], places=6)
+        self.assertAlmostEqual(point["depth"], got["depth"], places=6)
+        self.assertAlmostEqual(point["pageHeight"], got["height"], places=6)
+        self.assertIsNone(
+            page.evaluate(
+                """() => {const box = document.getElementById('p1'); box.style.transform = 'translateX(-5000px)';
+                  const point = pairPlaces().readingPoint(); box.style.transform = ''; return point;}"""
+            )
+        )
+        self.assertIsNone(
+            page.evaluate(
+                """() => {const build = META.pages_build; META.pages_build = '';
+                  const point = pairPlaces().readingPoint(); META.pages_build = build; return point;}"""
+            )
+        )
+
+    def test_place_at_puts_y_at_depth(self):
+        """placeAt(1, y, depth) scrolls the pages so that y down page 1 stands depth px under the pane top (within 2px),
+        and the pages stay there once the jump has settled."""
+        page = self.desktop()
+        geometry = page.evaluate(
+            """() => {const pane = document.querySelector('#left'), box = document.getElementById('p1').getBoundingClientRect();
+              return {room: pane.scrollHeight - pane.clientHeight, height: box.height,
+                top: box.top - pane.getBoundingClientRect().top + pane.scrollTop};}"""
+        )
+        self.assertGreater(geometry["room"], 40, geometry)
+        fraction, scroll_top = 0.6, geometry["room"] // 2
+        depth = geometry["top"] - scroll_top + fraction * geometry["height"]
+        page.evaluate("([y, depth]) => pairPlaces().placeAt(1, y, depth)", [fraction, depth])
+        stands = """(y) => {const box = document.getElementById('p1').getBoundingClientRect();
+          return box.top + y * box.height - document.querySelector('#left').getBoundingClientRect().top;}"""
+        until(page, lambda: abs(page.evaluate(stands, fraction) - depth) <= 2)
+        settle(page)
+        self.assertLessEqual(abs(page.evaluate(stands, fraction) - depth), 2)
+
+    def test_flash_boxes_come_and_go(self):
+        """flashBoxes draws one flashing box per piece on its page, placed by the piece's fractions (a piece on a page not
+        drawn draws nothing), a second call takes the first call's boxes away, and none is left 1.5s later."""
+        page = self.desktop()
+        boxes = page.evaluate(
+            "() => {pairPlaces().flashBoxes([{page: 1, frac: [0.2, 0.5, 0.6, 0.05]}]);"
+            "pairPlaces().flashBoxes([%s, {page: 9, frac: [0, 0, 1, 1]}]); return (%s)();}"
+            % (json.dumps(SOURCE_BOX), FLASH_BOXES)
+        )
+        self.assertEqual(boxes, [{"page": "p1", "flash": True, "place": ["10%", "29%", "80%", "3%"]}])
+        page.wait_for_timeout(1500)
+        self.assertEqual(page.evaluate(FLASH_BOXES), [])
+
+    def test_flash_boxes_go_with_reduced_motion_too(self):
+        """With reduced motion no animation runs to end, and the box still stands only as long as the flash would."""
+        page = self.desktop()
+        page.emulate_media(reduced_motion="reduce")
+        shown = page.evaluate(
+            "(piece) => {pairPlaces().flashBoxes([piece]);"
+            "return [...document.querySelectorAll('.sel[data-pair-flash]')].map(b => b.getAnimations().length);}",
+            SOURCE_BOX,
+        )
+        self.assertEqual(shown, [0])
+        page.wait_for_timeout(1500)
+        self.assertEqual(page.evaluate(FLASH_BOXES), [])
+
+    def test_arrival_boxes_are_not_a_selection(self):
+        """The flash is no selection (Review Focus 3): with its box on the page - and the select mode on - the composer
+        holds no pick and no box, no pending box or popover stands, and the box is gone at the next press on the page,
+        which itself makes no selection."""
+        page = self.desktop()
+        state = page.evaluate(
+            """(piece) => {pairPlaces().flashBoxes([piece]); setSelectMode(true);
+              document.querySelectorAll('.sel[data-pair-flash]').forEach(b => b.getAnimations().forEach(a => a.pause()));
+              return {boxes: document.querySelectorAll('.sel[data-pair-flash]').length, current: COMPOSE.current,
+                box: COMPOSE.box, composer: document.querySelector('#composer').hidden,
+                pending: document.querySelectorAll('.sel.pending').length, parts: selectionParts('compose').length,
+                popover: pageSelection().popoverOpen()};}""",
+            SOURCE_BOX,
+        )
+        self.assertEqual(
+            state,
+            {"boxes": 1, "current": None, "box": None, "composer": True, "pending": 0, "parts": 0, "popover": False},
+        )
+        box = page.evaluate(
+            "(b => ({x: b.left + b.width / 2, y: b.top + b.height * 0.7}))"
+            "(document.getElementById('p1').getBoundingClientRect())"
+        )
+        page.mouse.move(box["x"], box["y"])
+        page.mouse.down()
+        self.assertEqual(page.evaluate(FLASH_BOXES), [])
+        page.mouse.up()
+        settle(page)
+        self.assertEqual(
+            page.evaluate("[COMPOSE.current, COMPOSE.box, document.querySelectorAll('.sel').length]"), [None, None, 0]
+        )
