@@ -3,6 +3,7 @@
 The source is kr.tex, the translation en.tex. Commits c0, c1 and c2 are HEAD's history from the oldest; c2 is HEAD.
 """
 
+import random
 from collections.abc import Mapping, Sequence
 
 from limn.pins.pairing.lag_rules import ROWS_HEAD, bases_wanted, compose, lag_rows
@@ -278,14 +279,77 @@ def test_compose_gives_a_replaced_committed_line_the_lines_that_took_its_place_a
     assert at(compose(changed(5, 8), worktree(hunk(5, 1, 4, 0))).lines) == [7]
 
 
-def test_compose_moves_removals_and_puts_one_inside_a_replaced_range_after_its_last_new_line():
+def test_compose_moves_removals_and_spreads_one_beside_new_lines_over_them():
     committed = changed(removed=[6], in_text=[1])
     moved = compose(committed, worktree(hunk(2, 2, 1, 0)))
     assert at(moved.removed_after) == [1, 4] and at(moved.removed_in_text) == [1]
     inside = compose(changed(removed=[3]), worktree(hunk(2, 3, 2, 1)))
-    assert at(inside.removed_after) == [2]
+    assert at(inside.removed_after) == [1, 2]
     before_all = compose(changed(removed=[0]), worktree(hunk(0, 0, 1, 2)))
-    assert at(before_all.removed_after) == [0]
+    assert at(before_all.removed_after) == [0, 1, 2]
+
+
+def test_compose_puts_a_removal_where_lines_were_added_on_both_sides_of_them():
+    # the first sentence of a paragraph removed after HEAD's line 4; the working tree adds a comment line there
+    put = compose(changed(removed=[4], in_text=[4]), worktree(hunk(4, 0, 5, 1)))
+    assert at(put.removed_after) == [4, 5] and at(put.removed_in_text) == [4, 5]
+    # right before and right after a replaced range
+    assert at(compose(changed(removed=[3]), worktree(hunk(4, 2, 4, 1))).removed_after) == [3, 4]
+    assert at(compose(changed(removed=[5]), worktree(hunk(4, 2, 4, 1))).removed_after) == [3, 4]
+    assert at(compose(changed(removed=[6]), worktree(hunk(4, 2, 4, 1))).removed_after) == [5]
+
+
+def _old_carry(hunks: Sequence[Hunk], line: int) -> tuple[int, ...]:
+    """The plain per-line definition the one walk of compose must agree with."""
+    offset = 0
+    for h in hunks:
+        if h.old_n == 0:
+            if line <= h.old:
+                break
+            offset += h.new_n
+        elif line < h.old:
+            break
+        elif line < h.old + h.old_n:
+            return tuple(range(h.new, h.new + h.new_n))
+        else:
+            offset += h.new_n - h.old_n
+    return (line + offset,)
+
+
+def _random_hunks(rng: random.Random, lines: int) -> list[Hunk]:
+    """Hunks a -U0 diff of a file of that many lines could give: apart from one another, in order."""
+    out: list[Hunk] = []
+    old, shift = 1, 0
+    while old <= lines:
+        old += rng.randint(1, 6)
+        if old > lines:
+            break
+        old_n, new_n = rng.choice(
+            [(0, rng.randint(1, 4)), (rng.randint(1, 4), 0), (rng.randint(1, 4), rng.randint(1, 4))]
+        )
+        old_n = min(old_n, lines - old + 1)
+        if old_n == 0:
+            out.append(hunk(old, 0, old + shift + 1, new_n))
+        else:
+            out.append(hunk(old, old_n, old + shift if new_n else old + shift - 1, new_n))
+        shift += new_n - old_n
+        old += max(old_n, 1) + 1
+    return out
+
+
+def test_compose_carries_lines_as_the_plain_per_line_definition_does():
+    rng = random.Random(20261219)
+    for _round in range(300):
+        hunks = _random_hunks(rng, 60)
+        committed = sorted(rng.sample(range(1, 61), 12))
+        want = sorted({n for k in committed for n in _old_carry(hunks, k)})
+        assert at(compose(changed(*committed), worktree(*hunks)).lines) == want, (hunks, committed)
+
+
+def test_compose_names_a_large_replaced_range_once():
+    committed = changed(*range(1, 2001))
+    put = compose(committed, worktree(hunk(1, 2000, 1, 4000)))
+    assert at(put.lines) == list(range(1, 4001))
 
 
 def test_compose_leaves_other_files_alone_and_keeps_the_working_trees_own_changes():

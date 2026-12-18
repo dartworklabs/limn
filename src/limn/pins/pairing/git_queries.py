@@ -118,6 +118,17 @@ def repository(root: Path, budget: Budget) -> Repository | LagError:
         below = root.resolve().relative_to(top.resolve()).as_posix()
     except ValueError:
         return "no_git"
+    head = head_names(top, budget)
+    match head:
+        case str() as error:
+            return error
+        case (commit, head_ref):
+            return Repository(top, git_dir, common_dir, head_ref, commit, "" if below == "." else below + "/")
+
+
+def head_names(top: Path, budget: Budget) -> tuple[CommitId | None, str | None] | LagError:
+    """The commit HEAD is in the repository whose top is top (None on a branch with no commit yet) and the ref it names
+    (None when detached): read again after the ref files are stamped, it tells whether HEAD moved in between."""
     head = _run(top, ["rev-parse", "-q", "--verify", "HEAD^{commit}"], budget)
     match head:
         case str() as error:
@@ -133,12 +144,11 @@ def repository(root: Path, budget: Budget) -> Repository | LagError:
         case str() as error:
             return error
         case (0, out):
-            head_ref: str | None = out.strip()
+            return commit, out.strip()
         case (1, _out):
-            head_ref = None
+            return commit, None
         case (_code, _out):
             return "git_failed"
-    return Repository(top, git_dir, common_dir, head_ref, commit, "" if below == "." else below + "/")
 
 
 def _names(repo: Repository, out: str) -> frozenset[FileRel]:
@@ -179,8 +189,13 @@ def in_head(repo: Repository, files: Sequence[FileRel], budget: Budget) -> froze
 
 def blame(repo: Repository, file: FileRel, budget: Budget) -> tuple[Base, ...] | LagError:
     """The base of each line of today's file (in HEAD's commit): the commit that last changed it, or the working tree
-    for a line not committed. A configured list of revisions to ignore is reset, so every commit counts."""
-    got = _run(repo.top, ["-c", "blame.ignoreRevsFile=", "blame", "--porcelain", "--", repo.path(file)], budget)
+    for a line not committed. A configured list of revisions to ignore is reset, so every commit counts, and no text
+    conversion driver is run, so the lines blamed are the file's own."""
+    got = _run(
+        repo.top,
+        ["-c", "blame.ignoreRevsFile=", "blame", "--porcelain", "--no-textconv", "--", repo.path(file)],
+        budget,
+    )
     match got:
         case str() as error:
             return error
@@ -266,10 +281,13 @@ class _Found:
 def _hunk(
     found: _Found, file: FileRel, at: tuple[int, int, int, int], removed: Sequence[str], added: Sequence[str]
 ) -> None:
-    """Add one hunk of file - at: its old first line and count, its new first line and count - to found. Every hunk is
-    kept for carrying lines across it; one whose text is the same once blank lines and comments are set aside counts
-    for no change. An added line with text is changed; lines with text removed with no text line added in their place
-    stand after the line before them (and, past lines added in their place, after the last of those too)."""
+    """Add one hunk of file - at: its old first line and count, its new first line and count (git's -U0 header) - to
+    found. Every hunk is kept for carrying lines across it; one whose text is the same once blank lines and comments
+    are set aside counts for no change. An added line with text is changed. Lines with text count as removed when no
+    text line took their place, or when the hunk lost text lines or blank lines (a paragraph went while the one beside
+    it was edited: git gives the two as one hunk). Where in the hunk they went cannot be told, so the removal stands
+    after every line from the one before the hunk to its last; when no blank line went with them, also right at the
+    two ends (the first or last sentence of a paragraph went)."""
     old, old_n, start, count = at
     found.hunks.append(Hunk(file, LineNo(old), Count(old_n), LineNo(start), Count(count)))
     gone, came = [_code(line) for line in removed], [_code(line) for line in added]
@@ -278,45 +296,95 @@ def _hunk(
     for i, code in enumerate(came):
         if code:
             found.lines.add((file, LineNo(start + i)))
-    if not any(gone) or any(came):
+    text_gone, text_came = sum(1 for c in gone if c), sum(1 for c in came if c)
+    blank_gone = sum(1 for line in removed if not line.strip())
+    blank_came = sum(1 for line in added if not line.strip())
+    if text_gone == 0 or (text_came > 0 and text_gone <= text_came and blank_gone <= blank_came):
         return
-    blank = any(not line.strip() for line in removed)
-    for k in (start,) if count == 0 else (start - 1, start + count - 1):
-        found.removed_after.add((file, LineNo(k)))
-        if not blank:
-            found.removed_in_text.add((file, LineNo(k)))
+    first, last = (start, start) if count == 0 else (start - 1, start + count - 1)
+    found.removed_after.update((file, LineNo(k)) for k in range(first, last + 1))
+    if blank_gone == 0:
+        found.removed_in_text.update(((file, LineNo(first)), (file, LineNo(last))))
+
+
+class _HunkReader:
+    """One hunk of a diff as it is read: the old and new lines it is at, and the run of removed and added lines not yet
+    given to _hunk. A line of context (git may give some inside a hunk: diff.interHunkContext) ends a run."""
+
+    def __init__(self, found: _Found, file: FileRel | None, old: int, old_n: int, new: int, new_n: int) -> None:
+        """A hunk whose header says old,old_n and new,new_n (a count of 0 names the line before)."""
+        self.found: _Found = found
+        self.file: FileRel | None = file
+        self.minus: int = old_n  # old lines still to come
+        self.plus: int = new_n  # new lines still to come
+        self.old_at: int = old if old_n > 0 else old + 1  # the next old line
+        self.new_at: int = new if new_n > 0 else new + 1  # the next new line
+        self.run_old: int = self.old_at  # where the run not yet given to _hunk starts
+        self.run_new: int = self.new_at
+        self.removed: list[str] = []
+        self.added: list[str] = []
+
+    def open(self) -> bool:
+        """Whether the hunk has lines still to come."""
+        return self.minus > 0 or self.plus > 0
+
+    def take(self, line: str) -> None:
+        """Read the hunk's next output line."""
+        if line.startswith("\\"):
+            return
+        if line.startswith("-") and self.minus > 0:
+            self.removed.append(line[1:])
+            self.old_at, self.minus = self.old_at + 1, self.minus - 1
+        elif line.startswith("+") and self.plus > 0:
+            self.added.append(line[1:])
+            self.new_at, self.plus = self.new_at + 1, self.plus - 1
+        elif line.startswith(" ") and self.minus > 0 and self.plus > 0:
+            self.flush()
+            self.old_at, self.minus = self.old_at + 1, self.minus - 1
+            self.new_at, self.plus = self.new_at + 1, self.plus - 1
+            self.run_old, self.run_new = self.old_at, self.new_at
+        else:
+            self.minus = self.plus = 0
+        if not self.open():
+            self.flush()
+
+    def flush(self) -> None:
+        """Give the run read so far to _hunk, with -U0's header for it."""
+        if self.file is not None and (self.removed or self.added):
+            old_n, new_n = len(self.removed), len(self.added)
+            at = (
+                self.run_old if old_n else self.run_old - 1,
+                old_n,
+                self.run_new if new_n else self.run_new - 1,
+                new_n,
+            )
+            _hunk(self.found, self.file, at, self.removed, self.added)
+        self.removed, self.added = [], []
 
 
 def _read_diff(repo: Repository, out: str) -> Changed:
     """The changes a `diff -U0` output names, by the newer version's lines of the manuscript files."""
     found = _Found(set(), set(), set(), [])
     file: FileRel | None = None
-    minus = plus = 0
-    at = (0, 0, 0, 0)
-    removed: list[str] = []
-    added: list[str] = []
+    hunk: _HunkReader | None = None
     for line in out.split("\n"):
-        if minus > 0 or plus > 0:
-            if line.startswith("-") and minus > 0:
-                removed.append(line[1:])
-                minus -= 1
-            elif line.startswith("+") and plus > 0:
-                added.append(line[1:])
-                plus -= 1
-            elif not line.startswith("\\"):
-                minus = plus = 0
-            if minus == 0 and plus == 0 and file is not None:
-                _hunk(found, file, at, removed, added)
+        if hunk is not None and hunk.open():
+            hunk.take(line)
             continue
         if line.startswith("diff --git "):
             file = None
         elif line.startswith("+++ "):
             name = _unquote(line[4:].rstrip("\t"))
             file = None if name == "/dev/null" or not name.startswith("b/") else repo.file(name[2:])
-        elif (hunk := _HUNK.match(line)) is not None:
-            minus, plus = int(hunk.group(2) or "1"), int(hunk.group(4) or "1")
-            at = (int(hunk.group(1)), minus, int(hunk.group(3)), plus)
-            removed, added = [], []
+        elif (header := _HUNK.match(line)) is not None:
+            hunk = _HunkReader(
+                found,
+                file,
+                int(header.group(1)),
+                int(header.group(2) or "1"),
+                int(header.group(3)),
+                int(header.group(4) or "1"),
+            )
     return Changed(
         frozenset(found.lines),
         frozenset(found.removed_after),
@@ -325,7 +393,17 @@ def _read_diff(repo: Repository, out: str) -> Changed:
     )
 
 
-_DIFF = ("diff", "--no-ext-diff", "--no-renames", "--no-color", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+_DIFF = (
+    "diff",
+    "--no-ext-diff",
+    "--no-renames",
+    "--no-color",
+    "--no-textconv",
+    "--text",
+    "--inter-hunk-context=0",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
 
 
 def _diff(repo: Repository, revisions: Sequence[str], asked: Sequence[str], budget: Budget) -> Changed | LagError:

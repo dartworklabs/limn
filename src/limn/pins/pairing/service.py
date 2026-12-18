@@ -110,6 +110,7 @@ LAG_EVERY = 15.0  # seconds at least between two computations of one pair's lag 
 # Failures of a lag computation the next maintenance pass tries again although its inputs did not change: they may pass
 # by themselves (a busy machine, a git that failed once). The others stay until an input changes.
 LAG_RETRIED: tuple[LagError, ...] = ("timeout", "git_failed")
+REPO_TRIES = 3  # times HEAD and the ref files' stamps are read again when HEAD moved in between
 
 # A file's stat as the lag memory compares it: modification time (ns), size, inode; None when it cannot be stat'ed.
 Stamp = tuple[int, int, int] | None
@@ -395,8 +396,9 @@ class PairService:
         """GET /api/pair's values for the document keyed doc_key, or None when it is in no pair: the pair is aligned
         now when no remembered alignment is about today's files, and the bundle counts and the brief's pair_rev are
         both of that one entry - another ask that aligns the pair meanwhile lends neither - and so is the lag list
-        (lag: one taking of it serves the brief and the rows). Counts are all zero for a pair that cannot be aligned
-        (too large, unreadable)."""
+        (lag: one taking of it serves the brief and the rows), all of one reading of pairs.json, so a switch meanwhile
+        cannot make the answer linked with no list or unlinked with one. Counts are all zero for a pair that cannot be
+        aligned (too large, unreadable)."""
         pair = self.pair_for(doc_key)
         if pair is None:
             return None
@@ -406,9 +408,9 @@ class PairService:
                 counts = blocks_by_level(now.alignment)
             case TooLarge() | Unreadable():
                 counts = BlockCounts(Count(0), Count(0), Count(0))
-        value = self.link(pair)
-        lag = self.lag(pair, value, entry)
-        brief = self.brief(doc_key, entry=entry, lag=lag)
+        links = self._read_links()
+        lag = self.lag(pair, link_value(links, PairKey(pair.decl.key)), entry)
+        brief = self.brief(doc_key, links=links, entry=entry, lag=lag)
         if brief is None:
             raise RuntimeError("the document %s is in no pair" % doc_key)
         return PairView(brief, counts, lag)
@@ -621,10 +623,11 @@ class PairService:
 
     def _refresh_lag(self, pair: PairDocs, entry: _Kept) -> None:
         """Compute the pair's lag list on entry when its inputs changed since the last computation - another entry,
-        another repository or HEAD commit (read now: three short git calls), or a failure LAG_RETRIED names - and the
-        last one is LAG_EVERY seconds old; a computation that must wait is noted for lag_due. A ref file whose stamp
-        alone moved (a branch made, refs packed) is stamped again without computing. A pair too large to align is
-        unavailable with no git; one that cannot be read stays pending."""
+        another repository or HEAD commit (read now, with the ref files' stamps: _repository_now), or a failure
+        LAG_RETRIED names - and the last one is LAG_EVERY seconds old; a computation that must wait, or one whose HEAD
+        kept moving while it was read, is noted for lag_due. A ref file whose stamp alone moved (a branch made, refs
+        packed) is stamped again without computing. A pair too large to align is unavailable with no git; one that
+        cannot be read stays pending."""
         key = pair.decl.key
         match entry.result:
             case Aligned() as now:
@@ -637,12 +640,18 @@ class PairService:
             case Unreadable():
                 return
         budget = Budget()
-        repo = git_queries.repository(self._root(), budget)
+        settled = self._repository_now(budget)
+        if settled is None:
+            with self._guard:
+                self._lag_tried[key] = self._clock()
+                self._lag_wanted.add(key)
+            return
+        repo, refs = settled
         match repo:
             case str():
-                top, head, refs = None, None, ()
+                top, head = None, None
             case Repository():
-                top, head, refs = repo.top, repo.head, tuple((path, _stamp(path)) for path in repo.ref_files())
+                top, head = repo.top, repo.head
         with self._guard:
             kept = self._lags.get(key)
             tried = self._lag_tried.get(key)
@@ -672,6 +681,28 @@ class PairService:
         with self._guard:
             self._lags[key] = _LagKept(entry, top, head, refs, outcome)
             self._lag_wanted.discard(key)
+
+    def _repository_now(self, budget: Budget) -> tuple[Repository | LagError, tuple[tuple[Path, Stamp], ...]] | None:
+        """The repository that holds the manuscripts and its ref files' stamps, taken so that they agree: HEAD is read,
+        the ref files stamped, then HEAD read again; when it moved in between (a commit, a checkout) all of it is taken
+        again, at most REPO_TRIES times. None when HEAD kept moving: the list is computed on a later pass. Stamps
+        taken after a commit the HEAD read missed would let an old list read ready."""
+        for _try in range(REPO_TRIES):
+            repo = git_queries.repository(self._root(), budget)
+            match repo:
+                case str():
+                    return repo, ()
+                case Repository():
+                    pass
+            refs = tuple((path, _stamp(path)) for path in repo.ref_files())
+            again = git_queries.head_names(repo.top, budget)
+            match again:
+                case str() as error:
+                    return error, ()
+                case (commit, ref):
+                    if (commit, ref) == (repo.head, repo.head_ref):
+                        return repo, refs
+        return None
 
     def watched(self) -> set[Path]:
         """Every file whose change may change a pair's places or list: both main files of every pair, every file the

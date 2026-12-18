@@ -161,6 +161,51 @@ class LagOnRealRepositories(unittest.TestCase):
         self.assertEqual(summary(rows), [("source_removed", "group", None, 8)])
         self.assertEqual(rows[0].source.after and rows[0].source.after.line, 6)
 
+    def test_a_paragraph_removed_and_the_next_edited_in_one_commit(self):
+        self.repo.write(kr(b2="", b3="셋째 문단은 \\cite{k3} 의 새 결과다."))
+        self.repo.commit()
+        self.assertEqual(summary(self.repo.rows()), [("source_removed", "group", None, 8), ("changed", "block", 8, 10)])
+
+    def test_a_committed_first_sentence_removal_beside_a_comment_added_in_the_working_tree(self):
+        self.repo.write(kr(b1="둘째 줄은 값 7 을 말한다."))
+        self.repo.commit(self.repo.source)
+        self.assertEqual(summary(self.repo.rows()), [("changed", "block", 5, 5)])
+        self.repo.write(kr(b1="% note\n둘째 줄은 값 7 을 말한다."))
+        self.assertEqual(summary(self.repo.rows()), [("changed", "block", 6, 5)])
+
+    def test_inter_hunk_context_configured_keeps_every_edit(self):
+        self.repo.git("config", "diff.interHunkContext", "3")
+        self.repo.write(
+            kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 43 을 쓴다.", b3="셋째 문단은 \\cite{k3} 의 새 결과다.")
+        )
+        self.repo.commit(self.repo.source)
+        self.assertEqual(summary(self.repo.rows()), [("changed", "block", 8, 8), ("changed", "block", 10, 10)])
+
+    def test_a_file_marked_not_to_diff_is_read_as_text(self):
+        (self.repo.root / ".gitattributes").write_text("*.tex -diff\n", encoding="utf-8")
+        self.repo.commit(".gitattributes")
+        self.repo.write(kr(b3="셋째 문단은 \\cite{k3} 의 새 결과다."))
+        self.repo.commit(self.repo.source)
+        self.assertEqual(summary(self.repo.rows()), [("changed", "block", 10, 10)])
+
+    def test_a_text_conversion_driver_does_not_reach_blame_or_diff(self):
+        self.repo.git("config", "diff.first.textconv", "head -n 1")
+        (self.repo.root / ".gitattributes").write_text("*.tex diff=first\n", encoding="utf-8")
+        self.repo.commit(".gitattributes")
+        self.repo.write(kr(b3="셋째 문단은 \\cite{k3} 의 새 결과다."))
+        self.repo.commit(self.repo.source)
+        self.assertEqual(summary(self.repo.rows()), [("changed", "block", 10, 10)])
+
+    def test_an_included_file_emptied_whole(self):
+        repo = Repo(Path(self.tmp.name) / "included")
+        repo.write(kr(b2="\\input{middle}"), en())
+        (repo.root / "middle.tex").write_text(KR_BLOCKS[2] + "\n", encoding="utf-8")
+        repo.commit(repo.source, repo.translation, "middle.tex")
+        self.assertEqual(repo.rows(), ())
+        (repo.root / "middle.tex").write_text("", encoding="utf-8")
+        repo.commit("middle.tex")
+        self.assertEqual(summary(repo.rows()), [("source_removed", "group", None, 8)])
+
     def test_translation_committed_first_then_the_source(self):
         self.repo.write(
             kr(b3="셋째 문단은 \\cite{k3} 의 새 결과다."), en(b3="The third is the new result of \\cite{k3}.")

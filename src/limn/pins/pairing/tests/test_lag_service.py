@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.pins.pairing import git_queries, lag_service, reading_service
+from limn.pins.pairing import git_queries, lag_service, reading_service, service as service_module
 from limn.pins.pairing.block_rules import FLOAT_ENVS
 from limn.pins.pairing.service import LAG_EVERY, PairDocs, PairService
 from limn.pins.pairing.tests.cases import PARSER
@@ -183,6 +183,45 @@ class LagMemory(unittest.TestCase):
         self.repo.git("commit", "-q", "--allow-empty", "-m", "nothing")
         self.assertEqual(self.service.lag(self.pair).state, "pending")
         self.assertEqual(len(self.calls), before)
+
+    def test_a_commit_between_reading_head_and_stamping_the_refs_does_not_keep_the_old_list(self):
+        self.repo.write(kr(b3=NEWER_B3), en(b3="The third is the new result of \\cite{k3}."))
+        self.service.refresh()
+        lag = self.service.lag(self.pair)
+        self.assertEqual((lag.state, [r.why for r in lag.rows]), ("ready", ["unsure"]))
+        real = service_module._stamp
+        committed: list[str] = []
+
+        def committing(path: Path):
+            if not committed:
+                committed.append(self.repo.commit())  # HEAD was read; the refs are about to be stamped
+            return real(path)
+
+        self.later()
+        with mock.patch.object(service_module, "_stamp", committing):
+            self.service.refresh()
+        lag = self.service.lag(self.pair)
+        self.assertEqual(len(committed), 1)
+        self.assertEqual((lag.state, lag.rows), ("ready", ()))
+
+    def test_pair_view_reads_the_link_once(self):
+        self.service.refresh()
+        real = self.service._read_links
+        reads: list[object] = []
+
+        def reading():
+            got = real()
+            reads.append(got)
+            (self.state / "pairs.json").write_text(
+                '{"format": "limn-pairs/1", "links": {"ms=en": {"linked": false}}}', encoding="utf-8"
+            )
+            return got
+
+        with mock.patch.object(self.service, "_read_links", reading):
+            view = self.service.pair_view("ms")
+        assert view is not None
+        self.assertEqual(len(reads), 1)
+        self.assertEqual((view.brief["linked"], view.brief["lag_state"], view.lag.state), (True, "ready", "ready"))
 
     def test_rev_changes_when_a_row_changes_and_the_count_does_not(self):
         self.repo.write(kr(b2=NEWER_B2))

@@ -145,56 +145,87 @@ def bases_wanted(
     return frozenset(out)
 
 
-def _carry(hunks: Sequence[Hunk], line: int) -> tuple[int, ...]:
-    """Where a line of the older version stands in the newer one, across hunks of its file in order: moved by the
-    lines added and removed before it, or - when a hunk replaced it - the lines that took its place (none when the
-    hunk only removed it)."""
-    offset = 0
-    for hunk in hunks:
-        if hunk.old_n == 0:
-            if line <= hunk.old:
-                break
-            offset += hunk.new_n
-        elif line < hunk.old:
-            break
-        elif line < hunk.old + hunk.old_n:
-            return tuple(range(hunk.new, hunk.new + hunk.new_n))
-        else:
-            offset += hunk.new_n - hunk.old_n
-    return (line + offset,)
+def _hunks_by_file(hunks: Iterable[Hunk]) -> dict[FileRel, list[Hunk]]:
+    """hunks by their file, each file's in the order of their old lines."""
+    out: dict[FileRel, list[Hunk]] = {}
+    for hunk in sorted(hunks, key=lambda h: (h.file, h.old)):
+        out.setdefault(hunk.file, []).append(hunk)
+    return out
 
 
-def _carry_after(hunks: Sequence[Hunk], line: int) -> int:
-    """Where a removal after a line of the older version (0: before its first line) stands in the newer one: moved
-    like the line, or after the last line that took the place of a replaced range it fell in."""
-    offset = 0
-    for hunk in hunks:
-        if hunk.old_n == 0:
-            if line <= hunk.old:
-                break
-            offset += hunk.new_n
-        elif line < hunk.old:
-            break
-        elif line < hunk.old + hunk.old_n:
-            return hunk.old + offset + hunk.new_n - 1
+def _by_file(found: Iterable[tuple[FileRel, LineNo]]) -> dict[FileRel, list[int]]:
+    """Lines of files by their file, each file's in order."""
+    out: dict[FileRel, list[int]] = {}
+    for file, line in sorted(found):
+        out.setdefault(file, []).append(line)
+    return out
+
+
+def _passed(hunk: Hunk, line: int) -> bool:
+    """Whether hunk lies wholly before line of the older version (or before a removal after it, for _carry_after): the
+    lines it added come after an earlier line, or the range it replaced ends before line."""
+    return hunk.old < line if hunk.old_n == 0 else hunk.old + hunk.old_n <= line
+
+
+def _carry(hunks: Sequence[Hunk], lines: Iterable[int]) -> set[int]:
+    """Where lines of the older version stand in the newer one, across hunks of their file in order of their old
+    lines: moved by the lines added and removed before them, or - when a hunk replaced one - the lines that took its
+    place (none when the hunk only removed it). One walk over lines in order, a replaced range named once."""
+    out: set[int] = set()
+    named: set[int] = set()
+    i = offset = 0
+    for line in sorted(set(lines)):
+        while i < len(hunks) and _passed(hunks[i], line):
+            offset += hunks[i].new_n - hunks[i].old_n
+            i += 1
+        hunk = hunks[i] if i < len(hunks) else None
+        if hunk is not None and hunk.old_n > 0 and hunk.old <= line:
+            if i not in named:
+                named.add(i)
+                out.update(range(hunk.new, hunk.new + hunk.new_n))
         else:
-            offset += hunk.new_n - hunk.old_n
-    return line + offset
+            out.add(line + offset)
+    return out
+
+
+def _beside(hunk: Hunk, k: int) -> bool:
+    """Whether a removal after line k of the older version is right beside lines hunk put in the newer one: where it
+    added lines (after line k), or at or in the range it replaced."""
+    return hunk.old == k if hunk.old_n == 0 else hunk.old - 1 <= k <= hunk.old + hunk.old_n - 1
+
+
+def _carry_after(hunks: Sequence[Hunk], removals: Iterable[int]) -> set[int]:
+    """Where removals after lines of the older version (0: before its first line) stand in the newer one, across hunks
+    of their file in order of their old lines: moved like a line. A removal right beside lines a hunk added or put in
+    place of others may have stood anywhere among them - the lines it was removed from are in neither version - so it
+    stands after the line before them and after each of them (after the line before, when the hunk only removed)."""
+    out: set[int] = set()
+    i = offset = 0
+    for k in sorted(set(removals)):
+        while i < len(hunks) and _passed(hunks[i], k):
+            offset += hunks[i].new_n - hunks[i].old_n
+            i += 1
+        near = [h for h in hunks[i : i + 2] if _beside(h, k)]
+        if not near:
+            out.add(k + offset)
+        for hunk in near:
+            first = hunk.new - 1 if hunk.new_n > 0 else hunk.new
+            out.update(range(first, max(first, hunk.new + hunk.new_n - 1) + 1))
+    return out
 
 
 def compose(committed: Changed, worktree: Changed) -> Changed:
     """How the source changed from a base commit to the working tree, from how it changed from the base to HEAD
     (committed, in HEAD's lines, with its hunks) and from HEAD to the working tree (worktree, in today's lines, with
-    its hunks): committed's lines and removals carried across worktree's hunks, joined to worktree's own."""
-    by_file: dict[FileRel, list[Hunk]] = {}
-    for hunk in sorted(worktree.hunks, key=lambda h: (h.file, h.old)):
-        by_file.setdefault(hunk.file, []).append(hunk)
+    its hunks): committed's lines and removals carried across worktree's hunks, joined to worktree's own. Linear in
+    the lines and hunks."""
+    by_file = _hunks_by_file(worktree.hunks)
 
     def lines(found: Iterable[tuple[FileRel, LineNo]]) -> set[tuple[FileRel, LineNo]]:
-        return {(f, LineNo(n)) for f, k in found for n in _carry(by_file.get(f, ()), k)}
+        return {(f, LineNo(n)) for f, ks in _by_file(found).items() for n in _carry(by_file.get(f, ()), ks)}
 
     def after(found: Iterable[tuple[FileRel, LineNo]]) -> set[tuple[FileRel, LineNo]]:
-        return {(f, LineNo(_carry_after(by_file.get(f, ()), k))) for f, k in found}
+        return {(f, LineNo(n)) for f, ks in _by_file(found).items() for n in _carry_after(by_file.get(f, ()), ks)}
 
     return Changed(
         frozenset(lines(committed.lines) | worktree.lines),
@@ -216,10 +247,13 @@ def _block_touched(block: Block, changed: Changed) -> bool:
     return any(f == block.file and k in (block.hi, block.lo - 1) for f, k in changed.removed_in_text)
 
 
-def _in_gap(gap: tuple[Block | None, Block | None], file: FileRel, k: LineNo) -> bool:
+def _in_gap(gap: tuple[Block | None, Block | None], file: FileRel, k: LineNo, holding: frozenset[FileRel]) -> bool:
     """Whether a removal after line k of file lies between the source blocks before and after an empty source side:
     after the first's last line and before the second's first line - in each one's file when they are in two files;
-    anywhere in a source with no block at all."""
+    anywhere in a source with no block at all. A file that holds no source block today (holding: those that do; an
+    included file emptied whole) may have been read anywhere, so a removal in it lies in every gap."""
+    if file not in holding:
+        return True
     before, after = gap
     if before is not None and after is not None and before.file == after.file:
         return file == before.file and before.hi <= k < after.lo
@@ -228,15 +262,15 @@ def _in_gap(gap: tuple[Block | None, Block | None], file: FileRel, k: LineNo) ->
     return (before is None and after is None) or past_before or ahead_of_after
 
 
-def _gap_touched(gap: tuple[Block | None, Block | None], changed: Changed) -> bool:
+def _gap_touched(gap: tuple[Block | None, Block | None], changed: Changed, holding: frozenset[FileRel]) -> bool:
     """Whether lines were removed between the source blocks around an empty source side (_in_gap)."""
-    return any(_in_gap(gap, f, k) for f, k in changed.removed_after)
+    return any(_in_gap(gap, f, k, holding) for f, k in changed.removed_after)
 
 
 def _touched(alignment: Alignment, ask: _Ask, changed: Changed) -> bool:
     """Whether changed changes the source side of ask's bundle: its blocks, or for an empty side its gap."""
     if ask.gap is not None:
-        return _gap_touched(ask.gap, changed)
+        return _gap_touched(ask.gap, changed, frozenset(block.file for block in alignment.source))
     return any(_block_touched(alignment.source[i], changed) for i in alignment.bundles[ask.at].source)
 
 
