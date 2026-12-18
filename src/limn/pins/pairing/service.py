@@ -51,6 +51,7 @@ from limn.pins.pairing.model import (
     LagError,
     LagNow,
     LagRow,
+    LagSection,
     LineNo,
     LineRequest,
     LinkDamaged,
@@ -555,17 +556,22 @@ class PairService:
         draws pins.md under the pin lock before it writes. Only remembered alignments are used (remembered): a
         linked pair without one about today's files says its places are pending and places no pin; one too large to
         align places none. A pin gets a place when it is open, a line pin of one of a linked pair's documents, its
-        file was read by the alignment and its anchor stands (stands) on the lines the alignment read. Never reads a
-        manuscript file and never computes."""
+        file was read by the alignment and its anchor stands (stands) on the lines the alignment read. A linked pair's
+        line says its lag list is pending or unavailable when it is (lag), and a ready list with rows is a section.
+        Never reads a manuscript file, never computes and never runs git."""
         declared = self._pairs()
         if not declared:
             return None
         file = links if links is not None else self._read_links()
         lines: list[PairLine] = []
         places: dict[PinId, PinPlace] = {}
+        sections: list[LagSection] = []
         for pair in declared:
             value = link_value(file, PairKey(pair.decl.key))
             pending = False
+            lag = self.lag(pair, value)
+            if lag.state == "ready" and lag.rows:
+                sections.append(LagSection(DocKey(pair.decl.source), DocKey(pair.decl.translation), lag.rows))
             if value.linked:
                 match self.remembered(pair):
                     case Aligned() as now:
@@ -590,10 +596,10 @@ class PairService:
                     value.linked,
                     value.error,
                     pending,
-                    "none",
+                    "pending" if lag.state == "pending" else "unavailable" if lag.state == "unavailable" else "none",
                 )
             )
-        return PairsMd(tuple(lines), places)
+        return PairsMd(tuple(lines), places, tuple(sections))
 
     def refresh(self) -> None:
         """Bring every linked pair's alignment up to today's files (aligned), then its lag list when that is due

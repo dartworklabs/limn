@@ -5,9 +5,14 @@ maintenance pass has aligned today's files."""
 
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
+import unittest
+from unittest import mock
 
+from limn.pins.pairing import service as pair_service
 from limn.runtime.documents import Doc, PairDecl
 from limn.security.access import LOCAL_ACTOR
 
@@ -131,3 +136,43 @@ class PairPinsMdTest(Base):
         self.assert_pending(body.decode("utf-8"), "GET /pins.md")
         self.assertEqual(self.pins_md(), on_disk)
         self.assertFalse(ps.APP.C.pairs_file.exists())
+
+
+@unittest.skipUnless(shutil.which("git"), "git not available")
+class PairLagPinsMdTest(PairPinsMdTest):
+    """The same pair in a repository, its source moved ahead of the translation in one paragraph: the lag list follows
+    the rule of the places - a pins.md drawn after an edit and before the next run says the list is being computed
+    again and lists no row of it."""
+
+    def setUp(self):
+        """Commit both files, then a source edit of the first paragraph alone."""
+        super().setUp()
+        env = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com"}
+        env.update(GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@example.com")
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.src, env=env, check=True, capture_output=True)
+
+        git("init", "-q")
+        git("add", "--", "kr", "en")
+        git("commit", "-qm", "both")
+        self.kr.write_text(self.kr.read_text(encoding="utf-8").replace("ref 42.", "ref 42, more."), encoding="utf-8")
+        git("commit", "-qam", "source")
+        patcher = mock.patch.object(pair_service, "LAG_EVERY", 0.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_stale_list_is_never_written(self):
+        self.startup.maintain()
+        text = self.pins_md()
+        self.assertIn("\n## 원문이 앞선 문단 1곳 — `ms` → `en`\n", text)
+        self.assertIn("\n- kr/main.tex L3-L3 → en/main.tex L3-L3 · 원문 바뀜 · 번역문 ", text)
+        self.edit()
+        self.pin(3)
+        text = self.pins_md()
+        self.assertIn(" · 원문이 앞선 문단: 다시 계산 중", text)
+        self.assertNotIn("## 원문이 앞선 문단", text)
+        self.startup.maintain()
+        text = self.pins_md()
+        self.assertNotIn("다시 계산 중", text)
+        self.assertIn("\n## 원문이 앞선 문단 2곳 — `ms` → `en`\n", text)

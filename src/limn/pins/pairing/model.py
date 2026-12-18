@@ -252,12 +252,24 @@ class PairLine:
 
 
 @dataclass(frozen=True)
+class LagSection:
+    """One linked pair's lag list as pins.md lists it: the pair's two keys and its rows, in the source's reading
+    order (all of them; the rendering shows the first of them)."""
+
+    source_key: DocKey
+    translation_key: DocKey
+    rows: tuple[LagRow, ...]
+
+
+@dataclass(frozen=True)
 class PairsMd:
     """What one rendering of pins.md says of the translation pairs: one head line per declared pair in declared
-    order, and the pair place of each open pin that has one, by its number."""
+    order, the pair place of each open pin that has one, by its number, and one lag section per linked pair whose
+    list is ready and has rows, in declared order."""
 
     lines: tuple[PairLine, ...]
     places: Mapping[PinId, PinPlace]
+    lag: tuple[LagSection, ...] = ()
 
 
 @dataclass(frozen=True)
