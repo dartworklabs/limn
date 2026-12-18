@@ -687,6 +687,11 @@ class MarkdownSuggestionsOverHttp(MarkdownDocument):
         body = {"doc": "rv", "page": 1, "frac": [0.1, 0.1, 0.2, 0.2], "suggest": {"base": "a", "text": "b"}}
         code, refusal = self.post("/api/pin", body)
         self.assertEqual((code, refusal["reason"]), (400, "suggest_unsupported"), refusal)
+        # the Korean error is an agent contract (docs/handbook/api.md §오류 응답): the viewer's English text is the one to change
+        self.assertEqual(
+            refusal["error"],
+            "제안 수정은 LaTeX·Markdown 문서의 줄 핀에만 둘 수 있습니다 — 보기 전용 PDF·그림 문서의 핀과 영역 핀은 메모로 요청하세요.",
+        )
         if not shutil.which("node"):
             self.skipTest("node not available")
         shown = {

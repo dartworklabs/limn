@@ -6451,7 +6451,7 @@ HELP_GUIDE = """() => {const a = document.querySelector('#help-guide'), line = a
   const probe = document.createElement('span'); probe.style.color = 'var(--primary)'; document.body.append(probe);
   const primary = getComputedStyle(probe).color; probe.remove();
   return {href: a.href, target: a.target, rel: a.rel.split(/\\s+/).sort(), text: a.textContent.trim(),
-    icons: [...a.querySelectorAll('svg.ic')].length, first: document.querySelector('#help .ns-head').nextElementSibling === line,
+    icons: [...a.querySelectorAll('svg')].map(e => e.getAttribute('class')), first: document.querySelector('#help .ns-head').nextElementSibling === line,
     primary: cs.color === primary, underline: cs.textDecorationLine, lines: a.getClientRects().length};}"""
 
 
@@ -6460,24 +6460,28 @@ class HelpGuideLink(ViewerBase):
     a one-screen summary, so whoever opens it sees the way to the longer guide first: the guide in the language on screen, in
     a new tab, marked as another site by its icon and as a link by the primary colour and an underline."""
 
-    def open_help(self, device, lang="ko"):
-        """The viewer on device in lang with help open; returns the page."""
-        page = self.view(device, lang=lang)
+    def open_help(self, device, lang="ko", init=None):
+        """The viewer on device in lang (None: no ?lang=, the saved choice or the browser's) with help open; returns the
+        page."""
+        page = self.view(device, lang=lang, init=init)
         page.evaluate("openHelp()")
         page.wait_for_selector("#help[open]")
         settle(page)
         return page
 
     def test_the_first_line_opens_the_guide_in_the_language_on_screen(self):
-        """1400x850, Korean and English: the link right under help's head opens /limn/ko/ or /limn/ in a new tab without
-        the opener or the referrer, reads [사용 안내서] or [User guide] with one external-link icon and no arrow, and
-        stands on one line in the primary colour, underlined."""
-        for lang, href, words in (
-            ("ko", "https://dartworklabs.github.io/limn/ko/", "사용 안내서"),
-            ("en", "https://dartworklabs.github.io/limn/", UI_EN["사용 안내서"]),
+        """1400x850, Korean and English by ?lang= and English by the saved choice alone (a language switch reloads into
+        it): the link right under help's head opens /limn/ko/ or /limn/ in a new tab without the opener or the referrer,
+        reads [사용 안내서] or [User guide] with the external-link icon and no arrow, and stands on one line in the primary
+        colour, underlined."""
+        saved_en = "try{localStorage.setItem('limnLang','en')}catch(e){}"
+        for case, lang, init, href, words in (
+            ("ko", "ko", None, "https://dartworklabs.github.io/limn/ko/", "사용 안내서"),
+            ("en", "en", None, "https://dartworklabs.github.io/limn/", UI_EN["사용 안내서"]),
+            ("saved en", None, saved_en, "https://dartworklabs.github.io/limn/", UI_EN["사용 안내서"]),
         ):
-            with self.subTest(lang=lang):
-                got = self.open_help(DESK, lang).evaluate(HELP_GUIDE)
+            with self.subTest(case=case):
+                got = self.open_help(DESK, lang, init).evaluate(HELP_GUIDE)
                 self.assertEqual(
                     got,
                     {
@@ -6485,7 +6489,7 @@ class HelpGuideLink(ViewerBase):
                         "target": "_blank",
                         "rel": ["noopener", "noreferrer"],
                         "text": words,
-                        "icons": 1,
+                        "icons": ["ic ic-external-link"],
                         "first": True,
                         "primary": True,
                         "underline": "underline",
@@ -6494,10 +6498,13 @@ class HelpGuideLink(ViewerBase):
                 )
 
     def test_the_link_answers_a_mouse_in_24px_and_a_finger_in_44px(self):
-        """The link's words are 14px tall: a mouse at 1440x900 hits it 11.5px around its centre (WCAG 2.5.8) and a finger
-        on a 384px phone, where help is the bottom sheet, in a 44px box."""
-        page = self.open_help(MOUSE_WIDE)
-        self.assertEqual(page.evaluate(MISSES_24, "#help-guide"), [])
+        """A mouse hits the link 11.5px around its centre (WCAG 2.5.8) at 1440x900, where help is a centred dialog, and at
+        1024x768, where it is the bottom sheet whose sticky head stands just above the link (it lost 2px there); a finger
+        on a 384px phone hits it in a 44px box."""
+        for device in (MOUSE_WIDE, {"viewport": {"width": 1024, "height": 768}}):
+            with self.subTest(w=device["viewport"]["width"]):
+                page = self.open_help(device)
+                self.assertEqual(page.evaluate(MISSES_24, "#help-guide"), [])
         page = self.open_help(PHONE)
         self.assertEqual(page.evaluate(MISSES_44, "#help-guide"), [])
 
