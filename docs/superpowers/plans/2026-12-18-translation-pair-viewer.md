@@ -83,7 +83,7 @@
 - Code, comments and commit messages are in English. The Handbook is in Korean, present tense, with no dates or before/after numbers. Update `README.md` and `README.ko.md` together.
 - Every commit: `git commit -s`, with the message ending in `I agree to the Limn CLA (CLA.md).` Do not hand-write `Signed-off-by`.
 - No real emails, home paths, host names or org names in tracked files. Fixtures use `alice@example.com`.
-- Out of scope: split view, a per-pin language choice, and any server, API, `pins.md`, instance-script or skill change. Server reason sentences in `ui_en.json` belong to PR 1; this plan adds only viewer strings.
+- Out of scope: side pane changes beyond Task 9b, a per-pin language choice, and any server, API, `pins.md`, instance-script or skill change. Server reason sentences in `ui_en.json` belong to PR 1; this plan adds only viewer strings.
 
 ## Review Focus
 
@@ -92,6 +92,26 @@
 3. **The arrival flash must not become a selection.** Its `div.sel` boxes must not be picked up by the composer, by select mode or by "save", and must be gone after the animation or on the next pointer press. Test: `PairPlace.test_arrival_boxes_are_not_a_selection` (Task 6).
 4. **The shown document has no PDF build**, either because it is drawn from source or has never built (`META.pages_build` empty). No point request is sent and the tab switch behaves exactly as today. Test: `PairSwitch.test_no_build_sends_no_point_request` (Task 7).
 5. **The link is switched off elsewhere while this tab holds a remembered answer.** The next light poll's new `pair_rev` drops the remembered answer, and the following tab switch makes no pair request. Test: `PairPoll.test_a_new_pair_rev_forgets_the_remembered_answer` (Task 4).
+6. **The side pane button moves only the side pane.** It never changes `DOC`, `META`, the main pane's scroll or its kept view, and an answer that arrives after the side pane's visit moved on (another document chosen, closed, a redraw for a new build) changes nothing. Test: `PairSide.test_a_late_answer_after_the_side_document_changed_is_dropped` (Task 9b).
+
+## Changes after side by side (#604) landed
+
+Side by side (ADR-0066, `docs/handbook/viewer.md` §나란히 보기) reached `main` before this plan started. Its last bullet, 「번역 짝과의 이음매」, says the side pane takes any two documents and calls no pair API, and that the pair feature adds choosing the partner as the first side document and moving the side pane to the pair place by calling the side pane's chooser (`chooseSideDoc`) and spot placement (`placePageSpot`, `placeLineSpot`). This section changes the plan to fit it. Where it and a task below disagree, this section wins.
+
+1. **Start gate (Task 0) is met.** `origin/main` 559eb282 holds the server and contract (#605), the lag list (#607) and the fix for two LaTeX documents in one folder (ADR-0065). Step 2's three facts hold on that commit:
+   - (a) a line request's `from.page`, `from.y`, `from.pdf_build` and `from.boxes`: the real-server kit `verify_pair.sh` checks them (its "from.page, from.y and from.pdf_build come with a line request" and "from.boxes comes with a line request");
+   - (b) an empty side's `to.page`, `to.y`, `to.pdf_build` at its `after`/`before` line with `to.boxes: []`: `limn/pins/pairing/place_answer.py` `side_wire`;
+   - (c) the light meta's `docs[].pair`: `limn/documents/tests/test_meta.py::test_the_light_meta_carries_pair_too`.
+   Answers may also carry `partial: true` (a document read only to the file limit). The viewer ignores it; type it as optional.
+2. **Line numbers in the tasks predate #604.** `main.ts`, `documents/view-tabs.ts`, `documents/flow-switch.ts`, `app/rules-tables.ts`, `index.html`, `ui_en.json` and `viewer.md` changed. Find each place by its name (function, `case`, id), not by the line given. `switchDoc` now answers `Promise<boolean>` (whether the switch happened; `split/flow.ts swapPanes` reads it). Keep that answer when adding `arrive`.
+3. **The pair code stays out of the side pane's files except for Task 9b.** The side pane's spot keys (`splitDocView`), its visit counter (`SPLIT.visit`) and its elements (`.sp-pg`, no ids) are its own. Tasks 4–9 do not touch `js/split/`. The documents feature still cannot import `split`. The side pane reaches the pair facts through `documents` (allowed: split → documents, split → pdf).
+4. **New Task 9b (below, after Task 9): the side pane and the pair.** It adds two things:
+   - when the side pane opens without a named document and the main document has a linked partner, the partner is the first side document (before `pinPrefs.splitDoc` and the next document);
+   - a side pane head button, `짝 자리로`, shown while the side document is the main document's linked partner. It moves the side pane, and only the side pane, to the pair place of the main pane's reading point.
+   The spec of side by side (§10, 번역 짝과의 이음매) left three options open for this: (a) one button in the side pane head, (b) the side pane follows every scroll of the main pane, (c) nothing. This plan builds (a), the option that spec recommends: (b) is the scroll coupling that spec rules out, and it would jump on group answers. The owner sees (a) on the PoC (Task 12, area 5) and can choose (c).
+5. **Commits.** Write the message to a file ending in the two lines `Signed-off-by: Wonjun Choi <99017069+wonjun-lab@users.noreply.github.com>` and `I agree to the Limn CLA (CLA.md).`, and run `git commit -F <file>` without `-s` (with `-s` the sign-off appears twice). This replaces the commit rule under Global Constraints. `git add <path>` runs alone; never `git add -A` or `git add .`.
+6. **Review.** The independent review of Task 11 Step 2 runs Codex with the model `gpt-6.3-astra`. Re-reviews cover only the changed lines.
+7. **Handbook.** Task 10 also rewrites §여러 문서 전환's paragraph **번역 짝** (it says the viewer does not use the pair values; after this change it does) and §나란히 보기's bullet **번역 짝과의 이음매**, both in the present tense.
 
 ---
 
@@ -544,6 +564,46 @@ Steps:
 
 ---
 
+### Task 9b: The side pane and the pair (copy: `짝 자리로`)
+
+**Files:**
+- Modify: `src/limn/viewer/js/split/rules.ts`: `firstSideDoc(keys, main, remembered, partner)`. A `partner` that is in `keys` and is not `main` comes first, then the remembered document, then the next one. Pure.
+- Modify: `src/limn/viewer/js/split/flow.ts`:
+  - `openSplit(doc?)` passes `linkedPartner(docInfo(DOC))` (Task 2, `documents/rules-pair.ts`) when no document is named. A document named by the address (`side=`) or by the caller is opened as today.
+  - The light poll's `docsNoted()` path (`refreshSide`) also redraws the head, so the button follows a moved `pair_rev`.
+- Create: `src/limn/viewer/js/split/flow-pair.ts` (flow role), with `moveSideToPair(): Promise<void>`:
+  1. Return unless the side pane is open on a PDF drawing of `linkedPartner(docInfo(DOC))`, the main pane is online, and `pairPlaces().readingPoint()` (Task 6) is not null.
+  2. Capture the side visit (`SPLIT.doc`, `SPLIT.visit`) and the main visit (`DOC`, `SWITCHSEQ`).
+  3. `askPlaceAtPoint(DOC, point, META.pages_build)` (Task 3).
+  4. Apply only while both visits are unchanged, the link is still on, the answer is not `none`, has no `to.place_error`, and `to.pdf_build` equals the build the side pane shows (`SPLIT.meta.pages_build`). Otherwise say why with `arrivalNote` (Task 2) through `lineNote`, and leave the side pane where it is.
+  5. Place: `placePageSpot({page: to.page, frac: to.y − depth / pageHeight})`, where `depth` is `PAIR_TIMING.pointDepth` of the side pane body's height and `pageHeight` the px height of the side page box `to.page`. The pair place then sits at the side pane's reading depth, as the tab switch places it in the main pane.
+  6. Flash `to.boxes` inside the side page boxes: one `div.sel.flash[data-pair-flash]` per piece, positioned by page fraction inside its `.sp-pg`, removed on `animationend` and on the next `pointerdown`. The main pane's selection, select mode and composer must not see them (`pdf/input-selection.ts`, `pins/view-mark-covers.ts` query `.sel` on `document`). Exclude `[data-pair-flash]` where they do.
+  7. Keep the side spot (`keepCurrentSideSpot`) so a redraw or a close keeps the new place. The button carries `aria-busy` while the request is in flight.
+- Modify: `src/limn/viewer/js/split/view.ts` `drawSplitHead()`: place or remove `<button id="split-pair" class="btn-ghost btn-sm hit" data-act="split-pair">` with the `link` icon (Task 5 vendors it) and the visible text `짝 자리로` (a `data-tip` saying what it does), after the page indicator and zoom buttons, before the `.sp` spacer. Present only while the side document is the main document's linked partner (either direction); `aria-disabled="true"` while `offlineNow()`. The head's `tight` rule (`fitSplitHead`) must still keep the document name whole: the button gives up its text before the zoom buttons go (`data-fit` on the button, icon only, `aria-label` keeps the name).
+- Modify: `src/limn/viewer/index.html` only if the button is static markup; prefer drawing it in `drawSplitHead()`. If an id is added to `index.html`, run `uv run python tools/page_elements.py` and commit `types/page.d.ts`.
+- Modify: `src/limn/viewer/js/main.ts`, adding `case 'split-pair'`.
+- Modify: `src/limn/viewer/ui_en.json`.
+- Test: `src/limn/viewer/tests/test_viewer_split_rules.py` (the pure rule) and `test_viewer_pair.py` class `PairSide` (browser).
+
+Steps:
+- [ ] **Step 1: Write the failing tests:**
+  - `test_first_side_doc_prefers_the_linked_partner` (rules): partner first; a partner equal to `main` or missing from `keys` falls back to today's rule;
+  - `PairSide.test_opening_beside_a_linked_document_shows_its_partner`: `pinPrefs.splitDoc` names a third document, yet the pane opens on the partner;
+  - `PairSide.test_opening_with_the_link_off_is_as_today`;
+  - `PairSide.test_button_only_beside_the_linked_partner`: present for `ms` + `en` (both ways), absent for `ms` + a third document and on the plain fixture;
+  - `PairSide.test_press_places_the_pair_place_at_the_reading_depth_and_flashes`: `to.y` at a third of the side body ±2 px; `.sel.flash[data-pair-flash]` inside `#split-body`; the main pane's `scrollTop` and `DOC` unchanged;
+  - `PairSide.test_a_late_answer_after_the_side_document_changed_is_dropped` (Review Focus 6);
+  - `PairSide.test_none_and_place_error_stay_and_say_why`;
+  - `PairSide.test_side_flash_is_not_a_selection`;
+  - `PairSide.test_offline_cannot_press`;
+  - `PairSide.test_phone_head_keeps_the_document_name_whole`: 390×844 and 344×882 with the button present.
+- [ ] **Step 2: Run** `uv run pytest -q src/limn/viewer/tests/test_viewer_split_rules.py src/limn/viewer/tests/test_viewer_pair.py -k "PairSide or partner"`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the same command, then `uv run pytest -q src/limn/viewer/tests/test_viewer_split.py src/limn/viewer/tests/test_viewer_split_rules.py`, `node tools/check_viewer_boundaries.mjs` and `npm run build:check`. Expected: PASS.
+- [ ] **Step 5: Commit** `viewer: open the side pane on the linked partner and move it to the pair place`.
+
+---
+
 ### Task 10: Handbook, README and CHANGELOG
 
 **Files:**
@@ -606,6 +666,7 @@ Steps:
   2. The arrival: block flash, group note, none note.
   3. A pin card with `짝 자리 보기`, wide and compact.
   4. The lag section: ready, pending, unavailable, collapsed, and `더 읽기`.
+  5. Side by side with a linked pair (Task 9b): the side pane head with `짝 자리로`, and the side pane before and after a press (the flash at the reading depth), on desktop and phone.
 - [ ] **Step 3: Mark and lay out.**
   - Each image shows now on the left and the candidate on the right, side by side, never stacked.
   - Each changed element gets a 2px dotted `#c2410c` border (about 90% opacity), 4–5 px outside the element, unfilled and numbered, with a short note beside the number when there is room.
@@ -622,7 +683,8 @@ Steps:
   - switch placement, A (between the pair links, the default) vs B (`#bar1` tool group);
   - the wording of the switch, the arrival notes and the section head (Task 0 Step 3), as it reads on the captures;
   - whether the reading point and the 250 ms window should stay;
-  - the lag section's position and default open state.
+  - the lag section's position and default open state;
+  - the side pane: keep `짝 자리로` (option a) or drop it (option c), and whether opening beside a linked document shows its partner first.
 - [ ] **Step 6: Record** what was shown and chosen in the PR body (workflow.md).
 
 ---
@@ -664,4 +726,5 @@ Steps:
 | Link off: only the switch, behaviour as today | Tasks 5, 7, 8, 9 | `test_link_off_switches_as_today`, `PairCard.test_link_off_shows_no_button`, `test_no_section_when_off_or_empty` |
 | No pair declared: no change at all | Tasks 4, 5 | `PairPoll.test_an_unpaired_instance_sends_no_pair_request`, `test_switch_shows_only_on_paired_documents` |
 | Offline: switch and `짝 자리 보기` not pressable; tabs go to the remembered spot | Tasks 5, 7, 8, 9 | `test_offline_cannot_press`, `test_offline_goes_to_the_remembered_spot`, `PairCard.test_offline_cannot_press`, `test_offline_rows_pair_buttons_cannot_be_pressed` |
+| Side by side: the linked partner opens first; `짝 자리로` moves only the side pane (viewer.md §나란히 보기, 번역 짝과의 이음매) | Task 9b | `test_first_side_doc_prefers_the_linked_partner`, `PairSide.*` |
 | Four-device-group PoC before merge | Task 12 | Owner approval recorded in the PR body |
