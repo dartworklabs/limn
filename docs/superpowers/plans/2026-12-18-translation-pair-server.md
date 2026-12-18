@@ -80,7 +80,7 @@ Tasks that touch files stage 1 also touches (rebase first, expect conflicts only
 - No GET changes persistent state and no GET calls git. Git is called only through `src/limn/platform/git.py`, only from the maintenance run, with the read-only environment named explicitly. The manuscript repository is never written.
 - No alignment and no git inside the pin lock.
 - New stored files and permissions are exactly what the spec approved: one file, `pairs.json`; one mutation, `POST /api/pair-link`, callable by owner, editor and agent. Anything else new of that kind is a stop signal (`docs/handbook/architecture.md` §멈춤 신호): stop and ask.
-- Limits are constants with the spec's starting values: 64 files and 4 MiB per document, block product 250,000 per region and 4,000,000 per pair, 8 ranges per answer, 50 `pins.md` rows per pair, `limit` 1–200, one `git blame` per translation file, 256 base commits, 20 s of git per pair, one list recomputation per 15 s while inputs keep changing. Score floor 0.34, margin 0.10, absorb share 0.50, and 0.5 for the score of two environment blocks of different environment names.
+- Limits are constants with the spec's starting values: 64 files and 4 MiB per document, block product 250,000 per region and 4,000,000 units of work per pair (block products plus the shared tokens walked while scoring; spec, post-approval addition 7), 8 ranges per answer, 50 `pins.md` rows per pair, `limit` 1–200, one `git blame` per translation file, 256 base commits, 20 s of git per pair, one list recomputation per 15 s while inputs keep changing. Score floor 0.34, margin 0.10, absorb share 0.50, and 0.5 for the score of two environment blocks of different environment names.
 - Code, comments, docstrings and commit messages are English; Handbook topics are Korean, present tense, no dates, no before/after numbers. `README` and `skill/SKILL` are edited in both languages together.
 - Every commit: run `git add <paths>` as its own command, then `git commit -s` with an English message whose last line is `I agree to the Limn CLA (CLA.md).` Do not type a `Signed-off-by` line.
 - No real e-mail address, home path, host name or organization name in any tracked file (`tests/architecture/` checks every tracked file, documents included). Use `alice@example.com`. **The real Korean/English manuscript used for the prototype's measurement is private: it is never copied into the repository, and no tracked file names its path, title or content.** Tests use only made-up cases and synthetic documents.
@@ -159,14 +159,14 @@ The prototype lives outside the repository at `~/scratch/limn-bilingual-2026-12-
 
 ```python
 DocKey = NewType("DocKey", str)
-FileRel = NewType("FileRel", str)          # POSIX path below the manuscript root, as a pin's file_rel
-LineNo = NewType("LineNo", int)            # 1-based
-SourceLine = NewType("SourceLine", str)    # one line of manuscript text, without its line end
-BlockIndex = NewType("BlockIndex", int)    # position in a document's block sequence
+FileRel = NewType("FileRel", str)  # POSIX path below the manuscript root, as a pin's file_rel
+LineNo = NewType("LineNo", int)  # 1-based
+SourceLine = NewType("SourceLine", str)  # one line of manuscript text, without its line end
+BlockIndex = NewType("BlockIndex", int)  # position in a document's block sequence
 HeadingLevel = NewType("HeadingLevel", int)
 EnvName = NewType("EnvName", str)
-Token = NewType("Token", str)              # "<kind>:<value>", kinds L R C G M X N W
-CommitId = NewType("CommitId", str)        # full object name
+Token = NewType("Token", str)  # "<kind>:<value>", kinds L R C G M X N W
+CommitId = NewType("CommitId", str)  # full object name
 LineKind = Literal["blank", "comment", "heading", "item", "text"]
 BlockKind = Literal["heading", "env", "item", "para"]
 Level = Literal["block", "group", "section"]
@@ -174,26 +174,80 @@ How = Literal["label", "tokens", "between", "limit"]
 PlaceHow = Literal["label", "tokens", "between", "limit", "mixed"]
 Side = Literal["source", "translation"]
 
+
 @dataclass(frozen=True)
-class LineFact: kind: LineKind; level: HeadingLevel | None = None
+class LineFact:
+    kind: LineKind
+    level: HeadingLevel | None = None
+
+
 @dataclass(frozen=True)
-class EnvSpan: lo: LineNo; hi: LineNo; name: EnvName
+class EnvSpan:
+    lo: LineNo
+    hi: LineNo
+    name: EnvName
+
+
 @dataclass(frozen=True)
-class BodyRange: lo: LineNo; hi: LineNo
+class BodyRange:
+    lo: LineNo
+    hi: LineNo
+
+
 @dataclass(frozen=True)
-class Block: file: FileRel; lo: LineNo; hi: LineNo; kind: BlockKind; level: HeadingLevel | None; env: EnvName | None; floating: bool; lines: tuple[SourceLine, ...]
+class Block:
+    file: FileRel
+    lo: LineNo
+    hi: LineNo
+    kind: BlockKind
+    level: HeadingLevel | None
+    env: EnvName | None
+    floating: bool
+    lines: tuple[SourceLine, ...]
+
+
 @dataclass(frozen=True)
-class Span: file: FileRel; lo: LineNo; hi: LineNo
+class Span:
+    file: FileRel
+    lo: LineNo
+    hi: LineNo
+
+
 @dataclass(frozen=True)
-class Edge: file: FileRel; line: LineNo
+class Edge:
+    file: FileRel
+    line: LineNo
+
+
 @dataclass(frozen=True)
-class Bundle: level: Level; how: How; source: tuple[BlockIndex, ...]; translation: tuple[BlockIndex, ...]
+class Bundle:
+    level: Level
+    how: How
+    source: tuple[BlockIndex, ...]
+    translation: tuple[BlockIndex, ...]
+
+
 @dataclass(frozen=True)
-class Alignment: source: tuple[Block, ...]; translation: tuple[Block, ...]; bundles: tuple[Bundle, ...]; partial: bool
+class Alignment:
+    source: tuple[Block, ...]
+    translation: tuple[Block, ...]
+    bundles: tuple[Bundle, ...]
+    partial: bool
+
+
 @dataclass(frozen=True)
-class TooLarge: pass
+class TooLarge:
+    pass
+
+
 @dataclass(frozen=True)
-class Place: level: Level; how: PlaceHow; ranges: tuple[Span, ...]; more: bool = False; after: Edge | None = None; before: Edge | None = None
+class Place:
+    level: Level
+    how: PlaceHow
+    ranges: tuple[Span, ...]
+    more: bool = False
+    after: Edge | None = None
+    before: Edge | None = None
 ```
 
 - Produces, in `block_rules.py`: `WRAPPER_ENVS: frozenset[EnvName]` (`document`, `abstract`, `center`, `flushleft`, `flushright`, `quote`, `quotation`, `frontmatter`), `LIST_ENVS: frozenset[EnvName]` (`itemize`, `enumerate`, `description`; a trailing `*` is ignored), `blocks_of(file: FileRel, lines: Sequence[SourceLine], facts: Sequence[LineFact], spans: Sequence[EnvSpan], body: BodyRange, floats: frozenset[EnvName]) -> tuple[Block, ...]`, `overlapping(blocks: Sequence[Block], span: Span) -> tuple[BlockIndex, ...]`.
@@ -346,19 +400,42 @@ Every place `DOC_BUILDS` is read, written, validated or documented is a place `P
 
 ```python
 @dataclass(frozen=True)
-class PairDocs: decl: PairDecl; source: Doc; translation: Doc
+class PairDocs:
+    decl: PairDecl
+    source: Doc
+    translation: Doc
+
 
 @dataclass(frozen=True)
-class Aligned: alignment: Alignment; source: ReadDoc; translation: ReadDoc   # what one computation read and made
+class Aligned:
+    alignment: Alignment
+    source: ReadDoc
+    translation: ReadDoc  # what one computation read and made
+
+
 AlignedNow = Aligned | TooLarge | Unreadable
 
+
 class PairService:
-    def __init__(self, pairs: Callable[[], Sequence[PairDocs]], links_file: Callable[[], Path], root: Callable[[], Path], state: Callable[[], Path], floats: Callable[[], frozenset[EnvName]], parser: LatexParser, clock: Callable[[], float]) -> None: ...
+    def __init__(
+        self,
+        pairs: Callable[[], Sequence[PairDocs]],
+        links_file: Callable[[], Path],
+        root: Callable[[], Path],
+        state: Callable[[], Path],
+        floats: Callable[[], frozenset[EnvName]],
+        parser: LatexParser,
+        clock: Callable[[], float],
+    ) -> None: ...
     def pair_for(self, doc_key: str) -> PairDocs | None: ...
-    def link(self, pair: PairDocs) -> LinkValue: ...                 # reads pairs.json now
-    def aligned(self, pair: PairDocs) -> AlignedNow: ...             # computes when memory is not about today's files; single flight
-    def remembered(self, pair: PairDocs) -> AlignedNow | None: ...   # memory only when a stat says it is about today's files; never computes
-    def rev(self, pair: PairDocs) -> str: ...                        # pair_rev, 12 hex characters
+    def link(self, pair: PairDocs) -> LinkValue: ...  # reads pairs.json now
+    def aligned(
+        self, pair: PairDocs
+    ) -> AlignedNow: ...  # computes when memory is not about today's files; single flight
+    def remembered(
+        self, pair: PairDocs
+    ) -> AlignedNow | None: ...  # memory only when a stat says it is about today's files; never computes
+    def rev(self, pair: PairDocs) -> str: ...  # pair_rev, 12 hex characters
 ```
 
 The memory lives in the `PairService` the pins assembly creates once per run (the precedent is the `RangeBoxCache` `assemble_builds` creates in `src/limn/builds/application.py`); no module-level state and no new `RuntimeResources` field.
