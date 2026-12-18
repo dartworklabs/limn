@@ -70,24 +70,28 @@ def test_every_pair_is_one_a_person_holds_true():
 
 
 def test_a_one_sided_change_makes_no_wrong_pair():
-    """A pair after a change is right when it joins the blocks the truth joins, or joins a source block to a piece of
-    its own translation that the change made (half of a split, a merged pair): never to another paragraph. Pairs the
+    """A pair after a change is right when it joins the blocks the truth joins (a pair, or a block of a group with a
+    block of that group: the half of a paragraph the translation split), or joins a source block to a piece of its own
+    translation that the change made (half of a split, a merged pair): never to another paragraph. Pairs the
     unchanged alignment makes are lost at most two per run, around the place that changed."""
-    pairs, _groups = expected()
+    pairs, groups = expected()
     alignment = made_up()
     source, translation = alignment.source, alignment.translation
-    truth = {text_of(source[s]): text_of(translation[t]) for s, t in pairs}
+    truth: dict[str, set[str]] = {text_of(source[s]): {text_of(translation[t])} for s, t in pairs}
+    for side_s, side_t in groups:
+        for s in side_s:
+            truth[text_of(source[s])] = {text_of(translation[t]) for t in side_t}
     known = {text_of(b) for b in translation}
     before = {(text_of(source[s]), text_of(translation[t])) for s, t in block_pairs(alignment)}
     assert len(changed()) > 50
     for name, _text, after in changed():
         made = {(text_of(after.source[s]), text_of(after.translation[t])) for s, t in block_pairs(after)}
         for s, t in made:
-            true = truth.get(s)
+            true = truth.get(s, set())
             if t in known:
-                assert true == t, (name, s, t)
+                assert t in true, (name, s, t)
             else:
-                assert true is not None and (t in true or true in t), (name, s, t)
+                assert any(t in x or x in t for x in true), (name, s, t)
         lost = {s for s, _t in before} - {s for s, _t in made}
         assert len(lost) <= 2, (name, sorted(lost))
 

@@ -19,6 +19,7 @@ HeadingLevel = NewType("HeadingLevel", int)  # 0 part, 1 chapter, 2 section ... 
 EnvName = NewType("EnvName", str)
 Token = NewType("Token", str)  # "<kind>:<value>", kinds L R C G M X N W
 CommitId = NewType("CommitId", str)  # full object name
+Count = NewType("Count", int)
 LineKind = Literal["blank", "comment", "heading", "item", "text"]
 BlockKind = Literal["heading", "env", "item", "para"]
 Level = Literal["block", "group", "section"]
@@ -133,3 +134,12 @@ class Place:
     more: bool = False
     after: Edge | None = None
     before: Edge | None = None
+
+
+@dataclass(frozen=True)
+class BlockCounts:
+    """How many bundles of each level an alignment holds."""
+
+    block: Count
+    group: Count
+    section: Count

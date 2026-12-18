@@ -9,12 +9,20 @@ makes outside that map joins two blocks that are not each other's translation.
 from __future__ import annotations
 
 import re
+import tempfile
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
+from limn.pins.application import latex_parser
 from limn.pins.pairing.align_rules import align
+from limn.pins.pairing.block_rules import FLOAT_ENVS
 from limn.pins.pairing.model import Alignment, Block
+from limn.pins.pairing.reading_service import ReadDoc, read_document
+
+PARSER = latex_parser()
 
 HEAD = "\\documentclass{article}\n\\begin{document}\n"
 TAIL = "\n\\end{document}\n"
@@ -176,9 +184,19 @@ HALVES: Mapping[str, Half] = {
 }
 
 
+@lru_cache(maxsize=256)
 def blocks_of_text(text: str) -> tuple[Block, ...]:
     """The alignment blocks of a one-file document given as text, split as the server splits a manuscript file."""
-    raise NotImplementedError("filled in when the document reader exists")
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder) / "paper"
+        state = Path(folder) / "state"
+        root.mkdir()
+        state.mkdir()
+        main = root / "main.tex"
+        main.write_text(text, encoding="utf-8")
+        read = read_document(main, root, state, FLOAT_ENVS, PARSER)
+    assert isinstance(read, ReadDoc), read
+    return read.blocks
 
 
 def align_texts(source: str, translation: str) -> Alignment:
