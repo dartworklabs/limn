@@ -18,7 +18,14 @@ from limn.pins.pairing.model import (
     PointRequest,
 )
 from limn.pins.pairing.place_answer import place_answer
-from limn.pins.pairing.service import LinkOutcome, LinkSet, LinkSetMdNotWritten, LinkStateUnreadable, PairDocs
+from limn.pins.pairing.service import (
+    LinkOutcome,
+    LinkSet,
+    LinkSetMdNotWritten,
+    LinkStateUnreadable,
+    PairDocs,
+    PairView,
+)
 from limn.platform.files import ManuscriptFile
 from limn.runtime.documents import Doc
 from limn.web.answers import accepted
@@ -39,12 +46,8 @@ PINS_MD_NOT_WRITTEN = (
 class PairFacts(Protocol):
     """What the pair routes ask of the run's pair service (limn.pins.pairing.service.PairService)."""
 
-    def brief(self, doc_key: str) -> dict[str, object] | None:
-        """The pair facts of the document keyed doc_key, or None when it is in no pair."""
-        ...
-
-    def blocks(self, doc_key: str) -> BlockCounts | None:
-        """How many bundles of each level the pair's alignment holds, or None when the document is in no pair."""
+    def pair_view(self, doc_key: str) -> PairView | None:
+        """The pair facts and the bundle counts of one alignment, or None when the document is in no pair."""
         ...
 
 
@@ -131,13 +134,11 @@ def blocks_wire(counts: BlockCounts) -> dict[str, object]:
 
 def pair(service: PairFacts, doc: Doc) -> dict[str, object]:
     """GET /api/pair for doc: its pair's facts as the document entries carry them (brief) and the alignment's bundle
-    counts by level (blocks), or 404 no_pair when doc is in no pair. The counts come first: they may align the pair
-    now, and the brief's pair_rev is then that alignment's."""
-    counts = service.blocks(doc.key)
-    brief = service.brief(doc.key)
-    if brief is None or counts is None:
+    counts by level (blocks), both of one alignment (pair_view), or 404 no_pair when doc is in no pair."""
+    view = service.pair_view(doc.key)
+    if view is None:
         raise HTTPError(404, NO_PAIR % doc.key, reason="no_pair")
-    return {"pair": brief, "blocks": blocks_wire(counts)}
+    return {"pair": view.brief, "blocks": blocks_wire(view.blocks)}
 
 
 def pair_link(service: PairLinks, doc: Doc, request: LinkRequest, authority: object) -> dict[str, object]:

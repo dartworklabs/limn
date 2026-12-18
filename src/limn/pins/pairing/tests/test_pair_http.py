@@ -53,6 +53,35 @@ class PairHttpTest(Base):
         entry = next(d for d in self.get("/api/docs")[1]["docs"] if d["key"] == "ms")
         self.assertEqual(body["pair"]["pair_rev"], entry["pair"]["pair_rev"])
 
+    def test_the_counts_and_the_rev_come_from_one_alignment_while_another_ask_aligns(self):
+        """Another ask that aligns the pair again while this answer is made (here: while it counts) does not lend this
+        answer its pair_rev: the counts and the rev are of the alignment this answer counted."""
+        from unittest import mock
+
+        from limn.pins.pairing import service as pair_service
+
+        service = ps.APP.assembly.pins.commands.pairs
+        kr = self.src / "kr" / "main.tex"
+        self.get("/api/pair?doc=ms")
+        kr.write_text(kr.read_text(encoding="utf-8") + "% one\n", encoding="utf-8")
+        real = pair_service.blocks_by_level
+        raced = []
+
+        def counted_then_another(alignment):
+            """Count, then let another ask align the pair on a newer file, once."""
+            counts = real(alignment)
+            if not raced:
+                raced.append(True)
+                kr.write_text(kr.read_text(encoding="utf-8") + "% two\n", encoding="utf-8")
+                service.aligned(service.pair_for("ms"))
+            return counts
+
+        with mock.patch.object(pair_service, "blocks_by_level", counted_then_another):
+            _, body = self.get("/api/pair?doc=ms")
+        self.assertEqual(raced, [True])
+        latest = next(d for d in self.get("/api/docs")[1]["docs"] if d["key"] == "ms")["pair"]["pair_rev"]
+        self.assertNotEqual(body["pair"]["pair_rev"], latest)
+
     def test_a_document_in_no_pair_is_404_no_pair(self):
         """nt is served but in no pair."""
         status, body = self.get("/api/pair?doc=nt")

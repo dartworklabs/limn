@@ -70,7 +70,7 @@ from limn.pins.pairing.model import (
     TooLarge,
     Where,
 )
-from limn.pins.pairing.reading_service import LatexParser, ReadDoc, Unreadable, read_document
+from limn.pins.pairing.reading_service import LatexParser, Reached, ReadDoc, Unreadable, read_document
 from limn.pins.store import PinsMdNotWritten, PinStore
 from limn.platform.files import BadPath, FileIdentity, ManuscriptFile, NotAFile, OutsideTree, file_in_tree
 from limn.runtime.documents import Doc, PairDecl
@@ -115,14 +115,24 @@ AlignedNow = Aligned | TooLarge | Unreadable
 
 @dataclass(frozen=True)
 class _Kept:
-    """One pair's remembered result: the files it is about (their identities, the name each was reached by - named,
-    in the same order - and names that were no file), and, for a result that is no alignment, when it was computed."""
+    """One pair's remembered result: the files it is about (their identities; every name they were reached by, with
+    the identity it led to; and names that were no file), and, for a result that is no alignment, when it was
+    computed."""
 
     result: AlignedNow
     files: tuple[FileIdentity, ...]
-    named: tuple[Path, ...]
+    reached: tuple[Reached, ...]
     absent: tuple[Path, ...]
     failed_at: float | None
+
+
+@dataclass(frozen=True)
+class PairView:
+    """GET /api/pair's two values, both of one remembered alignment: the document entry's pair facts (brief) and the
+    bundle counts by level."""
+
+    brief: dict[str, object]
+    blocks: BlockCounts
 
 
 @dataclass(frozen=True)
@@ -236,40 +246,48 @@ class PairService:
     def aligned(self, pair: PairDocs) -> AlignedNow:
         """The pair's alignment about today's files: the remembered one when a stat says it still is, else computed
         now - once for every ask that comes while it is computed - and remembered in place of the pair's last one."""
-        kept = self._kept(pair)
+        return self._aligned_entry(pair).result
+
+    def _aligned_entry(self, pair: PairDocs) -> _Kept:
+        """aligned, as the remembered entry itself: the result with the files it is about."""
+        kept = self._entry(pair)
         if kept is not None:
             return kept
         with self._lock_of(pair.decl.key):
-            kept = self._kept(pair)
+            kept = self._entry(pair)
             if kept is not None:
                 return kept
             fresh = self._compute(pair)
             with self._guard:
                 self._memory[pair.decl.key] = fresh
-            return fresh.result
+            return fresh
 
     def remembered(self, pair: PairDocs) -> AlignedNow | None:
         """The remembered result when a stat says it is about today's files, else None. Never reads a manuscript
         file and never computes."""
         return self._kept(pair)
 
-    def rev(self, pair: PairDocs, value: LinkValue | None = None) -> str:
+    def rev(self, pair: PairDocs, value: LinkValue | None = None, entry: _Kept | None = None) -> str:
         """pair_rev: 12 hexadecimal characters that change when the pair's link, its link error or the identities of
         the files its remembered result is about change (spec §8). value is the link already read for this answer;
-        None reads it now."""
+        None reads it now. entry is the remembered entry the answer is about; None takes the one remembered now."""
         value = value if value is not None else self.link(pair)
-        with self._guard:
-            kept = self._memory.get(pair.decl.key)
+        kept = entry
+        if kept is None:
+            with self._guard:
+                kept = self._memory.get(pair.decl.key)
         files = "-" if kept is None else ";".join(_identity_text(i) for i in kept.files)
         text = "%s|%s|%s" % (value.linked, value.error or "-", files)
         return hashlib.blake2s(text.encode("utf-8", errors="replace"), digest_size=6).hexdigest()
 
-    def brief(self, doc_key: str, links: LinkFile | None = None) -> dict[str, object] | None:
+    def brief(
+        self, doc_key: str, links: LinkFile | None = None, entry: _Kept | None = None
+    ) -> dict[str, object] | None:
         """The pair facts a document entry of /api/docs and /api/meta carries (spec §8), or None when the document
         keyed doc_key is in no pair: the other document's key, this one's role, whether the pair is linked, then -
         only when they exist - link_error, at and by, then pair_rev. Reads pairs.json once - or takes links, a link
-        file already read for this answer - and the run's memory; never aligns and never reads a manuscript file, so a
-        poll can carry it."""
+        file already read for this answer - and the run's memory (or entry, the remembered entry the answer is
+        about); never aligns and never reads a manuscript file, so a poll can carry it."""
         pair = self.pair_for(doc_key)
         if pair is None:
             return None
@@ -286,8 +304,27 @@ class PairService:
             out["at"] = value.at
         if value.by is not None:
             out["by"] = {"login": value.by.login, "name": value.by.name}
-        out["pair_rev"] = self.rev(pair, value)
+        out["pair_rev"] = self.rev(pair, value, entry)
         return out
+
+    def pair_view(self, doc_key: str) -> PairView | None:
+        """GET /api/pair's values for the document keyed doc_key, or None when it is in no pair: the pair is aligned
+        now when no remembered alignment is about today's files, and the bundle counts and the brief's pair_rev are
+        both of that one entry - another ask that aligns the pair meanwhile lends neither. Counts are all zero for a
+        pair that cannot be aligned (too large, unreadable)."""
+        pair = self.pair_for(doc_key)
+        if pair is None:
+            return None
+        entry = self._aligned_entry(pair)
+        match entry.result:
+            case Aligned() as now:
+                counts = blocks_by_level(now.alignment)
+            case TooLarge() | Unreadable():
+                counts = BlockCounts(Count(0), Count(0), Count(0))
+        brief = self.brief(doc_key, entry=entry)
+        if brief is None:
+            raise RuntimeError("the document %s is in no pair" % doc_key)
+        return PairView(brief, counts)
 
     def blocks(self, doc_key: str) -> BlockCounts | None:
         """How many bundles of each level the alignment of the pair of the document keyed doc_key holds, aligning it
@@ -490,7 +527,7 @@ class PairService:
                 kept = self._memory.get(pair.decl.key)
             if kept is not None:
                 out.update(Path(identity.path) for identity in kept.files)
-                out.update(kept.named)
+                out.update(way.name for way in kept.reached)
                 out.update(kept.absent)
         return out
 
@@ -582,6 +619,11 @@ class PairService:
 
     def _kept(self, pair: PairDocs) -> AlignedNow | None:
         """The remembered result of pair when it is about today's files, else None."""
+        entry = self._entry(pair)
+        return None if entry is None else entry.result
+
+    def _entry(self, pair: PairDocs) -> _Kept | None:
+        """The remembered entry of pair when it is about today's files, else None."""
         with self._guard:
             kept = self._memory.get(pair.decl.key)
         if kept is None:
@@ -589,10 +631,10 @@ class PairService:
         if kept.failed_at is not None and self._clock() - kept.failed_at >= FAILED_FOR:
             return None
         root, state = self._root(), self._state()
-        for name, identity in zip(kept.named, kept.files, strict=True):
-            match file_in_tree(str(name), root, state):
+        for way in kept.reached:
+            match file_in_tree(str(way.name), root, state):
                 case ManuscriptFile() as file:
-                    if file.identity() != identity:
+                    if file.identity() != way.identity:
                         return None
                 case BadPath() | OutsideTree() | NotAFile():
                     return None
@@ -602,7 +644,7 @@ class PairService:
                     return None
                 case BadPath() | OutsideTree() | NotAFile():
                     pass
-        return kept.result
+        return kept
 
     def _compute(self, pair: PairDocs) -> _Kept:
         """Read both documents and align them; a document too large or unreadable is the pair's result."""
@@ -613,33 +655,30 @@ class PairService:
                 case ReadDoc() as got:
                     read.append(got)
                 case TooLarge() | Unreadable() as failed:
-                    named, files = self._mains(pair)
-                    return _Kept(failed, files, named, (), self._clock())
+                    reached = self._mains(pair)
+                    return _Kept(failed, tuple(way.identity for way in reached), reached, (), self._clock())
         source, translation = read
         alignment = align(source.blocks, translation.blocks, source.partial or translation.partial)
         return _Kept(
             Aligned(alignment, source, translation),
             source.files + translation.files,
-            source.named + translation.named,
+            source.reached + translation.reached,
             source.absent + translation.absent,
             None,
         )
 
-    def _mains(self, pair: PairDocs) -> tuple[tuple[Path, ...], tuple[FileIdentity, ...]]:
-        """The pair's two main files now (those that are files): their paths, and their identities in the same
-        order."""
-        named: list[Path] = []
-        out: list[FileIdentity] = []
+    def _mains(self, pair: PairDocs) -> tuple[Reached, ...]:
+        """The pair's two main files now (those that are files), each by its path with its identity."""
+        out: list[Reached] = []
         for doc in (pair.source, pair.translation):
             match file_in_tree(str(doc.main), self._root(), self._state()):
                 case ManuscriptFile() as file:
                     identity = file.identity()
                     if identity is not None:
-                        named.append(doc.main)
-                        out.append(identity)
+                        out.append(Reached(doc.main, identity))
                 case BadPath() | OutsideTree() | NotAFile():
                     pass
-        return tuple(named), tuple(out)
+        return tuple(out)
 
 
 def _identity_text(identity: FileIdentity) -> str:

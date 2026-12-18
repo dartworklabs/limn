@@ -274,3 +274,23 @@ def test_an_input_link_pointed_at_another_file_computes_again(tmp_path):
     again = service.aligned(pair)
     assert isinstance(again, Aligned)
     assert "kr/new.tex" in again.source.lines and "kr/old.tex" not in again.source.lines
+
+
+def test_a_second_input_name_of_a_file_read_already_is_remembered_too(tmp_path):
+    """Two \\input names that lead to one file: the file is read once, yet both names are what the document reads, so
+    pointing the second name elsewhere computes again."""
+    tree = Tree(tmp_path)
+    kr = tree.root / "kr"
+    write(kr / "shared.tex", "Shared words $x=1$ \\cite{k1}.\n")
+    write(kr / "other.tex", "Other words $y=2$ \\cite{k2}.\n")
+    (kr / "a.tex").symlink_to("shared.tex")
+    (kr / "b.tex").symlink_to("shared.tex")
+    tree.kr.write_text(HEAD + "\\section{One}\\label{s:one}\n\\input{a}\n\n\\input{b}\n" + TAIL, encoding="utf-8")
+    service = tree.service()
+    pair = tree.pairs[0]
+    first = service.aligned(pair)
+    assert isinstance(first, Aligned) and "kr/other.tex" not in first.source.lines
+    (kr / "b.tex").unlink()
+    (kr / "b.tex").symlink_to("other.tex")
+    again = service.aligned(pair)
+    assert isinstance(again, Aligned) and "kr/other.tex" in again.source.lines

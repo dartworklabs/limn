@@ -68,20 +68,28 @@ class LatexParser:
 
 
 @dataclass(frozen=True)
+class Reached:
+    """One name the document read a file by, and the identity of the file it led to then."""
+
+    name: Path
+    identity: FileIdentity
+
+
+@dataclass(frozen=True)
 class ReadDoc:
     """A document read in reading order: its blocks, the identity of every file read (main file first), each file's
     lines by its path below the manuscript root, and whether a file was left unread at the file limit. absent: the
     names TeX would have tried first that were no file when the document was read - one that appears there changes
-    what the document reads. named: the name each file of files was reached by (the main file's path, an input's
-    name in its folder), in the same order - a name that is a symlink pointed elsewhere changes what is read though no
-    file read changed."""
+    what the document reads. reached: every name a file was reached by (the main file's path, an input's name in its
+    folder) with the identity of the file it led to - a file reached twice, read once, is listed under both names - so
+    a name that is a symlink pointed elsewhere changes what is read though no file read changed."""
 
     blocks: tuple[Block, ...]
     files: tuple[FileIdentity, ...]
     lines: Mapping[FileRel, tuple[SourceLine, ...]]
     partial: bool
     absent: tuple[Path, ...] = ()
-    named: tuple[Path, ...] = ()
+    reached: tuple[Reached, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -101,7 +109,7 @@ class _Reader:
         self.parser: LatexParser = parser
         self.blocks: list[Block] = []
         self.files: list[FileIdentity] = []
-        self.named: list[Path] = []
+        self.reached: list[Reached] = []
         self.lines: dict[FileRel, tuple[SourceLine, ...]] = {}
         self.seen: set[str] = set()
         self.absent: list[Path] = []
@@ -110,11 +118,12 @@ class _Reader:
 
     def read(self, file: ManuscriptFile, name: Path) -> TooLarge | Unreadable | None:
         """Read file - reached by name - and add its blocks with those of the files it reads spliced in, unless it was
-        read already or the file limit is reached (then the read is partial)."""
+        read already (its name is still kept in reached) or the file limit is reached (then the read is partial)."""
         known = file.identity()
         if known is None:
             return Unreadable()
         if known.path in self.seen:
+            self.reached.append(Reached(name, known))
             return None
         if len(self.files) >= FILES_MAX:
             self.partial = True
@@ -134,7 +143,7 @@ class _Reader:
         self.seen.add(known.path)
         self.seen.add(got.identity.path)
         self.files.append(got.identity)
-        self.named.append(name)
+        self.reached.append(Reached(name, got.identity))
         rel = FileRel(file.path.relative_to(self.root).as_posix())
         raw = text.splitlines()
         self.lines[rel] = tuple(SourceLine(line) for line in raw)
@@ -224,5 +233,5 @@ def read_document(
         dict(reader.lines),
         reader.partial,
         tuple(reader.absent),
-        tuple(reader.named),
+        tuple(reader.reached),
     )
