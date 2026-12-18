@@ -1,0 +1,243 @@
+"""The translation pair's pure rules (documents/rules-pair.ts), run from the served script under node.
+
+Whether a pair-place answer may still move the view, the note an arrival shows, the lag list's words, the link
+switch's tip, whether the lag section shows, and the key a point's answer is remembered by. The facts and answers are
+built from the spec's JSON (docs/superpowers/specs/2026-12-18-translation-pair-documents-design.md §4, §8).
+
+Run: uv run pytest -q src/limn/viewer/tests/test_viewer_pair_rules.py
+"""
+
+import json
+import re
+
+import pytest
+
+from helpers import UI_EN, VIEWER, extract_js_fn, js_const, js_i18n, run_node
+
+RULES = VIEWER / "js" / "documents" / "rules-pair.ts"
+HANGUL = re.compile(r"[가-힣]")
+FACTS = {
+    "doc": "en",
+    "role": "source",
+    "linked": True,
+    "at": "2026-12-18 14:02:11",
+    "by": {"login": "alice@example.com", "name": "Alice Kim"},
+    "lag_state": "ready",
+    "lag_n": 3,
+    "pair_rev": "1f3a9c0d2b47",
+}
+SIDE = {"ranges": [{"file": "en/main.tex", "lo": 41, "hi": 44}], "page": 3, "y": 0.42, "pdf_build": "pages"}
+BLOCK = {"pair": "en", "linked": True, "level": "block", "how": "label", "from": SIDE, "to": SIDE}
+ASKED = {"seq": 4, "navigation": 7, "touches": 2, "build": "pages", "linked": True}
+# Each lookup table rules-pair.ts reads its words from, for a harness that pulls a function reading one.
+TABLES = (
+    "PAIR_TIMING",
+    "PLACE_NONE_NOTE",
+    "ARRIVAL_ERROR_NOTE",
+    "DEPARTURE_ERROR_NOTE",
+    "LEVEL_NOTE",
+    "LAG_WHY_TEXT",
+    "LAG_ERROR_TEXT",
+)
+
+
+def node(names, expr, lang="ko"):
+    """Runs expr (a JSON-able expression) under node with the served functions names, rules-pair.ts's tables and the
+    message functions in lang, and returns its value."""
+    js = "\n".join(
+        [
+            js_i18n(lang),
+            *(js_const(t) for t in TABLES),
+            *(extract_js_fn(n) for n in names),
+            "console.log(JSON.stringify(%s));" % expr,
+        ]
+    )
+    out = run_node(js)
+    if out is None:
+        pytest.skip("node is not installed")
+    return json.loads(out)
+
+
+def holds(asked, now, answer, elapsed):
+    """landingHolds(asked, now, answer, elapsed) under node."""
+    args = ",".join(json.dumps(v) for v in (asked, now, answer, elapsed))
+    return node(["landingHolds"], "landingHolds(%s)" % args)
+
+
+def test_landing_holds_only_inside_the_window():
+    """An answer that came within 250 ms may move the view; one at 251 ms may not."""
+    assert holds(ASKED, ASKED, BLOCK, 250) is True
+    assert holds(ASKED, ASKED, BLOCK, 251) is False
+
+
+def test_landing_fails_on_any_moved_visit():
+    """Another switch, another navigation or another pair touch since the request each drop the answer."""
+    for field in ("seq", "navigation", "touches"):
+        assert holds(ASKED, {**ASKED, field: ASKED[field] + 1}, BLOCK, 10) is False, field
+
+
+def test_landing_fails_on_another_build():
+    """A rebuild between the request and the answer: to.pdf_build is not the build on screen now."""
+    assert holds(ASKED, {**ASKED, "build": "pages-20261218093000"}, BLOCK, 10) is False
+
+
+def test_landing_fails_when_unlinked_or_none():
+    """The link switched off since the request, an answer with no place, or an arriving side with no page."""
+    none = {"pair": "en", "linked": False, "level": "none", "reason": "unlinked"}
+    no_page = {**BLOCK, "to": {"ranges": SIDE["ranges"], "place_error": "not_in_build"}}
+    assert holds(ASKED, {**ASKED, "linked": False}, BLOCK, 10) is False
+    assert holds(ASKED, ASKED, none, 10) is False
+    assert holds(ASKED, ASKED, no_page, 10) is False
+
+
+def test_arrival_note_per_level_and_reason():
+    """A block needs no note; a group and a section name the level; each of the six reasons of level none and both
+    place errors of the arriving side have their note (Task 0 Step 3 #3, #4, #8)."""
+    reasons = {
+        "unlinked": "연결이 꺼져 있어 기억한 자리로 왔습니다",
+        "pdf_build_gone": "빌드가 바뀌어 짝 자리를 찾지 못했습니다",
+        "no_text_here": "이 자리에서 본문 줄을 찾지 못했습니다",
+        "no_source_here": "이 자리의 원고 줄을 찾지 못했습니다",
+        "source_unreadable": "원고 파일을 읽지 못했습니다",
+        "pair_too_large": "원고가 커서 짝을 맞추지 못했습니다",
+    }
+    errors = {
+        "no_build": "짝 문서에 빌드가 없어 기억한 자리로 왔습니다",
+        "not_in_build": "짝 자리가 빌드에 없어 기억한 자리로 왔습니다",
+    }
+    answers = [BLOCK, {**BLOCK, "level": "group"}, {**BLOCK, "level": "section", "how": "limit"}]
+    answers += [{"pair": "en", "linked": r != "unlinked", "level": "none", "reason": r} for r in reasons]
+    answers += [{**BLOCK, "to": {"ranges": SIDE["ranges"], "place_error": e}} for e in errors]
+    expr = "[%s]" % ",".join("arrivalNote(%s)" % json.dumps(a) for a in answers)
+    assert node(["arrivalNote"], expr) == [
+        None,
+        "짝 문단을 가리지 못해 구간 첫머리로 왔습니다",
+        "짝 문단을 가리지 못해 절 첫머리로 왔습니다",
+        *reasons.values(),
+        *errors.values(),
+    ]
+
+
+def test_departure_note_per_place_error():
+    """A list row that goes to its own side: a note for each place error of that side (from), none when it has a page."""
+    answers = [BLOCK] + [
+        {**BLOCK, "from": {"ranges": SIDE["ranges"], "place_error": e}} for e in ("no_build", "not_in_build")
+    ]
+    expr = "[%s]" % ",".join("departureNote(%s)" % json.dumps(a) for a in answers)
+    assert node(["departureNote"], expr) == [
+        None,
+        "빌드가 없어 기억한 자리로 왔습니다",
+        "그 자리가 빌드에 없어 기억한 자리로 왔습니다",
+    ]
+
+
+def test_lag_texts():
+    """The four reasons a row is listed in §9's words, a committed side's day, and a side not committed yet."""
+    whys = ["changed", "untranslated", "source_removed", "unsure"]
+    expr = "[%s,lagDate({commit:'a1b2c3d',at:'2026-12-11T09:30:12+09:00'}),lagDate(null)]" % ",".join(
+        "lagWhyText(%s)" % json.dumps(w) for w in whys
+    )
+    assert node(["lagWhyText", "lagDate"], expr) == [
+        "원문 바뀜",
+        "번역 없음",
+        "원문에서 지워짐",
+        "가리지 못함",
+        "2026-12-11",
+        "커밋 전",
+    ]
+
+
+def test_lag_head():
+    """The count while ready, a word while pending, the reason while unavailable (a bare word for an unknown one), and
+    nothing while off."""
+    cases = [
+        ({**FACTS}, None),
+        ({**FACTS, "lag_state": "pending", "lag_n": None}, None),
+        ({**FACTS, "lag_state": "unavailable", "lag_n": None}, "no_git"),
+        ({**FACTS, "lag_state": "unavailable", "lag_n": None}, "something_else"),
+        ({**FACTS, "lag_state": "off", "lag_n": None, "linked": False}, None),
+    ]
+    expr = "[%s]" % ",".join("lagHead(%s,%s)" % (json.dumps(f), json.dumps(e)) for f, e in cases)
+    assert node(["lagHead"], expr) == [
+        {"count": 3, "say": None},
+        {"count": None, "say": "계산 중"},
+        {"count": None, "say": "확인 불가(git 저장소가 아님)"},
+        {"count": None, "say": "확인 불가"},
+        {"count": None, "say": None},
+    ]
+
+
+def test_switch_tip():
+    """Who switched the link on or off and when, on from the start with no one recorded, the link file unreadable, and
+    a viewer told it cannot change it (Task 0 Step 3 #2)."""
+    unread = {k: v for k, v in FACTS.items() if k not in ("at", "by")}
+    cases = [
+        (FACTS, False),
+        ({**FACTS, "linked": False, "lag_state": "off", "lag_n": None}, False),
+        (unread, False),
+        ({**unread, "linked": False, "link_error": "unreadable", "lag_state": "off", "lag_n": None}, False),
+        (unread, True),
+    ]
+    expr = "[%s]" % ",".join("switchTip(%s,%s)" % (json.dumps(f), json.dumps(v)) for f, v in cases)
+    assert node(["switchTip"], expr) == [
+        "Alice Kim님이 2026-12-18 14:02:11에 켰습니다",
+        "Alice Kim님이 2026-12-18 14:02:11에 껐습니다",
+        "처음부터 켜져 있습니다",
+        "연결 꺼짐(연결 상태 파일을 읽지 못함)",
+        "처음부터 켜져 있습니다 · 보기 권한은 바꿀 수 없습니다",
+    ]
+
+
+def test_section_shown():
+    """Shown while the link is on and the list is being computed, cannot be, or holds rows; not while off, for a ready
+    list with no rows, or for no pair."""
+    cases = [
+        {**FACTS, "linked": False, "lag_state": "off", "lag_n": None},
+        {**FACTS, "lag_n": 0},
+        FACTS,
+        {**FACTS, "lag_state": "pending", "lag_n": None},
+        {**FACTS, "lag_state": "unavailable", "lag_n": None},
+        None,
+    ]
+    expr = "[%s]" % ",".join("sectionShown(%s)" % json.dumps(f) for f in cases)
+    assert node(["sectionShown"], expr) == [False, False, True, True, True, False]
+
+
+def test_partner_and_linked_partner():
+    """The partner of an entry in a pair, linked or not; the linked partner only while the link is on; neither for an
+    entry in no pair or no entry."""
+    paired = {"key": "ms", "name": "본문", "pair": FACTS}
+    off = {"key": "ms", "name": "본문", "pair": {**FACTS, "linked": False}}
+    alone = {"key": "nt", "name": "Notes"}
+    entries = [paired, off, alone, None]
+    expr = "[%s]" % ",".join("[partnerOf(%s),linkedPartner(%s)]" % (json.dumps(e), json.dumps(e)) for e in entries)
+    assert node(["partnerOf", "linkedPartner"], expr) == [["en", "en"], ["en", None], [None, None], [None, None]]
+
+
+def test_point_key_rounds_to_three_places():
+    """Two points within a rounding of 3 places share a key; a point further off, another build or another pair
+    revision does not."""
+    expr = (
+        "[pointKey({page:2,x:0.12341,y:0.5},'pages','r1'),pointKey({page:2,x:0.12339,y:0.5},'pages','r1'),"
+        "pointKey({page:2,x:0.1246,y:0.5},'pages','r1'),pointKey({page:2,x:0.12341,y:0.5},'pages-1','r1'),"
+        "pointKey({page:2,x:0.12341,y:0.5},'pages','r2')]"
+    )
+    keys = node(["pointKey"], expr)
+    assert keys[0] == keys[1]
+    assert len(set(keys[1:])) == 4
+
+
+def test_every_korean_string_has_an_english_entry():
+    """Every Korean string rules-pair.ts holds - its tables' values and the strings it translates directly - has an
+    entry in ui_en.json, and each note reads in English with no Korean left."""
+    text = RULES.read_text(encoding="utf-8")
+    strings = {s for s in re.findall(r"'([^'\n]*)'", text) if HANGUL.search(s)}
+    assert strings
+    assert sorted(s for s in strings if s not in UI_EN) == []
+    expr = (
+        "[arrivalNote({pair:'en',linked:true,level:'section',how:'limit'}),lagHead(%s,'timeout').say,"
+        "switchTip(%s,true),lagWhyText('source_removed'),lagDate(null)]"
+        % (json.dumps({**FACTS, "lag_state": "unavailable"}), json.dumps(FACTS))
+    )
+    english = node(["arrivalNote", "lagHead", "switchTip", "lagWhyText", "lagDate"], expr, lang="en")
+    assert [e for e in english if HANGUL.search(e.replace("Alice Kim", ""))] == []
