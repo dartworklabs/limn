@@ -556,6 +556,13 @@ const CASES=[
   ['POST /api/members/role',{body:{login:'a@example.com',role:'editor'}},'/api/members/role','POST'],
   ['POST /api/members/remove',{body:{login:'a@example.com'}},'/api/members/remove','POST'],
   ['POST /api/access/managed',{body:{managed:true,members:[],confirm:'c'}},'/api/access/managed','POST'],
+  ['GET /api/pair',{query:withDocQuery('?offset='+0+'&limit='+200,DOCKEY)},
+    withDocQuery('/api/pair?offset='+0+'&limit='+200,DOCKEY),'GET'],
+  ['GET /api/pair-place',{query:withDocQuery('?page='+5+'&x='+0.42+'&y='+0.31+'&pdf_build='+encodeURIComponent('pages-1'),DOCKEY)},
+    withDocQuery('/api/pair-place?page='+5+'&x='+0.42+'&y='+0.31+'&pdf_build='+encodeURIComponent('pages-1'),DOCKEY),'GET'],
+  ['GET /api/pair-place',{query:withDocQuery('?file='+encodeURIComponent('a b.tex')+'&lo='+3+'&hi='+4,DOCKEY)},
+    withDocQuery('/api/pair-place?file='+encodeURIComponent('a b.tex')+'&lo='+3+'&hi='+4,DOCKEY),'GET'],
+  ['POST /api/pair-link',{query:withDocQuery('',DOCKEY),body:{doc:DOCKEY,linked:false}},withDocQuery('/api/pair-link',DOCKEY),'POST'],
 ];
 const SENT=[];
 globalThis.fetch=(url,init)=>{SENT.push([url,init.method,init.body===undefined?null:init.body,init.headers]);
