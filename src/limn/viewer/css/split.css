@@ -11,7 +11,7 @@ body.split-open #split-grip:not([hidden]){display:block;position:relative;z-inde
 @media not all and (pointer:coarse){#split-grip::after{content:'';position:absolute;inset:0 -9px}}   /* touch: the .hit utility's 44px (responsive.css) */
 body.split-stack #split-grip::after{inset:-9px 0}
 #split-grip.on,#split-grip:focus-visible{background:var(--border-strong)}
-@media (hover:hover){#split-grip:hover{background:var(--border-strong)}}
+@media (hover:hover){#split-grip:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--border-strong)}}
 body.split-row #pdf-center{flex:var(--split-main,.5) 1 0}
 body.split-row #split{flex:var(--split-side,.5) 1 0}
 body.split-row #split-grip{width:6px}

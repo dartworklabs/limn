@@ -776,6 +776,7 @@ class FrontendMobileStructure(unittest.TestCase):
         # (a horizontal drag stays a pointer stream for the overlay's swipe; pinch keeps the browser's zoom), and
         # the narrow sheet's tool bar is none - the whole bar drags the sheet (input review 2026-09-26). A Markdown document has
         # no pages to scale: its #left adds pinch-zoom, so two fingers are the browser's zoom there (md-surface.css).
+        # The grip between the side-by-side panes is none too (split.css).
         css_nc = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.assertEqual(
             [x.strip() for x in re.findall(r"([^{}]*)\{[^{}]*touch-action", css_nc)],
@@ -789,6 +790,7 @@ class FrontendMobileStructure(unittest.TestCase):
                 "body.lay-narrow #sheet-grip",
                 "body.lay-narrow #bar1",
                 "body.md-surface #left",
+                "body.split-open #split-grip:not([hidden])",
             ],
         )
         self.assertIn("body.md-surface #left{touch-action:pan-x pan-y pinch-zoom}", css_nc)
@@ -3480,7 +3482,8 @@ class FrontendFigure(unittest.TestCase):
                         const DOCS=[{key:'b',name:'Fig B',kind:%s}]; const docInfo=k=>DOCS.find(d=>d.key===k)||null;"""
                             % (json.dumps(kind), json.dumps(kind)),
                             JS_UPDATE_STUBS,
-                            "const CHECKED=[]; function checkDocUpdate(k,ctx){CHECKED.push([k,!!ctx.mine]);} function rendersInBrowser(){return false;}",
+                            "const CHECKED=[]; function checkDocUpdate(k,ctx){CHECKED.push([k,!!ctx.mine]);} function rendersInBrowser(){return false;}"
+                            " function splitPane(){return {docsNoted(){}};}",
                             *[extract_js_fn(n) for n in ("buildsFromSource", "pollBuildOnce", "noteOtherDocs")],
                             r"""
                         (async()=>{
