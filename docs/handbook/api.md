@@ -57,11 +57,13 @@ HTTP 전송 입장을 통과한 API 오류 응답은 `{"error": "<한국어 메�
 | 핀 입력 | `400` | `not_integer`·`not_number`·`too_small`·`bad_note`·`note_too_long`·`bad_note_append`·`note_append_empty`·`note_append_too_long`·`bad_reply`·`reply_too_long`·`bad_ref`·`ref_too_long`·`bad_changes`·`too_many_changes`·`change_outside_manuscript`·`bad_pin`·`bad_assignee`·`unknown_assignee`·`bad_kind_req`·`bad_kind`·`bad_via`·`bad_scope`·`bad_el`·`bad_suggest`·`suggest_unsupported`·`suggest_too_long`·`suggest_noop`·`bad_idem`·`verdict_unsupported`·`verdict_unknown`(본문에 `choices`)·`verdict_conflict`·`verdict_page_target`·`verdict_fixed`·`bad_quote`·`bad_loc`·`bad_mentions`·`bad_event_cursor`·`bad_reopen`·`bad_review`·`text_required`·`bad_text`·`text_too_long`·`text_empty`·`base_rev_required`·`bad_done_at`·`nothing_to_change`·`unknown_fields`·`confirm_required` |
 | 위치 | `400` | `bad_file`·`file_outside_manuscript`·`file_not_found`·`range_outside_file`·`pin_outside_manuscript`·`bad_page`·`page_out_of_range`·`bad_frac`·`frac_outside_page`·`bad_pdf_build`·`bad_holder`(`POST /api/hold` 의 `holder`) |
 | pick(`200`) | `200` | `pdf_build_gone`·`generated_file`·`synctex_outside`·`source_unreadable`·`no_source_here` |
+| 번역 짝 | `400`·`404`·`500`·`503` | `no_pair`(그 문서가 짝에 들지 않음)·`bad_pair_request`(짝 자리의 점 요청과 줄 요청을 섞었거나 어느 쪽도 다 채우지 않음)·`file_not_in_doc`(그 문서가 읽는 파일이 아님)·`bad_linked`·`bad_offset`·`pins_md_not_written`(`500`, 연결 값은 바뀌었고 `pins.md` 를 못 씀)·`pair_state_unreadable`(`503`, `pairs.json` 을 열 수 없음) — §번역 짝 문서. `GET /api/pair` 의 `limit` 은 변경 보기의 `bad_limit` 을 함께 쓴다 |
+| 짝 자리(`200`) | `200` | `unlinked`·`pdf_build_gone`·`no_text_here`·`no_source_here`·`source_unreadable`·`pair_too_large` — `GET /api/pair-place` 의 `level: "none"` 답의 `reason`(§짝 자리 (`GET /api/pair-place`)) |
 | 변경 보기 | `400`·`404`·`422`·`503` | `bad_commit`·`bad_limit`·`pin_with_base`·`no_history`·`too_many_files`·`commit_not_recent`·`base_too_old`·`diff_unreadable`·`not_in_repo`·`pin_not_in_doc`·`revision_not_ready`·`revision_pdf_missing`·`base_after_head`·`no_merge_base` |
 | 비교 PDF | `409`·`422`·`503`, 상태 `error` | `no_parent`·`empty_range`·`tool_unavailable`·`timeout`·`size_limit`·`snapshot_failed`·`unsafe_snapshot`·`missing_main`·`diff_failed`·`compile_failed`·`invalid_pdf`·`unsafe_cache`·`busy`·`build_failed`·`scope_failed` |
 | 예상 밖 예외 | `500` | `internal` |
 
-코드와 문장의 짝은 HTTP 층 `src/limn/web/`(공통 처리기·요청 파서)과 각 기능의 입력·응답(`SCOPE_REJECTIONS`·`RANGE_REJECTIONS`·`REVISION_FAILURES`는 `revisions/answer.py`, 빌드 실패 문구는 `builds/answer.py`)과 `src/limn/security/access.py`(신원·입장·역할 거절)가 정본이다. 비교 PDF 워커의 예상 밖 실패(`build_failed`)만 `src/limn/revisions/jobs.py` 에 있다. 문장마다 어느 코드인지는 `reason=` 을 찾으면 된다. 재빌드의 `409 {busy:true}`(§빌드)는 `error` 가 없는 상태 응답이라 이 모양이 아니다. 뷰어는 그 `409` 를 기다린 응답으로 받는다.
+코드와 문장의 짝은 HTTP 층 `src/limn/web/`(공통 처리기·요청 파서)과 각 기능의 입력·응답(`SCOPE_REJECTIONS`·`RANGE_REJECTIONS`·`REVISION_FAILURES`는 `revisions/answer.py`, 빌드 실패 문구는 `builds/answer.py`)과 `src/limn/security/access.py`(신원·입장·역할 거절)가 정본이다. 비교 PDF 워커의 예상 밖 실패(`build_failed`)만 `src/limn/revisions/jobs.py` 에 있다. 번역 짝 경로의 문장은 `src/limn/pins/pairing/http.py`·`input.py` 에 있다. 문장마다 어느 코드인지는 `reason=` 을 찾으면 된다. 재빌드의 `409 {busy:true}`(§빌드)는 `error` 가 없는 상태 응답이라 이 모양이 아니다. 뷰어는 그 `409` 를 기다린 응답으로 받는다.
 
 ## 인증
 
@@ -150,6 +152,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 - 알 수 없는 `role` 값을 `viewer` 로 보는 것은 일부러다. 오타 난 역할이 전권이 되지 않고 가장 좁은 권한으로 닫힌다.
 - **`people.json` 을 쓸 수 없으면 닫힌다(fail closed).** 파일은 있는데 읽을 수 없거나(권한), UTF-8 JSON이 아니거나(잘림, 빈 파일, 깨진 JSON), `{"people": [...]}` 모양이 아니면, 그동안 헤더로 들어온 사람은 명단에 있든 없든 모두 `viewer` 이고 `--members-only` 는 `people.json` 으로는 아무도 들이지 않는다. 서버는 그 파일을 다시 쓰지 않고(§사람 목록) stderr에 경고를 한 번 남긴다. 파일이 없을 때(아무도 적히지 않은 새 인스턴스)는 모두 `editor` 다. 전에 읽은 역할을 계속 쓰지 않는 것은 답이 프로세스의 이력에 따라 달라지기 때문이다(재시작하면 바뀐다). 같은 원리로 `tokens.json` 을 못 읽으면 토큰을 하나도 받지 않는다. 토큰과 `local` 방식의 소유자는 이 파일을 읽지 않으므로 그대로다. 파일을 고치면(내용이든 권한이든) 재시작 없이 다음 요청부터 원래 역할이 돌아온다.
 - 역할은 `limn member role` 로 바꾸고, 재시작 없이 다음 요청부터 적용된다. 서버가 사람 항목을 다시 쓸 때도 `role` 은 그대로 둔다.
+- 번역 짝의 연결 스위치(`POST /api/pair-link`)는 `agent`·`editor`·`owner` 가 바꾸고, `viewer` 는 다른 변경 POST처럼 `403` 이다. 사용자가 에이전트에게 "연결 꺼 줘"라고 시킬 수 있어야 해서 `agent` 도 넣는다. 허용 목록에는 문서에 묶인 작업 `pair-link`(`DOCUMENT_OPERATIONS`)로 올라 있다(§번역 짝 문서).
 - 판정 핀은 `editor`·`owner` 인 사람만 만든다(§판정 핀 (`verdict`)). 역할만이 아니라 사람인지도 본다. 그래서 `role` 이 `agent` 인 사람과 토큰·헤더 없는 루프백 에이전트는 `403 verdict_human` 이고, `local` 방식의 루프백 소유자는 사람이라 만든다. 판단은 `Principal.authors_verdicts` 다.
 - 소유자만 부를 수 있는 변경 HTTP 경로는 여섯이다. `POST /api/clear`(0.2.1+, `OWNER_POSTS`)는 모든 핀을 한꺼번에 지우는 유일한 경로라서 확인 본문도 요구한다. `POST /api/pins/{id}/purge`(0.2.2+, `OWNER_POST_RE`)는 휴지통의 핀 하나를 영구 삭제한다(§엔드포인트). 멤버 변경은 관리 모드인 인스턴스에서 소유자가 HTTP로도 할 수 있다(`POST /api/access/managed`, `/api/members/add`·`role`·`remove`, 읽기는 `GET /api/access` — §접근 관리 (소유자 전용)). 그 넷은 `MEMBER_OPERATIONS` 로 등재돼 있고 등재가 곧 허용이다. 화면이 줄 수 있는 역할은 `viewer`·`editor` 뿐이고 마지막 `owner` 는 어느 문으로도 빠지지 않는다. 토큰과 그 밖의 설정은 그대로 CLI와 파일 수준이다(`limn token`). 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D6–D9([ADR-0002](../adr/0002-access-control.md) 의 "소유자 전용 작업은 당분간 CLI 수준" 을 멤버 관리에 대해서만 부분 대체한다).
 
@@ -247,8 +250,8 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 
 | 방식 | 경로 |
 | --- | --- |
-| `GET` 쿼리 | `/api/meta`, `/api/build`, `/pdf`, `/pages/<쪽>`, `/pages/<빌드>/<쪽>`, `/api/snippet`, `/api/overlaps`, `/api/pins`(그 문서의 핀만 거른다), `/api/revisions`, `/api/revision-diff`, `/api/revision-source`, `/api/outline-labels`, `/api/revision-build`, `/api/revision-pdf` |
-| `POST` 쿼리 또는 JSON 본문 | `/api/pick`, `/api/pin`, `/api/rebuild`, `/api/revision-build`, `/api/hold` |
+| `GET` 쿼리 | `/api/meta`, `/api/build`, `/pdf`, `/pages/<쪽>`, `/pages/<빌드>/<쪽>`, `/api/snippet`, `/api/overlaps`, `/api/pins`(그 문서의 핀만 거른다), `/api/revisions`, `/api/revision-diff`, `/api/revision-source`, `/api/outline-labels`, `/api/revision-build`, `/api/revision-pdf`, `/api/pair`, `/api/pair-place` |
+| `POST` 쿼리 또는 JSON 본문 | `/api/pick`, `/api/pin`, `/api/rebuild`, `/api/revision-build`, `/api/hold`, `/api/pair-link` |
 
 규칙은 다음과 같다.
 
@@ -268,10 +271,10 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
 | `GET` | `/api/version` | `{"name":"limn","version":<문자열>}`. 이 서버 프로세스가 시작할 때 읽어 올린 코드의 버전이고, `limn serve --version` 과 같은 값이다. 프로세스가 도는 동안 체크아웃을 당기거나 설치를 올려도 답은 바뀌지 않고, 재시작한 뒤에야 바뀐다. 그래서 `limn version`(지금 디스크에 설치된 판)과 다르면 그 인스턴스는 재시작하지 않은 옛 코드로 돈다. 쓰기 없음 |
-| `GET` | `/api/meta` | `pages`(쪽 목록 `{name,pt_w,pt_h}`. Markdown 문서는 쪽이 없어 빈 목록이다. 그림 문서이고 그 빌드의 지도를 읽을 수 있으면 지도가 그 쪽에 대해 말하는 `figure`·`title`·`verdict`·`figure_top`·`figure_above` 가 이 순서로 더 붙는다 — §그림 요소 지도 (`limn-figure-map/1`)의 쪽 사실), `built_at`, `head`(원고 커밋), `main`(최상위 `.tex` 이름. 보기 전용 PDF는 그 PDF 파일 이름, 그림 문서는 지도 파일 이름, Markdown 문서는 그 `.md` 이름), `label`·`accent`·`repo`(이 인스턴스의 이름표·강조색·사용자 정보(`사용자@`·`사용자:비밀번호@`)를 뺀 git origin URL, [operations.md](operations.md) §여러 논문 인스턴스를 동시에 띄울 때), `n_open`·`n_review`·`n_done`(§검토 대기), `pins_md`·`state_dir`(절대경로), `me`(지금 요청자와 그 `role` — §인증), `building`(재빌드 진행 중), `stale_build`(이 PDF 를 만든 뒤 원고 `.tex` 가 바뀌었는가), `src_mtime`·`build_src_mtime`·`src_age_s`·`pins_rev`([build-sync.md](build-sync.md) §자동 동기화 (가벼운 meta 폴링)), `pages_build`(지금 화면의 빌드 id, `pages.cur` 값), `build_seq`(끝난 빌드 수)·`last_build:{state,errors,finished_at,seq}`·`build:{state,phase,started_at}`([build-sync.md](build-sync.md) §비동기 재빌드), `doc`·`doc_name`·`kind`·`view_only`·`multi`(§문서 매개변수), 그 문서의 판정 낱말 `verdicts` 또는 `verdicts_error`(핀 수 뒤, 낱말 파일이 있을 때만, §판정 낱말 파일 (`limn-verdicts/1`)), `ev_seq`(§브라우저 알림 커서), `pin_idem`(늘 `true`. 이 서버의 `POST /api/pin` 이 멱등 키를 받는다는 능력 표시다. 라이트 포함, §멱등 키 (`idem`)), `hold_holder`(늘 `true`. 이 서버의 `POST /api/hold` 가 붙잡기를 `holder` 별로 센다는 능력 표시다. 라이트 포함. 이 필드가 없는 옛 서버에서 놓기는 모든 기기의 붙잡기를 놓는다). 여러 문서면 `docs`(`/api/docs` 항목에서 `n_open`·`verdicts`·`verdicts_error` 를 뺀 것)와 `src_sig` 가 붙는다(라이트 포함). `src_sig` 는 문서마다의 `src_mtime` 을 이은 문자열이다. 그래서 뷰어는 다른 문서의 원고가 바뀌어도 목록을 다시 읽는다. `src_mtime`·`stale_build`·`src_age_s`·`src_sig` 는 원고 감시가 재 둔 값에서 나오므로, 원고를 고친 뒤 감시의 한 바퀴(평소 1초 남짓)만큼 늦게 바뀔 수 있다. 감시가 밀려도 감시가 그 문서를 다 잰 지 10초가 지난 값은 답하지 않는다. `/api/docs` 의 `src_mtime`·`stale_build` 도 같다. 재빌드 응답의 `src_mtime` 은 그 자리에서 잰 값이고, pick 응답의 `stale` 은 2초 안에 잰 값으로 판정한다([build-sync.md](build-sync.md) §원고 변화 감지). 전체 meta도 사람을 기록하지 않는다(§@태그·사람·이벤트) |
+| `GET` | `/api/meta` | `pages`(쪽 목록 `{name,pt_w,pt_h}`. Markdown 문서는 쪽이 없어 빈 목록이다. 그림 문서이고 그 빌드의 지도를 읽을 수 있으면 지도가 그 쪽에 대해 말하는 `figure`·`title`·`verdict`·`figure_top`·`figure_above` 가 이 순서로 더 붙는다 — §그림 요소 지도 (`limn-figure-map/1`)의 쪽 사실), `built_at`, `head`(원고 커밋), `main`(최상위 `.tex` 이름. 보기 전용 PDF는 그 PDF 파일 이름, 그림 문서는 지도 파일 이름, Markdown 문서는 그 `.md` 이름), `label`·`accent`·`repo`(이 인스턴스의 이름표·강조색·사용자 정보(`사용자@`·`사용자:비밀번호@`)를 뺀 git origin URL, [operations.md](operations.md) §여러 논문 인스턴스를 동시에 띄울 때), `n_open`·`n_review`·`n_done`(§검토 대기), `pins_md`·`state_dir`(절대경로), `me`(지금 요청자와 그 `role` — §인증), `building`(재빌드 진행 중), `stale_build`(이 PDF 를 만든 뒤 원고 `.tex` 가 바뀌었는가), `src_mtime`·`build_src_mtime`·`src_age_s`·`pins_rev`([build-sync.md](build-sync.md) §자동 동기화 (가벼운 meta 폴링)), `pages_build`(지금 화면의 빌드 id, `pages.cur` 값), `build_seq`(끝난 빌드 수)·`last_build:{state,errors,finished_at,seq}`·`build:{state,phase,started_at}`([build-sync.md](build-sync.md) §비동기 재빌드), `doc`·`doc_name`·`kind`·`view_only`·`multi`(§문서 매개변수), 그 문서의 판정 낱말 `verdicts` 또는 `verdicts_error`(핀 수 뒤, 낱말 파일이 있을 때만, §판정 낱말 파일 (`limn-verdicts/1`)), `ev_seq`(§브라우저 알림 커서), `pin_idem`(늘 `true`. 이 서버의 `POST /api/pin` 이 멱등 키를 받는다는 능력 표시다. 라이트 포함, §멱등 키 (`idem`)), `hold_holder`(늘 `true`. 이 서버의 `POST /api/hold` 가 붙잡기를 `holder` 별로 센다는 능력 표시다. 라이트 포함. 이 필드가 없는 옛 서버에서 놓기는 모든 기기의 붙잡기를 놓는다). 여러 문서면 `docs`(`/api/docs` 항목에서 `n_open`·`verdicts`·`verdicts_error` 를 뺀 것. 번역 짝에 든 문서의 `pair` 는 남는다)와 `src_sig` 가 붙는다(라이트 포함). `src_sig` 는 문서마다의 `src_mtime` 을 이은 문자열이다. 그래서 뷰어는 다른 문서의 원고가 바뀌어도 목록을 다시 읽는다. `src_mtime`·`stale_build`·`src_age_s`·`src_sig` 는 원고 감시가 재 둔 값에서 나오므로, 원고를 고친 뒤 감시의 한 바퀴(평소 1초 남짓)만큼 늦게 바뀔 수 있다. 감시가 밀려도 감시가 그 문서를 다 잰 지 10초가 지난 값은 답하지 않는다. `/api/docs` 의 `src_mtime`·`stale_build` 도 같다. 재빌드 응답의 `src_mtime` 은 그 자리에서 잰 값이고, pick 응답의 `stale` 은 2초 안에 잰 값으로 판정한다([build-sync.md](build-sync.md) §원고 변화 감지). 전체 meta도 사람을 기록하지 않는다(§@태그·사람·이벤트) |
 | `GET` | `/api/meta?light=1` | 위와 같되 `n_open`·`n_review`·`n_done` 과 `verdicts`·`verdicts_error` 가 없고 핀 레코드 전체 조회도 생략한다. 모든 GET과 마찬가지로 쓰지 않으며 폴링 비용을 줄이는 경로다. [build-sync.md](build-sync.md) §자동 동기화 (가벼운 meta 폴링) |
 | `GET` | `/api/meta?ev=<seq>` | 라이트와 함께 쓸 수 있다. 요청자에게 온 새 이벤트를 `events` 로 싣는다 — §브라우저 알림 커서 |
-| `GET` | `/api/docs` | 문서 목록 `{docs:[{key,name,kind:"tex"\|"pdf"\|"figure"\|"markdown",view_only,path,main,stale_build,src_mtime,building,build:{state,phase},build_seq,last_state,pages_build,n_pages,n_open,verdicts?,verdicts_error?}], default, multi, other_open}`. 핀은 읽기만 한다(sync 쓰기 없음). `other_open` 은 지금 설정에 없는 문서 키의 열린 핀 수다. `view_only` 는 그 문서의 핀이 쪽·영역뿐인가, 곧 줄 핀을 받지 못하는가를 나타내는 문서의 능력이다. 보기 전용 PDF에서만 `true` 이고, 그림 문서(§그림 요소 지도 (`limn-figure-map/1`))는 줄 핀을 받으므로 `false` 다. 그림 문서의 pick 이 줄을 주지 못해 돌려주는 영역 답의 `view_only: true` 는 그 답이 영역뿐이고 코드 줄이 없다는 뜻이며, 문서의 능력이 아니다(§그림 문서의 pick·핀). `path` 는 `--manuscript` 기준 메인 파일 경로이고 `main` 은 그 파일 이름이다. 그림 문서에서는 둘 다 지도 파일(`.limnmap.json`)을 가리킨다. `path` 는 서버가 기동할 때 링크를 풀어 정한 값이다. `pins.md` 머리말의 문서 경로와 보기 전용 PDF의 pick 응답 `pdf` 도 같은 값을 쓴다. 기동 뒤 그 파일이나 위 폴더를 다른 곳을 가리키는 링크로 바꿔도 재시작할 때까지 바뀌지 않는다. 항목 끝의 `verdicts`(`{page, choices:[{key,label,confirm}]}`)나 `verdicts_error`(`unreadable`·`too_large`·`invalid`)는 그 문서 옆에 판정 낱말 파일이 있을 때만 붙는다(§판정 낱말 파일 (`limn-verdicts/1`)) |
+| `GET` | `/api/docs` | 문서 목록 `{docs:[{key,name,kind:"tex"\|"pdf"\|"figure"\|"markdown",view_only,path,main,stale_build,src_mtime,building,build:{state,phase},build_seq,last_state,pages_build,n_pages,pair?,n_open,verdicts?,verdicts_error?}], default, multi, other_open}`. 핀은 읽기만 한다(sync 쓰기 없음). `other_open` 은 지금 설정에 없는 문서 키의 열린 핀 수다. `view_only` 는 그 문서의 핀이 쪽·영역뿐인가, 곧 줄 핀을 받지 못하는가를 나타내는 문서의 능력이다. 보기 전용 PDF에서만 `true` 이고, 그림 문서(§그림 요소 지도 (`limn-figure-map/1`))는 줄 핀을 받으므로 `false` 다. 그림 문서의 pick 이 줄을 주지 못해 돌려주는 영역 답의 `view_only: true` 는 그 답이 영역뿐이고 코드 줄이 없다는 뜻이며, 문서의 능력이 아니다(§그림 문서의 pick·핀). `path` 는 `--manuscript` 기준 메인 파일 경로이고 `main` 은 그 파일 이름이다. 그림 문서에서는 둘 다 지도 파일(`.limnmap.json`)을 가리킨다. `path` 는 서버가 기동할 때 링크를 풀어 정한 값이다. `pins.md` 머리말의 문서 경로와 보기 전용 PDF의 pick 응답 `pdf` 도 같은 값을 쓴다. 기동 뒤 그 파일이나 위 폴더를 다른 곳을 가리키는 링크로 바꿔도 재시작할 때까지 바뀌지 않는다. 항목 끝의 `verdicts`(`{page, choices:[{key,label,confirm}]}`)나 `verdicts_error`(`unreadable`·`too_large`·`invalid`)는 그 문서 옆에 판정 낱말 파일이 있을 때만 붙는다(§판정 낱말 파일 (`limn-verdicts/1`)). 번역 짝에 든 문서의 항목에만 `n_open` 앞에 `pair` 가 붙는다(§문서 항목의 `pair`). 짝을 선언하지 않은 인스턴스의 항목은 그대로다 |
 | `GET` | `/api/people` | @태그 후보 `{people:[{login,name,pic?,last_seen?,role}], me}` — §@태그·사람·이벤트. `role` 과 `me.role` 은 §인증. 쓰기 없음 |
 
 ### 접근 관리 (소유자 전용)
@@ -389,7 +392,7 @@ Markdown 문서도 `/api/revision-diff` 가 그 파일의 diff를 주고, `&pin=
 
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
-| `GET` | `/api/pins` | 열린 핀 목록(JSON). 레코드마다 `rev`, `rel`(§겹친 핀과 덧붙이기), `est`(불리언, [build-sync.md](build-sync.md) §위치 추정 (`est`)), `state`(§검토 대기)가 채워진다. `rel`·`est`·`state` 는 계산 필드라 저장하지 않는다. `el` 이 있는 그림 핀에는 `mark`·`mark_page`·`el_sync` 도 붙는다(§그림 문서의 pick·핀). 같은 대상에 더 새 판정 핀이 있는 판정 핀에는 `fyi` 다음에 `superseded_by` 가 붙는다(§판정 핀 읽기). LaTeX 빌드가 찍는 문서의 줄 핀에는 그 줄 범위가 화면 빌드의 PDF에서 차지하는 영역 `boxes` 가 그 뒤에 붙는다(§줄 핀의 상자 (`boxes`)). 상자를 구하지 못한 핀에는 그 필드가 없다. 제안 수정이 있는 핀에는 맨 끝에 `suggest_state` 가 붙는다(§제안 수정 (`suggest`)). 저장된 숫자에 NaN·Infinity 가 있으면 응답에서 `null` 이다. `frac`·`el.frac` 은 필드 전체가 그렇다(§핀 레코드 스키마). `?all=1` 이면 닫힌 핀까지 준다. 위치와 `rev`는 저장된 값만 주며 재동기화하거나 저장하지 않는다 |
+| `GET` | `/api/pins` | 열린 핀 목록(JSON). 레코드마다 `rev`, `rel`(§겹친 핀과 덧붙이기), `est`(불리언, [build-sync.md](build-sync.md) §위치 추정 (`est`)), `state`(§검토 대기)가 채워진다. `rel`·`est`·`state` 는 계산 필드라 저장하지 않는다. `el` 이 있는 그림 핀에는 `mark`·`mark_page`·`el_sync` 도 붙는다(§그림 문서의 pick·핀). 같은 대상에 더 새 판정 핀이 있는 판정 핀에는 `fyi` 다음에 `superseded_by` 가 붙는다(§판정 핀 읽기). LaTeX 빌드가 찍는 문서의 줄 핀에는 그 줄 범위가 화면 빌드의 PDF에서 차지하는 영역 `boxes` 가 그 뒤에 붙는다(§줄 핀의 상자 (`boxes`)). 상자를 구하지 못한 핀에는 그 필드가 없다. 연결이 켜진 번역 짝의 문서에 있는 줄 핀에는 `boxes` 다음에 짝 문서의 자리 `pair` 가 붙는다(§핀의 `pair`). 제안 수정이 있는 핀에는 맨 끝에 `suggest_state` 가 붙는다(§제안 수정 (`suggest`)). 저장된 숫자에 NaN·Infinity 가 있으면 응답에서 `null` 이다. `frac`·`el.frac` 은 필드 전체가 그렇다(§핀 레코드 스키마). `?all=1` 이면 닫힌 핀까지 준다. 위치와 `rev`는 저장된 값만 주며 재동기화하거나 저장하지 않는다 |
 | `GET` | `/api/pins/{id}` | 핀 한 건 `{pin}`. `GET /api/pins?all=1` 의 한 항목과 같은 모양이다(스레드 전부와 계산 필드 포함). 없으면 `404` |
 | `GET` | `/api/pins/dropped` | 휴지통 → `{dropped: [...]}`. 잠금 아래 원본과 휴지통을 함께 읽고, `dropped_at` 순으로 유효한 휴지통 항목만 낸다(쓰기 부작용 없음). 살아 있는 원본과 번호가 겹치거나 30일(`TRASH_DAYS`)이 지난 항목은 싣지 않는다(§휴지통). 계산 필드는 `expires_ts`(지워질 시각, epoch 초, 0.2.2+) 하나다. 뷰어의 휴지통이 이것을 쓴다. 열린 목록에서 사라진 핀이 완료인지 삭제인지 가르는 알림도 이것을 쓴다([build-sync.md](build-sync.md) §자동 동기화 (가벼운 meta 폴링)) |
 | `GET` | `/pins.md` | 원격 에이전트 진입점. `<state_dir>/pins.md` 와 같은 내용을 `text/markdown; charset=utf-8` 로 낸다. `GET /api/pins`와 같은 저장 레코드에서 렌더한다. HTTP와 디스크 모두 원고 수정 뒤 검사 간격(2초) + 유지 실행 시간만큼 늦을 수 있다. 느린 실행·실패에는 더 늦는다. 안내 줄의 base URL만 요청 `Host` 에 맞춘다. `Host` 가 `*.ts.net` 이면 `https://<Host 그대로>`, `--public-host` 이름이면 `https://<이름>[:<포트>]`, 루프백이면 기존 `http://127.0.0.1:<port>` 다. 디스크의 `<state_dir>/pins.md` 는 항상 루프백 base다. Host·Origin 검사는 다른 `GET` 과 같다 — §원격 에이전트 진입점 (`GET /pins.md`) |
@@ -428,6 +431,14 @@ Markdown 문서도 `/api/revision-diff` 가 그 파일의 diff를 주고, `&pin=
 - **보이지 않는다.** `idem` 은 저장 전용이다. `pins.md`, `GET /api/pins` 의 행, `GET /api/pins/{id}`, 휴지통 목록, 변경 요청의 응답 `pin` 어디에도 싣지 않는다.
 - **능력 표시.** `GET /api/meta`(라이트 포함)의 `pin_idem: true` 가 이 규칙을 지키는 서버라는 표시다. 이 필드가 없는 옛 서버는 `idem` 을 모르는 본문 필드로 버리고 늘 새 핀을 만든다. 그래서 뷰어는 `pin_idem` 이 참일 때만 키에 기대고, 아니면 자기의 찾기 규칙을 쓴다.
 - 키 없는 요청(에이전트의 `curl`, 옛 뷰어)은 이 규칙과 무관하게 전과 같다. 같은 본문을 두 번 보내면 핀이 둘이다.
+
+### 번역 짝
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| `GET` | `/api/pair?doc=<키>` | 그 문서가 든 짝의 사실 `{pair, blocks}` — §`GET /api/pair`. 짝에 들지 않은 문서는 `404 no_pair`. 쓰기 없음 |
+| `GET` | `/api/pair-place?doc=<키>&page=&x=&y=[&pdf_build=]`, `/api/pair-place?doc=<키>&file=&lo=&hi=` | 그 문서의 한 점이나 줄 범위가 짝 문서에서 서는 자리 — §짝 자리 (`GET /api/pair-place`). 쓰기 없음 |
+| `POST` | `/api/pair-link` | 짝의 연결을 켜거나 끈다. 본문 `{"doc":"<짝의 어느 한 키>","linked":true\|false}` — §연결 스위치 (`POST /api/pair-link`) |
 
 ## 비교 PDF 실행과 캐시
 
@@ -1376,6 +1387,159 @@ Markdown 문서는 뷰어가 원문을 그리는 문서다. `--doc` 경로가 `.
 
 **에이전트.** 인스턴스를 다시 쓰거나 띄우기 전에 저장소 뿌리의 `.limn/claims.json` 을 읽는다. 문서를 맡은 주소가 있으면 그 주소를 쓰고, 선언된 문서에는 새 인스턴스를 띄우지 않는다. 그 주소가 답하지 않으면 소유자에게 묻는다([SKILL.ko.md](../../skill/SKILL.ko.md)).
 
+## 번역 짝 문서
+
+한 원고의 두 언어판을 문서 둘로 띄운 인스턴스는 둘을 **번역 짝**으로 선언할 수 있다. 짝은 설정이고(`--pair <원문 키>=<번역문 키>`, 인스턴스 설정 키 `PAIRS` — [operations.md](operations.md) §실행 인자, [instances.md](instances.md) §번역 짝 (`PAIRS=`)), 연결은 실행 중에 사람이 바꾸는 상태다. 연결이 켜진 짝의 핀에는 짝 문서의 자리가 붙고 `pins.md` 가 두 문서를 함께 고칠 때의 규칙을 싣는다(§번역 짝의 줄과 절). 두 문서의 블록을 묶는 규칙과 한도는 [domain.md](domain.md) §번역 짝 이 정본이다. 짝을 선언하지 않은 인스턴스의 응답·`pins.md`·핀 레코드는 바이트까지 그대로다. 출처: [ADR-0066](../adr/0066-translation-pair-documents.md).
+
+### 연결 상태 파일 (`limn-pairs/1`)
+
+```json
+{"format": "limn-pairs/1",
+ "links": {"ms=en": {"linked": false, "at": "<YYYY-MM-DD HH:MM:SS>", "ts": 1797556323.4,
+                     "by": {"login": "alice@example.com", "name": "Alice Kim"}}}}
+```
+
+- 자리는 `<state_dir>/pairs.json` 이고, 핀 저장소만 핀 잠금 아래에서 쓴다([architecture.md](architecture.md) §4).
+- 열쇠는 선언과 같은 `<원문 키>=<번역문 키>` 다. `at` 은 서버의 지역 시각 글자, `ts` 는 epoch 초, `by` 는 누른 사람의 `login`·`name` 이다.
+- 지금 선언에 없는 열쇠의 항목은 읽지 않고 지우지도 않는다. 다시 선언하면 그 값이 이어진다.
+
+파일의 상태는 넷이고 서로 다르게 다룬다.
+
+| 파일 | 읽는 값 | 다음 쓰기 |
+| --- | --- | --- |
+| 없다 | 선언한 모든 짝이 켜짐 | 켜는 요청은 쓸 것이 없다. 끄는 요청이 그 짝 하나를 적은 파일을 만든다 |
+| 읽힌다 | 항목이 있으면 그 `linked`, 없으면 켜짐 | 요청한 항목만 바꾸고 다른 항목·필드는 그대로 둔다 |
+| 모양이 다르다 | 선언한 모든 짝이 꺼짐, `link_error: "damaged"` | 원래 바이트를 `pairs.json.corrupt-<때>.bak` 으로 남기고, 선언한 **모든** 짝을 명시해 새로 쓴다. 요청한 짝은 요청한 값, 나머지는 꺼짐이다 |
+| 열 수 없다 | 선언한 모든 짝이 꺼짐, `link_error: "unreadable"` | 쓰지 않는다. 요청은 `503 pair_state_unreadable` 이다 |
+
+- **모양이 다르다**는 UTF-8 JSON 객체가 아니거나, `format` 이 `limn-pairs/1` 이 아니거나, `links` 가 객체가 아니거나, `links` 의 어느 항목이 `linked` 를 JSON 불리언으로 가진 객체가 아닌 것이다. 항목의 `at`·`ts`·`by` 가 틀린 값이면 파일을 깨진 것으로 보지 않고 그 필드만 없는 것으로 읽는다.
+- **열 수 없다**는 권한·입출력 오류, 1 MiB를 넘는 파일, 그 자리의 링크나 폴더다. 서버가 쓰는 파일은 수백 바이트라 1 MiB를 넘는 파일은 서버의 것이 아니다.
+- 파일이나 항목이 없을 때 켜짐인 까닭은 짝을 선언했다는 것이 잇겠다는 뜻이기 때문이다. 읽지 못할 때 꺼짐인 까닭은 꺼짐이 이 기능이 생기기 전의 동작이기 때문이다. 깨진 파일을 고쳐 쓸 때 나머지 짝을 꺼짐으로 적는 까닭은, 항목이 없는 짝은 켜짐이라는 규칙 때문에 그 짝들이 저절로 켜지지 않게 하려는 것이다.
+- 서버는 읽는 동안 파일을 고치거나 만들지 않는다. 모양이 다른 파일은 그 내용마다 stderr에 한 번 경고한다.
+- 읽은 결과는 파일의 장치·inode·크기·수정 시각(ns)이 같은 동안 다시 쓴다. 핀 저장소는 파일을 통째로 바꾸므로(새 inode) 서버의 쓰기를 놓치지 않는다. 열지 못한 결과는 기억하지 않는다.
+
+### 연결 스위치 (`POST /api/pair-link`)
+
+본문은 `{"doc": "<짝의 어느 한 키>", "linked": true|false}` 이고, 문서는 다른 POST와 같은 규칙으로 고른다(§문서 매개변수 (`doc=`)). 답은 바뀐 짝의 `pair`(§문서 항목의 `pair`)를 요청한 문서 쪽에서 본 것이다.
+
+- `agent`·`editor`·`owner` 가 부르고 `viewer` 는 `403` 이다(§역할). 신원과 역할 검사는 다른 변경 POST와 같은 자리에서 한다.
+- `linked` 가 JSON 불리언이 아니면(글자, 수, `null`, 없음) `400 bad_linked` 다.
+- 파일이 읽히고(또는 없고) 값이 이미 같으면 쓰지 않고 `200` 이다. 파일의 모양이 다르면 값이 같아도 위 표대로 새로 쓴다.
+- 켜는 요청은 핀 잠금을 잡기 전에 그 짝을 맞춰 둔다. 그래서 켠 직후의 `pins.md` 에 짝 자리가 실린다. 잠금 안에서는 맞추지 않는다.
+- 핀 잠금 아래에서 파일을 다시 읽고, 핀 저장소가 `pairs.json` 과 `pins.md` 의 새 바이트를 준비한 뒤 `pairs.json`, `pins.md` 순서로 바꾼다. 준비에 실패하면 아무것도 바뀌지 않는다.
+- `pins.md` 교체가 실패하면 값은 이미 바뀌어 있고 요청은 `500 pins_md_not_written` 이다. HTTP `/pins.md` 와 화면은 새 값을 보이고, 디스크의 `pins.md` 는 다음 유지 실행이 고친다. 두 파일 가운데 하나만 쓰인 경우를 이름 있는 `500` 으로 답하는 것은 멤버 전환의 `flag_not_written` 이 선례다.
+- 값을 바꾼 요청은 누른 사람을 `by` 로, 그때를 `at`·`ts` 로 남긴다. 두 사람이 동시에 누르면 핀 잠금 아래에서 차례로 쓰이고 마지막 값이 남는다.
+
+### 문서 항목의 `pair`
+
+짝에 든 문서의 `/api/docs` 항목과 `/api/meta` 의 `docs` 항목(가벼운 판 포함)에 `n_open` 앞에 붙는다.
+
+```json
+"pair": {"doc": "en", "role": "source", "linked": true, "pair_rev": "3f9c0a1b2d4e"}
+```
+
+| 필드 | 뜻 |
+| --- | --- |
+| `doc` | 짝의 다른 문서 키 |
+| `role` | 이 문서가 `source`(원문)인가 `translation`(번역문)인가 |
+| `linked` | 연결이 켜졌는가 |
+| `link_error` | 꺼짐이 파일 때문일 때만. `damaged`(모양이 다르다)·`unreadable`(열 수 없다) |
+| `at`·`by` | 파일이 마지막 전환을 기록하고 있을 때만. `by` 는 `{login, name}` |
+| `pair_rev` | 짝의 사실이 바뀌면 바뀌는 16진수 12자 |
+
+- `pair_rev` 는 연결 값, `link_error`, 실행이 기억한 맞춤이 읽은 파일들의 신원(경로, 장치, inode, 크기, 수정 시각) 가운데 하나라도 달라지면 달라진다. 뷰어는 가벼운 폴링에서 이 값이 바뀌면 짝의 사실을 다시 읽는다. 지금의 폴링은 `pins_rev` 와 원고 서명이 바뀔 때만 핀을 다시 읽으므로, 스위치만 바뀐 경우를 이 값이 알린다([viewer.md](viewer.md)).
+- `pairs.json` 을 한 번 읽고 실행의 기억만 본다. 맞추지 않고 원고 파일을 읽지 않으므로 폴링이 실어도 된다.
+
+### `GET /api/pair`
+
+```json
+{"pair": {"doc": "en", "role": "source", "linked": true, "pair_rev": "3f9c0a1b2d4e"},
+ "blocks": {"block": 121, "group": 15, "section": 0}}
+```
+
+- `pair` 는 문서 항목의 `pair` 와 같다. `blocks` 는 그 짝의 맞춤이 가진 묶음 수를 수준별로 센 것이다([domain.md](domain.md) §번역 짝). 한도를 넘거나 원고를 읽지 못해 맞추지 못한 짝은 모두 0이다.
+- 기억한 맞춤이 지금 파일에 대한 것이 아니면 그 자리에서 맞춘다. 연결이 꺼져 있어도 답한다.
+- `offset`(0 이상의 정수, 기본 0)과 `limit`(1–200, 기본 200)은 쪽 나눔 값으로 검사만 하고(`400 bad_offset`·`bad_limit`), 지금 답에는 쪽으로 나눌 행이 없다.
+- 짝에 들지 않은 문서는 `404 no_pair` 다.
+
+### 짝 자리 (`GET /api/pair-place`)
+
+떠나는 문서의 한 점이나 줄 범위를 받아 짝 문서의 자리를 돌려준다. 쓰지 않는다.
+
+```text
+GET /api/pair-place?doc=ms&page=5&x=0.42&y=0.31&pdf_build=<pages_build>
+GET /api/pair-place?doc=ms&file=paper_kr.tex&lo=48&hi=48
+```
+
+**요청.** 둘 가운데 한 모양만 빠짐없이 보낸다. 섞거나 어느 쪽도 다 채우지 않으면 `400 bad_pair_request` 다. 값만 비운 키도 보낸 것으로 센다.
+
+- **점 요청.** `page`, 쪽 대비 비율 `x`·`y`(0~1), 그리고 화면이 보이고 있는 빌드 `pdf_build`(없으면 화면의 빌드). pick 과 같은 순서로 검사한다. `bad_pdf_build`, `bad_page`, `page_out_of_range`(빌드가 이미 지워졌으면 검사하지 않고 답이 그렇게 말한다), `bad_frac`, `frac_outside_page` 다.
+- **줄 요청.** `file`·`lo`·`hi` 를 `GET /api/snippet` 과 같은 규칙으로 검사한다(`bad_file`·`file_outside_manuscript`·`file_not_found`·`not_integer`·`range_outside_file`). 그 파일이 그 문서가 읽는 파일이 아니면 `400 file_not_in_doc` 다. 문서를 끝까지 따라갔을 때만 이렇게 답하고, 파일 수 한도에 걸려 끝까지 따라가지 못한 문서에서는 `200` 의 `level: "none"`, `reason: "pair_too_large"` 다. 서버가 그 파일이 문서의 것인지 가릴 수 없기 때문이다.
+
+**점에서 줄로.** 그 빌드의 SyncTeX에 그 점을 묻고, 얻은 줄을 그 빌드가 읽은 원고 줄 기록을 거쳐 오늘의 줄로 옮긴다. 핀의 위치 계산이 쓰는 길을 그대로 쓴다. 답이 없거나 그 줄이 어느 블록에도 들지 않으면(여백, 단 사이, 그림 위) 같은 높이에서 쪽 너비의 0.2만큼 왼쪽과 오른쪽, 그다음 그 셋을 쪽 높이의 0.03과 0.06만큼 아래로 내린 점을 차례로 묻고, 블록에 닿는 첫 답을 쓴다. 각 점은 쪽 안으로 당긴다. 모두 글을 찾지 못하면 탐침이 만난 이유를 `source_unreadable`, `no_source_here`, `pair_too_large` 순으로 보고 처음 것을 답하고, 아무것도 없으면 `no_text_here` 다.
+
+**답.**
+
+```json
+{"pair": "en", "linked": true, "level": "block", "how": "tokens",
+ "from": {"ranges": [{"file": "paper_kr.tex", "lo": 48, "hi": 48}],
+          "page": 5, "y": 0.29, "pdf_build": "<pages_build>", "boxes": [{"page": 5, "frac": [0.12, 0.28, 0.76, 0.05]}]},
+ "to": {"ranges": [{"file": "paper_en.tex", "lo": 47, "hi": 47}],
+        "page": 4, "y": 0.62, "pdf_build": "<pages_build>", "boxes": [{"page": 4, "frac": [0.12, 0.61, 0.76, 0.04]}]}}
+```
+
+- 머리의 `pair` 는 짝 문서의 키, `level`·`how` 는 도착하는 자리의 정밀도다([domain.md](domain.md) §번역 짝). 요청이 여러 묶음에 걸치면 `level` 은 가장 덜 정밀한 값이고, `how` 가 서로 다르면 `mixed` 다. 문서 하나를 파일 수 한도까지만 따라갔으면 `partial: true` 가 붙는다.
+- `from` 은 요청이 닿은 묶음들에서 떠나는 쪽 블록 전체, `to` 는 그 묶음들의 짝 쪽 블록이다. 요청한 줄만이 아니라 그 줄이 든 문단이 돌아오므로 두 쪽이 같은 단위다.
+- `ranges` 는 파일별 줄 범위의 목록이다. 같은 파일의 이어진 블록은 한 범위로 합친다. 짝이 여러 파일에 걸치면 읽는 차례대로 여러 항목이고 8개까지다. 넘으면 앞의 8개와 `more: true` 다.
+- `page`·`y` 는 첫 범위의 첫 줄이 그 쪽 문서의 화면 빌드에 찍힌 자리, `pdf_build` 는 그 빌드, `boxes` 는 그 범위가 그 빌드에서 차지하는 영역이다(모양은 §줄 핀의 상자 (`boxes`)). 한 쪽의 `boxes` 와 `pdf_build` 는 같은 빌드에서 온다. 화면의 빌드를 재기 앞뒤로 읽어 다르면 3번까지 다시 재고, 끝내 다르면 `not_in_build` 다. 범위가 너무 길어 상자를 만들지 않는 블록은 첫 줄로 `page`·`y` 를 주고 `boxes` 는 빈 목록이다.
+- 그 쪽 문서에 화면 빌드가 없거나 그 줄이 그 빌드에 찍히지 않았으면 줄 범위만 오고 `place_error`(`no_build`·`not_in_build`)가 붙는다. `from` 도 같다. 뷰어는 `from.pdf_build` 가 화면의 빌드와 같을 때만 도착한 문단을 떠난 문단과 같은 높이에 놓는다.
+- 짝 쪽이 빈 구간이면 `to.ranges` 가 빈 목록이고 `after: {file, line}` 이 그 자리 앞 블록의 끝 줄이다. 앞 블록이 없으면(문서의 맨 앞) `before: {file, line}` 이 뒤 블록의 첫 줄이다. 이때 `to.page`·`to.y`·`to.pdf_build` 는 그 줄이 찍힌 자리이고 `to.boxes` 는 빈 목록이다. 원문에서 번역문으로 갈 때와 번역문에서 원문으로 갈 때 같은 규칙이다.
+
+자리를 줄 수 없으면 `200` 에 `{"pair", "linked", "level": "none", "reason"}` 이다.
+
+| `reason` | 뜻 |
+| --- | --- |
+| `unlinked` | 연결이 꺼져 있다. 아무것도 되짚지 않는다 |
+| `pdf_build_gone` | 요청한 빌드가 이미 지워졌다 |
+| `no_text_here` | 그 점 둘레에서 본문 블록의 줄을 얻지 못했다. 빈 줄·주석·머리말처럼 어느 블록에도 들지 않는 줄만 담은 줄 요청도 이 값이다 |
+| `no_source_here` | 그 빌드의 줄을 오늘의 원고에서 찾지 못했다(그 뒤에 고쳐졌거나 줄 기록이 없다) |
+| `source_unreadable` | 원고 파일을 읽지 못했다 |
+| `pair_too_large` | 한도를 넘었다([domain.md](domain.md) §번역 짝). 문서를 끝까지 따라가지 못했는데 요청한 파일이 따라간 파일에 없을 때도 이 값이다 |
+
+### 핀의 `pair`
+
+연결이 켜진 짝의 문서에 있는 줄 핀은 `GET /api/pins` 와 `GET /api/pins/{id}` 에서 읽을 때 계산한 `pair` 를 더 가진다. 레코드에서 `boxes` 다음, `suggest_state` 앞에 온다.
+
+```json
+"pair": {"doc": "en", "ranges": [{"file": "paper_en.tex", "lo": 47, "hi": 47}], "level": "block", "how": "tokens"}
+```
+
+- 모양은 짝 자리의 `to` 에서 줄에 관한 것과 정밀도다. `doc`, `ranges`, `level`, `how`, 그리고 있을 때만 `more`·`after`·`before` 다. 쪽과 상자는 없다.
+- 핀의 줄 범위는 **한 줄이라도 겹치는 블록 전부**로 읽고, 짝 자리는 그 블록들의 짝을 이은 범위다.
+- **핀의 `anchor` 가 저장된 줄에 서 있을 때만 붙는다.** `boxes` 와 같은 조건이고 상태를 가리지 않는다(§줄 핀의 상자 (`boxes`)). 유지 실행이 아직 따라가지 못한 열린 핀, 원고가 고쳐진 뒤의 검토 대기·완료 핀, 위치 잃은 핀의 줄 번호는 다른 글을 가리킬 수 있어서, 그 번호를 오늘의 문단으로 읽으면 엉뚱한 문단의 짝을 알려 주게 된다.
+- 연결이 꺼졌거나, 짝이 없거나, 영역 핀이거나, 짝을 맞추지 못했거나(한도, 읽지 못함), 핀의 파일을 맞춤이 읽지 않았으면(끝까지 따라가지 못한 문서의 한도 밖 파일 포함) 없다.
+- 저장하지 않는다. 원고가 바뀌면 답이 바뀌는 값이다. GET은 저장된 줄 번호를 옮기지 않는다.
+- `pins.md` 의 `## 번역 짝` 절이 열린 핀에 대해 같은 자리를 싣는다. 다만 `pins.md` 는 실행이 기억한 맞춤만 쓴다(§번역 짝의 줄과 절).
+
+### 오류
+
+새 경로는 다른 경로와 같은 요청 경계(Host·Origin, 본문 한도), 신원·입장 검사, 문서 선택 규칙을 그대로 거친다. 두 GET은 읽기 경로 표(`READ_PATHS`)에 올라 있다. 문서가 없으면 `404 unknown_doc`, 쿼리와 본문의 `doc` 이 다르면 `400 doc_mismatch` 다.
+
+| 상태 | `reason` | 언제 |
+| --- | --- | --- |
+| `404` | `no_pair` | 그 문서가 짝에 들지 않았다 |
+| `400` | `bad_pair_request` | `pair-place` 의 점 요청과 줄 요청을 섞었거나 어느 쪽도 다 채우지 않았다 |
+| `400` | `bad_page`·`page_out_of_range`·`bad_frac`·`frac_outside_page`·`bad_pdf_build` | 점 요청의 값 |
+| `400` | `bad_file`·`file_outside_manuscript`·`file_not_found`·`range_outside_file`·`not_integer` | 줄 요청의 값 |
+| `400` | `file_not_in_doc` | 그 파일이 그 문서가 읽는 파일이 아니다. 문서를 끝까지 따라갔을 때만 |
+| `400` | `bad_linked` | `linked` 가 JSON 불리언이 아니다 |
+| `400` | `bad_offset`·`bad_limit` | `/api/pair` 의 쪽 나눔 값 |
+| `403` | `viewer_only` | `viewer` 의 `pair-link` |
+| `500` | `pins_md_not_written` | 연결 값은 바뀌었고 `pins.md` 를 쓰지 못했다 |
+| `503` | `pair_state_unreadable` | `pairs.json` 을 열 수 없다. 아무것도 쓰지 않았다 |
+
+`x`·`y` 거절의 서버 문장은 점에도 맞게 쓰였고, 뷰어의 영어 문장(`viewer/ui_en.json`)은 영역과 점 두 경우에 함께 맞는다. `bad_limit` 의 영어 문장은 경로마다 상한이 달라 상한을 적지 않는다.
+
 ## 휴지통
 
 삭제(`/drop`)한 핀은 휴지통에 30일(`TRASH_DAYS`) 동안 머문다(0.2.2+). 저장은 `pins.dropped.jsonl` 이고 레코드는 핀 레코드에 `dropped_at`·`dropped_by` 를 더한 모양이다.
@@ -1442,7 +1606,7 @@ Markdown 문서는 뷰어가 원문을 그리는 문서다. `--doc` 경로가 `.
 | `confirmed_by` / `confirmed_at` | 검토 대기를 확인한 사람과 시각 |
 | `claimed_by` / `claimed_at` / `claim_ts` / `claim_until` / `eta_ts` | 처리 중 표시(§처리 중 표시 (claim)). `claimed_by` 는 작성자 귀속과 같은 `{login,name}` 형식이고, `claimed_at` 은 시작 시각 문자열이다. `claim_ts`(시작), `claim_until`(잠금 자동 해제), `eta_ts`(예상 완료)는 epoch 초다. `claim_until` 이 지난 값이면 없는 것으로 본다. `close`·`drop`·`unclaim` 이 모두 지운다 |
 
-`snippet`, `warn`, `levels`, `default_level`, `rel`, `rel_path`, `overlaps`, `est`, `state`, `addressed`, `mark`, `mark_page`, `el_sync`, `suggest_state` 는 응답에만 있고 저장하지 않는다(§겹친 핀과 덧붙이기, [build-sync.md](build-sync.md) §위치 추정 (`est`)). `rel_path`(0.3.2+)는 §핀 파일의 위치로 찾은 원고 폴더 기준 상대 경로이고, 옛 레코드에도 계산해서 싣는다. 찾지 못하면 없다. `rel`(겹침 관계)과는 다른 필드다.
+`snippet`, `warn`, `levels`, `default_level`, `rel`, `rel_path`, `overlaps`, `est`, `state`, `addressed`, `mark`, `mark_page`, `el_sync`, `pair`, `suggest_state` 는 응답에만 있고 저장하지 않는다(§겹친 핀과 덧붙이기, [build-sync.md](build-sync.md) §위치 추정 (`est`)). `rel_path`(0.3.2+)는 §핀 파일의 위치로 찾은 원고 폴더 기준 상대 경로이고, 옛 레코드에도 계산해서 싣는다. 찾지 못하면 없다. `rel`(겹침 관계)과는 다른 필드다.
 
 **응답에는 NaN·Infinity 가 없다.** 저장된 숫자에 NaN·Infinity·float 로 담을 수 없는 큰 정수(손으로 고친 줄이나 옛 줄에 생길 수 있다)가 있으면, 모든 핀 응답이 그 숫자를 `null` 로 준다. `GET /api/pins`, `GET /api/pins/{id}`, 휴지통 목록, 변경 요청의 응답 `pin`, 그리고 `409 claimed` 의 `claim_until`·`eta_ts` 가 모두 그렇다. `frac` 과 `el.frac` 은 원소 하나라도 그러면 필드 전체가 `null` 이다. 유한한 원소로 상자를 맞추면 지어낸 위치에 표시가 그려지기 때문이다. 그 밖의 숫자는(`synced_at`·`score`·`claim_until`·`claim_ts`·`eta_ts`, 그리고 `anchor`·`thread`·모르는 필드 안의 숫자) 하나씩 `null` 이다. 저장된 줄은 고치지 않는다.
 
@@ -1520,6 +1684,7 @@ Markdown 문서는 뷰어가 원문을 그리는 문서다. `--doc` 경로가 `.
 | `수정됨` | 저장한 뒤 메모나 범위를 수정했다(`edited_at` 있음) | — |
 | `위치 잃음` | 위치를 잃었다(`stale`) | 방금 그 범위를 직접 고친 직후라면 이미 반영됐을 수 있다. 원문을 확인하고 닫아도 된다. 무조건 사용자에게 보고할 필요는 없다. 단 방금 자기가 만든 변경이 원인일 때에 한한다 |
 | `요소 잃음` | 그림 핀의 요소가 지금 그림의 지도에 없다(`el_sync` 가 `lost`) | 추측해 닫지 않고 보고한다 |
+| `번역 짝` | 연결이 켜진 번역 짝의 문서에 있는 열린 핀이고, 짝 문서에 자리가 있다(§핀의 `pair`). 다른 표시 뒤, 제안 수정 표시 앞에 붙는다 | 아래 `## 번역 짝` 절에서 그 핀의 짝 자리를 읽고, 안내 문단의 번역 짝 구절대로 처리한다(§번역 짝의 줄과 절) |
 | `제안 수정` | 작성자가 바꿀 글을 직접 썼고(§제안 수정 (`suggest`)), 지금 줄이 그 원문과 같다(`suggest_state` 가 `ready`) | 메모를 다시 쓰지 말고 `## 제안 문안` 절의 글(정본은 `GET /api/pins/N` 의 `suggest.text`)을 위치 칸의 줄 범위에 넣는다. 넣기 전에 명백한 오류를 보고, 뜻이 그대로인 오타·문장 오류만 최소로 고쳐 알린다. 뜻이 걸리면 넣지 않고 묻는다 |
 | `제안 수정(원문 바뀜)` | 지금 줄이 그 원문과 다르다(`changed`) | 넣지 않는다. 답글로 알리고 핀을 열어 둔다 |
 | `제안 수정(확인 불가)` | 원문과 대조할 수 없다(`unknown`: 위치 잃음, 파일을 찾거나 읽지 못함) | 넣지 않는다. 답글로 알리고 보고한다 |
@@ -1529,7 +1694,7 @@ Markdown 문서는 뷰어가 원문을 그리는 문서다. `--doc` 경로가 `.
 
 제안 수정 표시는 다른 표시를 모두 쓴 뒤 맨 끝에 붙는다. 판정 표시는 거꾸로 번호 바로 뒤, 다른 표시보다 앞에 붙는다. 무엇을 하는 핀인지가 어떻게 다룰지보다 먼저 읽히게 하려는 것이다. 예: `41 · 판정 채택(쪽 전체) · 처리 중(에이전트 B, 약 10분)`. 대체된 판정이면 판정 표시 다음에 `#N로 대체됨` 이 온다. 예: `41 · 판정 보류 · #43으로 대체됨 · 처리 중(에이전트 B, 약 10분)`.
 
-표시 범례 줄은 열린 핀에 표시가 하나라도 있을 때만 실린다. 모양은 `표시: '#N 범위 안'·'#N과 같은 범위' = … · '#N과 일부 겹침' = … · '처리 중(이름, 약 N분)' = … · '수정됨' = … · '위치 잃음' = … · «…» = …` 다. 범례의 `«…»` 는 줄 안에서 가리킨 부분의 렌더 글자다. 그림 핀에서 `«…»` 는 요소 이름이고, `요소 잃음` 에는 범례 항목이 없다. 둘은 그림 핀 안내 문단이 설명한다(§그림 핀의 행). 열린 핀에 제안 수정 표시가 있을 때만 범례 끝에 `'제안 수정' = 작성자가 바꿀 글을 직접 썼다, 아래 '## 제안 문안' 의 글을 위치 칸의 줄 범위에 넣는다(명백한 오타·문장 오류만 최소로 고쳐 알린다. '(원문 바뀜)'·'(확인 불가)' 가 붙으면 넣지 말고 답글로 알린다)` 항목이 하나 더 붙는다. 열린 핀에 판정 표시가 있을 때만 범례 맨 끝(제안 수정 항목이 있으면 그 뒤)에 판정 항목이 붙는다(§판정 핀의 행). 열린 핀에 `#N로 대체됨` 이 있을 때만 그 항목이 판정 항목 뒤에 하나 더 붙는다.
+표시 범례 줄은 열린 핀에 표시가 하나라도 있을 때만 실린다. 모양은 `표시: '#N 범위 안'·'#N과 같은 범위' = … · '#N과 일부 겹침' = … · '처리 중(이름, 약 N분)' = … · '수정됨' = … · '위치 잃음' = … · «…» = …` 다. 범례의 `«…»` 는 줄 안에서 가리킨 부분의 렌더 글자다. 그림 핀에서 `«…»` 는 요소 이름이고, `요소 잃음` 에는 범례 항목이 없다. 둘은 그림 핀 안내 문단이 설명한다(§그림 핀의 행). 열린 핀에 `번역 짝` 표시가 있을 때만 범례 끝(제안 수정 항목 앞)에 `'번역 짝' = 다른 언어판에 짝 자리가 있다, 아래 '## 번역 짝' 에서 찾는다` 항목이 붙는다. 열린 핀에 제안 수정 표시가 있을 때만 범례 끝에 `'제안 수정' = 작성자가 바꿀 글을 직접 썼다, 아래 '## 제안 문안' 의 글을 위치 칸의 줄 범위에 넣는다(명백한 오타·문장 오류만 최소로 고쳐 알린다. '(원문 바뀜)'·'(확인 불가)' 가 붙으면 넣지 말고 답글로 알린다)` 항목이 하나 더 붙는다. 열린 핀에 판정 표시가 있을 때만 범례 맨 끝(제안 수정 항목이 있으면 그 뒤)에 판정 항목이 붙는다(§판정 핀의 행). 열린 핀에 `#N로 대체됨` 이 있을 때만 그 항목이 판정 항목 뒤에 하나 더 붙는다.
 
 ### 질문·다시 열림·사람에게 물은 핀
 
@@ -1573,7 +1738,7 @@ Markdown 문서는 뷰어가 원문을 그리는 문서다. `--doc` 경로가 `.
 
 `--doc` 이 둘 이상이거나, 첫 문서가 아닌 키의 열린 핀이 있거나, 그림 문서나 Markdown·텍스트 문서가 있으면 여러 문서 모양이 된다. 그림 문서와 Markdown·텍스트 문서는 그것이 인스턴스의 유일한 문서여도 늘 자기 소절을 가진다. 파일은 한 장 그대로다.
 
-1. 머리에 `` 문서: 본문(`ms`) 3건 · … · 리뷰어 코멘트(`rv`, 보기 전용) 1건 `` 한 줄과 소절 안내를 둔다.
+1. 머리에 `` 문서: 본문(`ms`) 3건 · … · 리뷰어 코멘트(`rv`, 보기 전용) 1건 `` 한 줄과 소절 안내를 둔다. 번역 짝을 선언했으면 `문서:` 줄과 소절 안내 사이에 짝마다 `번역 짝:` 줄이 온다(§번역 짝의 줄과 절).
 2. 열린 핀이 있는 문서마다 소절 `` ## <이름> · `<키>` · `<--manuscript 기준 경로>` `` 를 둔다. 보기 전용이면 제목 끝에 `— 보기 전용 PDF(줄 번호 없음)` 이, 그림 문서면 `— 그림(요소 지도)` 가, Markdown 문서면 `— Markdown(쪽 없음)` 이, 텍스트 문서면 `— 텍스트(쪽 없음)` 이 붙는다.
 3. 소절 안에 그 문서의 `기준: <head> · 빌드 <built_at>` 줄이 온다. 원고에서 빌드하지 않는 문서(보기 전용 PDF와 그림 문서)는 `빌드` 대신 `그림` 이라서 `기준: <head> · 그림 <built_at>` 이다. 그 문서의 `head` 가 있고 `-` 가 아니며(git 밖이면 `-`) `built_at` 이 있을 때만 이 줄이 온다. `head` 가 `-` 이면 이 줄은 없다. 그 뒤에 5열 표가 온다.
 
@@ -1650,6 +1815,47 @@ Markdown 핀은 Markdown 문서(§Markdown 문서의 핀)의 소절에 실리는
 
 안내 구절과 범례는 계약이라 번역하지 않는다. 구절이 판정 핀이 열려 있을 때만 붙는 것은 판정을 쓰지 않는 인스턴스의 `pins.md` 를 늘리지 않으려는 것이다.
 
+### 번역 짝의 줄과 절
+
+번역 짝(§번역 짝 문서)을 하나도 선언하지 않은 인스턴스의 `pins.md` 는 바이트까지 그대로다. 짝이 있으면 아래가 더해진다. 짝은 문서 둘을 잇는 것이라 이 줄들은 늘 여러 문서 모양(§여러 문서)에 실린다. 아래 한국어 문자열은 계약이다.
+
+**머리 줄.** `문서:` 줄 다음에 짝마다 선언한 차례로 한 줄이 온다. 이름은 `--doc` 의 이름, 괄호 안은 키다.
+
+```text
+번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 켜짐
+번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 꺼짐 — 핀이 찍힌 문서만 고친다
+번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 꺼짐(연결 상태 파일을 읽지 못함) — 핀이 찍힌 문서만 고친다
+```
+
+셋째 줄은 `pairs.json` 의 모양이 다르거나 열 수 없어 꺼짐으로 읽은 짝이다(§연결 상태 파일 (`limn-pairs/1`)). 연결이 꺼진 짝은 이 한 줄뿐이고 아래의 어느 것도 더해지지 않는다. 줄이 아예 없으면 다른 규칙을 읽은 에이전트가 스스로 다른 언어판을 맞추려 들 수 있어서 꺼진 짝도 한 줄을 남긴다.
+
+켜진 짝의 줄 끝에는 ` · 짝 자리: 다시 계산 중` 이 붙을 수 있다. `pins.md` 를 그리는 쪽은 실행이 기억한 맞춤만 쓰고(§GET의 영속 무효과), 그 기억이 지금 파일에 대한 것이 아니거나 원고를 읽지 못한 결과이면 이 말을 적고 그 짝의 짝 자리를 싣지 않는다. 낡은 맞춤으로 그린 짝 자리를 내지 않기 위해서다. 다음 유지 실행이 고친다([build-sync.md](build-sync.md) §요청과 독립된 핀 유지). 한도를 넘어 맞추지 못한 짝은 이 말 없이 짝 자리만 싣지 않는다.
+
+**안내 문단.** 켜진 짝이 하나라도 있으면 안내 문단 끝에 이 구절이 ` · ` 로 이어 붙는다. 판정 핀 구절이 있으면 그 뒤다.
+
+```text
+연결이 켜진 번역 짝 문서의 핀은 아래 '## 번역 짝' 의 짝 자리를 함께 읽는다 · 뜻이 바뀌는 수정(내용을 더하거나 뺌, 주장·수치·용어를 바꿈)은 두 문서에 함께 반영하고 한 커밋에 담는다 · 표현만 다듬는 수정은 핀이 찍힌 문서만 고친다 · 어느 쪽인지 가리기 어려우면 두 문서를 맞춘다 · 짝 자리는 짝이 시작하는 자리다, 앞뒤 문단까지 읽어 범위를 확인한다 · 짝 문서를 고치기 직전에 이 파일의 '번역 짝:' 줄을 다시 읽는다 · 닫을 때 `changes` 에는 실제로 고친 파일의 줄 범위를 모두 적는다(두 문서를 고쳤으면 두 파일 모두) · 질문 핀·제안 수정·담당이 사람인 핀·검토 대기의 규칙이 이 안내보다 먼저다
+```
+
+**번호 칸 표시와 범례.** 짝 자리가 있는 열린 핀에 `번역 짝` 이 붙고 범례에 그 항목이 더해진다(§번호 칸의 표시).
+
+**`## 번역 짝` 절.** 짝 자리가 있는 열린 핀마다 번호 순으로 한 줄이다. 그런 핀이 없으면 절이 없다.
+
+```text
+## 번역 짝
+
+- #7 · `en` · paper_en.tex L47-L47 · 문단
+- #9 · `ms` · paper_kr.tex L108-L116 · 구간 — 짝 문단을 가리지 못했다, 이 범위에서 찾는다
+- #12 · `en` · paper_en.tex L61 뒤 · 구간 — 이 언어판에는 짝이 없다
+```
+
+- 줄의 모양은 `- #<번호> · `<짝 문서 키>` · <자리> · <낱말>` 이다. 자리는 핀의 `pair` 와 같은 값이다(§핀의 `pair`).
+- 범위가 여럿이면 `<파일> L<lo>-L<hi>` 를 `, ` 로 잇고, 보인 것보다 더 있었으면(`more`) 끝에 `, …` 이 붙는다.
+- 짝 쪽이 빈 자리는 그 자리 앞 블록의 끝 줄 `<파일> L<줄> 뒤` 이고, 문서의 맨 앞이라 앞 블록이 없으면 뒤 블록의 첫 줄 `<파일> L<줄> 앞` 이다.
+- 낱말은 `level` 이 `block` 이면 `문단`, `group` 이면 `구간`, `section` 이면 `절` 이다. `문단` 이 아니면 범위가 있을 때 ` — 짝 문단을 가리지 못했다, 이 범위에서 찾는다`, 빈 자리일 때 ` — 이 언어판에는 짝이 없다` 가 붙는다.
+
+**절의 순서.** 열린 표들, `## 번역 짝`, `## 제안 문안`, 맨 아래 `## 검토 대기` 다. 조건을 채우지 않는 절은 없다.
+
 ### 제안 문안
 
 열린 핀(검토 대기와 닫힌 핀은 빼고)에 제안 수정이 하나라도 있으면 번호 칸 표시와 범례 항목(§번호 칸의 표시) 말고도 아래 셋이 더해진다. 그런 핀이 없으면 `pins.md` 는 바이트까지 그대로다. 출처: [ADR-0020 D3](../adr/0020-suggested-edit-pins.md#결정).
@@ -1661,7 +1867,7 @@ Markdown 핀은 Markdown 문서(§Markdown 문서의 핀)의 소절에 실리는
   제안 수정 핀은 메모를 다시 쓰지 말고 `suggest.text` 를 위치 칸의 줄 범위에 넣는다 · 넣기 전에 앞뒤 글과 대조해, 뜻이 그대로인 명백한 오타·문장 오류만 최소로 고치고 고친 곳을 닫기 답글에 적는다 · 모순처럼 고칠 길이 여럿이거나 뜻을 바꿔야 하면 넣지 말고 답글로 묻는다 · `원문 바뀜`·`확인 불가` 면 넣지 말고 답글로 알린다
   ```
 
-- **`## 제안 문안` 절.** 열린 표들 뒤, `## 검토 대기` 소절 앞에 온다. 그런 핀마다 번호 순으로 블록 하나를 싣는다.
+- **`## 제안 문안` 절.** 열린 표들 뒤(`## 번역 짝` 절이 있으면 그 뒤), `## 검토 대기` 소절 앞에 온다. 그런 핀마다 번호 순으로 블록 하나를 싣는다.
 
 ````text
 ## 제안 문안
@@ -1698,4 +1904,4 @@ Markdown 핀은 Markdown 문서(§Markdown 문서의 핀)의 소절에 실리는
 
 핀 GET은 저장된 위치·rev로만 답하고 기존 계산 필드·순서는 유지한다. HTTP `/pins.md`도 저장 레코드에서 렌더한다. 미저장 위치 둘에 같은 rev가 붙어 오래된 편집이 허용되는 일을 막는다. 변경 트랜잭션은 재동기화한 뒤 `base_rev`를 대조하며 오래된 편집에는 409를 주고 재동기화는 저장한다. 시작·60초 유지 주기 외에 요청 독립적인 2초 stat 검사로 원고 변경을 찾는다. GET 위치와 HTTP·디스크 `pins.md` 모두 원고 수정 뒤 검사 간격 + 실행 시간만큼 늦을 수 있고 긴 실행·실패에는 더 늦는다. 뷰어는 이미 light meta의 `pins_rev` 변경 때만 핀을 다시 읽는다. 출처: [ADR-0028](../adr/0028-saved-pin-positions.md) 결정 1–4. 비교 GET은 기존 루트만 읽으며 루트가 없으면 상태는 `idle`, PDF는 기존 `404 revision_not_ready`다. 루트 생성·정리·컴파일은 권한을 받은 POST가 맡는다.
 
-수명·크기 한도가 있는 메모리 캐시와 한도 있는 Git 읽기 프로세스는 예외다. 문서 요약을 답하는 GET이 문서마다 적는 "물은 시각" 숫자 하나도 이 예외에 든다. 원고 감시는 그 숫자를 보고 그 문서의 원고 수정 시각을 재 두는데, 감시는 기동이 시작한 스레드이고 읽기만 한다. GET은 스레드를 시작하지 않는다([build-sync.md](build-sync.md) §원고 변화 감지, [ADR-0053](../adr/0053-manuscript-watch.md) D6). 문서 요약이 실행 동안 기억하는 화면 빌드의 쪽 이름과 픽셀 크기도 이 예외에 든다. 쪽 수의 합에 한도가 있고 실행이 끝나면 사라지며, 발행된 쪽 폴더는 다시 쓰이지 않으므로 응답은 기억이 없을 때와 같다([build-sync.md](build-sync.md) §쪽 교체, [ADR-0052](../adr/0052-page-folder-memory-and-display-path.md) D1·D5). 핀 조회가 실행 동안 기억하는 저장된 줄의 파싱 결과도 이 예외에 든다. 파일 종류마다 줄 글자 수의 합에 한도가 있고, 실행이 끝나면 사라지며, 응답은 기억이 없을 때와 같다([architecture.md](architecture.md) §HTTP 읽기 능력과 유지 실행). HTTP GET 계산은 본문을 끝까지 읽고 Host/Origin·신원·입장·읽기 권한 검사를 통과한 뒤에만 슬롯을 잡는다. 계산은 프로세스당 최대 4개가 실행되고 나머지는 기다린다. 슬롯은 계산이 끝나면 응답을 보내기 전에 돌려주므로, 응답을 늦게 받는 클라이언트는 슬롯을 차지하지 않는다. 메모리에 든 GET 응답(만드는 중이거나 보내는 중인 본문)은 프로세스당 최대 32개다. 32개가 모두 쓰이면 다음 GET은 거절되지 않고 하나가 다 나가기를 기다린다. 뷰어의 자기 파일(`/`, `/viewer.js`, `/sw.js`, `/md-parse.mjs`, 아이콘, `/vendor/…`)과 `/api/version` 은 실행이 메모리에 가진 것이나 번들 라이브러리 폴더(꾸러미의 것, PDF.js는 `--pdfjs-dir` 일 수 있다)의 파일로 답하므로 슬롯을 잡지 않고, 계산이 슬롯을 모두 쓰는 동안에도 바로 답한다. 본문 읽기를 마치지 못했거나 입장이 거절된 요청은 계산 슬롯을 차지하지 않는다. 연결 입장 상한과 별개이며 읽기 DoS 전체를 막는 보장은 아니다. 로그는 영속 무효과의 범위 밖이지만 요청 경로는 URL 파싱 전 4,096자로 제한한다(`414 bad_file`). 핀 경로 번호는 정수 변환 전에 ASCII 숫자 1–20자리로 제한한다. 같은 원인의 500 traceback·손상 핀 경고는 프로세스 수명 동안 한 번, 합계 최대 64개 원인·각 8 KiB로 제한하며 메모리에는 고정 크기 해시만 남긴다.
+수명·크기 한도가 있는 메모리 캐시와 한도 있는 Git 읽기 프로세스는 예외다. 문서 요약을 답하는 GET이 문서마다 적는 "물은 시각" 숫자 하나도 이 예외에 든다. 원고 감시는 그 숫자를 보고 그 문서의 원고 수정 시각을 재 두는데, 감시는 기동이 시작한 스레드이고 읽기만 한다. GET은 스레드를 시작하지 않는다([build-sync.md](build-sync.md) §원고 변화 감지, [ADR-0053](../adr/0053-manuscript-watch.md) D6). 문서 요약이 실행 동안 기억하는 화면 빌드의 쪽 이름과 픽셀 크기도 이 예외에 든다. 쪽 수의 합에 한도가 있고 실행이 끝나면 사라지며, 발행된 쪽 폴더는 다시 쓰이지 않으므로 응답은 기억이 없을 때와 같다([build-sync.md](build-sync.md) §쪽 교체, [ADR-0052](../adr/0052-page-folder-memory-and-display-path.md) D1·D5). 핀 조회가 실행 동안 기억하는 저장된 줄의 파싱 결과도 이 예외에 든다. 파일 종류마다 줄 글자 수의 합에 한도가 있고, 실행이 끝나면 사라지며, 응답은 기억이 없을 때와 같다([architecture.md](architecture.md) §HTTP 읽기 능력과 유지 실행). 번역 짝의 맞춤 결과도 이 예외에 든다. 짝마다 하나만 실행 동안 메모리에 두고 디스크에 쓰지 않는다. `GET /api/pair`·`/api/pair-place`·`/api/pins` 는 기억한 맞춤이 지금 파일에 대한 것이 아니면 그 자리에서 맞춰 기억을 채우고, 맞춤의 양에는 한도가 있다([domain.md](domain.md) §번역 짝). 문서 항목의 `pair` 와 `pins.md` 는 기억만 읽고 맞추지 않는다. `pairs.json` 은 읽기만 하고, 마지막으로 읽은 결과를 stat 이 같은 동안 다시 쓴다. 이 기능의 GET은 git을 부르지 않는다. HTTP GET 계산은 본문을 끝까지 읽고 Host/Origin·신원·입장·읽기 권한 검사를 통과한 뒤에만 슬롯을 잡는다. 계산은 프로세스당 최대 4개가 실행되고 나머지는 기다린다. 슬롯은 계산이 끝나면 응답을 보내기 전에 돌려주므로, 응답을 늦게 받는 클라이언트는 슬롯을 차지하지 않는다. 메모리에 든 GET 응답(만드는 중이거나 보내는 중인 본문)은 프로세스당 최대 32개다. 32개가 모두 쓰이면 다음 GET은 거절되지 않고 하나가 다 나가기를 기다린다. 뷰어의 자기 파일(`/`, `/viewer.js`, `/sw.js`, `/md-parse.mjs`, 아이콘, `/vendor/…`)과 `/api/version` 은 실행이 메모리에 가진 것이나 번들 라이브러리 폴더(꾸러미의 것, PDF.js는 `--pdfjs-dir` 일 수 있다)의 파일로 답하므로 슬롯을 잡지 않고, 계산이 슬롯을 모두 쓰는 동안에도 바로 답한다. 본문 읽기를 마치지 못했거나 입장이 거절된 요청은 계산 슬롯을 차지하지 않는다. 연결 입장 상한과 별개이며 읽기 DoS 전체를 막는 보장은 아니다. 로그는 영속 무효과의 범위 밖이지만 요청 경로는 URL 파싱 전 4,096자로 제한한다(`414 bad_file`). 핀 경로 번호는 정수 변환 전에 ASCII 숫자 1–20자리로 제한한다. 같은 원인의 500 traceback·손상 핀 경고는 프로세스 수명 동안 한 번, 합계 최대 64개 원인·각 8 KiB로 제한하며 메모리에는 고정 크기 해시만 남긴다.

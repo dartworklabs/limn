@@ -45,6 +45,7 @@ uv run pytest -q -rs
 | `--dpi` | 기본 150이다. PDF 벡터 렌더링 전의 첫 화면과 폴백 PNG에 쓰인다([viewer.md](viewer.md) §벡터 렌더링) |
 | `--float-envs` | 기본은 `figure,table,algorithm,equation,align,itemize,enumerate,minipage`다. 이 환경 안의 선택은 범위 사다리의 기본 단계를 환경으로 둔다. 목록 항목 위의 선택은 목록이 여기 있어도 그 항목이 기본이다([domain.md](domain.md) §범위 사다리) |
 | `--doc-build KEY=PATH` | 그림 문서 `KEY` 의 빌드 명령이다(반복). `PATH` 는 `--manuscript` 기준 상대 경로이고, 링크를 푼 대상이 원고 트리 안의 실행 가능한 일반 파일이어야 한다. 키가 그 실행의 그림 문서가 아니거나 파일이 어긋나면 기동을 거절한다. 그 그림 문서는 지도가 아직 없어도 기동한다(문서 폴더는 있어야 한다). 출력을 커밋하지 않는 저장소의 새 클론이다. 셸 없이 인자 없이 문서 폴더에서 `--build-timeout` 안에 기동 때(`--no-build` 면 가져온 것이 없거나, 마지막 빌드가 실패했거나, 명령이 밀렸을 때만), `--git-pull` 에서 명령이 밀렸을 때(마지막으로 돈 커밋이나 명령의 경로가 지금과 다르거나 실행이 끊겼을 때), 재빌드 요청 때 돌고, 그 뒤 지도와 PDF를 늘 같은 규칙으로 가져온다. 계약과 한계는 [build-sync.md](build-sync.md) §그림 문서의 빌드 명령, 인스턴스 설정 키는 `DOC_BUILDS` 다. `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
+| `--pair SOURCE=TRANSLATION` | 그 실행의 LaTeX 문서 둘을 번역 짝(원문 → 번역문)으로 선언한다(반복). 두 키가 `--doc` 문서에 있고, 서로 다르고, 둘 다 원고에서 빌드하는 LaTeX 문서이고, 한 문서는 짝 하나에만 들어야 한다. 어기면 그 값과 규칙을 대고 기동을 거절한다. 주지 않은 실행은 짝이 없고, `pins.md` 와 API 응답이 짝 기능이 생기기 전과 바이트까지 같다. 인스턴스 설정 키는 `PAIRS` 다([instances.md](instances.md) §번역 짝 (`PAIRS=`)). 연결 값은 상태 폴더의 `pairs.json` 에 있다(§상태 파일 배치). `EXTRA_ARGS`에 넣지 않는다. 이전 버전으로 되돌리면 모르는 인자라 시작이 멈춘다 |
 | `--no-build` | 기동 재빌드를 건너뛰되 PDF나 쪽 이미지가 없으면 빌드한다. 없는 산출물로 화면을 열지 않기 위해서다. 그림 문서의 빌드 명령도 같은 뜻으로 건너뛰되, 가져온 것이 없거나, 마지막 빌드가 실패했거나, 명령이 밀렸으면(마지막으로 돈 커밋이나 명령의 경로가 지금과 다르거나 실행이 끊겼으면) 돌린다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령) |
 | `--git-pull` | 원격 main을 fast-forward로 확인하고 빌드 전에 당긴다. 실패·인증·감시 조건은 [build-sync.md](build-sync.md) §재빌드 전 원격 main 당겨오기 (`--git-pull`)가 정한다 |
 | `--pdfjs-dir` | 패키지에 든 PDF.js를 다른 디렉터리로 바꾼다. 필수 파일이 없으면 기동 때 경고하고 뷰어는 PNG를 쓴다. 허용된 파일 경로는 [api.md](api.md) §화면·PDF·정적 파일이 정한다 |
@@ -411,6 +412,8 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ├── pins.jsonl.corrupt-*.bak  # 깨진 줄이 있을 때 첫 쓰기 전 원본 보존(조건부)
 ├── pins_<ts>.jsonl.bak       # /api/clear 보관본
 ├── pins.md                   # 에이전트 진입점 — 이 한 장만 읽는다
+├── pairs.json                # 번역 짝의 연결(limn-pairs/1) — 핀 잠금 아래 pins.md 보다 먼저 원자적으로 교체. 짝을 선언하고 연결을 처음 바꾸기 전에는 없다
+├── pairs.json.corrupt-*.bak  # 깨진 pairs.json 을 다음 스위치가 새로 쓰기 전 원본 보존(조건부)
 ├── people.json               # @태그 후보이자 멤버 — 실제 변경 POST를 한 사람과 `limn member` 로 넣은 사람(선택 `role`, 에이전트 제외, 원자적 교체, 권한 0600)
 ├── access.json               # 접근 관리 플래그 — 켜져 있으면 `people.json` 이 입장의 정본이다(원자적 교체, 권한 0600, 전환 전에는 없다)
 ├── tokens.json               # 에이전트 API 토큰 — SHA-256 해시만, 권한 0600, `limn token` 이 쓴다(첫 토큰 전에는 없다)
@@ -449,6 +452,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ```text
 <state_dir>/
 ├── pins.jsonl · pins.seq · pins.dropped.jsonl · pins.md   # 문서 전체에 하나(핀 번호가 문서를 가로질러 유일)
+├── pairs.json                # 번역 짝의 연결 — 인스턴스에 하나(짝이 있을 때만)
 └── docs/
     ├── rr/                   # build/ · pages.cur · pages-<build_id>/ · builds.json · holds.json · built_at.txt · head.txt …(위와 같은 이름)
     └── rv/                   # 보기 전용: pages.cur · pages-<id>/(쪽 PNG + PDF 사본) · builds.json · pdf_sig.txt(그린 PDF 의 mtime_ns:크기:inode)

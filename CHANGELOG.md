@@ -2,9 +2,42 @@
 
 ## Unreleased
 
-One rule of the agent contract changes, as the owner approved: which document a `POST /api/pin` that names a file
-and no `doc` is stored under, when LaTeX documents share one folder. No HTTP path, field, state name, `sync` value
-or `pins.md` row is added, removed or changed. A request that names its `doc` is answered as before.
+The agent contract changes in two ways, as the owner approved. One rule changes: which document a `POST /api/pin`
+that names a file and no `doc` is stored under, when LaTeX documents share one folder; a request that names its `doc`
+is answered as before. And translation pair documents are added: three HTTP paths, a `pair` field on document
+entries and on pins, seven error codes and new `pins.md` lines. Nothing is removed or renamed, and an instance that
+declares no pair answers and writes `pins.md` byte for byte as before.
+
+- **Translation pair documents (ADR-0066, proposed).** Two LaTeX documents that are one paper in two languages can be
+  declared a pair: `--pair SOURCE=TRANSLATION` on `limn serve`, the instance key `PAIRS="ms=en"`, set with
+  `limn doc pair <instance> <source> <translation> [--restart]` and removed with `limn doc unpair`; `limn doc list`
+  shows the pair, `limn doc remove` drops the pair of a document it removes, and every command that rewrites the
+  config keeps `PAIRS`. Both keys must be LaTeX documents built from source, and a document is in one pair only; a
+  wrong declaration is refused before the config is written and again at start.
+  - **The link** is a switch kept in `<state_dir>/pairs.json` (`limn-pairs/1`), on by default for a declared pair.
+    `POST /api/pair-link` with `{"doc", "linked"}` switches it; agents, editors and owners may, viewers get `403`.
+    The pin store writes it under the pin lock, before `pins.md`. A file of another shape reads as every pair off
+    (`link_error: "damaged"`) and is kept as `pairs.json.corrupt-<time>.bak` on the next switch, which names every
+    declared pair; a file that cannot be opened reads as off (`"unreadable"`) and a switch is refused with
+    `503 pair_state_unreadable`. When `pins.md` cannot be replaced after the switch the answer is
+    `500 pins_md_not_written` and the next upkeep run fixes the file.
+  - **Where a paragraph stands in the other language** is found from the manuscripts' structure alone: labels printed
+    once in each document, and references, citations, inline math, numbers and Latin words both languages keep. Only
+    a block with evidence of its own is paired one to one; what lies between is a group, matched by order alone, and
+    past the limits a section. `GET /api/pair-place` answers it for a point of a build or a line range, with where
+    both sides print; line pins of a linked pair carry it as the computed field `pair`, after `boxes`.
+  - **`/api/docs` and `/api/meta` entries** of a paired document carry `pair` (`doc`, `role`, `linked`, `link_error`,
+    `at`, `by`, `pair_rev`) before `n_open`, read from memory without aligning. `GET /api/pair` answers the pair's
+    facts and its counts of paired blocks by level.
+  - **`pins.md`** gets a `번역 짝:` line per pair under `문서:` (also when the link is off, saying to edit only the
+    pinned document), a guidance clause for linked pairs, the `번역 짝` marker and a `## 번역 짝` section listing each
+    open pin's place, before `## 제안 문안`.
+  - New error codes: `no_pair`, `bad_pair_request`, `file_not_in_doc`, `bad_linked`, `bad_offset`,
+    `pins_md_not_written` and `pair_state_unreadable`; `bad_limit` is reused. The skill gains a "Translation pair
+    documents" section. The viewer does not show pairs yet.
+  - Rolling back: an older release does not read `PAIRS`, so its server starts without the pair; an older
+    `limn doc add`, `remove` or `build` drops the `PAIRS` line, so declare the pair again after upgrading.
+    `pairs.json` keeps its values.
 
 - **LaTeX documents that share one folder are told apart (ADR-0065).** A paper kept in two languages, each main
   file a document of its own on one build root (`--doc 'ms=…:manuscript::1st/paper_kr.tex'` and

@@ -38,11 +38,13 @@
 | `limn status [<이름>]` | 상세 상태. 유닛 상태·enable 여부·PID, 로컬 주소 응답 코드, 테일넷 주소와 serve 항목, 문서 목록, 상태 폴더와 열린 핀 수, 문서마다 어느 인스턴스가 맡는지(`claims`), 설정 파일, 로그 위치를 보여 준다 |
 | `limn url [<이름>]` | 테일넷 주소 |
 | `limn snippet <이름>` | 그 논문 저장소의 AGENTS.md에 붙일 조각과, 저장소의 `.limn/claims.json`에 커밋할 이 인스턴스의 담당 항목을 출력한다(출력만) |
-| `limn doc list <이름>` | 문서 키·이름·경로 표. 빌드 명령이 있는 그림 문서는 경로 뒤에 `(build: <경로>)` 가 붙는다 |
+| `limn doc list <이름>` | 문서 키·이름·경로 표. 빌드 명령이 있는 그림 문서는 경로 뒤에 `(build: <경로>)` 가 붙는다. 번역 짝은 짝마다 `pair <원문 키>=<번역문 키>` 한 줄이다 |
 | `limn doc add <이름> --doc '<키>=<이름>:<경로>' [--build <경로>] [--doc …] [--restart] [--ignore-claims]` | 기존 인스턴스에 문서를 더한다. `--build` 는 바로 앞 `--doc` 그림 문서의 빌드 명령이고, 그 문서는 지도가 아직 없어도 된다. 더한 뒤의 문서 가운데 다른 인스턴스가 맡은 것이 있으면 설정을 쓰지 않고 멈춘다 |
-| `limn doc remove` (`rm`) `<이름> <키> [--restart]` | `DOCS`에서 문서 하나를 뺀다. 그 문서의 빌드 명령도 `DOC_BUILDS` 에서 함께 뺀다. 마지막 문서는 뺄 수 없다 |
+| `limn doc remove` (`rm`) `<이름> <키> [--restart]` | `DOCS`에서 문서 하나를 뺀다. 그 문서의 빌드 명령도 `DOC_BUILDS` 에서 함께 뺀다. 그 문서가 든 번역 짝도 `PAIRS` 에서 빼고 그렇게 말한다. 마지막 문서는 뺄 수 없다 |
 | `limn doc build <이름> <키> <경로> [--restart] [--ignore-claims]` | 그림 문서 `<키>` 의 빌드 명령을 `DOC_BUILDS` 에 정한다(이미 있으면 바꾼다). 정한 뒤의 문서 가운데 다른 인스턴스가 맡은 것이 있으면 설정을 쓰지 않고 멈춘다. 아래 '그림 문서의 빌드 명령 (`DOC_BUILDS=`)' 절 |
 | `limn doc build <이름> <키> --clear [--restart]` | 그 빌드 명령을 지운다 |
+| `limn doc pair <이름> <원문 키> <번역문 키> [--restart]` | LaTeX 문서 둘을 번역 짝으로 `PAIRS` 에 더한다. 아래 '번역 짝 (`PAIRS=`)' 절 |
+| `limn doc unpair <이름> <키> [--restart]` | 문서 `<키>` 가 든 번역 짝을 `PAIRS` 에서 뺀다(원문 쪽 키든 번역문 쪽 키든) |
 | `limn doc suggest --manuscript <dir> [--stage auto\|initial\|revision]` | 자동 탐지될 `DOCS` 문자열만 출력한다(읽기 전용) |
 | `limn remove` (`rm`) `<이름>` | 유닛 중지·비활성, serve 해제, 설정 삭제. 상태 폴더는 지우지 않는다 |
 | `limn run <이름>` | 유닛 전용. 설정을 읽고 검증한 뒤 서버로 exec한다 |
@@ -69,6 +71,7 @@
 | `EXTRA_ARGS` | 그 밖의 서버 인자(공백으로 나눔). `limn add`의 기본값은 `--no-build`다. 산출물이 없으면 서버가 어차피 빌드한다. `limn add`·`doc add`·`doc build`·`start`에 `--ignore-claims`를 주면 여기에 `--ignore-claims`가 더해진다(아래 '문서 담당 선언' 절) |
 | `DOCS` | 여러 문서(본문, 답변서, 보기 전용 PDF, Markdown 문서, 텍스트 문서 등)를 탭으로 전환한다. `MAIN`과 함께 쓰지 않는다. 아래 '여러 문서 (`DOCS=`)' 절 |
 | `DOC_BUILDS` | `DOCS` 의 그림 문서마다 하나의 빌드 명령 `<키>=<경로>;…`. `DOCS` 없이 쓰지 않는다. `limn run`이 항목마다 `--doc-build`로 넘긴다. 아래 '그림 문서의 빌드 명령 (`DOC_BUILDS=`)' 절 |
+| `PAIRS` | `DOCS` 의 LaTeX 문서 둘을 잇는 번역 짝 `<원문 키>=<번역문 키>;…`. `DOCS` 없이 쓰지 않는다. `limn run`이 항목마다 `--pair`로 넘긴다. 아래 '번역 짝 (`PAIRS=`)' 절 |
 
 값에 공백이나 `#`이 있으면 `limn`이 큰따옴표로 감싸 쓴다. `#`을 주석으로 읽는 파서가 있기 때문이다.
 
@@ -214,7 +217,7 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 
 문서의 판정 낱말은 설정 키가 아니라 그 문서 옆의 파일 `<이름>.limnverdicts.json` 이다(`x/main.tex` → `x/main.limnverdicts.json`). 그 원고 저장소가 커밋하고, `limn` 명령은 이 파일을 읽거나 쓰지 않는다. 규칙은 [operations.md](operations.md) §여러 문서 (`--doc`)와 [api.md](api.md) §판정 낱말 파일 (`limn-verdicts/1`)에 있다.
 
-`limn doc add`·`limn doc remove`·`limn doc build`는 `--restart`를 주면 유닛을 재시작하고 HTTP 200을 기다린다. 주지 않으면 재시작 방법(`limn stop <이름> && limn start <이름>` 또는 `--restart`)만 알려 준다.
+`limn doc add`·`limn doc remove`·`limn doc build`·`limn doc pair`·`limn doc unpair`는 `--restart`를 주면 유닛을 재시작하고 HTTP 200을 기다린다. 주지 않으면 재시작 방법(`limn stop <이름> && limn start <이름>` 또는 `--restart`)만 알려 준다.
 
 ### 그림 문서의 빌드 명령 (`DOC_BUILDS=`)
 
@@ -242,6 +245,29 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 | `MAIN` 인스턴스 | 빌드 명령은 `DOCS` 의 그림 문서에만 정한다. `DOCS` 없이 `DOC_BUILDS` 가 있으면 `limn run` 이 거부한다 |
 
 빌드 명령은 서버 계정으로 원고 체크아웃에서 격리 없이 돈다. 원고 저장소에 푸시할 수 있는 사람은 그 파일을 바꿔 서버에서 코드를 돌릴 수 있으므로, LaTeX 빌드와 같은 신뢰 가정이다([build-sync.md](build-sync.md) §신뢰 가정 — 원고 저장소는 믿는 코드다). 명령은 추적하지 않는 파일에만 써야 한다. 추적하는 파일을 고치면 체크아웃이 더러워져 `GIT_PULL` 이 멈춘다. 출력의 마지막 줄은 빌드 이력에 남고 `GET /api/build?log=1` 로 읽히므로 비밀을 출력하지 않는다. 출력을 커밋하지 않는 저장소를 새로 클론했으면 `--build` 와 함께 문서를 더하고 띄운다. 서버의 기동 빌드가 명령을 먼저 돌려 지도와 PDF를 만들고 가져오며, 기동 로그의 `note` 줄이 그것을 알린다. `--no-build` 인스턴스(`limn add` 의 기본 `EXTRA_ARGS`)도 같다. `--no-build` 는 쪽이 있고 마지막 빌드가 성공했고 명령이 지금 커밋으로 이미 돈 문서에서만 명령을 건너뛴다. 가져온 것이 없거나, 마지막 빌드가 실패했거나, 서버가 내려가 있던 사이 당긴 커밋이 있으면 기동 때 돌린다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). 명령이 실패한 문서는 빈 문서로 뜨고, 재빌드 요청(`POST /api/rebuild?doc=<키>`)이나 다음 새 커밋이 명령을 다시 돌린다. 실패한 명령이 남긴 출력은 화면에 올리지 않는다.
+
+### 번역 짝 (`PAIRS=`)
+
+한 원고를 한 언어로 쓰고 다른 언어로 옮기는 저자는 두 원고를 `DOCS` 의 LaTeX 문서 둘로 띄우고 번역 짝으로 선언한다. 짝은 설정이고 실행 중에 바꾸지 않는다. 짝마다 켜고 끄는 연결은 설정이 아니라 상태 폴더의 `pairs.json` 에 있다([api.md](api.md) §번역 짝 문서). 짝을 바꾸려면 재시작하고, 연결은 재시작 없이 바꾸기 위해서다.
+
+> **예시**
+>
+> ```bash
+> limn doc pair paper2 ms en --restart   # ms(원문) → en(번역문)
+> limn doc list paper2                   # … pair       ms=en
+> limn doc unpair paper2 en --restart    # 어느 쪽 키로도 푼다
+> ```
+
+| 항목 | 규칙 |
+| --- | --- |
+| 설정 파일 형식 | `PAIRS="<원문 키1>=<번역문 키1>;<원문 키2>=…"`. 원문 키를 먼저 쓴다 |
+| 검사 | 두 키가 `DOCS` 에 있고, 서로 다르고, 둘 다 원고에서 빌드하는 LaTeX 문서(`.tex`)이고, 한 문서는 짝 하나에만 든다. `.md`·`.pdf`·`.limnmap.json`·텍스트 문서는 짝이 될 수 없다 |
+| 검사 시점 | `limn doc pair` 가 설정에 쓰기 전에, `limn run` 이 서버를 띄우기 전에 검사하고, 서버가 기동 때 다시 검사한다. 어긋나면 명령은 설정을 바이트까지 그대로 두고, 서버는 시작을 거절한다 |
+| 설정 쓰기 | `limn doc add`·`remove`·`build`·`pair`·`unpair` 와 `limn start --ignore-claims` 가 설정을 다시 쓸 때 `PAIRS` 를 `DOC_BUILDS` 바로 뒤에 지킨다. `limn doc remove` 는 뺀 문서가 든 짝을 함께 빼고 `pair <짝> removed too` 로 알린다 |
+| `MAIN` 인스턴스 | 짝은 `DOCS` 의 문서에만 정한다. `DOCS` 없이 `PAIRS` 가 있으면 `limn run` 이 거부한다 |
+| 탭 이름 | 짝과 무관하다. `DOCS` 의 이름이 그대로 보인다 |
+
+선언한 짝의 연결은 켜진 채로 시작한다. 짝을 선언했다는 것이 두 원고를 잇겠다는 뜻이기 때문이다. 연결이 켜지면 `pins.md` 와 핀 API가 핀마다 다른 언어판의 짝 자리를 알리고, 뜻이 바뀌는 수정을 두 원고에 함께 반영하라고 안내한다([api.md](api.md) §번역 짝 문서, [domain.md](domain.md) §번역 짝).
 
 ## 동시 실행
 
@@ -352,7 +378,7 @@ limn update --from ~/src/limn  # 로컬 체크아웃(개발용)
 - `--no-restart`를 주면 설치만 하고 인스턴스를 재시작하지 않는다.
 - 설치가 실패하면 현재 판에 머문다.
 
-되돌리기는 이전 태그를 다시 설치하는 것이다. `limn update --ref v<이전 판>`을 실행한다. 업데이트할 때마다 이 명령을 찍어 준다. 따로 두는 앱 사본은 더 없다. 설치된 태그가 곧 판이다. `.md` 등록이 없는 판(0.4.47 이하)으로 되돌릴 때는 먼저 Markdown 문서를 `limn doc remove <이름> <키>`로 뺀다. 그 판은 Markdown 문서가 있는 설정으로 시작하지 않는다. 텍스트 문서 등록이 없는 판(0.4.50 이하)으로 되돌릴 때도 같다. 먼저 텍스트 문서를 뺀다. 핀은 상태 폴더에 그대로 남는다([operations.md](operations.md) §여러 문서 (`--doc`)).
+되돌리기는 이전 태그를 다시 설치하는 것이다. `limn update --ref v<이전 판>`을 실행한다. 업데이트할 때마다 이 명령을 찍어 준다. 따로 두는 앱 사본은 더 없다. 설치된 태그가 곧 판이다. `.md` 등록이 없는 판(0.4.47 이하)으로 되돌릴 때는 먼저 Markdown 문서를 `limn doc remove <이름> <키>`로 뺀다. 그 판은 Markdown 문서가 있는 설정으로 시작하지 않는다. 텍스트 문서 등록이 없는 판(0.4.50 이하)으로 되돌릴 때도 같다. 먼저 텍스트 문서를 뺀다. 핀은 상태 폴더에 그대로 남는다([operations.md](operations.md) §여러 문서 (`--doc`)). 번역 짝이 없는 판으로 되돌릴 때는 짝을 먼저 풀 필요가 없다. 옛 관리 스크립트는 `PAIRS` 를 읽지 않아 서버가 짝 없이 선다. 다만 옛 판의 `limn doc add`·`remove`·`build` 가 설정을 다시 쓰면 `PAIRS` 줄이 사라지므로, 다시 올린 뒤 `limn doc pair` 로 다시 선언한다. 상태 폴더의 `pairs.json` 은 남아 그 값이 이어진다.
 
 ### 종료 코드
 
