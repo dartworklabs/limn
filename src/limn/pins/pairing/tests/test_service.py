@@ -294,3 +294,38 @@ def test_a_second_input_name_of_a_file_read_already_is_remembered_too(tmp_path):
     (kr / "b.tex").symlink_to("other.tex")
     again = service.aligned(pair)
     assert isinstance(again, Aligned) and "kr/other.tex" in again.source.lines
+
+
+def test_pair_rev_changes_when_an_input_name_leads_to_another_file_read_already(tmp_path):
+    """Spec §8: pair_rev follows what the remembered result is about. \\input{a}, \\input{x} and \\input{b} with x a link
+    to a read a, then the text, then b; pointing x at b reads b before the text - the same files, unchanged, in the
+    same first-read order, yet another document - so pair_rev changes with the name that now leads elsewhere."""
+    tree = Tree(tmp_path)
+    kr = tree.root / "kr"
+    write(kr / "a.tex", "Alpha words $x=1$ \\cite{k1}.\n")
+    write(kr / "b.tex", "Beta words $y=2$ \\cite{k2}.\n")
+    (kr / "x.tex").symlink_to("a.tex")
+    body = "\\input{a}\n\nMiddle text 7.\n\n\\input{x}\n\nEnd text 8.\n\n\\input{b}\n"
+    tree.kr.write_text(HEAD + body + TAIL, encoding="utf-8")
+    service = tree.service()
+    pair = tree.pairs[0]
+    first = service.aligned(pair)
+    files, before = service._memory[pair.decl.key].files, service.rev(pair)
+    (kr / "x.tex").unlink()
+    (kr / "x.tex").symlink_to("b.tex")
+    again = service.aligned(pair)
+    assert isinstance(first, Aligned) and isinstance(again, Aligned)
+    assert service._memory[pair.decl.key].files == files
+    assert service.rev(pair) != before
+
+
+def test_a_name_read_many_times_is_remembered_once(tmp_path):
+    """The same \\input written many times leads to one file by one name: the remembered names hold it once, so a
+    document that repeats an \\input does not make each today-check longer by every repeat."""
+    tree = Tree(tmp_path)
+    tree.kr.write_text(HEAD + "\\section{One}\\label{s:one}\n" + "\\input{sec}\n\n" * 50 + TAIL, encoding="utf-8")
+    service = tree.service()
+    pair = tree.pairs[0]
+    assert isinstance(service.aligned(pair), Aligned)
+    reached = service._memory[pair.decl.key].reached
+    assert len(reached) == len(set(reached)) == 4

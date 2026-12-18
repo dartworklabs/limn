@@ -503,6 +503,13 @@ class TranslationPairs(unittest.TestCase):
         text = pins_md_text(paired(rows, pin_facts, [pair_line()], head))
         self.assertIn("\n- #7 · `en` · en.tex L3 앞 · 구간 — 이 언어판에는 짝이 없다\n", text)
 
+    def test_a_place_in_a_document_with_no_block_has_no_place_cell(self):
+        """A pair document with no block at all (an English file just made, its body empty): the place has no ranges,
+        no after and no before, so the row has no place cell and no empty cell between two separators."""
+        rows, pin_facts = self.rows()
+        text = pins_md_text(paired(rows, pin_facts, [pair_line()], {7: at("en", "group", "between")}))
+        self.assertIn("\n- #7 · `en` · 구간 — 이 언어판에는 짝이 없다\n", text)
+
     def test_section_order(self):
         rows = [line_pin(7, suggest={"base": "a", "text": "b"}), line_pin(3, done=True, review=True, close_reply="ok")]
         pin_facts = {

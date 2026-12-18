@@ -268,8 +268,8 @@ class PairService:
         return self._kept(pair)
 
     def rev(self, pair: PairDocs, value: LinkValue | None = None, entry: _Kept | None = None) -> str:
-        """pair_rev: 12 hexadecimal characters that change when the pair's link, its link error or the identities of
-        the files its remembered result is about change (spec §8). value is the link already read for this answer;
+        """pair_rev: 12 hexadecimal characters that change when the pair's link, its link error, the identities of
+        the files its remembered result is about or the file each name it read led to change (spec §8). value is the link already read for this answer;
         None reads it now. entry is the remembered entry the answer is about; None takes the one remembered now."""
         value = value if value is not None else self.link(pair)
         kept = entry
@@ -277,7 +277,12 @@ class PairService:
             with self._guard:
                 kept = self._memory.get(pair.decl.key)
         files = "-" if kept is None else ";".join(_identity_text(i) for i in kept.files)
-        text = "%s|%s|%s" % (value.linked, value.error or "-", files)
+        names = (
+            "-"
+            if kept is None
+            else ";".join("%s>%s" % (way.name, _identity_text(way.identity)) for way in kept.reached)
+        )
+        text = "%s|%s|%s|%s" % (value.linked, value.error or "-", files, names)
         return hashlib.blake2s(text.encode("utf-8", errors="replace"), digest_size=6).hexdigest()
 
     def brief(
@@ -749,23 +754,18 @@ def _point_blocks(
 
 def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span], read: ReadDoc) -> PrintResult:
     """Where spans (a place's ranges, not empty) print on doc's build on screen, measured on the lines read has of
-    each file (the alignment's): page and top are where the first span's first line prints (spec §4) - the first span
-    itself when it prints, else its first line alone, as for a span too long to be marked - and the boxes are the
-    pieces of every span that prints on that build. No build is no_build; a first line that does not print is
-    not_in_build, whatever the later spans do."""
+    each file (the alignment's): page and top are where the first span's first line prints, measured on that line
+    alone (spec §4) - a range running into the next column or page can hold a box above it - and the boxes are the
+    pieces of every span, the first included, that prints on that build. No build is no_build; a first line that does
+    not print is not_in_build, whatever the rest of the first span and the later spans do."""
     head = spans[0]
-    match placing.printed(doc, head, read.lines.get(head.file, ())):
+    match _at_edge(placing, doc, Edge(head.file, head.lo), read):
         case Printed() as first:
-            boxes: list[Piece] = list(first.boxes)
-        case NotPrinted(error="no_build") as missing:
+            pass
+        case NotPrinted() as missing:
             return missing
-        case NotPrinted():
-            match _at_edge(placing, doc, Edge(head.file, head.lo), read):
-                case Printed() as first:
-                    boxes = []
-                case NotPrinted() as missing:
-                    return missing
-    for span in spans[1:]:
+    boxes: list[Piece] = []
+    for span in spans:
         match placing.printed(doc, span, read.lines.get(span.file, ())):
             case Printed() as got:
                 if got.pdf_build == first.pdf_build:

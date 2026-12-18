@@ -502,8 +502,9 @@ def pair_head_line(line: PairLine) -> str:
 
 def pair_place_text(at: PinPlace) -> str:
     """Where a pin place stands, as one `## 번역 짝` row's tail: the line ranges joined with a comma (', …' when there
-    were more), or the line an empty side stands after ('L61 뒤') or before ('L3 앞'), then the level's word and, for a
-    place that is not one block, what that means."""
+    were more), or the line an empty side stands after ('L61 뒤') or before ('L3 앞') - no place cell at all for a side
+    in a document with no block, which has neither - then the level's word and, for a place that is not one block,
+    what that means."""
     place = at.place
     if place.ranges:
         where = ", ".join("%s L%d-L%d" % (md_cell(r.file), r.lo, r.hi) for r in place.ranges)
@@ -516,7 +517,8 @@ def pair_place_text(at: PinPlace) -> str:
     else:
         where, tail = "", PAIR_EMPTY_TAIL
     word = PAIR_LEVEL_WORDS[place.level]
-    return "`%s` · %s · %s%s" % (at.doc, where, word, "" if place.level == "block" else tail)
+    cells = ("`%s`" % at.doc, where, word)
+    return " · ".join(cell for cell in cells if cell) + ("" if place.level == "block" else tail)
 
 
 def shown_places(pairs: PairsMd | None) -> Mapping[int, PinPlace]:

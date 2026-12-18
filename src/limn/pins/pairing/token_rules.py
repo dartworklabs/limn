@@ -16,9 +16,9 @@ from collections.abc import Mapping, Sequence
 
 from limn.pins.pairing.model import Block, Token
 
-LABEL_RE = re.compile(r"\\label\{([^{}]*)\}")
-REF_RE = re.compile(r"\\(?:[cC]|eq|auto|page|name|v)?ref\*?\{([^{}]*)\}")
-CITE_RE = re.compile(r"\\[A-Za-z]*cite[A-Za-z]*\*?(?:\[[^\]]*\])*\{([^{}]*)\}")
+LABEL_RE = re.compile(r"\\label\s*\{([^{}]*)\}")
+REF_RE = re.compile(r"\\(?:[cC]|eq|auto|page|name|v)?ref\*?\s*\{([^{}]*)\}")
+CITE_RE = re.compile(r"\\[A-Za-z]*cite[A-Za-z]*\*?(?:\s*\[[^\]]*\])*\s*\{([^{}]*)\}")
 GRAPHIC_RE = re.compile(r"\\(?:includegraphics|input|include)(?:\[[^\]]*\])?\{([^{}]*)\}")
 MATH_RE = re.compile(r"(?<!\\)\$([^$]+)(?<!\\)\$|\\\((.+?)\\\)")
 MACRO_RE = re.compile(r"\\([A-Za-z@]+)")

@@ -637,3 +637,41 @@ def test_a_sides_page_and_top_are_its_first_ranges_first_line():
 
     assert _printed(prints(True), doc, spans, read) == Printed(PageNo(1), 0.3, BuildName("b"), (later,))
     assert _printed(prints(False), doc, spans, read) == NotPrinted("not_in_build")
+
+
+def test_a_sides_top_is_its_first_line_even_when_the_first_range_prints_higher():
+    """Spec §4: page and y are where the first range's first line prints, measured on that line alone - not the top of
+    the range's first box, which a range running into the next column or page can hold above that line. A first line
+    that does not print is not_in_build even when the rest of the first range prints."""
+    from limn.pins.pairing.reading_service import ReadDoc
+    from limn.pins.pairing.service import PairPlacing, _printed
+    from limn.runtime.documents import RunPaths
+
+    doc = Doc(
+        "en",
+        "English",
+        "tex",
+        Path("en"),
+        Path("en/main.tex"),
+        paths=RunPaths(Path("."), Path("en/main.tex"), Path("s")),
+    )
+    read = ReadDoc((), (), {FileRel(EN_FILE): ()}, False)
+    spans = (Span(FileRel(EN_FILE), LineNo(3), LineNo(9)),)
+    upper = Piece(PageNo(1), 0.55, 0.098, 0.4, 0.01)
+    lower = Piece(PageNo(1), 0.1, 0.873, 0.4, 0.01)
+
+    def prints(first_line):
+        """Lines 3-9 print from 0.873 down the left column and on at 0.098 in the right one, so the range's first box
+        (by top) is at 0.098; line 3 alone prints at 0.873 when first_line."""
+
+        def answer(doc, span, lines):
+            if span.hi == 3:
+                if first_line:
+                    return Printed(PageNo(1), 0.873, BuildName("b"), (lower,))
+                return NotPrinted("not_in_build")
+            return Printed(PageNo(1), 0.098, BuildName("b"), (upper, lower))
+
+        return PairPlacing(lambda doc, point: NoTextHere(), answer)
+
+    assert _printed(prints(True), doc, spans, read) == Printed(PageNo(1), 0.873, BuildName("b"), (upper, lower))
+    assert _printed(prints(False), doc, spans, read) == NotPrinted("not_in_build")

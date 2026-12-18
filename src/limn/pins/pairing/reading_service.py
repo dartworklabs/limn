@@ -110,11 +110,19 @@ class _Reader:
         self.blocks: list[Block] = []
         self.files: list[FileIdentity] = []
         self.reached: list[Reached] = []
+        self.ways: set[Reached] = set()
         self.lines: dict[FileRel, tuple[SourceLine, ...]] = {}
         self.seen: set[str] = set()
         self.absent: list[Path] = []
         self.used: int = 0
         self.partial: bool = False
+
+    def reach(self, way: Reached) -> None:
+        """Keep way - a name and the file it led to - once: a name written many times leading to one file is one way,
+        while another name to that file is kept too."""
+        if way not in self.ways:
+            self.ways.add(way)
+            self.reached.append(way)
 
     def read(self, file: ManuscriptFile, name: Path) -> TooLarge | Unreadable | None:
         """Read file - reached by name - and add its blocks with those of the files it reads spliced in, unless it was
@@ -123,7 +131,7 @@ class _Reader:
         if known is None:
             return Unreadable()
         if known.path in self.seen:
-            self.reached.append(Reached(name, known))
+            self.reach(Reached(name, known))
             return None
         if len(self.files) >= FILES_MAX:
             self.partial = True
@@ -143,7 +151,7 @@ class _Reader:
         self.seen.add(known.path)
         self.seen.add(got.identity.path)
         self.files.append(got.identity)
-        self.reached.append(Reached(name, got.identity))
+        self.reach(Reached(name, got.identity))
         rel = FileRel(file.path.relative_to(self.root).as_posix())
         raw = text.splitlines()
         self.lines[rel] = tuple(SourceLine(line) for line in raw)

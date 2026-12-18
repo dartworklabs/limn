@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import unittest
+from pathlib import Path
 
 from limn.pins.application import PinReadView
 from limn.pins.maintenance import PinMaintenance, signature
@@ -151,3 +152,27 @@ class MaintenanceBeforeLockTest(Base):
         )
         first.run()
         self.assertTrue(changed(first))
+
+    def test_a_file_before_lock_first_reaches_while_it_runs_is_checked_again(self) -> None:
+        """A file before_lock reads for the first time in this pass (a new \\input its alignment reached), and that
+        is edited while it reads, was not stamped before before_lock: it gets no baseline, so the next two-second
+        check runs a pass and stamps it then."""
+        source = self.src / "reached.tex"
+        source.write_text("one\n", encoding="utf-8")
+        reached: list[Path] = []
+
+        def edit() -> None:
+            """before_lock reaches the file, and an edit lands while it reads it."""
+            reached.append(source)
+            stamp = source.stat().st_mtime + 2
+            source.write_text(source.read_text(encoding="utf-8") + "more\n", encoding="utf-8")
+            os.utime(source, (stamp, stamp))
+
+        upkeep = PinMaintenance(
+            ps.APP.pin_store, 30, lambda: [source], before_lock=edit, before_lock_files=lambda: list(reached)
+        )
+        upkeep.run()
+        self.assertTrue(any(signature(path) != stamp for path, stamp in upkeep._observed.items()))
+        upkeep.before_lock = lambda: None
+        upkeep.run()
+        self.assertFalse(any(signature(path) != stamp for path, stamp in upkeep._observed.items()))

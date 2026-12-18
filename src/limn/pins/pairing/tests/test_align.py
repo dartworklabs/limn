@@ -322,3 +322,14 @@ def test_a_label_written_twice_in_one_block_is_no_evidence():
     assert [b for b in alignment.bundles if b.how == "label"] == []
     once = align_texts(doc("가\\label{x}"), doc("B\\label{x}"))
     assert [(b.level, b.how) for b in once.bundles] == [("block", "label")]
+
+
+def test_a_label_reference_or_citation_with_a_space_before_its_brace_is_read():
+    """TeX skips the space between a command and its argument: `\\label {a}` writes the label a, so a document that
+    writes it twice that way has no label evidence for it; `\\ref {x}` and `\\cite [p. 2] {k}` are read too."""
+    twice = align_texts(doc("가 \\label{a} \\label {a}"), doc("one \\label{a}"))
+    assert [b for b in twice.bundles if b.how == "label"] == []
+    spaced = Block(
+        FileRel("a.tex"), LineNo(1), LineNo(1), "para", None, None, False, (SourceLine("\\ref {x} \\cite [p. 2] {k}"),)
+    )
+    assert {"R:x", "C:k"} <= tokens_of(spaced)

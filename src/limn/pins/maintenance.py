@@ -2,7 +2,7 @@
 
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,7 +48,9 @@ class PinMaintenance:
         Capture source stamps before reading them, so a change during a pass is still pending next tick. That holds
         for before_lock too: the files it reads (before_lock_files) and every file the last pass watched are stamped
         before it runs, and a watched file keeps that earlier stamp, so an edit landing while before_lock reads is
-        seen by the next check; a file first watched by this pass is stamped under the lock.
+        seen by the next check; a file before_lock reads for the first time in this pass has no stamp taken before its
+        read, so it keeps none and the next check runs a pass; any other file first watched by this pass is stamped
+        under the lock.
         The JSONL stamp discovers pins added by POST without reading that file on idle ticks.
         """
         require_writer()
@@ -61,9 +63,10 @@ class PinMaintenance:
             except Exception as error:  # noqa: BLE001 — the pass still converges the pin files
                 text = "warning: pin maintenance could not prepare before the lock: %s" % error
                 diagnostics.emit("pin maintenance before lock:" + type(error).__name__, lambda: text)
+            late = {path for path in self.before_lock_files() if path not in early}
             store = self.store()
             with store.lock:
-                observed = {path: early[path] if path in early else signature(path) for path in self.sources()}
+                observed = {path: self._baseline(path, early, late) for path in self.sources()}
                 store.maintain(self.days, time.time())
                 observed[store.files.pins_jsonl] = signature(store.files.pins_jsonl)
                 self._observed = observed
@@ -73,6 +76,19 @@ class PinMaintenance:
             diagnostics.emit("pin maintenance:" + type(error).__name__, lambda: message)
         finally:
             self._running.release()
+
+    @staticmethod
+    def _baseline(
+        path: Path, early: Mapping[Path, tuple[int, int, int] | None], late: Set[Path]
+    ) -> tuple[int, int, int] | None:
+        """The stamp a pass keeps for path: the one taken before before_lock when there is one; none for a file
+        before_lock first read in this pass (late), which no stamp taken before its read covers, so the next check
+        runs a pass that stamps it in time; else its stamp now, under the pin lock."""
+        if path in early:
+            return early[path]
+        if path in late:
+            return None
+        return signature(path)
 
     def watch(self, stop: threading.Event, every: float = PERIODIC_INTERVAL) -> None:
         """Check cached source/registry stamps without requests; stop promptly while waiting.
