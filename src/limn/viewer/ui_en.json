@@ -1802,6 +1802,8 @@
  "reason:pins_md_not_written": "The link was changed but pins.md could not be written. The viewer and /pins.md show the new value; the next upkeep pass rewrites the file.",
  "reason:pair_state_unreadable": "The pair's link state file (pairs.json) cannot be opened. Nothing was changed; check the server log.",
  "reason:bad_linked": "linked must be true or false.",
+ "reason:bad_pair_request": "Send either a point (page, x, y and optionally pdf_build) or a line range (file, lo, hi), whole and not both.",
+ "reason:file_not_in_doc": "This file is not one the document reads.",
  "편집": "Editor",
  "소유자": "Owner",
  "역할": "Role",

@@ -765,6 +765,7 @@ READ_PATHS = frozenset(
         "/api/snippet",
         "/api/overlaps",
         "/api/pair",
+        "/api/pair-place",
         "/api/source",
         "/api/asset",
     }

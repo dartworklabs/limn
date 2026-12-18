@@ -1,0 +1,145 @@
+"""GET /api/pair-place on real builds of the made-up pair (tests/data/pair-corpus/made-up): a point on a Korean
+paragraph lands on the English paragraph a person pairs with it, and where that paragraph prints.
+
+The two papers are built with LaTeX - the figures replaced by a rule of the same line, so nothing outside the corpus
+is needed - and the point is read independently of the code under test, from where pdftotext prints a word of the
+paragraph. Block 12 of the source (line 34, "… 한 대와 1500 L …") pairs with block 11 of the translation (line 31,
+"… a rated heating capacity of 18 kW …") in expected.json.
+
+Run: uv run pytest -q src/limn/pins/location/tests/test_pair_place_tex.py
+"""
+
+import json
+import re
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from limn.builds import artifacts
+from limn.builds.artifacts import BuildOk
+from limn.runtime.documents import Doc, PairDecl
+
+from helpers import Base, needs_tex, needs_tex_files, ps, req, set_config, split_resp
+
+CORPUS = Path(__file__).resolve().parents[5] / "tests" / "data" / "pair-corpus" / "made-up"
+FIGURE = re.compile(r"\\includegraphics\[[^]]*\]\{[^}]*\}")
+KR_FILE, EN_FILE = "paper/paper_kr.tex", "paper/paper_en.tex"
+KR_LINE, EN_LINE = 34, 31  # blocks 12 and 11, a one-to-one pair of expected.json
+
+
+def word_boxes(pdf: Path) -> list[tuple[int, str, float, float, float, float]]:
+    """Every word pdftotext prints in pdf: (page, text, x0, y0, x1, y1) in points from the page's top left."""
+    xml = subprocess.check_output(["pdftotext", "-bbox", str(pdf), "-"], timeout=60)
+    out = []
+    for number, page in enumerate(ET.fromstring(xml).findall(".//{*}page"), 1):
+        for word in page.findall("{*}word"):
+            box = [float(word.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax")]
+            out.append((number, word.text or "", *box))
+    return out
+
+
+def find_words(words, *texts: str) -> tuple[int, float, float, float, float]:
+    """The first place texts are printed one after another: (page, x0, y0, x1, y1) of the last of them."""
+    for k in range(len(words) - len(texts) + 1):
+        if all(words[k + j][1] == text for j, text in enumerate(texts)):
+            return words[k + len(texts) - 1][0], *words[k + len(texts) - 1][2:]
+    raise AssertionError("%r is not printed" % (texts,))
+
+
+class PairPlaceTex(Base):
+    """The made-up pair served as ms (paper_kr.tex) and en (paper_en.tex) from one folder, linked, and built."""
+
+    def serve(self, twocolumn=False):
+        """Write both papers (one column, or two), serve them as the pair ms=en and build both."""
+        folder = self.src / "paper"
+        folder.mkdir()
+        for name in ("paper_kr.tex", "paper_en.tex"):
+            text = FIGURE.sub(r"\\rule{0.8\\linewidth}{3cm}", (CORPUS / name).read_text(encoding="utf-8"))
+            if twocolumn:
+                text = text.replace("\\documentclass[11pt]{article}", "\\documentclass[11pt,twocolumn]{article}", 1)
+            (folder / name).write_text(text, encoding="utf-8")
+        paths = ps.APP.C.paths
+        ps.APP.set_docs(
+            [
+                Doc("ms", "본문", "tex", folder, folder / "paper_kr.tex", paths=paths),
+                Doc("en", "English", "tex", folder, folder / "paper_en.tex", paths=paths),
+            ]
+        )
+        self.addCleanup(ps.APP.set_docs, None)
+        set_config(pairs=(PairDecl("ms", "en"),))
+        for doc in ps.APP.docs:
+            self.assertIsInstance(ps.APP.build_requests.build_all(doc), BuildOk)
+
+    def build_of(self, key):
+        """(page folder name, its PDF, every page's (width, height) in points) of document key's build on screen."""
+        doc = next(d for d in ps.APP.docs if d.key == key)
+        pages = artifacts.cur_pages(doc)
+        sizes = [(p["pt_w"], p["pt_h"]) for p in artifacts.page_sizes(pages, ps.APP.C.dpi)]
+        return pages.name, artifacts.cur_pdf(doc, pages), sizes
+
+    def ask(self, query):
+        """GET /api/pair-place?<query>, which must answer 200; its body."""
+        status, _, body = split_resp(self.talk(req("GET", "/api/pair-place?" + query)))
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def point_on(self, key, *texts):
+        """The query of a point at the middle of the last of texts as document key's build prints them."""
+        build, pdf, sizes = self.build_of(key)
+        page, x0, y0, x1, y1 = find_words(word_boxes(pdf), *texts)
+        width, height = sizes[page - 1]
+        return "doc=%s&page=%d&x=%f&y=%f&pdf_build=%s" % (
+            key,
+            page,
+            (x0 + x1) / 2 / width,
+            (y0 + y1) / 2 / height,
+            build,
+        )
+
+    def assert_prints_at(self, side, key, *texts):
+        """side's page is where document key's build prints texts, measured on that build, and its boxes cover them."""
+        build, pdf, sizes = self.build_of(key)
+        page, _, y0, _, y1 = find_words(word_boxes(pdf), *texts)
+        middle = (y0 + y1) / 2 / sizes[page - 1][1]
+        self.assertEqual((side["page"], side["pdf_build"]), (page, build), side)
+        self.assertLessEqual(side["y"], middle)
+        on_page = [b["frac"] for b in side["boxes"] if b["page"] == page]
+        self.assertTrue(any(y - 0.01 <= middle <= y + h + 0.01 for _, y, _, h in on_page), side)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_point_on_a_korean_paragraph_lands_on_its_english_paragraph(self):
+        """The point on "1500" in the source paragraph answers the translation paragraph and where it prints; after
+        two lines are added above the paragraph, unbuilt, the same point answers the same place - the build's line
+        record carries the lines - and its own lines two lower."""
+        needs_tex_files(self, "kotex.sty")
+        self.serve()
+        query = self.point_on("ms", "대와", "1500")
+        body = self.ask(query)
+        self.assertEqual((body["pair"], body["linked"], body["level"]), ("en", True, "block"), body)
+        self.assertEqual(body["to"]["ranges"], [{"file": EN_FILE, "lo": EN_LINE, "hi": EN_LINE}])
+        self.assertEqual(body["from"]["ranges"], [{"file": KR_FILE, "lo": KR_LINE, "hi": KR_LINE}])
+        self.assert_prints_at(body["to"], "en", "capacity", "of", "18")
+        self.assert_prints_at(body["from"], "ms", "대와", "1500")
+        kr = self.src / KR_FILE
+        kr.write_text(
+            kr.read_text(encoding="utf-8").replace("\\maketitle\n", "\\maketitle\n\n새로 넣은 단락 하나.\n", 1),
+            encoding="utf-8",
+        )
+        again = self.ask(query)
+        self.assertEqual(again["to"]["ranges"], body["to"]["ranges"])
+        self.assertEqual((again["to"]["page"], again["to"]["pdf_build"]), (body["to"]["page"], body["to"]["pdf_build"]))
+        self.assertEqual(again["from"]["ranges"], [{"file": KR_FILE, "lo": KR_LINE + 2, "hi": KR_LINE + 2}])
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_the_middle_of_a_two_column_page_takes_the_left_column(self):
+        """On a two-column build the middle of the page is the gap between the columns: the answer is a block of the
+        left column."""
+        needs_tex_files(self, "kotex.sty")
+        self.serve(twocolumn=True)
+        build, _, sizes = self.build_of("ms")
+        self.assertGreaterEqual(len(sizes), 2)
+        body = self.ask("doc=ms&page=2&x=0.5&y=0.5&pdf_build=%s" % build)
+        self.assertNotEqual(body["level"], "none", body)
+        on_page = [b["frac"] for b in body["from"]["boxes"] if b["page"] == 2]
+        self.assertTrue(on_page, body)
+        self.assertLess(min(x for x, _, _, _ in on_page), 0.5, body)

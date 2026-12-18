@@ -32,6 +32,12 @@ Side = Literal["source", "translation"]
 PairKey = NewType("PairKey", str)  # "<source key>=<translation key>", as declared and as pairs.json names a pair
 PinId = NewType("PinId", int)
 LagLine = Literal["none", "pending", "unavailable"]  # what a linked pair's head line says of its lag list
+PageNo = NewType("PageNo", int)  # 1-based page of a build
+BuildName = NewType("BuildName", str)  # a page directory name: pages or pages-<time>
+PlaceError = Literal["no_build", "not_in_build"]  # why a side of a pair place has no page: no build, or not printed
+NoPlace = Literal[
+    "unlinked", "pdf_build_gone", "no_text_here", "no_source_here", "source_unreadable", "pair_too_large"
+]  # why GET /api/pair-place answers level none (spec §4)
 LinkError = Literal[
     "damaged", "unreadable"
 ]  # why a pair reads as unlinked: pairs.json has another shape, or won't open
@@ -261,3 +267,125 @@ class LinkRequest:
     """POST /api/pair-link's body as parsed: the value the pair's link is to have."""
 
     linked: bool
+
+
+@dataclass(frozen=True)
+class PointRequest:
+    """GET /api/pair-place for a point: the page (1-based) of the build pdf_build (None: the build on screen) and the
+    point's x and y as fractions of that page (0..1, from its top left)."""
+
+    page: PageNo
+    x: float
+    y: float
+    pdf_build: BuildName | None
+
+
+@dataclass(frozen=True)
+class LineRequest:
+    """GET /api/pair-place for lines lo..hi of a manuscript file (below the root), checked to lie in the file."""
+
+    file: FileRel
+    lo: LineNo
+    hi: LineNo
+
+
+@dataclass(frozen=True)
+class Located:
+    """A point traced to lines lo..hi of a file, in today's lines."""
+
+    file: FileRel
+    lo: LineNo
+    hi: LineNo
+
+
+@dataclass(frozen=True)
+class NoTextHere:
+    """The point traces to no line of manuscript text: SyncTeX has no answer there, or it is no text (a picture)."""
+
+
+@dataclass(frozen=True)
+class NoSourceHere:
+    """SyncTeX answers lines of the build that cannot be found in today's manuscript (edited since, or no record)."""
+
+
+@dataclass(frozen=True)
+class SourceUnreadable:
+    """The file the point traces to cannot be read as text."""
+
+
+@dataclass(frozen=True)
+class BuildGone:
+    """The build the point was asked on is gone."""
+
+
+LocateResult = Located | NoTextHere | NoSourceHere | SourceUnreadable | BuildGone
+
+
+@dataclass(frozen=True)
+class Piece:
+    """One piece of where a range prints: its page and its box as fractions of that page, from its top left."""
+
+    page: PageNo
+    x: float
+    y: float
+    w: float
+    h: float
+
+
+@dataclass(frozen=True)
+class Printed:
+    """Where a range prints on build pdf_build: the page and the top (a fraction of its height) of its first piece,
+    and every piece (boxes; none for a side placed at the line of a neighbouring block)."""
+
+    page: PageNo
+    y: float
+    pdf_build: BuildName
+    boxes: tuple[Piece, ...]
+
+
+@dataclass(frozen=True)
+class NotPrinted:
+    """A range with no page: the document has no build on screen (no_build), or that build does not print it."""
+
+    error: PlaceError
+
+
+PrintResult = Printed | NotPrinted
+
+
+@dataclass(frozen=True)
+class Where:
+    """One side of a pair place: its line facts and where its first lines print."""
+
+    place: Place
+    printed: PrintResult
+
+
+@dataclass(frozen=True)
+class PlaceFound:
+    """Where the leaving range stands in the pair document (spec §4): the pair document's key, whether a document
+    read stopped at the file limit, the leaving side and the arriving side."""
+
+    pair: DocKey
+    partial: bool
+    leaving: Where
+    arriving: Where
+
+
+@dataclass(frozen=True)
+class PlaceNone:
+    """No place can be given (spec §4): the pair document's key, whether the pair is linked, and why."""
+
+    pair: DocKey
+    linked: bool
+    why: NoPlace
+
+
+@dataclass(frozen=True)
+class FileNotInDoc:
+    """A line request names a file the document, read to its end, does not read."""
+
+    file: FileRel
+
+
+PlaceOutcome = PlaceFound | PlaceNone | FileNotInDoc

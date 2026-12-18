@@ -334,7 +334,7 @@ def pin_route_bundle(
         get=(
             lambda request: listing_get(request, app, remote_base_for),
             lambda request: location_get(request, app),
-            lambda request: pairing_get(request, app.pairs),
+            lambda request: pairing_get(request, app.pairs, app.document_facts),
         ),
         post_documents=(
             PostDocRoute(PICK_PATH, lambda request: location_post(request, app)),

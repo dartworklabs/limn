@@ -399,6 +399,17 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
     )
 
 
+def synctex_answers(D: Doc, request: Selection, ctx: PickContext) -> bool:
+    """Whether SyncTeX names any line for request's box on the PDF of the build it names (source.by_synctex, the same
+    sampling pick runs) - for a caller that got NoSourceHere and must tell "no text here" from "text the manuscript no
+    longer holds" (GET /api/pair-place). Runs SyncTeX; reads and writes nothing else."""
+    pdf = ctx.builds.publication(D, request.pdir.name, ctx.state).pdf
+    geometry = ctx.geometry.read(pdf)
+    x0, y0, x1, y1 = request.box
+    turned = geometry(request.page) if geometry is not None else None
+    return source.by_synctex(pdf, request.page, x0, y0, x1, y1, turned) is not None
+
+
 INPUTS_READ = 8  # the files read where SyncTeX's range lies that one pick weighs at most
 
 

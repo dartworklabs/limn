@@ -21,33 +21,53 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, Region, ReviewPin
-from limn.pins.pairing.align_rules import align, blocks_by_level, place_of
+from limn.pins.pairing.align_rules import align, blocks_by_level, from_place, place_of
 from limn.pins.pairing.block_rules import overlapping
 from limn.pins.pairing.link_parse import link_value, next_bytes, parse_links
 from limn.pins.pairing.link_queries import read_links
 from limn.pins.pairing.model import (
     Alignment,
     BlockCounts,
+    BlockIndex,
+    BuildGone,
     Count,
     DocKey,
+    Edge,
     EnvName,
+    FileNotInDoc,
     FileRel,
     LineNo,
+    LineRequest,
     LinkDamaged,
     LinkFile,
     LinkMissing,
     LinkRead,
     LinkUnreadable,
     LinkValue,
+    Located,
+    LocateResult,
+    NoPlace,
+    NoSourceHere,
+    NoTextHere,
+    NotPrinted,
     PairKey,
     PairLine,
     PairsMd,
+    Piece,
     PinId,
     PinPlace,
+    PlaceFound,
+    PlaceNone,
+    PlaceOutcome,
+    PointRequest,
+    Printed,
+    PrintResult,
     Side,
     SourceLine,
+    SourceUnreadable,
     Span,
     TooLarge,
+    Where,
 )
 from limn.pins.pairing.reading_service import LatexParser, ReadDoc, Unreadable, read_document
 from limn.pins.store import PinsMdNotWritten, PinStore
@@ -59,6 +79,13 @@ from limn.runtime.documents import Doc, PairDecl
 AnchorStands = Callable[[Pin, Sequence[SourceLine]], bool]
 
 FAILED_FOR = 15.0  # seconds a pair that could not be aligned is answered from memory while its main files stay
+# The points a pair-place point request asks, in turn, as offsets from it in fractions of the page: the point itself,
+# then at the same height 0.2 of the page width to the left and to the right, then those three 0.03 and 0.06 of the
+# page height lower (spec §4: a margin, the gap between two columns or a picture is passed over to the nearest text).
+# Each is clamped to the page; the first whose lines lie in a block of the document wins.
+PROBES: tuple[tuple[float, float], ...] = tuple((dx, dy) for dy in (0.0, 0.03, 0.06) for dx in (0.0, -0.2, 0.2))
+# Of the reasons the probes met when none found text, the one answered: the first of these met, else no_text_here.
+PROBE_FAILURES: tuple[NoPlace, ...] = ("source_unreadable", "no_source_here", "pair_too_large")
 
 
 @dataclass(frozen=True)
@@ -131,6 +158,16 @@ class LinkSetMdNotWritten:
 LinkOutcome = LinkSet | LinkStateUnreadable | LinkSetMdNotWritten
 
 
+@dataclass(frozen=True)
+class PairPlacing:
+    """What GET /api/pair-place needs of the run's builds (limn.pins.runtime.PinCommands.pair_locate and pair_printed):
+    where one point of a document's build traces to in today's lines, and where lines of a document's file print on
+    the build it has on screen."""
+
+    locate: Callable[[Doc, PointRequest], LocateResult]
+    printed: Callable[[Doc, Span], PrintResult]
+
+
 def pair_docs(pairs: Sequence[PairDecl], by_key: Callable[[str], Doc | None]) -> list[PairDocs]:
     """The declared pairs whose two keys name a document of this run (startup refuses any other), in declared order."""
     out: list[PairDocs] = []
@@ -156,11 +193,13 @@ class PairService:
         clock: Callable[[], float],
         doc_of: Callable[[Pin], str] = lambda pin: pin.core.doc or "",
         writer: LinkWriter | None = None,
+        placing: PairPlacing | None = None,
     ) -> None:
         """A service over the declared pairs, the link state file, the manuscript tree root and the state folder, the
         floating environments, the LaTeX parser and a monotonic clock; nothing remembered yet. doc_of names the
         document a pin belongs to (the run binds limn.runtime.documents.pin_doc_key: a pin stored without one is
-        the first document's). writer is what switching a link needs (set_link); a service without one only reads."""
+        the first document's). writer is what switching a link needs (set_link), placing what a pair place needs of
+        the builds (place); a service without them answers neither."""
         self._pairs: Callable[[], Sequence[PairDocs]] = pairs
         self._links_file: Callable[[], Path] = links_file
         self._root: Callable[[], Path] = root
@@ -170,6 +209,7 @@ class PairService:
         self._clock: Callable[[], float] = clock
         self._doc_of: Callable[[Pin], str] = doc_of
         self._writer: LinkWriter | None = writer
+        self._placing: PairPlacing | None = placing
         self._memory: dict[str, _Kept] = {}
         self._guard: threading.Lock = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
@@ -301,6 +341,58 @@ class PairService:
                 return LinkSetMdNotWritten(self._brief_now(doc.key), error)
             case None:
                 return LinkSet(self._brief_now(doc.key))
+
+    def place(self, pair: PairDocs, doc: Doc, request: PointRequest | LineRequest) -> PlaceOutcome:
+        """Where request - a point of doc's build or lines of a file doc reads - lies in the other document of pair
+        (GET /api/pair-place, spec §4).
+
+        No place for an unlinked pair (unlinked, nothing traced) or one that cannot be aligned (pair_too_large,
+        source_unreadable). The request becomes doc's blocks: a line request's lines (_line_blocks), a point by the
+        probes (_point_blocks). The answer has both sides: the leaving side - doc's blocks of every bundle that holds
+        one of them (from_place) - and the arriving side (place_of), each with where its lines print on its own
+        document's build on screen (_printed); an empty arriving side is placed at its after (else before) line, with
+        no boxes. Aligns the pair when no remembered alignment is about today's files; writes nothing."""
+        placing = self._placing
+        if placing is None:
+            raise RuntimeError("this pair service has no placing")
+        side: Side = "source" if doc.key == pair.decl.source else "translation"
+        other = pair.translation if side == "source" else pair.source
+        other_key = DocKey(other.key)
+        if not self.link(pair).linked:
+            return PlaceNone(other_key, False, "unlinked")
+        match self.aligned(pair):
+            case Aligned() as now:
+                pass
+            case TooLarge():
+                return PlaceNone(other_key, True, "pair_too_large")
+            case Unreadable():
+                return PlaceNone(other_key, True, "source_unreadable")
+        read = now.source if side == "source" else now.translation
+        match request:
+            case LineRequest():
+                found = _line_blocks(read, request)
+            case PointRequest():
+                found = _point_blocks(read, doc, request, placing)
+        match found:
+            case FileNotInDoc():
+                return found
+            case str() as why:
+                return PlaceNone(other_key, True, why)
+            case tuple() as blocks:
+                pass
+        leaving, arriving = from_place(now.alignment, side, blocks), place_of(now.alignment, side, blocks)
+        if leaving is None or arriving is None:
+            return PlaceNone(other_key, True, "no_text_here")
+        if arriving.ranges:
+            arrived = _printed(placing, other, arriving.ranges)
+        else:
+            arrived = _at_edge(placing, other, arriving.after or arriving.before)
+        return PlaceFound(
+            other_key,
+            now.alignment.partial,
+            Where(leaving, _printed(placing, doc, leaving.ranges)),
+            Where(arriving, arrived),
+        )
 
     def _brief_now(self, doc_key: str) -> dict[str, object]:
         """brief of a document known to be in a pair."""
@@ -523,3 +615,92 @@ def _identity_text(identity: FileIdentity) -> str:
         identity.mtime_ns,
         identity.ctime_ns,
     )
+
+
+def _line_blocks(read: ReadDoc, request: LineRequest) -> tuple[BlockIndex, ...] | FileNotInDoc | NoPlace:
+    """The blocks of the document read that a line request's lines overlap. A file the document does not read is
+    FileNotInDoc when the document was read to its end, and pair_too_large when the read stopped at the file limit -
+    the file may be one past it (spec §3 한도). Lines in no block (blank lines, comments, the preamble) are
+    no_text_here."""
+    if request.file not in read.lines:
+        return "pair_too_large" if read.partial else FileNotInDoc(request.file)
+    blocks = overlapping(read.blocks, Span(request.file, request.lo, request.hi))
+    return blocks if blocks else "no_text_here"
+
+
+def _clamped(value: float) -> float:
+    """value within a page, 0..1."""
+    return min(max(value, 0.0), 1.0)
+
+
+def _point_blocks(
+    read: ReadDoc, doc: Doc, point: PointRequest, placing: PairPlacing
+) -> tuple[BlockIndex, ...] | NoPlace:
+    """The blocks of the document read that a point traces to: each probe point (PROBES, a point already asked is not
+    asked again) is traced in turn (placing.locate) and the first whose lines overlap a block wins - lines in no block,
+    or in a file the read did not reach, are passed over. A build that is gone ends the probing (pdf_build_gone);
+    otherwise, with no win, the first of PROBE_FAILURES a probe met (a file past the limit of a partial read counts as
+    pair_too_large), else no_text_here."""
+    met: set[NoPlace] = set()
+    asked: set[tuple[float, float]] = set()
+    for dx, dy in PROBES:
+        at = (_clamped(point.x + dx), _clamped(point.y + dy))
+        if at in asked:
+            continue
+        asked.add(at)
+        match placing.locate(doc, PointRequest(point.page, at[0], at[1], point.pdf_build)):
+            case BuildGone():
+                return "pdf_build_gone"
+            case Located(file=file, lo=lo, hi=hi):
+                if file not in read.lines:
+                    if read.partial:
+                        met.add("pair_too_large")
+                    continue
+                blocks = overlapping(read.blocks, Span(file, lo, hi))
+                if blocks:
+                    return blocks
+            case NoTextHere():
+                pass
+            case NoSourceHere():
+                met.add("no_source_here")
+            case SourceUnreadable():
+                met.add("source_unreadable")
+    for why in PROBE_FAILURES:
+        if why in met:
+            return why
+    return "no_text_here"
+
+
+def _printed(placing: PairPlacing, doc: Doc, spans: Sequence[Span]) -> PrintResult:
+    """Where spans (a place's ranges, not empty) print on doc's build on screen: the page and top of the first span
+    that prints, and the pieces of every span that prints on that build. No build is no_build. When no span prints -
+    a range too long to be marked prints no piece - the first line alone gives the page and the top, with no boxes;
+    when that does not print either, not_in_build."""
+    first: Printed | None = None
+    boxes: list[Piece] = []
+    for span in spans:
+        match placing.printed(doc, span):
+            case Printed() as got:
+                first = first or got
+                if got.pdf_build == first.pdf_build:
+                    boxes.extend(got.boxes)
+            case NotPrinted(error="no_build"):
+                return NotPrinted("no_build")
+            case NotPrinted():
+                pass
+    if first is not None:
+        return Printed(first.page, first.y, first.pdf_build, tuple(boxes))
+    head = spans[0]
+    return _at_edge(placing, doc, Edge(head.file, head.lo))
+
+
+def _at_edge(placing: PairPlacing, doc: Doc, edge: Edge | None) -> PrintResult:
+    """Where one line prints on doc's build on screen, with no boxes: the line an empty side stands after or before
+    (spec §4, 보충 4). None - a document with no block at all - prints nowhere (not_in_build)."""
+    if edge is None:
+        return NotPrinted("not_in_build")
+    match placing.printed(doc, Span(edge.file, edge.line, edge.line)):
+        case Printed() as got:
+            return Printed(got.page, got.y, got.pdf_build, ())
+        case NotPrinted() as missing:
+            return missing

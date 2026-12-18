@@ -529,24 +529,47 @@ def _side(bundle: Bundle, side: Side) -> tuple[BlockIndex, ...]:
     return bundle.source if side == "source" else bundle.translation
 
 
+def _hits(alignment: Alignment, leaving: Side, blocks: Sequence[BlockIndex]) -> list[int]:
+    """The positions of the bundles that hold one of blocks on the leaving side, in order."""
+    wanted = set(blocks)
+    return [k for k, bundle in enumerate(alignment.bundles) if wanted.intersection(_side(bundle, leaving))]
+
+
+def _precision(found: Sequence[Bundle]) -> tuple[Level, PlaceHow]:
+    """The least precise level of the bundles found, and their how - mixed when they differ. found is not empty."""
+    level: Level = max((b.level for b in found), key=PRECISION.__getitem__)
+    hows = {b.how for b in found}
+    return level, (found[0].how if len(hows) == 1 else "mixed")
+
+
+def from_place(alignment: Alignment, leaving: Side, blocks: Sequence[BlockIndex]) -> Place | None:
+    """The leaving side of the place of blocks (place_of): the leaving document's blocks of every bundle that holds one
+    of blocks - the range the arriving place answers for - as line ranges in reading order (RANGES_MAX at most, more
+    past that), with place_of's level and how; None for no such bundle. Never empty: each bundle found holds a block
+    of the leaving side."""
+    hit = _hits(alignment, leaving, blocks)
+    if not hit:
+        return None
+    own = alignment.source if leaving == "source" else alignment.translation
+    found = [alignment.bundles[k] for k in hit]
+    level, how = _precision(found)
+    spans = _ranges(own, [x for b in found for x in _side(b, leaving)])
+    return Place(level, how, tuple(spans[:RANGES_MAX]), more=len(spans) > RANGES_MAX)
+
+
 def place_of(alignment: Alignment, leaving: Side, blocks: Sequence[BlockIndex]) -> Place | None:
     """Where blocks of the leaving document stand in the other one; None for no blocks.
 
     The place covers the other side of every bundle that holds one of the blocks. When that side is empty, the place
     stands after the last line of the other document's block before it (the nearest earlier bundle with blocks on
     that side), or, at the head of the document, before the first line of the block after it."""
-    if not blocks:
-        return None
-    wanted = set(blocks)
-    other: Side = "translation" if leaving == "source" else "source"
-    other_blocks = alignment.translation if leaving == "source" else alignment.source
-    hit = [k for k, bundle in enumerate(alignment.bundles) if wanted.intersection(_side(bundle, leaving))]
+    hit = _hits(alignment, leaving, blocks)
     if not hit:
         return None
+    other: Side = "translation" if leaving == "source" else "source"
+    other_blocks = alignment.translation if leaving == "source" else alignment.source
     found = [alignment.bundles[k] for k in hit]
-    level: Level = max((b.level for b in found), key=PRECISION.__getitem__)
-    hows = {b.how for b in found}
-    how: PlaceHow = found[0].how if len(hows) == 1 else "mixed"
+    level, how = _precision(found)
     spans = _ranges(other_blocks, [x for b in found for x in _side(b, other)])
     if spans:
         return Place(level, how, tuple(spans[:RANGES_MAX]), more=len(spans) > RANGES_MAX)
