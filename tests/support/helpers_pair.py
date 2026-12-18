@@ -5,7 +5,8 @@ a one-page build whose PDF the viewer opens, and THIRD after them when a test cl
 pair). The server declares no pair: the document entries' pair is put in by a route patch of GET /api/docs and both
 GET /api/meta reads (self.pair, one PairFacts per document, keys and values as spec §8 writes them), and GET /api/pair,
 GET /api/pair-place and POST /api/pair-link are answered with canned JSON copied from spec §4 and §8 (place_answer,
-pair_answer, the link switch changing self.pair). Every /api/pair* request is logged (self.pair_requests). hold(page,
+pair_answer, the link switch changing self.pair); self.place, when set, is the pair-place answer instead. Every
+/api/pair* request is logged (self.pair_requests). hold(page,
 glob) holds the next request matching glob and returns a function that answers it later, as it would have been
 answered then. self.role, when set, is the role both meta reads give the person (me.role), and while self.meta_down
 holds the light meta poll gets no answer (the request fails as a lost connection does).
@@ -149,8 +150,8 @@ class PairDocsBase(BrowserBase):
 
     def setUp(self):
         """The two LaTeX documents with their builds, THIRD with one page, the pair linked from the start, no request
-        logged, no refusal set for the link switch, the person's role as the server answers it and the light poll
-        answered."""
+        logged, no refusal set for the link switch, the pair place as place_answer gives it, the person's role as the
+        server answers it and the light poll answered."""
         super().setUp()
         src = ps.APP.C.src
         (src / "en").mkdir(exist_ok=True)
@@ -171,6 +172,7 @@ class PairDocsBase(BrowserBase):
         self.pair: dict[str, dict[str, object]] = copy.deepcopy(PAIR)
         self.pair_requests: list[str] = []
         self.link_refusal: tuple[int, dict[str, object]] | None = None
+        self.place: dict[str, object] | None = None
         self.role: str | None = None
         self.meta_down = False
 
@@ -188,9 +190,10 @@ class PairDocsBase(BrowserBase):
         return super().route(route)
 
     def answer_pair(self, route) -> None:
-        """Answer a pair path from self.pair: GET /api/pair (pair_answer), GET /api/pair-place (place_answer), and POST
-        /api/pair-link, which answers self.link_refusal when set and otherwise switches the pair as Alice, giving it a new
-        pair_rev, and answers the asked document's facts. A document in no pair is 404 no_pair."""
+        """Answer a pair path from self.pair: GET /api/pair (pair_answer), GET /api/pair-place (self.place when set, else
+        place_answer), and POST /api/pair-link, which answers self.link_refusal when set and otherwise switches the pair
+        as Alice, giving it a new pair_rev, and answers the asked document's facts. A document in no pair is 404
+        no_pair."""
         rq = route.request
         u = urlparse(rq.url)
         query = parse_qs(u.query)
@@ -201,7 +204,7 @@ class PairDocsBase(BrowserBase):
         if u.path == "/api/pair":
             return self.reply(route, 200, pair_answer(self.pair[doc], int((query.get("offset") or ["0"])[0])))
         if u.path == "/api/pair-place":
-            return self.reply(route, 200, place_answer(doc, self.pair[doc]))
+            return self.reply(route, 200, self.place if self.place is not None else place_answer(doc, self.pair[doc]))
         if self.link_refusal is not None:
             return self.reply(route, *self.link_refusal)
         self.switch_link(bool(body["linked"]), ALICE_BY)

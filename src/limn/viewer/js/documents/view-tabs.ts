@@ -448,9 +448,10 @@ $('#doc-links').addEventListener(
 // ---- The documents popover ([+N] or the chooser, docs/handbook/viewer.md §문서 링크가 넘칠 때)
 // Every document in DOCS order, one row each: the current one's check, the name (user text) with its build state
 // (docState), the page count and, for the first nine, the Alt+number that picks it. Choosing a row is a document link's
-// click (data-act "doc": switchDoc). With nine documents or more a field on top filters the rows by name or path. Draws
-// the popover's rows. A redraw with the same documents in the same order (polling) updates each row in place - only
-// what changed - so a focused row keeps its node and the focus, and the filter and the list's scroll stay.
+// click (data-act "doc": a tab switch, documents/flow-pair.ts switchDocByTab). With nine documents or more a field on
+// top filters the rows by name or path. Draws the popover's rows. A redraw with the same documents in the same order
+// (polling) updates each row in place - only what changed - so a focused row keeps its node and the focus, and the
+// filter and the list's scroll stay.
 function drawDocMenu() {
   const list = $('#doc-pop-list'),
     old = findAll(list, ':scope>*', HTMLElement);
@@ -579,7 +580,7 @@ $('#doc-pop').addEventListener('keydown', (event: KeyboardEvent) => {
     event.stopPropagation();
     if (entry) {
       closeDocMenu(true);
-      documentNavigation().open(entry.key);
+      documentNavigation().openTab(entry.key);
     }
     return;
   }

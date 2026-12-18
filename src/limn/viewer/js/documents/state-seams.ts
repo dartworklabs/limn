@@ -266,8 +266,11 @@ function offlineQueue(): OfflineQueue {
 
 // A tab or update notice can start the same switch that redraws the tabs and checks for further updates.
 interface DocumentNavigation {
-  /** Opens a document chosen from the tab menu or an update notice. */
+  /** Opens a document chosen from an update notice. */
   open(doc: string): Promise<void>;
+  /** Opens a document chosen as a tab (a shortcut in the documents popover): between the documents of a linked
+   * translation pair, at the pair place of the reading point. */
+  openTab(doc: string): Promise<void>;
 }
 let DOCUMENT_NAVIGATION: DocumentNavigation | null = null;
 function setDocumentNavigation(navigation: DocumentNavigation) {
@@ -312,8 +315,9 @@ interface PairPlaces {
   /** The point a third down the free PDF area, at its middle, on the page under it; null when no page is there or no
    * build is on screen. */
   readingPoint(): ReadingPoint | null;
-  /** Scrolls the pages so that y (a fraction of the page) of page stands depth px under the PDF pane's top. */
-  placeAt(page: number, y: number, depth: number): void;
+  /** Scrolls the pages so that y (a fraction of the page) of page stands depth px under the PDF pane's top: a glide,
+   * or at once when instant (the arrival's own draw). */
+  placeAt(page: number, y: number, depth: number, instant?: boolean): void;
   /** Flashes a box over each piece, gone when the flash ends or at the next press. */
   flashBoxes(boxes: MarkPiece[]): void;
 }

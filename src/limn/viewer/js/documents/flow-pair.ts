@@ -1,17 +1,169 @@
-// ------------------------------------------------ Translation pair: the link switch's press and the redraws
-// What shows the pair's facts (docs/handbook/viewer.md §여러 문서 전환) is drawn again when they move: the light poll
-// calls refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list changed) and when
-// the connection is lost or back, the browser's network events call it, and so does the answer to a press of the link
-// switch (pressPairSwitch).
+// ------------------------------------------------ Translation pair: the tab switch, the link switch and the redraws
+// A user tab switch between the documents of a linked pair lands on the paragraph that matches the one being read
+// (switchDocByTab, docs/handbook/viewer.md §여러 문서 전환); every other switch goes through switchDoc as it is. What
+// shows the pair's facts is drawn again when they move: the light poll calls refreshPair when a document's pair_rev
+// moves (the link switched, the alignment or the lag list changed) and when the connection is lost or back, the
+// browser's network events call it, and so does the answer to a press of the link switch (pressPairSwitch).
+import { DOC, DOCS, META, META_BY, NAVGEN, SWITCHSEQ } from '../app/state.ts';
 import { errText, translate, translateTemplate } from '../platform/i18n.ts';
 import { isRefusal } from '../platform/api.ts';
+import { $ } from '../platform/dom.ts';
 import { lineNote } from '../platform/notices.ts';
-import { NOTICE_KIND } from '../platform/tables.ts';
+import { NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { docInfo, isViewer } from './state.ts';
-import { forgetPlace, touchPair } from './state-pair.ts';
-import { PAIR_LINK_SOURCE, readPair, setLink } from './api-pair.ts';
+import { PAIR_MEMO, PAIR_TOUCHES, forgetPlace, rememberPlace, touchPair } from './state-pair.ts';
+import { PAIR_LINK_SOURCE, askPlaceAtPoint, readPair, setLink } from './api-pair.ts';
+import {
+  type AskedPlace,
+  arrivalDepth,
+  arrivalNote,
+  landingHolds,
+  linkedPartner,
+  pointKey,
+  stayHolds,
+} from './rules-pair.ts';
+import { pairPlaces, type ReadingPoint } from './state-seams.ts';
 import { offlineNow } from './flow-connection.ts';
-import { drawDocTabs } from './view-tabs.ts';
+import { switchDoc } from './flow-switch.ts';
+import { drawDocTabs, multiDoc } from './view-tabs.ts';
+
+// The source an arrival's note is said under: the next arrival's note takes its place.
+const PAIR_ARRIVAL_SOURCE = 'pair-arrival';
+// What a switch from the document on screen (leaving) to its linked partner (arriving) asks the pair place with: the
+// reading point, the build it is read on and the key its answer is remembered by (rules-pair.ts pointKey).
+interface PlaceAsk {
+  leaving: string;
+  arriving: string;
+  point: ReadingPoint;
+  build: string;
+  key: string;
+}
+// The pair-place request out: what it asked and its answer to come. A switch or a pointer asking the same key on the
+// same document while it is out waits for that answer instead of asking again; once it has come the answer is the
+// remembered one (PAIR_MEMO).
+let PLACE_ASKING: { ask: PlaceAsk; answer: Promise<PairPlaceAnswer> } | null = null;
+
+// The visit on screen as an answer is held against (rules-pair.ts landingHolds): the switch's count, the navigation's,
+// the pair touches, the build on screen and whether the document's pair is linked.
+function visitNow(): AskedPlace {
+  return {
+    seq: SWITCHSEQ,
+    navigation: NAVGEN,
+    touches: PAIR_TOUCHES,
+    build: META ? META.pages_build : '',
+    linked: linkedPartner(docInfo(DOC)) !== null,
+  };
+}
+// What a switch to document doc asks the pair place with: null unless doc is the linked partner of the document on
+// screen, the connection is up and a page of a build stands under the reading point.
+function placeAsk(doc: string | undefined): PlaceAsk | null {
+  const leaving = DOC,
+    entry = docInfo(leaving),
+    facts = entry ? entry.pair : undefined;
+  if (!leaving || !doc || !facts || !META || linkedPartner(entry) !== doc || offlineNow()) return null;
+  const point = pairPlaces().readingPoint(),
+    build = META.pages_build;
+  return point ? { leaving, arriving: doc, point, build, key: pointKey(point, build, facts.pair_rev) } : null;
+}
+// The answer to ask: that of the request out for the same key and document, else of a new request (askPlaceAtPoint),
+// remembered once it comes (rememberPlace).
+function askPlace(ask: PlaceAsk) {
+  const out = PLACE_ASKING;
+  if (out && out.ask.key === ask.key && out.ask.leaving === ask.leaving) return out.answer;
+  const asking = { ask, answer: askPlaceAtPoint(ask.leaving, ask.point, ask.build) };
+  PLACE_ASKING = asking;
+  asking.answer
+    .then(
+      (answer) => rememberPlace(ask.key, ask.leaving, answer),
+      () => {}, // silent: nothing is remembered, and the next switch or pointer asks again
+    )
+    .finally(() => {
+      if (PLACE_ASKING === asking) PLACE_ASKING = null;
+    });
+  return asking.answer;
+}
+// The remembered pair-place answer (PAIR_MEMO) when it was asked by ask's key on its leaving document and - for an
+// arriving document whose meta is read already, which a switch draws at once - its place was measured on the build that
+// meta shows; null otherwise.
+function rememberedPlace(ask: PlaceAsk) {
+  const memo = PAIR_MEMO,
+    shown = META_BY.get(ask.arriving),
+    to = memo ? memo.answer.to : undefined;
+  if (!memo || memo.key !== ask.key || memo.doc !== ask.leaving) return null;
+  return !shown || !to || to.pdf_build === shown.pages_build ? memo.answer : null;
+}
+// Brings the arrival to answer's place when the answer may still move the view (landingHolds): at once when it lands
+// at the arrival's own draw (instant), else in a glide, with the flash on the place's boxes. An answer that gives no
+// place, or none on a page, keeps the view while its visit holds (stayHolds). Either says its note (arrivalNote) on the
+// status line; an answer that does neither is dropped unsaid.
+function arriveAt(ask: PlaceAsk, answer: PairPlaceAnswer, elapsedMs: number, asked: AskedPlace, instant: boolean) {
+  const now = visitNow(),
+    to = answer.to;
+  if (landingHolds(asked, now, answer, elapsedMs) && to && typeof to.page === 'number' && typeof to.y === 'number') {
+    pairPlaces().placeAt(to.page, to.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
+    pairPlaces().flashBoxes(to.boxes || []);
+  } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
+  const note = arrivalNote(answer);
+  if (note)
+    lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
+}
+// A user tab switch (a document link, the documents popover, the navigation sheet's documents, the document chooser,
+// Ctrl+PgUp/PgDn, Alt+number) to document doc. To the linked partner of the document on screen, with a reading point
+// on a build and the connection up (placeAsk), it lands on the pair place of that point (§9 같은 문단으로 전환);
+// otherwise it is switchDoc as it is. A remembered answer for the point now that gives a place (rememberedPlace) makes
+// the first draw the pair place. Without one the remembered spot is drawn first, exactly as switchDoc draws it, and
+// the pair place is asked then: its answer moves the view only while it holds (arriveAt) - within PAIR_TIMING.waitMs
+// of the switch, in the visit drawn, with no input since, measured on the build on screen and the link still on. One
+// that comes before the draw (a document whose meta is still being read) lands at the draw.
+async function switchDocByTab(doc: string | undefined): Promise<void> {
+  const ask = placeAsk(doc);
+  if (!ask) {
+    await switchDoc(doc);
+    return;
+  }
+  const memo = rememberedPlace(ask);
+  let came = memo && memo.level !== 'none' && memo.to && !memo.to.place_error ? { answer: memo, elapsedMs: 0 } : null,
+    asked: AskedPlace | null = null;
+  const remembered = came !== null,
+    switching = switchDoc(ask.arriving, () => {
+      asked = visitNow();
+      if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
+    });
+  if (!remembered) {
+    const started = performance.now();
+    askPlace(ask).then(
+      (answer) => {
+        came = { answer, elapsedMs: performance.now() - started };
+        if (asked) arriveAt(ask, answer, came.elapsedMs, asked, false);
+      },
+      () => {}, // silent: the switch stays at the remembered spot
+    );
+  }
+  await switching;
+}
+// Ctrl+PgUp/PgDn: the document step places away from the one on screen in DOCS order, round the ends, as a tab switch.
+function cycleDoc(step: number) {
+  if (!multiDoc()) return;
+  const index = DOCS.findIndex((entry) => entry.key === DOC);
+  switchDocByTab(DOCS[(index + step + DOCS.length) % DOCS.length].key);
+}
+// A pointer or the focus reaching the link of the linked partner of the document on screen (in the row, the documents
+// popover or the navigation sheet's documents) asks the pair place of the reading point ahead (askPlace), so the switch
+// the link may start finds it remembered; nothing is asked when a switch would not ask (placeAsk) or the answer is
+// remembered already.
+function askAhead(event: Event) {
+  const control = event.target instanceof HTMLElement && event.target.matches('[data-act=doc]') ? event.target : null,
+    ask = control ? placeAsk(control.dataset.doc) : null;
+  if (ask && !rememberedPlace(ask)) void askPlace(ask);
+}
+for (const list of [$('#doc-links'), $('#doc-pop-list'), $('#ns-docs-list')]) {
+  list.addEventListener('pointerenter', askAhead, true);
+  list.addEventListener('focusin', askAhead);
+}
+// The person's own wheel, press, touch or key counts a pair touch (touchPair): a pair place asked before it no longer
+// moves the view. Scrolls the pages make themselves are no input and do not count.
+for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'keydown'])
+  document.addEventListener(eventType, touchPair, { capture: true, passive: true });
 
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
 // documents popover and the navigation sheet). The pins are read again by the poll itself.
@@ -61,4 +213,4 @@ async function pressPairSwitch(doc: string) {
   }
 }
 
-export { refreshPair, pressPairSwitch };
+export { cycleDoc, refreshPair, pressPairSwitch, switchDocByTab };

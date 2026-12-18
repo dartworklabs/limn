@@ -80,7 +80,6 @@ import {
   COMPARISON_SCOPE,
 } from './revisions/flow.ts';
 import {
-  cycleDoc,
   openNavigationSheet,
   switchDoc,
   loadViews,
@@ -280,7 +279,7 @@ import { offeredWords, shownWords, roveSegment } from './platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from './app/rules-tables.ts';
 import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn } from './documents/state.ts';
 import { useLevel } from './documents/rules.ts';
-import { pressPairSwitch } from './documents/flow-pair.ts';
+import { cycleDoc, pressPairSwitch, switchDocByTab } from './documents/flow-pair.ts';
 import { setHtml } from './platform/markup.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
@@ -416,6 +415,7 @@ setDocumentNavigation({
   open: async (doc) => {
     await switchDoc(doc);
   },
+  openTab: switchDocByTab,
 });
 setSplitPane({ docsNoted: refreshSide, sideDoc: shownSideDoc, addressChanged: followSideHash });
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
@@ -787,12 +787,13 @@ document.addEventListener('click', (event) => {
       if (id !== null) openEdit(id);
       break;
     case 'doc': {
-      // inMenu is read before switchDoc(): for a cached document switchDoc finishes synchronously through drawDocTabs,
-      // which redraws the open #nav-sheet (drawDocsMenu) and detaches the control from the DOM. control.closest() after
-      // switchDoc would return null, leaving the sheet open and blocking the next tap on a tab.
+      // A user tab switch (documents/flow-pair.ts switchDocByTab). inMenu is read before it: for a cached document the
+      // switch finishes synchronously through drawDocTabs, which redraws the open #nav-sheet (drawDocsMenu) and
+      // detaches the control from the DOM. control.closest() after the switch would return null, leaving the sheet
+      // open and blocking the next tap on a tab.
       const inMenu = !!control.closest('#nav-sheet');
       if (control.closest('#doc-pop')) closeDocMenu(true);
-      switchDoc(control.dataset.doc);
+      switchDocByTab(control.dataset.doc);
       if (inMenu) $('#nav-sheet').close();
       break;
     }
@@ -1071,7 +1072,7 @@ document.addEventListener('click', (event) => {
   }
 });
 $('#doc-select').addEventListener('change', (event: Event) => {
-  if (event.target instanceof HTMLSelectElement) switchDoc(event.target.value);
+  if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
 $('#revision-file').addEventListener('change', renderRevisionFile);
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
@@ -1182,7 +1183,7 @@ document.addEventListener('keydown', (event) => {
         event.preventDefault();
         closePageList(false);
         closeDocMenu($('#doc-pop').contains(target));
-        switchDoc(entry.key);
+        switchDocByTab(entry.key);
       }
       return;
     }

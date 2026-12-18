@@ -6309,22 +6309,46 @@ function linkedPartner(entry) {
 function pointKey(point, build, pairRevision) {
   return [point.page, point.x.toFixed(3), point.y.toFixed(3), build, pairRevision].join(' ');
 }
-// Whether an answer to a pair-place request asked in visit `asked` may still move the view of visit `now`, elapsedMs
-// after the request: it came inside the wait, the switch, the navigation and the pair touches are the ones it was asked
-// in, it was measured on the build now on screen, the link is still on, and it gives a place with a page. Pure.
-function landingHolds(asked, now, answer, elapsedMs) {
-  const to = answer.to;
+// Whether an answer to a pair-place request asked in visit `asked` still speaks to visit `now`, elapsedMs after the
+// request: it came inside the wait, and the switch, the navigation and the pair touches are the ones it was asked in.
+// Pure.
+function visitHolds(asked, now, elapsedMs) {
   return (
     elapsedMs <= PAIR_TIMING.waitMs &&
     now.seq === asked.seq &&
     now.navigation === asked.navigation &&
-    now.touches === asked.touches &&
+    now.touches === asked.touches
+  );
+}
+// Whether an answer to a pair-place request asked in visit `asked` may still move the view of visit `now`, elapsedMs
+// after the request: the visit holds (visitHolds), it was measured on the build now on screen, the link is still on,
+// and it gives a place with a page. Pure.
+function landingHolds(asked, now, answer, elapsedMs) {
+  const to = answer.to;
+  return (
+    visitHolds(asked, now, elapsedMs) &&
     to !== undefined &&
     now.build === to.pdf_build &&
     now.linked &&
     answer.level !== 'none' &&
     !to.place_error
   );
+}
+// Whether an answer that gives no place to go to - level none, or an arriving side with no page (to.place_error) - is
+// still said in visit `now` (arrivalNote) while the view stays: the visit it was asked in holds (visitHolds). Pure.
+function stayHolds(asked, now, answer, elapsedMs) {
+  return visitHolds(asked, now, elapsedMs) && (answer.level === 'none' || !!(answer.to && answer.to.place_error));
+}
+// How far under the PDF pane's top an arriving place stands (px): as far from the reading point's depth as the leaving
+// block's first line (from) stood from the point, when from was measured on the point's page and on the build the point
+// was read on (build); else at the point's own depth. Pure.
+function arrivalDepth(
+  point,
+  build,
+  from,
+) {
+  if (!from || from.page !== point.page || from.pdf_build !== build || typeof from.y !== 'number') return point.depth;
+  return point.depth + (from.y - point.y) * point.pageHeight;
 }
 // The note an arrival shows for answer: why no place was given, why the arriving side has no page, or that the place is
 // a whole group or section; null for a block. Pure.
@@ -6977,9 +7001,10 @@ $('#doc-links').addEventListener(
 // ---- The documents popover ([+N] or the chooser, docs/handbook/viewer.md §문서 링크가 넘칠 때)
 // Every document in DOCS order, one row each: the current one's check, the name (user text) with its build state
 // (docState), the page count and, for the first nine, the Alt+number that picks it. Choosing a row is a document link's
-// click (data-act "doc": switchDoc). With nine documents or more a field on top filters the rows by name or path. Draws
-// the popover's rows. A redraw with the same documents in the same order (polling) updates each row in place - only
-// what changed - so a focused row keeps its node and the focus, and the filter and the list's scroll stay.
+// click (data-act "doc": a tab switch, documents/flow-pair.ts switchDocByTab). With nine documents or more a field on
+// top filters the rows by name or path. Draws the popover's rows. A redraw with the same documents in the same order
+// (polling) updates each row in place - only what changed - so a focused row keeps its node and the focus, and the
+// filter and the list's scroll stay.
 function drawDocMenu() {
   const list = $('#doc-pop-list'),
     old = findAll(list, ':scope>*', HTMLElement);
@@ -7108,7 +7133,7 @@ $('#doc-pop').addEventListener('keydown', (event) => {
     event.stopPropagation();
     if (entry) {
       closeDocMenu(true);
-      documentNavigation().open(entry.key);
+      documentNavigation().openTab(entry.key);
     }
     return;
   }
@@ -10491,9 +10516,11 @@ function restoreView(view) {
 // page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
 // document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending). Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not
-// happen from one the person has moved on from since).
-async function switchDoc(doc) {
+// (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
+// translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
+// Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
+// the person has moved on from since).
+async function switchDoc(doc, arrive) {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
@@ -10540,6 +10567,7 @@ async function switchDoc(doc) {
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
+  if (arrive && seq === SWITCHSEQ) arrive();
   documentWork().openDraft();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
@@ -10601,11 +10629,6 @@ function docTitle(review) {
     ' · ' +
     translateTemplate('열린 {n}', { n: PINS.length }) +
     (review && REVIEW_ALL.length ? ' · ' + translateTemplate('검토 {n}', { n: REVIEW_ALL.length }) : '');
-}
-function cycleDoc(step) {
-  if (!multiDoc()) return;
-  const index = DOCS.findIndex((entry) => entry.key === DOC);
-  switchDoc(DOCS[(index + step + DOCS.length) % DOCS.length].key);
 }
 // Each history traversal is a new navigation generation (NAVGEN), also one back to the document on screen - except the
 // back layer's own entry (layout/input.ts: a back that closes a sheet, or the entry it pops itself), which leaves the
@@ -21777,11 +21800,143 @@ async function setLink(doc, linked) {
   ).data;
 }
 
-// ------------------------------------------------ Translation pair: the link switch's press and the redraws
-// What shows the pair's facts (docs/handbook/viewer.md §여러 문서 전환) is drawn again when they move: the light poll
-// calls refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list changed) and when
-// the connection is lost or back, the browser's network events call it, and so does the answer to a press of the link
-// switch (pressPairSwitch).
+// ------------------------------------------------ Translation pair: the tab switch, the link switch and the redraws
+// A user tab switch between the documents of a linked pair lands on the paragraph that matches the one being read
+// (switchDocByTab, docs/handbook/viewer.md §여러 문서 전환); every other switch goes through switchDoc as it is. What
+// shows the pair's facts is drawn again when they move: the light poll calls refreshPair when a document's pair_rev
+// moves (the link switched, the alignment or the lag list changed) and when the connection is lost or back, the
+// browser's network events call it, and so does the answer to a press of the link switch (pressPairSwitch).
+
+// The source an arrival's note is said under: the next arrival's note takes its place.
+const PAIR_ARRIVAL_SOURCE = 'pair-arrival';
+// What a switch from the document on screen (leaving) to its linked partner (arriving) asks the pair place with: the
+// reading point, the build it is read on and the key its answer is remembered by (rules-pair.ts pointKey).
+// The pair-place request out: what it asked and its answer to come. A switch or a pointer asking the same key on the
+// same document while it is out waits for that answer instead of asking again; once it has come the answer is the
+// remembered one (PAIR_MEMO).
+let PLACE_ASKING = null;
+
+// The visit on screen as an answer is held against (rules-pair.ts landingHolds): the switch's count, the navigation's,
+// the pair touches, the build on screen and whether the document's pair is linked.
+function visitNow() {
+  return {
+    seq: SWITCHSEQ,
+    navigation: NAVGEN,
+    touches: PAIR_TOUCHES,
+    build: META ? META.pages_build : '',
+    linked: linkedPartner(docInfo(DOC)) !== null,
+  };
+}
+// What a switch to document doc asks the pair place with: null unless doc is the linked partner of the document on
+// screen, the connection is up and a page of a build stands under the reading point.
+function placeAsk(doc) {
+  const leaving = DOC,
+    entry = docInfo(leaving),
+    facts = entry ? entry.pair : undefined;
+  if (!leaving || !doc || !facts || !META || linkedPartner(entry) !== doc || offlineNow()) return null;
+  const point = pairPlaces().readingPoint(),
+    build = META.pages_build;
+  return point ? { leaving, arriving: doc, point, build, key: pointKey(point, build, facts.pair_rev) } : null;
+}
+// The answer to ask: that of the request out for the same key and document, else of a new request (askPlaceAtPoint),
+// remembered once it comes (rememberPlace).
+function askPlace(ask) {
+  const out = PLACE_ASKING;
+  if (out && out.ask.key === ask.key && out.ask.leaving === ask.leaving) return out.answer;
+  const asking = { ask, answer: askPlaceAtPoint(ask.leaving, ask.point, ask.build) };
+  PLACE_ASKING = asking;
+  asking.answer
+    .then(
+      (answer) => rememberPlace(ask.key, ask.leaving, answer),
+      () => {}, // silent: nothing is remembered, and the next switch or pointer asks again
+    )
+    .finally(() => {
+      if (PLACE_ASKING === asking) PLACE_ASKING = null;
+    });
+  return asking.answer;
+}
+// The remembered pair-place answer (PAIR_MEMO) when it was asked by ask's key on its leaving document and - for an
+// arriving document whose meta is read already, which a switch draws at once - its place was measured on the build that
+// meta shows; null otherwise.
+function rememberedPlace(ask) {
+  const memo = PAIR_MEMO,
+    shown = META_BY.get(ask.arriving),
+    to = memo ? memo.answer.to : undefined;
+  if (!memo || memo.key !== ask.key || memo.doc !== ask.leaving) return null;
+  return !shown || !to || to.pdf_build === shown.pages_build ? memo.answer : null;
+}
+// Brings the arrival to answer's place when the answer may still move the view (landingHolds): at once when it lands
+// at the arrival's own draw (instant), else in a glide, with the flash on the place's boxes. An answer that gives no
+// place, or none on a page, keeps the view while its visit holds (stayHolds). Either says its note (arrivalNote) on the
+// status line; an answer that does neither is dropped unsaid.
+function arriveAt(ask, answer, elapsedMs, asked, instant) {
+  const now = visitNow(),
+    to = answer.to;
+  if (landingHolds(asked, now, answer, elapsedMs) && to && typeof to.page === 'number' && typeof to.y === 'number') {
+    pairPlaces().placeAt(to.page, to.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
+    pairPlaces().flashBoxes(to.boxes || []);
+  } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
+  const note = arrivalNote(answer);
+  if (note)
+    lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
+}
+// A user tab switch (a document link, the documents popover, the navigation sheet's documents, the document chooser,
+// Ctrl+PgUp/PgDn, Alt+number) to document doc. To the linked partner of the document on screen, with a reading point
+// on a build and the connection up (placeAsk), it lands on the pair place of that point (§9 같은 문단으로 전환);
+// otherwise it is switchDoc as it is. A remembered answer for the point now that gives a place (rememberedPlace) makes
+// the first draw the pair place. Without one the remembered spot is drawn first, exactly as switchDoc draws it, and
+// the pair place is asked then: its answer moves the view only while it holds (arriveAt) - within PAIR_TIMING.waitMs
+// of the switch, in the visit drawn, with no input since, measured on the build on screen and the link still on. One
+// that comes before the draw (a document whose meta is still being read) lands at the draw.
+async function switchDocByTab(doc) {
+  const ask = placeAsk(doc);
+  if (!ask) {
+    await switchDoc(doc);
+    return;
+  }
+  const memo = rememberedPlace(ask);
+  let came = memo && memo.level !== 'none' && memo.to && !memo.to.place_error ? { answer: memo, elapsedMs: 0 } : null,
+    asked = null;
+  const remembered = came !== null,
+    switching = switchDoc(ask.arriving, () => {
+      asked = visitNow();
+      if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
+    });
+  if (!remembered) {
+    const started = performance.now();
+    askPlace(ask).then(
+      (answer) => {
+        came = { answer, elapsedMs: performance.now() - started };
+        if (asked) arriveAt(ask, answer, came.elapsedMs, asked, false);
+      },
+      () => {}, // silent: the switch stays at the remembered spot
+    );
+  }
+  await switching;
+}
+// Ctrl+PgUp/PgDn: the document step places away from the one on screen in DOCS order, round the ends, as a tab switch.
+function cycleDoc(step) {
+  if (!multiDoc()) return;
+  const index = DOCS.findIndex((entry) => entry.key === DOC);
+  switchDocByTab(DOCS[(index + step + DOCS.length) % DOCS.length].key);
+}
+// A pointer or the focus reaching the link of the linked partner of the document on screen (in the row, the documents
+// popover or the navigation sheet's documents) asks the pair place of the reading point ahead (askPlace), so the switch
+// the link may start finds it remembered; nothing is asked when a switch would not ask (placeAsk) or the answer is
+// remembered already.
+function askAhead(event) {
+  const control = event.target instanceof HTMLElement && event.target.matches('[data-act=doc]') ? event.target : null,
+    ask = control ? placeAsk(control.dataset.doc) : null;
+  if (ask && !rememberedPlace(ask)) void askPlace(ask);
+}
+for (const list of [$('#doc-links'), $('#doc-pop-list'), $('#ns-docs-list')]) {
+  list.addEventListener('pointerenter', askAhead, true);
+  list.addEventListener('focusin', askAhead);
+}
+// The person's own wheel, press, touch or key counts a pair touch (touchPair): a pair place asked before it no longer
+// moves the view. Scrolls the pages make themselves are no input and do not count.
+for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'keydown'])
+  document.addEventListener(eventType, touchPair, { capture: true, passive: true });
 
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
 // documents popover and the navigation sheet). The pins are read again by the poll itself.
@@ -41305,10 +41460,15 @@ function depthScrollTop(pageBox, y, depth) {
   );
 }
 // Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
-// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest.
-function placeAtDepth(page, y, depth) {
+// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
+// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor): nothing is on its way to watch.
+function placeAtDepth(page, y, depth, instant) {
   const pageBox = document.getElementById('p' + page);
   if (!pageBox) return;
+  if (instant) {
+    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
+    return;
+  }
   glideTo(depthScrollTop(pageBox, y, depth));
   arrivalWatch(() => {
     const currentBox = document.getElementById('p' + page);
@@ -42572,6 +42732,7 @@ setDocumentNavigation({
   open: async (doc) => {
     await switchDoc(doc);
   },
+  openTab: switchDocByTab,
 });
 setSplitPane({ docsNoted: refreshSide, sideDoc: shownSideDoc, addressChanged: followSideHash });
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
@@ -42943,12 +43104,13 @@ document.addEventListener('click', (event) => {
       if (id !== null) openEdit(id);
       break;
     case 'doc': {
-      // inMenu is read before switchDoc(): for a cached document switchDoc finishes synchronously through drawDocTabs,
-      // which redraws the open #nav-sheet (drawDocsMenu) and detaches the control from the DOM. control.closest() after
-      // switchDoc would return null, leaving the sheet open and blocking the next tap on a tab.
+      // A user tab switch (documents/flow-pair.ts switchDocByTab). inMenu is read before it: for a cached document the
+      // switch finishes synchronously through drawDocTabs, which redraws the open #nav-sheet (drawDocsMenu) and
+      // detaches the control from the DOM. control.closest() after the switch would return null, leaving the sheet
+      // open and blocking the next tap on a tab.
       const inMenu = !!control.closest('#nav-sheet');
       if (control.closest('#doc-pop')) closeDocMenu(true);
-      switchDoc(control.dataset.doc);
+      switchDocByTab(control.dataset.doc);
       if (inMenu) $('#nav-sheet').close();
       break;
     }
@@ -43227,7 +43389,7 @@ document.addEventListener('click', (event) => {
   }
 });
 $('#doc-select').addEventListener('change', (event) => {
-  if (event.target instanceof HTMLSelectElement) switchDoc(event.target.value);
+  if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
 $('#revision-file').addEventListener('change', renderRevisionFile);
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
@@ -43338,7 +43500,7 @@ document.addEventListener('keydown', (event) => {
         event.preventDefault();
         closePageList(false);
         closeDocMenu($('#doc-pop').contains(target));
-        switchDoc(entry.key);
+        switchDocByTab(entry.key);
       }
       return;
     }

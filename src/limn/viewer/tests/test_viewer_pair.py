@@ -1,6 +1,7 @@
 """The translation pair in the real viewer (docs/handbook/viewer.md §여러 문서 전환): the document entries' pair facts,
-read on boot and on each light poll, what a moved pair_rev does, the link switch, and the pair place on the pages (the
-reading point, the scroll to an answer's place and the arrival's flash).
+read on boot and on each light poll, what a moved pair_rev does, the link switch, the pair place on the pages (the
+reading point, the scroll to an answer's place and the arrival's flash), and the user tab switch that lands on the pair
+place.
 
 PairDocsBase (tests/support/helpers_pair.py) serves ms and en as a linked pair through the route, with canned pair
 answers copied from the spec's JSON; the plain BrowserBase run has one document in no pair.
@@ -9,11 +10,15 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_pair.py
 """
 
 import json
+import statistics
+from urllib.parse import parse_qs, urlparse
 
 from limn.pins.pairing.http import PAIR_STATE_UNREADABLE, PINS_MD_NOT_WRITTEN
 
+from helpers import add_pin, ps
+from helpers_access import ALICE, actor
 from helpers_browser import VIEWPORTS, BrowserBase, settle, until
-from helpers_pair import ALICE_BY, PAIR, PairDocsBase, place_answer
+from helpers_pair import ALICE_BY, BUILD, PAIR, SIDES, TRANSLATION_FILE, PairDocsBase, place_answer
 
 # Every request whose path is a pair path.
 PAIR_PATH = "/api/pair"
@@ -505,3 +510,329 @@ class PairPlace(PairDocsBase):
         self.assertEqual(
             page.evaluate("[COMPOSE.current, COMPOSE.box, document.querySelectorAll('.sel').length]"), [None, None, 0]
         )
+
+
+# The partner's link in the nav bar's document row, and the pair-place requests a switch or a hover sends.
+EN_LINK = "#doc-links>[data-doc=en]"
+PLACE_GLOB = "**/api/pair-place*"
+# Where a fraction y down page 1 stands under the PDF pane's top (px); the pane's scroll; how many flash boxes stand.
+STANDS = """(y) => {const box = document.getElementById('p1').getBoundingClientRect();
+  return box.top + y * box.height - document.querySelector('#left').getBoundingClientRect().top;}"""
+SCROLL = "document.querySelector('#left').scrollTop"
+FLASHING = "document.querySelectorAll('.sel.flash[data-pair-flash]').length"
+# What the status line says of an arrival: its title and kind, null while it says nothing.
+ARRIVAL_SAYS = "(n => n ? [n.title, n.kind] : null)(LINE.find(n => n.source === 'pair-arrival'))"
+# Whether the remembered pair place is the one for the reading point now, on the build and pair revision now.
+MEMO_FITS = """!!PAIR_MEMO && PAIR_MEMO.key === pointKey(pairPlaces().readingPoint(), META.pages_build,
+  docInfo(DOC).pair.pair_rev)"""
+# Records, at the first frame after the next click, the document on screen and where y down its page 1 stands.
+FIRST_FRAME = """(y) => {window.__first = null; document.addEventListener('click', () => requestAnimationFrame(() => {
+  const box = document.getElementById('p1').getBoundingClientRect();
+  window.__first = {doc: DOC, stands: box.top + y * box.height - document.querySelector('#left').getBoundingClientRect().top};
+}), {capture: true, once: true});}"""
+# Records, for the next click: how long its handlers took (capture on the window to the window's bubble) and how long
+# until the first frame after them, with the document on screen and whether its page 1 stands then.
+CLICK_TO_FRAME = """() => {window.__paint = null; let start = 0;
+  window.addEventListener('click', () => { start = performance.now(); }, {capture: true, once: true});
+  window.addEventListener('click', () => { const handled = performance.now() - start;
+    requestAnimationFrame(() => { window.__paint = {doc: DOC, page: !!document.getElementById('p1'), handled,
+      frame: performance.now() - start}; }); }, {once: true});}"""
+
+
+class PairSwitchLanding(PairDocsBase):
+    """A user tab switch between the linked pair's documents (docs/handbook/viewer.md §여러 문서 전환) lands on the
+    paragraph that matches the one being read: a cached document draws at its remembered spot at once, and an answer that
+    comes within 250 ms in the same visit, measured on the build on screen and with no input since, brings that paragraph
+    to the height the leaving one stood at and flashes it; a hovered link's answer, asked ahead, makes the first draw the
+    pair place. Every other route of a switch, an unlinked or offline pair and a document with no build ask nothing."""
+
+    THIRD = "nt=Notes:notes.pdf"
+
+    def cached(self, page):
+        """en read (its meta cached) and ms back on screen, by switches that ask nothing, settled; self.spot is the scroll
+        en's remembered spot draws at (the top of its page 1), and the requests logged so far are forgotten."""
+        spots = []
+        for doc in ("en", "ms", "en", "ms"):
+            page.evaluate("k => switchDoc(k)", doc)
+            page.wait_for_function("DOC===%s" % json.dumps(doc))
+            settle(page)
+            spots.append(page.evaluate(SCROLL))
+        self.spot = spots[2]
+        self.assertGreater(self.spot, 0)
+        self.pair_requests.clear()
+
+    def place_requests(self):
+        """The GET /api/pair-place requests answered so far."""
+        return [path for path in self.pair_requests if path.startswith("/api/pair-place")]
+
+    def pair_depth(self, page, leaving="ms"):
+        """Where the pair place should stand under the pane top (px) for a switch from the reading point now: the
+        point's depth, moved by how far the leaving block's first line (SIDES[leaving], on the page and build the point
+        is read on) stands from the point."""
+        point = page.evaluate("pairPlaces().readingPoint()")
+        return point["depth"] + (SIDES[leaving]["y"] - point["y"]) * point["pageHeight"]
+
+    def lands(self, page, depth, arriving="en"):
+        """Wait until the arriving block's first line (SIDES[arriving]) stands depth px under the pane top, within 2px;
+        it is not the remembered spot."""
+        until(page, lambda: abs(page.evaluate(STANDS, SIDES[arriving]["y"]) - depth) <= 2)
+        self.assertNotEqual(page.evaluate(SCROLL), self.spot)
+
+    def stays(self, page, scroll):
+        """After the answer had time to move the view (400ms) and the page settled: the pane still scrolled to scroll
+        and no flash box standing."""
+        page.wait_for_timeout(400)
+        settle(page)
+        self.assertEqual(page.evaluate(SCROLL), scroll)
+        self.assertEqual(page.evaluate(FLASHING), 0)
+
+    def test_a_cached_document_draws_before_any_pair_answer(self):
+        """The pair-place answer held back: the click has already drawn en, its page standing at its remembered spot,
+        and no pair-place request has been answered."""
+        page = self.view()
+        self.cached(page)
+        release = self.hold(page, PLACE_GLOB)
+        page.click(EN_LINK)
+        drawn = page.evaluate(
+            "() => ({doc: DOC, page: !!document.querySelector('#doc #p1') "
+            "&& document.getElementById('p1').getBoundingClientRect().height > 0, scroll: %s})" % SCROLL
+        )
+        self.assertEqual(drawn, {"doc": "en", "page": True, "scroll": self.spot})
+        self.assertEqual(self.place_requests(), [])
+        release()
+
+    def test_an_answer_inside_250ms_moves_to_the_pair_place_and_flashes(self):
+        """The answer comes at once: en's paragraph stands at the height ms's stood (its first line where the leaving
+        block's first line stood from the reading point) and flashes; the request named ms, its build and page 1."""
+        page = self.view()
+        self.cached(page)
+        depth = self.pair_depth(page)
+        page.click(EN_LINK)
+        until(page, "%s > 0" % FLASHING)
+        self.lands(page, depth)
+        requests = self.place_requests()
+        self.assertEqual(len(requests), 1, requests)
+        query = parse_qs(urlparse(requests[0]).query)
+        self.assertEqual((query["doc"], query["page"], query["pdf_build"]), (["ms"], ["1"], [BUILD]))
+
+    def test_an_answer_after_250ms_is_dropped(self):
+        """The answer held 400ms: en stays at its remembered spot, with no flash."""
+        page = self.view()
+        self.cached(page)
+        release = self.hold(page, PLACE_GLOB)
+        page.click(EN_LINK)
+        page.wait_for_timeout(400)
+        release()
+        self.stays(page, self.spot)
+        self.assertEqual(len(self.place_requests()), 1)
+
+    def test_a_late_answer_after_leaving_and_coming_back_is_dropped(self):
+        """ms -> en -> ms while the answer is held (Review Focus 1): its late answer does not move ms."""
+        page = self.view()
+        self.cached(page)
+        release = self.hold(page, PLACE_GLOB)
+        page.click(EN_LINK)
+        page.evaluate("switchDoc('ms')")
+        self.assertEqual(page.evaluate("DOC"), "ms")
+        release()
+        self.stays(page, self.spot)
+        self.assertEqual(page.evaluate("DOC"), "ms")
+
+    def test_a_late_answer_after_coming_back_to_the_arrival_is_dropped(self):
+        """ms -> en -> ms -> en while the answer is held: the second visit of en is another visit, so the answer the first
+        one asked does not move it."""
+        page = self.view()
+        self.cached(page)
+        release = self.hold(page, PLACE_GLOB)
+        page.click(EN_LINK)
+        page.evaluate("() => {switchDoc('ms'); switchDoc('en');}")
+        self.assertEqual(page.evaluate("DOC"), "en")
+        release()
+        self.stays(page, self.spot)
+
+    def test_an_answer_for_another_build_is_dropped(self):
+        """The answer measured en's place on another build than the one en shows (a rebuild between the request and the
+        answer, Review Focus 2): en stays at its remembered spot."""
+        self.place = place_answer("ms", self.pair["ms"])
+        self.place["to"]["pdf_build"] = "pages-20261218100000"
+        page = self.view()
+        self.cached(page)
+        page.click(EN_LINK)
+        until(page, lambda: len(self.place_requests()) == 1)
+        self.stays(page, self.spot)
+
+    def test_a_scroll_in_between_drops_the_answer(self):
+        """A wheel turned while the answer is held (the page has had its wheel event before the answer comes): the answer
+        no longer moves the view."""
+        page = self.view()
+        self.cached(page)
+        release = self.hold(page, PLACE_GLOB)
+        page.click(EN_LINK)
+        page.evaluate(
+            "window.__wheeled = false; addEventListener('wheel', () => { window.__wheeled = true; }, {once: true})"
+        )
+        page.mouse.wheel(0, 40)
+        until(page, "window.__wheeled")
+        scroll = page.evaluate(SCROLL)
+        release()
+        self.stays(page, scroll)
+
+    def test_a_hovered_link_makes_the_first_draw_the_pair_place(self):
+        """The pointer on en's link asks the pair place ahead; the click after its answer asks nothing more, and the first
+        frame after the click already shows en's paragraph at the height ms's stood."""
+        page = self.view()
+        self.cached(page)
+        depth = self.pair_depth(page)
+        page.hover(EN_LINK)
+        until(page, "PAIR_MEMO!==null")
+        self.assertEqual(len(self.place_requests()), 1)
+        page.evaluate(FIRST_FRAME, SIDES["en"]["y"])
+        page.click(EN_LINK)
+        until(page, "window.__first!==null")
+        first = page.evaluate("window.__first")
+        self.assertEqual(first["doc"], "en")
+        self.assertLessEqual(abs(first["stands"] - depth), 2, (first, depth))
+        settle(page)
+        self.assertEqual(len(self.place_requests()), 1)
+
+    def test_group_level_says_it_came_to_the_start(self):
+        """A group answer: en goes to the group's first line and the status line says it could not tell the paragraph
+        (Task 0 Step 3 #8)."""
+        self.place = {**place_answer("ms", self.pair["ms"]), "level": "group"}
+        page = self.view()
+        self.cached(page)
+        depth = self.pair_depth(page)
+        page.click(EN_LINK)
+        self.lands(page, depth)
+        self.assertEqual(page.evaluate(ARRIVAL_SAYS), ["짝 문단을 가리지 못해 구간 첫머리로 왔습니다", "info"])
+
+    def test_none_stays_and_says_why(self):
+        """A level none answer: en stays at its remembered spot, with no flash, and the status line says why."""
+        self.place = {"pair": "en", "linked": True, "level": "none", "reason": "no_text_here"}
+        page = self.view()
+        self.cached(page)
+        page.click(EN_LINK)
+        until(page, "LINE.some(n => n.source === 'pair-arrival')")
+        self.assertEqual(page.evaluate(ARRIVAL_SAYS), ["이 자리에서 본문 줄을 찾지 못했습니다", "info"])
+        self.stays(page, self.spot)
+
+    def test_ctrl_pgdn_and_alt_digit_use_the_pair_place(self):
+        """Ctrl+PgDn from ms lands on en's paragraph and Alt+1 from en on ms's, each asking on the document it leaves;
+        Alt+3 to the third document, in no pair, asks nothing."""
+        page = self.view()
+        self.cached(page)
+        depth = self.pair_depth(page)
+        page.keyboard.press("Control+PageDown")
+        self.lands(page, depth)
+        until(page, "%s > 0" % FLASHING)
+        page.evaluate("document.querySelectorAll('.sel[data-pair-flash]').forEach(box => box.remove())")
+        page.keyboard.press("Alt+Digit1")
+        page.wait_for_function("DOC==='ms'")
+        until(page, "%s > 0" % FLASHING)
+        docs = [parse_qs(urlparse(path).query)["doc"] for path in self.place_requests()]
+        self.assertEqual(docs, [["ms"], ["en"]])
+        settle(page)
+        page.keyboard.press("Alt+Digit3")
+        page.wait_for_function("DOC==='nt'")
+        settle(page)
+        self.assertEqual(len(self.place_requests()), 2)
+
+    def test_a_pin_jump_does_not_ask_for_a_pair_place(self):
+        """jumpPin to a pin of en switches to en and asks no pair place."""
+        pin = add_pin(
+            {"doc": "en", "file": str(ps.APP.C.src / TRANSLATION_FILE), "lo": 4, "hi": 4, "page": 1, "note": "n"},
+            actor(ALICE),
+        )
+        page = self.view()
+        self.cached(page)
+        page.evaluate("id => jumpPin(id)", pin.record["id"])
+        page.wait_for_function("DOC==='en'")
+        settle(page)
+        self.assertEqual(self.place_requests(), [])
+
+    def test_the_address_does_not_ask_for_a_pair_place(self):
+        """An address naming en (#doc=en) switches to en and asks no pair place."""
+        page = self.view()
+        self.cached(page)
+        page.evaluate("location.hash = '#doc=en'")
+        page.wait_for_function("DOC==='en'")
+        settle(page)
+        self.assertEqual(self.place_requests(), [])
+
+    def test_link_off_switches_as_today(self):
+        """The link off: a click on en draws it at its remembered spot and asks no pair place."""
+        self.switch_link(False, None)
+        page = self.view()
+        self.cached(page)
+        page.click(EN_LINK)
+        settle(page)
+        self.assertEqual((page.evaluate("DOC"), page.evaluate(SCROLL)), ("en", self.spot))
+        self.assertEqual(self.place_requests(), [])
+
+    def test_no_build_sends_no_point_request(self):
+        """ms showing no build (Review Focus 4): neither the hover nor the click on en asks a pair place, and en draws
+        at its remembered spot."""
+        page = self.view()
+        self.cached(page)
+        page.evaluate("META.pages_build = ''")
+        page.hover(EN_LINK)
+        page.click(EN_LINK)
+        settle(page)
+        self.assertEqual((page.evaluate("DOC"), page.evaluate(SCROLL)), ("en", self.spot))
+        self.assertEqual(self.place_requests(), [])
+
+    def test_offline_goes_to_the_remembered_spot(self):
+        """The connection lost (two light polls without an answer): a click on en draws it at its remembered spot and
+        asks no pair place."""
+        page = self.view()
+        self.cached(page)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.meta_down = True
+        page.evaluate("pollLight()")
+        page.evaluate("pollLight()")
+        until(page, "offlineNow()")
+        page.click(EN_LINK)
+        settle(page)
+        self.assertEqual((page.evaluate("DOC"), page.evaluate(SCROLL)), ("en", self.spot))
+        self.assertEqual(self.place_requests(), [])
+
+    def test_first_draw_timing_is_unchanged(self):
+        """A cached switch by a click on en takes no longer to its first frame paired than unpaired: rounds alternate an
+        unpaired switch (no pair facts on the entries), a paired one whose answer is still out and a paired one whose
+        answer was asked ahead, each from the same scroll of ms; the medians of the paired ones stay within one frame
+        (17ms) of the unpaired one's."""
+        page = self.view()
+        self.cached(page)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        page.evaluate("window.__pairs = {ms: docInfo('ms').pair, en: docInfo('en').pair}")
+        times = {"unpaired": [], "asking": [], "remembered": []}
+        for round_index in range(6):
+            for mode in times:
+                page.evaluate(
+                    "(paired) => {for (const key of ['ms', 'en']) docInfo(key).pair = paired ? window.__pairs[key] "
+                    ": undefined; drawDocTabs();}",
+                    mode != "unpaired",
+                )
+                page.evaluate("k => switchDoc(k)", "ms")
+                page.wait_for_function("DOC==='ms'")
+                page.evaluate("(top) => {document.querySelector('#left').scrollTop = top;}", 20 + 9 * round_index)
+                settle(page)
+                if mode == "remembered":
+                    page.hover(EN_LINK)
+                    until(page, MEMO_FITS)
+                    settle(page)
+                else:
+                    page.mouse.move(0, 0)
+                page.evaluate(CLICK_TO_FRAME)
+                page.click(EN_LINK)
+                until(page, "window.__paint!==null")
+                paint = page.evaluate("window.__paint")
+                self.assertEqual((paint["doc"], paint["page"]), ("en", True), mode)
+                if round_index:  # the first round warms up
+                    times[mode].append(paint)
+                settle(page)
+        frame = {mode: statistics.median(p["frame"] for p in got) for mode, got in times.items()}
+        handled = {mode: statistics.median(p["handled"] for p in got) for mode, got in times.items()}
+        print("first frame median ms", frame, "handlers median ms", handled)
+        self.assertLessEqual(frame["asking"] - frame["unpaired"], 17, (frame, handled))
+        self.assertLessEqual(frame["remembered"] - frame["unpaired"], 17, (frame, handled))

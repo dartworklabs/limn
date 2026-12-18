@@ -60,10 +60,10 @@ def node(names, expr, lang="ko"):
     return json.loads(out)
 
 
-def holds(asked, now, answer, elapsed):
-    """landingHolds(asked, now, answer, elapsed) under node."""
+def holds(asked, now, answer, elapsed, rule="landingHolds"):
+    """rule(asked, now, answer, elapsed) under node - landingHolds, or stayHolds -, with the visitHolds both call."""
     args = ",".join(json.dumps(v) for v in (asked, now, answer, elapsed))
-    return node(["landingHolds"], "landingHolds(%s)" % args)
+    return node(["visitHolds", rule], "%s(%s)" % (rule, args))
 
 
 def test_landing_holds_only_inside_the_window():
@@ -90,6 +90,40 @@ def test_landing_fails_when_unlinked_or_none():
     assert holds(ASKED, {**ASKED, "linked": False}, BLOCK, 10) is False
     assert holds(ASKED, ASKED, none, 10) is False
     assert holds(ASKED, ASKED, no_page, 10) is False
+
+
+def test_stay_holds_for_an_answer_with_no_place_inside_its_visit():
+    """An answer of level none or with no page on the arriving side is said within 250 ms in the visit it was asked in,
+    whatever build is on screen; not at 251 ms, not in another switch, navigation or after a pair touch, and never for
+    an answer that gives a place."""
+    none = {"pair": "en", "linked": True, "level": "none", "reason": "no_text_here"}
+    no_page = {**BLOCK, "to": {"ranges": SIDE["ranges"], "place_error": "no_build"}}
+    elsewhere = {**ASKED, "build": "pages-20261218093000"}
+    assert holds(ASKED, elsewhere, none, 250, "stayHolds") is True
+    assert holds(ASKED, ASKED, no_page, 10, "stayHolds") is True
+    assert holds(ASKED, ASKED, none, 251, "stayHolds") is False
+    for field in ("seq", "navigation", "touches"):
+        assert holds(ASKED, {**ASKED, field: ASKED[field] + 1}, none, 10, "stayHolds") is False, field
+    assert holds(ASKED, ASKED, BLOCK, 10, "stayHolds") is False
+
+
+def test_arrival_depth_keeps_the_leaving_block_s_height():
+    """The arriving place stands as far from the reading point's depth as the leaving block's first line stood from the
+    point - when that line was measured on the point's page and build; otherwise, or with no page for it, at the point's
+    own depth."""
+    point = {"page": 3, "y": 0.5, "depth": 256, "pageHeight": 1000}
+    sides = [
+        SIDE,
+        {**SIDE, "page": 4},
+        {**SIDE, "pdf_build": "pages-20261218093000"},
+        {"ranges": SIDE["ranges"], "place_error": "not_in_build"},
+        None,
+    ]
+    expr = "[%s]" % ",".join(
+        "arrivalDepth(%s,'pages',%s)" % (json.dumps(point), "undefined" if side is None else json.dumps(side))
+        for side in sides
+    )
+    assert node(["arrivalDepth"], expr) == [pytest.approx(176), 256, 256, 256, 256]
 
 
 def test_arrival_note_per_level_and_reason():

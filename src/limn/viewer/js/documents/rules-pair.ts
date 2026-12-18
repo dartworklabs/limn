@@ -73,22 +73,46 @@ function linkedPartner(entry: DocEntry | null) {
 function pointKey(point: { page: number; x: number; y: number }, build: string, pairRevision: string) {
   return [point.page, point.x.toFixed(3), point.y.toFixed(3), build, pairRevision].join(' ');
 }
-// Whether an answer to a pair-place request asked in visit `asked` may still move the view of visit `now`, elapsedMs
-// after the request: it came inside the wait, the switch, the navigation and the pair touches are the ones it was asked
-// in, it was measured on the build now on screen, the link is still on, and it gives a place with a page. Pure.
-function landingHolds(asked: AskedPlace, now: AskedPlace, answer: PairPlaceAnswer, elapsedMs: number) {
-  const to = answer.to;
+// Whether an answer to a pair-place request asked in visit `asked` still speaks to visit `now`, elapsedMs after the
+// request: it came inside the wait, and the switch, the navigation and the pair touches are the ones it was asked in.
+// Pure.
+function visitHolds(asked: AskedPlace, now: AskedPlace, elapsedMs: number) {
   return (
     elapsedMs <= PAIR_TIMING.waitMs &&
     now.seq === asked.seq &&
     now.navigation === asked.navigation &&
-    now.touches === asked.touches &&
+    now.touches === asked.touches
+  );
+}
+// Whether an answer to a pair-place request asked in visit `asked` may still move the view of visit `now`, elapsedMs
+// after the request: the visit holds (visitHolds), it was measured on the build now on screen, the link is still on,
+// and it gives a place with a page. Pure.
+function landingHolds(asked: AskedPlace, now: AskedPlace, answer: PairPlaceAnswer, elapsedMs: number) {
+  const to = answer.to;
+  return (
+    visitHolds(asked, now, elapsedMs) &&
     to !== undefined &&
     now.build === to.pdf_build &&
     now.linked &&
     answer.level !== 'none' &&
     !to.place_error
   );
+}
+// Whether an answer that gives no place to go to - level none, or an arriving side with no page (to.place_error) - is
+// still said in visit `now` (arrivalNote) while the view stays: the visit it was asked in holds (visitHolds). Pure.
+function stayHolds(asked: AskedPlace, now: AskedPlace, answer: PairPlaceAnswer, elapsedMs: number) {
+  return visitHolds(asked, now, elapsedMs) && (answer.level === 'none' || !!(answer.to && answer.to.place_error));
+}
+// How far under the PDF pane's top an arriving place stands (px): as far from the reading point's depth as the leaving
+// block's first line (from) stood from the point, when from was measured on the point's page and on the build the point
+// was read on (build); else at the point's own depth. Pure.
+function arrivalDepth(
+  point: { page: number; y: number; depth: number; pageHeight: number },
+  build: string,
+  from: PairSide | undefined,
+) {
+  if (!from || from.page !== point.page || from.pdf_build !== build || typeof from.y !== 'number') return point.depth;
+  return point.depth + (from.y - point.y) * point.pageHeight;
 }
 // The note an arrival shows for answer: why no place was given, why the arriving side has no page, or that the place is
 // a whole group or section; null for a block. Pure.
@@ -154,7 +178,10 @@ export {
   partnerOf,
   linkedPartner,
   pointKey,
+  visitHolds,
   landingHolds,
+  stayHolds,
+  arrivalDepth,
   arrivalNote,
   departureNote,
   lagWhyText,

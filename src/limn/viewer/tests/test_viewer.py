@@ -542,10 +542,10 @@ class FrontendStructure(unittest.TestCase):
         self.assertIn(sq("case 'err-close':hideBuildErr()"), SCRIPT_SQ)
 
     def test_doc_menu_closes_even_when_switch_doc_is_synchronous_and_cached(self):
-        # regression: when switchDoc() runs synchronously through drawDocTabs->drawDocsMenu for a cached
-        # document, it redraws the open #nav-sheet, detaching the clicked <a> from the DOM. Calling
-        # a.closest() after switchDoc() then returns null and the menu stays open — inMenu must always
-        # be determined *before* calling switchDoc().
+        # regression: when the tab switch (switchDocByTab) runs synchronously through drawDocTabs->drawDocsMenu for a
+        # cached document, it redraws the open #nav-sheet, detaching the clicked <a> from the DOM. Calling
+        # a.closest() after the switch then returns null and the menu stays open — inMenu must always
+        # be determined *before* calling it.
         body = js_case_block("doc")
         js = (
             """
@@ -554,7 +554,7 @@ class FrontendStructure(unittest.TestCase):
               const docsMenu={closed:false,close(){this.closed=true;}};
               function $(sel){return sel==='#nav-sheet'?docsMenu:{};}
               let detached=false;
-              function switchDoc(k){detached=true;}   // 캐시된 문서: 동기로 끝나며 a 를 떼어낸 것을 흉내
+              function switchDocByTab(k){detached=true;}   // 캐시된 문서: 동기로 끝나며 a 를 떼어낸 것을 흉내
               const control={dataset:{doc:'ms'},closest(sel){return (!detached&&sel==='#nav-sheet')?{}:null;}};
               switch('doc'){case 'doc':{%s}}
               out.closed=docsMenu.closed;

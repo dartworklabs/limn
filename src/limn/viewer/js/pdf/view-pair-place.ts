@@ -48,10 +48,15 @@ function depthScrollTop(pageBox: HTMLElement, y: number, depth: number) {
   );
 }
 // Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
-// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest.
-function placeAtDepth(page: number, y: number, depth: number) {
+// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
+// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor): nothing is on its way to watch.
+function placeAtDepth(page: number, y: number, depth: number, instant?: boolean) {
   const pageBox = document.getElementById('p' + page);
   if (!pageBox) return;
+  if (instant) {
+    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
+    return;
+  }
   glideTo(depthScrollTop(pageBox, y, depth));
   arrivalWatch(() => {
     const currentBox = document.getElementById('p' + page);
