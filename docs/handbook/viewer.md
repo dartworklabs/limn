@@ -75,6 +75,10 @@ Typst 원고에서는 PDF 재빌드와 원문 줄 조정, 메모·질문·제안
 | `DOC_KIND` | tex · pdf · figure · markdown | 문서의 `kind`(`/api/docs`·`/api/meta`, `runtime.documents.DocKind`) |
 | `ELEMENT_SYNC` | ok · moved · lost | 그림 핀의 `el_sync`(`builds.figure_map.ElSync`) |
 | `SUGGEST_STATE` | ready · changed · unknown | 제안 수정이 있는 핀의 `suggest_state`(`pins.suggestion.SuggestState`) |
+| `PAIR_ROLE` | source · translation | 번역 짝 문서 항목의 `pair.role`(`pins.pairing.model.Side`) |
+| `PAIR_LEVEL` | block · group · section · none | `GET /api/pair-place`의 `level`과 핀의 `pair.level`(`pins.pairing.model.Level`, 자리를 줄 수 없을 때의 none은 `pins.pairing.place_answer`) |
+| `LAG_STATE` | ready · pending · off · unavailable | 번역 짝의 `lag_state`(`pins.pairing.model.LagState`) |
+| `LAG_WHY` | changed · untranslated · source_removed · unsure | 원문이 앞선 문단 행의 `why`(`pins.pairing.model.LagWhy`) |
 | `LOCAL_LOGIN`, `ASSIGNEE_AGENT` | local, agent | `access.LOCAL_LOGIN`, `pins.edit.ASSIGNEE_AGENT` |
 | `LAYOUT_MODE` | wide · mid · narrow | 뷰어(대역에서 정함, `BAND_MODE`) |
 | `LAYOUT_BAND` | phone · tablet-sheet · short · mid-overlay · mid-side · wide | 뷰어(창 폭·높이·주 포인터, `layoutFor()`) |

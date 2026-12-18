@@ -50,6 +50,20 @@ const DOC_KIND = Object.freeze({
 const ELEMENT_SYNC = Object.freeze({ OK: 'ok', MOVED: 'moved', LOST: 'lost' });
 // whether a pin's suggested edit still fits its lines: a pin's `suggest_state` (limn.pins.suggestion.SuggestState)
 const SUGGEST_STATE = Object.freeze({ READY: 'ready', CHANGED: 'changed', UNKNOWN: 'unknown' });
+// a document's side of its translation pair: a document entry's `pair.role` (limn.pins.pairing.model.Side)
+const PAIR_ROLE = Object.freeze({ SOURCE: 'source', TRANSLATION: 'translation' });
+// how closely a pair place matches: GET /api/pair-place `level` and a pin's `pair.level` (limn.pins.pairing.model.Level),
+// with none for a place that cannot be given (limn.pins.pairing.place_answer)
+const PAIR_LEVEL = Object.freeze({ BLOCK: 'block', GROUP: 'group', SECTION: 'section', NONE: 'none' });
+// what a pair's lag list is now: `lag_state` (limn.pins.pairing.model.LagState)
+const LAG_STATE = Object.freeze({ READY: 'ready', PENDING: 'pending', OFF: 'off', UNAVAILABLE: 'unavailable' });
+// why a row is in a pair's lag list: a lag row's `why` (limn.pins.pairing.model.LagWhy)
+const LAG_WHY = Object.freeze({
+  CHANGED: 'changed',
+  UNTRANSLATED: 'untranslated',
+  SOURCE_REMOVED: 'source_removed',
+  UNSURE: 'unsure',
+});
 // what a save of the composer's note does: a new pin, or the note joins the open pin the selection overlaps
 // (assignOutcome)
 const SAVE_MODE = Object.freeze({ NEW: 'new', APPEND: 'append' });
