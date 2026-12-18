@@ -296,3 +296,22 @@ class TestSavedPinReads(Base):
         ):
             startup.watch(stop)
         self.assertEqual(trash.read_text(), "")
+
+    def test_an_instance_without_pairs_answers_pin_records_byte_identical(self):
+        """With no translation pair declared, GET /api/pins and GET /api/pins/{id} answer the bytes they answer with
+        no pair lookup at all, and never read the link file nor align anything."""
+        from limn.pins.listing.projection import no_pair_placer
+        from limn.pins.runtime import PinCommands
+
+        pid = self.add(lo=4, hi=4)
+        self.add(lo=6, hi=7)
+        routes = ("/api/pins?all=1", f"/api/pins/{pid}")
+        with (
+            mock.patch("limn.pins.pairing.service.read_links", side_effect=AssertionError("read the link file")),
+            mock.patch("limn.pins.pairing.service.PairService.aligned", side_effect=AssertionError("aligned")),
+        ):
+            answers = [self.response("GET", route) for route in routes]
+        with mock.patch.object(PinCommands, "pair_placer", lambda _self, key: no_pair_placer(key)):
+            without = [self.response("GET", route) for route in routes]
+        self.assertEqual(answers, without)
+        self.assertTrue(all(status == 200 and b'"pair"' not in body for status, body in answers))

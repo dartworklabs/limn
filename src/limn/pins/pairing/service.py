@@ -17,7 +17,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.pins.model import LineSpan, OpenPin, Pin
+from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, Region, ReviewPin
 from limn.pins.pairing.align_rules import align, place_of
 from limn.pins.pairing.block_rules import overlapping
 from limn.pins.pairing.link_parse import link_value
@@ -188,7 +188,11 @@ class PairService:
                 match self.remembered(pair):
                     case Aligned() as now:
                         for pin in pins:
-                            at = self._pin_place(pair, now, pin, stands)
+                            match pin:
+                                case OpenPin():
+                                    at = self._pin_place(pair, now, pin, stands)
+                                case ReviewPin() | DonePin():
+                                    at = None  # pins.md lists open pins only
                             if at is not None and pin.core.id is not None:
                                 places[PinId(pin.core.id)] = at
                     case TooLarge():
@@ -229,13 +233,34 @@ class PairService:
                 out.update(kept.absent)
         return out
 
+    def placer(self, doc_key: str, stands: AnchorStands) -> Callable[[Pin], PinPlace | None] | None:
+        """Where the line pins of the document keyed doc_key stand in the other document of its pair (spec §5), or None
+        when no pin of it can have a place: it is in no pair, the pair is not linked, or it cannot be aligned (too
+        large, unreadable). Reads the link once and aligns the pair now when no remembered alignment is about today's
+        files (aligned), so a listing asks once per document. The answer places a pin of any state while its anchor
+        stands (stands) on the lines the alignment read (_pin_place)."""
+        pair = self.pair_for(doc_key)
+        if pair is None or not self.link(pair).linked:
+            return None
+        match self.aligned(pair):
+            case Aligned() as now:
+                return lambda pin: self._pin_place(pair, now, pin, stands)
+            case TooLarge() | Unreadable():
+                return None
+
+    def pin_place(self, pin: Pin, stands: AnchorStands) -> PinPlace | None:
+        """Where pin stands in the other document of its document's pair, or None (placer): one pin's ask."""
+        place = self.placer(self._doc_of(pin), stands)
+        return None if place is None else place(pin)
+
     def _pin_place(self, pair: PairDocs, now: Aligned, pin: Pin, stands: AnchorStands) -> PinPlace | None:
-        """Where pin stands in the other document of pair by the alignment now, or None: not an open line pin of
-        one of the pair's documents, its file not among the files read, its anchor not standing, or no block."""
-        match pin, pin.core.place:
-            case OpenPin(), LineSpan() as span:
+        """Where pin stands in the other document of pair by the alignment now, or None: not a line pin of one of the
+        pair's documents, its file not among the files read (a partial read's file past the limit too), its anchor
+        not standing on those lines, or no block. The pin's state does not matter."""
+        match pin.core.place:
+            case LineSpan() as span:
                 pass
-            case _, _:
+            case Region() | None:
                 return None
         doc = self._doc_of(pin)
         side: Side

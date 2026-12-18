@@ -39,7 +39,7 @@ from limn.pins.model import EventType, LineSpan, Pin, Record, Region, TrashedPin
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
 from limn.pins.notice import PinNotice
 from limn.pins.pairing.block_rules import FLOAT_ENVS
-from limn.pins.pairing.model import LinkFile, PairsMd
+from limn.pins.pairing.model import LinkFile, PairsMd, PinPlace as PairPlace
 from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.pairing.service import PairService, pair_docs
 from limn.pins.record import Broken, parse_record as record_parse_record, parse_trashed as record_parse_trashed
@@ -371,6 +371,11 @@ class PinCommands:
                 return mapping.anchor_stands(pin.core.anchor, lo, hi, lines)
             case Region() | None:
                 return False
+
+    def pair_placer(self, key: str) -> Callable[[Pin], PairPlace | None] | None:
+        """Where the line pins of the document keyed key stand in its translation pair's other document
+        (limn.pins.pairing.service.PairService.placer, with this run's anchor check), or None. May align the pair."""
+        return self.pairs.placer(key, self.anchor_stands)
 
     def pair_facts(self, pins: Sequence[Pin], links: LinkFile | None = None) -> PairsMd | None:
         """What pins.md says of the translation pairs for pins (PairService.md_facts with anchor_stands)."""
