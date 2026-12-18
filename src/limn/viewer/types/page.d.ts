@@ -103,6 +103,7 @@ interface PageElements {
   'm-rebuild': HTMLButtonElement;
   'm-size': HTMLDivElement;
   'm-size-l': HTMLSpanElement;
+  'm-split': HTMLButtonElement;
   'm-theme': HTMLDivElement;
   'm-theme-now': HTMLElement;
   'm-trash': HTMLButtonElement;
@@ -248,6 +249,17 @@ interface PageElements {
   'sheet-grip': HTMLDivElement;
   'side-n': HTMLElement;
   'side-rv': HTMLSpanElement;
+  'split': HTMLElement;
+  'split-body': HTMLDivElement;
+  'split-close': HTMLButtonElement;
+  'split-doc': HTMLSelectElement;
+  'split-grip': HTMLDivElement;
+  'split-head': HTMLDivElement;
+  'split-open': HTMLButtonElement;
+  'split-page': HTMLOutputElement;
+  'split-swap': HTMLButtonElement;
+  'split-zoom-in': HTMLButtonElement;
+  'split-zoom-out': HTMLButtonElement;
   'sr-alert': HTMLDivElement;
   'sr-news': HTMLDivElement;
   'status': HTMLDivElement;

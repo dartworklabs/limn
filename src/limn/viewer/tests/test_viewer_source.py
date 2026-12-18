@@ -397,6 +397,7 @@ VIEWER_SETS = {
     "DIFF_FORMAT",
     "OVERLAY_SIDE",
     "RANGE_MODE",
+    "SPLIT_ORIENT",
     "SAVE_MODE",
     "SEEN_STATE",
     "VIEW_MODE",

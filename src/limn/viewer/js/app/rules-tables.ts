@@ -68,6 +68,9 @@ const DIFF_FORMAT = Object.freeze({ PDF: 'pdf', SOURCE: 'source', OVERLAY: 'over
 const OVERLAY_SIDE = Object.freeze({ PREV: 'prev', CUR: 'cur' });
 // the changes view's quick range: since last seen, from this commit, this commit only; index.html data-range
 const RANGE_MODE = Object.freeze({ LAST: 'last', FROM: 'from', ONE: 'one' });
+// how the side pane stands beside the main pane: side by side or one under the other (split/view.ts
+// applyOrientation); body's split-row / split-stack class
+const SPLIT_ORIENT = Object.freeze({ ROW: 'row', STACK: 'stack' });
 const SEEN_STATE = Object.freeze({
   NONE: 'none',
   PENDING: 'pending',
@@ -145,6 +148,7 @@ export {
   DIFF_FORMAT,
   OVERLAY_SIDE,
   RANGE_MODE,
+  SPLIT_ORIENT,
   SEEN_STATE,
   VIEW_MODE,
   NOTIFY_STATE,

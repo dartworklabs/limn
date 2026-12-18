@@ -19,10 +19,10 @@ function docInfo(doc: string | null) {
 function pdoc(pin: Pin) {
   return (pin && pin.doc) || DEFAULT_DOC;
 }
-// The tree path of the document on screen (its /api/docs path), or null when it lies outside the tree (the path is
-// absolute).
-function documentTreePath() {
-  const entry = docInfo(DOC),
+// The tree path of document doc (default: the one on screen; its /api/docs path), or null when it lies outside the tree
+// (the path is absolute).
+function documentTreePath(doc?: string | null) {
+  const entry = docInfo(doc || DOC),
     path = entry ? String(entry.path || '') : '';
   return path && !path.startsWith('/') ? path : null;
 }

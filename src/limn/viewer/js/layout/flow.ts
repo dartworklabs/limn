@@ -62,7 +62,9 @@ import { gripAria } from './view-panel-grip.ts';
 interface RelayoutListener {
   /** applyLayout() changed the layout, and a document is open. */
   layoutChanged?(): void;
-  /** The panel's and the outline's widths are applied. */
+  /** The panel's and the outline's widths are applied: the panes of the document area take their shares of it. */
+  areaShared?(): void;
+  /** The panel's and the outline's widths are applied, and the document area's panes have their shares. */
   widthsApplied?(): void;
   /** The reading area is back at its anchor. */
   anchorRestored?(): void;
@@ -390,6 +392,7 @@ function relayout() {
   // after it wait for boot(), which fits the pages it draws. A PDF area that is not drawn (the changes view) has nothing
   // to fit, and the steps after the fit go on.
   if (!META && $('#left').getClientRects().length) return;
+  for (const listener of listeners) listener.areaShared?.();
   for (const listener of listeners) listener.widthsApplied?.();
   restoreAnchor(anchor);
   for (const listener of listeners) listener.anchorRestored?.();

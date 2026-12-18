@@ -86,6 +86,10 @@ OTHERS = {
     ("revisions/flow.ts", "highlightPinLines"): 1,
     ("revisions/flow.ts", "scrollOverlayTo"): 1,
     ("verdict/view-panel.ts", "revealFocused"): 2,
+    # the side pane (#split-body) of the side-by-side view, a scroller of its own beside the PDF area
+    ("split/flow.ts", "openSideDoc"): 1,
+    ("split/view-pages.ts", "placePageSpot"): 2,
+    ("split/view-source.ts", "placeLineSpot"): 2,
 }
 
 

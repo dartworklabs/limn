@@ -362,7 +362,7 @@ for (const name of ['topAnchor','applySideWidth','applyOutlineState','restoreAnc
   'keepFieldInView','drawPins','autoFitWidth','keepReadingSpot','renderComposer','updateSectionStrip','fitBarWords',
   'gripAria','syncBackLayer','closeTopLayer','updateReviewCount','syncBuildErrChip','placeStatus','drawPinGuideActions',
   'renderCommitList','stickSoon','drawZoom','renderSizeSegment','placeMore','showSheet','footInk','setHash',
-  'endSideSlide','setSheetKept','refit']) globalThis[name]=rec(name);
+  'endSideSlide','setSheetKept','refit','standSplitPanes']) globalThis[name]=rec(name);
 function applyLayout(){LOG.push(['applyLayout']); return CHANGED;}
 function draftOpen(){return false;} function translate(t){return t;} function translateTemplate(t){return t;}
 """
@@ -386,22 +386,23 @@ class FrameSeams(unittest.TestCase):
         return json.loads(run_node(script))
 
     def test_a_relayout_takes_its_steps_and_the_features_in_the_old_order(self):
-        """relayout(): the anchor, the layout, the pin list (the layout changed), the widths, the pages' fit, the anchor
-        back, the Markdown reading spot, the tooltip, the composer (a selection held), the bar stuck, the section strip,
-        the field in view, the bar's words - one after the other, as the direct calls ran."""
+        """relayout(): the anchor, the layout, the pin list (the layout changed), the widths, the side pane's share of the
+        document area, the pages' fit, the anchor back, the Markdown reading spot, the tooltip, the composer (a selection
+        held), the bar stuck, the section strip, the field in view, the bar's words - one after the other, as the direct
+        calls ran."""
         self.assertEqual(
             [step[0] for step in self.run_frame(["relayout"], "relayout();")],
             [
-                "topAnchor", "applyLayout", "drawPins", "applySideWidth", "applyOutlineState", "autoFitWidth",
-                "restoreAnchor", "keepReadingSpot", "hideTip", "renderComposer", "stickTop", "updateSectionStrip",
-                "keepFieldInView", "fitBarWords",
+                "topAnchor", "applyLayout", "drawPins", "applySideWidth", "applyOutlineState", "standSplitPanes",
+                "autoFitWidth", "restoreAnchor", "keepReadingSpot", "hideTip", "renderComposer", "stickTop",
+                "updateSectionStrip", "keepFieldInView", "fitBarWords",
             ],
         )  # fmt: skip
 
     def test_the_relayout_listeners_are_registered_in_the_order_of_their_first_step(self):
         """js/main.ts registers each relayout listener in the order its first step comes in a relayout, so two
-        listeners of one step are called in the order their direct calls ran: the pin list, the pages, the Markdown
-        surface, the composer."""
+        listeners of one step are called in the order their direct calls ran: the pin list, the side pane, the pages,
+        the Markdown surface, the composer."""
         source = (VIEWER / "js" / "layout" / "flow.ts").read_text(encoding="utf-8")
         interface = re.search(r"interface RelayoutListener \{(.*?)\}", source, re.S).group(1)
         steps = re.findall(r"(\w+)\?\(\)", interface)

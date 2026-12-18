@@ -13,7 +13,7 @@ import { NOTICE_KIND } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
 import { BUILD_STATE, SYNC_STATE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery } from './state.ts';
-import { documentPins, markdownSurface, offlineQueue, pinNotifications } from './state-seams.ts';
+import { documentPins, markdownSurface, offlineQueue, pinNotifications, splitPane } from './state-seams.ts';
 import { drawStatus } from './view-status.ts';
 let LAST_PINS_REVISION: string | null = null,
   LAST_SRC_MTIME: string | number | null = null,
@@ -194,6 +194,7 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
       );
   });
   if (redraw) drawDocTabs();
+  splitPane().docsNoted(); // the side pane's document may be one that changed (split/flow.ts)
 }
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
