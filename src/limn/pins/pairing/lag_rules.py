@@ -31,6 +31,8 @@ tree still counts as changed: the list may name a paragraph a moment too long, n
 
 from __future__ import annotations
 
+import bisect
+import itertools
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -61,13 +63,47 @@ _WORKTREE_AGE = -1  # the working tree is newer than HEAD (rank 0)
 
 @dataclass(frozen=True)
 class _Gap:
-    """Where an empty source side stands in the source: after the source block before it and before the one after it
-    in reading order (None: the document's head or end), with the blocks between the two that left the reading order
-    (a floating figure, a label pair that crosses the anchors) - their own lines are theirs, not the gap's."""
+    """Where an empty source side stands in the source's reading order: after source block last and before block after
+    (-1 and the number of source blocks: the document's head and end). The blocks between the two, if any, left the
+    reading order (a floating figure, a label pair that crosses the anchors)."""
 
-    before: Block | None
-    after: Block | None
-    inside: tuple[Block, ...]
+    last: int
+    after: int
+
+
+class _Removals:
+    """Where a removal in a source file was read among the source blocks, from the file's own blocks: lines removed
+    after line k of a file were read after the file's last block ending at or before line k and before its first block
+    starting after it - wherever the file's include lines put other files' blocks between those two."""
+
+    def __init__(self, source: Sequence[Block]) -> None:
+        self._count: int = len(source)
+        self._blocks: dict[FileRel, list[tuple[int, int, int]]] = {}
+        for index, block in enumerate(source):
+            self._blocks.setdefault(block.file, []).append((block.lo, block.hi, index))
+        self._starts: dict[FileRel, list[int]] = {}
+        self._latest: dict[FileRel, list[int]] = {}
+        self._earliest: dict[FileRel, list[int]] = {}
+        for file, blocks in self._blocks.items():
+            blocks.sort()
+            indices = [index for _lo, _hi, index in blocks]
+            self._starts[file] = [lo for lo, _hi, _index in blocks]
+            self._latest[file] = list(itertools.accumulate(indices, max))
+            self._earliest[file] = list(itertools.accumulate(reversed(indices), min))[::-1]
+
+    def read_between(self, file: FileRel, k: LineNo) -> tuple[int, int] | None:
+        """The source blocks lines removed after line k of file were read between, as reading-order indices (-1 and the
+        number of blocks: none before or after); None when they were removed between two lines of a block - that block's
+        change. A file that holds no block today (an included file emptied whole) may have been read anywhere."""
+        blocks = self._blocks.get(file)
+        if blocks is None:
+            return (-1, self._count)
+        started = bisect.bisect_right(self._starts[file], k)  # blocks[:started] start at or before line k
+        if started and k < blocks[started - 1][1]:
+            return None
+        before = self._latest[file][started - 1] if started else -1
+        after = self._earliest[file][started] if started < len(blocks) else self._count
+        return before, after
 
 
 @dataclass(frozen=True)
@@ -127,7 +163,8 @@ def _next_in_order(start: int, count: int, moved: frozenset[int]) -> int:
 def _asks(alignment: Alignment, blame: Mapping[FileRel, Sequence[Base]], rank: Mapping[CommitId, Rank]) -> list[_Ask]:
     """Every bundle's question that can be asked, in bundle order (module docstring). The neighbours of an empty side
     are the blocks before and after it in the reading order: the label pairs that left it come after every bundle in
-    it, so a floating figure is never taken for the block next to a paragraph."""
+    it, so a floating figure is never taken for the block next to a paragraph. A translation whose blocks all left the
+    reading order measures an empty translation side from its first block."""
     source, translation = alignment.source, alignment.translation
     left = alignment.bundles[len(alignment.bundles) - alignment.moved :]
     moved_s = frozenset(i for bundle in left for i in bundle.source)
@@ -143,16 +180,11 @@ def _asks(alignment: Alignment, blame: Mapping[FileRel, Sequence[Base]], rank: M
             asks.append(_Ask(at, "changed", base_of(bundle.translation), None, (min(bundle.source), 1)))
         elif bundle.source:
             next_t = _next_in_order(last_t + 1, len(translation), moved_t)
-            around = [j for j in (last_t, next_t) if 0 <= j < len(translation)]
+            around = [j for j in (last_t, next_t) if 0 <= j < len(translation)] or ([0] if translation else [])
             if around:
                 asks.append(_Ask(at, "untranslated", base_of(around), None, (min(bundle.source), 1)))
         elif bundle.translation:
-            next_s = _next_in_order(last_s + 1, len(source), moved_s)
-            gap = _Gap(
-                source[last_s] if last_s >= 0 else None,
-                source[next_s] if next_s < len(source) else None,
-                source[last_s + 1 : next_s],
-            )
+            gap = _Gap(last_s, _next_in_order(last_s + 1, len(source), moved_s))
             asks.append(_Ask(at, "source_removed", base_of(bundle.translation), gap, (last_s + 1, 0)))
         last_s = max(last_s, *bundle.source) if bundle.source else last_s
         last_t = max(last_t, *bundle.translation) if bundle.translation else last_t
@@ -281,33 +313,23 @@ def _block_touched(block: Block, changed: Changed) -> bool:
     return any(f == block.file and k in (block.hi, block.lo - 1) for f, k in changed.removed_in_text)
 
 
-def _in_gap(gap: _Gap, file: FileRel, k: LineNo, holding: frozenset[FileRel]) -> bool:
-    """Whether a removal after line k of file lies between the source blocks before and after an empty source side:
-    after the first's last line and before the second's first line - in each one's file when they are in two files;
-    anywhere in a source with no block at all - and not between two lines of a block inside the gap that left the
-    reading order. A file that holds no source block today (holding: those that do; an included file emptied whole)
-    may have been read anywhere, so a removal in it lies in every gap."""
-    if file not in holding:
-        return True
-    if any(block.file == file and block.lo <= k < block.hi for block in gap.inside):
-        return False
-    before, after = gap.before, gap.after
-    if before is not None and after is not None and before.file == after.file:
-        return file == before.file and before.hi <= k < after.lo
-    past_before = before is not None and file == before.file and k >= before.hi
-    ahead_of_after = after is not None and file == after.file and k < after.lo
-    return (before is None and after is None) or past_before or ahead_of_after
+def _in_gap(gap: _Gap, removals: _Removals, file: FileRel, k: LineNo) -> bool:
+    """Whether lines removed after line k of file may have been read where an empty source side stands: the blocks
+    they were read between (_Removals) leave room for the stretch between the side's neighbours. A removal beside an
+    include line may have been read before or after the included file, so it counts for a gap in either."""
+    around = removals.read_between(file, k)
+    return around is not None and around[0] < gap.after and around[1] > gap.last
 
 
-def _gap_touched(gap: _Gap, changed: Changed, holding: frozenset[FileRel]) -> bool:
-    """Whether lines were removed between the source blocks around an empty source side (_in_gap)."""
-    return any(_in_gap(gap, f, k, holding) for f, k in changed.removed_after)
+def _gap_touched(gap: _Gap, changed: Changed, removals: _Removals) -> bool:
+    """Whether lines were removed where an empty source side stands (_in_gap)."""
+    return any(_in_gap(gap, removals, f, k) for f, k in changed.removed_after)
 
 
-def _touched(alignment: Alignment, ask: _Ask, changed: Changed) -> bool:
+def _touched(alignment: Alignment, ask: _Ask, changed: Changed, removals: _Removals) -> bool:
     """Whether changed changes the source side of ask's bundle: its blocks, or for an empty side its gap."""
     if ask.gap is not None:
-        return _gap_touched(ask.gap, changed, frozenset(block.file for block in alignment.source))
+        return _gap_touched(ask.gap, changed, removals)
     return any(_block_touched(alignment.source[i], changed) for i in alignment.bundles[ask.at].source)
 
 
@@ -342,14 +364,15 @@ def lag_rows(alignment: Alignment, facts: LagFacts) -> tuple[LagRow, ...]:
     reading order - an empty source side at the place it stands. A base commit the facts lack is a defect of the
     caller (bases_wanted names every one)."""
     rows: list[tuple[tuple[int, int], LagRow]] = []
+    removals = _Removals(alignment.source)
     for ask in _asks(alignment, facts.blame, facts.rank):
         match ask.base:
             case Worktree():
-                if not _touched(alignment, ask, facts.uncommitted_source):
+                if not _touched(alignment, ask, facts.uncommitted_source, removals):
                     continue
                 rows.append((ask.order, _row(alignment, ask, "unsure", None)))
             case str() as commit:
-                if not _touched(alignment, ask, facts.since_base[commit]):
+                if not _touched(alignment, ask, facts.since_base[commit], removals):
                     continue
                 rows.append((ask.order, _row(alignment, ask, ask.why, facts.commits.get(commit))))
     rows.sort(key=lambda item: item[0])

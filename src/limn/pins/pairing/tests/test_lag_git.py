@@ -189,6 +189,20 @@ class LagOnRealRepositories(unittest.TestCase):
         repo.commit(repo.source)
         self.assertEqual(summary(repo.rows()), [("source_removed", "group", None, 14)])
 
+    def test_a_paragraph_removed_before_a_figure_in_an_included_file(self):
+        figure = "\\begin{figure}\n\\centering\n%s\n\\caption{%s}\\label{fig:a}\n\\end{figure}\n"
+        kr_figure = figure % ("그림 내용", "한국어 그림")
+        repo = Repo(Path(self.tmp.name) / "included-figure")
+        repo.write(kr(b1=KR_BLOCKS[1] + "\n\n\\input{figkr}"), en(b1=EN_BLOCKS[1] + "\n\n\\input{figen}"))
+        (repo.root / "figkr.tex").write_text("넷째 문단은 \\cite{k9} 를 따른다.\n\n" + kr_figure, encoding="utf-8")
+        en_figure = "The fourth follows \\cite{k9}.\n\n" + figure % ("figure body", "An English figure")
+        (repo.root / "figen.tex").write_text(en_figure, encoding="utf-8")
+        repo.commit(repo.source, repo.translation, "figkr.tex", "figen.tex")
+        self.assertEqual(repo.rows(), ())
+        (repo.root / "figkr.tex").write_text(kr_figure, encoding="utf-8")
+        repo.commit("figkr.tex")
+        self.assertEqual([r.why for r in repo.rows()], ["source_removed"])
+
     def test_a_committed_first_sentence_removal_beside_a_comment_added_in_the_working_tree(self):
         self.repo.write(kr(b1="둘째 줄은 값 7 을 말한다."))
         self.repo.commit(self.repo.source)

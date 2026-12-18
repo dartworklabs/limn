@@ -173,6 +173,127 @@ def test_an_empty_source_side_reaches_past_a_floating_block_to_the_next_block_in
     assert lag_rows(al, facts(blame, {C1: changed(removed=[4])})) == ()
 
 
+def test_an_empty_source_side_reaches_into_the_file_of_a_floating_block_inside_it():
+    fig = FileRel("fig.tex")
+    p, q, r = paras(KR, 3)
+    figure = paras(fig, 1)[0]  # lines 1-2 of fig.tex, read between p and q
+    # The translation paragraph between p and q lost its source; the figure's pair left the reading order.
+    al = align(
+        (p, figure, q, r),
+        paras(EN, 5),
+        bundle("block", (0,), (0,)),
+        bundle("group", (), (1,)),
+        bundle("block", (2,), (2,)),
+        bundle("block", (3,), (3,)),
+        bundle("block", (1,), (4,), "label"),
+        moved=1,
+    )
+    blame = blamed(C0, C1, C0, C0, C0)
+    # A paragraph removed from fig.tex before the figure or after it was read in the gap.
+    for k in (0, 2):
+        rows = lag_rows(al, facts(blame, {C1: changed(removed=[k], file=fig)}))
+        assert [(r.why, r.since) for r in rows] == [("source_removed", COMMITS[C1])], k
+    # A line removed inside the figure is the figure's change.
+    assert lag_rows(al, facts(blame, {C1: changed(removed=[1], file=fig)})) == ()
+    # A gap elsewhere - between q and r - does not reach into fig.tex.
+    later = align(
+        (p, figure, q, r),
+        paras(EN, 5),
+        bundle("block", (0,), (0,)),
+        bundle("block", (2,), (1,)),
+        bundle("group", (), (2,)),
+        bundle("block", (3,), (3,)),
+        bundle("block", (1,), (4,), "label"),
+        moved=1,
+    )
+    blame = blamed(C0, C0, C1, C0, C0)
+    assert lag_rows(later, facts(blame, {C1: changed(removed=[0], file=fig)})) == ()
+    assert [r.why for r in lag_rows(later, facts(blame, {C1: changed(removed=[5])}))] == ["source_removed"]
+
+
+def test_an_empty_translation_side_with_only_moved_translation_blocks_takes_the_first():
+    # The translation holds only a figure whose pair left the reading order; a source paragraph added later is
+    # measured from the figure, the only translation block there is.
+    al = align(paras(KR, 2), paras(EN, 1), bundle("group", (0,), ()), bundle("block", (1,), (0,), "label"), moved=1)
+    rows = lag_rows(al, facts((C0, C0), {C0: changed(1)}))
+    assert [(r.why, r.since) for r in rows] == [("untranslated", COMMITS[C0])]
+
+
+def _random_manuscript(rng: random.Random) -> tuple[list[Block], dict[tuple[FileRel, int], int], dict[FileRel, int]]:
+    """A source of up to three files - main.tex includes sub1.tex, which may include sub2.tex - made of paragraphs of
+    one or two lines, blank lines and include lines. Gives its blocks in reading order, where a removal after line k of
+    a file is read (the position after that line; line 0: where the file starts), and each file's number of lines."""
+    names = [FileRel("main.tex"), FileRel("sub1.tex"), FileRel("sub2.tex")]
+    files: dict[FileRel, list[str]] = {}
+    for depth, name in enumerate(names):
+        lines: list[str] = []
+        include = depth + 1 < len(names) and rng.random() < 0.8
+        for _ in range(rng.randint(0, 4)):
+            lines += ["text"] * rng.randint(1, 2) + [""]
+            if include and rng.random() < 0.4:
+                lines += ["input"]
+                include = False
+        if include:
+            lines += ["input"]
+        files[name] = lines
+    blocks: list[Block] = []
+    after: dict[tuple[FileRel, int], int] = {}
+    seen = 0
+
+    def read(depth: int) -> None:
+        nonlocal seen
+        name = names[depth]
+        after[(name, 0)] = seen
+        lines = files[name]
+        k = 0
+        while k < len(lines):
+            if lines[k] == "input":
+                read(depth + 1)
+                after[(name, k + 1)] = seen
+                k += 1
+                continue
+            if lines[k] == "text" and (k == 0 or lines[k - 1] != "text"):
+                end = k
+                while end + 1 < len(lines) and lines[end + 1] == "text":
+                    end += 1
+                text_lines = tuple(SourceLine("text") for _ in range(k, end + 1))
+                blocks.append(Block(name, LineNo(k + 1), LineNo(end + 1), "para", None, None, False, text_lines))
+            seen += 1
+            after[(name, k + 1)] = seen
+            k += 1
+
+    read(0)
+    return blocks, after, {name: len(lines) for name, lines in files.items() if (name, 0) in after}
+
+
+def test_an_empty_source_side_never_misses_a_removal_read_between_its_neighbours():
+    rng = random.Random(20261219)
+    for _ in range(200):
+        blocks, after, sizes = _random_manuscript(rng)
+        moved = {i for i in range(len(blocks)) if rng.random() < 0.3}
+        in_order = [i for i in range(len(blocks)) if i not in moved]
+        g = rng.randint(0, len(in_order))
+        sequence = [*[(i,) for i in in_order[:g]], (), *[(i,) for i in in_order[g:]]]
+        bundles = [bundle("block", s, (j,)) if s else bundle("group", (), (j,)) for j, s in enumerate(sequence)]
+        bundles += [bundle("block", (i,), (len(sequence) + n,), "label") for n, i in enumerate(sorted(moved))]
+        al = align(tuple(blocks), paras(EN, len(bundles)), *bundles, moved=len(moved))
+        blame = blamed(*[C1 if not s else C0 for s in sequence], *[C0] * len(moved))
+        before = blocks[in_order[g - 1]] if g else None
+        nxt = blocks[in_order[g]] if g < len(in_order) else None
+
+        start = after[(before.file, before.hi)] if before else -1
+        end = after[(nxt.file, nxt.lo)] if nxt else max(after.values()) + 1
+        for name, size in sizes.items():
+            for k in range(size + 1):
+                at = after[(name, k)]
+                inside_a_block = any(b.file == name and b.lo <= k < b.hi for b in blocks)
+                read_between = start <= at < end and not inside_a_block
+                rows = lag_rows(al, facts(blame, {C1: changed(removed=[k], file=name)}))
+                listed = [r.why for r in rows] == ["source_removed"]
+                assert listed or not read_between, (name, k, blocks, sorted(moved), g)
+                assert not (listed and inside_a_block), (name, k, blocks, sorted(moved), g)
+
+
 def test_an_empty_translation_side_takes_the_next_translation_block_in_reading_order():
     # Translation: a paragraph, a floating figure that left the reading order, a paragraph. The source block kept in
     # the source alone sits between the two paragraphs, so its neighbours are those, not the figure.
