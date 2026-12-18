@@ -15,12 +15,11 @@ is gone by the time it is read, makes the document Unreadable.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.pins.pairing.block_rules import blocks_of
+from limn.pins.pairing.block_rules import INPUT_COMMAND_RE, blocks_of
 from limn.pins.pairing.model import (
     Block,
     BodyRange,
@@ -47,10 +46,6 @@ from limn.platform.files import (
 
 FILES_MAX = 64  # files one document reads; past it the rest is not followed and the read is partial
 TEXT_MAX = 4 * 1024 * 1024  # bytes one document reads in all; past it the document is too large to align
-
-# An \input or \include command with its braced name: a line that holds only these reads files and prints nothing of
-# its own, so it ends the paragraph before it, as the file it reads usually starts one.
-INPUT_COMMAND_RE = re.compile(r"\\(?:input|include)(?![A-Za-z@])[ \t]*\{[^{}]*\}")
 
 
 @dataclass(frozen=True)

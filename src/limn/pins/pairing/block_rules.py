@@ -6,9 +6,11 @@ that starts at the head of its line is one block from its \\begin line to its \\
 it - the outermost environment owns the lines. Two kinds of environment make no block: a wrapper (WRAPPER_ENVS), whose
 inside is split by the same rules, and a list (LIST_ENVS), inside which each \\item line starts an item block; their
 own \\begin and \\end lines are in no block, unless body text shares the line (`\\begin{abstract}First sentence.`,
-`Last sentence.\\end{abstract}`): such a line belongs to the block its text starts or ends. The remaining lines form
-paragraphs, cut at blank lines and at the edges of the other blocks. Blank and comment lines start and end no block: a comment line between two lines of one
-paragraph leaves it whole, as it does in TeX, and one at a paragraph's edge stays out of it.
+`Last sentence.\\end{abstract}`): such a line belongs to the block its text starts or ends. A list's options, a
+command that reads a file, or another environment opened on the line are no body text. The remaining lines form
+paragraphs, cut at blank lines and at the edges of the other blocks. Blank and comment lines start and end no block:
+a comment line between two lines of one paragraph leaves it whole, as it does in TeX, and one at a paragraph's edge
+stays out of it.
 
 Alignment blocks are finer than the range ladder's paragraph (docs/handbook/domain.md §범위 사다리): display math
 after text without a blank line is a block of its own here, so the two languages need not set blank lines alike.
@@ -55,8 +57,15 @@ FLOAT_ENVS: frozenset[EnvName] = frozenset(
     )
 )
 DOCUMENT = EnvName("document")
-# A wrapper's or list's opening command with its optional arguments ([label=...] of a list), at the head of its line.
-_OPENING_RE = re.compile(r"^\s*\\begin\s*\{[^{}]*\}(?:\s*\[[^\]]*\])*")
+# An \input or \include command with its braced name: a line that holds only these reads files and prints nothing of
+# its own, so it ends the paragraph before it, as the file it reads usually starts one; on a wrapper's or list's own
+# line it is no body text either, so the file read there is spliced where the line stands.
+INPUT_COMMAND_RE = re.compile(r"\\(?:input|include)(?![A-Za-z@])[ \t]*\{[^{}]*\}")
+# A wrapper's or list's opening command, at the head of its line.
+_OPENING_RE = re.compile(r"^\s*\\begin\s*\{[^{}]*\}")
+# A list's optional arguments ([label=...]), one level of braces holding a bracket too (label={[\arabic*]}). A bracket
+# after a wrapper's \begin is printed text, as TeX prints it.
+_LIST_OPTIONS_RE = re.compile(r"^(?:\s*\[(?:[^\]{}]|\{[^{}]*\})*\])*")
 # Closing commands: what stands before a wrapper's \end on its last line, these taken away, is that line's body text.
 _CLOSING_RE = re.compile(r"\\end\s*\{[^{}]*\}")
 
@@ -118,17 +127,27 @@ class _Splitter:
             return None
         return span
 
-    def head_text(self, n: LineNo) -> str | None:
-        """The body text after a wrapper's or list's \\begin on line n, None when there is none or it opens another
-        environment, whose block the line then is not."""
-        rest = _OPENING_RE.sub("", self.lines[n - 1], count=1).strip()
-        return rest if rest and not rest.startswith("\\begin") else None
+    def head_text(self, n: LineNo, is_list: bool) -> str | None:
+        """The body text after a wrapper's or list's \\begin on line n (and after a list's options, when is_list), None
+        when there is none, when the rest only reads files, or when it opens another environment, whose block the line
+        then is not."""
+        rest = _OPENING_RE.sub("", self.lines[n - 1], count=1)
+        if is_list:
+            rest = _LIST_OPTIONS_RE.sub("", rest, count=1)
+        rest = rest.strip()
+        if not INPUT_COMMAND_RE.sub("", rest).strip() or rest.startswith("\\begin"):
+            return None
+        return rest
 
     def tail_text(self, n: LineNo) -> bool:
-        """Whether line n, a wrapper's or list's last line, holds body text before its \\end."""
+        """Whether line n, a wrapper's or list's last line, holds body text before its \\end: more than closing
+        commands and commands that read files."""
         line = self.lines[n - 1]
         closings = list(_CLOSING_RE.finditer(line))
-        return bool(closings) and bool(_CLOSING_RE.sub("", line[: closings[-1].start()]).strip())
+        if not closings:
+            return False
+        before = _CLOSING_RE.sub("", line[: closings[-1].start()])
+        return bool(INPUT_COMMAND_RE.sub("", before).strip())
 
     def split(self, lo: LineNo, hi: LineNo, in_list: bool, close_at_end: bool = True) -> None:
         """Split lines lo..hi into blocks; in_list: they lie inside a list, where \\item starts an item block;
@@ -139,7 +158,7 @@ class _Splitter:
             name = None if span is None else bare(span.name)
             if span is not None and span.hi > span.lo and (name in WRAPPER_ENVS or name in LIST_ENVS):
                 inner = in_list or name in LIST_ENVS
-                head, tail = self.head_text(span.lo), self.tail_text(span.hi)
+                head, tail = self.head_text(span.lo, name in LIST_ENVS), self.tail_text(span.hi)
                 self.close()
                 if head is not None:
                     self.extend(span.lo, "item" if inner and head.startswith("\\item") else "para")

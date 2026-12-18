@@ -134,6 +134,19 @@ def test_body_text_on_a_wrapper_or_list_line_is_kept():
     assert shape(split(text)) == [("item", 2, 3)]
 
 
+def test_only_a_list_takes_options_and_reading_a_file_is_no_body_text():
+    """A bracket after a wrapper's \\begin is printed text; a list's option may hold a bracket in braces; a wrapper's
+    own line that only reads files stays out of every block, so the file read there is spliced where the line stands
+    (PR #605 reviews)."""
+    assert shape(split("\\begin{quote}[emphasis added]\n\\end{quote}")) == [("para", 1, 1)]
+    text = "\\begin{enumerate}[label={[\\arabic*]}]\n\\item First.\n\\end{enumerate}"
+    assert shape(split(text)) == [("item", 2, 2)]
+    text = "\\begin{enumerate}[label={[\\arabic*]}]\\item First.\n\\item Second.\n\\end{enumerate}"
+    assert shape(split(text)) == [("item", 1, 1), ("item", 2, 2)]
+    text = "\\begin{abstract}\\input{abstract_body}\nMore after it.\n\\input{tail}\\end{abstract}"
+    assert shape(split(text)) == [("para", 2, 2)]
+
+
 def test_each_item_starts_a_block_and_the_list_lines_belong_to_none():
     text = "\n".join(
         [

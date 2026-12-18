@@ -132,6 +132,26 @@ def test_a_file_is_scanned_for_its_inputs_once_however_many_lines_read_files(tmp
     assert scans[1] == 1
 
 
+def test_a_file_read_on_a_wrapper_s_own_line_comes_where_the_line_stands(tmp_path):
+    """\\begin{abstract}\\input{abs} reads abs.tex before the abstract's next line, and \\input{more}\\end{quote} after
+    the quote's text: the read file's blocks stand there, not after the paragraph that follows (PR #605 review)."""
+    root = tmp_path / "paper"
+    write(root, "ms/abs.tex", "Abstract text.\n")
+    write(root, "ms/more.tex", "More text.\n")
+    main = write(
+        root,
+        "ms/main.tex",
+        PREAMBLE + "\\begin{abstract}\\input{abs}\nAfter it.\n\\end{abstract}\n"
+        "\\begin{quote}\nQuoted.\n\\input{more}\\end{quote}" + END,
+    )
+    assert placed(read(tmp_path, main)) == [
+        ("ms/abs.tex", 1, 1, "para"),
+        ("ms/main.tex", 4, 4, "para"),
+        ("ms/main.tex", 7, 7, "para"),
+        ("ms/more.tex", 1, 1, "para"),
+    ]
+
+
 def test_an_input_cycle_is_read_once(tmp_path):
     root = tmp_path / "paper"
     write(root, "ms/a.tex", "In a.\n\n\\input{main}\n\n\\input{a}\n")
