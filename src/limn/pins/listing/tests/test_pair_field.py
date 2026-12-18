@@ -89,6 +89,13 @@ class PairFieldTest(Base):
             {"doc": "ms", "ranges": [{"file": "kr/main.tex", "lo": 7, "hi": 7}], "level": "block", "how": "tokens"},
         )
 
+    def test_a_pin_on_only_a_comment_line_inside_a_paragraph_carries_no_pair(self):
+        """Spec §3: a comment line is in no block, also one a paragraph keeps whole; a pin on it alone has no pair, and
+        a pin over it and a text line of the paragraph has the paragraph's."""
+        self.write("kr/main.tex", KR.replace("ref 42.\n", "ref 42.\n% a note\nmore 42.\n", 1))
+        self.assertNotIn("pair", self.listed(self.pin(4)))
+        self.assertEqual(self.listed(self.pin(4, 5))["pair"]["level"], "block")
+
     def test_pair_sits_after_boxes_and_before_suggest_state(self):
         """pair comes right after boxes, and suggest_state stays the last field."""
         pid = self.pin(3, suggest={"base": "Gamma $x=1$ \\cite{k1} ref 42.", "text": "Gamma $x=1$ \\cite{k1}."})

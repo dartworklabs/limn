@@ -36,6 +36,7 @@ KR_FILE, EN_FILE = "kr/main.tex", "en/main.tex"
 EN_BUILD = "pages-20261218093000"
 BUILDS = {"ms": "pages", "en": EN_BUILD}
 REAL = object()  # stub(): leave the run's own adapter in place
+TODAY = ("Today's line.",)  # PairPrintedTest: the file as the build's asker reads it today
 
 
 def located(file, lo, hi=None):
@@ -107,8 +108,12 @@ class PlaceHttpTest(Base):
                 return answers.pop(0) if answers else NoTextHere()
             return locate(doc, point) if locate is not None else located(KR_FILE, 3)
 
-        for name, fake in (("pair_locate", locate_one), ("pair_printed", prints)):
-            if fake is REAL or (name == "pair_locate" and locate is REAL):
+        def prints_one(doc, span, *lines):
+            """Answer as prints, whatever lines the service passes."""
+            return prints(doc, span)
+
+        for name, fake in (("pair_locate", locate_one), ("pair_printed", prints_one)):
+            if (name == "pair_printed" and prints is REAL) or (name == "pair_locate" and locate is REAL):
                 continue
             patch = mock.patch.object(commands, name, side_effect=fake)
             patch.start()
@@ -434,6 +439,82 @@ class PlaceHttpTest(Base):
         self.assertEqual(body["from"]["ranges"], [{"file": KR_FILE, "lo": 7, "hi": 7}])
         self.assertEqual(len(asked), 4)
 
+    def test_the_leaving_side_is_the_block_asked_not_its_whole_group(self):
+        """Spec §4: from is the block the request reached. The source's two paragraphs form one group with the
+        translation's one: asking the second answers from = that paragraph alone, to = the whole group."""
+        self.serve(HEAD + "가.\n\n나.\n" + TAIL, HEAD + "One.\n" + TAIL)
+        self.stub()
+        _, body = self.get("doc=ms&file=kr/main.tex&lo=5&hi=5")
+        self.assertEqual((body["level"], body["how"]), ("group", "between"))
+        self.assertEqual(body["from"]["ranges"], [{"file": KR_FILE, "lo": 5, "hi": 5}])
+        self.assertEqual(body["to"]["ranges"], [{"file": EN_FILE, "lo": 3, "hi": 3}])
+
+    def test_a_line_request_of_only_a_comment_line_inside_a_paragraph_is_no_text_here(self):
+        """Spec §3: a comment line is in no block, even one a paragraph keeps whole."""
+        self.serve(HEAD + "가 $x=1$ \\cite{k1}.\n% a note\n나.\n" + TAIL, EN)
+        self.stub()
+        self.assertEqual(self.none_of("file=kr/main.tex&lo=4&hi=4"), (200, "no_text_here"))
+        self.assertEqual(self.get("doc=ms&file=kr/main.tex&lo=4&hi=5")[1]["level"], "block")
+
+    def test_a_line_request_on_a_file_that_cannot_be_read_is_source_unreadable(self):
+        """Spec §4 and the plan's review focus 3: a manuscript file that is not UTF-8 answers level none and
+        source_unreadable, not a range check against no lines."""
+        self.stub()
+        (self.src / KR_FILE).write_bytes(b"\xff\xfe")
+        self.assertEqual(self.none_of("file=kr/main.tex&lo=1&hi=1"), (200, "source_unreadable"))
+
+    def test_a_point_traced_on_a_stale_build_without_a_line_record_is_no_source_here(self):
+        """Spec §4: a build that kept no record of the lines it read uses SyncTeX's lines only while the manuscript is
+        not newer than the build. Here it is newer: no_source_here, not today's line 3 read as the build's."""
+        from limn.builds import artifacts
+        from limn.pins.location import source
+
+        self.stub(locate=REAL)
+        kr = self.src / KR_FILE
+        kr.write_text(HEAD + "새 문단.\n\n" + KR[len(HEAD) :], encoding="utf-8")
+        with (
+            mock.patch.object(artifacts, "source_newer", return_value=60),
+            mock.patch.object(source, "by_synctex", return_value=(str(kr), 3, 3)),
+            mock.patch.object(source, "region_text", return_value=""),
+        ):
+            self.assertEqual(self.none_of("page=1&x=0.4&y=0.3&pdf_build=pages"), (200, "no_source_here"))
+
+    def test_a_manuscript_edit_between_aligning_and_tracing_is_answered_on_the_new_alignment(self):
+        """The point is traced into today's lines after the pair was aligned; an edit in between (a paragraph put
+        first) makes those lines the new file's. The answer is made again on the new alignment: line 5 of the new
+        file is the old line 3, whose pair is the translation's line 3."""
+        kr = self.src / KR_FILE
+        edited = HEAD + "새 문단.\n\n" + KR[len(HEAD) :]
+        traced = []
+
+        def edit_once(doc, point):
+            """The first trace finds the file edited; every trace answers line 5 of today's file."""
+            if not traced:
+                kr.write_text(edited, encoding="utf-8")
+            traced.append(point)
+            return located(KR_FILE, 5)
+
+        self.stub(locate=edit_once)
+        status, body = self.get("doc=ms&page=1&x=0.4&y=0.3")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["from"]["ranges"], [{"file": KR_FILE, "lo": 5, "hi": 5}])
+        self.assertEqual(body["to"]["ranges"], [{"file": EN_FILE, "lo": 3, "hi": 3}])
+        self.assertEqual(len(traced), 2)
+
+    def test_a_manuscript_that_never_holds_still_is_no_source_here(self):
+        """Every trace finds the file edited again: after the tries, no place."""
+        kr = self.src / KR_FILE
+        count = []
+
+        def edit_each(doc, point):
+            """Each trace edits the file once more."""
+            count.append(point)
+            kr.write_text(KR + "%% edit %d\n" % len(count), encoding="utf-8")
+            return located(KR_FILE, 3)
+
+        self.stub(locate=edit_each)
+        self.assertEqual(self.none_of("page=1&x=0.4&y=0.3"), (200, "no_source_here"))
+
     # -------------------------------------------------------------------- guards
 
     def test_pair_place_writes_nothing_and_runs_no_git(self):
@@ -462,10 +543,12 @@ class PairPrintedTest(Base):
         self.current = ["pages-20261218090000"]
         self.commands = ps.APP.assembly.pins.commands
 
-    def measure(self, rebuild):
+    def measure(self, rebuild, lines=None):
         """pair_printed for line 3 of en, where the build on screen is self.current[0] and a measurement's boxes say
         which build they were taken on (top 0.2 on the first build, 0.5 on any later one); rebuild(bound) is called as
-        each asker has taken its build - it moves self.current on, as a rebuild that lands just then would."""
+        each asker has taken its build - it moves self.current on, as a rebuild that lands just then would. lines: the
+        file as the alignment read it (TODAY by default), which the asker's hold compares with the file today."""
+        lines = TODAY if lines is None else lines
         first = self.current[0]
         current = self.current
 
@@ -477,17 +560,17 @@ class PairPrintedTest(Base):
                 return Path(current[0]), [(100.0, 140.0)]
 
         def line_boxes(key):
-            """An asker bound to the build on screen now."""
+            """An asker bound to the build on screen now; it measures only when hold accepts today's file."""
             bound = current[0]
             rebuild(bound)
             top = 0.2 if bound == first else 0.5
-            return lambda file, lo, hi, hold: ((1, (0.1, top, 0.8, 0.01)),)
+            return lambda file, lo, hi, hold: ((1, (0.1, top, 0.8, 0.01)),) if hold(TODAY) else ()
 
         with (
             mock.patch.object(self.commands, "document_facts", return_value=Facts()),
             mock.patch.object(self.commands, "line_boxes", side_effect=line_boxes),
         ):
-            return self.commands.pair_printed(ps.APP.docs[1], Span(FileRel(EN_FILE), LineNo(3), LineNo(3)))
+            return self.commands.pair_printed(ps.APP.docs[1], Span(FileRel(EN_FILE), LineNo(3), LineNo(3)), lines)
 
     def test_a_rebuild_landing_while_measuring_does_not_name_the_new_build_for_the_old_boxes(self):
         """The asker takes the first build, then a rebuild lands: the answer is either build's boxes under that
@@ -512,3 +595,45 @@ class PairPrintedTest(Base):
             self.current[0] = "pages-2026121810%04d" % count[0]
 
         self.assertEqual(self.measure(always), NotPrinted("not_in_build"))
+
+    def test_lines_changed_since_the_alignment_read_them_are_not_measured(self):
+        """The build measures today's file; when that is not the file the alignment read, the lines asked are not the
+        lines the alignment placed, so nothing is measured: not_in_build."""
+        self.assertIsInstance(self.measure(lambda bound: None), Printed)
+        self.assertEqual(self.measure(lambda bound: None, lines=("Yesterday's line.",)), NotPrinted("not_in_build"))
+
+
+def test_a_sides_page_and_top_are_its_first_ranges_first_line():
+    """Spec §4: page and y are where the first range's first line prints; boxes are the pieces of every range on that
+    build. A first range too long to be marked gives its first line's place with the later ranges' boxes; a first
+    line that does not print at all is not_in_build, though a later range prints."""
+    from limn.pins.pairing.reading_service import ReadDoc
+    from limn.pins.pairing.service import PairPlacing, _printed
+    from limn.runtime.documents import RunPaths
+
+    doc = Doc(
+        "en",
+        "English",
+        "tex",
+        Path("en"),
+        Path("en/main.tex"),
+        paths=RunPaths(Path("."), Path("en/main.tex"), Path("s")),
+    )
+    read = ReadDoc((), (), {FileRel(EN_FILE): ()}, False)
+    spans = (Span(FileRel(EN_FILE), LineNo(3), LineNo(9)), Span(FileRel(EN_FILE), LineNo(20), LineNo(20)))
+    later = Piece(PageNo(2), 0.1, 0.5, 0.8, 0.01)
+
+    def prints(first_line):
+        """The first range prints no piece; its first line prints when first_line; line 20 prints on page 2."""
+
+        def answer(doc, span, lines):
+            if span.lo == 20:
+                return Printed(PageNo(2), 0.5, BuildName("b"), (later,))
+            if span.hi == 3 and first_line:
+                return Printed(PageNo(1), 0.3, BuildName("b"), (Piece(PageNo(1), 0.1, 0.3, 0.8, 0.01),))
+            return NotPrinted("not_in_build")
+
+        return PairPlacing(lambda doc, point: NoTextHere(), answer)
+
+    assert _printed(prints(True), doc, spans, read) == Printed(PageNo(1), 0.3, BuildName("b"), (later,))
+    assert _printed(prints(False), doc, spans, read) == NotPrinted("not_in_build")

@@ -34,6 +34,9 @@ class PinMaintenance:
     # Work done before the pin lock is taken, so what is drawn under it is about today's files: the translation pairs'
     # alignments (limn.pins.pairing.service.PairService.refresh). Its failure is reported and the pass goes on.
     before_lock: Callable[[], None] = lambda: None
+    # Files before_lock reads (limn.pins.pairing.service.PairService.watched): stamped before it runs, so an edit made
+    # while it reads them is seen by the next check, also on a run's first pass.
+    before_lock_files: Callable[[], Iterable[Path]] = lambda: ()
     _running: threading.Lock = field(default_factory=threading.Lock)
     _observed: dict[Path, tuple[int, int, int] | None] = field(default_factory=dict)
     _completed: float = 0.0
@@ -42,13 +45,17 @@ class PinMaintenance:
         """Converge once, keeping originals and the last successful baseline on failure. before_lock runs first,
         outside the pin lock, once this pass holds the run.
 
-        Capture source stamps before reading them, so a change during a pass is still pending next tick.
+        Capture source stamps before reading them, so a change during a pass is still pending next tick. That holds
+        for before_lock too: the files it reads (before_lock_files) and every file the last pass watched are stamped
+        before it runs, and a watched file keeps that earlier stamp, so an edit landing while before_lock reads is
+        seen by the next check; a file first watched by this pass is stamped under the lock.
         The JSONL stamp discovers pins added by POST without reading that file on idle ticks.
         """
         require_writer()
         if not self._running.acquire(blocking=False):
             return
         try:
+            early = {path: signature(path) for path in {*self._observed, *self.before_lock_files()}}
             try:
                 self.before_lock()
             except Exception as error:  # noqa: BLE001 — the pass still converges the pin files
@@ -56,7 +63,7 @@ class PinMaintenance:
                 diagnostics.emit("pin maintenance before lock:" + type(error).__name__, lambda: text)
             store = self.store()
             with store.lock:
-                observed = {path: signature(path) for path in self.sources()}
+                observed = {path: early[path] if path in early else signature(path) for path in self.sources()}
                 store.maintain(self.days, time.time())
                 observed[store.files.pins_jsonl] = signature(store.files.pins_jsonl)
                 self._observed = observed

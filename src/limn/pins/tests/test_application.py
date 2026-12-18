@@ -1,12 +1,13 @@
 """Public pin read contracts expose projections without models or storage."""
 
+import os
 import subprocess
 import sys
 import threading
 import unittest
 
 from limn.pins.application import PinReadView
-from limn.pins.maintenance import PinMaintenance
+from limn.pins.maintenance import PinMaintenance, signature
 from limn.pins.model import parse_pin
 
 from helpers import Base, ps
@@ -121,3 +122,32 @@ class MaintenanceBeforeLockTest(Base):
         (ps.APP.C.pins_md).unlink()
         PinMaintenance(ps.APP.pin_store, 30, before_lock=broken).run()
         self.assertTrue(ps.APP.C.pins_md.exists())
+
+    def test_a_source_changed_while_before_lock_runs_is_seen_by_the_next_check(self) -> None:
+        """A manuscript file edited while before_lock aligns (after it was read, before the pin lock) keeps the stamp
+        it had before before_lock, so the next two-second check sees the change and runs a pass - on the first pass
+        for the files before_lock reads (before_lock_files), and on later ones for every file the last pass watched."""
+        source = self.src / "watched.tex"
+        source.write_text("one\n", encoding="utf-8")
+
+        def edit() -> None:
+            """The edit lands while before_lock runs."""
+            stamp = source.stat().st_mtime + 2
+            source.write_text(source.read_text(encoding="utf-8") + "more\n", encoding="utf-8")
+            os.utime(source, (stamp, stamp))
+
+        def changed(upkeep: PinMaintenance) -> bool:
+            """Whether the watch's next check would run a pass."""
+            return any(signature(path) != stamp for path, stamp in upkeep._observed.items())
+
+        later = PinMaintenance(ps.APP.pin_store, 30, lambda: [source])
+        later.run()
+        self.assertFalse(changed(later))
+        later.before_lock = edit
+        later.run()
+        self.assertTrue(changed(later))
+        first = PinMaintenance(
+            ps.APP.pin_store, 30, lambda: [source], before_lock=edit, before_lock_files=lambda: [source]
+        )
+        first.run()
+        self.assertTrue(changed(first))

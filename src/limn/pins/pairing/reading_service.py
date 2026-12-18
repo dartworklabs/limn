@@ -72,13 +72,16 @@ class ReadDoc:
     """A document read in reading order: its blocks, the identity of every file read (main file first), each file's
     lines by its path below the manuscript root, and whether a file was left unread at the file limit. absent: the
     names TeX would have tried first that were no file when the document was read - one that appears there changes
-    what the document reads."""
+    what the document reads. named: the name each file of files was reached by (the main file's path, an input's
+    name in its folder), in the same order - a name that is a symlink pointed elsewhere changes what is read though no
+    file read changed."""
 
     blocks: tuple[Block, ...]
     files: tuple[FileIdentity, ...]
     lines: Mapping[FileRel, tuple[SourceLine, ...]]
     partial: bool
     absent: tuple[Path, ...] = ()
+    named: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,15 +101,16 @@ class _Reader:
         self.parser: LatexParser = parser
         self.blocks: list[Block] = []
         self.files: list[FileIdentity] = []
+        self.named: list[Path] = []
         self.lines: dict[FileRel, tuple[SourceLine, ...]] = {}
         self.seen: set[str] = set()
         self.absent: list[Path] = []
         self.used: int = 0
         self.partial: bool = False
 
-    def read(self, file: ManuscriptFile) -> TooLarge | Unreadable | None:
-        """Read file, add its blocks with those of the files it reads spliced in, unless it was read already or the
-        file limit is reached (then the read is partial)."""
+    def read(self, file: ManuscriptFile, name: Path) -> TooLarge | Unreadable | None:
+        """Read file - reached by name - and add its blocks with those of the files it reads spliced in, unless it was
+        read already or the file limit is reached (then the read is partial)."""
         known = file.identity()
         if known is None:
             return Unreadable()
@@ -130,6 +134,7 @@ class _Reader:
         self.seen.add(known.path)
         self.seen.add(got.identity.path)
         self.files.append(got.identity)
+        self.named.append(name)
         rel = FileRel(file.path.relative_to(self.root).as_posix())
         raw = text.splitlines()
         self.lines[rel] = tuple(SourceLine(line) for line in raw)
@@ -188,7 +193,7 @@ class _Reader:
             for name in tried:
                 match file_in_tree(str(self.folder / name), self.root, self.state):
                     case ManuscriptFile() as file:
-                        failed = self.read(file)
+                        failed = self.read(file, self.folder / name)
                         if failed is not None:
                             return failed
                         break
@@ -208,9 +213,16 @@ def read_document(
     reader = _Reader(main, root, state, floats, parser)
     match file_in_tree(str(main), root, state):
         case ManuscriptFile() as file:
-            failed = reader.read(file)
+            failed = reader.read(file, main)
         case BadPath() | OutsideTree() | NotAFile():
             return Unreadable()
     if failed is not None:
         return failed
-    return ReadDoc(tuple(reader.blocks), tuple(reader.files), dict(reader.lines), reader.partial, tuple(reader.absent))
+    return ReadDoc(
+        tuple(reader.blocks),
+        tuple(reader.files),
+        dict(reader.lines),
+        reader.partial,
+        tuple(reader.absent),
+        tuple(reader.named),
+    )

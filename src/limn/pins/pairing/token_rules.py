@@ -48,6 +48,13 @@ def _code(line: str) -> str:
     return "".join(out)
 
 
+def labels_of(block: Block) -> Counter[Token]:
+    """How many times the block writes each label key (its L tokens), twice in one block counted twice."""
+    text = "\n".join(_code(line) for line in block.lines)
+    keys = (match[1].strip() for match in LABEL_RE.finditer(text))
+    return Counter(Token("L:" + key) for key in keys if key)
+
+
 def tokens_of(block: Block) -> frozenset[Token]:
     """What a block holds that a translation leaves alone."""
     text = "\n".join(_code(line) for line in block.lines)

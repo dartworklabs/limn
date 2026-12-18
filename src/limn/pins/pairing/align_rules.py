@@ -105,13 +105,12 @@ def _over(value: float, bound: float) -> bool:
 def _label_links(
     source: Sequence[Block],
     translation: Sequence[Block],
-    held_s: Sequence[frozenset[Token]],
-    held_t: Sequence[frozenset[Token]],
 ) -> tuple[dict[BlockIndex, BlockIndex], set[BlockIndex], set[BlockIndex]]:
     """The label pairs (source block -> translation block) and the blocks of each side that labels tear: joined by
-    labels to two or more blocks of the other side, or one of the blocks such a block is joined to."""
-    where_s = _labels(held_s)
-    where_t = _labels(held_t)
+    labels to two or more blocks of the other side, or one of the blocks such a block is joined to. A label is evidence
+    only when each document writes it once (_labels counts every time it is written)."""
+    where_s = _labels(source)
+    where_t = _labels(translation)
     links_s: dict[BlockIndex, set[BlockIndex]] = {}
     links_t: dict[BlockIndex, set[BlockIndex]] = {}
     for label, at_s in where_s.items():
@@ -139,12 +138,13 @@ def _label_links(
     return pairs, torn_s, torn_t
 
 
-def _labels(held: Sequence[frozenset[Token]]) -> dict[Token, list[BlockIndex]]:
+def _labels(blocks: Sequence[Block]) -> dict[Token, list[BlockIndex]]:
+    """Each label key of a document with the block of every time it is written: a key written twice - in two blocks
+    or in one - is listed twice."""
     where: dict[Token, list[BlockIndex]] = {}
-    for k, tokens in enumerate(held):
-        for token in tokens:
-            if token.startswith(LABEL):
-                where.setdefault(token, []).append(BlockIndex(k))
+    for k, block in enumerate(blocks):
+        for token, times in token_rules.labels_of(block).items():
+            where.setdefault(token, []).extend([BlockIndex(k)] * times)
     return where
 
 
@@ -449,7 +449,7 @@ def align(source: Sequence[Block], translation: Sequence[Block], partial: bool) 
     held_t = [token_rules.tokens_of(b) for b in blocks_t]
     weight = token_rules.weights(held_s, held_t)
 
-    labelled, torn_s, torn_t = _label_links(blocks_s, blocks_t, held_s, held_t)
+    labelled, torn_s, torn_t = _label_links(blocks_s, blocks_t)
     floating = {i for i, j in labelled.items() if blocks_s[i].floating or blocks_t[j].floating}
     chain = _longest_chain(sorted((i, j) for i, j in labelled.items() if i not in floating))
     in_chain = set(chain)
@@ -543,17 +543,17 @@ def _precision(found: Sequence[Bundle]) -> tuple[Level, PlaceHow]:
 
 
 def from_place(alignment: Alignment, leaving: Side, blocks: Sequence[BlockIndex]) -> Place | None:
-    """The leaving side of the place of blocks (place_of): the leaving document's blocks of every bundle that holds one
-    of blocks - the range the arriving place answers for - as line ranges in reading order (RANGES_MAX at most, more
-    past that), with place_of's level and how; None for no such bundle. Never empty: each bundle found holds a block
-    of the leaving side."""
+    """The leaving side of the place of blocks (place_of): blocks themselves - the blocks the request reached, not the
+    rest of their bundles (spec §4: from is the leaving block, so leaving from a group's second paragraph puts the
+    arrival's head at the height being read) - as line ranges in reading order (RANGES_MAX at most, more past that),
+    with place_of's level and how; None for no bundle holding one of them."""
     hit = _hits(alignment, leaving, blocks)
     if not hit:
         return None
     own = alignment.source if leaving == "source" else alignment.translation
     found = [alignment.bundles[k] for k in hit]
     level, how = _precision(found)
-    spans = _ranges(own, [x for b in found for x in _side(b, leaving)])
+    spans = _ranges(own, blocks)
     return Place(level, how, tuple(spans[:RANGES_MAX]), more=len(spans) > RANGES_MAX)
 
 

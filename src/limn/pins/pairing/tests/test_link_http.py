@@ -5,7 +5,9 @@ Run: uv run pytest -q src/limn/pins/pairing/tests/test_link_http.py
 
 import json
 import os
+from unittest import mock
 
+from limn.pins.store import PinStore
 from limn.runtime.documents import Doc
 
 from helpers import ps
@@ -129,6 +131,21 @@ class LinkHttpTest(AccessBase):
         code, answer = self.link({"doc": "ms", "linked": False})
         self.assertEqual((code, answer["linked"]), (200, False))
         self.assertEqual(self.stored()["links"]["ms=en"]["linked"], False)
+
+    def test_each_switch_answers_the_value_it_wrote(self):
+        """A later switch that lands between this one's write and its answer does not become this one's answer: it
+        answers the value and the person it wrote."""
+        real = PinStore.write_link
+
+        def then_another(store, data, backup, render):
+            """Write as the store writes, then let a later switch (linked, by no one) replace the file."""
+            out = real(store, data, backup, render)
+            write_links({"ms=en": {"linked": True}})
+            return out
+
+        with mock.patch.object(PinStore, "write_link", then_another):
+            code, answer = self.link({"doc": "ms", "linked": False})
+        self.assertEqual((code, answer["linked"], answer.get("by")), (200, False, ALICE_BY))
 
     def test_a_damaged_state_file_is_rewritten_even_for_the_same_value(self):
         """A damaged file reads as unlinked; asking unlinked still rewrites it, keeping its bytes in a .bak."""

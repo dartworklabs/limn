@@ -45,6 +45,14 @@ class PairHttpTest(Base):
         self.assertEqual((back["pair"]["doc"], back["pair"]["role"]), ("ms", "translation"))
         self.assertEqual(back["blocks"], body["blocks"])
 
+    def test_the_rev_beside_the_counts_is_that_of_the_alignment_counted(self):
+        """With nothing remembered for today's files, the counts align the pair now; the pair_rev of the same answer is
+        already that alignment's - the one /api/docs carries after it."""
+        status, body = self.get("/api/pair?doc=ms")
+        self.assertEqual(status, 200, body)
+        entry = next(d for d in self.get("/api/docs")[1]["docs"] if d["key"] == "ms")
+        self.assertEqual(body["pair"]["pair_rev"], entry["pair"]["pair_rev"])
+
     def test_a_document_in_no_pair_is_404_no_pair(self):
         """nt is served but in no pair."""
         status, body = self.get("/api/pair?doc=nt")

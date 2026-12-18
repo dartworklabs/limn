@@ -161,7 +161,19 @@ def blocks_of(
 
 
 def overlapping(blocks: Sequence[Block], span: Span) -> tuple[BlockIndex, ...]:
-    """The blocks of blocks that share at least one line with span, by index, in order."""
+    """The blocks of blocks that share at least one text line with span, by index, in order. A blank or comment line is
+    in no block (spec §3), also one a paragraph keeps whole or one inside an environment, so a span of such lines
+    alone overlaps none."""
     return tuple(
-        BlockIndex(i) for i, b in enumerate(blocks) if b.file == span.file and b.lo <= span.hi and span.lo <= b.hi
+        BlockIndex(i)
+        for i, b in enumerate(blocks)
+        if b.file == span.file
+        and any(_is_text(b.lines[n - b.lo]) for n in range(max(b.lo, span.lo), min(b.hi, span.hi) + 1))
     )
+
+
+def _is_text(line: SourceLine) -> bool:
+    """Whether a block's line holds text: not blank and not only a comment (a block's lines are as TeX reads them, a
+    comment already cut away, so a comment line is blank there)."""
+    bare = line.strip()
+    return bool(bare) and not bare.startswith("%")

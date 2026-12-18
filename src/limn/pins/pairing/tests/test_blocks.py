@@ -244,3 +244,14 @@ def test_no_line_is_in_two_blocks():
             assert block.lines == tuple(source_lines[block.lo - 1 : block.hi])
         for before, after in zip(blocks, blocks[1:], strict=False):
             assert before.hi < after.lo
+
+
+def test_a_range_over_only_blank_or_comment_lines_overlaps_no_block():
+    """Spec §3: blank and comment lines are in no block, so a range of them alone overlaps none - also a comment line
+    a paragraph keeps whole, or a blank or comment line inside an environment."""
+    blocks = split("가\n% note\n나\n\n\\begin{equation}\na\n\n% c\n\\end{equation}")
+    assert shape(blocks) == [("para", 1, 3), ("env", 5, 9)]
+    assert overlapping(blocks, Span(FILE, LineNo(2), LineNo(2))) == ()
+    assert overlapping(blocks, Span(FILE, LineNo(7), LineNo(8))) == ()
+    assert overlapping(blocks, Span(FILE, LineNo(2), LineNo(3))) == (0,)
+    assert overlapping(blocks, Span(FILE, LineNo(6), LineNo(6))) == (1,)

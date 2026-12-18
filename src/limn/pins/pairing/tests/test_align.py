@@ -26,6 +26,7 @@ from limn.pins.pairing.model import (
     LineNo,
     SourceLine,
 )
+from limn.pins.pairing.tests.cases import align_texts, doc
 from limn.pins.pairing.token_rules import tokens_of, weights
 
 
@@ -312,3 +313,12 @@ def test_the_scores_against_rivals_count_against_the_limit(monkeypatch):
     alignment = run(shared(10), shared(10))
     levels = [b.level for b in alignment.bundles if b.how != "label"]
     assert levels == ["block", "block"] + ["section"] * 8
+
+
+def test_a_label_written_twice_in_one_block_is_no_evidence():
+    """A label counts each time the document writes it, twice in one block too: it is no label evidence. (The key
+    is still a token both blocks hold, so the overlap rule may pair them; that is evidence of another kind.)"""
+    alignment = align_texts(doc("가\\label{x}\\label{x}"), doc("B\\label{x}"))
+    assert [b for b in alignment.bundles if b.how == "label"] == []
+    once = align_texts(doc("가\\label{x}"), doc("B\\label{x}"))
+    assert [(b.level, b.how) for b in once.bundles] == [("block", "label")]

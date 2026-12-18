@@ -1,6 +1,6 @@
 """Where a set of blocks of one document stands in the other (spec §4 답: ranges, more, after, before, level, how)."""
 
-from limn.pins.pairing.align_rules import RANGES_MAX, place_of
+from limn.pins.pairing.align_rules import RANGES_MAX, from_place, place_of
 from limn.pins.pairing.model import (
     Alignment,
     Block,
@@ -165,3 +165,13 @@ def test_the_rule_is_the_same_from_either_side():
     assert place_of(forward, "translation", at(2)) == Place(
         "group", "between", (), after=Edge(FileRel("kr.tex"), LineNo(11))
     )
+
+
+def test_the_leaving_side_is_the_blocks_asked_with_the_level_of_their_bundles():
+    """Spec §4: from is the leaving block - the one the request reached - not the whole leaving side of its bundle,
+    so leaving from a group's second paragraph puts the arrival's head at the height being read."""
+    source, translation = one_file(3), one_file(1)
+    pairs = alignment(source, translation, bundle("group", "between", (0, 1, 2), (0,)))
+    assert from_place(pairs, "source", at(1)) == Place("group", "between", (span("doc.tex", 4, 5),))
+    assert from_place(pairs, "source", at(1, 2)) == Place("group", "between", (span("doc.tex", 4, 8),))
+    assert from_place(pairs, "source", at()) is None

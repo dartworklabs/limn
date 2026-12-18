@@ -19,10 +19,11 @@ from limn.pins.pairing.model import (
 )
 from limn.pins.pairing.place_answer import place_answer
 from limn.pins.pairing.service import LinkOutcome, LinkSet, LinkSetMdNotWritten, LinkStateUnreadable, PairDocs
+from limn.platform.files import ManuscriptFile
 from limn.runtime.documents import Doc
 from limn.web.answers import accepted
 from limn.web.errors import HTTPError, InputRejected
-from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts
+from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts, query_first, source_file
 
 NO_PAIR = "이 문서는 번역 짝에 들지 않았습니다: %s"
 PAIR_STATE_UNREADABLE = (
@@ -88,11 +89,39 @@ class DocumentPlaceFacts:
 
     def lines(self, q: Mapping[str, list[str]]) -> LineRequest | InputRejected:
         """q's file, lo and hi checked as GET /api/snippet checks them (a refusal is raised as its 400), the file
-        named by its path below the manuscript root."""
-        found = accepted(parse_source_range(q, self.facts))
+        named by its path below the manuscript root. A file that cannot be read as text has no lines to check the
+        range against: its range is taken as asked (_unreadable), so the place answers source_unreadable (spec §4)
+        rather than 400 range_outside_file."""
+        try:
+            found = accepted(parse_source_range(q, self.facts))
+        except HTTPError as refused:
+            unread = self._unreadable(q) if refused.body.get("reason") == "range_outside_file" else None
+            if unread is None:
+                raise
+            return unread
         return LineRequest(
             FileRel(found.file.relative_to(self.facts.root).as_posix()), LineNo(found.lo), LineNo(found.hi)
         )
+
+    def _unreadable(self, q: Mapping[str, list[str]]) -> LineRequest | None:
+        """The line request of q when its file is not empty yet gives no lines (it cannot be read as UTF-8 text) and
+        1 <= lo <= hi; None otherwise - a readable file whose range is outside it is refused as before."""
+        file = source_file(query_first(q, "file", ""), self.facts.root, self.facts.state)
+        match file:
+            case InputRejected():
+                return None
+            case ManuscriptFile():
+                pass
+        identity = file.identity()
+        if identity is None or identity.size == 0 or self.facts.lines(file):
+            return None
+        try:
+            lo, hi = int(query_first(q, "lo", "") or ""), int(query_first(q, "hi", "") or "")
+        except ValueError:
+            return None
+        if not 1 <= lo <= hi:
+            return None
+        return LineRequest(FileRel(file.path.relative_to(self.facts.root).as_posix()), LineNo(lo), LineNo(hi))
 
 
 def blocks_wire(counts: BlockCounts) -> dict[str, object]:
@@ -102,8 +131,10 @@ def blocks_wire(counts: BlockCounts) -> dict[str, object]:
 
 def pair(service: PairFacts, doc: Doc) -> dict[str, object]:
     """GET /api/pair for doc: its pair's facts as the document entries carry them (brief) and the alignment's bundle
-    counts by level (blocks), or 404 no_pair when doc is in no pair."""
-    brief, counts = service.brief(doc.key), service.blocks(doc.key)
+    counts by level (blocks), or 404 no_pair when doc is in no pair. The counts come first: they may align the pair
+    now, and the brief's pair_rev is then that alignment's."""
+    counts = service.blocks(doc.key)
+    brief = service.brief(doc.key)
     if brief is None or counts is None:
         raise HTTPError(404, NO_PAIR % doc.key, reason="no_pair")
     return {"pair": brief, "blocks": blocks_wire(counts)}

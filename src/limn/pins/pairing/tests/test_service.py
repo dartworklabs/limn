@@ -234,3 +234,43 @@ def test_the_link_file_is_read_again_only_when_its_stat_changes(tmp_path):
         assert service.link(tree.pairs[0]).linked is True
         assert service.brief("ms") is not None and service.brief("en") is not None
         assert reads.call_count == 4
+
+
+def test_a_link_file_whose_mode_alone_changes_is_read_again(tmp_path):
+    """A change of mode keeps the device, inode, size and modification time but not the mode and the ctime: a link
+    file that can no longer be opened reads as unlinked and unreadable at once, not as its last parse."""
+    import pytest
+
+    if os.geteuid() == 0:
+        pytest.skip("root opens a file whatever its mode")
+    tree = Tree(tmp_path)
+    links = write(tree.state / "pairs.json", '{"format": "limn-pairs/1", "links": {"ms=en": {"linked": true}}}\n')
+    service = tree.service(links)
+    assert service.link(tree.pairs[0]).linked is True
+    links.chmod(0)
+    try:
+        value = service.link(tree.pairs[0])
+    finally:
+        links.chmod(0o600)
+    assert (value.linked, value.error) == (False, "unreadable")
+    assert service.link(tree.pairs[0]).linked is True
+
+
+def test_an_input_link_pointed_at_another_file_computes_again(tmp_path):
+    """An \\input name that is a symlink: pointing it at another file changes what the document reads, though the
+    file it pointed at is unchanged."""
+    tree = Tree(tmp_path)
+    kr = tree.root / "kr"
+    write(kr / "old.tex", "Old words $x=1$ \\cite{k1}.\n")
+    write(kr / "new.tex", "New words $y=2$ \\cite{k2}.\n")
+    (kr / "sec.tex").unlink()
+    (kr / "sec.tex").symlink_to("old.tex")
+    service = tree.service()
+    pair = tree.pairs[0]
+    first = service.aligned(pair)
+    assert isinstance(first, Aligned) and "kr/old.tex" in first.source.lines
+    (kr / "sec.tex").unlink()
+    (kr / "sec.tex").symlink_to("new.tex")
+    again = service.aligned(pair)
+    assert isinstance(again, Aligned)
+    assert "kr/new.tex" in again.source.lines and "kr/old.tex" not in again.source.lines

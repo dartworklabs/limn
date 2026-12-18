@@ -260,7 +260,7 @@ class PinCommands:
             ),
             PairPlacing(
                 lambda doc, point: self.pair_locate(doc, point),
-                lambda doc, span: self.pair_printed(doc, span),
+                lambda doc, span, lines: self.pair_printed(doc, span, lines),
             ),
         )
         self.location_service = PinLocationService(
@@ -535,7 +535,9 @@ class PinCommands:
         (PinLocationService.resolve), the build's line record included; the answer is the traced raw lines. A build
         that is gone is BuildGone; a page that build does not have, a picture, a region, a generated file or a file
         outside the manuscript is NoTextHere; NoSourceHere stays so only when SyncTeX names a line there (its lines
-        are not in today's manuscript), else it is NoTextHere."""
+        are not in today's manuscript), else it is NoTextHere. A stale pick - the manuscript is newer than the build
+        and its lines were not found through the build's own record of what it read - is NoSourceHere: a build without
+        that record has its lines used as they are only while the manuscript has not changed since (spec §4)."""
         found = self.document_facts(doc).pick_pages(point.pdf_build)
         if found is None:
             return pair_model.BuildGone()
@@ -546,6 +548,8 @@ class PinCommands:
         x, y = point.x * width, point.y * height
         request = PickRequest(pdir, point.page, (x, y, x, y), (width, height), None, tuple(pages))
         match self.location_service.resolve(doc, request):
+            case Picked(stale=True):
+                return pair_model.NoSourceHere()
             case Picked(file=file, traced=traced):
                 try:
                     rel = file.relative_to(self.C.src).as_posix()
@@ -570,11 +574,15 @@ class PinCommands:
             ):
                 return pair_model.NoTextHere()
 
-    def pair_printed(self, doc: Doc, span: pair_model.Span) -> pair_model.PrintResult:
+    def pair_printed(
+        self, doc: Doc, span: pair_model.Span, lines: Sequence[pair_model.SourceLine]
+    ) -> pair_model.PrintResult:
         """Where lines of span print on the build doc has on screen (GET /api/pair-place), as a pin's mark is measured
         (line_boxes): no_build when doc has no build with pages, not_in_build when that build prints no piece of them
         (lines it did not read, a build that kept no record of them, a range past the mark's line cap). The page and
-        top are those of the first piece.
+        top are those of the first piece. lines is span's file as the alignment read it: the build measures today's
+        file, and when that is not lines the range asked is not the range the alignment placed, so nothing is
+        measured (not_in_build) - the check a pin's mark makes of its anchor (line_boxes' LinesHold).
 
         The boxes and the build named are of one build: the asker takes the build on screen when it is made, so that
         build is read just before and just after; when a rebuild landed in between, the asker is made again, at most
@@ -594,7 +602,8 @@ class PinCommands:
                 break
         if asker is None or build is None:
             return pair_model.NotPrinted("not_in_build")
-        pieces = asker(str(self.C.src / span.file), span.lo, span.hi, lambda lines: True)
+        expected = tuple(lines)
+        pieces = asker(str(self.C.src / span.file), span.lo, span.hi, lambda today: tuple(today) == expected)
         if not pieces:
             return pair_model.NotPrinted("not_in_build")
         boxes = tuple(pair_model.Piece(pair_model.PageNo(page), x, y, w, h) for page, (x, y, w, h) in pieces)
