@@ -1,0 +1,246 @@
+"""Alignment blocks from line facts (spec §3 맞춤 블록): headings, environments, wrappers, list items and paragraphs, each
+line in one block at most, blank and comment lines in none."""
+
+import random
+import re
+
+from limn.pins.pairing.block_rules import LIST_ENVS, WRAPPER_ENVS, blocks_of, overlapping
+from limn.pins.pairing.model import (
+    Block,
+    BodyRange,
+    EnvName,
+    EnvSpan,
+    FileRel,
+    HeadingLevel,
+    LineFact,
+    LineNo,
+    SourceLine,
+    Span,
+)
+
+FILE = FileRel("paper.tex")
+LEVELS = {"section": 2, "subsection": 3}
+
+
+def facts_of(text: str) -> tuple[list[SourceLine], list[LineFact], list[EnvSpan]]:
+    """Lines, facts and environment spans of a small text, read by hand: a line is blank, a comment (`%` first), a
+    heading (`\\section`, `\\subsection`), an item (`\\item`) or text; environments pair by name."""
+    lines = [SourceLine(line) for line in text.split("\n")]
+    facts: list[LineFact] = []
+    stack: list[tuple[str, int]] = []
+    spans: list[EnvSpan] = []
+    for n, line in enumerate(lines, 1):
+        bare = line.strip()
+        heading = re.match(r"\\(section|subsection)\b", bare)
+        if not bare:
+            facts.append(LineFact("blank"))
+        elif bare.startswith("%"):
+            facts.append(LineFact("comment"))
+            continue
+        elif heading:
+            facts.append(LineFact("heading", HeadingLevel(LEVELS[heading[1]])))
+        elif bare.startswith("\\item"):
+            facts.append(LineFact("item"))
+        else:
+            facts.append(LineFact("text"))
+        for m in re.finditer(r"\\(begin|end)\{([^}]*)\}", line):
+            if m[1] == "begin":
+                stack.append((m[2], n))
+            else:
+                name, at = stack.pop()
+                assert name == m[2]
+                spans.append(EnvSpan(LineNo(at), LineNo(n), EnvName(name)))
+    return lines, facts, spans
+
+
+def split(text: str, floats: frozenset[str] = frozenset()) -> tuple[Block, ...]:
+    """The blocks of a small text whose whole is the body."""
+    lines, facts, spans = facts_of(text)
+    body = BodyRange(LineNo(1), LineNo(len(lines)))
+    return blocks_of(FILE, lines, facts, spans, body, frozenset(EnvName(f) for f in floats))
+
+
+def shape(blocks: tuple[Block, ...]) -> list[tuple[str, int, int]]:
+    """Each block as (kind, first line, last line)."""
+    return [(b.kind, b.lo, b.hi) for b in blocks]
+
+
+def test_the_named_wrappers_and_lists():
+    assert {"document", "abstract", "center", "flushleft", "flushright", "quote", "quotation", "frontmatter"} == set(
+        WRAPPER_ENVS
+    )
+    assert {"itemize", "enumerate", "description"} == set(LIST_ENVS)
+
+
+def test_a_heading_line_is_a_block_with_its_level():
+    blocks = split("\\section{One}\nText under it.\n\\subsection{Two}\\label{s:two}")
+    assert shape(blocks) == [("heading", 1, 1), ("para", 2, 2), ("heading", 3, 3)]
+    assert [b.level for b in blocks] == [2, None, 3]
+    assert blocks[0].lines == ("\\section{One}",)
+    assert all(b.file == FILE for b in blocks)
+
+
+def test_an_environment_is_one_block_from_begin_to_end():
+    text = "\n".join(
+        [
+            "Before.",
+            "\\begin{figure}",
+            "\\begin{center}",
+            "\\includegraphics{a.pdf}",
+            "\\end{center}",
+            "\\begin{itemize}",
+            "\\item inside",
+            "\\end{itemize}",
+            "",
+            "\\section{Not a heading here}",
+            "\\end{figure}",
+            "After.",
+        ]
+    )
+    blocks = split(text)
+    assert shape(blocks) == [("para", 1, 1), ("env", 2, 11), ("para", 12, 12)]
+    assert blocks[1].env == "figure"
+    assert blocks[1].level is None
+
+
+def test_a_starred_environment_keeps_its_name_without_the_star():
+    (block,) = split("\\begin{equation*}\nx = 1\n\\end{equation*}")
+    assert block.env == "equation"
+
+
+def test_a_wrapper_makes_no_block_and_its_inside_is_split():
+    for wrapper in ("abstract", "center", "quote"):
+        text = (
+            "\\begin{%s}\nFirst paragraph.\n\nSecond paragraph.\n\\begin{equation}\nx\n\\end{equation}\n\\end{%s}"
+            % (
+                wrapper,
+                wrapper,
+            )
+        )
+        assert shape(split(text)) == [("para", 2, 2), ("para", 4, 4), ("env", 5, 7)], wrapper
+
+
+def test_each_item_starts_a_block_and_the_list_lines_belong_to_none():
+    text = "\n".join(
+        [
+            "Lead in.",
+            "\\begin{itemize}",
+            "\\item first",
+            "goes on here",
+            "\\item second",
+            "\\begin{enumerate}",
+            "\\item inner one",
+            "\\item inner two",
+            "\\end{enumerate}",
+            "\\item third",
+            "\\end{itemize}",
+            "Lead out.",
+        ]
+    )
+    assert shape(split(text)) == [
+        ("para", 1, 1),
+        ("item", 3, 4),
+        ("item", 5, 5),
+        ("item", 7, 7),
+        ("item", 8, 8),
+        ("item", 10, 10),
+        ("para", 12, 12),
+    ]
+
+
+def test_a_starred_list_is_a_list():
+    assert shape(split("\\begin{itemize*}\n\\item a\n\\item b\n\\end{itemize*}")) == [("item", 2, 2), ("item", 3, 3)]
+
+
+def test_an_item_outside_a_list_is_text():
+    assert shape(split("\\item not in a list")) == [("para", 1, 1)]
+
+
+def test_the_rest_is_cut_at_blank_lines_and_block_edges():
+    text = "\n".join(
+        ["One a.", "One b.", "", "Two.", "\\section{H}", "Three.", "\\begin{table}", "t", "\\end{table}", "Four."]
+    )
+    assert shape(split(text)) == [
+        ("para", 1, 2),
+        ("para", 4, 4),
+        ("heading", 5, 5),
+        ("para", 6, 6),
+        ("env", 7, 9),
+        ("para", 10, 10),
+    ]
+
+
+def test_blank_and_comment_lines_belong_to_no_block():
+    text = "\n".join(["% a comment", "", "Text.", "% trailing comment", "", "% between", "", "More.", ""])
+    blocks = split(text)
+    assert shape(blocks) == [("para", 3, 3), ("para", 8, 8)]
+
+
+def test_a_comment_line_inside_a_paragraph_does_not_cut_it():
+    """Only blank lines and block edges end a paragraph; a block starts and ends on a line that is not a comment."""
+    assert shape(split("First line.\n% a sentence taken out\nLast line.\n% after")) == [("para", 1, 3)]
+
+
+def test_lines_outside_the_body_are_in_no_block():
+    lines, facts, spans = facts_of("Preamble text.\nBody one.\n\nBody two.\nAfter the body.")
+    blocks = blocks_of(FILE, lines, facts, spans, BodyRange(LineNo(2), LineNo(4)), frozenset())
+    assert shape(blocks) == [("para", 2, 2), ("para", 4, 4)]
+
+
+def test_display_math_after_text_without_a_blank_line_is_its_own_block():
+    """The spec's example: a pin widened to L124-L129 over text, an equation and text overlaps three blocks."""
+    text = "\n".join(
+        ["x"] * 123
+        + ["The text before.", "\\begin{equation}", "a = b", "\\label{eq:x}", "\\end{equation}", "the text after."]
+    )
+    lines, facts, spans = facts_of(text)
+    body = BodyRange(LineNo(124), LineNo(len(lines)))
+    blocks = blocks_of(FILE, lines, facts, spans, body, frozenset())
+    assert shape(blocks) == [("para", 124, 124), ("env", 125, 128), ("para", 129, 129)]
+    assert overlapping(blocks, Span(FILE, LineNo(124), LineNo(129))) == (0, 1, 2)
+    assert overlapping(blocks, Span(FILE, LineNo(126), LineNo(126))) == (1,)
+    assert overlapping(blocks, Span(FileRel("other.tex"), LineNo(124), LineNo(129))) == ()
+
+
+def test_a_float_block_is_marked_floating():
+    text = "\\begin{figure}\nf\n\\end{figure}\n\\begin{table*}\nt\n\\end{table*}\n\\begin{equation}\ne\n\\end{equation}"
+    blocks = split(text, floats=frozenset({"figure", "table"}))
+    assert [(b.env, b.floating) for b in blocks] == [("figure", True), ("table", True), ("equation", False)]
+
+
+def generated(rng: random.Random, depth: int = 0) -> list[str]:
+    """A random body: paragraphs, blank and comment lines, headings, environments, wrappers and lists, nested."""
+    out: list[str] = []
+    for _ in range(rng.randint(1, 8)):
+        pick = rng.random()
+        if pick < 0.25:
+            out.append("Some text %d." % rng.randint(0, 9))
+        elif pick < 0.4:
+            out.append("")
+        elif pick < 0.5:
+            out.append("% comment")
+        elif pick < 0.6:
+            out.append("\\section{S}")
+        elif pick < 0.7:
+            out.append("\\item an item")
+        elif depth < 3:
+            name = rng.choice(["equation", "figure", "abstract", "quote", "itemize", "enumerate", "table*"])
+            out += ["\\begin{%s}" % name, *generated(rng, depth + 1), "\\end{%s}" % name]
+    return out
+
+
+def test_no_line_is_in_two_blocks():
+    rng = random.Random(7)
+    for _ in range(400):
+        lines = ["Preamble."] + generated(rng) + ["After."]
+        text = "\n".join(lines)
+        source_lines, facts, spans = facts_of(text)
+        body = BodyRange(LineNo(2), LineNo(len(lines) - 1))
+        blocks = blocks_of(FILE, source_lines, facts, spans, body, frozenset({EnvName("figure")}))
+        for block in blocks:
+            assert body.lo <= block.lo <= block.hi <= body.hi
+            assert facts[block.lo - 1].kind not in ("blank", "comment")
+            assert facts[block.hi - 1].kind not in ("blank", "comment")
+            assert block.lines == tuple(source_lines[block.lo - 1 : block.hi])
+        for before, after in zip(blocks, blocks[1:], strict=False):
+            assert before.hi < after.lo

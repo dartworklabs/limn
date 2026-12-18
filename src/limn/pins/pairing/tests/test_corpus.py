@@ -7,11 +7,11 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+
 from limn.pins.pairing.align_rules import FLOOR, MARGIN, block_score, under
 from limn.pins.pairing.model import Alignment, Block, BlockIndex, Bundle, Token
-from limn.pins.pairing.token_rules import tokens_of, weights
-
 from limn.pins.pairing.tests.cases import align_texts, block_pairs, blocks_of_text, perturbations
+from limn.pins.pairing.token_rules import tokens_of, weights
 
 CORPUS = Path(__file__).resolve().parents[5] / "tests" / "data" / "pair-corpus" / "made-up"
 

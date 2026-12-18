@@ -1,0 +1,167 @@
+"""Split a manuscript file's body into alignment blocks (spec §3 맞춤 블록), and read a line range as the blocks it
+overlaps.
+
+The body's lines are divided so that no line is in two blocks. A heading line is a heading block. An environment
+that starts at the head of its line is one block from its \\begin line to its \\end line, and owns every line inside
+it - the outermost environment owns the lines. Two kinds of environment make no block: a wrapper (WRAPPER_ENVS), whose
+inside is split by the same rules, and a list (LIST_ENVS), inside which each \\item line starts an item block; their
+own \\begin and \\end lines are in no block. The remaining lines form paragraphs, cut at blank lines and at the edges
+of the other blocks. Blank and comment lines start and end no block: a comment line between two lines of one
+paragraph leaves it whole, as it does in TeX, and one at a paragraph's edge stays out of it.
+
+Alignment blocks are finer than the range ladder's paragraph (docs/handbook/domain.md §범위 사다리): display math
+after text without a blank line is a block of its own here, so the two languages need not set blank lines alike.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from limn.pins.pairing.model import (
+    Block,
+    BlockIndex,
+    BlockKind,
+    BodyRange,
+    EnvName,
+    EnvSpan,
+    FileRel,
+    LineFact,
+    LineNo,
+    SourceLine,
+    Span,
+)
+
+# Environments that carry their content like body text: they make no block, and their inside is split.
+WRAPPER_ENVS: frozenset[EnvName] = frozenset(
+    EnvName(name)
+    for name in ("document", "abstract", "center", "flushleft", "flushright", "quote", "quotation", "frontmatter")
+)
+# Lists: no block of their own; each \item starts an item block. A trailing `*` of the name is ignored.
+LIST_ENVS: frozenset[EnvName] = frozenset(EnvName(name) for name in ("itemize", "enumerate", "description"))
+# Environments TeX places where it finds room: where one stands in the source says nothing about the text around it.
+FLOAT_ENVS: frozenset[EnvName] = frozenset(
+    EnvName(name)
+    for name in (
+        "figure",
+        "table",
+        "algorithm",
+        "listing",
+        "wrapfigure",
+        "wraptable",
+        "sidewaysfigure",
+        "sidewaystable",
+    )
+)
+DOCUMENT = EnvName("document")
+
+
+def bare(name: EnvName) -> EnvName:
+    """An environment's name without its trailing `*`."""
+    return EnvName(name.rstrip("*"))
+
+
+class _Splitter:
+    """One file's body split into blocks: the state of one call of blocks_of."""
+
+    def __init__(
+        self,
+        file: FileRel,
+        lines: Sequence[SourceLine],
+        facts: Sequence[LineFact],
+        spans: Sequence[EnvSpan],
+        floats: frozenset[EnvName],
+    ) -> None:
+        """Keep the file's lines and facts, and the outermost environment that starts on each line."""
+        self.file: FileRel = file
+        self.lines: Sequence[SourceLine] = lines
+        self.facts: Sequence[LineFact] = facts
+        self.floats: frozenset[EnvName] = floats
+        self.starts: dict[LineNo, EnvSpan] = {}
+        for span in spans:
+            if span.name == DOCUMENT:
+                continue
+            known = self.starts.get(span.lo)
+            if known is None or span.hi > known.hi:
+                self.starts[span.lo] = span
+        self.out: list[Block] = []
+        self.run: tuple[LineNo, LineNo, BlockKind] | None = None
+
+    def emit(self, lo: LineNo, hi: LineNo, kind: BlockKind, span: EnvSpan | None = None) -> None:
+        """Add the block of lines lo..hi."""
+        level = self.facts[lo - 1].level if kind == "heading" else None
+        env = None if span is None else bare(span.name)
+        floating = env is not None and env in self.floats
+        lines = tuple(self.lines[lo - 1 : hi])
+        self.out.append(Block(self.file, lo, hi, kind, level, env, floating, lines))
+
+    def close(self) -> None:
+        """End the paragraph or item being read, at its last line that is no comment."""
+        if self.run is not None:
+            lo, hi, kind = self.run
+            self.emit(lo, hi, kind)
+            self.run = None
+
+    def extend(self, n: LineNo, kind: BlockKind) -> None:
+        """Add text line n to the paragraph or item being read, or start one."""
+        self.run = (n, n, kind) if self.run is None else (self.run[0], n, self.run[2])
+
+    def environment(self, n: LineNo, hi: LineNo) -> EnvSpan | None:
+        """The outermost environment that starts at the head of line n and ends by line hi."""
+        span = self.starts.get(n)
+        if span is None or span.hi > hi or not self.lines[n - 1].lstrip().startswith("\\begin"):
+            return None
+        return span
+
+    def split(self, lo: LineNo, hi: LineNo, in_list: bool) -> None:
+        """Split lines lo..hi into blocks; in_list: they lie inside a list, where \\item starts an item block."""
+        n = lo
+        while n <= hi:
+            span = self.environment(n, hi)
+            name = None if span is None else bare(span.name)
+            if span is not None and span.hi > span.lo and (name in WRAPPER_ENVS or name in LIST_ENVS):
+                self.close()
+                self.split(LineNo(span.lo + 1), LineNo(span.hi - 1), in_list or name in LIST_ENVS)
+                self.close()
+                n = LineNo(span.hi + 1)
+                continue
+            if span is not None and name not in WRAPPER_ENVS and name not in LIST_ENVS:
+                self.close()
+                self.emit(span.lo, span.hi, "env", span)
+                n = LineNo(span.hi + 1)
+                continue
+            fact = self.facts[n - 1]
+            if fact.kind == "blank":
+                self.close()
+            elif fact.kind == "heading":
+                self.close()
+                self.emit(n, n, "heading")
+            elif fact.kind == "item" and in_list:
+                self.close()
+                self.extend(n, "item")
+            elif fact.kind != "comment":
+                self.extend(n, "para")
+            n = LineNo(n + 1)
+        self.close()
+
+
+def blocks_of(
+    file: FileRel,
+    lines: Sequence[SourceLine],
+    facts: Sequence[LineFact],
+    spans: Sequence[EnvSpan],
+    body: BodyRange,
+    floats: frozenset[EnvName],
+) -> tuple[Block, ...]:
+    """The alignment blocks of one file's body lines (body), in order. lines and facts are the file's lines and what
+    each is (1-based by position), spans its environments; floats names the floating environments, compared without
+    a trailing `*`. A line outside body is in no block."""
+    splitter = _Splitter(file, lines, facts, spans, floats)
+    splitter.split(body.lo, body.hi, in_list=False)
+    return tuple(splitter.out)
+
+
+def overlapping(blocks: Sequence[Block], span: Span) -> tuple[BlockIndex, ...]:
+    """The blocks of blocks that share at least one line with span, by index, in order."""
+    return tuple(
+        BlockIndex(i) for i, b in enumerate(blocks) if b.file == span.file and b.lo <= span.hi and span.lo <= b.hi
+    )
