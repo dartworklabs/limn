@@ -20,9 +20,9 @@ and ask, “Can we define this term here?” Limn uses SyncTeX to find the `.tex
 It saves the location and your note together as a **pin**. You, a co-author or an agent can then
 edit the source. Review the result in your browser.
 
-- **Got a review link?** Open it in your browser and [leave your first pin](docs/README.md#your-first-pin). No installation needed.
+- **Got a review link?** Open it in your browser and [leave your first pin](docs/README.md#your-first-pin). You don't need to install Limn.
 - **Hosting a review?** [Install Limn](#install) and [open a LaTeX project](#run-one-server), or [try it with Markdown](docs/README.md#try-limn-without-tex).
-- **Working with others?** [Share a manuscript](#share-a-manuscript) or [connect an agent](#for-agents).
+- **Working with others?** [Share a manuscript](#share-a-manuscript) or [work with an agent](#work-with-an-agent).
 
 <p align="center">
   <picture>
@@ -33,20 +33,37 @@ edit the source. Review the result in your browser.
 
 ## Install
 
-On the computer that will serve the documents, use Python 3.10 or later, Git and
-[uv](https://docs.astral.sh/uv/). The Python server uses only the standard library.
-The browser viewer includes PDF.js.
+Install Limn on the computer that will serve the documents. You need:
+
+- **macOS or Linux** with Git and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv provides
+  Python 3.10 or later if your system has an older one. The server uses only Python's standard library,
+  and the browser viewer includes PDF.js.
+- **For LaTeX**, a TeX distribution with `latexmk`, `synctex` and your manuscript's engine (typically
+  `pdflatex`), plus Poppler (`pdfinfo`, `pdftoppm`, `pdftotext`). On macOS, install
+  [MacTeX](https://www.tug.org/mactex/) and run `brew install poppler`. On Debian or Ubuntu, run
+  `sudo apt install latexmk texlive-latex-extra poppler-utils`.
+  [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
 ```bash
 uv tool install git+https://github.com/dartworklabs/limn@v0.4.77
 limn version
 ```
 
+If the shell can't find `limn`, run `uv tool update-shell` and open a new terminal.
 If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.77`.
 
-**For LaTeX**, also install a TeX distribution with `latexmk`, `synctex` and your manuscript's
-engine (typically `pdflatex`), plus Poppler (`pdfinfo`, `pdftoppm`, `pdftotext`).
-[Markdown and text files](docs/README.md#try-limn-without-tex) need no build tools.
+### Update Limn
+
+`limn update` installs the newest release and leaves your pins and settings where they are.
+[Instances](#keep-a-server-running) restart on the new version by themselves. Restart any
+`limn serve` you started yourself.
+
+```bash
+limn update --dry-run
+limn update
+```
+
+The first command only shows what would change. To go back, run `limn update --ref v<previous version>`.
 
 ## Run one server
 
@@ -90,47 +107,67 @@ to retain its pins and build history.
 | A nested paper that needs files from the project root | `--doc 'main=Manuscript:.::paper/main.tex'` keeps the root available during the build. |
 | Notes or code | `--doc 'notes=Notes:notes.md'` renders Markdown. `--doc 'code=Code:plot.py'` shows the original lines. Pins point into those files. |
 | A PDF without its source | `--doc 'review=Review:review.pdf'` opens a view-only tab. |
-| Figures drawn by code | Open the [PDF and element map](docs/handbook/build-sync.md#그림-문서) with `--doc 'fig=Figures:figures.limnmap.json'`. Pins point to the lines that drew the element when Limn can find them. Otherwise they mark the selected area. Owners can set a build command with `limn doc build`. |
+| Figures drawn by code | Open the PDF and its element map with `--doc 'fig=Figures:figures.limnmap.json'`. Your figure repository writes both. Pins point to the lines that drew the element when Limn can find them. Otherwise they mark the selected area. To redraw the figures from Limn, add `--doc-build 'fig=make_figures.sh'`, naming an executable in the manuscript folder. |
+
+### Offer verdicts
+
+Reviewers can record a decision such as **Accept** or **Hold** with one button. Put a word file next to
+the document, named after it: `main.limnverdicts.json` for `main.tex`.
+
+```json
+{
+  "format": "limn-verdicts/1",
+  "verdicts": [
+    {"key": "accept", "label": "Accept"},
+    {"key": "hold", "label": "Hold"},
+    {"key": "remove", "label": "Remove", "confirm": true}
+  ]
+}
+```
+
+List one to five words. `confirm` asks for a second press. For a figure document or a view-only PDF,
+`"page": true` adds a row of verdict buttons under each page. Limn reads the file again when it changes.
+It only records verdicts: what each one does is up to your repository's rules for agents.
 
 ## Share a manuscript
 
-Co-authors can reply, ask questions, @mention someone, assign a pin and inspect its diff.
-A document can offer up to five [verdicts](docs/handbook/viewer.md#판정-핀) such as **Accept** or **Hold**.
-Once saved, a verdict cannot be changed. Deleted pins stay in Trash for 30 days.
+Co-authors open the review in their own browsers. They can leave pins, reply, @mention someone,
+assign a pin and confirm an agent's change, as the [user guide](docs/README.md#review-and-discuss)
+describes. Deleted pins stay in Trash for 30 days.
 
-**Check access before sharing.** Keep private files outside the manuscript folder. Never expose
-Limn directly to the internet or use `tailscale funnel`. Read the [security guide](SECURITY.md) first.
+By default Limn shares through [Tailscale](https://tailscale.com), a private network of your devices and
+the people you invite. Limn never puts the review on the public internet.
 
-- **Tailscale** is the default for `limn serve` without `--auth`. Limn listens on `127.0.0.1` and trusts
-  identity headers from [`tailscale serve`](docs/handbook/operations.md#tailscale-serve-뒤에서).
-  [Set up Serve](#share-one-session) and open the tailnet HTTPS URL. A direct local request
-  without identity headers defaults to the legacy agent role, which cannot confirm a review.
-- **Everyone on the tailnet who can reach the port can collaborate by default.** Restrict access
-  with `--allow` or `--members-only` and assign roles with `limn member`. Owners can switch to
-  [managed access](docs/handbook/instances.md#뷰어에서-접근을-관리하기) in the viewer. Then `people.json`
-  alone admits people and those two flags are ignored. An unreadable `access.json` blocks all
-  users identified by headers.
-- **Behind an authenticating reverse proxy**, use `--auth trusted-proxy` and specify `--trusted-proxies`.
-  Use only this mode to bind outside loopback.
+### Before you share
+
+1. **Keep private files outside the manuscript folder.** Read the [security guide](SECURITY.md).
+2. **Set up Tailscale** on this computer and turn on [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https)
+   for your tailnet. If `tailscale` isn't found on macOS, see [using the Tailscale CLI](https://tailscale.com/kb/1080/cli).
+3. **Invite each co-author** to your tailnet ([inviting users](https://tailscale.com/kb/1371/invite-users)).
+   Each co-author installs Tailscale and signs in. Note the login each one uses, such as `bob@example.com`.
+4. **Never use `tailscale funnel`.** It puts the server on the public internet.
 
 ### Share one session
 
 Stop the local example first. Never forward a server running with `--auth local`.
-On a private tailnet, check that local port `18300` is free and HTTPS port `18200` has no
-existing Serve entry.
+Check that local port `18300` is free (`lsof -i tcp:18300` prints nothing) and that `tailscale serve status`
+shows nothing on HTTPS port `18200`.
 
-**By default, sharing the same manuscript folder also shares your earlier local notes.**
-The commands below create a fresh, private state directory for each review. Check that `base`
-is outside the manuscript folder. Replace the two logins with yours and your co-author's,
-then run this block from the manuscript folder.
+The commands below start the review with a fresh, private state directory, so the notes you left
+locally stay private. To share those notes instead, leave out `--state-dir "$shared"`.
+Replace the logins with yours and your co-authors', then run this block from the manuscript folder.
 
 ```bash
 base="${XDG_DATA_HOME:-$HOME/.local/share}/limn/reviews"
 mkdir -p "$base" &&
   shared=$(mktemp -d "$base/review.XXXXXXXX") &&
+  limn member add --state-dir "$shared" alice@example.com --role owner &&
   limn serve --manuscript . --main main.tex --port 18300 \
     --state-dir "$shared" --auth tailscale --allow alice@example.com,bob@example.com
 ```
+
+`limn member add` makes you the owner, who can manage access and empty Trash. Everyone else on the
+`--allow` list joins as an editor.
 
 1. Wait for Limn to print `address` before setting up Serve. Record the `state` path.
    To resume this review, run just the `limn serve` command with that path as `--state-dir`.
@@ -139,10 +176,37 @@ mkdir -p "$base" &&
    and share the HTTPS URL with your co-authors.
 3. When finished, run `tailscale serve --https=18200 off` **before** stopping Limn or reusing the port.
 
-### Keep a server running
+### Choose who can join
 
-On Linux with systemd and Tailscale, a named **instance** runs as a user service.
+**Without `--allow`, everyone on your tailnet who can reach this computer can collaborate.**
+`--allow` admits only the listed logins, and `--members-only` only the people you registered with
+`limn member`. Each person has a role:
+
+| Role | What they can do |
+| --- | --- |
+| `owner` | Everything, including managing access and emptying Trash |
+| `editor` | Leave, edit, close, confirm, delete and restore pins, reply and rebuild. People without a role are editors |
+| `viewer` | Read the document, pins and replies |
+| `agent` | Process pins through the API. Agents can't confirm changes or give verdicts |
+
+Assign roles with `limn member add` or `limn member role`, using `--state-dir` for a plain `limn serve`
+or the instance name for an [instance](#keep-a-server-running). An owner can also choose **More** → **Access**
+in the viewer and switch to managed access. Then only the people listed there can join, and `--allow` and
+`--members-only` no longer apply. If Limn can't read the access file, it blocks everyone.
+
+A request to `127.0.0.1` without identity headers or a token counts as an agent. It can't confirm
+a review.
+
+**Behind an authenticating reverse proxy**, use `--auth trusted-proxy` and specify `--trusted-proxies`.
+This is the only mode that may bind outside loopback.
+
+## Keep a server running
+
+On Linux with systemd and Tailscale, a named **instance** runs as a user service and restarts after a reboot.
 Its default state directory is separate from the local example.
+
+**On macOS**, run `limn serve` in a terminal you leave open. `caffeinate -i limn serve …` keeps the Mac
+from sleeping while the review runs. Use a Linux machine for reviews that run for weeks.
 
 **Use a new instance name for each new review.** Replace `paper2` throughout the examples below
 with a name you haven't used before. `limn remove` keeps the state directory. Reusing the name
@@ -152,8 +216,8 @@ can bring back old pins and give previous members access to the new manuscript.
    This prepares the configuration without starting the service.
 2. For a members-only review, set `MEMBERS_ONLY=1` in `~/.config/limn/paper2.env`.
 3. Register the first owner with `limn member add paper2 alice@example.com --role owner`,
-   substituting the owner's Tailscale login. Repeat with each co-author's login and
-   [role](docs/handbook/instances.md#접근-토큰과-멤버) (`editor` to leave pins, `viewer` to read).
+   substituting your Tailscale login. Repeat with each co-author's login and
+   [role](#choose-who-can-join) (`editor` to leave pins, `viewer` to read).
 
 | Task | Command for the instance named `paper2` |
 | --- | --- |
@@ -161,35 +225,57 @@ can bring back old pins and give previous members access to the new manuscript.
 | Check the service and find its HTTPS URL | `limn status paper2` or `limn url paper2` |
 | Print instructions for the repository's `AGENTS.md` | `limn snippet paper2` |
 | Stop the service, keeping the Tailscale Serve entry | `limn stop paper2` |
-| Preview an update across instances | `limn update --dry-run` |
+| Update Limn and restart running instances | `limn update` |
 
 If `.limn/claims.json` assigns a document to another instance, use the URL Limn prints.
-Enable [`--git-pull`](docs/handbook/build-sync.md#자동-확인) only if you trust everyone who can push to
-the upstream branches. Automatic pulls require local `main` tracking `*/main`.
-A manual rebuild tries to pull from the current branch's upstream even on other branches.
+Enable `--git-pull` only if you trust everyone who can push to the upstream branches. With it, Limn
+pulls merged changes from the upstream branch before each rebuild. Automatic pulls require local
+`main` tracking `*/main`. A manual rebuild tries to pull from the current branch's upstream even on
+other branches.
 
-## For agents
+## Work with an agent
 
-Give the agent the [Limn skill](skill/SKILL.md) and an API token. For an agent on the server,
-`limn token create paper2 --save` writes `~/.config/limn/paper2.token`. For a remote agent,
-`limn token create paper2` displays the token once. For a standalone `limn serve`, replace
-`paper2` with `--state-dir` and the path printed next to `state`, omitting `--save`.
-Keep tokens out of the repository.
+An AI coding agent such as Claude Code or Codex can process pins. It reads them, edits and commits
+the source, and closes each pin with a note for a person to check.
 
-The steps below cover ordinary edit requests. See the skill for [other pin types](skill/SKILL.md#processing-pins).
+1. **Install the Limn skill.** The skill tells the agent how to read and close pins. For Claude Code,
+   save the skill of the version you installed:
 
-1. Before writing anything, including a claim, the agent requests `GET /pins.md` with the same
-   bearer token it will use for writes. It [checks the requester](skill/SKILL.md#authentication)
-   on the `요청자:` line and stops if the identity is wrong. It skips pins claimed by others,
-   assigned to a person or awaiting review.
-2. It claims one pin just before editing, then closes it with a `reply` describing the change,
-   a commit or pull request reference (`ref`) and the lines edited (`changes`).
-3. A person reviews the change and chooses **Confirm** or sends a **Reply** without an @mention
-   to reopen the pin. Agents never confirm.
+   ```bash
+   v=$(limn version | cut -d' ' -f2)
+   mkdir -p ~/.claude/skills/limn
+   curl -fsSL "https://raw.githubusercontent.com/dartworklabs/limn/v$v/skill/SKILL.md" \
+     -o ~/.claude/skills/limn/SKILL.md
+   ```
+
+   For another agent, tell it to read [`skill/SKILL.md`](skill/SKILL.md) from the paper repository's `AGENTS.md`.
+2. **Create an API token.** For an instance, `limn token create paper2 --save` writes
+   `~/.config/limn/paper2.token` for agents on the server. For a remote agent, `limn token create paper2`
+   displays the token once. For a plain `limn serve`, use `limn token create --state-dir <state path>`.
+   Keep tokens out of the repository. Under `--auth local`, a request without a token counts as you,
+   so the agent's closes would skip your review.
+3. **Tell the agent where the review is.** For an instance, paste the output of `limn snippet paper2`
+   into the paper repository's `AGENTS.md`. For a plain `limn serve`, give the agent the address and
+   where it finds the token.
+4. **Ask it to process the pins**, for example “Process the open Limn pins.”
+
+The agent follows the skill. Before writing anything, it reads `GET /pins.md` with its token and
+[checks the requester](skill/SKILL.md#authentication) on the `요청자:` (requester) line, stopping if the
+identity is wrong. `pins.md` uses Korean headings in every viewer language. The agent skips pins
+claimed by others, assigned to a person or awaiting review. For each pin it works on, it claims the pin,
+edits and commits the source, rebuilds the PDF and closes the pin with a `reply`, the commit or pull
+request (`ref`) and the edited lines (`changes`). A person then [checks the change](docs/README.md#check-an-agents-change)
+and chooses **Confirm**, or sends a **Reply** to reopen the pin. Agents never confirm.
+See the skill for [other pin types](skill/SKILL.md#processing-pins).
+
+**Commit where Limn reads.** Changes and the rebuilt PDF come from the manuscript folder Limn serves.
+If the agent works in another checkout or branch, merge its commit and pull it into that folder, or
+run the server with `--git-pull`.
 
 ## Documentation
 
-- [User guide](docs/README.md) and [agent instructions](skill/SKILL.md)
+- The [user guide](https://dartworklabs.github.io/limn/) ([Markdown source](docs/README.md)) and the
+  [agent skill](skill/SKILL.md)
 - To read the HTML guide locally, run `uv run --locked tools/build_docs.py` from the repository root
   and open `build/docs/index.html` in your browser.
 - [Security](SECURITY.md), [contributing](CONTRIBUTING.md) and [release notes](CHANGELOG.md)

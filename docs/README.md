@@ -1,12 +1,12 @@
-# Reviewing a document in Limn
+# Limn user guide
 
 English · [한국어](README.ko.md)
 
-A **pin** attaches a request or question to a spot in a document. Whoever makes the edit can see the passage you mean and reply in the same place.
+Limn shows a manuscript in your browser. Select a passage and write a note: Limn finds the source file and lines behind the passage and keeps them with your note as a **pin**. Whoever makes the edit, whether a co-author, you or an AI agent, sees which passage you mean and replies in the same place.
 
-- **Got a review link?** Open it in your browser and [leave your first pin](#your-first-pin). No installation needed.
-- **Have a LaTeX manuscript?** [Install Limn](../README.md#install), then [run one server](../README.md#run-one-server) for your manuscript.
-- **Just exploring?** [Try a short Markdown document](#try-limn-without-tex) on your own computer.
+- **Got a review link?** [Leave your first pin](#your-first-pin), then [review and discuss](#review-and-discuss) the changes. You need only a browser, plus Tailscale if the address ends in `.ts.net`.
+- **Hosting a review?** [Install Limn](../README.md#install), [open your manuscript](../README.md#run-one-server) and [share it](../README.md#share-a-manuscript). To look around first, [try Limn without TeX](#try-limn-without-tex).
+- **Handing pins to an AI agent?** [Set up the agent](../README.md#work-with-an-agent).
 
 **On desktop**, select the **1** beside “The trip took 15.” to see the note on the right. On the card, **#1** is the pin number and **L3** points to line 3 of `notes.md`.
 
@@ -14,7 +14,13 @@ A **pin** attaches a request or question to a spot in a document. Whoever makes 
 
 ## Your first pin
 
-Jump to the steps for [PDF](#pdf) or [Markdown](#markdown).
+### Open the review link
+
+Open the address the document's owner sent you. An address ending in `.ts.net` works only on the owner's private Tailscale network: install [Tailscale](https://tailscale.com/download) on the computer or phone you'll use, sign in with the account the owner invited, and open the link again.
+
+Most reviewers can leave pins and replies. If the panel says **View-only access**, you can read the document and its pins but not add your own. Ask the owner for edit access.
+
+Then follow the steps for a [PDF](#pdf) or a [Markdown](#markdown) document.
 
 ### PDF
 
@@ -23,6 +29,8 @@ Jump to the steps for [PDF](#pdf) or [Markdown](#markdown).
 <img src="assets/walkthrough/pdf.en.png" width="376" alt="The note box below the selected text shows notes.tex L4, Details and Save.">
 
 **On a touchscreen**, long-press a paragraph or turn on **Select** (the dashed square) and drag with one finger. Write your note and tap **Save pin**.
+
+**Details** shows the source lines the pin will point to. To widen the range, choose a dimmed line above or below it, or pick a paragraph or environment from the row above the lines. To narrow it, choose **−** on its first or last line.
 
 Select the number beside the passage to read the note. Choose **Reply** to continue the discussion.
 
@@ -46,14 +54,117 @@ Click or tap a paragraph. The steps below show a phone, but you can follow along
 
    <img src="assets/walkthrough/step-4.en.png" width="376" alt="Pin #1 with the Reply box open and the Send button below it.">
 
-### Who makes the edit?
+Saving shows **Undo** beside the new mark for a few seconds, in case you pinned the wrong spot.
 
-A pin records your request. You, a co-author or an agent can then edit the source file. If you fix it yourself, choose **Done** on the pin.
+## Review and discuss
 
-When an agent closes an edit request, look under **Awaiting review**. Check the revised passage or use **Changes** when available.
+A pin records your request. You, a co-author or an agent then edits the source file, and the pin moves through these states.
 
-- Choose **Confirm** to move the pin to **Done**.
-- If it still needs work, choose **Reply** and describe what remains. Check the hint below the box before sending. By default, a plain reply reopens the request. If you @mention a person, the pin stays closed.
+| State | What it means | What you can do |
+| --- | --- | --- |
+| **Open** | Waiting for someone to act on it. Its mark and dot are green. | Edit the note or reply. If you made the edit yourself, choose **Done**. |
+| **In progress** | An open pin that an agent is working on. The badge shows its estimate. | Wait for the agent. **Release** clears the badge if the agent stopped. |
+| **Awaiting review** | An agent finished and is waiting for a person to check. Its mark and dot are purple. | [Check the change](#check-an-agents-change), then **Confirm** or **Reply**. |
+| **Done** | Confirmed by a person or closed by one. | Find it under **Done** at the bottom of the list. A reply reopens it. |
+
+### Check an agent's change
+
+When an agent closes an edit request, the pin moves to **Awaiting review**. The pin panel counts these pins (**Awaiting review 1**), and on phones the bottom bar shows **Review 1**. Select the count to jump to them in the list.
+
+1. Read the agent's reply on the card. It says what changed and names the commit.
+2. Look at the revised passage on the page. If the page still shows the old text, choose **Rebuild PDF**.
+3. To compare the source before and after, choose **Changes** on the card. It opens the change that closed the pin, with the pin's lines highlighted. Press Esc or choose **Manuscript** in the toolbar to go back.
+4. If the change is right, choose **Confirm**. The pin moves to **Done**.
+5. If something is still wrong, choose **Reply**, describe what remains and choose **Send**. A plain reply reopens the pin for the agent. If you @mention a person, the pin stays closed and the reply becomes a conversation with them. The line under the reply box tells you which will happen.
+
+Anyone with edit access can confirm. The person who asked usually does.
+
+### Talk in a pin
+
+- **Reply** adds a message to the pin's thread. ⌘ Enter or Ctrl+Enter sends it.
+- Type **@** in a note or reply to mention someone. **Pins that mention me** at the top of the list shows the pins where someone mentioned you.
+- **Assignee** hands a pin to a person. Agents skip pins assigned to people.
+- **Question** pins ask rather than request an edit. An agent answers in the thread without changing the manuscript.
+- **Browser notifications** (in **More**, the **⋯** button) tell you when someone mentions you, replies to your pin, reopens or deletes it, or when your pin is awaiting review. They work while a Limn tab is open on the tailnet address.
+
+### Suggest the exact wording
+
+For a small change you can write yourself, turn on **Suggested edit** before saving. Limn fills the box with the source lines in the pin's range. Change them to the text you want. The card shows your suggestion as a line-by-line change, and an agent puts it into those lines. It fixes only obvious typos on the way and asks first about anything that would change the meaning. Suggested edits work on line pins in LaTeX, Markdown and text documents.
+
+### Give a verdict
+
+Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** under the note box. The document's repository defines the words and what each one means. Selecting a word saves your selection and note as a verdict pin right away.
+
+- On figure documents and view-only PDFs, a row of verdict buttons sits under the page. It gives a verdict on the whole page. The keys **1**, **2**, **3**… press the buttons in order.
+- Some buttons need a second press to confirm.
+- To change your mind, select your current verdict again to withdraw it, then choose another. A saved verdict can't be edited.
+- Only people give verdicts. Agents carry them out.
+
+### Edit, move or delete a pin
+
+- **Edit** changes the note or the line range.
+- To move a pin, choose **Edit**, then **Relocate**, and select the new spot. On desktop you can also drag an open pin's number to the new spot.
+- **Delete** moves the pin to **Trash**, where it stays for 30 days. To bring it back, open **Trash** in **More** and choose **Restore**.
+- **Done**, **Confirm**, **Delete** and **Send** each show **Undo** for a few seconds.
+
+## The viewer at a glance
+
+<img src="assets/walkthrough/viewer.en.png" width="760" alt="The Limn viewer with a paper on the left, numbered pin marks on the page and the list of open pins on the right.">
+
+1. **Toolbar.** Switch between **Manuscript** and **Changes** (the history of edits), search the text, rebuild the PDF, go to a page and zoom. **More** (**⋯**) holds the theme, language, notifications, **Trash**, **Download PDF** and **Help**.
+2. **Outline.** Jump to a chapter or section.
+3. **Page.** Drag to select a passage. Each pin's number sits beside its passage, in the color of its state.
+4. **Summary.** The source file, page count, commit and build time, how many pins await review, and who you are signed in as.
+5. **Pin list.** Open pins sorted by **Newest**, **Position** or **Number**. Pins awaiting review and **Done** pins follow. **All documents** adds open pins from the other documents.
+6. **Pin card.** The number, source line and page, badges, the note and its thread, and actions. **View** scrolls the page to the passage.
+
+### Find your way
+
+- **Search the text** (⌘F or Ctrl+F) highlights each match on the page. Enter goes to the next match.
+- **Page** lists every page with the sections that start on it. Type a number to jump.
+- Select a pin's number on the page to open its card. Select the number on a card to go to the passage.
+- **H** hides pin marks so you can read the page. Press it again or choose **Show again**.
+- **Read results** in the **Done** section lists every finished request with the agent's explanation and the changed lines.
+- A review with several documents shows a link for each above the page. **Ctrl+PgUp** and **Ctrl+PgDn** switch between them.
+
+### What the badges mean
+
+| Badge | Meaning |
+| --- | --- |
+| **Question** | The pin asks something. It is answered in the thread. |
+| **Suggested edit** | The pin carries replacement text, shown as a change. |
+| **In progress** | An agent is working on it, with an estimate. |
+| **Needs Alice's review** | An agent closed the pin. Alice, who asked, should check it. |
+| **Reopened** | Someone sent the pin back after it was closed. |
+| **Moved +3 lines** | The manuscript changed above the passage, and Limn moved the pin to follow it. |
+| **Location lost** | The passage's first sentence changed or was deleted, so Limn can't find it. Choose **Edit**, then **Relocate**. |
+| **Location uncertain** | Less than 90% of the text you selected is in the lines Limn found. Check the source lines before relying on them. |
+| **Past location** | Limn can't tell where the pin's lines are in the current PDF, so it draws no mark. Check the line range and note. |
+| **Within #2's range**, **Same range as #2**, **Partially overlaps #2** | Another open pin covers the same lines. Pins in the same range are best fixed together. |
+
+### On a phone or tablet
+
+- The pin list is a sheet at the bottom of the screen. **Pin 3** opens and closes it, and **Review 1** jumps to pins awaiting review.
+- Long-press a paragraph to select it, or turn on **Select** (the dashed square) and drag. Pinch to zoom the page.
+- The page number in the bottom bar (such as **1/1**) opens a sheet for searching the text, switching documents, choosing a page and the outline.
+- **More** holds the same settings as on desktop. Drag the top edge of the sheet to change its height.
+- Long-press a button to see what it does.
+
+### Keyboard shortcuts
+
+| Key | What it does |
+| --- | --- |
+| ⌘ Enter or Ctrl+Enter | Save the pin, the edit or the reply |
+| Esc | Close the newest thing: help, a menu, editing, then the selection |
+| ⌘F or Ctrl+F | Search the text. Enter and Shift+Enter move between matches |
+| ⌘ or Ctrl with the wheel, **=**, **−** or **0** | Zoom the page. **0** fits it to the width |
+| **H** | Hide or show pin marks. Hold to hide them only while pressed |
+| **1**, **2**, **3**… | Give that verdict on the current page of a figure document or view-only PDF |
+| Ctrl+PgUp, Ctrl+PgDn, Alt+1…9 | Switch documents |
+| ⌘\ or Ctrl+\ | Open or close the pin panel |
+| **?** | Open the viewer's help |
+
+Single-letter keys work when the cursor is not in a text box.
 
 ## Try Limn without TeX
 
@@ -76,20 +187,33 @@ To resume in the same terminal, rerun just the last two lines starting with `lim
 
 ## Troubleshooting
 
+### Opening and access
+
 | What you see | What to do |
 | --- | --- |
-| You can read but can't save a pin | If the panel says **View-only access**, ask the owner for [edit access](handbook/instances.md#뷰어에서-접근을-관리하기). |
-| A pin is listed but its number is hidden | If marks are hidden, choose **Show again** in the status bar. Select the pin number in the list to [find the passage](handbook/viewer.md#조작-한눈에). |
+| A `.ts.net` link doesn't open or times out | Check that Tailscale is running and signed in to the account the owner invited. Ask the owner whether the server is running. |
+| The page says you have no access, or shows `403` | The owner may have limited the review to named people. Send the owner the Tailscale login you use. |
+| You can read but can't save a pin | If the panel says **View-only access**, ask the owner for edit access. |
+| A pin is listed but its number is hidden on the page | If marks are hidden, choose **Show again** in the status bar or press **H**. Select the pin number in the list to go to the passage. |
+| A pin shows **Location lost** | The text it pointed to changed. Choose **Edit**, then **Relocate**, and select the passage again. |
+
+### Running a server
+
+| What you see | What to do |
+| --- | --- |
+| `limn: command not found` after installing | Run `uv tool update-shell`, then open a new terminal. |
 | Limn can't find the file named by `--main` | Check that `--manuscript` points to the folder containing the file and give `--main` just its filename. For a nested `.tex` file, [use `--doc`](../README.md#review-other-documents). |
-| The rebuild fails or the previous PDF stays on screen | Check the [error panel](handbook/build-sync.md#끝났을-때). On desktop, **Build error · View again** reopens it. Fix the error in the original project or install the missing tool, then choose **Rebuild PDF**. |
-| A PDF pin has no source line | Pins on a [view-only PDF](handbook/domain.md#보기-전용-pdf) identify a page and region. For LaTeX, check that the build produces a `.synctex.gz` file and [rebuild the PDF](handbook/build-sync.md#재빌드-동기). |
-| Port `18300` is in use | Omit `--port 18300` and open the address Limn prints. See [port selection](handbook/operations.md#포트-충돌-회피-강제). |
+| The rebuild fails or the previous PDF stays on screen | Read the error panel. On desktop, **Build error · View again** reopens it. Fix the error in the manuscript or install the missing tool, then choose **Rebuild PDF**. |
+| A PDF pin has no source line | Pins on a view-only PDF point to a page and region. For LaTeX, check that the build produces a `.synctex.gz` file, then rebuild the PDF. |
+| Port `18300` is in use | Omit `--port 18300` and open the address Limn prints. |
+| `tailscale: command not found` on macOS | See [where the Tailscale CLI is on your Mac](https://tailscale.com/kb/1080/cli). |
+| An agent gets `401` or `403` | The agent needs an API token. See [work with an agent](../README.md#work-with-an-agent). |
 
 ## More help
 
-- **Share a review** · [Private network setup](../README.md#share-a-manuscript) · [Security and reporting](../SECURITY.md)
+- **Host a review** · [Install and update](../README.md#install) · [Share a manuscript](../README.md#share-a-manuscript) · [Keep a server running](../README.md#keep-a-server-running) · [Security](../SECURITY.md)
 - **Review other files** · [PDFs, figures, Markdown, text and source code](../README.md#review-other-documents)
-- **Work with an agent** · [Agent skill](../skill/SKILL.md) · [HTTP API and `pins.md`](handbook/api.md)
-- **Contribute** · [Contribution guide](../CONTRIBUTING.md) · [Verification](handbook/verification.md) · [Release notes](../CHANGELOG.md)
+- **Work with an agent** · [Setup](../README.md#work-with-an-agent) · [Agent skill](../skill/SKILL.md)
+- **Contribute** · [Contribution guide](../CONTRIBUTING.md) · [Release notes](../CHANGELOG.md)
 
-The [System Handbook](handbook/index.md) documents current behavior in Korean, including the detailed topics linked above. For historical context, see the [decision records](adr/index.md), [specifications](superpowers/specs/) and [implementation plans](superpowers/plans/).
+The viewer's own help (**?**) lists every control and term. Technical references for operators and contributors are in Korean: the [System Handbook](handbook/index.md) covers server options, the HTTP API and the `pins.md` format.
