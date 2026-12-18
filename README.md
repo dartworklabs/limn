@@ -140,9 +140,10 @@ limn serve --manuscript . --auth local \
 ```
 
 Limn matches the paragraphs of the two manuscripts from their structure, with no marks added to them.
-The pair's link starts on, and the server keeps it for everyone. While it is on, `pins.md` gives each pin
-its place in the other language version, and an agent puts an edit that changes meaning into both
-manuscripts in one commit while wording-only edits stay in the pinned document. Ask your agent to switch
+The pair's link starts on, and the server keeps it for everyone. While it is on, `pins.md` gives each open
+line pin whose anchor stands on text lines its place in the other language version, and an agent puts an
+edit that changes meaning into both manuscripts in one commit while wording-only edits stay in the pinned
+document. Ask your agent to switch
 the link off when you work on one language only: `pins.md` then says to edit only the pinned document.
 
 ## Share a manuscript
