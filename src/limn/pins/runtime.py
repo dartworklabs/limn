@@ -37,6 +37,7 @@ from limn.pins.mentions import note_tags as pin_note_tags
 from limn.pins.model import EventType, Pin, Record, TrashedPin
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
 from limn.pins.notice import PinNotice
+from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.record import Broken, parse_record as record_parse_record, parse_trashed as record_parse_trashed
 from limn.pins.store import KeptPinReader, PinFiles, PinLines, PinReader, PinStore, Row
 from limn.pins.suggestion import suggestion_of
@@ -175,6 +176,9 @@ class PinCommands:
     # build owner's answer the composition root wires behind its own cache; by default no document answers any, so a
     # run assembled without it lists the pins it always listed.
     document_boxes: DocumentBoxes = lambda doc: None
+    # The existing LaTeX line parser bound for the translation pair reader (limn.pins.application.latex_parser), which
+    # reads a document's files in reading order (limn.pins.pairing.reading_service).
+    latex_parser: LatexParser = field(kw_only=True)
     pin_lifecycle: PinLifecycle = field(init=False)
     pin_claims: PinClaims = field(init=False)
     pin_trash: PinTrash = field(init=False)

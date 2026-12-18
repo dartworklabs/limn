@@ -1,0 +1,211 @@
+"""Read one LaTeX document's files in reading order and split them into alignment blocks (spec §3 맞춤 블록, 한도).
+
+The main file is read first; a file it reads with \\input or \\include is read where that line stands and its blocks
+are spliced there, recursively, as TeX reads them. What follows an input is the existing LaTeX parser's judgment
+(limn.pins.location.mapping.input_names, bound in limn.pins.application): an input in a comment, in an \\iffalse
+branch, written with \\string, or named by a macro is not followed. Only inputs of the body are followed, and not one
+inside an environment block, which owns its lines: a preamble input defines, a figure's input draws.
+
+Names resolve as the pick path resolves them (limn.pins.location.resolve._inputs_read): the first name TeX tries that
+is a file in the manuscript tree, relative to the main file's folder. A name outside the tree is not read. Each file
+is read once, so an input cycle ends. At most FILES_MAX files are read - the document is then `partial` - and at
+most TEXT_MAX bytes in all, past which the document is TooLarge. A file that cannot be read as UTF-8 text, or that
+is gone by the time it is read, makes the document Unreadable.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from limn.pins.pairing.block_rules import blocks_of
+from limn.pins.pairing.model import (
+    Block,
+    BodyRange,
+    EnvName,
+    EnvSpan,
+    FileRel,
+    HeadingLevel,
+    LineFact,
+    LineNo,
+    SourceLine,
+    TooLarge,
+)
+from limn.platform.files import (
+    BadPath,
+    BoundedBytes,
+    FileIdentity,
+    ManuscriptFile,
+    NotAFile,
+    OutsideTree,
+    OverLimit,
+    ReadRefused,
+    file_in_tree,
+)
+
+FILES_MAX = 64  # files one document reads; past it the rest is not followed and the read is partial
+TEXT_MAX = 4 * 1024 * 1024  # bytes one document reads in all; past it the document is too large to align
+
+# An \input or \include command with its braced name: a line that holds only these reads files and prints nothing of
+# its own, so it ends the paragraph before it, as the file it reads usually starts one.
+INPUT_COMMAND_RE = re.compile(r"\\(?:input|include)(?![A-Za-z@])[ \t]*\{[^{}]*\}")
+
+
+@dataclass(frozen=True)
+class LatexParser:
+    """The existing LaTeX parser's functions (limn.pins.location.mapping), bound in limn.pins.application; raw types,
+    as mapping has them."""
+
+    env_spans: Callable[[Sequence[str]], list[tuple[int, int, str]]]
+    document_body: Callable[[Sequence[str], Sequence[tuple[int, int, str]]], tuple[int, int] | None]
+    candidate_lines: Callable[[Sequence[str]], Iterator[tuple[int, str, str]]]
+    input_names: Callable[[Sequence[str], Sequence[tuple[int, int]]], list[tuple[str, ...]]]
+    heading_level: Callable[[str], int | None]  # 0 part ... 5 paragraph, 6 subparagraph; None for no heading line
+    is_item: Callable[[str], bool]
+    is_comment: Callable[[str], bool]
+
+
+@dataclass(frozen=True)
+class ReadDoc:
+    """A document read in reading order: its blocks, the identity of every file read (main file first), each file's
+    lines by its path below the manuscript root, and whether a file was left unread at the file limit."""
+
+    blocks: tuple[Block, ...]
+    files: tuple[FileIdentity, ...]
+    lines: Mapping[FileRel, tuple[SourceLine, ...]]
+    partial: bool
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    """A file of the document could not be read as UTF-8 text, or was gone when it was read."""
+
+
+class _Reader:
+    """One read of one document: the files read so far and what they hold."""
+
+    def __init__(self, main: Path, root: Path, state: Path, floats: frozenset[EnvName], parser: LatexParser) -> None:
+        """Start a read of the document whose main file is main, in the manuscript tree root."""
+        self.folder: Path = main.parent
+        self.root: Path = root
+        self.state: Path = state
+        self.floats: frozenset[EnvName] = floats
+        self.parser: LatexParser = parser
+        self.blocks: list[Block] = []
+        self.files: list[FileIdentity] = []
+        self.lines: dict[FileRel, tuple[SourceLine, ...]] = {}
+        self.seen: set[str] = set()
+        self.used: int = 0
+        self.partial: bool = False
+
+    def read(self, file: ManuscriptFile) -> TooLarge | Unreadable | None:
+        """Read file, add its blocks with those of the files it reads spliced in, unless it was read already or the
+        file limit is reached (then the read is partial)."""
+        known = file.identity()
+        if known is None:
+            return Unreadable()
+        if known.path in self.seen:
+            return None
+        if len(self.files) >= FILES_MAX:
+            self.partial = True
+            return None
+        match file.read_bounded(TEXT_MAX - self.used):
+            case OverLimit():
+                return TooLarge()
+            case ReadRefused():
+                return Unreadable()
+            case BoundedBytes() as got:
+                pass
+        try:
+            text = got.data.decode("utf-8")
+        except UnicodeDecodeError:
+            return Unreadable()
+        self.used += len(got.data)
+        self.seen.add(known.path)
+        self.seen.add(got.identity.path)
+        self.files.append(got.identity)
+        rel = FileRel(file.path.relative_to(self.root).as_posix())
+        raw = text.splitlines()
+        self.lines[rel] = tuple(SourceLine(line) for line in raw)
+        return self.split(rel, raw)
+
+    def split(self, rel: FileRel, raw: Sequence[str]) -> TooLarge | Unreadable | None:
+        """Split one file's lines into blocks, following the inputs of its body where they stand."""
+        parser = self.parser
+        code = [""] * len(raw)
+        for index, candidate, _original in parser.candidate_lines(raw):
+            code[index] = candidate
+        found = parser.env_spans(code)
+        spans = [EnvSpan(LineNo(lo), LineNo(hi), EnvName(name)) for lo, hi, name in found]
+        edges = parser.document_body(code, found) or (1, len(raw))
+        body = BodyRange(LineNo(edges[0]), LineNo(edges[1]))
+        reads: list[tuple[int, list[tuple[str, ...]]]] = []
+        facts: list[LineFact] = []
+        for n, line in enumerate(raw, 1):
+            names = []
+            if body.lo <= n <= body.hi and ("\\input" in line or "\\include" in line):
+                names = parser.input_names(raw, [(n, n)])
+            if names:
+                reads.append((n, names))
+            facts.append(self.fact(line, code[n - 1], bool(names)))
+        own = blocks_of(rel, [SourceLine(line) for line in code], facts, spans, body, self.floats)
+        at = 0
+        for n, names in reads:
+            if any(b.kind == "env" and b.lo <= n <= b.hi for b in own):
+                continue
+            while at < len(own) and own[at].lo <= n:
+                self.blocks.append(own[at])
+                at += 1
+            failed = self.follow(names)
+            if failed is not None:
+                return failed
+        self.blocks.extend(own[at:])
+        return None
+
+    def fact(self, line: str, code: str, reads: bool) -> LineFact:
+        """What one line is: blank (or a line that only reads files), a comment (or a line TeX skips), a heading, an
+        item line, or text."""
+        if not line.strip() or (reads and not INPUT_COMMAND_RE.sub("", code).strip()):
+            return LineFact("blank")
+        if self.parser.is_comment(line) or not code.strip():
+            return LineFact("comment")
+        level = self.parser.heading_level(code)
+        if level is not None:
+            return LineFact("heading", HeadingLevel(level))
+        if self.parser.is_item(code):
+            return LineFact("item")
+        return LineFact("text")
+
+    def follow(self, names: Sequence[tuple[str, ...]]) -> TooLarge | Unreadable | None:
+        """Read the files one input line names: for each, the first name TeX tries that is a file in the tree."""
+        for tried in names:
+            for name in tried:
+                match file_in_tree(str(self.folder / name), self.root, self.state):
+                    case ManuscriptFile() as file:
+                        failed = self.read(file)
+                        if failed is not None:
+                            return failed
+                        break
+                    case NotAFile():
+                        continue
+                    case BadPath() | OutsideTree():
+                        break
+        return None
+
+
+def read_document(
+    main: Path, root: Path, state: Path, floats: frozenset[EnvName], parser: LatexParser
+) -> ReadDoc | TooLarge | Unreadable:
+    """The blocks of the LaTeX document whose main file is main, in the manuscript tree root whose state folder is
+    state, read in reading order with parser; floats names the floating environments. Never writes."""
+    reader = _Reader(main, root, state, floats, parser)
+    match file_in_tree(str(main), root, state):
+        case ManuscriptFile() as file:
+            failed = reader.read(file)
+        case BadPath() | OutsideTree() | NotAFile():
+            return Unreadable()
+    if failed is not None:
+        return failed
+    return ReadDoc(tuple(reader.blocks), tuple(reader.files), dict(reader.lines), reader.partial)

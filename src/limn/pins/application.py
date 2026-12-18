@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from limn.pins.contracts import PinCountQueries, RevisionPinQuery
+from limn.pins.location import mapping
 from limn.pins.maintenance import PinMaintenance
 from limn.pins.model import Pin
+from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.revision import RevisionPin, revision_pin as project_revision_pin
 
 if TYPE_CHECKING:
@@ -65,6 +67,35 @@ def change_token(path: Path) -> str:
         return "%d:%d:%d" % (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         return "0"
+
+
+# The level of each sectioning command, as translation pair alignment numbers headings: \part 0 ... \subparagraph 6.
+HEADING_LEVELS = {"part": 0, "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4, "paragraph": 5}
+
+
+def heading_level(line: str) -> int | None:
+    """The level of the heading a line of LaTeX code starts (HEADING_LEVELS; \\subparagraph 6), read by the pick
+    path's own patterns (mapping.SECTION_RE, mapping.RUN_IN_HEADING_RE), or None for a line that starts none."""
+    sectioning = mapping.SECTION_RE.match(line)
+    if sectioning is not None:
+        return HEADING_LEVELS[sectioning.group(1)]
+    if mapping.RUN_IN_HEADING_RE.match(line) is not None:
+        return 6 if line.lstrip().startswith("\\subparagraph") else 5
+    return None
+
+
+def latex_parser() -> LatexParser:
+    """The existing LaTeX line parser (limn.pins.location.mapping) bound for the translation pair reader
+    (limn.pins.pairing.reading_service), which may not import it itself."""
+    return LatexParser(
+        env_spans=mapping.env_spans,
+        document_body=mapping.document_body,
+        candidate_lines=mapping.text_candidate_lines,
+        input_names=mapping.input_names,
+        heading_level=heading_level,
+        is_item=lambda line: mapping.ITEM_RE.match(line) is not None,
+        is_comment=mapping.is_comment,
+    )
 
 
 @dataclass(frozen=True)
@@ -211,6 +242,7 @@ def assemble_pins(
         refresh_watched,
         verdict_keys,
         document_boxes,
+        latex_parser=latex_parser(),
     )
 
     # The folders stored records were written through, as startup translated them (learn_record_folders): this run's
