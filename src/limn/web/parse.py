@@ -44,6 +44,11 @@ class DocumentFacts(Protocol):
         ...
 
     @property
+    def uses_typst(self) -> bool:
+        """A document supporting both Typst line and region pins."""
+        ...
+
+    @property
     def view_only(self) -> bool:
         """True when the document's pins are page regions only (limn.runtime.documents.Doc.view_only): it has no source
         lines."""

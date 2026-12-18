@@ -5,10 +5,11 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from limn.builds import artifacts, built_source
+from limn.builds import artifacts, built_source, typst_parse
 from limn.builds.contracts import (
     BuildHeading,
     DocumentBuild,
@@ -29,6 +30,7 @@ from limn.builds.contracts import (
     Publication,
     RevisionBuildQueries,
     SelectionUnavailable,
+    TypstBoxes,
 )
 from limn.builds.figure_map import (
     FigureMap,
@@ -43,6 +45,7 @@ from limn.builds.figure_map import (
 )
 from limn.builds.values import Json
 from limn.platform.files import PATH_MAX_CHARS
+from limn.platform.text import PageNumber, SourceLine
 from limn.platform.values import is_num
 from limn.runtime.documents import Doc
 from limn.web.parse import DocumentFacts
@@ -163,6 +166,7 @@ def no_marks(
     _pdf: Path,
     _pages: Sequence[tuple[float, float]],
     _names: Sequence[str],
+    _typst_boxes: TypstBoxes | None,
 ) -> MarkBinding:
     """The forward pass of a run whose composition root injected none (the standalone query bindings and the tests of
     other slices): no range is read back into the build's lines, so no answer carries a mark, nothing is kept and no
@@ -313,6 +317,7 @@ class BuildQueries:
         )
         b = artifacts.state_snapshot(doc)
         running = b["state"] == "running"
+        spans = TypstGeometry(doc.src, pages) if doc.uses_typst else None
         return Publication(
             name,
             pages,
@@ -323,6 +328,8 @@ class BuildQueries:
             running and b["phase"] == "latex",
             sources.lines,
             sources.names,
+            spans.hit if spans else None,
+            spans.boxes if spans else None,
         )
 
     def position(self, doc: Doc) -> PositionHistory:
@@ -393,6 +400,7 @@ class BuildQueries:
         pdf = artifacts.cur_pdf(doc, pages)
         cache, compute = self.marks(), self.compute_marks
         sources = built_source.PublicationSources(doc.src, pages, self.source_records)
+        spans = TypstGeometry(doc.src, pages) if doc.uses_typst else None
         askers: dict[str, tuple[Sequence[str], MarkBinding] | None] = {}
 
         def bind(file: str) -> tuple[Sequence[str], MarkBinding] | None:
@@ -407,7 +415,19 @@ class BuildQueries:
             return (
                 None
                 if now is None
-                else (now, compute(doc, Path(file), built, now, pdf, sizes, sources.names(Path(file))))
+                else (
+                    now,
+                    compute(
+                        doc,
+                        Path(file),
+                        built,
+                        now,
+                        pdf,
+                        sizes,
+                        sources.names(Path(file)),
+                        spans.boxes if spans else None,
+                    ),
+                )
             )
 
         def answer(file: str, lo: int, hi: int, holds: LinesHold) -> MarkPieces:
@@ -535,3 +555,46 @@ def pin_build_queries() -> PinBuildQueries:
     """Create standalone pin queries, with a cache private to this binding."""
     cache = artifacts.BuildMapCache()
     return BuildQueries(lambda: cache).pins()
+
+
+@dataclass(frozen=True)
+class TypstGeometry:
+    """Lazy, request-local queries bound to a specific page folder."""
+
+    root: Path
+    pages: Path
+
+    @cached_property
+    def marks(self) -> list[typst_parse.Mark]:
+        """Unreadable geometry cannot supply line numbers or marks."""
+        raw = built_source.read_below(self.pages, typst_parse.MAP_NAME, typst_parse.MAP_LIMIT)
+        if raw is None:
+            return []
+        try:
+            return typst_parse.parse(typst_parse.decode(raw))[1]
+        except (ValueError, RecursionError, OverflowError):
+            return []
+
+    def hit(self, page: int, rect: Frac) -> tuple[Path, SourceLine, SourceLine] | None:
+        """Ignore grazing edges. A selection across files has no single line range."""
+        x, y, w, h = rect
+        hits: list[typst_parse.Mark] = []
+        for mark in self.marks:
+            if mark.page != page:
+                continue
+            left, t, width, height = mark.rect
+            dx = min(x + w, left + width) - max(x, left)
+            dy = min(y + h, t + height) - max(y, t)
+            if (dx > 0 or w == dx == 0) and (dy > 0 or h == dy == 0) and dy >= min(height, h) * 0.35:
+                hits.append(mark)
+        if not hits or len({m.file for m in hits}) != 1:
+            return None
+        lines = sorted({m.line for m in hits})
+        if any(b - a > 8 for a, b in zip(lines, lines[1:], strict=False)):
+            return None
+        return self.root / hits[0].file, SourceLine(lines[0]), SourceLine(lines[-1])
+
+    def boxes(self, file: Path, lo: int, hi: int) -> tuple[tuple[PageNumber, Frac], ...]:
+        """Return all fragments for built lines in page order, including wrapped rows."""
+        key = built_source.source_key(self.root, file)
+        return tuple((PageNumber(m.page), m.rect) for m in self.marks if m.file == key and lo <= m.line <= hi)

@@ -24,6 +24,7 @@ from limn.runtime.documents import (
     RunPaths,
     apart_paths,
     kind_builds_from_source,
+    kind_can_pair,
     kind_has_element_map,
     name_suffix,
 )
@@ -33,7 +34,7 @@ from limn.runtime.startup import APP_NAME, StartupRefused
 
 
 class DocSpec(TypedDict):
-    """One parsed --doc: key, display name, kind (the DocKind its path's suffix names: .tex, .pdf or
+    """One parsed --doc: key, display name, kind (the DocKind its path's suffix names: .tex, .typ, .pdf or
     limn.builds.figure_map.MAP_SUFFIX), build root (src - for a figure document the base of its map's source paths) and main
     file, both resolved."""
 
@@ -133,7 +134,7 @@ class DocMainOutsideRoot:
 
 @dataclass(frozen=True)
 class DocExtendedWrongKind:
-    """The '::' form names a main file that is neither .tex nor a figure map (MAP_SUFFIX) - the form gives a LaTeX or
+    """The '::' form names a main file that is neither a .tex or .typ manuscript nor a figure map (MAP_SUFFIX) - the form gives a LaTeX or
     a figure document a folder of its own, and a view-only PDF has none."""
 
     key: str
@@ -163,7 +164,7 @@ class DocDotNamed:
 
 @dataclass(frozen=True)
 class DocKindUnknown:
-    """The main file is neither .tex (LaTeX), .pdf (view-only), a figure map (MAP_SUFFIX, exact case), .md (Markdown)
+    """The main file is neither .tex (LaTeX), .typ (Typst), .pdf (view-only), a figure map (MAP_SUFFIX, exact case), .md (Markdown)
     nor a text suffix (TEXT_SUFFIXES)."""
 
     key: str
@@ -228,8 +229,8 @@ def map_awaits_build(main: Path, folder: Path) -> bool:
 def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec | DocSpecRefusal:
     """Parses one --doc <key>=<display name>:<path>. The path is relative to --manuscript (recommended) or absolute.
 
-    - `<key>=<name>:a/b/main.tex` - LaTeX. The build root is the folder holding that .tex (a/b).
-    - `<key>=<name>:a::b/main.tex` - LaTeX. The build root is a (the scope copied into the build copy), and
+    - `<key>=<name>:a/b/main.tex` - LaTeX (.typ for Typst). The build root is the folder holding that .tex (a/b).
+    - `<key>=<name>:a::b/main.tex` - LaTeX (.typ for Typst). The build root is a (the scope copied into the build copy), and
       main is a/b/main.tex. The build runs in the folder holding main (a/b) - used when main reads another
       folder inside the build root via ../.
     - `<key>=<name>:x/review.pdf` - a view-only PDF (no rebuild, page/region pins).
@@ -292,7 +293,7 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
             main.relative_to(root)
         except ValueError:
             return DocMainOutsideRoot(key, main)
-        if name_suffix(main.name) != ".tex" and not main.name.endswith(MAP_SUFFIX):
+        if name_suffix(main.name) not in (".tex", ".typ") and not main.name.endswith(MAP_SUFFIX):
             return DocExtendedWrongKind(key, main)
     else:
         found = inside(Path(path), "path")
@@ -309,6 +310,8 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         kind = "figure"
     elif suf == ".tex":
         kind = "tex"
+    elif suf == ".typ":
+        kind = "typst"
     elif suf == ".pdf":
         kind = "pdf"
     elif suf == ".md":
@@ -347,7 +350,11 @@ def doc_refusal_message(r: DocsRefusal) -> str:
         case DocMainOutsideRoot(key=key, main=main):
             return "--doc %s: 메인 .tex 가 빌드 루트 밖입니다: %s" % (key, main)
         case DocExtendedWrongKind(key=key, main=main):
-            return "--doc %s: '::' 표기는 LaTeX 문서(.tex)와 그림 지도(%s)에만 씁니다: %s" % (key, MAP_SUFFIX, main)
+            return "--doc %s: '::' 표기는 LaTeX 문서(.tex), Typst 문서(.typ)와 그림 지도(%s)에만 씁니다: %s" % (
+                key,
+                MAP_SUFFIX,
+                main,
+            )
         case DocFileMissing(key=key, main=main):
             return "--doc %s: 파일이 없습니다: %s" % (key, main)
         case DocDotNamed(key=key, part=part, dot=dot, path=path):
@@ -357,11 +364,14 @@ def doc_refusal_message(r: DocsRefusal) -> str:
                 "Limn 이 읽지 않으므로 이 문서를 보일 수 없습니다: %s" % (key, what, dot, path)
             )
         case DocKindUnknown(key=key, main=main):
-            return "--doc %s: .tex(LaTeX), .pdf(보기 전용), %s(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s" % (
-                key,
-                MAP_SUFFIX,
-                " ".join(sorted(TEXT_SUFFIXES)),
-                main,
+            return (
+                "--doc %s: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), %s(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                % (
+                    key,
+                    MAP_SUFFIX,
+                    " ".join(sorted(TEXT_SUFFIXES)),
+                    main,
+                )
             )
         case TooManyDocs(count=count):
             return "--doc 는 %d개까지입니다(지금 %d개)" % (DOCS_MAX, count)
@@ -628,7 +638,7 @@ class PairSameDocument:
 
 @dataclass(frozen=True)
 class PairNotLatex:
-    """The document keyed so is not a LaTeX document built from source (kind_builds_from_source)."""
+    """The document keyed so is not a LaTeX document that can be paired (kind_can_pair)."""
 
     raw: str
     key: str
@@ -665,7 +675,7 @@ def parse_pairs(values: Sequence[str], docs: Sequence[DocSpec] | None) -> tuple[
         if source == translation:
             return PairSameDocument(raw)
         for key in (source, translation):
-            if not kind_builds_from_source(kinds[key]):
+            if not kind_can_pair(kinds[key]):
                 return PairNotLatex(raw, key)
         for key in (source, translation):
             if key in used:
@@ -715,6 +725,8 @@ def doc_start_line(key: str, kind: DocKind, path: str, build_started: bool) -> s
     match kind:
         case "tex":
             label = "LaTeX   "
+        case "typst":
+            label = "Typst   "
         case "pdf":
             label = "view-only"
         case "figure":
@@ -738,7 +750,7 @@ TEX_COMMENT_RE = re.compile(r"(\\\\|\\%)|%[^\n]*")
 
 
 def main_candidates(src: Path) -> list[Path]:
-    """List readable non-hidden top-level .tex files with a document class outside comments in the first 20,000 chars."""
+    """Prefer top-level LaTeX document classes, falling back to visible Typst files."""
     cands: list[Path] = []
     for path in sorted(src.glob("*.tex")):
         if path.name.startswith("."):
@@ -752,18 +764,21 @@ def main_candidates(src: Path) -> list[Path]:
             continue
         if r"\documentclass" in TEX_COMMENT_RE.sub(r"\1", preamble):
             cands.append(path)
-    return cands
+    return cands or [
+        p for p in sorted(src.glob("*.typ")) if not p.name.startswith(".") and not p.is_symlink() and p.is_file()
+    ]
 
 
 def detect_main(src: Path) -> Path | StartupRefused:
-    """Select the unique LaTeX main, or refuse with the candidate list."""
+    """Select the unique LaTeX main or a single Typst file, or refuse with the candidate list."""
     cands = main_candidates(src)
     if len(cands) == 1:
         return cands[0]
     how = "found none" if not cands else "found several"
+    suffix = ".typ" if cands and cands[0].suffix.lower() == ".typ" else ".tex"
     listing = "\n".join("  - %s" % p.name for p in cands) or "  (none)"
     return StartupRefused(
-        "%s: %s top-level .tex files under %s. Specify one with --main.\n%s" % (APP_NAME, how, src, listing)
+        "%s: %s top-level %s files under %s. Specify one with --main.\n%s" % (APP_NAME, how, suffix, src, listing)
     )
 
 
@@ -791,7 +806,7 @@ def pick_documents(
     detected main, a missing or dot-named main, or a --main outside the manuscript root folder. The run's main file is
     the first --doc document whose kind builds from source, else the first document's.
 
-    --main names the LaTeX main of a single-document run, which builds; it never makes a Markdown or text document. A
+    --main names the LaTeX or Typst main of a single-document run, which builds; it never makes a Markdown or text document. A
     .md there (any case) is refused with the --doc form that registers one (ADR-0025), and so is a text suffix
     (TEXT_SUFFIXES, ADR-0029: plot.py, notes.txt), rather than built as LaTeX and failing - except LaTeX's own sources
     (LATEX_OWN_SUFFIXES: .bib .sty .cls .bst), which latexmk builds like a .tex when they hold a document, as before. A
@@ -825,7 +840,8 @@ def pick_documents(
     if isinstance(main_file, StartupRefused):
         return main_file
     if not main_file.exists():
-        return StartupRefused("Top-level .tex does not exist: %s" % main_file)
+        suffix = ".typ" if name_suffix(main_file.name) == ".typ" else ".tex"
+        return StartupRefused("Top-level %s does not exist: %s" % (suffix, main_file))
     refused = main_dot_refusal(src, main_file)
     if refused is not None:
         return refused
@@ -834,7 +850,7 @@ def pick_documents(
         main_file = main_file.parent.resolve() / main_file.name
         if main_file.parent != src:
             message = "--main은 원고 폴더 바로 아래의 파일이어야 합니다."
-            if name_suffix(main_file.resolve().name) != ".tex":
+            if name_suffix(main_file.resolve().name) not in (".tex", ".typ"):
                 folder = shlex.quote(str(main_file.parent))
                 filename = shlex.quote(main_file.name)
                 message += f" 파일이 있는 폴더를 --manuscript {folder} --main {filename} 형식으로 지정하세요."
@@ -842,6 +858,12 @@ def pick_documents(
                 doc = shlex.quote(f"main=본문:.::{main_file.relative_to(src)}")
                 message += f" 하위 폴더의 메인은 --doc {doc} 형식으로 지정하세요."
             return StartupRefused(message)
+    if name_suffix(main_file.name) == ".typ":
+        if main_file.is_symlink() or not main_file.is_file():
+            return StartupRefused("Typst requires a regular main file inside the manuscript.")
+        return RunDocuments(
+            [DocSpec(key=DEFAULT_DOC_KEY, name="본문", kind="typst", src=src, main=main_file)], main_file
+        )
     return RunDocuments(None, main_file)
 
 

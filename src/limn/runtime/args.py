@@ -52,10 +52,10 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
     LIMN_INSTANCE_URL) are read here, i.e. when the parser is built at startup."""
     ap = argparse.ArgumentParser(prog="limn serve", description=description)
     ap.add_argument("--version", action="version", version=version)
-    ap.add_argument("--manuscript", required=True, help="LaTeX source root directory")
+    ap.add_argument("--manuscript", required=True, help="Manuscript source root directory")
     ap.add_argument(
         "--main",
-        help="Top-level .tex filename (auto-detected if omitted). Not used together with --doc; "
+        help="Top-level .tex or .typ filename (auto-detected if omitted). Not used together with --doc; "
         "a Markdown or text document is served with --doc",
     )
     ap.add_argument(
@@ -64,7 +64,7 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         default=[],
         metavar="KEY=NAME:PATH",
         help="A document the viewer can switch to (repeatable). PATH is relative to --manuscript. "
-        ".tex = LaTeX (build root is that folder), "
+        ".tex = LaTeX, .typ = Typst (build root is that folder), "
         "<build root>::<main.tex> = build root given separately, .pdf = view-only, "
         ".limnmap.json = figure document (the PDF its element map names, imported; ROOT::map sets the map's source "
         "folder), .md = Markdown document (the viewer draws its source; no build), .txt/.py/.json/.bib and other plain "

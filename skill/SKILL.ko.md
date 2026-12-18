@@ -1,6 +1,6 @@
 ---
 name: limn
-description: "Limn(림)으로 LaTeX 원고 PDF나 코드로 그린 그림에서 드래그로 고른 영역을 원본 파일·줄 범위와 요청 메모(핀)로 받는다. 사용자가 Limn 주소를 줄 때, 논문 저장소의 AGENTS.md 가 Limn 인스턴스를 가리킬 때, pins.md 의 열린 핀을 처리하라고 할 때(\"핀 확인해줘\", 세션 시작), 스크린샷을 붙이는 대신 원고 PDF나 그림의 특정 위치를 지목하려 할 때 활성화."
+description: "Limn(림)으로 LaTeX·Typst 원고 PDF나 코드로 그린 그림에서 드래그로 고른 영역을 원본 파일·줄 범위와 요청 메모(핀)로 받는다. 사용자가 Limn 주소를 줄 때, 논문 저장소의 AGENTS.md 가 Limn 인스턴스를 가리킬 때, pins.md 의 열린 핀을 처리하라고 할 때(\"핀 확인해줘\", 세션 시작), 스크린샷을 붙이는 대신 원고 PDF나 그림의 특정 위치를 지목하려 할 때 활성화."
 ---
 
 # Limn
@@ -9,7 +9,7 @@ GET은 저장된 핀 위치·rev만 반환하며 상태를 쓰지 않는다. 원
 
 [English](SKILL.md) | 한국어
 
-Limn(림, "또렷이 그리다")은 원고 PDF를 브라우저에 띄운다. 사람이 영역을 드래그하면 SyncTeX 역변환으로 그 자리의 `.tex` 파일·줄 범위를 되찾고, 메모와 함께 **핀**(위치가 붙은 TODO)으로 저장한다. 스크린샷 한 장(1,000~1,600 토큰, 위치 불명) 대신 에이전트는 `sections/method.tex L493-L501`(≈35 토큰) 한 줄을 받아 바로 읽고 고친다. 공저자도 같은 테일넷 주소로 핀을 남기고, 누가 남겼는지 기록된다.
+Limn(림, "또렷이 그리다")은 원고 PDF를 브라우저에 띄운다. 사람이 영역을 드래그하면 SyncTeX 또는 Typst 배치 정보로 그 자리의 `.tex` 또는 `.typ` 파일·줄 범위를 되찾고, 메모와 함께 **핀**(위치가 붙은 TODO)으로 저장한다. 스크린샷 한 장(1,000~1,600 토큰, 위치 불명) 대신 에이전트는 `sections/method.tex L493-L501`(≈35 토큰) 한 줄을 받아 바로 읽고 고친다. 공저자도 같은 테일넷 주소로 핀을 남기고, 누가 남겼는지 기록된다.
 
 ## 용어
 
@@ -28,7 +28,7 @@ Limn(림, "또렷이 그리다")은 원고 PDF를 브라우저에 띄운다. 사
 | **claim** | 견적(ETA)이 붙은 짧은 처리 중 잠금. `처리 중(<이름>, 약 N분)` 으로 보인다. |
 | **보기 전용 PDF** | 소스 없이 PDF만 서빙하는 문서(리뷰어 코멘트 등). 핀에 쪽·영역은 있지만 줄 번호는 없다. |
 | **그림 문서** | 코드로 그린 그림을 그림 한 장 = PDF 한 쪽으로 요소 지도와 함께 받는 문서(`GET /api/docs` 의 `kind: "figure"`). 핀은 그림 스크립트의 줄 핀이고 요소(`el`)를 적는다. |
-| **제안 수정** | 핀의 줄 범위를 바꿀 정확한 글(`suggest: {base, text}`). 번호 칸에 `제안 수정` 으로 보인다. LaTeX·Markdown·텍스트 문서의 줄 핀만 가진다. `suggest_state` 가 `ready` 일 때만 넣는다. 넣기 전에 명백한 오류를 보고, 뜻이 그대로인 오타·문장 오류만 최소로 고쳐 알린다(§제안 수정 핀). |
+| **제안 수정** | 핀의 줄 범위를 바꿀 정확한 글(`suggest: {base, text}`). 번호 칸에 `제안 수정` 으로 보인다. LaTeX·Typst·Markdown·텍스트 문서의 줄 핀만 가진다. `suggest_state` 가 `ready` 일 때만 넣는다. 넣기 전에 명백한 오류를 보고, 뜻이 그대로인 오타·문장 오류만 최소로 고쳐 알린다(§제안 수정 핀). |
 | **번역 짝** | 한 인스턴스의 LaTeX 문서 둘을 원문과 번역문으로 선언한 것. 서버가 들고 있는 **연결**이 있어, 켜지면 뜻이 바뀌는 수정이 두 원고에 함께 들어가고 꺼지면 두 문서는 서로 무관하다. 핀의 **짝 자리**는 그 줄이 다른 문서에서 놓인 자리다(§번역 짝 문서). |
 | **판정 핀** | 사람이 그 문서의 판정 낱말 하나(`verdict`, 예: `채택`)를 골라 찍은 핀. 번호 칸 맨 앞에 `판정 <낱말>` 로 보인다. 낱말과 그 뜻은 그 문서 저장소의 것이고, Limn 은 판정을 실행하지 않는다. 사람만 만들고, 판정과 위치는 바뀌지 않는다. |
 
@@ -38,9 +38,10 @@ Limn(림, "또렷이 그리다")은 원고 PDF를 브라우저에 띄운다. 사
 
 쓰지 않는 경우:
 
-- SyncTeX 빌드가 안 된다: 빌드를 먼저 고친다.
+- LaTeX 원고의 SyncTeX 빌드가 안 된다: 빌드를 먼저 고친다.
 - 파일·줄을 이미 안다: 바로 고친다.
-- Typst 원고: 범위 밖이다(SyncTeX 은 LaTeX 전용).
+
+Typst 원고는 `--main main.typ` 또는 `--doc paper=본문:paper::src/main.typ`로 연다. 서버 PATH에 같은 판의 `limn-typst`가 있어야 한다. `via: "typst"`인 줄 핀은 평소처럼 제안 원문을 대조한다. 영역 핀이면 PDF와 인용문을 보고 파일을 찾는다. 자동 빌드 결과를 확인한 뒤 핀을 닫는다.
 
 ## 에이전트 계약
 
@@ -69,7 +70,7 @@ Limn(림, "또렷이 그리다")은 원고 PDF를 브라우저에 띄운다. 사
 - 고치기 직전에 그 핀만, `eta_min` 견적을 넣어 claim 한다(4단계).
 - 핀에 답글을 단다(`/reply`). 에이전트의 답글은 기본으로 핀 상태를 바꾸지 않는다. 본문의 `"reopen": true` 는 사용자가 시킬 때만 쓴다.
 - `reply`·`ref`·`changes` 를 남겨 닫는다(6단계). `pins.md` 의 `요청자:` 줄이 사람 신원(`테일넷 헤더`·`프록시 헤더`·`로컬 소유자`)이면 그 사람이 내가 일하는 사용자일 때만 닫고, 그때 `"review": true` 를 넣는다. 아니면 토큰을 요청한다.
-- 고친 뒤 LaTeX 문서의 PDF를 재빌드한다(§규칙).
+- 고친 뒤 LaTeX 문서의 PDF를 재빌드한다(§규칙). Typst 문서는 자동 빌드가 성공했는지 확인한다.
 - 사용자가 시키면 번역 짝의 연결을 켜거나 끈다(§번역 짝 문서 7단계).
 
 ### 하지 않는 것
@@ -257,7 +258,7 @@ Limn(림, "또렷이 그리다")은 원고 PDF를 브라우저에 띄운다. 사
    - `--port` 를 빼면 서버가 빈 포트를 골라 기동 로그에 찍는다.
    - 일회성 서버를 내릴 때 `pkill -f limn` 금지. `pid=$(lsof -ti tcp:<port>); [ -n "$pid" ] && kill $pid`.
 3. **실행한다.**
-   - 일회성: `limn serve --manuscript <dir> [--main main.tex | --doc KEY=NAME:PATH ...] [--port N] [--state-dir DIR]`. `--main`은 원고 폴더 맨 위의 LaTeX 파일을 받는다. 하위 폴더의 `.tex`에는 `--doc 'main=본문:.::sub/main.tex'`처럼 원고 루트를 복사 범위로 유지하는 형식을 쓴다. 다른 확장자의 LaTeX 메인이 하위 폴더에 있으면 그 폴더를 `--manuscript`로, 파일 이름을 `--main`으로 준다. `--doc`(반복)은 논문 저장소 하나의 문서 여럿을 한 주소에서 고르게 한다. `.tex` 는 LaTeX, `.pdf` 는 보기 전용, `.limnmap.json`(소문자)으로 끝나는 경로는 그림 문서다. 그 지도가 가리키는 PDF를 Limn 이 가져온다. `.md` 는 Markdown 문서다. 빌드 없이 뷰어가 원문을 그린다(`--main` 에는 주지 않는다). 확장자가 닫힌 목록 48개(`.txt`·`.py`·`.json`·`.yaml`·`.toml`·`.bib`·`.sh`·`.js` 등, 대소문자 무관. `.typ`·`.ipynb`·`.env`·`.pem`·`.key` 와 확장자 없는 파일은 받지 않는다)에 드는 일반 텍스트·소스 코드 파일은 텍스트 문서다. 빌드 없이 뷰어가 원문 줄을 그대로 보인다. 상시 인스턴스에는 같은 경로를 `limn doc add <이름> --doc '<키>=<이름>:<경로>'` 로 더한다. 그림 저장소가 렌더 결과를 커밋하지 않으면 운영자가 그 그림 문서에 빌드 명령 하나(PDF와 지도를 쓰는 원고 트리 안의 실행 파일)를 정한다. `--doc-build <키>=<경로>`(`--manuscript` 기준), 상시 인스턴스는 `limn doc add <이름> --doc '<키>=<이름>:<폴더>::<지도>' --build <경로> --restart` 로 더하고(명령이 있으면 지도가 아직 없어도 된다. 새 클론은 첫 빌드가 렌더한다) `limn doc build <이름> <키> <경로> --restart` 로 바꾼다([build-sync.md](../docs/handbook/build-sync.md) §그림 문서의 빌드 명령). 직접 띄울 때는 **원고마다 `--state-dir` 과 포트를 따로 둔다** — 같은 값을 공유하면 핀이 섞인다. 다른 인자(`--git-pull`·`--label`·`--accent` 등)는 `limn serve --help` 와 [operations.md](../docs/handbook/operations.md).
+   - 일회성: `limn serve --manuscript <dir> [--main main.tex | --doc KEY=NAME:PATH ...] [--port N] [--state-dir DIR]`. `--main`은 원고 폴더 맨 위의 LaTeX 또는 Typst 파일을 받는다. 하위 폴더의 `.tex`에는 `--doc 'main=본문:.::sub/main.tex'`처럼 원고 루트를 복사 범위로 유지하는 형식을 쓴다. 다른 확장자의 LaTeX 메인이 하위 폴더에 있으면 그 폴더를 `--manuscript`로, 파일 이름을 `--main`으로 준다. `--doc`(반복)은 논문 저장소 하나의 문서 여럿을 한 주소에서 고르게 한다. `.tex` 는 LaTeX, `.pdf` 는 보기 전용, `.limnmap.json`(소문자)으로 끝나는 경로는 그림 문서다. 그 지도가 가리키는 PDF를 Limn 이 가져온다. `.md` 는 Markdown 문서다. 빌드 없이 뷰어가 원문을 그린다(`--main` 에는 주지 않는다). 확장자가 닫힌 목록 48개(`.txt`·`.py`·`.json`·`.yaml`·`.toml`·`.bib`·`.sh`·`.js` 등, 대소문자 무관. `.typ`·`.ipynb`·`.env`·`.pem`·`.key` 와 확장자 없는 파일은 받지 않는다)에 드는 일반 텍스트·소스 코드 파일은 텍스트 문서다. 빌드 없이 뷰어가 원문 줄을 그대로 보인다. 상시 인스턴스에는 같은 경로를 `limn doc add <이름> --doc '<키>=<이름>:<경로>'` 로 더한다. 그림 저장소가 렌더 결과를 커밋하지 않으면 운영자가 그 그림 문서에 빌드 명령 하나(PDF와 지도를 쓰는 원고 트리 안의 실행 파일)를 정한다. `--doc-build <키>=<경로>`(`--manuscript` 기준), 상시 인스턴스는 `limn doc add <이름> --doc '<키>=<이름>:<폴더>::<지도>' --build <경로> --restart` 로 더하고(명령이 있으면 지도가 아직 없어도 된다. 새 클론은 첫 빌드가 렌더한다) `limn doc build <이름> <키> <경로> --restart` 로 바꾼다([build-sync.md](../docs/handbook/build-sync.md) §그림 문서의 빌드 명령). 직접 띄울 때는 **원고마다 `--state-dir` 과 포트를 따로 둔다** — 같은 값을 공유하면 핀이 섞인다. 다른 인자(`--git-pull`·`--label`·`--accent` 등)는 `limn serve --help` 와 [operations.md](../docs/handbook/operations.md).
    - 상시, 원고마다 하나: `limn add <이름> --manuscript <dir> ...` 이 포트를 배정하고 설정을 쓰고 `limn@<이름>` 을 켜고 `tailscale serve` 까지 잡는다. 그다음 `limn list`, `limn status <이름>`, `limn url <이름>`. `limn snippet <이름>` 은 논문 저장소 AGENTS.md 에 붙일 조각을 찍는다 — 에이전트가 인스턴스를 찾는 입구다. git 저장소 안이면 이 인스턴스의 담당 항목도 찍는다. 그것을 `.limn/claims.json` 에 커밋하면 다른 인스턴스가 그 문서를 띄우지 못한다. 운영 안내: [instances.md](../docs/handbook/instances.md).
 4. **노출한다 — Hard Rule.**
 
@@ -286,9 +287,9 @@ JSON 키·쿼리 매개변수·단일값 보안 헤더는 각각 한 번만 보�
 | `GET /api/pins/{id}` | 핀 한 건(스레드 전부) — pins.md 가 스레드를 3건까지만 실을 때. 제안 수정의 `suggest` 와 `suggest_state` 도 여기서 읽는다 |
 | `POST /api/pins/{id}/confirm` | 검토 대기 → 완료(**사람만** — 신원 헤더 없으면 403) |
 | `POST /api/pins/{id}/reopen` | 다시 연다(옛 `reply`·`ref`·`changes` 삭제). 선택 `{"reason"}` 은 스레드에 남는다 |
-| `POST /api/pins/{id}/edit` | 메모·범위 수정(`base_rev` 필수) 또는 `note_append`. `suggest: {base, text}` 는 LaTeX·Markdown·텍스트 줄 핀에 제안 수정을 넣고 `null` 은 지운다. 판정 핀은 메모 수준만 고친다(그 밖은 `400 verdict_fixed`) |
+| `POST /api/pins/{id}/edit` | 메모·범위 수정(`base_rev` 필수) 또는 `note_append`. `suggest: {base, text}` 는 LaTeX·Typst·Markdown·텍스트 줄 핀에 제안 수정을 넣고 `null` 은 지운다. 판정 핀은 메모 수준만 고친다(그 밖은 `400 verdict_fixed`) |
 | `POST /api/pins/{id}/drop` | 핀을 휴지통으로 뺀다. 30일 동안 `/restore` 로 되살린다(영구 삭제 `/purge` 는 소유자만). 판정 핀은 안 된다: 에이전트는 둘 다 `403 verdict_human` |
-| `POST /api/rebuild?async=1` | LaTeX 문서의 PDF 재빌드(`kind: "tex"` 만. 그림·보기 전용·Markdown·텍스트 문서는 `400`. 빌드 명령이 있는 그림 문서만 그 명령을 돌린다). 진행은 `GET /api/build`. 여러 문서면 둘 다 `&doc=<키>`. 원고가 화면 빌드와 같으면 바로 `ok` 와 `unchanged: true` 로 끝난다. 처음부터 다시 빌드하려면 `&force=1` 을 붙인다(셸 탈출 프로그램만 읽는 파일을 바꿨을 때) |
+| `POST /api/rebuild?async=1` | LaTeX·Typst 문서의 PDF 재빌드(`kind: "tex"` 또는 `"typst"`. 그림·보기 전용·Markdown·텍스트 문서는 `400`. 빌드 명령이 있는 그림 문서만 그 명령을 돌린다). 진행은 `GET /api/build`. 여러 문서면 둘 다 `&doc=<키>`. 원고가 화면 빌드와 같으면 바로 `ok` 와 `unchanged: true` 로 끝난다. 처음부터 다시 빌드하려면 `&force=1` 을 붙인다(셸 탈출 프로그램만 읽는 파일을 바꿨을 때) |
 | `GET /api/docs` | 문서 목록(키·이름·종류 `tex`/`pdf`/`figure`/`markdown`/`text`·열린 핀 수·빌드 상태). 판정 낱말이 있는 문서는 `verdicts`(쓸 수 없는 낱말 파일이면 `verdicts_error`) |
 | `GET /api/meta?light=1` | 쓰기 없는 상태 조회(`stale_build` 등). `&ev=<seq>` 면 나에게 온 이벤트(브라우저 알림용) |
 | `GET /api/pair-place?doc=<키>&file=<경로>&lo=<n>&hi=<n>` | 연결이 켜진 번역 짝 문서의 그 줄이 다른 문서에서 놓인 자리(`to.ranges`·`level`·`how`). 자리가 없으면 `level: "none"` 과 `reason` |

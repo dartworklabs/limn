@@ -75,7 +75,9 @@ def parse_add(d: Json, known: Collection[str], facts: DocumentFacts) -> AddReque
     if isinstance(idem, InputRejected):
         return idem
     place: Place
-    if facts.view_only or (facts.has_element_map and all(d.get(k) is None for k in ("file", "lo", "hi"))):
+    if facts.view_only or (
+        all(d.get(k) is None for k in ("file", "lo", "hi")) and (facts.has_element_map or facts.uses_typst)
+    ):
         region = parse_region({k: d[k] for k in REGION_FIELDS + ("file", "lo", "hi", "scope") if k in d}, facts)
         if isinstance(region, InputRejected):
             return region

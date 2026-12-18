@@ -154,18 +154,18 @@ class SkillTeachesMarkdownSuggestions(unittest.TestCase):
     (docs/adr/0024-suggested-edit-obvious-errors.md, ADR-0025 D8), so the two cannot drift apart unnoticed."""
 
     def test_both_skills_name_markdown_pins_and_the_three_markdown_errors(self):
-        """The English and the Korean SKILL each name LaTeX, Markdown and text line pins (ADR-0029 D4) and the table
+        """The English and the Korean SKILL each name LaTeX, Typst, Markdown and text line pins (ADR-0029 D4) and the table
         cells, the unclosed emphasis or code and the list indentation; neither still says only a LaTeX line pin carries
         one."""
         for path, words, gone in (
             (
                 SKILL_MD,
-                ("a LaTeX, Markdown or text document carries one", "cell count", "left unclosed", "indented"),
+                ("a LaTeX, Typst, Markdown or text document carries one", "cell count", "left unclosed", "indented"),
                 "Only a LaTeX line pin carries one.",
             ),
             (
                 SKILL_KO,
-                ("LaTeX·Markdown·텍스트 문서의 줄 핀만 가진다", "칸 수가 다르", "닫히지 않았", "들여쓰기가 틀려"),
+                ("LaTeX·Typst·Markdown·텍스트 문서의 줄 핀만 가진다", "칸 수가 다르", "닫히지 않았", "들여쓰기가 틀려"),
                 "LaTeX 문서의 줄 핀만 가진다.",
             ),
         ):

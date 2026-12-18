@@ -18,7 +18,7 @@ from limn.pins.element import ElementFrac
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
-    from limn.platform.text import SyncTeXInputName
+    from limn.platform.text import PageNumber, SourceLine, SyncTeXInputName
 
     # Named only in an annotation: importing it at run time would load the HTTP parser and the file module with every
     # pure pin module that names a build fact.
@@ -56,6 +56,18 @@ class BuildOnScreen(Protocol):
     @property
     def running(self) -> bool:
         """Whether a build of the document is running now, so its pages are being redrawn."""
+        ...
+
+    @property
+    def typst_hit(self) -> Callable[[PageNumber, ElementFrac], tuple[Path, SourceLine, SourceLine] | None] | None:
+        """Project a drag onto one source file of this build."""
+        ...
+
+    @property
+    def typst_boxes(
+        self,
+    ) -> Callable[[Path, SourceLine, SourceLine], tuple[tuple[PageNumber, ElementFrac], ...]] | None:
+        """Project a built line range back to this publication."""
         ...
 
     @property

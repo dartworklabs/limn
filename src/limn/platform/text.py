@@ -2,6 +2,9 @@
 
 from typing import NewType, TypeAlias
 
+SourceLine = NewType("SourceLine", int)
+PageNumber = NewType("PageNumber", int)
+
 # The literal file name recorded by TeX. Normalizing this string can select a different input tag.
 SyncTeXInputName = NewType("SyncTeXInputName", str)
 

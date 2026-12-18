@@ -191,7 +191,8 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 | `--doc` 형식 | `<키>=<표시 이름>:<경로>`. 첫 `=` 앞이 키, 다음 `:`까지가 이름, 나머지가 경로 |
 | 키 | `[a-z0-9-]{1,24}`, 중복 금지. 핀에 남으므로 한 번 정하면 바꾸지 않는다 |
 | 이름 | 비어 있으면 안 되고 40자 이하 |
-| 경로 | `--manuscript` 기준 상대(권장) 또는 절대. 반드시 `--manuscript` 안. `.tex`(LaTeX), `.pdf`(보기 전용), `.limnmap.json`(그림 문서), `.md`(Markdown 문서), 텍스트 확장자(텍스트 문서, 아래)만 받는다. 심볼릭 링크를 푼 경로(`::` 의 빌드 루트도)가 `--manuscript` 아래에서 점으로 시작하는 이름 아래이면 거부한다. 서버가 기동할 때 거부하는 것과 같은 규칙이다([operations.md](operations.md) §여러 문서 (`--doc`)) |
+| 경로 | `--manuscript` 기준 상대(권장) 또는 절대. 반드시 `--manuscript` 안. `.tex`(LaTeX), `.typ`(Typst), `.pdf`(보기 전용), `.limnmap.json`(그림 문서), `.md`(Markdown 문서), 텍스트 확장자(텍스트 문서, 아래)만 받는다. 심볼릭 링크를 푼 경로(`::` 의 빌드 루트도)가 `--manuscript` 아래에서 점으로 시작하는 이름 아래이면 거부한다. 서버가 기동할 때 거부하는 것과 같은 규칙이다([operations.md](operations.md) §여러 문서 (`--doc`)) |
+| `x/main.typ` 또는 `root::sub/main.typ` | Typst 원고. 빌드 루트는 각각 `x/`와 `root/`다. [전용 도구 설치](build-sync.md#typst-빌드)가 필요하다 |
 | `x/main.tex` | LaTeX, 빌드 루트 `x/` |
 | `root::sub/main.tex` | LaTeX, 빌드 루트 `root/`(복사 범위를 넓힌다), 메인 `root/sub/main.tex` |
 | `x/file.pdf` | 보기 전용(재빌드 없음, 쪽·영역 핀) |
@@ -207,7 +208,7 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 
 > `.txt` `.text` `.rst` `.org` `.adoc` `.csv` `.tsv` · `.json` `.toml` `.yaml` `.yml` `.ini` `.cfg` `.xml` · `.py` `.pyi` `.r` `.jl` `.m` `.js` `.mjs` `.cjs` `.ts` `.tsx` `.jsx` `.css` `.scss` `.html` `.sh` `.bash` `.zsh` `.c` `.h` `.cc` `.cpp` `.hpp` `.java` `.kt` `.go` `.rs` `.swift` `.rb` `.lua` `.sql` · `.bib` `.sty` `.cls` `.bst`
 
-목록은 더하기만 한다. 한 확장자의 종류는 한 번 정하면 바꾸지 않기 때문이다. 확장자가 없는 파일(`Makefile`, `LICENSE`), 따로 화면이 생길 수 있는 `.typ`·`.ipynb`, 흔히 비밀을 담는 `.env`·`.pem`·`.key` 는 받지 않는다. 그림 지도 접미사를 대소문자만 틀리게 쓴 이름(`Figures.LIMNMAP.JSON`)은 `.json` 이어도 거절한다. 그림을 뜻한 설정이 조용히 텍스트 문서가 되지 않게 하려는 것이다. `limn` 명령과 서버는 같은 목록을 따로 들고, [`test_text_suffixes.py`](../../tests/architecture/test_text_suffixes.py)가 두 목록이 같은지 본다([ADR-0029](../adr/0029-text-documents.md) D2).
+목록은 더하기만 한다. 한 확장자의 종류는 한 번 정하면 바꾸지 않기 때문이다. 확장자가 없는 파일(`Makefile`, `LICENSE`), 따로 화면이 생길 수 있는 `.ipynb`, 흔히 비밀을 담는 `.env`·`.pem`·`.key` 는 받지 않는다. 그림 지도 접미사를 대소문자만 틀리게 쓴 이름(`Figures.LIMNMAP.JSON`)은 `.json` 이어도 거절한다. 그림을 뜻한 설정이 조용히 텍스트 문서가 되지 않게 하려는 것이다. `limn` 명령과 서버는 같은 목록을 따로 들고, [`test_text_suffixes.py`](../../tests/architecture/test_text_suffixes.py)가 두 목록이 같은지 본다([ADR-0029](../adr/0029-text-documents.md) D2).
 
 그림 문서는 지도 파일이 있어야 등록된다. 없으면 `limn add`·`limn doc add`와 서버 기동이 거절한다. 보기 전용 PDF가 없을 때와 같다. 빌드 명령과 함께 더한 그림 문서만 예외다(아래 '그림 문서의 빌드 명령 (`DOC_BUILDS=`)' 절). 지도가 가리키는 PDF는 등록 때 보지 않는다. 확장자는 소문자 `.limnmap.json` 그대로여야 한다. 지도 형식은 [api.md](api.md) §그림 요소 지도 (`limn-figure-map/1`), 가져오기는 [build-sync.md](build-sync.md) §그림 문서에 있다.
 
