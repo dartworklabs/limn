@@ -73,7 +73,7 @@ When an agent closes an edit request, the pin moves to **Awaiting review**. The 
 
 1. Read the agent's reply on the card. It says what changed and names the commit.
 2. Look at the revised passage on the page. If a PDF still shows the old text, choose **Rebuild PDF**. Markdown and text documents update on their own.
-3. To compare the source before and after, choose **Changes** on the card. It opens the commit the agent named when it closed the pin, with the pin's lines highlighted. The line above the diff says which commit you're looking at. If Limn can't find the named commit, it shows the latest commit that changed those lines, or the latest commit overall, so check that it is the right change. Press Esc or choose **Manuscript** in the toolbar to go back.
+3. To compare the source before and after, choose **Changes** on the card. It opens the commit the agent named when it closed the pin, with the pin's lines highlighted. The line above the diff says which commit you're looking at. If Limn can't find the named commit, it shows a recent commit that changed lines near the pin, or the latest commit, so check that it is the right change. Press Esc or choose **Manuscript** in the toolbar to go back.
 4. If the change is right, choose **Confirm**. The pin moves to **Done**.
 5. If something is still wrong, choose **Reply**, describe what remains and choose **Send**. A plain reply reopens the pin for the agent. If you @mention a person, the pin stays closed and the reply becomes a conversation with them. The line under the reply box tells you which will happen.
 
@@ -97,13 +97,13 @@ Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** 
 
 - Some figure documents and view-only PDFs also put a row of verdict buttons under the page. It gives a verdict on the whole page. The keys **1**, **2**, **3**… press the buttons in order.
 - Some buttons need a second press to confirm.
-- To change your mind while your verdict is still open, select it again to withdraw it, then choose another. Other verdict pins are deleted from their card. A saved verdict can't be edited.
+- To change a page verdict while it is still open, select the same word in the row again to withdraw it, then choose another. To remove any other verdict pin, choose **Erase** on its card. A saved verdict can't be edited.
 - Only people give verdicts. Agents carry them out.
 
 ### Edit, move or delete a pin
 
 - **Edit** changes the note or the line range.
-- To move a pin, choose **Edit**, then **Relocate**, select the new spot and choose **Change to this location**. On desktop you can also drag an open pin's number to the new spot, except in figure documents.
+- To move an open pin, choose **Edit**, then **Relocate**, select the new spot and choose **Change to this location**. On desktop you can also drag its number to the new spot, except in figure documents. Verdict pins, and pins that are done or awaiting review, keep their place.
 - **Delete** moves the pin to **Trash**, where it stays for 30 days. To bring it back, open **Trash** in **More** and choose **Restore**.
 - **Done**, **Confirm**, **Delete** and **Send** each show **Undo** for a few seconds.
 
@@ -137,7 +137,7 @@ Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** 
 | **Needs Alice's review** | An agent closed the pin. Alice, who asked, should check it. |
 | **Reopened** | Someone sent the pin back after it was closed. |
 | **Moved +3 lines** | The manuscript changed above the passage, and Limn moved the pin to follow it. |
-| **Location lost** | The passage's first sentence changed or was deleted, so Limn can't find it. Choose **Edit**, then **Relocate**, select the passage and choose **Change to this location**. |
+| **Location lost** | The passage's first sentence changed or was deleted, so Limn can't find it. If the pin is open, choose **Edit**, then **Relocate**, select the passage and choose **Change to this location**. |
 | **Location uncertain** | Limn isn't sure the lines it found match what you selected. Check the source lines before relying on them. |
 | **Past location** | Limn can't tell where the pin's lines are in the current PDF, so it draws no mark. Check the line range and note. |
 | **Within #2's range**, **Encloses #2**, **Same range as #2**, **Partially overlaps #2** | Another open pin covers the same lines. Pins in the same range are best fixed together. |
@@ -195,7 +195,7 @@ To resume in the same terminal, rerun just the last two lines starting with `lim
 | The page says you have no access, or shows `403` | The owner may have limited the review to named people. Send the owner the Tailscale login you use. |
 | You can read but can't save a pin | If the panel says **View-only access**, ask the owner for edit access. |
 | A pin is listed but its number is hidden on the page | If marks are hidden, choose **Show again** in the status bar or press **H**. Select the pin number in the list to go to the passage. |
-| A pin shows **Location lost** | The text it pointed to changed. Choose **Edit**, then **Relocate**, select the passage again and choose **Change to this location**. |
+| A pin shows **Location lost** | The text it pointed to changed. If the pin is open, choose **Edit**, then **Relocate**, select the passage again and choose **Change to this location**. |
 
 ### Running a server
 
@@ -208,7 +208,7 @@ To resume in the same terminal, rerun just the last two lines starting with `lim
 | Port `18300` is in use | Omit `--port 18300` and open the address Limn prints. |
 | `tailscale: command not found` on macOS | See [where the Tailscale CLI is on your Mac](https://tailscale.com/kb/1080/cli). |
 | An agent gets `401` | The agent sent no API token or an invalid one. See [work with an agent](../README.md#work-with-an-agent). |
-| An agent gets `403` | The agent tried something its role doesn't allow, such as confirming a pin, giving a verdict or an owner-only action. The `reason` in the response says which. |
+| An agent gets `403` | Read the `reason` in the response. Usually the agent tried something its role doesn't allow, such as confirming a pin, giving a verdict or an owner-only action. Other reasons concern the address or headers the request used. |
 
 ## More help
 

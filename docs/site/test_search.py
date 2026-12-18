@@ -62,10 +62,11 @@ def test_illustrated_guide_offline(language: str, directory: Path) -> None:
         ("역할 휴지통", "공저자와 원고 공유하기", "share.html", "Share a manuscript"),
         ("핀 담당", "검토하고 대화하기", "review.html", "Review and discuss"),
         ("쪽 단축키", "화면 한눈에 보기", "viewer.html", "The viewer at a glance"),
-        # The one-letter 쪽 must be found through its padded index entry.
+        # 쪽 alone is on four pages and 오류 on two: the one-letter 쪽 must be found through its padded index entry.
         ("쪽 오류", "문제 해결", "help.html", "Troubleshooting"),
-        # On this page 태그 and 담당 appear only with endings attached (태그한, 담당으로): prefix indexing finds them.
-        ("태그 담당", "검토하고 대화하기", "review.html", "Review and discuss"),
+        # 알림 alone is on two pages, and this page has 태그 only with endings attached (태그한, 태그하면):
+        # prefix indexing must find it.
+        ("태그 알림", "검토하고 대화하기", "review.html", "Review and discuss"),
     ],
 )
 def test_korean_search_and_translation(query: str, title: str, target: str, heading: str) -> None:
@@ -85,6 +86,11 @@ def test_korean_search_and_translation(query: str, title: str, target: str, head
             page.locator('a[hreflang="en"]').click()
             expect(page).to_have_url((SITE / target).as_uri())
             expect(page.locator("html")).to_have_attribute("lang", "en")
-            expect(page.locator("h1")).to_have_text(re.compile(rf"^{re.escape(heading)}"))
+            # The heading's own text, without the permalink Sphinx appends.
+            title_text = page.locator("h1").evaluate(
+                "h => [...h.childNodes].filter(n => !(n.classList && n.classList.contains('headerlink')))"
+                ".map(n => n.textContent).join('').trim()"
+            )
+            assert title_text == heading
         finally:
             browser.close()

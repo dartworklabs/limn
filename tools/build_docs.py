@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote
@@ -63,7 +64,6 @@ README = {
     },
 }
 HOME = {"en": "More help", "ko": "더 알아보기"}
-CODE_SPAN = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
 SWITCH = {"en": "English · [한국어](README.ko.md)", "ko": "[English](README.md) · 한국어"}
 
 
@@ -99,22 +99,42 @@ def repository_link(path: Path, fragment: str) -> str:
     return f"{GITHUB}/{kind}/main/{relative}" + (f"#{fragment}" if fragment else "")
 
 
-def replace_outside_code(text: str, old: str, new: str) -> tuple[str, int]:
-    """Replace old with new everywhere but inside inline code spans, and count the replacements."""
+def code_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Yield where each inline code span starts and ends. As in CommonMark, an escaped backtick opens none, a span
+    closes at the next run of as many backticks, and a run that never closes is plain text."""
+    i = 0
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == "`":
+            run = len(text) - i - len(text[i:].lstrip("`"))
+            if close := re.compile(rf"(?<!`)`{{{run}}}(?!`)").search(text, i + run):
+                yield i, close.end()
+                i = close.end()
+            else:
+                i += run
+        else:
+            i += 1
+
+
+def rewrite_outside_code(text: str, url: str, dest: str) -> tuple[str, int]:
+    """Point every ](url) link destination outside inline code at dest, keeping any title, and count them."""
+    destination = re.compile(rf"\]\({re.escape(url)}(?=[)\s])")
     parts: list[str] = []
     count = last = 0
-    for span in CODE_SPAN.finditer(text):
-        count += text.count(old, last, span.start())
-        parts += [text[last : span.start()].replace(old, new), span.group()]
-        last = span.end()
-    count += text.count(old, last)
-    parts.append(text[last:].replace(old, new))
+    for start, end in [*code_spans(text), (len(text), len(text))]:
+        rewritten, found = destination.subn(lambda _: f"]({dest}", text[last:start])
+        parts += [rewritten, text[start:end]]
+        count += found
+        last = end
     return "".join(parts), count
 
 
 def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str], str]) -> str:
     """Promote extracted headings and route inline Markdown links without editing code examples."""
     lines = body.splitlines(keepends=True)
+    # Table cells share their row's line range, so links are counted per range, not per inline token.
+    rewrites: dict[tuple[int, int], dict[str, tuple[str, int]]] = {}
     for token in MarkdownIt().parse(body):
         if not token.map:
             continue
@@ -123,7 +143,7 @@ def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str
             lines[start] = lines[start].removeprefix("#")
         if token.type != "inline":
             continue
-        rewrites: dict[str, str] = {}
+        links = rewrites.setdefault((start, end), {})
         for child in token.children or []:
             if child.type != "link_open":
                 continue
@@ -141,14 +161,15 @@ def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str
                 dest = "index.md" + (f"#{fragment}" if fragment else "")
             else:
                 dest = repository_link(target, fragment)
-            rewrites[url] = dest
-        # Rewriting the block at once keeps its line count, so later token maps still hold.
+            links[url] = (dest, links.get(url, ("", 0))[1] + 1)
+    for (start, end), links in rewrites.items():
+        # Rewriting the range at once keeps its line count, so the other ranges still hold.
         block = "".join(lines[start:end])
-        for url, dest in rewrites.items():
-            block, count = replace_outside_code(block, f"]({url})", f"]({dest})")
-            if not count:
-                # A title, angle brackets or percent-encoding would leave the GitHub link in place.
-                raise ValueError(f"Cannot rewrite the link to {url} in {origin}: write it as a plain ]({url})")
+        for url, (dest, links_found) in links.items():
+            block, count = rewrite_outside_code(block, url, dest)
+            if count != links_found:
+                # Angle brackets or percent-encoding would leave the GitHub link in place.
+                raise ValueError(f"Cannot rewrite every link to {url} in {origin}: write each as ]({url})")
         lines[start:end] = block.splitlines(keepends=True)
     return "".join(lines)
 

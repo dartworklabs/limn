@@ -206,7 +206,7 @@ This is the only mode that may bind outside loopback.
 
 ## Keep a server running
 
-On Linux with systemd and Tailscale, a named **instance** runs as a user service and restarts if it stops.
+On Linux with systemd and Tailscale, a named **instance** runs as a user service and restarts after a failure.
 It starts when you log in. To start it at boot without logging in, run `loginctl enable-linger` once.
 Its default state directory is separate from the local example.
 
