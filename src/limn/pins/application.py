@@ -91,7 +91,7 @@ def latex_parser() -> LatexParser:
         env_spans=mapping.env_spans,
         document_body=mapping.document_body,
         candidate_lines=mapping.text_candidate_lines,
-        input_names=mapping.input_names,
+        input_names_by_line=mapping.input_names_by_line,
         heading_level=heading_level,
         is_item=lambda line: mapping.ITEM_RE.match(line) is not None,
         is_comment=mapping.is_comment,

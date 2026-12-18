@@ -2,7 +2,7 @@
 
 The main file is read first; a file it reads with \\input or \\include is read where that line stands and its blocks
 are spliced there, recursively, as TeX reads them. What follows an input is the existing LaTeX parser's judgment
-(limn.pins.location.mapping.input_names, bound in limn.pins.application): an input in a comment, in an \\iffalse
+(limn.pins.location.mapping.input_names_by_line, bound in limn.pins.application): an input in a comment, in an \\iffalse
 branch, written with \\string, or named by a macro is not followed. Only inputs of the body are followed, and not one
 inside an environment block, which owns its lines: a preamble input defines, a figure's input draws.
 
@@ -61,7 +61,7 @@ class LatexParser:
     env_spans: Callable[[Sequence[str]], list[tuple[int, int, str]]]
     document_body: Callable[[Sequence[str], Sequence[tuple[int, int, str]]], tuple[int, int] | None]
     candidate_lines: Callable[[Sequence[str]], Iterator[tuple[int, str, str]]]
-    input_names: Callable[[Sequence[str], Sequence[tuple[int, int]]], list[tuple[str, ...]]]
+    input_names_by_line: Callable[[Sequence[str], Sequence[tuple[int, int]]], dict[int, list[tuple[str, ...]]]]
     heading_level: Callable[[str], int | None]  # 0 part ... 5 paragraph, 6 subparagraph; None for no heading line
     is_item: Callable[[str], bool]
     is_comment: Callable[[str], bool]
@@ -114,6 +114,7 @@ class _Reader:
         self.lines: dict[FileRel, tuple[SourceLine, ...]] = {}
         self.seen: set[str] = set()
         self.absent: list[Path] = []
+        self.followed: set[tuple[str, ...]] = set()
         self.used: int = 0
         self.partial: bool = False
 
@@ -167,19 +168,14 @@ class _Reader:
         spans = [EnvSpan(LineNo(lo), LineNo(hi), EnvName(name)) for lo, hi, name in found]
         edges = parser.document_body(code, found) or (1, len(raw))
         body = BodyRange(LineNo(edges[0]), LineNo(edges[1]))
-        reads: list[tuple[int, list[tuple[str, ...]]]] = []
-        facts: list[LineFact] = []
-        for n, line in enumerate(raw, 1):
-            names = []
-            if body.lo <= n <= body.hi and ("\\input" in line or "\\include" in line):
-                names = parser.input_names(raw, [(n, n)])
-            if names:
-                reads.append((n, names))
-            facts.append(self.fact(line, code[n - 1], bool(names)))
+        by_line = parser.input_names_by_line(raw, [(body.lo, body.hi)])
+        reads = list(by_line.items())
+        facts = [self.fact(line, code[n - 1], n in by_line) for n, line in enumerate(raw, 1)]
         own = blocks_of(rel, [SourceLine(line) for line in code], facts, spans, body, self.floats)
+        owned = {n for b in own if b.kind == "env" for n in range(b.lo, b.hi + 1)}
         at = 0
         for n, names in reads:
-            if any(b.kind == "env" and b.lo <= n <= b.hi for b in own):
+            if n in owned:
                 continue
             while at < len(own) and own[at].lo <= n:
                 self.blocks.append(own[at])
@@ -205,8 +201,12 @@ class _Reader:
         return LineFact("text")
 
     def follow(self, names: Sequence[tuple[str, ...]]) -> TooLarge | Unreadable | None:
-        """Read the files one input line names: for each, the first name TeX tries that is a file in the tree."""
+        """Read the files one input line names: for each, the first name TeX tries that is a file in the tree. Names
+        followed already are not looked up again: they lead to the file read then, which is read once."""
         for tried in names:
+            if tried in self.followed:
+                continue
+            self.followed.add(tried)
             for name in tried:
                 match file_in_tree(str(self.folder / name), self.root, self.state):
                     case ManuscriptFile() as file:

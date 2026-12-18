@@ -2286,11 +2286,22 @@ def input_names(lines: Sequence[str], spans: Sequence[tuple[int, int]]) -> list[
     What TeX does not read reads nothing: a comment, an \\iffalse branch, a comment or filecontents environment
     (text_candidate_lines), the command's name written with \\string or \\noexpand. TeX's own \\input name without
     braces, \\import and \\subfile are not read."""
-    wanted = {n for lo, hi in spans for n in range(lo, hi + 1)}
     found: dict[tuple[str, ...], None] = {}
+    for names in input_names_by_line(lines, spans).values():
+        for tried in names:
+            found.setdefault(tried)
+    return list(found)
+
+
+def input_names_by_line(lines: Sequence[str], spans: Sequence[tuple[int, int]]) -> dict[int, list[tuple[str, ...]]]:
+    """input_names for each line of spans (1-based, inclusive) that reads a file, keyed by its line number in source
+    order, each line's names once: the file is scanned once, however many lines read files."""
+    wanted = {n for lo, hi in spans for n in range(lo, hi + 1)}
+    by_line: dict[int, list[tuple[str, ...]]] = {}
     for index, _code, original in text_candidate_lines(lines):
         if index + 1 not in wanted:
             continue
+        found: dict[tuple[str, ...], None] = {}
         for m in INPUT_RE.finditer(strip_comment(original)):
             written, command, name = m.group(1), m.group(2), m.group(3)
             if written is not None:
@@ -2302,7 +2313,9 @@ def input_names(lines: Sequence[str], spans: Sequence[tuple[int, int]]) -> list[
             else:
                 names = (name + ".tex", name)
             found.setdefault(names)
-    return list(found)
+        if found:
+            by_line[index + 1] = list(found)
+    return by_line
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,7 @@
 """A document's files read in reading order with the LaTeX parser the assembly binds (spec §3: \\input and \\include
 spliced where they stand, inputs named by a macro not followed; the 64-file and 4 MiB limits)."""
 
+import dataclasses
 from pathlib import Path
 
 from limn.pins.application import latex_parser
@@ -103,6 +104,32 @@ def test_an_input_in_a_comment_or_iffalse_is_not_followed(tmp_path):
     main = write(root, "ms/main.tex", PREAMBLE + "% \\input{part}\n\\iffalse\n\\input{part}\n\\fi\nText." + END)
     doc = read(tmp_path, main)
     assert placed(doc) == [("ms/main.tex", 7, 7, "para")]
+
+
+def test_a_file_is_scanned_for_its_inputs_once_however_many_lines_read_files(tmp_path):
+    """Every input line of a file is found in one scan of it, not one scan per input line (PR #605 review: reading
+    grew with the square of the input lines). A body reading one small file 300 times scans each of the two files
+    once, and the file is spliced where it is first read."""
+    root = tmp_path / "paper"
+    write(root, "ms/part.tex", "Part.\n")
+    main = write(root, "ms/main.tex", PREAMBLE + "Before.\n" + "\\input{part}\n" * 300 + "After." + END)
+    scans: list[int] = []
+
+    def by_line(lines, spans):
+        scans.append(len(lines))
+        return PARSER.input_names_by_line(lines, spans)
+
+    state = tmp_path / "state"
+    state.mkdir()
+    parser = dataclasses.replace(PARSER, input_names_by_line=by_line)
+    doc = read_document(main, root, state, FLOAT_ENVS, parser)
+    assert placed(doc) == [
+        ("ms/main.tex", 3, 3, "para"),
+        ("ms/part.tex", 1, 1, "para"),
+        ("ms/main.tex", 304, 304, "para"),
+    ]
+    assert len(scans) == 2  # main.tex, then part.tex once
+    assert scans[1] == 1
 
 
 def test_an_input_cycle_is_read_once(tmp_path):
