@@ -1,0 +1,384 @@
+"""Side by side: a second document in a read-only pane beside the main one (docs/handbook/viewer.md §나란히 보기).
+
+These tests drive the real viewer in Chromium with five documents - the LaTeX manuscript (ms), a figure document (fig),
+a reviewer's view-only PDF (rv), a Markdown note (nt) and a Python file (tx) - and check what a person sees and does:
+[나란히 보기] opens the pane on the next document and the main pane keeps its page; the pane shows a PDF document's
+pages and a Markdown or text document drawn from its source; the two panes scroll apart; [⇄] trades the documents
+with their spots; the address names both documents; the grip moves the share by key; a narrow area stands the panes one
+under the other.
+
+Run: uv run pytest -q src/limn/viewer/tests/test_viewer_split.py
+"""
+
+import json
+import os
+import time
+
+from limn.administration import serve_documents as startup_documents
+
+import helpers_figure
+from helpers import minimal_pdf, ps
+from helpers_browser import VIEWPORTS, BrowserBase, booted, settle, watch_idle
+
+BUILD = helpers_figure.BUILD1
+DOCS = ["ms=본문:main.tex", "rv=리뷰어:reviewer.pdf", "nt=노트:note.md", "tx=코드:check.py"]
+# A Markdown note long enough to scroll: a heading, 80 numbered paragraphs, a second heading.
+NOTE = (
+    "# 서론\n\n"
+    + "\n\n".join("문단 %d. 한국어 원고의 %d번째 문단입니다." % (i, i) for i in range(1, 81))
+    + "\n\n## 방법\n\n마지막 문단입니다.\n"
+)
+CODE = "".join("value_%03d = %d\n" % (i, i) for i in range(1, 201))  # 200 lines of Python
+STATE = "({open: SPLIT.open, doc: SPLIT.doc, orient: SPLIT.orient, main: DOC, hash: location.hash})"
+DESKTOP = VIEWPORTS["desktop 1440x900"]
+FIRST_VISIT_SEEN = {"coach": {"touch": 1, "mouse": 1, "sel": 1, "side": 1}, "outlineClosed": False}
+
+
+def box(page, selector):
+    """The bounding box of the first element selector matches, as {x, y, width, height}."""
+    return page.evaluate(
+        "s => { const r = document.querySelector(s).getBoundingClientRect();"
+        " return {x: r.left, y: r.top, width: r.width, height: r.height}; }",
+        selector,
+    )
+
+
+class SplitBase(BrowserBase):
+    """BrowserBase serving the five documents, ms, fig and rv each with the two-page build BUILD on screen."""
+
+    SPECS = DOCS
+
+    def setUp(self):
+        super().setUp()
+        src = self.main.parent
+        (src / "reviewer.pdf").write_bytes(minimal_pdf("reviewer"))
+        (src / "note.md").write_text(NOTE, encoding="utf-8")
+        (src / "check.py").write_text(CODE, encoding="utf-8")
+        docs = startup_documents.make_docs(self.SPECS, src, ps.APP.C.paths)
+        assert isinstance(docs, list), docs
+        ms, rv, nt, tx = docs
+        fig = helpers_figure.figure_doc(src, ps.APP.C.paths)
+        ps.APP.set_docs([ms, fig, rv, nt, tx])
+        self.addCleanup(ps.APP.set_docs, None)
+        for D in (ms, fig, rv):
+            helpers_figure.viewer_build(D, BUILD, helpers_figure.viewer_map() if D.has_element_map else None)
+        self.note = src / "note.md"
+
+    def view(self, address="#doc=ms", device=None, prefs=None):
+        """The viewer at address on device (the desktop by default), booted and settled, first-visit hints seen."""
+        context = self.browser.new_context(**(device or DESKTOP))
+        self.addCleanup(context.close)
+        kept = dict(FIRST_VISIT_SEEN, **(prefs or {}))
+        context.add_init_script(
+            "try{if(!sessionStorage.getItem('__t')){sessionStorage.setItem('__t','1');"
+            "localStorage.setItem('pinPrefs',%s);}}catch(e){}" % json.dumps(json.dumps(kept))
+        )
+        watch_idle(context)
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/*", self.route)
+        page.goto("http://viewer.test/?lang=ko" + address)
+        page.wait_for_function(booted(0), timeout=20000)
+        settle(page)
+        self.addCleanup(lambda: self.assertEqual(errors, []))
+        return page
+
+    def state(self, page):
+        return page.evaluate(STATE)
+
+    def open_split(self, page, doc=None):
+        """Press [나란히 보기] (or [더보기]'s row where the nav bar has no button) and wait until the pane shows its
+        document; with doc, choose that one in the head."""
+        if page.is_visible("#split-open"):
+            page.click("#split-open")
+        else:
+            page.click("#btn-more")
+            page.click("#m-split")
+        self.wait_drawn(page)
+        if doc:
+            self.choose(page, doc)
+
+    def choose(self, page, doc):
+        page.select_option("#split-doc", doc)
+        page.wait_for_function("SPLIT.doc===%s" % json.dumps(doc))
+        self.wait_drawn(page)
+
+    def wait_drawn(self, page):
+        """Wait until the pane has drawn its document: its pages, or its source."""
+        page.wait_for_function(
+            "SPLIT.open && !!document.querySelector('#split-body .sp-pg img, #split-body .sp-md')", timeout=10000
+        )
+        settle(page)
+
+    def side_scroll(self, page, top):
+        page.evaluate("t => { const b = document.querySelector('#split-body'); b.scrollTop = t; }", top)
+        settle(page)
+
+    def main_scroll(self, page):
+        return page.evaluate("document.querySelector('#left').scrollTop")
+
+
+class OpenAndClose(SplitBase):
+    """[나란히 보기] opens the pane beside the main one; [×] closes it; the main pane keeps its page through both."""
+
+    def test_opens_the_next_document_beside_the_main_one(self):
+        page = self.view()
+        whole = box(page, "#pdf-center")
+        self.assertTrue(page.is_visible("#split-open"))
+        self.assertEqual(page.get_attribute("#split-open", "aria-pressed"), "false")
+        self.open_split(page)
+        self.assertEqual(
+            self.state(page), {"open": True, "doc": "fig", "orient": "row", "main": "ms", "hash": "#doc=ms&side=fig"}
+        )
+        self.assertEqual(page.get_attribute("#split-open", "aria-pressed"), "true")
+        self.assertEqual(page.locator("#split-body .sp-pg").count(), 2, "the figure's two pages")
+        self.assertEqual(page.locator("#split .pg").count(), 0, "the side pages are not the main pane's .pg")
+        self.assertEqual(page.locator("#doc .pg").count(), 2, "the main pane still shows its own pages")
+        center, side = box(page, "#pdf-center"), box(page, "#split")
+        self.assertLess(abs(center["width"] - side["width"]), 12, "half and half")
+        self.assertGreaterEqual(side["x"], center["x"] + center["width"] - 1, "the pane stands right of the main one")
+        page.click("#split-close")
+        settle(page)
+        self.assertEqual(self.state(page)["hash"], "#doc=ms")
+        self.assertFalse(page.is_visible("#split"))
+        self.assertFalse(page.is_visible("#split-grip"))
+        self.assertEqual(round(box(page, "#pdf-center")["width"]), round(whole["width"]))
+        self.assertEqual(page.evaluate("document.activeElement.id"), "split-open")
+
+    def test_the_main_pane_keeps_its_page(self):
+        page = self.view()
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        self.open_split(page)
+        anchor = page.evaluate("topAnchor()")
+        self.assertEqual(anchor["page"], 2)
+        self.assertAlmostEqual(anchor["frac"], 0.25, delta=0.02)
+        page.click("#split-close")
+        settle(page)
+        anchor = page.evaluate("topAnchor()")
+        self.assertEqual(anchor["page"], 2)
+        self.assertAlmostEqual(anchor["frac"], 0.25, delta=0.02)
+
+    def test_it_opens_on_the_document_shown_last(self):
+        page = self.view(prefs={"splitDoc": "nt"})
+        self.open_split(page)
+        self.assertEqual(self.state(page)["doc"], "nt")
+
+
+class OneDocument(BrowserBase):
+    """An instance with one document offers no side by side."""
+
+    def test_one_document_offers_nothing(self):
+        page = self.open(0, viewport={"width": 1440, "height": 900})
+        self.assertFalse(page.is_visible("#split-open"))
+        page.click("#btn-more")
+        self.assertFalse(page.is_visible("#m-split"))
+
+
+class SidePages(SplitBase):
+    """A PDF document in the pane: its pages, its page indicator, its zoom, and a scroll of its own."""
+
+    def test_pages_indicator_zoom_and_scroll(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.assertEqual(page.inner_text("#split-page"), "1 / 2")
+        self.assertTrue(page.is_visible("#split-zoom-in"))
+        width = box(page, "#split-body .sp-pg")["width"]
+        page.click("#split-zoom-in")
+        settle(page)
+        self.assertGreater(box(page, "#split-body .sp-pg")["width"], width + 10)
+        page.click("#split-zoom-out")
+        settle(page)
+        self.assertAlmostEqual(box(page, "#split-body .sp-pg")["width"], width, delta=2)
+        main = self.main_scroll(page)
+        self.side_scroll(page, 100000)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+        self.assertEqual(self.main_scroll(page), main, "the side pane scrolled alone")
+
+    def test_the_main_pane_scrolls_alone(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 200)
+        side = page.evaluate("document.querySelector('#split-body').scrollTop")
+        page.evaluate("restoreAnchor({page: 2, frac: 0})")
+        settle(page)
+        self.assertEqual(page.evaluate("document.querySelector('#split-body').scrollTop"), side)
+
+
+class SideSource(SplitBase):
+    """A Markdown or text document in the pane, drawn from its source, again when its source changes."""
+
+    def test_markdown_is_drawn_without_ids(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        self.assertEqual(page.inner_text("#split-body h1"), "서론")
+        self.assertEqual(
+            page.locator(
+                "#split [id]:not(#split-head, #split-doc, #split-page, #split-zoom-out, "
+                "#split-zoom-in, #split-swap, #split-close, #split-body)"
+            ).count(),
+            0,
+        )
+        self.assertFalse(page.is_visible("#split-zoom-in"))
+        self.assertFalse(page.is_visible("#split-page"))
+        self.assertEqual(self.state(page)["main"], "ms")
+        self.assertEqual(page.locator("#md").count(), 0, "the main pane draws no Markdown column")
+
+    def test_text_is_drawn_as_its_lines(self):
+        page = self.view()
+        self.open_split(page, "tx")
+        lines = page.locator("#split-body [data-line]")
+        self.assertEqual(lines.count(), 200)
+        self.assertIn("value_001 = 1", lines.first.inner_text())
+
+    def test_a_changed_source_is_drawn_again(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        self.note.write_text(NOTE.replace("# 서론", "# 고친 서론"), encoding="utf-8")
+        later = time.time() + 5
+        os.utime(self.note, (later, later))
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body h1').textContent === '고친 서론'", timeout=10000)
+
+    def test_each_document_keeps_its_spot(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        self.side_scroll(page, 600)
+        before = page.evaluate("document.querySelector('#split-body').scrollTop")
+        self.choose(page, "rv")
+        self.choose(page, "nt")
+        after = page.evaluate("document.querySelector('#split-body').scrollTop")
+        self.assertAlmostEqual(after, before, delta=30)
+
+
+class Swap(SplitBase):
+    """[⇄] trades the two documents, each at the spot the other pane had."""
+
+    def test_the_panes_trade_documents_and_spots(self):
+        page = self.view()
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        page.click("#split-swap")
+        page.wait_for_function("DOC==='rv' && SPLIT.doc==='ms' && !!document.querySelector('#split-body .sp-pg')")
+        settle(page)
+        self.assertEqual(self.state(page)["hash"], "#doc=rv&side=ms")
+        self.assertEqual(page.evaluate("topAnchor()")["page"], 2, "the main pane at the side's page")
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2", "the side pane at the main pane's page")
+
+    def test_one_document_in_both_panes_trades_spots(self):
+        page = self.view()
+        self.open_split(page, "ms")
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        page.click("#split-swap")
+        settle(page)
+        self.assertEqual(page.evaluate("topAnchor()")["page"], 1)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+
+
+class Address(SplitBase):
+    """The address names both documents (#doc=<main>&side=<side>)."""
+
+    def test_the_address_opens_both(self):
+        page = self.view("#doc=ms&side=nt")
+        self.wait_drawn(page)
+        self.assertEqual(self.state(page)["doc"], "nt")
+
+    def test_an_unknown_side_document_is_dropped(self):
+        page = self.view("#doc=ms&side=zz")
+        self.assertFalse(self.state(page)["open"])
+        self.assertEqual(self.state(page)["hash"], "#doc=ms")
+
+    def test_switching_the_main_document_keeps_the_side(self):
+        page = self.view()
+        self.open_split(page, "nt")
+        page.click("#doc-links [data-doc='rv']")
+        page.wait_for_function("DOC==='rv'")
+        settle(page)
+        self.assertEqual(
+            self.state(page), {"open": True, "doc": "nt", "orient": "row", "main": "rv", "hash": "#doc=rv&side=nt"}
+        )
+
+
+class Keyboard(SplitBase):
+    """The grip moves the pane's share by key and is kept on the device."""
+
+    def test_the_grip_moves_the_share(self):
+        page = self.view()
+        self.open_split(page)
+        page.focus("#split-grip")
+        for key, now in (("ArrowLeft", "55"), ("End", "75"), ("ArrowRight", "70"), ("Home", "25")):
+            page.keyboard.press(key)
+            settle(page)
+            self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), now, key)
+        center, side = box(page, "#pdf-center"), box(page, "#split")
+        self.assertAlmostEqual(side["width"] / (center["width"] + side["width"]), 0.25, delta=0.02)
+        page.dblclick("#split-grip")
+        settle(page)
+        self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "50")
+
+    def test_the_share_is_kept_on_the_device(self):
+        page = self.view(prefs={"splitShare": 0.3})
+        self.open_split(page)
+        self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "30")
+
+
+class Bands(SplitBase):
+    """The panes stand side by side on a wide area and one under the other on a narrow one."""
+
+    def test_a_phone_stands_the_panes_one_under_the_other(self):
+        page = self.view(device=VIEWPORTS["phone 390x844"])
+        self.open_split(page, "nt")
+        self.assertEqual(self.state(page)["orient"], "stack")
+        center, side = box(page, "#pdf-center"), box(page, "#split")
+        self.assertGreaterEqual(side["y"], center["y"] + center["height"] - 1)
+        self.assertGreater(side["height"], 200)
+        self.assertGreater(center["height"], 200)
+
+    def test_a_wide_tablet_stands_them_side_by_side(self):
+        page = self.view(device=VIEWPORTS["tablet 1024x768"], prefs={"midClosed": True})
+        self.open_split(page)
+        self.assertEqual(self.state(page)["orient"], "row")
+
+    def test_the_pin_panel_narrows_the_area_under_the_bound(self):
+        page = self.view(device=VIEWPORTS["tablet 1024x768"])
+        self.open_split(page)
+        self.assertEqual(self.state(page)["orient"], "stack", "1024 less the pin panel leaves the area under 720px")
+
+    def test_a_narrow_foldable_stands_them_one_under_the_other(self):
+        page = self.view(device=VIEWPORTS["fold inner 673x841"])
+        self.open_split(page)
+        self.assertEqual(self.state(page)["orient"], "stack")
+
+
+class BarRoom(SplitBase):
+    """[나란히 보기] in the nav bar gives way before any document link folds; [더보기] keeps its row. The names are long
+    enough that the narrower desktops fold links."""
+
+    SPECS = [
+        "ms=본문 원고 한국어판 최종:main.tex",
+        "rv=심사위원 의견에 대한 답변서:reviewer.pdf",
+        "nt=작업 노트와 결정 기록:note.md",
+        "tx=그림 생성 스크립트:check.py",
+    ]
+
+    def test_the_button_yields_before_a_link_folds(self):
+        page = self.view()
+        self.assertTrue(page.is_visible("#split-open"), "the 1440 desktop has room for every link and the button")
+        yielded = False
+        for width in (1300, 1200, 1100, 1000, 900, 800, 720):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 900})
+                settle(page)
+                folded = page.is_visible("#doc-more")
+                if folded:
+                    yielded = True
+                    self.assertFalse(page.is_visible("#split-open"), "a link folded while the button stood")
+                page.click("#btn-more")
+                self.assertTrue(page.is_visible("#m-split"))
+                page.keyboard.press("Escape")
+                settle(page)
+        self.assertTrue(yielded, "no width folded a link: the test checks nothing")

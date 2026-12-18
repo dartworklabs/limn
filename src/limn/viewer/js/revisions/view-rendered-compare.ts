@@ -15,19 +15,16 @@ import { html, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml, markHiddenPlain } from '../platform/hidden-chars.ts';
 import { errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { api, isApiError } from '../platform/api.ts';
-import { MARKDOWN_LIMITS, newRenderContext, keepRenderContext } from '../markdown/state.ts';
-import { advanceMarkdownSequence, jobAnswer } from '../markdown/flow-parse.ts';
-import { OVER_ELEMENT_LIMIT, yieldToBrowser } from '../markdown/view-elements.ts';
 import { limitText, formatMebibytes, waitLine, markedCharactersText } from '../markdown/view-source.ts';
-import { renderTokens } from '../markdown/view-blocks.ts';
-import type { MarkdownParse, MarkdownParseJob, MarkdownParseQuestion, MarkdownToken } from '../markdown/flow-parse.ts';
+import { buildApart, newApartParser, parseApart, stopApartParse } from '../markdown/flow-apart.ts';
+import type { ApartParser } from '../markdown/flow-apart.ts';
 import { $, findAll } from '../platform/dom.ts';
 import { DIFF_FORMAT, LAYOUT_MODE, MARKDOWN_LIMIT, SCOPE_MODE, SCOPE_SOURCE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, isTextDoc, withDocQuery } from '../documents/state.ts';
 import { REVISION_VIEW, setTargetGuideLine, revisionKey, revisionCurrent, revisionPinFor } from './state.ts';
 import { drawPinGuide } from './view-pin-guide.ts';
 import { hunkRanges } from './rules-diff.ts';
-// RENDERED_COMPARE: the compare on screen (key: revisionKey() it was drawn for), its parse worker and job, the change
+// RENDERED_COMPARE: the compare on screen (key: revisionKey() it was drawn for), its parser (markdown/flow-apart.ts), the change
 // groups in order (stops, each the blocks of one change) and the one the navigator is at, the drawn column (root) and
 // the observer that lays its gutter chips out again when its width changes (ro), the status line it said (line) and
 // what it counted (said: the answer and the counts, so a range's line can take the source diff's commit and file counts
@@ -35,8 +32,7 @@ import { hunkRanges } from './rules-diff.ts';
 interface RenderedCompareState {
   seq: number;
   key: string;
-  worker: Worker | null;
-  job: MarkdownParseJob | null;
+  parser: ApartParser;
   stops: HTMLElement[][];
   at: number;
   ro: ResizeObserver | null;
@@ -47,8 +43,7 @@ interface RenderedCompareState {
 const RENDERED_COMPARE: RenderedCompareState = {
   seq: 0,
   key: '',
-  worker: null,
-  job: null,
+  parser: newApartParser(),
   stops: [],
   at: -1,
   ro: null,
@@ -71,89 +66,6 @@ const CHIP_WORDS: Record<string, string> = { ins: '더함', del: '뺌', mod: '�
 // lines as they are, and its source diff is that already.
 function isDrawnFromMarkdown() {
   return isMarkdownDoc() && !isTextDoc();
-}
-// ---------------- Parsing both sides, apart from the Markdown surface's own worker
-function parseSide(text: string): Promise<MarkdownParse | null> {
-  stopSideParse(null);
-  return new Promise((resolve) => {
-    let worker = RENDERED_COMPARE.worker;
-    try {
-      if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        RENDERED_COMPARE.worker = worker;
-        worker.onmessage = (message: MessageEvent<unknown>) => {
-          const job = RENDERED_COMPARE.job,
-            answer = job && jobAnswer(job, message.data);
-          if (!job || !answer) return;
-          clearTimeout(job.t);
-          RENDERED_COMPARE.job = null;
-          job.resolve(answer);
-        };
-        worker.onerror = (event) => {
-          event.preventDefault();
-          stopSideParse({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
-        };
-      }
-    } catch (error) {
-      resolve({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
-      return;
-    }
-    const id = advanceMarkdownSequence();
-    RENDERED_COMPARE.job = {
-      id,
-      resolve,
-      t: setTimeout(() => stopSideParse({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
-    };
-    const question: MarkdownParseQuestion = {
-      id,
-      text,
-      limits: { nesting: MARKDOWN_LIMITS.nesting, blocks: MARKDOWN_LIMITS.blocks, inlines: MARKDOWN_LIMITS.inlines },
-    };
-    worker.postMessage(question);
-  });
-}
-function stopSideParse(answer: { ok: false; limit: string } | null) {
-  const job = RENDERED_COMPARE.job;
-  if (!job) return;
-  RENDERED_COMPARE.job = null;
-  clearTimeout(job.t);
-  if (RENDERED_COMPARE.worker) {
-    RENDERED_COMPARE.worker.terminate();
-    RENDERED_COMPARE.worker = null;
-  }
-  job.resolve(answer);
-}
-// One side drawn with the Markdown surface's renderer (renderTokens) into a root of its own, with a render context of
-// its own (newRenderContext: its lines, its element count, its marked characters, its headings - the document view's
-// MARKDOWN_VIEW is never touched), with a yield to the browser whenever renderTokens pauses (every
-// MARKDOWN_LIMITS.chunk units of work, as the document view builds) and live() asked after each: null past
-// MARKDOWN_LIMITS.elements, or once live() is false (a newer compare). Ids go (a heading's: the surface keeps them),
-// and an in-document heading or another document is a word here, so the view never leaves for the manuscript.
-async function buildSide(tokens: MarkdownToken[], lines: string[], live: () => boolean): Promise<HTMLElement | null> {
-  const root = document.createElement('div'),
-    context = newRenderContext(lines);
-  root.className = 'md mdc-doc';
-  root.setAttribute('translate', 'no');
-  root.lang = '';
-  try {
-    for (const pause of renderTokens(root, tokens, context)) {
-      void pause;
-      await yieldToBrowser();
-      if (!live()) return null;
-    }
-  } catch (error) {
-    if (error === OVER_ELEMENT_LIMIT) return null;
-    throw error;
-  }
-  keepRenderContext(root, context); // an image that fails later draws its alt text on this side's count (onImageError)
-  root.querySelectorAll('[id]').forEach((element) => element.removeAttribute('id'));
-  findAll(root, '[data-act="md-anchor"],[data-act="md-doc"]', HTMLElement).forEach((link) => {
-    delete link.dataset.act;
-    link.removeAttribute('role');
-    link.removeAttribute('tabindex');
-    link.dataset.tip = translate('비교 화면에서는 문서 안 링크를 따라가지 않습니다');
-  });
-  return root;
 }
 // ---------------- Blocks and their keys
 // One step of a comparison of two sides (commonSubsequence, blockOps): the item kept (eq), taken out (del, a only),
@@ -1291,7 +1203,7 @@ function clearRenderedCompare() {
   RENDERED_COMPARE.stops = [];
   RENDERED_COMPARE.at = -1;
   RENDERED_COMPARE.root = null;
-  stopSideParse(null);
+  stopApartParse(RENDERED_COMPARE.parser, null);
   if (RENDERED_COMPARE.ro) {
     RENDERED_COMPARE.ro.disconnect();
     RENDERED_COMPARE.ro = null;
@@ -1334,6 +1246,15 @@ function sideFailureText(side: RevisionSide | null, which: string) {
       return translateTemplate('{side}을 읽지 못했습니다', { side: which });
   }
 }
+// How a side is drawn (markdown/flow-apart.ts buildApart): its formulas kept as their source characters (ADR-0036 D3),
+// its images the document on screen's, an in-document link a word with a tip.
+function compareSideDraw() {
+  return {
+    className: 'md mdc-doc',
+    linkTip: translate('비교 화면에서는 문서 안 링크를 따라가지 않습니다'),
+    tex: false,
+  };
+}
 // Parses and draws one side's lines (null: the file is not on that side - an empty document), as the document view
 // draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root} or {why}; {root:null,why:''} once
 // live() is false.
@@ -1341,12 +1262,12 @@ async function drawSide(
   lines: string[] | null | undefined,
   live: () => boolean,
 ): Promise<{ root: HTMLElement | null; why?: string }> {
-  if (!lines) return { root: await buildSide([], [], live) };
+  if (!lines) return { root: await buildApart([], [], live, compareSideDraw()) };
   if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitText(MARKDOWN_LIMIT.NUL) };
-  const parsed = await parseSide(lines.join('\n'));
+  const parsed = await parseApart(RENDERED_COMPARE.parser, lines.join('\n'));
   if (!parsed || !live()) return { root: null, why: '' };
   if (!parsed.ok) return { root: null, why: limitText(String(parsed.limit || MARKDOWN_LIMIT.ERROR)) };
-  const root = await buildSide(parsed.tokens, lines, live);
+  const root = await buildApart(parsed.tokens, lines, live, compareSideDraw());
   return root ? { root } : { root: null, why: live() ? limitText(MARKDOWN_LIMIT.ELEMENTS) : '' };
 }
 // Shows the rendered compare of commit id (from base for a range) in #revision-rendered, for the visit seq of document

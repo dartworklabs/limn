@@ -16,6 +16,7 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 
 | Name | Used for |
 | --- | --- |
+| `arrow-left-right` | [자리 바꾸기] in the side pane's head: the two panes trade documents |
 | `arrow-right` | [자세히 →] in the note popover by the selection box: on to the full composer in the panel |
 | `at-sign` | 'mentions me' and '@name' badges, [pins that mention me N] |
 | `bell` | the browser notifications switch in [More] |
@@ -28,6 +29,7 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 | `circle-question-mark` | 'question' badge and hint |
 | `message-square` | reply count in the card head |
 | `clock` | 'in progress' (claimed) badge |
+| `columns-2` | [나란히 보기] in the document navigation bar and [More]: open another document beside this one |
 | `copy` | copy-location button |
 | `download` | [PDF 내려받기] in [More] |
 | `ellipsis` | the [More] button (every layout) |
@@ -36,7 +38,7 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 | `eye` | 'awaiting review' badge (whose turn it is to confirm) |
 | `image` | the status line's 'showing PNG' state (compact bands) |
 | `info` | the lead icon of an informational message (a first-visit hint, a restored draft, a conflict with nothing to do) |
-| `minus` · `plus` | PDF zoom out/in; shrink/grow a range by one line |
+| `minus` · `plus` | PDF zoom out/in (the side pane's too); shrink/grow a range by one line |
 | `moon` · `sun` · `sun-moon` | the theme segments in [More] (dark, light, system) |
 | `lock-open` | [풀기] (release the in-progress claim) on a compact card |
 | `move-vertical` | 'lines moved +N' badge |
@@ -53,7 +55,7 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 | `trash-2` | deleted-pin row head; [삭제] on a compact card |
 | `triangle-alert` | 'location lost' badge, a warning message's lead icon |
 | `wifi-off` | the status line's 'disconnected' state (compact bands) |
-| `x` | close messages and notices |
+| `x` | close messages and notices; close the side pane |
 
 ## Updating
 

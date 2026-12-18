@@ -293,8 +293,11 @@ import {
   setPageNavigation,
   setPageSurface,
   setPinNotifications,
+  setSplitPane,
   setVerdictHold,
 } from './documents/state-seams.ts';
+import { bootSplit, refreshSide, splitWidthsApplied, swapPanes, toggleSplit, zoomSide } from './split/flow.ts';
+import { listenToSplit } from './split/input.ts';
 import { setLineMarks, setLinePick, setTextSurface } from './markdown/state-seams.ts';
 import { buildTextView, textLevels } from './text/view.ts';
 import { setPageChanges, setPageMarkdown, setPageMarks, setPageSelection, setPageVerdicts } from './pdf/state-seams.ts';
@@ -397,10 +400,12 @@ setVerdictHold({
   afterComposition,
 });
 setDocumentNavigation({ open: switchDoc });
+setSplitPane({ docsNoted: refreshSide });
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin
 // list first, then the pages, the Markdown surface, the composer), and the parts of the frame features draw.
 onRelayout({ layoutChanged: drawPins, fieldKeptInView: fitBarWords });
+onRelayout({ widthsApplied: splitWidthsApplied }); // the side pane takes its share before the pages fit what is left
 onRelayout({ widthsApplied: autoFitWidth, barStuck: updateSectionStrip });
 onRelayout({ anchorRestored: keepReadingSpot });
 onRelayout({ selectionHeld: renderComposer });
@@ -482,6 +487,7 @@ watchPageListPlacement();
 watchVectorViewport();
 watchFrameSize();
 watchReadingScroll();
+listenToSplit();
 watchVerdictFold();
 watchVerdictFonts();
 watchVerdictLayout();
@@ -567,6 +573,15 @@ document.addEventListener('click', (event) => {
   switch (control.dataset.act) {
     case 'side':
       toggleSide();
+      break;
+    case 'split':
+      toggleSplit();
+      break;
+    case 'split-swap':
+      void swapPanes();
+      break;
+    case 'split-zoom':
+      zoomSide(Number(control.dataset.step) || 0);
       break;
     case 'selmode':
       setSelectMode(!SELMODE);
@@ -1339,6 +1354,7 @@ async function boot() {
   restoreView(view);
   drawDocTabs();
   updateSectionStrip();
+  bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)
   if (isMarkdownDoc())
     coach(

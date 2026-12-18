@@ -1,0 +1,45 @@
+/* ---------------- Side by side (split/*.ts, docs/handbook/viewer.md §나란히 보기): a second document beside the main pane, read only.
+   The pane and its grip are siblings of #pdf-center in #pdf-body; no element wraps the two panes, so a screen without the
+   pane keeps its boxes as they are. Side by side (body.split-row) #pdf-body stays a row and the two panes take their shares
+   as flex grows (--split-main, --split-side, set by split/view.ts); one under the other (body.split-stack) #pdf-body is a
+   grid: the outline and its grip down the left over every row, the main pane above, the grip, the side pane below, the
+   shares as the rows' fractions (--split-main-fr, --split-side-fr). The panes are told apart by a rule between them,
+   never a coloured band on one edge. */
+#split,#split-grip{display:none}
+body.split-open #split:not([hidden]){display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--background)}
+body.split-open #split-grip:not([hidden]){display:block;position:relative;z-index:6;flex:none;touch-action:none;background:var(--border);cursor:col-resize}
+@media not all and (pointer:coarse){#split-grip::after{content:'';position:absolute;inset:0 -9px}}   /* touch: the .hit utility's 44px (responsive.css) */
+body.split-stack #split-grip::after{inset:-9px 0}
+#split-grip.on,#split-grip:focus-visible{background:var(--border-strong)}
+@media (hover:hover){#split-grip:hover{background:var(--border-strong)}}
+body.split-row #pdf-center{flex:var(--split-main,.5) 1 0}
+body.split-row #split{flex:var(--split-side,.5) 1 0}
+body.split-row #split-grip{width:6px}
+body.split-stack #pdf-body{display:grid;grid-template-columns:auto auto minmax(0,1fr);
+  grid-template-rows:minmax(0,var(--split-main-fr,1fr)) auto minmax(0,var(--split-side-fr,1fr))}
+body.split-stack #outline,body.split-stack #outline-grip{grid-row:1 / -1}
+body.split-stack #outline{grid-column:1}
+body.split-stack #outline-grip{grid-column:2}
+body.split-stack #pdf-center{grid-column:3;grid-row:1}
+body.split-stack #split-grip{grid-column:3;grid-row:2;height:6px;cursor:row-resize}
+body.split-stack #split{grid-column:3;grid-row:3}
+/* The head: the document chooser, the page and the zoom of a PDF document, the swap and the close - on the strip's height and
+   ground, so the two panes' heads stand on one line side by side. */
+#split-head{display:flex;align-items:center;gap:var(--space-1);flex:none;height:var(--strip-h);padding:1px var(--space-2) 0;background:var(--sidebar);
+  border-bottom:1px solid var(--border-seam);font-size:var(--text-sm);color:var(--muted-foreground)}
+#split-head .sp{flex:1}
+#split-doc{min-width:0;max-width:min(260px,50%);background:var(--sidebar);border:0;font-weight:600;color:var(--foreground);padding:var(--space-1) var(--space-5) var(--space-1) 2px}
+#split-page{min-width:5ch;text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap}
+#split-page[hidden],#split-zoom-out[hidden],#split-zoom-in[hidden]{display:none}
+/* Its end padding is the main pane's (#left, 60vh): room to scroll the last page or line up to the pane's top. */
+#split-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:var(--space-4) var(--space-4) 60vh}
+#split-body:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
+/* A PDF document's pages, each its own paper width at the pane's scale (split/view-pages.ts), as the main pane draws them. */
+.sp-pages{width:fit-content;min-width:100%}
+.sp-pg{margin:0 auto var(--space-4);box-shadow:var(--shadow-page)}
+.sp-pg img{width:100%;height:100%;display:block}
+/* A document drawn from its source keeps the Markdown and text column's own rules (.md, .md.tx); the pane gives it no gutter
+   for pin badges, as it has none. */
+#split-body .md.sp-md{padding-left:var(--space-6)}
+body.compact #split-body{padding:var(--space-3) var(--space-3) 60vh}
+body.compact #split-body .md.sp-md{padding-left:var(--space-3);padding-right:var(--space-3)}

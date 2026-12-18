@@ -19,10 +19,10 @@ from helpers_js import module_code, module_text
 
 def served() -> str:
     """js/revisions/view-rendered-compare.ts exactly as the page's script serves it (its types, import and export statements taken out), after
-    revisionFormatFor (revisions/flow.ts)."""
+    revisionFormatFor (revisions/flow.ts) and newApartParser (markdown/flow-apart.ts), which its state calls as it loads."""
     part = module_code(module_text(VIEWER / "js" / "revisions" / "view-rendered-compare.ts"))
     assert part in HTML  # the build joins the modules' code byte for byte (tools/build_viewer.mjs)
-    return extract_js_fn("revisionFormatFor") + "\n" + part
+    return extract_js_fn("revisionFormatFor") + "\n" + extract_js_fn("newApartParser") + "\n" + part
 
 
 def unit(tag, text, pics="", refs="", shape=None, box="", alts="", grp=None):

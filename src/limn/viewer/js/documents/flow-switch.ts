@@ -367,6 +367,15 @@ function saveView() {
   });
   saveViews();
 }
+// The view the main pane keeps for document doc (VIEW_BY), for the side pane's swap (split/flow.ts); undefined for none.
+function keptView(doc: string) {
+  return VIEW_BY.get(doc);
+}
+// Keeps view as document doc's: the main pane opens doc there next (showDoc), a reload of the tab too (saveViews).
+function keepView(doc: string, view: KeptView) {
+  VIEW_BY.set(doc, view);
+  saveViews();
+}
 function saveViews() {
   if (multiDoc()) {
     try {
@@ -602,6 +611,8 @@ export {
   cycleDoc,
   docTitle,
   drawNavigationView,
+  keepView,
+  keptView,
   loadViews,
   refitFilteredSheet,
   openNavigationSheet,

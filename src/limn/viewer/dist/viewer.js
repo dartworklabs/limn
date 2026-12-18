@@ -5950,10 +5950,10 @@ function docInfo(doc) {
 function pdoc(pin) {
   return (pin && pin.doc) || DEFAULT_DOC;
 }
-// The tree path of the document on screen (its /api/docs path), or null when it lies outside the tree (the path is
-// absolute).
-function documentTreePath() {
-  const entry = docInfo(DOC),
+// The tree path of document doc (default: the one on screen; its /api/docs path), or null when it lies outside the tree
+// (the path is absolute).
+function documentTreePath(doc) {
+  const entry = docInfo(doc || DOC),
     path = entry ? String(entry.path || '') : '';
   return path && !path.startsWith('/') ? path : null;
 }
@@ -6156,6 +6156,16 @@ function documentNavigation() {
   if (!DOCUMENT_NAVIGATION) throw new Error('setDocumentNavigation() has not run: documents cannot open a document');
   return DOCUMENT_NAVIGATION;
 }
+// The side pane (split/flow.ts) shows a document of the instance beside the open one: the light poll tells it that the
+// documents' builds and sources were noted, so it draws its own document again once that one changed.
+let SPLIT_PANE = null;
+function setSplitPane(pane) {
+  SPLIT_PANE = pane;
+}
+function splitPane() {
+  if (!SPLIT_PANE) throw new Error('setSplitPane() has not run: documents has no side pane to tell');
+  return SPLIT_PANE;
+}
 
 // ------------------------------------------- Multiple documents - list/tabs/links (docs/handbook/domain.md §여러 문서)
 function multiDoc() {
@@ -6165,11 +6175,28 @@ function hashDoc() {
   const match = /(?:^#|[#&])doc=([a-z0-9-]{1,24})(?:&|$)/.exec(window.location.hash || '');
   return match ? match[1] : null;
 }
+// The document the address names for the side pane (&side=<key>, split/flow.ts), or null.
+function hashSide() {
+  const match = /(?:^#|[#&])side=([a-z0-9-]{1,24})(?:&|$)/.exec(window.location.hash || '');
+  return match ? match[1] : null;
+}
+// The address of the documents on screen: #doc=<main>, and &side=<side> while the side pane shows one. Pure.
+function docHash(doc, side) {
+  return '#doc=' + doc + (side ? '&side=' + side : '');
+}
 // Puts #doc=<key> in the address (several documents only) without a new history entry, keeping the entry's state - the
-// back layer's pushed entry must stay recognizable after a document switch.
+// back layer's pushed entry must stay recognizable after a document switch. The side pane's &side= stays while it names
+// a document.
 function setHash(doc) {
+  const side = hashSide();
+  writeHash(docHash(doc, side && docInfo(side) ? side : null));
+}
+// Puts the side pane's document in the address beside the main one (null takes it out), as setHash does.
+function setSideHash(side) {
+  writeHash(docHash(DOC, side));
+}
+function writeHash(hash) {
   if (!multiDoc()) return;
-  const hash = '#doc=' + doc;
   if (window.location.hash !== hash)
     window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + hash);
 }
@@ -6349,8 +6376,10 @@ let DOC_FIT = ''; // the row's last fit: a measure that changes nothing writes n
 // shown, then each hidden or shown whole. Nothing that has the focus is hidden to be measured (a hidden control loses
 // it): the links are measured all shown, the button where it stands; a link or the button that has the focus and is
 // left out gives it to the button or the current link. When the fit changes the search is fitted again; an open popover
-// is placed again under its button (which may have moved), or shuts when the button has gone. Where the row is not
-// drawn (the phone, one document) nothing is.
+// is placed again under its button (which may have moved), or shuts when the button has gone. A control marked
+// data-bar-yield ([나란히 보기]) is no part of that room: it stands only where every link fits beside it, and gives way
+// (class bar-yielded) before the first link folds, so the ladder is the bar's without it. Where the row is not drawn
+// (the phone, one document) nothing is.
 function docFit() {
   const row = $('#doc-links'),
     more = $('#doc-more'),
@@ -6376,7 +6405,12 @@ function docFit() {
     };
     let used = 0,
       controls = 0;
+    const yielding = [];
     for (const control of findAll(bar, ':scope>*', HTMLElement)) {
+      if (control.matches('[data-bar-yield]')) {
+        if (!control.hidden) yielding.push(control);
+        continue;
+      } // measured apart: it stands only where every link fits beside it
       if (control === row || !control.getClientRects().length) continue;
       const style = getComputedStyle(control);
       controls++;
@@ -6406,6 +6440,23 @@ function docFit() {
       gap = pixels(rowStyle.columnGap),
       seen = new Map(),
       was = more.hidden;
+    // A control that yields stands, with the bar's gap before it, only where every link still fits beside it: it gives
+    // way before the first link folds, so the ladder below is the one the bar has without it.
+    const allLinks = widths.reduce((sum, linkWidth) => sum + linkWidth, 0) + gap * Math.max(0, widths.length - 1);
+    let linkRoom = room;
+    for (const control of yielding) {
+      control.classList.remove('bar-yielded');
+      const style = getComputedStyle(control),
+        cost = control.getClientRects().length
+          ? control.getBoundingClientRect().width +
+            pixels(style.marginLeft) +
+            pixels(style.marginRight) +
+            pixels(barStyle.columnGap)
+          : 0,
+        stands = cost > 0 && allLinks <= linkRoom - cost + 0.01;
+      control.classList.toggle('bar-yielded', !stands);
+      if (stands) linkRoom -= cost;
+    }
     const showAs = (mode, text) => {
       more.dataset.fit = mode;
       label.textContent = text;
@@ -6430,16 +6481,16 @@ function docFit() {
         tabs.findIndex((link) => link.dataset.doc === DOC),
       ),
       currentEntry = docInfo(tabs[currentIndex].dataset.doc || '') || DOCS[currentIndex];
-    const shown = docTabsShown(widths, gap, currentIndex, room, moreWidth),
+    const shown = docTabsShown(widths, gap, currentIndex, linkRoom, moreWidth),
       hiddenCount = tabs.length - shown.length;
     let mode = 'more',
       cap = '';
     if (!shown.length) {
       const full = width('name', currentEntry.name),
         chrome = width('name', '');
-      mode = docChooser(room, full, chrome, pixels(getComputedStyle(label).fontSize));
-      if (mode === 'name' && full > room) cap = Math.floor(room - moreMargins) + 'px';
-      drop = mode === 'icon' && bar.contains(statusLine) && width('icon', '') > room + 0.5;
+      mode = docChooser(linkRoom, full, chrome, pixels(getComputedStyle(label).fontSize));
+      if (mode === 'name' && full > linkRoom) cap = Math.floor(linkRoom - moreMargins) + 'px';
+      drop = mode === 'icon' && bar.contains(statusLine) && width('icon', '') > linkRoom + 0.5;
     } // the short band's status line gives way: all its words
     tabs.forEach((link, index) => {
       link.hidden = !shown.includes(index);
@@ -6457,18 +6508,27 @@ function docFit() {
       more.setAttribute('title', docTip(currentEntry));
     }
     more.hidden = mode === 'more' && !hiddenCount;
-    fit = [mode, shown.map((index) => tabs[index].dataset.doc).join(), hiddenCount, cap, currentEntry.name, drop].join(
-      '|',
-    );
+    fit = [
+      mode,
+      shown.map((index) => tabs[index].dataset.doc).join(),
+      hiddenCount,
+      cap,
+      currentEntry.name,
+      drop,
+      yielding.map((control) => control.classList.contains('bar-yielded')).join(),
+    ].join('|');
   } else {
     tabs.forEach((link) => {
       link.hidden = false;
     });
     more.hidden = true;
+    for (const control of findAll(bar, ':scope>[data-bar-yield]', HTMLElement)) control.classList.remove('bar-yielded');
   }
   statusLine.classList.toggle('st-words-off', drop);
   const lost =
-    had instanceof HTMLElement && (row.contains(had) ? had.hidden : !more.hidden ? false : $('#doc-pop').contains(had));
+    had instanceof HTMLElement &&
+    (had.classList.contains('bar-yielded') ||
+      (row.contains(had) ? had.hidden : !more.hidden ? false : $('#doc-pop').contains(had)));
   if (more.hidden) closeDocMenu(false);
   if (lost) {
     const to = more.hidden ? tabs.find((link) => link.getAttribute('aria-current') === 'page') : more;
@@ -9953,6 +10013,15 @@ function saveView() {
     sl: $('#left').scrollLeft,
     lay: LAYOUT,
   });
+  saveViews();
+}
+// The view the main pane keeps for document doc (VIEW_BY), for the side pane's swap (split/flow.ts); undefined for none.
+function keptView(doc) {
+  return VIEW_BY.get(doc);
+}
+// Keeps view as document doc's: the main pane opens doc there next (showDoc), a reload of the tab too (saveViews).
+function keepView(doc, view) {
+  VIEW_BY.set(doc, view);
   saveViews();
 }
 function saveViews() {
@@ -16074,9 +16143,10 @@ const MARKDOWN_VIEW = {
 // far (els), the characters drawn in their boxes (marked), whether the next text drawn may be the file's first, its
 // byte-order mark kept (bom, drawText), the headings (heads), and how many formulas were drawn - a count to draw them
 // on, null not to draw them at all (tex, ADR-0036 D3: the rendered compare keeps the source characters, which its block
-// keys and its word diff read). The renderer reads and writes only these; the document view's context is MARKDOWN_VIEW
-// itself (renderDocument), and the rendered compare (revisions/view-rendered-compare.ts) builds each side with a
-// context of its own (newRenderContext).
+// keys and its word diff read), and the document whose tree its images are read from (treeDoc; without one, the document
+// on screen). The renderer reads and writes only these; the document view's context is MARKDOWN_VIEW itself
+// (renderDocument), and a root drawn apart from it - the rendered compare's sides, the side pane's document
+// (markdown/flow-apart.ts) - is built with a context of its own (newRenderContext).
 // A fresh render context for lines: nothing built, its first text the file's first, its math kept as characters.
 function newRenderContext(lines) {
   return { lines, els: 0, marked: 0, bom: String(lines[0] || '').charCodeAt(0) === 0xfeff, heads: [], tex: null };
@@ -16191,123 +16261,6 @@ function setReadingSpot(spot) {
 /** Remember whether reflow should keep the selected lines in view. */
 function setSpotSelectionVisible(visible) {
   if (MARKDOWN_VIEW.spot) MARKDOWN_VIEW.spot.sel = visible;
-}
-
-/** Manage the document parse worker, validate its replies and expire superseded jobs. */
-
-let MARKDOWN_WORKER = null;
-let MARKDOWN_JOB = null;
-let MARKDOWN_SEQUENCE = 0;
-// ---------------- The parse worker
-// A markdown-it token as the parse worker sends it (md-parse.mjs plain: a Token's own fields, as plain data - its
-// prototype does not survive postMessage), its inline children alike. An attribute's value is a string, but an ordered
-// list's start, which markdown-it keeps as the number its first marker has.
-// What the page asks the worker (md-parse.mjs onmessage): the source and the limits it parses within.
-// The worker's answer to question id (md-parse.mjs postMessage): the tokens; or a limit it hit ('nesting', 'blocks',
-// 'inlines') with what it counted and the most allowed; or 'error' with what the parser threw.
-// What a parse ends with: the worker's answer, or the page's own end of it - the worker did not load or answer in time,
-// a NUL it is not given, or an answer of no known form (MARKDOWN_LIMIT).
-// A parse in flight: its question's id, what ends it, and the timer that stops it.
-// Whether a value is a token as the worker sends it (plain), its children too. Pure.
-function isMarkdownToken(value) {
-  if (!isRecord(value)) return false;
-  const { map, attrs, children } = value;
-  return (
-    typeof value.type === 'string' &&
-    typeof value.tag === 'string' &&
-    typeof value.nesting === 'number' &&
-    (map === null || (Array.isArray(map) && map.length === 2 && map.every((line) => typeof line === 'number'))) &&
-    typeof value.content === 'string' &&
-    typeof value.info === 'string' &&
-    typeof value.hidden === 'boolean' &&
-    typeof value.level === 'number' &&
-    typeof value.markup === 'string' &&
-    (attrs === null ||
-      (Array.isArray(attrs) &&
-        attrs.every(
-          (attribute) =>
-            Array.isArray(attribute) &&
-            attribute.length === 2 &&
-            typeof attribute[0] === 'string' &&
-            (typeof attribute[1] === 'string' || typeof attribute[1] === 'number'),
-        ))) &&
-    (children === null || (Array.isArray(children) && children.every(isMarkdownToken)))
-  );
-}
-// The worker's message as its answer (md-parse.mjs postMessage), or null for a message of no known form. Pure.
-function markdownParseAnswer(value) {
-  if (!isRecord(value) || typeof value.id !== 'number') return null;
-  const { id, limit, tokens, count, max, message } = value;
-  if (value.ok === true)
-    return Array.isArray(tokens) && tokens.every(isMarkdownToken) ? { id, ok: true, tokens } : null;
-  if (value.ok !== false || typeof limit !== 'string') return null;
-  if (typeof count === 'number' && typeof max === 'number') return { id, ok: false, limit, count, max };
-  return typeof message === 'string' ? { id, ok: false, limit, message } : null;
-}
-// The worker's message to the job in flight: its answer, a parse error for a message to it of no known form, or null
-// for a message to another question (one the job took over from) or with no question's id.
-function jobAnswer(job, value) {
-  if (!isRecord(value) || value.id !== job.id) return null;
-  return markdownParseAnswer(value) || { ok: false, limit: MARKDOWN_LIMIT.ERROR };
-}
-// Parses text in the worker within MARKDOWN_LIMITS -> {ok:true,tokens} or {ok:false,limit} (MARKDOWN_LIMIT), or null
-// when a newer parse took the worker over. The worker is started the first time and kept; one that runs past
-// MARKDOWN_LIMITS.ms, fails to load or is taken over is stopped (terminate) and a new one starts next time.
-function parseMarkdown(text) {
-  stopMarkdownParse(null);
-  return new Promise((resolve) => {
-    let worker = MARKDOWN_WORKER;
-    try {
-      if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        MARKDOWN_WORKER = worker;
-        worker.onmessage = (message) => {
-          const job = MARKDOWN_JOB,
-            answer = job && jobAnswer(job, message.data);
-          if (!job || !answer) return;
-          clearTimeout(job.t);
-          MARKDOWN_JOB = null;
-          job.resolve(answer);
-        };
-        worker.onerror = (event) => {
-          event.preventDefault();
-          stopMarkdownParse({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
-        };
-      }
-    } catch (error) {
-      resolve({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
-      return;
-    }
-    const id = advanceMarkdownSequence();
-    MARKDOWN_JOB = {
-      id,
-      resolve,
-      t: setTimeout(() => stopMarkdownParse({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
-    };
-    const question = {
-      id,
-      text,
-      limits: { nesting: MARKDOWN_LIMITS.nesting, blocks: MARKDOWN_LIMITS.blocks, inlines: MARKDOWN_LIMITS.inlines },
-    };
-    worker.postMessage(question);
-  });
-}
-// Ends the parse in flight, if any, with answer (null: taken over), and stops its worker.
-function stopMarkdownParse(answer) {
-  const job = MARKDOWN_JOB;
-  if (!job) return;
-  MARKDOWN_JOB = null;
-  clearTimeout(job.t);
-  if (MARKDOWN_WORKER) {
-    MARKDOWN_WORKER.terminate();
-    MARKDOWN_WORKER = null;
-  }
-  job.resolve(answer);
-}
-
-/** Allocate a question ID shared by the document and comparison workers. */
-function advanceMarkdownSequence() {
-  return ++MARKDOWN_SEQUENCE;
 }
 
 /** Build source-mapped elements and draw hidden characters within the render budget. */
@@ -16517,9 +16470,9 @@ function limitText(limit) {
       return translate('Markdown을 읽지 못해 원문 줄로 보입니다');
   }
 }
-// The source lines on screen (MARKDOWN_VIEW.lines) as line spans in a new div of class className - span(text, line)
-// makes the empty span of line number line - for the text surface (buildTextView) and the Markdown surface's line view
-// (lineView). Each marked character (platform/hidden-chars.ts) is its box (hiddenBox) while the elements drawn stay
+// Source lines (default: those on screen, MARKDOWN_VIEW.lines) as line spans in a new div of class className -
+// span(text, line) makes the empty span of line number line - for the text surface (buildTextView), the Markdown
+// surface's line view (lineView) and the side pane's text document (split/view-source.ts). Each marked character (platform/hidden-chars.ts) is its box (hiddenBox) while the elements drawn stay
 // within MARKDOWN_LIMITS.elements: one a line, two a box, counted on every line, not only on a box (plain lines after a
 // line of boxes). Past it, the names form: each line one span whose text has every marked character as its name in
 // angle brackets ('⟨U+200B⟩', markHiddenPlain's form) - one element a line, never a raw character that reorders the
@@ -16531,9 +16484,9 @@ async function srcLines(
   span,
   className,
   stale,
+  lines = MARKDOWN_VIEW.lines,
 ) {
-  const lines = MARKDOWN_VIEW.lines,
-    work = { n: 0 };
+  const work = { n: 0 };
   for (const names of [false, true]) {
     const body = document.createElement('div');
     body.className = className;
@@ -16603,6 +16556,123 @@ function textNotice(kind, text) {
   notice.textContent = text;
   notice.lang = document.documentElement.lang;
   return notice;
+}
+
+/** Manage the document parse worker, validate its replies and expire superseded jobs. */
+
+let MARKDOWN_WORKER = null;
+let MARKDOWN_JOB = null;
+let MARKDOWN_SEQUENCE = 0;
+// ---------------- The parse worker
+// A markdown-it token as the parse worker sends it (md-parse.mjs plain: a Token's own fields, as plain data - its
+// prototype does not survive postMessage), its inline children alike. An attribute's value is a string, but an ordered
+// list's start, which markdown-it keeps as the number its first marker has.
+// What the page asks the worker (md-parse.mjs onmessage): the source and the limits it parses within.
+// The worker's answer to question id (md-parse.mjs postMessage): the tokens; or a limit it hit ('nesting', 'blocks',
+// 'inlines') with what it counted and the most allowed; or 'error' with what the parser threw.
+// What a parse ends with: the worker's answer, or the page's own end of it - the worker did not load or answer in time,
+// a NUL it is not given, or an answer of no known form (MARKDOWN_LIMIT).
+// A parse in flight: its question's id, what ends it, and the timer that stops it.
+// Whether a value is a token as the worker sends it (plain), its children too. Pure.
+function isMarkdownToken(value) {
+  if (!isRecord(value)) return false;
+  const { map, attrs, children } = value;
+  return (
+    typeof value.type === 'string' &&
+    typeof value.tag === 'string' &&
+    typeof value.nesting === 'number' &&
+    (map === null || (Array.isArray(map) && map.length === 2 && map.every((line) => typeof line === 'number'))) &&
+    typeof value.content === 'string' &&
+    typeof value.info === 'string' &&
+    typeof value.hidden === 'boolean' &&
+    typeof value.level === 'number' &&
+    typeof value.markup === 'string' &&
+    (attrs === null ||
+      (Array.isArray(attrs) &&
+        attrs.every(
+          (attribute) =>
+            Array.isArray(attribute) &&
+            attribute.length === 2 &&
+            typeof attribute[0] === 'string' &&
+            (typeof attribute[1] === 'string' || typeof attribute[1] === 'number'),
+        ))) &&
+    (children === null || (Array.isArray(children) && children.every(isMarkdownToken)))
+  );
+}
+// The worker's message as its answer (md-parse.mjs postMessage), or null for a message of no known form. Pure.
+function markdownParseAnswer(value) {
+  if (!isRecord(value) || typeof value.id !== 'number') return null;
+  const { id, limit, tokens, count, max, message } = value;
+  if (value.ok === true)
+    return Array.isArray(tokens) && tokens.every(isMarkdownToken) ? { id, ok: true, tokens } : null;
+  if (value.ok !== false || typeof limit !== 'string') return null;
+  if (typeof count === 'number' && typeof max === 'number') return { id, ok: false, limit, count, max };
+  return typeof message === 'string' ? { id, ok: false, limit, message } : null;
+}
+// The worker's message to the job in flight: its answer, a parse error for a message to it of no known form, or null
+// for a message to another question (one the job took over from) or with no question's id.
+function jobAnswer(job, value) {
+  if (!isRecord(value) || value.id !== job.id) return null;
+  return markdownParseAnswer(value) || { ok: false, limit: MARKDOWN_LIMIT.ERROR };
+}
+// Parses text in the worker within MARKDOWN_LIMITS -> {ok:true,tokens} or {ok:false,limit} (MARKDOWN_LIMIT), or null
+// when a newer parse took the worker over. The worker is started the first time and kept; one that runs past
+// MARKDOWN_LIMITS.ms, fails to load or is taken over is stopped (terminate) and a new one starts next time.
+function parseMarkdown(text) {
+  stopMarkdownParse(null);
+  return new Promise((resolve) => {
+    let worker = MARKDOWN_WORKER;
+    try {
+      if (!worker) {
+        worker = new Worker('/md-parse.mjs', { type: 'module' });
+        MARKDOWN_WORKER = worker;
+        worker.onmessage = (message) => {
+          const job = MARKDOWN_JOB,
+            answer = job && jobAnswer(job, message.data);
+          if (!job || !answer) return;
+          clearTimeout(job.t);
+          MARKDOWN_JOB = null;
+          job.resolve(answer);
+        };
+        worker.onerror = (event) => {
+          event.preventDefault();
+          stopMarkdownParse({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
+        };
+      }
+    } catch (error) {
+      resolve({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
+      return;
+    }
+    const id = advanceMarkdownSequence();
+    MARKDOWN_JOB = {
+      id,
+      resolve,
+      t: setTimeout(() => stopMarkdownParse({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+    };
+    const question = {
+      id,
+      text,
+      limits: { nesting: MARKDOWN_LIMITS.nesting, blocks: MARKDOWN_LIMITS.blocks, inlines: MARKDOWN_LIMITS.inlines },
+    };
+    worker.postMessage(question);
+  });
+}
+// Ends the parse in flight, if any, with answer (null: taken over), and stops its worker.
+function stopMarkdownParse(answer) {
+  const job = MARKDOWN_JOB;
+  if (!job) return;
+  MARKDOWN_JOB = null;
+  clearTimeout(job.t);
+  if (MARKDOWN_WORKER) {
+    MARKDOWN_WORKER.terminate();
+    MARKDOWN_WORKER = null;
+  }
+  job.resolve(answer);
+}
+
+/** Allocate a question ID shared by the document and comparison workers. */
+function advanceMarkdownSequence() {
+  return ++MARKDOWN_SEQUENCE;
 }
 
 // ------------------------------------------------ A Markdown link's allowlist (docs/handbook/viewer.md §링크와 관문)
@@ -17546,7 +17616,7 @@ function* drawImage(
 ) {
   const raw = String(tokenAttribute(token, 'src') || ''),
     alt = String(token.content || tokenAttribute(token, 'alt') || ''),
-    place = imageSource(raw, documentTreePath());
+    place = imageSource(raw, documentTreePath(context.treeDoc));
   if (place.path) {
     const box = countedElement('span', context),
       img = countedElement('img', context);
@@ -17563,7 +17633,7 @@ function* drawImage(
     }
     img.addEventListener('load', onImageLoad);
     img.addEventListener('error', onImageError);
-    img.src = imageUrl(DOC, place.path);
+    img.src = imageUrl(context.treeDoc || DOC, place.path);
     box.appendChild(img);
     return box;
   }
@@ -17609,7 +17679,8 @@ function onImageLoad(event) {
     +(img.getAttribute('height') || 0) === height
   )
     return;
-  const here = box.isConnected && isMarkdownDoc();
+  // An image of the side pane's document (split/view-source.ts) moves nothing in the document view.
+  const here = box.isConnected && isMarkdownDoc() && !box.closest('#split');
   if (here) refreshMovedSpot();
   sizeImage(img, width, height);
   box.classList.add('md-pic-ok');
@@ -18388,6 +18459,112 @@ function headingSlug(title) {
     .replace(/\s/g, '-');
 }
 
+// ------------------------------------------------ Markdown drawn apart from the document view
+// A Markdown text parsed in a worker of its own and drawn by the Markdown surface's renderer (renderTokens) into a root
+// of its own, with a render context of its own (newRenderContext: its lines, its element count, its marked characters,
+// its headings) - the document view's MARKDOWN_VIEW is never touched. The changes view's rendered compare draws its two
+// sides this way (revisions/view-rendered-compare.ts), and so does the side pane (split/view-source.ts). Each keeps a
+// parser of its own (newApartParser), so a parse of one never ends the other's.
+
+// A parser apart from the document view's: its worker, made at its first parse, and the parse it waits on.
+function newApartParser() {
+  return { worker: null, job: null };
+}
+// Parses text with parser's worker, within MARKDOWN_LIMITS: the parse, or a limit it hit, or null when a newer parse or
+// stopApartParse ended it. A parse still waiting is ended first.
+function parseApart(parser, text) {
+  stopApartParse(parser, null);
+  return new Promise((resolve) => {
+    let worker = parser.worker;
+    try {
+      if (!worker) {
+        worker = new Worker('/md-parse.mjs', { type: 'module' });
+        parser.worker = worker;
+        worker.onmessage = (message) => {
+          const job = parser.job,
+            answer = job && jobAnswer(job, message.data);
+          if (!job || !answer) return;
+          clearTimeout(job.t);
+          parser.job = null;
+          job.resolve(answer);
+        };
+        worker.onerror = (event) => {
+          event.preventDefault();
+          stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.LOAD });
+        };
+      }
+    } catch (error) {
+      resolve({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
+      return;
+    }
+    const id = advanceMarkdownSequence();
+    parser.job = {
+      id,
+      resolve,
+      t: setTimeout(() => stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+    };
+    const question = {
+      id,
+      text,
+      limits: { nesting: MARKDOWN_LIMITS.nesting, blocks: MARKDOWN_LIMITS.blocks, inlines: MARKDOWN_LIMITS.inlines },
+    };
+    worker.postMessage(question);
+  });
+}
+// Ends the parse parser waits on, if any, with answer (null: a newer one took its place), and lets its worker go.
+function stopApartParse(parser, answer) {
+  const job = parser.job;
+  if (!job) return;
+  parser.job = null;
+  clearTimeout(job.t);
+  if (parser.worker) {
+    parser.worker.terminate();
+    parser.worker = null;
+  }
+  job.resolve(answer);
+}
+// How a root is drawn apart: its class, the tip an in-document link gets instead of being followed (already in the
+// screen's language), the document whose tree its images are read from (treeDoc; the document on screen without one),
+// and whether its formulas are drawn (tex; the rendered compare keeps their source characters, ADR-0036 D3).
+// tokens (of the source lines lines) drawn into a root of their own (ApartDraw), with a yield to the browser whenever
+// renderTokens pauses (every MARKDOWN_LIMITS.chunk units of work, as the document view builds) and live() asked after
+// each: null past MARKDOWN_LIMITS.elements, or once live() is false (a newer draw). Ids go (a heading's: the surface
+// keeps them), and an in-document heading or another document is a word here, so the root never leaves for another
+// place.
+async function buildApart(
+  tokens,
+  lines,
+  live,
+  draw,
+) {
+  const root = document.createElement('div'),
+    context = newRenderContext(lines);
+  if (draw.treeDoc) context.treeDoc = draw.treeDoc;
+  if (draw.tex) context.tex = 0;
+  root.className = draw.className;
+  root.setAttribute('translate', 'no');
+  root.lang = '';
+  try {
+    for (const pause of renderTokens(root, tokens, context)) {
+      void pause;
+      await yieldToBrowser();
+      if (!live()) return null;
+    }
+  } catch (error) {
+    if (error === OVER_ELEMENT_LIMIT) return null;
+    throw error;
+  }
+  keepRenderContext(root, context); // an image that fails later draws its alt text on this root's count (onImageError)
+  root.querySelectorAll('[id]').forEach((element) => element.removeAttribute('id'));
+  findAll(root, '[data-act="md-anchor"],[data-act="md-doc"]', HTMLElement).forEach((link) => {
+    delete link.dataset.act;
+    link.removeAttribute('role');
+    link.removeAttribute('tabindex');
+    link.dataset.tip = draw.linkTip;
+  });
+  return root;
+}
+
 // A file's part of a source diff: its path and its patch text.
 
 /** Read the new-side line ranges of patch hunks, including the anchor of a deletion. */
@@ -18435,7 +18612,7 @@ function touchesPin(files, target, slack) {
 // Images are the manuscript tree's files of now (GET /api/asset, as the Markdown surface draws them) on both sides -
 // the old side's own image files are not read; a line above the compare says so whenever a side has one. A character
 // that would hide or reorder text stays in its box (drawText) on both sides, and a changed one is a changed word.
-// RENDERED_COMPARE: the compare on screen (key: revisionKey() it was drawn for), its parse worker and job, the change
+// RENDERED_COMPARE: the compare on screen (key: revisionKey() it was drawn for), its parser (markdown/flow-apart.ts), the change
 // groups in order (stops, each the blocks of one change) and the one the navigator is at, the drawn column (root) and
 // the observer that lays its gutter chips out again when its width changes (ro), the status line it said (line) and
 // what it counted (said: the answer and the counts, so a range's line can take the source diff's commit and file counts
@@ -18443,8 +18620,7 @@ function touchesPin(files, target, slack) {
 const RENDERED_COMPARE = {
   seq: 0,
   key: '',
-  worker: null,
-  job: null,
+  parser: newApartParser(),
   stops: [],
   at: -1,
   ro: null,
@@ -18467,89 +18643,6 @@ const CHIP_WORDS = { ins: '더함', del: '뺌', mod: '고침', move: '옮김' };
 // lines as they are, and its source diff is that already.
 function isDrawnFromMarkdown() {
   return isMarkdownDoc() && !isTextDoc();
-}
-// ---------------- Parsing both sides, apart from the Markdown surface's own worker
-function parseSide(text) {
-  stopSideParse(null);
-  return new Promise((resolve) => {
-    let worker = RENDERED_COMPARE.worker;
-    try {
-      if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        RENDERED_COMPARE.worker = worker;
-        worker.onmessage = (message) => {
-          const job = RENDERED_COMPARE.job,
-            answer = job && jobAnswer(job, message.data);
-          if (!job || !answer) return;
-          clearTimeout(job.t);
-          RENDERED_COMPARE.job = null;
-          job.resolve(answer);
-        };
-        worker.onerror = (event) => {
-          event.preventDefault();
-          stopSideParse({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
-        };
-      }
-    } catch (error) {
-      resolve({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
-      return;
-    }
-    const id = advanceMarkdownSequence();
-    RENDERED_COMPARE.job = {
-      id,
-      resolve,
-      t: setTimeout(() => stopSideParse({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
-    };
-    const question = {
-      id,
-      text,
-      limits: { nesting: MARKDOWN_LIMITS.nesting, blocks: MARKDOWN_LIMITS.blocks, inlines: MARKDOWN_LIMITS.inlines },
-    };
-    worker.postMessage(question);
-  });
-}
-function stopSideParse(answer) {
-  const job = RENDERED_COMPARE.job;
-  if (!job) return;
-  RENDERED_COMPARE.job = null;
-  clearTimeout(job.t);
-  if (RENDERED_COMPARE.worker) {
-    RENDERED_COMPARE.worker.terminate();
-    RENDERED_COMPARE.worker = null;
-  }
-  job.resolve(answer);
-}
-// One side drawn with the Markdown surface's renderer (renderTokens) into a root of its own, with a render context of
-// its own (newRenderContext: its lines, its element count, its marked characters, its headings - the document view's
-// MARKDOWN_VIEW is never touched), with a yield to the browser whenever renderTokens pauses (every
-// MARKDOWN_LIMITS.chunk units of work, as the document view builds) and live() asked after each: null past
-// MARKDOWN_LIMITS.elements, or once live() is false (a newer compare). Ids go (a heading's: the surface keeps them),
-// and an in-document heading or another document is a word here, so the view never leaves for the manuscript.
-async function buildSide(tokens, lines, live) {
-  const root = document.createElement('div'),
-    context = newRenderContext(lines);
-  root.className = 'md mdc-doc';
-  root.setAttribute('translate', 'no');
-  root.lang = '';
-  try {
-    for (const pause of renderTokens(root, tokens, context)) {
-      void pause;
-      await yieldToBrowser();
-      if (!live()) return null;
-    }
-  } catch (error) {
-    if (error === OVER_ELEMENT_LIMIT) return null;
-    throw error;
-  }
-  keepRenderContext(root, context); // an image that fails later draws its alt text on this side's count (onImageError)
-  root.querySelectorAll('[id]').forEach((element) => element.removeAttribute('id'));
-  findAll(root, '[data-act="md-anchor"],[data-act="md-doc"]', HTMLElement).forEach((link) => {
-    delete link.dataset.act;
-    link.removeAttribute('role');
-    link.removeAttribute('tabindex');
-    link.dataset.tip = translate('비교 화면에서는 문서 안 링크를 따라가지 않습니다');
-  });
-  return root;
 }
 // ---------------- Blocks and their keys
 // One step of a comparison of two sides (commonSubsequence, blockOps): the item kept (eq), taken out (del, a only),
@@ -19657,7 +19750,7 @@ function clearRenderedCompare() {
   RENDERED_COMPARE.stops = [];
   RENDERED_COMPARE.at = -1;
   RENDERED_COMPARE.root = null;
-  stopSideParse(null);
+  stopApartParse(RENDERED_COMPARE.parser, null);
   if (RENDERED_COMPARE.ro) {
     RENDERED_COMPARE.ro.disconnect();
     RENDERED_COMPARE.ro = null;
@@ -19696,6 +19789,15 @@ function sideFailureText(side, which) {
       return translateTemplate('{side}을 읽지 못했습니다', { side: which });
   }
 }
+// How a side is drawn (markdown/flow-apart.ts buildApart): its formulas kept as their source characters (ADR-0036 D3),
+// its images the document on screen's, an in-document link a word with a tip.
+function compareSideDraw() {
+  return {
+    className: 'md mdc-doc',
+    linkTip: translate('비교 화면에서는 문서 안 링크를 따라가지 않습니다'),
+    tex: false,
+  };
+}
 // Parses and draws one side's lines (null: the file is not on that side - an empty document), as the document view
 // draws a document: a NUL in the source is not parsed (MARKDOWN_LIMIT.NUL). {root} or {why}; {root:null,why:''} once
 // live() is false.
@@ -19703,12 +19805,12 @@ async function drawSide(
   lines,
   live,
 ) {
-  if (!lines) return { root: await buildSide([], [], live) };
+  if (!lines) return { root: await buildApart([], [], live, compareSideDraw()) };
   if (lines.some((line) => line.includes('\0'))) return { root: null, why: limitText(MARKDOWN_LIMIT.NUL) };
-  const parsed = await parseSide(lines.join('\n'));
+  const parsed = await parseApart(RENDERED_COMPARE.parser, lines.join('\n'));
   if (!parsed || !live()) return { root: null, why: '' };
   if (!parsed.ok) return { root: null, why: limitText(String(parsed.limit || MARKDOWN_LIMIT.ERROR)) };
-  const root = await buildSide(parsed.tokens, lines, live);
+  const root = await buildApart(parsed.tokens, lines, live, compareSideDraw());
   return root ? { root } : { root: null, why: live() ? limitText(MARKDOWN_LIMIT.ELEMENTS) : '' };
 }
 // Shows the rendered compare of commit id (from base for a range) in #revision-rendered, for the visit seq of document
@@ -21381,6 +21483,7 @@ function noteOtherDocs(list) {
       );
   });
   if (redraw) drawDocTabs();
+  splitPane().docsNoted(); // the side pane's document may be one that changed (split/flow.ts)
 }
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
@@ -40645,6 +40748,360 @@ async function applyRepick() {
   } catch (error) {}
 }
 
+// ------------------------------------------------ Side by side: reading its document
+// The side pane reads its document with the paths the main pane reads one with (docs/handbook/api.md): GET /api/meta
+// for a PDF document's pages, GET /api/source for a Markdown or text document's lines. Nothing is said when a read
+// fails: the pane says it in its own place (split/flow.ts).
+
+// The query naming document doc, as withDocQuery() writes it.
+function sideQuery(doc) {
+  return '?doc=' + encodeURIComponent(doc);
+}
+async function readSideMeta(doc) {
+  return (await api('GET /api/meta', { query: sideQuery(doc), what: '옆 칸 문서 열기', silent: true })).data;
+}
+// The source lines of document doc, or the refusal of a source too large to send (413).
+async function readSideSource(doc) {
+  return (await api('GET /api/source', { query: sideQuery(doc), what: '옆 칸 원문 읽기', silent: true, expect: [413] }))
+    .data;
+}
+
+// ------------------------------------------------ Side by side: pure decisions
+// The side pane (docs/handbook/viewer.md §나란히 보기): a second document beside the main pane, read only, scrolled and
+// zoomed on its own. These decide where it stands, which document it opens with, which page its top shows and how wide
+// it is; nothing here reads the page.
+
+// The least width (CSS px) of the document area - what the outline and the pin panel leave - for the two panes to stand
+// side by side, each at least half of it; under it the side pane goes under the main pane.
+const SPLIT_ROW_MIN = 720;
+// The side pane's share of the document area (its width side by side, its height one under the other): half at first,
+// the grip moves it within these bounds, and a step of the grip's keys moves it by `step`.
+const SPLIT_SHARE = Object.freeze({ min: 0.25, max: 0.75, start: 0.5, step: 0.05 });
+
+// How the two panes stand in a document area areaWidth px wide: 'row' side by side, 'stack' one under the other. Pure.
+function splitOrientation(areaWidth) {
+  return areaWidth >= SPLIT_ROW_MIN ? 'row' : 'stack';
+}
+// The document the side pane opens with, of the instance's documents (keys, in their order) while main is on the main
+// pane: the one it showed last (remembered) while it is still a document and not the main one, else the document after
+// main, round to the first; null for fewer than two documents. Pure.
+function firstSideDoc(keys, main, remembered) {
+  if (keys.length < 2) return null;
+  if (remembered && remembered !== main && keys.includes(remembered)) return remembered;
+  const at = main === null ? -1 : keys.indexOf(main);
+  return keys[(at + 1) % keys.length];
+}
+// The reading spot at the top of a pane scrolled to scrollTop, over page boxes whose tops and heights (px, in the
+// pane's content) are tops and heights: the first page whose bottom is past the top by more than a pixel, and how far
+// into it (0 to 1) the top is - the same spot the main pane keeps (layout/flow.ts topAnchor). Page 1 at 0 for no
+// pages. Pure.
+function sideTopSpot(tops, heights, scrollTop) {
+  for (let i = 0; i < tops.length; i++) {
+    if (tops[i] + heights[i] > scrollTop + 1)
+      return { page: i + 1, frac: heights[i] > 0 ? Math.max(0, (scrollTop - tops[i]) / heights[i]) : 0 };
+  }
+  return { page: 1, frac: 0 };
+}
+// The side pane's share held within SPLIT_SHARE's bounds; the start share for a value that is not a number. Pure.
+function splitShare(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(SPLIT_SHARE.max, Math.max(SPLIT_SHARE.min, value))
+    : SPLIT_SHARE.start;
+}
+
+// ------------------------------------------------ Side by side: its state
+// The side pane (docs/handbook/viewer.md §나란히 보기) keeps its own document, its own scale and its own reading spots; it
+// never writes the main pane's (DOC, META, PAGE_SCALE, VIEW_BY).
+
+// A reading spot in a side document: a PDF's page and how far into it (0 to 1) the pane's top is, or a source
+// document's line at the top and the px of it above the top.
+// SPLIT: whether the pane is open and how it stands (orient), the document it shows, its visit (each document opened
+// or drawn again is a new one: an answer of an older visit is dropped), the meta of a PDF document (null for a
+// document drawn from its source) and the source stamp drawn (mtime, for a Markdown or text document), the pages'
+// scale (CSS px per point) and whether it is the fitted one (fit: it follows the pane's width), and the pane's share
+// of the document area.
+const SPLIT = {
+  open: false,
+  orient: 'row',
+  doc: null,
+  visit: 0,
+  meta: null,
+  mtime: null,
+  scale: 0,
+  fit: true,
+  share: SPLIT_SHARE.start,
+};
+function setSplitOpen(open) {
+  SPLIT.open = open;
+}
+function setSplitOrient(orient) {
+  SPLIT.orient = orient;
+}
+// Shows document doc in the side pane: a new visit, with nothing of the last document's drawn yet.
+function setSplitDoc(doc) {
+  SPLIT.doc = doc;
+  SPLIT.visit++;
+  SPLIT.meta = null;
+  SPLIT.mtime = null;
+}
+// Starts a new visit of the same document (a draw again after a change); returns it.
+function nextSplitVisit() {
+  return ++SPLIT.visit;
+}
+function setSplitMeta(meta) {
+  SPLIT.meta = meta;
+}
+function setSplitMtime(mtime) {
+  SPLIT.mtime = mtime;
+}
+function setSplitScale(scale, fit) {
+  SPLIT.scale = scale;
+  SPLIT.fit = fit;
+}
+function setSplitShare(share) {
+  SPLIT.share = share;
+}
+// The reading spot the side pane last had in each document this tab showed there, kept in sessionStorage
+// (splitDocView) so a reload opens it there again. The main pane's own spots (VIEW_BY) are apart.
+const SIDE_SPOTS = new Map();
+function sideSpot(doc) {
+  return SIDE_SPOTS.get(doc) || null;
+}
+function keepSideSpot(doc, spot) {
+  SIDE_SPOTS.set(doc, spot);
+  try {
+    sessionStorage.setItem('splitDocView', JSON.stringify(Array.from(SIDE_SPOTS.entries())));
+  } catch (error) {}
+}
+// Reads the spots kept by an earlier load of this tab: a spot of another shape is left out.
+function loadSideSpots() {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem('splitDocView') || '[]');
+    if (!Array.isArray(kept)) return;
+    for (const entry of kept) {
+      if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue;
+      const spot = asSideSpot(entry[1]);
+      if (spot) SIDE_SPOTS.set(entry[0], spot);
+    }
+  } catch (error) {}
+}
+// A stored value as a reading spot, or null when it is not one. Pure.
+function asSideSpot(value) {
+  if (!isRecord(value)) return null;
+  const { page, frac, line, off } = value;
+  if (typeof page === 'number' && typeof frac === 'number') return { page, frac };
+  if (typeof line === 'number' && typeof off === 'number') return { line, off };
+  return null;
+}
+
+// ------------------------------------------------ Side by side: the pane and its head
+// The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
+// wide enough (splitOrientation), else under it, its share of the area set by the grip. Its head is the document
+// chooser, the page indicator and [−][+] of a PDF document, [⇄] the swap and [×] the close.
+
+// Shows or hides the pane and its grip; the nav bar's button and [더보기]'s row say whether it is open.
+function showSplit(open) {
+  $('#split').hidden = !open;
+  $('#split-grip').hidden = !open;
+  document.body.classList.toggle('split-open', open);
+  if (!open) document.body.classList.remove('split-row', 'split-stack');
+  for (const button of [$('#split-open'), $('#m-split')]) button.setAttribute('aria-pressed', String(open));
+}
+// [나란히 보기] is offered with two documents or more.
+function offerSplit(offered) {
+  $('#split-open').hidden = !offered;
+  $('#m-split').hidden = !offered;
+}
+// Whether document doc is drawn from its source (Markdown, text) rather than shown as pages.
+function drawnFromSource(doc) {
+  const entry = docInfo(doc);
+  return !!entry && rendersInBrowser(entry.kind);
+}
+// The head: the chooser lists the instance's documents with the pane's chosen; the page indicator and the zoom are a
+// PDF document's.
+function drawSplitHead() {
+  const chooser = $('#split-doc'),
+    shown = SPLIT.doc || '';
+  if (
+    chooser.options.length !== DOCS.length ||
+    DOCS.some((entry, index) => chooser.options[index].value !== entry.key)
+  ) {
+    chooser.replaceChildren(
+      ...DOCS.map((entry) => {
+        const option = document.createElement('option');
+        option.value = entry.key;
+        option.textContent = entry.name;
+        return option;
+      }),
+    );
+  }
+  chooser.value = shown;
+  const pages = !drawnFromSource(SPLIT.doc);
+  $('#split-page').hidden = !pages;
+  $('#split-zoom-out').hidden = !pages;
+  $('#split-zoom-in').hidden = !pages;
+  const entry = docInfo(SPLIT.doc);
+  $('#split-body').setAttribute('aria-label', entry ? entry.name : '');
+}
+// The width of the document area: the document area (#pdf-body) less the outline and its grip where they stand in it
+// (an outline that floats over the pages, as on a tablet, takes no room).
+function areaWidth() {
+  const area = $('#pdf-body').getBoundingClientRect();
+  let left = area.left;
+  for (const id of ['#outline', '#outline-grip']) {
+    const element = findMaybe(document, id, HTMLElement);
+    if (!element || !element.getClientRects().length) continue;
+    const position = getComputedStyle(element).position;
+    if (position === 'absolute' || position === 'fixed') continue;
+    left = Math.max(left, element.getBoundingClientRect().right);
+  }
+  return area.right - left;
+}
+// Stands the two panes as the area's width allows and gives each its share: side by side the widths, one under the
+// other the heights (--split-main and --split-side as flex grows, --split-main-fr and --split-side-fr as grid rows,
+// split.css). Returns the orientation.
+function applyOrientation() {
+  const orient = splitOrientation(areaWidth()),
+    body = document.body,
+    area = $('#pdf-body'),
+    share = SPLIT.share;
+  setSplitOrient(orient);
+  body.classList.toggle('split-row', orient === 'row');
+  body.classList.toggle('split-stack', orient === 'stack');
+  area.style.setProperty('--split-main', String(1 - share));
+  area.style.setProperty('--split-side', String(share));
+  area.style.setProperty('--split-main-fr', 1 - share + 'fr');
+  area.style.setProperty('--split-side-fr', share + 'fr');
+  const grip = $('#split-grip');
+  grip.setAttribute('aria-orientation', orient === 'row' ? 'vertical' : 'horizontal');
+  grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
+  grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
+  grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));
+  return orient;
+}
+
+// ------------------------------------------------ Side by side: a PDF document's pages
+// A LaTeX, view-only or figure document in the side pane is its build's page images (GET /pages/<build>/<page>, the
+// images the main pane shows before PDF.js draws), each page box its own paper width times one scale, as the page
+// surface sizes them (pdf/view-pages.ts): it opens at the scale the main pane would open it at for the pane's width
+// (openScale), and [−]/[+] zoom it within the same bounds (widthBounds). No marks, no selection, no search: the pane
+// reads.
+
+// The address of a page's image in meta's build of document doc, as pageSrc() writes the main pane's.
+function sidePageSrc(meta, page, doc) {
+  const build = meta.pages_build;
+  return withDocQuery(
+    build
+      ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
+      : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
+    doc,
+  );
+}
+// The widest page of meta in points; 612 (a letter page) without pages, so that nothing divides by zero.
+function sideWidest(meta) {
+  const widest = meta.pages.reduce((most, page) => Math.max(most, page.pt_w || 0), 0);
+  return widest > 0 ? widest : 612;
+}
+// The pane's room for a page: its inner width in whole px.
+function sideRoom() {
+  const body = $('#split-body'),
+    style = getComputedStyle(body);
+  return Math.max(0, Math.floor(body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
+}
+// The scale meta's document opens at in the pane, as the main pane's wide layout opens one (openScale).
+function sideOpenScale(meta) {
+  const widest = sideWidest(meta),
+    common = commonWidth(meta.pages.map((page) => page.pt_w));
+  return openScale(isFigureKind(meta.kind), common > 0 ? common : widest, widest, sideRoom(), true);
+}
+// scale held within the bounds the page surface holds a zoom in (widthBounds) for the pane's width.
+function sideBoundedScale(meta, scale) {
+  const widest = sideWidest(meta),
+    bounds = widthBounds(sideRoom(), widest * POINT_PX);
+  return Math.min(bounds[1], Math.max(bounds[0], scale * widest)) / widest;
+}
+// Draws meta's pages of document doc in the pane, at the fitted scale, and puts the pane's top at spot (or the top).
+function drawSidePages(meta, doc, spot) {
+  const column = document.createElement('div');
+  column.className = 'sp-pages';
+  meta.pages.forEach((page, index) => {
+    const box = document.createElement('div'),
+      img = document.createElement('img');
+    box.className = 'sp-pg';
+    box.dataset.page = String(index + 1);
+    box.dataset.ptw = String(page.pt_w);
+    box.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.draggable = false;
+    img.alt = translateTemplate('{page}쪽', { page: index + 1 });
+    img.src = sidePageSrc(meta, page, doc);
+    box.appendChild(img);
+    column.appendChild(box);
+  });
+  $('#split-body').replaceChildren(column);
+  if (SPLIT.fit || !SPLIT.scale) setSplitScale(sideOpenScale(meta), true);
+  else setSplitScale(sideBoundedScale(meta, SPLIT.scale), false);
+  sizeSidePages();
+  placePageSpot(spot);
+  drawSidePage();
+}
+// Gives every page box its width at the pane's scale.
+function sizeSidePages() {
+  for (const box of findAll($('#split-body'), '.sp-pg', HTMLElement))
+    box.style.width = pageWidth(Number(box.dataset.ptw) || 612, SPLIT.scale) + 'px';
+}
+// The pane's width changed: a fitted scale is fitted again, a chosen one held within the new bounds; the top stays at
+// the page and place it was at.
+function refitSidePages() {
+  const meta = SPLIT.meta;
+  if (!meta || !findMaybe($('#split-body'), '.sp-pg', HTMLElement)) return;
+  const spot = readPageSpot(),
+    scale = SPLIT.fit ? sideOpenScale(meta) : sideBoundedScale(meta, SPLIT.scale);
+  if (scale === SPLIT.scale) return;
+  setSplitScale(scale, SPLIT.fit);
+  sizeSidePages();
+  placePageSpot(spot);
+}
+// Zooms the pane's pages by `steps` zoom steps (ZOOM_STEP each; negative zooms out), keeping the page and place at the
+// top; the scale is a chosen one from then on.
+function zoomSidePages(steps) {
+  const meta = SPLIT.meta;
+  if (!meta) return;
+  const spot = readPageSpot();
+  setSplitScale(sideBoundedScale(meta, SPLIT.scale * Math.pow(ZOOM_STEP, steps)), false);
+  sizeSidePages();
+  placePageSpot(spot);
+}
+// The page at the pane's top and how far into it the top is (sideTopSpot).
+function readPageSpot() {
+  const body = $('#split-body'),
+    top = body.getBoundingClientRect().top - body.scrollTop,
+    boxes = findAll(body, '.sp-pg', HTMLElement),
+    rects = boxes.map((box) => box.getBoundingClientRect());
+  return sideTopSpot(
+    rects.map((rect) => rect.top - top),
+    rects.map((rect) => rect.height),
+    body.scrollTop,
+  );
+}
+// Scrolls the pane so that its top is at spot's page and place (the top of the pages for none).
+function placePageSpot(spot) {
+  const body = $('#split-body'),
+    box = spot ? findMaybe(body, '.sp-pg[data-page="' + spot.page + '"]', HTMLElement) : null;
+  if (!spot || !box) {
+    body.scrollTop = 0;
+    return;
+  }
+  const rect = box.getBoundingClientRect();
+  body.scrollTop += rect.top - body.getBoundingClientRect().top + spot.frac * rect.height;
+}
+// The page indicator in the pane's head: the page at its top and the page count.
+function drawSidePage() {
+  const meta = SPLIT.meta;
+  $('#split-page').textContent = meta && meta.pages.length ? readPageSpot().page + ' / ' + meta.pages.length : '';
+}
+
 // ------------------------------------------------ The text surface (docs/handbook/viewer.md §텍스트 화면, ADR-0029)
 // A text document (showsSourceLines: kind "text" - plain text or source code) is drawn in the browser as the Markdown
 // surface's documents are (markdown/view.ts: GET /api/source, the reading spot, marks, badges, picks, the composer),
@@ -40857,6 +41314,466 @@ function lineEndsText(ends) {
   );
 }
 
+// ------------------------------------------------ Side by side: a document drawn from its source
+// A Markdown document in the side pane is parsed in a worker of the pane's own and drawn by the Markdown renderer with
+// a render context of its own (markdown/flow-apart.ts): its images are its own tree's, its formulas drawn as the
+// document view draws them, an in-document link a word. A text document is its lines, as the text surface draws them.
+// Past a limit the lines are shown as they are, under a line that names the limit, as the document view does. The
+// pane's spot is the source line at its top.
+
+// The side pane's Markdown parser, apart from the document view's and the rendered compare's.
+const SIDE_PARSER = newApartParser();
+// Ends a parse of the side pane still waiting (another document, the pane closed).
+function stopSideParse() {
+  stopApartParse(SIDE_PARSER, null);
+}
+// Document doc's source lines (a Markdown document unless text) drawn for the pane: the root to put in it, or null when
+// live() turned false on the way (a newer draw).
+async function buildSideSource(doc, lines, text, live) {
+  if (lines.length > MARKDOWN_LIMITS.lines)
+    return sideNotice(
+      translateTemplate('이 문서는 원문이 {lines}줄이라 그리지 않습니다(한도 {limit}줄)', {
+        lines: formatCount(lines.length),
+        limit: formatCount(MARKDOWN_LIMITS.lines),
+      }),
+    );
+  if (text) return sideLines(lines, null, live);
+  if (lines.some((line) => line.includes('\0'))) return sideLines(lines, MARKDOWN_LIMIT.NUL, live);
+  const parsed = await parseApart(SIDE_PARSER, lines.join('\n'));
+  if (!parsed || !live()) return null;
+  if (!parsed.ok) return sideLines(lines, String(parsed.limit || MARKDOWN_LIMIT.ERROR), live);
+  if (hasMath(parsed.tokens)) {
+    await loadTexRenderer();
+    if (!live()) return null;
+  }
+  const root = await buildApart(parsed.tokens, lines, live, {
+    className: 'md sp-md',
+    linkTip: translate('옆 칸에서는 문서 안 링크를 따라가지 않습니다'),
+    treeDoc: doc,
+    tex: true,
+  });
+  if (root || !live()) return root;
+  return sideLines(lines, MARKDOWN_LIMIT.ELEMENTS, live);
+}
+// The lines as they are (srcLines: each marked character in its box, or past the element limit by its name), under a
+// line naming the limit that was hit (null: a text document, which is its lines), with the notice of the characters
+// it marked.
+async function sideLines(lines, limit, live) {
+  const drawn = await srcLines(textLineSpan, 'tx-src', () => !live(), lines);
+  if (!drawn) return null;
+  const root = document.createElement('article');
+  root.className = 'md tx sp-md';
+  root.setAttribute('translate', 'no');
+  root.lang = '';
+  root.style.setProperty('--gut', String(String(lines.length).length + 1));
+  if (limit) {
+    const head = document.createElement('div');
+    head.className = 'md-limit';
+    head.setAttribute('role', 'status');
+    head.textContent = limitText(limit);
+    head.lang = document.documentElement.lang;
+    root.appendChild(head);
+  }
+  if (drawn.marked)
+    root.appendChild(
+      textNotice('marks', drawn.names ? namesViewText(drawn.marked) : markedCharactersText(drawn.marked)),
+    );
+  root.appendChild(drawn.body);
+  return root;
+}
+// A line in the pane's place, said instead of a document it does not draw (too long, not read).
+function sideNotice(text) {
+  const notice = document.createElement('div');
+  notice.className = 'md-note';
+  notice.setAttribute('role', 'status');
+  notice.textContent = text;
+  return notice;
+}
+// The elements of the pane that carry a source line, in document order.
+function sideLineElements() {
+  return findAll($('#split-body'), '[data-line],[data-lo]', HTMLElement);
+}
+// The source line at the pane's top and the px of its element above the top; line 0 before any line.
+function readLineSpot() {
+  const body = $('#split-body'),
+    top = body.getBoundingClientRect().top,
+    elements = sideLineElements();
+  let low = 0,
+    high = elements.length - 1,
+    at = -1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (elements[middle].getBoundingClientRect().top <= top) {
+      at = middle;
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  if (at < 0 || body.scrollTop <= 0) return { line: 0, off: 0 };
+  const element = elements[at];
+  return { line: +(element.dataset.line || element.dataset.lo || 0), off: top - element.getBoundingClientRect().top };
+}
+// Scrolls the pane so that spot's line is at its top, as far into it as it was; the top of the document for line 0.
+// A line no element starts on goes to the last element that starts before it.
+function placeLineSpot(spot) {
+  const body = $('#split-body');
+  if (!spot || !spot.line) {
+    body.scrollTop = 0;
+    return;
+  }
+  let element =
+    findMaybe(body, '[data-line="' + spot.line + '"]', HTMLElement) ||
+    findMaybe(body, '[data-lo="' + spot.line + '"]', HTMLElement);
+  if (!element)
+    for (const candidate of sideLineElements()) {
+      if (+(candidate.dataset.line || candidate.dataset.lo || 0) > spot.line) break;
+      element = candidate;
+    }
+  if (!element) return;
+  body.scrollTop += element.getBoundingClientRect().top - body.getBoundingClientRect().top + spot.off;
+}
+
+// ------------------------------------------------ Side by side: opening, choosing, swapping, closing
+// The side pane (docs/handbook/viewer.md §나란히 보기, ADR-0066): [나란히 보기] opens it on a document of the instance
+// beside the main pane, its head chooses another, [⇄] trades the two documents with their reading spots, [×] closes
+// it. The main pane stays the viewer it is - pins, selection, search, zoom, the changes view, rebuilds - and the swap
+// goes through the main pane's own switch (switchDoc), which keeps a draft and an edit with their document. The
+// address names both documents (#doc=<main>&side=<side>), so a reload opens both again.
+
+// The build or source stamp of the side document being read now (refreshSide), so that a light poll in the meantime
+// does not start the same read again.
+let SIDE_READING = null;
+// The side pane's spot in the document it shows now: its page and place, or its source line; null before it is drawn.
+function currentSideSpot() {
+  if (!SPLIT.doc) return null;
+  if (drawnFromSource(SPLIT.doc)) return $('#split-body').querySelector('.sp-md') ? readLineSpot() : null;
+  return SPLIT.meta ? readPageSpot() : null;
+}
+// Keeps the spot of the document the pane shows, for its next visit there (sideSpot).
+function keepCurrentSideSpot() {
+  const spot = currentSideSpot();
+  if (SPLIT.doc && spot) keepSideSpot(SPLIT.doc, spot);
+}
+// The side document's stamp as the light poll last noted it: its build for a PDF document, its source's for one drawn
+// from its source.
+function noteStamp(doc) {
+  const entry = docInfo(doc);
+  if (!entry) return null;
+  return drawnFromSource(doc) ? 'src:' + entry.src_mtime : 'build:' + entry.pages_build;
+}
+// Reads document doc for the pane's visit and draws it at spot, unless the visit is over by then (another document,
+// the pane closed). What is drawn stays until the new drawing is ready, so a redraw never blinks or jumps. A read that
+// fails says so in the pane's place.
+async function drawSideDoc(doc, visit, spot) {
+  const live = () => SPLIT.open && SPLIT.doc === doc && SPLIT.visit === visit,
+    body = $('#split-body');
+  SIDE_READING = noteStamp(doc);
+  try {
+    if (drawnFromSource(doc)) {
+      const answer = await readSideSource(doc);
+      if (!live()) return;
+      if (isRefusal(answer)) {
+        body.replaceChildren(sideNotice(translate('이 문서는 너무 커서 옆 칸에 그리지 않습니다')));
+        setSplitMtime(null);
+        return;
+      }
+      const text = showsSourceLines((docInfo(doc) || { kind: '' }).kind),
+        root = await buildSideSource(doc, answer.lines.map(String), text, live);
+      if (!root || !live()) return;
+      body.replaceChildren(root);
+      setSplitMtime(answer.src_mtime);
+      placeLineSpot(spot && typeof spot.line === 'number' ? spot : null);
+    } else {
+      const meta = await readSideMeta(doc);
+      if (!live()) return;
+      setSplitMeta(meta);
+      drawSidePages(meta, doc, spot && typeof spot.page === 'number' ? spot : null);
+    }
+    keepCurrentSideSpot();
+  } catch (error) {
+    if (live()) body.replaceChildren(sideNotice(translate('이 문서를 읽지 못했습니다. 연결을 확인해 주세요')));
+  } finally {
+    if (SPLIT.visit === visit) SIDE_READING = null;
+  }
+}
+// Shows document doc in the pane at spot: the document it leaves keeps its spot, a parse of it still waiting ends.
+function openSideDoc(doc, spot) {
+  keepCurrentSideSpot();
+  stopSideParse();
+  setSplitDoc(doc);
+  drawSplitHead();
+  const body = $('#split-body');
+  body.scrollTop = 0;
+  const wait = document.createElement('div');
+  wait.className = 'md-wait dim';
+  wait.textContent = translate('문서를 읽는 중입니다.');
+  body.replaceChildren(wait);
+  $('#split-page').textContent = '';
+  setSideHash(doc);
+  return drawSideDoc(doc, SPLIT.visit, spot);
+}
+// The document the pane showed last on this device, kept in pinPrefs.splitDoc.
+function rememberedSideDoc() {
+  const doc = prefs().splitDoc;
+  return typeof doc === 'string' ? doc : null;
+}
+// Opens the pane on document doc, or - with none - on the one it showed last, else on the document after the main
+// one. The main pane takes its new width at its reading spot, as when the outline opens.
+function openSplit(doc) {
+  if (!multiDoc() || SPLIT.open) return;
+  const side =
+    doc && docInfo(doc)
+      ? doc
+      : firstSideDoc(
+          DOCS.map((entry) => entry.key),
+          DOC,
+          rememberedSideDoc(),
+        );
+  if (!side) return;
+  const anchor = topAnchor();
+  setSplitOpen(true);
+  showSplit(true);
+  applyOrientation();
+  relayout();
+  restoreAnchor(anchor);
+  savePrefs({ splitDoc: side });
+  void openSideDoc(side, sideSpot(side));
+}
+// Closes the pane: its spot is kept for the next time, the main pane takes the whole area back at its reading spot,
+// and a focus in the pane goes to [나란히 보기].
+function closeSplit() {
+  if (!SPLIT.open) return;
+  keepCurrentSideSpot();
+  stopSideParse();
+  const focusInside = $('#split').contains(document.activeElement),
+    anchor = topAnchor();
+  setSplitOpen(false);
+  nextSplitVisit();
+  showSplit(false);
+  $('#split-body').replaceChildren();
+  relayout();
+  restoreAnchor(anchor);
+  setSideHash(null);
+  if (focusInside) {
+    const button = $('#split-open');
+    (button.getClientRects().length ? button : $('#left')).focus({ preventScroll: true });
+  }
+}
+function toggleSplit() {
+  if (SPLIT.open) closeSplit();
+  else openSplit();
+}
+// The head's chooser picked document doc.
+function chooseSideDoc(doc) {
+  if (!SPLIT.open || !docInfo(doc) || doc === SPLIT.doc) return;
+  savePrefs({ splitDoc: doc });
+  void openSideDoc(doc, sideSpot(doc));
+}
+// A side spot as the main pane keeps a view (KeptView): a page spot without a scale, so the main pane fits the page
+// to its own width; a line spot in the layout on screen.
+function asKeptView(spot) {
+  return typeof spot.page === 'number'
+    ? { page: spot.page, frac: spot.frac, lay: null }
+    : { line: spot.line, off: spot.off, lay: LAYOUT };
+}
+// The main pane's kept view as a side spot; null for none.
+function fromKeptView(view) {
+  if (!view) return null;
+  if (typeof view.page === 'number') return { page: view.page, frac: view.frac };
+  return typeof view.line === 'number' ? { line: view.line, off: view.off } : null;
+}
+// [⇄]: the two panes trade documents, each at the spot the other had. Two documents: the main pane switches to the
+// side's (switchDoc: the draft and an edit stay with the document left) at the side's spot, and the pane then shows
+// the document the main pane left, at its spot. One document in both panes: the two spots trade.
+async function swapPanes() {
+  if (!SPLIT.open || !SPLIT.doc || !DOC) return;
+  const main = DOC,
+    side = SPLIT.doc,
+    sideHere = currentSideSpot();
+  if (side === main) {
+    swapSpots(sideHere);
+    return;
+  }
+  saveView();
+  const mainView = keptView(main);
+  if (sideHere) keepView(side, asKeptView(sideHere));
+  await switchDoc(side);
+  if (DOC !== side || !SPLIT.open) return; // the switch did not happen: both panes stay as they were
+  savePrefs({ splitDoc: main });
+  await openSideDoc(main, fromKeptView(mainView));
+}
+// One document in both panes: the main pane goes to the side's spot and the side to the main's.
+function swapSpots(sideHere) {
+  let mainHere = null;
+  if (isMarkdownDoc()) {
+    const anchor = readingAnchor();
+    if (anchor) mainHere = { line: anchor.line, off: anchor.off };
+    if (sideHere && typeof sideHere.line === 'number') {
+      restoreReadingAnchor({ line: sideHere.line, off: sideHere.off, top: 0 });
+      readSpot(true);
+    }
+  } else {
+    const anchor = topAnchor();
+    if (anchor) mainHere = { page: anchor.page, frac: anchor.frac };
+    if (sideHere && typeof sideHere.page === 'number') restoreAnchor({ page: sideHere.page, frac: sideHere.frac });
+  }
+  saveView();
+  if (mainHere && typeof mainHere.page === 'number') placePageSpot(mainHere);
+  else placeLineSpot(mainHere && typeof mainHere.line === 'number' ? mainHere : null);
+  keepCurrentSideSpot();
+}
+// [−]/[+] in the head.
+function zoomSide(steps) {
+  zoomSidePages(steps);
+  keepCurrentSideSpot();
+}
+// The light poll noted the documents (documents/flow-polling.ts): the side document is drawn again, at its spot, once
+// its build or source is not the one drawn - and not already being read.
+function refreshSide() {
+  if (!SPLIT.open || !SPLIT.doc) return;
+  const doc = SPLIT.doc,
+    entry = docInfo(doc),
+    stamp = noteStamp(doc);
+  if (!entry || stamp === null || stamp === SIDE_READING) return;
+  const drawn = drawnFromSource(doc)
+    ? SPLIT.mtime === null || entry.src_mtime === SPLIT.mtime
+    : !SPLIT.meta || !entry.pages_build || entry.pages_build === SPLIT.meta.pages_build;
+  if (drawn) return;
+  void drawSideDoc(doc, nextSplitVisit(), currentSideSpot());
+}
+// A relayout of the frame (layout/flow.ts relayout, before the main pane fits its width): the panes stand as the new
+// width allows.
+function splitWidthsApplied() {
+  if (SPLIT.open) applyOrientation();
+}
+// The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
+// reflowed already, goes back to the line it was at.
+function sideResized() {
+  if (!SPLIT.open || !SPLIT.doc) return;
+  if (!drawnFromSource(SPLIT.doc)) {
+    refitSidePages();
+    drawSidePage();
+    return;
+  }
+  const spot = sideSpot(SPLIT.doc);
+  if (spot && typeof spot.line === 'number') placeLineSpot(spot);
+}
+// The pane scrolled: its page indicator and its kept spot follow.
+function sideScrolled() {
+  if (!SPLIT.open) return;
+  drawSidePage();
+  keepCurrentSideSpot();
+}
+// The grip moved the pane's share (held within bounds): the panes stand again, and the share is kept on this device.
+function setShare(share, keep) {
+  setSplitShare(splitShare(share));
+  const anchor = topAnchor();
+  applyOrientation();
+  relayout();
+  restoreAnchor(anchor);
+  if (keep) savePrefs({ splitShare: SPLIT.share });
+}
+// The address changed by hand or by a history step: a side document it names is shown (the pane opens for it).
+function followSideHash() {
+  const side = hashSide();
+  if (!side || !docInfo(side)) return;
+  if (!SPLIT.open) openSplit(side);
+  else if (side !== SPLIT.doc) chooseSideDoc(side);
+}
+// At boot, once the main document is drawn: the kept spots and share, [나란히 보기] offered with two documents or more,
+// and the pane opened for a side document the address names.
+function bootSplit() {
+  loadSideSpots();
+  setSplitShare(splitShare(prefs().splitShare));
+  offerSplit(multiDoc());
+  const side = hashSide();
+  if (side && docInfo(side) && multiDoc()) openSplit(side);
+  else if (side) setSideHash(null);
+  window.addEventListener('hashchange', followSideHash);
+}
+
+// ------------------------------------------------ Side by side: the grip, the chooser, the pane's scroll and size
+// The grip between the panes moves the side pane's share of the document area: dragged (a pointer of any kind), with
+// ←/→ (↑/↓ when the panes stand one under the other) by a step, Home/End to the bounds, and back to half on a double
+// press. The pane itself scrolls as any scroller does - a wheel, a finger, its keys once it has the focus - and
+// nothing on it picks or pins.
+
+// The share a grip at clientX/clientY gives the side pane: the part of the document area after the grip.
+function shareAt(event) {
+  const center = $('#pdf-center').getBoundingClientRect(),
+    side = $('#split').getBoundingClientRect();
+  return SPLIT.orient === 'row'
+    ? (side.right - event.clientX) / (side.right - center.left)
+    : (side.bottom - event.clientY) / (side.bottom - center.top);
+}
+function listenToSplitGrip() {
+  const grip = $('#split-grip');
+  let dragging = null;
+  grip.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
+    dragging = event.pointerId;
+    try {
+      grip.setPointerCapture(event.pointerId);
+    } catch (_) {}
+    grip.classList.add('on');
+    document.body.classList.add('resizing');
+  });
+  grip.addEventListener('pointermove', (event) => {
+    if (dragging === event.pointerId) setShare(shareAt(event), false);
+  });
+  const end = (event) => {
+    if (dragging !== event.pointerId) return;
+    dragging = null;
+    grip.classList.remove('on');
+    document.body.classList.remove('resizing');
+    setShare(SPLIT.share, true);
+  };
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+  grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
+  grip.addEventListener('keydown', (event) => {
+    const row = SPLIT.orient === 'row',
+      less = row ? 'ArrowRight' : 'ArrowDown',
+      more = row ? 'ArrowLeft' : 'ArrowUp',
+      next =
+        event.key === less
+          ? SPLIT.share - SPLIT_SHARE.step
+          : event.key === more
+            ? SPLIT.share + SPLIT_SHARE.step
+            : event.key === 'Home'
+              ? SPLIT_SHARE.min
+              : event.key === 'End'
+                ? SPLIT_SHARE.max
+                : null;
+    if (next === null) return;
+    event.preventDefault();
+    setShare(next, true);
+  });
+}
+function listenToSplit() {
+  listenToSplitGrip();
+  $('#split-doc').addEventListener('change', () => chooseSideDoc($('#split-doc').value));
+  let frame = 0;
+  $('#split-body').addEventListener(
+    'scroll',
+    () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        sideScrolled();
+      });
+    },
+    { passive: true },
+  );
+  let width = 0;
+  new ResizeObserver(() => {
+    const now = $('#split-body').clientWidth;
+    if (!now || now === width) return;
+    width = now;
+    sideResized();
+  }).observe($('#split-body'));
+}
+
 // ------------------------------------------------ Viewer startup and page-wide input
 
 // The seams platform calls the features through (docs/handbook/viewer.md §모듈 경계), each registered here once. This
@@ -40942,10 +41859,12 @@ setVerdictHold({
   afterComposition,
 });
 setDocumentNavigation({ open: switchDoc });
+setSplitPane({ docsNoted: refreshSide });
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin
 // list first, then the pages, the Markdown surface, the composer), and the parts of the frame features draw.
 onRelayout({ layoutChanged: drawPins, fieldKeptInView: fitBarWords });
+onRelayout({ widthsApplied: splitWidthsApplied }); // the side pane takes its share before the pages fit what is left
 onRelayout({ widthsApplied: autoFitWidth, barStuck: updateSectionStrip });
 onRelayout({ anchorRestored: keepReadingSpot });
 onRelayout({ selectionHeld: renderComposer });
@@ -41027,6 +41946,7 @@ watchPageListPlacement();
 watchVectorViewport();
 watchFrameSize();
 watchReadingScroll();
+listenToSplit();
 watchVerdictFold();
 watchVerdictFonts();
 watchVerdictLayout();
@@ -41112,6 +42032,15 @@ document.addEventListener('click', (event) => {
   switch (control.dataset.act) {
     case 'side':
       toggleSide();
+      break;
+    case 'split':
+      toggleSplit();
+      break;
+    case 'split-swap':
+      void swapPanes();
+      break;
+    case 'split-zoom':
+      zoomSide(Number(control.dataset.step) || 0);
       break;
     case 'selmode':
       setSelectMode(!SELMODE);
@@ -41884,6 +42813,7 @@ async function boot() {
   restoreView(view);
   drawDocTabs();
   updateSectionStrip();
+  bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)
   if (isMarkdownDoc())
     coach(

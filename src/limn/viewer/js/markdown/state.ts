@@ -61,9 +61,10 @@ const MARKDOWN_VIEW: MarkdownViewState = {
 // far (els), the characters drawn in their boxes (marked), whether the next text drawn may be the file's first, its
 // byte-order mark kept (bom, drawText), the headings (heads), and how many formulas were drawn - a count to draw them
 // on, null not to draw them at all (tex, ADR-0036 D3: the rendered compare keeps the source characters, which its block
-// keys and its word diff read). The renderer reads and writes only these; the document view's context is MARKDOWN_VIEW
-// itself (renderDocument), and the rendered compare (revisions/view-rendered-compare.ts) builds each side with a
-// context of its own (newRenderContext).
+// keys and its word diff read), and the document whose tree its images are read from (treeDoc; without one, the document
+// on screen). The renderer reads and writes only these; the document view's context is MARKDOWN_VIEW itself
+// (renderDocument), and a root drawn apart from it - the rendered compare's sides, the side pane's document
+// (markdown/flow-apart.ts) - is built with a context of its own (newRenderContext).
 type DrawnHeading = { level: number; lo: number; el: HTMLElement; title: string; slug: string };
 type RenderContext = {
   lines: string[];
@@ -72,6 +73,7 @@ type RenderContext = {
   bom: boolean;
   heads: DrawnHeading[];
   tex: number | null;
+  treeDoc?: string;
 };
 // A fresh render context for lines: nothing built, its first text the file's first, its math kept as characters.
 function newRenderContext(lines: string[]): RenderContext {

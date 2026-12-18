@@ -93,9 +93,9 @@ function limitText(limit: string) {
       return translate('Markdown을 읽지 못해 원문 줄로 보입니다');
   }
 }
-// The source lines on screen (MARKDOWN_VIEW.lines) as line spans in a new div of class className - span(text, line)
-// makes the empty span of line number line - for the text surface (buildTextView) and the Markdown surface's line view
-// (lineView). Each marked character (platform/hidden-chars.ts) is its box (hiddenBox) while the elements drawn stay
+// Source lines (default: those on screen, MARKDOWN_VIEW.lines) as line spans in a new div of class className -
+// span(text, line) makes the empty span of line number line - for the text surface (buildTextView), the Markdown
+// surface's line view (lineView) and the side pane's text document (split/view-source.ts). Each marked character (platform/hidden-chars.ts) is its box (hiddenBox) while the elements drawn stay
 // within MARKDOWN_LIMITS.elements: one a line, two a box, counted on every line, not only on a box (plain lines after a
 // line of boxes). Past it, the names form: each line one span whose text has every marked character as its name in
 // angle brackets ('⟨U+200B⟩', markHiddenPlain's form) - one element a line, never a raw character that reorders the
@@ -107,9 +107,9 @@ async function srcLines(
   span: (text: string, line: number) => HTMLElement,
   className: string,
   stale: () => boolean,
+  lines: string[] = MARKDOWN_VIEW.lines,
 ): Promise<{ body: HTMLElement; marked: number; names: boolean } | null> {
-  const lines = MARKDOWN_VIEW.lines,
-    work = { n: 0 };
+  const work = { n: 0 };
   for (const names of [false, true]) {
     const body = document.createElement('div');
     body.className = className;
