@@ -84,6 +84,7 @@ function endJumpForScroll(){LOG.push(['endJump']);} function drawMeta(){LOG.push
 function restoreView(view){LOG.push(['restoreView']);}
 function drawPins(){LOG.push(['drawPins']);} function marks(){LOG.push(['marks']);}
 function drawDocTabs(){LOG.push(['drawDocTabs']);} function resetBuildForDoc(){LOG.push(['resetBuild']);}
+function loadLag(){}
 function docTitle(){LOG.push(['docTitle']);}
 function withDocQuery(u){return u;} function api(){return new Promise(()=>{});}
 """
@@ -818,13 +819,15 @@ class PairPlaces(unittest.TestCase):
                 [
                     "const LOG=[];",
                     "function pairReadingPoint(...a){LOG.push(['readingPoint',...a]); return {page:2};}",
+                    "function pairReadingDepth(...a){LOG.push(['readingDepth',...a]); return 240;}",
                     "function placeAtDepth(...a){LOG.push(['placeAt',...a]);}",
                     "function flashPairBoxes(...a){LOG.push(['flashBoxes',...a]);}",
                     js_seam_wired("setPairPlaces", late=True),
                     "const point=pairPlaces().readingPoint();",
+                    "const depth=pairPlaces().readingDepth();",
                     "pairPlaces().placeAt(2,0.4,120);",
                     "pairPlaces().flashBoxes([{page:2,frac:[0.1,0.2,0.3,0.04]}]);",
-                    "console.log(JSON.stringify({point,log:LOG}));",
+                    "console.log(JSON.stringify({point,depth,log:LOG}));",
                 ]
             )
         )
@@ -832,8 +835,10 @@ class PairPlaces(unittest.TestCase):
             json.loads(got),
             {
                 "point": {"page": 2},
+                "depth": 240,
                 "log": [
                     ["readingPoint"],
+                    ["readingDepth"],
                     ["placeAt", 2, 0.4, 120],
                     ["flashBoxes", [{"page": 2, "frac": [0.1, 0.2, 0.3, 0.04]}]],
                 ],

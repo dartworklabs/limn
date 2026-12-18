@@ -1,7 +1,7 @@
 // ------------------------------------------------ The translation pair's place on the pages
 // What documents' pairPlaces seam (documents/state-seams.ts) asks of the pages: the reading point a switch asks the
-// pair place of, the scroll that brings the answer's place to the depth that point stood at, and the flash on the
-// answer's boxes as the pages arrive.
+// pair place of and its depth, the scroll that brings the answer's place to the depth that point stood at, and the
+// flash on the answer's boxes as the pages arrive.
 import { $, findAll } from '../platform/dom.ts';
 import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
 import { META } from '../app/state.ts';
@@ -12,6 +12,15 @@ import { boxOnFrac, newBox } from './input-selection.ts';
 // How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
 const PAIR_FLASH_MS = 1200;
 
+// The height, in the viewport, of the reading point: PAIR_TIMING.pointDepth of the free PDF area (popoverFreeArea)
+// down.
+function readingHeight(area: { top: number; bottom: number }) {
+  return area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
+}
+// How far under the PDF pane's top the reading point stands (px).
+function pairReadingDepth() {
+  return readingHeight(popoverFreeArea()) - $('#left').getBoundingClientRect().top;
+}
 // The point at the middle of the free PDF area (popoverFreeArea), PAIR_TIMING.pointDepth of its height down, read on
 // the page under it. Null when no page is under the point, or no build is on screen (the document is drawn from its
 // source or has never built).
@@ -19,7 +28,7 @@ function pairReadingPoint(): ReadingPoint | null {
   if (!META || !META.pages_build) return null;
   const area = popoverFreeArea(),
     x = (area.left + area.right) / 2,
-    y = area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
+    y = readingHeight(area);
   for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
     const rect = pageElement.getBoundingClientRect();
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
@@ -89,4 +98,4 @@ function flashPairBoxes(boxes: MarkPiece[]) {
   }
   if (drawn) document.addEventListener('pointerdown', clearPairFlash, { capture: true, once: true });
 }
-export { flashPairBoxes, pairReadingPoint, placeAtDepth };
+export { flashPairBoxes, pairReadingDepth, pairReadingPoint, placeAtDepth };

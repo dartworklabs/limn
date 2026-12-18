@@ -40,6 +40,7 @@ TABLES = (
     "LEVEL_NOTE",
     "LAG_WHY_TEXT",
     "LAG_ERROR_TEXT",
+    "LAG_LEVEL_TEXT",
 )
 
 
@@ -165,6 +166,133 @@ def test_departure_note_per_place_error():
         "빌드가 없어 기억한 자리로 왔습니다",
         "그 자리가 빌드에 없어 기억한 자리로 왔습니다",
     ]
+
+
+def test_departure_note_on_the_build_on_screen_and_for_no_place():
+    """Given the build on screen: none when from was measured on it, the not-in-build note when on another build; an
+    answer with no from says its level none reason, and one with neither says nothing."""
+    cases = [
+        (BLOCK, "pages"),
+        (BLOCK, "pages-20261218093000"),
+        ({"pair": "en", "linked": False, "level": "none", "reason": "unlinked"}, "pages"),
+        ({"pair": "en", "linked": True, "level": "none", "reason": "pair_too_large"}, "pages"),
+        ({"pair": "en", "linked": True, "level": "none"}, "pages"),
+    ]
+    expr = "[%s]" % ",".join("departureNote(%s,%s)" % (json.dumps(a), json.dumps(b)) for a, b in cases)
+    assert node(["departureNote"], expr) == [
+        None,
+        "그 자리가 빌드에 없어 기억한 자리로 왔습니다",
+        "연결이 꺼져 있어 기억한 자리로 왔습니다",
+        "원고가 커서 짝을 맞추지 못했습니다",
+        None,
+    ]
+
+
+def test_departure_place_only_on_the_build_on_screen():
+    """The page, y and boxes of from when it was measured on the build on screen; none for another build, a place error,
+    a side with no page or no from."""
+    cases = [
+        (BLOCK, "pages"),
+        ({**BLOCK, "from": {k: v for k, v in SIDE.items() if k != "boxes"}}, "pages"),
+        (BLOCK, "pages-20261218093000"),
+        ({**BLOCK, "from": {"ranges": SIDE["ranges"], "place_error": "no_build"}}, "pages"),
+        ({**BLOCK, "from": {"ranges": SIDE["ranges"]}}, "pages"),
+        ({"pair": "en", "linked": True, "level": "none", "reason": "no_source_here"}, "pages"),
+    ]
+    boxed = {**BLOCK, "from": {**SIDE, "boxes": [{"page": 3, "frac": [0.1, 0.42, 0.8, 0.03]}]}}
+    cases[0] = (boxed, "pages")
+    expr = "[%s]" % ",".join("departurePlace(%s,%s)" % (json.dumps(a), json.dumps(b)) for a, b in cases)
+    assert node(["departurePlace"], expr) == [
+        {"page": 3, "y": 0.42, "boxes": [{"page": 3, "frac": [0.1, 0.42, 0.8, 0.03]}]},
+        {"page": 3, "y": 0.42, "boxes": []},
+        None,
+        None,
+        None,
+        None,
+    ]
+
+
+def test_side_range():
+    """A lag row's side is asked by its first range; with none, by the one line it stands after, else before; a side
+    with none of these by nothing."""
+    first = {"file": "en/main.tex", "lo": 41, "hi": 44}
+    sides = [
+        {"ranges": [first, {"file": "en/main.tex", "lo": 50, "hi": 52}]},
+        {"ranges": [], "after": {"file": "en/main.tex", "line": 61}, "before": {"file": "en/main.tex", "line": 70}},
+        {"ranges": [], "before": {"file": "en/main.tex", "line": 3}},
+        {"ranges": []},
+    ]
+    expr = "[%s]" % ",".join("sideRange(%s)" % json.dumps(s) for s in sides)
+    assert node(["sideRange"], expr) == [
+        first,
+        {"file": "en/main.tex", "lo": 61, "hi": 61},
+        {"file": "en/main.tex", "lo": 3, "hi": 3},
+        None,
+    ]
+
+
+def test_pair_roles_from_either_document():
+    """The source and translation keys seen from the source document and from the translation document."""
+    expr = "[pairRoles('ms',%s),pairRoles('en',%s)]" % (
+        json.dumps({**FACTS, "doc": "en", "role": "source"}),
+        json.dumps({**FACTS, "doc": "ms", "role": "translation"}),
+    )
+    assert node(["pairRoles"], expr) == [{"source": "ms", "translation": "en"}] * 2
+
+
+def test_lag_of_pair_and_lag_current():
+    """A list read for a document or its partner is the pair's list; it is current only at the pair's revision now. A
+    list read for a third document, or none yet, is neither."""
+    facts = {**FACTS, "doc": "en", "role": "source"}
+    lists = [
+        {"doc": "ms", "revision": FACTS["pair_rev"]},
+        {"doc": "en", "revision": FACTS["pair_rev"]},
+        {"doc": "en", "revision": "0000aaaa1111"},
+        {"doc": "nt", "revision": FACTS["pair_rev"]},
+        {"doc": "", "revision": ""},
+    ]
+    expr = "[%s]" % ",".join(
+        "[lagOfPair(%s,'ms',%s),lagCurrent(%s,'ms',%s)]"
+        % (json.dumps(item["doc"]), json.dumps(facts), json.dumps(item), json.dumps(facts))
+        for item in lists
+    )
+    assert node(["lagOfPair", "lagCurrent"], expr) == [
+        [True, True],
+        [True, True],
+        [True, False],
+        [False, False],
+        [False, False],
+    ]
+
+
+def test_lag_level_text():
+    """A group row says 구간 and a section row 절 (§9 구간(절)); a block row says nothing."""
+    expr = "[lagLevelText('group'),lagLevelText('section'),lagLevelText('block')]"
+    assert node(["lagLevelText"], expr) == ["구간", "절", None]
+    assert node(["lagLevelText"], expr, lang="en") == ["Passage", "Section", None]
+
+
+def test_lag_title():
+    """A row's title is its source head; without one, where the source side stands by its file's name - its first
+    range (one line or several), the line it stands after, or before -; none for a side with none of these."""
+    sides = [
+        {"ranges": [{"file": "kr/main.tex", "lo": 48, "hi": 48}], "head": "응답계수를 이용한 …"},
+        {"ranges": [{"file": "kr/main.tex", "lo": 48, "hi": 48}]},
+        {"ranges": [{"file": "kr/main.tex", "lo": 88, "hi": 94}]},
+        {"ranges": [], "after": {"file": "kr/main.tex", "line": 130}},
+        {"ranges": [], "before": {"file": "main.tex", "line": 3}},
+        {"ranges": []},
+    ]
+    expr = "[%s]" % ",".join("lagTitle(%s)" % json.dumps(s) for s in sides)
+    assert node(["lagTitle"], expr) == [
+        "응답계수를 이용한 …",
+        "main.tex 48줄",
+        "main.tex 88–94줄",
+        "main.tex 130줄 뒤",
+        "main.tex 3줄 앞",
+        None,
+    ]
+    assert node(["lagTitle"], expr, lang="en")[3:5] == ["main.tex after line 130", "main.tex before line 3"]
 
 
 def test_lag_texts():
@@ -313,8 +441,8 @@ class PairState(unittest.TestCase):
         assert self.served(["touchPair"], ["PAIR_TOUCHES"], body) == 3
 
     def test_set_lag_keeps_the_section_open_or_closed(self):
-        """setLag replaces the document, rows, next page and error and keeps whether the section is open, which starts
-        open and only setLagOpen changes."""
+        """setLag replaces the document, rows, next page, error and pair revision and keeps whether the section is open,
+        which starts open and only setLagOpen changes."""
         row = {
             "why": "changed",
             "level": "block",
@@ -323,12 +451,19 @@ class PairState(unittest.TestCase):
             "since": None,
         }
         body = (
-            "const first=LAG.open;setLagOpen(false);setLag('ms',[%s],200,null);"
+            "const first={...LAG};setLagOpen(false);setLag('ms',[%s],200,null,'1f3a9c0d2b47');"
             "console.log(JSON.stringify([first,LAG]));" % json.dumps(row)
         )
         first, lag = self.served(["setLag", "setLagOpen"], ["LAG"], body)
-        assert first is True
-        assert lag == {"doc": "ms", "rows": [row], "next": 200, "error": None, "open": False}
+        assert first == {"doc": "", "rows": [], "next": None, "error": None, "revision": "", "open": True}
+        assert lag == {
+            "doc": "ms",
+            "rows": [row],
+            "next": 200,
+            "error": None,
+            "revision": "1f3a9c0d2b47",
+            "open": False,
+        }
 
     def test_requests_name_the_document_and_their_query(self):
         """Each request goes to its endpoint with the document and its own query: a point with its build, a line range,

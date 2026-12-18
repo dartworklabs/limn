@@ -1,9 +1,10 @@
 // ------------------------------------------------ Translation pair: the tab switch, the link switch and the redraws
 // A user tab switch between the documents of a linked pair lands on the paragraph that matches the one being read
-// (switchDocByTab, docs/handbook/viewer.md §여러 문서 전환); every other switch goes through switchDoc as it is. What
-// shows the pair's facts is drawn again when they move: the light poll calls refreshPair when a document's pair_rev
-// moves (the link switched, the alignment or the lag list changed) and when the connection is lost or back, the
-// browser's network events call it, and so does the answer to a press of the link switch (pressPairSwitch).
+// (switchDocByTab, docs/handbook/viewer.md §여러 문서 전환); every other switch goes through switchDoc as it is. A row
+// of the lag list goes to either of its sides (goToSide). What shows the pair's facts is drawn again when they move:
+// the light poll calls refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list
+// changed) and when the connection is lost or back, the browser's network events call it, and so does the answer to a
+// press of the link switch (pressPairSwitch).
 import { DOC, DOCS, META, META_BY, NAVGEN, SWITCHSEQ } from '../app/state.ts';
 import { errText, translate, translateTemplate } from '../platform/i18n.ts';
 import { isRefusal } from '../platform/api.ts';
@@ -11,20 +12,26 @@ import { $ } from '../platform/dom.ts';
 import { lineNote } from '../platform/notices.ts';
 import { NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { docInfo, isViewer } from './state.ts';
-import { PAIR_MEMO, PAIR_TOUCHES, forgetPlace, rememberPlace, touchPair } from './state-pair.ts';
-import { PAIR_LINK_SOURCE, askPlaceAtPoint, readPair, setLink } from './api-pair.ts';
+import { LAG, PAIR_MEMO, PAIR_TOUCHES, forgetPlace, rememberPlace, touchPair } from './state-pair.ts';
+import { PAIR_LINK_SOURCE, askPlaceAtPoint, askPlaceOfLines, readPair, setLink } from './api-pair.ts';
 import {
   type AskedPlace,
   arrivalDepth,
   arrivalNote,
+  departureNote,
+  departurePlace,
+  lagOfPair,
   landingHolds,
   linkedPartner,
+  pairRoles,
   pointKey,
+  sideRange,
   stayHolds,
 } from './rules-pair.ts';
 import { pairPlaces, type ReadingPoint } from './state-seams.ts';
 import { offlineNow } from './flow-connection.ts';
 import { switchDoc } from './flow-switch.ts';
+import { loadLag } from './flow-pair-lag.ts';
 import { drawDocTabs, multiDoc } from './view-tabs.ts';
 
 // The source an arrival's note is said under: the next arrival's note takes its place.
@@ -165,10 +172,65 @@ for (const list of [$('#doc-links'), $('#doc-pop-list'), $('#ns-docs-list')]) {
 for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'keydown'])
   document.addEventListener(eventType, touchPair, { capture: true, passive: true });
 
+// How many presses of a lag row's side were made: the answer to one that a later press replaced is dropped.
+let SIDE_PRESSES = 0;
+// Goes to one side of a lag row on document doc: asks doc's own place of the side's line range (sideRange) - its first
+// range, or the one line it stands after or before when it has none -, then switches to doc and puts that place at the
+// reading depth, at once on the arrival's draw or in a glide on the document on screen, flashing its boxes only when
+// the side has a range (the answer for a neighbouring line describes the block next to the place). A place that does
+// not print on the build on screen, or an answer with none, still goes to doc and says why (departureNote). The answer
+// is dropped when another press, switch or navigation came while it was out; a failed request (said by api()) goes
+// nowhere, and a side with no line at all just switches.
+async function goToSide(doc: string, side: LagSide) {
+  const range = sideRange(side),
+    press = ++SIDE_PRESSES,
+    seq = SWITCHSEQ,
+    navigation = NAVGEN;
+  if (!range) {
+    await switchDoc(doc);
+    return;
+  }
+  let answer: PairPlaceAnswer;
+  try {
+    answer = await askPlaceOfLines(doc, range);
+  } catch (error) {
+    return; // said by api()
+  }
+  if (press !== SIDE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  const land = (instant: boolean) => {
+    const build = META ? META.pages_build : '',
+      place = departurePlace(answer, build),
+      note = departureNote(answer, build);
+    if (place) {
+      pairPlaces().placeAt(place.page, place.y, pairPlaces().readingDepth(), instant);
+      if (side.ranges.length) pairPlaces().flashBoxes(place.boxes);
+    }
+    if (note)
+      lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
+  };
+  if (doc === DOC) land(false);
+  else await switchDoc(doc, () => land(true));
+}
+// A press on row `index` of the lag list: its source side (act 'lag-go') or its translation side ('lag-pair'), each on
+// its own document of the pair on screen (goToSide). Nothing is asked while the connection is lost or when the row is
+// not one of the list of that pair.
+function pressLagRow(act: string | undefined, index: number) {
+  const doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair,
+    row = LAG.rows[index];
+  if (!doc || !facts || !row || offlineNow() || !lagOfPair(LAG.doc, doc, facts)) return;
+  const roles = pairRoles(doc, facts);
+  if (act === 'lag-go') void goToSide(roles.source, row.source);
+  else if (act === 'lag-pair') void goToSide(roles.translation, row.translation);
+}
+
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
-// documents popover and the navigation sheet). The pins are read again by the poll itself.
+// documents popover and the navigation sheet) and the lag section, whose list is read again from the start when the
+// pair_rev moved (loadLag). The pins are read again by the poll itself.
 function refreshPair() {
   drawDocTabs();
+  void loadLag(true);
 }
 window.addEventListener('online', refreshPair);
 window.addEventListener('offline', refreshPair);
@@ -213,4 +275,4 @@ async function pressPairSwitch(doc: string) {
   }
 }
 
-export { cycleDoc, refreshPair, pressPairSwitch, switchDocByTab };
+export { cycleDoc, refreshPair, pressLagRow, pressPairSwitch, switchDocByTab };

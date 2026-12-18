@@ -6198,7 +6198,8 @@ function splitPane() {
 // Where a pair-place request starts on the pages: a point on a page as fractions of it, how far under the PDF pane's
 // top it stands (px) and the page's height (px).
 // The translation pair's place on the pages (pdf/view-pair-place.ts): the reading point a switch asks the pair place
-// of, the scroll that brings the answer's place to the depth the reading point stood at, and the flash on its boxes.
+// of and its depth, the scroll that brings the answer's place to the depth the reading point stood at, and the flash
+// on its boxes.
 let PAIR_PLACES = null;
 // Registers the pair place on the pages; js/main.ts calls it once.
 function setPairPlaces(places) {
@@ -6286,6 +6287,11 @@ const LAG_WHY_TEXT = Object.freeze({
   source_removed: '원문에서 지워짐',
   unsure: '가리지 못함',
 });
+// The word a lag row of a whole group or section adds to its row (§9 구간(절)); a block row needs none.
+const LAG_LEVEL_TEXT = Object.freeze({
+  group: '구간',
+  section: '절',
+});
 // Why a pair's lag list is unavailable (GET /api/pair lag_error), as the section head says it.
 const LAG_ERROR_TEXT = Object.freeze({
   no_git: 'git 저장소가 아님',
@@ -6359,15 +6365,73 @@ function arrivalNote(answer) {
   const note = LEVEL_NOTE[answer.level];
   return note ? translate(note) : null;
 }
-// The note of a list row that goes to its own side when that side has no page (from.place_error); null when it has
-// one. Pure.
-function departureNote(answer) {
-  const error = answer.from ? answer.from.place_error : undefined;
-  return error ? translate(DEPARTURE_ERROR_NOTE[error]) : null;
+// The note of a list row that goes to its own side (from) when it does not land there: the side has no page
+// (from.place_error) or - given the build on screen, build - was measured on another build, or the answer gives no
+// place at all (level none, by its reason); null when it lands. Pure.
+function departureNote(answer, build) {
+  const from = answer.from,
+    error = from ? from.place_error : undefined;
+  if (error) return translate(DEPARTURE_ERROR_NOTE[error]);
+  if (!from) return answer.level === 'none' && answer.reason ? translate(PLACE_NONE_NOTE[answer.reason]) : null;
+  if (build !== undefined && typeof from.page === 'number' && from.pdf_build !== build)
+    return translate(DEPARTURE_ERROR_NOTE.not_in_build);
+  return null;
+}
+// Where a list row's own side (from) lands on build `build`, the build on screen: its page, its y and the boxes its
+// range takes, when it was measured on that build; null when it has no page there. Pure.
+function departurePlace(answer, build) {
+  const from = answer.from;
+  if (!from || from.place_error || from.pdf_build !== build) return null;
+  if (typeof from.page !== 'number' || typeof from.y !== 'number') return null;
+  return { page: from.page, y: from.y, boxes: from.boxes || [] };
+}
+// The line range a side of a lag row is asked by (GET /api/pair-place): its first range, or - for a side with none -
+// the one line it stands after, else before; null for a side with neither. Pure.
+function sideRange(side) {
+  if (side.ranges.length) return side.ranges[0];
+  const line = side.after || side.before;
+  return line ? { file: line.file, lo: line.line, hi: line.line } : null;
+}
+// The keys of a pair's source and translation documents, seen from document doc, whose pair is facts. Pure.
+function pairRoles(doc, facts) {
+  return facts.role === 'source' ? { source: doc, translation: facts.doc } : { source: facts.doc, translation: doc };
+}
+// Whether a lag list read for document `listed` is the list of document doc's pair (facts): read for doc or for its
+// partner. Pure.
+function lagOfPair(listed, doc, facts) {
+  return listed === doc || listed === facts.doc;
+}
+// Whether a lag list (the document it was read for and the pair revision it was read at) is the list of document doc's
+// pair now: that pair's (lagOfPair), at the revision the pair has now. Pure.
+function lagCurrent(list, doc, facts) {
+  return lagOfPair(list.doc, doc, facts) && list.revision === facts.pair_rev;
 }
 // A lag row's reason as its badge says it. Pure.
 function lagWhyText(why) {
   return translate(LAG_WHY_TEXT[why]);
+}
+// The word a lag row's level adds to it: 구간 for a group, 절 for a section, null for a block. Pure.
+function lagLevelText(level) {
+  const word = LAG_LEVEL_TEXT[level];
+  return word ? translate(word) : null;
+}
+// What a lag row is titled by: the source side's head; without one, where the source side stands, by its file's name -
+// its first range, or the line it stands after or before -; null for a side with none of these. Pure.
+function lagTitle(side) {
+  if (side.head) return side.head;
+  const fileName = (file) => file.slice(file.lastIndexOf('/') + 1),
+    range = side.ranges[0];
+  if (range) {
+    const lines =
+      range.lo === range.hi
+        ? translateTemplate('{lo}줄', { lo: range.lo })
+        : translateTemplate('{lo}–{hi}줄', { lo: range.lo, hi: range.hi });
+    return fileName(range.file) + ' ' + lines;
+  }
+  if (side.after) return fileName(side.after.file) + ' ' + translateTemplate('{line}줄 뒤', { line: side.after.line });
+  if (side.before)
+    return fileName(side.before.file) + ' ' + translateTemplate('{line}줄 앞', { line: side.before.line });
+  return null;
 }
 // The day a lag row's translation side was last committed (YYYY-MM-DD of since.at), or that it is not committed yet.
 // Pure.
@@ -10121,6 +10185,235 @@ function setLastScrollAt(value) {
   LAST_SCROLL_AT = value;
 }
 
+// ------------------------------------------------ Translation pair: its state
+// What the viewer keeps of a translation pair between requests (docs/handbook/viewer.md §여러 문서 전환): the one
+// pair-place answer it remembers, a count of the pair's touches, and the rows of the lag list it has read.
+
+// The one remembered pair-place answer: the key it was asked by (rules-pair.ts pointKey), the document it was asked on
+// and the answer.
+let PAIR_MEMO = null;
+// How many times the pair was touched - the link pressed, or a poll that moved the pair: an answer asked before a touch
+// no longer moves the view (rules-pair.ts landingHolds).
+let PAIR_TOUCHES = 0;
+// The lag list read so far: the document it was read for, its rows, the offset of the next page (null: no more), why
+// it cannot be computed (lag_error), the pair revision (pair_rev) the rows are of, and whether its section is open -
+// open at first and kept in memory only.
+const LAG = { doc: '', rows: [], next: null, error: null, revision: '', open: true };
+
+// Sets PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1): the answer to the
+// request asked by key on document doc, in place of any other.
+function rememberPlace(key, doc, answer) {
+  PAIR_MEMO = { key, doc, answer };
+}
+// Clears PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1).
+function forgetPlace() {
+  PAIR_MEMO = null;
+}
+// Adds one to PAIR_TOUCHES, which this module declares, for another module that changes it (ADR-0042 D1).
+function touchPair() {
+  PAIR_TOUCHES++;
+}
+// The lag list read for document doc: its rows, the next page's offset, its error and the pair revision the rows are
+// of; whether the section is open stays.
+function setLag(doc, rows, next, error, revision) {
+  LAG.doc = doc;
+  LAG.rows = rows;
+  LAG.next = next;
+  LAG.error = error;
+  LAG.revision = revision;
+}
+// Opens or closes the lag section.
+function setLagOpen(open) {
+  LAG.open = open;
+}
+
+// ------------------------------------------------ Translation pair: its requests
+// The pair paths (docs/handbook/api.md §번역 짝 문서): where a point or a line range of one document stands in the other
+// (GET /api/pair-place), a page of the lag list (GET /api/pair), and the link switch (POST /api/pair-link). Each names
+// its document in the query as withDocQuery() does.
+
+// How many lag rows one GET /api/pair asks for.
+const LAG_PAGE_ROWS = 200;
+
+// The place in the other document of the point (page, x and y as fractions of the page) of document doc on build
+// `build`. Silent: a tab switch that gets no answer stays at the remembered spot. signal ends the request.
+async function askPlaceAtPoint(
+  doc,
+  point,
+  build,
+  signal,
+) {
+  const query = '?page=' + point.page + '&x=' + point.x + '&y=' + point.y + '&pdf_build=' + encodeURIComponent(build);
+  return (
+    await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기', silent: true, signal })
+  ).data;
+}
+// The place in the other document of a line range of document doc.
+async function askPlaceOfLines(doc, range) {
+  const query = '?file=' + encodeURIComponent(range.file) + '&lo=' + range.lo + '&hi=' + range.hi;
+  return (await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기' })).data;
+}
+// The pair of document doc with the page of its lag list that starts at offset. Silent: the lag section says itself
+// what it could not read.
+async function readPair(doc, offset) {
+  const query = '?offset=' + offset + '&limit=' + LAG_PAGE_ROWS;
+  return (await api('GET /api/pair', { query: withDocQuery(query, doc), what: '원문이 앞선 문단 읽기', silent: true }))
+    .data;
+}
+// The source the link switch's failures are said under: a later press that is answered clears them (sourceOk).
+const PAIR_LINK_SOURCE = 'pair-link';
+// Switches the link of document doc's pair to linked: the changed pair's facts, or the body of a refusal the switch
+// says itself - not allowed (403), the state written but pins.md not (500), the state file unreadable (503).
+async function setLink(doc, linked) {
+  return (
+    await api('POST /api/pair-link', {
+      query: withDocQuery('', doc),
+      body: { doc, linked },
+      what: '번역 짝 연결 바꾸기',
+      expect: [403, 500, 503],
+      source: PAIR_LINK_SOURCE,
+    })
+  ).data;
+}
+
+// ------------------------------------------------ Translation pair: the paragraphs whose source is ahead
+// The list section of the source paragraphs that changed after their translation (docs/handbook/viewer.md §목록 구획,
+// GET /api/pair): shown on both documents of a linked pair while its list is being computed, cannot be, or has rows
+// read - never as an empty list. Its head is the name with the count, or the words that say why there is none; folded,
+// it keeps the same head (no '새 N': the list is no news). Each row, in the server's order, is a press that goes to the
+// source paragraph - its title (the source's first words, else where the source stands), its reason, the day of the
+// translation side's commit and a group's or section's word - followed by [짝 자리 보기], which goes to the
+// translation's. While the connection is lost the rows read before stay and nothing can be pressed: each press asks the
+// server. A redraw writes only what changed: the focus and a press waiting for its answer keep their element.
+
+// What each part of the section was last drawn from, so a redraw that changes nothing writes nothing.
+const LAG_DRAWN = new WeakMap();
+
+// Writes markup into element unless it holds that markup already.
+function drawOnce(element, markup) {
+  if (LAG_DRAWN.get(element) === markup.text) return;
+  setHtml(element, markup);
+  LAG_DRAWN.set(element, markup.text);
+}
+// Hides or shows an element, writing only a change.
+function writeHidden(element, hidden) {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+// Sets or removes aria-disabled on a control, writing only a change.
+function setDisabled(control, disabled) {
+  if (disabled && control.getAttribute('aria-disabled') !== 'true') control.setAttribute('aria-disabled', 'true');
+  else if (!disabled && control.hasAttribute('aria-disabled')) control.removeAttribute('aria-disabled');
+}
+// One row: the press that goes to the source paragraph, holding its title, reason, day and level word, and
+// [짝 자리 보기]. index is the row's place in LAG.rows; disabled while the connection is lost.
+function lagRow(row, index, disabled) {
+  const title = lagTitle(row.source),
+    level = lagLevelText(row.level),
+    off = disabled ? html` aria-disabled="true"` : '';
+  return html`<div class="lag-row"><button type="button" class="lag-go" data-act="lag-go" data-row="${index}" data-tip="${translate('원문의 그 자리로 갑니다')}"${off}>\
+${title ? html`<span class="lag-title" translate="no">${title}</span>` : ''}\
+<span class="lag-meta"><span class="badge lag-why">${lagWhyText(row.why)}</span><span class="dim lag-date">${lagDate(row.since)}</span>\
+${level ? html`<span class="dim lag-level">${level}</span>` : ''}</span></button>\
+<button type="button" class="btn-sm hit lag-pair" data-act="lag-pair" data-row="${index}" data-tip="${translate('번역문의 짝 자리로 갑니다')}"${off}>${translate('짝 자리 보기')}</button></div>`;
+}
+// Draws the section from the pair of the document on screen and the lag list read for it (LAG).
+function drawLag() {
+  const section = $('#sec-lag'),
+    doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair ? entry.pair : null,
+    listed = !!facts && !!doc && lagOfPair(LAG.doc, doc, facts),
+    rows = listed ? LAG.rows : [],
+    shown = !!facts && sectionShown(facts) && (facts.lag_state !== 'ready' || rows.length > 0);
+  writeHidden(section, !shown);
+  if (!facts || !shown) return;
+  const head = lagHead(facts, listed ? LAG.error : null),
+    toggle = $('#lag-toggle'),
+    say = $('#lag-say'),
+    disabled = offlineNow();
+  drawOnce(
+    toggle,
+    html`${lucideIcon(LAG.open ? 'chevron-down' : 'chevron-right')}<span class="sec-name" id="lag-h">${translate('원문이 앞선 문단')}${head.count !== null ? html` <span class="badge badge-secondary sec-n">${head.count}</span>` : ''}</span>`,
+  );
+  if (toggle.getAttribute('aria-expanded') !== String(LAG.open)) toggle.setAttribute('aria-expanded', String(LAG.open));
+  if (say.textContent !== (head.say || '')) say.textContent = head.say || '';
+  writeHidden(say, !head.say);
+  writeHidden($('#lag-body'), !LAG.open);
+  const focused = focusedElement(),
+    kept = focused && focused.closest('#lag-rows') ? [focused.dataset.act, focused.dataset.row] : null;
+  drawOnce($('#lag-rows'), html`${rows.map((row, index) => lagRow(row, index, disabled))}`);
+  if (kept && !focused?.isConnected) {
+    const again = findMaybe($('#lag-rows'), `[data-act="${kept[0]}"][data-row="${kept[1]}"]`, HTMLElement);
+    if (again) again.focus({ preventScroll: true });
+  }
+  const more = $('#lag-more');
+  writeHidden(more, !listed || LAG.next === null);
+  setDisabled(more, disabled);
+}
+// Marks [더 읽기] busy while the next page is being read, or not.
+function markLagMore(busy) {
+  const more = $('#lag-more');
+  if (busy) more.setAttribute('aria-busy', 'true');
+  else more.removeAttribute('aria-busy');
+}
+
+// ------------------------------------------------ Translation pair: reading the paragraphs whose source is ahead
+// The lag section's list (GET /api/pair, docs/handbook/viewer.md §목록 구획) is read a page at a time for the document on
+// screen while its section shows. One list serves both documents of a pair: a switch between them draws the rows read
+// already and reads nothing, and a moved pair_rev (the light poll's refreshPair, documents/flow-pair.ts) reads it again
+// from the start while the rows read before stay on screen until the new ones come. [더 읽기] adds the next page.
+// Nothing is read while the connection is lost.
+
+// How many reads of the list were started: an answer whose read is no longer the latest is dropped.
+let LAG_READS = 0;
+// The read out: its number, the document and pair revision it reads for, and whether it reads from the start.
+let LAG_OUT = null;
+
+// Draws the lag section, then reads its list when it needs one. reset: the first page, read only when the list held is
+// not the current one of the pair on screen (another pair, or an older pair_rev) and no such read is out. Otherwise the
+// next page, read only when the list held is current, has one, and no read is out. A page whose list moved since the
+// pages before it (its pair_rev is not theirs) is dropped and the list read again from the start.
+async function loadLag(reset) {
+  drawLag();
+  const doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair ? entry.pair : null;
+  if (!doc || !facts || !sectionShown(facts) || offlineNow()) return;
+  const current = lagCurrent(LAG, doc, facts),
+    out = LAG_OUT;
+  if (reset) {
+    if (current || (out && out.reset && out.revision === facts.pair_rev && lagOfPair(out.doc, doc, facts))) return;
+  } else if (!current || LAG.next === null || out) return;
+  const read = ++LAG_READS,
+    offset = reset ? 0 : LAG.next || 0;
+  LAG_OUT = { read, doc, revision: facts.pair_rev, reset };
+  if (!reset) markLagMore(true);
+  let again = false;
+  try {
+    const answer = await readPair(doc, offset);
+    if (read !== LAG_READS) return;
+    const revision = answer.pair.pair_rev;
+    if (reset) setLag(doc, answer.lag, answer.next_offset, answer.lag_error, revision);
+    else if (revision === LAG.revision)
+      setLag(LAG.doc, LAG.rows.concat(answer.lag), answer.next_offset, answer.lag_error, revision);
+    else again = true;
+  } catch (error) {
+    // silent (readPair): the rows read before stay, and the next redraw of the pair reads again
+  } finally {
+    if (LAG_OUT && LAG_OUT.read === read) LAG_OUT = null;
+    if (!reset) markLagMore(false);
+  }
+  if (again) {
+    setLag(LAG.doc, LAG.rows, LAG.next, LAG.error, '');
+    await loadLag(true);
+  } else drawLag();
+}
+// Folds or opens the lag section (kept in memory only).
+function toggleLag() {
+  setLagOpen(!LAG.open);
+  drawLag();
+}
+
 // ---------------- Switching documents - the navigation sheet, remembered view positions
 // (docs/handbook/domain.md §여러 문서)
 // The phone's navigation sheet (docs/handbook/viewer.md §모바일 레이아웃): documents, [원고 | 변경사항], the page field
@@ -10598,8 +10891,8 @@ function switchPending(doc) {
   return !!pending && pending.k === doc && pending.seq === SWITCHSEQ && pending.nav === NAVGEN;
 }
 // Redraws the screen from the current META (tab switching), including open and done rows from this document before the
-// background refresh. The build chip, error panel, and auto-polling baseline are switched to that document's values
-// too.
+// background refresh, and the translation pair's lag section (its rows stay when the other document of the same pair
+// was on screen). The build chip, error panel, and auto-polling baseline are switched to that document's values too.
 function showDoc(view) {
   endJumpForScroll();
   drawMeta();
@@ -10613,6 +10906,7 @@ function showDoc(view) {
   documentPins().draw();
   documentPins().marks();
   drawDocTabs();
+  void loadLag(true);
   $('#outline-items').textContent = translate('PDF 목차를 읽는 중입니다.');
   if (document.body.classList.contains('revision-open')) changesView().load();
   pageSurface().openVector();
@@ -21712,100 +22006,13 @@ async function loadRevisionPdf(id, seq, docKey) {
   }
 }
 
-// ------------------------------------------------ Translation pair: its state
-// What the viewer keeps of a translation pair between requests (docs/handbook/viewer.md §여러 문서 전환): the one
-// pair-place answer it remembers, a count of the pair's touches, and the rows of the lag list it has read.
-
-// The one remembered pair-place answer: the key it was asked by (rules-pair.ts pointKey), the document it was asked on
-// and the answer.
-let PAIR_MEMO = null;
-// How many times the pair was touched - the link pressed, or a poll that moved the pair: an answer asked before a touch
-// no longer moves the view (rules-pair.ts landingHolds).
-let PAIR_TOUCHES = 0;
-// The lag list read so far: the document it was read for, its rows, the offset of the next page (null: no more), why
-// it cannot be computed (lag_error), and whether its section is open - open at first and kept in memory only.
-const LAG = { doc: '', rows: [], next: null, error: null, open: true };
-
-// Sets PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1): the answer to the
-// request asked by key on document doc, in place of any other.
-function rememberPlace(key, doc, answer) {
-  PAIR_MEMO = { key, doc, answer };
-}
-// Clears PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1).
-function forgetPlace() {
-  PAIR_MEMO = null;
-}
-// Adds one to PAIR_TOUCHES, which this module declares, for another module that changes it (ADR-0042 D1).
-function touchPair() {
-  PAIR_TOUCHES++;
-}
-// The lag list read for document doc: its rows, the next page's offset and its error; whether the section is open stays.
-function setLag(doc, rows, next, error) {
-  LAG.doc = doc;
-  LAG.rows = rows;
-  LAG.next = next;
-  LAG.error = error;
-}
-// Opens or closes the lag section.
-function setLagOpen(open) {
-  LAG.open = open;
-}
-
-// ------------------------------------------------ Translation pair: its requests
-// The pair paths (docs/handbook/api.md §번역 짝 문서): where a point or a line range of one document stands in the other
-// (GET /api/pair-place), a page of the lag list (GET /api/pair), and the link switch (POST /api/pair-link). Each names
-// its document in the query as withDocQuery() does.
-
-// How many lag rows one GET /api/pair asks for.
-const LAG_PAGE_ROWS = 200;
-
-// The place in the other document of the point (page, x and y as fractions of the page) of document doc on build
-// `build`. Silent: a tab switch that gets no answer stays at the remembered spot. signal ends the request.
-async function askPlaceAtPoint(
-  doc,
-  point,
-  build,
-  signal,
-) {
-  const query = '?page=' + point.page + '&x=' + point.x + '&y=' + point.y + '&pdf_build=' + encodeURIComponent(build);
-  return (
-    await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기', silent: true, signal })
-  ).data;
-}
-// The place in the other document of a line range of document doc.
-async function askPlaceOfLines(doc, range) {
-  const query = '?file=' + encodeURIComponent(range.file) + '&lo=' + range.lo + '&hi=' + range.hi;
-  return (await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기' })).data;
-}
-// The pair of document doc with the page of its lag list that starts at offset. Silent: the lag section says itself
-// what it could not read.
-async function readPair(doc, offset) {
-  const query = '?offset=' + offset + '&limit=' + LAG_PAGE_ROWS;
-  return (await api('GET /api/pair', { query: withDocQuery(query, doc), what: '원문이 앞선 문단 읽기', silent: true }))
-    .data;
-}
-// The source the link switch's failures are said under: a later press that is answered clears them (sourceOk).
-const PAIR_LINK_SOURCE = 'pair-link';
-// Switches the link of document doc's pair to linked: the changed pair's facts, or the body of a refusal the switch
-// says itself - not allowed (403), the state written but pins.md not (500), the state file unreadable (503).
-async function setLink(doc, linked) {
-  return (
-    await api('POST /api/pair-link', {
-      query: withDocQuery('', doc),
-      body: { doc, linked },
-      what: '번역 짝 연결 바꾸기',
-      expect: [403, 500, 503],
-      source: PAIR_LINK_SOURCE,
-    })
-  ).data;
-}
-
 // ------------------------------------------------ Translation pair: the tab switch, the link switch and the redraws
 // A user tab switch between the documents of a linked pair lands on the paragraph that matches the one being read
-// (switchDocByTab, docs/handbook/viewer.md §여러 문서 전환); every other switch goes through switchDoc as it is. What
-// shows the pair's facts is drawn again when they move: the light poll calls refreshPair when a document's pair_rev
-// moves (the link switched, the alignment or the lag list changed) and when the connection is lost or back, the
-// browser's network events call it, and so does the answer to a press of the link switch (pressPairSwitch).
+// (switchDocByTab, docs/handbook/viewer.md §여러 문서 전환); every other switch goes through switchDoc as it is. A row
+// of the lag list goes to either of its sides (goToSide). What shows the pair's facts is drawn again when they move:
+// the light poll calls refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list
+// changed) and when the connection is lost or back, the browser's network events call it, and so does the answer to a
+// press of the link switch (pressPairSwitch).
 
 // The source an arrival's note is said under: the next arrival's note takes its place.
 const PAIR_ARRIVAL_SOURCE = 'pair-arrival';
@@ -21938,10 +22145,65 @@ for (const list of [$('#doc-links'), $('#doc-pop-list'), $('#ns-docs-list')]) {
 for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'keydown'])
   document.addEventListener(eventType, touchPair, { capture: true, passive: true });
 
+// How many presses of a lag row's side were made: the answer to one that a later press replaced is dropped.
+let SIDE_PRESSES = 0;
+// Goes to one side of a lag row on document doc: asks doc's own place of the side's line range (sideRange) - its first
+// range, or the one line it stands after or before when it has none -, then switches to doc and puts that place at the
+// reading depth, at once on the arrival's draw or in a glide on the document on screen, flashing its boxes only when
+// the side has a range (the answer for a neighbouring line describes the block next to the place). A place that does
+// not print on the build on screen, or an answer with none, still goes to doc and says why (departureNote). The answer
+// is dropped when another press, switch or navigation came while it was out; a failed request (said by api()) goes
+// nowhere, and a side with no line at all just switches.
+async function goToSide(doc, side) {
+  const range = sideRange(side),
+    press = ++SIDE_PRESSES,
+    seq = SWITCHSEQ,
+    navigation = NAVGEN;
+  if (!range) {
+    await switchDoc(doc);
+    return;
+  }
+  let answer;
+  try {
+    answer = await askPlaceOfLines(doc, range);
+  } catch (error) {
+    return; // said by api()
+  }
+  if (press !== SIDE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  const land = (instant) => {
+    const build = META ? META.pages_build : '',
+      place = departurePlace(answer, build),
+      note = departureNote(answer, build);
+    if (place) {
+      pairPlaces().placeAt(place.page, place.y, pairPlaces().readingDepth(), instant);
+      if (side.ranges.length) pairPlaces().flashBoxes(place.boxes);
+    }
+    if (note)
+      lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
+  };
+  if (doc === DOC) land(false);
+  else await switchDoc(doc, () => land(true));
+}
+// A press on row `index` of the lag list: its source side (act 'lag-go') or its translation side ('lag-pair'), each on
+// its own document of the pair on screen (goToSide). Nothing is asked while the connection is lost or when the row is
+// not one of the list of that pair.
+function pressLagRow(act, index) {
+  const doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair,
+    row = LAG.rows[index];
+  if (!doc || !facts || !row || offlineNow() || !lagOfPair(LAG.doc, doc, facts)) return;
+  const roles = pairRoles(doc, facts);
+  if (act === 'lag-go') void goToSide(roles.source, row.source);
+  else if (act === 'lag-pair') void goToSide(roles.translation, row.translation);
+}
+
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
-// documents popover and the navigation sheet). The pins are read again by the poll itself.
+// documents popover and the navigation sheet) and the lag section, whose list is read again from the start when the
+// pair_rev moved (loadLag). The pins are read again by the poll itself.
 function refreshPair() {
   drawDocTabs();
+  void loadLag(true);
 }
 window.addEventListener('online', refreshPair);
 window.addEventListener('offline', refreshPair);
@@ -41419,11 +41681,20 @@ async function applyRepick() {
 
 // ------------------------------------------------ The translation pair's place on the pages
 // What documents' pairPlaces seam (documents/state-seams.ts) asks of the pages: the reading point a switch asks the
-// pair place of, the scroll that brings the answer's place to the depth that point stood at, and the flash on the
-// answer's boxes as the pages arrive.
+// pair place of and its depth, the scroll that brings the answer's place to the depth that point stood at, and the
+// flash on the answer's boxes as the pages arrive.
 // How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
 const PAIR_FLASH_MS = 1200;
 
+// The height, in the viewport, of the reading point: PAIR_TIMING.pointDepth of the free PDF area (popoverFreeArea)
+// down.
+function readingHeight(area) {
+  return area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
+}
+// How far under the PDF pane's top the reading point stands (px).
+function pairReadingDepth() {
+  return readingHeight(popoverFreeArea()) - $('#left').getBoundingClientRect().top;
+}
 // The point at the middle of the free PDF area (popoverFreeArea), PAIR_TIMING.pointDepth of its height down, read on
 // the page under it. Null when no page is under the point, or no build is on screen (the document is drawn from its
 // source or has never built).
@@ -41431,7 +41702,7 @@ function pairReadingPoint() {
   if (!META || !META.pages_build) return null;
   const area = popoverFreeArea(),
     x = (area.left + area.right) / 2,
-    y = area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
+    y = readingHeight(area);
   for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
     const rect = pageElement.getBoundingClientRect();
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
@@ -42682,7 +42953,12 @@ setPageSurface({
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });
-setPairPlaces({ readingPoint: pairReadingPoint, placeAt: placeAtDepth, flashBoxes: flashPairBoxes });
+setPairPlaces({
+  readingPoint: pairReadingPoint,
+  readingDepth: pairReadingDepth,
+  placeAt: placeAtDepth,
+  flashBoxes: flashPairBoxes,
+});
 setPageNavigation({
   leaveSearch: searchLeave,
   fitSearch: searchFit,
@@ -43123,6 +43399,17 @@ document.addEventListener('click', (event) => {
     case 'pair-link':
       if (control.getAttribute('aria-disabled') !== 'true' && DOC) void pressPairSwitch(DOC);
       break; // the translation pair's link switch (documents/flow-pair.ts)
+    case 'lag-toggle':
+      toggleLag();
+      break; // the lag section's head (documents/flow-pair-lag.ts)
+    case 'lag-go':
+    case 'lag-pair':
+      if (control.getAttribute('aria-disabled') !== 'true')
+        pressLagRow(control.dataset.act, Number(control.dataset.row));
+      break; // a lag row's source side, or its translation side (documents/flow-pair.ts)
+    case 'lag-more':
+      if (control.getAttribute('aria-disabled') !== 'true') void loadLag(false);
+      break; // the lag list's next page (documents/flow-pair-lag.ts)
     case 'nav-sheet':
       openNavigationSheet();
       break;
@@ -43691,6 +43978,7 @@ async function boot() {
   const pinsLoaded = await loadPins();
   restoreView(view);
   drawDocTabs();
+  void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)
   updateSectionStrip();
   bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)

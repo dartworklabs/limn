@@ -43,25 +43,8 @@ CORPUS = Path(__file__).resolve().parents[4] / "tests" / "data" / "pin_records.j
 # a call lost to a paste accident.
 ENTRY_POINTS = {
     "claimLabel": "the claim badge's text alone; nothing in the page calls it, FrontendClaimEta and FrontendClaimUI pin it",
-    **dict.fromkeys(
-        (
-            "partnerOf",
-            "departureNote",
-            "lagWhyText",
-            "lagDate",
-            "lagHead",
-            "sectionShown",
-        ),
-        "a translation pair rule (documents/rules-pair.ts) the pair views call once they are built; "
-        "test_viewer_pair_rules.py runs it",
-    ),
-    **dict.fromkeys(
-        ("setLag", "setLagOpen"),
-        "a translation pair state setter (documents/state-pair.ts) the pair flows call once they are built; "
-        "test_viewer_pair_rules.py PairState runs it",
-    ),
-    "askPlaceOfLines": "a translation pair request (documents/api-pair.ts) the pair flows call once they are built; "
-    "test_viewer_pair_rules.py PairState runs it",
+    "partnerOf": "a translation pair rule (documents/rules-pair.ts) the pair views call once they are built; "
+    "test_viewer_pair_rules.py runs it",
 }
 
 # A '//' comment whose text holds code: a minified assignment from a call (`a.b=f(`) or a call closed with ';' at its

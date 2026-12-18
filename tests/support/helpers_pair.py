@@ -5,8 +5,9 @@ a one-page build whose PDF the viewer opens, and THIRD after them when a test cl
 pair). The server declares no pair: the document entries' pair is put in by a route patch of GET /api/docs and both
 GET /api/meta reads (self.pair, one PairFacts per document, keys and values as spec §8 writes them), and GET /api/pair,
 GET /api/pair-place and POST /api/pair-link are answered with canned JSON copied from spec §4 and §8 (place_answer,
-pair_answer, the link switch changing self.pair); self.place, when set, is the pair-place answer instead. Every
-/api/pair* request is logged (self.pair_requests). hold(page,
+pair_answer, the link switch changing self.pair); self.place, when set, is the pair-place answer instead, and
+self.lag_rows and self.lag_error, when set, are the lag list's rows (paged as the request asks) and its lag_error.
+Every /api/pair* request is logged (self.pair_requests). hold(page,
 glob) holds the next request matching glob and returns a function that answers it later, as it would have been
 answered then. self.role, when set, is the role both meta reads give the person (me.role), and while self.meta_down
 holds the light meta poll gets no answer (the request fails as a lost connection does).
@@ -17,7 +18,7 @@ the server and need no browser.
 
 import copy
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -91,19 +92,27 @@ def place_answer(doc: str, facts: Mapping[str, object]) -> dict[str, object]:
     }
 
 
-def pair_answer(facts: Mapping[str, object], offset: int) -> dict[str, object]:
+def pair_answer(
+    facts: Mapping[str, object],
+    offset: int,
+    rows: Sequence[Mapping[str, object]] | None = None,
+    error: str | None = None,
+    limit: int = 200,
+) -> dict[str, object]:
     """GET /api/pair's answer for a document whose pair is facts (spec §8): the facts, the bundle counts and the page of
-    the lag list from offset - LAG_ROW while the list is ready, none otherwise."""
-    rows = [LAG_ROW] if facts["lag_state"] == "ready" else []
+    the lag list from offset - limit rows of rows (LAG_ROW alone when None) while the list is ready, none otherwise,
+    with next_offset the next page's offset while rows are left -, and error as lag_error while it is unavailable."""
+    listed = ([LAG_ROW] if rows is None else list(rows)) if facts["lag_state"] == "ready" else []
+    more = offset + limit < len(listed)
     return {
         "pair": dict(facts),
         "blocks": {"block": 121, "group": 15, "section": 0},
         "lag_state": facts["lag_state"],
         "lag_n": facts["lag_n"],
-        "lag_error": None,
-        "lag": copy.deepcopy(rows[offset:]),
+        "lag_error": error if facts["lag_state"] == "unavailable" else None,
+        "lag": copy.deepcopy(listed[offset : offset + limit]),
         "offset": offset,
-        "next_offset": None,
+        "next_offset": offset + limit if more else None,
     }
 
 
@@ -173,6 +182,8 @@ class PairDocsBase(BrowserBase):
         self.pair_requests: list[str] = []
         self.link_refusal: tuple[int, dict[str, object]] | None = None
         self.place: dict[str, object] | None = None
+        self.lag_rows: list[dict[str, object]] | None = None
+        self.lag_error: str | None = None
         self.role: str | None = None
         self.meta_down = False
 
@@ -190,10 +201,10 @@ class PairDocsBase(BrowserBase):
         return super().route(route)
 
     def answer_pair(self, route) -> None:
-        """Answer a pair path from self.pair: GET /api/pair (pair_answer), GET /api/pair-place (self.place when set, else
-        place_answer), and POST /api/pair-link, which answers self.link_refusal when set and otherwise switches the pair
-        as Alice, giving it a new pair_rev, and answers the asked document's facts. A document in no pair is 404
-        no_pair."""
+        """Answer a pair path from self.pair: GET /api/pair (pair_answer of self.lag_rows and self.lag_error, a page as
+        long as the request's limit), GET /api/pair-place (self.place when set, else place_answer), and POST
+        /api/pair-link, which answers self.link_refusal when set and otherwise switches the pair as Alice, giving it a new
+        pair_rev, and answers the asked document's facts. A document in no pair is 404 no_pair."""
         rq = route.request
         u = urlparse(rq.url)
         query = parse_qs(u.query)
@@ -202,7 +213,9 @@ class PairDocsBase(BrowserBase):
         if doc not in self.pair:
             return self.reply(route, 404, {"error": "짝에 든 문서가 아닙니다", "reason": "no_pair"})
         if u.path == "/api/pair":
-            return self.reply(route, 200, pair_answer(self.pair[doc], int((query.get("offset") or ["0"])[0])))
+            offset, limit = int((query.get("offset") or ["0"])[0]), int((query.get("limit") or ["200"])[0])
+            answer = pair_answer(self.pair[doc], offset, self.lag_rows, self.lag_error, limit)
+            return self.reply(route, 200, answer)
         if u.path == "/api/pair-place":
             return self.reply(route, 200, self.place if self.place is not None else place_answer(doc, self.pair[doc]))
         if self.link_refusal is not None:

@@ -310,11 +310,14 @@ interface ReadingPoint {
   pageHeight: number;
 }
 // The translation pair's place on the pages (pdf/view-pair-place.ts): the reading point a switch asks the pair place
-// of, the scroll that brings the answer's place to the depth the reading point stood at, and the flash on its boxes.
+// of and its depth, the scroll that brings the answer's place to the depth the reading point stood at, and the flash
+// on its boxes.
 interface PairPlaces {
   /** The point a third down the free PDF area, at its middle, on the page under it; null when no page is there or no
    * build is on screen. */
   readingPoint(): ReadingPoint | null;
+  /** How far under the PDF pane's top the reading point stands (px), whether or not a page is under it. */
+  readingDepth(): number;
   /** Scrolls the pages so that y (a fraction of the page) of page stands depth px under the PDF pane's top: a glide,
    * or at once when instant (the arrival's own draw). */
   placeAt(page: number, y: number, depth: number, instant?: boolean): void;

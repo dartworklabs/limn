@@ -1,7 +1,7 @@
 """The translation pair in the real viewer (docs/handbook/viewer.md §여러 문서 전환): the document entries' pair facts,
 read on boot and on each light poll, what a moved pair_rev does, the link switch, the pair place on the pages (the
-reading point, the scroll to an answer's place and the arrival's flash), and the user tab switch that lands on the pair
-place.
+reading point, the scroll to an answer's place and the arrival's flash), the user tab switch that lands on the pair
+place, and the list of the paragraphs whose source is ahead of the translation.
 
 PairDocsBase (tests/support/helpers_pair.py) serves ms and en as a linked pair through the route, with canned pair
 answers copied from the spec's JSON; the plain BrowserBase run has one document in no pair.
@@ -18,7 +18,17 @@ from limn.pins.pairing.http import PAIR_STATE_UNREADABLE, PINS_MD_NOT_WRITTEN
 from helpers import add_pin, ps
 from helpers_access import ALICE, actor
 from helpers_browser import VIEWPORTS, BrowserBase, settle, until
-from helpers_pair import ALICE_BY, BUILD, PAIR, SIDES, TRANSLATION_FILE, PairDocsBase, place_answer
+from helpers_pair import (
+    ALICE_BY,
+    BUILD,
+    LAG_ROW,
+    PAIR,
+    SIDES,
+    SOURCE_FILE,
+    TRANSLATION_FILE,
+    PairDocsBase,
+    place_answer,
+)
 
 # Every request whose path is a pair path.
 PAIR_PATH = "/api/pair"
@@ -836,3 +846,344 @@ class PairSwitchLanding(PairDocsBase):
         print("first frame median ms", frame, "handlers median ms", handled)
         self.assertLessEqual(frame["asking"] - frame["unpaired"], 17, (frame, handled))
         self.assertLessEqual(frame["remembered"] - frame["unpaired"], 17, (frame, handled))
+
+
+# What the lag section shows: whether it is shown, its head's name, count, words beside it (#lag-say), whether it is open
+# and holds a '새 N' badge, whether [더 읽기] is shown, and each row's title, reason, date, level word and pair button.
+LAG_SAYS = """() => {const section = document.querySelector('#sec-lag'), toggle = document.querySelector('#lag-toggle'),
+  say = document.querySelector('#lag-say'), more = document.querySelector('#lag-more'), count = toggle.querySelector('.sec-n');
+  const text = (row, selector) => (e => e ? e.textContent.trim() : null)(row.querySelector(selector));
+  return {shown: !section.hidden && section.getClientRects().length > 0,
+    name: toggle.querySelector('.sec-name').firstChild.textContent.trim(), count: count ? count.textContent : null,
+    say: say.hidden ? null : say.textContent, open: toggle.getAttribute('aria-expanded'),
+    body: !document.querySelector('#lag-body').hidden, fresh: !!section.querySelector('.sec-new'), more: !more.hidden,
+    rows: [...document.querySelectorAll('#lag-rows>.lag-row')].map(row => ({title: text(row, '.lag-title'),
+      why: text(row, '.lag-why'), date: text(row, '.lag-date'), level: text(row, '.lag-level'),
+      pair: text(row, '[data-act=lag-pair]')}))};}"""
+# Every shown button of the lag section's rows and [더 읽기], with whether it can be pressed (its aria-disabled).
+LAG_BUTTONS = """() => [...document.querySelectorAll('#lag-rows button, #lag-more')].filter(b => !b.hidden)
+  .map(b => [b.dataset.act, b.getAttribute('aria-disabled')])"""
+# The spec's example row (spec §8).
+SPEC_ROW = {
+    "why": "changed",
+    "level": "block",
+    "source": {"ranges": [{"file": "manuscript/1st/paper_kr.tex", "lo": 48, "hi": 48}], "head": "응답계수를 이용한 …"},
+    "translation": {"ranges": [{"file": "manuscript/1st/paper_en.tex", "lo": 47, "hi": 47}]},
+    "since": {"commit": "a1b2c3d", "at": "2026-12-11T09:30:12+09:00"},
+}
+# The first row's press and its [짝 자리 보기].
+FIRST_GO = "#lag-rows [data-act=lag-go]"
+FIRST_PAIR = "#lag-rows [data-act=lag-pair]"
+
+
+def lag_rows(count, head="Row"):
+    """count rows like LAG_ROW, row i on source line i + 1 with the head '<head> i'."""
+    rows = []
+    for index in range(count):
+        row = json.loads(json.dumps(LAG_ROW))
+        row["source"]["ranges"][0].update(lo=index + 1, hi=index + 1)
+        row["source"]["head"] = "%s %d" % (head, index)
+        rows.append(row)
+    return rows
+
+
+class PairLag(PairDocsBase):
+    """The section of the paragraphs whose source is ahead of the translation (docs/handbook/viewer.md §목록 구획): shown on
+    both documents of a linked pair while its list is being computed, cannot be, or has rows; its head the count or why
+    there is none; its rows read a page at a time, again from the start when pair_rev moves; a row goes to the source
+    paragraph and its [짝 자리 보기] to the translation's; nothing can be pressed while the connection is lost."""
+
+    def lag_reads(self):
+        """The GET /api/pair requests answered so far, by their query."""
+        return [parse_qs(urlparse(path).query) for path in self.pair_requests if path.startswith("/api/pair?")]
+
+    def place_requests(self):
+        """The GET /api/pair-place requests answered so far, by their query."""
+        return [parse_qs(urlparse(path).query) for path in self.pair_requests if path.startswith("/api/pair-place")]
+
+    def move_list(self, rows):
+        """The lag list changed elsewhere: rows are its rows now, and both entries carry its count and a new pair_rev."""
+        self.lag_rows = rows
+        revision = "%012x" % (int(str(self.pair["ms"]["pair_rev"]), 16) + 1)
+        for facts in self.pair.values():
+            facts.update(pair_rev=revision, lag_state="ready", lag_n=len(rows))
+
+    def set_state(self, state):
+        """Both entries' list state is state, with no count."""
+        for facts in self.pair.values():
+            facts.update(lag_state=state, lag_n=None)
+
+    def count_rows(self, count):
+        """Both entries count count rows."""
+        for facts in self.pair.values():
+            facts.update(lag_n=count)
+
+    def poll(self, page):
+        """One light poll (the timer's own stopped), settled."""
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        page.evaluate("pollLight()")
+        settle(page)
+
+    def lands(self, page, y):
+        """Wait until y down page 1 stands at the reading depth (pairPlaces().readingDepth()), within 2px."""
+        until(page, lambda: abs(page.evaluate(STANDS, y) - page.evaluate("pairPlaces().readingDepth()")) <= 2)
+
+    def test_no_section_when_off_or_empty(self):
+        """The link off, then on with a ready list of no rows: no section, and the list is never read."""
+        self.switch_link(False, None)
+        page = self.view()
+        self.assertFalse(page.evaluate(LAG_SAYS)["shown"])
+        self.switch_link(True, None)
+        self.count_rows(0)
+        page = self.view()
+        self.assertFalse(page.evaluate(LAG_SAYS)["shown"])
+        self.assertEqual(self.lag_reads(), [])
+
+    def test_pending_head_says_computing(self):
+        """A list being computed: the head says so beside the name, with no count and no row."""
+        self.set_state("pending")
+        state = self.view().evaluate(LAG_SAYS)
+        self.assertEqual(
+            (state["shown"], state["name"], state["count"], state["say"], state["rows"]),
+            (True, "원문이 앞선 문단", None, "계산 중", []),
+        )
+
+    def test_unavailable_head_says_why(self):
+        """A list that cannot be computed: the head says why (the answer's lag_error), with no count."""
+        self.set_state("unavailable")
+        self.lag_error = "git_failed"
+        state = self.view().evaluate(LAG_SAYS)
+        self.assertEqual(
+            (state["shown"], state["count"], state["say"], state["rows"]),
+            (True, None, "확인 불가(git 이력을 읽지 못함)", []),
+        )
+
+    def test_rows_show_head_reason_and_date(self):
+        """The spec's example row: its source head, its reason, its translation side's day and [짝 자리 보기]; the head
+        counts the list; the first page was asked of the document on screen from offset 0, 200 rows long."""
+        self.lag_rows = [SPEC_ROW]
+        state = self.view().evaluate(LAG_SAYS)
+        self.assertEqual((state["shown"], state["count"], state["say"], state["more"]), (True, "1", None, False))
+        self.assertEqual(
+            state["rows"],
+            [
+                {
+                    "title": "응답계수를 이용한 …",
+                    "why": "원문 바뀜",
+                    "date": "2026-12-11",
+                    "level": None,
+                    "pair": "짝 자리 보기",
+                }
+            ],
+        )
+        self.assertEqual(self.lag_reads(), [{"doc": ["ms"], "offset": ["0"], "limit": ["200"]}])
+
+    def test_level_words_and_a_row_without_a_head(self):
+        """A group row says 구간 and a section row 절; a row not committed yet says so; a row whose source side is empty
+        (no head) is titled by where the source stands, the line it follows; the rows keep the server's order."""
+        group = {**SPEC_ROW, "why": "untranslated", "level": "group", "since": None}
+        section = {**SPEC_ROW, "why": "unsure", "level": "section"}
+        removed = {
+            **SPEC_ROW,
+            "why": "source_removed",
+            "level": "group",
+            "source": {"ranges": [], "after": {"file": "manuscript/1st/paper_kr.tex", "line": 130}},
+        }
+        self.lag_rows = [group, section, removed]
+        self.count_rows(3)
+        rows = self.view().evaluate(LAG_SAYS)["rows"]
+        self.assertEqual(
+            [(r["title"], r["why"], r["date"], r["level"]) for r in rows],
+            [
+                ("응답계수를 이용한 …", "번역 없음", "커밋 전", "구간"),
+                ("응답계수를 이용한 …", "가리지 못함", "2026-12-11", "절"),
+                ("paper_kr.tex 130줄 뒤", "원문에서 지워짐", "2026-12-11", "구간"),
+            ],
+        )
+
+    def test_no_new_badge_when_collapsed(self):
+        """Folded, the section keeps its head with the count and no '새 N' when the list grows; it is folded in memory
+        only - the page read again opens it."""
+        page = self.view()
+        page.click("#lag-toggle")
+        state = page.evaluate(LAG_SAYS)
+        self.assertEqual((state["open"], state["body"]), ("false", False))
+        self.assertEqual(page.locator("#lag-toggle .ic-chevron-right").count(), 1)
+        self.move_list(lag_rows(2))
+        self.poll(page)
+        until(page, lambda: page.evaluate(LAG_SAYS)["count"] == "2")
+        state = page.evaluate(LAG_SAYS)
+        self.assertEqual((state["open"], state["fresh"]), ("false", False))
+        self.assertNotIn("lag", page.evaluate("localStorage.getItem('pinPrefs')") or "")
+        page.reload()
+        page.wait_for_function("typeof LAG!=='undefined' && LAG.rows.length===2", timeout=20000)
+        settle(page)
+        self.assertEqual(page.evaluate(LAG_SAYS)["open"], "true")
+
+    def test_row_press_goes_to_the_source_paragraph(self):
+        """On the translation, a row's press asks the source's own place of its range, switches to the source and puts
+        that paragraph at the reading depth, flashing it."""
+        page = self.view(doc="en")
+        page.click(FIRST_GO)
+        page.wait_for_function("DOC==='ms'")
+        until(page, "%s > 0" % FLASHING)
+        self.lands(page, SIDES["ms"]["y"])
+        self.assertEqual(self.place_requests(), [{"doc": ["ms"], "file": [SOURCE_FILE], "lo": ["5"], "hi": ["5"]}])
+
+    def test_row_pair_button_goes_to_the_translation(self):
+        """On the source, [짝 자리 보기] asks the translation's own place of its range, switches to the translation and
+        puts that paragraph at the reading depth, flashing it."""
+        page = self.view()
+        page.click(FIRST_PAIR)
+        page.wait_for_function("DOC==='en'")
+        until(page, "%s > 0" % FLASHING)
+        self.lands(page, SIDES["en"]["y"])
+        self.assertEqual(self.place_requests(), [{"doc": ["en"], "file": [TRANSLATION_FILE], "lo": ["4"], "hi": ["4"]}])
+
+    def test_a_press_on_the_document_on_screen_places_without_a_switch(self):
+        """On the source, a row's press stays on the source and glides the paragraph to the reading depth, flashing it;
+        the viewer role, who cannot change the link, can press it."""
+        self.role = "viewer"
+        page = self.view()
+        self.assertEqual({disabled for _, disabled in page.evaluate(LAG_BUTTONS)}, {None})
+        page.click(FIRST_GO)
+        until(page, "%s > 0" % FLASHING)
+        self.lands(page, SIDES["ms"]["y"])
+        self.assertEqual(page.evaluate("DOC"), "ms")
+
+    def test_a_row_without_a_source_range_goes_to_its_after_line_and_flashes_nothing(self):
+        """A source_removed row has no source range: its press asks the line the source side stands after and goes
+        there, flashing nothing - that answer's boxes are the neighbouring block's."""
+        removed = {
+            **LAG_ROW,
+            "why": "source_removed",
+            "source": {"ranges": [], "after": {"file": SOURCE_FILE, "line": 7}},
+        }
+        self.lag_rows = [removed]
+        page = self.view(doc="en")
+        page.click(FIRST_GO)
+        page.wait_for_function("DOC==='ms'")
+        self.lands(page, SIDES["ms"]["y"])
+        settle(page)
+        self.assertEqual(page.evaluate(FLASH_BOXES), [])
+        self.assertEqual(self.place_requests(), [{"doc": ["ms"], "file": [SOURCE_FILE], "lo": ["7"], "hi": ["7"]}])
+
+    def test_a_row_without_a_translation_range_goes_to_its_after_line_and_flashes_nothing(self):
+        """An untranslated row has no translation range: [짝 자리 보기] asks the line the translation side stands after
+        and goes there, flashing nothing."""
+        untranslated = {
+            **LAG_ROW,
+            "why": "untranslated",
+            "translation": {"ranges": [], "after": {"file": TRANSLATION_FILE, "line": 9}},
+        }
+        self.lag_rows = [untranslated]
+        page = self.view()
+        page.click(FIRST_PAIR)
+        page.wait_for_function("DOC==='en'")
+        self.lands(page, SIDES["en"]["y"])
+        settle(page)
+        self.assertEqual(page.evaluate(FLASH_BOXES), [])
+        self.assertEqual(self.place_requests(), [{"doc": ["en"], "file": [TRANSLATION_FILE], "lo": ["9"], "hi": ["9"]}])
+
+    def test_a_side_that_is_not_printed_switches_and_says_why(self):
+        """The source side does not print on its build (from.place_error not_in_build): the press still switches to the
+        source, flashes nothing and says why on the status line."""
+        unprinted = {"ranges": SIDES["ms"]["ranges"], "place_error": "not_in_build"}
+        self.place = {**place_answer("ms", PAIR["ms"]), "from": unprinted}
+        page = self.view(doc="en")
+        page.click(FIRST_GO)
+        page.wait_for_function("DOC==='ms'")
+        until(page, "LINE.some(n => n.source === 'pair-arrival')")
+        settle(page)
+        self.assertEqual(page.evaluate(ARRIVAL_SAYS), ["그 자리가 빌드에 없어 기억한 자리로 왔습니다", "info"])
+        self.assertEqual(page.evaluate(FLASH_BOXES), [])
+
+    def test_a_late_answer_after_a_switch_is_dropped(self):
+        """[짝 자리 보기] pressed and its answer held while the person goes to the translation and back: the late answer
+        neither switches nor places nor says anything."""
+        page = self.view()
+        release = self.hold(page, PLACE_GLOB)
+        page.click(FIRST_PAIR)
+        page.evaluate("switchDoc('en')")
+        page.wait_for_function("DOC==='en'")
+        page.evaluate("switchDoc('ms')")
+        page.wait_for_function("DOC==='ms'")
+        scroll = page.evaluate(SCROLL)
+        release()
+        page.wait_for_timeout(400)
+        settle(page)
+        self.assertEqual((page.evaluate("DOC"), page.evaluate(SCROLL), page.evaluate(FLASHING)), ("ms", scroll, 0))
+        self.assertIsNone(page.evaluate(ARRIVAL_SAYS))
+
+    def test_more_reads_the_next_page(self):
+        """201 rows: the first page holds 200 and [더 읽기]; pressed, it reads from offset 200 and the section holds all
+        201, with no [더 읽기] left."""
+        self.lag_rows = lag_rows(201)
+        self.count_rows(201)
+        page = self.view()
+        state = page.evaluate(LAG_SAYS)
+        self.assertEqual((len(state["rows"]), state["more"], state["count"]), (200, True, "201"))
+        page.click("#lag-more")
+        until(page, lambda: len(page.evaluate(LAG_SAYS)["rows"]) == 201)
+        state = page.evaluate(LAG_SAYS)
+        self.assertEqual((state["more"], state["rows"][-1]["title"]), (False, "Row 200"))
+        self.assertEqual([read["offset"] for read in self.lag_reads()], [["0"], ["200"]])
+
+    def test_a_new_pair_rev_reads_from_the_start(self):
+        """After [더 읽기], the list changes elsewhere: the next light poll's new pair_rev reads it from offset 0 and the
+        section holds its new rows only."""
+        self.lag_rows = lag_rows(201)
+        self.count_rows(201)
+        page = self.view()
+        page.click("#lag-more")
+        until(page, lambda: len(page.evaluate(LAG_SAYS)["rows"]) == 201)
+        self.move_list(lag_rows(2, head="New"))
+        self.poll(page)
+        until(page, lambda: len(page.evaluate(LAG_SAYS)["rows"]) == 2)
+        state = page.evaluate(LAG_SAYS)
+        self.assertEqual(([r["title"] for r in state["rows"]], state["count"]), (["New 0", "New 1"], "2"))
+        self.assertEqual([read["offset"] for read in self.lag_reads()], [["0"], ["200"], ["0"]])
+
+    def test_offline_rows_pair_buttons_cannot_be_pressed(self):
+        """The connection lost: the rows read before stay, and every row, [짝 자리 보기] and [더 읽기] is aria-disabled;
+        a press asks nothing and stays. Back online they can be pressed again."""
+        self.lag_rows = lag_rows(201)
+        self.count_rows(201)
+        page = self.view()
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.meta_down = True
+        page.evaluate("pollLight()")
+        page.evaluate("pollLight()")
+        until(page, "offlineNow()")
+        settle(page)
+        buttons = page.evaluate(LAG_BUTTONS)
+        self.assertEqual(len(buttons), 401)
+        self.assertEqual({disabled for _, disabled in buttons}, {"true"})
+        page.click(FIRST_PAIR, force=True)  # aria-disabled is still pressable: the press itself must ask nothing
+        page.click("#lag-more", force=True)
+        settle(page)
+        self.assertEqual((page.evaluate("DOC"), self.place_requests(), len(self.lag_reads())), ("ms", [], 1))
+        self.meta_down = False
+        page.evaluate("pollLight()")
+        until(page, "!offlineNow()")
+        settle(page)
+        self.assertEqual({disabled for _, disabled in page.evaluate(LAG_BUTTONS)}, {None})
+
+    def test_section_shown_on_both_documents_of_the_pair(self):
+        """A switch to the translation shows the same section and rows at once: the section is never hidden or emptied on
+        the way and the list is not read again; the head reads the same."""
+        page = self.view()
+        before = page.evaluate(LAG_SAYS)
+        self.assertTrue(before["shown"])
+        page.evaluate(
+            """() => {window.__lagChanges = [];
+              const observer = new MutationObserver(list => list.forEach(m => window.__lagChanges.push(m.type)));
+              observer.observe(document.querySelector('#sec-lag'), {attributes: true, attributeFilter: ['hidden']});
+              observer.observe(document.querySelector('#lag-rows'), {childList: true});}"""
+        )
+        page.evaluate("switchDoc('en')")
+        page.wait_for_function("DOC==='en'")
+        settle(page)
+        self.assertEqual(page.evaluate(LAG_SAYS), before)
+        self.assertEqual(page.evaluate("window.__lagChanges"), [])
+        self.assertEqual(len(self.lag_reads()), 1)

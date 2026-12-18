@@ -87,6 +87,12 @@ interface PageElements {
   'help-h': HTMLHeadingElement;
   'help-pins-md': HTMLElement;
   'jump': HTMLInputElement;
+  'lag-body': HTMLDivElement;
+  'lag-h': HTMLSpanElement;
+  'lag-more': HTMLButtonElement;
+  'lag-rows': HTMLDivElement;
+  'lag-say': HTMLSpanElement;
+  'lag-toggle': HTMLButtonElement;
   'left': HTMLDivElement;
   'list': HTMLDivElement;
   'list-h': HTMLSpanElement;
@@ -233,6 +239,7 @@ interface PageElements {
   'search-ref-row': HTMLSpanElement;
   'search-sr': HTMLSpanElement;
   'sec-done': HTMLElement;
+  'sec-lag': HTMLElement;
   'sec-open': HTMLElement;
   'sec-queue': HTMLElement;
   'sec-review': HTMLElement;

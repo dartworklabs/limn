@@ -50,6 +50,11 @@ const LAG_WHY_TEXT: Readonly<Record<LagRow['why'], string>> = Object.freeze({
   source_removed: '원문에서 지워짐',
   unsure: '가리지 못함',
 });
+// The word a lag row of a whole group or section adds to its row (§9 구간(절)); a block row needs none.
+const LAG_LEVEL_TEXT: Readonly<Partial<Record<LagRow['level'], string>>> = Object.freeze({
+  group: '구간',
+  section: '절',
+});
 // Why a pair's lag list is unavailable (GET /api/pair lag_error), as the section head says it.
 const LAG_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   no_git: 'git 저장소가 아님',
@@ -123,15 +128,73 @@ function arrivalNote(answer: PairPlaceAnswer) {
   const note = LEVEL_NOTE[answer.level];
   return note ? translate(note) : null;
 }
-// The note of a list row that goes to its own side when that side has no page (from.place_error); null when it has
-// one. Pure.
-function departureNote(answer: PairPlaceAnswer) {
-  const error = answer.from ? answer.from.place_error : undefined;
-  return error ? translate(DEPARTURE_ERROR_NOTE[error]) : null;
+// The note of a list row that goes to its own side (from) when it does not land there: the side has no page
+// (from.place_error) or - given the build on screen, build - was measured on another build, or the answer gives no
+// place at all (level none, by its reason); null when it lands. Pure.
+function departureNote(answer: PairPlaceAnswer, build?: string) {
+  const from = answer.from,
+    error = from ? from.place_error : undefined;
+  if (error) return translate(DEPARTURE_ERROR_NOTE[error]);
+  if (!from) return answer.level === 'none' && answer.reason ? translate(PLACE_NONE_NOTE[answer.reason]) : null;
+  if (build !== undefined && typeof from.page === 'number' && from.pdf_build !== build)
+    return translate(DEPARTURE_ERROR_NOTE.not_in_build);
+  return null;
+}
+// Where a list row's own side (from) lands on build `build`, the build on screen: its page, its y and the boxes its
+// range takes, when it was measured on that build; null when it has no page there. Pure.
+function departurePlace(answer: PairPlaceAnswer, build: string) {
+  const from = answer.from;
+  if (!from || from.place_error || from.pdf_build !== build) return null;
+  if (typeof from.page !== 'number' || typeof from.y !== 'number') return null;
+  return { page: from.page, y: from.y, boxes: from.boxes || [] };
+}
+// The line range a side of a lag row is asked by (GET /api/pair-place): its first range, or - for a side with none -
+// the one line it stands after, else before; null for a side with neither. Pure.
+function sideRange(side: LagSide): PairRange | null {
+  if (side.ranges.length) return side.ranges[0];
+  const line = side.after || side.before;
+  return line ? { file: line.file, lo: line.line, hi: line.line } : null;
+}
+// The keys of a pair's source and translation documents, seen from document doc, whose pair is facts. Pure.
+function pairRoles(doc: string, facts: PairFacts) {
+  return facts.role === 'source' ? { source: doc, translation: facts.doc } : { source: facts.doc, translation: doc };
+}
+// Whether a lag list read for document `listed` is the list of document doc's pair (facts): read for doc or for its
+// partner. Pure.
+function lagOfPair(listed: string, doc: string, facts: PairFacts) {
+  return listed === doc || listed === facts.doc;
+}
+// Whether a lag list (the document it was read for and the pair revision it was read at) is the list of document doc's
+// pair now: that pair's (lagOfPair), at the revision the pair has now. Pure.
+function lagCurrent(list: { doc: string; revision: string }, doc: string, facts: PairFacts) {
+  return lagOfPair(list.doc, doc, facts) && list.revision === facts.pair_rev;
 }
 // A lag row's reason as its badge says it. Pure.
 function lagWhyText(why: LagRow['why']) {
   return translate(LAG_WHY_TEXT[why]);
+}
+// The word a lag row's level adds to it: 구간 for a group, 절 for a section, null for a block. Pure.
+function lagLevelText(level: LagRow['level']) {
+  const word = LAG_LEVEL_TEXT[level];
+  return word ? translate(word) : null;
+}
+// What a lag row is titled by: the source side's head; without one, where the source side stands, by its file's name -
+// its first range, or the line it stands after or before -; null for a side with none of these. Pure.
+function lagTitle(side: LagSide) {
+  if (side.head) return side.head;
+  const fileName = (file: string) => file.slice(file.lastIndexOf('/') + 1),
+    range = side.ranges[0];
+  if (range) {
+    const lines =
+      range.lo === range.hi
+        ? translateTemplate('{lo}줄', { lo: range.lo })
+        : translateTemplate('{lo}–{hi}줄', { lo: range.lo, hi: range.hi });
+    return fileName(range.file) + ' ' + lines;
+  }
+  if (side.after) return fileName(side.after.file) + ' ' + translateTemplate('{line}줄 뒤', { line: side.after.line });
+  if (side.before)
+    return fileName(side.before.file) + ' ' + translateTemplate('{line}줄 앞', { line: side.before.line });
+  return null;
 }
 // The day a lag row's translation side was last committed (YYYY-MM-DD of since.at), or that it is not committed yet.
 // Pure.
@@ -184,7 +247,14 @@ export {
   arrivalDepth,
   arrivalNote,
   departureNote,
+  departurePlace,
+  sideRange,
+  pairRoles,
+  lagOfPair,
+  lagCurrent,
   lagWhyText,
+  lagLevelText,
+  lagTitle,
   lagDate,
   lagHead,
   switchTip,

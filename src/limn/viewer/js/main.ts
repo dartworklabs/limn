@@ -279,11 +279,12 @@ import { offeredWords, shownWords, roveSegment } from './platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from './app/rules-tables.ts';
 import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn } from './documents/state.ts';
 import { useLevel } from './documents/rules.ts';
-import { cycleDoc, pressPairSwitch, switchDocByTab } from './documents/flow-pair.ts';
+import { cycleDoc, pressLagRow, pressPairSwitch, switchDocByTab } from './documents/flow-pair.ts';
+import { loadLag, toggleLag } from './documents/flow-pair-lag.ts';
 import { setHtml } from './platform/markup.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
-import { flashPairBoxes, pairReadingPoint, placeAtDepth } from './pdf/view-pair-place.ts';
+import { flashPairBoxes, pairReadingDepth, pairReadingPoint, placeAtDepth } from './pdf/view-pair-place.ts';
 import {
   setChangesView,
   setDocumentNavigation,
@@ -365,7 +366,12 @@ setPageSurface({
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });
-setPairPlaces({ readingPoint: pairReadingPoint, placeAt: placeAtDepth, flashBoxes: flashPairBoxes });
+setPairPlaces({
+  readingPoint: pairReadingPoint,
+  readingDepth: pairReadingDepth,
+  placeAt: placeAtDepth,
+  flashBoxes: flashPairBoxes,
+});
 setPageNavigation({
   leaveSearch: searchLeave,
   fitSearch: searchFit,
@@ -806,6 +812,17 @@ document.addEventListener('click', (event) => {
     case 'pair-link':
       if (control.getAttribute('aria-disabled') !== 'true' && DOC) void pressPairSwitch(DOC);
       break; // the translation pair's link switch (documents/flow-pair.ts)
+    case 'lag-toggle':
+      toggleLag();
+      break; // the lag section's head (documents/flow-pair-lag.ts)
+    case 'lag-go':
+    case 'lag-pair':
+      if (control.getAttribute('aria-disabled') !== 'true')
+        pressLagRow(control.dataset.act, Number(control.dataset.row));
+      break; // a lag row's source side, or its translation side (documents/flow-pair.ts)
+    case 'lag-more':
+      if (control.getAttribute('aria-disabled') !== 'true') void loadLag(false);
+      break; // the lag list's next page (documents/flow-pair-lag.ts)
     case 'nav-sheet':
       openNavigationSheet();
       break;
@@ -1374,6 +1391,7 @@ async function boot() {
   const pinsLoaded = await loadPins();
   restoreView(view);
   drawDocTabs();
+  void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)
   updateSectionStrip();
   bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)

@@ -52,6 +52,7 @@ import {
   splitPane,
 } from './state-seams.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
+import { loadLag } from './flow-pair-lag.ts';
 // The phone's navigation sheet (docs/handbook/viewer.md §모바일 레이아웃): documents, [원고 | 변경사항], the page field
 // with the page rows under it (drawSheetPages, scrolled to the current page) and the outline, each a destination -
 // picking one goes there and closes the sheet. The focus is the sheet itself (showSheet) and the outline's current
@@ -550,8 +551,8 @@ function switchPending(doc: string) {
   return !!pending && pending.k === doc && pending.seq === SWITCHSEQ && pending.nav === NAVGEN;
 }
 // Redraws the screen from the current META (tab switching), including open and done rows from this document before the
-// background refresh. The build chip, error panel, and auto-polling baseline are switched to that document's values
-// too.
+// background refresh, and the translation pair's lag section (its rows stay when the other document of the same pair
+// was on screen). The build chip, error panel, and auto-polling baseline are switched to that document's values too.
 function showDoc(view: KeptView | undefined) {
   endJumpForScroll();
   drawMeta();
@@ -565,6 +566,7 @@ function showDoc(view: KeptView | undefined) {
   documentPins().draw();
   documentPins().marks();
   drawDocTabs();
+  void loadLag(true);
   $('#outline-items').textContent = translate('PDF 목차를 읽는 중입니다.');
   if (document.body.classList.contains('revision-open')) changesView().load();
   pageSurface().openVector();

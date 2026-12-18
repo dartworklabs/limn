@@ -73,6 +73,24 @@ button.arc-orig-t:focus-visible{background:transparent;color:var(--primary);text
 @media (hover:hover){button.arc-orig-t:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent;color:var(--primary);text-decoration:underline}}
 .arc-orig{margin:var(--space-1) 0 0 var(--space-5);white-space:pre-wrap;word-break:break-word;color:var(--card-foreground)}
 .arc-orig b{display:block;font-size:var(--text-xs);font-weight:600;margin-bottom:2px}
+/* The translation pair's lag section (documents/view-pair-lag.ts): the list sections' head - with the words saying why
+   there is no count beside it, on the head's cap-height centre -, then flat rows like the done rows, a single divider
+   between them and no box. A row is its press, the source's first words (two lines at most, on whole-px lines) over its
+   reason, day and level word, with [짝 자리 보기] at its end. The press is drawn as text and fills on hover reaching 4px
+   past its words. */
+#lag-say,#lag-toggle .sec-name:not(:has(.sec-n)){text-box:trim-both cap alphabetic}   /* no count to centre the name's line on: its cap height is centred, as the words beside it */
+.lag-row{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) 0}
+.lag-row+.lag-row{border-top:1px solid var(--border)}
+button.lag-go{flex:1;min-width:0;flex-direction:column;align-items:stretch;gap:var(--space-1);margin:0 calc(-1 * var(--space-1));
+  padding:var(--space-1);border-color:transparent;background:transparent;font-size:var(--text-base);font-weight:400;text-align:left}
+.lag-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:var(--line-field)}
+.lag-meta{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2)}
+/* The day and the level word stand as tall as the reason's badge (its line and 1px over and under), their cap height centred in
+   it as the badge centres its own: a line of the row that wraps (English on a phone) is a whole 20px too. */
+.lag-meta>.dim{min-height:calc(1lh + 2px);line-height:calc(var(--line-label) + 2px);align-content:center;text-box:trim-both cap alphabetic}
+button.lag-pair{flex:none}
+#lag-more{margin:var(--space-2) 0 var(--space-1)}
+@media (pointer:coarse){button.lag-pair{min-height:0;height:var(--ctl-touch-sm);padding-top:0;padding-bottom:0}}   /* drawn like a card's actions, answering 44px (.hit) */
 .ns-h{margin:0 0 var(--space-2);font-size:var(--text-sm);color:var(--muted-foreground);text-transform:uppercase;letter-spacing:.06em}   /* the sheet's section heads only: a bare h3 rule reached a Markdown document's headings */
 .hint{padding:var(--space-4) var(--space-3);color:var(--muted-foreground);font-size:var(--text-base);text-align:center;line-height:1.85}
 kbd{background:var(--muted);border:1px solid var(--border);border-radius:var(--radius-sm);padding:1px var(--space-1);font:inherit;font-size:var(--text-xs);white-space:nowrap}   /* the browser's default monospace font rendered a Korean button name ('길게 누르기') with awkward spacing */
