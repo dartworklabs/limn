@@ -1389,7 +1389,7 @@ Markdown 문서는 뷰어가 원문을 그리는 문서다. `--doc` 경로가 `.
 
 ## 번역 짝 문서
 
-한 원고의 두 언어판을 문서 둘로 띄운 인스턴스는 둘을 **번역 짝**으로 선언할 수 있다. 짝은 설정이고(`--pair <원문 키>=<번역문 키>`, 인스턴스 설정 키 `PAIRS` — [operations.md](operations.md) §실행 인자, [instances.md](instances.md) §번역 짝 (`PAIRS=`)), 연결은 실행 중에 사람이 바꾸는 상태다. 연결이 켜진 짝의 핀에는 짝 문서의 자리가 붙고 `pins.md` 가 두 문서를 함께 고칠 때의 규칙을 싣는다(§번역 짝의 줄과 절). 두 문서의 블록을 묶는 규칙과 한도는 [domain.md](domain.md) §번역 짝 이 정본이다. 짝을 선언하지 않은 인스턴스의 응답·`pins.md`·핀 레코드는 바이트까지 그대로다. 출처: [ADR-0066](../adr/0066-translation-pair-documents.md).
+한 원고의 두 언어판을 문서 둘로 띄운 인스턴스는 둘을 **번역 짝**으로 선언할 수 있다. 짝은 설정이고(`--pair <원문 키>=<번역문 키>`, 인스턴스 설정 키 `PAIRS` — [operations.md](operations.md) §실행 인자, [instances.md](instances.md) §번역 짝 (`PAIRS=`)), 연결은 실행 중에 사람이 바꾸는 상태다. 연결이 켜진 짝의 핀에는 짝 문서의 자리가 붙고 `pins.md` 가 두 문서를 함께 고칠 때의 규칙을 싣는다(§번역 짝의 줄과 절). 두 문서의 블록을 묶는 규칙과 한도는 [domain.md](domain.md) §번역 짝 이 정본이다. 짝을 선언하지 않은 인스턴스의 응답·`pins.md`·핀 레코드는 바이트까지 그대로다. 출처: [ADR-0067](../adr/0067-translation-pair-documents.md).
 
 ### 연결 상태 파일 (`limn-pairs/1`)
 

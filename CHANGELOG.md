@@ -8,7 +8,7 @@ is answered as before. And translation pair documents are added: three HTTP path
 entries and on pins, seven error codes and new `pins.md` lines. Nothing is removed or renamed, and an instance that
 declares no pair answers and writes `pins.md` byte for byte as before.
 
-- **Translation pair documents (ADR-0066, proposed).** Two LaTeX documents that are one paper in two languages can be
+- **Translation pair documents (ADR-0067, proposed).** Two LaTeX documents that are one paper in two languages can be
   declared a pair: `--pair SOURCE=TRANSLATION` on `limn serve`, the instance key `PAIRS="ms=en"`, set with
   `limn doc pair <instance> <source> <translation> [--restart]` and removed with `limn doc unpair`; `limn doc list`
   shows the pair, `limn doc remove` drops the pair of a document it removes, and every command that rewrites the
