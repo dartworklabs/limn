@@ -29,8 +29,16 @@ async function loadLag(reset: boolean) {
   if (!doc || !facts || !sectionShown(facts) || offlineNow()) return;
   const current = lagCurrent(LAG, doc, facts),
     out = LAG_OUT;
+  if (reset && current) {
+    // Back on the pair whose list is held: a read out for another pair would put that pair's list in its place.
+    if (out && !lagOfPair(out.doc, doc, facts)) {
+      LAG_READS += 1;
+      LAG_OUT = null;
+    }
+    return;
+  }
   if (reset) {
-    if (current || (out && out.reset && out.revision === facts.pair_rev && lagOfPair(out.doc, doc, facts))) return;
+    if (out && out.reset && out.revision === facts.pair_rev && lagOfPair(out.doc, doc, facts)) return;
   } else if (!current || LAG.next === null || out) return;
   const read = ++LAG_READS,
     offset = reset ? 0 : LAG.next || 0;

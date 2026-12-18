@@ -7,7 +7,7 @@
 // connection is lost or back, the browser's network events call it, and so does the answer to a press of the link
 // switch (pressPairSwitch).
 import { DOC, DOCS, LAYOUT, META, META_BY, NAVGEN, OPEN_ALL, REVIEW_ALL, SWITCHSEQ } from '../app/state.ts';
-import { LAYOUT_MODE } from '../app/rules-tables.ts';
+import { LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
 import { errText, translate, translateTemplate } from '../platform/i18n.ts';
 import { isRefusal } from '../platform/api.ts';
 import { $ } from '../platform/dom.ts';
@@ -30,7 +30,7 @@ import {
   sideRange,
   stayHolds,
 } from './rules-pair.ts';
-import { documentPins, pairPlaces, type ReadingPoint } from './state-seams.ts';
+import { changesView, documentPins, pairPlaces, type ReadingPoint } from './state-seams.ts';
 import { offlineNow } from './flow-connection.ts';
 import { switchDoc } from './flow-switch.ts';
 import { loadLag } from './flow-pair-lag.ts';
@@ -138,9 +138,11 @@ async function switchDocByTab(doc: string | undefined): Promise<void> {
   const memo = rememberedPlace(ask);
   let came = memo && memo.level !== 'none' && memo.to && !memo.to.place_error ? { answer: memo, elapsedMs: 0 } : null,
     asked: AskedPlace | null = null;
+  // The touches counted when the switch started: input while an uncached document's meta is read counts too.
   const remembered = came !== null,
+    touches = PAIR_TOUCHES,
     switching = switchDoc(ask.arriving, () => {
-      asked = visitNow();
+      asked = { ...visitNow(), touches };
       if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
     });
   if (!remembered) {
@@ -179,8 +181,13 @@ for (const list of [$('#doc-links'), $('#doc-pop-list'), $('#ns-docs-list')]) {
 for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'keydown'])
   document.addEventListener(eventType, touchPair, { capture: true, passive: true });
 
-// How many presses of a lag row's side were made: the answer to one that a later press replaced is dropped.
-let SIDE_PRESSES = 0;
+// How many presses that land a place in the main pane were made - a lag row's side and a card's [짝 자리 보기]
+// alike -: the answer to one that a later press of either replaced is dropped.
+let PLACE_PRESSES = 0;
+// Shows the manuscript when the changes view covers it (it would hide the place a press lands on), as a switch does.
+function showManuscript() {
+  if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
+}
 // Goes to one side of a lag row on document doc: asks doc's own place of the side's line range (sideRange) - its first
 // range, or the one line it stands after or before when it has none -, then switches to doc and puts that place at the
 // reading depth, at once on the arrival's draw or in a glide on the document on screen, flashing its boxes only when
@@ -190,7 +197,7 @@ let SIDE_PRESSES = 0;
 // nowhere, and a side with no line at all just switches.
 async function goToSide(doc: string, side: LagSide) {
   const range = sideRange(side),
-    press = ++SIDE_PRESSES,
+    press = ++PLACE_PRESSES,
     seq = SWITCHSEQ,
     navigation = NAVGEN;
   if (!range) {
@@ -203,7 +210,7 @@ async function goToSide(doc: string, side: LagSide) {
   } catch (error) {
     return; // said by api()
   }
-  if (press !== SIDE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  if (press !== PLACE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
   const land = (instant: boolean) => {
     const build = META ? META.pages_build : '',
       place = departurePlace(answer, build),
@@ -215,8 +222,10 @@ async function goToSide(doc: string, side: LagSide) {
     if (note)
       lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
   };
-  if (doc === DOC) land(false);
-  else await switchDoc(doc, () => land(true));
+  if (doc === DOC) {
+    showManuscript();
+    land(false);
+  } else await switchDoc(doc, () => land(true));
 }
 // A press on row `index` of the lag list: its source side (act 'lag-go') or its translation side ('lag-pair'), each on
 // its own document of the pair on screen (goToSide). Nothing is asked while the connection is lost or when the row is
@@ -232,8 +241,9 @@ function pressLagRow(act: string | undefined, index: number) {
   else if (act === 'lag-pair') void goToSide(roles.translation, row.translation);
 }
 
-// The presses of a card's [짝 자리 보기] so far: an answer shows its place only while its press is the last one.
-let PIN_PLACE_PRESS = 0;
+// The pin whose [짝 자리 보기] request is out (its document and lines), or null: a press on the same pin sends
+// nothing until it comes, even from a button the list drew again meanwhile.
+let PIN_PLACE_OUT: string | null = null;
 // Shows answer's place in the document on screen: it stands depth px under the PDF pane's top - at once when the
 // arrival's own draw shows it (instant), else in a glide - and its boxes flash, when the answer gives a place on a page
 // of the build on screen. Its note says why there is none, or that the place is a whole group or section (sayArrival).
@@ -262,9 +272,10 @@ function landPinPlace(answer: PairPlaceAnswer, depth: number, instant: boolean) 
 // a switch or a history traversal shows nothing and says nothing. Nothing is asked while the connection is lost
 // (offlineNow) or while this button's request is out.
 async function showPairPlace(doc: string, range: PairRange, partner: string, button: HTMLElement | null = null) {
-  if (offlineNow() || (button && button.getAttribute('aria-busy') === 'true')) return;
-  PIN_PLACE_PRESS += 1;
-  const press = PIN_PLACE_PRESS,
+  const out = [doc, range.file, range.lo, range.hi].join('\u0001');
+  if (offlineNow() || PIN_PLACE_OUT === out) return;
+  PIN_PLACE_OUT = out;
+  const press = ++PLACE_PRESSES,
     seq = SWITCHSEQ,
     navigation = NAVGEN,
     pressPoint = pairPlaces().readingPoint();
@@ -275,17 +286,20 @@ async function showPairPlace(doc: string, range: PairRange, partner: string, but
   } catch (error) {
     return; // said by api() (a request that got no answer or an error status): the view stays
   } finally {
+    if (PIN_PLACE_OUT === out) PIN_PLACE_OUT = null;
     if (button) button.removeAttribute('aria-busy');
   }
-  if (press !== PIN_PLACE_PRESS || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  if (press !== PLACE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
   // The reading depth as the pages stand when the place is shown; the press's when no page is under the point then.
   const land = (instant: boolean) => {
     const point = pairPlaces().readingPoint() || pressPoint;
     landPinPlace(answer, point ? point.depth : 0, instant);
   };
   if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false); // the list's sheet would cover the place
-  if (partner === DOC) land(false);
-  else await switchDoc(partner, () => land(true));
+  if (partner === DOC) {
+    showManuscript();
+    land(false);
+  } else await switchDoc(partner, () => land(true));
 }
 
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
@@ -300,11 +314,18 @@ function refreshPair() {
 window.addEventListener('online', refreshPair);
 window.addEventListener('offline', refreshPair);
 
-// Keeps facts as document doc's pair: the remembered pair place is forgotten and a pair touch counted. The partner's
-// entry and the pins follow at the next light poll, whose moved pair_rev reads them again.
+// Keeps facts as document doc's pair, and the values the pair shares (its link, who switched it and when, its lag
+// list's state and its revision) on the partner's entry, whose switch and tab switch would otherwise go by the old link
+// until the next light poll: the remembered pair place is forgotten and a pair touch counted. The pins follow at that
+// poll, whose moved pair_rev reads them again.
 function keepPair(doc: string, facts: PairFacts) {
-  const entry = docInfo(doc);
+  const entry = docInfo(doc),
+    partner = docInfo(facts.doc);
   if (entry) entry.pair = facts;
+  if (partner && partner.pair && partner.pair.doc === doc) {
+    const { linked, link_error, at, by, lag_state, lag_n, pair_rev } = facts;
+    partner.pair = { doc, role: partner.pair.role, linked, link_error, at, by, lag_state, lag_n, pair_rev };
+  }
   forgetPlace();
   touchPair();
 }

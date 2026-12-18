@@ -272,10 +272,10 @@ class PairDocsBase(BrowserBase):
         """Fulfil route with status and data as JSON."""
         route.fulfill(status=status, headers={"content-type": "application/json"}, body=json.dumps(data))
 
-    def hold(self, page, glob: str) -> Callable[[], None]:
-        """Hold the next request on page matching glob (a later one goes on as usual); the function returned waits for it
-        to come, then answers it as this run would answer it then. Do not settle() while one is held: settle waits for
-        every fetch in flight."""
+    def hold(self, page, glob: str | Callable[[str], bool]) -> Callable[[], None]:
+        """Hold the next request on page matching glob - a URL glob, or a predicate of the URL - (a later one goes on as
+        usual); the function returned waits for it to come, then answers it as this run would answer it then. Do not
+        settle() while one is held: settle waits for every fetch in flight."""
         held = []
 
         def catch(route):

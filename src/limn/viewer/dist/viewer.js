@@ -10341,14 +10341,23 @@ function drawLag() {
   writeHidden(say, !head.say);
   writeHidden($('#lag-body'), !LAG.open);
   const focused = focusedElement(),
-    kept = focused && focused.closest('#lag-rows') ? [focused.dataset.act, focused.dataset.row] : null;
+    kept = focused && focused.closest('#lag-rows') ? [focused.dataset.act, focused.dataset.row] : null,
+    rowsBefore = $('#lag-rows').children.length;
   drawOnce($('#lag-rows'), html`${rows.map((row, index) => lagRow(row, index, disabled))}`);
   if (kept && !focused?.isConnected) {
     const again = findMaybe($('#lag-rows'), `[data-act="${kept[0]}"][data-row="${kept[1]}"]`, HTMLElement);
     if (again) again.focus({ preventScroll: true });
   }
-  const more = $('#lag-more');
-  writeHidden(more, !listed || LAG.next === null);
+  const more = $('#lag-more'),
+    hideMore = !listed || LAG.next === null;
+  // [더 읽기] that goes with the last page while it has the focus gives it to the first row that page added (the last
+  // row when it added none), so the focus stays in the list.
+  if (hideMore && !more.hidden && focused === more) {
+    const goes = findAll($('#lag-rows'), ':scope>.lag-row>[data-act="lag-go"]', HTMLElement),
+      next = goes[rowsBefore] || goes[goes.length - 1];
+    if (next) next.focus({ preventScroll: true });
+  }
+  writeHidden(more, hideMore);
   setDisabled(more, disabled);
 }
 // Marks [더 읽기] busy while the next page is being read, or not.
@@ -10382,8 +10391,16 @@ async function loadLag(reset) {
   if (!doc || !facts || !sectionShown(facts) || offlineNow()) return;
   const current = lagCurrent(LAG, doc, facts),
     out = LAG_OUT;
+  if (reset && current) {
+    // Back on the pair whose list is held: a read out for another pair would put that pair's list in its place.
+    if (out && !lagOfPair(out.doc, doc, facts)) {
+      LAG_READS += 1;
+      LAG_OUT = null;
+    }
+    return;
+  }
   if (reset) {
-    if (current || (out && out.reset && out.revision === facts.pair_rev && lagOfPair(out.doc, doc, facts))) return;
+    if (out && out.reset && out.revision === facts.pair_rev && lagOfPair(out.doc, doc, facts)) return;
   } else if (!current || LAG.next === null || out) return;
   const read = ++LAG_READS,
     offset = reset ? 0 : LAG.next || 0;
@@ -22110,9 +22127,11 @@ async function switchDocByTab(doc) {
   const memo = rememberedPlace(ask);
   let came = memo && memo.level !== 'none' && memo.to && !memo.to.place_error ? { answer: memo, elapsedMs: 0 } : null,
     asked = null;
+  // The touches counted when the switch started: input while an uncached document's meta is read counts too.
   const remembered = came !== null,
+    touches = PAIR_TOUCHES,
     switching = switchDoc(ask.arriving, () => {
-      asked = visitNow();
+      asked = { ...visitNow(), touches };
       if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
     });
   if (!remembered) {
@@ -22151,8 +22170,13 @@ for (const list of [$('#doc-links'), $('#doc-pop-list'), $('#ns-docs-list')]) {
 for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'keydown'])
   document.addEventListener(eventType, touchPair, { capture: true, passive: true });
 
-// How many presses of a lag row's side were made: the answer to one that a later press replaced is dropped.
-let SIDE_PRESSES = 0;
+// How many presses that land a place in the main pane were made - a lag row's side and a card's [짝 자리 보기]
+// alike -: the answer to one that a later press of either replaced is dropped.
+let PLACE_PRESSES = 0;
+// Shows the manuscript when the changes view covers it (it would hide the place a press lands on), as a switch does.
+function showManuscript() {
+  if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
+}
 // Goes to one side of a lag row on document doc: asks doc's own place of the side's line range (sideRange) - its first
 // range, or the one line it stands after or before when it has none -, then switches to doc and puts that place at the
 // reading depth, at once on the arrival's draw or in a glide on the document on screen, flashing its boxes only when
@@ -22162,7 +22186,7 @@ let SIDE_PRESSES = 0;
 // nowhere, and a side with no line at all just switches.
 async function goToSide(doc, side) {
   const range = sideRange(side),
-    press = ++SIDE_PRESSES,
+    press = ++PLACE_PRESSES,
     seq = SWITCHSEQ,
     navigation = NAVGEN;
   if (!range) {
@@ -22175,7 +22199,7 @@ async function goToSide(doc, side) {
   } catch (error) {
     return; // said by api()
   }
-  if (press !== SIDE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  if (press !== PLACE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
   const land = (instant) => {
     const build = META ? META.pages_build : '',
       place = departurePlace(answer, build),
@@ -22187,8 +22211,10 @@ async function goToSide(doc, side) {
     if (note)
       lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
   };
-  if (doc === DOC) land(false);
-  else await switchDoc(doc, () => land(true));
+  if (doc === DOC) {
+    showManuscript();
+    land(false);
+  } else await switchDoc(doc, () => land(true));
 }
 // A press on row `index` of the lag list: its source side (act 'lag-go') or its translation side ('lag-pair'), each on
 // its own document of the pair on screen (goToSide). Nothing is asked while the connection is lost or when the row is
@@ -22204,8 +22230,9 @@ function pressLagRow(act, index) {
   else if (act === 'lag-pair') void goToSide(roles.translation, row.translation);
 }
 
-// The presses of a card's [짝 자리 보기] so far: an answer shows its place only while its press is the last one.
-let PIN_PLACE_PRESS = 0;
+// The pin whose [짝 자리 보기] request is out (its document and lines), or null: a press on the same pin sends
+// nothing until it comes, even from a button the list drew again meanwhile.
+let PIN_PLACE_OUT = null;
 // Shows answer's place in the document on screen: it stands depth px under the PDF pane's top - at once when the
 // arrival's own draw shows it (instant), else in a glide - and its boxes flash, when the answer gives a place on a page
 // of the build on screen. Its note says why there is none, or that the place is a whole group or section (sayArrival).
@@ -22234,9 +22261,10 @@ function landPinPlace(answer, depth, instant) {
 // a switch or a history traversal shows nothing and says nothing. Nothing is asked while the connection is lost
 // (offlineNow) or while this button's request is out.
 async function showPairPlace(doc, range, partner, button = null) {
-  if (offlineNow() || (button && button.getAttribute('aria-busy') === 'true')) return;
-  PIN_PLACE_PRESS += 1;
-  const press = PIN_PLACE_PRESS,
+  const out = [doc, range.file, range.lo, range.hi].join('\u0001');
+  if (offlineNow() || PIN_PLACE_OUT === out) return;
+  PIN_PLACE_OUT = out;
+  const press = ++PLACE_PRESSES,
     seq = SWITCHSEQ,
     navigation = NAVGEN,
     pressPoint = pairPlaces().readingPoint();
@@ -22247,17 +22275,20 @@ async function showPairPlace(doc, range, partner, button = null) {
   } catch (error) {
     return; // said by api() (a request that got no answer or an error status): the view stays
   } finally {
+    if (PIN_PLACE_OUT === out) PIN_PLACE_OUT = null;
     if (button) button.removeAttribute('aria-busy');
   }
-  if (press !== PIN_PLACE_PRESS || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  if (press !== PLACE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
   // The reading depth as the pages stand when the place is shown; the press's when no page is under the point then.
   const land = (instant) => {
     const point = pairPlaces().readingPoint() || pressPoint;
     landPinPlace(answer, point ? point.depth : 0, instant);
   };
   if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false); // the list's sheet would cover the place
-  if (partner === DOC) land(false);
-  else await switchDoc(partner, () => land(true));
+  if (partner === DOC) {
+    showManuscript();
+    land(false);
+  } else await switchDoc(partner, () => land(true));
 }
 
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
@@ -22272,11 +22303,18 @@ function refreshPair() {
 window.addEventListener('online', refreshPair);
 window.addEventListener('offline', refreshPair);
 
-// Keeps facts as document doc's pair: the remembered pair place is forgotten and a pair touch counted. The partner's
-// entry and the pins follow at the next light poll, whose moved pair_rev reads them again.
+// Keeps facts as document doc's pair, and the values the pair shares (its link, who switched it and when, its lag
+// list's state and its revision) on the partner's entry, whose switch and tab switch would otherwise go by the old link
+// until the next light poll: the remembered pair place is forgotten and a pair touch counted. The pins follow at that
+// poll, whose moved pair_rev reads them again.
 function keepPair(doc, facts) {
-  const entry = docInfo(doc);
+  const entry = docInfo(doc),
+    partner = docInfo(facts.doc);
   if (entry) entry.pair = facts;
+  if (partner && partner.pair && partner.pair.doc === doc) {
+    const { linked, link_error, at, by, lag_state, lag_n, pair_rev } = facts;
+    partner.pair = { doc, role: partner.pair.role, linked, link_error, at, by, lag_state, lag_n, pair_rev };
+  }
   forgetPlace();
   touchPair();
 }
@@ -41780,7 +41818,7 @@ function pairReadingDepth() {
 }
 // The point at the middle of the free PDF area (popoverFreeArea), PAIR_TIMING.pointDepth of its height down, read on
 // the page under it. Null when no page is under the point, or no build is on screen (the document is drawn from its
-// source or has never built).
+// source or has never built), or the pages are not laid out (the changes view hides the PDF area: every box is empty).
 function pairReadingPoint() {
   if (!META || !META.pages_build) return null;
   const area = popoverFreeArea(),
@@ -41788,6 +41826,7 @@ function pairReadingPoint() {
     y = readingHeight(area);
   for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
     const rect = pageElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
     return {
       page: Number(pageElement.dataset.page),

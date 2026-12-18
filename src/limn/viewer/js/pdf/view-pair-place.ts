@@ -23,7 +23,7 @@ function pairReadingDepth() {
 }
 // The point at the middle of the free PDF area (popoverFreeArea), PAIR_TIMING.pointDepth of its height down, read on
 // the page under it. Null when no page is under the point, or no build is on screen (the document is drawn from its
-// source or has never built).
+// source or has never built), or the pages are not laid out (the changes view hides the PDF area: every box is empty).
 function pairReadingPoint(): ReadingPoint | null {
   if (!META || !META.pages_build) return null;
   const area = popoverFreeArea(),
@@ -31,6 +31,7 @@ function pairReadingPoint(): ReadingPoint | null {
     y = readingHeight(area);
   for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
     const rect = pageElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
     return {
       page: Number(pageElement.dataset.page),

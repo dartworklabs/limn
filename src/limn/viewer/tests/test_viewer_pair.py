@@ -23,6 +23,7 @@ from helpers_pair import (
     BUILD,
     LAG_ROW,
     PAIR,
+    PDF_READY,
     SIDES,
     SOURCE_FILE,
     TRANSLATION_FILE,
@@ -198,6 +199,22 @@ class PairSwitch(PairDocsBase):
         self.assertEqual((off["icon"], off["text"], off["label"]), ("ic-unlink", "연결 꺼짐", "번역 짝 연결"))
         self.assertEqual([json.loads(body) for body in bodies], [{"doc": "ms", "linked": False}])
         self.assertTrue(page.evaluate("document.querySelector(%s)===window.__switch" % json.dumps(ROW_SWITCH)))
+
+    def test_a_press_switches_both_documents_at_once(self):
+        """A press off answered: the partner's entry reads it too before any poll - the link off, the new pair_rev and who
+        switched it, its own role kept - so en shows the switch off at once."""
+        page = self.view()
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        page.click(ROW_SWITCH)
+        self.pressed_becomes(page, "false")
+        partner = page.evaluate("docInfo('en').pair")
+        self.assertEqual(
+            (partner["doc"], partner["role"], partner["linked"], partner["pair_rev"], partner["by"]),
+            ("ms", "translation", False, self.pair["en"]["pair_rev"], ALICE_BY),
+        )
+        page.evaluate("switchDoc('en')")
+        page.wait_for_function("DOC==='en'")
+        self.assertEqual(self.state(page)["pressed"], "false")
 
     def test_the_switch_speaks_english_on_an_english_screen(self):
         """An English screen: 'Link on', named 'Translation pair link', its tip 'On from the start'."""
@@ -445,6 +462,14 @@ class PairPlace(PairDocsBase):
             )
         )
 
+    def test_no_point_while_the_changes_view_covers_the_pages(self):
+        """The changes view open: the pages are hidden (no box), so no point is read rather than one of NaN fractions."""
+        page = self.desktop()
+        page.click("#view-revisions")
+        page.wait_for_function("document.body.classList.contains('revision-open')")
+        self.assertEqual(page.evaluate("document.getElementById('p1').getBoundingClientRect().height"), 0)
+        self.assertIsNone(page.evaluate("pairPlaces().readingPoint()"))
+
     def test_place_at_puts_y_at_depth(self):
         """placeAt(1, y, depth) scrolls the pages so that y down page 1 stands depth px under the pane top (within 2px),
         and the pages stay there once the jump has settled."""
@@ -652,6 +677,44 @@ class PairCard(PairDocsBase):
         settle(page)
         self.assertEqual((page.evaluate("DOC"), page.evaluate(SCROLL)), ("ms", scroll))
         self.assertEqual((page.evaluate(FLASHING), page.evaluate(ARRIVAL_SAYS)), (0, None))
+
+    def test_a_later_lag_row_press_drops_the_answer(self):
+        """A press on ms's card with its answer held, then a lag row's press that places on ms at once: the later press is
+        the one that counts, so the card's late answer neither switches to en nor moves ms."""
+        pin_id = self.pin()
+        page = self.view()
+        release = self.hold(page, PLACE_GLOB)
+        page.click(PAIR_BUTTON % pin_id)
+        page.click(FIRST_GO)
+        until(page, "%s > 0" % FLASHING)
+        self.lands(page, SIDES["ms"]["y"])
+        release()
+        page.wait_for_timeout(400)
+        settle(page)
+        self.assertEqual(page.evaluate("DOC"), "ms")
+        self.lands(page, SIDES["ms"]["y"])
+        self.assertEqual(len(self.place_requests()), 2)
+
+    def test_a_redrawn_button_asks_once(self):
+        """A press with its answer held, then the pin list drawn again (the button made anew, not busy): a press on the
+        new button asks nothing more, and the one answer switches to en."""
+        pin_id = self.pin()
+        page = self.view()
+        button = PAIR_BUTTON % pin_id
+        release = self.hold(page, PLACE_GLOB)
+        page.click(button)
+        page.evaluate("s => {document.querySelector(s).__old = true; drawPins();}", button)
+        self.assertEqual(
+            page.evaluate("s => (b => [!!b.__old, b.getAttribute('aria-busy')])(document.querySelector(s))", button),
+            [False, None],
+        )
+        page.click(button)
+        page.wait_for_timeout(200)
+        release()
+        page.wait_for_function("DOC==='en'")
+        self.lands(page, SIDES["en"]["y"])
+        settle(page)
+        self.assertEqual(self.place_requests(), [self.asked_lines(page, pin_id)])
 
     def test_none_and_place_error_switch_and_say_why(self):
         """An answer with no place (level none) and one whose place is not in en's build (to.place_error) each still
@@ -1225,6 +1288,28 @@ class PairSwitchLanding(PairDocsBase):
         release()
         self.stays(page, scroll)
 
+    def test_a_scroll_while_an_uncached_document_loads_drops_the_answer(self):
+        """en never read (its meta not cached) and its meta held while a wheel turns: the answer, come at once, waits for
+        en's draw and then no longer moves the view - the wheel came after the switch started."""
+        page = self.view()
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        depth = self.pair_depth(page)
+        release = self.hold(page, lambda url: "/api/meta?" in url and "doc=en" in url and "light=1" not in url)
+        page.click(EN_LINK)
+        until(page, lambda: len(self.place_requests()) == 1)
+        page.evaluate(
+            "window.__wheeled = false; addEventListener('wheel', () => { window.__wheeled = true; }, {once: true})"
+        )
+        page.mouse.wheel(0, 40)
+        until(page, "window.__wheeled")
+        self.assertEqual(page.evaluate("DOC"), "ms")
+        release()
+        page.wait_for_function("DOC==='en'")
+        page.wait_for_function(PDF_READY)
+        scroll = page.evaluate(SCROLL)
+        self.stays(page, scroll)
+        self.assertGreater(abs(page.evaluate(STANDS, SIDES["en"]["y"]) - depth), 2)
+
     def test_a_hovered_link_makes_the_first_draw_the_pair_place(self):
         """The pointer on en's link asks the pair place ahead; the click after its answer asks nothing more, and the first
         frame after the click already shows en's paragraph at the height ms's stood."""
@@ -1667,6 +1752,33 @@ class PairLag(PairDocsBase):
         self.assertEqual((state["more"], state["rows"][-1]["title"]), (False, "Row 200"))
         self.assertEqual([read["offset"] for read in self.lag_reads()], [["0"], ["200"]])
 
+    def test_the_last_page_hands_the_focus_to_its_first_row(self):
+        """[더 읽기] pressed from the keyboard reads the last page and goes: the focus moves to the first row it added
+        rather than falling to the page."""
+        self.lag_rows = lag_rows(201)
+        self.count_rows(201)
+        page = self.view()
+        page.focus("#lag-more")
+        page.keyboard.press("Enter")
+        until(page, lambda: len(page.evaluate(LAG_SAYS)["rows"]) == 201)
+        focused = """() => [...document.querySelectorAll('#lag-rows>.lag-row>[data-act=lag-go]')]
+          .indexOf(document.activeElement)"""
+        self.assertEqual(page.evaluate(focused), 200)
+        self.assertFalse(page.evaluate(LAG_SAYS)["more"])
+
+    def test_a_press_while_the_changes_view_is_open_shows_the_manuscript(self):
+        """The changes view open on the source: a row's press, which places on the document on screen, shows the
+        manuscript again, as a switch does, and puts the paragraph at the reading depth, flashing it."""
+        page = self.view()
+        page.click("#view-revisions")
+        page.wait_for_function("document.body.classList.contains('revision-open')")
+        settle(page)
+        page.click(FIRST_GO)
+        page.wait_for_function("!document.body.classList.contains('revision-open')")
+        until(page, "%s > 0" % FLASHING)
+        self.lands(page, SIDES["ms"]["y"])
+        self.assertEqual(page.evaluate("DOC"), "ms")
+
     def test_a_new_pair_rev_reads_from_the_start(self):
         """After [더 읽기], the list changes elsewhere: the next light poll's new pair_rev reads it from offset 0 and the
         section holds its new rows only."""
@@ -1725,3 +1837,40 @@ class PairLag(PairDocsBase):
         self.assertEqual(page.evaluate(LAG_SAYS), before)
         self.assertEqual(page.evaluate("window.__lagChanges"), [])
         self.assertEqual(len(self.lag_reads()), 1)
+
+
+class PairLagTwoPairs(PairDocsBase):
+    """Two pairs on one instance: ms with en, and nt with a partner this run does not serve. One lag list is held at a
+    time, so a read out for one pair must not land on the other's section."""
+
+    THIRD = "nt=Notes:notes.pdf"
+
+    def test_a_late_read_for_another_pair_is_dropped(self):
+        """On ms with its list held, a switch to nt reads nt's list; back on ms before it comes, its late answer is
+        dropped: ms's section still shows ms's own row, and no read is started again."""
+        self.pair["nt"] = {
+            "doc": "zz",
+            "role": "source",
+            "linked": True,
+            "lag_state": "ready",
+            "lag_n": 3,
+            "pair_rev": "7c0de0000001",
+        }
+        page = self.view()
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        before = page.evaluate(LAG_SAYS)
+        self.assertEqual(len(before["rows"]), 1)
+        release = self.hold(page, lambda url: "/api/pair?" in url and "doc=nt" in url)
+        with page.expect_request(lambda request: "/api/pair?" in request.url and "doc=nt" in request.url):
+            page.evaluate("switchDoc('nt')")
+        page.wait_for_function("DOC==='nt'")
+        page.evaluate("switchDoc('ms')")
+        page.wait_for_function("DOC==='ms'")
+        self.lag_rows = lag_rows(3, head="Notes")
+        release()
+        page.wait_for_timeout(300)
+        settle(page)
+        self.assertEqual(page.evaluate(LAG_SAYS), before)
+        self.assertEqual(page.evaluate("LAG.doc"), "ms")
+        reads = [parse_qs(urlparse(path).query)["doc"] for path in self.pair_requests if path.startswith("/api/pair?")]
+        self.assertEqual(reads, [["ms"], ["nt"]])

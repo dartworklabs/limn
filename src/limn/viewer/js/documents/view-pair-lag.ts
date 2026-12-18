@@ -10,7 +10,7 @@
 import { DOC } from '../app/state.ts';
 import { translate } from '../platform/i18n.ts';
 import { type Html, html, lucideIcon, setHtml } from '../platform/markup.ts';
-import { $, findMaybe, focusedElement } from '../platform/dom.ts';
+import { $, findAll, findMaybe, focusedElement } from '../platform/dom.ts';
 import { docInfo } from './state.ts';
 import { LAG } from './state-pair.ts';
 import { lagDate, lagHead, lagLevelText, lagOfPair, lagTitle, lagWhyText, sectionShown } from './rules-pair.ts';
@@ -70,14 +70,23 @@ function drawLag() {
   writeHidden(say, !head.say);
   writeHidden($('#lag-body'), !LAG.open);
   const focused = focusedElement(),
-    kept = focused && focused.closest('#lag-rows') ? [focused.dataset.act, focused.dataset.row] : null;
+    kept = focused && focused.closest('#lag-rows') ? [focused.dataset.act, focused.dataset.row] : null,
+    rowsBefore = $('#lag-rows').children.length;
   drawOnce($('#lag-rows'), html`${rows.map((row, index) => lagRow(row, index, disabled))}`);
   if (kept && !focused?.isConnected) {
     const again = findMaybe($('#lag-rows'), `[data-act="${kept[0]}"][data-row="${kept[1]}"]`, HTMLElement);
     if (again) again.focus({ preventScroll: true });
   }
-  const more = $('#lag-more');
-  writeHidden(more, !listed || LAG.next === null);
+  const more = $('#lag-more'),
+    hideMore = !listed || LAG.next === null;
+  // [더 읽기] that goes with the last page while it has the focus gives it to the first row that page added (the last
+  // row when it added none), so the focus stays in the list.
+  if (hideMore && !more.hidden && focused === more) {
+    const goes = findAll($('#lag-rows'), ':scope>.lag-row>[data-act="lag-go"]', HTMLElement),
+      next = goes[rowsBefore] || goes[goes.length - 1];
+    if (next) next.focus({ preventScroll: true });
+  }
+  writeHidden(more, hideMore);
   setDisabled(more, disabled);
 }
 // Marks [더 읽기] busy while the next page is being read, or not.
