@@ -51,7 +51,7 @@ import { REQUEST_KIND, SAVE_MODE } from '../app/rules-tables.ts';
 import { verdictOf } from '../app/rules-pins.ts';
 import { isMe } from '../app/state-people.ts';
 import { isRegion, pdoc, verdictLabel, viewerBlocked } from '../documents/state.ts';
-import { offlineNow } from '../documents/flow-polling.ts';
+import { offlineNow } from '../documents/flow-connection.ts';
 import { composerPins, composerQueue, composerVerdict } from './state-seams.ts';
 /**
  * Append once to the displayed pin revision; conflicts keep the draft, and undo can restore only that verified prior

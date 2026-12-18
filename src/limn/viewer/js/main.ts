@@ -280,9 +280,7 @@ import { offeredWords, shownWords, roveSegment } from './platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from './app/rules-tables.ts';
 import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn } from './documents/state.ts';
 import { useLevel } from './documents/rules.ts';
-// The translation pair's rules and requests, bundled before the views that call them.
-import './documents/rules-pair.ts';
-import './documents/api-pair.ts';
+import { pressPairSwitch } from './documents/flow-pair.ts';
 import { setHtml } from './platform/markup.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
@@ -801,6 +799,9 @@ document.addEventListener('click', (event) => {
     case 'doc-more':
       toggleDocMenu();
       break; // [+N]: the documents popover (documents/view-tabs.ts)
+    case 'pair-link':
+      if (control.getAttribute('aria-disabled') !== 'true' && DOC) void pressPairSwitch(DOC);
+      break; // the translation pair's link switch (documents/flow-pair.ts)
     case 'nav-sheet':
       openNavigationSheet();
       break;

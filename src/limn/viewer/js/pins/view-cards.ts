@@ -53,7 +53,8 @@ import { who, isMe, isOwner } from '../app/state-people.ts';
 import { avatar } from '../app/view-people.ts';
 import { pinVerdicts } from './state-seams.ts';
 import { PURGING } from './state.ts';
-import { relSpan, stampSpan, relTime, stampText, timeParts } from './view-time.ts';
+import { relSpan, stampSpan, relTime, stampText } from './view-time.ts';
+import { timeParts } from '../app/rules-time.ts';
 import { multiDoc } from '../documents/view-tabs.ts';
 
 /** Native active/review cards and archive rows preserve their state-specific actions.

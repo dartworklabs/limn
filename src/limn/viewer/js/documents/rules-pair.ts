@@ -129,13 +129,13 @@ function lagHead(facts: PairFacts, error: string | null) {
   }
   return { count: null, say: null };
 }
-// The link switch's tip: who switched it and when, that it was on from the start, or that the link file cannot be
-// read; a viewer is also told it cannot change it. Pure.
-function switchTip(facts: PairFacts, viewer: boolean) {
+// The link switch's tip: who switched it and when (at: facts.at as the screen says a time), that it was on from the
+// start, or that the link file cannot be read; a viewer is also told it cannot change it. Pure.
+function switchTip(facts: PairFacts, viewer: boolean, at: string) {
   let tip: string;
   if (facts.link_error) tip = translate('연결 꺼짐(연결 상태 파일을 읽지 못함)');
   else if (facts.by && facts.at) {
-    const values = { name: facts.by.name, at: facts.at };
+    const values = { name: facts.by.name, at };
     tip = facts.linked
       ? translateTemplate('{name}님이 {at}에 켰습니다', values)
       : translateTemplate('{name}님이 {at}에 껐습니다', values);

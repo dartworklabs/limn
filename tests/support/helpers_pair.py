@@ -7,7 +7,8 @@ GET /api/meta reads (self.pair, one PairFacts per document, keys and values as s
 GET /api/pair-place and POST /api/pair-link are answered with canned JSON copied from spec §4 and §8 (place_answer,
 pair_answer, the link switch changing self.pair). Every /api/pair* request is logged (self.pair_requests). hold(page,
 glob) holds the next request matching glob and returns a function that answers it later, as it would have been
-answered then.
+answered then. self.role, when set, is the role both meta reads give the person (me.role), and while self.meta_down
+holds the light meta poll gets no answer (the request fails as a lost connection does).
 
 The pair helpers of the server's own tests (helpers_pairs.py, serve_pair) are another thing: they declare the pair on
 the server and need no browser.
@@ -107,11 +108,12 @@ def pair_answer(facts: Mapping[str, object], offset: int) -> dict[str, object]:
 
 class EntriesPatch:
     """A Playwright route whose fulfil puts each document entry's pair (pairs, by key) into the JSON body the handler
-    answered - its `docs` list; an entry of a key pairs does not name is left as it is."""
+    answered - its `docs` list; an entry of a key pairs does not name is left as it is - and role, when given, as the
+    person's role of a body that names the person (`me`)."""
 
-    def __init__(self, route, pairs: Mapping[str, Mapping[str, object]]):
-        """Wrap route; pairs holds the pair of each paired document by key."""
-        self._route, self._pairs = route, pairs
+    def __init__(self, route, pairs: Mapping[str, Mapping[str, object]], role: str | None = None):
+        """Wrap route; pairs holds the pair of each paired document by key, role the person's role (None: as answered)."""
+        self._route, self._pairs, self._role = route, pairs, role
 
     def __getattr__(self, name):
         """Everything but fulfill is the route's own (forward() reads its request)."""
@@ -123,6 +125,8 @@ class EntriesPatch:
         for entry in data.get("docs") or []:
             if entry.get("key") in self._pairs:
                 entry["pair"] = copy.deepcopy(dict(self._pairs[entry["key"]]))
+        if self._role and isinstance(data.get("me"), dict):
+            data["me"]["role"] = self._role
         self._route.fulfill(status=status, headers=headers, body=json.dumps(data))
 
 
@@ -145,7 +149,8 @@ class PairDocsBase(BrowserBase):
 
     def setUp(self):
         """The two LaTeX documents with their builds, THIRD with one page, the pair linked from the start, no request
-        logged and no refusal set for the link switch."""
+        logged, no refusal set for the link switch, the person's role as the server answers it and the light poll
+        answered."""
         super().setUp()
         src = ps.APP.C.src
         (src / "en").mkdir(exist_ok=True)
@@ -166,16 +171,20 @@ class PairDocsBase(BrowserBase):
         self.pair: dict[str, dict[str, object]] = copy.deepcopy(PAIR)
         self.pair_requests: list[str] = []
         self.link_refusal: tuple[int, dict[str, object]] | None = None
+        self.role: str | None = None
+        self.meta_down = False
 
     def route(self, route):
-        """The pair paths answered here (answer_pair), the document lists patched with self.pair, the rest as
-        BrowserBase routes them."""
+        """The pair paths answered here (answer_pair), the document lists patched with self.pair (and self.role), the
+        light meta poll failed while self.meta_down holds, the rest as BrowserBase routes them."""
         u = urlparse(route.request.url)
         if u.netloc == "viewer.test" and u.path.startswith("/api/pair"):
             self.pair_requests.append(u.path + ("?" + u.query if u.query else ""))
             return self.answer_pair(route)
+        if self.meta_down and u.netloc == "viewer.test" and u.path == "/api/meta" and "light=1" in u.query:
+            return route.abort("internetdisconnected")
         if u.netloc == "viewer.test" and u.path in ("/api/docs", "/api/meta"):
-            return self.forward(EntriesPatch(route, self.pair))
+            return self.forward(EntriesPatch(route, self.pair, self.role))
         return super().route(route)
 
     def answer_pair(self, route) -> None:

@@ -104,8 +104,11 @@ async function pollLightOnce() {
     if (back) digestSoon();
     if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
     setPollFails(POLL_FAILS + 1);
-    // read out once, as it is lost (rule 1)
-    if (POLL_FAILS === 2) announce(translate('연결 끊김 · 다시 잇는 중'), true);
+    // read out once, as it is lost (rule 1); the pair's switch cannot be pressed from now on
+    if (POLL_FAILS === 2) {
+      announce(translate('연결 끊김 · 다시 잇는 중'), true);
+      refreshPair();
+    }
     if (POLL_FAILS >= 2) $('#conn-lost').hidden = false;
     return;
   }
@@ -118,6 +121,7 @@ async function pollLightOnce() {
   } // a return to the same document is a new visit too
   setPollFails(0);
   $('#conn-lost').hidden = true;
+  if (was >= 2) refreshPair(); // the connection is back: the pair's switch can be pressed again
   if (back || was > 0 || versionDue()) checkVersion(drawStatus);
   // the connection is back: the pins kept while it was gone are written (offline/flow.ts)
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
@@ -233,10 +237,4 @@ function setLastSrcMtime<Value extends typeof LAST_SRC_MTIME>(value: Value): Val
   LAST_SRC_MTIME = value;
   return value;
 }
-// Whether this tab should keep a pin instead of sending it: the light poll has lost the server (POLL_FAILS, the same
-// judgment the status line's '연결 끊김' uses) or the browser says there is no network at all.
-function offlineNow() {
-  return POLL_FAILS >= 2 || navigator.onLine === false;
-}
-
-export { pollLight, setLastPinsRevision, setLastSrcMtime, startLightPolling, syncHiddenNotifyTimer, offlineNow };
+export { pollLight, setLastPinsRevision, setLastSrcMtime, startLightPolling, syncHiddenNotifyTimer };

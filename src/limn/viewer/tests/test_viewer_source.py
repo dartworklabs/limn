@@ -54,7 +54,6 @@ ENTRY_POINTS = {
             "lagWhyText",
             "lagDate",
             "lagHead",
-            "switchTip",
             "sectionShown",
         ),
         "a translation pair rule (documents/rules-pair.ts) the pair views call once they are built; "
@@ -66,7 +65,7 @@ ENTRY_POINTS = {
         "test_viewer_pair_rules.py PairState runs it",
     ),
     **dict.fromkeys(
-        ("askPlaceAtPoint", "askPlaceOfLines", "readPair", "setLink"),
+        ("askPlaceAtPoint", "askPlaceOfLines"),
         "a translation pair request (documents/api-pair.ts) the pair flows call once they are built; "
         "test_viewer_pair_rules.py PairState runs it",
     ),

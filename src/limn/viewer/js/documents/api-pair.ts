@@ -33,6 +33,8 @@ async function readPair(doc: string, offset: number) {
   return (await api('GET /api/pair', { query: withDocQuery(query, doc), what: '원문이 앞선 문단 읽기', silent: true }))
     .data;
 }
+// The source the link switch's failures are said under: a later press that is answered clears them (sourceOk).
+const PAIR_LINK_SOURCE = 'pair-link';
 // Switches the link of document doc's pair to linked: the changed pair's facts, or the body of a refusal the switch
 // says itself - not allowed (403), the state written but pins.md not (500), the state file unreadable (503).
 async function setLink(doc: string, linked: boolean) {
@@ -42,8 +44,9 @@ async function setLink(doc: string, linked: boolean) {
       body: { doc, linked },
       what: '번역 짝 연결 바꾸기',
       expect: [403, 500, 503],
+      source: PAIR_LINK_SOURCE,
     })
   ).data;
 }
 
-export { askPlaceAtPoint, askPlaceOfLines, readPair, setLink };
+export { askPlaceAtPoint, askPlaceOfLines, readPair, setLink, PAIR_LINK_SOURCE };

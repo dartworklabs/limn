@@ -4,6 +4,7 @@
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { html } from '../platform/markup.ts';
 import { STAMP_FORM } from '../app/rules-tables.ts';
+import { timeAbs, timeParts } from '../app/rules-time.ts';
 import type { Html } from '../platform/markup.ts';
 // Relative time (docs/handbook/viewer.md §뜻과 모양): '방금'/'N분 전'/'N시간 전'/'N일 전', 'M-D' past a week. Absolute
 // time is in the description (hover). The original string is kept in data-at and re-computed every 60 seconds
@@ -22,32 +23,6 @@ function relTime(stamp: string | null | undefined, now?: number) {
 }
 function relSpan(stamp: string | undefined, className?: string, tip?: string) {
   return html`<span class="rt${className ? ' ' + className : ''}" data-at="${stamp || ''}" data-tip="${(tip ? tip + ' ' : '') + (stamp || '?')}">${relTime(stamp)}</span>`;
-}
-// A stored time as its wall-clock parts and the instant they name on this device ({y, mo, d, md:'MM-DD', hm:'HH:MM',
-// t}), or null for a string that is no time. Pure but for the device's time zone.
-function timeParts(stamp: string | null | undefined) {
-  const match = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(String(stamp || ''));
-  if (!match) return null;
-  return {
-    y: +match[1],
-    mo: +match[2],
-    d: +match[3],
-    md: match[2] + '-' + match[3],
-    hm: match[4] + ':' + match[5],
-    t: new Date(+match[1], +match[2] - 1, +match[3], +match[4], +match[5]).getTime(),
-  };
-}
-// The absolute part of a comment's time: 'MM-DD HH:MM', with the year ('2025-09-25 00:01') when it is not now's. A
-// string that is no time comes back as it is. now is injected by tests.
-function timeAbs(stamp: string | null | undefined, now?: number): string {
-  const parts = timeParts(stamp);
-  if (!parts) return String(stamp || '');
-  return (
-    (parts.y === new Date(now == null ? Date.now() : now).getFullYear() ? '' : parts.y + '-') +
-    parts.md +
-    ' ' +
-    parts.hm
-  );
 }
 // The relative part of a comment's time, relTime's words, for a time less than seven days old; else ''. now is injected
 // by tests.
@@ -72,4 +47,4 @@ function stampText(stamp: string | null | undefined, form: string, now?: number)
 function stampSpan(stamp: string | null | undefined, form: string, className?: string): Html {
   return html`<span class="rt ts${className ? ' ' + className : ''}" data-at="${stamp || ''}" data-form="${form}" data-tip="${stamp || '?'}">${stampText(stamp, form)}</span>`;
 }
-export { relSpan, stampSpan, relTime, stampText, timeParts };
+export { relSpan, stampSpan, relTime, stampText };

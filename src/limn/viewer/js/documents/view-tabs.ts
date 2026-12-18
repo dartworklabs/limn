@@ -19,6 +19,7 @@ import { $, $$, eventElement, findAll, findElement, findMaybe, focusedElement, i
 import { docInfo, pdoc, isMarkdownDoc } from './state.ts';
 import { pageNavigation, markdownSurface, documentNavigation, splitPane } from './state-seams.ts';
 import { VIEW_MODE } from '../app/rules-tables.ts';
+import { drawMenuSwitch, drawSheetSwitch, pairSource, placeRowSwitch, rowSwitch } from './view-pair-switch.ts';
 function multiDoc() {
   return DOCS.length > 1;
 }
@@ -231,14 +232,18 @@ let DOC_FIT = ''; // the row's last fit: a measure that changes nothing writes n
 // left out gives it to the button or the current link. When the fit changes the search is fitted again; an open popover
 // is placed again under its button (which may have moved), or shuts when the button has gone. A control marked
 // data-bar-yield ([나란히 보기]) is no part of that room: it stands only where every link fits beside it, and gives way
-// (class bar-yielded) before the first link folds, so the ladder is the bar's without it. Where the row is not drawn
-// (the phone, one document) nothing is.
+// (class bar-yielded) before the first link folds, so the ladder is the bar's without it. The translation pair's link
+// switch (documents/view-pair-switch.ts), while the document on screen is in a pair, stands beside the source link and
+// shows only with it: the source link is measured with the switch's width, its margins and one gap more, and where the
+// source link is folded the switch moves to the top of the popover. Where the row is not drawn (the phone, one
+// document) nothing is.
 function docFit() {
   const row = $('#doc-links'),
     more = $('#doc-more'),
     bar = $('#doc-nav'),
     label = findElement(more, '.lbl', Element),
     tabs = findAll(row, ':scope>[data-doc]', HTMLElement),
+    pairButton = rowSwitch(),
     pixels = (value: string) => parseFloat(value) || 0,
     had = document.activeElement;
   let fit = '',
@@ -286,6 +291,7 @@ function docFit() {
     tabs.forEach((link) => {
       link.hidden = false;
     });
+    if (pairButton) pairButton.hidden = false;
     const moreStyle = getComputedStyle(more),
       // the button's width counts its margins (frame.css)
       moreMargins = pixels(moreStyle.marginLeft) + pixels(moreStyle.marginRight);
@@ -293,6 +299,14 @@ function docFit() {
       gap = pixels(rowStyle.columnGap),
       seen = new Map<number, number>(),
       was = more.hidden;
+    const sourceIndex = pairButton ? tabs.findIndex((link) => link.dataset.doc === pairSource()) : -1;
+    let pairWidth = 0;
+    if (pairButton && sourceIndex >= 0) {
+      const pairStyle = getComputedStyle(pairButton);
+      pairWidth =
+        pairButton.getBoundingClientRect().width + pixels(pairStyle.marginLeft) + pixels(pairStyle.marginRight) + gap;
+      widths[sourceIndex] += pairWidth;
+    }
     // A control that yields stands, with the bar's gap before it, only where every link still fits beside it: it gives
     // way before the first link folds, so the ladder below is the one the bar has without it.
     const allLinks = widths.reduce((sum, linkWidth) => sum + linkWidth, 0) + gap * Math.max(0, widths.length - 1);
@@ -348,6 +362,7 @@ function docFit() {
     tabs.forEach((link, index) => {
       link.hidden = !shown.includes(index);
     });
+    if (pairButton) placeRowSwitch(pairButton, tabs);
     showAs(mode, mode === 'more' ? '+' + hiddenCount : mode === 'name' ? currentEntry.name : '');
     more.style.maxWidth = cap;
     if (mode === 'more') {
@@ -369,11 +384,13 @@ function docFit() {
       currentEntry.name,
       drop,
       yielding.map((control) => control.classList.contains('bar-yielded')).join(),
+      pairButton ? Math.round(pairWidth) + (pairButton.hidden ? '' : '+') : '',
     ].join('|');
   } else {
     tabs.forEach((link) => {
       link.hidden = false;
     });
+    if (pairButton) placeRowSwitch(pairButton, tabs);
     more.hidden = true;
     for (const control of findAll(bar, ':scope>[data-bar-yield]', HTMLElement)) control.classList.remove('bar-yielded');
   }
@@ -391,6 +408,7 @@ function docFit() {
     DOC_FIT = fit;
     pageNavigation().fitSearch();
   }
+  drawMenuSwitch();
   placeDocMenu();
 }
 // Re-fits once a frame when the bar or a control beside the row changes size (the window, the pin panel, the page
@@ -454,6 +472,7 @@ function drawDocMenu() {
       [entry.name, entry.n_pages || '', on, state, LANG].join('\u0001'),
     );
   });
+  drawMenuSwitch();
   docMenuFilter();
 }
 // Shows the rows whose document's name or path holds the field's text (case folded, as the outline's search), and says
@@ -536,9 +555,11 @@ function docMenuNext() {
 // first shown when it is filtered out) and Enter chooses the first row shown; on a row ↓/↑ move one row, Home/End to
 // the ends, ↑ on the first goes back to the filter. Alt+1…9 picks that document from anywhere in the popover, the
 // filter too (the shortcut is otherwise not taken inside a text field). Tab leaves the popover forward: from the filter
-// to the list's row, from a row out - the popover shuts and the focus goes to the bar's next stop after the button;
-// Shift+Tab goes back: from a row to the filter, from the filter (or a row with no filter) out to the button, the
-// popover shut. Esc is the viewer's (main.ts): it shuts the popover with the focus on the button.
+// to the translation pair's link switch when it stands there, from the filter or the switch to the list's row, from a
+// row out - the popover shuts and the focus goes to the bar's next stop after the button; Shift+Tab goes back: from a
+// row to the switch, else the filter, from the switch to the filter, from the filter (or a row or the switch with no
+// filter) out to the button, the popover shut. Esc is the viewer's (main.ts): it shuts the popover with the focus on
+// the button.
 $('#doc-more').addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.key === 'ArrowDown' && !event.altKey) {
     event.preventDefault();
@@ -550,7 +571,8 @@ $('#doc-pop').addEventListener('keydown', (event: KeyboardEvent) => {
     filter = $('#doc-pop-in');
   if (imeKey(event)) return;
   const rows = findAll($('#doc-pop-list'), ':scope>*', HTMLElement).filter((row) => !row.hidden),
-    field = !filter.hidden;
+    field = !filter.hidden,
+    pairButton = findMaybe($('#doc-pop'), ':scope>[data-act=pair-link]:not([hidden])', HTMLElement);
   if (event.altKey && !event.ctrlKey && !event.metaKey && /^Digit[1-9]$/.test(event.code || '')) {
     const entry = DOCS[+event.code.slice(5) - 1];
     event.preventDefault();
@@ -564,11 +586,16 @@ $('#doc-pop').addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
     event.preventDefault();
     if (event.shiftKey) {
-      if (target !== filter && field) filter.focus();
+      if (pairButton && rows.some((row) => row === target)) pairButton.focus();
+      else if (target !== filter && field) filter.focus();
       else closeDocMenu(true);
       return;
     }
-    if (target === filter && rows.length) {
+    if (pairButton && target === filter) {
+      pairButton.focus();
+      return;
+    }
+    if ((target === filter || target === pairButton) && rows.length) {
       (rows.find((row) => row.classList.contains('on')) || rows[0]).focus();
       return;
     }
@@ -620,9 +647,11 @@ document.addEventListener(
 );
 window.addEventListener('resize', placeDocMenu);
 
-// Draws the navigation sheet's document rows: the name and path are user text (translate="no"), the badges UI. One
-// document leaves the section out - there is nothing to switch to.
+// Draws the navigation sheet's document rows: the name and path are user text (translate="no"), the badges UI; above
+// them the translation pair's link switch while the document on screen is in a pair (drawSheetSwitch). One document
+// leaves the section out - there is nothing to switch to.
 function drawDocsMenu() {
+  drawSheetSwitch();
   $('#ns-docs').hidden = !multiDoc();
   setHtml(
     $('#ns-docs-list'),

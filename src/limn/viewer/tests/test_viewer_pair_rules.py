@@ -170,8 +170,8 @@ def test_lag_head():
 
 
 def test_switch_tip():
-    """Who switched the link on or off and when, on from the start with no one recorded, the link file unreadable, and
-    a viewer told it cannot change it (Task 0 Step 3 #2)."""
+    """Who switched the link on or off and when (the time as the screen words it, given), on from the start with no one
+    recorded, the link file unreadable, and a viewer told it cannot change it (Task 0 Step 3 #2)."""
     unread = {k: v for k, v in FACTS.items() if k not in ("at", "by")}
     cases = [
         (FACTS, False),
@@ -180,10 +180,10 @@ def test_switch_tip():
         ({**unread, "linked": False, "link_error": "unreadable", "lag_state": "off", "lag_n": None}, False),
         (unread, True),
     ]
-    expr = "[%s]" % ",".join("switchTip(%s,%s)" % (json.dumps(f), json.dumps(v)) for f, v in cases)
+    expr = "[%s]" % ",".join("switchTip(%s,%s,'12-18 14:02')" % (json.dumps(f), json.dumps(v)) for f, v in cases)
     assert node(["switchTip"], expr) == [
-        "Alice Kim님이 2026-12-18 14:02:11에 켰습니다",
-        "Alice Kim님이 2026-12-18 14:02:11에 껐습니다",
+        "Alice Kim님이 12-18 14:02에 켰습니다",
+        "Alice Kim님이 12-18 14:02에 껐습니다",
         "처음부터 켜져 있습니다",
         "연결 꺼짐(연결 상태 파일을 읽지 못함)",
         "처음부터 켜져 있습니다 · 보기 권한은 바꿀 수 없습니다",
@@ -238,7 +238,7 @@ def test_every_korean_string_has_an_english_entry():
     assert sorted(s for s in strings if s not in UI_EN) == []
     expr = (
         "[arrivalNote({pair:'en',linked:true,level:'section',how:'limit'}),lagHead(%s,'timeout').say,"
-        "switchTip(%s,true),lagWhyText('source_removed'),lagDate(null)]"
+        "switchTip(%s,true,'12-18 14:02'),lagWhyText('source_removed'),lagDate(null)]"
         % (json.dumps({**FACTS, "lag_state": "unavailable"}), json.dumps(FACTS))
     )
     english = node(["arrivalNote", "lagHead", "switchTip", "lagWhyText", "lagDate"], expr, lang="en")
@@ -307,7 +307,7 @@ class PairState(unittest.TestCase):
             "console.log(JSON.stringify(calls));})();"
         )
         names = ["withDocQuery", "askPlaceAtPoint", "askPlaceOfLines", "readPair", "setLink"]
-        calls = self.served(names, ["LAG_PAGE_ROWS"], "var DOC='ms';" + body)
+        calls = self.served(names, ["LAG_PAGE_ROWS", "PAIR_LINK_SOURCE"], "var DOC='ms';" + body)
         assert calls == [
             ["GET /api/pair-place", "?page=2&x=0.25&y=0.5&pdf_build=pages-1&doc=ms", None],
             ["GET /api/pair-place", "?file=kr%2Fmain.tex&lo=3&hi=4&doc=ms", None],
@@ -317,11 +317,13 @@ class PairState(unittest.TestCase):
 
     def test_set_link_expects_the_named_refusals(self):
         """POST /api/pair-link comes back with its 403, 500 and 503 bodies rather than throwing, so the switch can say
-        them."""
+        them, under the switch's own source (a later answered press clears what was said)."""
         body = (
-            "let seen=null;async function api(endpoint,options){seen=options.expect;return {status:403,data:{error:'x'}};}"
+            "let seen=null;async function api(endpoint,options){seen=[options.expect,options.source];"
+            "return {status:403,data:{error:'x'}};}"
             "(async()=>{const data=await setLink('ms',true);console.log(JSON.stringify([seen,data]));})();"
         )
-        expect, data = self.served(["withDocQuery", "setLink"], [], "var DOC='ms';" + body)
+        (expect, source), data = self.served(["withDocQuery", "setLink"], ["PAIR_LINK_SOURCE"], "var DOC='ms';" + body)
         assert sorted(expect) == [403, 500, 503]
+        assert source == "pair-link"
         assert data == {"error": "x"}

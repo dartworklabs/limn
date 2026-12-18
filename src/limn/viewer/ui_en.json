@@ -1909,5 +1909,7 @@
  "보기 권한은 바꿀 수 없습니다": "Viewers cannot change it",
  "짝 자리 찾기": "Finding the pair place",
  "원문이 앞선 문단 읽기": "Reading the paragraphs the source is ahead in",
- "번역 짝 연결 바꾸기": "Switching the translation pair link"
+ "번역 짝 연결 바꾸기": "Switching the translation pair link",
+ "연결 켜짐": "Link on",
+ "번역 짝 연결": "Translation pair link"
 }

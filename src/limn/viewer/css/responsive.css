@@ -148,6 +148,7 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   #doc-pop-list{grid-template-columns:var(--space-1) 16px minmax(0,1fr) auto auto var(--space-1)}
   button.dp-row{height:var(--hit);min-width:0;padding:0;font-size:var(--text-base)}   /* its rows: 44px, inset 4 + 8px */
   #doc-links #doc-more{min-height:0;min-width:0;height:var(--control-h-lg);padding:0 var(--space-2) 0 var(--space-3)}   /* [+N] drawn at 36px, answering 44px (.hit) */
+  #doc-links button.pair-switch{min-height:0;min-width:0;height:var(--control-h-lg);padding:0 var(--space-3);font-size:var(--text-sm)}   /* the pair switch as [+N]: drawn at 36px in the row's text size, answering 44px (.hit) */
   #outline-items button{min-height:var(--hit)}   /* the outline's rows: 44px at least, their lines centred (frame.css) */
   /* Text links (#N, the line range, N쪽) sit 4-8px apart, so centred 44px hit areas would overlap and the later one would take the
      earlier's half (observed: '1쪽' answered 16x38, 'L4-L5' 33x38). Each is a real --hit x --hit box instead, its text centred,
@@ -736,6 +737,7 @@ body:not(.compact) :is(#help,#trash,#more) .ns-grab{display:none}
 #nav-sheet>#ns-view{margin:var(--space-2) 0}   /* its own 4px inset: the sections' padding took its sides, and the thumb ran into the edge */
 #nav-sheet .ns-h{margin:0 0 var(--space-1);font-size:var(--text-sm);font-weight:600;color:var(--muted-foreground)}
 #nav-sheet .dm-list{display:flex;flex-direction:column;gap:var(--space-1)}
+#ns-docs>.pair-switch{margin-bottom:var(--space-1)}   /* the pair switch above the documents (documents/view-pair-switch.ts) */
 #ns-view button{flex:1 1 0}
 #ns-page{display:flex;align-items:center;gap:var(--space-2);min-height:var(--hit)}
 #ns-page input{width:72px;flex:none;text-align:left}

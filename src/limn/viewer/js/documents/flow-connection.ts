@@ -52,4 +52,9 @@ function setPollFails(value: number) {
   POLL_FAILS = value;
   return value;
 }
-export { versionDue, versionOutdated, checkVersion, POLL_FAILS, setPollFails };
+// Whether this tab should keep a pin instead of sending it: the light poll has lost the server (POLL_FAILS, the same
+// judgment the status line's '연결 끊김' uses) or the browser says there is no network at all.
+function offlineNow() {
+  return POLL_FAILS >= 2 || navigator.onLine === false;
+}
+export { versionDue, versionOutdated, checkVersion, POLL_FAILS, setPollFails, offlineNow };

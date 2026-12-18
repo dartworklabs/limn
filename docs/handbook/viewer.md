@@ -170,7 +170,7 @@ Typst 원고에서는 PDF 재빌드와 원문 줄 조정, 메모·질문·제안
 | `js/platform/<이름>.ts` | `platform`(공용 장치) | `lib` |
 | `js/main.ts` | `entry` | `main` |
 
-기능은 아래에서 위로 `platform`(마크업·말·요청·설정·알림·설명 상자, 그 장치들이 비교하는 닫힌 값 표), `app`(공유 상태 `app/state.ts`, 나머지 닫힌 값 표 `app/rules-tables.ts`, 서버 레코드를 값으로 읽는 순수 함수 `app/rules-pins.ts`와 사람에 관한 사실 `app/state-people.ts`·`app/view-people.ts`), `layout`(틀: 폭, 패널과 시트, 그 손짓), `documents`(열린 문서와 그 meta·빌드, 상태 줄, 전환과 새로 고침), `pdf`(PDF의 쪽: 열기·그리기·확대·목차·쪽 목록·검색·고르기), `markdown`, `text`, `revisions`(변경 보기), `split`(나란히 보기의 옆 칸), `composer`(고른 자리에서 핀 만들기), `pins`(핀 목록과 카드, 스레드, 동작), `verdict`(판정 핀과 판정 패널), `offline`(끊긴 채 보기와 핀 쌓기), `entry`다. 역할은 `rules`(값을 받아 값을 내는 순수 판단, DOM·요청·자기 상태 없음), `state`(모듈 상태와 그 변경 함수), `api`(서버 요청과 답 읽기), `view`(DOM 그리기), `input`(포인터·키·손짓), `flow`(기능 안의 단계), `lib`, `main`이다.
+기능은 아래에서 위로 `platform`(마크업·말·요청·설정·알림·설명 상자, 그 장치들이 비교하는 닫힌 값 표), `app`(공유 상태 `app/state.ts`, 나머지 닫힌 값 표 `app/rules-tables.ts`, 서버 레코드를 값으로 읽는 순수 함수 `app/rules-pins.ts`, 저장된 시각을 화면의 말로 읽는 `app/rules-time.ts`, 사람에 관한 사실 `app/state-people.ts`·`app/view-people.ts`), `layout`(틀: 폭, 패널과 시트, 그 손짓), `documents`(열린 문서와 그 meta·빌드, 상태 줄, 전환과 새로 고침), `pdf`(PDF의 쪽: 열기·그리기·확대·목차·쪽 목록·검색·고르기), `markdown`, `text`, `revisions`(변경 보기), `split`(나란히 보기의 옆 칸), `composer`(고른 자리에서 핀 만들기), `pins`(핀 목록과 카드, 스레드, 동작), `verdict`(판정 핀과 판정 패널), `offline`(끊긴 채 보기와 핀 쌓기), `entry`다. 역할은 `rules`(값을 받아 값을 내는 순수 판단, DOM·요청·자기 상태 없음), `state`(모듈 상태와 그 변경 함수), `api`(서버 요청과 답 읽기), `view`(DOM 그리기), `input`(포인터·키·손짓), `flow`(기능 안의 단계), `lib`, `main`이다.
 
 `cycle`·`feature-dependency`·`platform-isolation`·`role`은 불변식이다. 위반이 하나라도 있으면 표 자체의 실수처럼 검사가 바로 실패하고, 메시지는 규칙과 가져오는 모듈, 가져온 모듈을 말한다.
 

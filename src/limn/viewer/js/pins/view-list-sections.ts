@@ -5,7 +5,7 @@ import { SECTION_OPEN, SECTION_SEEN, countNewInSection, ORDER } from '../platfor
 import { html, setHtml, lucideIcon } from '../platform/markup.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { LIST_ORDER, NOTICE_PLACE } from '../platform/tables.ts';
-import { timeParts } from './view-time.ts';
+import { timeParts } from '../app/rules-time.ts';
 import { pinPlace } from '../pdf/view-figure.ts';
 import { DOCS, SHOW_ALL, OPEN_ALL, DOC, EDITOR, DONE_ALL, DONE, REVIEW_ALL, findAnyPin } from '../app/state.ts';
 import { pdoc } from '../documents/state.ts';

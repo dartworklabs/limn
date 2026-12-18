@@ -3827,12 +3827,13 @@ class FrontendIcons(unittest.TestCase):
         self.assertEqual(names, set(viewer_assemble.LUCIDE))
 
     def test_icon_markup_is_plain_svg_elements(self):
+        # an attribute name as SVG writes it: lower case, digits after the first letter (a line's x1, y2)
         for name, body in viewer_assemble.LUCIDE.items():
             els = re.findall(r"<[^>]+>", body)
             self.assertTrue(els, name)
             for el in els:
                 self.assertRegex(
-                    el, r'^<(path|circle|rect|line|polyline|polygon|ellipse)( [a-z-]+="[^"<>]*")+/>$', name
+                    el, r'^<(path|circle|rect|line|polyline|polygon|ellipse)( [a-z][a-z0-9-]*="[^"<>]*")+/>$', name
                 )
         svg = viewer_assemble.icon_svg("check")
         for attr in (
