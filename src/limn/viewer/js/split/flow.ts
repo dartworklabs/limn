@@ -10,6 +10,7 @@ import { translate } from '../platform/i18n.ts';
 import { isRefusal } from '../platform/api.ts';
 import { $ } from '../platform/dom.ts';
 import { docInfo, isMarkdownDoc } from '../documents/state.ts';
+import { linkedPartner } from '../documents/rules-pair.ts';
 import { hashSide, multiDoc, setSideHash } from '../documents/view-tabs.ts';
 import { forgetView, keepView, keptView, saveView, switchDoc } from '../documents/flow-switch.ts';
 import type { KeptView } from '../documents/flow-switch.ts';
@@ -31,7 +32,15 @@ import {
 } from './state.ts';
 import type { SideSpot } from './state.ts';
 import { firstSideDoc, splitShare } from './rules.ts';
-import { applyOrientation, drawSplitHead, drawnFromSource, fitSplitHead, offerSplit, showSplit } from './view.ts';
+import {
+  applyOrientation,
+  drawSplitHead,
+  drawSplitPair,
+  drawnFromSource,
+  fitSplitHead,
+  offerSplit,
+  showSplit,
+} from './view.ts';
 import {
   drawSidePage,
   drawSidePages,
@@ -148,8 +157,9 @@ function rememberedSideDoc() {
   const doc = prefs().splitDoc;
   return typeof doc === 'string' ? doc : null;
 }
-// Opens the pane on document doc, or - with none - on the one it showed last, else on the document after the main
-// one. The main pane takes its new width at its reading spot, as when the outline opens.
+// Opens the pane on document doc, or - with none - on the main document's linked translation partner, else on the one
+// it showed last, else on the document after the main one. The main pane takes its new width at its reading spot, as
+// when the outline opens.
 function openSplit(doc?: string | null) {
   if (!multiDoc() || SPLIT.open) return;
   const side =
@@ -159,6 +169,7 @@ function openSplit(doc?: string | null) {
           DOCS.map((entry) => entry.key),
           DOC,
           rememberedSideDoc(),
+          linkedPartner(docInfo(DOC)),
         );
   if (!side) return;
   const anchor = topAnchor();
@@ -286,12 +297,19 @@ function zoomSide(steps: number) {
   zoomSidePages(steps);
   keepCurrentSideSpot();
 }
-// The light poll noted the documents (documents/flow-polling.ts): the side document is read again - drawn at the
-// pane's spot as the drawing goes in, or, where a notice stands in its place, at the spot kept before it (sideSpot) -
-// once its build or source is not the one the pane shows (a read that failed shows none), unless it is being read
-// already.
+// The document links were drawn again (documents/view-tabs.ts drawDocTabs, SplitPane.docsDrawn): the main pane's
+// document, a pair's link or the connection may have moved, and [짝 자리로] follows them - it stands, goes or cannot be
+// pressed as they say now -, the head fitted again when it came or went.
+function followMainPane() {
+  if (SPLIT.open && SPLIT.doc && drawSplitPair()) fitSplitHead();
+}
+// The light poll noted the documents (documents/flow-polling.ts): [짝 자리로] follows a moved pair (followMainPane), and
+// the side document is read again - drawn at the pane's spot as the drawing goes in, or, where a notice stands in its
+// place, at the spot kept before it (sideSpot) - once its build or source is not the one the pane shows (a read that
+// failed shows none), unless it is being read already.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
+  followMainPane();
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
   if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
@@ -361,7 +379,9 @@ export {
   bootSplit,
   chooseSideDoc,
   closeSplit,
+  followMainPane,
   followSideHash,
+  keepCurrentSideSpot,
   refreshSide,
   setShare,
   shownSideDoc,

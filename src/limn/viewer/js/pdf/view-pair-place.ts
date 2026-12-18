@@ -63,20 +63,24 @@ function placeAtDepth(page: number, y: number, depth: number, instant?: boolean)
     return currentBox ? depthScrollTop(currentBox, y, depth) : null;
   });
 }
-// Takes the flash boxes away and stops waiting for the press that would.
+// Takes the flash boxes away, in the main pane and the side pane, and stops waiting for the press that would.
 function clearPairFlash() {
   document.removeEventListener('pointerdown', clearPairFlash, true);
-  for (const box of findAll($('#doc'), '.sel[data-pair-flash]', HTMLElement)) box.remove();
+  for (const box of findAll(document, '.sel[data-pair-flash]', HTMLElement)) box.remove();
 }
-// Flashes a box over each piece on its page, as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts
-// showElementBox), marked data-pair-flash. The boxes are no selection: the selection is the composer's own box
-// (COMPOSE.box), which these never become. They go when the flash ends and at the next press, whichever comes first;
-// a flash replaces the one before it.
-function flashPairBoxes(boxes: MarkPiece[]) {
+// The main pane's box of page `page`, or null while it is not drawn.
+function mainPageBox(page: number) {
+  return document.getElementById('p' + page);
+}
+// Flashes a box over each piece on its page box (pageBox: the main pane's, or the side pane's for split/flow-pair.ts),
+// as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts showElementBox), marked data-pair-flash. The
+// boxes are no selection: the selection is the composer's own box (COMPOSE.box), which these never become. They go when
+// the flash ends and at the next press, whichever comes first; a flash replaces the one before it, in either pane.
+function flashPairBoxes(boxes: MarkPiece[], pageBox: (page: number) => HTMLElement | null = mainPageBox) {
   clearPairFlash();
   let drawn = 0;
   for (const piece of boxes) {
-    const pageElement = document.getElementById('p' + piece.page);
+    const pageElement = pageBox(piece.page);
     if (!pageElement) continue;
     drawn += 1;
     const box = newBox(pageElement);

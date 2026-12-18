@@ -6732,6 +6732,7 @@ function drawDocTabs() {
   if (back) back.focus({ preventScroll: true });
   if ($('#nav-sheet').open) drawDocsMenu();
   if (!$('#doc-pop').hidden) drawDocMenu();
+  splitPane().docsDrawn(); // the side pane's head follows the document on screen and its pair (split/flow.ts)
 }
 
 // ---- The document row's fit (docs/handbook/viewer.md §문서 링크가 넘칠 때)
@@ -41475,20 +41476,24 @@ function placeAtDepth(page, y, depth, instant) {
     return currentBox ? depthScrollTop(currentBox, y, depth) : null;
   });
 }
-// Takes the flash boxes away and stops waiting for the press that would.
+// Takes the flash boxes away, in the main pane and the side pane, and stops waiting for the press that would.
 function clearPairFlash() {
   document.removeEventListener('pointerdown', clearPairFlash, true);
-  for (const box of findAll($('#doc'), '.sel[data-pair-flash]', HTMLElement)) box.remove();
+  for (const box of findAll(document, '.sel[data-pair-flash]', HTMLElement)) box.remove();
 }
-// Flashes a box over each piece on its page, as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts
-// showElementBox), marked data-pair-flash. The boxes are no selection: the selection is the composer's own box
-// (COMPOSE.box), which these never become. They go when the flash ends and at the next press, whichever comes first;
-// a flash replaces the one before it.
-function flashPairBoxes(boxes) {
+// The main pane's box of page `page`, or null while it is not drawn.
+function mainPageBox(page) {
+  return document.getElementById('p' + page);
+}
+// Flashes a box over each piece on its page box (pageBox: the main pane's, or the side pane's for split/flow-pair.ts),
+// as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts showElementBox), marked data-pair-flash. The
+// boxes are no selection: the selection is the composer's own box (COMPOSE.box), which these never become. They go when
+// the flash ends and at the next press, whichever comes first; a flash replaces the one before it, in either pane.
+function flashPairBoxes(boxes, pageBox = mainPageBox) {
   clearPairFlash();
   let drawn = 0;
   for (const piece of boxes) {
-    const pageElement = document.getElementById('p' + piece.page);
+    const pageElement = pageBox(piece.page);
     if (!pageElement) continue;
     drawn += 1;
     const box = newBox(pageElement);
@@ -41537,10 +41542,12 @@ function standsSideBySide(areaWidth) {
   return areaWidth >= SPLIT_ROW_MIN;
 }
 // The document the side pane opens with, of the instance's documents (keys, in their order) while main is on the main
-// pane: the one it showed last (remembered) while it is still a document and not the main one, else the document after
-// main, round to the first; null for fewer than two documents. Pure.
-function firstSideDoc(keys, main, remembered) {
+// pane: main's linked translation partner (partner) while it is a document and not the main one, else the one the pane
+// showed last (remembered) on the same terms, else the document after main, round to the first; null for fewer than two
+// documents. Pure.
+function firstSideDoc(keys, main, remembered, partner = null) {
   if (keys.length < 2) return null;
+  if (partner && partner !== main && keys.includes(partner)) return partner;
   if (remembered && remembered !== main && keys.includes(remembered)) return remembered;
   const at = main === null ? -1 : keys.indexOf(main);
   return keys[(at + 1) % keys.length];
@@ -41650,7 +41657,8 @@ function asSideSpot(value) {
 // ------------------------------------------------ Side by side: the pane and its head
 // The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
 // wide enough (standsSideBySide), else under it, its share of the area set by the grip. Its head is the document
-// chooser, the page indicator and [−][+] of a PDF document, [⇄] the swap and [×] the close.
+// chooser, the page indicator and [−][+] of a PDF document, [짝 자리로] beside the main document's linked translation
+// partner, [⇄] the swap and [×] the close.
 
 // Shows or hides the pane and its grip; the nav bar's button and [더보기]'s row say whether it is open.
 function showSplit(open) {
@@ -41670,8 +41678,42 @@ function drawnFromSource(doc) {
   const entry = docInfo(doc);
   return !!entry && rendersInBrowser(entry.kind);
 }
+// Whether [짝 자리로] stands: the pane shows the main document's linked translation partner - a linked pair names each
+// other, so either way round - and that document is pages, not drawn from its source.
+function sidePairShown() {
+  return !!SPLIT.doc && linkedPartner(docInfo(DOC)) === SPLIT.doc && !drawnFromSource(SPLIT.doc);
+}
+// [짝 자리로] (#split-pair, split/flow-pair.ts moveSideToPair) in the head, after the page indicator and [−][+]: made
+// while it stands (sidePairShown), taken away otherwise - its focus going to the chooser -, and while the tab has lost
+// the connection (offlineNow) it cannot be pressed (aria-disabled). Its words are its name too, kept in aria-label for
+// the head that shows only its icon (fitSplitHead). Returns whether it came or went, so the head is fitted again.
+function drawSplitPair() {
+  const head = $('#split-head');
+  let button = findMaybe(head, '#split-pair', HTMLElement);
+  if (!sidePairShown()) {
+    if (!button) return false;
+    if (focusedElement() === button) $('#split-doc').focus({ preventScroll: true });
+    button.remove();
+    return true;
+  }
+  const made = !button;
+  if (!button) {
+    const holder = document.createElement('div'),
+      name = translate('짝 자리로');
+    setHtml(
+      holder,
+      html`<button id="split-pair" class="btn-ghost btn-sm hit" data-act="split-pair" aria-label="${name}" data-tip="${translate('주 칸에서 읽던 문단의 짝 자리로 옆 칸만 옮깁니다')}">${lucideIcon('link')}<span class="lbl">${name}</span></button>`,
+    );
+    button = findElement(holder, 'button', HTMLElement);
+    head.insertBefore(button, findElement(head, ':scope>.sp', HTMLElement));
+  }
+  if (offlineNow()) {
+    if (button.getAttribute('aria-disabled') !== 'true') button.setAttribute('aria-disabled', 'true');
+  } else if (button.hasAttribute('aria-disabled')) button.removeAttribute('aria-disabled');
+  return made;
+}
 // The head: the chooser lists the instance's documents with the pane's chosen; the page indicator and the zoom are a
-// PDF document's.
+// PDF document's, [짝 자리로] the main document's linked partner's.
 function drawSplitHead() {
   const chooser = $('#split-doc'),
     shown = SPLIT.doc || '';
@@ -41694,23 +41736,46 @@ function drawSplitHead() {
   $('#split-page').hidden = !pages;
   $('#split-zoom-out').hidden = !pages;
   $('#split-zoom-in').hidden = !pages;
+  drawSplitPair();
   const entry = docInfo(SPLIT.doc);
   $('#split-body').setAttribute('aria-label', entry ? translateTemplate('옆 칸: {name}', { name: entry.name }) : '');
   fitSplitHead();
 }
-// [−][+] give way first (class tight) when the chooser cannot show its document's whole name beside the head's other
-// controls and their room would widen it. Where giving way would not widen it (the chooser already stands at its widest,
-// its max-width), [−][+] stay, and a longer name ends where the chooser does.
+// [짝 자리로] as its icon alone (data-fit="icon", its words hidden; an icon button's square, .btn-icon) or with its words.
+function pairIconOnly(pair, iconOnly) {
+  if (iconOnly) pair.dataset.fit = 'icon';
+  else pair.removeAttribute('data-fit');
+  pair.classList.toggle('btn-icon', iconOnly);
+}
+// The head gives way when the chooser cannot show its document's whole name beside the head's other controls, a step at
+// a time and in this order: [짝 자리로] shows only its icon (pairIconOnly; its name stays in aria-label), then [−][+] go
+// (class tight). Steps are taken until the name shows whole. When every step leaves it short, the last steps are given
+// back as long as the chooser stays as wide without them: where giving way does not widen it (the chooser already
+// stands at its widest, its max-width) the controls stay, and a longer name ends where the chooser does.
 function fitSplitHead() {
   const head = $('#split-head'),
-    chooser = $('#split-doc');
-  head.classList.remove('tight');
+    chooser = $('#split-doc'),
+    pair = findMaybe(head, '#split-pair', HTMLElement),
+    steps = [];
+  if (pair) steps.push((taken) => pairIconOnly(pair, taken));
+  steps.push((taken) => head.classList.toggle('tight', taken));
+  for (const step of steps) step(false);
   if (!head.getClientRects().length) return;
   const need = nameWidth(chooser),
-    room = chooser.getBoundingClientRect().width;
-  if (room >= need - 0.5) return;
-  head.classList.add('tight');
-  if (chooser.getBoundingClientRect().width <= room + 0.5) head.classList.remove('tight');
+    width = () => chooser.getBoundingClientRect().width;
+  if (width() >= need - 0.5) return;
+  for (const step of steps) {
+    step(true);
+    if (width() >= need - 0.5) return;
+  }
+  const widest = width();
+  for (let i = steps.length - 1; i >= 0; i--) {
+    steps[i](false);
+    if (width() < widest - 0.5) {
+      steps[i](true);
+      return;
+    }
+  }
 }
 // The width the engine gives a chooser holding only the shown document's name, in the chooser's font, padding and
 // border: the width that shows the whole name with the chooser's arrow. The arrow's room is the engine's own (a phone's
@@ -42351,8 +42416,9 @@ function rememberedSideDoc() {
   const doc = prefs().splitDoc;
   return typeof doc === 'string' ? doc : null;
 }
-// Opens the pane on document doc, or - with none - on the one it showed last, else on the document after the main
-// one. The main pane takes its new width at its reading spot, as when the outline opens.
+// Opens the pane on document doc, or - with none - on the main document's linked translation partner, else on the one
+// it showed last, else on the document after the main one. The main pane takes its new width at its reading spot, as
+// when the outline opens.
 function openSplit(doc) {
   if (!multiDoc() || SPLIT.open) return;
   const side =
@@ -42362,6 +42428,7 @@ function openSplit(doc) {
           DOCS.map((entry) => entry.key),
           DOC,
           rememberedSideDoc(),
+          linkedPartner(docInfo(DOC)),
         );
   if (!side) return;
   const anchor = topAnchor();
@@ -42489,12 +42556,19 @@ function zoomSide(steps) {
   zoomSidePages(steps);
   keepCurrentSideSpot();
 }
-// The light poll noted the documents (documents/flow-polling.ts): the side document is read again - drawn at the
-// pane's spot as the drawing goes in, or, where a notice stands in its place, at the spot kept before it (sideSpot) -
-// once its build or source is not the one the pane shows (a read that failed shows none), unless it is being read
-// already.
+// The document links were drawn again (documents/view-tabs.ts drawDocTabs, SplitPane.docsDrawn): the main pane's
+// document, a pair's link or the connection may have moved, and [짝 자리로] follows them - it stands, goes or cannot be
+// pressed as they say now -, the head fitted again when it came or went.
+function followMainPane() {
+  if (SPLIT.open && SPLIT.doc && drawSplitPair()) fitSplitHead();
+}
+// The light poll noted the documents (documents/flow-polling.ts): [짝 자리로] follows a moved pair (followMainPane), and
+// the side document is read again - drawn at the pane's spot as the drawing goes in, or, where a notice stands in its
+// place, at the spot kept before it (sideSpot) - once its build or source is not the one the pane shows (a read that
+// failed shows none), unless it is being read already.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
+  followMainPane();
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
   if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
@@ -42643,6 +42717,92 @@ function listenToSplit() {
   }).observe($('#split-body'));
 }
 
+// ------------------------------------------------ Side by side: the translation pair's place in the side pane
+// While the side pane shows the main document's linked translation partner as pages, [짝 자리로] in its head
+// (split/view.ts drawSplitPair) moves the side pane - and only the side pane - to the pair place of the paragraph the
+// main pane is reading (docs/handbook/viewer.md §나란히 보기, 번역 짝과의 이음매): the server answers where the main
+// pane's reading point stands in the partner (GET /api/pair-place), and that place stands at the side pane's own reading
+// depth and flashes there. The main pane's document, meta, scroll and kept view are never touched. The press is the
+// person's own, so unlike a tab switch's answer (documents/flow-pair.ts) this one has no time limit: it holds while the
+// visits it was asked in do.
+
+// The source the side pane's pair-place note is said under: the next press's note takes its place.
+const SIDE_PAIR_SOURCE = 'split-pair';
+// Whether a press of [짝 자리로] waits for its answer: another press asks nothing until it comes.
+let SIDE_PAIR_ASKING = false;
+
+// The side pane's box of page `page`, or null when the pane draws none.
+function sidePageBox(page) {
+  return findMaybe($('#split-body'), '.sp-pg[data-page="' + page + '"]', HTMLElement);
+}
+// Marks [짝 자리로] as waiting for its answer (aria-busy) or not.
+function markSidePairBusy(busy) {
+  const button = findMaybe($('#split-head'), '#split-pair', HTMLElement);
+  if (!button) return;
+  if (busy) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+}
+// Puts y down page `page` of the side pane at its reading depth - PAIR_TIMING.pointDepth of the pane's height under its
+// top, as the reading point stands in the main pane -, flashes boxes on the side pane's pages and keeps the pane's spot
+// there, so a redraw or a close keeps it. False when the pane draws no box of that page.
+function placeSidePair(page, y, boxes) {
+  const pageBox = sidePageBox(page);
+  if (!pageBox) return false;
+  const height = pageBox.getBoundingClientRect().height,
+    depth = $('#split-body').clientHeight * PAIR_TIMING.pointDepth;
+  placePageSpot({ page, frac: height > 0 ? y - depth / height : y });
+  flashPairBoxes(boxes, sidePageBox);
+  keepCurrentSideSpot();
+  return true;
+}
+// [짝 자리로]: asks where the main pane's reading point stands in its linked partner (askPlaceAtPoint, on the build the
+// main pane shows) and moves the side pane there. Nothing is asked unless the side pane shows that partner's pages, the
+// connection holds (offlineNow), no press waits and a page of a build stands under the reading point. The answer is put
+// only while the visits it was asked in hold - the side pane's (its document and visit: another document chosen, the
+// pane closed and a redraw for a new build each start a new one) and the main pane's (its document and switch count) -,
+// the link is still on, and it gives a place on a page (not level none, no to.place_error) measured on the build the
+// side pane shows. An answer that gives no place, or none on a page, leaves the side pane where it is and says why
+// (arrivalNote) while those visits hold, as a group or section place says it came to the start once it is put; any
+// other answer is dropped unsaid, as is a request that fails.
+async function moveSideToPair() {
+  const side = SPLIT.doc;
+  if (SIDE_PAIR_ASKING || !SPLIT.open || !side || !META || offlineNow()) return;
+  if (linkedPartner(docInfo(DOC)) !== side || drawnFromSource(side) || !SPLIT.meta || !sidePageBox(1)) return;
+  const point = pairReadingPoint(),
+    main = DOC,
+    switchCount = SWITCHSEQ,
+    visit = SPLIT.visit;
+  if (!point || !main) return;
+  SIDE_PAIR_ASKING = true;
+  markSidePairBusy(true);
+  let answer;
+  try {
+    answer = await askPlaceAtPoint(main, point, META.pages_build);
+  } catch (error) {
+    return; // silent, as a tab switch's: the side pane stays where it is
+  } finally {
+    SIDE_PAIR_ASKING = false;
+    markSidePairBusy(false);
+  }
+  if (!SPLIT.open || SPLIT.doc !== side || SPLIT.visit !== visit || DOC !== main || SWITCHSEQ !== switchCount) return;
+  const to = answer.to;
+  if (
+    linkedPartner(docInfo(DOC)) === side &&
+    answer.level !== 'none' &&
+    to &&
+    !to.place_error &&
+    SPLIT.meta &&
+    to.pdf_build === SPLIT.meta.pages_build &&
+    typeof to.page === 'number' &&
+    typeof to.y === 'number'
+  ) {
+    if (!placeSidePair(to.page, to.y, to.boxes || [])) return;
+  } else if (answer.level !== 'none' && !(to && to.place_error)) return;
+  const note = arrivalNote(answer);
+  if (note)
+    lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: SIDE_PAIR_SOURCE, life: NOTICE_LIFE.TIMER });
+}
+
 // ------------------------------------------------ Viewer startup and page-wide input
 
 // The seams platform calls the features through (docs/handbook/viewer.md §모듈 경계), each registered here once. This
@@ -42734,7 +42894,12 @@ setDocumentNavigation({
   },
   openTab: switchDocByTab,
 });
-setSplitPane({ docsNoted: refreshSide, sideDoc: shownSideDoc, addressChanged: followSideHash });
+setSplitPane({
+  docsNoted: refreshSide,
+  docsDrawn: followMainPane,
+  sideDoc: shownSideDoc,
+  addressChanged: followSideHash,
+});
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin
 // list first, then the pages, the Markdown surface, the composer), and the parts of the frame features draw.
@@ -42916,6 +43081,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'split-zoom':
       zoomSide(Number(control.dataset.step) || 0);
+      break;
+    case 'split-pair':
+      if (control.getAttribute('aria-disabled') !== 'true') void moveSideToPair();
       break;
     case 'selmode':
       setSelectMode(!SELMODE);

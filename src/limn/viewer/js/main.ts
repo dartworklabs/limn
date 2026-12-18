@@ -300,6 +300,7 @@ import {
 } from './documents/state-seams.ts';
 import {
   bootSplit,
+  followMainPane,
   followSideHash,
   refreshSide,
   shownSideDoc,
@@ -309,6 +310,7 @@ import {
   zoomSide,
 } from './split/flow.ts';
 import { listenToSplit } from './split/input.ts';
+import { moveSideToPair } from './split/flow-pair.ts';
 import { setLineMarks, setLinePick, setTextSurface } from './markdown/state-seams.ts';
 import { buildTextView, textLevels } from './text/view.ts';
 import { setPageChanges, setPageMarkdown, setPageMarks, setPageSelection, setPageVerdicts } from './pdf/state-seams.ts';
@@ -417,7 +419,12 @@ setDocumentNavigation({
   },
   openTab: switchDocByTab,
 });
-setSplitPane({ docsNoted: refreshSide, sideDoc: shownSideDoc, addressChanged: followSideHash });
+setSplitPane({
+  docsNoted: refreshSide,
+  docsDrawn: followMainPane,
+  sideDoc: shownSideDoc,
+  addressChanged: followSideHash,
+});
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin
 // list first, then the pages, the Markdown surface, the composer), and the parts of the frame features draw.
@@ -599,6 +606,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'split-zoom':
       zoomSide(Number(control.dataset.step) || 0);
+      break;
+    case 'split-pair':
+      if (control.getAttribute('aria-disabled') !== 'true') void moveSideToPair();
       break;
     case 'selmode':
       setSelectMode(!SELMODE);

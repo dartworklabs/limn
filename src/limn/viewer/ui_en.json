@@ -1867,6 +1867,8 @@
  "옆 칸 문서": "Side pane document",
  "옆 칸 축소": "Zoom out the side pane",
  "옆 칸 확대": "Zoom in the side pane",
+ "짝 자리로": "Go to pair",
+ "주 칸에서 읽던 문단의 짝 자리로 옆 칸만 옮깁니다": "Moves only the side pane to the pair of the paragraph read in the main pane",
  "자리 바꾸기": "Swap panes",
  "두 칸의 문서를 맞바꿉니다. 각자 보던 자리는 그대로입니다": "Swap the two panes' documents. Each keeps the spot it was at",
  "나란히 보기 닫기": "Close side by side",

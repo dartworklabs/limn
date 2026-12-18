@@ -179,6 +179,7 @@ function drawDocTabs() {
   if (back) back.focus({ preventScroll: true });
   if ($('#nav-sheet').open) drawDocsMenu();
   if (!$('#doc-pop').hidden) drawDocMenu();
+  splitPane().docsDrawn(); // the side pane's head follows the document on screen and its pair (split/flow.ts)
 }
 
 // ---- The document row's fit (docs/handbook/viewer.md §문서 링크가 넘칠 때)
