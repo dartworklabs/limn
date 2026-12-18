@@ -4,9 +4,12 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from limn.pins import maintenance
 from limn.pins.application import PinReadView
 from limn.pins.maintenance import PinMaintenance, signature
 from limn.pins.model import parse_pin
@@ -123,6 +126,31 @@ class MaintenanceBeforeLockTest(Base):
         (ps.APP.C.pins_md).unlink()
         PinMaintenance(ps.APP.pin_store, 30, before_lock=broken).run()
         self.assertTrue(ps.APP.C.pins_md.exists())
+
+    def test_due_makes_the_watch_run(self) -> None:
+        """With no file changed, the watch runs a pass at its next check once work held back is due (due); the app
+        wires due to the pair service's lag_due."""
+        runs: list[int] = []
+        due = [False]
+        upkeep = PinMaintenance(ps.APP.pin_store, 30, before_lock=lambda: runs.append(1), due=lambda: due[0])
+        upkeep.run()
+        stop = threading.Event()
+        with mock.patch.object(maintenance, "CHECK_INTERVAL", 0.01):
+            watcher = threading.Thread(target=upkeep.watch, args=(stop, 3600.0))
+            watcher.start()
+            try:
+                time.sleep(0.2)
+                self.assertEqual(len(runs), 1)
+                due[0] = True
+                deadline = time.monotonic() + 5
+                while len(runs) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertGreaterEqual(len(runs), 2)
+            finally:
+                stop.set()
+                watcher.join(5)
+        assembled = ps.APP.assembly.pins
+        self.assertEqual(assembled.startup.maintain.__self__.due, assembled.commands.pairs.lag_due)
 
     def test_a_source_changed_while_before_lock_runs_is_seen_by_the_next_check(self) -> None:
         """A manuscript file edited while before_lock aligns (after it was read, before the pin lock) keeps the stamp

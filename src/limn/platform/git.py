@@ -16,6 +16,10 @@ process gets:
 run_git() is the one call for commands whose whole output is read; open_git() starts one whose output is streamed;
 git_command() and git_env() are for limn.revisions.core' bounded reader, which runs git and the comparison-build sandbox
 through the same pipe loop. Credential helpers configured in git keep working; only prompts are off.
+
+A git call inside a read scope (a GET) gets the read-only environment by itself (limn.platform.effects.is_reading). The
+maintenance run reads history outside any read scope - the translation pairs' lag list - and names that environment
+itself: read_git(), or read_only=True on run_git() and git_env().
 """
 
 from __future__ import annotations
@@ -34,14 +38,17 @@ GIT_TIMEOUT = 30  # seconds - one git call (a history read, a diff, a --git-pull
 KEPT_GIT_VARS = frozenset({"GIT_SSH_COMMAND", "GIT_SSH", "GIT_SSH_VARIANT"})
 
 
-def git_env(environ: Mapping[str, str] | None = None, extra: Mapping[str, str] | None = None) -> dict[str, str]:
+def git_env(
+    environ: Mapping[str, str] | None = None, extra: Mapping[str, str] | None = None, read_only: bool = False
+) -> dict[str, str]:
     """The environment of a git process: environ (default os.environ) without GIT_* variables other than
-    KEPT_GIT_VARS, with GIT_TERMINAL_PROMPT=0, then extra (e.g. LC_ALL=C). HTTP reads finally impose non-overridable read restrictions."""
+    KEPT_GIT_VARS, with GIT_TERMINAL_PROMPT=0, then extra (e.g. LC_ALL=C). HTTP reads - and a caller that asks for it
+    with read_only - finally impose non-overridable read restrictions."""
     source = os.environ if environ is None else environ
     env = {k: v for k, v in source.items() if not k.startswith("GIT_") or k in KEPT_GIT_VARS}
     env["GIT_TERMINAL_PROMPT"] = "0"
     env.update(extra or {})
-    if is_reading():
+    if read_only or is_reading():
         # Git 2.43 ignores GIT_NO_LAZY_FETCH. An empty protocol allowlist denies
         # every transport (including file and remote helpers) before a promisor
         # fetch can receive/store objects, regardless of configured remotes or
@@ -62,12 +69,20 @@ def git_command(args: Sequence[str]) -> list[str]:
 
 
 def run_git(
-    args: Sequence[str], cwd: Path | str, timeout: float, extra_env: Mapping[str, str] | None = None
+    args: Sequence[str],
+    cwd: Path | str,
+    timeout: float,
+    extra_env: Mapping[str, str] | None = None,
+    read_only: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run `git <args>` in cwd and wait at most timeout seconds; stdout and stderr are captured as text. The exit
     status is the caller's to read (never raises for it). Raises subprocess.TimeoutExpired when git runs out of time -
     git and every process it started (the ssh of a fetch, a remote helper) are killed first (limn.platform.process.
-    end_group) - and OSError (git missing, cwd missing), as subprocess.run does."""
+    end_group) - and OSError (git missing, cwd missing), as subprocess.run does.
+
+    read_only gives git the read-only environment outside a read scope too (git_env), and reads its output as UTF-8
+    whatever the locale, a byte that is not UTF-8 kept as a surrogate escape, so a file name or a line of history in
+    another encoding never raises."""
     command = git_command(args)
     process = subprocess.Popen(
         command,
@@ -76,7 +91,9 @@ def run_git(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        env=git_env(extra=extra_env),
+        encoding="utf-8" if read_only else None,
+        errors="surrogateescape" if read_only else None,
+        env=git_env(extra=extra_env, read_only=read_only),
         start_new_session=True,
     )
     try:
@@ -98,6 +115,17 @@ def git(args: Sequence[str], cwd: Path | str, timeout: float = GIT_TIMEOUT) -> t
     """
     try:
         r = run_git(args, cwd, timeout)
+        return r.returncode, r.stdout, r.stderr
+    except (subprocess.TimeoutExpired, OSError):
+        return None, "", ""
+
+
+def read_git(args: Sequence[str], cwd: Path | str, timeout: float) -> tuple[int | None, str, str]:
+    """git(), with the read-only environment named explicitly (run_git with read_only): for the maintenance run's
+    history reads, outside any read scope. git then takes no optional lock (no index refresh), fetches no missing object
+    of a partial clone and opens no transport, so the manuscript repository is never written."""
+    try:
+        r = run_git(args, cwd, timeout, read_only=True)
         return r.returncode, r.stdout, r.stderr
     except (subprocess.TimeoutExpired, OSError):
         return None, "", ""

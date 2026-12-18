@@ -27,7 +27,21 @@ from limn.pins.listing import render, render as md_render
 from limn.pins.listing.render import DocHeading, PinFacts, PinsMdInput, Requester, pins_md_text, requester_of
 from limn.pins.location import mapping
 from limn.pins.model import ThreadEntry
-from limn.pins.pairing.model import DocKey, Edge, FileRel, LineNo, PairLine, PairsMd, PinPlace, Place, Span
+from limn.pins.pairing.model import (
+    CommitId,
+    DocKey,
+    Edge,
+    FileRel,
+    LagRow,
+    LagSection,
+    LineNo,
+    PairLine,
+    PairsMd,
+    PinPlace,
+    Place,
+    Since,
+    Span,
+)
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import (
@@ -360,11 +374,11 @@ EN = DocHeading(
 PAIR_GUIDANCE_TEXT = "연결이 켜진 번역 짝 문서의 핀은 아래 '## 번역 짝' 의 짝 자리를 함께 읽는다 · 뜻이 바뀌는 수정(내용을 더하거나 뺌, 주장·수치·용어를 바꿈)은 두 문서에 함께 반영하고 한 커밋에 담는다 · 표현만 다듬는 수정은 핀이 찍힌 문서만 고친다 · 어느 쪽인지 가리기 어려우면 두 문서를 맞춘다 · 짝 자리는 짝이 시작하는 자리다, 앞뒤 문단까지 읽어 범위를 확인한다 · 짝 문서를 고치기 직전에 이 파일의 '번역 짝:' 줄을 다시 읽는다 · 닫을 때 `changes` 에는 실제로 고친 파일의 줄 범위를 모두 적는다(두 문서를 고쳤으면 두 파일 모두) · 질문 핀·제안 수정·담당이 사람인 핀·검토 대기의 규칙이 이 안내보다 먼저다"
 
 
-def pair_line(linked=True, error=None, pending=False, source=("본문(한글)", "ms"), translation=("본문(영어)", "en")):
+def pair_line(
+    linked=True, error=None, pending=False, source=("본문(한글)", "ms"), translation=("본문(영어)", "en"), lag="none"
+):
     """The head-line facts of one pair."""
-    return PairLine(
-        source[0], DocKey(source[1]), translation[0], DocKey(translation[1]), linked, error, pending, "none"
-    )
+    return PairLine(source[0], DocKey(source[1]), translation[0], DocKey(translation[1]), linked, error, pending, lag)
 
 
 def at(doc, level, how, *ranges, after=None, before=None):
@@ -541,6 +555,142 @@ class TranslationPairs(unittest.TestCase):
         self.assertIn("| 8 |", text)
         self.assertIn("\n- #7 · `en` · en/paper_en.tex L5-L6 · 문단", text)
         self.assertNotIn("#8 · ", text)
+
+
+KR_FILE, EN_FILE = "manuscript/1st/paper_kr.tex", "manuscript/1st/paper_en.tex"
+SINCE = Since(CommitId("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"), "a1b2c3d", "2026-12-11T09:30:12+09:00")
+
+
+def side(*ranges, after=None, level="block"):
+    """One side of a lag row: line ranges (file, lo, hi), or an empty side standing after a line."""
+    return at("x", level, "tokens", *ranges, after=after).place
+
+
+def lag_row(why, source, translation, since=SINCE, level="block"):
+    """A lag row; its head is not written in pins.md."""
+    return LagRow(why, level, source, translation, None, since)
+
+
+FOUR_ROWS = (
+    lag_row("changed", side((KR_FILE, 48, 48)), side((EN_FILE, 47, 47))),
+    lag_row("untranslated", side((KR_FILE, 88, 94)), side(after=(EN_FILE, 61)), since=None),
+    lag_row("source_removed", side(after=(KR_FILE, 130)), side((EN_FILE, 120, 124))),
+    lag_row("unsure", side((KR_FILE, 140, 140)), side((EN_FILE, 133, 133)), since=None),
+)
+
+
+def lagged(rows, lines=None, sections=None, **extra):
+    """A two-document page with one linked pair and its lag sections (one section of rows when sections is None)."""
+    if sections is None:
+        sections = (LagSection(DocKey("ms"), DocKey("en"), tuple(rows)),) if rows else ()
+    pairs = PairsMd(tuple(lines or [pair_line()]), {}, tuple(sections))
+    return page([line_pin(7)], {7: facts(doc_key="ms", location=KR_FILE)}, docs=(MS, EN), pairs=pairs, **extra)
+
+
+class LagListInPinsMd(unittest.TestCase):
+    """The lag list's two head-line suffixes and the `## 원문이 앞선 문단` section (spec §7): whole lines, as the spec
+    writes them."""
+
+    def test_the_two_lag_suffixes(self):
+        pending = pins_md_text(lagged((), [pair_line(lag="pending")]))
+        self.assertIn(
+            "\n번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 켜짐 · 원문이 앞선 문단: 다시 계산 중\n", pending
+        )
+        unavailable = pins_md_text(lagged((), [pair_line(lag="unavailable")]))
+        self.assertIn(
+            "\n번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 켜짐 · 원문이 앞선 문단: 확인 불가(git 이력을 읽지 못함)\n",
+            unavailable,
+        )
+        off = pins_md_text(lagged((), [pair_line(linked=False, lag="none")]))
+        self.assertNotIn("원문이 앞선 문단", off)
+
+    def test_both_suffixes_can_follow_one_line(self):
+        text = pins_md_text(lagged((), [pair_line(pending=True, lag="pending")]))
+        self.assertIn(
+            "\n번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 켜짐 · 짝 자리: 다시 계산 중 · 원문이 앞선 문단: 다시 계산 중\n",
+            text,
+        )
+
+    def test_the_lag_section_heading_and_its_guidance_paragraph(self):
+        text = pins_md_text(lagged(FOUR_ROWS[:3]))
+        self.assertIn(
+            "\n## 원문이 앞선 문단 3곳 — `ms` → `en`\n\n"
+            "확인할 후보다, 이 목록에 없다고 두 문서의 뜻이 같다는 보증은 아니다 · 사용자가 시킬 때만 처리한다 · "
+            "행마다 원문 범위를 읽고 번역문 범위를 같은 뜻으로 맞춘다 · 원문은 고치지 않는다 · "
+            "뜻이 이미 같으면 고치지 않고 그 행을 보고한다 · 번역문의 그 범위를 고치면 목록에서 빠진다 · "
+            "'가리지 못함' 은 두 쪽 모두 커밋 전이라 앞뒤를 알 수 없다는 뜻이다\n\n- ",
+            text,
+        )
+
+    def test_the_four_row_forms(self):
+        text = pins_md_text(lagged(FOUR_ROWS))
+        rows = [line for line in text.splitlines() if line.startswith("- manuscript/")]
+        self.assertEqual(
+            rows,
+            [
+                "- manuscript/1st/paper_kr.tex L48-L48 → manuscript/1st/paper_en.tex L47-L47 · 원문 바뀜 · 번역문 a1b2c3d(2026-12-11) 뒤",
+                "- manuscript/1st/paper_kr.tex L88-L94 → manuscript/1st/paper_en.tex L61 뒤 · 번역 없음",
+                "- manuscript/1st/paper_kr.tex L130 뒤 → manuscript/1st/paper_en.tex L120-L124 · 원문에서 지워짐 · 번역문 a1b2c3d(2026-12-11) 뒤",
+                "- manuscript/1st/paper_kr.tex L140-L140 → manuscript/1st/paper_en.tex L133-L133 · 가리지 못함",
+            ],
+        )
+
+    def test_a_group_row_ends_with_group(self):
+        group = lag_row("changed", side((KR_FILE, 50, 52)), side((EN_FILE, 49, 51)), level="group")
+        section = lag_row("changed", side((KR_FILE, 60, 70)), side((EN_FILE, 59, 69)), level="section")
+        text = pins_md_text(lagged((group, section)))
+        self.assertIn(
+            "\n- manuscript/1st/paper_kr.tex L50-L52 → manuscript/1st/paper_en.tex L49-L51 · 원문 바뀜 · 번역문 a1b2c3d(2026-12-11) 뒤 · 구간\n",
+            text,
+        )
+        self.assertIn("· 번역문 a1b2c3d(2026-12-11) 뒤 · 절\n", text)
+
+    def test_fifty_rows_then_one_line_for_the_rest(self):
+        rows = [lag_row("changed", side((KR_FILE, n, n)), side((EN_FILE, n, n))) for n in range(1, 54)]
+        lines = pins_md_text(lagged(rows)).splitlines()
+        self.assertIn("## 원문이 앞선 문단 53곳 — `ms` → `en`", lines)
+        listed = [line for line in lines if line.startswith("- manuscript/")]
+        self.assertEqual(len(listed), 50)
+        self.assertTrue(listed[-1].startswith("- manuscript/1st/paper_kr.tex L50-L50 "))
+        after = lines[lines.index(listed[-1]) + 1]
+        self.assertEqual(after, "외 3곳 — GET http://127.0.0.1:18999/api/pair?doc=ms")
+        remote = pins_md_text(lagged(rows, base="https://paper.example.ts.net"))
+        self.assertIn("\n외 3곳 — GET https://paper.example.ts.net/api/pair?doc=ms\n", remote)
+
+    def test_no_section_when_the_list_is_empty_pending_unavailable_or_the_pair_is_unlinked(self):
+        for line in (pair_line(), pair_line(lag="pending"), pair_line(lag="unavailable"), pair_line(linked=False)):
+            with self.subTest(line=line):
+                self.assertNotIn("## 원문이 앞선 문단", pins_md_text(lagged((), [line])))
+
+    def test_section_order_with_the_list(self):
+        rows = [line_pin(7, suggest={"base": "a", "text": "b"}), line_pin(3, done=True, review=True, close_reply="ok")]
+        pin_facts = {
+            7: facts(doc_key="ms", location=KR_FILE, suggest_state="ready"),
+            3: facts(doc_key="ms", location=KR_FILE),
+        }
+        places = {7: at("en", "block", "tokens", (EN_FILE, 47, 47))}
+        rk = DocHeading(
+            "rk", "답변(한글)", "rk.tex", view_only=False, builds_from_source=True, head=None, built_at=None
+        )
+        re_ = DocHeading(
+            "re", "답변(영어)", "re.tex", view_only=False, builds_from_source=True, head=None, built_at=None
+        )
+        lines = (pair_line(), pair_line(source=("답변(한글)", "rk"), translation=("답변(영어)", "re")))
+        sections = (
+            LagSection(DocKey("ms"), DocKey("en"), FOUR_ROWS[:1]),
+            LagSection(DocKey("rk"), DocKey("re"), FOUR_ROWS[1:2]),
+        )
+        text = pins_md_text(page(rows, pin_facts, docs=(MS, EN, rk, re_), pairs=PairsMd(lines, places, sections)))
+        marks = [
+            "| 7 · 번역 짝 · 제안 수정 |",
+            "\n## 번역 짝\n",
+            "\n## 제안 문안\n",
+            "\n## 원문이 앞선 문단 1곳 — `ms` → `en`\n",
+            "\n## 원문이 앞선 문단 1곳 — `rk` → `re`\n",
+            "\n## 검토 대기",
+        ]
+        found = [text.index(mark) for mark in marks]
+        self.assertEqual(found, sorted(found))
 
 
 class LongLineQuote(unittest.TestCase):

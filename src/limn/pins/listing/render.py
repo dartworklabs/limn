@@ -21,7 +21,7 @@ from limn.pins.element import (
 )
 from limn.pins.location.mapping import flat, truncate_quote
 from limn.pins.model import OpenPin, Record, ReviewPin, ThreadEntry, is_region_pin, state_of
-from limn.pins.pairing.model import PairLine, PairsMd, PinPlace
+from limn.pins.pairing.model import LagRow, LagSection, PairLine, PairsMd, PinPlace, Place
 from limn.pins.suggestion import SuggestState, hidden_added, suggestion_of
 from limn.pins.thread import claim_holds
 from limn.pins.verdict import verdict_of, whole_page_target
@@ -484,6 +484,27 @@ PAIR_SECTION = "## 번역 짝"
 PAIR_LEVEL_WORDS = {"block": "문단", "group": "구간", "section": "절"}
 PAIR_RANGE_TAIL = " — 짝 문단을 가리지 못했다, 이 범위에서 찾는다"
 PAIR_EMPTY_TAIL = " — 이 언어판에는 짝이 없다"
+PAIR_LAG_PENDING = " · 원문이 앞선 문단: 다시 계산 중"
+PAIR_LAG_UNAVAILABLE = " · 원문이 앞선 문단: 확인 불가(git 이력을 읽지 못함)"
+LAG_HEAD = "## 원문이 앞선 문단 %d곳 — `%s` → `%s`"
+LAG_GUIDANCE = (
+    "확인할 후보다, 이 목록에 없다고 두 문서의 뜻이 같다는 보증은 아니다 · 사용자가 시킬 때만 처리한다 · "
+    "행마다 원문 범위를 읽고 번역문 범위를 같은 뜻으로 맞춘다 · 원문은 고치지 않는다 · "
+    "뜻이 이미 같으면 고치지 않고 그 행을 보고한다 · 번역문의 그 범위를 고치면 목록에서 빠진다 · "
+    "'가리지 못함' 은 두 쪽 모두 커밋 전이라 앞뒤를 알 수 없다는 뜻이다"
+)
+LAG_WHY_WORDS = {
+    "changed": "원문 바뀜",
+    "untranslated": "번역 없음",
+    "source_removed": "원문에서 지워짐",
+    "unsure": "가리지 못함",
+}
+LAG_SINCE = " · 번역문 %s(%s) 뒤"
+# The level's word a row that is not one block ends with (spec §7: a group's row ends with ' · 구간'; a section's, by
+# the same rule, with ' · 절').
+LAG_LEVEL_TAILS = {"block": "", "group": " · 구간", "section": " · 절"}
+LAG_REST = "외 %d곳 — GET %s/api/pair?doc=%s"
+MD_ROWS = 50  # rows of one pair's lag list pins.md lists; the rest is one line naming GET /api/pair
 
 
 def pair_head_line(line: PairLine) -> str:
@@ -497,7 +518,45 @@ def pair_head_line(line: PairLine) -> str:
     )
     if not line.linked:
         return text + (PAIR_OFF_UNREAD if line.link_error is not None else PAIR_OFF)
-    return text + PAIR_ON + (PAIR_PENDING if line.places_pending else "")
+    lag = {"none": "", "pending": PAIR_LAG_PENDING, "unavailable": PAIR_LAG_UNAVAILABLE}[line.lag]
+    return text + PAIR_ON + (PAIR_PENDING if line.places_pending else "") + lag
+
+
+def _place_where(place: Place) -> str | None:
+    """Where a place stands as pins.md writes it: its line ranges joined with a comma (', …' when there were more),
+    or the line an empty side stands after ('L61 뒤') or before ('L3 앞'); None for a side in a document with no block,
+    which has neither."""
+    if place.ranges:
+        where = ", ".join("%s L%d-L%d" % (md_cell(r.file), r.lo, r.hi) for r in place.ranges)
+        return where + (", …" if place.more else "")
+    if place.after is not None:
+        return "%s L%d 뒤" % (md_cell(place.after.file), place.after.line)
+    if place.before is not None:
+        return "%s L%d 앞" % (md_cell(place.before.file), place.before.line)
+    return None
+
+
+def lag_row_text(row: LagRow) -> str:
+    """One row of a '## 원문이 앞선 문단' section: the source side → the translation side, what happened, the
+    translation's base commit by git's short name and its date when there is one, and the level's word when the row
+    is not one block."""
+    since = "" if row.since is None else LAG_SINCE % (md_cell(row.since.short), row.since.at[:10])
+    sides = " → ".join(_place_where(place) or "—" for place in (row.source, row.translation))
+    return "- %s · %s%s%s" % (sides, LAG_WHY_WORDS[row.why], since, LAG_LEVEL_TAILS[row.level])
+
+
+def lag_md(sections: Sequence[LagSection], base: str) -> list[str]:
+    """The '## 원문이 앞선 문단' sections (spec §7), one per pair in the order given: a heading with the count and the
+    two keys, the guidance paragraph, then the first MD_ROWS rows and, past them, one line naming the GET that pages
+    the rest."""
+    out: list[str] = []
+    for section in sections:
+        rows = section.rows
+        out += ["", LAG_HEAD % (len(rows), section.source_key, section.translation_key), "", LAG_GUIDANCE, ""]
+        out += [lag_row_text(row) for row in rows[:MD_ROWS]]
+        if len(rows) > MD_ROWS:
+            out.append(LAG_REST % (len(rows) - MD_ROWS, base, section.source_key))
+    return out
 
 
 def pair_place_text(at: PinPlace) -> str:
@@ -506,16 +565,8 @@ def pair_place_text(at: PinPlace) -> str:
     in a document with no block, which has neither - then the level's word and, for a place that is not one block,
     what that means."""
     place = at.place
-    if place.ranges:
-        where = ", ".join("%s L%d-L%d" % (md_cell(r.file), r.lo, r.hi) for r in place.ranges)
-        where += ", …" if place.more else ""
-        tail = PAIR_RANGE_TAIL
-    elif place.after is not None:
-        where, tail = "%s L%d 뒤" % (md_cell(place.after.file), place.after.line), PAIR_EMPTY_TAIL
-    elif place.before is not None:
-        where, tail = "%s L%d 앞" % (md_cell(place.before.file), place.before.line), PAIR_EMPTY_TAIL
-    else:
-        where, tail = "", PAIR_EMPTY_TAIL
+    where = _place_where(place) or ""
+    tail = PAIR_RANGE_TAIL if place.ranges else PAIR_EMPTY_TAIL
     word = PAIR_LEVEL_WORDS[place.level]
     cells = ("`%s`" % at.doc, where, word)
     return " · ".join(cell for cell in cells if cell) + ("" if place.level == "block" else tail)
@@ -1004,6 +1055,7 @@ def pins_md_text(page: PinsMdInput) -> str:
         )
     header = ["| # | 쪽 | 위치 | 범위 | 메모 |", "|---|---|---|---|---|"]
     suggestions = pairs_md(openn, places) + suggestions_md(openn, facts, base, sectioned)
+    suggestions += lag_md(page.pairs.lag if page.pairs is not None else (), base)
     if not sectioned:
         rows_render = rows_by_doc.get(known[0], [])
         out += [""] + header

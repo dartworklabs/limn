@@ -8,6 +8,13 @@ stat per file, never a read. A pair keeps one result: a new one replaces the old
 Asks of the same pair at once wait for one computation (a lock per pair, the memory looked at again inside it).
 A document that cannot be aligned (too large, unreadable) is remembered too, by its two main files, for at most
 FAILED_FOR seconds, so a run of asks reads it once and a file that comes back is noticed. Nothing is written.
+
+Each linked pair's lag list (spec §6) is kept too, computed only by the maintenance run (refresh), before it takes the
+pin lock: never by a GET, never under the lock. It is kept with the alignment entry it was computed on, the HEAD
+commit read then and the stamps of the repository's ref files, and answered (lag) only while that entry is still the
+pair's about today's files and no ref file's stamp moved - else it is pending. It is computed again once its inputs
+changed, and while they keep changing at most once every LAG_EVERY seconds; lag_due tells the maintenance run when a
+held-back computation may run.
 """
 
 from __future__ import annotations
@@ -22,8 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, Region, ReviewPin
+from limn.pins.pairing import git_queries
 from limn.pins.pairing.align_rules import align, blocks_by_level, from_place, place_of
 from limn.pins.pairing.block_rules import overlapping
+from limn.pins.pairing.git_queries import Budget, Repository
+from limn.pins.pairing.lag_service import KeptHistory, rows_in
 from limn.pins.pairing.link_parse import link_value, next_bytes, parse_links
 from limn.pins.pairing.link_queries import read_links
 from limn.pins.pairing.model import (
@@ -31,12 +41,17 @@ from limn.pins.pairing.model import (
     BlockCounts,
     BlockIndex,
     BuildGone,
+    CommitId,
     Count,
     DocKey,
     Edge,
     EnvName,
     FileNotInDoc,
     FileRel,
+    LagError,
+    LagNow,
+    LagRow,
+    LagSection,
     LineNo,
     LineRequest,
     LinkDamaged,
@@ -72,6 +87,7 @@ from limn.pins.pairing.model import (
 )
 from limn.pins.pairing.reading_service import LatexParser, Reached, ReadDoc, Unreadable, read_document
 from limn.pins.store import PinsMdNotWritten, PinStore
+from limn.platform.diagnostics import diagnostics
 from limn.platform.files import BadPath, FileIdentity, ManuscriptFile, NotAFile, OutsideTree, file_in_tree
 from limn.runtime.documents import Doc, PairDecl
 
@@ -90,6 +106,14 @@ PLACE_TRIES = 3
 PROBES: tuple[tuple[float, float], ...] = tuple((dx, dy) for dy in (0.0, 0.03, 0.06) for dx in (0.0, -0.2, 0.2))
 # Of the reasons the probes met when none found text, the one answered: the first of these met, else no_text_here.
 PROBE_FAILURES: tuple[NoPlace, ...] = ("source_unreadable", "no_source_here", "pair_too_large")
+LAG_EVERY = 15.0  # seconds at least between two computations of one pair's lag list while its inputs keep changing
+# Failures of a lag computation the next maintenance pass tries again although its inputs did not change: they may pass
+# by themselves (a busy machine, a git that failed once). The others stay until an input changes.
+LAG_RETRIED: tuple[LagError, ...] = ("timeout", "git_failed")
+REPO_TRIES = 3  # times HEAD and the ref files' stamps are read again when HEAD moved in between
+
+# A file's stat as the lag memory compares it: modification time (ns), size, inode; None when it cannot be stat'ed.
+Stamp = tuple[int, int, int] | None
 
 
 @dataclass(frozen=True)
@@ -127,12 +151,26 @@ class _Kept:
 
 
 @dataclass(frozen=True)
+class _LagKept:
+    """One pair's last lag computation: the alignment entry it was computed on, the repository's top (None when there
+    was none to read) and the HEAD commit it read, the repository's ref files with their stamps then, and the rows or
+    why there are none."""
+
+    entry: _Kept
+    top: Path | None
+    head: CommitId | None
+    refs: tuple[tuple[Path, Stamp], ...]
+    outcome: tuple[LagRow, ...] | LagError
+
+
+@dataclass(frozen=True)
 class PairView:
-    """GET /api/pair's two values, both of one remembered alignment: the document entry's pair facts (brief) and the
-    bundle counts by level."""
+    """GET /api/pair's values, all of one remembered alignment: the document entry's pair facts (brief), the bundle
+    counts by level and the lag list as the brief tells it."""
 
     brief: dict[str, object]
     blocks: BlockCounts
+    lag: LagNow
 
 
 @dataclass(frozen=True)
@@ -230,6 +268,10 @@ class PairService:
         self._guard: threading.Lock = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
         self._links_kept: tuple[tuple[str, int, int, int, int, int, int], LinkFile] | None = None
+        self._lags: dict[str, _LagKept] = {}
+        self._lag_tried: dict[str, float] = {}
+        self._lag_wanted: set[str] = set()
+        self._history: KeptHistory = KeptHistory()
 
     def declared(self) -> Sequence[PairDocs]:
         """The declared pairs, in declared order."""
@@ -267,11 +309,16 @@ class PairService:
         file and never computes."""
         return self._kept(pair)
 
-    def rev(self, pair: PairDocs, value: LinkValue | None = None, entry: _Kept | None = None) -> str:
+    def rev(
+        self, pair: PairDocs, value: LinkValue | None = None, entry: _Kept | None = None, lag: LagNow | None = None
+    ) -> str:
         """pair_rev: 12 hexadecimal characters that change when the pair's link, its link error, the identities of
-        the files its remembered result is about or the file each name it read led to change (spec §8). value is the link already read for this answer;
-        None reads it now. entry is the remembered entry the answer is about; None takes the one remembered now."""
+        the files its remembered result is about, the file each name it read led to, or its lag list - its state,
+        its error or any row, the count staying or not - change (spec §8). value is the link already read for this
+        answer; None reads it now. entry is the remembered entry the answer is about; None takes the one remembered
+        now. lag is the lag list already taken for this answer; None takes it now."""
         value = value if value is not None else self.link(pair)
+        lag = lag if lag is not None else self.lag(pair, value, entry)
         kept = entry
         if kept is None:
             with self._guard:
@@ -282,17 +329,47 @@ class PairService:
             if kept is None
             else ";".join("%s>%s" % (way.name, _identity_text(way.identity)) for way in kept.reached)
         )
-        text = "%s|%s|%s|%s" % (value.linked, value.error or "-", files, names)
+        rows = hashlib.blake2s("\n".join(map(repr, lag.rows)).encode("utf-8", errors="replace")).hexdigest()
+        text = "%s|%s|%s|%s|%s|%s|%s" % (value.linked, value.error or "-", files, names, lag.state, lag.error, rows)
         return hashlib.blake2s(text.encode("utf-8", errors="replace"), digest_size=6).hexdigest()
 
+    def lag(self, pair: PairDocs, value: LinkValue | None = None, entry: _Kept | None = None) -> LagNow:
+        """The pair's lag list from memory, never computed here (spec §6 lag_state): off when the link is off; ready
+        with its rows, or unavailable with why, when the last computation is about entry - the remembered alignment
+        entry the answer is about; None takes the one about today's files, a failed one past FAILED_FOR too - and no
+        ref file of the repository moved since; else pending. value is the link already read; None reads it now. A
+        stat per ref file, no read and no git."""
+        value = value if value is not None else self.link(pair)
+        if not value.linked:
+            return LagNow("off", None, ())
+        about = entry if entry is not None else self._entry(pair, expire=False)
+        with self._guard:
+            kept = self._lags.get(pair.decl.key)
+        if about is None or kept is None or kept.entry is not about or not _refs_hold(kept.refs):
+            return LagNow("pending", None, ())
+        match kept.outcome:
+            case str() as error:
+                return LagNow("unavailable", error, ())
+            case tuple() as rows:
+                return LagNow("ready", None, rows)
+
+    def lag_due(self) -> bool:
+        """Whether a lag computation held back by LAG_EVERY may run now: the maintenance run's watch then runs a pass
+        although no file changed again (limn.pins.maintenance.PinMaintenance.due)."""
+        now = self._clock()
+        with self._guard:
+            return any(now - self._lag_tried.get(key, now) >= LAG_EVERY for key in self._lag_wanted)
+
     def brief(
-        self, doc_key: str, links: LinkFile | None = None, entry: _Kept | None = None
+        self, doc_key: str, links: LinkFile | None = None, entry: _Kept | None = None, lag: LagNow | None = None
     ) -> dict[str, object] | None:
         """The pair facts a document entry of /api/docs and /api/meta carries (spec §8), or None when the document
         keyed doc_key is in no pair: the other document's key, this one's role, whether the pair is linked, then -
-        only when they exist - link_error, at and by, then pair_rev. Reads pairs.json once - or takes links, a link
-        file already read for this answer - and the run's memory (or entry, the remembered entry the answer is
-        about); never aligns and never reads a manuscript file, so a poll can carry it."""
+        only when they exist - link_error, at and by, then lag_state, lag_n (the number of rows when the list is
+        ready, else None) and pair_rev. Reads pairs.json once - or takes links, a link file already read for this
+        answer - and the run's memory (or entry, the remembered entry the answer is about, and lag, the lag list
+        already taken for it); never aligns, never reads a manuscript file and never runs git, so a poll can carry
+        it."""
         pair = self.pair_for(doc_key)
         if pair is None:
             return None
@@ -309,14 +386,19 @@ class PairService:
             out["at"] = value.at
         if value.by is not None:
             out["by"] = {"login": value.by.login, "name": value.by.name}
-        out["pair_rev"] = self.rev(pair, value, entry)
+        lag = lag if lag is not None else self.lag(pair, value, entry)
+        out["lag_state"] = lag.state
+        out["lag_n"] = len(lag.rows) if lag.state == "ready" else None
+        out["pair_rev"] = self.rev(pair, value, entry, lag)
         return out
 
     def pair_view(self, doc_key: str) -> PairView | None:
         """GET /api/pair's values for the document keyed doc_key, or None when it is in no pair: the pair is aligned
         now when no remembered alignment is about today's files, and the bundle counts and the brief's pair_rev are
-        both of that one entry - another ask that aligns the pair meanwhile lends neither. Counts are all zero for a
-        pair that cannot be aligned (too large, unreadable)."""
+        both of that one entry - another ask that aligns the pair meanwhile lends neither - and so is the lag list
+        (lag: one taking of it serves the brief and the rows), all of one reading of pairs.json, so a switch meanwhile
+        cannot make the answer linked with no list or unlinked with one. Counts are all zero for a pair that cannot be
+        aligned (too large, unreadable)."""
         pair = self.pair_for(doc_key)
         if pair is None:
             return None
@@ -326,10 +408,12 @@ class PairService:
                 counts = blocks_by_level(now.alignment)
             case TooLarge() | Unreadable():
                 counts = BlockCounts(Count(0), Count(0), Count(0))
-        brief = self.brief(doc_key, entry=entry)
+        links = self._read_links()
+        lag = self.lag(pair, link_value(links, PairKey(pair.decl.key)), entry)
+        brief = self.brief(doc_key, links=links, entry=entry, lag=lag)
         if brief is None:
             raise RuntimeError("the document %s is in no pair" % doc_key)
-        return PairView(brief, counts)
+        return PairView(brief, counts, lag)
 
     def blocks(self, doc_key: str) -> BlockCounts | None:
         """How many bundles of each level the alignment of the pair of the document keyed doc_key holds, aligning it
@@ -474,17 +558,22 @@ class PairService:
         draws pins.md under the pin lock before it writes. Only remembered alignments are used (remembered): a
         linked pair without one about today's files says its places are pending and places no pin; one too large to
         align places none. A pin gets a place when it is open, a line pin of one of a linked pair's documents, its
-        file was read by the alignment and its anchor stands (stands) on the lines the alignment read. Never reads a
-        manuscript file and never computes."""
+        file was read by the alignment and its anchor stands (stands) on the lines the alignment read. A linked pair's
+        line says its lag list is pending or unavailable when it is (lag), and a ready list with rows is a section.
+        Never reads a manuscript file, never computes and never runs git."""
         declared = self._pairs()
         if not declared:
             return None
         file = links if links is not None else self._read_links()
         lines: list[PairLine] = []
         places: dict[PinId, PinPlace] = {}
+        sections: list[LagSection] = []
         for pair in declared:
             value = link_value(file, PairKey(pair.decl.key))
             pending = False
+            lag = self.lag(pair, value)
+            if lag.state == "ready" and lag.rows:
+                sections.append(LagSection(DocKey(pair.decl.source), DocKey(pair.decl.translation), lag.rows))
             if value.linked:
                 match self.remembered(pair):
                     case Aligned() as now:
@@ -509,27 +598,125 @@ class PairService:
                     value.linked,
                     value.error,
                     pending,
-                    "none",
+                    "pending" if lag.state == "pending" else "unavailable" if lag.state == "unavailable" else "none",
                 )
             )
-        return PairsMd(tuple(lines), places)
+        return PairsMd(tuple(lines), places, tuple(sections))
 
     def refresh(self) -> None:
-        """Bring every linked pair's alignment up to today's files (aligned): the maintenance run calls this before
-        it takes the pin lock, so the pins.md it draws has today's places."""
+        """Bring every linked pair's alignment up to today's files (aligned), then its lag list when that is due
+        (_refresh_lag): the maintenance run calls this before it takes the pin lock, so the pins.md it draws has
+        today's places and list. An unlinked pair runs no git and has no list waiting. A lag computation that raises
+        is reported and leaves the other pairs and the pass to run; its list stays pending."""
         for pair in self._pairs():
-            if self.link(pair).linked:
-                self.aligned(pair)
+            key = pair.decl.key
+            if not self.link(pair).linked:
+                with self._guard:
+                    self._lag_wanted.discard(key)
+                continue
+            entry = self._aligned_entry(pair)
+            try:
+                self._refresh_lag(pair, entry)
+            except Exception as error:  # noqa: BLE001 — one pair's list must not stop the others or the pin pass
+                text = "warning: the lag list of the pair %s could not be computed: %s" % (key, error)
+                diagnostics.emit("pair lag:" + type(error).__name__, lambda text=text: text)
+
+    def _refresh_lag(self, pair: PairDocs, entry: _Kept) -> None:
+        """Compute the pair's lag list on entry when its inputs changed since the last computation - another entry,
+        another repository or HEAD commit (read now, with the ref files' stamps: _repository_now), or a failure
+        LAG_RETRIED names - and the last one is LAG_EVERY seconds old; a computation that must wait, or one whose HEAD
+        kept moving while it was read, is noted for lag_due. A ref file whose stamp alone moved (a branch made, refs
+        packed) is stamped again without computing. A pair too large to align is unavailable with no git; one that
+        cannot be read stays pending."""
+        key = pair.decl.key
+        match entry.result:
+            case Aligned() as now:
+                pass
+            case TooLarge():
+                with self._guard:
+                    self._lags[key] = _LagKept(entry, None, None, (), "pair_too_large")
+                    self._lag_wanted.discard(key)
+                return
+            case Unreadable():
+                return
+        budget = Budget()
+        settled = self._repository_now(budget)
+        if settled is None:
+            with self._guard:
+                self._lag_tried[key] = self._clock()
+                self._lag_wanted.add(key)
+            return
+        repo, refs = settled
+        match repo:
+            case str():
+                top, head = None, None
+            case Repository():
+                top, head = repo.top, repo.head
+        with self._guard:
+            kept = self._lags.get(key)
+            tried = self._lag_tried.get(key)
+        if (
+            kept is not None
+            and kept.entry is entry
+            and (kept.top, kept.head) == (top, head)
+            and kept.outcome not in LAG_RETRIED
+        ):
+            with self._guard:
+                self._lags[key] = _LagKept(entry, top, head, refs, kept.outcome)
+                self._lag_wanted.discard(key)
+            return
+        clock = self._clock()
+        if tried is not None and clock - tried < LAG_EVERY:
+            with self._guard:
+                self._lag_wanted.add(key)
+            return
+        with self._guard:
+            self._lag_tried[key] = clock
+        match repo:
+            case str() as error:
+                outcome: tuple[LagRow, ...] | LagError = error
+            case Repository():
+                source, translation = now.source.lines, now.translation.lines
+                outcome = rows_in(repo, now.alignment, source, translation, self._history, budget)
+        with self._guard:
+            self._lags[key] = _LagKept(entry, top, head, refs, outcome)
+            self._lag_wanted.discard(key)
+
+    def _repository_now(self, budget: Budget) -> tuple[Repository | LagError, tuple[tuple[Path, Stamp], ...]] | None:
+        """The repository that holds the manuscripts and its ref files' stamps, taken so that they agree: HEAD is read,
+        the ref files stamped, then HEAD read again; when it moved in between (a commit, a checkout) all of it is taken
+        again, at most REPO_TRIES times. None when HEAD kept moving: the list is computed on a later pass. Stamps
+        taken after a commit the HEAD read missed would let an old list read ready."""
+        for _try in range(REPO_TRIES):
+            repo = git_queries.repository(self._root(), budget)
+            match repo:
+                case str():
+                    return repo, ()
+                case Repository():
+                    pass
+            refs = tuple((path, _stamp(path)) for path in repo.ref_files())
+            again = git_queries.head_names(repo.top, budget)
+            match again:
+                case str() as error:
+                    return error, ()
+                case (commit, ref):
+                    if (commit, ref) == (repo.head, repo.head_ref):
+                        return repo, refs
+        return None
 
     def watched(self) -> set[Path]:
-        """Every file whose change may change a pair's places: both main files of every pair, every file the
-        remembered alignments read and the name each was reached by, and the names TeX would have read first that
-        were no file."""
+        """Every file whose change may change a pair's places or list: both main files of every pair, every file the
+        remembered alignments read and the name each was reached by, the names TeX would have read first that were
+        no file, and the ref files of the repository a list was last computed in (HEAD, the branch file it names,
+        packed-refs, a reftable's table list) - so a commit is noticed by a stat."""
         out: set[Path] = set()
         for pair in self._pairs():
             out.update((pair.source.main, pair.translation.main))
             with self._guard:
                 kept = self._memory.get(pair.decl.key)
+                lag = self._lags.get(pair.decl.key)
+            if lag is not None:
+                out.update(path for path, _stamp in lag.refs)
             if kept is not None:
                 out.update(Path(identity.path) for identity in kept.files)
                 out.update(way.name for way in kept.reached)
@@ -627,13 +814,14 @@ class PairService:
         entry = self._entry(pair)
         return None if entry is None else entry.result
 
-    def _entry(self, pair: PairDocs) -> _Kept | None:
-        """The remembered entry of pair when it is about today's files, else None."""
+    def _entry(self, pair: PairDocs, expire: bool = True) -> _Kept | None:
+        """The remembered entry of pair when it is about today's files, else None; one that is no alignment only
+        until FAILED_FOR seconds after it was computed, unless expire is False."""
         with self._guard:
             kept = self._memory.get(pair.decl.key)
         if kept is None:
             return None
-        if kept.failed_at is not None and self._clock() - kept.failed_at >= FAILED_FOR:
+        if expire and kept.failed_at is not None and self._clock() - kept.failed_at >= FAILED_FOR:
             return None
         root, state = self._root(), self._state()
         for way in kept.reached:
@@ -684,6 +872,21 @@ class PairService:
                 case BadPath() | OutsideTree() | NotAFile():
                     pass
         return tuple(out)
+
+
+def _stamp(path: Path) -> Stamp:
+    """path's stamp now: modification time (ns), size and inode, None when it cannot be stat'ed (a ref file that is
+    not there: a branch with no loose file, a repository without packed-refs)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _refs_hold(refs: Sequence[tuple[Path, Stamp]]) -> bool:
+    """Whether every ref file still has the stamp it had (nothing committed, checked out or packed since)."""
+    return all(_stamp(path) == stamp for path, stamp in refs)
 
 
 def _identity_text(identity: FileIdentity) -> str:

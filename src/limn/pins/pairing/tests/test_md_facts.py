@@ -34,7 +34,8 @@ def test_a_linked_pair_with_a_fresh_alignment_places_its_open_line_pins(tmp_path
     assert isinstance(service.aligned(tree.pairs[0]), Aligned)
     facts = service.md_facts([pin(7, "ms", "kr/sec.tex", 1, 1, tree.root)], always)
     assert facts is not None
-    assert facts.lines[0] == PairLine("ms", "ms", "en", "en", True, None, False, "none")
+    # aligned by an ask, but its lag list is computed by the maintenance run's refresh alone: pending
+    assert facts.lines[0] == PairLine("ms", "ms", "en", "en", True, None, False, "pending")
     assert facts.lines[1].places_pending is True  # the second pair was never computed
     place = facts.places[PinId(7)]
     assert place.doc == "en"

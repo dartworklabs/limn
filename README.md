@@ -170,6 +170,11 @@ edit that changes meaning into both manuscripts in one commit while wording-only
 document. Ask your agent to switch
 the link off when you work on one language only: `pins.md` then says to edit only the pinned document.
 
+While the link is on, `pins.md` also lists under `## 원문이 앞선 문단` the paragraphs whose source changed
+after the translation last changed there, decided from the order of the commits in git. Ask your agent to
+bring them up to date: it edits the translation, never the source. The list holds candidates, so a
+paragraph that is not on it may still say something different.
+
 ## Share a manuscript
 
 Co-authors open the review in their own browsers. They can leave pins, reply, @mention someone,

@@ -40,6 +40,9 @@ class PinMaintenance:
     # Files before_lock reads (limn.pins.pairing.service.PairService.watched): stamped before it runs, so an edit made
     # while it reads them is seen by the next check, also on a run's first pass.
     before_lock_files: Callable[[], Iterable[Path]] = lambda: ()
+    # One more reason for watch to run a pass with no file changed: work before_lock held back is due now (the lag list
+    # a pair computes at most every 15 seconds, limn.pins.pairing.service.PairService.lag_due).
+    due: Callable[[], bool] = lambda: False
     _running: threading.Lock = field(default_factory=threading.Lock)
     _observed: dict[Path, tuple[int, int, int] | None] = field(default_factory=dict)
     _completed: float = 0.0
@@ -98,12 +101,14 @@ class PinMaintenance:
         """Check cached source/registry stamps without requests; stop promptly while waiting.
 
         A changed signature retries at the next tick until a pass completes. Periodic upkeep also refreshes
-        time-derived Markdown and Trash when the manuscript is unchanged.
+        time-derived Markdown and Trash when the manuscript is unchanged. Work due (due) runs a pass at the next tick
+        too.
         """
         while not stop.wait(min(CHECK_INTERVAL, every)):
             if (
                 not self._observed
                 or time.monotonic() - self._completed >= every
                 or any(signature(path) != stamp for path, stamp in self._observed.items())
+                or self.due()
             ):
                 self.run()

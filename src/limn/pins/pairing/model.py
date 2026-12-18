@@ -41,6 +41,12 @@ NoPlace = Literal[
 LinkError = Literal[
     "damaged", "unreadable"
 ]  # why a pair reads as unlinked: pairs.json has another shape, or won't open
+Rank = NewType("Rank", int)  # a commit's place in HEAD's history, newest first: 0 is HEAD itself
+LagWhy = Literal["changed", "untranslated", "source_removed", "unsure"]  # why a row is in the lag list (spec §6)
+LagState = Literal["ready", "pending", "off", "unavailable"]  # what a pair's lag list is now (spec §6)
+LagError = Literal[
+    "no_git", "git_failed", "timeout", "too_much_history", "pair_too_large"
+]  # why a pair's lag list is unavailable
 
 
 @dataclass(frozen=True)
@@ -123,12 +129,14 @@ class Alignment:
     """Two documents' blocks and the bundles that pair them. Every block is in exactly one bundle.
 
     bundles are in reading order on both sides, then the label pairs that left that order (floating environments and
-    label pairs that cross the anchors), in the source's order. partial: a document was not followed to its end."""
+    label pairs that cross the anchors), in the source's order; moved is how many of the last bundles left it. partial:
+    a document was not followed to its end."""
 
     source: tuple[Block, ...]
     translation: tuple[Block, ...]
     bundles: tuple[Bundle, ...]
     partial: bool
+    moved: Count = Count(0)
 
 
 @dataclass(frozen=True)
@@ -246,12 +254,24 @@ class PairLine:
 
 
 @dataclass(frozen=True)
+class LagSection:
+    """One linked pair's lag list as pins.md lists it: the pair's two keys and its rows, in the source's reading
+    order (all of them; the rendering shows the first of them)."""
+
+    source_key: DocKey
+    translation_key: DocKey
+    rows: tuple[LagRow, ...]
+
+
+@dataclass(frozen=True)
 class PairsMd:
     """What one rendering of pins.md says of the translation pairs: one head line per declared pair in declared
-    order, and the pair place of each open pin that has one, by its number."""
+    order, the pair place of each open pin that has one, by its number, and one lag section per linked pair whose
+    list is ready and has rows, in declared order."""
 
     lines: tuple[PairLine, ...]
     places: Mapping[PinId, PinPlace]
+    lag: tuple[LagSection, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -389,3 +409,87 @@ class FileNotInDoc:
 
 
 PlaceOutcome = PlaceFound | PlaceNone | FileNotInDoc
+
+
+@dataclass(frozen=True)
+class Worktree:
+    """Lines not committed yet: a base newer than every commit."""
+
+
+# The base of a translation block: the newest commit among its lines, or the working tree when one is not committed.
+Base: TypeAlias = CommitId | Worktree
+
+
+@dataclass(frozen=True)
+class Since:
+    """A commit a lag row is measured from: its full name, the short name git gives it, and its committer time in
+    ISO 8601 with its offset."""
+
+    commit: CommitId
+    short: FreeText
+    at: FreeText
+
+
+@dataclass(frozen=True)
+class LagRow:
+    """One row of a pair's lag list: why it is listed, the level of its bundle, its source side and its translation
+    side (a side with no block has no ranges and stands after or before a line), the first ROWS_HEAD characters of its
+    first source block (None for an empty source side), and the translation side's base commit (None: the working
+    tree)."""
+
+    why: LagWhy
+    level: Level
+    source: Place
+    translation: Place
+    head: FreeText | None
+    since: Since | None
+
+
+@dataclass(frozen=True)
+class Hunk:
+    """One hunk of a diff of file: lines old..old+old_n-1 of the older version became lines new..new+new_n-1 of the
+    newer (a count of 0: the hunk only adds, or only removes, after that line)."""
+
+    file: FileRel
+    old: LineNo
+    old_n: Count
+    new: LineNo
+    new_n: Count
+
+
+@dataclass(frozen=True)
+class Changed:
+    """How the files of one version differ from a base (spec §6 그 뒤의 변경), in that version's lines: lines added or
+    changed (lines), lines after which lines were removed (removed_after), those of them where only text lines went -
+    no blank line among them, so the lines around may still be one paragraph (removed_in_text) - and files every line
+    of which is new (whole: no such file in the base). Blank lines and comments alone count as no change. hunks are
+    every hunk of the diff it was read from, those of blank lines and comments too, for carrying a line of the older
+    version across them (none when it was put together from two diffs)."""
+
+    lines: frozenset[tuple[FileRel, LineNo]]
+    removed_after: frozenset[tuple[FileRel, LineNo]]
+    removed_in_text: frozenset[tuple[FileRel, LineNo]]
+    whole: frozenset[FileRel] = frozenset()
+    hunks: tuple[Hunk, ...] = ()
+
+
+@dataclass(frozen=True)
+class LagFacts:
+    """What git says for one lag computation: the base of every line of each translation file (blame), each commit's
+    place in HEAD's history (rank), how the source files differ from each base commit asked (since_base) and from HEAD
+    (uncommitted_source), and the commits' names and times (commits)."""
+
+    blame: Mapping[FileRel, tuple[Base, ...]]
+    rank: Mapping[CommitId, Rank]
+    since_base: Mapping[CommitId, Changed]
+    uncommitted_source: Changed
+    commits: Mapping[CommitId, Since]
+
+
+@dataclass(frozen=True)
+class LagNow:
+    """A pair's lag list now: its state, why it is unavailable (error), and its rows (only when ready)."""
+
+    state: LagState
+    error: LagError | None
+    rows: tuple[LagRow, ...]

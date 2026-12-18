@@ -26,8 +26,8 @@ def get(request: GetRequest, service: PairReads, facts: Callable[[Doc], Document
     values are checked before anything is read: /api/pair's paging (bad_offset, bad_limit; the rows it pages are the
     pair's lag list), /api/pair-place's point or line request against the document's facts (facts)."""
     if request.path == PAIR_PATH:
-        accepted(parse_pair_page(request.query))
-        return json_reply(http.pair(service, request.doc))
+        page = accepted(parse_pair_page(request.query))
+        return json_reply(http.pair(service, request.doc, page))
     if request.path == PAIR_PLACE_PATH:
         asked = accepted(parse_place(request.query, DocumentPlaceFacts(facts(request.doc))))
         return json_reply(http.place(service, request.doc, asked))

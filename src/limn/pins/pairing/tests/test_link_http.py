@@ -46,7 +46,8 @@ class LinkHttpTest(AccessBase):
         """The answer is what /api/docs says of the pair afterwards."""
         code, answer = self.link({"doc": "ms", "linked": False})
         self.assertEqual(code, 200, answer)
-        self.assertEqual(list(answer), ["doc", "role", "linked", "at", "by", "pair_rev"])
+        self.assertEqual(list(answer), ["doc", "role", "linked", "at", "by", "lag_state", "lag_n", "pair_rev"])
+        self.assertEqual((answer["lag_state"], answer["lag_n"]), ("off", None))
         self.assertEqual(
             (answer["doc"], answer["role"], answer["linked"], answer["by"]), ("en", "source", False, ALICE_BY)
         )
