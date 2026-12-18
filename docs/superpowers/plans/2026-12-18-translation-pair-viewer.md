@@ -19,7 +19,7 @@
 
 **Tech Stack:** TypeScript ES modules built into the committed `src/limn/viewer/dist/viewer.js` (`npm run build`); pytest node harnesses (`tests/support/helpers.py` `extract_js_fn`); Playwright browser tests (`tests/support/helpers_browser.py` `BrowserBase`, `MetaPatch`); Lucide icons inlined by `src/limn/viewer/assemble.py` `LUCIDE`.
 
-**Spec:** `docs/superpowers/specs/2026-12-18-translation-pair-documents-design.md`. The viewer is §9; it reads the contract in §2, §4, §5 and §8. The orchestrator recorded the owner's approval in commit `bbdb65de`.
+**Spec:** `docs/superpowers/specs/2026-12-18-translation-pair-documents-design.md`. The viewer is §9; it reads the contract in §2, §4, §5 and §8. The orchestrator recorded the owner's approval in commit `5ae19ed0`.
 
 ### Current authority and state (from the spec, viewer-relevant rows)
 

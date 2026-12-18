@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python standard library only (`dataclasses`, `typing.NewType`, `re`, `hashlib`, `threading`, `json`), bash for the instance manager, pytest and `test_instances.sh`, git as a subprocess.
 
-**Spec:** `docs/superpowers/specs/2026-12-18-translation-pair-documents-design.md` (approved 2026-12-18; the approved revision is commit `3864d87e`). Section numbers below (§1–§11) are that document's. Its contract — paths, fields, state names, limits, and every Korean `pins.md` string — is literal: copy, do not paraphrase. The viewer (spec §9) is another plan, `docs/superpowers/plans/2026-12-18-translation-pair-viewer.md`; this plan changes no viewer JS, CSS or HTML, only the reason sentences in `src/limn/viewer/ui_en.json`.
+**Spec:** `docs/superpowers/specs/2026-12-18-translation-pair-documents-design.md` (approved 2026-12-18; the approved revision is commit `ff808017`). Section numbers below (§1–§11) are that document's. Its contract — paths, fields, state names, limits, and every Korean `pins.md` string — is literal: copy, do not paraphrase. The viewer (spec §9) is another plan, `docs/superpowers/plans/2026-12-18-translation-pair-viewer.md`; this plan changes no viewer JS, CSS or HTML, only the reason sentences in `src/limn/viewer/ui_en.json`.
 
 ## Where this plan starts
 
