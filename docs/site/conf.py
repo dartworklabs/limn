@@ -5,6 +5,7 @@ from sphinx.search import SearchLanguage
 
 project = html_title = "Limn"
 extensions = ["myst_parser"]
+myst_enable_extensions = ["html_image"]
 myst_heading_anchors = 4
 html_theme = "shibuya"
 html_theme_options = {

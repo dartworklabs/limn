@@ -9,6 +9,7 @@
 # ///
 """Build both languages of the Limn user guide from the GitHub READMEs."""
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -107,7 +108,7 @@ def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str
 
 
 def write_sources(source: Path, language: str) -> None:
-    """Project both READMEs onto local pages, requiring each named section exactly once."""
+    """Stage one language's pages and screenshots, failing on missing sections or files."""
     name = "README.ko.md" if language == "ko" else "README.md"
     readme = ROOT / name
     guide = ROOT / "docs" / name
@@ -131,6 +132,13 @@ def write_sources(source: Path, language: str) -> None:
     if guide_sections[""].count(switch) != 1:
         raise ValueError(f"Expected a single language switch in {guide}")
     pages["index"] = "".join(guide_sections.values()).replace(switch, "", 1)
+
+    # Keep GitHub's relative image paths intact in the temporary MyST source tree.
+    screenshots = Path("assets/walkthrough")
+    (source / screenshots).mkdir(parents=True)
+    for view in ("overview", "pdf", "step-1", "step-2", "step-3", "step-4"):
+        image = screenshots / f"{view}.{language}.png"
+        shutil.copyfile(guide.parent / image, source / image)
 
     for page, body in pages.items():
         origin = readme if page in topics else guide
