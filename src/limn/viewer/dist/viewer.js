@@ -1389,6 +1389,12 @@ function roveSegment(group) {
 const LANG = window.LIMN_LANG === UI_LANG.EN ? UI_LANG.EN : UI_LANG.KO,
   I18N_EN = __UI_EN_JSON__,
   I18N_ATTRS = ['data-tip', 'aria-label', 'title', 'placeholder'];
+// The online user guide in each UI language (docs/handbook/workflow.md §사용 안내서 게시): help's [사용 안내서] opens
+// the one in the language on screen.
+const GUIDE_URL = Object.freeze({
+  [UI_LANG.KO]: 'https://dartworklabs.github.io/limn/ko/',
+  [UI_LANG.EN]: 'https://dartworklabs.github.io/limn/',
+});
 function translate(text) {
   if (LANG !== UI_LANG.EN || typeof text !== 'string') return text;
   const trimmed = text.trim();
@@ -1508,8 +1514,9 @@ function i18nTree(root) {
     else translateAttributes(node);
   }
 }
-// Checks the current language in [더보기]'s language segment, then in English translates the page once and everything
-// drawn or changed after it (text nodes and UI attributes), leaving user text alone (i18nUser).
+// Checks the current language in [더보기]'s language segment and points help's guide link at that language's guide (a
+// language switch reloads the page, so once is enough), then in English translates the page once and everything drawn
+// or changed after it (text nodes and UI attributes), leaving user text alone (i18nUser).
 function i18nStart() {
   for (const radio of findAll(document, '#m-lang [role=radio]', HTMLElement)) {
     const on = radio.dataset.lang === LANG;
@@ -1517,6 +1524,7 @@ function i18nStart() {
     radio.classList.toggle('on', on);
   }
   roveSegment($('#m-lang')); // the group's one Tab stop is the language now chosen (platform/segments.ts)
+  $('#help-guide').href = GUIDE_URL[LANG];
   if (LANG !== UI_LANG.EN) return;
   i18nTree(document.body);
   new MutationObserver((mutations) => {

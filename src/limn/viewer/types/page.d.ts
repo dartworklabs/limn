@@ -83,6 +83,7 @@ interface PageElements {
   'empty': HTMLDivElement;
   'grip': HTMLDivElement;
   'help': HTMLDialogElement;
+  'help-guide': HTMLAnchorElement;
   'help-h': HTMLHeadingElement;
   'help-pins-md': HTMLElement;
   'jump': HTMLInputElement;

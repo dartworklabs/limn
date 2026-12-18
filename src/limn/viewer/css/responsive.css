@@ -192,6 +192,9 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
      outline entry; the collapsed wide rail at the screen's right edge gets the whole 44px on screen. */
   #grip.hit::after{left:auto;right:0;transform:translateY(-50%)}
   #outline-grip.hit::after{left:0;transform:translateY(-50%)}
+  /* Help's guide link stands 2px under the sheet's sticky head, which would cover the top of a centred box (31px left): its
+     44px reach down from the link's top edge, over help's first heading. */
+  #help-guide.hit::after{top:0;transform:translateX(-50%)}
   /* ...and the PDF scroller keeps the page out of that box, so a swipe or a long press at the page's right edge scrolls or
      picks instead of grabbing the handle (the page fits the padded width, pdfAreaInnerWidth and fitWidth): beside the open side panel, 40px of right
      padding (the hit's 36px plus 4); over the overlay panel while composing, the panel width plus the 8px bar plus the same 40px (below, after that rule); in
@@ -212,8 +215,8 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
 /* Mouse hit targets (WCAG 2.5.8, 24px; input review 2026-09-26): small controls keep their drawn size and get a 24x24 hit area
    from ::after, centered on them - [3쪽] was 17x19, the reply count 23x17, a mark badge 22x22, card buttons 53x23. */
 @media (pointer:fine){
-  :is(button.btn-sm,button.badge,button.sec-tg,button.arc-orig-t,.loc,.pg-link,.th-n,.pin .n.go){position:relative}
-  :is(button.btn-sm,button.badge,button.sec-tg,button.arc-orig-t,.loc,.pg-link,.th-n,.pin .n.go)::after{content:'';position:absolute;left:50%;top:50%;
+  :is(button.btn-sm,button.badge,button.sec-tg,button.arc-orig-t,.loc,.pg-link,.th-n,.pin .n.go,:where(#help-guide)){position:relative}
+  :is(button.btn-sm,button.badge,button.sec-tg,button.arc-orig-t,.loc,.pg-link,.th-n,.pin .n.go,:where(#help-guide))::after{content:'';position:absolute;left:50%;top:50%;
     width:max(100%,24px);height:max(100%,24px);transform:translate(-50%,-50%)}
 }
 body.lay-narrow #grip,body.lay-mid:not(.side-open) #grip{display:none}
@@ -762,7 +765,7 @@ body:not(.compact) :is(#help,#trash,#more) .ns-grab{display:none}
 body.compact :is(#more,#nav-sheet,#help,#trash){margin:auto auto 0;width:100%;max-width:640px;border-radius:var(--radius-lg) var(--radius-lg) 0 0;
   padding:var(--space-3) max(calc(var(--edge) - 1px),env(safe-area-inset-right)) calc(var(--space-3) + env(safe-area-inset-bottom)) max(calc(var(--edge) - 1px),env(safe-area-inset-left))}
 body.compact :is(#nav-sheet,#more,#help,#trash){padding-top:0}   /* their sticky grab band is the top */
-body.compact :is(#nav-sheet-h,#nav-sheet .ns-h,#ns-page label,#trash-h,#help-h,#help h4,#trash-note,#more-label,#more-info,#more .m-l,#more .more-brand,#help .help-legend,#help .help-steps,#help-pins-md){padding-left:var(--space-3)}
+body.compact :is(#nav-sheet-h,#nav-sheet .ns-h,#ns-page label,#trash-h,#help-h,#help h4,#trash-note,#more-label,#more-info,#more .m-l,#more .more-brand,#help .help-legend,#help .help-steps,#help .help-guide,#help-pins-md){padding-left:var(--space-3)}
 /* A segmented control in a sheet is the one control (composer.css): a 36px track in a 44px row - rows of them stand 8px apart,
    their segments' 44px hits meeting. They touched when the track filled the row. */
 body.compact #help-pins-md{display:block}
