@@ -1274,6 +1274,18 @@ class CompileBesideAnotherMainFile(Compiling):
         self.D.mcache[2] = 0.0
         self.assertGreater(build.source_newer(self.D, self.state), 2)
 
+    def test_a_build_whose_copy_cannot_be_scanned_keeps_the_other_main_file_it_may_have_read(self):
+        """Recorder off, english.tex newer than every other file, and the scan of the copy failing (a file it cannot
+        open): nothing says the build did not read english.tex, so its mtime, measured when the build started, is in
+        the baseline and the document is not stale right after the build."""
+        newer = self.old + 50
+        os.utime(self.src / "english.tex", (newer, newer))
+        with mock.patch.object(build, "scan_sources", side_effect=OSError("cannot open")):
+            res = self.tracked(recorder="off")
+        self.assertIsInstance(res, BuildOk)
+        self.assertGreaterEqual(res.src_mtime, newer - 1e-3)
+        self.assertLess(build.source_newer(self.D, self.state), 1e-3)
+
     def test_a_build_without_a_recorder_file_still_follows_the_other_main_file(self):
         """latexmk's recorder off: nothing says the build did not read english.tex, so its edit makes the document
         stale as it did before the rule."""

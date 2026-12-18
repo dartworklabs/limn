@@ -714,7 +714,7 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         # badge on even right after a success.
         # The files another document owns count only once latexmk has said this build read them (newest_read_apart
         # below), not because the build on screen read them.
-        compiled_at = build.src_mtime_reading_none_apart(D, cfg.state)
+        compiled_at, apart_mtimes = build.src_mtime_reading_none_apart(D, cfg.state)
 
         keep = _kept(D)
         try:
@@ -828,17 +828,19 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
     # published, and the next rebuild cannot skip. Without one the run is read as a query will read its pages
     # (build.unrecorded_inputs). A damaged recorder file must not fail a build that made its pages.
     recorder: Path | None = fls if written(fls) or (settled and as_on_screen(fls)) else None
-    reads: frozenset[str] = frozenset()
-    if scan is not None and not D.apart.empty:
+    recorded: frozenset[str] = frozenset()
+    if not D.apart.empty:
         try:
             recorded = build.recorded_inputs(D, recorder) if recorder is not None else build.unrecorded_inputs(D)
         except (OSError, ValueError):
             recorded = build.unrecorded_inputs(D)
-        reads = build.read_in_scan(scan, recorded)
     src_hash = None
     if scan is not None:
+        reads = build.read_in_scan(scan, recorded)
         compiled_at = max(compiled_at, build.newest_read_apart(D, scan, reads))
         src_hash = build.fingerprint_of(build.without_apart(D, scan, reads))
+    else:  # no scan to take the mtimes from: those measured when the build started
+        compiled_at = max([compiled_at, *(apart_mtimes[rel] for rel in recorded if rel in apart_mtimes)])
 
     def failed(kind: OutputFailureKind, detail: str = "") -> BuildFailed:
         """This build's failure of `kind`, with latexmk's last lines and what it compiled."""

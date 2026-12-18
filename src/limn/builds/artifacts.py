@@ -1525,16 +1525,28 @@ def _newest_source(D: BuildDoc, state_dir: Path, reads: frozenset[str]) -> float
     return newest
 
 
-def src_mtime_reading_none_apart(D: BuildDoc, state_dir: Path) -> float:
-    """src_mtime measured now as if the build had read none of the files another document owns (D.apart): what a build
-    starts its baseline from before latexmk has said which of them it read - newest_read_apart then adds those, from the
-    scan of its copy. Starting from the build on screen instead would keep in the baseline a file that build read and
-    the new one no longer reads, newer than every file of the new list, and an edit made before that file's mtime would
-    not show. Neither read from nor stored in the memo: it is no build's manuscript. For a document that sets nothing
-    apart it is src_mtime(force=True)."""
-    if D.apart.empty:
-        return src_mtime(D, state_dir, force=True)
-    return _newest_source(D, state_dir, NO_INPUTS)
+def src_mtime_reading_none_apart(D: BuildDoc, state_dir: Path) -> tuple[float, dict[str, float]]:
+    """src_mtime measured now as if the build had read none of the files another document owns (D.apart), and the mtime
+    of each of those files by its path below the build root ('a/b.tex'): what a build starts its baseline from before
+    latexmk has said which of them it read. The build then adds those it read - with the mtimes of the scan of its copy
+    (newest_read_apart), or with these when the copy could not be scanned. Starting from the build on screen instead
+    would keep in the baseline a file that build read and the new one no longer reads, newer than every file of the new
+    list, and an edit made before that file's mtime would not show. Neither read from nor stored in the memo: it is no
+    build's manuscript. For a document that sets nothing apart it is src_mtime(force=True) and no file."""
+    if D.apart.empty or not D.builds_from_source:
+        return src_mtime(D, state_dir, force=True), {}
+    newest = 0.0
+    apart: dict[str, float] = {}
+    for rel, e in iter_sources(D, D.src, state_dir, NO_INPUTS, keep_apart=True):
+        try:
+            mtime = e.stat().st_mtime
+        except OSError:
+            continue
+        if set_apart(D.apart, tuple(rel.split("/")), NO_INPUTS):
+            apart[rel] = mtime
+        else:
+            newest = max(newest, mtime)
+    return newest, apart
 
 
 def shown_src_mtime(D: BuildDoc, state_dir: Path) -> float:
