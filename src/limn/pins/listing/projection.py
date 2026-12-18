@@ -32,8 +32,8 @@ from limn.pins.location.position import EstContext, epoch, pin_est
 from limn.pins.mentions import addressed_to, fyi_mentions_to
 from limn.pins.model import OpenPin, Pin, StateName, TrashedPin, parse_pin, state_of
 from limn.pins.needs import BoxesFor, FollowElement
-from limn.pins.pairing.http import place_wire
 from limn.pins.pairing.model import PinPlace as PairPlace
+from limn.pins.pairing.place_answer import place_wire
 from limn.pins.suggestion import SuggestState, lines_text, suggest_state, suggestion_of
 from limn.pins.thread import claim_holds
 from limn.platform.values import is_finite_num, is_int, is_num, wire_value
@@ -220,7 +220,7 @@ def pin_view(
         its lines and whose lines boxes answers for, `boxes` (line_marks). The two never meet: a figure's mark comes from
         its element map and a line pin's from where its lines print. pair, the place a line pin of a linked translation pair
     has in the other document (spec §5: given only while its anchor stands on its lines), follows as `pair` - the other
-    document's key and the place's line facts (limn.pins.pairing.http.place_wire). A claim that holds at epoch now but was
+    document's key and the place's line facts (limn.pins.pairing.place_answer.place_wire). A claim that holds at epoch now but was
         written before claim_ts existed also gets claim_ts, its start epoch read from claimed_at (the viewer's "since
         20:02 (23 min in)"); none when claimed_at is not a readable time. A suggest_state that shown carries
         (public_record) moves to the very end, so it is the last field here as in a change response's pin. Never changes r

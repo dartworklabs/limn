@@ -12,18 +12,21 @@ FAILED_FOR seconds, so a run of asks reads it once and a file that comes back is
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, Region, ReviewPin
-from limn.pins.pairing.align_rules import align, place_of
+from limn.pins.pairing.align_rules import align, blocks_by_level, place_of
 from limn.pins.pairing.block_rules import overlapping
 from limn.pins.pairing.link_parse import link_value
 from limn.pins.pairing.link_queries import read_links
 from limn.pins.pairing.model import (
     Alignment,
+    BlockCounts,
+    Count,
     DocKey,
     EnvName,
     FileRel,
@@ -123,6 +126,7 @@ class PairService:
         self._memory: dict[str, _Kept] = {}
         self._guard: threading.Lock = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
+        self._links_kept: tuple[tuple[str, int, int, int, int], LinkFile] | None = None
 
     def declared(self) -> Sequence[PairDocs]:
         """The declared pairs, in declared order."""
@@ -134,7 +138,7 @@ class PairService:
 
     def link(self, pair: PairDocs) -> LinkValue:
         """The pair's link as pairs.json says it now (read at this call; never written here)."""
-        return link_value(read_links(self._links_file()), PairKey(pair.decl.key))
+        return link_value(self._read_links(), PairKey(pair.decl.key))
 
     def aligned(self, pair: PairDocs) -> AlignedNow:
         """The pair's alignment about today's files: the remembered one when a stat says it still is, else computed
@@ -156,15 +160,53 @@ class PairService:
         file and never computes."""
         return self._kept(pair)
 
-    def rev(self, pair: PairDocs) -> str:
+    def rev(self, pair: PairDocs, value: LinkValue | None = None) -> str:
         """pair_rev: 12 hexadecimal characters that change when the pair's link, its link error or the identities of
-        the files its remembered result is about change (spec §8)."""
-        value = self.link(pair)
+        the files its remembered result is about change (spec §8). value is the link already read for this answer;
+        None reads it now."""
+        value = value if value is not None else self.link(pair)
         with self._guard:
             kept = self._memory.get(pair.decl.key)
         files = "-" if kept is None else ";".join(_identity_text(i) for i in kept.files)
         text = "%s|%s|%s" % (value.linked, value.error or "-", files)
         return hashlib.blake2s(text.encode("utf-8", errors="replace"), digest_size=6).hexdigest()
+
+    def brief(self, doc_key: str) -> dict[str, object] | None:
+        """The pair facts a document entry of /api/docs and /api/meta carries (spec §8), or None when the document
+        keyed doc_key is in no pair: the other document's key, this one's role, whether the pair is linked, then -
+        only when they exist - link_error, at and by, then pair_rev. Reads pairs.json once and the run's memory; never
+        aligns and never reads a manuscript file, so a poll can carry it."""
+        pair = self.pair_for(doc_key)
+        if pair is None:
+            return None
+        value = self.link(pair)
+        source = doc_key == pair.decl.source
+        out: dict[str, object] = {
+            "doc": pair.decl.translation if source else pair.decl.source,
+            "role": "source" if source else "translation",
+            "linked": value.linked,
+        }
+        if value.error is not None:
+            out["link_error"] = value.error
+        if value.at is not None:
+            out["at"] = value.at
+        if value.by is not None:
+            out["by"] = {"login": value.by.login, "name": value.by.name}
+        out["pair_rev"] = self.rev(pair, value)
+        return out
+
+    def blocks(self, doc_key: str) -> BlockCounts | None:
+        """How many bundles of each level the alignment of the pair of the document keyed doc_key holds, aligning it
+        now when no remembered alignment is about today's files (aligned); all zero when it cannot be aligned (too
+        large, unreadable). None when the document is in no pair."""
+        pair = self.pair_for(doc_key)
+        if pair is None:
+            return None
+        match self.aligned(pair):
+            case Aligned() as now:
+                return blocks_by_level(now.alignment)
+            case TooLarge() | Unreadable():
+                return BlockCounts(Count(0), Count(0), Count(0))
 
     def md_facts(self, pins: Sequence[Pin], stands: AnchorStands, links: LinkFile | None = None) -> PairsMd | None:
         """What pins.md says of the pairs for pins, or None when no pair is declared (spec §7, §11).
@@ -178,7 +220,7 @@ class PairService:
         declared = self._pairs()
         if not declared:
             return None
-        file = links if links is not None else read_links(self._links_file())
+        file = links if links is not None else self._read_links()
         lines: list[PairLine] = []
         places: dict[PinId, PinPlace] = {}
         for pair in declared:
@@ -287,6 +329,26 @@ class PairService:
             return FileRel(Path(span.file).relative_to(self._root()).as_posix())
         except ValueError:
             return None
+
+    def _read_links(self) -> LinkFile:
+        """pairs.json as read_links reads it now, its last parse reused while an lstat of the file gives the same
+        device, inode, size and modification time (ns): a poll then costs a stat, not a read. The pin store replaces
+        the file whole (a new inode), so a write is never missed; an edit in place that keeps all four is, as for the
+        manuscript files. A file that cannot be stat'ed is read each time (missing, unreadable)."""
+        path = self._links_file()
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return read_links(path)
+        key = (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        with self._guard:
+            kept = self._links_kept
+        if kept is not None and kept[0] == key:
+            return kept[1]
+        file = read_links(path)
+        with self._guard:
+            self._links_kept = (key, file)
+        return file
 
     def _lock_of(self, key: str) -> threading.Lock:
         """The lock one computation of the pair key holds."""

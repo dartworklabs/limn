@@ -207,3 +207,30 @@ def test_pair_for_names_the_pair_of_either_key(tmp_path):
     assert service.pair_for("en") is tree.pairs[0]
     assert service.pair_for("b") is tree.pairs[1]
     assert service.pair_for("zz") is None
+
+
+def test_the_link_file_is_read_again_only_when_its_stat_changes(tmp_path):
+    """Asks of the link while pairs.json stays as it is reuse its last parse; a replaced file is read at the next ask,
+    and a missing one is looked for each time."""
+    from unittest import mock
+
+    from limn.pins.pairing import service as pair_service
+
+    tree = Tree(tmp_path)
+    links = tree.state / "pairs.json"
+    service = tree.service(links)
+    with mock.patch.object(pair_service, "read_links", wraps=pair_service.read_links) as reads:
+        assert service.link(tree.pairs[0]).linked is True
+        assert reads.call_count == 1  # missing: read (and found missing) each time
+        assert service.link(tree.pairs[0]).linked is True
+        assert reads.call_count == 2
+        write(links, '{"format": "limn-pairs/1", "links": {"ms=en": {"linked": false}}}\n')
+        for _ in range(3):
+            assert service.link(tree.pairs[0]).linked is False
+        assert reads.call_count == 3
+        replaced = tree.state / "pairs.json.new"
+        write(replaced, '{"format": "limn-pairs/1", "links": {"ms=en": {"linked": true}}}\n')
+        os.replace(replaced, links)
+        assert service.link(tree.pairs[0]).linked is True
+        assert service.brief("ms") is not None and service.brief("en") is not None
+        assert reads.call_count == 4

@@ -361,6 +361,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         events_since=collaboration.notices.since,
         now=lambda: time.time(),
         builds=builds.documents,
+        pair_of=pins.pairs,
     )
     revisions = assemble_revisions(
         timeout=lambda: settings().timeout,

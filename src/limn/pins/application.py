@@ -190,6 +190,9 @@ class PinSubsystem:
     commands: PinCommands
     routes: RouteBundle
     startup: PinStartup
+    # The translation pair facts a document entry carries (limn.pins.pairing.service.PairService.brief): memory and
+    # the link file only, so a poll can ask it.
+    pairs: Callable[[str], dict[str, object] | None]
 
 
 def assemble_pins(
@@ -297,6 +300,7 @@ def assemble_pins(
         commands,
         pin_route_bundle(commands, commands.editing_requests, remote_base_for),
         startup,
+        commands.pairs.brief,
     )
 
 
@@ -311,6 +315,7 @@ def pin_route_bundle(
     from limn.pins.lifecycle.routes import actions as lifecycle_actions
     from limn.pins.listing.routes import get as listing_get
     from limn.pins.location.routes import POST_PATH as PICK_PATH, get as location_get, post as location_post
+    from limn.pins.pairing.routes import get as pairing_get
     from limn.pins.trash.routes import actions as trash_actions, other_posts as trash_posts
     from limn.web.routes import PostDocRoute, RouteBundle
 
@@ -324,6 +329,7 @@ def pin_route_bundle(
         get=(
             lambda request: listing_get(request, app, remote_base_for),
             lambda request: location_get(request, app),
+            lambda request: pairing_get(request, app.pairs),
         ),
         post_documents=(
             PostDocRoute(PICK_PATH, lambda request: location_post(request, app)),

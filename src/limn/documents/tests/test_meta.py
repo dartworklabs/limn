@@ -16,6 +16,7 @@ Run: uv run pytest -q src/limn/documents/tests/test_meta.py
 import ast
 import json
 import os
+import re
 import tempfile
 import time
 import tokenize
@@ -824,3 +825,90 @@ class InstanceMeta(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PairEntries(Base):
+    """The `pair` a document entry of /api/docs and /api/meta carries for a document of a translation pair (spec §8):
+    the run's memory and the link file only."""
+
+    def setUp(self):
+        """ms=en served, with nt, a LaTeX document in no pair, after them."""
+        super().setUp()
+        from helpers_pairs import serve_pair, write
+
+        nt = write(self.src, "nt/main.tex", "\\documentclass{article}\n\\begin{document}\nNotes.\n\\end{document}\n")
+        serve_pair(self, extra=(Doc("nt", "Notes", "tex", nt.parent, nt, paths=ps.APP.C.paths),))
+
+    def get(self, path):
+        """The decoded JSON of a GET that must answer 200."""
+        from helpers import split_resp
+
+        status, _, body = split_resp(self.talk(req("GET", path)))
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def entries(self, body):
+        """The document entries of a body, by key."""
+        return {d["key"]: d for d in body["docs"]}
+
+    def test_a_paired_document_entry_carries_pair(self):
+        """Both documents of the pair carry it, each naming the other and its own role; /api/docs and /api/meta
+        agree."""
+        docs = self.entries(self.get("/api/docs"))
+        ms, en = docs["ms"]["pair"], docs["en"]["pair"]
+        self.assertEqual(list(ms), ["doc", "role", "linked", "pair_rev"])
+        self.assertEqual((ms["doc"], ms["role"], ms["linked"]), ("en", "source", True))
+        self.assertEqual((en["doc"], en["role"], en["linked"]), ("ms", "translation", True))
+        self.assertRegex(ms["pair_rev"], "^[0-9a-f]{12}$")
+        metas = self.entries(self.get("/api/meta?doc=ms"))
+        self.assertEqual((metas["ms"]["pair"], metas["en"]["pair"]), (ms, en))
+
+    def test_an_unpaired_document_entry_has_no_pair(self):
+        """nt is in no pair: its entries have no key."""
+        self.assertNotIn("pair", self.entries(self.get("/api/docs"))["nt"])
+        self.assertNotIn("pair", self.entries(self.get("/api/meta"))["nt"])
+
+    def test_the_light_meta_carries_pair_too(self):
+        """The light poll's entries carry the same pair."""
+        light = self.entries(self.get("/api/meta?doc=en&light=1"))
+        self.assertEqual(light["ms"]["pair"], self.entries(self.get("/api/docs"))["ms"]["pair"])
+
+    def test_link_error_at_and_by_appear_only_when_they_exist(self):
+        """at and by come from the pair's entry in pairs.json, link_error when the file cannot be used."""
+        from helpers_pairs import write_links
+
+        by = {"login": "alice@example.com", "name": "Alice Kim"}
+        write_links({"ms=en": {"linked": False, "at": "2026-12-18 10:12:03", "ts": 1797556323.4, "by": by}})
+        pair = self.entries(self.get("/api/docs"))["ms"]["pair"]
+        self.assertEqual(list(pair), ["doc", "role", "linked", "at", "by", "pair_rev"])
+        self.assertEqual((pair["linked"], pair["at"], pair["by"]), (False, "2026-12-18 10:12:03", by))
+        write_links({"ms=en": {"linked": "no"}})
+        pair = self.entries(self.get("/api/docs"))["ms"]["pair"]
+        self.assertEqual(list(pair), ["doc", "role", "linked", "link_error", "pair_rev"])
+        self.assertEqual((pair["linked"], pair["link_error"]), (False, "damaged"))
+        ps.APP.C.pairs_file.unlink()
+        self.assertEqual(list(self.entries(self.get("/api/docs"))["ms"]["pair"]), ["doc", "role", "linked", "pair_rev"])
+
+    def test_without_pairs_docs_and_meta_are_byte_identical(self):
+        """With no pair declared the bodies are those with no pair lookup at all, and the link file is never read."""
+        from unittest import mock
+
+        set_config(pairs=())
+        routes = ("/api/docs", "/api/meta?doc=ms", "/api/meta?doc=en&light=1")
+        from helpers import split_resp
+
+        def bodies():
+            """The routes' bodies, the manuscript's age (which moves with the clock) taken out."""
+            out = []
+            for route in routes:
+                status, _, body = split_resp(self.talk(req("GET", route)))
+                self.assertEqual(status, 200, body)
+                out.append(re.sub(rb'"src_age_s": ?[0-9.]+', b'"src_age_s":0', body))
+            return out
+
+        with mock.patch("limn.pins.pairing.service.read_links", side_effect=AssertionError("read the link file")):
+            answers = bodies()
+        with mock.patch.dict(ps.APP.document_views.__dict__, {"pair_of": meta.no_pair}):
+            without = bodies()
+        self.assertEqual(answers, without)
+        self.assertTrue(all(b'"pair"' not in a for a in answers))

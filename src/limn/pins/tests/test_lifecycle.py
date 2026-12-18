@@ -41,6 +41,8 @@ PURE_IMPORTS = {
     "limn.security.values",
     "limn.pins.mentions",  # the @-tag rules view.py reads; pure (src/limn/collaboration/tests/test_mentions.py checks it)
     "limn.pins.revision",  # the stored `changes` shape record.py checks; pure (src/limn/pins/tests/test_scope.py)
+    "limn.pins.pairing.model",  # translation pair values render.py and projection.py name; pure, and itself checked below
+    "limn.pins.pairing.place_answer",  # a pair place's JSON shape projection.py gives; pure, and itself checked below
     "posixpath",  # record.py's isabs: string work only (os.path is posixpath on POSIX)
     "types",  # MappingProxyType freezes a validated close command's changes without I/O.
     "limn.security.guidance",
@@ -98,6 +100,8 @@ class Purity(unittest.TestCase):
                     "verdict.py",
                     "pages.py",
                     "idem.py",
+                    "pairing/model.py",
+                    "pairing/place_answer.py",
                 )
             ),
             PINS_DIR.parent / "pins/claims/rules.py",

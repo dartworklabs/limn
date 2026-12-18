@@ -246,3 +246,11 @@ class PairsMd:
 
     lines: tuple[PairLine, ...]
     places: Mapping[PinId, PinPlace]
+
+
+@dataclass(frozen=True)
+class PairPage:
+    """Which rows of a pair's list GET /api/pair asks for: from offset (0 is the first), at most limit of them."""
+
+    offset: Count
+    limit: Count

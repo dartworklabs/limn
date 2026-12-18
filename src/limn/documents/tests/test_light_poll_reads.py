@@ -636,6 +636,46 @@ class ThroughTheRun(Base):
         self.assertEqual(ps.APP.RT.page_folders.held(), 0)
         self.assertEqual(self.images_opened(), ["page-1.png", "page-2.png"])
 
+    def test_a_poll_with_pairs_reads_no_manuscript_file_and_runs_no_git(self):
+        """With ms=en declared the light poll's entries carry pair, from the run's memory and pairs.json: it opens no
+        manuscript file and starts no process (git included). Its one extra read is pairs.json, and only after the
+        file changed: while it stays as it is, a stat says so."""
+        import subprocess
+
+        from limn.runtime.documents import PairDecl
+
+        from helpers import set_config
+        from helpers_pairs import serve_pair, write_links
+
+        serve_pair(self)
+        write_links({"ms=en": {"linked": True}})
+        ps.APP.assembly.pins.commands.pairs.refresh()  # an alignment in memory, as after a maintenance pass
+
+        def polled():
+            """(files opened below the manuscript, files opened below the state folder, the body) of one light poll,
+            which must start no process."""
+            with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a poll started a process")):
+                state, _ = opened(self.poll, ps.APP.C.state)
+                src, body = opened(self.poll, ps.APP.C.src)
+            return src, state, body
+
+        src, state, body = polled()
+        self.assertEqual(src, [])
+        self.assertTrue(all("pair" in d for d in body["docs"]))
+        write_links({"ms=en": {"linked": False}})
+        _, _, body = polled()
+        self.assertTrue(all(d["pair"]["linked"] is False for d in body["docs"]))
+        write_links({"ms=en": {"linked": True}})
+        _, after_change, _ = polled()
+        set_config(pairs=())
+        bare_src, bare_state, bare = polled()
+        self.assertEqual(bare_src, [])
+        self.assertTrue(all("pair" not in d for d in bare["docs"]))
+        self.assertEqual(Counter(state), Counter(bare_state))
+        self.assertEqual(Counter(after_change) - Counter(bare_state), Counter({str(ps.APP.C.pairs_file): 1}))
+        self.assertEqual(Counter(bare_state) - Counter(after_change), Counter())
+        set_config(pairs=(PairDecl("ms", "en"),))
+
 
 EVENTS = st.lists(
     st.one_of(
