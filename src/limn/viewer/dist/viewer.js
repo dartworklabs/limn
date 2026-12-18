@@ -41487,6 +41487,9 @@ let SIDE_READING = null,
   SIDE_DRAWN = null;
 // Whether the pane has booted (bootSplit): before, the address's side document is the one to keep (sideDoc).
 let BOOTED = false;
+// Whether a swap is waiting on the main pane's switch: [⇄] pressed again meanwhile does nothing, so the view the first
+// lent is never taken for the side document's own.
+let SWAPPING = false;
 // The side pane's spot in the document it shows now: its page and place, or its source line; null before it is drawn.
 function currentSideSpot() {
   if (!SPLIT.doc) return null;
@@ -41671,11 +41674,19 @@ async function swapPanes() {
     swapSpots(sideHere, mainHere);
     return;
   }
+  if (SWAPPING) return;
   const before = keptView(side),
     turn = SPLIT.turn,
     lent = sideHere ? asKeptView(sideHere) : null;
   if (lent) keepView(side, lent);
-  if (!(await switchDoc(side))) {
+  SWAPPING = true;
+  let switched = false;
+  try {
+    switched = await switchDoc(side);
+  } finally {
+    SWAPPING = false;
+  }
+  if (!switched) {
     // nothing kept a view of the side document since: the one lent goes back
     if (lent && keptView(side) === lent) {
       if (before) keepView(side, before);

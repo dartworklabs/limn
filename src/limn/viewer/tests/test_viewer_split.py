@@ -420,6 +420,27 @@ class Swap(SplitBase):
         self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("ms", "rv"))
         self.assertEqual(page.evaluate(rv_view), kept, "the side's spot left as the main pane's view of it")
 
+    def test_a_second_press_during_a_swap_does_nothing(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        rv_view = "JSON.stringify(new Map(JSON.parse(sessionStorage.getItem('pinDocView') || '[]')).get('rv') ?? null)"
+        kept = page.evaluate(rv_view)
+        held = self.hold(page, "/api/meta", "rv")
+        page.click("#split-swap")
+        self.wait_held(page, held)
+        page.click("#split-swap")
+        end = time.time() + 1.5
+        while time.time() < end:  # abort the switch's read, and a second one should a second swap have asked
+            for route in held["routes"]:
+                route.abort()
+            held["routes"].clear()
+            page.wait_for_timeout(50)
+        page.wait_for_function("SWITCH_TO===null")
+        settle(page)
+        self.assertEqual((self.state(page)["main"], self.state(page)["doc"]), ("ms", "rv"))
+        self.assertEqual(page.evaluate(rv_view), kept, "a lent view stayed as the side document's own")
+
     def test_a_view_kept_while_the_swap_finishes_stays(self):
         page = self.view()
         page.click("#doc-links [data-doc='rv']")  # rv's meta is kept: the swap's switch shows rv at once
