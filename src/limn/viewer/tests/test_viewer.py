@@ -3903,6 +3903,7 @@ class FrontendArchive(unittest.TestCase):
                 extract_js_fn("lineRange"),
                 extract_js_fn("multiDoc"),
                 extract_js_fn("pdoc"),
+                extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),
@@ -3936,6 +3937,16 @@ class FrontendArchive(unittest.TestCase):
               /arc-reply open/.test(b), /class="arc-orig" translate="no"><b>원래 요청<\/b>원래 &lt;메모&gt;/.test(b)]));
             """)
         self.assertEqual(out, [True, True, True, True, True, True, True, False, True, True, True])
+
+    def test_typst_done_row_keeps_reply_without_a_latex_comparison(self):
+        """Choose actions from the pin's own document even in the all-documents list."""
+        out = self.run_rows(r"""
+            docInfo=key=>({kind:key==='ty'?'typst':'tex'});
+            const p={id:1,doc:'ty',file:'/a.typ',lo:1,hi:1,page:1,done:true};
+            const ty=String(doneCard(p)), tex=String(doneCard({...p,doc:'tx'}));
+            console.log(JSON.stringify([ty.includes('data-act="reply-open"'),ty.includes('data-act="change"'),tex.includes('data-act="change"')]));
+            """)
+        self.assertEqual(out, [True, False, True])
 
     def test_done_row_reply_opens_the_reply_box_in_the_thread(self):
         # observed bug (v0.2.0): [다시 열기] on a done row called /reopen directly without asking for a reason. v0.2.2 has no
@@ -4880,6 +4891,7 @@ class FrontendReview(unittest.TestCase):
                 extract_js_fn("lineRange"),
                 extract_js_fn("multiDoc"),
                 extract_js_fn("pdoc"),
+                extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
                 extract_js_fn("locText"),
                 extract_js_fn("locCopy"),
@@ -6005,6 +6017,7 @@ class ViewerFunctions2(unittest.TestCase):
                 extract_js_fn("lineRange"),
                 extract_js_fn("multiDoc"),
                 extract_js_fn("pdoc"),
+                extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),

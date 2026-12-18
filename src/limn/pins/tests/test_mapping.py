@@ -960,6 +960,12 @@ class AnchorComments(unittest.TestCase):
         for path in ("/ms/figs/src/draw.pyc", "/ms/figs/src/draw.py.bak", "/ms/py", "/ms/draw.TEX"):
             self.assertEqual(mapping.comment_marker(path), "%", path)
 
+    def test_typst_anchor_skips_comments_and_keeps_commands(self):
+        """A Typst command starting with # is manuscript text."""
+        lines = ["// preliminary", "#author", "// end"]
+        self.assertEqual(mapping.comment_marker("report.TYP"), "//")
+        self.assertEqual(mapping.anchor_of(lines, 1, 3, "//")["head"], "#author")
+
     def test_python_hash_comments_are_skipped_at_both_ends(self):
         """A range opening and closing on # lines anchors on the code between them, offsets recorded."""
         self.assertEqual(

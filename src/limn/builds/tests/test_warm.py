@@ -54,6 +54,7 @@ class WarmDoc:
     mcache_watched: float = float("-inf")
     mcache_measuring: threading.Lock = field(default_factory=threading.Lock)
     builds_from_source: bool = True
+    uses_typst: bool = False
     watches_files: bool = False
     apart: ApartPaths = NO_APART
     input_sets: InputSetCache = field(default_factory=InputSetCache)

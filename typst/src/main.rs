@@ -1,0 +1,368 @@
+//! Produce a PDF and line geometry from the same offline Typst compilation.
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    env, fs,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
+use typst::{
+    Library, LibraryExt, World, WorldExt,
+    diag::{FileError, FileResult},
+    foundations::{Bytes, Datetime, Duration},
+    layout::{Abs, Frame, FrameItem, Point, Transform},
+    syntax::{FileId, RootedPath, Source, Span, SyntaxNode, VirtualPath, VirtualRoot},
+    text::{Font, FontBook},
+    utils::LazyHash,
+};
+use typst_layout::PagedDocument;
+
+struct Project {
+    main: FileId,
+    inputs: Mutex<BTreeSet<String>>,
+    library: LazyHash<Library>,
+    book: LazyHash<FontBook>,
+    fonts: Vec<Face>,
+    sources: HashMap<FileId, Source>,
+    assets: HashMap<FileId, Bytes>,
+}
+
+/// Only project-relative names in this immutable snapshot can be resolved.
+fn file_id(name: &str) -> FileId {
+    RootedPath::new(VirtualRoot::Project, VirtualPath::new(name).unwrap()).intern()
+}
+
+impl World for Project {
+    fn library(&self) -> &LazyHash<Library> {
+        &self.library
+    }
+    fn book(&self) -> &LazyHash<FontBook> {
+        &self.book
+    }
+    fn font(&self, i: usize) -> Option<Font> {
+        self.fonts.get(i)?.load()
+    }
+    fn main(&self) -> FileId {
+        self.main
+    }
+    fn today(&self, _: Option<Duration>) -> Option<Datetime> {
+        None
+    }
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        self.record(id);
+        self.sources
+            .get(&id)
+            .cloned()
+            .ok_or(FileError::AccessDenied)
+    }
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        self.record(id);
+        self.assets.get(&id).cloned().ok_or(FileError::AccessDenied)
+    }
+}
+
+impl Project {
+    fn record(&self, id: FileId) {
+        if self.assets.contains_key(&id) {
+            self.inputs
+                .lock()
+                .unwrap()
+                .insert(id.vpath().get_without_slash().to_owned());
+        }
+    }
+
+    /// The server has already bounded and filtered the snapshot. Do not follow links or fetch packages.
+    fn read(&mut self, root: &Path, dir: &Path) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if entry.file_name().to_string_lossy().starts_with('.') || kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                self.read(root, &path)?;
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+            let id = file_id(path.strip_prefix(root).unwrap().to_str().unwrap());
+            let data = fs::read(&path)?;
+            if ext.eq_ignore_ascii_case("typ") {
+                // An unrelated invalid draft must not prevent another document from opening.
+                if let Ok(text) = std::str::from_utf8(&data) {
+                    self.sources.insert(id, Source::new(id, text.to_owned()));
+                }
+            }
+            self.assets.insert(id, Bytes::new(data));
+        }
+        Ok(())
+    }
+}
+
+type Line = (String, usize);
+type Bounds = [f64; 4];
+
+/// A wrapped source line can share part of a printed row with a different source line.
+/// Keep the fragments separate so whitespace between them does not become a hit.
+struct Fragment {
+    rect: Bounds,
+}
+
+fn group(fragments: &mut Vec<Fragment>, rect: Bounds) {
+    if let Some(last) = fragments.last_mut() {
+        let [left, top, right, bottom] = last.rect;
+        let gap = (rect[0] - right).max(left - rect[2]);
+        let overlap = bottom.min(rect[3]) - top.max(rect[1]);
+        if overlap > 0. && gap <= (bottom - top).max(rect[3] - rect[1]) {
+            last.rect = [
+                left.min(rect[0]),
+                top.min(rect[1]),
+                right.max(rect[2]),
+                bottom.max(rect[3]),
+            ];
+            return;
+        }
+    }
+    fragments.push(Fragment { rect });
+}
+
+/// Group marks by origin, never by looking for the displayed words in the source.
+fn collect(
+    world: &Project,
+    spans: &HashMap<Span, Range<usize>>,
+    frame: &Frame,
+    transform: Transform,
+    rows: &mut BTreeMap<Line, Vec<Fragment>>,
+) {
+    for (pos, item) in frame.items() {
+        let at = transform.pre_concat(Transform::translate(pos.x, pos.y));
+        let mut add = |span: Span, offset: usize, tl: Point, br: Point| -> Option<()> {
+            let id = span.id()?;
+            let source = world.sources.get(&id)?;
+            let range = spans.get(&span)?;
+            let index = range.start + offset;
+            if index >= range.end || !source.text().is_char_boundary(index) {
+                return None;
+            }
+            let row = source.lines().byte_to_line(index)? + 1;
+            let key = (id.vpath().get_without_slash().to_owned(), row);
+            let mut rect = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for p in [tl, br, Point::new(tl.x, br.y), Point::new(br.x, tl.y)] {
+                let p = p.transform(at);
+                rect[0] = rect[0].min(p.x.to_pt());
+                rect[1] = rect[1].min(p.y.to_pt());
+                rect[2] = rect[2].max(p.x.to_pt());
+                rect[3] = rect[3].max(p.y.to_pt());
+            }
+            group(rows.entry(key).or_default(), rect);
+            Some(())
+        };
+        match item {
+            FrameItem::Group(g) => {
+                collect(world, spans, &g.frame, at.pre_concat(g.transform), rows)
+            }
+            FrameItem::Image(_, size, span) => {
+                add(*span, 0, Point::zero(), Point::new(size.x, size.y));
+            }
+            FrameItem::Text(t) => {
+                let mut x = Abs::zero();
+                for glyph in &t.glyphs {
+                    let advance = glyph.x_advance.at(t.size);
+                    let left = x + glyph.x_offset.at(t.size);
+                    let base = -glyph.y_offset.at(t.size);
+                    if !t.text[glyph.range()].trim().is_empty() {
+                        add(
+                            glyph.span.0,
+                            glyph.span.1 as usize,
+                            Point::new(left, base - t.size * 0.9),
+                            Point::new(left + advance, base + t.size * 0.27),
+                        );
+                    }
+                    x += advance;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Traverse each source tree once. Looking up every glyph from the root repeatedly
+/// would scan all preceding siblings for each character in a long chapter.
+fn index_source(root: &SyntaxNode, spans: &mut HashMap<Span, Range<usize>>) {
+    let mut pending = vec![(root, 0)];
+    while let Some((node, start)) = pending.pop() {
+        spans.insert(node.span(), start..start + node.len());
+        let mut offset = start;
+        for child in node.children() {
+            pending.push((child, offset));
+            offset += child.len();
+        }
+    }
+}
+
+fn map(world: &Project, doc: &PagedDocument, pdf: &[u8]) -> Value {
+    let mut spans = HashMap::new();
+    let inputs = world.inputs.lock().unwrap();
+    for name in inputs.iter() {
+        if let Some(source) = world.sources.get(&file_id(name)) {
+            index_source(source.root(), &mut spans);
+        }
+    }
+    let mut marks = Vec::new();
+    for (i, page) in doc.pages().iter().enumerate() {
+        let mut rows = BTreeMap::new();
+        collect(world, &spans, &page.frame, Transform::identity(), &mut rows);
+        let (w, h) = (page.frame.width().to_pt(), page.frame.height().to_pt());
+        for ((file, line), fragments) in rows {
+            for Fragment { rect: [l, t, r, b] } in fragments {
+                let (x, y) = (l.max(0.), t.max(0.));
+                let (width, height) = (r.min(w) - x, b.min(h) - y);
+                if width > 0. && height > 0. {
+                    marks.push(json!([
+                        file,
+                        line,
+                        i + 1,
+                        x / w,
+                        y / h,
+                        width / w,
+                        height / h
+                    ]));
+                }
+            }
+        }
+    }
+    json!({"version":1,"pdf_sha256":format!("{:x}", Sha256::digest(pdf)),
+    "pages":doc.pages().len(), "inputs":*inputs,"marks":marks})
+}
+
+/// Keep only the metadata for unused system fonts. A collection may contain several faces.
+enum Face {
+    Embedded(Font),
+    System {
+        path: PathBuf,
+        index: u32,
+        font: OnceLock<Option<Font>>,
+    },
+}
+
+impl Face {
+    fn load(&self) -> Option<Font> {
+        match self {
+            Self::Embedded(font) => Some(font.clone()),
+            Self::System { path, index, font } => font
+                .get_or_init(|| Font::new(Bytes::new(fs::read(path).ok()?), *index))
+                .clone(),
+        }
+    }
+}
+
+fn fonts() -> (FontBook, Vec<Face>) {
+    let mut book = FontBook::new();
+    let mut fonts = Vec::new();
+    for font in typst_assets::fonts().flat_map(|f| Font::iter(Bytes::new(f))) {
+        book.push(font.info().clone());
+        fonts.push(Face::Embedded(font));
+    }
+    if let Ok(list) = std::process::Command::new("fc-list")
+        .arg("--format=%{file}\\n")
+        .output()
+    {
+        let paths = String::from_utf8_lossy(&list.stdout);
+        for path in paths.lines().collect::<BTreeSet<_>>() {
+            if Path::new(path).is_absolute()
+                && let Ok(data) = fs::read(path)
+            {
+                for font in Font::iter(Bytes::new(data)) {
+                    book.push(font.info().clone());
+                    fonts.push(Face::System {
+                        path: path.into(),
+                        index: font.index(),
+                        font: OnceLock::new(),
+                    });
+                }
+            }
+        }
+    }
+    (book, fonts)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args.len() != 3 || args[0] != "--protocol=1" {
+        return Err("usage: limn-typst --protocol=1 MAIN OUTPUT_DIR".into());
+    }
+    let out = Path::new(&args[2]);
+    let (book, fonts) = fonts();
+    let mut world = Project {
+        main: file_id(&args[1]),
+        inputs: Mutex::default(),
+        library: LazyHash::new(Library::default()),
+        book: LazyHash::new(book),
+        fonts,
+        sources: HashMap::new(),
+        assets: HashMap::new(),
+    };
+    world.read(Path::new("."), Path::new("."))?;
+    let compiled = typst::compile::<PagedDocument>(&world);
+    for w in compiled.warnings {
+        eprintln!("{}", w.message);
+    }
+    let doc = compiled.output.map_err(|errors| {
+        for error in errors {
+            let name = error
+                .span
+                .id()
+                .map(|id| id.vpath().get_without_slash().to_owned())
+                .unwrap_or_else(|| args[1].clone());
+            let row = error
+                .span
+                .id()
+                .and_then(|id| {
+                    world
+                        .sources
+                        .get(&id)?
+                        .lines()
+                        .byte_to_line(world.range(error.span)?.start)
+                })
+                .unwrap_or(0);
+            eprintln!("{}:{}: {}", name, row + 1, error.message);
+        }
+        "Typst compilation failed"
+    })?;
+    let pdf = typst_pdf::pdf(&doc, &Default::default()).map_err(|e| format!("{e:?}"))?;
+    fs::write(
+        out.join("typst.json"),
+        serde_json::to_vec(&map(&world, &doc, &pdf))?,
+    )?;
+    fs::write(out.join("document.pdf"), pdf)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn combine_adjacent_glyphs_but_separate_columns_and_rows() {
+        let mut fragments = Vec::new();
+        for rect in [
+            [0., 0., 1., 1.],
+            [1., 0., 2., 1.],
+            [5., 0., 6., 1.],
+            [5., 1., 6., 2.],
+        ] {
+            group(&mut fragments, rect);
+        }
+        assert_eq!(fragments.len(), 3);
+        assert_eq!(fragments[0].rect, [0., 0., 2., 1.]);
+    }
+}

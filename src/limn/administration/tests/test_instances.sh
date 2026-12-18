@@ -438,6 +438,12 @@ chk "the '::' form rejects a Markdown document" "! '$PV' add docs-x --manuscript
 mout=$("$PV" add docs-x --manuscript "$ms" --main readme.md --no-start 2>&1)
 mrc=$?
 chk "--main refuses a Markdown file and names the --doc form" "[[ $mrc -ne 0 ]] && grep -q -- '--doc <key>=<name>:readme.md' <<< \"\$mout\""
+printf '= Section\n' > "$ms/paper.typ"
+chk "a Typst main can be registered without TeX" "'$PV' add typst-main --manuscript '$ms' --main paper.typ --no-serve --no-start >/dev/null 2>&1"
+chk "a Typst document accepts a build root alongside LaTeX" \
+    "'$PV' add typst-mixed --manuscript '$ms' --doc 'ty=Paper:.::paper.typ' --doc 'ms=Body:main.tex' --no-serve --no-start >/dev/null 2>&1"
+# Free both allocated port pairs before the next fixture fills its test range.
+rm -f "$T/src/typst-main.env" "$T/src/typst-mixed.env" "$T/config/typst-main.env" "$T/config/typst-mixed.env"
 # tool.PY, not plot.PY: on a case-insensitive file system (macOS) plot.PY is the fixture's Plot.PY, which later checks use.
 printf 'x = 1\n' > "$ms/tool.PY"
 tout=$("$PV" add docs-t --manuscript "$ms" --main tool.PY --no-start 2>&1)

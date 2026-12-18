@@ -34,13 +34,13 @@ DOCS_MAX = 12
 DEFAULT_DOC_KEY = "main"
 
 # What a document is, read once from a --doc path's suffix (limn.administration.serve_documents.parse_doc_arg);
-# an instance started without --doc serves one "tex" document; a path ending in MAP_SUFFIX is a "figure", one ending
+# an instance started without --doc serves one "tex" or "typst" document; a path ending in MAP_SUFFIX is a "figure", one ending
 # in ".md" a "markdown" document, which the browser draws from its source (ADR-0025), and one whose suffix is in
 # TEXT_SUFFIXES a "text" document: plain text or source code the browser shows line for line (ADR-0029).
 # Branches ask a capability of Doc - builds_from_source, watches_files, takes_line_pins, shows_revisions, view_only,
 # has_element_map, renders_in_browser, takes_suggestions - never the kind. Only what reports the kind itself reads it:
 # the API's kind, a document's authority identity, the startup line (docs/handbook/domain.md §여러 문서).
-DocKind: TypeAlias = Literal["tex", "pdf", "figure", "markdown", "text"]
+DocKind: TypeAlias = Literal["tex", "typst", "pdf", "figure", "markdown", "text"]
 
 # The suffixes (compared case-insensitively) a --doc path registers as a "text" document (ADR-0029 D2): a closed list,
 # so that a suffix's kind is chosen once - a suffix added later only adds a kind where startup refused before, and one
@@ -76,10 +76,15 @@ def name_suffix(name: str) -> str:
 
 
 def kind_builds_from_source(kind: DocKind) -> bool:
-    """Whether documents of `kind` are built from their source by latexmk - "tex" only.
+    """Whether documents of `kind` are built from their source by a local compiler.
 
     The one rule behind Doc.builds_from_source, for the startup decisions made on a parsed --doc
     (serve_documents.DocSpec) before its Doc exists."""
+    return kind in ("tex", "typst")
+
+
+def kind_can_pair(kind: DocKind) -> bool:
+    """Translation pairing matches LaTeX blocks and requires SyncTeX on both sides."""
     return kind == "tex"
 
 
@@ -468,10 +473,15 @@ class Doc:
 
     @property
     def builds_from_source(self) -> bool:
-        """latexmk builds it from its source tree: startup and POST /api/rebuild compile it, --git-pull rebuilds it,
-        stale_build and the .aux outline apply, and its fingerprint and src_mtime scan the tree. False: its pages come
+        """A local compiler builds it from its source tree: startup and POST /api/rebuild compile it, --git-pull rebuilds it,
+        stale_build applies, and its fingerprint and src_mtime scan the tree. False: its pages come
         from a file Limn only reads."""
         return kind_builds_from_source(self.kind)
+
+    @property
+    def uses_typst(self) -> bool:
+        """Build with the offline Typst compiler and resolve page geometry from its frame spans."""
+        return self.kind == "typst"
 
     @property
     def runs_build_command(self) -> bool:
@@ -503,7 +513,7 @@ class Doc:
         """Its pins are file/lo/hi line ranges with anchor re-sync, and a request that names only a file can route to
         it (doc_for_file): a LaTeX document, a figure document - its pins are lines of the code that drew it - and a
         Markdown or text document, whose pins are lines of its own source (docs/handbook/domain.md §여러 문서)."""
-        return self.kind in ("tex", "figure", "markdown", "text")
+        return self.kind in ("tex", "typst", "figure", "markdown", "text")
 
     @property
     def shows_revisions(self) -> bool:
@@ -535,11 +545,11 @@ class Doc:
     @property
     def takes_suggestions(self) -> bool:
         """A suggested edit of its lines fits its line pins (docs/adr/0020-suggested-edit-pins.md, ADR-0025 D8): a
-        LaTeX document, a Markdown document and a text document, whose lines are prose or code a person writes and
+        LaTeX or Typst manuscript, a Markdown document and a text document, whose lines are prose or code a person writes and
         edits by hand (ADR-0029 D4). A view-only PDF has no lines and a figure document's lines are the code that drew
         it - a figure repository re-renders from them. The suggestion gate reads it
         (limn.pins.editing.rules.check_suggestion, through SuggestFacts on an edit)."""
-        return self.kind in ("tex", "markdown", "text")
+        return self.kind in ("tex", "typst", "markdown", "text")
 
     def rel_path(self) -> str:
         """The main file's path relative to --manuscript, for display: a document's `path` in GET /api/docs and
@@ -637,7 +647,9 @@ def doc_for_file(docs: Sequence[Doc], root: Path, path: object, reads: BuildRead
             p.relative_to(d.src.resolve())
         except (ValueError, OSError, RuntimeError):
             continue
-        preferred = d.builds_from_source if latex_file else d.has_element_map
+        preferred = d.builds_from_source and not d.uses_typst if latex_file else d.has_element_map
+        if p.suffix.lower() == ".typ":
+            preferred = d.uses_typst
         cand = (len(d.src.resolve().parts), preferred)
         if cand > rank:
             level, rank = [d], cand
@@ -645,8 +657,7 @@ def doc_for_file(docs: Sequence[Doc], root: Path, path: object, reads: BuildRead
             level.append(d)
     if not level:
         return docs[0]
-    # The level documents are all of one kind: `preferred` is part of the rank, and only a document built from source
-    # or one with an element map gets this far.
+    # For source files the matching compiler wins at equal depth. Break ties by actual build inputs.
     return _owner_among(level, p, reads) if len(level) > 1 and level[0].builds_from_source else level[0]
 
 

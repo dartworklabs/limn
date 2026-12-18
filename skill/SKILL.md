@@ -1,6 +1,6 @@
 ---
 name: limn
-description: "Work with Limn, a browser viewer that turns a region picked on a LaTeX manuscript PDF - or on a figure drawn by code - into a source file:line range plus a request note (a pin). Use it when the user gives a Limn URL, when the paper repo's AGENTS.md points to a Limn instance, when asked to process the open pins in pins.md (\"check the pins\", session start), or when the user wants to point at a spot in the manuscript PDF or a figure instead of pasting a screenshot."
+description: "Work with Limn, a browser viewer that turns a region picked on a LaTeX or Typst manuscript PDF - or on a figure drawn by code - into a source file:line range plus a request note (a pin). Use it when the user gives a Limn URL, when the paper repo's AGENTS.md points to a Limn instance, when asked to process the open pins in pins.md (\"check the pins\", session start), or when the user wants to point at a spot in the manuscript PDF or a figure instead of pasting a screenshot."
 ---
 
 # Limn
@@ -9,7 +9,7 @@ GET returns saved pin positions and revisions and never writes state. After a ma
 
 English | [한국어](SKILL.ko.md)
 
-Limn (림, "to depict clearly") shows the manuscript PDF in a browser. A person drags over a region; SyncTeX maps it back to the `.tex` file and line range; Limn stores it with a note as a **pin** (a TODO with a location attached). Instead of a screenshot (1,000–1,600 tokens, no location) the agent receives one line such as `sections/method.tex L493-L501` (≈35 tokens) and reads and edits the source directly. Co-authors on the same tailnet leave pins through the same address, and Limn records who left each one.
+Limn (림, "to depict clearly") shows the manuscript PDF in a browser. A person drags over a region; SyncTeX or the Typst compiler maps it back to a `.tex` or `.typ` line range; Limn stores it with a note as a **pin** (a TODO with a location attached). Instead of a screenshot (1,000–1,600 tokens, no location) the agent receives one line such as `sections/method.tex L493-L501` (≈35 tokens) and reads and edits the source directly. Co-authors on the same tailnet leave pins through the same address, and Limn records who left each one.
 
 ## Glossary
 
@@ -28,7 +28,7 @@ Terms are defined once here and used with exactly this meaning below.
 | **claim** | A short-lived "in progress" lock with an ETA, shown as `처리 중(<이름>, 약 N분)` ("in progress (<name>, about N min)"). |
 | **view-only document** | A PDF served without sources (e.g. reviewer comments). Its pins have a page and region, but no line numbers. |
 | **figure document** | A figure drawn by code, served as one PDF page per figure with an element map from the figure repository (`kind: "figure"` in `GET /api/docs`). Its pins are line pins on the drawing script and name the element (`el`). |
-| **suggested edit** | A pin's exact replacement text for its lines (`suggest: {base, text}`), marked `제안 수정` ("suggested edit"). Only a line pin of a LaTeX, Markdown or text document carries one. Apply it only when `suggest_state` is `ready`, after checking it for obvious errors: as written if it has none, with a minimal reported fix for a typo or broken sentence that keeps its meaning (§Suggested-edit pins). |
+| **suggested edit** | A pin's exact replacement text for its lines (`suggest: {base, text}`), marked `제안 수정` ("suggested edit"). Only a line pin of a LaTeX, Typst, Markdown or text document carries one. Apply it only when `suggest_state` is `ready`, after checking it for obvious errors: as written if it has none, with a minimal reported fix for a typo or broken sentence that keeps its meaning (§Suggested-edit pins). |
 | **translation pair** | Two LaTeX documents of one instance declared as a source manuscript and its translation, with a **link** the server keeps: on, an edit that changes meaning goes into both; off, they are unrelated. A pin's **pair place** is where its lines stand in the other document (§Translation pair documents). |
 | **verdict pin** | A pin a person made by picking one of its document's verdict words (`verdict`, e.g. `채택`), marked `판정 <낱말>` ("verdict <word>") first in the number cell. The words and what they mean belong to the document's repository; Limn never carries a verdict out. Only people make one, and its verdict and place never change. |
 
@@ -38,9 +38,10 @@ Use it when the user wants to point at a place in the manuscript PDF (instead of
 
 Do not use it when:
 
-- the manuscript has no working SyncTeX build: fix the build first;
-- you already know the file and line: just edit;
-- the manuscript is Typst: out of scope (SyncTeX is LaTeX-only).
+- the LaTeX manuscript has no working SyncTeX build: fix the build first;
+- you already know the file and line: just edit.
+
+For Typst, use `--main main.typ` or `--doc paper=Paper:paper::src/main.typ`. The server needs the matching `limn-typst` helper on PATH. Follow `via: "typst"` line pins and check the suggestion base as usual. For a region pin, inspect the PDF and quote before choosing a file. Wait for the automatic rebuild and check its status before closing the pin.
 
 ## Agent contract
 
@@ -69,7 +70,7 @@ The examples below send `-H "Authorization: Bearer $LIMN_TOKEN"`; on the server 
 - Claim one pin, right before you edit it, with an `eta_min` estimate (step 4).
 - Reply to a pin (`/reply`). By default an agent's reply does not change the pin's state; send `"reopen": true` only when the user asks.
 - Close a pin with `reply`, `ref` and `changes` (step 6). If `pins.md`'s `요청자:` line shows a person's identity (`테일넷 헤더`, `프록시 헤더` or `로컬 소유자`), close only when that person is the user you work for, and then send `"review": true`; otherwise ask for a token.
-- Rebuild a LaTeX document's PDF after editing (§Rules).
+- Rebuild a LaTeX document’s PDF after editing (§Rules). For Typst, check that the automatic build succeeded.
 - Switch a translation pair's link on or off when the user asks (§Translation pair documents, step 8).
 
 ### What you must not do
@@ -268,7 +269,7 @@ After the number, the number cell carries short plain-word markers joined by ` �
    - Without `--port` the server picks a free port and prints it in the startup log.
    - To stop a one-off server, do not `pkill -f limn`; use `pid=$(lsof -ti tcp:<port>); [ -n "$pid" ] && kill $pid`.
 3. **Run.**
-   - One-off: `limn serve --manuscript <dir> [--main main.tex | --doc KEY=NAME:PATH ...] [--port N] [--state-dir DIR]`. `--main` takes a top-level LaTeX file. For a nested `.tex`, use `--doc 'main=Manuscript:.::sub/main.tex'` to keep the original manuscript root. For a nested LaTeX main with another suffix, give its containing folder as `--manuscript` and its filename as `--main`. `--doc` (repeatable) serves several documents from one paper repo on one address: `.tex` is LaTeX, `.pdf` is view-only, and a path ending in `.limnmap.json` (lower case) is a figure document: Limn imports the PDF its element map names. `.md` is a Markdown document: the viewer draws its source, with no build (not for `--main`). A plain-text or source-code file whose suffix is on a closed list of 48 (`.txt`, `.py`, `.json`, `.yaml`, `.toml`, `.bib`, `.sh`, `.js`, … in any case; never `.typ`, `.ipynb`, `.env`, `.pem`, `.key` or a file without a suffix) is a text document: the viewer shows its lines as they are, with no build. `limn doc add` takes the same paths: `limn doc add <name> --doc '<key>=<name>:<path>'`. An operator whose figure repository does not commit its renders gives the figure document one build command, an executable file of the manuscript tree that writes the PDF and the map: `--doc-build <key>=<path>` (relative to `--manuscript`), or on an instance `limn doc add <name> --doc '<key>=<name>:<folder>::<map>' --build <path> --restart` (with the command, the map need not exist yet: a fresh clone renders on the first build) and `limn doc build <name> <key> <path> --restart` to change it ([build-sync.md](../docs/handbook/build-sync.md) §그림 문서의 빌드 명령). When starting servers by hand, give **each manuscript its own `--state-dir` and port**, or pins get mixed. Other arguments (`--git-pull`, `--label`, `--accent`, …): `limn serve --help` and [operations.md](../docs/handbook/operations.md).
+   - One-off: `limn serve --manuscript <dir> [--main main.tex | --doc KEY=NAME:PATH ...] [--port N] [--state-dir DIR]`. `--main` takes a top-level LaTeX or Typst file. For a nested `.tex`, use `--doc 'main=Manuscript:.::sub/main.tex'` to keep the original manuscript root. For a nested LaTeX main with another suffix, give its containing folder as `--manuscript` and its filename as `--main`. `--doc` (repeatable) serves several documents from one paper repo on one address: `.tex` is LaTeX, `.pdf` is view-only, and a path ending in `.limnmap.json` (lower case) is a figure document: Limn imports the PDF its element map names. `.md` is a Markdown document: the viewer draws its source, with no build (not for `--main`). A plain-text or source-code file whose suffix is on a closed list of 48 (`.txt`, `.py`, `.json`, `.yaml`, `.toml`, `.bib`, `.sh`, `.js`, … in any case; never `.typ`, `.ipynb`, `.env`, `.pem`, `.key` or a file without a suffix) is a text document: the viewer shows its lines as they are, with no build. `limn doc add` takes the same paths: `limn doc add <name> --doc '<key>=<name>:<path>'`. An operator whose figure repository does not commit its renders gives the figure document one build command, an executable file of the manuscript tree that writes the PDF and the map: `--doc-build <key>=<path>` (relative to `--manuscript`), or on an instance `limn doc add <name> --doc '<key>=<name>:<folder>::<map>' --build <path> --restart` (with the command, the map need not exist yet: a fresh clone renders on the first build) and `limn doc build <name> <key> <path> --restart` to change it ([build-sync.md](../docs/handbook/build-sync.md) §그림 문서의 빌드 명령). When starting servers by hand, give **each manuscript its own `--state-dir` and port**, or pins get mixed. Other arguments (`--git-pull`, `--label`, `--accent`, …): `limn serve --help` and [operations.md](../docs/handbook/operations.md).
    - Long-running, one per manuscript: `limn add <name> --manuscript <dir> ...` assigns ports, writes the config, enables `limn@<name>` and sets up `tailscale serve`. Then `limn list`, `limn status <name>`, `limn url <name>`. `limn snippet <name>` prints the block to paste into the paper repo's AGENTS.md so that agents find the instance. In a git repository it also prints this instance's claim entry; committing it to `.limn/claims.json` keeps other instances off these documents. Operator guide: [instances.md](../docs/handbook/instances.md).
 4. **Expose — hard rules.**
 
@@ -297,9 +298,9 @@ Send each JSON key, query parameter and singleton security header once. Duplicat
 | `GET /api/pins/{id}` | One pin with its whole thread (`pins.md` carries at most 3 thread entries), and a suggested edit's `suggest` with its `suggest_state` |
 | `POST /api/pins/{id}/confirm` | Awaiting review → done (**humans only**; 403 without an identity header) |
 | `POST /api/pins/{id}/reopen` | Reopen (clears the old `reply`, `ref` and `changes`). Optional `{"reason"}` stays in the thread |
-| `POST /api/pins/{id}/edit` | Edit note or range (`base_rev` required), or `note_append`. `suggest: {base, text}` sets a suggested edit on a LaTeX, Markdown or text line pin, `null` removes it. A verdict pin takes note-level edits only (anything else is `400 verdict_fixed`) |
+| `POST /api/pins/{id}/edit` | Edit note or range (`base_rev` required), or `note_append`. `suggest: {base, text}` sets a suggested edit on a LaTeX, Typst, Markdown or text line pin, `null` removes it. A verdict pin takes note-level edits only (anything else is `400 verdict_fixed`) |
 | `POST /api/pins/{id}/drop` | Move a pin to the Trash. `/restore` brings it back within 30 days (permanent `/purge` is owner-only). Not a verdict pin: an agent gets `403 verdict_human` for both |
-| `POST /api/rebuild?async=1` | Rebuild a LaTeX document's PDF (`kind: "tex"` only; figure, view-only, Markdown and text documents answer `400`, except a figure document with a build command, which runs it); progress at `GET /api/build`. With several documents add `&doc=<key>` to both. A manuscript identical to the build on screen ends at once as `ok` with `unchanged: true`; add `&force=1` to rebuild from scratch (after changing a file only a shell-escape program reads) |
+| `POST /api/rebuild?async=1` | Rebuild a LaTeX or Typst PDF (`kind: "tex"` or `"typst"`, figure, view-only, Markdown and text documents answer `400`, except a figure document with a build command, which runs it); progress at `GET /api/build`. With several documents add `&doc=<key>` to both. A manuscript identical to the build on screen ends at once as `ok` with `unchanged: true`; add `&force=1` to rebuild from scratch (after changing a file only a shell-escape program reads) |
 | `GET /api/docs` | Document list (key, name, kind `tex`/`pdf`/`figure`/`markdown`/`text`, open pin count, build state). A document with verdict words adds `verdicts` (`verdicts_error` when its word file cannot be used) |
 | `GET /api/meta?light=1` | Read-only state (`stale_build`, …). `&ev=<seq>` returns events addressed to you (for browser notifications) |
 | `GET /api/pair?doc=<key>&offset=0&limit=200` | A translation pair's facts: `pair` (as on the document entry), `blocks`, and the list of paragraphs where the source moved ahead as `lag` rows (`why`, `level`, `source`, `translation`, `since`) with `lag_state`, `lag_n` and `lag_error`; `next_offset` is the next page's `offset` (`limit` 1–200) |

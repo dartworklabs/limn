@@ -1124,13 +1124,13 @@ class DocArgs(unittest.TestCase):
             (
                 "rr=답변서:notes.docx",
                 DocKindUnknown("rr", ms / "notes.docx"),
-                "--doc rr: .tex(LaTeX), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                "--doc rr: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
                 % (" ".join(sorted(TEXT_SUFFIXES)), ms / "notes.docx"),
             ),
             (
                 "rv=코멘트:sub::review.pdf",
                 DocExtendedWrongKind("rv", ms / "sub" / "review.pdf"),
-                "--doc rv: '::' 표기는 LaTeX 문서(.tex)와 그림 지도(.limnmap.json)에만 씁니다: %s"
+                "--doc rv: '::' 표기는 LaTeX 문서(.tex), Typst 문서(.typ)와 그림 지도(.limnmap.json)에만 씁니다: %s"
                 % (ms / "sub" / "review.pdf"),
             ),
             (

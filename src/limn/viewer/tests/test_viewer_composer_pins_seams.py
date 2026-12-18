@@ -321,6 +321,7 @@ class PinListVerdicts(unittest.TestCase):
                         js_seams_wired(PIN_SEAMS),
                         js_i18n(),
                         js_icons(),
+                        "function pinHasComparison(){return true;}",
                         extract_js_fn("resultRow"),
                         "let REVIEW_PICK=null; const TIP_TEXT={question:'',change:''}; const esc=(text)=>String(text);",
                         "function showsResult(){return true;} function pinPlace(){return {page:1};} function isMarkdownPin(){return false;}",

@@ -430,3 +430,41 @@ jobs:
         run: uv sync --group dev --locked
       - name: TeX tests
         run: uv run pytest -q -rs -n 2 -m tex -o faulthandler_timeout=600
+
+  typst:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.23"
+          python-version: "3.12"
+      - name: Install PDF tools and system font discovery
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils fontconfig
+      - name: Compile the pinned Typst helper and test frame geometry
+        working-directory: typst
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo build --locked
+      - name: Test real Typst publications and pins
+        run: |
+          export PATH="$PWD/typst/target/debug:$PATH"
+          for tool in limn-typst pdftotext pdftoppm pdfinfo; do command -v "$tool"; done
+          uv sync --group dev --locked
+          uv run pytest -q -rs -n 0 -o faulthandler_timeout=600 src/limn/builds/tests/test_typst.py
+      - name: Install Chromium for the compiled manuscript
+        timeout-minutes: 5
+        run: uv run playwright install --with-deps chromium
+      - name: Drag and propose on a compiled Typst page
+        env:
+          LIMN_TEST_REQUIRE_BROWSER: "1"
+        run: |
+          export PATH="$PWD/typst/target/debug:$PATH"
+          uv run pytest -q -rs -n 0 -o faulthandler_timeout=600 src/limn/viewer/tests/test_typst_browser.py

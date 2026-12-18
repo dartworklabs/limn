@@ -1,0 +1,18 @@
+[package]
+name = "limn-typst"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+description = "Offline Typst PDF and source geometry compiler for Limn"
+
+[dependencies]
+typst = "=0.15.1"
+typst-layout = "=0.15.1"
+typst-pdf = "=0.15.1"
+typst-assets = { version = "=0.15.1", features = ["fonts"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.dev]
+debug = 0

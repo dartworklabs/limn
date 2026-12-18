@@ -49,8 +49,9 @@ def is_comment(line: str, marker: str = "%") -> bool:
 
 
 def comment_marker(path: str) -> str:
-    """The character a whole-line comment starts with in the source file at path, as anchor_of skips it: "#" for a
-    Python script (a figure's drawing code, suffix .py in any case), "%" for every other file - LaTeX, as always."""
+    """The whole-line comment prefix to skip when anchoring a source range."""
+    if path.lower().endswith(".typ"):
+        return "//"
     return "#" if path.lower().endswith(".py") else "%"
 
 
@@ -728,7 +729,9 @@ def _union(a: Box, b: Box) -> Box:
     return a[0], x0, y0, x1 - x0, y1 - y0
 
 
-def merge_boxes(rows: Sequence[Box], pad: float, page_w: float, page_h: float, limit: int) -> list[Box]:
+def merge_boxes(
+    rows: Sequence[Box], pad: float, page_w: float, page_h: float, limit: int, *, precision: int = 2
+) -> list[Box]:
     """The mark's pieces: line boxes joined into blocks, grown by pad and cut to the page - or [] over limit boxes.
 
     Boxes join when they lie on one page, their horizontal spans meet and the blank between them is at most the one
@@ -737,7 +740,7 @@ def merge_boxes(rows: Sequence[Box], pad: float, page_w: float, page_h: float, l
     one per page. Touching is judged between the boxes as given and joins chain, so a tall block does not widen the
     threshold for what lies below it. Padding is added after joining and clipped to 0..page_w and 0..page_h, so a
     mark at the page's edge does not leave the page. More than limit pieces is a range scattered over the document,
-    and there the mark gives up: [] means "draw nothing", not "nothing found". Pieces are rounded to 2 decimals and
+    and there the mark gives up: [] means "draw nothing", not "nothing found". Pieces are rounded to 2 decimals by default and
     sorted by (page, y, x): the first is the topmost piece of the lowest page, which the viewer draws the pin's number
     badge on. In a single-column layout that is the head of the range. In two columns it is not: a paragraph running
     from the foot of column 1 into the head of column 2 answers the column 2 piece first, because that piece starts
@@ -764,10 +767,21 @@ def merge_boxes(rows: Sequence[Box], pad: float, page_w: float, page_h: float, l
     for page, x, y, w, h in blocks:
         x0, y0 = max(0.0, x - pad), max(0.0, y - pad)
         x1, y1 = min(page_w, x + w + pad), min(page_h, y + h + pad)
-        grown.append((page, round(x0, 2), round(y0, 2), round(x1 - x0, 2), round(y1 - y0, 2)))
+        grown.append(
+            (page, round(x0, precision), round(y0, precision), round(x1 - x0, precision), round(y1 - y0, precision))
+        )
     if len(grown) > limit:
         return []
     return sorted(grown, key=lambda b: (b[0], b[2], b[1]))
+
+
+def typst_mark(pieces: Sequence[MarkPiece]) -> tuple[MarkPiece, ...]:
+    """Apply the same block and scatter rules to normalized Typst fragments. Bound the pairwise join."""
+    if len(pieces) > 256:
+        return ()
+    rows = [(page, *frac) for page, frac in pieces]
+    blocks = merge_boxes(rows, 0, 1, 1, BOX_LIMIT, precision=8)
+    return tuple((page, (x, y, w, h)) for page, x, y, w, h in blocks)
 
 
 def text_above_item(lines: Sequence[str], first: int) -> int | None:
@@ -1981,7 +1995,7 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
 
 # How a selection's range was found: SyncTeX's answer for the box, the rendered text's tokens (by_text), or - on a
 # figure document - its build's element map (limn.builds.figure_map, pins/location/figure.py).
-Via: TypeAlias = Literal["synctex", "text", "map"]
+Via: TypeAlias = Literal["synctex", "text", "map", "typst"]
 VIAS: tuple[Via, ...] = get_args(Via)
 WEAK_SCORE = 0.3  # below this a weighed selection's best range is flagged as a weak match
 SPLIT_MARGIN = 0.12  # two paths scoring closer than this that land apart are flagged as disagreeing

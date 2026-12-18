@@ -9,7 +9,7 @@
 # server path, Python, and version number in via LIMN_SERVER/LIMN_PYTHON/LIMN_VERSION.
 #
 # Usage:
-#   limn add <name> --manuscript <manuscript dir> [--main <file.tex>] [--port N] [--ts-port N]
+#   limn add <name> --manuscript <manuscript dir> [--main <file.tex or file.typ>] [--port N] [--ts-port N]
 #                  [--git-pull] [--label <label>] [--accent <#rrggbb>] [--ui-lang <ko|en>] [--state-dir <dir>]
 #                  [--extra "<server args>"] [--no-serve] [--no-start] [--auth tailscale|local|trusted-proxy]
 #                  [--doc <key>=<display name>:<path> ...]   (not used together with --main. §Multiple documents)
@@ -62,7 +62,7 @@
 #
 # Multiple documents (--doc, DOCS=): a single instance switches between tabs for the body, response
 # letter, a view-only PDF, a Markdown document (.md), and so on. Format is <key>=<display name>:<path>. Keys are [a-z0-9-]{1,24},
-# no duplicates, up to 12 documents, and paths must be inside --manuscript. `<build root>::<main.tex>`
+# no duplicates, up to 12 documents, and paths must be inside --manuscript. `<build root>::<main.tex or main.typ>`
 # is an extended notation (LaTeX only) that widens the copy scope to the build root. In the config file
 # this is written as DOCS="<key1>=<name1>:<path1>;<key2>=..." (split on `;`). MAIN and DOCS are not
 # used together — see docs/handbook/operations.md §여러 문서 for the full contract.

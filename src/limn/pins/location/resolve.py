@@ -31,8 +31,9 @@ from limn.pins.location.mapping import (
     snippet,
     trace_range,
     truncate_quote,
+    typst_mark,
 )
-from limn.pins.location.range import RangeBoxes
+from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.source import TokenCache
 from limn.pins.needs import BuildAnswers, BuildOnScreen
 from limn.platform.files import (
@@ -44,6 +45,7 @@ from limn.platform.files import (
     file_in_tree,
     tex_lines,
 )
+from limn.platform.text import PageNumber, SourceLine
 from limn.runtime.documents import Doc, to_source
 
 
@@ -313,6 +315,14 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
         return replace(region, el=fallback.el, fallback=fallback.reason, path_names=fallback.path_names)
     if D.view_only:
         return _pick_region(D, pdir, page, (x0, y0, x1, y1), (pw, ph), frac, rtext, ctx.root, publication)
+    if D.uses_typst:
+        hit = publication.typst_hit
+        selected = hit(PageNumber(page), figure.drag_frac(box, (pw, ph))) if hit else None
+        if selected is not None:
+            placed = _typst_pick(request, ctx, publication, selected, rtext)
+            if placed is not None:
+                return placed
+        return _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
     geometry = ctx.geometry.read(pdf)
     sy = source.by_synctex(pdf, page, x0, y0, x1, y1, geometry(page) if geometry is not None else None)
 
@@ -410,6 +420,47 @@ def synctex_answers(D: Doc, request: Selection, ctx: PickContext) -> bool:
     return source.by_synctex(pdf, request.page, x0, y0, x1, y1, turned) is not None
 
 
+def _typst_pick(
+    request: Selection,
+    ctx: PickContext,
+    publication: BuildOnScreen,
+    selected: tuple[Path, SourceLine, SourceLine],
+    text: str,
+) -> Picked | None:
+    """Require a surviving range on the exact source snapshot that produced the drag."""
+    name, first, last = selected
+    match file_in_tree(str(name), ctx.root, ctx.state):
+        case ManuscriptFile() as found:
+            if found.path != name:
+                return None
+        case BadPath() | NotAFile() | OutsideTree():
+            return None
+    lines = tex_lines(found)
+    built = publication.built_lines(found.path)
+    if not built or not lines or last > len(built):
+        return None
+    carried = carry_range(built, lines, first, last)
+    if carried is None or not carried.whole:
+        return None
+    lo, hi = carried.lo, carried.hi
+    traced = Traced("typst", lo, hi, None, lo, hi, "lines", [raw_rung(lines, lo, hi)], "raw", False, None)
+    boxes = publication.typst_boxes
+    return Picked(
+        file=found.path,
+        page=request.page,
+        traced=traced,
+        n_lines=len(lines),
+        snippet=snippet(lines, lo, hi),
+        frac=request.frac,
+        quote=truncate_quote(norm(text), PDF_QUOTE_MAX),
+        overlaps=ctx.overlaps(str(found), lo, hi),
+        pdf_build=request.pdir.name,
+        stale=False,
+        building=publication.running,
+        boxes=typst_mark(boxes(found.path, first, last)) if boxes else (),
+    )
+
+
 INPUTS_READ = 8  # the files read where SyncTeX's range lies that one pick weighs at most
 
 
@@ -503,6 +554,7 @@ def range_boxes(
     pdf: Path,
     pages: Sequence[tuple[float, float]],
     names: Sequence[str] = (),
+    typst_boxes: Callable[[Path, SourceLine, SourceLine], tuple[MarkPiece, ...]] | None = None,
     geometry_cache: source.PageGeometryCache | None = None,
 ) -> RangeAsker:
     """Where a range of manuscript file `file` prints on `pdf`, bound to the facts of one answer: an asker whose
@@ -555,6 +607,13 @@ def range_boxes(
 
     def pieces(lo: int, hi: int) -> tuple[MarkPiece, ...]:
         """The pieces of lines lo..hi, each as fractions of the page it prints on."""
+        if D.uses_typst:
+            bounds = in_build(lo, hi)
+            return (
+                typst_mark(typst_boxes(file, SourceLine(bounds[0]), SourceLine(bounds[1])))
+                if bounds and typst_boxes
+                else ()
+            )
         return source.boxes_for_range(
             pdf,
             tex,

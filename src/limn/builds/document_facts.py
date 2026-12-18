@@ -40,6 +40,11 @@ class DocumentFacts:
         return self._doc.has_element_map
 
     @property
+    def uses_typst(self) -> bool:
+        """A Typst selection without a unique source can still be a region."""
+        return self._doc.uses_typst
+
+    @property
     def view_only(self) -> bool:
         """True when D's pins are page regions only (Doc.view_only): the parsers refuse file/lo/hi and snippets."""
         return self._doc.view_only

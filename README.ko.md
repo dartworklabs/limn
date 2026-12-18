@@ -16,7 +16,7 @@
 <p align="center"><a href="README.md">English</a> | 한국어 | <a href="https://dartworklabs.github.io/limn/ko/">사용 안내서</a></p>
 
 **Limn**(림)으로 PDF를 읽다가 고칠 곳에 메모를 남겨 보세요. 문장을 드래그하고
-“이 용어를 여기서 먼저 정의하면 어떨까요?”라고 쓰면 Limn이 SyncTeX로 해당 `.tex` 파일과 줄을 찾습니다.
+“이 용어를 여기서 먼저 정의하면 어떨까요?”라고 쓰면 Limn이 원본 파일과 줄을 찾습니다. LaTeX는 SyncTeX로, Typst는 컴파일러의 배치 정보로 위치를 찾습니다.
 이렇게 위치와 메모를 함께 저장한 것이 **핀**입니다. 직접 원고를 고치거나 공저자나 에이전트에게
 수정을 맡긴 뒤 브라우저에서 결과를 확인할 수 있습니다.
 
@@ -88,6 +88,27 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 
 포트가 이미 사용 중이면 `--port 18300`을 빼고 실행하세요. Limn이 빈 포트를 찾습니다.
 [서버가 뜨지 않거나 원문 위치가 보이지 않을 때](docs/README.ko.md#문제-해결)
+
+### Typst 원고 검토하기
+
+이 버전의 Limn 소스 폴더에서 서버와 선택 도구를 함께 설치합니다. Rust와 Cargo, Poppler,
+원고에 쓰는 글꼴이 필요합니다. 한글 등 시스템 글꼴을 쓰려면 Fontconfig(`fc-list`)도 설치하세요.
+서버의 PATH에 Cargo 실행 파일 폴더가 있어야 합니다.
+
+```bash
+uv tool install .
+cargo install --locked --path typst
+limn serve --manuscript /path/to/paper --main main.typ
+```
+
+문장, 수식, 표 셀이나 그림을 드래그하면 포함 파일까지 찾아 원문 줄을 보여 줍니다.
+메모, 질문 또는 제안 수정을 저장하세요. 파일을 고치면 자동으로 다시 빌드하고, 실패하면
+직전 PDF를 유지합니다. 원문 범위가 하나로 정해지지 않아도 영역 핀을 남길 수 있습니다.
+
+여러 폴더의 자료를 함께 쓰면 `--doc 'paper=본문:paper::src/main.typ'`처럼 빌드 루트를 지정합니다.
+컴파일러는 그 안의 파일만 읽습니다. 외부 패키지는 내려받지 않으므로 필요한 소스를 원고에 두고
+상대 경로로 불러오세요. 자동 생성한 내용은 정의한 줄을 가리킬 수 있습니다. LaTeX용 변경 비교 PDF는
+제공하지 않습니다. [빌드 제한과 배포 방법](docs/handbook/build-sync.md#typst-빌드)을 참고하세요.
 
 ## 다른 문서도 함께 열기
 
