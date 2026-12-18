@@ -16,6 +16,7 @@ from limn.pins.location.resolve import (
     Selection,
     pick,
     range_boxes,
+    synctex_answers,
 )
 from limn.runtime.documents import Doc
 
@@ -29,6 +30,10 @@ class PinLocationService:
     def resolve(self, doc: Doc, request: Selection) -> Picked | PickedElement | PickedRegion | PickRefusal:
         """Return source lines, a figure element's lines, a region or a named refusal."""
         return pick(doc, request, self.context())
+
+    def synctex_answers(self, doc: Doc, request: Selection) -> bool:
+        """Whether SyncTeX names any line for the request's box on its build's PDF (resolve.synctex_answers)."""
+        return synctex_answers(doc, request, self.context())
 
     def snippet(
         self,

@@ -1,11 +1,17 @@
 """Public pin read contracts expose projections without models or storage."""
 
+import os
 import subprocess
 import sys
+import threading
 import unittest
+from pathlib import Path
 
 from limn.pins.application import PinReadView
+from limn.pins.maintenance import PinMaintenance, signature
 from limn.pins.model import parse_pin
+
+from helpers import Base, ps
 
 
 class PinReadViewTests(unittest.TestCase):
@@ -76,3 +82,119 @@ class PinReadViewTests(unittest.TestCase):
         )
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
         self.assertEqual((result.returncode, result.stdout.strip()), (0, "[]"), result.stderr)
+
+
+class MaintenanceBeforeLockTest(Base):
+    """A maintenance pass prepares the translation pairs' alignments before it takes the pin lock."""
+
+    def lock_free_elsewhere(self) -> bool:
+        """Whether another thread can take this run's pin lock now (and gives it straight back)."""
+        free: list[bool] = []
+
+        def attempt() -> None:
+            """Try the lock without waiting; release it at once when taken."""
+            taken = ps.APP.RT.pin_lock.acquire(blocking=False)
+            if taken:
+                ps.APP.RT.pin_lock.release()
+            free.append(taken)
+
+        thread = threading.Thread(target=attempt)
+        thread.start()
+        thread.join(5)
+        return free == [True]
+
+    def test_before_lock_runs_outside_the_pin_lock(self) -> None:
+        """before_lock runs first, with the pin lock free, and the pass then converges; the app wires it to the pair
+        service's refresh; a failing before_lock does not stop the pass."""
+        steps: list[str] = []
+        upkeep = PinMaintenance(
+            ps.APP.pin_store, 30, before_lock=lambda: steps.append("free" if self.lock_free_elsewhere() else "held")
+        )
+        upkeep.run()
+        self.assertEqual(steps, ["free"])
+        self.assertTrue(ps.APP.C.pins_md.exists())
+        assembled = ps.APP.assembly.pins
+        self.assertEqual(assembled.startup.maintain.__self__.before_lock, assembled.commands.pairs.refresh)
+
+        def broken() -> None:
+            """A preparation that fails."""
+            raise OSError("unavailable")
+
+        (ps.APP.C.pins_md).unlink()
+        PinMaintenance(ps.APP.pin_store, 30, before_lock=broken).run()
+        self.assertTrue(ps.APP.C.pins_md.exists())
+
+    def test_a_source_changed_while_before_lock_runs_is_seen_by_the_next_check(self) -> None:
+        """A manuscript file edited while before_lock aligns (after it was read, before the pin lock) keeps the stamp
+        it had before before_lock, so the next two-second check sees the change and runs a pass - on the first pass
+        for the files before_lock reads (before_lock_files), and on later ones for every file the last pass watched."""
+        source = self.src / "watched.tex"
+        source.write_text("one\n", encoding="utf-8")
+
+        def edit() -> None:
+            """The edit lands while before_lock runs."""
+            stamp = source.stat().st_mtime + 2
+            source.write_text(source.read_text(encoding="utf-8") + "more\n", encoding="utf-8")
+            os.utime(source, (stamp, stamp))
+
+        def changed(upkeep: PinMaintenance) -> bool:
+            """Whether the watch's next check would run a pass."""
+            return any(signature(path) != stamp for path, stamp in upkeep._observed.items())
+
+        later = PinMaintenance(ps.APP.pin_store, 30, lambda: [source])
+        later.run()
+        self.assertFalse(changed(later))
+        later.before_lock = edit
+        later.run()
+        self.assertTrue(changed(later))
+        first = PinMaintenance(
+            ps.APP.pin_store, 30, lambda: [source], before_lock=edit, before_lock_files=lambda: [source]
+        )
+        first.run()
+        self.assertTrue(changed(first))
+
+    def test_a_file_before_lock_first_reaches_while_it_runs_is_checked_again(self) -> None:
+        """A file before_lock reads for the first time in this pass (a new \\input its alignment reached), and that
+        is edited while it reads, was not stamped before before_lock: it gets no baseline, so the next two-second
+        check runs a pass and stamps it then."""
+        source = self.src / "reached.tex"
+        source.write_text("one\n", encoding="utf-8")
+        reached: list[Path] = []
+
+        def edit() -> None:
+            """before_lock reaches the file, and an edit lands while it reads it."""
+            reached.append(source)
+            stamp = source.stat().st_mtime + 2
+            source.write_text(source.read_text(encoding="utf-8") + "more\n", encoding="utf-8")
+            os.utime(source, (stamp, stamp))
+
+        upkeep = PinMaintenance(
+            ps.APP.pin_store, 30, lambda: [source], before_lock=edit, before_lock_files=lambda: list(reached)
+        )
+        upkeep.run()
+        self.assertTrue(any(signature(path) != stamp for path, stamp in upkeep._observed.items()))
+        upkeep.before_lock = lambda: None
+        upkeep.run()
+        self.assertFalse(any(signature(path) != stamp for path, stamp in upkeep._observed.items()))
+
+    def test_a_file_before_lock_first_reaches_and_that_is_deleted_while_it_runs_is_checked_again(self) -> None:
+        """A file before_lock reads for the first time in this pass, deleted while it reads: its stat now says the
+        same as a file never there, yet the alignment read it, so the next two-second check still runs a pass; the
+        pass after that stamps it as gone and the checks go quiet."""
+        source = self.src / "gone.tex"
+        source.write_text("one\n", encoding="utf-8")
+        reached: list[Path] = []
+
+        def delete() -> None:
+            """before_lock reaches the file, and the file is deleted while it reads."""
+            reached.append(source)
+            source.unlink()
+
+        upkeep = PinMaintenance(
+            ps.APP.pin_store, 30, lambda: [source], before_lock=delete, before_lock_files=lambda: list(reached)
+        )
+        upkeep.run()
+        self.assertTrue(any(signature(path) != stamp for path, stamp in upkeep._observed.items()))
+        upkeep.before_lock = lambda: None
+        upkeep.run()
+        self.assertFalse(any(signature(path) != stamp for path, stamp in upkeep._observed.items()))

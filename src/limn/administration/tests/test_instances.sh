@@ -707,6 +707,104 @@ rm -rf "${ms:?}/fresh"
 for n in docs-fb single-fb; do "$PV" remove "$n" > /dev/null 2>&1; done
 rm -rf "${ms:?}/figs/tools" "${ms:?}/figs/build.sh" "${ms:?}/figs/plain.sh" "${ms:?}/.tools" "${ms:?}/limn-state" "${ms:?}/../outside.sh"
 
+echo "── 10c. translation pairs (PAIRS=, limn doc pair, unpair, list, run --pair) ──"
+mkdir -p "$ms/pairs"
+for f in ko en ja fr zh x1; do printf '\\documentclass{article}\n\\begin{document}%s\\end{document}\n' "$f" > "$ms/pairs/$f.tex"; done
+printf '# notes\n' > "$ms/pairs/notes.md"
+printf '%%PDF-1.4\n' > "$ms/pairs/view.pdf"
+printf '{"format": "limn-figure-map/1"}\n' > "$ms/pairs/figures.limnmap.json"
+printf '#!/bin/sh\n' > "$ms/pairs/build.sh"
+chmod 755 "$ms/pairs/build.sh"
+"$PV" add docs-pr --manuscript "$ms" --no-serve --doc 'ko=본문(한글):pairs/ko.tex' --doc 'en=본문(영어):pairs/en.tex' \
+    --doc 'ja=일문:pairs/ja.tex' --doc 'fr=불문:pairs/fr.tex' --doc 'nt=메모:pairs/notes.md' --doc 'pd=PDF:pairs/view.pdf' \
+    --doc 'fg=그림:pairs/figures.limnmap.json' --doc 'zh=중문:pairs/zh.tex' --no-start > /dev/null 2>&1
+env_pr="$T/src/docs-pr.env"
+chk "a new instance has no PAIRS line" "[[ -f '$env_pr' ]] && ! grep -q '^PAIRS=' '$env_pr'"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-pr 2> /dev/null)
+chk "without PAIRS run passes no --pair" "! grep -qx -- '--pair' <<< \"\$argv\""
+out=$("$PV" doc pair docs-pr ko en 2>&1)
+rc=$?
+chk "doc pair writes PAIRS=<source>=<translation>" "[[ $rc -eq 0 ]] && grep -qx 'PAIRS=ko=en' '$env_pr'"
+chk "doc pair keeps DOCS as it was" "grep -q '^DOCS=' '$env_pr' && grep -qF 'ko=본문(한글):pairs/ko.tex;en=본문(영어):pairs/en.tex;ja=' '$env_pr'"
+chk "without a restart, doc pair only prints a hint" "grep -q 'a restart is required' <<< \"\$out\""
+"$PV" doc pair docs-pr ja fr > /dev/null 2>&1
+chk "a second pair is appended with ';'" "grep -qx 'PAIRS=ko=en;ja=fr' '$env_pr'"
+dl=$("$PV" doc list docs-pr 2>&1)
+chk "doc list shows one line per pair" "[[ \$(grep -cE '^pair ' <<< \"\$dl\") -eq 2 ]] && grep -qE '^pair +ko=en( |\$)' <<< \"\$dl\" && grep -qE '^pair +ja=fr( |\$)' <<< \"\$dl\""
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-pr 2> "$T/docs-pr-run.err")
+rc=$?
+chk "run passes one --pair <source>=<translation> per entry" \
+    "[[ $rc -eq 0 && \$(grep -cx -- '--pair' <<< \"\$argv\") -eq 2 ]] && grep -A1 -x -- '--pair' <<< \"\$argv\" | has -x 'ko=en' && grep -A1 -x -- '--pair' <<< \"\$argv\" | has -x 'ja=fr'"
+sum_pr=$(cksum < "$env_pr")
+for bad in "nope en|no document has the key" \
+    "ko nope|no document has the key" \
+    "ko ko|different documents" \
+    "nt zh|not a LaTeX document" \
+    "pd zh|not a LaTeX document" \
+    "fg zh|not a LaTeX document" \
+    "ko ja|already in a pair" \
+    "zh en|already in a pair" \
+    "ko en|already in a pair"; do
+    read -r bs bt <<< "${bad%%|*}"
+    bout=$("$PV" doc pair docs-pr "$bs" "$bt" 2>&1)
+    brc=$?
+    chk "doc pair refuses $bs=$bt (${bad#*|}) and leaves the config byte-identical" \
+        "[[ $brc -ne 0 ]] && grep -qF -- '${bad#*|}' <<< \"\$bout\" && [[ \"\$(cksum < '$env_pr')\" == '$sum_pr' ]]"
+done
+# Keys that would smuggle a second entry or a second line into the config: refused before they are joined into PAIRS.
+for bad in "ko|en;ja=fr" "ko|en
+ja=fr" "ko|EN" "ko|en=ja" "Ko|en"; do
+    bout=$("$PV" doc pair docs-pr "${bad%%|*}" "${bad#*|}" 2>&1)
+    brc=$?
+    chk "doc pair refuses a malformed key (a ';' or '=' joining two entries, a newline, capitals) and leaves the config byte-identical" \
+        "[[ $brc -ne 0 ]] && grep -qF 'must match [a-z0-9-]' <<< \"\$bout\" && [[ \"\$(cksum < '$env_pr')\" == '$sum_pr' ]]"
+done
+chk "doc pair takes a source and a translation key" "! '$PV' doc pair docs-pr ko >/dev/null 2>&1 && [[ \"\$(cksum < '$env_pr')\" == '$sum_pr' ]]"
+chk "doc pair on a nonexistent instance is rejected" "! '$PV' doc pair nope ko en >/dev/null 2>&1"
+bout=$("$PV" doc unpair docs-pr zh 2>&1)
+brc=$?
+chk "doc unpair refuses a key that is in no pair and leaves the config byte-identical" \
+    "[[ $brc -ne 0 ]] && grep -q 'in no pair' <<< \"\$bout\" && [[ \"\$(cksum < '$env_pr')\" == '$sum_pr' ]]"
+"$PV" doc add docs-pr --doc 'x1=추가:pairs/x1.tex' > /dev/null 2>&1
+chk "doc add keeps PAIRS" "grep -qx 'PAIRS=ko=en;ja=fr' '$env_pr' && grep -q 'x1=추가:pairs/x1.tex' '$env_pr'"
+"$PV" doc remove docs-pr x1 > /dev/null 2>&1
+chk "doc remove of an unpaired document keeps PAIRS" "grep -qx 'PAIRS=ko=en;ja=fr' '$env_pr' && ! grep -q 'x1=' '$env_pr'"
+"$PV" doc build docs-pr fg pairs/build.sh > /dev/null 2>&1
+chk "doc build keeps PAIRS" "grep -qx 'DOC_BUILDS=fg=pairs/build.sh' '$env_pr' && grep -qx 'PAIRS=ko=en;ja=fr' '$env_pr'"
+"$PV" doc build docs-pr fg --clear > /dev/null 2>&1
+chk "doc build --clear keeps PAIRS" "! grep -q '^DOC_BUILDS=' '$env_pr' && grep -qx 'PAIRS=ko=en;ja=fr' '$env_pr'"
+"$PV" start docs-pr --ignore-claims --no-serve > /dev/null 2>&1
+chk "the rewrite of limn start --ignore-claims keeps PAIRS" \
+    "grep -qx 'EXTRA_ARGS=\"--no-build --ignore-claims\"' '$env_pr' && grep -qx 'PAIRS=ko=en;ja=fr' '$env_pr'"
+: > "$STUB_LOG"
+out=$("$PV" doc unpair docs-pr fr --restart 2>&1)
+rc=$?
+chk "doc unpair removes the pair by either of its keys; --restart restarts the unit" \
+    "[[ $rc -eq 0 ]] && grep -qx 'PAIRS=ko=en' '$env_pr' && grep -q 'restart limn@docs-pr.service' '$STUB_LOG'"
+chk "doc unpair keeps DOCS and the other pair" "grep -q 'fr=불문:pairs/fr.tex' '$env_pr' && grep -qx 'PAIRS=ko=en' '$env_pr'"
+"$PV" doc pair docs-pr ja fr > /dev/null 2>&1
+out=$("$PV" doc remove docs-pr fr 2>&1)
+chk "doc remove of a paired document drops its pair and says so" \
+    "grep -qx 'PAIRS=ko=en' '$env_pr' && ! grep -q 'fr=' '$env_pr' && grep -qF 'pair ja=fr removed' <<< \"\$out\""
+"$PV" doc unpair docs-pr ko > /dev/null 2>&1
+chk "unpairing the last pair leaves no PAIRS line" "! grep -q '^PAIRS=' '$env_pr'"
+argv=$(LIMN_PRINT_ARGV=1 "$PV" run docs-pr 2> /dev/null)
+chk "without pairs run passes no --pair again" "! grep -qx -- '--pair' <<< \"\$argv\""
+printf 'PAIRS=ko=nt\n' >> "$env_pr"
+chk "run refuses a hand-written PAIRS the rules refuse, before the server starts" \
+    "! LIMN_PRINT_ARGV=1 '$PV' run docs-pr > /dev/null 2> '$T/docs-pr-bad.err' && grep -q 'not a LaTeX document' '$T/docs-pr-bad.err'"
+sed -i.bak '/^PAIRS=/d' "$env_pr" && rm -f "${env_pr:?}.bak"
+printf 'PAIRS=ko=en;ko=ja\n' >> "$env_pr"
+chk "run refuses a hand-written PAIRS naming a document twice" \
+    "! LIMN_PRINT_ARGV=1 '$PV' run docs-pr > /dev/null 2> '$T/docs-pr-bad.err' && grep -q 'already in a pair' '$T/docs-pr-bad.err'"
+"$PV" add single-pr --manuscript "$ms" --main main.tex --no-serve --no-start > /dev/null 2>&1
+chk "doc pair refuses an instance without DOCS" "! '$PV' doc pair single-pr main main >/dev/null 2>&1"
+printf 'PAIRS=ko=en\n' >> "$T/src/single-pr.env"
+chk "run refuses PAIRS without DOCS, naming both keys" \
+    "! LIMN_PRINT_ARGV=1 '$PV' run single-pr > /dev/null 2> '$T/single-pr.err' && grep -q 'PAIRS needs DOCS' '$T/single-pr.err'"
+for n in docs-pr single-pr; do "$PV" remove "$n" > /dev/null 2>&1; done
+rm -rf "${ms:?}/pairs"
+
 echo "── 11. default document tab auto-detection (manuscript/<round> + submission/{...}) ──"
 std="$T/std-paper"
 mkdir -p "$std/manuscript/1st" "$std/manuscript/2nd" "$std/manuscript/changes" \

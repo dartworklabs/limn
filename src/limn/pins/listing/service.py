@@ -67,6 +67,10 @@ class ListingDeps(Protocol):
         """Where a line range of the document key names prints on the build it has on screen, or None."""
         ...
 
+    def pair_placer(self, key: str) -> view.PairPlacer | None:
+        """Where the line pins of the document key names stand in its translation pair's other document, or None."""
+        ...
+
 
 @dataclass(frozen=True)
 class PinListing:
@@ -76,8 +80,8 @@ class PinListing:
     trash_days: int
 
     def pins_payload(self, pins: Sequence[Pin], allp: bool) -> list[Json]:
-        """The list with overlap, estimation, figure element positions, line marks (only where a pin's anchor still
-        stands on its lines) and verdict supersession computed over the full live set."""
+        """The list with overlap, estimation, figure element positions, line marks and translation pair places (each
+        only where a pin's anchor still stands on its lines) and verdict supersession computed over the full live set."""
         return self._views(pins, [pin.record for pin in pins], allp)
 
     def _views(self, pins: Sequence[Pin], rows: Sequence[Record], allp: bool) -> list[Json]:
@@ -102,6 +106,7 @@ class PinListing:
             self.deps.element_follower,
             places.superseded_by_id(pins),
             self.deps.line_boxes,
+            self.deps.pair_placer,
         )
 
     def list_payload(self, allp: bool, doc_key: str | None = None) -> list[Json]:

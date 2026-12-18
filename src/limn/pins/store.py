@@ -66,6 +66,14 @@ KEPT_LINE_CHARS = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
+class PinsMdNotWritten:
+    """A link write replaced pairs.json but not pins.md: error is the system's text of why. The new link stands; the
+    next maintenance run rewrites pins.md."""
+
+    error: str
+
+
+@dataclass(frozen=True)
 class PreparedPinWrite:
     """The complete live JSONL and Markdown replacement, rendered before either file changes."""
 
@@ -366,6 +374,33 @@ class PinStore(PinReader):
                 if mutated:
                     changed()
             return pins, result
+
+    def write_link(
+        self, links: bytes, backup: bytes | None, md: Callable[[Sequence[Pin]], str]
+    ) -> PinsMdNotWritten | None:
+        """Switch a translation pair's link (spec §2 쓰기): under the lock, read the pins and prepare pins.md with md -
+        the caller's renderer, which draws with the link value about to be written - then, with backup (the original
+        bytes of a damaged pairs.json), keep those bytes as pairs.json.corrupt-<local time>.bak, then replace
+        pairs.json with links (UTF-8 JSON) and pins.md with the prepared text, in that order.
+
+        A failure before pairs.json is replaced (md raises, the backup cannot be kept, pairs.json cannot be replaced)
+        changes neither file and propagates. When pins.md cannot be replaced the new link stands and the answer is
+        PinsMdNotWritten with the system's text. Records a change (limn.platform.effects.changed) once pairs.json is
+        replaced."""
+        require_writer()
+        with self.lock:
+            pins, _ = self.read_pins()
+            text = md(pins)
+            if backup is not None:
+                stem = "%s.corrupt-%s" % (self.files.pairs_json.name, time.strftime("%Y%m%d-%H%M%S"))
+                replace_files({self.unique_path(stem, ".bak"): backup})
+            atomic_write(self.files.pairs_json, links.decode("utf-8"))
+            changed()
+            try:
+                atomic_write(self.files.pins_md, text)
+            except OSError as error:
+                return PinsMdNotWritten(str(error))
+            return None
 
     def render_md(self, pins: Sequence[Pin]) -> None:
         """Rewrites pins.md from pins alone (startup, clear). Callers hold the lock."""

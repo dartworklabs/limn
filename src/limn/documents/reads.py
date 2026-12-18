@@ -14,7 +14,7 @@ which every caller passes: there is no default, so this module imports no other 
 are the agent contract; a change here must keep every body byte-identical.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,13 +38,31 @@ class MetaSettings:
     dpi: int
 
 
-def doc_brief(D: Doc, state_dir: Path, builds: BuildFacts) -> dict[str, Any]:
+# The translation pair facts of the document a key names, or None for a document in no pair: supplied by the
+# composition root (the pin capability's pair service), so this module imports no other capability.
+PairOf = Callable[[str], dict[str, object] | None]
+
+
+def no_pair(_key: str) -> None:
+    """No pair facts: an instance that declares no translation pair."""
+    return None
+
+
+def with_pair(brief: Mapping[str, object], key: str, pair_of: PairOf) -> dict[str, object]:
+    """brief, the entry of the document keyed key, followed by `pair` - that document's translation pair facts - when
+    pair_of gives them; else brief as it is, so an entry of a document in no pair keeps its bytes."""
+    pair = pair_of(key)
+    return dict(brief) if pair is None else dict(brief, pair=pair)
+
+
+def doc_brief(D: Doc, state_dir: Path, builds: BuildFacts, pair_of: PairOf = no_pair) -> dict[str, object]:
     """A summary of document D - an entry of /api/docs and (with several documents) of /api/meta's docs: kind, whether
     its pins are regions only (view_only), path, staleness against its manuscript (only for a document built from
-    source), build in progress and last result, the page directory on screen and its page count. Only the brief of the
-    summary is taken: its meta is never asked for, so nothing that only /api/meta reports - page sizes, build stamps -
-    is read (limn.documents.needs.BuildSummary). Never writes (called from polling)."""
-    return builds.summary(D, state_dir, 150).brief
+    source), build in progress and last result, the page directory on screen and its page count, and for a document of
+    a translation pair its `pair` (pair_of: the run's memory and the link file, never an alignment). Only the brief of
+    the summary is taken: its meta is never asked for, so nothing that only /api/meta reports - page sizes, build
+    stamps - is read (limn.documents.needs.BuildSummary). Never writes (called from polling)."""
+    return with_pair(builds.summary(D, state_dir, 150).brief, D.key, pair_of)
 
 
 def docs_payload(
@@ -53,12 +71,13 @@ def docs_payload(
     other_open: int,
     state_dir: Path,
     builds: BuildFacts,
+    pair_of: PairOf = no_pair,
 ) -> dict[str, Any]:
     """GET /api/docs: every document of docs (the first is the default) with its open-pin count, from the pin records
     rows as read (doc_of says which document a record belongs to). Open pins of a key no document serves any more are
-    counted in other_open."""
+    counted in other_open. A document of a translation pair carries its `pair` before n_open (doc_brief)."""
     return {
-        "docs": [dict(doc_brief(d, state_dir, builds), n_open=open_counts.get(d.key, 0)) for d in docs],
+        "docs": [dict(doc_brief(d, state_dir, builds, pair_of), n_open=open_counts.get(d.key, 0)) for d in docs],
         "default": docs[0].key,
         "multi": len(docs) > 1,
         "other_open": other_open,
@@ -74,6 +93,7 @@ def meta(
     now: float,
     builds: BuildFacts,
     pin_revision: str = "0",
+    pair_of: PairOf = no_pair,
 ) -> dict[str, Any]:
     """GET /api/meta for document D without the pin counts - exactly the light poll's body: its pages (sized at
     settings.dpi), build markers, staleness (only for a document built from source), the build in progress and the
@@ -85,7 +105,8 @@ def meta(
 
     D's build is read once: its entry in docs is the brief of the same summary its pages and stamps come from, so
     one body never names two builds of D, and the poll does not read D's files twice. The other documents are asked
-    for their briefs alone (doc_brief)."""
+    for their briefs alone (doc_brief). Each entry of a document of a translation pair carries its `pair` (pair_of),
+    the light poll's too."""
 
     built = builds.summary(D, settings.state, settings.dpi)
     facts = built.meta
@@ -128,7 +149,10 @@ def meta(
         "hold_holder": True,
     }
     if multi:  # staleness/build of other documents - the viewer shows a dot/progress marker on their tabs
-        briefs = [built.brief if d is D else doc_brief(d, settings.state, builds) for d in docs]
+        briefs = [
+            with_pair(built.brief, D.key, pair_of) if d is D else doc_brief(d, settings.state, builds, pair_of)
+            for d in docs
+        ]
         out["docs"] = briefs
         out["src_sig"] = ",".join("%s=%.3f" % (d["key"], d["src_mtime"]) for d in briefs)
     return out

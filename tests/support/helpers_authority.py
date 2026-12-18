@@ -18,6 +18,13 @@ def post_authority(scope, actor, operation, target=None, *, role=None):
     if isinstance(target, Doc):
         target = document_authority_target(target)
     principal = Principal(dict(actor), role or ("agent" if is_agent_actor(actor) else "owner"), "header")
-    paths = {"add": "/api/pin", "pick": "/api/pick", "rebuild": "/api/rebuild", "revision-build": "/api/revision-build"}
+    paths = {
+        "add": "/api/pin",
+        "pick": "/api/pick",
+        "rebuild": "/api/rebuild",
+        "revision-build": "/api/revision-build",
+        "hold": "/api/hold",
+        "pair-link": "/api/pair-link",
+    }
     path = paths.get(operation, "/api/clear" if operation == "clear" else f"/api/pins/{target}/{operation}")
     return _authorize_post(principal, path, scope, target if operation in paths else None, 30)

@@ -29,6 +29,7 @@ Terms are defined once here and used with exactly this meaning below.
 | **view-only document** | A PDF served without sources (e.g. reviewer comments). Its pins have a page and region, but no line numbers. |
 | **figure document** | A figure drawn by code, served as one PDF page per figure with an element map from the figure repository (`kind: "figure"` in `GET /api/docs`). Its pins are line pins on the drawing script and name the element (`el`). |
 | **suggested edit** | A pin's exact replacement text for its lines (`suggest: {base, text}`), marked `제안 수정` ("suggested edit"). Only a line pin of a LaTeX, Markdown or text document carries one. Apply it only when `suggest_state` is `ready`, after checking it for obvious errors: as written if it has none, with a minimal reported fix for a typo or broken sentence that keeps its meaning (§Suggested-edit pins). |
+| **translation pair** | Two LaTeX documents of one instance declared as a source manuscript and its translation, with a **link** the server keeps: on, an edit that changes meaning goes into both; off, they are unrelated. A pin's **pair place** is where its lines stand in the other document (§Translation pair documents). |
 | **verdict pin** | A pin a person made by picking one of its document's verdict words (`verdict`, e.g. `채택`), marked `판정 <낱말>` ("verdict <word>") first in the number cell. The words and what they mean belong to the document's repository; Limn never carries a verdict out. Only people make one, and its verdict and place never change. |
 
 ## When to use, when not
@@ -69,6 +70,7 @@ The examples below send `-H "Authorization: Bearer $LIMN_TOKEN"`; on the server 
 - Reply to a pin (`/reply`). By default an agent's reply does not change the pin's state; send `"reopen": true` only when the user asks.
 - Close a pin with `reply`, `ref` and `changes` (step 6). If `pins.md`'s `요청자:` line shows a person's identity (`테일넷 헤더`, `프록시 헤더` or `로컬 소유자`), close only when that person is the user you work for, and then send `"review": true`; otherwise ask for a token.
 - Rebuild a LaTeX document's PDF after editing (§Rules).
+- Switch a translation pair's link on or off when the user asks (§Translation pair documents, step 7).
 
 ### What you must not do
 
@@ -177,6 +179,29 @@ A pin whose number cell starts with `판정 <낱말>` ("verdict <word>") is one 
 5. **One at a time.** Among the open verdict pins of one target, a pin assigned to a person (`→ @이름`) or in progress by someone else (`처리 중(…)`) counts in the ordering only: do not claim it and do not close it. If there is such a pin, stop work on that target and leave one reply saying why it waits, on one verdict pin of that target you may take (if there is none you may take, no reply). Otherwise claim every open verdict pin of the target before you start. This is the one exception to step 4's "claim only that pin" of Processing pins: a claim guards a pin, not its target. If the target already matches the verdict before you act, change nothing and close with a reply. Right before you push a commit or merge a pull request, redo step 4; if a higher-numbered verdict pin appeared, or the pin you were carrying out was deleted, do not push: start over.
 6. **Close.** Close with `changes` and `ref` as usual, and make the first line of `reply` `대상: <target ID>`. Never create, delete or restore a verdict pin (`403 verdict_human`), and never change a verdict pin's verdict or place (`400 verdict_fixed`). An earlier verdict you did not run is closed with a reply, not deleted.
 
+### Translation pair documents
+
+An instance can declare two of its LaTeX documents a **translation pair**: a source manuscript and its translation (for example a Korean paper and its English version). Each pair has a **link** that the server keeps and that people and agents see alike: while it is on, an edit that changes meaning goes into both manuscripts; while it is off, the two documents are unrelated ([api.md](../docs/handbook/api.md) §번역 짝 문서).
+
+1. **Read the pair line.** Under the `문서:` (documents) line in the header of `pins.md`, each declared pair has one line: `` 번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 켜짐 `` ("translation pair: source → translation · link on"). `연결 꺼짐 — 핀이 찍힌 문서만 고친다` means the link is off ("edit only the pinned document"); `연결 꺼짐(연결 상태 파일을 읽지 못함)` means it reads as off because the server could not read its state file. A linked pair's line may end with ` · 짝 자리: 다시 계산 중` ("pair places: being computed again"): the manuscript changed and the places are not in this `pins.md` yet. Read it again after a few seconds, or ask for a place (step 3).
+2. **Link off: edit only the pinned document.** Do not open the other language version to match it.
+3. **Link on: decide first whether the edit changes meaning.**
+   - **It changes meaning** (adds or removes content, changes a claim, a number or a term): read the pin's place in the other document under `## 번역 짝` ("translation pair") in `pins.md`, edit both manuscripts to the same meaning and put both edits in one commit. Each row reads `` - #7 · `en` · paper_en.tex L47-L47 · 문단 ``: the pin, the other document's key, its lines and how they were matched. `GET <base>/api/pins` carries the same place as the pin's `pair`, and `GET <base>/api/pair-place?doc=<key>&file=<path>&lo=<n>&hi=<n>` answers it for any lines of a paired document.
+   - **It only polishes wording**: edit only the pinned document.
+   - **When it is hard to tell**, make the two documents agree.
+   - **A pair place is where the pair starts.** Read the paragraphs before and after it to find the whole range. `문단` ("paragraph") is one block matched to one block by its own evidence. `구간` ("span") means the paired paragraph could not be singled out: find it yourself within that range. `구간 — 이 언어판에는 짝이 없다` ("this language version has no pair"): the other version has nothing there, and the line given is where it would stand (`L61 뒤`, after line 61; `L3 앞`, before line 3). `절` ("section") is a range that was too large to match inside: find the paragraph yourself.
+4. **Check again right before you edit the other document.** Read the `번역 짝:` line of `pins.md` again: if the link is now off, do not edit the other document. In the other document's open pins, look for a pin whose range overlaps the pair place and that someone else holds (`처리 중(…)`) or that is assigned to a person (`→ @이름`). If there is one, do not edit the other document: leave a pin at the pair place that says what must be matched (`POST <base>/api/pin?doc=<other key>` with `file`, `lo`, `hi` and `note`), and name its number in your reply on the pin you processed.
+5. **Close with every file you changed.** `changes` lists the line ranges of every file you actually edited: both files when you edited both documents, the pinned file only when you edited one. Say in the reply which documents you edited.
+6. **The existing rules come first.** Answer a question pin and close it. Put a suggested edit's text into the pinned document (§Suggested-edit pins); when it changes meaning, bring the other document to the same meaning. Leave pins assigned to a person and pins awaiting review alone.
+7. **Switch the link only when the user asks:** `curl -s -X POST -H "Authorization: Bearer $LIMN_TOKEN" <base>/api/pair-link -H 'Content-Type: application/json' -d '{"doc":"<either key>","linked":false}'` (`true` to switch it on). The answer is the pair's facts as `GET /api/docs` carries them. A `200` that changed the value means the `pins.md` written by the same request already says the new value; a `200` for the value it already had writes nothing (a damaged state file is rewritten even then). `500 pins_md_not_written` means the link did change but `pins.md` on disk still says the old value until the next maintenance run rewrites it - read `<base>/pins.md` over HTTP instead.
+8. **Which rule wins.** For Limn pins of a linked pair, the guidance of `pins.md` and this section come before a writing rule elsewhere that says to leave the sibling language file alone.
+
+The matching is computed from the structure of the two manuscripts, with no marks in them, and it cannot tell three things apart ([domain.md](../docs/handbook/domain.md) §번역 짝):
+
+- When the translation split a paragraph in two and one half holds nothing a translation keeps (no label, reference, citation, math, number or Latin word), the source paragraph is matched to the other half alone, and the place covers only part of the pair.
+- Inside a `구간`, a paragraph removed, replaced or moved is not noticed: that is why it is a span.
+- Two different paragraphs that hold the same single thing (one equation, say) can be matched to the wrong one. Keeping the order of the text makes this rare, not impossible.
+
 ### Markers in the number column
 
 After the number, the number cell carries short plain-word markers joined by ` · ` (they replaced the older symbols; see [api.md](../docs/handbook/api.md) §pins.md 형식). Example: `7 · #6 범위 안 · 처리 중(에이전트 B, 약 10분)`. The markers are Korean literals; match them verbatim.
@@ -190,6 +215,7 @@ After the number, the number cell carries short plain-word markers joined by ` �
 | `수정됨` | The note or range was edited after saving ("edited") | — |
 | `위치 잃음` | The location was lost (stale) | See the stale rules below |
 | `요소 잃음` | The figure pin's element is no longer in the figure's current map ("element lost": a re-render gave it another id or removed it) | Do not close by guessing; report it |
+| `번역 짝` | The pin's document is in a linked translation pair and the pin has a place in the other document ("translation pair"); after the other markers, before the suggested-edit marker | Read its row under `## 번역 짝` and follow §Translation pair documents |
 | `제안 수정` | The author wrote the exact replacement text ("suggested edit"), and the lines still read as its base | Check it against the text around it for obvious errors, then replace lines `lo..hi` with `suggest.text`: as written with no error, a minimal reported fix for a typo or broken sentence that keeps its meaning, and no change but a question when the meaning is at stake (§Suggested-edit pins) |
 | `제안 수정(원문 바뀜)` | The lines no longer read as the suggestion's base ("source changed") | Do not apply it; reply and leave the pin open |
 | `제안 수정(확인 불가)` | The suggestion cannot be checked against the source ("cannot verify": the place is lost or the file cannot be read) | Do not apply it; reply and leave the pin open |
@@ -265,6 +291,8 @@ Send each JSON key, query parameter and singleton security header once. Duplicat
 | `POST /api/rebuild?async=1` | Rebuild a LaTeX document's PDF (`kind: "tex"` only; figure, view-only, Markdown and text documents answer `400`, except a figure document with a build command, which runs it); progress at `GET /api/build`. With several documents add `&doc=<key>` to both. A manuscript identical to the build on screen ends at once as `ok` with `unchanged: true`; add `&force=1` to rebuild from scratch (after changing a file only a shell-escape program reads) |
 | `GET /api/docs` | Document list (key, name, kind `tex`/`pdf`/`figure`/`markdown`/`text`, open pin count, build state). A document with verdict words adds `verdicts` (`verdicts_error` when its word file cannot be used) |
 | `GET /api/meta?light=1` | Read-only state (`stale_build`, …). `&ev=<seq>` returns events addressed to you (for browser notifications) |
+| `GET /api/pair-place?doc=<key>&file=<path>&lo=<n>&hi=<n>` | Where those lines of a document in a linked translation pair stand in the other document (`to.ranges`, `level`, `how`); `level: "none"` with a `reason` when there is no place |
+| `POST /api/pair-link` | Switch a translation pair's link, body `{"doc": "<either key>", "linked": true\|false}`, only when the user asks. A document entry of `GET /api/docs` carries its pair as `pair` |
 
 ## Reference files
 

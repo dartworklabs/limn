@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from limn.pins.contracts import PinCountQueries, RevisionPinQuery
+from limn.pins.location import mapping
 from limn.pins.maintenance import PinMaintenance
 from limn.pins.model import Pin
+from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.revision import RevisionPin, revision_pin as project_revision_pin
 
 if TYPE_CHECKING:
@@ -65,6 +67,35 @@ def change_token(path: Path) -> str:
         return "%d:%d:%d" % (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         return "0"
+
+
+# The level of each sectioning command, as translation pair alignment numbers headings: \part 0 ... \subparagraph 6.
+HEADING_LEVELS = {"part": 0, "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4, "paragraph": 5}
+
+
+def heading_level(line: str) -> int | None:
+    """The level of the heading a line of LaTeX code starts (HEADING_LEVELS; \\subparagraph 6), read by the pick
+    path's own patterns (mapping.SECTION_RE, mapping.RUN_IN_HEADING_RE), or None for a line that starts none."""
+    sectioning = mapping.SECTION_RE.match(line)
+    if sectioning is not None:
+        return HEADING_LEVELS[sectioning.group(1)]
+    if mapping.RUN_IN_HEADING_RE.match(line) is not None:
+        return 6 if line.lstrip().startswith("\\subparagraph") else 5
+    return None
+
+
+def latex_parser() -> LatexParser:
+    """The existing LaTeX line parser (limn.pins.location.mapping) bound for the translation pair reader
+    (limn.pins.pairing.reading_service), which may not import it itself."""
+    return LatexParser(
+        env_spans=mapping.env_spans,
+        document_body=mapping.document_body,
+        candidate_lines=mapping.text_candidate_lines,
+        input_names_by_line=mapping.input_names_by_line,
+        heading_level=heading_level,
+        is_item=lambda line: mapping.ITEM_RE.match(line) is not None,
+        is_comment=mapping.is_comment,
+    )
 
 
 @dataclass(frozen=True)
@@ -159,6 +190,9 @@ class PinSubsystem:
     commands: PinCommands
     routes: RouteBundle
     startup: PinStartup
+    # The translation pair facts a document entry carries (limn.pins.pairing.service.PairService.brief): memory and
+    # the link file only, so a poll can ask it.
+    pairs: Callable[[str], dict[str, object] | None]
 
 
 def assemble_pins(
@@ -211,6 +245,7 @@ def assemble_pins(
         refresh_watched,
         verdict_keys,
         document_boxes,
+        latex_parser=latex_parser(),
     )
 
     # The folders stored records were written through, as startup translated them (learn_record_folders): this run's
@@ -253,7 +288,13 @@ def assemble_pins(
             commands.render_pins_md(commands.pin_store().read_pins()[0])
 
     view = PinReadView(commands.read_pins, commands.snapshot_pins, commands.pin_doc_key, locate)
-    maintenance = PinMaintenance(commands.pin_store, commands.retention_days, commands.maintenance_files)
+    maintenance = PinMaintenance(
+        commands.pin_store,
+        commands.retention_days,
+        commands.maintenance_files,
+        before_lock=commands.pairs.refresh,
+        before_lock_files=commands.pairs.watched,
+    )
     startup = PinStartup(commands.init_seq, render, maintenance.run, maintenance.watch, learn_record_folders)
     counts = PinCountQueries(view.counts_by_document, view.state_counts, lambda: change_token(settings().pins_jsonl))
     return PinSubsystem(
@@ -263,6 +304,7 @@ def assemble_pins(
         commands,
         pin_route_bundle(commands, commands.editing_requests, remote_base_for),
         startup,
+        commands.pairs.brief,
     )
 
 
@@ -277,8 +319,9 @@ def pin_route_bundle(
     from limn.pins.lifecycle.routes import actions as lifecycle_actions
     from limn.pins.listing.routes import get as listing_get
     from limn.pins.location.routes import POST_PATH as PICK_PATH, get as location_get, post as location_post
+    from limn.pins.pairing.routes import PAIR_LINK_PATH, get as pairing_get, post as pairing_post
     from limn.pins.trash.routes import actions as trash_actions, other_posts as trash_posts
-    from limn.web.routes import PostDocRoute, RouteBundle
+    from limn.web.routes import PostDocRequest, PostDocRoute, RouteBundle
 
     actions: dict[str, PinAction] = {}
     for group in (lifecycle_actions(app), claims_actions(app), editing_actions(editing), trash_actions(app)):
@@ -286,14 +329,21 @@ def pin_route_bundle(
             if name in actions:
                 raise ValueError("duplicate pin action route: %s" % name)
             actions[name] = action
+
+    def pair_link(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """POST /api/pair-link through the run's pair service (named: the checker cannot type it as a lambda here)."""
+        return pairing_post(request, app.pairs)
+
     return RouteBundle(
         get=(
             lambda request: listing_get(request, app, remote_base_for),
             lambda request: location_get(request, app),
+            lambda request: pairing_get(request, app.pairs, app.document_facts),
         ),
         post_documents=(
             PostDocRoute(PICK_PATH, lambda request: location_post(request, app)),
             PostDocRoute(POST_PATH, lambda request: editing_post(request, editing), new_pin=POST_NEW_PIN),
+            PostDocRoute(PAIR_LINK_PATH, pair_link),
         ),
         pin_actions=actions,
         other_posts=trash_posts(app),

@@ -660,6 +660,28 @@ class InputsRead(unittest.TestCase):
             [("metadata.tex", "metadata"), ("chapter.tex",), ("figures/diagram.tex",)],
         )
 
+    def test_names_by_line_are_each_line_s_names(self):
+        """input_names_by_line gives, for each line of the spans that reads a file, what input_names gives for that
+        line alone, and input_names over the spans is their union in source order: one scan serves every line."""
+        lines = [
+            r"\input{metadata} \input{metadata}",
+            r"\include{chapter}",
+            r"% \input{ghost}",
+            r"\iffalse",
+            r"\input{hidden}",
+            r"\fi",
+            r"\typeout{\string\input{example}}",
+            r"\input{metadata}",
+        ]
+        by_line = mapping.input_names_by_line(lines, [(1, 8)])
+        self.assertEqual(
+            by_line, {1: [("metadata.tex", "metadata")], 2: [("chapter.tex",)], 8: [("metadata.tex", "metadata")]}
+        )
+        for n in range(1, 9):
+            self.assertEqual(by_line.get(n, []), mapping.input_names(lines, [(n, n)]))
+        self.assertEqual(mapping.input_names_by_line(lines, [(2, 3)]), {2: [("chapter.tex",)]})
+        self.assertEqual(mapping.input_names(lines, [(1, 8)]), [("metadata.tex", "metadata"), ("chapter.tex",)])
+
     def test_a_command_name_written_out_reads_nothing(self):
         """\\string\\input and \\noexpand\\input write the command's name, as a log message does: TeX opens no file."""
         lines = [

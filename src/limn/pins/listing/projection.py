@@ -30,8 +30,10 @@ from limn.pins.idem import IDEM_FIELD
 from limn.pins.location.mapping import anchor_stands, mark_wire
 from limn.pins.location.position import EstContext, epoch, pin_est
 from limn.pins.mentions import addressed_to, fyi_mentions_to
-from limn.pins.model import OpenPin, StateName, TrashedPin, parse_pin, state_of
+from limn.pins.model import OpenPin, Pin, StateName, TrashedPin, parse_pin, state_of
 from limn.pins.needs import BoxesFor, FollowElement
+from limn.pins.pairing.model import PinPlace as PairPlace
+from limn.pins.pairing.place_answer import place_wire
 from limn.pins.suggestion import SuggestState, lines_text, suggest_state, suggestion_of
 from limn.pins.thread import claim_holds
 from limn.platform.values import is_finite_num, is_int, is_num, wire_value
@@ -132,6 +134,16 @@ def no_line_boxes(_key: str) -> None:
     return None
 
 
+# Where the line pins of one document stand in the other document of its translation pair: bound per document by the
+# pins assembly (limn.pins.pairing.service.PairService.placer), None for a document none of whose pins has a place.
+PairPlacer: TypeAlias = Callable[[Pin], PairPlace | None]
+
+
+def no_pair_placer(_key: str) -> None:
+    """No pair place lookup for an instance that declares no translation pair."""
+    return None
+
+
 def _shown_file(value: object) -> str | None:
     """The file a shown record names, when it names one. public_record keeps a line pin's stored file or replaces it
     with where this machine holds it now (ADR-0006), and both are strings; anything else is a record whose place was
@@ -199,23 +211,28 @@ def pin_view(
     fmap: FollowElement | None = None,
     superseded_by: int | None = None,
     boxes: BoxesFor | None = None,
+    pair: PairPlace | None = None,
 ) -> Json:
     """One GET /api/pins record: shown (r as the API shows it) followed by rel, est, doc, state, addressed and fyi, in
-    that order, then superseded_by - only when a newer verdict pin supersedes this one, the number of the pin that is
-    its target's current verdict (limn.pins.verdict.superseded_by) - then, for a figure pin with an element on fmap,
-    its document's current map, mark, mark_page and el_sync (element_marks), and for a line pin whose anchor stands on
-    its lines and whose lines boxes answers for, `boxes` (line_marks). The two never meet: a figure's mark comes from
-    its element map and a line pin's from where its lines print. A claim that holds at epoch now but was
-    written before claim_ts existed also gets claim_ts, its start epoch read from claimed_at (the viewer's "since
-    20:02 (23 min in)"); none when claimed_at is not a readable time. A suggest_state that shown carries
-    (public_record) moves to the very end, so it is the last field here as in a change response's pin. Never changes r
-    or shown."""
+        that order, then superseded_by - only when a newer verdict pin supersedes this one, the number of the pin that is
+        its target's current verdict (limn.pins.verdict.superseded_by) - then, for a figure pin with an element on fmap,
+        its document's current map, mark, mark_page and el_sync (element_marks), and for a line pin whose anchor stands on
+        its lines and whose lines boxes answers for, `boxes` (line_marks). The two never meet: a figure's mark comes from
+        its element map and a line pin's from where its lines print. pair, the place a line pin of a linked translation pair
+    has in the other document (spec §5: given only while its anchor stands on its lines), follows as `pair` - the other
+    document's key and the place's line facts (limn.pins.pairing.place_answer.place_wire). A claim that holds at epoch now but was
+        written before claim_ts existed also gets claim_ts, its start epoch read from claimed_at (the viewer's "since
+        20:02 (23 min in)"); none when claimed_at is not a readable time. A suggest_state that shown carries
+        (public_record) moves to the very end, so it is the last field here as in a change response's pin. Never changes r
+        or shown."""
     pin = parse_pin(r)
     rec = dict(shown, rel=rel, est=est, doc=doc, state=pin.state, addressed=addressed_to(pin), fyi=fyi_mentions_to(pin))
     if superseded_by is not None:
         rec["superseded_by"] = superseded_by
     rec.update(element_marks(r, fmap))
     rec.update(line_marks(pin.core.anchor, shown, boxes))
+    if pair is not None:
+        rec["pair"] = {"doc": pair.doc, **place_wire(pair.place)}
     if claim_holds(r, now) and not is_num(r.get("claim_ts")):
         ts = epoch(r.get("claimed_at"))
         if ts is not None:
@@ -236,6 +253,7 @@ def pins_payload(
     figure_map: Callable[[str], FollowElement | None] = no_figure_maps,
     superseded: Mapping[int, int] | None = None,
     line_boxes: Callable[[str], BoxesFor | None] = no_line_boxes,
+    pair_placer: Callable[[str], PairPlacer | None] = no_pair_placer,
 ) -> list[Json]:
     """GET /api/pins: the open pins of rows in row order (every pin when allp), each as pin_view() gives it.
 
@@ -250,10 +268,13 @@ def pins_payload(
     line_boxes binds a build-owned "where do these lines print" query by document key, never a PDF or a page folder;
     it is asked at most once per document too, and only for a document with a listed line pin that is not a figure's
     element - the answer costs one process per line of text, and this route answers every open pin at once. The asker
-    is handed each pin's anchor check, which it runs on the lines it measures (line_marks)."""
+    is handed each pin's anchor check, which it runs on the lines it measures (line_marks).
+    pair_placer binds where a document's line pins stand in its translation pair's other document; it is asked at most
+    once per document too, and only for a document with a listed line pin - it may align the pair."""
     ctxs: dict[str, EstContext | None] = {}
     maps: dict[str, FollowElement | None] = {}
     askers: dict[str, BoxesFor | None] = {}
+    placers: dict[str, PairPlacer | None] = {}
     out = []
     for r in rows:
         if not (allp or state_of(r) is OpenPin):
@@ -262,7 +283,8 @@ def pins_payload(
         if k not in ctxs:
             ctxs[k] = est_context(k)
         ctx = ctxs[k]
-        fmap = ask = None
+        fmap = ask = place = None
+        pin = parse_pin(r)
         if element_of(r.get("el")) is not None:
             if k not in maps:
                 maps[k] = figure_map(k)
@@ -270,10 +292,14 @@ def pins_payload(
         elif is_int(r.get("lo")) and is_int(r.get("hi")):
             if k not in askers:
                 askers[k] = line_boxes(k)
+            if k not in placers:
+                placers[k] = pair_placer(k)
             ask = askers[k]
+            placer = placers[k]
+            place = None if placer is None else placer(pin)
         est = pin_est(r, ctx) if ctx is not None else True
-        pid = parse_pin(r).core.pid
-        out.append(pin_view(r, show(r), rel.get(pid, []), est, k, now, fmap, (superseded or {}).get(pid), ask))
+        pid = pin.core.pid
+        out.append(pin_view(r, show(r), rel.get(pid, []), est, k, now, fmap, (superseded or {}).get(pid), ask, place))
     return out
 
 

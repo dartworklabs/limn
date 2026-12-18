@@ -13,7 +13,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Literal
 
-from limn.runtime.documents import RunPaths
+from limn.runtime.documents import PairDecl, RunPaths
 from limn.runtime.paths import ACCESS_FILE, AUDIT_FILE, EVENTS_FILE, PEOPLE_FILE, PinFiles
 from limn.security.access import AccessSettings, AuthProvider, HostEntry, IPNetwork
 
@@ -52,8 +52,9 @@ class AccessOptions:
 class RunConfig:
     """The settings of one run, fixed at startup. Every project-specific value passes through here.
 
-    No field has a default: the startup steps state every one (server.configure_run), so a setting added later can
-    never fall back silently at a place that did not think about it."""
+    No field has a default but `pairs`, whose empty value is an instance that declares no pair: the startup steps state
+    every other one (server.configure_run), so a setting added later can never fall back silently at a place that did
+    not think about it."""
 
     src: Path  # --manuscript: the manuscript tree
     main: Path  # the main .tex (the first LaTeX --doc document's, else --main's or the detected one)
@@ -72,6 +73,7 @@ class RunConfig:
     repo: str | None  # git origin URL of --manuscript. None if absent
     access: AccessOptions  # --auth, --bind and the other access options
     ui_lang: UiLang | None  # --ui-lang: the viewer's default interface language (None = the browser's decides)
+    pairs: tuple[PairDecl, ...] = ()  # --pair: the translation pairs of two documents (none = no pair declared)
 
     @property
     def paths(self) -> RunPaths:
@@ -121,6 +123,11 @@ class RunConfig:
     def seq(self) -> Path:
         """The last pin id handed out."""
         return PinFiles(self.state).seq
+
+    @property
+    def pairs_file(self) -> Path:
+        """pairs.json: whether each declared translation pair is linked (the pin store writes it)."""
+        return PinFiles(self.state).pairs_json
 
     @property
     def pages_ptr(self) -> Path:

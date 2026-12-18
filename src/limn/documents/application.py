@@ -40,15 +40,17 @@ def assemble_documents(
     now: Callable[[], float],
     builds: BuildFacts,
     warn: Callable[[str], None] | None = None,
+    pair_of: reads.PairOf = reads.no_pair,
 ) -> DocumentsSubsystem:
     """Assemble the document reads and their routes from what the composition root supplies: pins and builds are
-    the pin and build suppliers' objects, matched structurally against limn.documents.needs, so this slice imports
-    neither capability. The run gets its own reader of the verdict word files, which reports an unusable file through
-    warn (the server log, stderr, when None), and its own content tags of the tree images it sends (AssetTags). The HTTP adapters are imported only here, when a run is assembled."""
+        the pin and build suppliers' objects, matched structurally against limn.documents.needs, so this slice imports
+        neither capability. The run gets its own reader of the verdict word files, which reports an unusable file through
+        warn (the server log, stderr, when None), and its own content tags of the tree images it sends (AssetTags). pair_of gives
+    a document's translation pair facts (the pin capability's, passed as a plain callable). The HTTP adapters are imported only here, when a run is assembled."""
     from limn.documents.routes import get
 
     verdicts = VerdictFiles() if warn is None else VerdictFiles(warn)
-    views = DocumentViews(settings, docs, sync_status, pins, events_since, now, builds, verdicts)
+    views = DocumentViews(settings, docs, sync_status, pins, events_since, now, builds, verdicts, pair_of)
     tags = AssetTags()  # the run's content tags of the tree images it sent: an unchanged one revalidates as a stat
     # Every answer of GET /api/asset - an image, a 304, each refusal - is sandboxed and same-origin (ADR-0030 D3): a
     # refusal's JSON body, opened on its own, is a document of that path too.

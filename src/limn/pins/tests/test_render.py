@@ -27,6 +27,7 @@ from limn.pins.listing import render, render as md_render
 from limn.pins.listing.render import DocHeading, PinFacts, PinsMdInput, Requester, pins_md_text, requester_of
 from limn.pins.location import mapping
 from limn.pins.model import ThreadEntry
+from limn.pins.pairing.model import DocKey, Edge, FileRel, LineNo, PairLine, PairsMd, PinPlace, Place, Span
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import (
@@ -348,6 +349,198 @@ class OpenRows(unittest.TestCase):
         self.assertTrue(
             row.endswith("| [스레드 5건, 앞 2건은 GET /api/pins/9] P2: t2 ⏎ P3: t3 ⏎ 다시 연 이유(Q): why |")
         )
+
+
+MS = DocHeading(
+    "ms", "본문(한글)", "kr/paper_kr.tex", view_only=False, builds_from_source=True, head=None, built_at=None
+)
+EN = DocHeading(
+    "en", "본문(영어)", "en/paper_en.tex", view_only=False, builds_from_source=True, head=None, built_at=None
+)
+PAIR_GUIDANCE_TEXT = "연결이 켜진 번역 짝 문서의 핀은 아래 '## 번역 짝' 의 짝 자리를 함께 읽는다 · 뜻이 바뀌는 수정(내용을 더하거나 뺌, 주장·수치·용어를 바꿈)은 두 문서에 함께 반영하고 한 커밋에 담는다 · 표현만 다듬는 수정은 핀이 찍힌 문서만 고친다 · 어느 쪽인지 가리기 어려우면 두 문서를 맞춘다 · 짝 자리는 짝이 시작하는 자리다, 앞뒤 문단까지 읽어 범위를 확인한다 · 짝 문서를 고치기 직전에 이 파일의 '번역 짝:' 줄을 다시 읽는다 · 닫을 때 `changes` 에는 실제로 고친 파일의 줄 범위를 모두 적는다(두 문서를 고쳤으면 두 파일 모두) · 질문 핀·제안 수정·담당이 사람인 핀·검토 대기의 규칙이 이 안내보다 먼저다"
+
+
+def pair_line(linked=True, error=None, pending=False, source=("본문(한글)", "ms"), translation=("본문(영어)", "en")):
+    """The head-line facts of one pair."""
+    return PairLine(
+        source[0], DocKey(source[1]), translation[0], DocKey(translation[1]), linked, error, pending, "none"
+    )
+
+
+def at(doc, level, how, *ranges, after=None, before=None):
+    """A pin place in doc: line ranges (file, lo, hi) or an empty side standing after or before a line."""
+    spans = tuple(Span(FileRel(f), LineNo(lo), LineNo(hi)) for f, lo, hi in ranges)
+    edge_after = None if after is None else Edge(FileRel(after[0]), LineNo(after[1]))
+    edge_before = None if before is None else Edge(FileRel(before[0]), LineNo(before[1]))
+    return PinPlace(DocKey(doc), Place(level, how, spans, after=edge_after, before=edge_before))
+
+
+def paired(rows, pin_facts, lines, places=None):
+    """A two-document page (ms, en) with the pairs' facts."""
+    return page(rows, pin_facts, docs=(MS, EN), pairs=PairsMd(tuple(lines), places or {}))
+
+
+class TranslationPairs(unittest.TestCase):
+    """The translation pair's head line, guidance clause, number-cell marker, legend entry and `## 번역 짝` section
+    (spec §7): whole lines, as the spec writes them."""
+
+    def rows(self):
+        """An open pin on each document and one awaiting review."""
+        return (
+            [line_pin(7), line_pin(9), line_pin(12), line_pin(3, done=True, review=True, close_reply="ok")],
+            {
+                7: facts(doc_key="ms", location="kr/paper_kr.tex"),
+                9: facts(doc_key="en", location="en/paper_en.tex"),
+                12: facts(doc_key="ms", location="kr/paper_kr.tex"),
+                3: facts(doc_key="ms", location="kr/paper_kr.tex"),
+            },
+        )
+
+    def test_without_pairs_the_text_is_byte_identical(self):
+        rows, pin_facts = self.rows()
+        plain = page(rows, pin_facts, docs=(MS, EN))
+        self.assertIsNone(plain.pairs)
+        self.assertEqual(pins_md_text(plain), pins_md_text(dataclasses.replace(plain, pairs=None)))
+        self.assertNotIn("번역 짝", pins_md_text(plain))
+        self.assertEqual(pins_md_text(page([line_pin(1)])), pins_md_text(page([line_pin(1)], pairs=None)))
+
+    def test_a_pair_line_follows_the_document_line_in_declared_order(self):
+        rows, pin_facts = self.rows()
+        on = pins_md_text(paired(rows, pin_facts, [pair_line()])).splitlines()
+        documents = next(i for i, line in enumerate(on) if line.startswith("문서: "))
+        self.assertEqual(on[documents + 1], "번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 켜짐")
+        off = pins_md_text(paired(rows, pin_facts, [pair_line(linked=False)]))
+        self.assertIn("\n번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 꺼짐 — 핀이 찍힌 문서만 고친다\n", off)
+        for error in ("unreadable", "damaged"):
+            text = pins_md_text(paired(rows, pin_facts, [pair_line(linked=False, error=error)]))
+            self.assertIn(
+                "\n번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 꺼짐(연결 상태 파일을 읽지 못함) — 핀이 찍힌 문서만 고친다\n",
+                text,
+            )
+        other = ("답변(한글)", "rk"), ("답변(영어)", "re")
+        two = pins_md_text(paired(rows, pin_facts, [pair_line(source=other[0], translation=other[1]), pair_line()]))
+        self.assertLess(two.index("번역 짝: 답변(한글)(`rk`)"), two.index("번역 짝: 본문(한글)(`ms`)"))
+
+    def test_an_unlinked_pair_adds_only_its_line(self):
+        rows, pin_facts = self.rows()
+        plain = pins_md_text(page(rows, pin_facts, docs=(MS, EN))).splitlines()
+        places = {7: at("en", "block", "tokens", ("en/paper_en.tex", 47, 47))}
+        off = pins_md_text(paired(rows, pin_facts, [pair_line(linked=False)], places)).splitlines()
+        added = [line for line in off if line not in plain]
+        self.assertEqual(added, ["번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 꺼짐 — 핀이 찍힌 문서만 고친다"])
+        self.assertEqual(len(off), len(plain) + 1)
+
+    def test_a_linked_pair_without_a_fresh_alignment_says_so(self):
+        rows, pin_facts = self.rows()
+        text = pins_md_text(paired(rows, pin_facts, [pair_line(pending=True)]))
+        self.assertIn("\n번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 켜짐 · 짝 자리: 다시 계산 중\n", text)
+        self.assertNotIn("\n## 번역 짝\n", text)
+        self.assertNotIn(" · 번역 짝 |", text)
+
+    def test_the_guidance_clause_is_appended_with_a_middle_dot_when_a_pair_is_linked(self):
+        rows, pin_facts = self.rows()
+        guidance_line = next(
+            line
+            for line in pins_md_text(paired(rows, pin_facts, [pair_line()])).splitlines()
+            if line.startswith("처리한 핀은 닫는다")
+        )
+        self.assertTrue(guidance_line.endswith(" · " + PAIR_GUIDANCE_TEXT))
+        plain = next(
+            line
+            for line in pins_md_text(page(rows, pin_facts, docs=(MS, EN))).splitlines()
+            if line.startswith("처리한 핀은 닫는다")
+        )
+        self.assertEqual(guidance_line, plain + " · " + PAIR_GUIDANCE_TEXT)
+        off = pins_md_text(paired(rows, pin_facts, [pair_line(linked=False)]))
+        self.assertNotIn(PAIR_GUIDANCE_TEXT, off)
+
+    def test_the_marker_comes_after_the_other_markers_and_before_the_suggestion_marker(self):
+        rows = [line_pin(7, edited_at="x", suggest={"base": "a", "text": "b"})]
+        pin_facts = {7: facts(doc_key="ms", location="kr/paper_kr.tex", suggest_state="ready")}
+        places = {7: at("en", "block", "tokens", ("en/paper_en.tex", 47, 47))}
+        text = pins_md_text(paired(rows, pin_facts, [pair_line()], places))
+        self.assertIn("| 7 · 수정됨 · 번역 짝 · 제안 수정 |", text)
+
+    def test_the_legend_entry_comes_before_the_suggestion_legend(self):
+        rows = [line_pin(7, suggest={"base": "a", "text": "b"})]
+        pin_facts = {7: facts(doc_key="ms", location="kr/paper_kr.tex", suggest_state="ready")}
+        places = {7: at("en", "block", "tokens", ("en/paper_en.tex", 47, 47))}
+        legend = next(
+            line
+            for line in pins_md_text(paired(rows, pin_facts, [pair_line()], places)).splitlines()
+            if line.startswith("표시: ")
+        )
+        entry = " · '번역 짝' = 다른 언어판에 짝 자리가 있다, 아래 '## 번역 짝' 에서 찾는다"
+        self.assertIn(entry + " · '제안 수정' = ", legend)
+        plain = pins_md_text(paired([line_pin(7)], {7: facts(doc_key="ms")}, [pair_line()]))
+        self.assertNotIn(entry, plain)
+
+    def test_the_pair_section_lists_open_pins_with_a_place_in_number_order(self):
+        rows, pin_facts = self.rows()
+        places = {
+            12: at("en", "group", "between", after=("manuscript/1st/paper_en.tex", 61)),
+            9: at("ms", "group", "between", ("manuscript/1st/paper_kr.tex", 108, 116)),
+            7: at("en", "block", "tokens", ("manuscript/1st/paper_en.tex", 47, 47)),
+        }
+        text = pins_md_text(paired(rows, pin_facts, [pair_line()], places))
+        section = text.split("\n## 번역 짝\n\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(
+            section,
+            [
+                "- #7 · `en` · manuscript/1st/paper_en.tex L47-L47 · 문단",
+                "- #9 · `ms` · manuscript/1st/paper_kr.tex L108-L116 · 구간 — 짝 문단을 가리지 못했다, 이 범위에서 찾는다",
+                "- #12 · `en` · manuscript/1st/paper_en.tex L61 뒤 · 구간 — 이 언어판에는 짝이 없다",
+            ],
+        )
+        several = {
+            7: at("en", "section", "limit", ("a.tex", 1, 4), ("b.tex", 2, 9)),
+        }
+        text = pins_md_text(paired(rows, pin_facts, [pair_line()], several))
+        self.assertIn(
+            "\n- #7 · `en` · a.tex L1-L4, b.tex L2-L9 · 절 — 짝 문단을 가리지 못했다, 이 범위에서 찾는다\n", text
+        )
+        head = {7: at("en", "group", "between", before=("en.tex", 3))}
+        text = pins_md_text(paired(rows, pin_facts, [pair_line()], head))
+        self.assertIn("\n- #7 · `en` · en.tex L3 앞 · 구간 — 이 언어판에는 짝이 없다\n", text)
+
+    def test_a_place_in_a_document_with_no_block_has_no_place_cell(self):
+        """A pair document with no block at all (an English file just made, its body empty): the place has no ranges,
+        no after and no before, so the row has no place cell and no empty cell between two separators."""
+        rows, pin_facts = self.rows()
+        text = pins_md_text(paired(rows, pin_facts, [pair_line()], {7: at("en", "group", "between")}))
+        self.assertIn("\n- #7 · `en` · 구간 — 이 언어판에는 짝이 없다\n", text)
+
+    def test_section_order(self):
+        rows = [line_pin(7, suggest={"base": "a", "text": "b"}), line_pin(3, done=True, review=True, close_reply="ok")]
+        pin_facts = {
+            7: facts(doc_key="ms", location="kr/paper_kr.tex", suggest_state="ready"),
+            3: facts(doc_key="ms", location="kr/paper_kr.tex"),
+        }
+        places = {7: at("en", "block", "tokens", ("en/paper_en.tex", 47, 47))}
+        text = pins_md_text(paired(rows, pin_facts, [pair_line()], places))
+        table = text.index("| 7 · 번역 짝 · 제안 수정 |")
+        self.assertLess(table, text.index("\n## 번역 짝\n"))
+        self.assertLess(text.index("\n## 번역 짝\n"), text.index("\n## 제안 문안\n"))
+        self.assertLess(text.index("\n## 제안 문안\n"), text.index("\n## 검토 대기"))
+
+    def test_two_pairs_one_linked(self):
+        rk = DocHeading(
+            "rk", "답변(한글)", "rk.tex", view_only=False, builds_from_source=True, head=None, built_at=None
+        )
+        re_ = DocHeading(
+            "re", "답변(영어)", "re.tex", view_only=False, builds_from_source=True, head=None, built_at=None
+        )
+        rows = [line_pin(7), line_pin(8)]
+        pin_facts = {7: facts(doc_key="ms"), 8: facts(doc_key="rk")}
+        lines = [pair_line(), pair_line(linked=False, source=("답변(한글)", "rk"), translation=("답변(영어)", "re"))]
+        places = {7: at("en", "block", "label", ("en/paper_en.tex", 5, 6))}
+        text = pins_md_text(page(rows, pin_facts, docs=(MS, EN, rk, re_), pairs=PairsMd(tuple(lines), places)))
+        self.assertIn("\n번역 짝: 본문(한글)(`ms`) → 본문(영어)(`en`) · 연결 켜짐\n", text)
+        self.assertIn("\n번역 짝: 답변(한글)(`rk`) → 답변(영어)(`re`) · 연결 꺼짐 — 핀이 찍힌 문서만 고친다\n", text)
+        self.assertIn("| 7 · 번역 짝 |", text)
+        self.assertIn("| 8 |", text)
+        self.assertIn("\n- #7 · `en` · en/paper_en.tex L5-L6 · 문단", text)
+        self.assertNotIn("#8 · ", text)
 
 
 class LongLineQuote(unittest.TestCase):

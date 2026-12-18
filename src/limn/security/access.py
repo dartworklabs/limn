@@ -735,6 +735,7 @@ DOCUMENT_OPERATIONS = {
     "/api/rebuild": "rebuild",
     "/api/revision-build": "revision-build",
     "/api/hold": "hold",
+    "/api/pair-link": "pair-link",
 }
 READ_PATHS = frozenset(
     {
@@ -763,6 +764,8 @@ READ_PATHS = frozenset(
         "/api/pins/dropped",
         "/api/snippet",
         "/api/overlaps",
+        "/api/pair",
+        "/api/pair-place",
         "/api/source",
         "/api/asset",
     }
@@ -869,6 +872,16 @@ def require_authority(authority: PostAuthority, scope: object, operation: str, t
         )
     ):
         raise HTTPError(403, "요청 권한이 올바르지 않습니다.", reason="invalid_authority")
+
+
+def checked_authority(authority: object, scope: object, operation: str, target: object) -> PostAuthority:
+    """authority itself when it is a PostAuthority minted at the HTTP boundary for operation on target in scope; for
+    a slice that holds the authority only as an object (it may not import this module). Anything else is 403
+    invalid_authority, as require_authority answers."""
+    if type(authority) is not PostAuthority:
+        raise HTTPError(403, "요청 권한이 올바르지 않습니다.", reason="invalid_authority")
+    require_authority(authority, scope, operation, target)
+    return authority
 
 
 def _authorize_post(

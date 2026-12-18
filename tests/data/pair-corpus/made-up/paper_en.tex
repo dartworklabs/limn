@@ -1,0 +1,104 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\title{A rule that postpones defrost for an air-source heat pump heating water for a public bathhouse}
+\author{A. Author \and B. Author}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+In winter an air-source heat pump switches to a defrost cycle once frost covers its evaporator, and for that time the hot-water tank receives no heat. This paper proposes a rule that postpones defrost until the temperature at the top of the tank falls below $T_{\mathrm{top}}$. In a simulation of one made-up bathhouse over 28 days, the use of the auxiliary electric heater fell by 41\% and the seasonal performance factor rose from 2.9 to 3.2.
+\end{abstract}
+
+\section{Introduction}\label{sec:intro}
+
+A small public bathhouse sees its demand for hot water crowd into two or three hours of the evening. Where the water heater has been replaced by an air-source heat pump, a defrost cycle that falls into those hours switches the auxiliary electric heater on, and the advantage in the electricity bill is gone \cite{han2019,lindqvist2021}.
+
+Most existing defrost controls look only at the surface temperature of the evaporator and at the running time \cite{okafor2018}. They do not look at how much heat is left in the tank, so a tank that is fully charged and a tank that is almost empty are treated in the same way.
+
+The contributions of this paper are the following three.
+
+\begin{itemize}
+\item We propose a rule that postpones defrost on the condition of the temperature at the top of the tank.
+\item We approximate the growth of the frost layer by a one-line expression and derive an upper bound on how long defrost can wait.
+\item We simulate a made-up bathhouse over 28 days and show how the use of the auxiliary heater and the performance factor change.
+\end{itemize}
+
+\section{System}\label{sec:system}
+
+\subsection{Tank and heat pump}
+
+The system is one air-source heat pump with a rated heating capacity of 18 kW and one stratified tank of 1500 L. Fig.~\ref{fig:layout} shows the piping. The heat pump takes water from the bottom of the tank, heats it to 55 $^\circ$C and returns it to the top.
+
+\begin{figure}
+\centering
+\includegraphics[width=0.8\linewidth]{figures/layout.pdf}
+\caption{Piping of the heat pump, the stratified tank and the auxiliary heater.}
+\label{fig:layout}
+\end{figure}
+
+Table~\ref{tab:spec} lists the equipment data used in the simulation. The auxiliary electric heater is rated at 6 kW and switches on when the temperature at the top of the tank falls below 45 $^\circ$C.
+
+\begin{table}
+\centering
+\caption{Equipment data used in the simulation.}
+\label{tab:spec}
+\begin{tabular}{lr}
+Rated heating capacity & 18 kW \\
+Tank volume & 1500 L \\
+Auxiliary heater & 6 kW \\
+\end{tabular}
+\end{table}
+
+\subsection{The rule that postpones defrost}
+
+The frost thickness $\delta$ is taken to grow at a nearly constant rate for as long as the surface temperature of the evaporator stays below the dew point. This assumption agrees with the measurements of \cite{okafor2018}.
+
+\begin{equation}
+\delta(t) = \delta_0 + k_f \, (T_{\mathrm{dew}} - T_{\mathrm{s}}) \, t
+\label{eq:frost}
+\end{equation}
+
+In Eq.~\eqref{eq:frost}, $k_f$ is the frost growth coefficient. Once the frost reaches the limiting thickness $\delta_{\max}$ the air flow drops sharply, so the time for which defrost can wait has an upper bound.
+
+\begin{equation}
+t_{\mathrm{hold}} \le \frac{\delta_{\max} - \delta_0}{k_f \, (T_{\mathrm{dew}} - T_{\mathrm{s}})}
+\label{eq:delay}
+\end{equation}
+
+The rule is simple. Defrost waits while the temperature at the top of the tank is above $T_{\mathrm{top}}$ and the bound of Eq.~\eqref{eq:delay} has not been reached. As soon as either of the two fails, the heat pump defrosts at once.
+
+\section{Simulation method}\label{sec:method}
+
+The simulation used a stratified tank model with a one-minute step and a heat pump model that interpolates the performance table of the manufacturer \cite{lindqvist2021}. The tank was divided into 12 layers along its height.
+
+The demand for hot water was set to 4.2 m$^3$ a day, with 62\% of it falling between 17 and 20 o'clock. The outdoor conditions are a made-up 28 days with a mean air temperature of $-3$ $^\circ$C and a relative humidity of 78\%.
+
+The baseline is the existing control that looks only at the surface temperature and at the running time. Both controls were run with the same demand and under the same outdoor conditions.
+
+\section{Results}
+
+\begin{figure}
+\centering
+\includegraphics[width=0.8\linewidth]{figures/week.pdf}
+\caption{Temperature at the top of the tank and the defrost times in the second week.}
+\label{fig:week}
+\end{figure}
+
+Fig.~\ref{fig:week} shows the temperature at the top of the tank in the second week. Under the existing control a defrost cycle fell into the evening demand hours 9 times, and under the proposed rule this dropped to 2 times.
+
+As a result the use of the auxiliary heater over the 28 days fell from 312 kWh to 184 kWh, which is 41\%, and the seasonal performance factor rose from 2.9 to 3.2.
+
+A postponed defrost started 23 minutes later on average. The cases in which the bound of Eq.~\eqref{eq:delay} forced a defrost were 14\% of all defrost cycles of the proposed rule over the simulated period.
+
+\section{Discussion}
+
+The rule rests on a single idea, which is that the heat pump should not be stopped while the tank is running empty. It does not need an elaborate predictive model, and it does not need a forecast of the weather or of the demand either.
+
+The rule is not always a gain, however. Running for a long time with a thick frost layer makes the fan do more work, and that loss was not measured on its own in this paper, so the saving reported here is an upper estimate.
+
+\section{Conclusion}
+
+A rule that looks at the temperature at the top of the tank and postpones defrost cut the use of the auxiliary heater by 41\% in a made-up bathhouse. The next step is to measure the loss in fan power as well, on a real installation, together with the saving.
+
+\end{document}

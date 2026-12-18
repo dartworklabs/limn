@@ -21,6 +21,7 @@ from limn.pins.element import (
 )
 from limn.pins.location.mapping import flat, truncate_quote
 from limn.pins.model import OpenPin, Record, ReviewPin, ThreadEntry, is_region_pin, state_of
+from limn.pins.pairing.model import PairLine, PairsMd, PinPlace
 from limn.pins.suggestion import SuggestState, hidden_added, suggestion_of
 from limn.pins.thread import claim_holds
 from limn.pins.verdict import verdict_of, whole_page_target
@@ -129,7 +130,8 @@ class PinsMdInput:
     now: the epoch seconds claims are measured against. updated: the refresh time as the header shows it.
     token_file: the shell path of this machine's agent token file when it exists, else None. requester: who the
     request reading this text is (GET /pins.md); None for the file written to disk, which has no requester and says
-    so (requester_line)."""
+    so (requester_line). pairs: what the translation pairs add (PairsMd), None when the instance declares none - then
+    nothing of them is written."""
 
     rows: Sequence[Record]
     facts: Mapping[int, PinFacts]
@@ -144,6 +146,7 @@ class PinsMdInput:
     updated: str
     token_file: str | None
     requester: Requester | None = None
+    pairs: PairsMd | None = None  # the translation pairs' head lines and pin places; None: no pair is declared
 
 
 def ceil5(minutes: float) -> int:
@@ -466,6 +469,76 @@ SUGGEST_LEGEND = (
 )
 
 
+# A translation pair in pins.md (docs/superpowers/specs/2026-12-18-translation-pair-documents-design.md §7): the head
+# line of each declared pair, the guidance clause while a pair is linked, the number-cell marker of an open pin with a
+# pair place and its legend entry, and the rows of the `## 번역 짝` section. An instance without a pair has none of them.
+PAIR_LINE = "번역 짝: %s(`%s`) → %s(`%s`)"
+PAIR_ON = " · 연결 켜짐"
+PAIR_OFF = " · 연결 꺼짐 — 핀이 찍힌 문서만 고친다"
+PAIR_OFF_UNREAD = " · 연결 꺼짐(연결 상태 파일을 읽지 못함) — 핀이 찍힌 문서만 고친다"
+PAIR_PENDING = " · 짝 자리: 다시 계산 중"
+PAIR_GUIDANCE = " · 연결이 켜진 번역 짝 문서의 핀은 아래 '## 번역 짝' 의 짝 자리를 함께 읽는다 · 뜻이 바뀌는 수정(내용을 더하거나 뺌, 주장·수치·용어를 바꿈)은 두 문서에 함께 반영하고 한 커밋에 담는다 · 표현만 다듬는 수정은 핀이 찍힌 문서만 고친다 · 어느 쪽인지 가리기 어려우면 두 문서를 맞춘다 · 짝 자리는 짝이 시작하는 자리다, 앞뒤 문단까지 읽어 범위를 확인한다 · 짝 문서를 고치기 직전에 이 파일의 '번역 짝:' 줄을 다시 읽는다 · 닫을 때 `changes` 에는 실제로 고친 파일의 줄 범위를 모두 적는다(두 문서를 고쳤으면 두 파일 모두) · 질문 핀·제안 수정·담당이 사람인 핀·검토 대기의 규칙이 이 안내보다 먼저다"
+PAIR_MARKER = "번역 짝"
+PAIR_LEGEND = " · '번역 짝' = 다른 언어판에 짝 자리가 있다, 아래 '## 번역 짝' 에서 찾는다"
+PAIR_SECTION = "## 번역 짝"
+PAIR_LEVEL_WORDS = {"block": "문단", "group": "구간", "section": "절"}
+PAIR_RANGE_TAIL = " — 짝 문단을 가리지 못했다, 이 범위에서 찾는다"
+PAIR_EMPTY_TAIL = " — 이 언어판에는 짝이 없다"
+
+
+def pair_head_line(line: PairLine) -> str:
+    """One declared pair's head line: the two documents by name and key, and whether the pair is linked - with why
+    not when its state file could not be read, and that its places are being computed again when they are."""
+    text = PAIR_LINE % (
+        md_cell(line.source_name),
+        line.source_key,
+        md_cell(line.translation_name),
+        line.translation_key,
+    )
+    if not line.linked:
+        return text + (PAIR_OFF_UNREAD if line.link_error is not None else PAIR_OFF)
+    return text + PAIR_ON + (PAIR_PENDING if line.places_pending else "")
+
+
+def pair_place_text(at: PinPlace) -> str:
+    """Where a pin place stands, as one `## 번역 짝` row's tail: the line ranges joined with a comma (', …' when there
+    were more), or the line an empty side stands after ('L61 뒤') or before ('L3 앞') - no place cell at all for a side
+    in a document with no block, which has neither - then the level's word and, for a place that is not one block,
+    what that means."""
+    place = at.place
+    if place.ranges:
+        where = ", ".join("%s L%d-L%d" % (md_cell(r.file), r.lo, r.hi) for r in place.ranges)
+        where += ", …" if place.more else ""
+        tail = PAIR_RANGE_TAIL
+    elif place.after is not None:
+        where, tail = "%s L%d 뒤" % (md_cell(place.after.file), place.after.line), PAIR_EMPTY_TAIL
+    elif place.before is not None:
+        where, tail = "%s L%d 앞" % (md_cell(place.before.file), place.before.line), PAIR_EMPTY_TAIL
+    else:
+        where, tail = "", PAIR_EMPTY_TAIL
+    word = PAIR_LEVEL_WORDS[place.level]
+    cells = ("`%s`" % at.doc, where, word)
+    return " · ".join(cell for cell in cells if cell) + ("" if place.level == "block" else tail)
+
+
+def shown_places(pairs: PairsMd | None) -> Mapping[int, PinPlace]:
+    """The pin places pins.md shows: those in a document of a linked pair - an unlinked pair adds its head line only."""
+    if pairs is None:
+        return {}
+    linked = {key for line in pairs.lines if line.linked for key in (line.source_key, line.translation_key)}
+    return {pid: at for pid, at in pairs.places.items() if at.doc in linked}
+
+
+def pairs_md(rows: Sequence[Record], places: Mapping[int, PinPlace]) -> list[str]:
+    """The `## 번역 짝` section: one row per open pin in rows with a place in places, by number. [] when there is
+    none."""
+    open_ids = {r.get("id") for r in rows}
+    shown = [pid for pid in sorted(places) if pid in open_ids]
+    if not shown:
+        return []
+    return ["", PAIR_SECTION, ""] + ["- #%d · %s" % (pid, pair_place_text(places[pid])) for pid in shown]
+
+
 def suggest_marker(r: Record, facts: PinFacts) -> str:
     """The number-cell marker of a pin's suggested edit - '제안 수정', or with '(원문 바뀜)' / '(확인 불가)' when its
     lines no longer read as its base or cannot be compared - and "" for a pin without one. A state the edge did not
@@ -748,9 +821,11 @@ def pins_md_text(page: PinsMdInput) -> str:
     n_suggest = 0
     n_verdict = 0
     n_superseded = 0
+    n_pair = 0
+    places = shown_places(page.pairs)
     for r in openn:
         f = facts[r["id"]]
-        syms = []
+        syms: list[str] = []
         # A verdict pin's marker comes first, right after the number: what the pin is comes before how to treat it.
         verdict = verdict_marker(r, headings.get(f.doc_key))
         if verdict:
@@ -781,6 +856,9 @@ def pins_md_text(page: PinsMdInput) -> str:
             syms.append("위치 잃음")
         if f.el_sync == "lost":  # a figure pin whose element the current map no longer has (FIGURE_GUIDANCE)
             syms.append("요소 잃음")
+        if r["id"] in places:  # a pair place: '## 번역 짝' (PAIR_LEGEND)
+            syms.append(PAIR_MARKER)
+            n_pair += 1
         suggested = suggest_marker(r, f)
         if suggested:  # a suggested edit: the exact text is in the 제안 문안 section (SUGGEST_GUIDANCE)
             syms.append(suggested)
@@ -852,6 +930,7 @@ def pins_md_text(page: PinsMdInput) -> str:
             if k not in known:
                 parts.append("설정에 없는 문서(`%s`) %d건" % (md_cell(k), len(rows_by_doc[k])))
         out.append("문서: " + " · ".join(parts))
+        out += [pair_head_line(line) for line in (page.pairs.lines if page.pairs is not None else ())]
         out.append(
             "핀은 아래 문서별 소절(`## 이름 · 키 · 경로`)로 묶였다 — 위치 칸의 경로는 `--manuscript` 기준. "
             "소절의 `기준:` 커밋이 다른 체크아웃에서 처리하면 먼저 `git rev-parse --short HEAD` 가 같은지 확인"
@@ -909,6 +988,8 @@ def pins_md_text(page: PinsMdInput) -> str:
         guidance += verdict_guidance(base)
     if n_superseded:
         guidance += VERDICT_SUPERSEDED_GUIDANCE
+    if page.pairs is not None and any(line.linked for line in page.pairs.lines):
+        guidance += PAIR_GUIDANCE
     out.append(guidance)
     out.append(claim_guidance(base))
     out.append(token_guidance_line(None if is_remote else page.token_file))
@@ -916,12 +997,13 @@ def pins_md_text(page: PinsMdInput) -> str:
     if any_symbol:
         out.append(
             LEGEND
+            + (PAIR_LEGEND if n_pair else "")
             + (SUGGEST_LEGEND if n_suggest else "")
             + (VERDICT_LEGEND if n_verdict else "")
             + (VERDICT_SUPERSEDED_LEGEND if n_superseded else "")
         )
     header = ["| # | 쪽 | 위치 | 범위 | 메모 |", "|---|---|---|---|---|"]
-    suggestions = suggestions_md(openn, facts, base, sectioned)
+    suggestions = pairs_md(openn, places) + suggestions_md(openn, facts, base, sectioned)
     if not sectioned:
         rows_render = rows_by_doc.get(known[0], [])
         out += [""] + header

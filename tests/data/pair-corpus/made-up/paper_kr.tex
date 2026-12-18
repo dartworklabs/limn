@@ -1,0 +1,105 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{kotex}
+\title{공중목욕탕 급탕용 공기열원 히트펌프의 제상 미루기 규칙}
+\author{가 저자 \and 나 저자}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+겨울철 공기열원 히트펌프는 증발기에 서리가 끼면 제상 운전으로 넘어가고, 그동안 급탕 탱크는 열을 받지 못한다. 이 글은 탱크 윗부분 온도가 $T_{\mathrm{top}}$ 아래로 내려가기 전까지 제상을 미루는 규칙을 제안한다. 가상의 목욕탕 한 곳을 28일 동안 모의한 결과, 보조 전기 히터의 사용량이 41\% 줄었고 계절 성능 계수는 2.9에서 3.2로 올랐다.
+\end{abstract}
+
+\section{서론}\label{sec:intro}
+
+작은 공중목욕탕은 하루 가운데 저녁 두세 시간에 온수 수요가 몰린다. 급탕 설비를 공기열원 히트펌프로 바꾼 곳에서는 이 시간대에 제상 운전이 겹치면 보조 전기 히터가 켜지고, 전기 요금의 장점이 사라진다 \cite{han2019,lindqvist2021}.
+
+기존 제상 제어는 대부분 증발기 표면 온도와 운전 시간만 본다 \cite{okafor2018}. 탱크에 남은 열이 얼마인지는 보지 않으므로, 탱크가 가득 데워져 있을 때와 거의 비었을 때를 같은 방식으로 다룬다.
+
+이 연구를 시작한 계기는 한 목욕탕 주인의 관찰이었다. 그는 손님이 가장 많은 시간에 실외기가 멈춰 서 있는 일이 잦다고 말했다.
+
+이 글의 기여는 다음 세 가지다.
+
+\begin{itemize}
+\item 탱크 윗부분 온도를 조건으로 삼아 제상을 미루는 규칙을 제안한다.
+\item 서리 두께의 증가를 한 줄짜리 식으로 근사하고, 미룰 수 있는 시간의 상한을 유도한다.
+\item 가상의 목욕탕을 28일 동안 모의해 보조 히터 사용량과 성능 계수의 변화를 보인다.
+\end{itemize}
+
+\section{대상 시스템}\label{sec:system}
+
+\subsection{탱크와 히트펌프}
+
+대상은 정격 가열 능력 18 kW의 공기열원 히트펌프 한 대와 1500 L 성층 탱크 한 기다. 그림~\ref{fig:layout}에 배관 구성을 보였다. 히트펌프는 탱크 아랫부분의 물을 받아 55 $^\circ$C로 데워 윗부분으로 돌려보낸다.
+
+\begin{figure}
+\centering
+\includegraphics[width=0.8\linewidth]{figures/layout.pdf}
+\caption{히트펌프, 성층 탱크, 보조 히터의 배관 구성.}
+\label{fig:layout}
+\end{figure}
+
+표~\ref{tab:spec}에 모의에 쓴 설비 제원을 정리했다. 보조 전기 히터는 6 kW이고 탱크 윗부분 온도가 45 $^\circ$C 아래로 내려가면 켜진다.
+
+\begin{table}
+\centering
+\caption{모의에 쓴 설비 제원.}
+\label{tab:spec}
+\begin{tabular}{lr}
+정격 가열 능력 & 18 kW \\
+탱크 용량 & 1500 L \\
+보조 히터 & 6 kW \\
+\end{tabular}
+\end{table}
+
+\subsection{제상 미루기 규칙}
+
+서리 두께 $\delta$는 증발기 표면 온도가 이슬점보다 낮은 동안 거의 일정한 속도로 자란다고 본다. 이 가정은 \cite{okafor2018}의 측정과 맞는다.
+
+\begin{equation}
+\delta(t) = \delta_0 + k_f \, (T_{\mathrm{dew}} - T_{\mathrm{s}}) \, t
+\label{eq:frost}
+\end{equation}
+
+식~\eqref{eq:frost}에서 $k_f$는 서리 성장 계수다. 서리가 한계 두께 $\delta_{\max}$에 닿으면 공기 유량이 급히 줄어들므로, 미룰 수 있는 시간에는 상한이 있다.
+
+\begin{equation}
+t_{\mathrm{hold}} \le \frac{\delta_{\max} - \delta_0}{k_f \, (T_{\mathrm{dew}} - T_{\mathrm{s}})}
+\label{eq:delay}
+\end{equation}
+
+규칙은 간단하다. 탱크 윗부분 온도가 $T_{\mathrm{top}}$보다 높고 식~\eqref{eq:delay}의 상한에 닿지 않았으면 제상을 미룬다. 둘 가운데 하나라도 어긋나면 곧바로 제상한다.
+
+\section{모의 방법}\label{sec:method}
+
+모의는 1분 간격의 성층 탱크 모형과 제조사 성능표를 보간한 히트펌프 모형으로 했다 \cite{lindqvist2021}. 탱크는 높이 방향으로 12개 층으로 나누었다.
+
+온수 수요는 하루 4.2 m$^3$로 두고, 그 가운데 62\%가 17시부터 20시 사이에 몰리게 했다. 외기 조건은 평균 기온 $-3$ $^\circ$C, 상대 습도 78\%인 가상의 28일이다.
+
+비교 대상은 표면 온도와 운전 시간만 보는 기존 제어다. 두 제어 모두 같은 수요와 같은 외기 조건에서 돌렸다.
+
+\section{결과}
+
+\begin{figure}
+\centering
+\includegraphics[width=0.8\linewidth]{figures/week.pdf}
+\caption{둘째 주의 탱크 윗부분 온도와 제상 시각.}
+\label{fig:week}
+\end{figure}
+
+그림~\ref{fig:week}는 둘째 주의 탱크 윗부분 온도를 보인다. 기존 제어에서는 저녁 수요 시간대에 제상이 9번 겹쳤고, 제안한 규칙에서는 2번으로 줄었다. 그 결과 보조 히터 사용량은 28일 동안 312 kWh에서 184 kWh로 41\% 줄었고, 계절 성능 계수는 2.9에서 3.2로 올랐다.
+
+미룬 제상은 평균 23분 늦게 시작했다. 식~\eqref{eq:delay}의 상한에 걸려 강제로 제상한 경우는 전체의 14\%였다.
+
+\section{논의}
+
+이 규칙은 탱크가 비어 갈 때 히트펌프를 멈추지 않는다는 한 가지 생각에 기대고 있다. 복잡한 예측 모형은 필요하지 않다.
+
+그러나 규칙이 늘 이득인 것은 아니다. 서리가 두꺼워진 채로 오래 돌리면 팬이 더 많은 일을 해야 하고, 그 손실은 이 글에서 따로 떼어 재지 않았다.
+
+\section{결론}
+
+탱크 윗부분 온도를 보고 제상을 미루는 규칙은 가상의 목욕탕에서 보조 히터 사용량을 41\% 줄였다. 다음 단계는 실제 설비에서 팬 동력의 손실까지 함께 재는 것이다.
+
+\end{document}

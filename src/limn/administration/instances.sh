@@ -46,6 +46,9 @@
 #                                          executable file of the manuscript tree, <path> relative to MANUSCRIPT
 #                                          (§Figure build commands)
 #   limn doc build <name> <key> --clear [--restart]  removes it
+#   limn doc pair <name> <source key> <translation key> [--restart]
+#                                          declares two LaTeX documents of DOCS a translation pair (PAIRS)
+#   limn doc unpair <name> <key> [--restart]   removes the pair the document <key> is a side of
 #   limn remove <name>                     stops and disables the unit, unserves it, deletes the config (= port reservation).
 #                                          does not delete the state dir
 #   limn run <name>                        (unit-only) reads the config and execs into the server
@@ -77,6 +80,11 @@
 # figure document with a build command may have no map yet (a fresh clone of a repository that commits no renders):
 # the server's startup build writes it. Such a document is judged by its map's path for document claims all the same,
 # and doc add --build and doc build go through the claims check as doc add does.
+
+# Translation pairs (PAIRS=, --pair): PAIRS="<source key>=<translation key>;..." names two LaTeX documents of DOCS, the
+# original and its translation; `limn run` passes each entry as --pair. A document is in one pair only, and PAIRS is not
+# used without DOCS. `limn doc pair` and `unpair` edit it, `limn doc remove` drops the pairs of the removed document,
+# and every command that rewrites the config keeps it. The server checks the pairs again when it starts.
 
 # Security rules (do not change): the server binds 127.0.0.1 unless BIND says otherwise, and a non-loopback
 # BIND is refused unless AUTH=trusted-proxy (or EXTRA_ARGS carries --i-know-this-is-insecure). Tailnet
@@ -255,6 +263,7 @@ load() { # load <name>
     C_EXTRA_ARGS=$(env_get "$f" EXTRA_ARGS)
     C_DOCS=$(env_get "$f" DOCS)
     C_DOC_BUILDS=$(env_get "$f" DOC_BUILDS)
+    C_PAIRS=$(env_get "$f" PAIRS)
     # Access control (v0.2). All optional — a v0.1 config sets none of them and runs exactly as before.
     C_AUTH=$(env_get "$f" AUTH)
     C_AGENT_LOOPBACK=$(env_get "$f" AGENT_LOOPBACK)
@@ -614,13 +623,14 @@ doc_server_args() {
 # config_server_args [DOCS] — fills SERVER_ARGS with the server arguments limn run builds from the loaded config (C_*):
 # the documents (doc_server_args; a DOCS given replaces the config's documents, as limn doc add will write it) with a
 # --doc-build for each entry of C_DOC_BUILDS when there are DOCS (a caller that changes it sets it first; a figure
-# document with a build command is served, and so judged, before its map exists - docs/adr/0059 D8), the access
+# document with a build command is served, and so judged, before its map exists - docs/adr/0059 D8) and a --pair for
+# each entry of C_PAIRS, the access
 # flags (access_args, PUBLIC_HOSTS among them; none when a key would make run refuse) and EXTRA_ARGS split on
 # whitespace, as run splits it. claims_py reads them with the server's own parser and picks the documents by the
 # server's own rules, so a --doc, --public-host or --instance-url in EXTRA_ARGS counts for the instance manager as it
 # does for the server.
 config_server_args() {
-    local line extra=() builds=() b docs=${1-$C_DOCS}
+    local line extra=() builds=() b pairs=() docs=${1-$C_DOCS}
     SERVER_ARGS=()
     if [[ $# -gt 0 ]]; then
         doc_server_args "$C_MANUSCRIPT" "$1" ""
@@ -630,6 +640,10 @@ config_server_args() {
     if [[ -n "$docs" && -n "$C_DOC_BUILDS" ]]; then
         IFS=';' read -ra builds <<< "$C_DOC_BUILDS"
         for b in "${builds[@]}"; do SERVER_ARGS+=(--doc-build "$b"); done
+    fi
+    if [[ -n "$docs" && -n "$C_PAIRS" ]]; then
+        IFS=';' read -ra pairs <<< "$C_PAIRS"
+        for b in "${pairs[@]}"; do SERVER_ARGS+=(--pair "$b"); done
     fi
     while IFS= read -r line; do
         [[ -n "$line" ]] && SERVER_ARGS+=("$line")

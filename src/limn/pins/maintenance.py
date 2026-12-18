@@ -2,7 +2,7 @@
 
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -13,6 +13,9 @@ from limn.platform.effects import require_writer
 # A few metadata calls every two seconds keep saved positions fresh without idle content reads.
 CHECK_INTERVAL = 2.0
 PERIODIC_INTERVAL = 60.0
+# The baseline of a file no stamp taken before its read covers: signature never gives it (a size and an inode are never
+# negative), so the next check sees a change whether the file is there or deleted.
+UNSTAMPED = (-1, -1, -1)
 
 
 def signature(path: Path) -> tuple[int, int, int] | None:
@@ -31,23 +34,42 @@ class PinMaintenance:
     store: Callable[[], PinStore]
     days: int
     sources: Callable[[], Iterable[Path]] = lambda: ()
+    # Work done before the pin lock is taken, so what is drawn under it is about today's files: the translation pairs'
+    # alignments (limn.pins.pairing.service.PairService.refresh). Its failure is reported and the pass goes on.
+    before_lock: Callable[[], None] = lambda: None
+    # Files before_lock reads (limn.pins.pairing.service.PairService.watched): stamped before it runs, so an edit made
+    # while it reads them is seen by the next check, also on a run's first pass.
+    before_lock_files: Callable[[], Iterable[Path]] = lambda: ()
     _running: threading.Lock = field(default_factory=threading.Lock)
     _observed: dict[Path, tuple[int, int, int] | None] = field(default_factory=dict)
     _completed: float = 0.0
 
     def run(self) -> None:
-        """Converge once, keeping originals and the last successful baseline on failure.
+        """Converge once, keeping originals and the last successful baseline on failure. before_lock runs first,
+        outside the pin lock, once this pass holds the run.
 
-        Capture source stamps before reading them, so a change during a pass is still pending next tick.
+        Capture source stamps before reading them, so a change during a pass is still pending next tick. That holds
+        for before_lock too: the files it reads (before_lock_files) and every file the last pass watched are stamped
+        before it runs, and a watched file keeps that earlier stamp, so an edit landing while before_lock reads is
+        seen by the next check; a file before_lock reads for the first time in this pass has no stamp taken before its
+        read, so it keeps UNSTAMPED, which no stat gives, and the next check runs a pass, also when the file was
+        deleted meanwhile; any other file first watched by this pass is stamped under the lock.
         The JSONL stamp discovers pins added by POST without reading that file on idle ticks.
         """
         require_writer()
         if not self._running.acquire(blocking=False):
             return
         try:
+            early = {path: signature(path) for path in {*self._observed, *self.before_lock_files()}}
+            try:
+                self.before_lock()
+            except Exception as error:  # noqa: BLE001 — the pass still converges the pin files
+                text = "warning: pin maintenance could not prepare before the lock: %s" % error
+                diagnostics.emit("pin maintenance before lock:" + type(error).__name__, lambda: text)
+            late = {path for path in self.before_lock_files() if path not in early}
             store = self.store()
             with store.lock:
-                observed = {path: signature(path) for path in self.sources()}
+                observed = {path: self._baseline(path, early, late) for path in self.sources()}
                 store.maintain(self.days, time.time())
                 observed[store.files.pins_jsonl] = signature(store.files.pins_jsonl)
                 self._observed = observed
@@ -57,6 +79,20 @@ class PinMaintenance:
             diagnostics.emit("pin maintenance:" + type(error).__name__, lambda: message)
         finally:
             self._running.release()
+
+    @staticmethod
+    def _baseline(
+        path: Path, early: Mapping[Path, tuple[int, int, int] | None], late: Set[Path]
+    ) -> tuple[int, int, int] | None:
+        """The stamp a pass keeps for path: the one taken before before_lock when there is one; UNSTAMPED for a file
+        before_lock first read in this pass (late), which no stamp taken before its read covers, so the next check
+        runs a pass that stamps it in time - also when it was deleted meanwhile, which a missing stamp (None) would
+        match; else its stamp now, under the pin lock."""
+        if path in early:
+            return early[path]
+        if path in late:
+            return UNSTAMPED
+        return signature(path)
 
     def watch(self, stop: threading.Event, every: float = PERIODIC_INTERVAL) -> None:
         """Check cached source/registry stamps without requests; stop promptly while waiting.

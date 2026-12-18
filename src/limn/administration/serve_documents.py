@@ -20,6 +20,7 @@ from limn.runtime.documents import (
     TEXT_SUFFIXES,
     Doc,
     DocKind,
+    PairDecl,
     RunPaths,
     apart_paths,
     kind_builds_from_source,
@@ -598,6 +599,104 @@ def doc_build_refusal_message(r: DocBuildRefusal) -> str:
                 key,
                 path,
             )
+
+
+# ---------------------------------------------------------------- translation pairs (--pair)
+
+
+@dataclass(frozen=True)
+class PairBadShape:
+    """The --pair value is not of the form <source key>=<translation key> (no '=', more than one, or an empty side)."""
+
+    raw: str
+
+
+@dataclass(frozen=True)
+class PairUnknownKey:
+    """No document of this run has the key."""
+
+    raw: str
+    key: str
+
+
+@dataclass(frozen=True)
+class PairSameDocument:
+    """Both sides name one document."""
+
+    raw: str
+
+
+@dataclass(frozen=True)
+class PairNotLatex:
+    """The document keyed so is not a LaTeX document built from source (kind_builds_from_source)."""
+
+    raw: str
+    key: str
+
+
+@dataclass(frozen=True)
+class PairDocumentTwice:
+    """The document keyed so is already in a pair, or is named by both sides of this one."""
+
+    raw: str
+    key: str
+
+
+# Why the --pair list cannot be served (parse_pairs); the server refuses to start with pair_refusal_message()'s text.
+PairRefusal: TypeAlias = PairBadShape | PairUnknownKey | PairSameDocument | PairNotLatex | PairDocumentTwice
+
+
+def parse_pairs(values: Sequence[str], docs: Sequence[DocSpec] | None) -> tuple[PairDecl, ...] | PairRefusal:
+    """--pair <source key>=<translation key> list -> the declared pairs in the order given, or the first refusal,
+    checked in this order for each value: the form, a key no document of the run has (docs - None for a run without
+    --doc, whose one document is the LaTeX document main), both sides one document, a side that is not a LaTeX document
+    built from source, and a document that is already in a pair. Pure: reads no file."""
+    kinds: dict[str, DocKind] = {d["key"]: d["kind"] for d in docs} if docs is not None else {DEFAULT_DOC_KEY: "tex"}
+    out: list[PairDecl] = []
+    used: set[str] = set()
+    for raw in values:
+        sides = [part.strip() for part in raw.split("=")]
+        if len(sides) != 2 or not all(sides):
+            return PairBadShape(raw)
+        source, translation = sides
+        for key in (source, translation):
+            if key not in kinds:
+                return PairUnknownKey(raw, key)
+        if source == translation:
+            return PairSameDocument(raw)
+        for key in (source, translation):
+            if not kind_builds_from_source(kinds[key]):
+                return PairNotLatex(raw, key)
+        for key in (source, translation):
+            if key in used:
+                return PairDocumentTwice(raw, key)
+        used.update((source, translation))
+        out.append(PairDecl(source, translation))
+    return tuple(out)
+
+
+def run_pairs(values: Sequence[str], docs: Sequence[DocSpec] | None) -> tuple[PairDecl, ...] | StartupRefused:
+    """The pairs a run starts with (parse_pairs), or the refusal to start with its text (pair_refusal_message)."""
+    match parse_pairs(values, docs):
+        case tuple() as pairs:
+            return pairs
+        case (PairBadShape() | PairUnknownKey() | PairSameDocument() | PairNotLatex() | PairDocumentTwice()) as refused:
+            return StartupRefused(pair_refusal_message(refused))
+
+
+def pair_refusal_message(r: PairRefusal) -> str:
+    """The text the server refuses to start with for each --pair refusal."""
+    match r:
+        case PairBadShape(raw=raw):
+            return "--pair 는 <원문 키>=<번역문 키> 형식입니다: %r" % (raw,)
+        case PairUnknownKey(raw=raw, key=key):
+            return "--pair %s: 이 실행에 키 %s 의 문서가 없습니다" % (raw, key)
+        case PairSameDocument(raw=raw):
+            return "--pair %s: 원문과 번역문은 서로 다른 문서입니다" % raw
+        case PairNotLatex(raw=raw, key=key):
+            return "--pair %s: %s 는 원고에서 빌드하는 LaTeX 문서가 아닙니다" % (raw, key)
+        case PairDocumentTwice(raw=raw, key=key):
+            return "--pair %s: %s 는 이미 다른 짝에 들어 있습니다(한 문서는 짝 하나에만 속합니다)" % (raw, key)
 
 
 def make_docs(

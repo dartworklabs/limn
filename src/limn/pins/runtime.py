@@ -16,7 +16,10 @@ from limn.pins.lifecycle.service import PinLifecycle
 from limn.pins.listing.markdown import PinMarkdown
 from limn.pins.listing.projection import pin_state, public_record as view_public_record, suggest_view
 from limn.pins.listing.service import PinListing
+from limn.pins.location import mapping
 from limn.pins.location.copies_store import SyncedCopies
+from limn.pins.location.figure import PickedElement
+from limn.pins.location.input import PickRequest
 from limn.pins.location.lookup import (
     Locations,
     Locator as locate_Locator,
@@ -30,13 +33,29 @@ from limn.pins.location.lookup import (
     sync_all as locate_sync_all,
 )
 from limn.pins.location.position import EstContext, pin_est
-from limn.pins.location.resolve import PickContext
+from limn.pins.location.resolve import (
+    GeneratedCode,
+    GeneratedFile,
+    GeneratedGlossary,
+    GeneratedIndex,
+    NoSourceHere as PickNoSource,
+    PickContext,
+    Picked,
+    PickedRegion,
+    SourceUnreadable as PickUnreadable,
+    SynctexOutside,
+)
 from limn.pins.location.service import PinLocationService
 from limn.pins.location.source import PageGeometryCache, TokenCache
 from limn.pins.mentions import note_tags as pin_note_tags
-from limn.pins.model import EventType, Pin, Record, TrashedPin
+from limn.pins.model import EventType, LineSpan, Pin, Record, Region, TrashedPin
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
 from limn.pins.notice import PinNotice
+from limn.pins.pairing import model as pair_model
+from limn.pins.pairing.block_rules import FLOAT_ENVS
+from limn.pins.pairing.model import LinkFile, PairsMd, PinPlace as PairPlace
+from limn.pins.pairing.reading_service import LatexParser
+from limn.pins.pairing.service import LinkWriter, PairPlacing, PairService, pair_docs
 from limn.pins.record import Broken, parse_record as record_parse_record, parse_trashed as record_parse_trashed
 from limn.pins.store import KeptPinReader, PinFiles, PinLines, PinReader, PinStore, Row
 from limn.pins.suggestion import suggestion_of
@@ -52,15 +71,17 @@ from limn.pins.verdict import (
 from limn.platform.files import tex_lines, tree_part
 from limn.runtime import documents
 from limn.runtime.config import RunConfig
-from limn.runtime.documents import DOC_KEY_RE, Doc
+from limn.runtime.documents import DOC_KEY_RE, Doc, document_authority_target
 from limn.runtime.resources import RuntimeResources
-from limn.security.access import IdentitySource, Principal, Role
+from limn.security.access import IdentitySource, Principal, Role, checked_authority
 from limn.security.audit import AuditAction
 from limn.security.people_store import is_actor as _is_actor
 from limn.web.parse import DocumentFacts
 
 THREAD_MAX = 200
 TRASH_DAYS = 30
+# How many times pair_printed makes its asker again when a rebuild lands while it is made (GET /api/pair-place).
+PRINT_TRIES = 3
 
 
 @dataclass(frozen=True)
@@ -175,6 +196,9 @@ class PinCommands:
     # build owner's answer the composition root wires behind its own cache; by default no document answers any, so a
     # run assembled without it lists the pins it always listed.
     document_boxes: DocumentBoxes = lambda doc: None
+    # The existing LaTeX line parser bound for the translation pair reader (limn.pins.application.latex_parser), which
+    # reads a document's files in reading order (limn.pins.pairing.reading_service).
+    latex_parser: LatexParser = field(kw_only=True)
     pin_lifecycle: PinLifecycle = field(init=False)
     pin_claims: PinClaims = field(init=False)
     pin_trash: PinTrash = field(init=False)
@@ -184,6 +208,8 @@ class PinCommands:
     pin_markdown: PinMarkdown = field(init=False)
     geometry: PageGeometryCache = field(default_factory=PageGeometryCache, init=False)
     location_service: PinLocationService = field(init=False)
+    # The run's translation pairs and the memory of their alignments (limn.pins.pairing.service), made once per run.
+    pairs: PairService = field(init=False)
 
     @property
     def C(self) -> RunConfig:
@@ -217,6 +243,26 @@ class PinCommands:
         )
         self.pin_listing = PinListing(self, TRASH_DAYS)
         self.pin_markdown = PinMarkdown(self, self.known_pin_people, self.build_view, self.identity_source)
+        self.pairs = PairService(
+            lambda: pair_docs(self.C.pairs, self.doc_by_key),
+            lambda: self.C.pairs_file,
+            lambda: self.C.src,
+            lambda: self.C.state,
+            lambda: FLOAT_ENVS,
+            self.latex_parser,
+            time.monotonic,
+            lambda pin: self.pin_doc_key(pin.record),
+            LinkWriter(
+                self.pin_store,
+                self.pair_link_by,
+                lambda pins, links: self.pin_markdown.pins_md_text(pins, links=links),
+                lambda: time.time(),
+            ),
+            PairPlacing(
+                lambda doc, point: self.pair_locate(doc, point),
+                lambda doc, span, lines: self.pair_printed(doc, span, lines),
+            ),
+        )
         self.location_service = PinLocationService(
             lambda: PickContext(
                 self.C.src,
@@ -341,7 +387,25 @@ class PinCommands:
                 rel = pin.core.file_rel
                 if isinstance(rel, str) and rel and tree_part(root / rel, root, state) is not None:
                     paths.add(root / rel)
-        return paths
+        return paths | self.pairs.watched()
+
+    def anchor_stands(self, pin: Pin, lines: Sequence[str]) -> bool:
+        """Whether a stored line pin's anchor stands on its stored lines in lines (mapping.anchor_stands); False for a
+        pin that is not a line pin."""
+        match pin.core.place:
+            case LineSpan(lo=lo, hi=hi):
+                return mapping.anchor_stands(pin.core.anchor, lo, hi, lines)
+            case Region() | None:
+                return False
+
+    def pair_placer(self, key: str) -> Callable[[Pin], PairPlace | None] | None:
+        """Where the line pins of the document keyed key stand in its translation pair's other document
+        (limn.pins.pairing.service.PairService.placer, with this run's anchor check), or None. May align the pair."""
+        return self.pairs.placer(key, self.anchor_stands)
+
+    def pair_facts(self, pins: Sequence[Pin], links: LinkFile | None = None) -> PairsMd | None:
+        """What pins.md says of the translation pairs for pins (PairService.md_facts with anchor_stands)."""
+        return self.pairs.md_facts(pins, self.anchor_stands, links)
 
     def pin_reader(self) -> PinReader:
         """Issue saved-record reads without a sync collaborator or any save operations: a keeping reader over the
@@ -464,6 +528,94 @@ class PinCommands:
                 text if text is not None else (msg or {}).get("text", ""),
             )
         )
+
+    def pair_locate(self, doc: Doc, point: pair_model.PointRequest) -> pair_model.LocateResult:
+        """Where one point of doc's build traces to, in today's lines (GET /api/pair-place): the point becomes a pick
+        whose box has no width and no height (SyncTeX is asked at that point) and goes the way a pin's location goes
+        (PinLocationService.resolve), the build's line record included; the answer is the traced raw lines. A build
+        that is gone is BuildGone; a page that build does not have, a picture, a region, a generated file or a file
+        outside the manuscript is NoTextHere; NoSourceHere stays so only when SyncTeX names a line there (its lines
+        are not in today's manuscript), else it is NoTextHere. A stale pick - the manuscript is newer than the build
+        and its lines were not found through the build's own record of what it read - is NoSourceHere: a build without
+        that record has its lines used as they are only while the manuscript has not changed since (spec §4)."""
+        found = self.document_facts(doc).pick_pages(point.pdf_build)
+        if found is None:
+            return pair_model.BuildGone()
+        pdir, pages = found
+        if not 1 <= point.page <= len(pages):
+            return pair_model.NoTextHere()
+        width, height = pages[point.page - 1]
+        x, y = point.x * width, point.y * height
+        request = PickRequest(pdir, point.page, (x, y, x, y), (width, height), None, tuple(pages))
+        match self.location_service.resolve(doc, request):
+            case Picked(stale=True):
+                return pair_model.NoSourceHere()
+            case Picked(file=file, traced=traced):
+                try:
+                    rel = file.relative_to(self.C.src).as_posix()
+                except ValueError:
+                    return pair_model.NoTextHere()
+                lo, hi = pair_model.LineNo(traced.raw_lo), pair_model.LineNo(traced.raw_hi)
+                return pair_model.Located(pair_model.FileRel(rel), lo, hi)
+            case PickUnreadable():
+                return pair_model.SourceUnreadable()
+            case PickNoSource():
+                if self.location_service.synctex_answers(doc, request):
+                    return pair_model.NoSourceHere()
+                return pair_model.NoTextHere()
+            case (
+                PickedElement()
+                | PickedRegion()
+                | GeneratedFile()
+                | GeneratedIndex()
+                | GeneratedGlossary()
+                | GeneratedCode()
+                | SynctexOutside()
+            ):
+                return pair_model.NoTextHere()
+
+    def pair_printed(
+        self, doc: Doc, span: pair_model.Span, lines: Sequence[pair_model.SourceLine]
+    ) -> pair_model.PrintResult:
+        """Where lines of span print on the build doc has on screen (GET /api/pair-place), as a pin's mark is measured
+        (line_boxes): no_build when doc has no build with pages, not_in_build when that build prints no piece of them
+        (lines it did not read, a build that kept no record of them, a range past the mark's line cap). The page and
+        top are those of the first piece. lines is span's file as the alignment read it: the build measures today's
+        file, and when that is not lines the range asked is not the range the alignment placed, so nothing is
+        measured (not_in_build) - the check a pin's mark makes of its anchor (line_boxes' LinesHold).
+
+        The boxes and the build named are of one build: the asker takes the build on screen when it is made, so that
+        build is read just before and just after; when a rebuild landed in between, the asker is made again, at most
+        PRINT_TRIES times, and a build that never held still answers not_in_build. Builds only move on, so a name read
+        the same both times is the asker's."""
+        facts = self.document_facts(doc)
+        asker: BoxesFor | None = None
+        build: str | None = None
+        for _ in range(PRINT_TRIES):
+            before = facts.pick_pages(None)
+            asker = self.line_boxes(doc.key)
+            after = facts.pick_pages(None)
+            if asker is None or before is None or after is None or not after[1]:
+                return pair_model.NotPrinted("no_build")
+            if before[0] == after[0]:
+                build = after[0].name
+                break
+        if asker is None or build is None:
+            return pair_model.NotPrinted("not_in_build")
+        expected = tuple(lines)
+        pieces = asker(str(self.C.src / span.file), span.lo, span.hi, lambda today: tuple(today) == expected)
+        if not pieces:
+            return pair_model.NotPrinted("not_in_build")
+        boxes = tuple(pair_model.Piece(pair_model.PageNo(page), x, y, w, h) for page, (x, y, w, h) in pieces)
+        return pair_model.Printed(boxes[0].page, boxes[0].y, pair_model.BuildName(build), boxes)
+
+    def pair_link_by(self, authority: object, doc: Doc) -> Json:
+        """Who pressed POST /api/pair-link on doc ({login, name}), once authority is this run's for "pair-link" on doc;
+        else 403 invalid_authority (limn.security.access.checked_authority)."""
+        checked = checked_authority(
+            authority, self.pin_context().authority_scope, "pair-link", document_authority_target(doc)
+        )
+        return who(checked)
 
     def pin_context(self) -> PinContext:
         """The pin services' view of this instance (limn.pins.context.PinContext), made per call like pin_store(), so a

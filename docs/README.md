@@ -100,6 +100,12 @@ Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** 
 - To change a page verdict while it is still open, select the same word in the row again to withdraw it, then choose another. To remove any other verdict pin, choose **Erase** on its card. A saved verdict can't be edited.
 - Only people give verdicts. Agents carry them out.
 
+### Keep two language versions in step
+
+When a paper is written in one language and translated into another, the host can open both as one translation pair: `limn doc pair <name> <source key> <translation key> --restart` on an instance, or `--pair` with `limn serve` ([Write a manuscript in two languages](../README.md#write-a-manuscript-in-two-languages)). Limn then matches the paragraphs of the two manuscripts.
+
+The pair has a link, on at first. While it is on, an agent that works on a pin reads where the same passage stands in the other language version. It puts an edit that changes the meaning (content added or removed, a claim, number or term changed) into both manuscripts in one commit, and an edit that only polishes the wording into the pinned document alone. While you work on one language only, ask your agent to switch the link off. The agent then edits only the document you pinned.
+
 ### Edit, move or delete a pin
 
 - **Edit** changes the note or the line range.

@@ -26,6 +26,7 @@ class DocumentViews:
     now: Callable[[], float]
     builds: BuildFacts
     verdicts: VerdictFiles
+    pair_of: reads.PairOf = reads.no_pair
 
     def meta(self, doc: Doc, actor: Json, light: bool = False) -> Json:
         """The document's current viewer state; a full read also resynchronizes pin counts and ends with the
@@ -40,6 +41,7 @@ class DocumentViews:
             self.now(),
             self.builds,
             self.pins.change_token(),
+            self.pair_of,
         )
         if not light:
             out.update(self.pins.state_counts())
@@ -50,7 +52,7 @@ class DocumentViews:
         """The current document list and open-pin counts from a read without resynchronization; each entry ends with
         its verdict words (verdict_fields) after n_open."""
         counts, other = self.pins.counts_by_document({doc.key for doc in self.docs})
-        out = reads.docs_payload(self.docs, counts, other, self.settings().state, self.builds)
+        out = reads.docs_payload(self.docs, counts, other, self.settings().state, self.builds, self.pair_of)
         for entry, doc in zip(out["docs"], self.docs, strict=True):
             entry.update(verdict_fields(doc, self.verdicts.read(doc)))
         return out

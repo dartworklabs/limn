@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, NamedTuple, TypeAlias
 
 from limn.security.values import AuthorityScope
 
@@ -89,6 +89,27 @@ def kind_has_element_map(kind: DocKind) -> bool:
     Doc.has_element_map's rule, for the startup decisions made on a parsed --doc (serve_documents.DocSpec) before its
     Doc exists: only such a document may be given a build command (--doc-build)."""
     return kind == "figure"
+
+
+class PairDecl(NamedTuple):
+    """A translation pair the instance declares (--pair, PAIRS): the keys of two documents, the original and its
+    translation. The keys never change; a pair points at them."""
+
+    source: str
+    translation: str
+
+    @property
+    def key(self) -> str:
+        """The declaration as it is written on the command line and in the configuration."""
+        return "%s=%s" % (self.source, self.translation)
+
+
+def pair_of(pairs: Sequence[PairDecl], doc_key: str) -> PairDecl | None:
+    """The pair the document keyed doc_key is a side of, or None. A document is in one pair only."""
+    for pair in pairs:
+        if doc_key in (pair.source, pair.translation):
+            return pair
+    return None
 
 
 @dataclass(frozen=True)
