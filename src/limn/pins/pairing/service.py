@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import threading
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, Region, ReviewPin
 from limn.pins.pairing.align_rules import align, blocks_by_level, place_of
 from limn.pins.pairing.block_rules import overlapping
-from limn.pins.pairing.link_parse import link_value
+from limn.pins.pairing.link_parse import link_value, next_bytes, parse_links
 from limn.pins.pairing.link_queries import read_links
 from limn.pins.pairing.model import (
     Alignment,
@@ -31,7 +33,11 @@ from limn.pins.pairing.model import (
     EnvName,
     FileRel,
     LineNo,
+    LinkDamaged,
     LinkFile,
+    LinkMissing,
+    LinkRead,
+    LinkUnreadable,
     LinkValue,
     PairKey,
     PairLine,
@@ -44,6 +50,7 @@ from limn.pins.pairing.model import (
     TooLarge,
 )
 from limn.pins.pairing.reading_service import LatexParser, ReadDoc, Unreadable, read_document
+from limn.pins.store import PinsMdNotWritten, PinStore
 from limn.platform.files import BadPath, FileIdentity, ManuscriptFile, NotAFile, OutsideTree, file_in_tree
 from limn.runtime.documents import Doc, PairDecl
 
@@ -86,6 +93,44 @@ class _Kept:
     failed_at: float | None
 
 
+@dataclass(frozen=True)
+class LinkWriter:
+    """What switching a link needs of the run: the pin store (its lock and write_link), the check of a request's
+    authority for "pair-link" on a document - it answers who pressed ({login, name}) or raises 403
+    invalid_authority - the renderer of pins.md for pins with a given link file
+    (limn.pins.listing.markdown.PinMarkdown: pins_md_text(pins, links=...)) and the wall clock the switch is stamped
+    with."""
+
+    store: Callable[[], PinStore]
+    authorize: Callable[[object, Doc], Mapping[str, str]]
+    render: Callable[[Sequence[Pin], LinkFile], str]
+    wall: Callable[[], float]
+
+
+@dataclass(frozen=True)
+class LinkSet:
+    """The link is as asked - switched now, or already so: the changed pair's brief."""
+
+    brief: dict[str, object]
+
+
+@dataclass(frozen=True)
+class LinkStateUnreadable:
+    """pairs.json cannot be opened: nothing was written."""
+
+
+@dataclass(frozen=True)
+class LinkSetMdNotWritten:
+    """The link was switched but pins.md could not be replaced (error: the system's text, for the log only); the
+    brief says the new value."""
+
+    brief: dict[str, object]
+    error: str
+
+
+LinkOutcome = LinkSet | LinkStateUnreadable | LinkSetMdNotWritten
+
+
 def pair_docs(pairs: Sequence[PairDecl], by_key: Callable[[str], Doc | None]) -> list[PairDocs]:
     """The declared pairs whose two keys name a document of this run (startup refuses any other), in declared order."""
     out: list[PairDocs] = []
@@ -110,11 +155,12 @@ class PairService:
         parser: LatexParser,
         clock: Callable[[], float],
         doc_of: Callable[[Pin], str] = lambda pin: pin.core.doc or "",
+        writer: LinkWriter | None = None,
     ) -> None:
         """A service over the declared pairs, the link state file, the manuscript tree root and the state folder, the
         floating environments, the LaTeX parser and a monotonic clock; nothing remembered yet. doc_of names the
         document a pin belongs to (the run binds limn.runtime.documents.pin_doc_key: a pin stored without one is
-        the first document's)."""
+        the first document's). writer is what switching a link needs (set_link); a service without one only reads."""
         self._pairs: Callable[[], Sequence[PairDocs]] = pairs
         self._links_file: Callable[[], Path] = links_file
         self._root: Callable[[], Path] = root
@@ -123,6 +169,7 @@ class PairService:
         self._parser: LatexParser = parser
         self._clock: Callable[[], float] = clock
         self._doc_of: Callable[[Pin], str] = doc_of
+        self._writer: LinkWriter | None = writer
         self._memory: dict[str, _Kept] = {}
         self._guard: threading.Lock = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
@@ -207,6 +254,60 @@ class PairService:
                 return blocks_by_level(now.alignment)
             case TooLarge() | Unreadable():
                 return BlockCounts(Count(0), Count(0), Count(0))
+
+    def set_link(self, pair: PairDocs, linked: bool, authority: object, doc: Doc) -> LinkOutcome:
+        """Switch pair's link to linked for POST /api/pair-link on doc (spec §2 쓰기), as authority (its login and name
+        are recorded), and answer the pair's brief from doc's side.
+
+        The authority must be this run's, for "pair-link" on doc (writer.authorize; else 403 invalid_authority,
+        before anything is read). pairs.json that cannot be opened answers LinkStateUnreadable and writes nothing. Switching on aligns the
+        pair now, before the pin lock is taken, so the pins.md of this request has the places. Under the pin lock the
+        file is read again and its next bytes made (next_bytes): none - the value is already so - writes nothing;
+        else the pin store writes pairs.json, then pins.md drawn with the file about to be written (write_link); a
+        damaged file's bytes are kept as a .bak first. No alignment and no git run under the lock."""
+        writer = self._writer
+        if writer is None:
+            raise RuntimeError("this pair service has no link writer")
+        by = writer.authorize(authority, doc)
+        match self._read_links():
+            case LinkUnreadable():
+                return LinkStateUnreadable()
+            case LinkMissing() | LinkRead() | LinkDamaged():
+                pass
+        if linked:
+            self.aligned(pair)
+        store = writer.store()
+        with store.lock:
+            file = read_links(self._links_file())
+            backup: bytes | None = None
+            match file:
+                case LinkUnreadable():
+                    return LinkStateUnreadable()
+                case LinkDamaged(original=original):
+                    backup = original
+                case LinkMissing() | LinkRead():
+                    pass
+            ts = writer.wall()
+            at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+            declared = [PairKey(p.decl.key) for p in self._pairs()]
+            data = next_bytes(file, declared, PairKey(pair.decl.key), linked, at, ts, by)
+            if data is None:
+                return LinkSet(self._brief_now(doc.key))
+            about = parse_links(data)
+            written = store.write_link(data, backup, lambda pins: writer.render(pins, about))
+        match written:
+            case PinsMdNotWritten(error=error):
+                print("warning: the pair link was written but pins.md was not: %s" % error, file=sys.stderr)
+                return LinkSetMdNotWritten(self._brief_now(doc.key), error)
+            case None:
+                return LinkSet(self._brief_now(doc.key))
+
+    def _brief_now(self, doc_key: str) -> dict[str, object]:
+        """brief of a document known to be in a pair."""
+        brief = self.brief(doc_key)
+        if brief is None:
+            raise RuntimeError("the document %s is in no pair" % doc_key)
+        return brief
 
     def md_facts(self, pins: Sequence[Pin], stands: AnchorStands, links: LinkFile | None = None) -> PairsMd | None:
         """What pins.md says of the pairs for pins, or None when no pair is declared (spec §7, §11).

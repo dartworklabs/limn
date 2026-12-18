@@ -41,7 +41,7 @@ from limn.pins.notice import PinNotice
 from limn.pins.pairing.block_rules import FLOAT_ENVS
 from limn.pins.pairing.model import LinkFile, PairsMd, PinPlace as PairPlace
 from limn.pins.pairing.reading_service import LatexParser
-from limn.pins.pairing.service import PairService, pair_docs
+from limn.pins.pairing.service import LinkWriter, PairService, pair_docs
 from limn.pins.record import Broken, parse_record as record_parse_record, parse_trashed as record_parse_trashed
 from limn.pins.store import KeptPinReader, PinFiles, PinLines, PinReader, PinStore, Row
 from limn.pins.suggestion import suggestion_of
@@ -57,9 +57,9 @@ from limn.pins.verdict import (
 from limn.platform.files import tex_lines, tree_part
 from limn.runtime import documents
 from limn.runtime.config import RunConfig
-from limn.runtime.documents import DOC_KEY_RE, Doc
+from limn.runtime.documents import DOC_KEY_RE, Doc, document_authority_target
 from limn.runtime.resources import RuntimeResources
-from limn.security.access import IdentitySource, Principal, Role
+from limn.security.access import IdentitySource, Principal, Role, checked_authority
 from limn.security.audit import AuditAction
 from limn.security.people_store import is_actor as _is_actor
 from limn.web.parse import DocumentFacts
@@ -236,6 +236,12 @@ class PinCommands:
             self.latex_parser,
             time.monotonic,
             lambda pin: self.pin_doc_key(pin.record),
+            LinkWriter(
+                self.pin_store,
+                self.pair_link_by,
+                lambda pins, links: self.pin_markdown.pins_md_text(pins, links=links),
+                lambda: time.time(),
+            ),
         )
         self.location_service = PinLocationService(
             lambda: PickContext(
@@ -502,6 +508,14 @@ class PinCommands:
                 text if text is not None else (msg or {}).get("text", ""),
             )
         )
+
+    def pair_link_by(self, authority: object, doc: Doc) -> Json:
+        """Who pressed POST /api/pair-link on doc ({login, name}), once authority is this run's for "pair-link" on doc;
+        else 403 invalid_authority (limn.security.access.checked_authority)."""
+        checked = checked_authority(
+            authority, self.pin_context().authority_scope, "pair-link", document_authority_target(doc)
+        )
+        return who(checked)
 
     def pin_context(self) -> PinContext:
         """The pin services' view of this instance (limn.pins.context.PinContext), made per call like pin_store(), so a

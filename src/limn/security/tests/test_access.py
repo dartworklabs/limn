@@ -1426,3 +1426,54 @@ class ServeBusyPort(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PairLinkRoles(AccessBase):
+    """POST /api/pair-link (spec §2 쓰기): owner, editor and agent may switch a pair's link; a viewer may not; the
+    authority is bound to the document and to the operation."""
+
+    def setUp(self):
+        """ms=en served, Alice an owner, Bob an editor, Carol a viewer."""
+        super().setUp()
+        from helpers_pairs import serve_pair
+
+        serve_pair(self)
+        self.set_people(
+            [
+                {"login": "alice@example.com", "name": "Alice", "role": "owner"},
+                {"login": "bob@example.com", "name": "Bob", "role": "editor"},
+                {"login": "carol@example.com", "name": "Carol", "role": "viewer"},
+            ]
+        )
+
+    def test_owner_editor_and_agent_may_change_the_link(self):
+        """Each of them switches it, and the file says the last value."""
+        for headers, linked in ((ALICE, False), (BOB, True), (None, False)):
+            code, d = self.call("POST", "/api/pair-link", {"doc": "ms", "linked": linked}, headers)
+            self.assertEqual((code, d.get("linked")), (200, linked), d)
+        self.assertFalse(json.loads(ps.APP.C.pairs_file.read_text())["links"]["ms=en"]["linked"])
+
+    def test_a_viewer_is_refused_with_viewer_only(self):
+        """Carol is refused before anything is read or written."""
+        code, d = self.call("POST", "/api/pair-link", {"doc": "ms", "linked": False}, CAROL)
+        self.assertEqual((code, d["reason"]), (403, "viewer_only"))
+        self.assertFalse(ps.APP.C.pairs_file.exists())
+
+    def test_the_authority_is_bound_to_the_document_and_the_operation(self):
+        """An authority issued for /api/hold, or for the other document, does not switch the link."""
+        from limn.web.errors import HTTPError
+
+        from helpers_authority import post_authority
+
+        commands = ps.APP.assembly.pins.commands
+        ms, en = ps.APP.docs[0], ps.APP.docs[1]
+        pair = commands.pairs.pair_for("ms")
+        scope = commands.pin_context()
+        for authority in (
+            post_authority(scope.store, {"login": "alice@example.com", "name": "Alice"}, "hold", ms),
+            post_authority(scope.store, {"login": "alice@example.com", "name": "Alice"}, "pair-link", en),
+        ):
+            with self.subTest(operation=authority._operation), self.assertRaises(HTTPError) as refused:
+                commands.pairs.set_link(pair, False, authority, ms)
+            self.assertEqual(refused.exception.body["reason"], "invalid_authority")
+        self.assertFalse(ps.APP.C.pairs_file.exists())

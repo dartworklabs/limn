@@ -254,3 +254,10 @@ class PairPage:
 
     offset: Count
     limit: Count
+
+
+@dataclass(frozen=True)
+class LinkRequest:
+    """POST /api/pair-link's body as parsed: the value the pair's link is to have."""
+
+    linked: bool

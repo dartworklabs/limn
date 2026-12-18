@@ -315,9 +315,9 @@ def pin_route_bundle(
     from limn.pins.lifecycle.routes import actions as lifecycle_actions
     from limn.pins.listing.routes import get as listing_get
     from limn.pins.location.routes import POST_PATH as PICK_PATH, get as location_get, post as location_post
-    from limn.pins.pairing.routes import get as pairing_get
+    from limn.pins.pairing.routes import PAIR_LINK_PATH, get as pairing_get, post as pairing_post
     from limn.pins.trash.routes import actions as trash_actions, other_posts as trash_posts
-    from limn.web.routes import PostDocRoute, RouteBundle
+    from limn.web.routes import PostDocRequest, PostDocRoute, RouteBundle
 
     actions: dict[str, PinAction] = {}
     for group in (lifecycle_actions(app), claims_actions(app), editing_actions(editing), trash_actions(app)):
@@ -325,6 +325,11 @@ def pin_route_bundle(
             if name in actions:
                 raise ValueError("duplicate pin action route: %s" % name)
             actions[name] = action
+
+    def pair_link(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """POST /api/pair-link through the run's pair service (named: the checker cannot type it as a lambda here)."""
+        return pairing_post(request, app.pairs)
+
     return RouteBundle(
         get=(
             lambda request: listing_get(request, app, remote_base_for),
@@ -334,6 +339,7 @@ def pin_route_bundle(
         post_documents=(
             PostDocRoute(PICK_PATH, lambda request: location_post(request, app)),
             PostDocRoute(POST_PATH, lambda request: editing_post(request, editing), new_pin=POST_NEW_PIN),
+            PostDocRoute(PAIR_LINK_PATH, pair_link),
         ),
         pin_actions=actions,
         other_posts=trash_posts(app),
