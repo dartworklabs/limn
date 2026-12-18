@@ -123,6 +123,10 @@ class BuildSubsystem:
     # a document nothing could print a mark for (BuildQueries.boxes). The composition root hands it to the pin
     # consumer, which declares its shape as limn.pins.needs.DocumentBoxes.
     boxes: Callable[[Doc], MarkBoxes | None] = lambda doc: None
+    # The manuscript files the build a document has on screen is known to have read, as POSIX paths below its build
+    # root (BuildQueries.source_reads). The composition root hands it to the document selector, which tells LaTeX
+    # documents on one folder apart by it (limn.runtime.documents.BuildReads).
+    source_reads: Callable[[Doc], frozenset[str]] = lambda doc: frozenset()
 
 
 def assemble_builds(
@@ -188,4 +192,5 @@ def assemble_builds(
         routes,
         commands.initialize,
         lambda doc: queries.boxes(doc, settings().dpi),
+        queries.source_reads,
     )

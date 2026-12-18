@@ -360,6 +360,11 @@ class WindowCache:
         return rows
 
 
+def no_history_apart(_doc: Doc) -> tuple[Path, ...]:
+    """The history_apart of a context whose maker knows no build: no file of any document's folder is another's."""
+    return ()
+
+
 @dataclass(frozen=True)
 class RevisionContext:
     """What a revision service needs from the instance, made per request by the composition root."""
@@ -375,6 +380,9 @@ class RevisionContext:
     history_files: Callable[[Doc], tuple[Path, ...] | None]
     overlay: Callable[[Doc], dict[str, Any] | None]
     windows: WindowCache  # the run's history windows per HEAD (revision_window), so a status poll does not walk the log
+    # The build owner's answer for a LaTeX document: the files in its folder that are another LaTeX document's alone
+    # (revision_scope leaves them out of its history); none for any other document.
+    history_apart: Callable[[Doc], tuple[Path, ...]] = no_history_apart
 
 
 class RevisionSpec(NamedTuple):
@@ -461,14 +469,21 @@ def files_pathspec(rels: Sequence[str]) -> list[str]:
     return [":(literal)" + rel for rel in rels] + [":(exclude,literal)%s/" % rel for rel in rels]
 
 
-def revision_scope(D: RevisionDoc, files: Sequence[Path] | None = None) -> tuple[Path, list[str]] | TooManyFiles | None:
+def revision_scope(
+    D: RevisionDoc, files: Sequence[Path] | None = None, apart: Sequence[Path] = ()
+) -> tuple[Path, list[str]] | TooManyFiles | None:
     """Returns the repository and Git pathspec of document D's history, or None for a document without revisions (not
     D.shows_revisions), a main file outside its build root, or a folder outside Git; TooManyFiles for files that are
     more than HISTORY_PATHS_MAX.
 
     files None: a LaTeX document - just the manuscript text inside the chosen main .tex's folder. D.src is the
     build-copy scope, so multiple documents can share the same root. The change history must be filtered to
-    D.main.parent, or commits from the body, highlights, and cover letter get mixed together.
+    D.main.parent, or commits from the body, highlights, and cover letter get mixed together. apart are the files of
+    that folder that are another LaTeX document's alone (RevisionContext.history_apart: the main file of a document
+    whose main file shares the folder, unless D's build on screen read it), as absolute paths below the folder D was
+    registered with: each is left out by its literal path, so a commit that changed nothing else of the folder is not
+    D's, and one that changed more shows the rest. A path outside the repository names nothing. Only a LaTeX document
+    is given any; with files, apart is not read.
     files given: a figure, a Markdown or a text document - exactly those files (RevisionBuildQueries.history_files: a
     figure document's map, the PDF the map names and the map's scripts and shared components; a Markdown or text
     document's own file), found from the repository holding D.src (_files_scope): no file below one of their names and
@@ -501,6 +516,7 @@ def revision_scope(D: RevisionDoc, files: Sequence[Path] | None = None) -> tuple
     exts = ("tex", "bib", "sty", "cls", "bst")
     paths = [":(glob)%s*.%s" % (at, ext) for ext in exts]
     paths += [":(glob)%s**/*.%s" % (at, ext) for ext in exts]
+    paths += [":(exclude,literal)" + rel for rel in repo_files(repo, apart)]
     # Nothing under a dot-named part is the manuscript (limn.platform.files.tree_part; the build copy skips dot folders,
     # limn.builds.artifacts._excluded_dir), so a committed .private/notes.tex or .old.bib is no document's history.
     return repo, paths + dot_excludes(prefix)
@@ -635,15 +651,19 @@ def _log_rows(repo: Path, paths: Sequence[str], count: int) -> list[Json] | None
 
 
 def revision_window(
-    D: RevisionDoc, files: Sequence[Path] | None = None, windows: WindowCache | None = None
+    D: RevisionDoc,
+    files: Sequence[Path] | None = None,
+    windows: WindowCache | None = None,
+    apart: Sequence[Path] = (),
 ) -> tuple[Path, list[str], list[Json]] | NoHistory:
     """The document's history window - the one list every revision path reads: its repository, pathspec
     (revision_scope) and its REVISION_HISTORY_MAX most recent commits as history rows in ancestry order (_log_rows). The
     lists of GET /api/revisions are its first rows and its pages, a request may name only its commits (a range's base
     also their first parents), and a pin's close_ref is resolved among its first REVISION_RECENT. No rows when git
     cannot list them; NoHistory for a document without history (TooManyFiles for one with too many history files).
-    windows, when given, keeps the rows per HEAD."""
-    found = revision_scope(D, files)
+    windows, when given, keeps the rows per HEAD. apart are the files a LaTeX document's history leaves out
+    (revision_scope)."""
+    found = revision_scope(D, files, apart)
     if found is None:
         return NoHistory()
     if isinstance(found, TooManyFiles):
@@ -671,6 +691,7 @@ def revision_history(
     files: Sequence[Path] | None = None,
     page: HistoryPage | None = None,
     windows: WindowCache | None = None,
+    apart: Sequence[Path] = (),
 ) -> Json | CommitNotRecent:
     """GET /api/revisions: the document's manuscript commits from its history window (revision_window, ancestry order),
     each {id, date, subject, author, time, parents}, or available: false when it has no history. Without page, the
@@ -678,8 +699,8 @@ def revision_history(
     (history_page) with `more` added, or CommitNotRecent for a before outside it. A document with more history files
     than HISTORY_PATHS_MAX (TooManyFiles) answers available false with reason too_many_files and that limit, so the
     viewer can say why. files are a figure or Markdown document's history files (revision_scope); None for a LaTeX
-    document. windows keeps the window per HEAD."""
-    window = revision_window(D, files, windows)
+    document, whose history leaves out apart (revision_scope). windows keeps the window per HEAD."""
+    window = revision_window(D, files, windows, apart)
     if isinstance(window, TooManyFiles):
         return {"available": False, "revisions": [], "reason": "too_many_files", "limit": HISTORY_PATHS_MAX}
     if isinstance(window, NoHistory) or not window[2] and not _has_history(window[0], window[1]):
@@ -751,12 +772,17 @@ def resolve_range(repo: Path, base: str, head: str) -> RangeEnds | BaseAfterHead
 
 
 def range_ends(
-    D: RevisionDoc, commit: str, base: str, files: Sequence[Path] | None = None, windows: WindowCache | None = None
+    D: RevisionDoc,
+    commit: str,
+    base: str,
+    files: Sequence[Path] | None = None,
+    windows: WindowCache | None = None,
+    apart: Sequence[Path] = (),
 ) -> tuple[Path, list[str], RangeEnds] | NoHistory | CommitNotRecent | DiffFailed | RangeRefusal:
     """The repository, pathspec and resolved ends of document D's range base..commit: commit must be in the history
-    window and base in it or the first parent of one of its commits (window_base; otherwise outside_base says why);
-    then resolve_range."""
-    window = revision_window(D, files, windows)
+    window (revision_window of files and apart) and base in it or the first parent of one of its commits (window_base;
+    otherwise outside_base says why); then resolve_range."""
+    window = revision_window(D, files, windows, apart)
     if isinstance(window, NoHistory):
         return window
     repo, paths, rows = window
@@ -847,6 +873,7 @@ def revision_diff(
     ctx: RevisionContext,
     files: Sequence[Path] | None = None,
     base: str | None = None,
+    apart: Sequence[Path] = (),
 ) -> Json | DiffRefusal | RangeRefusal:
     """GET /api/revision-diff: the selected commit's unified diff against its first parent (a merge too, as in the
     comparison PDF; a root commit against nothing) (commit is a full SHA-1, checked by the request parser). With pin
@@ -854,10 +881,10 @@ def revision_diff(
     returned unchanged either way. With base (issue #188, never together with pin - the request parser refuses that),
     the range's answer instead (range_diff). Only a commit in the document's history window is read. files are a
     figure or Markdown document's history files, which scope both the list and the diff (revision_scope); None for a
-    LaTeX document."""
+    LaTeX document, whose list and diff leave out apart (revision_scope)."""
     if base is not None:
-        return range_diff(D, commit, base, files, ctx.windows)
-    window = revision_window(D, files, ctx.windows)
+        return range_diff(D, commit, base, files, ctx.windows, apart)
+    window = revision_window(D, files, ctx.windows, apart)
     if isinstance(window, NoHistory):
         return window
     repo, paths, rows = window
@@ -897,15 +924,21 @@ def revision_diff(
 
 
 def range_diff(
-    D: RevisionDoc, commit: str, base: str, files: Sequence[Path] | None = None, windows: WindowCache | None = None
+    D: RevisionDoc,
+    commit: str,
+    base: str,
+    files: Sequence[Path] | None = None,
+    windows: WindowCache | None = None,
+    apart: Sequence[Path] = (),
 ) -> Json | DiffRefusal | RangeRefusal:
     """GET /api/revision-diff with base: the cumulative diff of the manuscript from the range's old side to commit
     (range_ends: base, or the merge base for a base on another line), renames paired (-M, ranges only), cut like a
     commit's. The answer adds base (the old side used), merge_base (only when the merge base was used), commits (the
     number of the document's commits in the range), commit_ids (those commits in ancestry order, at most
     REVISION_HISTORY_MAX - what the viewer paints) and files ([{path, old_path?, add, del}], complete even when diff is cut). An
-    empty range (base == commit) answers an empty diff, commits 0 and no commit ids or files."""
-    found = range_ends(D, commit, base, files, windows)
+    empty range (base == commit) answers an empty diff, commits 0 and no commit ids or files. files and apart scope
+    the range as they scope the history (revision_scope)."""
+    found = range_ends(D, commit, base, files, windows, apart)
     if not isinstance(found, tuple):
         return found
     repo, paths, ends = found
@@ -1236,16 +1269,18 @@ def revision_pin_scope(
     (issue #24) - so a moved or cloned checkout keeps the agent's lines - in the run's registered coordinates, and named
     in the repository lexically (_repo_rel), so a folder replaced by a symlink after startup changes neither the pin's
     file nor its recorded ranges; a path the rule cannot place is dropped and the pin's hunks are inferred as before.
-    Unless the same pin facts were decided for this commit before (ctx.cache), reads the commit's files within one of
-    the cache's slots and decides with revisions.scope.pin_scope(); an unreadable commit is mode "commit" and not
-    stored."""
+    Unless the same pin facts were decided for this commit and path range before (ctx.cache), reads the commit's files
+    within one of the cache's slots and decides with revisions.scope.pin_scope(); an unreadable commit is mode "commit"
+    and not stored."""
     projected = ctx.pins(pid, D.key, lambda path: _repo_rel(D, repo, path))
     if projected is None:
         return PinNotInDoc()
     changes = [
         RepoRange(change.file, change.lo, change.hi) for change in matching_pin_changes(projected, head, revisions)
     ]
-    key = (str(repo), base, head, _scope_facts(projected, changes))
+    # The path range is part of the question: a LaTeX document's range leaves out another document's main file only while
+    # its build on screen does not read it (BuildQueries.history_apart), so the same commit can read other files later.
+    key = (str(repo), base, head, json.dumps(list(paths)), _scope_facts(projected, changes))
     hit = ctx.cache.get(key)
     if hit is not None:
         return hit
@@ -1269,7 +1304,12 @@ def revision_first_parent(repo: Path, commit: str) -> str | None:
 
 
 def revision_spec(
-    D: RevisionDoc, commit: str, pin: int | None, ctx: RevisionContext, base: str | None = None
+    D: RevisionDoc,
+    commit: str,
+    pin: int | None,
+    ctx: RevisionContext,
+    base: str | None = None,
+    apart: Sequence[Path] = (),
 ) -> RevisionSpec | SpecRefusal | RangeRefusal:
     """What to compare. With pin (v0.3) the new side is old + only that pin's blocks - unless the pin owns the whole
     commit or none of it, in which case the spec (and its cache entry) is the whole-commit one. The cache identity of a
@@ -1278,10 +1318,11 @@ def revision_spec(
     before 0.3; a malformed one was refused by the request parser), a build root outside the repository, a first
     commit, and a pin D does not have. A document not built from LaTeX source has no comparison PDF - a figure
     document's changes are its pages overlaid in the viewer - and is refused as a document without history is
-    (CommitNotRecent), before any git call."""
+    (CommitNotRecent), before any git call. The window is the document's history as GET /api/revisions lists it: without
+    the files that are another LaTeX document's alone (apart: RevisionContext.history_apart of the document)."""
     if not D.builds_from_source:
         return CommitNotRecent()
-    window = revision_window(D, None, ctx.windows)
+    window = revision_window(D, None, ctx.windows, apart)
     if isinstance(window, NoHistory) or commit not in {r["id"] for r in window[2]}:
         return CommitNotRecent()
     repo, paths, revisions = window[0], tuple(window[1]), window[2]

@@ -20,6 +20,7 @@ import tempfile
 import time
 import tokenize
 import unittest
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import get_args
@@ -151,6 +152,17 @@ CAPABILITY_TABLE = {
         "rebuildable": False,
     },
 }
+
+
+def reads_of(read: Mapping[str, Collection[str]]) -> Callable[[Doc], frozenset[str]]:
+    """A BuildReads that answers, for the document of each key, the files `read` lists under it (none for a key it
+    does not hold)."""
+
+    def reads(doc: Doc) -> frozenset[str]:
+        """The files read lists for doc."""
+        return frozenset(read.get(doc.key, ()))
+
+    return reads
 
 
 @dataclass
@@ -454,6 +466,63 @@ class Lookups(Fixture):
         twin = Doc("twin", "twin", "tex", self.src, self.src / "main.tex", paths=self.paths)
         self.assertIs(documents.doc_for_file([twin, self.ms], self.src, "main.tex"), twin)
         self.assertIs(documents.doc_for_file([self.ms, twin], self.src, "main.tex"), self.ms)
+
+    def test_doc_for_file_gives_a_main_file_to_its_own_latex_document(self):
+        """Two LaTeX documents on one folder: each one's main file is its own wherever it is listed, with no build asked."""
+
+        def never(doc: Doc) -> frozenset[str]:
+            """A reads that must not be asked."""
+            raise AssertionError("the main file needs no build")
+
+        (self.src / "english.tex").write_text("\\relax\n", encoding="utf-8")
+        en = Doc("en", "영어", "tex", self.src, self.src / "english.tex", paths=self.paths)
+        for docs in ([self.ms, en], [en, self.ms], [self.rv, self.ms, en]):
+            with self.subTest(order=[d.key for d in docs]):
+                self.assertIs(documents.doc_for_file(docs, self.src, "english.tex", never), en)
+                self.assertIs(documents.doc_for_file(docs, self.src, str(self.src / "main.tex"), never), self.ms)
+
+    def test_doc_for_file_gives_a_file_to_the_first_latex_document_whose_build_read_it(self):
+        """A file that is no main file goes to the first listed document whose build read it; when every build or no
+        build read it, to the first listed. The paths asked are below each document's build root."""
+        en = Doc("en", "영어", "tex", self.src, self.src / "english.tex", paths=self.paths)
+        fr = Doc("fr", "불어", "tex", self.src, self.src / "french.tex", paths=self.paths)
+        docs = [self.ms, en, fr]
+        cases = (
+            ({"en": {"sec/intro.tex"}}, en),
+            ({"en": {"sec/intro.tex"}, "fr": {"sec/intro.tex"}}, en),
+            ({"fr": {"sec/intro.tex"}}, fr),
+            ({"ms": {"sec/intro.tex"}, "en": {"sec/intro.tex"}, "fr": {"sec/intro.tex"}}, self.ms),
+            ({}, self.ms),
+            ({"en": {"intro.tex", "other/sec/intro.tex"}}, self.ms),
+        )
+        for read, want in cases:
+            with self.subTest(read=read):
+                got = documents.doc_for_file(docs, self.src, "sec/intro.tex", reads_of(read))
+                self.assertIs(got, want)
+
+    def test_doc_for_file_asks_no_build_unless_latex_documents_are_level(self):
+        """One LaTeX document, a deeper one, a figure document level with it and two level figure documents decide
+        without a build: reads is asked only to tell level LaTeX documents apart."""
+
+        def never(doc: Doc) -> frozenset[str]:
+            """A reads that must not be asked."""
+            raise AssertionError("no LaTeX documents are level")
+
+        fig = Doc("fig", "그림", "figure", self.src, self.src / "a.limnmap.json", paths=self.paths)
+        fig2 = Doc("fig2", "그림 2", "figure", self.src, self.src / "b.limnmap.json", paths=self.paths)
+        self.assertIs(documents.doc_for_file([self.ms, self.rr, self.rv], self.src, "rr/x.tex", never), self.rr)
+        self.assertIs(documents.doc_for_file([self.ms, self.rr, self.rv], self.src, "x.tex", never), self.ms)
+        self.assertIs(documents.doc_for_file([fig, self.ms], self.src, "x.tex", never), self.ms)
+        self.assertIs(documents.doc_for_file([fig, fig2, self.ms], self.src, "x.py", never), fig)
+
+    def test_request_doc_hands_the_reads_to_the_file_rule(self):
+        """request_doc without a key routes by the file with the reads it was given; with a key it asks nothing."""
+        en = Doc("en", "영어", "tex", self.src, self.src / "english.tex", paths=self.paths)
+        docs = [self.ms, en]
+        reads = lambda d: frozenset({"sec/intro.tex"} if d is en else ())  # noqa: E731 - a one-line stand-in
+        self.assertIs(documents.request_doc(docs, self.src, None, "sec/intro.tex", reads), en)
+        self.assertIs(documents.request_doc(docs, self.src, None, "sec/intro.tex"), self.ms)
+        self.assertIs(documents.request_doc(docs, self.src, "ms", "sec/intro.tex", reads), self.ms)
 
     def test_doc_for_file_lets_a_deeper_figure_folder_beat_the_suffix(self):
         """Depth is judged before the suffix: a .tex file inside a deeper figure folder goes to that figure document,

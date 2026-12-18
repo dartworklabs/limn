@@ -712,7 +712,9 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         # commits this value to built_src_mtime/history - using the build start time (before the pull) instead
         # caused the new mtime from the pull to be misread as "not built yet", leaving the "manuscript modified"
         # badge on even right after a success.
-        compiled_at = build.src_mtime(D, cfg.state, force=True)
+        # The files another document owns count only once latexmk has said this build read them (newest_read_apart
+        # below), not because the build on screen read them.
+        compiled_at, apart_mtimes = build.src_mtime_reading_none_apart(D, cfg.state)
 
         keep = _kept(D)
         try:
@@ -819,22 +821,26 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         except OSError:
             return False
 
-    # What this run read: the figure-set files of another document that the manuscript uses count as part of it. Only a
-    # recorder file this run wrote says so - a main.fls shipped with the manuscript is the copy's, not latexmk's - and
-    # only the files the scan before latexmk had. When latexmk vouched for the copy, its kept .fls counts only if it is
-    # the one published with the build on screen; otherwise none is published, and the next rebuild cannot skip. A
-    # damaged recorder file must not fail a build that made its pages.
+    # What this run read: the files of another document that the manuscript uses - a figure-set file, another LaTeX
+    # document's main file - count as part of it. Only a recorder file this run wrote says so - a main.fls shipped with
+    # the manuscript is the copy's, not latexmk's - and only the files the scan before latexmk had. When latexmk vouched
+    # for the copy, its kept .fls counts only if it is the one published with the build on screen; otherwise none is
+    # published, and the next rebuild cannot skip. Without one the run is read as a query will read its pages
+    # (build.unrecorded_inputs). A damaged recorder file must not fail a build that made its pages.
     recorder: Path | None = fls if written(fls) or (settled and as_on_screen(fls)) else None
-    reads: frozenset[str] = frozenset()
-    if scan is not None and recorder is not None and not D.apart.empty:
+    recorded: frozenset[str] = frozenset()
+    if not D.apart.empty:
         try:
-            reads = build.read_in_scan(scan, build.recorded_inputs(D, recorder))
+            recorded = build.recorded_inputs(D, recorder) if recorder is not None else build.unrecorded_inputs(D)
         except (OSError, ValueError):
-            reads = frozenset()
+            recorded = build.unrecorded_inputs(D)
     src_hash = None
     if scan is not None:
+        reads = build.read_in_scan(scan, recorded)
         compiled_at = max(compiled_at, build.newest_read_apart(D, scan, reads))
         src_hash = build.fingerprint_of(build.without_apart(D, scan, reads))
+    else:  # no scan to take the mtimes from: those measured when the build started
+        compiled_at = max([compiled_at, *(apart_mtimes[rel] for rel in recorded if rel in apart_mtimes)])
 
     def failed(kind: OutputFailureKind, detail: str = "") -> BuildFailed:
         """This build's failure of `kind`, with latexmk's last lines and what it compiled."""

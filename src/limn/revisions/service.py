@@ -35,9 +35,12 @@ class RevisionRequests:
         a before outside it). A figure document's list covers the files its current build's map names
         (RevisionBuildQueries.history_files), and its answer adds `overlay`, the two builds the viewer lays one over
         the other - present even when the folder has no Git history. Any other document's unpaged answer keeps its two
-        keys."""
+        keys. A LaTeX document's list leaves out the commits that changed only another LaTeX document's main file
+        (RevisionContext.history_apart)."""
         context = self.context()
-        out = revisions.revision_history(doc, context.history_files(doc), page, context.windows)
+        out = revisions.revision_history(
+            doc, context.history_files(doc), page, context.windows, context.history_apart(doc)
+        )
         if isinstance(out, CommitNotRecent):
             return out
         overlay = context.overlay(doc)
@@ -51,7 +54,9 @@ class RevisionRequests:
         """Read the source changes between a commit and its parent, or from base to the commit (a range), scoped like
         history()."""
         context = self.context()
-        return revisions.revision_diff(doc, commit, pin, context, context.history_files(doc), base)
+        return revisions.revision_diff(
+            doc, commit, pin, context, context.history_files(doc), base, context.history_apart(doc)
+        )
 
     def sources(self, doc: Doc, commit: str, base: str | None = None) -> dict[str, Any] | DiffRefusal | RangeRefusal:
         """The file of a document the browser draws (a Markdown or a text document) on the two sides of a commit, or of
@@ -67,7 +72,8 @@ class RevisionRequests:
         self, doc: Doc, commit: str, pin: int | None = None, base: str | None = None
     ) -> dict[str, Any] | StatusRefusal | RangeRefusal:
         """Read a comparison job or cached PDF state (of the range from base when given)."""
-        return jobs.revision_status(doc, commit, pin, self.context(), base)
+        context = self.context()
+        return jobs.revision_status(doc, commit, pin, context, base, context.history_apart(doc))
 
     def start(
         self, doc: Doc, commit: str, pin: int | None = None, *, authority: PostAuthority, base: str | None = None
@@ -80,10 +86,11 @@ class RevisionRequests:
             "revision-build",
             document_authority_target(doc),
         )
-        return jobs.revision_start(doc, commit, pin, context, base)
+        return jobs.revision_start(doc, commit, pin, context, base, context.history_apart(doc))
 
     def pdf(
         self, doc: Doc, commit: str, pin: int | None = None, base: str | None = None
     ) -> bytes | PdfRefusal | RangeRefusal:
         """Read the comparison PDF (of the range from base when given), or return the existing refusal outcome."""
-        return jobs.revision_pdf(doc, commit, pin, self.context(), base)
+        context = self.context()
+        return jobs.revision_pdf(doc, commit, pin, context, base, context.history_apart(doc))
