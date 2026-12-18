@@ -15,10 +15,12 @@ function standsSideBySide(areaWidth: number) {
   return areaWidth >= SPLIT_ROW_MIN;
 }
 // The document the side pane opens with, of the instance's documents (keys, in their order) while main is on the main
-// pane: the one it showed last (remembered) while it is still a document and not the main one, else the document after
-// main, round to the first; null for fewer than two documents. Pure.
-function firstSideDoc(keys: string[], main: string | null, remembered: string | null) {
+// pane: main's linked translation partner (partner) while it is a document and not the main one, else the one the pane
+// showed last (remembered) on the same terms, else the document after main, round to the first; null for fewer than two
+// documents. Pure.
+function firstSideDoc(keys: string[], main: string | null, remembered: string | null, partner: string | null = null) {
   if (keys.length < 2) return null;
+  if (partner && partner !== main && keys.includes(partner)) return partner;
   if (remembered && remembered !== main && keys.includes(remembered)) return remembered;
   const at = main === null ? -1 : keys.indexOf(main);
   return keys[(at + 1) % keys.length];

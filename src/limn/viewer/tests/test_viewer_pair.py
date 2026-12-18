@@ -705,6 +705,388 @@ class PairCard(PairDocsBase):
         self.assertEqual(page.locator("[data-act=pair-place]").count(), 0)
 
 
+# The side pane's [짝 자리로] (split/view.ts) and what it says: whether it is there and shown, its words shown or only
+# its icon (data-fit), its name, its tip, whether it can be pressed and whether it waits for an answer.
+SIDE_PAIR = "#split-pair"
+SIDE_PAIR_STATE = """() => {const b = document.querySelector('#split-pair'); if (!b) return null;
+  const icon = b.querySelector(':scope>.ic'), words = b.querySelector(':scope>.lbl');
+  return {shown: !b.hidden && b.getClientRects().length > 0, text: words.textContent,
+    words: words.getClientRects().length > 0, icon: icon ? [...icon.classList].find(c => c.startsWith('ic-')) : null,
+    label: b.getAttribute('aria-label'), tip: b.dataset.tip, disabled: b.getAttribute('aria-disabled'),
+    busy: b.getAttribute('aria-busy')};}"""
+# Where a fraction y down the side pane's page 1 stands under the side pane's top (px), and that pane's reading depth: a
+# third of its height.
+SIDE_STANDS = """(y) => {const body = document.querySelector('#split-body'),
+  box = body.querySelector('.sp-pg[data-page="1"]').getBoundingClientRect();
+  return box.top + y * box.height - body.getBoundingClientRect().top;}"""
+SIDE_DEPTH = "document.querySelector('#split-body').clientHeight / 3"
+SIDE_SCROLL = "document.querySelector('#split-body').scrollTop"
+SIDE_FLASHING = "document.querySelectorAll('#split-body .sp-pg>.sel.flash[data-pair-flash]').length"
+MAIN_FLASHING = "document.querySelectorAll('#doc .sel[data-pair-flash]').length"
+# The main pane as the side pane must leave it: its document, whether META is the one kept in window.__meta, its scroll
+# and the view it keeps for its document.
+MAIN_STATE = """() => ({doc: DOC, meta: META === window.__meta, scroll: document.querySelector('#left').scrollTop,
+  kept: JSON.stringify(keptView(DOC) || null)})"""
+# What the status line says of the side pane's pair place: its title and kind, null while it says nothing.
+SIDE_SAYS = "(n => n ? [n.title, n.kind] : null)(LINE.find(n => n.source === 'split-pair'))"
+# What the head's chooser needs for its document's whole name and the width it has (test_viewer_split.py CHOOSER_ROOM),
+# with whether [−][+] stand.
+SIDE_CHOOSER_ROOM = """() => {
+  const c = document.querySelector('#split-doc'), s = getComputedStyle(c), probe = document.createElement('select');
+  for (const k of ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontStretch', 'letterSpacing',
+    'textTransform', 'paddingLeft', 'paddingRight', 'borderLeftStyle', 'borderLeftWidth', 'borderRightStyle',
+    'borderRightWidth', 'appearance']) probe.style[k] = s[k];
+  probe.style.cssText += ';position:absolute;visibility:hidden;width:auto;min-width:0;max-width:none';
+  probe.add(new Option(c.options[c.selectedIndex].text));
+  c.parentElement.append(probe);
+  const need = probe.getBoundingClientRect().width;
+  probe.remove();
+  return {need, room: c.getBoundingClientRect().width,
+          zoom: !!document.querySelector('#split-zoom-in').getClientRects().length};
+}"""
+
+
+class PairSide(PairDocsBase):
+    """The side pane and the pair (docs/handbook/viewer.md §나란히 보기, 번역 짝과의 이음매): opened without a named
+    document beside a linked document it shows the partner first, and while it shows the main document's linked partner
+    its head's [짝 자리로] moves the side pane - and only the side pane - to the pair place of the main pane's reading
+    point, at the side pane's own reading depth, with the flash there."""
+
+    THIRD = "nt=Notes:notes.pdf"
+
+    def open_split(self, page):
+        """Press [나란히 보기] (or [더보기]'s row where the nav bar has no button) and wait until the pane shows its
+        document's pages."""
+        if page.is_visible("#split-open"):
+            page.click("#split-open")
+        else:
+            page.click("#btn-more")
+            page.click("#m-split")
+        self.wait_drawn(page)
+
+    def wait_drawn(self, page):
+        """Wait until the side pane has drawn its document's pages, settled."""
+        page.wait_for_function("SPLIT.open && !!document.querySelector('#split-body .sp-pg img')", timeout=10000)
+        settle(page)
+
+    def choose(self, page, doc):
+        """Choose document doc in the side pane's head and wait until it is drawn."""
+        page.select_option("#split-doc", doc)
+        page.wait_for_function("SPLIT.doc===%s" % json.dumps(doc))
+        self.wait_drawn(page)
+
+    def side(self, page):
+        """What [짝 자리로] says (SIDE_PAIR_STATE), null when the head has none."""
+        return page.evaluate(SIDE_PAIR_STATE)
+
+    def opened(self, dev=None):
+        """ms on screen, the side pane open on en beside it, the main pane scrolled a little down and its META kept in
+        window.__meta, the light poll stopped and the requests logged so far forgotten."""
+        page = self.view(dev)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.open_split(page)
+        self.assertEqual(page.evaluate("SPLIT.doc"), "en")
+        page.evaluate("document.querySelector('#left').scrollTop = 40")
+        settle(page)
+        page.evaluate("window.__meta = META")
+        self.pair_requests.clear()
+        return page
+
+    def place_requests(self):
+        """The GET /api/pair-place requests answered so far."""
+        return [path for path in self.pair_requests if path.startswith("/api/pair-place")]
+
+    def stays(self, page, side_scroll):
+        """After the answer had time to move the side pane (300ms) and the page settled: the side pane still scrolled
+        to side_scroll, no flash box anywhere and nothing said."""
+        page.wait_for_timeout(300)
+        settle(page)
+        self.assertEqual(page.evaluate(SIDE_SCROLL), side_scroll)
+        self.assertEqual(page.evaluate(SIDE_FLASHING + "+" + MAIN_FLASHING), 0)
+
+    def test_opening_beside_a_linked_document_shows_its_partner(self):
+        """The side pane shown last on this device was the third document, yet [나란히 보기] beside ms opens on en, and
+        beside en on ms; a side document the address names opens as it does today."""
+        page = self.view()
+        page.evaluate("savePrefs({splitDoc: 'nt'})")
+        self.open_split(page)
+        self.assertEqual(page.evaluate("[DOC, SPLIT.doc, location.hash]"), ["ms", "en", "#doc=ms&side=en"])
+        page.click("#split-close")
+        page.evaluate("savePrefs({splitDoc: 'nt'})")
+        page.evaluate("switchDoc('en')")
+        page.wait_for_function("DOC==='en'")
+        settle(page)
+        self.open_split(page)
+        self.assertEqual(page.evaluate("[DOC, SPLIT.doc]"), ["en", "ms"])
+        page.click("#split-close")
+        page.evaluate("location.hash = '#doc=en&side=nt'")
+        self.wait_drawn(page)
+        self.assertEqual(page.evaluate("[DOC, SPLIT.doc]"), ["en", "nt"])
+
+    def test_opening_with_the_link_off_is_as_today(self):
+        """The link off: [나란히 보기] opens on the document shown last (the third), as it does with no pair."""
+        self.switch_link(False, None)
+        page = self.view()
+        page.evaluate("savePrefs({splitDoc: 'nt'})")
+        self.open_split(page)
+        self.assertEqual(page.evaluate("[DOC, SPLIT.doc]"), ["ms", "nt"])
+
+    def test_button_only_beside_the_linked_partner(self):
+        """[짝 자리로] stands while the side document is the main document's linked partner, either way round, and follows
+        what changes that: the document chosen in the head, a main tab switch and a link switched elsewhere (the next
+        light poll). It has the link icon and its words, its name and a tip."""
+        page = self.opened()
+        state = self.side(page)
+        self.assertEqual(
+            (state["shown"], state["text"], state["words"], state["icon"], state["label"], state["disabled"]),
+            (True, "짝 자리로", True, "ic-link", "짝 자리로", None),
+        )
+        self.assertTrue(state["tip"])
+        self.choose(page, "nt")
+        self.assertIsNone(self.side(page))
+        self.choose(page, "en")
+        self.assertTrue(self.side(page)["shown"])
+        page.evaluate("switchDocByTab('nt')")
+        page.wait_for_function("DOC==='nt'")
+        settle(page)
+        self.assertIsNone(self.side(page))
+        page.evaluate("switchDocByTab('en')")
+        page.wait_for_function("DOC==='en'")
+        settle(page)
+        self.assertIsNone(self.side(page), "the side shows the main document itself")
+        self.choose(page, "ms")
+        self.assertTrue(self.side(page)["shown"], "en on the main pane, its partner ms on the side")
+        self.switch_link(False, ALICE_BY)
+        page.evaluate("pollLight()")
+        until(page, "!document.querySelector('#split-pair')")
+        self.switch_link(True, ALICE_BY)
+        page.evaluate("pollLight()")
+        until(page, "!!document.querySelector('#split-pair')")
+
+    def test_the_button_stands_on_its_words_ink_centre(self):
+        """Desktop: [짝 자리로] is the small button's height on whole pixels, its 16px icon's centre and its words'
+        cap-height centre within 0.5px of each other, and its middle on the head's other buttons' middle."""
+        page = self.opened(VIEWPORTS["desktop 1440x900"])
+        ink = page.evaluate(
+            """() => {const b = document.querySelector('#split-pair'), r = b.getBoundingClientRect(),
+              c = e => {const x = e.getBoundingClientRect(); return x.top + x.height / 2;},
+              icon = b.querySelector(':scope>.ic');
+              return {h: r.height, edges: [r.top, r.bottom], icon: [icon.getBoundingClientRect().width,
+                icon.getBoundingClientRect().height], icon_off: c(icon) - c(b.querySelector(':scope>.lbl')),
+                head_off: c(b) - c(document.querySelector('#split-swap'))};}"""
+        )
+        self.assertEqual(ink["h"], 24)
+        self.assertTrue(all(edge == round(edge) for edge in ink["edges"]), ink)
+        self.assertEqual(ink["icon"], [16, 16])
+        self.assertLessEqual(abs(ink["icon_off"]), 0.5, ink)
+        self.assertLessEqual(abs(ink["head_off"]), 0.5, ink)
+
+    def test_no_button_without_a_pair(self):
+        """An instance whose documents are in no pair: the side pane's head has no [짝 자리로]."""
+        self.pair = {}
+        page = self.view()
+        self.open_split(page)
+        self.assertEqual(page.evaluate("SPLIT.doc"), "en")
+        self.assertIsNone(self.side(page))
+
+    def test_press_places_the_pair_place_at_the_reading_depth_and_flashes(self):
+        """A press asks the pair place of the main pane's reading point on ms; en's paragraph then stands a third of the
+        side pane's height under its top (within 2px) and flashes inside the side pane, the side pane keeps that spot,
+        and the main pane - its document, META, scroll and kept view - is as it was."""
+        page = self.opened()
+        main = page.evaluate(MAIN_STATE)
+        point = page.evaluate("pairPlaces().readingPoint()")
+        page.click(SIDE_PAIR)
+        until(page, "%s > 0" % SIDE_FLASHING)
+        depth = page.evaluate(SIDE_DEPTH)
+        self.assertLessEqual(abs(page.evaluate(SIDE_STANDS, SIDES["en"]["y"]) - depth), 2)
+        self.assertEqual(page.evaluate(MAIN_FLASHING), 0)
+        self.assertEqual(
+            page.evaluate(
+                "[...document.querySelectorAll('#split-body .sel[data-pair-flash]')].map(b => "
+                "[b.parentElement.dataset.page, b.style.left, b.style.top, b.style.width, b.style.height])"
+            ),
+            [["1", "10%", "62%", "80%", "3%"]],
+        )
+        requests = self.place_requests()
+        self.assertEqual(len(requests), 1, requests)
+        query = parse_qs(urlparse(requests[0]).query)
+        self.assertEqual(
+            (query["doc"], query["page"], query["pdf_build"], query["y"]),
+            (["ms"], ["1"], [BUILD], [str(point["y"])]),
+        )
+        self.assertEqual(page.evaluate(MAIN_STATE), main)
+        self.assertEqual(
+            page.evaluate("JSON.stringify(sideSpot('en'))"), page.evaluate("JSON.stringify(readPageSpot())")
+        )
+        settle(page)
+        self.assertIsNone(self.side(page)["busy"])
+        self.assertEqual(page.evaluate(MAIN_STATE), main)
+        self.assertIsNone(page.evaluate(SIDE_SAYS))
+
+    def test_a_late_answer_after_the_side_document_changed_is_dropped(self):
+        """The answer held while the side pane's visit or the main pane's moved on (Review Focus 6) - another document
+        chosen in the head, the pane closed, the pane drawn again for a new build, the main pane switched away and back -
+        moves nothing, flashes nothing and says nothing once it comes."""
+        page = self.opened()
+
+        def held_through(change):
+            release = self.hold(page, PLACE_GLOB)
+            page.click(SIDE_PAIR)
+            until(page, "document.querySelector('#split-pair').getAttribute('aria-busy') === 'true'")
+            change()
+            side_scroll = page.evaluate(SIDE_SCROLL)
+            release()
+            self.stays(page, side_scroll)
+            self.assertIsNone(page.evaluate(SIDE_SAYS))
+
+        def choose_another():
+            page.select_option("#split-doc", "nt")
+            page.wait_for_function("SPLIT.doc==='nt'")
+
+        held_through(choose_another)
+        self.choose(page, "en")
+
+        def close():
+            page.click("#split-close")
+            page.wait_for_function("!SPLIT.open")
+
+        held_through(close)
+        self.open_split(page)
+        self.assertEqual(page.evaluate("SPLIT.doc"), "en")
+
+        def redraw():
+            visit = page.evaluate("SPLIT.visit")
+            page.evaluate("docInfo('en').pages_build = 'pages-20261218100000'; refreshSide()")
+            self.assertEqual(page.evaluate("SPLIT.visit"), visit + 1)
+            page.wait_for_function("!!document.querySelector('#split-body .sp-pg img')")
+
+        held_through(redraw)
+
+        def away_and_back():
+            page.evaluate("switchDoc('nt')")
+            page.wait_for_function("DOC==='nt'")
+            page.evaluate("switchDoc('ms')")
+            page.wait_for_function("DOC==='ms' && !!document.getElementById('p1')")
+
+        held_through(away_and_back)
+        self.assertEqual(len(self.place_requests()), 4)
+
+    def test_none_and_place_error_stay_and_say_why(self):
+        """A level none answer and one whose arriving side is not printed (to.place_error) leave the side pane where it
+        is and say why on the status line; an answer measured on another build than the one the side pane shows leaves
+        it too, unsaid."""
+        page = self.opened()
+        side_scroll = page.evaluate(SIDE_SCROLL)
+        main = page.evaluate(MAIN_STATE)
+        self.place = {"pair": "en", "linked": True, "level": "none", "reason": "no_text_here"}
+        page.click(SIDE_PAIR)
+        until(page, "LINE.some(n => n.source === 'split-pair')")
+        self.assertEqual(page.evaluate(SIDE_SAYS), ["이 자리에서 본문 줄을 찾지 못했습니다", "info"])
+        self.stays(page, side_scroll)
+        self.place = place_answer("ms", self.pair["ms"])
+        self.place["to"] = {"ranges": SIDES["en"]["ranges"], "boxes": [], "place_error": "not_in_build"}
+        page.click(SIDE_PAIR)
+        until(page, "LINE.some(n => n.source === 'split-pair' && n.title.startsWith('짝 자리가'))")
+        self.assertEqual(page.evaluate(SIDE_SAYS), ["짝 자리가 빌드에 없어 기억한 자리로 왔습니다", "info"])
+        self.stays(page, side_scroll)
+        page.evaluate("sourceOk('split-pair')")
+        self.assertIsNone(page.evaluate(SIDE_SAYS))
+        self.place = place_answer("ms", self.pair["ms"])
+        self.place["to"]["pdf_build"] = "pages-20261218100000"
+        page.click(SIDE_PAIR)
+        until(page, lambda: len(self.place_requests()) == 3)
+        self.stays(page, side_scroll)
+        self.assertIsNone(page.evaluate(SIDE_SAYS))
+        self.assertEqual(page.evaluate(MAIN_STATE), main)
+
+    def test_side_flash_is_not_a_selection(self):
+        """The side pane's flash is no selection: with its box standing - and the select mode on - the composer holds no
+        pick and no box and no pending box or popover stands; a press on the main pane's page takes it away and itself
+        makes no selection."""
+        page = self.opened()
+        page.click(SIDE_PAIR)
+        until(page, "%s > 0" % SIDE_FLASHING)
+        state = page.evaluate(
+            """() => {setSelectMode(true);
+              document.querySelectorAll('.sel[data-pair-flash]').forEach(b => b.getAnimations().forEach(a => a.pause()));
+              return {boxes: document.querySelectorAll('#split-body .sel[data-pair-flash]').length, current: COMPOSE.current,
+                box: COMPOSE.box, composer: document.querySelector('#composer').hidden,
+                pending: document.querySelectorAll('.sel.pending').length, parts: selectionParts('compose').length,
+                popover: pageSelection().popoverOpen()};}"""
+        )
+        self.assertEqual(
+            state,
+            {"boxes": 1, "current": None, "box": None, "composer": True, "pending": 0, "parts": 0, "popover": False},
+        )
+        box = page.evaluate(
+            "(b => ({x: b.left + b.width / 2, y: b.top + b.height * 0.7}))"
+            "(document.getElementById('p1').getBoundingClientRect())"
+        )
+        page.mouse.move(box["x"], box["y"])
+        page.mouse.down()
+        self.assertEqual(page.evaluate(SIDE_FLASHING), 0)
+        page.mouse.up()
+        settle(page)
+        self.assertEqual(
+            page.evaluate("[COMPOSE.current, COMPOSE.box, document.querySelectorAll('.sel').length]"), [None, None, 0]
+        )
+
+    def test_offline_cannot_press(self):
+        """Two light polls without an answer (the connection lost): [짝 자리로] cannot be pressed and a click asks
+        nothing; the next answered poll lets it be pressed again."""
+        page = self.opened()
+        self.meta_down = True
+        page.evaluate("pollLight()")
+        page.evaluate("pollLight()")
+        until(page, "offlineNow()")
+        self.assertEqual(self.side(page)["disabled"], "true")
+        page.click(SIDE_PAIR, force=True)
+        settle(page)
+        self.assertEqual(self.place_requests(), [])
+        self.meta_down = False
+        page.evaluate("pollLight()")
+        until(page, "!offlineNow()")
+        self.assertIsNone(self.side(page)["disabled"])
+
+    def test_phone_head_keeps_the_document_name_whole(self):
+        """On the phones and the foldable's outer screen the head shows the side document's whole name with [짝 자리로]
+        in it: the button gives up its words before [−][+] go, and keeps its name either way; as its icon alone it is
+        as wide as the head's other icon buttons."""
+        for name in ("phone 390x844", "fold outer 344x882", "phone 320x720"):
+            with self.subTest(device=name):
+                page = self.opened(VIEWPORTS[name])
+                fit = page.evaluate(SIDE_CHOOSER_ROOM)
+                self.assertLessEqual(fit["need"], fit["room"] + 0.5, fit)
+                state = self.side(page)
+                self.assertTrue(state["shown"], state)
+                self.assertEqual((state["label"], state["icon"]), ("짝 자리로", "ic-link"))
+                if not fit["zoom"]:
+                    self.assertFalse(state["words"], "[−][+] went while the button kept its words")
+                if not state["words"]:
+                    widths = page.evaluate(
+                        "['#split-pair', '#split-swap'].map(s => document.querySelector(s).getBoundingClientRect().width)"
+                    )
+                    self.assertEqual(widths[0], widths[1], widths)
+
+    def test_a_name_longer_than_the_widest_chooser_keeps_the_zoom(self):
+        """A side document's name longer than the chooser at its widest (its max-width): [짝 자리로] gives up its words,
+        which widens the chooser to that width, and [−][+] stay, since their going would not widen it more."""
+        page = self.opened()
+        long_name = "English translation of the manuscript, revised for the second round of review"
+        widest = page.evaluate(
+            """(name) => {docInfo('en').name = name; document.querySelector('#split-doc option[value=en]').textContent = name;
+              fitSplitHead(); const head = document.querySelector('#split-head'), style = getComputedStyle(head);
+              return Math.min(260, (head.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / 2);}""",
+            long_name,
+        )
+        room = page.evaluate(SIDE_CHOOSER_ROOM)
+        self.assertGreater(room["need"], room["room"] + 0.5, room)
+        self.assertAlmostEqual(room["room"], widest, delta=1)
+        self.assertTrue(room["zoom"], room)
+        self.assertFalse(self.side(page)["words"])
+
+
 class PairSwitchLanding(PairDocsBase):
     """A user tab switch between the linked pair's documents (docs/handbook/viewer.md §여러 문서 전환) lands on the
     paragraph that matches the one being read: a cached document draws at its remembered spot at once, and an answer that

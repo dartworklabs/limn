@@ -302,6 +302,7 @@ interface LiveElements {
   'revision-more': HTMLButtonElement;
   'rv-all': HTMLInputElement;
   'rv-go': HTMLButtonElement;
+  'split-pair': HTMLButtonElement;
 }
 
 // $ of js/platform/dom.ts: a fixed element by its id is its own class and present; a live one may be missing;

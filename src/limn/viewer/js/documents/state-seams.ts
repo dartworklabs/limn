@@ -285,6 +285,9 @@ function documentNavigation(): DocumentNavigation {
 interface SplitPane {
   /** The light poll noted the documents' builds and sources (noteOtherDocs). */
   docsNoted(): void;
+  /** The document links were drawn again (drawDocTabs): the document on screen, a document's translation pair or the
+   * connection may have changed, which the side pane's head follows. */
+  docsDrawn(): void;
   /** The document the side pane shows: null while it is closed, undefined before it boots (setHash keeps the
    * address's own then, for the boot to open). */
   sideDoc(): string | null | undefined;
