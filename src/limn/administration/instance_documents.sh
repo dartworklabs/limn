@@ -452,16 +452,89 @@ doc_build_keys() {
 # in it (DOC_BUILD_KEYS), for the checks that follow in this command.
 await_maps_of() { DOC_BUILD_KEYS=$(doc_build_keys "$1"); }
 
+# ── translation pairs (PAIRS= / --pair, docs/handbook/instances.md §설정 키) ──
+# PAIRS="<source key>=<translation key>;..." names two LaTeX documents of DOCS a translation pair. The rules are
+# serve_documents.parse_pairs' (the server checks again when it starts): checked here first so a bad entry is a clear
+# error at `limn doc pair` time instead of a systemd restart loop.
+
+# doc_latex_kind_of <DOCS string> <key> — prints tex when the document keyed so is a LaTeX document built from source (not
+# a figure map, and a path - after any '::' - whose suffix is .tex, as serve_documents.parse_doc_arg reads the kind),
+# other for any other document; fails when no document has that key.
+doc_latex_kind_of() {
+    local specs=() spec kind
+    kind=$(doc_kind_of "$1" "$2") || return 1
+    IFS=';' read -ra specs <<< "$1"
+    for spec in ${specs[@]+"${specs[@]}"}; do
+        doc_parse_kv "$spec"
+        [[ "$DOC_KEY" == "$2" ]] || continue
+        if [[ "$kind" != figure && "$(name_suffix "${DOC_PATH##*::}")" == .tex ]]; then printf tex; else printf other; fi
+        return 0
+    done
+    return 1
+}
+
+# validate_pairs <DOCS string> <PAIRS string> — checks every entry (<source key>=<translation key>): the form, keys the
+# documents have, two different documents, both LaTeX documents built from source, and a document in one pair only.
+# Dies on the first problem.
+validate_pairs() {
+    local docs=$1 entries=() e src tr key seen=" " kind
+    IFS=';' read -ra entries <<< "$2"
+    [[ -z "$2" || -n "$docs" ]] || die "PAIRS needs DOCS (a pair names two documents of DOCS)"
+    for e in ${entries[@]+"${entries[@]}"}; do
+        [[ "$e" == *=* && "${e#*=}" != *=* ]] || die "PAIRS entries are <source key>=<translation key>: $e"
+        src=${e%%=*}
+        tr=${e#*=}
+        [[ -n "$src" && -n "$tr" ]] || die "PAIRS entries are <source key>=<translation key>: $e"
+        for key in "$src" "$tr"; do
+            valid_doc_key "$key" || die "pair $e: a key must match [a-z0-9-]{1,24}"
+        done
+        for key in "$src" "$tr"; do
+            doc_latex_kind_of "$docs" "$key" > /dev/null || die "pair $e: no document has the key $key ($(doc_keys "$docs"))"
+        done
+        [[ "$src" != "$tr" ]] || die "pair $e: the source and the translation must be different documents"
+        for key in "$src" "$tr"; do
+            kind=$(doc_latex_kind_of "$docs" "$key")
+            [[ "$kind" == tex ]] || die "pair $e: $key is not a LaTeX document built from source (.tex)"
+        done
+        for key in "$src" "$tr"; do
+            case "$seen" in
+                *" $key "*) die "pair $e: $key is already in a pair (a document belongs to one pair)" ;;
+            esac
+        done
+        seen="$seen$src $tr "
+    done
+}
+
+# pairs_with <PAIRS string> <key> — the entries of the PAIRS string that have key on either side, ';'-joined. Printed.
+pairs_with() {
+    local entries=() kept=() e
+    IFS=';' read -ra entries <<< "$1"
+    for e in ${entries[@]+"${entries[@]}"}; do
+        if [[ "${e%%=*}" == "$2" || "${e#*=}" == "$2" ]]; then kept+=("$e"); fi
+    done
+    join_semi "${kept[@]+"${kept[@]}"}"
+}
+
+# pairs_without <PAIRS string> <key> — the PAIRS string without the entry key is on either side of. Printed.
+pairs_without() {
+    local entries=() kept=() e
+    IFS=';' read -ra entries <<< "$1"
+    for e in ${entries[@]+"${entries[@]}"}; do
+        [[ "${e%%=*}" == "$2" || "${e#*=}" == "$2" ]] || kept+=("$e")
+    done
+    join_semi "${kept[@]+"${kept[@]}"}"
+}
+
 # write_conf_docs <name> <DOCS string> — leaves the loaded C_* (filled in by load) as-is and rewrites
 # the config file (C_FILE — usually the symlink in home, followed to the source) with DOCS in MAIN's place. DOC_BUILDS
-# is written from C_DOC_BUILDS, which a caller that changes it sets first.
+# and PAIRS are written from C_DOC_BUILDS and C_PAIRS, which a caller that changes them sets first.
 write_conf_docs() {
     rewrite_conf "$1" doc "" "$2"
 }
 
 # rewrite_conf <name> <command> <MAIN> <DOCS> — rewrites the config file (C_FILE, followed to the source) from the
 # loaded C_* with the given MAIN and DOCS (MAIN is written only without DOCS); the header names the command. DOC_BUILDS
-# is written from C_DOC_BUILDS, which a caller that changes it sets first.
+# and PAIRS are written from C_DOC_BUILDS and C_PAIRS, which a caller that changes them sets first.
 rewrite_conf() {
     # shellcheck disable=SC2153 # C_FILE is filled in by load
     local n=$1 by=$2 main=$3 docs_str=$4 f=$C_FILE
@@ -476,6 +549,7 @@ rewrite_conf() {
         emit MANUSCRIPT "$C_MANUSCRIPT"
         if [[ -n "$docs_str" ]]; then emit DOCS "$docs_str"; else emit MAIN "$main"; fi
         emit DOC_BUILDS "$C_DOC_BUILDS"
+        emit PAIRS "$C_PAIRS"
         emit PORT "$C_PORT"
         emit TS_PORT "$C_TS_PORT"
         emit STATE_DIR "$C_STATE_DIR"
@@ -519,6 +593,9 @@ cmd_doc_list() {
         build=$(doc_build_of "$C_DOC_BUILDS" "$DOC_KEY") || build=""
         printf '%-10s %-24s %s%s\n' "$DOC_KEY" "$DOC_NAME" "$DOC_PATH" "${build:+  (build: $build)}"
     done
+    local pairs=() p
+    IFS=';' read -ra pairs <<< "$C_PAIRS"
+    for p in ${pairs[@]+"${pairs[@]}"}; do printf '%-10s %s\n' pair "$p"; done
 }
 
 cmd_doc_suggest() { # read-only — prints only the DOCS string that would be auto-detected, without writing any config
@@ -635,10 +712,13 @@ cmd_doc_remove() {
     C_DOC_BUILDS=$(doc_builds_without "$C_DOC_BUILDS" "$key")
     await_maps_of "$C_DOC_BUILDS"
     validate_doc_specs "$C_MANUSCRIPT" "${kept[@]}"
-    local docs_str
+    local docs_str dropped
     docs_str=$(join_semi "${kept[@]}")
+    dropped=$(pairs_with "$C_PAIRS" "$key")
+    C_PAIRS=$(pairs_without "$C_PAIRS" "$key")
     write_conf_docs "$n" "$docs_str"
     say "removed from DOCS: $key"
+    [[ -z "$dropped" ]] || say "pair $dropped removed too (a pair names two documents of DOCS)"
     doc_restart_or_hint "$n" "$restart"
 }
 
@@ -694,6 +774,58 @@ cmd_doc_build() {
     doc_restart_or_hint "$n" "$restart"
 }
 
+# limn doc pair <name> <source key> <translation key> [--restart] — declares the two LaTeX documents a translation pair
+# (PAIRS), after validate_pairs; a refused pair writes nothing. The server reads it when it restarts.
+cmd_doc_pair() {
+    local n=${1:-}
+    need_name "$n"
+    local source=${2:-} translation=${3:-}
+    [[ -n "$source" && -n "$translation" ]] || die "usage: limn doc pair <name> <source key> <translation key> [--restart]"
+    valid_doc_key "$source" || die "pair: the source key must match [a-z0-9-]{1,24}: $source"
+    valid_doc_key "$translation" || die "pair: the translation key must match [a-z0-9-]{1,24}: $translation"
+    shift 3
+    local restart=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --restart) restart=1; shift ;;
+            *) die "unknown argument: $1" ;;
+        esac
+    done
+    load "$n" || die "no config found: $n"
+    [[ -n "$C_DOCS" ]] || die "'$n' has no multi-document config (DOCS) — a pair names two documents of DOCS"
+    local pairs_str
+    pairs_str=$(join_semi ${C_PAIRS:+"$C_PAIRS"} "$source=$translation")
+    validate_pairs "$C_DOCS" "$pairs_str"
+    C_PAIRS=$pairs_str
+    write_conf_docs "$n" "$C_DOCS"
+    say "pair declared: $source=$translation (the original, then its translation)"
+    doc_restart_or_hint "$n" "$restart"
+}
+
+# limn doc unpair <name> <key> [--restart] — removes the pair the document <key> is a side of (either side).
+cmd_doc_unpair() {
+    local n=${1:-}
+    need_name "$n"
+    local key=${2:-}
+    [[ -n "$key" ]] || die "usage: limn doc unpair <name> <key> [--restart]"
+    shift 2
+    local restart=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --restart) restart=1; shift ;;
+            *) die "unknown argument: $1" ;;
+        esac
+    done
+    load "$n" || die "no config found: $n"
+    local dropped
+    dropped=$(pairs_with "$C_PAIRS" "$key")
+    [[ -n "$dropped" ]] || die "the document $key is in no pair (PAIRS: ${C_PAIRS:-none})"
+    C_PAIRS=$(pairs_without "$C_PAIRS" "$key")
+    write_conf_docs "$n" "$C_DOCS"
+    say "pair removed: $dropped"
+    doc_restart_or_hint "$n" "$restart"
+}
+
 cmd_doc() {
     local sub=${1:-}
     [[ $# -gt 0 ]] && shift
@@ -702,7 +834,9 @@ cmd_doc() {
         add) cmd_doc_add "$@" ;;
         remove | rm) cmd_doc_remove "$@" ;;
         build) cmd_doc_build "$@" ;;
+        pair) cmd_doc_pair "$@" ;;
+        unpair) cmd_doc_unpair "$@" ;;
         suggest) cmd_doc_suggest "$@" ;;
-        *) die "limn doc list|add|remove|build <name> ... | suggest --manuscript <manuscript dir> (unknown subcommand: '$sub')" ;;
+        *) die "limn doc list|add|remove|build|pair|unpair <name> ... | suggest --manuscript <manuscript dir> (unknown subcommand: '$sub')" ;;
     esac
 }

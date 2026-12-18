@@ -16,9 +16,10 @@ cmd_run() {
     [[ -z "$C_ACCENT" || "$C_ACCENT" =~ ^#[0-9a-fA-F]{6}$ ]] || die "ACCENT must be in #rrggbb format: '$C_ACCENT'"
     valid_ui_lang "$C_UI_LANG" || die "UI_LANG must be ko or en (or left out — the browser's language decides): '$C_UI_LANG'"
     [[ -z "$C_DOC_BUILDS" || -n "$C_DOCS" ]] || die "config error: DOC_BUILDS needs DOCS (a build command belongs to a figure document): $C_FILE"
+    [[ -z "$C_PAIRS" || -n "$C_DOCS" ]] || die "config error: PAIRS needs DOCS (a pair names two documents of DOCS): $C_FILE"
     local args=(--manuscript "$C_MANUSCRIPT" --port "$C_PORT" --state-dir "$C_STATE_DIR")
     if [[ -n "$C_DOCS" ]]; then
-        local doc_specs=() d builds=()
+        local doc_specs=() d builds=() pairs=()
         IFS=';' read -ra doc_specs <<< "$C_DOCS"
         await_maps_of "$C_DOC_BUILDS"  # their figure maps may not exist yet (ADR-0059 D8)
         validate_doc_specs "$C_MANUSCRIPT" "${doc_specs[@]}"
@@ -26,6 +27,9 @@ cmd_run() {
         validate_doc_builds "$(cd "$C_MANUSCRIPT" && pwd -P)" "$C_DOCS" "$C_STATE_DIR" "$C_DOC_BUILDS"
         IFS=';' read -ra builds <<< "$C_DOC_BUILDS"
         for d in "${builds[@]+"${builds[@]}"}"; do args+=(--doc-build "$d"); done
+        validate_pairs "$C_DOCS" "$C_PAIRS"
+        IFS=';' read -ra pairs <<< "$C_PAIRS"
+        for d in "${pairs[@]+"${pairs[@]}"}"; do args+=(--pair "$d"); done
     else
         [[ -n "$C_MAIN" ]] && args+=(--main "$C_MAIN")
     fi
