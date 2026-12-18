@@ -1,14 +1,17 @@
 # 인스턴스 — 원고마다 Limn 하나
 
-이 문서는 원고별 Limn 인스턴스를 설치·운영·복구하는 절차를 설명한다. 명령, 설정, 문서 탭, 포트, 접근 토큰과 유닛 동작을 바꿀 때 읽는다.
-
-`limn serve`는 서버 하나를 앞(foreground)에서 띄운다. 몇 주씩 다루는 원고는 **인스턴스**로 띄운다. 인스턴스는 systemd 사용자 유닛 `limn@<이름>` 하나이고, 포트·상태 폴더·journal이 인스턴스마다 따로다. 논문마다 저장소가 따로이고 동시에 작업하는 일이 잦아서 원고마다 인스턴스를 하나씩 둔다. 설치된 `limn` 패키지 하나를 모든 인스턴스가 함께 쓴다.
-
-서버 프로세스 하나의 계약(실행 인자, `--doc` 규칙, Host·Origin 검사, 상태 파일 배치)은 [operations.md](operations.md)가 맡는다. 인스턴스 관리자의 공통 셸 환경·도구·명령 선택은 [`src/limn/administration/instances.sh`](../../src/limn/administration/instances.sh), 설치·되돌리기와 재시작은 [`instance_update.sh`](../../src/limn/administration/instance_update.sh), `doc` 명령과 `add`가 공유하는 문서 검사·자동 탐지는 [`instance_documents.sh`](../../src/limn/administration/instance_documents.sh), 추가·실행·시작·중지·제거는 [`instance_lifecycle.sh`](../../src/limn/administration/instance_lifecycle.sh), 목록·상태·주소·안내 조각은 [`instance_inspection.sh`](../../src/limn/administration/instance_inspection.sh)가 구현한다. `limn` 명령이 셸로 넘기는 부분은 [`src/limn/cli.py`](../../src/limn/cli.py)다. 토큰·멤버 명령과 토큰 파일 보호는 [`administration/`](../../src/limn/administration/tokens.py)이 맡는다.
+[`limn serve`](operations.md#실행-인자)는 서버 하나를 포그라운드에서 띄운다. 몇 주씩 다루는 원고는 **인스턴스**로 띄운다. 인스턴스는 systemd 사용자 유닛 `limn@<이름>` 하나다. 저장소가 다른 논문을 동시에 작업할 수 있도록 원고마다 포트·상태 폴더·journal을 따로 둔다. 설치된 `limn` 패키지는 모든 인스턴스가 함께 쓴다.
 
 > **한눈에**
 >
-> 먼저 아래 '무엇이 어디에 있나' 표와 명령 목록을 본다. 새 원고는 '새 원고 추가'와 기본 문서 탭 절, 문서를 여럿 띄우려면 `DOCS=` 절을 본다. 버전을 바꿀 때는 '업데이트와 되돌리기', 포트나 노출이 막히면 포트 절과 보안 규칙 절을 본다. 에이전트에게 토큰을 주거나 사람의 역할을 정하려면 '접근: 토큰과 멤버' 절을 본다.
+> - **원고 등록** — [새 원고 추가](#새-원고-추가) · [기본 문서 탭 확인](#기본-문서-탭-자동-탐지) · [여러 문서 지정](#여러-문서-docs)
+> - **접근 관리** — [에이전트 토큰과 멤버 역할 설정](#접근-토큰과-멤버) · [뷰어에서 권한 관리](#뷰어에서-접근을-관리하기)
+> - **운영과 복구** — [명령 목록](#명령) · [설정 키](#설정-키) · [업데이트와 되돌리기](#업데이트와-되돌리기) · [끄기·제거](#끄기제거)
+> - **접속이 안 될 때** — [포트 확인](#포트) · [보안 규칙](#보안-규칙) · [문제 해결](../README.ko.md#문제-해결)
+
+명령, 설정, 문서 탭, 포트, 접근 토큰과 유닛 동작을 바꿀 때 이 문서를 읽는다.
+
+서버 프로세스 하나의 계약(실행 인자, `--doc` 규칙, Host·Origin 검사, 상태 파일 배치)은 [operations.md](operations.md)가 맡는다. 인스턴스 관리자의 공통 셸 환경·도구·명령 선택은 [`src/limn/administration/instances.sh`](../../src/limn/administration/instances.sh), 설치·되돌리기와 재시작은 [`instance_update.sh`](../../src/limn/administration/instance_update.sh), `doc` 명령과 `add`가 공유하는 문서 검사·자동 탐지는 [`instance_documents.sh`](../../src/limn/administration/instance_documents.sh), 추가·실행·시작·중지·제거는 [`instance_lifecycle.sh`](../../src/limn/administration/instance_lifecycle.sh), 목록·상태·주소·안내 조각은 [`instance_inspection.sh`](../../src/limn/administration/instance_inspection.sh)가 구현한다. `limn` 명령이 셸로 넘기는 부분은 [`src/limn/cli.py`](../../src/limn/cli.py)다. 토큰·멤버 명령과 토큰 파일 보호는 [`administration/`](../../src/limn/administration/tokens.py)이 맡는다.
 
 | 무엇 | 어디 |
 | --- | --- |
