@@ -296,7 +296,7 @@ import {
   setSplitPane,
   setVerdictHold,
 } from './documents/state-seams.ts';
-import { bootSplit, refreshSide, splitWidthsApplied, swapPanes, toggleSplit, zoomSide } from './split/flow.ts';
+import { bootSplit, refreshSide, standSplitPanes, swapPanes, toggleSplit, zoomSide } from './split/flow.ts';
 import { listenToSplit } from './split/input.ts';
 import { setLineMarks, setLinePick, setTextSurface } from './markdown/state-seams.ts';
 import { buildTextView, textLevels } from './text/view.ts';
@@ -405,7 +405,7 @@ setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin
 // list first, then the pages, the Markdown surface, the composer), and the parts of the frame features draw.
 onRelayout({ layoutChanged: drawPins, fieldKeptInView: fitBarWords });
-onRelayout({ widthsApplied: splitWidthsApplied }); // the side pane takes its share before the pages fit what is left
+onRelayout({ areaShared: standSplitPanes });
 onRelayout({ widthsApplied: autoFitWidth, barStuck: updateSectionStrip });
 onRelayout({ anchorRestored: keepReadingSpot });
 onRelayout({ selectionHeld: renderComposer });

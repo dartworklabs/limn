@@ -30,7 +30,7 @@ body.split-stack #split{grid-column:3;grid-row:3}
 #split-head .sp{flex:1}
 #split-doc{min-width:0;max-width:min(260px,50%);background:var(--sidebar);border:0;font-weight:600;color:var(--foreground);padding:var(--space-1) var(--space-5) var(--space-1) 2px}
 #split-page{min-width:5ch;text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap}
-#split-page[hidden],#split-zoom-out[hidden],#split-zoom-in[hidden]{display:none}
+#split-page[hidden],#split-zoom-out[hidden],#split-zoom-in[hidden],#split-head.tight :is(#split-zoom-out,#split-zoom-in){display:none}
 /* Its end padding is the main pane's (#left, 60vh): room to scroll the last page or line up to the pane's top. */
 #split-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:var(--space-4) var(--space-4) 60vh}
 #split-body:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}

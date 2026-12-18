@@ -12,6 +12,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_split.py
 
 import json
 import os
+import re
 import time
 
 from limn.administration import serve_documents as startup_documents
@@ -31,6 +32,18 @@ NOTE = (
 CODE = "".join("value_%03d = %d\n" % (i, i) for i in range(1, 201))  # 200 lines of Python
 STATE = "({open: SPLIT.open, doc: SPLIT.doc, orient: SPLIT.orient, main: DOC, hash: location.hash})"
 DESKTOP = VIEWPORTS["desktop 1440x900"]
+HANGUL = re.compile("[\uac00-\ud7a3]")
+# What the side pane's chrome says - the nav bar's button, [더보기]'s row, the grip and the head - but the documents'
+# names (the chooser's options, user text) and the region's name (which ends in one).
+ENGLISH_PARTS = """() => {
+  const out = [], said = el => {
+    for (const name of ['aria-label', 'data-tip', 'title']) if (el.getAttribute(name)) out.push(el.getAttribute(name));
+  };
+  for (const s of ['#split-open', '#m-split', '#split-grip', '#split', '#split-head']) said(document.querySelector(s));
+  for (const el of document.querySelectorAll('#split-head *:not(option)')) said(el);
+  out.push(document.querySelector('#m-split').textContent);
+  return out;
+}"""
 FIRST_VISIT_SEEN = {"coach": {"touch": 1, "mouse": 1, "sel": 1, "side": 1}, "outlineClosed": False}
 
 
@@ -58,14 +71,16 @@ class SplitBase(BrowserBase):
         assert isinstance(docs, list), docs
         ms, rv, nt, tx = docs
         fig = helpers_figure.figure_doc(src, ps.APP.C.paths)
+        self.docs = {"ms": ms, "fig": fig, "rv": rv, "nt": nt, "tx": tx}
         ps.APP.set_docs([ms, fig, rv, nt, tx])
         self.addCleanup(ps.APP.set_docs, None)
         for D in (ms, fig, rv):
             helpers_figure.viewer_build(D, BUILD, helpers_figure.viewer_map() if D.has_element_map else None)
         self.note = src / "note.md"
 
-    def view(self, address="#doc=ms", device=None, prefs=None):
-        """The viewer at address on device (the desktop by default), booted and settled, first-visit hints seen."""
+    def view(self, address="#doc=ms", device=None, prefs=None, lang="ko"):
+        """The viewer in lang at address on device (the desktop by default), booted and settled, first-visit hints
+        seen."""
         context = self.browser.new_context(**(device or DESKTOP))
         self.addCleanup(context.close)
         kept = dict(FIRST_VISIT_SEEN, **(prefs or {}))
@@ -78,7 +93,7 @@ class SplitBase(BrowserBase):
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.route("**/*", self.route)
-        page.goto("http://viewer.test/?lang=ko" + address)
+        page.goto("http://viewer.test/?lang=%s%s" % (lang, address))
         page.wait_for_function(booted(0), timeout=20000)
         settle(page)
         self.addCleanup(lambda: self.assertEqual(errors, []))
@@ -165,6 +180,19 @@ class OpenAndClose(SplitBase):
         self.open_split(page)
         self.assertEqual(self.state(page)["doc"], "nt")
 
+    def test_the_english_screen_names_the_pane_in_english(self):
+        page = self.view(lang="en")
+        self.open_split(page, "rv")
+        said = page.evaluate(ENGLISH_PARTS)
+        self.assertEqual([text for text in said if HANGUL.search(text)], [], "Hangul left in the side pane's chrome")
+        self.assertEqual(page.get_attribute("#split-body", "aria-label"), "Side pane: 리뷰어")
+
+
+class OpenAndCloseFirefox(OpenAndClose):
+    """The same in Playwright's bundled Firefox."""
+
+    BROWSER_ENGINE = "firefox"
+
 
 class OneDocument(BrowserBase):
     """An instance with one document offers no side by side."""
@@ -205,6 +233,40 @@ class SidePages(SplitBase):
         settle(page)
         self.assertEqual(page.evaluate("document.querySelector('#split-body').scrollTop"), side)
 
+    def test_a_new_build_is_drawn_at_the_same_page(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+        helpers_figure.viewer_build(self.docs["rv"], helpers_figure.BUILD2)
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function(
+            "[...document.querySelectorAll('#split-body .sp-pg img')].every(i => i.src.includes(%s))"
+            % json.dumps(helpers_figure.BUILD2),
+            timeout=10000,
+        )
+        settle(page)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+
+    def test_a_narrow_pane_drops_its_zoom_first(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        page.focus("#split-grip")
+        page.keyboard.press("Home")
+        settle(page)
+        self.assertFalse(page.is_visible("#split-zoom-in"), "a 25% pane has no room for [−][+]")
+        self.assertTrue(page.is_visible("#split-doc"))
+        self.assertTrue(page.is_visible("#split-swap"))
+        page.keyboard.press("End")
+        settle(page)
+        self.assertTrue(page.is_visible("#split-zoom-in"))
+
+
+class SidePagesFirefox(SidePages):
+    """The same in Playwright's bundled Firefox."""
+
+    BROWSER_ENGINE = "firefox"
+
 
 class SideSource(SplitBase):
     """A Markdown or text document in the pane, drawn from its source, again when its source changes."""
@@ -240,6 +302,15 @@ class SideSource(SplitBase):
         os.utime(self.note, (later, later))
         page.evaluate("pollLightOnce()")
         page.wait_for_function("document.querySelector('#split-body h1').textContent === '고친 서론'", timeout=10000)
+
+    def test_the_side_keeps_its_spots_apart_from_the_main_pane(self):
+        page = self.view()
+        main = page.evaluate("sessionStorage.getItem('pinDocView')")
+        self.open_split(page, "nt")
+        self.side_scroll(page, 600)
+        self.assertEqual(page.evaluate("sessionStorage.getItem('pinDocView')"), main)
+        kept = dict(json.loads(page.evaluate("sessionStorage.getItem('splitDocView')")))
+        self.assertGreater(kept["nt"]["line"], 1)
 
     def test_each_document_keeps_its_spot(self):
         page = self.view()

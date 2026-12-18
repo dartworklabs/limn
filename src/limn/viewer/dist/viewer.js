@@ -4418,6 +4418,7 @@ function relayout() {
   // after it wait for boot(), which fits the pages it draws. A PDF area that is not drawn (the changes view) has nothing
   // to fit, and the steps after the fit go on.
   if (!META && $('#left').getClientRects().length) return;
+  for (const listener of listeners) listener.areaShared?.();
   for (const listener of listeners) listener.widthsApplied?.();
   restoreAnchor(anchor);
   for (const listener of listeners) listener.anchorRestored?.();
@@ -40931,6 +40932,7 @@ function drawSplitHead() {
         const option = document.createElement('option');
         option.value = entry.key;
         option.textContent = entry.name;
+        option.translate = false; // a document's name is user text
         return option;
       }),
     );
@@ -40941,7 +40943,25 @@ function drawSplitHead() {
   $('#split-zoom-out').hidden = !pages;
   $('#split-zoom-in').hidden = !pages;
   const entry = docInfo(SPLIT.doc);
-  $('#split-body').setAttribute('aria-label', entry ? entry.name : '');
+  $('#split-body').setAttribute('aria-label', entry ? translateTemplate('옆 칸: {name}', { name: entry.name }) : '');
+  fitSplitHead();
+}
+// [−][+] give way first (class tight) when the chooser would show less than three em of its document's name beside
+// the head's other controls - the least the nav bar's chooser shows too.
+function fitSplitHead() {
+  const head = $('#split-head'),
+    chooser = $('#split-doc'),
+    pixels = (value) => parseFloat(value) || 0;
+  head.classList.remove('tight');
+  if (!head.getClientRects().length) return;
+  const style = getComputedStyle(head),
+    shown = findAll(head, ':scope>*', HTMLElement).filter((child) => child.getClientRects().length);
+  let used = pixels(style.paddingLeft) + pixels(style.paddingRight) + pixels(style.columnGap) * (shown.length - 1);
+  for (const child of shown)
+    if (child !== chooser && !child.matches('.sp')) used += child.getBoundingClientRect().width;
+  const chooserStyle = getComputedStyle(chooser),
+    least = pixels(chooserStyle.paddingLeft) + pixels(chooserStyle.paddingRight) + 3 * pixels(chooserStyle.fontSize);
+  head.classList.toggle('tight', head.clientWidth - used < least);
 }
 // The width of the document area: the document area (#pdf-body) less the outline and its grip where they stand in it
 // (an outline that floats over the pages, as on a tablet, takes no room).
@@ -41486,6 +41506,10 @@ async function drawSideDoc(doc, visit, spot) {
       const meta = await readSideMeta(doc);
       if (!live()) return;
       setSplitMeta(meta);
+      if (!meta.pages.length) {
+        body.replaceChildren(sideNotice(translate('이 문서에는 아직 그린 쪽이 없습니다')));
+        return;
+      }
       drawSidePages(meta, doc, spot && typeof spot.page === 'number' ? spot : null);
     }
     keepCurrentSideSpot();
@@ -41640,15 +41664,16 @@ function refreshSide() {
   if (drawn) return;
   void drawSideDoc(doc, nextSplitVisit(), currentSideSpot());
 }
-// A relayout of the frame (layout/flow.ts relayout, before the main pane fits its width): the panes stand as the new
-// width allows.
-function splitWidthsApplied() {
+// A relayout of the frame (layout/flow.ts relayout, its areaShared step: before the main pane fits its pages to what is
+// left): the panes stand as the new width allows.
+function standSplitPanes() {
   if (SPLIT.open) applyOrientation();
 }
 // The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
 // reflowed already, goes back to the line it was at.
 function sideResized() {
   if (!SPLIT.open || !SPLIT.doc) return;
+  fitSplitHead();
   if (!drawnFromSource(SPLIT.doc)) {
     refitSidePages();
     drawSidePage();
@@ -41864,7 +41889,7 @@ setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin
 // list first, then the pages, the Markdown surface, the composer), and the parts of the frame features draw.
 onRelayout({ layoutChanged: drawPins, fieldKeptInView: fitBarWords });
-onRelayout({ widthsApplied: splitWidthsApplied }); // the side pane takes its share before the pages fit what is left
+onRelayout({ areaShared: standSplitPanes });
 onRelayout({ widthsApplied: autoFitWidth, barStuck: updateSectionStrip });
 onRelayout({ anchorRestored: keepReadingSpot });
 onRelayout({ selectionHeld: renderComposer });

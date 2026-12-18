@@ -1867,5 +1867,7 @@
  "옆 칸에서는 문서 안 링크를 따라가지 않습니다": "The side pane does not follow links inside the document",
  "이 문서는 너무 커서 옆 칸에 그리지 않습니다": "This document is too large to draw in the side pane",
  "이 문서를 읽지 못했습니다. 연결을 확인해 주세요": "Could not read this document. Check the connection",
- "문서를 읽는 중입니다.": "Reading the document."
+ "문서를 읽는 중입니다.": "Reading the document.",
+ "옆 칸: {name}": "Side pane: {name}",
+ "이 문서에는 아직 그린 쪽이 없습니다": "This document has no drawn pages yet"
 }

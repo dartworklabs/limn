@@ -3,7 +3,8 @@
 // wide enough (splitOrientation), else under it, its share of the area set by the grip. Its head is the document
 // chooser, the page indicator and [−][+] of a PDF document, [⇄] the swap and [×] the close.
 import { DOCS, rendersInBrowser } from '../app/state.ts';
-import { $, findMaybe } from '../platform/dom.ts';
+import { $, findAll, findMaybe } from '../platform/dom.ts';
+import { translateTemplate } from '../platform/i18n.ts';
 import { docInfo } from '../documents/state.ts';
 import { SPLIT, setSplitOrient } from './state.ts';
 import { SPLIT_SHARE, splitOrientation } from './rules.ts';
@@ -40,6 +41,7 @@ function drawSplitHead() {
         const option = document.createElement('option');
         option.value = entry.key;
         option.textContent = entry.name;
+        option.translate = false; // a document's name is user text
         return option;
       }),
     );
@@ -50,7 +52,25 @@ function drawSplitHead() {
   $('#split-zoom-out').hidden = !pages;
   $('#split-zoom-in').hidden = !pages;
   const entry = docInfo(SPLIT.doc);
-  $('#split-body').setAttribute('aria-label', entry ? entry.name : '');
+  $('#split-body').setAttribute('aria-label', entry ? translateTemplate('옆 칸: {name}', { name: entry.name }) : '');
+  fitSplitHead();
+}
+// [−][+] give way first (class tight) when the chooser would show less than three em of its document's name beside
+// the head's other controls - the least the nav bar's chooser shows too.
+function fitSplitHead() {
+  const head = $('#split-head'),
+    chooser = $('#split-doc'),
+    pixels = (value: string) => parseFloat(value) || 0;
+  head.classList.remove('tight');
+  if (!head.getClientRects().length) return;
+  const style = getComputedStyle(head),
+    shown = findAll(head, ':scope>*', HTMLElement).filter((child) => child.getClientRects().length);
+  let used = pixels(style.paddingLeft) + pixels(style.paddingRight) + pixels(style.columnGap) * (shown.length - 1);
+  for (const child of shown)
+    if (child !== chooser && !child.matches('.sp')) used += child.getBoundingClientRect().width;
+  const chooserStyle = getComputedStyle(chooser),
+    least = pixels(chooserStyle.paddingLeft) + pixels(chooserStyle.paddingRight) + 3 * pixels(chooserStyle.fontSize);
+  head.classList.toggle('tight', head.clientWidth - used < least);
 }
 // The width of the document area: the document area (#pdf-body) less the outline and its grip where they stand in it
 // (an outline that floats over the pages, as on a tablet, takes no room).
@@ -89,4 +109,4 @@ function applyOrientation() {
   return orient;
 }
 
-export { applyOrientation, drawSplitHead, drawnFromSource, offerSplit, showSplit };
+export { applyOrientation, drawSplitHead, drawnFromSource, fitSplitHead, offerSplit, showSplit };

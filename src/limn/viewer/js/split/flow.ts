@@ -30,7 +30,7 @@ import {
 } from './state.ts';
 import type { SideSpot } from './state.ts';
 import { firstSideDoc, splitShare } from './rules.ts';
-import { applyOrientation, drawSplitHead, drawnFromSource, offerSplit, showSplit } from './view.ts';
+import { applyOrientation, drawSplitHead, drawnFromSource, fitSplitHead, offerSplit, showSplit } from './view.ts';
 import {
   drawSidePage,
   drawSidePages,
@@ -88,6 +88,10 @@ async function drawSideDoc(doc: string, visit: number, spot: SideSpot | null) {
       const meta = await readSideMeta(doc);
       if (!live()) return;
       setSplitMeta(meta);
+      if (!meta.pages.length) {
+        body.replaceChildren(sideNotice(translate('이 문서에는 아직 그린 쪽이 없습니다')));
+        return;
+      }
       drawSidePages(meta, doc, spot && typeof spot.page === 'number' ? spot : null);
     }
     keepCurrentSideSpot();
@@ -242,15 +246,16 @@ function refreshSide() {
   if (drawn) return;
   void drawSideDoc(doc, nextSplitVisit(), currentSideSpot());
 }
-// A relayout of the frame (layout/flow.ts relayout, before the main pane fits its width): the panes stand as the new
-// width allows.
-function splitWidthsApplied() {
+// A relayout of the frame (layout/flow.ts relayout, its areaShared step: before the main pane fits its pages to what is
+// left): the panes stand as the new width allows.
+function standSplitPanes() {
   if (SPLIT.open) applyOrientation();
 }
 // The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
 // reflowed already, goes back to the line it was at.
 function sideResized() {
   if (!SPLIT.open || !SPLIT.doc) return;
+  fitSplitHead();
   if (!drawnFromSource(SPLIT.doc)) {
     refitSidePages();
     drawSidePage();
@@ -301,7 +306,7 @@ export {
   setShare,
   sideResized,
   sideScrolled,
-  splitWidthsApplied,
+  standSplitPanes,
   swapPanes,
   toggleSplit,
   zoomSide,
