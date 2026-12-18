@@ -258,6 +258,10 @@ jobs:
           key: ${{ steps.test-font.outputs.cache-primary-key }}
       - name: Install native Chromium
         run: uv run playwright install chromium
+      - name: Build both user guides and test offline search
+        run: |
+          uv run --locked tools/build_docs.py
+          uv run --locked pytest -q -n 0 docs/site/test_search.py
       - name: Native browser keyboard journeys and fallback ink
         env:
           LIMN_TEST_FONT_CACHE: ${{ runner.temp }}/browser-test-font

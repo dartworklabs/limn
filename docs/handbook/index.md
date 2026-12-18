@@ -5,7 +5,13 @@ catalog_schema: 1
 
 # Limn System Handbook
 
-이 Handbook은 Limn의 설계 교과서다. 사람은 처음부터 순서대로 읽을 수 있고, 에이전트는 작업에 맞는 topic만 골라 읽는다. Limn의 모든 문서는 여기에 모여 있다. 저장소 밖 사용자를 위한 첫 안내는 [README.ko.md](../../README.ko.md)와 [README.md](../../README.md), 에이전트 작업 절차는 [SKILL.ko.md](../../skill/SKILL.ko.md)다.
+Limn을 처음 쓴다면 [사용 안내서](../README.ko.md)에서 [첫 핀 남기기](../README.ko.md#첫-핀-남기기)부터 시작한다. 설치와 실행 방법은 [한국어 README](../../README.ko.md)와 [영어 README](../../README.md)에도 있다.
+
+이 Handbook은 Limn의 동작과 설계 근거를 설명한다. 하려는 일에 맞춰 필요한 절부터 읽을 수 있다.
+
+- **원고 검토** — [기기별 조작법](viewer.md#조작-한눈에) · [핀 찾기](viewer.md#목록-구획) · [변경 보기](viewer.md#변경-보기)
+- **서버 운영** — [서버 실행](operations.md#실행-인자) · [테일넷에서 공유](operations.md#tailscale-serve-뒤에서) · [새 원고 추가](instances.md#새-원고-추가)
+- **에이전트 연동** — [핀 처리 절차](../../skill/SKILL.ko.md) · [HTTP API와 `pins.md` 형식](api.md)
 
 > **핵심**
 >

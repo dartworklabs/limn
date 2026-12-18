@@ -33,6 +33,23 @@ installing and serving need no Node. The Python tests that read a module's code 
 keep the runtime dependency-free and the viewer free of UI frameworks. Rendering needs a TeX distribution with SyncTeX (`latexmk`/`pdflatex`) and Poppler
 (`pdftoppm`) at runtime, but the tests do not.
 
+## User guides
+
+Edit [the English guide](docs/README.md), [the Korean guide](docs/README.ko.md) and the corresponding
+sections of the two root READMEs. From the repository root, run `uv run --locked tools/build_docs.py`.
+Open `build/docs/index.html` (English) or `build/docs/ko/index.html` (Korean) directly in a browser.
+
+The script uses Python 3.12 or newer and its own lockfile for Sphinx, MyST Parser and the Shibuya theme.
+After building, run `uv run --locked pytest -q -n 0 docs/site/test_search.py` with Chromium installed
+as in [Setup](#setup). On pull requests and pushes to `main`, CI checks the build, localized
+screenshots at phone width, offline search and language switch. The System Handbook has a separate
+Pandoc build.
+
+On each push to `main`, [Publish user guide](.github/workflows/pages.yml) builds both languages and
+publishes only `build/docs` to GitHub Pages ([English](https://dartworklabs.github.io/limn/),
+[Korean](https://dartworklabs.github.io/limn/ko/)). To redeploy, run that workflow on `main`
+from the Actions tab. The repository's Pages source must be set to **GitHub Actions**.
+
 ## Design documentation
 
 The System Handbook in [docs/handbook/](docs/handbook/index.md) (Korean) is where the design lives:
