@@ -75,8 +75,11 @@ def place_answer(outcome: PlaceFound | PlaceNone) -> dict[str, object]:
 
 
 def _lag_side_wire(place: Place) -> dict[str, object]:
-    """One side of a lag row: ranges ([] for an empty side), then - only when present - after and before."""
+    """One side of a lag row: ranges ([] for an empty side), then - only when present - more (there were more than the
+    ranges shown), after and before: the shape a pair place's line part has."""
     out: dict[str, object] = {"ranges": [{"file": span.file, "lo": span.lo, "hi": span.hi} for span in place.ranges]}
+    if place.more:
+        out["more"] = True
     if place.after is not None:
         out["after"] = _edge_wire(place.after)
     if place.before is not None:

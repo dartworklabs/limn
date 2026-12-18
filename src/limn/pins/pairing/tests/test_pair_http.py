@@ -9,7 +9,10 @@ import os
 import re
 import shutil
 import subprocess
+import unittest
 
+from limn.pins.pairing.model import FileRel, LagRow, LineNo, Place, Span
+from limn.pins.pairing.place_answer import lag_row_wire
 from limn.runtime.documents import Doc
 
 from helpers import Base, ps, req, split_resp
@@ -224,3 +227,17 @@ class PairLagHttpTest(Base):
         self.assertEqual(row["source"], {"ranges": [], "after": {"file": "kr/main.tex", "line": 3}})
         self.assertNotIn("head", row["source"])
         self.assertEqual(row["translation"]["ranges"], [{"file": "en/main.tex", "lo": 5, "hi": 5}])
+
+
+class LagRowWireTest(unittest.TestCase):
+    """One lag row as GET /api/pair writes it (limn.pins.pairing.place_answer.lag_row_wire)."""
+
+    def test_a_side_past_eight_ranges_says_more_as_a_pair_place_does(self):
+        """A side whose ranges were cut at eight carries more: true right after ranges, as the to of a pair place."""
+        spans = tuple(Span(FileRel("kr/p%d.tex" % k), LineNo(1), LineNo(1)) for k in range(1, 9))
+        source = Place("section", "limit", spans, more=True)
+        translation = Place("section", "limit", (Span(FileRel("en/main.tex"), LineNo(3), LineNo(9)),))
+        wire = lag_row_wire(LagRow("changed", "section", source, translation, "Gamma", None))
+        self.assertEqual(list(wire["source"])[:2], ["ranges", "more"])
+        self.assertIs(wire["source"]["more"], True)
+        self.assertNotIn("more", wire["translation"])
