@@ -229,3 +229,16 @@
 - [ ] **Step 3:** PoC: main vs branch, four device groups, side by side `now | candidate`, marks per the global rule; ask the owner Q2/Q3 with the captures.
 - [ ] **Step 4:** Codex review (`gpt-6.3-astra`, effort high) of the branch; fix; narrowed re-review (medium/low).
 - [ ] **Step 5:** PR; required checks green; owner decisions; ADR `승인됨` as the last commit; merge with `gh pr merge N --merge`.
+
+## What the build changed from this plan
+
+The tasks above are kept as written; the build departed from them in these places, each for the reason given.
+
+- **Pure rules.** `split/rules.ts` exports `standsSideBySide(areaWidth): boolean` (720px), `firstSideDoc`, `sideTopSpot`, `splitShare` and `SPLIT_SHARE`. The orientation is a closed value, `SPLIT_ORIENT` (`row` · `stack`) in `app/rules-tables.ts`, because the viewer compares modes only through frozen tables and a feature's rules may not import `app`. The side pane zooms with the main pane's own `openScale`, `ZOOM_STEP` and `widthBounds` instead of a `fitScale`/`zoomStep` of its own. The address helpers are `hashSide()` and `docHash(doc, side)` in `documents/view-tabs.ts`, since the documents feature owns the address.
+- **The orientation threshold** is the whole document area (720px or more) rather than 360px a pane, which is the same rule stated once.
+- **The chooser** is the browser's `<select>`, not a popover like `#doc-pop`.
+- **The bar button gives way first** (`data-bar-yield`): it stands only when every document link fits beside it, so no existing layout test changes; on a crowded bar [⋯] keeps the row.
+- **A relayout step of its own**, `areaShared`, stands the two panes after the panel's and outline's widths and before the main pane fits its pages; every listener's first step stays unique.
+- **Markdown in the side pane** is drawn by `markdown/flow-apart.ts`, which the changes view's rendered compare now shares.
+- **The pair seam** is `chooseSideDoc`, `placePageSpot` and `placeLineSpot`; no highlight boxes are built.
+- **File names.** The ADR is `docs/adr/0066-side-by-side-read-only-pane.md`; the handbook section is `### 나란히 보기` under `## 여러 문서 전환`, beside `### 문서 링크가 넘칠 때`.

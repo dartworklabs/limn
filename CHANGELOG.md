@@ -32,6 +32,26 @@ or `pins.md` row is added, removed or changed. A request that names its `doc` is
   - After the upgrade, pins of such a document placed on a build made before it are shown as estimated once, on the
     first new build: the fingerprint of the older build still included the other main file.
 
+### Added
+
+- **Two documents side by side (ADR-0066).** With two documents or more, **[나란히 보기] / Side by side** (a button in
+  the document bar, and a row in [⋯]) opens a second document in a read-only pane beside the main one, and each pane
+  scrolls on its own: a paper's Korean and English versions read paragraph by paragraph, or a figure document beside
+  the body text. The main pane is the viewer as before (pins, selection, search, zoom, outline, changes view); the
+  side pane only reads, so to pin or judge in it, **[⇄] / Swap panes** trades the two documents, each pane taking the
+  spot the other was at.
+  - The side pane's head chooses any document (the main one too), shows the page of a PDF document and zooms it by
+    the main pane's steps. A PDF document is its build's page images; a Markdown or text document is drawn from its
+    source, without following links.
+  - The panes stand side by side when the document area is 720px wide or more, and one under the other below that
+    (a phone, a tablet with the pin panel open). A grip between them sets the side pane's share from 25% to 75%, by
+    pointer or arrow keys; the share and the last side document are kept on the device, and each document's spot in
+    the side pane for the session.
+  - The address names both documents (`#doc=<main>&side=<side>`), so a reload or a shared link opens the two again.
+  - A new build or an edited source is drawn again at the spot the side pane was reading.
+  - The button in the document bar gives way first when the bar runs out of room; [⋯] keeps the row. With one
+    document there is neither. The agent contract and the page policy are unchanged.
+
 ## 0.4.77 — 2026-12-18
 
 The agent contract is added to and nothing is removed or renamed: three pull `reason` codes are new, and no HTTP path,
