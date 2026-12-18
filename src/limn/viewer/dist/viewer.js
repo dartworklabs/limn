@@ -40966,22 +40966,56 @@ function drawSplitHead() {
   $('#split-body').setAttribute('aria-label', entry ? translateTemplate('옆 칸: {name}', { name: entry.name }) : '');
   fitSplitHead();
 }
-// [−][+] give way first (class tight) when the chooser would show less than three em of its document's name beside
-// the head's other controls - the least the nav bar's chooser shows too.
+// [−][+] give way first (class tight) when the chooser cannot show its document's whole name beside the head's other
+// controls and their room would widen it. A name longer than the chooser's widest (its max-width) keeps [−][+]: giving
+// way would add nothing, and the name ends where the chooser does.
 function fitSplitHead() {
   const head = $('#split-head'),
-    chooser = $('#split-doc'),
-    pixels = (value) => parseFloat(value) || 0;
+    chooser = $('#split-doc');
   head.classList.remove('tight');
   if (!head.getClientRects().length) return;
-  const style = getComputedStyle(head),
-    shown = findAll(head, ':scope>*', HTMLElement).filter((child) => child.getClientRects().length);
-  let used = pixels(style.paddingLeft) + pixels(style.paddingRight) + pixels(style.columnGap) * (shown.length - 1);
-  for (const child of shown)
-    if (child !== chooser && !child.matches('.sp')) used += child.getBoundingClientRect().width;
-  const chooserStyle = getComputedStyle(chooser),
-    least = pixels(chooserStyle.paddingLeft) + pixels(chooserStyle.paddingRight) + 3 * pixels(chooserStyle.fontSize);
-  head.classList.toggle('tight', head.clientWidth - used < least);
+  const need = nameWidth(chooser),
+    room = chooser.getBoundingClientRect().width;
+  if (room >= need - 0.5) return;
+  head.classList.add('tight');
+  if (chooser.getBoundingClientRect().width <= room + 0.5) head.classList.remove('tight');
+}
+// The width the engine gives a chooser holding only the shown document's name, in the chooser's font, padding and
+// border: the width that shows the whole name with the chooser's arrow. The arrow's room is the engine's own (a phone's
+// Chromium keeps more than the padding for it), so a measure of the name's text alone fell short and the head clipped
+// a name in the middle of a letter. The probe is out of sight and out of reach, and leaves the head once measured.
+const PROBE_STYLE = [
+  'fontFamily',
+  'fontSize',
+  'fontStyle',
+  'fontWeight',
+  'fontStretch',
+  'letterSpacing',
+  'textTransform',
+  'paddingLeft',
+  'paddingRight',
+  'borderLeftStyle',
+  'borderLeftWidth',
+  'borderRightStyle',
+  'borderRightWidth',
+  'appearance',
+];
+let NAME_PROBE = null;
+function nameWidth(chooser) {
+  const probe = NAME_PROBE || (NAME_PROBE = document.createElement('select')),
+    style = getComputedStyle(chooser);
+  probe.style.cssText = 'position:absolute;visibility:hidden;width:auto;min-width:0;max-width:none';
+  for (const key of PROBE_STYLE) probe.style[key] = style[key];
+  probe.setAttribute('aria-hidden', 'true');
+  probe.tabIndex = -1;
+  probe.inert = true;
+  const option = document.createElement('option');
+  option.textContent = chooser.selectedOptions[0]?.textContent || '';
+  probe.replaceChildren(option);
+  chooser.after(probe);
+  const width = probe.getBoundingClientRect().width;
+  probe.remove();
+  return width;
 }
 // The width of the document area: the document area (#pdf-body) less the outline and its grip where they stand in it
 // (an outline that floats over the pages, as on a tablet, takes no room).

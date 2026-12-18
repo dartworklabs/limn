@@ -701,3 +701,45 @@ class BarRoom(SplitBase):
                 page.keyboard.press("Escape")
                 settle(page)
         self.assertTrue(yielded, "no width folded a link: the test checks nothing")
+
+
+# What the head's chooser needs for its document's whole name and the width it has: the width the engine itself gives a
+# chooser holding only that name, in the same font and padding (its arrow's room is the engine's own: a phone's
+# Chromium keeps more than the padding for it), against the chooser's width in the head.
+CHOOSER_ROOM = """() => {
+  const c = document.querySelector('#split-doc'), s = getComputedStyle(c), probe = document.createElement('select');
+  for (const k of ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontStretch', 'letterSpacing',
+    'textTransform', 'paddingLeft', 'paddingRight', 'borderLeftStyle', 'borderLeftWidth', 'borderRightStyle',
+    'borderRightWidth', 'appearance']) probe.style[k] = s[k];
+  probe.style.cssText += ';position:absolute;visibility:hidden;width:auto;min-width:0;max-width:none';
+  probe.add(new Option(c.options[c.selectedIndex].text));
+  c.parentElement.append(probe);
+  const need = probe.getBoundingClientRect().width;
+  probe.remove();
+  return {need, room: c.getBoundingClientRect().width,
+          zoom: !!document.querySelector('#split-zoom-in').getClientRects().length};
+}"""
+
+
+class HeadRoom(SplitBase):
+    """The head's chooser shows its document's whole name before [−][+] keep their place: a phone's head clipped a
+    name in the middle of a letter."""
+
+    SPECS = ["ms=본문(한글):main.tex", "rv=본문(영어):reviewer.pdf", "nt=노트:note.md", "tx=코드:check.py"]
+
+    def test_the_name_shows_whole_before_the_zoom(self):
+        for name in ("fold outer 344x882", "phone 390x844", "phone 320x720"):
+            with self.subTest(device=name):
+                page = self.view(device=VIEWPORTS[name])
+                self.open_split(page, "rv")
+                settle(page)
+                fit = page.evaluate(CHOOSER_ROOM)
+                self.assertLessEqual(fit["need"], fit["room"] + 0.5, fit)
+
+    def test_a_wide_pane_keeps_the_zoom(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        settle(page)
+        fit = page.evaluate(CHOOSER_ROOM)
+        self.assertTrue(fit["zoom"], fit)
+        self.assertLessEqual(fit["need"], fit["room"] + 0.5, fit)
