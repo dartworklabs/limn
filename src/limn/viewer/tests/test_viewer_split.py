@@ -534,6 +534,25 @@ class Redraw(SplitBase):
         settle(page)
         self.assertAlmostEqual(page.evaluate("document.querySelector('#split-body').scrollTop"), top, delta=40)
 
+    def test_a_failed_page_read_comes_back_at_the_page(self):
+        page = self.view()
+        self.open_split(page, "rv")
+        self.side_scroll(page, 100000)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2")
+        held = self.hold(page, "/api/meta", "rv", answer=lambda route: route.abort())
+        helpers_figure.viewer_build(self.docs["rv"], helpers_figure.BUILD2)
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function("document.querySelector('#split-body').textContent.includes('읽지 못했습니다')")
+        held["on"] = False
+        page.evaluate("pollLightOnce()")
+        page.wait_for_function(
+            "(() => { const imgs = [...document.querySelectorAll('#split-body .sp-pg img')];"
+            " return imgs.length > 0 && imgs.every(i => i.src.includes(%s)); })()" % json.dumps(helpers_figure.BUILD2),
+            timeout=10000,
+        )
+        settle(page)
+        self.assertEqual(page.inner_text("#split-page"), "2 / 2", "the notice in between sent the pane to page 1")
+
     def test_a_failed_read_is_tried_again(self):
         page = self.view()
         held = self.hold(page, "/api/source", "nt", answer=lambda route: route.abort())

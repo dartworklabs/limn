@@ -53,11 +53,14 @@ let BOOTED = false;
 // Whether a swap is waiting on the main pane's switch: [⇄] pressed again meanwhile does nothing, so the view the first
 // lent is never taken for the side document's own.
 let SWAPPING = false;
-// The side pane's spot in the document it shows now: its page and place, or its source line; null before it is drawn.
+// The side pane's spot in the document it shows now: its page and place, or its source line; null while no drawing of
+// it is in the pane (before the first, or a notice in its place: a page list read with no page would say page 1, and
+// a redraw or a close would take that for the person's spot).
 function currentSideSpot(): SideSpot | null {
   if (!SPLIT.doc) return null;
-  if (drawnFromSource(SPLIT.doc)) return $('#split-body').querySelector('.sp-md') ? readLineSpot() : null;
-  return SPLIT.meta ? readPageSpot() : null;
+  const body = $('#split-body');
+  if (drawnFromSource(SPLIT.doc)) return body.querySelector('.sp-md') ? readLineSpot() : null;
+  return SPLIT.meta && body.querySelector('.sp-pg') ? readPageSpot() : null;
 }
 // Keeps the spot of the document the pane shows, for its next visit there (sideSpot).
 function keepCurrentSideSpot() {
