@@ -8,7 +8,7 @@ import shutil
 import threading
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeAlias
@@ -204,11 +204,17 @@ def revision_prune(
 
 
 def revision_status(
-    D: RevisionDoc, commit: str, pin: int | None, ctx: RevisionContext, base: str | None = None
+    D: RevisionDoc,
+    commit: str,
+    pin: int | None,
+    ctx: RevisionContext,
+    base: str | None = None,
+    apart: Sequence[Path] = (),
 ) -> Json | StatusRefusal | RangeRefusal:
     """GET /api/revision-build: the running job's status or the cached one, re-authorising the commit (and pin, or a
-    range's base) on every poll."""
-    spec = core.revision_spec(D, commit, pin, ctx, base)  # Reauthorize cache hits and poll requests too.
+    range's base) on every poll. apart are the files the document's history leaves out (core.revision_spec), here
+    and in revision_start and revision_pdf."""
+    spec = core.revision_spec(D, commit, pin, ctx, base, apart)  # Reauthorize cache hits and poll requests too.
     if not isinstance(spec, RevisionSpec):
         return spec
     with ctx.jobs.lock:
@@ -220,12 +226,17 @@ def revision_status(
 
 
 def revision_start(
-    D: RevisionDoc, commit: str, pin: int | None, ctx: RevisionContext, base: str | None = None
+    D: RevisionDoc,
+    commit: str,
+    pin: int | None,
+    ctx: RevisionContext,
+    base: str | None = None,
+    apart: Sequence[Path] = (),
 ) -> Json | StartRefusal | RangeRefusal:
     """POST /api/revision-build: returns the running job's status, or the cached one when answered_from_cache says so,
     or starts a worker thread and returns "running". Refused when both build slots or this document's lock are taken,
     for an unsafe cache folder, and for what revision_spec refuses (a range's refusals with base)."""
-    spec = core.revision_spec(D, commit, pin, ctx, base)
+    spec = core.revision_spec(D, commit, pin, ctx, base, apart)
     if not isinstance(spec, RevisionSpec):
         return spec
     with ctx.jobs.lock:
@@ -333,11 +344,16 @@ def _run_job(
 
 
 def revision_pdf(
-    D: RevisionDoc, commit: str, pin: int | None, ctx: RevisionContext, base: str | None = None
+    D: RevisionDoc,
+    commit: str,
+    pin: int | None,
+    ctx: RevisionContext,
+    base: str | None = None,
+    apart: Sequence[Path] = (),
 ) -> bytes | PdfRefusal | RangeRefusal:
     """GET /api/revision-pdf: the finished comparison PDF of the commit (or of the pin's part of it, or of the range
     from base). Refused when it is not ready, has expired or cannot be read, and for what revision_spec refuses."""
-    spec = core.revision_spec(D, commit, pin, ctx, base)
+    spec = core.revision_spec(D, commit, pin, ctx, base, apart)
     if not isinstance(spec, RevisionSpec):
         return spec
     with ctx.jobs.lock:

@@ -361,6 +361,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         jobs=lambda: resources().revision_jobs,
         history_files=builds.revisions.history_files,
         overlay=builds.revisions.overlay,
+        history_apart=builds.revisions.history_apart,
     )
     viewer = assemble_viewer(settings, lambda: resources().viewer)
 
@@ -435,7 +436,9 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
     web = WebApplication(
         settings,
         security.guards(lambda: docs, authority_scope, pins.commands.retention_days),
-        DocumentSelector(lambda key, hint: runtime_documents.request_doc(docs, settings().src, key, hint)),
+        DocumentSelector(
+            lambda key, hint: runtime_documents.request_doc(docs, settings().src, key, hint, builds.source_reads)
+        ),
         RouteRegistry(routes),
         collaboration.people,
         lambda: resources().viewer.messages,

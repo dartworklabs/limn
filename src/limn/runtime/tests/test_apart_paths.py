@@ -2,9 +2,11 @@
 another document owns it (docs/handbook/build-sync.md §원고 변화 감지, domain.md §여러 문서).
 
 The rule is a pure function of the documents' paths. A figure folder strictly inside the build root is set apart as a
-folder (its figure-set files), a view-only PDF strictly inside it as that one file; nothing else is - not the PDF's folder,
-not a LaTeX document's folder, not a folder equal to or holding the build root, not one that holds the document's own main
-file. Symlinks are resolved on both sides. The tests build a real tree, because the rule resolves paths.
+folder (its figure-set files), a view-only PDF strictly inside it as that one file, and the main file of another LaTeX
+document on the same build root as that one file; nothing else is - not the PDF's folder, not a LaTeX document's folder,
+not the main file of a LaTeX document on another build root, not a folder equal to or holding the build root, not one
+that holds the document's own main file. Symlinks are resolved on both sides. The tests build a real tree, because the
+rule resolves paths.
 
 Run: uv run pytest -q src/limn/runtime/tests/test_apart_paths.py
 """
@@ -127,12 +129,56 @@ class ViewOnlyPdfs(Tree):
 
 
 class OtherLatexDocuments(Tree):
-    """Another LaTeX document's folder is not set apart (the rule is for figure documents and view-only PDFs)."""
+    """Another LaTeX document's folder is never set apart; its main file is, when the two share one build root."""
 
     def test_a_nested_latex_document_sets_nothing_apart(self):
-        """paper/ is a LaTeX document of its own: its figures are still counted by ms/ (out of this rule's scope)."""
+        """paper/ is a LaTeX document on a build root of its own: its files, its main file too, are still counted by
+        ms/ (out of this rule's scope)."""
         got = self.apart(("tex", self.ms / "paper", self.ms / "paper" / "main.tex"))
         self.assertEqual(got, NO_APART)
+
+    def test_a_latex_document_on_a_root_beside_or_above_sets_nothing_apart(self):
+        """A LaTeX document whose build root lies beside this one's, or holds it, shares no build root with it - even
+        when its main file lies inside this build root."""
+        beside = self.apart(
+            ("tex", self.ms / "other", self.ms / "other" / "x.tex"),
+            src=self.ms / "paper",
+            main=self.ms / "paper" / "main.tex",
+        )
+        above = self.apart(
+            ("tex", self.ms, self.ms / "paper" / "cover.tex"),
+            src=self.ms / "paper",
+            main=self.ms / "paper" / "main.tex",
+        )
+        self.assertEqual((beside, above), (NO_APART, NO_APART))
+
+    def test_the_main_file_of_a_document_on_the_same_root_is_set_apart_as_a_file(self):
+        """Two documents on ms/: the other's main file is set apart, as its parts below the root, wherever under the root
+        it lies - and nothing of its folder."""
+        got = self.apart(("tex", self.ms, self.ms / "english.tex"), ("tex", self.ms, self.ms / "paper" / "main.tex"))
+        self.assertEqual(got, ApartPaths(mains=(("english.tex",), ("paper", "main.tex"))))
+        self.assertTrue(got.covers(("paper", "main.tex")) and got.is_main(("paper", "main.tex")))
+        self.assertFalse(got.covers(("paper", "refs.bib")) or got.is_main(("paper", "refs.bib")))
+
+    def test_a_document_with_the_same_main_file_sets_nothing_apart(self):
+        """Two documents registered on one main file: a document's own main file is never set apart from it."""
+        self.assertEqual(self.apart(("tex", self.ms, self.main)), NO_APART)
+
+    def test_a_main_file_named_by_two_documents_is_listed_once(self):
+        """Two other documents on english.tex: one entry."""
+        other = ("tex", self.ms, self.ms / "english.tex")
+        self.assertEqual(self.apart(other, other).mains, (("english.tex",),))
+
+    def test_a_main_file_outside_the_root_sets_nothing_apart(self):
+        """A document on this build root whose main file lies elsewhere (startup refuses it; the rule is total)."""
+        self.assertEqual(self.apart(("tex", self.ms, self.top / "elsewhere.tex")), NO_APART)
+
+    def test_a_same_root_reached_through_a_symlink_is_the_same_root(self):
+        """The other document names the build root through a link to it: both resolve to ms/."""
+        link = self.top / "link"
+        link.symlink_to(self.ms)
+        got = self.apart(("tex", link, link / "english.tex"))
+        self.assertEqual(got.mains, (("english.tex",),))
 
     def test_no_other_document_sets_nothing_apart(self):
         """An instance with one document has nothing set apart."""
@@ -207,6 +253,15 @@ class Covers(unittest.TestCase):
         self.assertFalse(NO_APART.covers(("figs", "a.pdf")))
         self.assertFalse(ApartPaths(folders=(("figs",),)).empty)
         self.assertFalse(ApartPaths(files=(("r.pdf",),)).empty)
+        self.assertFalse(ApartPaths(mains=(("en.tex",),)).empty)
+
+    def test_a_main_file_covers_only_itself_and_a_set_apart_pdf_is_not_one(self):
+        """main ("1st", "en.tex"): that path only; a view-only PDF is covered but is no LaTeX main file."""
+        apart = ApartPaths(files=(("r.pdf",),), mains=(("1st", "en.tex"),))
+        self.assertTrue(apart.covers(("1st", "en.tex")) and apart.is_main(("1st", "en.tex")))
+        self.assertFalse(apart.covers(("en.tex",)) or apart.is_main(("1st", "en.tex", "x")))
+        self.assertTrue(apart.covers(("r.pdf",)))
+        self.assertFalse(apart.is_main(("r.pdf",)))
 
 
 if __name__ == "__main__":

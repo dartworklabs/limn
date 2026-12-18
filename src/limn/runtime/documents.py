@@ -111,22 +111,30 @@ class ApartPaths:
     """What a LaTeX document leaves out of its source list because another document owns it, as path parts below its
     build root (docs/handbook/build-sync.md §원고 변화 감지): `folders` are the folders of figure documents, whose
     figure-set files (images and PDFs) are left out; `files` are view-only PDFs, left out one by one - never their
-    folder, which is often the manuscript root itself. Only the build's source list reads this; it names no document and
-    no pin. A suffix is not part of the answer: the source list decides which suffixes it asks about."""
+    folder, which is often the manuscript root itself; `mains` are the main files of the other LaTeX documents on the
+    same build root, left out one by one as well - documents on one build root share every other file of it. Only the build's source list
+    reads this; it names no document and no pin. A suffix is not part of the answer: the source list decides which
+    suffixes it asks about."""
 
     folders: tuple[tuple[str, ...], ...] = ()
     files: tuple[tuple[str, ...], ...] = ()
+    mains: tuple[tuple[str, ...], ...] = ()
 
     @property
     def empty(self) -> bool:
         """Nothing is set apart: the document has no other document's files inside its tree."""
-        return not (self.folders or self.files)
+        return not (self.folders or self.files or self.mains)
 
     def covers(self, parts: tuple[str, ...]) -> bool:
-        """Is the file at `parts` (below the build root) inside a set-apart folder, or one of the set-apart files?"""
-        if parts in self.files:
+        """Is the file at `parts` (below the build root) inside a set-apart folder, one of the set-apart files or
+        another LaTeX document's main file?"""
+        if parts in self.files or parts in self.mains:
             return True
         return any(len(parts) > len(folder) and parts[: len(folder)] == folder for folder in self.folders)
+
+    def is_main(self, parts: tuple[str, ...]) -> bool:
+        """Is the file at `parts` (below the build root) another LaTeX document's main file?"""
+        return parts in self.mains
 
 
 NO_APART = ApartPaths()
@@ -206,7 +214,12 @@ def apart_paths(src: Path, main: Path, others: Iterable[tuple[DocKind, Path, Pat
       src sets nothing apart - every file of the tree would be left out.
     - A view-only PDF, when the file lies strictly inside src: that one file. Its folder (what the document calls its
       src) is not set apart; it is the manuscript root as often as not.
-    - Another LaTeX document's folder and anything outside src set nothing apart.
+    - The main file of another LaTeX document on the same build root (its src resolves to this src), when it lies
+      strictly inside src and is not this document's own main file: that one file, listed once however many documents
+      name it. Nothing else of that document is set apart - documents on one build root share its bibliography, its
+      preamble and every file either may \\input. A LaTeX document on another build root - beside src, above it or
+      nested in it - sets nothing apart: its folder is its own, and what the two share is not this rule's to say.
+    - Anything outside src sets nothing apart.
     - A document the browser draws (a Markdown file) sets nothing apart: the source list keeps only LaTeX and figure-set
       suffixes (limn.builds.artifacts.SRC_MTIME_EXTS), so its file is never one of this document's sources.
     Symlinks are resolved on both sides, as limn.builds.artifacts.state_in_source does."""
@@ -215,8 +228,10 @@ def apart_paths(src: Path, main: Path, others: Iterable[tuple[DocKind, Path, Pat
         main_real = main.resolve()
     except (OSError, RuntimeError):
         return NO_APART
+    own = _parts_below(root, main_real)
     folders: list[tuple[str, ...]] = []
     files: list[tuple[str, ...]] = []
+    mains: list[tuple[str, ...]] = []
     for kind, other_src, other_main in others:
         if kind == "figure":
             below = _parts_below(root, other_src)
@@ -232,7 +247,15 @@ def apart_paths(src: Path, main: Path, others: Iterable[tuple[DocKind, Path, Pat
             below = _parts_below(root, other_main)
             if below is not None:
                 files.append(below)
-    return ApartPaths(tuple(folders), tuple(files))
+        elif kind_builds_from_source(kind):
+            try:
+                shared = other_src.resolve() == root
+            except (OSError, RuntimeError):
+                continue
+            below = _parts_below(root, other_main) if shared else None
+            if below is not None and below != own and below not in mains:
+                mains.append(below)
+    return ApartPaths(tuple(folders), tuple(files), tuple(mains))
 
 
 def fresh_build_state() -> dict[str, Any]:
@@ -543,26 +566,42 @@ def pin_doc_key(r: Mapping[str, Any], docs: Sequence[Doc]) -> str:
 
 
 # The suffixes of a LaTeX document's own source files (compared case-insensitively). doc_for_file sends such a file to
-# the document built from source when two line-pin documents contain it at the same folder depth; any other file
+# a document built from source when two line-pin documents contain it at the same folder depth; any other file
 # (a drawing script, a data file) goes to the figure document.
 LATEX_SOURCE_SUFFIXES: frozenset[str] = frozenset({".tex", ".bib", ".sty", ".cls", ".bst"})
 
 
-def doc_for_file(docs: Sequence[Doc], root: Path, path: object) -> Doc:
+# What doc_for_file is told about a document's build: the files, as POSIX paths below the document's build root
+# ('1st/intro.tex'), that the build it has on screen read. The build owner answers it; the composition root injects it.
+BuildReads: TypeAlias = Callable[["Doc"], frozenset[str]]
+
+
+def no_reads(_doc: Doc) -> frozenset[str]:
+    """The BuildReads of a caller that knows no build: no document's build read any file."""
+    return frozenset()
+
+
+def doc_for_file(docs: Sequence[Doc], root: Path, path: object, reads: BuildReads = no_reads) -> Doc:
     """Which document of docs that takes line pins (LaTeX, figure, Markdown or text) a request that only gave a file
     (agent curl) belongs to: the one whose folder most deeply contains it (a relative path is taken under the manuscript
     root), or the first document if none does or the path cannot be resolved. Of documents equally deep, a file with a
     LaTeX source suffix (LATEX_SOURCE_SUFFIXES, any case) goes to the one built from source, any other file to the one
-    with an element map, and in a tie that leaves the first listed wins. View-only documents never match. A document
-    the browser draws (renders_in_browser) is one file: it holds its own main file - first listed, before any folder
-    match - and nothing else, so a file beside or below it goes on to the folder rule."""
+    with an element map. Documents built from source that are still level (LaTeX documents on one folder) are told apart
+    by whose file it is (_owner_among): the one whose main file it is, else the first whose build on screen read it
+    (`reads`), else the first listed. Any other tie goes to the first listed. View-only documents never match. A
+    document the browser draws (renders_in_browser) is one file: it holds its own main file - first listed, before any
+    folder match - and nothing else, so a file beside or below it goes on to the folder rule.
+
+    `reads` is asked only when two or more documents built from source are level and the file is the main file of
+    none of them; it is given each of those documents at most once."""
     try:
         p = Path(str(path)) if os.path.isabs(str(path)) else root / str(path)
         p = p.resolve()
     except (OSError, RuntimeError, ValueError):
         return docs[0]
     latex_file = p.suffix.lower() in LATEX_SOURCE_SUFFIXES
-    best, rank = None, (-1, False)
+    level: list[Doc] = []
+    rank = (-1, False)
     for d in docs:
         if not d.takes_line_pins:
             continue
@@ -580,18 +619,47 @@ def doc_for_file(docs: Sequence[Doc], root: Path, path: object) -> Doc:
         preferred = d.builds_from_source if latex_file else d.has_element_map
         cand = (len(d.src.resolve().parts), preferred)
         if cand > rank:
-            best, rank = d, cand
-    return best or docs[0]
+            level, rank = [d], cand
+        elif cand == rank:
+            level.append(d)
+    if not level:
+        return docs[0]
+    # The level documents are all of one kind: `preferred` is part of the rank, and only a document built from source
+    # or one with an element map gets this far.
+    return _owner_among(level, p, reads) if len(level) > 1 and level[0].builds_from_source else level[0]
 
 
-def request_doc(docs: Sequence[Doc], root: Path, key: str | None, file_hint: object | None = None) -> Doc | DocNotFound:
+def _owner_among(level: Sequence[Doc], p: Path, reads: BuildReads) -> Doc:
+    """Which of `level` - two or more documents built from source whose build roots hold the resolved file p equally
+    deep, in list order - the file belongs to: the first whose main file it is, whether or not that document was ever
+    built; else the first whose build on screen read it (`reads`, paths below the document's build root); else the
+    first. A document whose paths cannot be resolved neither has p as its main file nor read it."""
+    for d in level:
+        try:
+            if p == d.main.resolve():
+                return d
+        except (OSError, RuntimeError):
+            continue
+    for d in level:
+        try:
+            rel = p.relative_to(d.src.resolve()).as_posix()
+        except (ValueError, OSError, RuntimeError):
+            continue
+        if rel in reads(d):
+            return d
+    return level[0]
+
+
+def request_doc(
+    docs: Sequence[Doc], root: Path, key: str | None, file_hint: object | None = None, reads: BuildReads = no_reads
+) -> Doc | DocNotFound:
     """The document of docs that key names (limn.web.parse.parse_doc_key checked it). With no key, the document holding
-    file_hint when several are served (agent curl names only a file), else the first. An unknown key is DocNotFound
-    with the keys served (answered 404) - silently falling back to the first document would attach the pin to the
-    wrong document."""
+    file_hint when several are served (agent curl names only a file; doc_for_file, which reads `reads` to tell LaTeX
+    documents on one folder apart), else the first. An unknown key is DocNotFound with the keys served (answered 404) -
+    silently falling back to the first document would attach the pin to the wrong document."""
     if not key:
         if file_hint and len(docs) > 1:
-            return doc_for_file(docs, root, file_hint)
+            return doc_for_file(docs, root, file_hint, reads)
         return docs[0]
     D = doc_by_key(docs, key)
     if D is None:

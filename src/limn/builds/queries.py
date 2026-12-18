@@ -461,6 +461,26 @@ class BuildQueries:
         named = tuple(doc.src / rel for rel in map_source_files(fmap))
         return (doc.main, *(() if pdf is None else (pdf,)), *named)
 
+    def history_apart(self, doc: Doc) -> tuple[Path, ...]:
+        """The files below LaTeX document doc's build root that are another LaTeX document's alone, as the build on
+        screen saw the manuscript: each main file doc sets apart (doc.apart.mains) that this build did not read
+        (artifacts.build_inputs - a build with no readable recorder file is taken to have read them all, so it leaves
+        none out), joined to the folder doc was registered with (doc.registered_src). The same files doc's source list
+        leaves out (artifacts.set_apart), so a tab's history and its stale badge agree on whose file an edit is. ()
+        for a document that sets no main file apart, without touching the disk; nothing here resolves a symlink."""
+        if not doc.apart.mains:
+            return ()
+        reads = artifacts.build_inputs(doc)
+        return tuple(doc.registered_src.joinpath(*parts) for parts in doc.apart.mains if "/".join(parts) not in reads)
+
+    def source_reads(self, doc: Doc) -> frozenset[str]:
+        """The manuscript files the build doc has on screen is known to have read, as POSIX paths below its build root
+        ('1st/intro.tex'): what the recorder file kept with its pages lists (artifacts.build_reads), parsed once per
+        file through the document's own memo; empty for a build that kept none and for a document not built from
+        source. A request that names only a file asks it to tell LaTeX documents on one folder apart
+        (limn.runtime.documents.doc_for_file)."""
+        return artifacts.build_reads(doc) if doc.builds_from_source else artifacts.NO_INPUTS
+
     def overlay(self, doc: Doc, dpi: int) -> dict[str, Any] | None:
         """The two builds figure document doc's changes view lays one over the other, as the JSON fragment
         {build, pages, prev_build, prev_pages}: the build on screen and its page images, and the build shown before it
@@ -480,7 +500,7 @@ class BuildQueries:
 
     def revisions(self, dpi: Callable[[], int]) -> RevisionBuildQueries:
         """Bind only the changes view's completed queries; dpi is read on each overlay, as the run's settings give it."""
-        return RevisionBuildQueries(self.history_files, lambda doc: self.overlay(doc, dpi()))
+        return RevisionBuildQueries(self.history_files, lambda doc: self.overlay(doc, dpi()), self.history_apart)
 
     def documents(self) -> DocumentBuildQueries:
         """Bind only the document consumer's completed queries."""

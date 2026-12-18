@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+One rule of the agent contract changes, as the owner approved: which document a `POST /api/pin` that names a file
+and no `doc` is stored under, when LaTeX documents share one folder. No HTTP path, field, state name, `sync` value
+or `pins.md` row is added, removed or changed. A request that names its `doc` is answered as before.
+
+- **LaTeX documents that share one folder are told apart (ADR-0065).** A paper kept in two languages, each main
+  file a document of its own on one build root (`--doc 'ms=…:manuscript::1st/paper_kr.tex'` and
+  `--doc 'en=…:manuscript::1st/paper_en.tex'`), used to behave as one manuscript in three places.
+  - **A pin sent with a file and no `doc`** goes to the document whose main file it names, even before that
+    document was ever built; a pin on `paper_en.tex` used to be stored under the document listed first. For any
+    other file of the folder, a document whose build on screen read the file comes before one whose build did not,
+    and the document listed first takes a file that both builds or neither read. What a build read is its latexmk
+    recorder file; `.bib` files are read by bibtex or biber and are not in it, so they stay with the first
+    document. The earlier rules (a Markdown or text document's own file, the deepest document folder, the kind of
+    file) are unchanged.
+  - **Editing one main file no longer marks the other document as changed.** `stale_build`, `src_mtime` and the
+    fingerprint behind `est` leave out the main file of another LaTeX document on the same build root, unless the
+    document's build on screen read that file (`\input`). Files both documents read (a shared preamble,
+    `references.bib`) and a new file no build has read still count for every document. A file only one of the
+    documents reads, such as a section file of one language, is not told apart and still marks both.
+  - **A document's changes view lists its own commits.** `/api/revisions`, `/api/revision-diff` (also between two
+    commits) and the comparison PDF leave out a commit that changed only the other document's main file, and
+    answer `404 commit_not_recent` for it; a commit that changed a shared file is listed for both documents.
+  - A build without a recorder file (latexmk's recorder turned off, or a document not built yet) is taken to have
+    read the other main file, so such a document behaves as before in both places.
+  - Documents on different build roots (a folder beside, inside or around another), a LaTeX document with a figure
+    set or a view-only PDF, and a single document are unchanged.
+  - After the upgrade, pins of such a document placed on a build made before it are shown as estimated once, on the
+    first new build: the fingerprint of the older build still included the other main file.
+
 ## 0.4.77 — 2026-12-18
 
 The agent contract is added to and nothing is removed or renamed: three pull `reason` codes are new, and no HTTP path,

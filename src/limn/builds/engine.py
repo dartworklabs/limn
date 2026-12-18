@@ -819,18 +819,20 @@ def _compile(D: BuildDoc, cfg: BuildConfig, pull: Checkout | None, force: bool) 
         except OSError:
             return False
 
-    # What this run read: the figure-set files of another document that the manuscript uses count as part of it. Only a
-    # recorder file this run wrote says so - a main.fls shipped with the manuscript is the copy's, not latexmk's - and
-    # only the files the scan before latexmk had. When latexmk vouched for the copy, its kept .fls counts only if it is
-    # the one published with the build on screen; otherwise none is published, and the next rebuild cannot skip. A
-    # damaged recorder file must not fail a build that made its pages.
+    # What this run read: the files of another document that the manuscript uses - a figure-set file, another LaTeX
+    # document's main file - count as part of it. Only a recorder file this run wrote says so - a main.fls shipped with
+    # the manuscript is the copy's, not latexmk's - and only the files the scan before latexmk had. When latexmk vouched
+    # for the copy, its kept .fls counts only if it is the one published with the build on screen; otherwise none is
+    # published, and the next rebuild cannot skip. Without one the run is read as a query will read its pages
+    # (build.unrecorded_inputs). A damaged recorder file must not fail a build that made its pages.
     recorder: Path | None = fls if written(fls) or (settled and as_on_screen(fls)) else None
     reads: frozenset[str] = frozenset()
-    if scan is not None and recorder is not None and not D.apart.empty:
+    if scan is not None and not D.apart.empty:
         try:
-            reads = build.read_in_scan(scan, build.recorded_inputs(D, recorder))
+            recorded = build.recorded_inputs(D, recorder) if recorder is not None else build.unrecorded_inputs(D)
         except (OSError, ValueError):
-            reads = frozenset()
+            recorded = build.unrecorded_inputs(D)
+        reads = build.read_in_scan(scan, recorded)
     src_hash = None
     if scan is not None:
         compiled_at = max(compiled_at, build.newest_read_apart(D, scan, reads))

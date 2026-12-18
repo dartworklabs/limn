@@ -172,10 +172,14 @@ class RevisionBuildQueries:
     and shared component that map names; a Markdown or text document's own file - and None for a LaTeX document (its folder's
     manuscript suffixes) and a view-only PDF. overlay answers the two builds a figure document's changes view
     lays one over the other, as the completed JSON fragment {build, pages, prev_build, prev_pages}, and None for a
-    document without an element map. No map, history entry or page folder crosses."""
+    document without an element map. history_apart answers, for a LaTeX document, the files below its build root that
+    are another LaTeX document's alone - that document's main file, unless the build on screen read it - which its
+    folder's history leaves out; none for any other document. No map, history entry, recorder file or page folder
+    crosses."""
 
     history_files: Callable[[Doc], tuple[Path, ...] | None]
     overlay: Callable[[Doc], dict[str, Any] | None]
+    history_apart: Callable[[Doc], tuple[Path, ...]]
 
 
 @dataclass(frozen=True)
