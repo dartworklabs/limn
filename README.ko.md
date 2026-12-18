@@ -189,6 +189,8 @@ systemd와 Tailscale을 쓰는 Linux에서는 원고마다 이름을 붙여 **�
 ## 문서
 
 - [사용 안내서](docs/README.ko.md)와 [에이전트 작업 절차](skill/SKILL.ko.md)
+- 사용 안내서를 HTML로 읽으려면 저장소 루트에서 `uv run --locked tools/build_docs.py`를 실행한 뒤
+  브라우저에서 `build/docs/ko/index.html`을 여세요.
 - [보안 안내](SECURITY.md), [기여 방법](CONTRIBUTING.md), [릴리스 기록](CHANGELOG.md)
 - `limn serve --help`로 `--state-dir`, `--ui-lang`, `--max-connections` 등 모든 옵션을 확인할 수 있습니다.
 - [시스템 핸드북](docs/handbook/index.md)에서 [서버 실행 옵션](docs/handbook/operations.md#실행-인자),

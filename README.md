@@ -190,6 +190,8 @@ The steps below cover ordinary edit requests. See the skill for [other pin types
 ## Documentation
 
 - [User guide](docs/README.md) and [agent instructions](skill/SKILL.md)
+- To read the HTML guide locally, run `uv run --locked tools/build_docs.py` from the repository root
+  and open `build/docs/index.html` in your browser.
 - [Security](SECURITY.md), [contributing](CONTRIBUTING.md) and [release notes](CHANGELOG.md)
 - Run `limn serve --help` for options including `--state-dir`, `--ui-lang` and `--max-connections`.
 - In Korean, the [System Handbook](docs/handbook/index.md) covers [server options](docs/handbook/operations.md#실행-인자),

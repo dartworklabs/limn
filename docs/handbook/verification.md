@@ -11,6 +11,7 @@
 > - 브라우저 시험이 페이지 정책(CSP)을 지키는지와 강제 시험: §브라우저 테스트의 페이지 정책
 > - 사람이 확인하는 게이트: §4 에이전트 계약 호환, §5 화면 실측
 > - 아직 없는 게이트: §6 정량 게이트가 없는 영역
+> - 문서 자동 검사: §사용 안내서 HTML 빌드, §7 Handbook 출판의 `check`
 > - 문서 출판: §7 Handbook 출판
 > - 동작을 바꾸지 않는 구조 변경의 증명: §구조 이동의 동작 불변 증명(차등 비교)
 > - 결과 보고 규칙: §결과를 보고하는 법
@@ -40,8 +41,14 @@ Limn에서 "테스트가 녹색"은 합격의 필요조건이지 충분조건이
 | §3 설치 스모크 | 게이트 | `uv tool install .` 뒤 설치된 명령과 패키지 내용 확인 | `ci.yml`의 `install` 작업 |
 | §8 정적 검사, §9 타입 검사, §10 기능 경계 검사, §11 모듈 역할 검사 | 게이트 | §8–§11의 실행 행 | `ci.yml`의 `lint` 작업, `pyproject.toml`의 `[tool.ruff]`·`[tool.basedpyright]`, `.basedpyright/baseline.json`, `tools/check_fitness.py`와 `tools/fitness-baseline/` |
 | §9의 뷰어 빌드·타입·린트·경계 검사 | 게이트 | `npm ci --ignore-scripts` 뒤 `npm run build:check`, `npm run typecheck`, `npm run format:check`, `npm test`, `uv run python tools/strict_ratchet.py` | `ci.yml`의 `lint` 작업, `package.json`·`package-lock.json`, `tsconfig.json`, `eslint.config.mjs`, `.prettierrc.json`·`.prettierignore`, `tools/check_viewer_boundaries.mjs`, `tools/strict-baseline.json` |
+| 사용 안내서 HTML 빌드 | 게이트 | `uv run --locked tools/build_docs.py` | `ci.yml`의 `lint` 작업, `tools/build_docs.py`와 전용 잠금 파일 |
+| §7 Handbook 작성 표준 검사 | 게이트 | §7의 `check` 명령 | `ci.yml`의 `lint` 작업, `docs/handbook/book.json` |
 | §4·§5의 수동 대조, §7 Handbook 출판 | 정보 | 각 절의 실행 행 | CI 밖. 리뷰와 작성자가 돌린다 |
 | 커버리지 | 정보 | 필요할 때만 측정 | 설정 없음. 커버리지 수치는 실행 여부를 잴 뿐 검증을 재지 않으므로 게이트로 쓰지 않는다 |
+
+### 사용 안내서 HTML 빌드
+
+저장소 루트에서 위 표의 명령을 실행하면 Sphinx가 `docs/README.md`와 `docs/README.ko.md`, 루트 README 두 벌의 관련 절을 읽어 작업별 페이지를 만든다. 브라우저에서 영어판은 `build/docs/index.html`, 한국어판은 `build/docs/ko/index.html`을 바로 열 수 있다. CI는 두 언어 모두 경고 없이 빌드해야 통과하며 결과를 배포하지 않는다. §7의 Pandoc 출판은 Handbook만 다룬다.
 
 ### 검증 시간과 병렬 실행
 

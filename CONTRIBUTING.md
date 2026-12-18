@@ -33,6 +33,15 @@ installing and serving need no Node. The Python tests that read a module's code 
 keep the runtime dependency-free and the viewer free of UI frameworks. Rendering needs a TeX distribution with SyncTeX (`latexmk`/`pdflatex`) and Poppler
 (`pdftoppm`) at runtime, but the tests do not.
 
+## User guides
+
+Edit [the English guide](docs/README.md), [the Korean guide](docs/README.ko.md) and the corresponding
+sections of the two root READMEs. From the repository root, run `uv run --locked tools/build_docs.py`.
+Open `build/docs/index.html` (English) or `build/docs/ko/index.html` (Korean) directly in a browser.
+
+The script uses Python 3.12 or newer and its own lockfile for Sphinx, MyST Parser and the Shibuya theme.
+CI fails on Sphinx warnings and publishes nothing. The System Handbook has a separate Pandoc build.
+
 ## Design documentation
 
 The System Handbook in [docs/handbook/](docs/handbook/index.md) (Korean) is where the design lives:
