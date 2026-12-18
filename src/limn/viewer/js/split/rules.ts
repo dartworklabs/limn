@@ -10,9 +10,9 @@ const SPLIT_ROW_MIN = 720;
 // the grip moves it within these bounds, and a step of the grip's keys moves it by `step`.
 const SPLIT_SHARE = Object.freeze({ min: 0.25, max: 0.75, start: 0.5, step: 0.05 });
 
-// How the two panes stand in a document area areaWidth px wide: 'row' side by side, 'stack' one under the other. Pure.
-function splitOrientation(areaWidth: number): 'row' | 'stack' {
-  return areaWidth >= SPLIT_ROW_MIN ? 'row' : 'stack';
+// Whether the two panes stand side by side in a document area areaWidth px wide; else one under the other. Pure.
+function standsSideBySide(areaWidth: number) {
+  return areaWidth >= SPLIT_ROW_MIN;
 }
 // The document the side pane opens with, of the instance's documents (keys, in their order) while main is on the main
 // pane: the one it showed last (remembered) while it is still a document and not the main one, else the document after
@@ -41,4 +41,4 @@ function splitShare(value: unknown) {
     : SPLIT_SHARE.start;
 }
 
-export { SPLIT_SHARE, splitOrientation, firstSideDoc, sideTopSpot, splitShare };
+export { SPLIT_SHARE, standsSideBySide, firstSideDoc, sideTopSpot, splitShare };

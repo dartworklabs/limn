@@ -27,12 +27,8 @@ def node(names, expr, consts=()):
 
 def test_side_by_side_from_720px():
     """720px and wider stand side by side; under it one under the other."""
-    expr = "[splitOrientation(719), splitOrientation(720), splitOrientation(1600)]"
-    assert node(["splitOrientation"], expr, ["SPLIT_ROW_MIN"]) == [
-        "stack",
-        "row",
-        "row",
-    ]
+    expr = "[standsSideBySide(719), standsSideBySide(720), standsSideBySide(1600)]"
+    assert node(["standsSideBySide"], expr, ["SPLIT_ROW_MIN"]) == [False, True, True]
 
 
 def test_the_first_side_document():

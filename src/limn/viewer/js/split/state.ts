@@ -2,8 +2,11 @@
 // The side pane (docs/handbook/viewer.md §나란히 보기) keeps its own document, its own scale and its own reading spots; it
 // never writes the main pane's (DOC, META, PAGE_SCALE, VIEW_BY).
 import { isRecord } from '../platform/tables.ts';
+import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { SPLIT_SHARE } from './rules.ts';
 
+// The way the two panes stand: SPLIT_ORIENT.ROW side by side, SPLIT_ORIENT.STACK one under the other.
+type SplitOrient = (typeof SPLIT_ORIENT)[keyof typeof SPLIT_ORIENT];
 // A reading spot in a side document: a PDF's page and how far into it (0 to 1) the pane's top is, or a source
 // document's line at the top and the px of it above the top.
 type SideSpot =
@@ -16,7 +19,7 @@ type SideSpot =
 // of the document area.
 interface SplitState {
   open: boolean;
-  orient: 'row' | 'stack';
+  orient: SplitOrient;
   doc: string | null;
   visit: number;
   meta: Meta | null;
@@ -27,7 +30,7 @@ interface SplitState {
 }
 const SPLIT: SplitState = {
   open: false,
-  orient: 'row',
+  orient: SPLIT_ORIENT.ROW,
   doc: null,
   visit: 0,
   meta: null,
@@ -39,7 +42,7 @@ const SPLIT: SplitState = {
 function setSplitOpen(open: boolean) {
   SPLIT.open = open;
 }
-function setSplitOrient(orient: 'row' | 'stack') {
+function setSplitOrient(orient: SplitOrient) {
   SPLIT.orient = orient;
 }
 // Shows document doc in the side pane: a new visit, with nothing of the last document's drawn yet.

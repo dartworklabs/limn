@@ -4,6 +4,7 @@
 // press. The pane itself scrolls as any scroller does - a wheel, a finger, its keys once it has the focus - and
 // nothing on it picks or pins.
 import { $ } from '../platform/dom.ts';
+import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { SPLIT } from './state.ts';
 import { SPLIT_SHARE } from './rules.ts';
 import { chooseSideDoc, setShare, sideResized, sideScrolled } from './flow.ts';
@@ -12,7 +13,7 @@ import { chooseSideDoc, setShare, sideResized, sideScrolled } from './flow.ts';
 function shareAt(event: PointerEvent) {
   const center = $('#pdf-center').getBoundingClientRect(),
     side = $('#split').getBoundingClientRect();
-  return SPLIT.orient === 'row'
+  return SPLIT.orient === SPLIT_ORIENT.ROW
     ? (side.right - event.clientX) / (side.right - center.left)
     : (side.bottom - event.clientY) / (side.bottom - center.top);
 }
@@ -43,7 +44,7 @@ function listenToSplitGrip() {
   grip.addEventListener('pointercancel', end);
   grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
-    const row = SPLIT.orient === 'row',
+    const row = SPLIT.orient === SPLIT_ORIENT.ROW,
       less = row ? 'ArrowRight' : 'ArrowDown',
       more = row ? 'ArrowLeft' : 'ArrowUp',
       next =

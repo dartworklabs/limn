@@ -1,13 +1,14 @@
 // ------------------------------------------------ Side by side: the pane and its head
 // The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
-// wide enough (splitOrientation), else under it, its share of the area set by the grip. Its head is the document
+// wide enough (standsSideBySide), else under it, its share of the area set by the grip. Its head is the document
 // chooser, the page indicator and [−][+] of a PDF document, [⇄] the swap and [×] the close.
 import { DOCS, rendersInBrowser } from '../app/state.ts';
+import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { $, findAll, findMaybe } from '../platform/dom.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { docInfo } from '../documents/state.ts';
 import { SPLIT, setSplitOrient } from './state.ts';
-import { SPLIT_SHARE, splitOrientation } from './rules.ts';
+import { SPLIT_SHARE, standsSideBySide } from './rules.ts';
 
 // Shows or hides the pane and its grip; the nav bar's button and [더보기]'s row say whether it is open.
 function showSplit(open: boolean) {
@@ -90,19 +91,19 @@ function areaWidth() {
 // other the heights (--split-main and --split-side as flex grows, --split-main-fr and --split-side-fr as grid rows,
 // split.css). Returns the orientation.
 function applyOrientation() {
-  const orient = splitOrientation(areaWidth()),
+  const orient = standsSideBySide(areaWidth()) ? SPLIT_ORIENT.ROW : SPLIT_ORIENT.STACK,
     body = document.body,
     area = $('#pdf-body'),
     share = SPLIT.share;
   setSplitOrient(orient);
-  body.classList.toggle('split-row', orient === 'row');
-  body.classList.toggle('split-stack', orient === 'stack');
+  body.classList.toggle('split-row', orient === SPLIT_ORIENT.ROW);
+  body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
   area.style.setProperty('--split-main', String(1 - share));
   area.style.setProperty('--split-side', String(share));
   area.style.setProperty('--split-main-fr', 1 - share + 'fr');
   area.style.setProperty('--split-side-fr', share + 'fr');
   const grip = $('#split-grip');
-  grip.setAttribute('aria-orientation', orient === 'row' ? 'vertical' : 'horizontal');
+  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));

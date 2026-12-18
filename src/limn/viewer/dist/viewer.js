@@ -71,6 +71,9 @@ const DIFF_FORMAT = Object.freeze({ PDF: 'pdf', SOURCE: 'source', OVERLAY: 'over
 const OVERLAY_SIDE = Object.freeze({ PREV: 'prev', CUR: 'cur' });
 // the changes view's quick range: since last seen, from this commit, this commit only; index.html data-range
 const RANGE_MODE = Object.freeze({ LAST: 'last', FROM: 'from', ONE: 'one' });
+// how the side pane stands beside the main pane: side by side or one under the other (split/view.ts
+// applyOrientation); body's split-row / split-stack class
+const SPLIT_ORIENT = Object.freeze({ ROW: 'row', STACK: 'stack' });
 const SEEN_STATE = Object.freeze({
   NONE: 'none',
   PENDING: 'pending',
@@ -40779,9 +40782,9 @@ const SPLIT_ROW_MIN = 720;
 // the grip moves it within these bounds, and a step of the grip's keys moves it by `step`.
 const SPLIT_SHARE = Object.freeze({ min: 0.25, max: 0.75, start: 0.5, step: 0.05 });
 
-// How the two panes stand in a document area areaWidth px wide: 'row' side by side, 'stack' one under the other. Pure.
-function splitOrientation(areaWidth) {
-  return areaWidth >= SPLIT_ROW_MIN ? 'row' : 'stack';
+// Whether the two panes stand side by side in a document area areaWidth px wide; else one under the other. Pure.
+function standsSideBySide(areaWidth) {
+  return areaWidth >= SPLIT_ROW_MIN;
 }
 // The document the side pane opens with, of the instance's documents (keys, in their order) while main is on the main
 // pane: the one it showed last (remembered) while it is still a document and not the main one, else the document after
@@ -40814,6 +40817,7 @@ function splitShare(value) {
 // The side pane (docs/handbook/viewer.md §나란히 보기) keeps its own document, its own scale and its own reading spots; it
 // never writes the main pane's (DOC, META, PAGE_SCALE, VIEW_BY).
 
+// The way the two panes stand: SPLIT_ORIENT.ROW side by side, SPLIT_ORIENT.STACK one under the other.
 // A reading spot in a side document: a PDF's page and how far into it (0 to 1) the pane's top is, or a source
 // document's line at the top and the px of it above the top.
 // SPLIT: whether the pane is open and how it stands (orient), the document it shows, its visit (each document opened
@@ -40823,7 +40827,7 @@ function splitShare(value) {
 // of the document area.
 const SPLIT = {
   open: false,
-  orient: 'row',
+  orient: SPLIT_ORIENT.ROW,
   doc: null,
   visit: 0,
   meta: null,
@@ -40897,7 +40901,7 @@ function asSideSpot(value) {
 
 // ------------------------------------------------ Side by side: the pane and its head
 // The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
-// wide enough (splitOrientation), else under it, its share of the area set by the grip. Its head is the document
+// wide enough (standsSideBySide), else under it, its share of the area set by the grip. Its head is the document
 // chooser, the page indicator and [−][+] of a PDF document, [⇄] the swap and [×] the close.
 
 // Shows or hides the pane and its grip; the nav bar's button and [더보기]'s row say whether it is open.
@@ -40981,19 +40985,19 @@ function areaWidth() {
 // other the heights (--split-main and --split-side as flex grows, --split-main-fr and --split-side-fr as grid rows,
 // split.css). Returns the orientation.
 function applyOrientation() {
-  const orient = splitOrientation(areaWidth()),
+  const orient = standsSideBySide(areaWidth()) ? SPLIT_ORIENT.ROW : SPLIT_ORIENT.STACK,
     body = document.body,
     area = $('#pdf-body'),
     share = SPLIT.share;
   setSplitOrient(orient);
-  body.classList.toggle('split-row', orient === 'row');
-  body.classList.toggle('split-stack', orient === 'stack');
+  body.classList.toggle('split-row', orient === SPLIT_ORIENT.ROW);
+  body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
   area.style.setProperty('--split-main', String(1 - share));
   area.style.setProperty('--split-side', String(share));
   area.style.setProperty('--split-main-fr', 1 - share + 'fr');
   area.style.setProperty('--split-side-fr', share + 'fr');
   const grip = $('#split-grip');
-  grip.setAttribute('aria-orientation', orient === 'row' ? 'vertical' : 'horizontal');
+  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));
@@ -41726,7 +41730,7 @@ function bootSplit() {
 function shareAt(event) {
   const center = $('#pdf-center').getBoundingClientRect(),
     side = $('#split').getBoundingClientRect();
-  return SPLIT.orient === 'row'
+  return SPLIT.orient === SPLIT_ORIENT.ROW
     ? (side.right - event.clientX) / (side.right - center.left)
     : (side.bottom - event.clientY) / (side.bottom - center.top);
 }
@@ -41757,7 +41761,7 @@ function listenToSplitGrip() {
   grip.addEventListener('pointercancel', end);
   grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
   grip.addEventListener('keydown', (event) => {
-    const row = SPLIT.orient === 'row',
+    const row = SPLIT.orient === SPLIT_ORIENT.ROW,
       less = row ? 'ArrowRight' : 'ArrowDown',
       more = row ? 'ArrowLeft' : 'ArrowUp',
       next =
