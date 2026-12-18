@@ -154,7 +154,8 @@ Check that local port `18300` is free (`lsof -i tcp:18300` prints nothing) and t
 shows nothing on HTTPS port `18200`.
 
 The commands below start the review with a fresh, private state directory, so the notes you left
-locally stay private. To share those notes instead, leave out `--state-dir "$shared"`.
+locally stay private. To share those notes instead, replace the `shared=$(mktemp …)` line with
+`shared='<state path>' &&`, using the `state` path the local server printed.
 Replace the logins with yours and your co-authors', then run this block from the manuscript folder.
 
 ```bash
@@ -179,8 +180,9 @@ mkdir -p "$base" &&
 ### Choose who can join
 
 **Without `--allow`, everyone on your tailnet who can reach this computer can collaborate.**
-`--allow` admits only the listed logins, and `--members-only` only the people you registered with
-`limn member`. Each person has a role:
+`--allow` admits only the listed logins. `--members-only` admits the people `limn member list` shows:
+those you added with `limn member add`, and anyone who opened the review while it had neither option.
+With both options, a person on either list can join. Each person has a role:
 
 | Role | What they can do |
 | --- | --- |
@@ -192,17 +194,20 @@ mkdir -p "$base" &&
 Assign roles with `limn member add` or `limn member role`, using `--state-dir` for a plain `limn serve`
 or the instance name for an [instance](#keep-a-server-running). An owner can also choose **More** → **Access**
 in the viewer and switch to managed access. Then only the people listed there can join, and `--allow` and
-`--members-only` no longer apply. If Limn can't read the access file, it blocks everyone.
+`--members-only` no longer apply. If Limn can't read the access file, it turns away everyone who signs
+in through Tailscale. Agents with a token can still connect.
 
-A request to `127.0.0.1` without identity headers or a token counts as an agent. It can't confirm
-a review.
+With `--auth tailscale`, a request to `127.0.0.1` without identity headers or a token counts as an agent,
+unless you start the server with `--no-agent-loopback`. Agents can't confirm a review. Under
+`--auth local`, the same request counts as you, the owner.
 
 **Behind an authenticating reverse proxy**, use `--auth trusted-proxy` and specify `--trusted-proxies`.
 This is the only mode that may bind outside loopback.
 
 ## Keep a server running
 
-On Linux with systemd and Tailscale, a named **instance** runs as a user service and restarts after a reboot.
+On Linux with systemd and Tailscale, a named **instance** runs as a user service and restarts if it stops.
+It starts when you log in. To start it at boot without logging in, run `loginctl enable-linger` once.
 Its default state directory is separate from the local example.
 
 **On macOS**, run `limn serve` in a terminal you leave open. `caffeinate -i limn serve …` keeps the Mac
@@ -262,15 +267,16 @@ the source, and closes each pin with a note for a person to check.
 The agent follows the skill. Before writing anything, it reads `GET /pins.md` with its token and
 [checks the requester](skill/SKILL.md#authentication) on the `요청자:` (requester) line, stopping if the
 identity is wrong. `pins.md` uses Korean headings in every viewer language. The agent skips pins
-claimed by others, assigned to a person or awaiting review. For each pin it works on, it claims the pin,
-edits and commits the source, rebuilds the PDF and closes the pin with a `reply`, the commit or pull
-request (`ref`) and the edited lines (`changes`). A person then [checks the change](docs/README.md#check-an-agents-change)
+claimed by others, assigned to a person or awaiting review. For each edit request it works on, it claims
+the pin, edits and commits the source, rebuilds the PDF when the document has one to build, and closes
+the pin with a `reply`, the commit or pull request (`ref`) and the edited lines (`changes`). It answers
+questions in the thread. A person then [checks the change](docs/README.md#check-an-agents-change)
 and chooses **Confirm**, or sends a **Reply** to reopen the pin. Agents never confirm.
 See the skill for [other pin types](skill/SKILL.md#processing-pins).
 
 **Commit where Limn reads.** Changes and the rebuilt PDF come from the manuscript folder Limn serves.
-If the agent works in another checkout or branch, merge its commit and pull it into that folder, or
-run the server with `--git-pull`.
+If the agent works in another checkout or branch, merge its commits into that folder, or push them to
+the branch the folder tracks and run the server with `--git-pull`, which fast-forwards from the upstream.
 
 ## Documentation
 

@@ -9,6 +9,7 @@
 # ///
 """Build both languages of the Limn user guide from the GitHub READMEs."""
 
+import re
 import shutil
 import subprocess
 import sys
@@ -62,6 +63,7 @@ README = {
     },
 }
 HOME = {"en": "More help", "ko": "더 알아보기"}
+CODE_SPAN = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
 SWITCH = {"en": "English · [한국어](README.ko.md)", "ko": "[English](README.md) · 한국어"}
 
 
@@ -97,6 +99,19 @@ def repository_link(path: Path, fragment: str) -> str:
     return f"{GITHUB}/{kind}/main/{relative}" + (f"#{fragment}" if fragment else "")
 
 
+def replace_outside_code(text: str, old: str, new: str) -> tuple[str, int]:
+    """Replace old with new everywhere but inside inline code spans, and count the replacements."""
+    parts: list[str] = []
+    count = last = 0
+    for span in CODE_SPAN.finditer(text):
+        count += text.count(old, last, span.start())
+        parts += [text[last : span.start()].replace(old, new), span.group()]
+        last = span.end()
+    count += text.count(old, last)
+    parts.append(text[last:].replace(old, new))
+    return "".join(parts), count
+
+
 def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str], str]) -> str:
     """Promote extracted headings and route inline Markdown links without editing code examples."""
     lines = body.splitlines(keepends=True)
@@ -108,6 +123,7 @@ def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str
             lines[start] = lines[start].removeprefix("#")
         if token.type != "inline":
             continue
+        rewrites: dict[str, str] = {}
         for child in token.children or []:
             if child.type != "link_open":
                 continue
@@ -125,8 +141,15 @@ def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str
                 dest = "index.md" + (f"#{fragment}" if fragment else "")
             else:
                 dest = repository_link(target, fragment)
-            for i in range(start, end):
-                lines[i] = lines[i].replace(f"]({url})", f"]({dest})")
+            rewrites[url] = dest
+        # Rewriting the block at once keeps its line count, so later token maps still hold.
+        block = "".join(lines[start:end])
+        for url, dest in rewrites.items():
+            block, count = replace_outside_code(block, f"]({url})", f"]({dest})")
+            if not count:
+                # A title, angle brackets or percent-encoding would leave the GitHub link in place.
+                raise ValueError(f"Cannot rewrite the link to {url} in {origin}: write it as a plain ]({url})")
+        lines[start:end] = block.splitlines(keepends=True)
     return "".join(lines)
 
 
@@ -159,10 +182,10 @@ def write_sources(source: Path, language: str) -> None:
         tokens = MarkdownIt().parse(body)
         slugs = [github_slugify(tokens[i + 1].content) for i, t in enumerate(tokens) if t.type == "heading_open"]
         for i, slug in enumerate(slugs):
-            # Like GitHub, a repeated slug keeps pointing at its first heading.
-            routes.setdefault(
-                (origins[page], slug), f"{page}.md" if i == 0 and page != "index" else f"{page}.md#{slug}"
-            )
+            # GitHub numbers a repeated anchor and MyST may not, so a link to one could land on either heading.
+            if (origins[page], slug) in routes:
+                raise ValueError(f"Repeated heading anchor in {origins[page]}: #{slug}")
+            routes[origins[page], slug] = f"{page}.md" if i == 0 and page != "index" else f"{page}.md#{slug}"
 
     # Keep GitHub's relative image paths intact in the temporary MyST source tree.
     screenshots = Path("assets/walkthrough")

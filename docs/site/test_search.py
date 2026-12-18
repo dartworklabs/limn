@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 SITE = Path(__file__).resolve().parents[2] / "build/docs"
+WALKTHROUGH = Path(__file__).resolve().parents[1] / "assets/walkthrough"
 
 
 # Each screenshot, the page that shows it, and a word its description must contain.
@@ -19,6 +20,13 @@ SCREENSHOTS = (
     ("step-4", "first-pin", "Reply", "답글"),
     ("viewer", "viewer", "outline", "목차"),
 )
+
+
+@pytest.mark.parametrize("language", ["en", "ko"])
+def test_every_screenshot_is_checked(language: str) -> None:
+    """A screenshot added to the guide must also be added to SCREENSHOTS, and a listed one must exist."""
+    on_disk = {image.name.removesuffix(f".{language}.png") for image in WALKTHROUGH.glob(f"*.{language}.png")}
+    assert on_disk == {name for name, *_ in SCREENSHOTS}
 
 
 @pytest.mark.parametrize(("language", "directory"), [("en", SITE), ("ko", SITE / "ko")])
@@ -35,22 +43,32 @@ def test_illustrated_guide_offline(language: str, directory: Path) -> None:
                 expect(image).to_have_attribute("alt", re.compile(description, re.IGNORECASE))
                 image.evaluate("img => img.decode()")
                 expect(image).to_be_visible()
-                assert image.evaluate("img => img.getBoundingClientRect().right <= window.innerWidth")
+                box = image.evaluate(
+                    "img => { const r = img.getBoundingClientRect();"
+                    " return {left: r.left, right: r.right, width: r.width, height: r.height,"
+                    " fit: window.innerWidth} }"
+                )
+                assert box["left"] >= 0 and box["right"] <= box["fit"], box
+                assert box["width"] > 0 and box["height"] > 0, box
         finally:
             browser.close()
 
 
 @pytest.mark.parametrize(
-    ("query", "title", "target"),
+    ("query", "title", "target", "heading"),
     [
-        ("PDF 오류", "문제 해결", "help.html"),
+        ("PDF 오류", "문제 해결", "help.html", "Troubleshooting"),
         # 휴지통 alone is on three pages: the two-letter 역할 must narrow it to one.
-        ("역할 휴지통", "공저자와 원고 공유하기", "share.html"),
-        ("핀 담당", "검토하고 대화하기", "review.html"),
-        ("쪽 단축키", "화면 한눈에 보기", "viewer.html"),
+        ("역할 휴지통", "공저자와 원고 공유하기", "share.html", "Share a manuscript"),
+        ("핀 담당", "검토하고 대화하기", "review.html", "Review and discuss"),
+        ("쪽 단축키", "화면 한눈에 보기", "viewer.html", "The viewer at a glance"),
+        # The one-letter 쪽 must be found through its padded index entry.
+        ("쪽 오류", "문제 해결", "help.html", "Troubleshooting"),
+        # On this page 태그 and 담당 appear only with endings attached (태그한, 담당으로): prefix indexing finds them.
+        ("태그 담당", "검토하고 대화하기", "review.html", "Review and discuss"),
     ],
 )
-def test_korean_search_and_translation(query: str, title: str, target: str) -> None:
+def test_korean_search_and_translation(query: str, title: str, target: str, heading: str) -> None:
     """Keep short terms mandatory, match attached particles, and switch languages on the same topic."""
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -66,5 +84,7 @@ def test_korean_search_and_translation(query: str, title: str, target: str) -> N
             hits.click()
             page.locator('a[hreflang="en"]').click()
             expect(page).to_have_url((SITE / target).as_uri())
+            expect(page.locator("html")).to_have_attribute("lang", "en")
+            expect(page.locator("h1")).to_have_text(re.compile(rf"^{re.escape(heading)}"))
         finally:
             browser.close()

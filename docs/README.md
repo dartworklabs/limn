@@ -65,15 +65,15 @@ A pin records your request. You, a co-author or an agent then edits the source f
 | **Open** | Waiting for someone to act on it. Its mark and dot are green. | Edit the note or reply. If you made the edit yourself, choose **Done**. |
 | **In progress** | An open pin that an agent is working on. The badge shows its estimate. | Wait for the agent. **Release** clears the badge if the agent stopped. |
 | **Awaiting review** | An agent finished and is waiting for a person to check. Its mark and dot are purple. | [Check the change](#check-an-agents-change), then **Confirm** or **Reply**. |
-| **Done** | Confirmed by a person or closed by one. | Find it under **Done** at the bottom of the list. A reply reopens it. |
+| **Done** | Confirmed by a person or closed by one. | Find it under **Done** at the bottom of the list. A plain reply to a finished edit request reopens it. The line under the reply box says what your reply will do. |
 
 ### Check an agent's change
 
 When an agent closes an edit request, the pin moves to **Awaiting review**. The pin panel counts these pins (**Awaiting review 1**), and on phones the bottom bar shows **Review 1**. Select the count to jump to them in the list.
 
 1. Read the agent's reply on the card. It says what changed and names the commit.
-2. Look at the revised passage on the page. If the page still shows the old text, choose **Rebuild PDF**.
-3. To compare the source before and after, choose **Changes** on the card. It opens the change that closed the pin, with the pin's lines highlighted. Press Esc or choose **Manuscript** in the toolbar to go back.
+2. Look at the revised passage on the page. If a PDF still shows the old text, choose **Rebuild PDF**. Markdown and text documents update on their own.
+3. To compare the source before and after, choose **Changes** on the card. It opens the commit the agent named when it closed the pin, with the pin's lines highlighted. The line above the diff says which commit you're looking at. If Limn can't find the named commit, it shows the latest commit that changed those lines, or the latest commit overall, so check that it is the right change. Press Esc or choose **Manuscript** in the toolbar to go back.
 4. If the change is right, choose **Confirm**. The pin moves to **Done**.
 5. If something is still wrong, choose **Reply**, describe what remains and choose **Send**. A plain reply reopens the pin for the agent. If you @mention a person, the pin stays closed and the reply becomes a conversation with them. The line under the reply box tells you which will happen.
 
@@ -82,10 +82,10 @@ Anyone with edit access can confirm. The person who asked usually does.
 ### Talk in a pin
 
 - **Reply** adds a message to the pin's thread. ⌘ Enter or Ctrl+Enter sends it.
-- Type **@** in a note or reply to mention someone. **Pins that mention me** at the top of the list shows the pins where someone mentioned you.
+- Type **@** in a note or reply to mention someone. **Pins that mention me** at the top of the list shows the open pins assigned to you and the questions that tag you.
 - **Assignee** hands a pin to a person. Agents skip pins assigned to people.
 - **Question** pins ask rather than request an edit. An agent answers in the thread without changing the manuscript.
-- **Browser notifications** (in **More**, the **⋯** button) tell you when someone mentions you, replies to your pin, reopens or deletes it, or when your pin is awaiting review. They work while a Limn tab is open on the tailnet address.
+- **Browser notifications** (in **More**, the **⋯** button) tell you when someone assigns you a pin, mentions you, replies to your pin, reopens or deletes it, or when your pin is awaiting review. They work while a Limn tab is open on the tailnet address. When that tab is in front, the status line shows the news instead.
 
 ### Suggest the exact wording
 
@@ -95,15 +95,15 @@ For a small change you can write yourself, turn on **Suggested edit** before sav
 
 Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** under the note box. The document's repository defines the words and what each one means. Selecting a word saves your selection and note as a verdict pin right away.
 
-- On figure documents and view-only PDFs, a row of verdict buttons sits under the page. It gives a verdict on the whole page. The keys **1**, **2**, **3**… press the buttons in order.
+- Some figure documents and view-only PDFs also put a row of verdict buttons under the page. It gives a verdict on the whole page. The keys **1**, **2**, **3**… press the buttons in order.
 - Some buttons need a second press to confirm.
-- To change your mind, select your current verdict again to withdraw it, then choose another. A saved verdict can't be edited.
+- To change your mind while your verdict is still open, select it again to withdraw it, then choose another. Other verdict pins are deleted from their card. A saved verdict can't be edited.
 - Only people give verdicts. Agents carry them out.
 
 ### Edit, move or delete a pin
 
 - **Edit** changes the note or the line range.
-- To move a pin, choose **Edit**, then **Relocate**, and select the new spot. On desktop you can also drag an open pin's number to the new spot.
+- To move a pin, choose **Edit**, then **Relocate**, select the new spot and choose **Change to this location**. On desktop you can also drag an open pin's number to the new spot, except in figure documents.
 - **Delete** moves the pin to **Trash**, where it stays for 30 days. To bring it back, open **Trash** in **More** and choose **Restore**.
 - **Done**, **Confirm**, **Delete** and **Send** each show **Undo** for a few seconds.
 
@@ -121,7 +121,7 @@ Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** 
 ### Find your way
 
 - **Search the text** (⌘F or Ctrl+F) highlights each match on the page. Enter goes to the next match.
-- **Page** lists every page with the sections that start on it. Type a number to jump.
+- Type a page number in **Page** and press Enter. The page count above the page opens a list of pages with the sections that start on each.
 - Select a pin's number on the page to open its card. Select the number on a card to go to the passage.
 - **H** hides pin marks so you can read the page. Press it again or choose **Show again**.
 - **Read results** in the **Done** section lists every finished request with the agent's explanation and the changed lines.
@@ -137,8 +137,8 @@ Some documents offer verdict buttons such as **Accept**, **Hold** or **Remove** 
 | **Needs Alice's review** | An agent closed the pin. Alice, who asked, should check it. |
 | **Reopened** | Someone sent the pin back after it was closed. |
 | **Moved +3 lines** | The manuscript changed above the passage, and Limn moved the pin to follow it. |
-| **Location lost** | The passage's first sentence changed or was deleted, so Limn can't find it. Choose **Edit**, then **Relocate**. |
-| **Location uncertain** | Less than 90% of the text you selected is in the lines Limn found. Check the source lines before relying on them. |
+| **Location lost** | The passage's first sentence changed or was deleted, so Limn can't find it. Choose **Edit**, then **Relocate**, select the passage and choose **Change to this location**. |
+| **Location uncertain** | Limn isn't sure the lines it found match what you selected. Check the source lines before relying on them. |
 | **Past location** | Limn can't tell where the pin's lines are in the current PDF, so it draws no mark. Check the line range and note. |
 | **Within #2's range**, **Encloses #2**, **Same range as #2**, **Partially overlaps #2** | Another open pin covers the same lines. Pins in the same range are best fixed together. |
 
@@ -195,7 +195,7 @@ To resume in the same terminal, rerun just the last two lines starting with `lim
 | The page says you have no access, or shows `403` | The owner may have limited the review to named people. Send the owner the Tailscale login you use. |
 | You can read but can't save a pin | If the panel says **View-only access**, ask the owner for edit access. |
 | A pin is listed but its number is hidden on the page | If marks are hidden, choose **Show again** in the status bar or press **H**. Select the pin number in the list to go to the passage. |
-| A pin shows **Location lost** | The text it pointed to changed. Choose **Edit**, then **Relocate**, and select the passage again. |
+| A pin shows **Location lost** | The text it pointed to changed. Choose **Edit**, then **Relocate**, select the passage again and choose **Change to this location**. |
 
 ### Running a server
 
@@ -207,7 +207,8 @@ To resume in the same terminal, rerun just the last two lines starting with `lim
 | A PDF pin has no source line | Pins on a view-only PDF point to a page and region. For LaTeX, check that the build produces a `.synctex.gz` file, then rebuild the PDF. |
 | Port `18300` is in use | Omit `--port 18300` and open the address Limn prints. |
 | `tailscale: command not found` on macOS | See [where the Tailscale CLI is on your Mac](https://tailscale.com/kb/1080/cli). |
-| An agent gets `401` or `403` | The agent needs an API token. See [work with an agent](../README.md#work-with-an-agent). |
+| An agent gets `401` | The agent sent no API token or an invalid one. See [work with an agent](../README.md#work-with-an-agent). |
+| An agent gets `403` | The agent tried something its role doesn't allow, such as confirming a pin, giving a verdict or an owner-only action. The `reason` in the response says which. |
 
 ## More help
 
