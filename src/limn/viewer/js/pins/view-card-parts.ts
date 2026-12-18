@@ -3,6 +3,7 @@ import { html, lucideIcon } from '../platform/markup.ts';
 import { markHiddenPlain } from '../platform/hidden-chars.ts';
 import { translateTemplate, translate, josa } from '../platform/i18n.ts';
 import { multiDoc } from '../documents/view-tabs.ts';
+import { offlineNow } from '../documents/flow-connection.ts';
 import { pinPlace } from '../pdf/view-figure.ts';
 import { isMarkdownPin, docInfo, isRegion, pdoc, isViewer } from '../documents/state.ts';
 import { quoteInner, shownQuote } from '../composer/flow-selection.ts';
@@ -506,6 +507,16 @@ function threadHtml(pin: Pin, wide: boolean) {
     slot = REPLY && REPLY.id === pin.id ? html`<div class="reply-slot"></div>` : '';
   return more || entries.length || slot ? html`<div class="thread">${more}${entries}${slot}</div>` : html``;
 }
+// What a card's [짝 자리 보기] stands for: the document the pin's pair place lies in, and whether the button cannot be
+// pressed - while the connection is lost (offlineNow), as the pair place is the server's answer. Null for a pin with
+// no pair place (spec §5: none of a linked pair, or its anchor off its lines).
+interface PairPress {
+  doc: string;
+  disabled: boolean;
+}
+function pairPress(pin: Pin): PairPress | null {
+  return pin.pair ? { doc: pin.pair.doc, disabled: offlineNow() } : null;
+}
 function reviewerLabel(pin: Pin) {
   if (!pin.author || !(pin.author.name || pin.author.login)) return translate('확인 필요');
   return isMe(pin.author)
@@ -536,6 +547,7 @@ export {
   messageHtml,
   nodeAvatar,
   noteHead,
+  pairPress,
   relBadge,
   reopenedTurn,
   replyCount,
@@ -545,3 +557,4 @@ export {
   reviewerLabel,
   claimInfo,
 };
+export type { PairPress };

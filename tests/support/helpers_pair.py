@@ -5,9 +5,10 @@ a one-page build whose PDF the viewer opens, and THIRD after them when a test cl
 pair). The server declares no pair: the document entries' pair is put in by a route patch of GET /api/docs and both
 GET /api/meta reads (self.pair, one PairFacts per document, keys and values as spec §8 writes them), and GET /api/pair,
 GET /api/pair-place and POST /api/pair-link are answered with canned JSON copied from spec §4 and §8 (place_answer,
-pair_answer, the link switch changing self.pair); self.place, when set, is the pair-place answer instead, and
-self.lag_rows and self.lag_error, when set, are the lag list's rows (paged as the request asks) and its lag_error.
-Every /api/pair* request is logged (self.pair_requests). hold(page,
+pair_answer, the link switch changing self.pair); self.place, when set, is the pair-place answer instead,
+self.lag_rows and self.lag_error, when set, are the lag list's rows (paged as the request asks) and its lag_error, and
+the pins of GET /api/pins carry the pair places self.pin_pairs holds (by pin id). Every /api/pair* request is logged
+(self.pair_requests). hold(page,
 glob) holds the next request matching glob and returns a function that answers it later, as it would have been
 answered then. self.role, when set, is the role both meta reads give the person (me.role), and while self.meta_down
 holds the light meta poll gets no answer (the request fails as a lost connection does).
@@ -140,6 +141,30 @@ class EntriesPatch:
         self._route.fulfill(status=status, headers=headers, body=json.dumps(data))
 
 
+class PinsPatch:
+    """A Playwright route whose fulfil puts each pin's pair place (pairs, by pin id) into the pin list the handler
+    answered (GET /api/pins), as the server sends it for a line pin of a linked pair (spec §5); a pin pairs does not name
+    is left as it is."""
+
+    def __init__(self, route, pairs: Mapping[int, Mapping[str, object]]):
+        """Wrap route; pairs holds the pair place of each paired pin by id."""
+        self._route, self._pairs = route, pairs
+
+    def __getattr__(self, name):
+        """Everything but fulfill is the route's own (forward() reads its request)."""
+        return getattr(self._route, name)
+
+    def fulfill(self, status, headers, body):
+        """Fulfil the route with the handler's answer, the pair places put in its pins when it is a list."""
+        data = json.loads(body) if status == 200 else None
+        if isinstance(data, list):
+            for pin in data:
+                if isinstance(pin, dict) and pin.get("id") in self._pairs:
+                    pin["pair"] = copy.deepcopy(dict(self._pairs[pin["id"]]))
+            body = json.dumps(data)
+        self._route.fulfill(status=status, headers=headers, body=body)
+
+
 def put_build(doc) -> None:
     """Put the one-page build BUILD of doc on screen with its one-page PDF copy, so the viewer opens the PDF."""
     folder = Path(doc.dir) / BUILD
@@ -159,8 +184,8 @@ class PairDocsBase(BrowserBase):
 
     def setUp(self):
         """The two LaTeX documents with their builds, THIRD with one page, the pair linked from the start, no request
-        logged, no refusal set for the link switch, the pair place as place_answer gives it, the person's role as the
-        server answers it and the light poll answered."""
+        logged, no refusal set for the link switch, the pair place as place_answer gives it, no pin with a pair place,
+        the person's role as the server answers it and the light poll answered."""
         super().setUp()
         src = ps.APP.C.src
         (src / "en").mkdir(exist_ok=True)
@@ -184,12 +209,14 @@ class PairDocsBase(BrowserBase):
         self.place: dict[str, object] | None = None
         self.lag_rows: list[dict[str, object]] | None = None
         self.lag_error: str | None = None
+        self.pin_pairs: dict[int, dict[str, object]] = {}
         self.role: str | None = None
         self.meta_down = False
 
     def route(self, route):
-        """The pair paths answered here (answer_pair), the document lists patched with self.pair (and self.role), the
-        light meta poll failed while self.meta_down holds, the rest as BrowserBase routes them."""
+        """The pair paths answered here (answer_pair), the document lists patched with self.pair (and self.role), the pin
+        list with self.pin_pairs, the light meta poll failed while self.meta_down holds, the rest as BrowserBase routes
+        them."""
         u = urlparse(route.request.url)
         if u.netloc == "viewer.test" and u.path.startswith("/api/pair"):
             self.pair_requests.append(u.path + ("?" + u.query if u.query else ""))
@@ -198,6 +225,8 @@ class PairDocsBase(BrowserBase):
             return route.abort("internetdisconnected")
         if u.netloc == "viewer.test" and u.path in ("/api/docs", "/api/meta"):
             return self.forward(EntriesPatch(route, self.pair, self.role))
+        if u.netloc == "viewer.test" and u.path == "/api/pins":
+            return self.forward(PinsPatch(route, self.pin_pairs))
         return super().route(route)
 
     def answer_pair(self, route) -> None:

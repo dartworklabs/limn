@@ -548,6 +548,162 @@ CLICK_TO_FRAME = """() => {window.__paint = null; let start = 0;
     requestAnimationFrame(() => { window.__paint = {doc: DOC, page: !!document.getElementById('p1'), handled,
       frame: performance.now() - start}; }); }, {once: true});}"""
 
+# A card's [짝 자리 보기] by its pin's id, and how far under the PDF pane's top the reading depth stands (px): a third of
+# the free area's height down.
+PAIR_BUTTON = '#list .pin[data-id="%d"] [data-act=pair-place]'
+READING_DEPTH = """(() => {const area = popoverFreeArea();
+  return area.top + (area.bottom - area.top) / 3 - document.querySelector('#left').getBoundingClientRect().top;})()"""
+
+
+class PairCard(PairDocsBase):
+    """A card's [짝 자리 보기] (spec §9 핀 카드): shown on a pin the server gave a pair place, a press asks where the pin's
+    own lines stand in the partner (a line request, the button busy meanwhile) and shows the partner there - the pair
+    place at the reading depth and flashed. An answer with no place still switches and says why, an answer after the
+    person moved on moves nothing, and the button cannot be pressed while the connection is lost."""
+
+    def pin(self, doc="ms"):
+        """A line pin of doc on its side of the canned paragraph pair (SIDES), whose pair place - the partner's side -
+        GET /api/pins carries (self.pin_pairs); its id."""
+        partner = str(self.pair[doc]["doc"])
+        side = SIDES[doc]["ranges"][0]
+        pin = add_pin(
+            {
+                "doc": doc,
+                "file": str(ps.APP.C.src / side["file"]),
+                "lo": side["lo"],
+                "hi": side["hi"],
+                "page": 1,
+                "note": "n",
+            },
+            actor(ALICE),
+        )
+        pin_id = pin.record["id"]
+        self.pin_pairs[pin_id] = {
+            "doc": partner,
+            "ranges": SIDES[partner]["ranges"],
+            "level": "block",
+            "how": "tokens",
+        }
+        return pin_id
+
+    def place_requests(self):
+        """The GET /api/pair-place requests answered so far, each as its parsed query."""
+        return [parse_qs(urlparse(path).query) for path in self.pair_requests if path.startswith("/api/pair-place")]
+
+    def asked_lines(self, page, pin_id):
+        """The line request a press on pin pin_id's card makes: its document, the pin's file as the pin list gives it and
+        its lines."""
+        pin = page.evaluate("id => findAnyPin(id)", pin_id)
+        return {"doc": [pin["doc"]], "file": [pin["file"]], "lo": [str(pin["lo"])], "hi": [str(pin["hi"])]}
+
+    def lands(self, page, y):
+        """Wait until y down page 1 of the document on screen stands at the reading depth, within 2px."""
+        until(page, lambda: abs(page.evaluate(STANDS, y) - page.evaluate(READING_DEPTH)) <= 2)
+
+    def test_press_switches_and_flashes_the_range(self):
+        """A press on ms's card: the button is busy while the line request of the pin's own lines is out (no point is
+        sent) and ms stays; then en shows with its paragraph's first line at the reading depth and its box flashing."""
+        pin_id = self.pin()
+        page = self.view()
+        button = PAIR_BUTTON % pin_id
+        self.assertEqual(page.locator(button).get_attribute("aria-label"), "짝 자리 보기")
+        release = self.hold(page, PLACE_GLOB)
+        page.click(button)
+        busy = "document.querySelector(%s).getAttribute('aria-busy')" % json.dumps(button)
+        self.assertEqual(page.evaluate(busy), "true")
+        self.assertEqual(page.evaluate("DOC"), "ms")
+        release()
+        page.wait_for_function("DOC==='en'")
+        self.assertEqual(
+            page.evaluate(FLASH_BOXES), [{"page": "p1", "flash": True, "place": ["10%", "62%", "80%", "3%"]}]
+        )
+        self.lands(page, SIDES["en"]["y"])
+        self.assertEqual(self.place_requests(), [self.asked_lines(page, pin_id)])
+
+    def test_a_card_of_the_partner_on_screen_places_without_a_switch(self):
+        """The list of every document shows en's pin on ms: its press stays on ms - no switch - and brings ms's
+        paragraph to the reading depth, flashing it."""
+        pin_id = self.pin("en")
+        page = self.view()
+        page.click("#all-docs")
+        button = PAIR_BUTTON % pin_id
+        page.wait_for_selector(button)
+        switches = page.evaluate("SWITCHSEQ")
+        page.click(button)
+        until(page, "%s > 0" % FLASHING)
+        self.assertEqual(page.evaluate(FLASH_BOXES)[0]["place"], ["10%", "29%", "80%", "3%"])
+        self.lands(page, SIDES["ms"]["y"])
+        self.assertEqual((page.evaluate("DOC"), page.evaluate("SWITCHSEQ")), ("ms", switches))
+        self.assertEqual(self.place_requests(), [self.asked_lines(page, pin_id)])
+
+    def test_a_late_answer_after_moving_on_is_dropped(self):
+        """ms -> en -> ms while the answer is held: it neither switches nor moves ms, and says nothing."""
+        pin_id = self.pin()
+        page = self.view()
+        release = self.hold(page, PLACE_GLOB)
+        page.click(PAIR_BUTTON % pin_id)
+        page.evaluate("switchDoc('en')")
+        page.wait_for_function("DOC==='en'")
+        page.evaluate("switchDoc('ms')")
+        page.wait_for_function("DOC==='ms'")
+        scroll = page.evaluate(SCROLL)
+        release()
+        page.wait_for_timeout(400)
+        settle(page)
+        self.assertEqual((page.evaluate("DOC"), page.evaluate(SCROLL)), ("ms", scroll))
+        self.assertEqual((page.evaluate(FLASHING), page.evaluate(ARRIVAL_SAYS)), (0, None))
+
+    def test_none_and_place_error_switch_and_say_why(self):
+        """An answer with no place (level none) and one whose place is not in en's build (to.place_error) each still
+        switch to en, at its remembered spot with no flash, and the status line says why."""
+        pin_id = self.pin()
+        self.place = {"pair": "en", "linked": True, "level": "none", "reason": "no_text_here"}
+        page = self.view()
+        page.click(PAIR_BUTTON % pin_id)
+        page.wait_for_function("DOC==='en'")
+        until(page, "LINE.some(n => n.source === 'pair-arrival')")
+        self.assertEqual(page.evaluate(ARRIVAL_SAYS), ["이 자리에서 본문 줄을 찾지 못했습니다", "info"])
+        self.assertEqual(page.evaluate(FLASHING), 0)
+        page.evaluate("switchDoc('ms')")
+        page.wait_for_function("DOC==='ms'")
+        settle(page)
+        self.place = place_answer("ms", self.pair["ms"])
+        self.place["to"] = {"ranges": SIDES["en"]["ranges"], "place_error": "not_in_build"}
+        page.click(PAIR_BUTTON % pin_id)
+        page.wait_for_function("DOC==='en'")
+        until(page, lambda: page.evaluate(ARRIVAL_SAYS)[0] == "짝 자리가 빌드에 없어 기억한 자리로 왔습니다")
+        self.assertEqual(page.evaluate(FLASHING), 0)
+
+    def test_offline_cannot_press(self):
+        """Two light polls without an answer: the button reads aria-disabled and a press asks nothing and stays; the next
+        answered poll lets it be pressed again."""
+        pin_id = self.pin()
+        page = self.view()
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        button = PAIR_BUTTON % pin_id
+        disabled = "document.querySelector(%s).getAttribute('aria-disabled')" % json.dumps(button)
+        self.assertIsNone(page.evaluate(disabled))
+        self.meta_down = True
+        page.evaluate("pollLight()")
+        page.evaluate("pollLight()")
+        until(page, "offlineNow()")
+        self.assertEqual(page.evaluate(disabled), "true")
+        page.click(button, force=True)
+        settle(page)
+        self.assertEqual((self.place_requests(), page.evaluate("DOC")), ([], "ms"))
+        self.meta_down = False
+        page.evaluate("pollLight()")
+        until(page, "!offlineNow()")
+        self.assertIsNone(page.evaluate(disabled))
+
+    def test_link_off_shows_no_button(self):
+        """The server sends no pair place (the link off): the pin's card has no [짝 자리 보기]."""
+        pin_id = self.pin()
+        self.pin_pairs.clear()
+        page = self.view()
+        self.assertEqual(page.locator('#list .pin[data-id="%d"]' % pin_id).count(), 1)
+        self.assertEqual(page.locator("[data-act=pair-place]").count(), 0)
+
 
 class PairSwitchLanding(PairDocsBase):
     """A user tab switch between the linked pair's documents (docs/handbook/viewer.md §여러 문서 전환) lands on the

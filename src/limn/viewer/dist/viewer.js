@@ -22006,13 +22006,14 @@ async function loadRevisionPdf(id, seq, docKey) {
   }
 }
 
-// ------------------------------------------------ Translation pair: the tab switch, the link switch and the redraws
+// ------------------------------------------------ Translation pair: the switches, the card's pair place, the redraws
 // A user tab switch between the documents of a linked pair lands on the paragraph that matches the one being read
 // (switchDocByTab, docs/handbook/viewer.md §여러 문서 전환); every other switch goes through switchDoc as it is. A row
-// of the lag list goes to either of its sides (goToSide). What shows the pair's facts is drawn again when they move:
-// the light poll calls refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list
-// changed) and when the connection is lost or back, the browser's network events call it, and so does the answer to a
-// press of the link switch (pressPairSwitch).
+// of the lag list goes to either of its sides (goToSide), and a pin card's [짝 자리 보기] shows the pin's own lines in
+// the other document (showPairPlace). What shows the pair's facts is drawn again when they move: the light poll calls
+// refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list changed) and when the
+// connection is lost or back, the browser's network events call it, and so does the answer to a press of the link
+// switch (pressPairSwitch).
 
 // The source an arrival's note is said under: the next arrival's note takes its place.
 const PAIR_ARRIVAL_SOURCE = 'pair-arrival';
@@ -22083,6 +22084,10 @@ function arriveAt(ask, answer, elapsedMs, asked, instant) {
     pairPlaces().placeAt(to.page, to.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
     pairPlaces().flashBoxes(to.boxes || []);
   } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
+  sayArrival(answer);
+}
+// Says answer's arrival note (arrivalNote) on the status line, in the place of the arrival's note before it.
+function sayArrival(answer) {
   const note = arrivalNote(answer);
   if (note)
     lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
@@ -22198,12 +22203,70 @@ function pressLagRow(act, index) {
   else if (act === 'lag-pair') void goToSide(roles.translation, row.translation);
 }
 
+// The presses of a card's [짝 자리 보기] so far: an answer shows its place only while its press is the last one.
+let PIN_PLACE_PRESS = 0;
+// Shows answer's place in the document on screen: it stands depth px under the PDF pane's top - at once when the
+// arrival's own draw shows it (instant), else in a glide - and its boxes flash, when the answer gives a place on a page
+// of the build on screen. Its note says why there is none, or that the place is a whole group or section (sayArrival).
+function landPinPlace(answer, depth, instant) {
+  const to = answer.to;
+  if (
+    answer.level !== 'none' &&
+    to &&
+    !to.place_error &&
+    typeof to.page === 'number' &&
+    typeof to.y === 'number' &&
+    META &&
+    to.pdf_build === META.pages_build
+  ) {
+    pairPlaces().placeAt(to.page, to.y, depth, instant);
+    pairPlaces().flashBoxes(to.boxes || []);
+  }
+  sayArrival(answer);
+}
+// A card's [짝 자리 보기] (button) on lines range of document doc, whose pair place lies in document partner (spec §9
+// 핀 카드): asks where those lines stand in partner (askPlaceOfLines, a line request), the button aria-busy meanwhile,
+// then shows partner with that place at the reading depth (the reading point's, a third down the free PDF area),
+// flashed (landPinPlace) - through a switch (switchDoc), whose first draw shows it, or on the pages as they stand when
+// partner is on screen already (the list of every document shows the partner's pin). An answer with no place (level
+// none) or none on a page (to.place_error) still shows partner and says why. An answer that comes after another press,
+// a switch or a history traversal shows nothing and says nothing. Nothing is asked while the connection is lost
+// (offlineNow) or while this button's request is out.
+async function showPairPlace(doc, range, partner, button = null) {
+  if (offlineNow() || (button && button.getAttribute('aria-busy') === 'true')) return;
+  PIN_PLACE_PRESS += 1;
+  const press = PIN_PLACE_PRESS,
+    seq = SWITCHSEQ,
+    navigation = NAVGEN,
+    pressPoint = pairPlaces().readingPoint();
+  if (button) button.setAttribute('aria-busy', 'true');
+  let answer;
+  try {
+    answer = await askPlaceOfLines(doc, range);
+  } catch (error) {
+    return; // said by api() (a request that got no answer or an error status): the view stays
+  } finally {
+    if (button) button.removeAttribute('aria-busy');
+  }
+  if (press !== PIN_PLACE_PRESS || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  // The reading depth as the pages stand when the place is shown; the press's when no page is under the point then.
+  const land = (instant) => {
+    const point = pairPlaces().readingPoint() || pressPoint;
+    landPinPlace(answer, point ? point.depth : 0, instant);
+  };
+  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false); // the list's sheet would cover the place
+  if (partner === DOC) land(false);
+  else await switchDoc(partner, () => land(true));
+}
+
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
-// documents popover and the navigation sheet) and the lag section, whose list is read again from the start when the
-// pair_rev moved (loadLag). The pins are read again by the poll itself.
+// documents popover and the navigation sheet), the lag section, whose list is read again from the start when the
+// pair_rev moved (loadLag), and the pin list when a pin has a pair place - its card's [짝 자리 보기] cannot be pressed
+// while the connection is lost (pairPress). The pins are read again by the poll itself.
 function refreshPair() {
   drawDocTabs();
   void loadLag(true);
+  if (OPEN_ALL.some((pin) => !!pin.pair) || REVIEW_ALL.some((pin) => !!pin.pair)) documentPins().draw();
 }
 window.addEventListener('online', refreshPair);
 window.addEventListener('offline', refreshPair);
@@ -26097,6 +26160,12 @@ function threadHtml(pin, wide) {
     slot = REPLY && REPLY.id === pin.id ? html`<div class="reply-slot"></div>` : '';
   return more || entries.length || slot ? html`<div class="thread">${more}${entries}${slot}</div>` : html``;
 }
+// What a card's [짝 자리 보기] stands for: the document the pin's pair place lies in, and whether the button cannot be
+// pressed - while the connection is lost (offlineNow), as the pair place is the server's answer. Null for a pin with
+// no pair place (spec §5: none of a linked pair, or its anchor off its lines).
+function pairPress(pin) {
+  return pin.pair ? { doc: pin.pair.doc, disabled: offlineNow() } : null;
+}
 function reviewerLabel(pin) {
   if (!pin.author || !(pin.author.name || pin.author.login)) return translate('확인 필요');
   return isMe(pin.author)
@@ -26298,7 +26367,8 @@ function card(pin) {
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
   const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}"><span class="lbl">#${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
-  const replyTotal = replyCount(pin);
+  const replyTotal = replyCount(pin),
+    pair = pairPress(pin);
   const replyCountLink = replyTotal
     ? html`<span class="th-n" role="button" tabindex="0" data-act="reply-open" aria-label="${translateTemplate('답글 {n}건 — 답글 쓰기', { n: replyTotal })}" data-tip="${translateTemplate('이 핀의 답글 {n}건 — 누르면 카드를 펴고 답글 칸을 엽니다', { n: replyTotal })}">${lucideIcon('message-square')}<span class="lbl">${replyTotal}</span></span>`
     : '';
@@ -26336,25 +26406,26 @@ ${sum}<div class="tags">${tags}</div>`;
   if (inReview)
     return html`<div class="pin card review${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}\
 ${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
-<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}\
+<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${pairButton(pair)}\
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\
 ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessText()}</div>`}</div>`;
   const body = editing
     ? html`${comment('')}<div class="edit-slot"></div>${metadata}`
     : html`${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no" data-act="edit" data-tip="${translate('클릭하면 메모와 범위를 고칩니다')}">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}\
-${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin))}</div>`;
+${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
   return html`<div class="pin card${pin.stale || isElementLost(pin) ? ' st' : ''}${claimed ? ' claimed' : ''}${editing ? ' editing' : ''}${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}${body}</div>`;
 }
-// An open card's action row, in the order it is seen so that Tab follows it. wide: [보기] [수정] [답글] ([풀기]) [삭제]
-// [완료], by name. compact (narrow and mid, any pointer): [삭제] [수정] ([풀기]) ...... [답글] [완료] - [보기] is the
-// head's '#N · L… · N쪽' link, and [수정][풀기][삭제] show only their icon (the name stays in aria-label and the
-// tooltip); CSS picks icon or name per layout. canDrop false (an agent's verdict card, D16) leaves [삭제] out. On a
-// verdict pin's card it is [지우기] (verdict): a word file may name a verdict '삭제' (the figure goes), and the card's
-// '판정 삭제' badge beside a [삭제] would read as that verdict. Two or three syllables like the row's other names, so
-// it keeps one line in the row's equal cells ('핀 지우기' would break in two on a narrow row); its description says
-// what taking a verdict back does.
-function cardActs(claimed, compact, canDrop = true, verdict = false) {
+// An open card's action row, in the order it is seen so that Tab follows it. wide: [보기] ([짝 자리 보기]) [수정]
+// [답글] ([풀기]) [삭제] [완료], by name. compact (narrow and mid, any pointer): [삭제] [수정] ([풀기]) ...... [답글]
+// ([짝 자리 보기]) [완료] - [보기] is the head's '#N · L… · N쪽' link, and [수정][풀기][삭제] show only their icon
+// (the name stays in aria-label and the tooltip); CSS picks icon or name per layout. [짝 자리 보기], there for a pin
+// with a pair place (pair), is an icon on every layout (pairButton). canDrop false (an agent's verdict card, D16)
+// leaves [삭제] out. On a verdict pin's card it is [지우기] (verdict): a word file may name a verdict '삭제' (the
+// figure goes), and the card's '판정 삭제' badge beside a [삭제] would read as that verdict. Two or three syllables
+// like the row's other names, so it keeps one line in the row's equal cells ('핀 지우기' would break in two on a
+// narrow row); its description says what taking a verdict back does.
+function cardActs(claimed, compact, canDrop = true, verdict = false, pair = null) {
   const dropLabel = verdict ? '지우기' : '삭제';
   const buttons = {
     view: html`<button class="btn-sm b-view" data-act="view" data-tip="${TIP_TEXT.view}">보기</button>`,
@@ -26367,8 +26438,19 @@ function cardActs(claimed, compact, canDrop = true, verdict = false) {
       ? html`<button class="btn-sm btn-destructive b-drop" data-act="drop" aria-label="${dropLabel}" data-tip="${verdict ? TIP_TEXT.dropVerdict : TIP_TEXT.drop}">${lucideIcon('trash-2')}<span class="lbl">${dropLabel}</span></button>`
       : '',
     close: html`<button class="btn-sm btn-soft b-close" data-act="close" data-tip="${TIP_TEXT.close}">완료</button>`,
+    pair: pairButton(pair),
   };
-  return html`${(compact ? (['drop', 'edit', 'unclaim', 'reply', 'close']) : (['view', 'edit', 'reply', 'unclaim', 'drop', 'close'])).map((name) => buttons[name])}`;
+  return html`${(compact ? (['drop', 'edit', 'unclaim', 'reply', 'pair', 'close']) : (['view', 'pair', 'edit', 'reply', 'unclaim', 'drop', 'close'])).map((name) => buttons[name])}`;
+}
+// A card's [짝 자리 보기] for pair (pairPress): it shows the pin's pair place in pair.doc (documents/flow-pair.ts
+// showPairPlace). The pair link's icon on every layout, its name in aria-label and the tooltip: five syllables take
+// three lines in the wide row's equal cells and push [답글] and [완료] onto two lines in a compact card. aria-disabled
+// while it cannot be pressed (the connection lost), so it stays in the Tab order and its tooltip still says what it
+// does. Nothing for a pin with no pair place.
+function pairButton(pair) {
+  if (!pair) return '';
+  const entry = docInfo(pair.doc);
+  return html`<button class="btn-sm b-pair" data-act="pair-place" aria-label="짝 자리 보기"${pair.disabled ? html` aria-disabled="true"` : ''} data-tip="${translateTemplate('{name} 문서에서 이 핀의 짝 자리를 잠깐 표시합니다', { name: entry ? entry.name : pair.doc })}">${lucideIcon('link')}</button>`;
 }
 // Archive row (docs/handbook/viewer.md §보관함): a closed/dropped pin is a flat, borderless, backgroundless row with
 // faded text, not a card. The first line is icon/#number/location/reference/time/[다시 열기|되살리기]; the second line
@@ -43410,6 +43492,12 @@ document.addEventListener('click', (event) => {
     case 'lag-more':
       if (control.getAttribute('aria-disabled') !== 'true') void loadLag(false);
       break; // the lag list's next page (documents/flow-pair-lag.ts)
+    case 'pair-place': {
+      const pin = findAnyPin(id);
+      if (pin && pin.pair && pin.file && pin.lo != null && pin.hi != null)
+        void showPairPlace(pdoc(pin), { file: pin.file, lo: pin.lo, hi: pin.hi }, pin.pair.doc, control);
+      break;
+    } // a card's [짝 자리 보기], aria-disabled while offline, which showPairPlace refuses (documents/flow-pair.ts)
     case 'nav-sheet':
       openNavigationSheet();
       break;

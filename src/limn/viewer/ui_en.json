@@ -1920,5 +1920,6 @@
  "더 읽기": "Load more",
  "구간": "Passage",
  "{line}줄 뒤": "after line {line}",
- "{line}줄 앞": "before line {line}"
+ "{line}줄 앞": "before line {line}",
+ "{name} 문서에서 이 핀의 짝 자리를 잠깐 표시합니다": "Briefly marks this pin's pair place in {name}"
 }

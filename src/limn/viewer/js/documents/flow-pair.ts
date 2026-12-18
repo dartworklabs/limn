@@ -1,11 +1,13 @@
-// ------------------------------------------------ Translation pair: the tab switch, the link switch and the redraws
+// ------------------------------------------------ Translation pair: the switches, the card's pair place, the redraws
 // A user tab switch between the documents of a linked pair lands on the paragraph that matches the one being read
 // (switchDocByTab, docs/handbook/viewer.md §여러 문서 전환); every other switch goes through switchDoc as it is. A row
-// of the lag list goes to either of its sides (goToSide). What shows the pair's facts is drawn again when they move:
-// the light poll calls refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list
-// changed) and when the connection is lost or back, the browser's network events call it, and so does the answer to a
-// press of the link switch (pressPairSwitch).
-import { DOC, DOCS, META, META_BY, NAVGEN, SWITCHSEQ } from '../app/state.ts';
+// of the lag list goes to either of its sides (goToSide), and a pin card's [짝 자리 보기] shows the pin's own lines in
+// the other document (showPairPlace). What shows the pair's facts is drawn again when they move: the light poll calls
+// refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list changed) and when the
+// connection is lost or back, the browser's network events call it, and so does the answer to a press of the link
+// switch (pressPairSwitch).
+import { DOC, DOCS, LAYOUT, META, META_BY, NAVGEN, OPEN_ALL, REVIEW_ALL, SWITCHSEQ } from '../app/state.ts';
+import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { errText, translate, translateTemplate } from '../platform/i18n.ts';
 import { isRefusal } from '../platform/api.ts';
 import { $ } from '../platform/dom.ts';
@@ -28,11 +30,12 @@ import {
   sideRange,
   stayHolds,
 } from './rules-pair.ts';
-import { pairPlaces, type ReadingPoint } from './state-seams.ts';
+import { documentPins, pairPlaces, type ReadingPoint } from './state-seams.ts';
 import { offlineNow } from './flow-connection.ts';
 import { switchDoc } from './flow-switch.ts';
 import { loadLag } from './flow-pair-lag.ts';
 import { drawDocTabs, multiDoc } from './view-tabs.ts';
+import { setSide } from '../layout/flow.ts';
 
 // The source an arrival's note is said under: the next arrival's note takes its place.
 const PAIR_ARRIVAL_SOURCE = 'pair-arrival';
@@ -110,6 +113,10 @@ function arriveAt(ask: PlaceAsk, answer: PairPlaceAnswer, elapsedMs: number, ask
     pairPlaces().placeAt(to.page, to.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
     pairPlaces().flashBoxes(to.boxes || []);
   } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
+  sayArrival(answer);
+}
+// Says answer's arrival note (arrivalNote) on the status line, in the place of the arrival's note before it.
+function sayArrival(answer: PairPlaceAnswer) {
   const note = arrivalNote(answer);
   if (note)
     lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
@@ -225,12 +232,70 @@ function pressLagRow(act: string | undefined, index: number) {
   else if (act === 'lag-pair') void goToSide(roles.translation, row.translation);
 }
 
+// The presses of a card's [짝 자리 보기] so far: an answer shows its place only while its press is the last one.
+let PIN_PLACE_PRESS = 0;
+// Shows answer's place in the document on screen: it stands depth px under the PDF pane's top - at once when the
+// arrival's own draw shows it (instant), else in a glide - and its boxes flash, when the answer gives a place on a page
+// of the build on screen. Its note says why there is none, or that the place is a whole group or section (sayArrival).
+function landPinPlace(answer: PairPlaceAnswer, depth: number, instant: boolean) {
+  const to = answer.to;
+  if (
+    answer.level !== 'none' &&
+    to &&
+    !to.place_error &&
+    typeof to.page === 'number' &&
+    typeof to.y === 'number' &&
+    META &&
+    to.pdf_build === META.pages_build
+  ) {
+    pairPlaces().placeAt(to.page, to.y, depth, instant);
+    pairPlaces().flashBoxes(to.boxes || []);
+  }
+  sayArrival(answer);
+}
+// A card's [짝 자리 보기] (button) on lines range of document doc, whose pair place lies in document partner (spec §9
+// 핀 카드): asks where those lines stand in partner (askPlaceOfLines, a line request), the button aria-busy meanwhile,
+// then shows partner with that place at the reading depth (the reading point's, a third down the free PDF area),
+// flashed (landPinPlace) - through a switch (switchDoc), whose first draw shows it, or on the pages as they stand when
+// partner is on screen already (the list of every document shows the partner's pin). An answer with no place (level
+// none) or none on a page (to.place_error) still shows partner and says why. An answer that comes after another press,
+// a switch or a history traversal shows nothing and says nothing. Nothing is asked while the connection is lost
+// (offlineNow) or while this button's request is out.
+async function showPairPlace(doc: string, range: PairRange, partner: string, button: HTMLElement | null = null) {
+  if (offlineNow() || (button && button.getAttribute('aria-busy') === 'true')) return;
+  PIN_PLACE_PRESS += 1;
+  const press = PIN_PLACE_PRESS,
+    seq = SWITCHSEQ,
+    navigation = NAVGEN,
+    pressPoint = pairPlaces().readingPoint();
+  if (button) button.setAttribute('aria-busy', 'true');
+  let answer: PairPlaceAnswer;
+  try {
+    answer = await askPlaceOfLines(doc, range);
+  } catch (error) {
+    return; // said by api() (a request that got no answer or an error status): the view stays
+  } finally {
+    if (button) button.removeAttribute('aria-busy');
+  }
+  if (press !== PIN_PLACE_PRESS || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  // The reading depth as the pages stand when the place is shown; the press's when no page is under the point then.
+  const land = (instant: boolean) => {
+    const point = pairPlaces().readingPoint() || pressPoint;
+    landPinPlace(answer, point ? point.depth : 0, instant);
+  };
+  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false); // the list's sheet would cover the place
+  if (partner === DOC) land(false);
+  else await switchDoc(partner, () => land(true));
+}
+
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
-// documents popover and the navigation sheet) and the lag section, whose list is read again from the start when the
-// pair_rev moved (loadLag). The pins are read again by the poll itself.
+// documents popover and the navigation sheet), the lag section, whose list is read again from the start when the
+// pair_rev moved (loadLag), and the pin list when a pin has a pair place - its card's [짝 자리 보기] cannot be pressed
+// while the connection is lost (pairPress). The pins are read again by the poll itself.
 function refreshPair() {
   drawDocTabs();
   void loadLag(true);
+  if (OPEN_ALL.some((pin) => !!pin.pair) || REVIEW_ALL.some((pin) => !!pin.pair)) documentPins().draw();
 }
 window.addEventListener('online', refreshPair);
 window.addEventListener('offline', refreshPair);
@@ -275,4 +340,4 @@ async function pressPairSwitch(doc: string) {
   }
 }
 
-export { cycleDoc, refreshPair, pressLagRow, pressPairSwitch, switchDocByTab };
+export { cycleDoc, refreshPair, pressLagRow, pressPairSwitch, showPairPlace, switchDocByTab };
