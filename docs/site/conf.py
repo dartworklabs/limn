@@ -25,7 +25,7 @@ html_show_search_summary = False
 
 
 class KoreanSearch(SearchLanguage):
-    """Index short Korean prefixes too, since Sphinx only partially matches longer queries."""
+    """Match Korean terms even when particles or verb endings are attached."""
 
     lang: str = "ko"
     language_name: str = "Korean"
@@ -43,9 +43,9 @@ class KoreanSearch(SearchLanguage):
         return word if word.isdigit() else word.rjust(3, ":")
 
     def split(self, input: str) -> list[str]:
-        """Include both 공유 and 공유하기 so a short query can find words with suffixes."""
+        """Index the prefixes of Korean words so 핀 finds 핀마다 and 공유 finds 공유하기."""
         words = super().split(input)
-        prefixes = [word[:2] for word in words if len(word) > 2 and "가" <= word[0] <= "힣"]
+        prefixes = [word[:end] for word in words if "가" <= word[0] <= "힣" for end in range(1, len(word))]
         return words + prefixes
 
 
