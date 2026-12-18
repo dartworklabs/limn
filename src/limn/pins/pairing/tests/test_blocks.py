@@ -147,6 +147,18 @@ def test_only_a_list_takes_options_and_reading_a_file_is_no_body_text():
     assert shape(split(text)) == [("para", 2, 2)]
 
 
+def test_list_options_end_at_their_own_bracket():
+    """A bracket in braces nested to any depth, or escaped, does not end a list's option; two options are both
+    options; an option left open is text (PR #605 stop-time review)."""
+    text = "\\begin{enumerate}[label={\\textbf{\\arabic*.}}]\n\\item First.\n\\end{enumerate}"
+    assert shape(split(text)) == [("item", 2, 2)]
+    for options in ("[label={\\textbf{[\\arabic*]}}]", " [a] [b={\\x{]}}] ", "[label=\\]x]"):
+        text = "\\begin{itemize}%s\\item First.\n\\item Second.\n\\end{itemize}" % options
+        assert shape(split(text)) == [("item", 1, 1), ("item", 2, 2)], options
+    text = "\\begin{itemize}[open {x}\n\\item First.\n\\end{itemize}"
+    assert shape(split(text)) == [("para", 1, 1), ("item", 2, 2)]
+
+
 def test_each_item_starts_a_block_and_the_list_lines_belong_to_none():
     text = "\n".join(
         [

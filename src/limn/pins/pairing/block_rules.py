@@ -63,9 +63,6 @@ DOCUMENT = EnvName("document")
 INPUT_COMMAND_RE = re.compile(r"\\(?:input|include)(?![A-Za-z@])[ \t]*\{[^{}]*\}")
 # A wrapper's or list's opening command, at the head of its line.
 _OPENING_RE = re.compile(r"^\s*\\begin\s*\{[^{}]*\}")
-# A list's optional arguments ([label=...]), one level of braces holding a bracket too (label={[\arabic*]}). A bracket
-# after a wrapper's \begin is printed text, as TeX prints it.
-_LIST_OPTIONS_RE = re.compile(r"^(?:\s*\[(?:[^\]{}]|\{[^{}]*\})*\])*")
 # Closing commands: what stands before a wrapper's \end on its last line, these taken away, is that line's body text.
 _CLOSING_RE = re.compile(r"\\end\s*\{[^{}]*\}")
 
@@ -73,6 +70,31 @@ _CLOSING_RE = re.compile(r"\\end\s*\{[^{}]*\}")
 def bare(name: EnvName) -> EnvName:
     """An environment's name without its trailing `*`."""
     return EnvName(name.rstrip("*"))
+
+
+def _after_list_options(text: str) -> str:
+    """text without the list options ([label=...]) at its head. A bracket inside braces, nested to any depth
+    (label={\\textbf{[\\arabic*]}}), or escaped by a backslash does not end an option; an option left open is text.
+    Only a list takes options: a bracket after a wrapper's \\begin is printed text, as TeX prints it."""
+    at = 0
+    while True:
+        start = at
+        while start < len(text) and text[start].isspace():
+            start += 1
+        if start == len(text) or text[start] != "[":
+            return text[at:]
+        depth, end = 0, start + 1
+        while end < len(text) and not (text[end] == "]" and depth == 0):
+            if text[end] == "\\":
+                end += 1
+            elif text[end] == "{":
+                depth += 1
+            elif text[end] == "}" and depth > 0:
+                depth -= 1
+            end += 1
+        if end >= len(text):
+            return text[at:]
+        at = end + 1
 
 
 class _Splitter:
@@ -133,7 +155,7 @@ class _Splitter:
         then is not."""
         rest = _OPENING_RE.sub("", self.lines[n - 1], count=1)
         if is_list:
-            rest = _LIST_OPTIONS_RE.sub("", rest, count=1)
+            rest = _after_list_options(rest)
         rest = rest.strip()
         if not INPUT_COMMAND_RE.sub("", rest).strip() or rest.startswith("\\begin"):
             return None
