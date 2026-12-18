@@ -106,6 +106,8 @@ When a paper is written in one language and translated into another, the host ca
 
 The pair has a link, on at first. While it is on, an agent that works on a pin reads where the same passage stands in the other language version. It puts an edit that changes the meaning (content added or removed, a claim, number or term changed) into both manuscripts in one commit, and an edit that only polishes the wording into the pinned document alone. While you work on one language only, ask your agent to switch the link off. The agent then edits only the document you pinned.
 
+While the link is on, Limn also notes the paragraphs whose source changed after the translation was last edited there, from the order of the commits in git. Ask your agent to bring those paragraphs up to date: it edits the translation and leaves the source as it is. The list holds candidates only, so a paragraph that is not on it may still say something different.
+
 ### Edit, move or delete a pin
 
 - **Edit** changes the note or the line range.
