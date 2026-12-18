@@ -21361,6 +21361,54 @@ async function loadRevisionPdf(id, seq, docKey) {
   }
 }
 
+// ------------------------------------------------ Translation pair: its state
+// What the viewer keeps of a translation pair between requests (docs/handbook/viewer.md §여러 문서 전환): the one
+// pair-place answer it remembers, a count of the pair's touches, and the rows of the lag list it has read.
+
+// The one remembered pair-place answer: the key it was asked by (rules-pair.ts pointKey), the document it was asked on
+// and the answer.
+let PAIR_MEMO = null;
+// How many times the pair was touched - the link pressed, or a poll that moved the pair: an answer asked before a touch
+// no longer moves the view (rules-pair.ts landingHolds).
+let PAIR_TOUCHES = 0;
+// The lag list read so far: the document it was read for, its rows, the offset of the next page (null: no more), why
+// it cannot be computed (lag_error), and whether its section is open - open at first and kept in memory only.
+const LAG = { doc: '', rows: [], next: null, error: null, open: true };
+
+// Sets PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1): the answer to the
+// request asked by key on document doc, in place of any other.
+function rememberPlace(key, doc, answer) {
+  PAIR_MEMO = { key, doc, answer };
+}
+// Clears PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1).
+function forgetPlace() {
+  PAIR_MEMO = null;
+}
+// Adds one to PAIR_TOUCHES, which this module declares, for another module that changes it (ADR-0042 D1).
+function touchPair() {
+  PAIR_TOUCHES++;
+}
+// The lag list read for document doc: its rows, the next page's offset and its error; whether the section is open stays.
+function setLag(doc, rows, next, error) {
+  LAG.doc = doc;
+  LAG.rows = rows;
+  LAG.next = next;
+  LAG.error = error;
+}
+// Opens or closes the lag section.
+function setLagOpen(open) {
+  LAG.open = open;
+}
+
+// ------------------------------------------------ Translation pair: redraws
+// What a moved pair redraws (docs/handbook/viewer.md §여러 문서 전환): the light poll calls refreshPair when a
+// document's pair_rev moves - the link switched, the alignment or the lag list changed.
+
+// Redraws what shows the pair's facts; the pins are read again by the poll itself.
+function refreshPair() {
+  // No view draws the pair's facts: the pins carry its places and the poll reads them again.
+}
+
 // ------------------ Auto sync - lightweight meta polling (docs/handbook/build-sync.md §자동 동기화 (가벼운 meta 폴링))
 let LAST_PINS_REVISION = null,
   LAST_SRC_MTIME = null,
@@ -21468,7 +21516,9 @@ async function pollLightOnce() {
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
-  noteOtherDocs(meta.docs);
+  // A moved pair (the link, the alignment or the lag list: pair_rev) moves the pins' pair places: they are read again as
+  // for a new pins revision, and again on the next poll if that read does not apply.
+  if (noteOtherDocs(meta.docs)) LAST_PINS_REVISION = null;
   // With multiple documents, re-read even if src_sig (per-document src_mtime) changed - another document's manuscript
   // changing shifts that document's pins' lines too.
   const sig = meta.src_sig || meta.src_mtime;
@@ -21507,13 +21557,18 @@ async function pollLightOnce() {
 // background, says so on the status line with [열기] - a success for NOTICE_MS, a failure until [x] - and drops the
 // meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
 // Markdown or text document - is its update: said as that document's update message with [열기]
-// (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식).
+// (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식). Each entry's translation pair is kept as
+// it comes; whether any entry's pair_rev moved (a pair appearing or going is a move) is the answer, and a move forgets
+// the remembered pair place, counts a pair touch and redraws the pair (documents/flow-pair.ts).
 function noteOtherDocs(list) {
-  if (!Array.isArray(list) || !list.length) return;
-  let redraw = false;
+  if (!Array.isArray(list) || !list.length) return false;
+  let redraw = false,
+    pairMoved = false;
   list.forEach((fresh) => {
     const stored = docInfo(fresh.key);
     if (!stored) return;
+    if ((stored.pair ? stored.pair.pair_rev : null) !== (fresh.pair ? fresh.pair.pair_rev : null)) pairMoved = true;
+    stored.pair = fresh.pair;
     if (stored.stale_build !== fresh.stale_build || stored.building !== fresh.building) {
       stored.stale_build = fresh.stale_build;
       stored.building = fresh.building;
@@ -21542,6 +21597,12 @@ function noteOtherDocs(list) {
   });
   if (redraw) drawDocTabs();
   splitPane().docsNoted(); // the side pane's document may be one that changed (split/flow.ts)
+  if (pairMoved) {
+    forgetPlace();
+    touchPair();
+    refreshPair();
+  }
+  return pairMoved;
 }
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
@@ -40947,45 +41008,6 @@ function sectionShown(facts) {
   if (!facts || !facts.linked) return false;
   if (facts.lag_state === 'pending' || facts.lag_state === 'unavailable') return true;
   return facts.lag_state === 'ready' && facts.lag_n !== null && facts.lag_n > 0;
-}
-
-// ------------------------------------------------ Translation pair: its state
-// What the viewer keeps of a translation pair between requests (docs/handbook/viewer.md §여러 문서 전환): the one
-// pair-place answer it remembers, a count of the pair's touches, and the rows of the lag list it has read.
-
-// The one remembered pair-place answer: the key it was asked by (rules-pair.ts pointKey), the document it was asked on
-// and the answer.
-let PAIR_MEMO = null;
-// How many times the pair was touched - the link pressed, or a poll that moved the pair: an answer asked before a touch
-// no longer moves the view (rules-pair.ts landingHolds).
-let PAIR_TOUCHES = 0;
-// The lag list read so far: the document it was read for, its rows, the offset of the next page (null: no more), why
-// it cannot be computed (lag_error), and whether its section is open - open at first and kept in memory only.
-const LAG = { doc: '', rows: [], next: null, error: null, open: true };
-
-// Sets PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1): the answer to the
-// request asked by key on document doc, in place of any other.
-function rememberPlace(key, doc, answer) {
-  PAIR_MEMO = { key, doc, answer };
-}
-// Clears PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1).
-function forgetPlace() {
-  PAIR_MEMO = null;
-}
-// Adds one to PAIR_TOUCHES, which this module declares, for another module that changes it (ADR-0042 D1).
-function touchPair() {
-  PAIR_TOUCHES++;
-}
-// The lag list read for document doc: its rows, the next page's offset and its error; whether the section is open stays.
-function setLag(doc, rows, next, error) {
-  LAG.doc = doc;
-  LAG.rows = rows;
-  LAG.next = next;
-  LAG.error = error;
-}
-// Opens or closes the lag section.
-function setLagOpen(open) {
-  LAG.open = open;
 }
 
 // ------------------------------------------------ Translation pair: its requests

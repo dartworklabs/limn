@@ -602,6 +602,18 @@ class LightPoll(unittest.TestCase):
         """load()'s false: the revision is read again on the next poll."""
         self.assertEqual(self.poll("APPLIED=false;")["rev"], "r")
 
+    def test_a_moved_pair_rev_reloads_the_pins(self):
+        """noteOtherDocs saying a document's pair_rev moved reads the pins again though pins_rev and src_sig are the ones
+        read last - their pair places changed; a read that did not apply leaves no baseline, so the next poll reads them
+        again, and one that applied sets it back."""
+        same = "META={tag:'m',pins_rev:'r',src_sig:'s'};"
+        quiet = self.poll(same)
+        moved = self.poll(same + "function noteOtherDocs(){return true;}")
+        failed = self.poll(same + "APPLIED=false; function noteOtherDocs(){return true;}")
+        self.assertNotIn(["loadPins"], quiet["log"])
+        self.assertEqual((moved["log"].count(["loadPins"]), moved["rev"]), (1, "r"))
+        self.assertEqual((failed["log"].count(["loadPins"]), failed["rev"]), (1, None))
+
     def test_the_queued_pins_are_sent_when_the_connection_comes_back(self):
         """After failed polls and with pins queued, flush() runs before the badges; with none queued it does not."""
         sent = self.poll("POLL_FAILS=1; OFF.n=2;")["log"]
@@ -630,6 +642,75 @@ class LightPoll(unittest.TestCase):
             "syncHiddenNotifyTimer(); console.log(JSON.stringify(LOG));",
         )
         self.assertEqual(got, [["on"], ["poll"], ["timer", 20000]])
+
+
+# What noteOtherDocs reads and calls besides the pair: ms and en in the instance's list, ms on screen, every build seen.
+OTHER_DOCS_SCOPE = r"""
+const LOG=[]; let DOC='ms'; const DOC_SEQ=new Map([['ms',1],['en',1]]), META_BY=new Map();
+const DOCS=[{key:'ms',name:'본문',kind:'tex',build_seq:1},{key:'en',name:'English',kind:'tex',build_seq:1}];
+function docInfo(k){return DOCS.find(d=>d.key===k)||null;} function rendersInBrowser(){return false;}
+function checkDocUpdate(){} function drawDocTabs(){} function lineNote(){} function switchDoc(){}
+function splitPane(){return {docsNoted(){}};}
+function forgetPlace(){LOG.push('forget');} function touchPair(){LOG.push('touch');} function refreshPair(){LOG.push('refresh');}
+"""
+# A document entry's pair as GET /api/docs and the light meta carry it (spec §8).
+PAIR = {"doc": "en", "role": "source", "linked": True, "lag_state": "ready", "lag_n": 1, "pair_rev": "1f3a9c0d2b47"}
+
+
+class OtherDocsPair(unittest.TestCase):
+    """noteOtherDocs keeps each document entry's pair as the light poll answers it and says whether a pair_rev moved; a
+    moved one forgets the remembered pair place, counts a pair touch and redraws the pair."""
+
+    def setUp(self):
+        """Skip without node."""
+        node_or_skip(self)
+
+    def note(self, held, fresh):
+        """ms holding pair `held` (None: none) and the poll answering `fresh` for it: what noteOtherDocs answered, ms's
+        pair afterwards and what it called."""
+        entry = "{key:'ms',build_seq:1%s}" % ("" if fresh is None else ",pair:%s" % json.dumps(fresh))
+        return json.loads(
+            run_node(
+                "\n".join(
+                    [
+                        OTHER_DOCS_SCOPE,
+                        "" if held is None else "DOCS[0].pair=%s;" % json.dumps(held),
+                        extract_js_fn("noteOtherDocs"),
+                        "const moved=noteOtherDocs([%s,{key:'en',build_seq:1}]);" % entry,
+                        "console.log(JSON.stringify({moved,pair:DOCS[0].pair||null,log:LOG}));",
+                    ]
+                )
+            )
+        )
+
+    def test_the_same_pair_rev_moves_nothing(self):
+        """The pair as held: kept, nothing called, and no move; an entry in no pair on either side is no move either."""
+        self.assertEqual(self.note(PAIR, PAIR), {"moved": False, "pair": PAIR, "log": []})
+        self.assertEqual(self.note(None, None), {"moved": False, "pair": None, "log": []})
+
+    def test_a_new_pair_rev_is_kept_and_moves_the_pair(self):
+        """The link switched off elsewhere (a new pair_rev): the new pair is kept, the remembered place forgotten, a touch
+        counted and the pair redrawn."""
+        off = {**PAIR, "linked": False, "lag_state": "off", "lag_n": None, "pair_rev": "7c21e05a9f10"}
+        self.assertEqual(self.note(PAIR, off), {"moved": True, "pair": off, "log": ["forget", "touch", "refresh"]})
+
+    def test_a_pair_that_appears_or_goes_moves_the_pair(self):
+        """A pair newly declared, and one no longer declared, are moves too."""
+        self.assertEqual(self.note(None, PAIR)["moved"], True)
+        self.assertEqual(self.note(PAIR, None), {"moved": True, "pair": None, "log": ["forget", "touch", "refresh"]})
+
+    def test_no_list_is_no_move(self):
+        """A poll answer with no document list says no move and calls nothing."""
+        got = run_node(
+            "\n".join(
+                [
+                    OTHER_DOCS_SCOPE,
+                    extract_js_fn("noteOtherDocs"),
+                    "console.log(JSON.stringify([noteOtherDocs([]),LOG]));",
+                ]
+            )
+        )
+        self.assertEqual(json.loads(got), [False, []])
 
 
 class PinNews(unittest.TestCase):

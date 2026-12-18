@@ -3483,7 +3483,8 @@ class FrontendFigure(unittest.TestCase):
                             % (json.dumps(kind), json.dumps(kind)),
                             JS_UPDATE_STUBS,
                             "const CHECKED=[]; function checkDocUpdate(k,ctx){CHECKED.push([k,!!ctx.mine]);} function rendersInBrowser(){return false;}"
-                            " function splitPane(){return {docsNoted(){}};}",
+                            " function splitPane(){return {docsNoted(){}};}"
+                            " function forgetPlace(){} function touchPair(){} function refreshPair(){}",
                             *[extract_js_fn(n) for n in ("buildsFromSource", "pollBuildOnce", "noteOtherDocs")],
                             r"""
                         (async()=>{

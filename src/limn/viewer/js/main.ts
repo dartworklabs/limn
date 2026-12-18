@@ -280,9 +280,8 @@ import { offeredWords, shownWords, roveSegment } from './platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from './app/rules-tables.ts';
 import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn } from './documents/state.ts';
 import { useLevel } from './documents/rules.ts';
-// The translation pair's rules, state and requests, bundled before the views that call them.
+// The translation pair's rules and requests, bundled before the views that call them.
 import './documents/rules-pair.ts';
-import './documents/state-pair.ts';
 import './documents/api-pair.ts';
 import { setHtml } from './platform/markup.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';

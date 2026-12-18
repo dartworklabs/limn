@@ -61,7 +61,7 @@ ENTRY_POINTS = {
         "test_viewer_pair_rules.py runs it",
     ),
     **dict.fromkeys(
-        ("rememberPlace", "forgetPlace", "touchPair", "setLag", "setLagOpen"),
+        ("rememberPlace", "setLag", "setLagOpen"),
         "a translation pair state setter (documents/state-pair.ts) the pair flows call once they are built; "
         "test_viewer_pair_rules.py PairState runs it",
     ),
