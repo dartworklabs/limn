@@ -176,3 +176,25 @@ class MaintenanceBeforeLockTest(Base):
         upkeep.before_lock = lambda: None
         upkeep.run()
         self.assertFalse(any(signature(path) != stamp for path, stamp in upkeep._observed.items()))
+
+    def test_a_file_before_lock_first_reaches_and_that_is_deleted_while_it_runs_is_checked_again(self) -> None:
+        """A file before_lock reads for the first time in this pass, deleted while it reads: its stat now says the
+        same as a file never there, yet the alignment read it, so the next two-second check still runs a pass; the
+        pass after that stamps it as gone and the checks go quiet."""
+        source = self.src / "gone.tex"
+        source.write_text("one\n", encoding="utf-8")
+        reached: list[Path] = []
+
+        def delete() -> None:
+            """before_lock reaches the file, and the file is deleted while it reads."""
+            reached.append(source)
+            source.unlink()
+
+        upkeep = PinMaintenance(
+            ps.APP.pin_store, 30, lambda: [source], before_lock=delete, before_lock_files=lambda: list(reached)
+        )
+        upkeep.run()
+        self.assertTrue(any(signature(path) != stamp for path, stamp in upkeep._observed.items()))
+        upkeep.before_lock = lambda: None
+        upkeep.run()
+        self.assertFalse(any(signature(path) != stamp for path, stamp in upkeep._observed.items()))

@@ -13,6 +13,9 @@ from limn.platform.effects import require_writer
 # A few metadata calls every two seconds keep saved positions fresh without idle content reads.
 CHECK_INTERVAL = 2.0
 PERIODIC_INTERVAL = 60.0
+# The baseline of a file no stamp taken before its read covers: signature never gives it (a size and an inode are never
+# negative), so the next check sees a change whether the file is there or deleted.
+UNSTAMPED = (-1, -1, -1)
 
 
 def signature(path: Path) -> tuple[int, int, int] | None:
@@ -49,8 +52,8 @@ class PinMaintenance:
         for before_lock too: the files it reads (before_lock_files) and every file the last pass watched are stamped
         before it runs, and a watched file keeps that earlier stamp, so an edit landing while before_lock reads is
         seen by the next check; a file before_lock reads for the first time in this pass has no stamp taken before its
-        read, so it keeps none and the next check runs a pass; any other file first watched by this pass is stamped
-        under the lock.
+        read, so it keeps UNSTAMPED, which no stat gives, and the next check runs a pass, also when the file was
+        deleted meanwhile; any other file first watched by this pass is stamped under the lock.
         The JSONL stamp discovers pins added by POST without reading that file on idle ticks.
         """
         require_writer()
@@ -81,13 +84,14 @@ class PinMaintenance:
     def _baseline(
         path: Path, early: Mapping[Path, tuple[int, int, int] | None], late: Set[Path]
     ) -> tuple[int, int, int] | None:
-        """The stamp a pass keeps for path: the one taken before before_lock when there is one; none for a file
+        """The stamp a pass keeps for path: the one taken before before_lock when there is one; UNSTAMPED for a file
         before_lock first read in this pass (late), which no stamp taken before its read covers, so the next check
-        runs a pass that stamps it in time; else its stamp now, under the pin lock."""
+        runs a pass that stamps it in time - also when it was deleted meanwhile, which a missing stamp (None) would
+        match; else its stamp now, under the pin lock."""
         if path in early:
             return early[path]
         if path in late:
-            return None
+            return UNSTAMPED
         return signature(path)
 
     def watch(self, stop: threading.Event, every: float = PERIODIC_INTERVAL) -> None:
