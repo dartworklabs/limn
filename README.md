@@ -13,7 +13,7 @@
   <a href="https://github.com/dartworklabs/limn/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/dartworklabs/limn/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=6b6a66"></a>
 </p>
 
-<p align="center">English | <a href="README.ko.md">한국어</a> | <a href="docs/README.md">User guide</a></p>
+<p align="center">English | <a href="README.ko.md">한국어</a> | <a href="https://dartworklabs.github.io/limn/">User guide</a></p>
 
 **Limn** lets you leave a note on a PDF and see which lines of LaTeX to edit. Drag over a sentence
 and ask, “Can we define this term here?” Limn uses SyncTeX to find the `.tex` file and lines.

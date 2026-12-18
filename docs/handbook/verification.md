@@ -41,18 +41,20 @@ Limn에서 "테스트가 녹색"은 합격의 필요조건이지 충분조건이
 | §3 설치 스모크 | 게이트 | `uv tool install .` 뒤 설치된 명령과 패키지 내용 확인 | `ci.yml`의 `install` 작업 |
 | §8 정적 검사, §9 타입 검사, §10 기능 경계 검사, §11 모듈 역할 검사 | 게이트 | §8–§11의 실행 행 | `ci.yml`의 `lint` 작업, `pyproject.toml`의 `[tool.ruff]`·`[tool.basedpyright]`, `.basedpyright/baseline.json`, `tools/check_fitness.py`와 `tools/fitness-baseline/` |
 | §9의 뷰어 빌드·타입·린트·경계 검사 | 게이트 | `npm ci --ignore-scripts` 뒤 `npm run build:check`, `npm run typecheck`, `npm run format:check`, `npm test`, `uv run python tools/strict_ratchet.py` | `ci.yml`의 `lint` 작업, `package.json`·`package-lock.json`, `tsconfig.json`, `eslint.config.mjs`, `.prettierrc.json`·`.prettierignore`, `tools/check_viewer_boundaries.mjs`, `tools/strict-baseline.json` |
-| 사용 안내서 HTML 빌드와 검색 | 게이트 | `uv run --locked tools/build_docs.py` 실행 후 `uv run --locked pytest -q -n 0 docs/site/test_search.py` | `ci.yml`의 `macos-browser` 작업, `tools/build_docs.py`와 전용 잠금 파일 |
+| 사용 안내서 HTML 빌드, 화면 캡처와 검색 | 게이트 | `uv run --locked tools/build_docs.py` 실행 후 `uv run --locked pytest -q -n 0 docs/site/test_search.py` | `ci.yml`의 `macos-browser` 작업, `tools/build_docs.py`와 전용 잠금 파일 |
 | §7 Handbook 작성 표준 검사 | 게이트 | §7의 `check` 명령 | `ci.yml`의 `lint` 작업, `docs/handbook/book.json` |
 | §4·§5의 수동 대조, §7 Handbook 출판 | 정보 | 각 절의 실행 행 | CI 밖. 리뷰와 작성자가 돌린다 |
 | 커버리지 | 정보 | 필요할 때만 측정 | 설정 없음. 커버리지 수치는 실행 여부를 잴 뿐 검증을 재지 않으므로 게이트로 쓰지 않는다 |
 
 ### 사용 안내서 HTML 빌드
 
-저장소 루트에서 위 표의 빌드 명령을 실행하면 Sphinx가 `docs/README.md`와 `docs/README.ko.md`, 루트 README 두 벌의 관련 절을 읽어 작업별 페이지를 만든다. 브라우저에서 영어판은 `build/docs/index.html`, 한국어판은 `build/docs/ko/index.html`을 바로 열 수 있다. CI는 두 언어 모두 경고 없이 빌드해야 통과하며 결과를 배포하지 않는다. §7의 Pandoc 출판은 Handbook만 다룬다.
+저장소 루트에서 위 표의 빌드 명령을 실행하면 Sphinx가 `docs/README.md`와 `docs/README.ko.md`, 루트 README 두 벌의 관련 절을 읽어 작업별 페이지를 만든다. 브라우저에서 영어판은 `build/docs/index.html`, 한국어판은 `build/docs/ko/index.html`을 바로 열 수 있다. CI는 두 언어 모두 경고 없이 빌드해야 통과한다. [사용 안내서 게시](workflow.md#사용-안내서-게시)는 별도 워크플로가 맡는다. §7의 Pandoc 출판은 Handbook만 다룬다.
 
 한국어 검색은 단어 앞부분도 색인해 ‘핀’으로 ‘핀마다’를, ‘공유’로 ‘공유하기’를 찾을 수 있다. 여러 단어를 검색할 때 Sphinx가 세 글자 미만인 단어를 생략하지 않도록 [검색 설정](../site/conf.py)에서 색인과 검색어의 짧은 키를 같은 방식으로 세 글자까지 채운다.
 
-CI는 Chromium에서 한국어판을 파일로 열고 ‘PDF 오류’로 문제 해결 문서만, ‘핀 휴지통’과 ‘핀 담당자’로 공저자와 원고를 공유하는 방법을 찾을 수 있는지 확인한다. 각 검색 결과를 열고 언어를 바꾸면 같은 문서의 영어판이 열려야 한다.
+CI는 Chromium에서 네트워크를 끄고 두 언어의 첫 페이지를 파일로 연다. 각 언어로 찍은 데스크톱과 휴대폰 화면이 390 px 너비에서 오른쪽으로 잘리지 않고 보여야 하며, 대체 글에 해당 단계의 핵심어가 있어야 한다.
+
+한국어판 검색에서는 ‘PDF 오류’로 문제 해결 문서만, ‘핀 휴지통’과 ‘핀 담당자’로 공저자와 원고를 공유하는 방법을 찾을 수 있는지 확인한다. 각 검색 결과를 열고 언어를 바꾸면 같은 문서의 영어판이 열려야 한다.
 
 ### 검증 시간과 병렬 실행
 

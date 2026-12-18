@@ -13,7 +13,7 @@
   <a href="https://github.com/dartworklabs/limn/actions/workflows/ci.yml"><img alt="CI 상태" src="https://img.shields.io/github/actions/workflow/status/dartworklabs/limn/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=6b6a66"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a> | 한국어 | <a href="docs/README.ko.md">사용 안내서</a></p>
+<p align="center"><a href="README.md">English</a> | 한국어 | <a href="https://dartworklabs.github.io/limn/ko/">사용 안내서</a></p>
 
 **Limn**(림)으로 PDF를 읽다가 고칠 곳에 메모를 남겨 보세요. 문장을 드래그하고
 “이 용어를 여기서 먼저 정의하면 어떨까요?”라고 쓰면 Limn이 SyncTeX로 해당 `.tex` 파일과 줄을 찾습니다.
@@ -189,7 +189,7 @@ systemd와 Tailscale을 쓰는 Linux에서는 원고마다 이름을 붙여 **�
 ## 문서
 
 - [사용 안내서](docs/README.ko.md)와 [에이전트 작업 절차](skill/SKILL.ko.md)
-- 사용 안내서를 HTML로 읽으려면 저장소 루트에서 `uv run --locked tools/build_docs.py`를 실행한 뒤
+- 사용 안내서를 로컬에서 HTML로 읽으려면 저장소 루트에서 `uv run --locked tools/build_docs.py`를 실행한 뒤
   브라우저에서 `build/docs/ko/index.html`을 여세요.
 - [보안 안내](SECURITY.md), [기여 방법](CONTRIBUTING.md), [릴리스 기록](CHANGELOG.md)
 - `limn serve --help`로 `--state-dir`, `--ui-lang`, `--max-connections` 등 모든 옵션을 확인할 수 있습니다.

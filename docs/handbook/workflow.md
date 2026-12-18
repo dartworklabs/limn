@@ -87,6 +87,12 @@
 - 기여는 [CLA.md](../../CLA.md) 조건에서만 받는다. 커밋마다 `git commit -s`로 서명하고, CLA 동의 줄을 덧붙인다. 정확한 문구는 [CONTRIBUTING.md](../../CONTRIBUTING.md)에 있다.
 - 코드·주석·docstring·테스트 이름·커밋 메시지·CLI 도움말·로그는 영어로 쓴다. Handbook과 [README.ko.md](../../README.ko.md)는 한국어, [README.md](../../README.md)와 [SKILL.md](../../skill/SKILL.md)는 영어다. SKILL은 영어·한국어 두 벌을 함께 고친다.
 
+## 사용 안내서 게시
+
+저장소의 Pages 설정에서 게시 소스를 **GitHub Actions**로 둔다. `main`에 푸시하면 [Publish user guide](../../.github/workflows/pages.yml)가 [검증 절차](verification.md#사용-안내서-html-빌드)와 같은 명령으로 두 언어를 빌드한다. 빌드가 성공하면 `build/docs`만 GitHub Pages에 올린다. [영어판](https://dartworklabs.github.io/limn/)과 [한국어판](https://dartworklabs.github.io/limn/ko/)을 다시 게시하려면 Actions에서 이 워크플로를 골라 `main`으로 실행한다.
+
+PR에서는 안내서 빌드와 검증만 실행한다. 빌드 스크립트가 게시 권한을 쓸 수 없도록 `github-pages` 환경의 배포 작업에만 `pages: write`와 `id-token: write`를 준다. 이 작업은 저장소를 체크아웃하지 않고 같은 실행에서 만든 안내서만 게시한다.
+
 ## 릴리스
 
 버전의 정본은 [`src/limn/__init__.py`](../../src/limn/__init__.py)의 `__version__`이다. `pyproject.toml`은 hatch로 이 값을 읽는다.

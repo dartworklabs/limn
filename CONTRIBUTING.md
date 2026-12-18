@@ -41,8 +41,14 @@ Open `build/docs/index.html` (English) or `build/docs/ko/index.html` (Korean) di
 
 The script uses Python 3.12 or newer and its own lockfile for Sphinx, MyST Parser and the Shibuya theme.
 After building, run `uv run --locked pytest -q -n 0 docs/site/test_search.py` with Chromium installed
-as in [Setup](#setup). CI checks the build, offline search and language switch without publishing the site.
-The System Handbook has a separate Pandoc build.
+as in [Setup](#setup). On pull requests and pushes to `main`, CI checks the build, localized
+screenshots at phone width, offline search and language switch. The System Handbook has a separate
+Pandoc build.
+
+On each push to `main`, [Publish user guide](.github/workflows/pages.yml) builds both languages and
+publishes only `build/docs` to GitHub Pages ([English](https://dartworklabs.github.io/limn/),
+[Korean](https://dartworklabs.github.io/limn/ko/)). To redeploy, run that workflow on `main`
+from the Actions tab. The repository's Pages source must be set to **GitHub Actions**.
 
 ## Design documentation
 
