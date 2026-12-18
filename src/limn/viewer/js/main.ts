@@ -33,6 +33,7 @@ import {
   setComposeIntent,
   setEditAssignee,
   setEditRequestKind,
+  findAnyPin,
 } from './app/state.ts';
 import { switchLang, i18nStart, translate } from './platform/i18n.ts';
 import { accessAction, loadAccess } from './access/flow.ts';
@@ -277,9 +278,9 @@ import { NOTICE_HOST, NOTICE_KIND } from './platform/tables.ts';
 import { $, $$, eventElement, findClosest, focusedElement } from './platform/dom.ts';
 import { offeredWords, shownWords, roveSegment } from './platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from './app/rules-tables.ts';
-import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn } from './documents/state.ts';
+import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn, pdoc } from './documents/state.ts';
 import { useLevel } from './documents/rules.ts';
-import { cycleDoc, pressPairSwitch, switchDocByTab } from './documents/flow-pair.ts';
+import { cycleDoc, pressPairSwitch, showPairPlace, switchDocByTab } from './documents/flow-pair.ts';
 import { setHtml } from './platform/markup.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
@@ -806,6 +807,12 @@ document.addEventListener('click', (event) => {
     case 'pair-link':
       if (control.getAttribute('aria-disabled') !== 'true' && DOC) void pressPairSwitch(DOC);
       break; // the translation pair's link switch (documents/flow-pair.ts)
+    case 'pair-place': {
+      const pin = findAnyPin(id);
+      if (pin && pin.pair && pin.file && pin.lo != null && pin.hi != null)
+        void showPairPlace(pdoc(pin), { file: pin.file, lo: pin.lo, hi: pin.hi }, pin.pair.doc, control);
+      break;
+    } // a card's [짝 자리 보기], aria-disabled while offline, which showPairPlace refuses (documents/flow-pair.ts)
     case 'nav-sheet':
       openNavigationSheet();
       break;

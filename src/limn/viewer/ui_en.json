@@ -1911,5 +1911,7 @@
  "원문이 앞선 문단 읽기": "Reading the paragraphs the source is ahead in",
  "번역 짝 연결 바꾸기": "Switching the translation pair link",
  "연결 켜짐": "Link on",
- "번역 짝 연결": "Translation pair link"
+ "번역 짝 연결": "Translation pair link",
+ "짝 자리 보기": "Show pair place",
+ "{name} 문서에서 이 핀의 짝 자리를 잠깐 표시합니다": "Briefly marks this pin's pair place in {name}"
 }

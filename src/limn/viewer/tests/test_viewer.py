@@ -65,6 +65,63 @@ from helpers_browser import ChromiumTestCase
 COMPOSER_SEAMS = "composer/state-seams.ts"
 PIN_SEAMS = "pins/state-seams.ts"
 
+
+def js_cards(layout: str = "wide", offline: bool = False) -> str:
+    """card() and its action row (cardActs) under node with every helper they call: pins of a document with pages and
+    no suggested edit, verdict or quote, drawn for Bob Park (an editor) under a mouse on a `layout` panel (wide, mid or
+    narrow), the connection held - or lost, when offline. A run puts its own pins and prints its own result; it may
+    change LAYOUT, OPEN_CARDS and COARSE_POINTER_QUERY first. When card() calls a new helper, it is added here."""
+    return "\n".join(
+        [
+            js_esc(),
+            r"""
+            const TIP_TEXT={stale:'s',n:'n',loc:'l',view:'v',edit:'e',close:'c',drop:'d',review:'r',confirm:'k',reply:'y'};
+            let  PINS=[], META={me:{login:'bob@example.com',name:'Bob Park',role:'editor'}}; const EDITOR={current:null,saving:false};
+            const OPEN_CARDS=new Set();
+            function viaTag(){return null;} function relBadge(){return null;} function claimActive(){return false;}
+            function authorTip(){return 'tip';} function who(a){return a?(a.name||a.login):'';} function avatar(){return '';}
+            let SHOW_ALL=false, DOCS=[], DOC='main', DEFAULT_DOC='main', REPLY=null; function docInfo(){return null;}
+            const THREAD_OPEN=new Set(), COARSE_POINTER_QUERY={matches:false};
+            function suggestBadge(){return null;} function suggestView(){return null;}   // these pins carry no suggested edit (composer/flow-suggest.ts)
+            function verdictOf(){return null;} function verdictBadge(){return null;} function dropPageLineOverlaps(p){return p;} function verdictOldMarker(){return null;} function verdictTarget(){return null;}   // ...and no verdict (verdict/view-pins.ts)
+            function isMarkdownPin(){return false;}   // ...and are on a document with pages (markdown/view.ts)
+            """,
+            "let LAYOUT=%s; function offlineNow(){return %s;}" % (json.dumps(layout), json.dumps(offline)),
+            extract_js_fn("lineRange"),
+            extract_js_fn("multiDoc"),
+            extract_js_fn("pdoc"),
+            extract_js_fn("pinHasComparison"),
+            extract_js_fn("isRegion"),
+            extract_js_fn("locText"),
+            extract_js_fn("locCopy"),
+            extract_js_fn("docChip"),
+            extract_js_fn("arcTime"),
+            js_thread(),
+            extract_js_fn("isHuman"),
+            extract_js_fn("isViewer"),
+            extract_js_fn("canConfirmReview"),
+            extract_js_fn("confirmAccessText"),
+            extract_js_fn("isFrac"),
+            extract_js_fn("hasMark"),
+            extract_js_fn("pinPlace"),
+            extract_js_fn("isElementLost"),
+            extract_js_fn("lostElementTag"),
+            extract_js_fn("isPiece"),
+            extract_js_fn("pastPlace"),  # the card's '과거 위치' badge (a line pin the page does not draw)
+            extract_js_fn("figureRegionBadge"),
+            extract_js_fn("isFigureKind"),
+            extract_js_fn("shownQuote"),  # the card's quote line (none here: these pins carry no quote)
+            extract_js_fn("cardQuote"),
+            extract_js_fn("pairPress"),  # the card's [짝 자리 보기] (pins/view-card-parts.ts)
+            js_seams_wired(PIN_SEAMS),  # the pin list's seams, wired as js/main.ts does
+            extract_js_fn("card"),
+            extract_js_fn("cardActs"),  # the open card's action row (its visual order per layout)
+            extract_js_fn("pairButton"),
+            js_icons(),
+        ]
+    )
+
+
 # ---------------------------------------------------------------- frontend pure logic (run the real source under node)
 #
 # The server only uses the standard library and 127.0.0.1, but these tests run the client JS as-is under
@@ -1332,42 +1389,8 @@ class FrontendMobileLogic(unittest.TestCase):
         badges row and fold toggle."""
         js = "\n".join(
             [
-                js_esc(),
-                r"""
-            const TIP_TEXT={stale:'s',n:'n',loc:'l',view:'v',edit:'e',close:'c',drop:'d'}; const EDITOR={current:null,saving:false}; let  PINS=[];
-            const OPEN_CARDS=new Set([2]);
-            function viaTag(){return null;} function relBadge(){return null;} function claimActive(){return false;}
-            function claimLabel(){return '';} function authorTip(){return 'tip';} function who(a){return a?a.name:'';}
-            function avatar(){return '';}
-            let SHOW_ALL=false, DOCS=[], DOC='main', DEFAULT_DOC='main'; function docInfo(){return null;}
-            let LAYOUT='mid', REPLY=null, META=null; const THREAD_OPEN=new Set(), COARSE_POINTER_QUERY={matches:true};
-            function suggestBadge(){return null;} function suggestView(){return null;}   // these pins carry no suggested edit (composer/flow-suggest.ts)
-            function verdictOf(){return null;} function verdictBadge(){return null;} function dropPageLineOverlaps(p){return p;} function verdictOldMarker(){return null;} function verdictTarget(){return null;}   // ...and no verdict (verdict/view-pins.ts)
-            function isMarkdownPin(){return false;}   // ...and are on a document with pages (markdown/view.ts)
-            """,
-                extract_js_fn("lineRange"),
-                extract_js_fn("multiDoc"),
-                extract_js_fn("pdoc"),
-                extract_js_fn("isRegion"),
-                extract_js_fn("locText"),
-                extract_js_fn("locCopy"),
-                extract_js_fn("docChip"),
-                js_thread(),
-                extract_js_fn("isFrac"),
-                extract_js_fn("hasMark"),
-                extract_js_fn("pinPlace"),
-                extract_js_fn("isElementLost"),
-                extract_js_fn("lostElementTag"),
-                extract_js_fn("isPiece"),
-                extract_js_fn("pastPlace"),  # the card's '과거 위치' badge (a line pin the page does not draw)
-                extract_js_fn("figureRegionBadge"),
-                extract_js_fn("isFigureKind"),
-                extract_js_fn("shownQuote"),  # the card's quote line (none here: these pins carry no quote)
-                extract_js_fn("cardQuote"),
-                js_seams_wired(PIN_SEAMS),  # the pin list's seams, wired as js/main.ts does
-                extract_js_fn("card"),
-                extract_js_fn("cardActs"),  # the open card's action row (its visual order per layout)
-                js_icons(),
+                js_cards("mid"),
+                "OPEN_CARDS.add(2); COARSE_POINTER_QUERY.matches=true;",
                 r"""
             const a=String(card({id:1,file:'/m.tex',name:'m.tex',lo:3,hi:5,page:2,note:'첫 줄 <b>\n둘째 줄'}));
             const b=String(card({id:2,file:'/m.tex',name:'m.tex',lo:3,hi:5,page:2,note:''}));
@@ -1616,6 +1639,9 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         # one line after the head (fold button)
         self.assertGreater(body.index('<div class="tags">'), body.index("b-fold"))
         self.assertLess(body.index("b-drop"), body.index("b-close"))  # done (primary) sits at the far right
+        # the card hands the row its pin's pair place (pairPress), for [짝 자리 보기] (FrontendCardPair runs it)
+        self.assertRegex(body, r"pair = pairPress\(pin\)")
+        self.assertRegex(body, r"cardActs\([^;]*!!verdictOf\(pin\),\s*pair\)")
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
         self.assertIn(".pin .acts{display:grid;grid-auto-flow:column;grid-auto-columns:1fr", css)
         # done = soft (pale blue, author-specified 09-23), drop = destructive
@@ -3940,6 +3966,17 @@ class FrontendArchive(unittest.TestCase):
             """)
         self.assertEqual(out, [True, True, True, True, True, True, True, False, True, True, True])
 
+    def test_done_row_has_no_pair_button(self):
+        """A done pin's archive row has no [짝 자리 보기], even with a pair place (spec §5 gives one to a done pin whose
+        anchor stands)."""
+        out = self.run_rows(r"""
+            const p={id:7,doc:'ms',file:'/m.tex',name:'m.tex',lo:3,hi:5,page:2,done:true,done_at:'2026-09-23 20:40:11',
+              closed_by:{name:'에이전트'},close_reply:'고침',
+              pair:{doc:'en',ranges:[{file:'en/main.tex',lo:4,hi:4}],level:'block',how:'tokens'}};
+            console.log(JSON.stringify([String(doneCard(p)).includes('pair-place')]));
+            """)
+        self.assertEqual(out, [False])
+
     def test_typst_done_row_keeps_reply_without_a_latex_comparison(self):
         """Choose actions from the pin's own document even in the all-documents list."""
         out = self.run_rows(r"""
@@ -4865,6 +4902,90 @@ class FrontendThread(unittest.TestCase):
         )
 
 
+class FrontendCardPair(unittest.TestCase):
+    """A card's [짝 자리 보기] (spec §9 핀 카드): only on a pin the server gave a pair place (pin.pair), after [보기] in
+    wide and before [완료] in compact, on an awaiting-review card too; it cannot be pressed while the connection is lost,
+    and a pin with no pair place draws exactly as before."""
+
+    # The pair place of a line pin of ms in en (spec §5), as GET /api/pins carries it.
+    PAIR = {"doc": "en", "ranges": [{"file": "en/main.tex", "lo": 4, "hi": 4}], "level": "block", "how": "tokens"}
+    # The data-act of each control in a card's action row, in order.
+    ACTS = r"""const acts=s=>[...((/<div class="acts">([\s\S]*?)<\/div>/.exec(s)||['',''])[1]).matchAll(/data-act="([^"]+)"/g)]
+      .map(m=>m[1]);"""
+
+    def setUp(self):
+        if not shutil.which("node"):
+            self.skipTest("node not available")
+
+    def run_cards(self, script: str, layout: str = "wide", offline: bool = False):
+        """script's printed JSON, run after js_cards(layout, offline) with PAIR as `pair` and ACTS."""
+        return json.loads(
+            run_node(
+                "\n".join([js_cards(layout, offline), "const pair=%s;" % json.dumps(self.PAIR), self.ACTS, script])
+            )
+        )
+
+    def test_card_has_pair_button_only_with_pair(self):
+        """A pin with a pair place gets the one [짝 자리 보기] button - the pair link's icon, its name in aria-label and
+        its tip naming the partner document; without one the card holds no such button, and taking the button out of
+        the paired card gives the plain card byte for byte. Offline the button reads aria-disabled."""
+        script = r"""
+            const pin={id:1,doc:'ms',file:'/m.tex',name:'m.tex',lo:3,hi:5,page:2,note:'n'};
+            const plain=String(card(pin)), paired=String(card({...pin,pair}));
+            const buttons=paired.match(/<button[^>]*data-act="pair-place"[\s\S]*?<\/button>/g)||[];
+            console.log(JSON.stringify([plain.includes('pair-place'), buttons, paired.replace(buttons[0],'')===plain,
+              String(lucideIcon('link'))]));
+            """
+        plain, buttons, rest, icon = self.run_cards(script)
+        self.assertFalse(plain)
+        self.assertIn('class="ic ic-link"', icon)
+        self.assertEqual(
+            buttons,
+            [
+                '<button class="btn-sm b-pair" data-act="pair-place" aria-label="짝 자리 보기" '
+                'data-tip="en 문서에서 이 핀의 짝 자리를 잠깐 표시합니다">%s</button>' % icon
+            ],
+        )
+        self.assertTrue(rest)
+        _, buttons, _, _ = self.run_cards(script, offline=True)
+        self.assertEqual(len(buttons), 1)
+        self.assertIn(' aria-label="짝 자리 보기" aria-disabled="true" ', buttons[0])
+
+    def test_card_pair_button_order_wide_and_compact(self):
+        """wide: [보기] [짝 자리 보기] [수정] [답글] ([풀기]) [삭제] [완료]; compact: [삭제] [수정] ([풀기]) [답글] [짝 자리 보기]
+        [완료] - the markup's order, which Tab follows."""
+        script = r"""
+            const pin={id:1,file:'/m.tex',name:'m.tex',lo:3,hi:5,page:2,note:'n',pair};
+            const out=[acts(String(card(pin)))]; LAYOUT='mid'; out.push(acts(String(card(pin))));
+            claimActive=()=>true; claimTag=()=>''; out.push(acts(String(card(pin)))); LAYOUT='wide'; out.push(acts(String(card(pin))));
+            console.log(JSON.stringify(out));
+            """
+        self.assertEqual(
+            self.run_cards(script),
+            [
+                ["view", "pair-place", "edit", "reply-open", "drop", "close"],
+                ["drop", "edit", "reply-open", "pair-place", "close"],
+                ["drop", "edit", "unclaim", "reply-open", "pair-place", "close"],
+                ["view", "pair-place", "edit", "reply-open", "unclaim", "drop", "close"],
+            ],
+        )
+
+    def test_review_card_has_pair_button(self):
+        """An awaiting-review card with a pair place: [변경 보기] [짝 자리 보기] [답글] [확인]; without one its row is as
+        before."""
+        script = r"""
+            const base={id:3,file:'/m.tex',name:'m.tex',lo:1,hi:2,page:1,note:'n',done:true,review:true,state:'review',
+              author:{login:'w@example.com',name:'Wendy Kim'},changes:[{commit:'abc1234'}]};
+            pinHasComparison=()=>true;
+            const plain=String(card(base)), paired=String(card({...base,pair}));
+            console.log(JSON.stringify([acts(paired), acts(plain)]));
+            """
+        self.assertEqual(
+            self.run_cards(script),
+            [["change", "pair-place", "reply-open", "confirm"], ["change", "reply-open", "confirm"]],
+        )
+
+
 class FrontendReview(unittest.TestCase):
     """Guard review card actions, reviewer hints, and review list notifications."""
 
@@ -4877,48 +4998,7 @@ class FrontendReview(unittest.TestCase):
         and [확인] but not [완료] or [삭제], and an open card is not drawn as a review card."""
         js = "\n".join(
             [
-                js_esc(),
-                r"""
-            const TIP_TEXT={stale:'s',n:'n',loc:'l',view:'v',edit:'e',close:'c',drop:'d',review:'r',confirm:'k',reply:'y'};
-            let  PINS=[], META={me:{login:'bob@example.com',name:'Bob Park',role:'editor'}}; const EDITOR={current:null,saving:false};
-            const OPEN_CARDS=new Set();
-            function viaTag(){return null;} function relBadge(){return null;} function claimActive(){return false;}
-            function authorTip(){return 'tip';} function who(a){return a?(a.name||a.login):'';} function avatar(){return '';}
-            let SHOW_ALL=false, DOCS=[], DOC='main', DEFAULT_DOC='main', LAYOUT='wide', REPLY=null; function docInfo(){return null;}
-            const THREAD_OPEN=new Set(), COARSE_POINTER_QUERY={matches:false};
-            function suggestBadge(){return null;} function suggestView(){return null;}   // these pins carry no suggested edit (composer/flow-suggest.ts)
-            function verdictOf(){return null;} function verdictBadge(){return null;} function dropPageLineOverlaps(p){return p;} function verdictOldMarker(){return null;} function verdictTarget(){return null;}   // ...and no verdict (verdict/view-pins.ts)
-            function isMarkdownPin(){return false;}   // ...and are on a document with pages (markdown/view.ts)
-            """,
-                extract_js_fn("lineRange"),
-                extract_js_fn("multiDoc"),
-                extract_js_fn("pdoc"),
-                extract_js_fn("pinHasComparison"),
-                extract_js_fn("isRegion"),
-                extract_js_fn("locText"),
-                extract_js_fn("locCopy"),
-                extract_js_fn("docChip"),
-                extract_js_fn("arcTime"),
-                js_thread(),
-                extract_js_fn("isHuman"),
-                extract_js_fn("isViewer"),
-                extract_js_fn("canConfirmReview"),
-                extract_js_fn("confirmAccessText"),
-                extract_js_fn("isFrac"),
-                extract_js_fn("hasMark"),
-                extract_js_fn("pinPlace"),
-                extract_js_fn("isElementLost"),
-                extract_js_fn("lostElementTag"),
-                extract_js_fn("isPiece"),
-                extract_js_fn("pastPlace"),  # the card's '과거 위치' badge (a line pin the page does not draw)
-                extract_js_fn("figureRegionBadge"),
-                extract_js_fn("isFigureKind"),
-                extract_js_fn("shownQuote"),  # the card's quote line (none here: these pins carry no quote)
-                extract_js_fn("cardQuote"),
-                js_seams_wired(PIN_SEAMS),  # the pin list's seams, wired as js/main.ts does
-                extract_js_fn("card"),
-                extract_js_fn("cardActs"),  # the open card's action row (its visual order per layout)
-                js_icons(),
+                js_cards("wide"),
                 r"""
             const base={id:3,file:'/m.tex',name:'m.tex',lo:1,hi:2,page:1,note:'n',done:true,review:true,state:'review',
               closed_by:{login:'local',name:'로컬/에이전트'},thread:[{id:1,by:{name:'로컬/에이전트'},at:'2026-09-24 10:00:00',text:'고침',ev:'close'}]};

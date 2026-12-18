@@ -60,8 +60,6 @@ ENTRY_POINTS = {
         "a translation pair state setter (documents/state-pair.ts) the pair flows call once they are built; "
         "test_viewer_pair_rules.py PairState runs it",
     ),
-    "askPlaceOfLines": "a translation pair request (documents/api-pair.ts) the pair flows call once they are built; "
-    "test_viewer_pair_rules.py PairState runs it",
 }
 
 # A '//' comment whose text holds code: a minified assignment from a call (`a.b=f(`) or a call closed with ';' at its
