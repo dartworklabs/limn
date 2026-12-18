@@ -30,6 +30,18 @@ class KoreanSearch(SearchLanguage):
     lang: str = "ko"
     language_name: str = "Korean"
 
+    # Sphinx treats terms shorter than three characters as optional in mixed queries.
+    # Pad only the internal keys, using a separator that cannot occur in a word.
+    js_stemmer_code = """
+    class Stemmer {
+      stemWord(word) { return word.padStart(3, ":"); }
+    }
+    """
+
+    def stem(self, word: str) -> str:
+        """Match the browser's keys while leaving Sphinx's numeric filter intact."""
+        return word if word.isdigit() else word.rjust(3, ":")
+
     def split(self, input: str) -> list[str]:
         """Include both 공유 and 공유하기 so a short query can find words with suffixes."""
         words = super().split(input)

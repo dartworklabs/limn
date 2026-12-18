@@ -40,7 +40,9 @@ sections of the two root READMEs. From the repository root, run `uv run --locked
 Open `build/docs/index.html` (English) or `build/docs/ko/index.html` (Korean) directly in a browser.
 
 The script uses Python 3.12 or newer and its own lockfile for Sphinx, MyST Parser and the Shibuya theme.
-CI fails on Sphinx warnings and publishes nothing. The System Handbook has a separate Pandoc build.
+After building, run `uv run --locked pytest -q -n 0 docs/site/test_search.py` with Chromium installed
+as in [Setup](#setup). CI checks the build, offline search and language switch without publishing the site.
+The System Handbook has a separate Pandoc build.
 
 ## Design documentation
 

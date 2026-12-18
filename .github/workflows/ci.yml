@@ -83,8 +83,6 @@ jobs:
       # baseline lowered. The boundary check's other rules are invariants: one violation fails it, and so this step.
       - name: Viewer strict ratchet
         run: uv run python tools/strict_ratchet.py
-      - name: Build English and Korean user guides
-        run: uv run --locked tools/build_docs.py
       # The Handbook's publishing check (docs/handbook/verification.md §7). Past the index it parses every chapter with
       # the Pandoc release book.json pins, and without that Pandoc it stops before the chapter rules (duplicate heading
       # IDs, links to missing headings), so a machine without it cannot run them: here it always has it. The archive is
@@ -260,6 +258,10 @@ jobs:
           key: ${{ steps.test-font.outputs.cache-primary-key }}
       - name: Install native Chromium
         run: uv run playwright install chromium
+      - name: Build both user guides and test offline search
+        run: |
+          uv run --locked tools/build_docs.py
+          uv run --locked pytest -q -n 0 docs/site/test_search.py
       - name: Native browser keyboard journeys and fallback ink
         env:
           LIMN_TEST_FONT_CACHE: ${{ runner.temp }}/browser-test-font
