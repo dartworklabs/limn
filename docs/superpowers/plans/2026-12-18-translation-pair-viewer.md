@@ -63,8 +63,8 @@
 - The roles `owner`, `editor` and `agent` can change the switch. For `viewer` it is shown but cannot be pressed (`isViewer()`).
 - Copy:
   - Korean is canonical; each string has an English entry in `src/limn/viewer/ui_en.json` (`tests/test_i18n.py`).
-  - Use §9's words exactly: `짝 자리 보기`, `짝 문단을 가리지 못해 구간(절) 첫머리로 왔습니다`, `원문 바뀜`, `번역 없음`, `원문에서 지워짐`, `가리지 못함`.
-  - Every other string comes from the owner's answer in Task 0.
+  - Use §9's words exactly: `짝 자리 보기`, `원문 바뀜`, `번역 없음`, `원문에서 지워짐`, `가리지 못함`. §9's `구간(절)` names the two levels, so the arrival note says `구간` for `group` and `절` for `section` (Task 0 Step 3 #8).
+  - Every other string is the one listed in Task 0 Step 3. The owner reads them on the rendered PoC (Task 12), and a change is applied in Task 13.
 
 **Design**
 - No one-sided accent line on a rounded container.
@@ -95,7 +95,7 @@
 
 ---
 
-### Task 0: Start gate — STOP until the facts below are on `main` and the owner has answered
+### Task 0: Start gate — STOP until the facts below are on `main`
 
 **Files:** none (orchestrator task). Every later task waits on this one.
 
@@ -110,7 +110,7 @@
   - (c) A light `GET /api/meta?light=1` carries `docs[].pair`.
 
   If any check fails: STOP. Record it under 열린 질문 and do not guess in the viewer.
-- [ ] **Step 3: STOP — ask the owner for the copy §9 leaves open.** Use one `AskUserQuestion` with candidates; the first candidate is the default if the owner says "go with the recommendation". Questions 1–4 and 7 come from the spec §7 strings.
+- [ ] **Step 3: Take the copy §9 leaves open from this list.** The implementation uses these strings as they are. They are not asked in a text dialog: the owner reads them on the rendered PoC (Task 12), and a change is applied in Task 13. Items 1–4 and 7 come from the spec §7 strings.
   1. Switch name and state names:
      - candidates `연결 켜짐` / `연결 꺼짐`;
      - aria-label `번역 짝 연결`.
@@ -137,12 +137,12 @@
      - `pair_too_large` → `원고가 너무 큼`.
   6. Lag row date: `since.at` shown as `YYYY-MM-DD`. When `since` is null: `커밋 전`.
   7. Paging control: `더 읽기`.
-  8. **Ambiguity (STOP item):** does §9's `구간(절)` mean "구간 when `group`, 절 when `section`", or the literal string? The recommended reading is one string per level, `짝 문단을 가리지 못해 구간 첫머리로 왔습니다` and `짝 문단을 가리지 못해 절 첫머리로 왔습니다`.
-  9. **Switch placement on desktop (STOP item).** §9 says "between the two pair links", but the two links need not be adjacent in `DOCS` order, and may be folded into `[+N ▾]`, the name chooser or the icon chooser (§문서 링크가 넘칠 때). The PoC default is:
+  8. §9's `구간(절)` names the two levels. One string per level: `짝 문단을 가리지 못해 구간 첫머리로 왔습니다` for `group` and `짝 문단을 가리지 못해 절 첫머리로 왔습니다` for `section`.
+  9. **Switch placement on desktop.** §9 leaves the place to the PoC and names two candidates: between the two pair links, or in the tool group of the right panel. The two links need not be adjacent in `DOCS` order, and may be folded into `[+N ▾]`, the name chooser or the icon chooser (§문서 링크가 넘칠 때). Build candidate A as below. The PoC shows it beside candidate B (Task 12), and the owner picks there:
      - links adjacent and both shown: between them;
      - otherwise: right after the source link;
      - links folded: a row at the top of `#doc-pop-list`.
-  - Expected: answers are recorded in the task log. Tasks 5, 7 and 9 use them.
+  - Expected: Tasks 5, 7 and 9 use these strings and candidate A.
 
 ---
 
@@ -310,7 +310,7 @@ Route handlers answer `/api/pair*` with canned JSON copied from spec §4 and §8
 
 ---
 
-### Task 5: The link switch — STOP for copy and placement until Task 0 #1, #2 and #9 are answered
+### Task 5: The link switch (copy and placement: Task 0 Step 3 #1, #2 and #9)
 
 **Files:**
 - Create: `src/limn/viewer/js/documents/view-pair-switch.ts`, with `drawPairSwitch()`, which places or removes the switch in:
@@ -388,7 +388,7 @@ Steps:
 
 ---
 
-### Task 7: Same-paragraph tab switch — STOP on the note copy until Task 0 #3, #4 and #8 are answered
+### Task 7: Same-paragraph tab switch (note copy: Task 0 Step 3 #3, #4 and #8)
 
 **Files:**
 - Modify: `src/limn/viewer/js/documents/flow-switch.ts`:
@@ -488,7 +488,7 @@ Steps:
 
 ---
 
-### Task 9: The "source ahead" section — STOP on the head copy until Task 0 #5, #6 and #7 are answered
+### Task 9: The "source ahead" section (head copy: Task 0 Step 3 #5, #6 and #7)
 
 **Files:**
 - Modify: `src/limn/viewer/index.html`. Add `<section class="lsec" id="sec-lag" aria-labelledby="lag-h" hidden>` between `#sec-review` and `#sec-done`, modelled on `#sec-queue`:
@@ -588,7 +588,7 @@ Steps:
   | Foldable | outer 344×882; inner 673×841 and 841×673 | touch |
 
   Areas, one per image:
-  1. The switch in the doc link row, folded into `[+N ▾]`/the chooser, and in the move sheet, each in the on, off, viewer-role and unreadable states.
+  1. The switch in the doc link row, folded into `[+N ▾]`/the chooser, and in the move sheet, each in the on, off, viewer-role and unreadable states. Candidate B of the placement (the tool group of `#bar1`) is rendered from a throwaway patch on a copy of the branch, served by a second temporary server. It does not go into product code as a flag.
   2. The arrival: block flash, group note, none note.
   3. A pin card with `짝 자리 보기`, wide and compact.
   4. The lag section: ready, pending, unavailable, collapsed, and `더 읽기`.
@@ -606,6 +606,7 @@ Steps:
 
   Then ask in one `AskUserQuestion`:
   - switch placement, A (between the pair links, the default) vs B (`#bar1` tool group);
+  - the wording of the switch, the arrival notes and the section head (Task 0 Step 3), as it reads on the captures;
   - whether the reading point and the 250 ms window should stay;
   - the lag section's position and default open state.
 - [ ] **Step 6: Record** what was shown and chosen in the PR body (workflow.md).
@@ -614,7 +615,7 @@ Steps:
 
 ### Task 13: Apply the owner's choices
 
-- [ ] **Step 1:** Change only what the owner chose: placement, `PAIR_TIMING` values, section position and open default. Update the matching tests in Tasks 5, 7 and 9 first and watch them fail.
+- [ ] **Step 1:** Change only what the owner chose: placement, wording, `PAIR_TIMING` values, section position and open default. Update the matching tests in Tasks 5, 7 and 9 first and watch them fail.
 - [ ] **Step 2:** Re-run the gates the change touches, one at a time: `npm run build:check`, `npm test`, `uv run pytest -q src/limn/viewer/tests/test_viewer_pair.py`, `uv run python tools/page_elements.py --check`, and `uv run pytest -q tests/architecture` if docs changed.
 - [ ] **Step 3:** Update `docs/handbook/viewer.md` §번역 짝 to match. Commit `viewer: apply the owner's choices from the pair PoC`. The PR becomes ready for merge only after this.
 
