@@ -24,6 +24,7 @@ from limn.pins.pairing.model import (
     Piece,
     Printed,
     SourceUnreadable,
+    Span,
 )
 from limn.platform import git as platform_git
 from limn.runtime.documents import Doc
@@ -449,3 +450,65 @@ class PlaceHttpTest(Base):
             self.assertEqual(self.get("doc=ms&page=1&x=0.4&y=0.3")[0], 200)
             self.assertEqual(self.get("doc=ms&file=kr/main.tex&lo=3&hi=3")[0], 200)
         self.assertEqual((snapshot(self.src), snapshot(ps.APP.C.state)), before)
+
+
+class PairPrintedTest(Base):
+    """The run's own pair_printed (PinCommands): the boxes it gives and the build it names come from one build."""
+
+    def setUp(self):
+        """The pair served; the build on screen is a name in self.current that a test can move on."""
+        super().setUp()
+        serve_pair(self)
+        self.current = ["pages-20261218090000"]
+        self.commands = ps.APP.assembly.pins.commands
+
+    def measure(self, rebuild):
+        """pair_printed for line 3 of en, where the build on screen is self.current[0] and a measurement's boxes say
+        which build they were taken on (top 0.2 on the first build, 0.5 on any later one); rebuild(bound) is called as
+        each asker has taken its build - it moves self.current on, as a rebuild that lands just then would."""
+        first = self.current[0]
+        current = self.current
+
+        class Facts:
+            """The build on screen, read now."""
+
+            def pick_pages(self, name):
+                """(folder, page sizes) of the build on screen."""
+                return Path(current[0]), [(100.0, 140.0)]
+
+        def line_boxes(key):
+            """An asker bound to the build on screen now."""
+            bound = current[0]
+            rebuild(bound)
+            top = 0.2 if bound == first else 0.5
+            return lambda file, lo, hi, hold: ((1, (0.1, top, 0.8, 0.01)),)
+
+        with (
+            mock.patch.object(self.commands, "document_facts", return_value=Facts()),
+            mock.patch.object(self.commands, "line_boxes", side_effect=line_boxes),
+        ):
+            return self.commands.pair_printed(ps.APP.docs[1], Span(FileRel(EN_FILE), LineNo(3), LineNo(3)))
+
+    def test_a_rebuild_landing_while_measuring_does_not_name_the_new_build_for_the_old_boxes(self):
+        """The asker takes the first build, then a rebuild lands: the answer is either build's boxes under that
+        build's own name, never the first build's boxes under the new name."""
+
+        def once(bound):
+            """The rebuild lands once, just after the first asker took its build."""
+            if bound == "pages-20261218090000":
+                self.current[0] = "pages-20261218090500"
+
+        got = self.measure(once)
+        self.assertIsInstance(got, Printed)
+        self.assertIn((got.pdf_build, got.y), {("pages-20261218090000", 0.2), ("pages-20261218090500", 0.5)})
+
+    def test_a_build_that_never_holds_still_answers_not_in_build(self):
+        """A rebuild lands after every asker: no measurement is known to belong to a named build."""
+        count = [0]
+
+        def always(bound):
+            """Each asker's build is replaced at once."""
+            count[0] += 1
+            self.current[0] = "pages-2026121810%04d" % count[0]
+
+        self.assertEqual(self.measure(always), NotPrinted("not_in_build"))

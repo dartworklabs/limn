@@ -80,6 +80,8 @@ from limn.web.parse import DocumentFacts
 
 THREAD_MAX = 200
 TRASH_DAYS = 30
+# How many times pair_printed makes its asker again when a rebuild lands while it is made (GET /api/pair-place).
+PRINT_TRIES = 3
 
 
 @dataclass(frozen=True)
@@ -572,16 +574,31 @@ class PinCommands:
         """Where lines of span print on the build doc has on screen (GET /api/pair-place), as a pin's mark is measured
         (line_boxes): no_build when doc has no build with pages, not_in_build when that build prints no piece of them
         (lines it did not read, a build that kept no record of them, a range past the mark's line cap). The page and
-        top are those of the first piece."""
-        asker = self.line_boxes(doc.key)
-        found = self.document_facts(doc).pick_pages(None)
-        if asker is None or found is None or not found[1]:
-            return pair_model.NotPrinted("no_build")
+        top are those of the first piece.
+
+        The boxes and the build named are of one build: the asker takes the build on screen when it is made, so that
+        build is read just before and just after; when a rebuild landed in between, the asker is made again, at most
+        PRINT_TRIES times, and a build that never held still answers not_in_build. Builds only move on, so a name read
+        the same both times is the asker's."""
+        facts = self.document_facts(doc)
+        asker: BoxesFor | None = None
+        build: str | None = None
+        for _ in range(PRINT_TRIES):
+            before = facts.pick_pages(None)
+            asker = self.line_boxes(doc.key)
+            after = facts.pick_pages(None)
+            if asker is None or before is None or after is None or not after[1]:
+                return pair_model.NotPrinted("no_build")
+            if before[0] == after[0]:
+                build = after[0].name
+                break
+        if asker is None or build is None:
+            return pair_model.NotPrinted("not_in_build")
         pieces = asker(str(self.C.src / span.file), span.lo, span.hi, lambda lines: True)
         if not pieces:
             return pair_model.NotPrinted("not_in_build")
         boxes = tuple(pair_model.Piece(pair_model.PageNo(page), x, y, w, h) for page, (x, y, w, h) in pieces)
-        return pair_model.Printed(boxes[0].page, boxes[0].y, pair_model.BuildName(found[0].name), boxes)
+        return pair_model.Printed(boxes[0].page, boxes[0].y, pair_model.BuildName(build), boxes)
 
     def pair_link_by(self, authority: object, doc: Doc) -> Json:
         """Who pressed POST /api/pair-link on doc ({login, name}), once authority is this run's for "pair-link" on doc;

@@ -527,7 +527,8 @@ class PairService:
         """pairs.json as read_links reads it now, its last parse reused while an lstat of the file gives the same
         device, inode, size and modification time (ns): a poll then costs a stat, not a read. The pin store replaces
         the file whole (a new inode), so a write is never missed; an edit in place that keeps all four is, as for the
-        manuscript files. A file that cannot be stat'ed is read each time (missing, unreadable)."""
+        manuscript files. A file that cannot be stat'ed is read each time (missing, unreadable), and so is one that
+        could not be opened: a change of mode alone keeps all four, so a failed read is never kept."""
         path = self._links_file()
         try:
             st = os.lstat(path)
@@ -539,6 +540,11 @@ class PairService:
         if kept is not None and kept[0] == key:
             return kept[1]
         file = read_links(path)
+        match file:
+            case LinkUnreadable():
+                return file
+            case LinkMissing() | LinkRead() | LinkDamaged():
+                pass
         with self._guard:
             self._links_kept = (key, file)
         return file

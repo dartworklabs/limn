@@ -4,6 +4,7 @@ Run: uv run pytest -q src/limn/pins/pairing/tests/test_link_http.py
 """
 
 import json
+import os
 
 from limn.runtime.documents import Doc
 
@@ -111,6 +112,23 @@ class LinkHttpTest(AccessBase):
         self.assertTrue(ps.APP.C.pairs_file.is_dir())
         self.assertEqual(ps.APP.C.pins_md.read_bytes() if ps.APP.C.pins_md.exists() else None, before)
         self.assertEqual(self.people(), [])
+
+    def test_a_state_file_that_opens_again_is_read_again(self):
+        """pairs.json that cannot be opened for its mode alone - same inode, size and modification time - answers 503;
+        once it opens again it is read again, so the 503 is not remembered."""
+        if os.geteuid() == 0:
+            self.skipTest("root opens a file whatever its mode")
+        write_links({"ms=en": {"linked": True}})
+        path = ps.APP.C.pairs_file
+        path.chmod(0)
+        try:
+            code, answer = self.link({"doc": "ms", "linked": False})
+            self.assertEqual((code, answer["reason"]), (503, "pair_state_unreadable"))
+        finally:
+            path.chmod(0o600)
+        code, answer = self.link({"doc": "ms", "linked": False})
+        self.assertEqual((code, answer["linked"]), (200, False))
+        self.assertEqual(self.stored()["links"]["ms=en"]["linked"], False)
 
     def test_a_damaged_state_file_is_rewritten_even_for_the_same_value(self):
         """A damaged file reads as unlinked; asking unlinked still rewrites it, keeping its bytes in a .bak."""
