@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Limn — a local viewer that maps a dragged region of a manuscript PDF back to .tex line numbers.
+"""Limn — a local viewer that maps a dragged region of a manuscript PDF back to .tex or .typ line numbers.
 
 The goal is to hand an agent a "file:line-range" instead of a screenshot. A single
 image runs 1-2 thousand tokens, while a line range is a few dozen, and more
 importantly the agent can read and fix the line directly - a screenshot forces a
 round trip just to relocate it.
 
-The reverse mapping pits two paths against each other **on equal footing**. A SyncTeX
+For LaTeX, reverse mapping pits two paths against each other **on equal footing**. A SyncTeX
 coordinate lookup is the primary path, and recovering the characters inside the
 selected region from the source text is the secondary one. Treating either as a
 conditional fallback leaves no way to catch SyncTeX being silently wrong - this
@@ -289,8 +289,8 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         maps=lambda: resources().figure_maps,
         pages=lambda: resources().page_folders,
         figure_shown=lambda: pins.commands.refresh_pins_md(),
-        marks=lambda doc, file, built, now, pdf, pages, names: range_boxes(
-            doc, file, built, now, pdf, pages, names, geometry_cache=pins.commands.geometry
+        marks=lambda doc, file, built, now, pdf, pages, names, typst_boxes: range_boxes(
+            doc, file, built, now, pdf, pages, names, geometry_cache=pins.commands.geometry, typst_boxes=typst_boxes
         ),
         remember_geometry=lambda pdf, report: pins.commands.geometry.remember(pdf, report),
     )

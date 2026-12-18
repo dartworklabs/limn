@@ -121,6 +121,7 @@ class PlainDoc:
     mcache_watched: float = float("-inf")
     mcache_measuring: threading.Lock = field(default_factory=threading.Lock)
     builds_from_source: bool = True
+    uses_typst: bool = False
     watches_files: bool = False
     renders_in_browser: bool = False
     apart: ApartPaths = NO_APART

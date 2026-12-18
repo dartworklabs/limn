@@ -8,6 +8,12 @@ Limn 서버(`limn serve`, 구현은 [`src/limn/server.py`](../../src/limn/server
 >
 > 이 API와 pins.md 형식은 다른 저장소의 에이전트가 읽는 안정 계약이다. 경로, JSON 필드 이름, 상태 이름, pins.md 형식(열, 번호 칸 표시, 한국어 머리말 낱말)은 버전을 붙인 이관 계획 없이 바꾸지 않는다. 새 필드와 새 경로는 덧붙이기만 한다. HTTP 전송 입장을 통과한 API 오류 응답은 한국어 메시지와 이유 코드를 담은 `{"error": ..., "reason": ...}` JSON이다(§오류 응답). 이 원칙의 정본은 [CONTRIBUTING.md](../../CONTRIBUTING.md) 다. 필드나 경로 뒤의 `(0.3.4+)` 같은 표시는 그것이 처음 들어간 버전이다.
 
+## Typst 원고
+
+`GET /api/docs`와 `/api/meta`에서 `kind`는 `typst`, `view_only`는 거짓이다. `POST /api/rebuild`를 받으며 빌드 중 `phase`가 `typst`일 수 있다.
+`POST /api/pick`은 요청의 `pdf_build`에서 찾은 줄을 현재 원문으로 옮겨 `via: "typst"`, `score: null`, `raw` 단계와 상자를 준다. `GET /api/snippet?levels=1&boxes=1`에서도 조정한 범위의 상자를 받는다.
+줄을 확정하지 못하면 기존 `region` 응답이다. 이때 `pdf`는 원고의 메인 파일 경로이고 `pdf_build`는 그 화면의 발행본이다. `POST /api/pin`에 `file`·`lo`·`hi` 없이 쪽과 영역을 보낸다. 줄 핀에만 `suggest`를 붙인다. 핀 상태, 제안 원문 대조, 권한, `pins.md` 열은 같다.
+
 ## 요청 형식과 경계
 
 `--max-connections N`은 기본 비활성인 리스너별 선택형 TCP 입장 상한이다. 양의 N을 주면 pending·active·idle keep-alive의 소켓 수명을 모두 세고 물리적 정리 뒤 자리를 돌려준다. 상한에 찬 새 소켓은 HTTP·신원을 읽기 전에 EOF 또는 reset으로 닫는다. HTTP `503`·`429`나 JSON·`reason`을 추가하지 않으며 프록시의 오류 변환·재시도는 이 API 계약 밖이다. 생략하면 기존 무제한 동작이다. 입장한 연결의 요청은 매번 기존 본문·Host/Origin·신원·역할·오류와 30초 timeout 규칙을 지킨다. 실제 worker 시작의 불확실성은 입장을 막고 기존 runtime 정리 뒤 nonzero로 끝내며 다른 daemon 작업을 끊을 수 있다. 작업 완료·rollback·모든 파생 파일의 동시 완료나 전체 종료 SLA는 보장하지 않는다. 설정·운영 비용과 별도 활성화는 [operations.md](operations.md) §선택형 연결 입장 상한이 설명한다. 출처: [ADR-0016 D1–D5](../adr/0016-optional-connection-admission.md#결정).
@@ -274,7 +280,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 | `GET` | `/api/meta` | `pages`(쪽 목록 `{name,pt_w,pt_h}`. Markdown 문서는 쪽이 없어 빈 목록이다. 그림 문서이고 그 빌드의 지도를 읽을 수 있으면 지도가 그 쪽에 대해 말하는 `figure`·`title`·`verdict`·`figure_top`·`figure_above` 가 이 순서로 더 붙는다 — §그림 요소 지도 (`limn-figure-map/1`)의 쪽 사실), `built_at`, `head`(원고 커밋), `main`(최상위 `.tex` 이름. 보기 전용 PDF는 그 PDF 파일 이름, 그림 문서는 지도 파일 이름, Markdown 문서는 그 `.md` 이름), `label`·`accent`·`repo`(이 인스턴스의 이름표·강조색·사용자 정보(`사용자@`·`사용자:비밀번호@`)를 뺀 git origin URL, [operations.md](operations.md) §여러 논문 인스턴스를 동시에 띄울 때), `n_open`·`n_review`·`n_done`(§검토 대기), `pins_md`·`state_dir`(절대경로), `me`(지금 요청자와 그 `role` — §인증), `building`(재빌드 진행 중), `stale_build`(이 PDF 를 만든 뒤 원고 `.tex` 가 바뀌었는가), `src_mtime`·`build_src_mtime`·`src_age_s`·`pins_rev`([build-sync.md](build-sync.md) §자동 동기화 (가벼운 meta 폴링)), `pages_build`(지금 화면의 빌드 id, `pages.cur` 값), `build_seq`(끝난 빌드 수)·`last_build:{state,errors,finished_at,seq}`·`build:{state,phase,started_at}`([build-sync.md](build-sync.md) §비동기 재빌드), `doc`·`doc_name`·`kind`·`view_only`·`multi`(§문서 매개변수), 그 문서의 판정 낱말 `verdicts` 또는 `verdicts_error`(핀 수 뒤, 낱말 파일이 있을 때만, §판정 낱말 파일 (`limn-verdicts/1`)), `ev_seq`(§브라우저 알림 커서), `pin_idem`(늘 `true`. 이 서버의 `POST /api/pin` 이 멱등 키를 받는다는 능력 표시다. 라이트 포함, §멱등 키 (`idem`)), `hold_holder`(늘 `true`. 이 서버의 `POST /api/hold` 가 붙잡기를 `holder` 별로 센다는 능력 표시다. 라이트 포함. 이 필드가 없는 옛 서버에서 놓기는 모든 기기의 붙잡기를 놓는다). 여러 문서면 `docs`(`/api/docs` 항목에서 `n_open`·`verdicts`·`verdicts_error` 를 뺀 것. 번역 짝에 든 문서의 `pair` 는 남는다)와 `src_sig` 가 붙는다(라이트 포함). `src_sig` 는 문서마다의 `src_mtime` 을 이은 문자열이다. 그래서 뷰어는 다른 문서의 원고가 바뀌어도 목록을 다시 읽는다. `src_mtime`·`stale_build`·`src_age_s`·`src_sig` 는 원고 감시가 재 둔 값에서 나오므로, 원고를 고친 뒤 감시의 한 바퀴(평소 1초 남짓)만큼 늦게 바뀔 수 있다. 감시가 밀려도 감시가 그 문서를 다 잰 지 10초가 지난 값은 답하지 않는다. `/api/docs` 의 `src_mtime`·`stale_build` 도 같다. 재빌드 응답의 `src_mtime` 은 그 자리에서 잰 값이고, pick 응답의 `stale` 은 2초 안에 잰 값으로 판정한다([build-sync.md](build-sync.md) §원고 변화 감지). 전체 meta도 사람을 기록하지 않는다(§@태그·사람·이벤트) |
 | `GET` | `/api/meta?light=1` | 위와 같되 `n_open`·`n_review`·`n_done` 과 `verdicts`·`verdicts_error` 가 없고 핀 레코드 전체 조회도 생략한다. 모든 GET과 마찬가지로 쓰지 않으며 폴링 비용을 줄이는 경로다. [build-sync.md](build-sync.md) §자동 동기화 (가벼운 meta 폴링) |
 | `GET` | `/api/meta?ev=<seq>` | 라이트와 함께 쓸 수 있다. 요청자에게 온 새 이벤트를 `events` 로 싣는다 — §브라우저 알림 커서 |
-| `GET` | `/api/docs` | 문서 목록 `{docs:[{key,name,kind:"tex"\|"pdf"\|"figure"\|"markdown",view_only,path,main,stale_build,src_mtime,building,build:{state,phase},build_seq,last_state,pages_build,n_pages,pair?,n_open,verdicts?,verdicts_error?}], default, multi, other_open}`. 핀은 읽기만 한다(sync 쓰기 없음). `other_open` 은 지금 설정에 없는 문서 키의 열린 핀 수다. `view_only` 는 그 문서의 핀이 쪽·영역뿐인가, 곧 줄 핀을 받지 못하는가를 나타내는 문서의 능력이다. 보기 전용 PDF에서만 `true` 이고, 그림 문서(§그림 요소 지도 (`limn-figure-map/1`))는 줄 핀을 받으므로 `false` 다. 그림 문서의 pick 이 줄을 주지 못해 돌려주는 영역 답의 `view_only: true` 는 그 답이 영역뿐이고 코드 줄이 없다는 뜻이며, 문서의 능력이 아니다(§그림 문서의 pick·핀). `path` 는 `--manuscript` 기준 메인 파일 경로이고 `main` 은 그 파일 이름이다. 그림 문서에서는 둘 다 지도 파일(`.limnmap.json`)을 가리킨다. `path` 는 서버가 기동할 때 링크를 풀어 정한 값이다. `pins.md` 머리말의 문서 경로와 보기 전용 PDF의 pick 응답 `pdf` 도 같은 값을 쓴다. 기동 뒤 그 파일이나 위 폴더를 다른 곳을 가리키는 링크로 바꿔도 재시작할 때까지 바뀌지 않는다. 항목 끝의 `verdicts`(`{page, choices:[{key,label,confirm}]}`)나 `verdicts_error`(`unreadable`·`too_large`·`invalid`)는 그 문서 옆에 판정 낱말 파일이 있을 때만 붙는다(§판정 낱말 파일 (`limn-verdicts/1`)). 번역 짝에 든 문서의 항목에만 `n_open` 앞에 `pair` 가 붙는다(§문서 항목의 `pair`). 짝을 선언하지 않은 인스턴스의 항목은 그대로다 |
+| `GET` | `/api/docs` | 문서 목록 `{docs:[{key,name,kind:"tex"\|"typst"\|"pdf"\|"figure"\|"markdown"\|"text",view_only,path,main,stale_build,src_mtime,building,build:{state,phase},build_seq,last_state,pages_build,n_pages,pair?,n_open,verdicts?,verdicts_error?}], default, multi, other_open}`. 핀은 읽기만 한다(sync 쓰기 없음). `other_open` 은 지금 설정에 없는 문서 키의 열린 핀 수다. `view_only` 는 그 문서의 핀이 쪽·영역뿐인가, 곧 줄 핀을 받지 못하는가를 나타내는 문서의 능력이다. 보기 전용 PDF에서만 `true` 이고, 그림 문서(§그림 요소 지도 (`limn-figure-map/1`))는 줄 핀을 받으므로 `false` 다. 그림 문서의 pick 이 줄을 주지 못해 돌려주는 영역 답의 `view_only: true` 는 그 답이 영역뿐이고 코드 줄이 없다는 뜻이며, 문서의 능력이 아니다(§그림 문서의 pick·핀). `path` 는 `--manuscript` 기준 메인 파일 경로이고 `main` 은 그 파일 이름이다. 그림 문서에서는 둘 다 지도 파일(`.limnmap.json`)을 가리킨다. `path` 는 서버가 기동할 때 링크를 풀어 정한 값이다. `pins.md` 머리말의 문서 경로와 보기 전용 PDF의 pick 응답 `pdf` 도 같은 값을 쓴다. 기동 뒤 그 파일이나 위 폴더를 다른 곳을 가리키는 링크로 바꿔도 재시작할 때까지 바뀌지 않는다. 항목 끝의 `verdicts`(`{page, choices:[{key,label,confirm}]}`)나 `verdicts_error`(`unreadable`·`too_large`·`invalid`)는 그 문서 옆에 판정 낱말 파일이 있을 때만 붙는다(§판정 낱말 파일 (`limn-verdicts/1`)). 번역 짝에 든 문서의 항목에만 `n_open` 앞에 `pair` 가 붙는다(§문서 항목의 `pair`). 짝을 선언하지 않은 인스턴스의 항목은 그대로다 |
 | `GET` | `/api/people` | @태그 후보 `{people:[{login,name,pic?,last_seen?,role}], me}` — §@태그·사람·이벤트. `role` 과 `me.role` 은 §인증. 쓰기 없음 |
 
 ### 접근 관리 (소유자 전용)
@@ -590,7 +596,7 @@ latexdiff는 본문 글과, 자기가 아는 글 명령(`\textbf`·`\section`·`
 
 ### 받는 핀과 한도
 
-- **제안을 받는 문서, 곧 LaTeX 문서(`kind:"tex"`), Markdown 문서(`kind:"markdown"`), 텍스트 문서(`kind:"text"`)의 줄 핀만 받는다.** 세 문서의 줄은 사람이 쓰고 손으로 고치는 글과 코드다. 보기 전용 PDF 문서의 핀, 그림 문서의 핀, 영역 핀은 `400 suggest_unsupported` 다. 출처: [ADR-0025 D8](../adr/0025-html-document-surface.md#결정), [ADR-0029 D4](../adr/0029-text-documents.md#결정). 거절 문장은 여전히 `LaTeX·Markdown 문서의 줄 핀에만` 이라고 쓴다. 에이전트가 읽는 문구라 바꾸지 않았고, `reason` 이 정본이다. 영어 화면의 저장 실패 배너는 이 문장 대신 뷰어의 `reason:suggest_unsupported` 번역을 보이므로 세 문서를 모두 말한다. 그림 스크립트에는 공통 부품과 다시 렌더하는 규칙이 따로 있다. 다른 문서의 `el` 처럼 조용히 버리지 않는다. 버리면 작성자는 자기 글이 저장되지 않은 것을 모른다.
+- **제안을 받는 문서, 곧 LaTeX 문서(`kind:"tex"`), Typst 문서(`kind:"typst"`), Markdown 문서(`kind:"markdown"`), 텍스트 문서(`kind:"text"`)의 줄 핀만 받는다.** 이 문서들의 줄은 사람이 쓰고 손으로 고치는 글과 코드다. 보기 전용 PDF 문서의 핀, 그림 문서의 핀, 영역 핀은 `400 suggest_unsupported` 다. 출처: [ADR-0025 D8](../adr/0025-html-document-surface.md#결정), [ADR-0029 D4](../adr/0029-text-documents.md#결정). 거절 문장은 여전히 `LaTeX·Markdown 문서의 줄 핀에만` 이라고 쓴다. 에이전트가 읽는 문구라 바꾸지 않았고, `reason` 이 정본이다. 영어 화면의 저장 실패 배너는 이 문장 대신 뷰어의 `reason:suggest_unsupported` 번역을 보이므로 세 문서를 모두 말한다. 그림 스크립트에는 공통 부품과 다시 렌더하는 규칙이 따로 있다. 다른 문서의 `el` 처럼 조용히 버리지 않는다. 버리면 작성자는 자기 글이 저장되지 않은 것을 모른다.
 - **줄 범위는 80줄(`SUGGEST_LINES_MAX`) 이하, `base`·`text` 는 각각 16,000자(`SUGGEST_MAX`) 이하다.** 80줄은 스니펫 상한과 같다. 넘으면 `400 suggest_too_long` 이고, 문장에 그 수와 상한이 있다. 범위를 먼저 보고 `base`, `text` 순으로 본다.
 - **`text` 가 `base` 와 같으면 `400 suggest_noop` 이다.**
 - **모양이 틀리면 `400 bad_suggest` 다.** 객체가 아니거나, `base`·`text` 가 빠졌거나, 다른 키가 있거나, 값이 문자열이 아닌 경우다. `POST /api/pin` 의 `null` 은 보내지 않은 것과 같다.
@@ -1047,7 +1053,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/unclaim
 
 ## 줄 핀의 상자 (`boxes`)
 
-LaTeX 빌드가 찍는 문서의 줄 핀은 그 줄 범위가 PDF에서 차지하는 영역을 함께 받는다. 뷰어가 쪽 위에 그리는 상자이고, 규칙과 근거는 [domain.md](domain.md) §줄 핀의 상자 — 범위가 차지하는 영역, 결정은 [ADR-0049](../adr/0049-pin-marks-follow-the-range.md)에 있다. 계약은 **더하기만** 한다. 기존 필드의 뜻과 모양은 그대로다.
+LaTeX·Typst 원고의 줄 핀은 그 줄 범위가 PDF에서 차지하는 영역을 함께 받는다. 뷰어가 쪽 위에 그리는 상자이고, 규칙과 근거는 [domain.md](domain.md) §줄 핀의 상자 — 범위가 차지하는 영역, 결정은 [ADR-0049](../adr/0049-pin-marks-follow-the-range.md)에 있다. 계약은 **더하기만** 한다. 기존 필드의 뜻과 모양은 그대로다.
 
 **모양.** `boxes` 는 조각 목록이고, 조각마다 쪽(1부터)과 **그 쪽 대비** 비율 상자다.
 
@@ -1069,7 +1075,7 @@ LaTeX 빌드가 찍는 문서의 줄 핀은 그 줄 범위가 PDF에서 차지�
 | --- | --- |
 | `POST /api/pick` | `levels` 의 **기본 단계**(`default_level` 인 칸) 하나. 다른 단계에는 싣지 않는다 — 호출 하나가 프로세스 하나라 드래그의 임계 경로에서 사다리 전체를 재면 사람이 기다린다 |
 | `GET /api/snippet?levels=1&boxes=1` | **모든 단계**. 작성 중인 선택이 범위를 정할 때마다 부르는 경로다. `levels=1` 이 없으면 단계가 없으므로 상자도 없고, 그림 문서의 `raw` 단계 하나에도 싣지 않는다 — 그 줄은 원고가 아니라 그림을 그린 스크립트의 줄이다 |
-| `GET /api/pins`·`/api/pins/{id}` | LaTeX 줄 핀의 레코드. 계산 필드 자리이고 `fyi`·`superseded_by` 다음에 온다(§핀 읽기) |
+| `GET /api/pins`·`/api/pins/{id}` | LaTeX·Typst 줄 핀의 레코드. 계산 필드 자리이고 `fyi`·`superseded_by` 다음에 온다(§핀 읽기) |
 
 **저장하지 않는다.** `POST /api/pin` 의 저장 필드 화이트리스트는 바뀌지 않았고, `boxes` 를 보내면 모르는 필드처럼 버린다. 읽을 때마다 계산하므로 재빌드로 쪽 배치가 바뀌어도 핀 파일은 쓰이지 않고 `rev` 도 오르지 않는다. 휴지통 목록과 변경 요청의 응답 `pin` 에는 붙지 않는다(`est` 와 같다).
 

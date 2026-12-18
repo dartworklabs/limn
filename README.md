@@ -15,8 +15,8 @@
 
 <p align="center">English | <a href="README.ko.md">한국어</a> | <a href="https://dartworklabs.github.io/limn/">User guide</a></p>
 
-**Limn** lets you leave a note on a PDF and see which lines of LaTeX to edit. Drag over a sentence
-and ask, “Can we define this term here?” Limn uses SyncTeX to find the `.tex` file and lines.
+**Limn** lets you leave a note on a PDF and see which lines of LaTeX or Typst to edit. Drag over a sentence
+and ask, “Can we define this term here?” Limn finds the source lines through SyncTeX for LaTeX or layout spans for Typst.
 It saves the location and your note together as a **pin**. You, a co-author or an agent can then
 edit the source. Review the result in your browser.
 
@@ -87,6 +87,29 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
    to resume. The `state` line shows where Limn keeps pins and builds.
 
 If the port is busy, omit `--port 18300` to pick a free one. [Troubleshoot startup or missing source lines](docs/README.md#troubleshooting).
+
+### Review a Typst manuscript
+
+From a checkout of this version of Limn, install the server and its optional compiler together.
+You need Rust with Cargo, Poppler and the fonts your paper uses. Install Fontconfig
+(`fc-list`) for system fonts, including Korean fonts. Put Cargo’s binary directory on the server’s PATH.
+
+```bash
+uv tool install .
+cargo install --locked --path typst
+limn serve --manuscript /path/to/paper --main main.typ
+```
+
+Drag over a sentence, equation, table cell or image to review the source lines, including
+those in included files. Save a note, ask a question or suggest replacement text.
+Limn rebuilds after local edits. A failed build leaves the last good PDF on screen.
+If the selection has no unique source range, you can still pin the region.
+
+For a project with shared assets, use `--doc 'paper=Paper:paper::src/main.typ'`.
+The compiler reads local inputs under the build root and does not download packages.
+Vendor package sources locally and use relative imports. Generated content can map
+to its definition. The LaTeX comparison PDF is unavailable for Typst.
+See [build limits and deployment](docs/handbook/build-sync.md#typst-빌드).
 
 ## Review other documents
 

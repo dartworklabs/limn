@@ -82,12 +82,13 @@ class PinLocationService:
                     on_screen.pages,
                     publication.input_names(rng.file),
                     geometry_cache=ctx.geometry,
+                    typst_boxes=publication.typst_boxes if doc.uses_typst else None,
                 ).pieces
         return source_range.snippet_api(
             rng,
             levels,
             ctx.envs,
-            source_ladder,
+            source_ladder and not doc.uses_typst,
             text,
             boxes,
             boxes_build=None if on_screen is None else on_screen.build,

@@ -86,7 +86,7 @@ class DocumentKindFromPath(StartupTree):
                 self.assertEqual(got, DocKindUnknown("nt", self.ms / rel))
                 self.assertEqual(
                     serve_documents.doc_refusal_message(got),
-                    "--doc nt: .tex(LaTeX), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                    "--doc nt: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
                     % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
                 )
 
@@ -407,7 +407,7 @@ class FigureRegistration(unittest.TestCase):
         self.assertEqual(got, DocKindUnknown("fig", self.ms / rel))
         self.assertEqual(
             serve_documents.doc_refusal_message(got),
-            "--doc fig: .tex(LaTeX), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+            "--doc fig: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
             % (" ".join(sorted(TEXT_SUFFIXES)), self.ms / rel),
         )
         got = serve_documents.parse_doc_arg("fig=그림:figs/out/figures.json", self.ms)
@@ -420,7 +420,7 @@ class FigureRegistration(unittest.TestCase):
         self.assertEqual(got, DocExtendedWrongKind("rv", self.ms / "review.pdf"))
         self.assertEqual(
             serve_documents.doc_refusal_message(got),
-            "--doc rv: '::' 표기는 LaTeX 문서(.tex)와 그림 지도(.limnmap.json)에만 씁니다: %s"
+            "--doc rv: '::' 표기는 LaTeX 문서(.tex), Typst 문서(.typ)와 그림 지도(.limnmap.json)에만 씁니다: %s"
             % (self.ms / "review.pdf"),
         )
 
@@ -776,3 +776,24 @@ class PairsAtStartup(unittest.TestCase):
         none = configure()
         assert not isinstance(none, StartupRefused), none
         self.assertEqual(none.config.pairs, ())
+
+
+def test_typst_registration(tmp_path: Path) -> None:
+    """An explicit main or document root selects Typst and preserves LaTeX detection priority."""
+    main = tmp_path / "body.typ"
+    main.write_text("= Heading")
+    for name in (None, main.name):
+        run = serve_documents.pick_documents(tmp_path, [], name)
+        assert isinstance(run, RunDocuments) and run.docs and run.docs[0]["kind"] == "typst"
+    tex = tmp_path / "main.tex"
+    tex.write_text(TEX)
+    assert serve_documents.detect_main(tmp_path) == tex
+    docs = serve_documents.make_docs(
+        ["a=A:main.tex", "b=B:.::body.typ"], tmp_path, RunPaths(tmp_path, tex, tmp_path / "state")
+    )
+    assert isinstance(docs, list)
+    assert docs[1].uses_typst and docs[1].takes_suggestions and docs[1].takes_line_pins
+    assert docs[1].builds_from_source and not docs[1].shows_revisions
+    parsed = serve_documents.parse_docs(["a=A:main.tex", "b=B:body.typ"], tmp_path)
+    assert isinstance(parsed, list)
+    assert isinstance(serve_documents.parse_pairs(["a=b"], parsed), serve_documents.PairNotLatex)

@@ -36,9 +36,16 @@ const REQUEST_KIND = Object.freeze({ FIX: 'fix', QUESTION: 'question' }); // a p
 // a person's `role` (access.ROLES)
 const ROLE = Object.freeze({ OWNER: 'owner', EDITOR: 'editor', VIEWER: 'viewer', AGENT: 'agent' });
 // how a pick traced its range: a pick's and a pin's `via` (limn.pins.location.mapping.Via)
-const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map' });
+const VIA = Object.freeze({ SYNCTEX: 'synctex', TEXT: 'text', MAP: 'map', TYPST: 'typst' });
 // a document's `kind` in /api/docs and /api/meta (limn.runtime.documents.DocKind)
-const DOC_KIND = Object.freeze({ TEX: 'tex', PDF: 'pdf', FIGURE: 'figure', MARKDOWN: 'markdown', TEXT: 'text' });
+const DOC_KIND = Object.freeze({
+  TEX: 'tex',
+  TYPST: 'typst',
+  PDF: 'pdf',
+  FIGURE: 'figure',
+  MARKDOWN: 'markdown',
+  TEXT: 'text',
+});
 // where a figure pin's element is in the current build: a pin's `el_sync` (limn.builds.figure_map.ElSync)
 const ELEMENT_SYNC = Object.freeze({ OK: 'ok', MOVED: 'moved', LOST: 'lost' });
 // whether a pin's suggested edit still fits its lines: a pin's `suggest_state` (limn.pins.suggestion.SuggestState)
@@ -154,10 +161,10 @@ const BAND_MODE = Object.freeze({
 function isFigureKind(kind) {
   return kind === DOC_KIND.FIGURE;
 }
-// Whether a document of this `kind` is rebuilt from its source: only a LaTeX one. A view-only PDF and a figure redraw
+// Whether a document of this `kind` is rebuilt from its source: a LaTeX or Typst manuscript. A view-only PDF and a figure redraw
 // when their files change, so they have no rebuild and word a finished build as a redraw.
 function buildsFromSource(kind) {
-  return kind === DOC_KIND.TEX;
+  return kind === DOC_KIND.TEX || kind === DOC_KIND.TYPST;
 }
 // Whether a document of this `kind` is drawn by the browser from its source (the server's renders_in_browser,
 // limn.runtime.documents.Doc.renders_in_browser): a Markdown one and a text one (ADR-0029). It has no pages - #doc
@@ -5951,6 +5958,9 @@ function isTextDoc() {
 function docInfo(doc) {
   return DOCS.find((entry) => entry.key === doc) || null;
 }
+function pinHasComparison(pin) {
+  return docInfo(pdoc(pin))?.kind !== DOC_KIND.TYPST;
+}
 function pdoc(pin) {
   return (pin && pin.doc) || DEFAULT_DOC;
 }
@@ -7202,8 +7212,10 @@ function confirmAccessText() {
 // builds from source. Reads META only and sends nothing.
 function drawMeta() {
   const meta = knownMeta();
-  // only a LaTeX document builds from source; a view-only PDF and a figure redraw when their files change
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
+  // Typst has no latexdiff comparison.
+  $('#view-revisions').hidden = meta.kind === DOC_KIND.TYPST;
+  $('#ns-view').hidden = meta.kind === DOC_KIND.TYPST;
   // a figure document's marks are a frame with no tint (components.css)
   document.body.classList.toggle('fig-doc', isFigureKind(meta.kind));
   document.body.classList.toggle('md-surface', isMarkdownDoc());
@@ -7671,7 +7683,13 @@ function markHiddenHtml(input) {
 function buildChipText(build) {
   const label =
     tableEntry(
-      { pull: '원격 main 당겨오는 중', copy: '원고 복사 중', latex: 'LaTeX 컴파일 중', render: '쪽 그리는 중' },
+      {
+        pull: '원격 main 당겨오는 중',
+        copy: '원고 복사 중',
+        latex: 'LaTeX 컴파일 중',
+        typst: 'Typst 컴파일 중',
+        render: '쪽 그리는 중',
+      },
       build.phase,
     ) || '재빌드 중';
   const elapsed = Math.round(build.elapsed_s || 0),
@@ -8904,9 +8922,13 @@ function statusText(item, fit) {
     // falls through: no progress field - the seconds, as for any other phase
     case STATUS_KIND.BUILDING: {
       const name = translate(
-        { pull: '원격 main 당겨오는 중', copy: '원고 복사 중', latex: 'LaTeX 컴파일 중', render: '쪽 그리는 중' }[
-          item.phase
-        ] || '재빌드 중',
+        {
+          pull: '원격 main 당겨오는 중',
+          copy: '원고 복사 중',
+          latex: 'LaTeX 컴파일 중',
+          typst: 'Typst 컴파일 중',
+          render: '쪽 그리는 중',
+        }[item.phase] || '재빌드 중',
       ).replace(/…$/, '');
       const seconds = translateTemplate('{s}초', { s: item.el });
       return [
@@ -25427,7 +25449,7 @@ ${sum}<div class="tags">${tags}</div>`;
   if (inReview)
     return html`<div class="pin card review${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}\
 ${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
-<div class="acts"><button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>\
+<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}\
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\
 ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessText()}</div>`}</div>`;
@@ -25569,7 +25591,7 @@ function doneCard(pin) {
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
 ${oldMarker ? html`<div class="arc-l1"><span class="arc-head">${numberTag}${pinVerdicts().badge(pin)}${oldMarker}${targetTag}</span>${replyButton}</div><div class="arc-l1b">${where}</div>` : html`<div class="arc-l1">${numberTag}${where}${replyButton}</div>`}\
-<div class="arc-l2">${reply}${originalToggle}<button class="arc-orig-t b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>${threadToggle}</div>${original}${thread}</div>`;
+<div class="arc-l2">${reply}${originalToggle}${pinHasComparison(pin) ? html`<button class="arc-orig-t b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${threadToggle}</div>${original}${thread}</div>`;
 }
 // A Trash row (docs/handbook/viewer.md §휴지통): who deleted it and when, how many days are left before it is purged,
 // [되살리기], and - for the owner only - [영구 삭제] (sent after its undo row goes away, like a reply). The buttons
@@ -26058,7 +26080,7 @@ ${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
   const note = String(pin.note || '').trim(),
     request = read && note ? fmtText(note, pin.mentions) : ask;
   return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
-<div class="rv-l1">${lead}${card}<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button></div>\
+<div class="rv-l1">${lead}${card}${pinHasComparison(pin) ? html`<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button>` : ''}</div>\
 <div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
 <span class="rv-k">${translate('요청')}</span><span class="rv-ask${read ? ' rv-whole' : ''}" translate="no">${request}</span>\
 <span class="rv-k">${translate('설명')}</span><div class="rv-ans"${read ? '' : html` id="rv-a-${pin.id}"`}>${said}</div></div></div>`;

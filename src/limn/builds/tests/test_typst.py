@@ -1,0 +1,195 @@
+"""The offline Typst boundary, publication lifecycle and HTTP pin contract."""
+
+import json
+import shutil
+import subprocess
+import threading
+import unittest
+from contextlib import contextmanager
+from unittest.mock import patch
+from xml.etree import ElementTree
+
+import pytest
+
+from limn.builds import artifacts, engine, typst_parse
+from limn.builds.queries import TypstGeometry
+from limn.builds.values import BuildFailed, BuildOk
+from limn.runtime.documents import Doc
+
+from helpers import Base, jreq, pick, ps, req, set_config, split_resp
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        ["../other.typ", 1, 1, 0, 0, 1, 1],
+        [".private/test.typ", 1, 1, 0, 0, 1, 1],
+        ["a.typ", True, 1, 0, 0, 1, 1],
+        ["a.typ", 2, 1, 0, 0, 1, 1],
+        ["a.typ", 1, 2, 0, 0, 1, 1],
+        ["a.typ", 1, 1, 0, 0, 1, float("nan")],
+        ["a.typ", 1, 1, 0.5, 0, 1, 1],
+        ["a.typ", 1, 1, 0, 0, 0, 1],
+    ],
+)
+def test_invalid_fragment_rejects_publication(fragment):
+    """A corrupt map cannot supply a partial match."""
+    with pytest.raises(ValueError):
+        typst_parse.parse({"version": 1, "pages": 1, "marks": [fragment]}, {"a.typ": ["text"]})
+
+
+class Typst(Base):
+    """Serve a Typst section next to a LaTeX manuscript using real build locks and HTTP parsing."""
+
+    def setUp(self):
+        super().setUp()
+        main = self.src / "paper.typ"
+        main.write_text('#include "section.typ"\n')
+        self.section = self.src / "section.typ"
+        self.section.write_text("First paragraph.\n\nSecond paragraph.\n")
+        self.doc = Doc("paper", "Typst", "typst", self.src, main, paths=ps.APP.C.paths)
+        ps.APP.set_docs([ps.APP.docs[0], self.doc])
+        self.builds = ps.APP.build_requests
+
+    def test_missing_tool_preserves_source_and_requires_no_download(self):
+        """Failure is actionable and the original manuscript has no build output."""
+        with patch("limn.builds.engine.shutil.which", return_value=None):
+            result = self.builds.build_all(self.doc)
+        self.assertIsInstance(result, BuildFailed)
+        self.assertIn("cargo install", result.detail)
+        self.assertFalse((self.src / "paper.pdf").exists())
+
+    def test_timeout_and_protocol_mismatch_keep_the_screen(self):
+        """A timed-out helper and a mismatched installation fail without publishing any pages."""
+        with patch("limn.builds.engine.shutil.which", return_value="/bin/limn-typst"):
+            for response, kind in [((None, "too slow", True), "timeout"), ((1, "usage: limn-typst", False), "typst")]:
+                with patch("limn.builds.engine.run_logged", return_value=response):
+                    result = self.builds.build_all(self.doc)
+                self.assertIsInstance(result, BuildFailed)
+                self.assertEqual(result.kind, kind)
+                self.assertFalse((self.doc.dir / "pages.cur").exists())
+                if kind == "typst":
+                    self.assertIn("cargo install", result.detail)
+
+    def test_watch_does_not_rebuild_the_revision_just_pulled(self):
+        """A pull updates the tree before the snapshot. Even a failed compile waits for another edit."""
+        set_config(git_pull=True)
+
+        @contextmanager
+        def checkout():
+            self.section.write_text("Pulled a different revision.")
+            yield {}
+
+        with patch.object(self.builds, "pull", checkout), patch("limn.builds.engine.shutil.which", return_value=None):
+            self.assertIsInstance(self.builds.compile(self.doc), BuildFailed)
+        with patch.object(self.builds, "build_async") as start:
+            self.builds.watch_sources_round(threading.Event())
+            start.assert_not_called()
+            self.section.write_text("Edited locally.")
+            self.builds.watch_sources_round(threading.Event())
+            start.assert_called_once_with(self.doc)
+
+    def test_multi_file_drag_does_not_guess_a_file(self):
+        """Single taps and multi-line drags can resolve. A drag spanning two files cannot."""
+        out = self.src.parent
+        marks = [
+            ["paper.typ", 1, 1, 0.1, 0.1, 0.4, 0.1],
+            ["section.typ", 1, 1, 0.1, 0.3, 0.4, 0.1],
+            ["section.typ", 3, 1, 0.1, 0.5, 0.4, 0.1],
+        ]
+        (out / "typst.json").write_text(json.dumps(dict(version=1, pages=1, marks=marks)))
+        geometry = TypstGeometry(self.src, out)
+        self.assertIsNone(geometry.hit(1, (0.1, 0.1, 0.4, 0.5)))
+        self.assertEqual(geometry.hit(1, (0.25, 0.35, 0, 0)), (self.section, 1, 1))
+        self.assertEqual(geometry.hit(1, (0.1, 0.3, 0.4, 0.3)), (self.section, 1, 3))
+
+    def test_snapshot_omits_hidden_state_and_links(self):
+        """The snapshot is a file allowlist and never follows a link."""
+        (self.src / ".hidden.typ").write_text("private")
+        (self.src / "linked.typ").symlink_to(self.section)
+        (self.src / "other").mkdir()
+        (self.src / "other" / "data.json").write_text("{}")
+        dest = self.src.parent / "copy"
+        scan = engine._typst_snapshot(self.doc, self.src / "other", dest)
+        self.assertEqual(set(scan), {"paper.typ", "section.typ"})
+        self.assertEqual(set(scan), {p.name for p in dest.iterdir()})
+
+    def test_pdf_digest_and_input_list_are_bound_to_snapshot(self):
+        """Do not render a helper's map for another PDF."""
+        out = self.src.parent
+        (out / "document.pdf").write_bytes(b"%PDF-1.4")
+        (out / "typst.json").write_text('{"pdf_sha256":"different"}')
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            engine._typst_companions(out, self.src, {}, "paper.typ")
+
+    def post(self, route, body):
+        """Use a real request so document inference and the suggestion checks both run."""
+        code, _, out = split_resp(self.talk(jreq("POST", route, body)))
+        return code, json.loads(out)
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_repeated_table_entries_keep_their_own_source_lines(self):
+        """Equal printed words on separate rows are independent source spans, even after a Unicode prefix."""
+        self.section.write_text("#table(columns: 2,\n  [café], [Equal],\n  [beta], [Equal],\n)\n")
+        self.assertIsInstance(self.builds.build_all(self.doc), BuildOk)
+        pdf = artifacts.cur_pages(self.doc) / "paper.pdf"
+        xml = subprocess.check_output(["pdftotext", "-bbox", pdf, "-"])
+        rows = []
+        for word in ElementTree.fromstring(xml).iter():
+            if word.text == "Equal":
+                x, y, r, b = [float(word.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax")]
+                selected = pick(dict(page=1, x0=x, y0=y, x1=r, y1=b), doc=self.doc)
+                rows.append((selected["lo"], selected["hi"]))
+        self.assertEqual(rows, [(2, 2), (3, 3)])
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_publish_select_move_fail_and_recover(self):
+        """Derive the drag independently from the PDF, then exercise old builds and the watch."""
+        first = self.builds.build_all(self.doc)
+        self.assertIsInstance(first, BuildOk)
+        pages = artifacts.cur_pages(self.doc)
+        self.assertEqual(artifacts.build_reads(self.doc), {"paper.typ", "section.typ"})
+        xml = subprocess.check_output(["pdftotext", "-bbox", pages / "paper.pdf", "-"])
+        word = next(e for e in ElementTree.fromstring(xml).iter() if e.text == "Second")
+        x, y, r, b = [float(word.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax")]
+        drag = dict(page=1, x0=x, y0=y, x1=r, y1=b, pdf_build=pages.name)
+        result = pick(drag, doc=self.doc)
+        self.assertEqual((result["file"], result["lo"], result["via"]), (str(self.section), 3, "typst"))
+        self.assertTrue(result["levels"][0]["boxes"])
+        self.assertEqual(pick(dict(drag, x0=1, y0=1, x1=9, y1=9), doc=self.doc)["kind"], "region")
+        pin = dict(
+            file="section.typ", lo=3, hi=3, note="Check", suggest={"base": "Second paragraph.", "text": "Revised."}
+        )
+        code, created = self.post("/api/pin", pin)
+        self.assertEqual(code, 200, created)
+        self.assertEqual(self.pin(created["id"])["doc"], "paper")
+        self.section.write_text("#pagebreak()\n" + self.section.read_text())
+        self.assertEqual(pick(drag, doc=self.doc)["lo"], 4)
+        code, conflict = self.post("/api/pin", pin)
+        self.assertEqual((code, conflict["reason"]), (409, "suggest_base_changed"))
+        with patch.object(self.builds, "build_async", side_effect=self.builds.build_all) as watched:
+            self.builds.watch_sources_round(threading.Event())
+            watched.assert_called_once_with(self.doc)
+            moved = artifacts.cur_pages(self.doc)
+            self.assertNotEqual(pages, moved)
+            ps.APP.assembly.pins.startup.maintain()
+            self.assertEqual(pick(drag, doc=self.doc)["lo"], 4)
+            code, _, body = split_resp(self.talk(req("GET", "/api/pins?doc=paper")))
+            self.assertEqual(code, 200)
+            adjusted = next(pin for pin in json.loads(body) if pin["id"] == created["id"])
+            self.assertEqual((adjusted["lo"], adjusted["boxes"][0]["page"], adjusted["suggest_state"]), (4, 2, "ready"))
+            self.section.write_text("#let broken = (")
+            self.builds.watch_sources_round(threading.Event())
+            self.builds.watch_sources_round(threading.Event())
+            self.assertEqual(watched.call_count, 2)
+            self.assertEqual(artifacts.cur_pages(self.doc), moved)
+            self.assertEqual(pick(drag, doc=self.doc)["kind"], "region")
+            self.section.write_text("Recovered.")
+            self.builds.watch_sources_round(threading.Event())
+            self.assertNotEqual(artifacts.cur_pages(self.doc), moved)

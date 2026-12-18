@@ -46,6 +46,7 @@ class BuildRequests:
         """Bind run facts as call-time lookups so a new setting or runtime is seen on the next build, and start this
         run's memo of figure maps. figure_shown is the composition root's hook, called once each time an import puts a
         new build of a figure document on screen (see announce_figure_shown); by default it does nothing."""
+        self.typst_attempts: dict[str, bytes] = {}
         self.settings = settings
         self.pull = pull
         self.docs = docs
@@ -69,9 +70,15 @@ class BuildRequests:
         return BuildConfig(state=c.state, dpi=c.dpi, timeout=c.timeout, remember_geometry=self.remember_geometry)
 
     def compile(self, doc: Doc, force: bool = False) -> FinishedBuild:
-        """Compile one LaTeX document, pulling its repository first when configured; force builds cold and never
-        skips (engine.compile_tex)."""
-        return engine.compile_tex(doc, self.config(), self.pull if self.settings().git_pull else None, force)
+        """Compile one manuscript, pulling first when configured. Typst always uses a fresh snapshot."""
+        pull = self.pull if self.settings().git_pull else None
+        if doc.uses_typst:
+
+            def attempted(signature: bytes) -> None:
+                self.typst_attempts[doc.key] = signature
+
+            return engine.compile_typst(doc, self.config(), pull, attempted)
+        return engine.compile_tex(doc, self.config(), pull, force)
 
     def tracked(self, doc: Doc, ready: FigureImport | None = None, force: bool = False) -> FinishedBuild:
         """Run one build of doc (build_step) and commit its status and page history (run.run_tracked). ready is a
@@ -255,8 +262,8 @@ class BuildRequests:
         watch_src_mtime), which measures the manuscript of a document a summary asked about lately and nothing else.
         The round ends early, between two documents, once stop is set. Nothing a round raises ends the watch: a turn
         that raises costs that document its turn, the run's settings or document list failing costs the round, and
-        either is reported once per cause (a round comes every second; limn.platform.diagnostics). Only reads; holds
-        no lock between two documents."""
+        either is reported once per cause (a round comes every second; limn.platform.diagnostics). Typst also starts a build when
+        a snapshot input changed. No lock is held between documents."""
         try:
             state, docs = self.settings().state, list(self.docs())
         except Exception as error:  # noqa: BLE001 — the watch thread must never die
@@ -266,6 +273,10 @@ class BuildRequests:
             if stop.is_set():
                 return
             try:
+                if doc.uses_typst and not doc.lock.locked():
+                    seen = engine.typst_signature(doc, state)
+                    if self.typst_attempts.setdefault(doc.key, seen) != seen:
+                        self.build_async(doc)
                 build.watch_src_mtime(doc, state)
             except Exception as error:  # noqa: BLE001 — the watch thread must never die
                 self._report_watch_failure("document %s" % doc.key, error)

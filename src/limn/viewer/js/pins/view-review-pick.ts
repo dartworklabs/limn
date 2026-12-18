@@ -4,7 +4,7 @@ import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 import { ORDER, SECTION_OPEN } from '../platform/prefs.ts';
 import { canConfirmReview } from '../documents/view-meta.ts';
 import { pinPlace } from '../pdf/view-figure.ts';
-import { isMarkdownPin, pdoc } from '../documents/state.ts';
+import { pinHasComparison, isMarkdownPin, pdoc } from '../documents/state.ts';
 import { suggestBadge } from '../composer/flow-suggest.ts';
 import { docChip, fmtText, isQuestion, locText, messageBody } from './view-card-parts.ts';
 import type { Html } from '../platform/markup.ts';
@@ -96,7 +96,7 @@ ${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
   const note = String(pin.note || '').trim(),
     request = read && note ? fmtText(note, pin.mentions) : ask;
   return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
-<div class="rv-l1">${lead}${card}<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button></div>\
+<div class="rv-l1">${lead}${card}${pinHasComparison(pin) ? html`<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button>` : ''}</div>\
 <div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
 <span class="rv-k">${translate('요청')}</span><span class="rv-ask${read ? ' rv-whole' : ''}" translate="no">${request}</span>\
 <span class="rv-k">${translate('설명')}</span><div class="rv-ans"${read ? '' : html` id="rv-a-${pin.id}"`}>${said}</div></div></div>`;

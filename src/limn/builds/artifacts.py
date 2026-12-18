@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol, TypeAlias, TypeGuard, TypeVar
 
+from limn.builds import built_source, typst_parse
 from limn.builds.completion import render_progress
 from limn.builds.contracts import MarkPieces
 from limn.builds.figure_map import MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
@@ -65,6 +66,7 @@ BUILDS_KEEP = 200  # number of successful builds kept in builds.json (roughly 20
 
 SRC_TEX_EXTS = (".tex", ".bib", ".sty", ".cls", ".bst")
 SRC_FIG_EXTS = (".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg")
+TYPST_EXTS = (".typ", ".bib", ".json", ".xml", ".yaml", ".yml", ".toml", ".csv", ".txt", ".webp", ".gif") + SRC_FIG_EXTS
 SRC_MTIME_EXTS = SRC_TEX_EXTS + SRC_FIG_EXTS
 # Build artifact directories (in case the state directory is placed inside the manuscript) + directories the build rsync excludes.
 BUILD_OUTDIRS = ("build", "out") + BUILD_EXCLUDE_DIRS
@@ -120,6 +122,11 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def pdf_name(self) -> str:
         """Name of the PDF copy inside the page directory."""
+
+    @property
+    def uses_typst(self) -> bool:
+        """Whether this document has a Typst input set and frame geometry."""
+        ...
 
     @property
     def builds_from_source(self) -> bool:
@@ -1226,6 +1233,12 @@ def _kept_inputs(D: BuildDoc, name: str | None) -> frozenset[str] | None:
         pages = D.dir / name
     else:
         return None
+    if D.uses_typst:
+        raw = built_source.read_below(pages, typst_parse.INPUT_NAME, RECORDER_MAX_BYTES)
+        try:
+            return typst_parse.read_inputs(raw) if raw else None
+        except (ValueError, RecursionError):
+            return None
     fls = pages / (D.main.stem + ".fls")
     try:
         st = os.lstat(fls)
@@ -1285,6 +1298,7 @@ def iter_sources(
     document owns (D.apart, set_apart) - unless the build read them (reads, build_inputs(D)) or keep_apart is
     True, which the build asks for to hash everything once and choose after latexmk has said what it read. The paths of
     D.apart are relative to the build root, so the list is the same over D.src and over the build copy D.build."""
+    extensions = TYPST_EXTS if D.uses_typst else SRC_MTIME_EXTS
     main_pdf = D.pdf_name
     # the PDF next to the main .tex (a build artifact / committed copy) is not part of the manuscript
     main_at = tuple(D.main_rel.parent.parts)
@@ -1308,7 +1322,9 @@ def iter_sources(
             elif e.is_file(follow_symlinks=False):
                 if e.name == main_pdf and rel_parts == main_at:
                     continue
-                if os.path.splitext(e.name)[1].lower() in SRC_MTIME_EXTS:
+                if D.uses_typst and e.name.startswith("."):
+                    continue
+                if os.path.splitext(e.name)[1].lower() in extensions:
                     if set_apart(apart, rel_parts + (e.name,), reads):
                         continue
                     yield "/".join(rel_parts + (e.name,)), e

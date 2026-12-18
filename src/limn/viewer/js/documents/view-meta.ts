@@ -5,7 +5,7 @@ import { html, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { $ } from '../platform/dom.ts';
 import { tableEntry } from '../platform/tables.ts';
-import { LOCAL_LOGIN, ROLE, SYNC_STATE } from '../app/rules-tables.ts';
+import { DOC_KIND, LOCAL_LOGIN, ROLE, SYNC_STATE } from '../app/rules-tables.ts';
 import { isAgent, who, isHuman, isOwner } from '../app/state-people.ts';
 import { avatar } from '../app/view-people.ts';
 import { isMarkdownDoc, isTextDoc, isViewer, setStatusSync } from './state.ts';
@@ -102,8 +102,10 @@ function confirmAccessText() {
 // builds from source. Reads META only and sends nothing.
 function drawMeta() {
   const meta = knownMeta();
-  // only a LaTeX document builds from source; a view-only PDF and a figure redraw when their files change
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
+  // Typst has no latexdiff comparison.
+  $('#view-revisions').hidden = meta.kind === DOC_KIND.TYPST;
+  $('#ns-view').hidden = meta.kind === DOC_KIND.TYPST;
   // a figure document's marks are a frame with no tint (components.css)
   document.body.classList.toggle('fig-doc', isFigureKind(meta.kind));
   document.body.classList.toggle('md-surface', isMarkdownDoc());

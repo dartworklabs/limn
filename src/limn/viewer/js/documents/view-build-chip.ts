@@ -5,7 +5,13 @@ import { PULL_STATE } from '../app/rules-tables.ts';
 function buildChipText(build: BuildStatus) {
   const label =
     tableEntry(
-      { pull: '원격 main 당겨오는 중', copy: '원고 복사 중', latex: 'LaTeX 컴파일 중', render: '쪽 그리는 중' },
+      {
+        pull: '원격 main 당겨오는 중',
+        copy: '원고 복사 중',
+        latex: 'LaTeX 컴파일 중',
+        typst: 'Typst 컴파일 중',
+        render: '쪽 그리는 중',
+      },
       build.phase,
     ) || '재빌드 중';
   const elapsed = Math.round(build.elapsed_s || 0),

@@ -205,9 +205,13 @@ function statusText(item: StatusItem, fit: 'long' | 'short') {
     // falls through: no progress field - the seconds, as for any other phase
     case STATUS_KIND.BUILDING: {
       const name = translate(
-        { pull: '원격 main 당겨오는 중', copy: '원고 복사 중', latex: 'LaTeX 컴파일 중', render: '쪽 그리는 중' }[
-          item.phase
-        ] || '재빌드 중',
+        {
+          pull: '원격 main 당겨오는 중',
+          copy: '원고 복사 중',
+          latex: 'LaTeX 컴파일 중',
+          typst: 'Typst 컴파일 중',
+          render: '쪽 그리는 중',
+        }[item.phase] || '재빌드 중',
       ).replace(/…$/, '');
       const seconds = translateTemplate('{s}초', { s: item.el });
       return [

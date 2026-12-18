@@ -17,7 +17,7 @@ import { canConfirmReview, confirmAccessText, isAgentRole } from '../documents/v
 import { showSheet } from '../layout/flow.ts';
 import { viaTag } from '../composer/view-levels.ts';
 import { isElementLost, lostElementTag, figureRegionBadge, pastPlace, pinPlace } from '../pdf/view-figure.ts';
-import { isMarkdownPin, docInfo, isRegion, pdoc, isViewer } from '../documents/state.ts';
+import { pinHasComparison, isMarkdownPin, docInfo, isRegion, pdoc, isViewer } from '../documents/state.ts';
 import { suggestBadge, suggestView } from '../composer/flow-suggest.ts';
 import {
   addressedTag,
@@ -246,7 +246,7 @@ ${sum}<div class="tags">${tags}</div>`;
   if (inReview)
     return html`<div class="pin card review${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}\
 ${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
-<div class="acts"><button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>\
+<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}\
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\
 ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessText()}</div>`}</div>`;
@@ -388,7 +388,7 @@ function doneCard(pin: Pin) {
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
 ${oldMarker ? html`<div class="arc-l1"><span class="arc-head">${numberTag}${pinVerdicts().badge(pin)}${oldMarker}${targetTag}</span>${replyButton}</div><div class="arc-l1b">${where}</div>` : html`<div class="arc-l1">${numberTag}${where}${replyButton}</div>`}\
-<div class="arc-l2">${reply}${originalToggle}<button class="arc-orig-t b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>${threadToggle}</div>${original}${thread}</div>`;
+<div class="arc-l2">${reply}${originalToggle}${pinHasComparison(pin) ? html`<button class="arc-orig-t b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${threadToggle}</div>${original}${thread}</div>`;
 }
 // A Trash row (docs/handbook/viewer.md §휴지통): who deleted it and when, how many days are left before it is purged,
 // [되살리기], and - for the owner only - [영구 삭제] (sent after its undo row goes away, like a reply). The buttons
