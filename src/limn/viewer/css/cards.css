@@ -16,9 +16,11 @@ button.badge-review{font-weight:600}
 .pin.st{border-color:var(--warning)}
 .pin.editing{border-color:var(--primary)}
 .pin.card:not(.st,.editing){border-color:transparent;box-shadow:var(--shadow-xs)}
-.pin.card:is(.cur,.open):not(.st,.editing){background:var(--note-paper);box-shadow:var(--shadow-note)}
+.pin.card:is(.cur,.open,[aria-current=true]):not(.st,.editing){background:var(--note-paper);box-shadow:var(--shadow-note)}
+.lsec:has(.pin[aria-current]) .pin.card.open:not([aria-current],.editing,.st){background:var(--card);box-shadow:var(--shadow-xs)}
+.lsec:has(.pin[aria-current]) .pin.card.open:not([aria-current],.editing)>.head::after{display:none}
 /* The current note has a short bookmark at its head. State is still the labelled dot. */
-.pin.card:is(.cur,.open,.editing)>.head::after{content:'';position:absolute;top:var(--space-2);left:0;width:3px;height:var(--control-h);
+.pin.card:is(.cur,.open,.editing,[aria-current=true])>.head::after{content:'';position:absolute;top:var(--space-2);left:0;width:3px;height:var(--control-h);
   border-radius:0 var(--radius-sm) var(--radius-sm) 0;background:var(--primary);pointer-events:none}
 .pin.flash{animation:pinflash 1.2s ease-in-out 1}
 @keyframes pinflash{0%,100%{background:var(--note-paper)}50%{background:color-mix(in srgb,var(--primary) 9%,var(--note-paper))}}

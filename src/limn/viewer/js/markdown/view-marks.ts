@@ -8,6 +8,7 @@ import { lineLeaves, isColumnShown, isChosenSeen, readSpot } from './view-readin
 import { pinState, lineRange } from '../app/rules-pins.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
+import { popoverFreeArea } from '../pdf/view-area.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 
 let PENDING_PIN_JUMP: { id: number; doc: string | null; seq: number } | null = null;
@@ -131,10 +132,10 @@ function jumpToPinLines(id: number) {
 // (keepReadingSpot), not the one read before it.
 function showLines(elements: HTMLElement[]) {
   const pane = $('#left'),
-    paneRect = pane.getBoundingClientRect(),
+    area = popoverFreeArea(),
     rect = elements[0].getBoundingClientRect();
   endJumpForScroll();
-  pane.scrollTop += rect.top - (paneRect.top + paneRect.height * 0.3);
+  pane.scrollTop += rect.top - (area.top + (area.bottom - area.top) * 0.3);
   readSpot(true);
   elements.forEach((element) => {
     element.classList.remove('md-flash');

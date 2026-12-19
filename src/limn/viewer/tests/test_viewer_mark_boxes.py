@@ -349,6 +349,89 @@ class MarkBoxesOnScreen(BrowserBase):
             )
         )
 
+    def test_pin_walk_keeps_the_card_and_its_mark_visible_in_both_directions(self):
+        """A badge, the card link and the previous/next controls share one current pin and an unobscured reading area."""
+        for w, h in ((344, 882), (673, 841), (841, 673), (1440, 900)):
+            with self.subTest(viewport=(w, h)):
+                touch = w < 1400
+                page = self.open(2, init=NO_COACH, viewport={"width": w, "height": h}, is_mobile=touch, has_touch=touch)
+                page.wait_for_selector(".mark button")
+                settle(page)
+                badge = page.locator(f'.mark[data-pin="{self.piecewise}"] button')
+                badge.tap() if touch else badge.click()
+                settle(page)
+                self.assert_pair_visible(page, self.piecewise)
+                page.eval_on_selector("#left", "el=>el.scrollTop=el.scrollHeight")
+                link = page.locator(f'.pin[data-id="{self.piecewise}"] .head [data-act=view]:visible').first
+                link.tap() if touch else link.click()
+                settle(page)
+                self.assert_pair_visible(page, self.piecewise)
+                for pin in (self.whole, self.piecewise):
+                    step = page.locator(f'.pin-walk button[data-id="{pin}"]')
+                    step.tap() if touch else step.click()
+                    settle(page)
+                    self.assert_pair_visible(page, pin)
+                page.close()
+
+    def assert_pair_visible(self, page, pin):
+        """Measure painted boxes, including sticky heads and the room left by a sheet or floating panel."""
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        result = page.evaluate(
+            """id=>{
+                const area=popoverFreeArea(), row=document.querySelector('.pin[data-id="'+id+'"]'),
+                  mark=document.querySelector('.mark[data-pin="'+id+'"]').getBoundingClientRect(),
+                  link=row.querySelector('.head').getBoundingClientRect(),
+                  header=row.closest('.lsec').querySelector('.sec-head').getBoundingClientRect(),
+                  list=listScroller().getBoundingClientRect();
+                return {current:row.getAttribute('aria-current'), visible: [
+                  mark.top-area.top, area.bottom-mark.bottom,mark.left-area.left,area.right-mark.right,
+                  link.top-header.bottom,list.bottom-link.bottom]};
+            }""",
+            pin,
+        )
+        self.assertGreaterEqual(min(result["visible"]), -1, result)
+        self.assertEqual(result["current"], "true")
+
+    def test_picking_a_pin_from_a_full_height_sheet_temporarily_makes_room(self):
+        """A full sheet yields space to the manuscript without rewriting the user's saved height."""
+        page = self.open(2, init=NO_COACH, viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        page.evaluate("setSheetFraction(1)")
+        settle(page)
+        page.locator(f'.pin[data-id="{self.whole}"] .go-all').tap()
+        settle(page)
+        self.assert_pair_visible(page, self.whole)
+        self.assertEqual(page.evaluate("prefs().sheetF"), 1)
+        page.evaluate("setSheetFraction(1)")
+        settle(page)
+        self.assertLess(page.locator("#right").bounding_box()["y"], 80)
+
+    def test_a_zoomed_pages_far_right_mark_and_badge_clear_the_overlay(self):
+        """A pin jump scrolls across a zoomed page as well as down it, without changing zoom."""
+        page = self.open(2, init=NO_COACH, viewport={"width": 841, "height": 673}, is_mobile=True, has_touch=True)
+        page.evaluate("setSide(true);setZoomed(true);setScale(PAGE_SCALE*2,false)")
+        settle(page)
+        page.eval_on_selector("#left", "el=>el.scrollLeft=0")
+        width = page.locator("#p1").bounding_box()["width"]
+        page.locator(f'.pin[data-id="{self.whole}"] .go-all').tap()
+        settle(page)
+        self.assertEqual(page.locator("#p1").bounding_box()["width"], width)
+        self.assert_pair_visible(page, self.whole)
+        self.assertGreater(page.eval_on_selector("#left", "el=>el.scrollLeft"), 0)
+
+    def test_a_preview_opens_in_context_and_a_turn_keeps_the_list(self):
+        """Follow a folded card, rotate from a sheet to an overlay, then use the same controls."""
+        page = self.open(2, init=NO_COACH, viewport={"width": 673, "height": 841}, is_mobile=True, has_touch=True)
+        page.locator("#btn-side").tap()
+        page.locator(f'.pin[data-id="{self.whole}"] .sum').tap()
+        settle(page)
+        self.assert_pair_visible(page, self.whole)
+        page.set_viewport_size({"width": 841, "height": 673})
+        settle(page)
+        self.assert_pair_visible(page, self.whole)
+        page.locator(f'.pin-walk button[data-id="{self.piecewise}"]').tap()
+        settle(page)
+        self.assert_pair_visible(page, self.piecewise)
+
     def test_a_saves_undo_chip_sits_on_the_first_piece(self):
         """A pin saved with pieces gets its undo chip on its first piece, where the person was looking, and not on the
         piece below it."""

@@ -353,6 +353,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     ".av.agent": (ICON, "an agent's avatar, a bot icon on --accent"),
     ".pin .card-meta .as-chip .ic": (ICON, "the pressable assignee's pencil"),
     ".qmark button.qmark-jump": (ICON, "a kept pin's badge on the page: a clock in an icon button"),
+    '.pin-walk button[aria-disabled="true"]': (ICON, "the end of a pin list, a disabled arrow"),
     ".sec-tg > .ic": (ICON, "a section head's chevron"),
     "body.lay-narrow #bar1 #btn-pos .ic": (ICON, "the phone tool bar's location icon"),
     "body.lay-wide #bar1 #btn-more": (ICON, "the desktop tool bar's [더보기], an icon button"),
@@ -714,6 +715,8 @@ class ContrastWalk(BrowserBase):
         )
         settle(page)
         self.look(page, "list")
+        page.evaluate("id=>syncPinWalk(id)", self.thread)
+        self.look(page, "pin navigation", ".pin-walk")
         self.look(page, "warning line", '.pin[data-id="%d"] .sg-warn' % self.warned)
         page.evaluate("setReviewPicking(true)")
         # the box's label: its press area, 44px round the box on touch

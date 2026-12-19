@@ -1,4 +1,7 @@
 {
+ "이전 핀": "Previous pin",
+ "다음 핀": "Next pin",
+ "핀 {id}, {n}개 중 {position}번째": "Pin {id}, {position} of {n}",
  "PDF 확대": "PDF zoom",
  "#2 처리해줘": "Handle #2",
  "#20 범위 안": "Within #20's range",

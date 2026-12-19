@@ -1,6 +1,7 @@
 // ------------------------------------------------ Marks a badge or card covers
 // A pin's mark on the page sits under its badge, the open composer or the panel: where the badge stands (markBadgeSides),
 // which marks something covers, and bringing a covered mark into view; the mark Tab stops among them.
+import { syncReadingMark } from './view-walk.ts';
 import { pageNoSides } from '../pdf/view-pages.ts';
 import { $, findAll } from '../platform/dom.ts';
 import { markBadgeRoom, markBadgeIn, markHitSides } from '../pdf/view-badges.ts';
@@ -13,6 +14,7 @@ import { endJumpForScroll } from '../layout/flow-scroll.ts';
 // again.
 function markBadgeSides() {
   pageNoSides();
+  syncReadingMark();
   const rooms = new Map<HTMLElement | null, ReturnType<typeof markBadgeRoom>>();
   findAll(document, '.mark', HTMLElement).forEach((mark) => {
     const page = mark.parentElement;

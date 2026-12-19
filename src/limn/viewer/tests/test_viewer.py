@@ -382,7 +382,7 @@ class FrontendLogic(unittest.TestCase):
             const el=makeEl();
             const document={querySelector:()=>el, querySelectorAll:()=>[]};
             const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
-            function scrollMotion(){return 'auto';} function openSectionFor(){return false;}
+            function revealListRow(){} function openSectionFor(){return false;}
             """,
                 extract_js_fn("findMaybe"),
                 extract_js_fn("jumpToCard"),
@@ -2475,7 +2475,7 @@ class PinNumberJump(unittest.TestCase):
         self.assertNotIn(".pin .n.go::before", css)
 
     def test_view_action_still_routes_to_jumppin(self):
-        self.assertIn(sq("case 'view':if(id!==null)jumpPin(id);break;"), SCRIPT_SQ)
+        self.assertIn(sq("case 'view':if(id!==null)visitPin(id);break;"), SCRIPT_SQ)
 
     def test_touch_media_query_wins_over_btn_icon_btn_sm_specificity(self):
         """On touch a small icon button (.btn-icon.btn-sm: a card's fold, a message's [x]) is 44px: the touch rule is pinned

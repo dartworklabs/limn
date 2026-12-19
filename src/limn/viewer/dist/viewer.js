@@ -3943,6 +3943,7 @@ let SHEET_KEPT = false;
 // Marks that the user set the sheet height while composing: the lift stops and their height applies. Outside composing
 // it does nothing.
 function keepSheet() {
+  document.body.classList.remove('pin-room');
   if ($('#composer').hidden) return;
   SHEET_KEPT = true;
   document.body.classList.remove('sheet-up');
@@ -4246,6 +4247,8 @@ function applyLayout() {
           : !overlay
         : sheetToSheet && wasOpen,
   );
+  // Turning a foldable during a pin walk keeps the active list beside the manuscript or below it.
+  if (wasOpen && body.classList.contains('pin-room')) setSideOpen(true);
   // An in-progress note, edit or reply is never left hidden in a collapsed panel.
   if (!REPICK && (COMPOSE.current || EDITOR.current || REPLY || !$('#composer').hidden)) setSideOpen(true);
   if (band !== LAYOUT_BAND.PHONE && $('#nav-sheet').open) $('#nav-sheet').close();
@@ -4357,6 +4360,7 @@ function setSide(open, remember, slide) {
   if (remember && LAYOUT === LAYOUT_MODE.MID) savePrefs({ midClosed: !open });
   if (remember && LAYOUT === LAYOUT_MODE.WIDE) savePrefs({ sideClosed: !open });
   if (SIDE_OPEN === open) return;
+  if (!open) document.body.classList.remove('pin-room');
   setSideOpen(open);
   const cut = !!SIDE_SLIDE && SIDE_SLIDE.kind === 'closing';
   endSideSlide();
@@ -5075,6 +5079,19 @@ function watchFrameSize() {
     if ($('#more').open) footInk();
     if ($('#help').open) headInk();
   });
+}
+
+// A pin and its list share the screen. Fit beside the overlay before measuring the target.
+// The sheet's observer normally reports its height one frame later, after the first scroll.
+function makePinRoom() {
+  if (!SIDE_OPEN) return;
+  const body = document.body;
+  if (!body.classList.contains('pin-room')) {
+    body.classList.add('pin-room');
+    if (MID_OVERLAY) relayout();
+  }
+  if (LAYOUT === LAYOUT_MODE.NARROW)
+    document.documentElement.style.setProperty('--sheet-h', $('#right').offsetHeight + 'px');
 }
 
 // ------------------------------------------------ Access management: the screen's own state
@@ -18767,10 +18784,10 @@ function jumpToPinLines(id) {
 // (keepReadingSpot), not the one read before it.
 function showLines(elements) {
   const pane = $('#left'),
-    paneRect = pane.getBoundingClientRect(),
+    area = popoverFreeArea(),
     rect = elements[0].getBoundingClientRect();
   endJumpForScroll();
-  pane.scrollTop += rect.top - (paneRect.top + paneRect.height * 0.3);
+  pane.scrollTop += rect.top - (area.top + (area.bottom - area.top) * 0.3);
   readSpot(true);
   elements.forEach((element) => {
     element.classList.remove('md-flash');
@@ -22318,7 +22335,7 @@ async function showPairPlace(doc, range, partner, button = null) {
     const point = pairPlaces().readingPoint() || pressPoint;
     landPinPlace(answer, point ? point.depth : 0, instant);
   };
-  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false); // the list's sheet would cover the place
+  makePinRoom();
   if (partner === DOC) {
     showManuscript();
     land(false);
@@ -26842,6 +26859,229 @@ async function restoreDroppedPin(
   return ok;
 }
 
+// ------------------------------------------------ The pin list's scroll
+// What the list keeps of its scroll across a redraw (the row at its top, the section it is in), and the cards far from
+// its view, which the browser skips until they come near.
+// Cards far from the list's view are left for the browser to skip (.lazy: content-visibility:auto, list.css): it does
+// not lay them out or paint them until they come near the view. Their markup stays whole and current all the while - a
+// card coming back is drawn from what it holds then - and a focus, a find or a selection reaching into one draws it at
+// once; a script's measure inside one lays it out for the answer, but the innerText of what is skipped is empty. What
+// it saves: each page PDF.js draws for the first time adds its embedded fonts to document.fonts, and every font added
+// makes the browser lay out all the text in the page again - every card in the open panel with it, so the first wheel
+// scroll through a figure document of many pages stalls on those layouts. Only a card more than a view's height above
+// or below the list's view is skipped (lazyWatch): skipping contains a card (paint containment), which draws its parts
+// on whole pixels and clips what reaches past its edge (a focus ring, a 44px touch target's hit area), so a card in
+// view, or scrolled to, is never held and draws as it is. A card being edited or holding the reply box is never
+// skipped: containment would hold the fixed action row (compact) inside the card. A skipped card stands at the height
+// it had when it went (--card-h, from the observer's own measure: no extra layout). With a guessed height instead the
+// list would move under a person scrolled down it at every draw, by the guess's error over every card above, and a jump
+// to a card (a mark's badge, [검토 M]) would aim by guesses. The height goes stale when the list's width or its font
+// changes, so then every card is drawn again and sorted anew (lazyAgain), as at each draw - which makes new cards, all
+// drawn once. A height that goes stale otherwise (a card changed in place while skipped) comes right as the card comes
+// near: the browser's scroll anchoring keeps the view where it stands as it grows or shrinks. A draw makes new
+// elements, which that anchoring cannot hold, so a row in the view before it (listKeep) is put back where it stood: its
+// cards may stand at other heights than the ones they replace.
+let LAZY_IO = null,
+  LAZY_ROOT = null,
+  LAZY_WIDTH = 0,
+  LAZY_HEIGHT = -1;
+// After a draw: the first row kept (listKeep) that is still drawn in the section it was in is put back where it stood -
+// a row whose pin a poll moved to another section (검토 대기, 완료) or deleted gives way to the next, and with none
+// left nothing is put back: followed into its new section, the view would jump past every card still open. Then every
+// new card is sorted.
+function lazyCards(keep) {
+  const scroller = listScroller();
+  for (const kept of keep) {
+    const row = findMaybe(document, kept.sel, HTMLElement);
+    if (!row || !row.getClientRects().length || listSection(row) !== kept.sec) continue;
+    const moved = row.getBoundingClientRect().top - kept.top;
+    if (Math.abs(moved) >= 0.5) scroller.scrollTop += moved;
+    break;
+  }
+  const list = $('#list');
+  LAZY_WIDTH = list.getClientRects().length ? list.clientWidth : 0;
+  lazyWatch();
+}
+// Has every card sorted from its first report, by an observer whose margin is the scroller's height now, in px above
+// and below its view (a percentage would be of the root's width): it is made again when that height or the scroller
+// changes.
+function lazyWatch() {
+  if (!window.IntersectionObserver) return;
+  const scroller = listScroller(),
+    height = scroller.clientHeight;
+  if (LAZY_IO) LAZY_IO.disconnect();
+  if (!LAZY_IO || LAZY_ROOT !== scroller || LAZY_HEIGHT !== height) {
+    LAZY_ROOT = scroller;
+    LAZY_HEIGHT = height;
+    LAZY_IO = new IntersectionObserver(lazySort, { root: scroller, rootMargin: height + 'px 0px' });
+  }
+  for (const card of $$('#list .pin.card')) LAZY_IO.observe(card);
+}
+// The observer's reports: a card that came within a view's height of the list's view is drawn as it is; one that went
+// further is skipped at the height it has now - not a card that is not laid out (the panel folded: no height to stand
+// at), being edited or holding the reply box.
+function lazySort(entries) {
+  for (const entry of entries) {
+    const card = entry.target;
+    // LAZY_IO observes the list's cards (lazyWatch), all HTML.
+    if (!(card instanceof HTMLElement)) continue;
+    if (entry.isIntersecting) {
+      card.classList.remove('lazy');
+      continue;
+    }
+    if (
+      card.classList.contains('lazy') ||
+      !entry.boundingClientRect.height ||
+      card.classList.contains('editing') ||
+      card.querySelector('.reply-box')
+    )
+      continue;
+    const style = getComputedStyle(card); // the content box: what contain-intrinsic-size sets
+    card.style.setProperty(
+      '--card-h',
+      entry.boundingClientRect.height -
+        parseFloat(style.paddingTop) -
+        parseFloat(style.paddingBottom) -
+        parseFloat(style.borderTopWidth) -
+        parseFloat(style.borderBottomWidth) +
+        'px',
+    );
+    card.classList.add('lazy');
+  }
+}
+// Every card drawn once more and sorted anew, a row in the view kept in place: the skipped cards' heights are stale. So
+// they are when the list's width changes or it is shown (a card not laid out was not skipped), and when a font the list
+// is set in comes in (a slice of the bundled Pretendard for letters not drawn before): their heights were read in the
+// fallback face. The fonts PDF.js adds are not the list's, and fire no loadingdone besides.
+function lazyAgain() {
+  const keep = listKeep();
+  $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));
+  lazyCards(keep);
+}
+// The box the list scrolls in: the list itself, or in compact the panel (#right), which holds the tool bar above it.
+function listScroller() {
+  return document.body.classList.contains('compact') ? $('#right') : $('#list');
+}
+// The cards and archive rows in the list's view, top first, each with its section and its top: the rows lazyCards may
+// put back. None while the list is at its top (the browser does not anchor there either: what a draw adds above it
+// shows) or is not laid out.
+function listKeep() {
+  const scroller = listScroller(),
+    out = [];
+  if (!scroller.scrollTop || !scroller.getClientRects().length) return out;
+  const viewRect = scroller.getBoundingClientRect();
+  for (const row of findAll(
+    document,
+    '#list .pin[data-id],#list .arc-row[data-id],#list .rv-row[data-id]',
+    HTMLElement,
+  )) {
+    if (!row.getClientRects().length) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= viewRect.top) continue;
+    if (rect.top >= viewRect.bottom) break;
+    out.push({
+      sel:
+        '#list ' +
+        (row.classList.contains('arc-row') ? '.arc-row' : row.classList.contains('rv-row') ? '.rv-row' : '.pin') +
+        '[data-id="' +
+        CSS.escape(row.dataset.id || '') +
+        '"]',
+      sec: listSection(row),
+      top: rect.top,
+    });
+  }
+  return out;
+}
+// The section a row is drawn in: open (#pins), awaiting review (#review-pins) or done (#done-list).
+function listSection(row) {
+  const section = row.closest('#pins,#review-pins,#done-list');
+  return section ? section.id : '';
+}
+
+// One cursor for the visible card list and the manuscript. The section's DOM order already reflects
+// the user's sort, document scope and mention filter. Keep the buttons mounted across card redraws.
+
+let readingPin = null;
+
+function syncReadingMark() {
+  for (const mark of findAll(document, '#doc .reading-mark', HTMLElement)) mark.classList.remove('reading-mark');
+  if (readingPin === null) return;
+  for (const mark of findAll(
+    document,
+    '#doc .mark[data-pin="' + readingPin + '"],#md .md-badge[data-id="' + readingPin + '"]',
+    HTMLElement,
+  ))
+    mark.classList.add('reading-mark');
+}
+
+function syncPinWalk(id = readingPin) {
+  if (id === null) return;
+  const row = findMaybe(document, '#list .pin.card[data-id="' + id + '"]', HTMLElement);
+  const section = row?.closest('.lsec');
+  const head = section?.querySelector('.sec-head');
+  const prior = document.querySelector('#list .pin[aria-current]');
+  if (prior !== row) prior?.removeAttribute('aria-current');
+  readingPin = row ? id : null;
+  syncReadingMark();
+  let walk = findMaybe(document, '.pin-walk', HTMLElement);
+  if (!row || !section || !head || section.hasAttribute('hidden') || row.closest('[hidden]')) {
+    walk?.remove();
+    return;
+  }
+  row.setAttribute('aria-current', 'true');
+  const rows = findAll(section, '.pin.card[data-id]', HTMLElement);
+  const index = rows.indexOf(row);
+  if (rows.length < 2 || index < 0) {
+    walk?.remove();
+    return;
+  }
+  if (!walk) {
+    walk = document.createElement('span');
+    walk.className = 'pin-walk';
+    setHtml(
+      walk,
+      html`<button class="btn-ghost hit" data-act="view" aria-label="이전 핀" data-tip="이전 핀">${lucideIcon('chevron-left')}</button><span role="status"></span><button class="btn-ghost hit" data-act="view" aria-label="다음 핀" data-tip="다음 핀">${lucideIcon('chevron-right')}</button>`,
+    );
+  }
+  // The pressed [All documents] control beside the heading already states the scope.
+  const name = head.querySelector('#list-h')?.firstChild;
+  if (name && name.nodeType === Node.TEXT_NODE && name.textContent?.trim() === translate('모든 문서의 열린 핀'))
+    name.textContent = translate('열린 핀') + ' ';
+  if (walk.parentElement !== head) head.querySelector('.sp')?.before(walk);
+  const count = walk.querySelector('span[role=status]');
+  if (count) {
+    const text = index + 1 + ' / ' + rows.length;
+    if (count.textContent !== text) count.textContent = text;
+    count.setAttribute(
+      'aria-label',
+      translateTemplate('핀 {id}, {n}개 중 {position}번째', { id, n: rows.length, position: index + 1 }),
+    );
+  }
+  findAll(walk, 'button', HTMLButtonElement).forEach((button, direction) => {
+    const next = rows[index + (direction ? 1 : -1)]?.dataset.id;
+    if (next) button.dataset.id = next;
+    else delete button.dataset.id;
+    button.setAttribute('aria-disabled', String(!next));
+  });
+}
+
+// Only scroll the list. A sticky toolbar and section heading obscure the top of its scrollport.
+// If the thread is taller than the room, lead with its number and the first comment.
+function revealListRow(row) {
+  const list = listScroller(),
+    bounds = list.getBoundingClientRect(),
+    rect = row.getBoundingClientRect();
+  const head = row.closest('.lsec')?.querySelector('.sec-head');
+  const top =
+    bounds.top +
+    (parseFloat(getComputedStyle(list).getPropertyValue('--stick-top')) || 0) +
+    (head?.getBoundingClientRect().height || 0) +
+    4;
+  const bottom = bounds.top + list.clientHeight - 4;
+  if (rect.top < top || rect.bottom > bottom)
+    list.scrollTop += rect.top - top - Math.max(0, (bottom - top - rect.height) / 3);
+}
+
 // ------------------------------------------------ The pin list's sections (docs/handbook/viewer.md §목록 구획)
 // Which pins each section lists - open, awaiting review, done, from the lists as this tab shows them (derivePinLists) -
 // in the chosen order, drawn as day-grouped rows under a section head with its count and order control.
@@ -27984,145 +28224,6 @@ function updateReviewCount() {
     (multiDoc() && here !== count ? ' ' + translateTemplate('(이 문서 {n})', { n: here }) : '');
 }
 
-// ------------------------------------------------ The pin list's scroll
-// What the list keeps of its scroll across a redraw (the row at its top, the section it is in), and the cards far from
-// its view, which the browser skips until they come near.
-// Cards far from the list's view are left for the browser to skip (.lazy: content-visibility:auto, list.css): it does
-// not lay them out or paint them until they come near the view. Their markup stays whole and current all the while - a
-// card coming back is drawn from what it holds then - and a focus, a find or a selection reaching into one draws it at
-// once; a script's measure inside one lays it out for the answer, but the innerText of what is skipped is empty. What
-// it saves: each page PDF.js draws for the first time adds its embedded fonts to document.fonts, and every font added
-// makes the browser lay out all the text in the page again - every card in the open panel with it, so the first wheel
-// scroll through a figure document of many pages stalls on those layouts. Only a card more than a view's height above
-// or below the list's view is skipped (lazyWatch): skipping contains a card (paint containment), which draws its parts
-// on whole pixels and clips what reaches past its edge (a focus ring, a 44px touch target's hit area), so a card in
-// view, or scrolled to, is never held and draws as it is. A card being edited or holding the reply box is never
-// skipped: containment would hold the fixed action row (compact) inside the card. A skipped card stands at the height
-// it had when it went (--card-h, from the observer's own measure: no extra layout). With a guessed height instead the
-// list would move under a person scrolled down it at every draw, by the guess's error over every card above, and a jump
-// to a card (a mark's badge, [검토 M]) would aim by guesses. The height goes stale when the list's width or its font
-// changes, so then every card is drawn again and sorted anew (lazyAgain), as at each draw - which makes new cards, all
-// drawn once. A height that goes stale otherwise (a card changed in place while skipped) comes right as the card comes
-// near: the browser's scroll anchoring keeps the view where it stands as it grows or shrinks. A draw makes new
-// elements, which that anchoring cannot hold, so a row in the view before it (listKeep) is put back where it stood: its
-// cards may stand at other heights than the ones they replace.
-let LAZY_IO = null,
-  LAZY_ROOT = null,
-  LAZY_WIDTH = 0,
-  LAZY_HEIGHT = -1;
-// After a draw: the first row kept (listKeep) that is still drawn in the section it was in is put back where it stood -
-// a row whose pin a poll moved to another section (검토 대기, 완료) or deleted gives way to the next, and with none
-// left nothing is put back: followed into its new section, the view would jump past every card still open. Then every
-// new card is sorted.
-function lazyCards(keep) {
-  const scroller = listScroller();
-  for (const kept of keep) {
-    const row = findMaybe(document, kept.sel, HTMLElement);
-    if (!row || !row.getClientRects().length || listSection(row) !== kept.sec) continue;
-    const moved = row.getBoundingClientRect().top - kept.top;
-    if (Math.abs(moved) >= 0.5) scroller.scrollTop += moved;
-    break;
-  }
-  const list = $('#list');
-  LAZY_WIDTH = list.getClientRects().length ? list.clientWidth : 0;
-  lazyWatch();
-}
-// Has every card sorted from its first report, by an observer whose margin is the scroller's height now, in px above
-// and below its view (a percentage would be of the root's width): it is made again when that height or the scroller
-// changes.
-function lazyWatch() {
-  if (!window.IntersectionObserver) return;
-  const scroller = listScroller(),
-    height = scroller.clientHeight;
-  if (LAZY_IO) LAZY_IO.disconnect();
-  if (!LAZY_IO || LAZY_ROOT !== scroller || LAZY_HEIGHT !== height) {
-    LAZY_ROOT = scroller;
-    LAZY_HEIGHT = height;
-    LAZY_IO = new IntersectionObserver(lazySort, { root: scroller, rootMargin: height + 'px 0px' });
-  }
-  for (const card of $$('#list .pin.card')) LAZY_IO.observe(card);
-}
-// The observer's reports: a card that came within a view's height of the list's view is drawn as it is; one that went
-// further is skipped at the height it has now - not a card that is not laid out (the panel folded: no height to stand
-// at), being edited or holding the reply box.
-function lazySort(entries) {
-  for (const entry of entries) {
-    const card = entry.target;
-    // LAZY_IO observes the list's cards (lazyWatch), all HTML.
-    if (!(card instanceof HTMLElement)) continue;
-    if (entry.isIntersecting) {
-      card.classList.remove('lazy');
-      continue;
-    }
-    if (
-      card.classList.contains('lazy') ||
-      !entry.boundingClientRect.height ||
-      card.classList.contains('editing') ||
-      card.querySelector('.reply-box')
-    )
-      continue;
-    const style = getComputedStyle(card); // the content box: what contain-intrinsic-size sets
-    card.style.setProperty(
-      '--card-h',
-      entry.boundingClientRect.height -
-        parseFloat(style.paddingTop) -
-        parseFloat(style.paddingBottom) -
-        parseFloat(style.borderTopWidth) -
-        parseFloat(style.borderBottomWidth) +
-        'px',
-    );
-    card.classList.add('lazy');
-  }
-}
-// Every card drawn once more and sorted anew, a row in the view kept in place: the skipped cards' heights are stale. So
-// they are when the list's width changes or it is shown (a card not laid out was not skipped), and when a font the list
-// is set in comes in (a slice of the bundled Pretendard for letters not drawn before): their heights were read in the
-// fallback face. The fonts PDF.js adds are not the list's, and fire no loadingdone besides.
-function lazyAgain() {
-  const keep = listKeep();
-  $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));
-  lazyCards(keep);
-}
-// The box the list scrolls in: the list itself, or in compact the panel (#right), which holds the tool bar above it.
-function listScroller() {
-  return document.body.classList.contains('compact') ? $('#right') : $('#list');
-}
-// The cards and archive rows in the list's view, top first, each with its section and its top: the rows lazyCards may
-// put back. None while the list is at its top (the browser does not anchor there either: what a draw adds above it
-// shows) or is not laid out.
-function listKeep() {
-  const scroller = listScroller(),
-    out = [];
-  if (!scroller.scrollTop || !scroller.getClientRects().length) return out;
-  const viewRect = scroller.getBoundingClientRect();
-  for (const row of findAll(
-    document,
-    '#list .pin[data-id],#list .arc-row[data-id],#list .rv-row[data-id]',
-    HTMLElement,
-  )) {
-    if (!row.getClientRects().length) continue;
-    const rect = row.getBoundingClientRect();
-    if (rect.bottom <= viewRect.top) continue;
-    if (rect.top >= viewRect.bottom) break;
-    out.push({
-      sel:
-        '#list ' +
-        (row.classList.contains('arc-row') ? '.arc-row' : row.classList.contains('rv-row') ? '.rv-row' : '.pin') +
-        '[data-id="' +
-        CSS.escape(row.dataset.id || '') +
-        '"]',
-      sec: listSection(row),
-      top: rect.top,
-    });
-  }
-  return out;
-}
-// The section a row is drawn in: open (#pins), awaiting review (#review-pins) or done (#done-list).
-function listSection(row) {
-  const section = row.closest('#pins,#review-pins,#done-list');
-  return section ? section.id : '';
-}
-
 // ------------------------------------------------ Marks a badge or card covers
 // A pin's mark on the page sits under its badge, the open composer or the panel: where the badge stands (markBadgeSides),
 // which marks something covers, and bringing a covered mark into view; the mark Tab stops among them.
@@ -28132,6 +28233,7 @@ function listSection(row) {
 // again.
 function markBadgeSides() {
   pageNoSides();
+  syncReadingMark();
   const rooms = new Map();
   findAll(document, '.mark', HTMLElement).forEach((mark) => {
     const page = mark.parentElement;
@@ -28594,7 +28696,9 @@ function drawPins() {
   }
   drawOffers(keptNoticeFocus);
   drawBanners();
+  syncPinWalk();
   lazyCards(keep);
+  keepPinAcrossBands();
   cardFocusBack(cardFocus);
   if (REVISION_VIEW.target) drawPinGuideActions();
 }
@@ -28744,21 +28848,35 @@ function openSectionFor(id) {
   savePrefs({ sec: SECTION_OPEN });
   return true;
 }
-// A mark badge's card: opens its section and the panel (a collapsed one too); compact also expands the card.
-function revealCard(id) {
-  if (openSectionFor(id)) drawPins();
-  setSide(true);
-  if (LAYOUT === LAYOUT_MODE.WIDE) return;
-  if (!OPEN_CARDS.has(id) && (PINS.some((pin) => pin.id === id) || REVIEW_ALL.some((pin) => pin.id === id))) {
-    OPEN_CARDS.add(id);
-    drawPins();
+// A walk opens one compact card at a time. Preserve cards expanded separately, edits and replies.
+let openedForReading = null;
+function revealCard(id, following = false) {
+  const pin = findAnyPin(id);
+  let redraw = openSectionFor(id);
+  if (MENTION_ONLY && pin && !mentionsMe(pin)) {
+    setMentionOnly(false);
+    redraw = true;
   }
+  setSide(true);
+  if (LAYOUT !== LAYOUT_MODE.WIDE && pin && pinState(pin) !== PIN_STATE.DONE) {
+    if (following && openedForReading !== id) {
+      const previous = openedForReading;
+      openedForReading = OPEN_CARDS.has(id) ? null : id;
+      if (previous !== null && previous !== EDITOR.current?.id && previous !== REPLY?.id)
+        redraw = OPEN_CARDS.delete(previous) || redraw;
+    }
+    if (!OPEN_CARDS.has(id)) {
+      OPEN_CARDS.add(id);
+      redraw = true;
+    }
+  }
+  if (redraw) drawPins();
 }
 function jumpToCard(id) {
   if (openSectionFor(id)) drawPins();
   const cardElement = findMaybe(document, '.pin[data-id="' + id + '"],.rv-row[data-id="' + id + '"]', HTMLElement);
   if (!cardElement) return; // a result row while the review section picks
-  cardElement.scrollIntoView({ behavior: scrollMotion(), block: 'nearest' });
+  revealListRow(cardElement);
   $$('.pin.cur').forEach((other) => {
     if (other !== cardElement) other.classList.remove('cur');
   });
@@ -28794,7 +28912,7 @@ function gotoPinRef(id, focus) {
       HTMLElement,
     );
     if (!row) return;
-    row.scrollIntoView({ behavior: scrollMotion(), block: 'nearest' });
+    revealListRow(row);
     row.classList.remove('flash');
     void row.offsetWidth;
     row.classList.add('flash');
@@ -28853,19 +28971,13 @@ function jumpPin(id) {
   if (document.body.classList.contains('revision-open')) setViewMode(VIEW_MODE.MANUSCRIPT);
   if (pinVerdicts().jumpToLine(id)) return; // a pin its page verdict line shows: the line
   marksShow(); // the way to a mark shows the marks (pins/input-hide-marks.ts)
-  // collapsed first so the sheet doesn't cover the page, then measured
-  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   if (isMarkdownDoc()) {
     jumpToPinLines(id);
     return;
   } // its first line on the Markdown surface
   const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
   if (mark) {
-    const pane = $('#left'),
-      paneRect = pane.getBoundingClientRect(),
-      markRect = mark.getBoundingClientRect();
-    endJumpForScroll();
-    pane.scrollTop += markRect.top - (paneRect.top + paneRect.height * 0.3);
+    placeReadingMark(mark);
     mark.classList.remove('flash');
     void mark.offsetWidth;
     mark.classList.add('flash');
@@ -28942,6 +29054,104 @@ function watchPinPlacement() {
     },
     true,
   );
+}
+
+// Tapping the note preview on the current manuscript reads it in context. Expanding a different
+// document's card, or opening a card while writing, never takes the reader away from their place.
+function openCardPreview(id) {
+  const pin = findAnyPin(id);
+  if (
+    pin &&
+    pdoc(pin) === DOC &&
+    !COMPOSE.current &&
+    !EDITOR.current &&
+    !REPLY &&
+    !document.body.classList.contains('revision-open')
+  ) {
+    visitPin(id);
+    return;
+  }
+  OPEN_CARDS.add(id);
+  drawPins();
+}
+
+// A fold can put the same paragraph under a newly opened sheet. Follow the pin through the
+// refit only if the reader has not since scrolled away, or visited another document or pin.
+let pinAtRest = null;
+function keepPinAcrossBands() {
+  const spot = pinAtRest;
+  if (!spot || spot.band === BAND) return;
+  const pane = $('#left');
+  if (spot.visit !== SWITCHSEQ || pane.scrollTop !== spot.top || pane.scrollLeft !== spot.left) {
+    pinAtRest = null;
+    return;
+  }
+  requestAnimationFrame(() => {
+    if (spot !== pinAtRest || spot.visit !== SWITCHSEQ || !document.body.classList.contains('pin-room')) return;
+    const mark = findMaybe(document, '.mark.reading-mark[data-pin="' + spot.id + '"]', HTMLElement);
+    if (!mark || !mark.getClientRects().length || COMPOSE.current || EDITOR.current || REPLY) return;
+    makePinRoom();
+    placeReadingMark(mark, true);
+    const row = findMaybe(document, '.pin[aria-current=true][data-id="' + spot.id + '"]', HTMLElement);
+    if (row) revealListRow(row);
+  });
+}
+
+// A badge and a card link select the same pair. Keep the card in place if already visible.
+// A switch may need a network read, so only its own arrival may move the manuscript.
+function visitPin(id, fromMark = false) {
+  const pin = findAnyPin(id);
+  if (!pin) return;
+  const doc = pdoc(pin);
+  if (doc && DOC && doc !== DOC && docInfo(doc)) {
+    void switchDoc(doc, () => visitPin(id));
+    return;
+  }
+  pinAtRest = null;
+  revealCard(id, true);
+  makePinRoom();
+  syncPinWalk(id);
+  jumpToCard(id);
+  if (fromMark && !isMarkdownDoc()) {
+    const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
+    if (mark) placeReadingMark(mark, true);
+    return;
+  }
+  jumpPin(id);
+}
+
+// Aim within the uncovered part of the manuscript. On a zoomed page bring the badge along;
+// a mark larger than that space starts at its leading edge, with the number still visible.
+function placeReadingMark(mark, onlyIfCovered = false) {
+  const pane = $('#left'),
+    area = popoverFreeArea(),
+    rect = mark.getBoundingClientRect();
+  const badge = mark.querySelector('.mark-jump')?.getBoundingClientRect() || rect;
+  const x = Math.min(rect.left, badge.left),
+    y = Math.min(rect.top, badge.top),
+    right = Math.max(rect.right, badge.right),
+    bottom = Math.max(rect.bottom, badge.bottom);
+  const edge = 8,
+    room = area.bottom - area.top;
+  const aside =
+    x < area.left || right > area.right
+      ? x - area.left - edge - Math.max(0, (area.right - area.left - 2 * edge - (right - x)) / 2)
+      : 0;
+  const by =
+    onlyIfCovered && y >= area.top && bottom <= area.bottom
+      ? 0
+      : y - area.top - Math.max(edge, Math.min(room * 0.3, room - (bottom - y) - edge));
+  if (by || aside) {
+    endJumpForScroll();
+    pane.scrollBy({ top: by, left: aside, behavior: 'instant' });
+  }
+  pinAtRest = {
+    band: BAND,
+    visit: SWITCHSEQ,
+    id: Number(mark.dataset.pin),
+    top: pane.scrollTop,
+    left: pane.scrollLeft,
+  };
 }
 
 // [완료] on an open card. Done (or sent to review, for a screen without identity): a row in the card's place with
@@ -38756,7 +38966,6 @@ function jumpToPageLine(id) {
   const pin = PINS.find((x) => x.id === id) || REVIEW_ALL.find((x) => x.id === id) || DONE.find((x) => x.id === id);
   const target = pin && pageTargetOf(pin, META ? META.kind : undefined);
   if (!target) return false;
-  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   const flash = (element) => {
     element.classList.remove('flash');
     void element.offsetWidth;
@@ -43486,8 +43695,7 @@ function openTappedCard(target) {
     target.closest('[data-copy],button,input,textarea')
   )
     return;
-  OPEN_CARDS.add(Number(card.dataset.id));
-  drawPins();
+  openCardPreview(Number(card.dataset.id));
 }
 document.addEventListener('click', (event) => {
   const target = eventElement(event);
@@ -43545,6 +43753,10 @@ document.addEventListener('click', (event) => {
       break;
     case 'card-toggle':
       if (id == null) break;
+      if (control.classList.contains('sum') && !OPEN_CARDS.has(id)) {
+        openCardPreview(id);
+        break;
+      }
       if (OPEN_CARDS.has(id)) OPEN_CARDS.delete(id);
       else OPEN_CARDS.add(id);
       drawPins();
@@ -43708,7 +43920,7 @@ document.addEventListener('click', (event) => {
       break;
     } // ...or drop an end line
     case 'view':
-      if (id !== null) jumpPin(id);
+      if (id !== null) visitPin(id);
       break;
     case 'edit':
       if (id !== null) openEdit(id);
@@ -43870,8 +44082,7 @@ document.addEventListener('click', (event) => {
       setRevisionWhole(!COMPARISON_SCOPE.whole);
       break;
     case 'mark-jump':
-      revealCard(id);
-      jumpToCard(id);
+      if (id !== null) visitPin(id, true);
       break;
     case 'close':
       if (id !== null) closePin(id);

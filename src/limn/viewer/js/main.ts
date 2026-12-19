@@ -255,10 +255,9 @@ import {
   focusCard,
   gotoPinRef,
   gotoReview,
-  jumpPin,
-  jumpToCard,
+  visitPin,
+  openCardPreview,
   loadPins,
-  revealCard,
   setListOrder,
   toggleSection,
   marks,
@@ -576,8 +575,7 @@ function openTappedCard(target: Element) {
     target.closest('[data-copy],button,input,textarea')
   )
     return;
-  OPEN_CARDS.add(Number(card.dataset.id));
-  drawPins();
+  openCardPreview(Number(card.dataset.id));
 }
 document.addEventListener('click', (event) => {
   const target = eventElement(event);
@@ -635,6 +633,10 @@ document.addEventListener('click', (event) => {
       break;
     case 'card-toggle':
       if (id == null) break;
+      if (control.classList.contains('sum') && !OPEN_CARDS.has(id)) {
+        openCardPreview(id);
+        break;
+      }
       if (OPEN_CARDS.has(id)) OPEN_CARDS.delete(id);
       else OPEN_CARDS.add(id);
       drawPins();
@@ -798,7 +800,7 @@ document.addEventListener('click', (event) => {
       break;
     } // ...or drop an end line
     case 'view':
-      if (id !== null) jumpPin(id);
+      if (id !== null) visitPin(id);
       break;
     case 'edit':
       if (id !== null) openEdit(id);
@@ -960,8 +962,7 @@ document.addEventListener('click', (event) => {
       setRevisionWhole(!COMPARISON_SCOPE.whole);
       break;
     case 'mark-jump':
-      revealCard(id);
-      jumpToCard(id);
+      if (id !== null) visitPin(id, true);
       break;
     case 'close':
       if (id !== null) closePin(id);

@@ -145,6 +145,7 @@ let SHEET_KEPT = false;
 // Marks that the user set the sheet height while composing: the lift stops and their height applies. Outside composing
 // it does nothing.
 function keepSheet() {
+  document.body.classList.remove('pin-room');
   if ($('#composer').hidden) return;
   SHEET_KEPT = true;
   document.body.classList.remove('sheet-up');

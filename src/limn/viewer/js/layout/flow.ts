@@ -196,6 +196,8 @@ function applyLayout() {
           : !overlay
         : sheetToSheet && wasOpen,
   );
+  // Turning a foldable during a pin walk keeps the active list beside the manuscript or below it.
+  if (wasOpen && body.classList.contains('pin-room')) setSideOpen(true);
   // An in-progress note, edit or reply is never left hidden in a collapsed panel.
   if (!REPICK && (COMPOSE.current || EDITOR.current || REPLY || !$('#composer').hidden)) setSideOpen(true);
   if (band !== LAYOUT_BAND.PHONE && $('#nav-sheet').open) $('#nav-sheet').close();
@@ -307,6 +309,7 @@ function setSide(open: boolean, remember?: boolean, slide?: boolean) {
   if (remember && LAYOUT === LAYOUT_MODE.MID) savePrefs({ midClosed: !open });
   if (remember && LAYOUT === LAYOUT_MODE.WIDE) savePrefs({ sideClosed: !open });
   if (SIDE_OPEN === open) return;
+  if (!open) document.body.classList.remove('pin-room');
   setSideOpen(open);
   const cut = !!SIDE_SLIDE && SIDE_SLIDE.kind === 'closing';
   endSideSlide();
@@ -1027,7 +1030,21 @@ function watchFrameSize() {
   });
 }
 
+// A pin and its list share the screen. Fit beside the overlay before measuring the target.
+// The sheet's observer normally reports its height one frame later, after the first scroll.
+function makePinRoom() {
+  if (!SIDE_OPEN) return;
+  const body = document.body;
+  if (!body.classList.contains('pin-room')) {
+    body.classList.add('pin-room');
+    if (MID_OVERLAY) relayout();
+  }
+  if (LAYOUT === LAYOUT_MODE.NARROW)
+    document.documentElement.style.setProperty('--sheet-h', $('#right').offsetHeight + 'px');
+}
+
 export {
+  makePinRoom,
   watchFrameSize,
   onRelayout,
   setFrameHost,

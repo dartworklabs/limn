@@ -3,6 +3,7 @@
 // of a name - and so is the composer's assignee row: a draft restored at boot is read before the list arrives, when
 // none of its tags resolves yet.
 import {
+  BAND,
   DEFAULT_DOC,
   DOC,
   DONE_ALL,
@@ -63,7 +64,9 @@ import { drawDocTabs, multiDoc } from '../documents/view-tabs.ts';
 import { setViewMode } from '../revisions/flow.ts';
 import { docTitle, switchDoc, viaDoc } from '../documents/flow-switch.ts';
 import { noteNewPins } from '../documents/flow-updates.ts';
-import { applySide, setSide } from '../layout/flow.ts';
+import { syncPinWalk, revealListRow } from './view-walk.ts';
+import { popoverFreeArea } from '../pdf/view-area.ts';
+import { applySide, makePinRoom, setSide } from '../layout/flow.ts';
 import { isElementLost, hasMark, pastPlace, pinPieces, pinPlace } from '../pdf/view-figure.ts';
 import { movingPin } from '../pdf/input-selection.ts';
 import { jumpToPinLines, drawPinMarks } from '../markdown/view-marks.ts';
@@ -393,7 +396,9 @@ function drawPins() {
   }
   drawOffers(keptNoticeFocus);
   drawBanners();
+  syncPinWalk();
   lazyCards(keep);
+  keepPinAcrossBands();
   cardFocusBack(cardFocus);
   if (REVISION_VIEW.target) drawPinGuideActions();
 }
@@ -543,21 +548,35 @@ function openSectionFor(id: number | null) {
   savePrefs({ sec: SECTION_OPEN });
   return true;
 }
-// A mark badge's card: opens its section and the panel (a collapsed one too); compact also expands the card.
-function revealCard(id: number | null) {
-  if (openSectionFor(id)) drawPins();
-  setSide(true);
-  if (LAYOUT === LAYOUT_MODE.WIDE) return;
-  if (!OPEN_CARDS.has(id) && (PINS.some((pin) => pin.id === id) || REVIEW_ALL.some((pin) => pin.id === id))) {
-    OPEN_CARDS.add(id);
-    drawPins();
+// A walk opens one compact card at a time. Preserve cards expanded separately, edits and replies.
+let openedForReading: number | null = null;
+function revealCard(id: number | null, following = false) {
+  const pin = findAnyPin(id);
+  let redraw = openSectionFor(id);
+  if (MENTION_ONLY && pin && !mentionsMe(pin)) {
+    setMentionOnly(false);
+    redraw = true;
   }
+  setSide(true);
+  if (LAYOUT !== LAYOUT_MODE.WIDE && pin && pinState(pin) !== PIN_STATE.DONE) {
+    if (following && openedForReading !== id) {
+      const previous = openedForReading;
+      openedForReading = OPEN_CARDS.has(id) ? null : id;
+      if (previous !== null && previous !== EDITOR.current?.id && previous !== REPLY?.id)
+        redraw = OPEN_CARDS.delete(previous) || redraw;
+    }
+    if (!OPEN_CARDS.has(id)) {
+      OPEN_CARDS.add(id);
+      redraw = true;
+    }
+  }
+  if (redraw) drawPins();
 }
 function jumpToCard(id: number | null) {
   if (openSectionFor(id)) drawPins();
   const cardElement = findMaybe(document, '.pin[data-id="' + id + '"],.rv-row[data-id="' + id + '"]', HTMLElement);
   if (!cardElement) return; // a result row while the review section picks
-  cardElement.scrollIntoView({ behavior: scrollMotion(), block: 'nearest' });
+  revealListRow(cardElement);
   $$('.pin.cur').forEach((other) => {
     if (other !== cardElement) other.classList.remove('cur');
   });
@@ -593,7 +612,7 @@ function gotoPinRef(id: number, focus?: boolean) {
       HTMLElement,
     );
     if (!row) return;
-    row.scrollIntoView({ behavior: scrollMotion(), block: 'nearest' });
+    revealListRow(row);
     row.classList.remove('flash');
     void row.offsetWidth;
     row.classList.add('flash');
@@ -652,19 +671,13 @@ function jumpPin(id: number) {
   if (document.body.classList.contains('revision-open')) setViewMode(VIEW_MODE.MANUSCRIPT);
   if (pinVerdicts().jumpToLine(id)) return; // a pin its page verdict line shows: the line
   marksShow(); // the way to a mark shows the marks (pins/input-hide-marks.ts)
-  // collapsed first so the sheet doesn't cover the page, then measured
-  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   if (isMarkdownDoc()) {
     jumpToPinLines(id);
     return;
   } // its first line on the Markdown surface
   const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
   if (mark) {
-    const pane = $('#left'),
-      paneRect = pane.getBoundingClientRect(),
-      markRect = mark.getBoundingClientRect();
-    endJumpForScroll();
-    pane.scrollTop += markRect.top - (paneRect.top + paneRect.height * 0.3);
+    placeReadingMark(mark);
     mark.classList.remove('flash');
     void mark.offsetWidth;
     mark.classList.add('flash');
@@ -743,6 +756,104 @@ function watchPinPlacement() {
   );
 }
 
+// Tapping the note preview on the current manuscript reads it in context. Expanding a different
+// document's card, or opening a card while writing, never takes the reader away from their place.
+function openCardPreview(id: number) {
+  const pin = findAnyPin(id);
+  if (
+    pin &&
+    pdoc(pin) === DOC &&
+    !COMPOSE.current &&
+    !EDITOR.current &&
+    !REPLY &&
+    !document.body.classList.contains('revision-open')
+  ) {
+    visitPin(id);
+    return;
+  }
+  OPEN_CARDS.add(id);
+  drawPins();
+}
+
+// A fold can put the same paragraph under a newly opened sheet. Follow the pin through the
+// refit only if the reader has not since scrolled away, or visited another document or pin.
+let pinAtRest: { band: typeof BAND; visit: number; id: number; top: number; left: number } | null = null;
+function keepPinAcrossBands() {
+  const spot = pinAtRest;
+  if (!spot || spot.band === BAND) return;
+  const pane = $('#left');
+  if (spot.visit !== SWITCHSEQ || pane.scrollTop !== spot.top || pane.scrollLeft !== spot.left) {
+    pinAtRest = null;
+    return;
+  }
+  requestAnimationFrame(() => {
+    if (spot !== pinAtRest || spot.visit !== SWITCHSEQ || !document.body.classList.contains('pin-room')) return;
+    const mark = findMaybe(document, '.mark.reading-mark[data-pin="' + spot.id + '"]', HTMLElement);
+    if (!mark || !mark.getClientRects().length || COMPOSE.current || EDITOR.current || REPLY) return;
+    makePinRoom();
+    placeReadingMark(mark, true);
+    const row = findMaybe(document, '.pin[aria-current=true][data-id="' + spot.id + '"]', HTMLElement);
+    if (row) revealListRow(row);
+  });
+}
+
+// A badge and a card link select the same pair. Keep the card in place if already visible.
+// A switch may need a network read, so only its own arrival may move the manuscript.
+function visitPin(id: number, fromMark = false) {
+  const pin = findAnyPin(id);
+  if (!pin) return;
+  const doc = pdoc(pin);
+  if (doc && DOC && doc !== DOC && docInfo(doc)) {
+    void switchDoc(doc, () => visitPin(id));
+    return;
+  }
+  pinAtRest = null;
+  revealCard(id, true);
+  makePinRoom();
+  syncPinWalk(id);
+  jumpToCard(id);
+  if (fromMark && !isMarkdownDoc()) {
+    const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
+    if (mark) placeReadingMark(mark, true);
+    return;
+  }
+  jumpPin(id);
+}
+
+// Aim within the uncovered part of the manuscript. On a zoomed page bring the badge along;
+// a mark larger than that space starts at its leading edge, with the number still visible.
+function placeReadingMark(mark: HTMLElement, onlyIfCovered = false) {
+  const pane = $('#left'),
+    area = popoverFreeArea(),
+    rect = mark.getBoundingClientRect();
+  const badge = mark.querySelector('.mark-jump')?.getBoundingClientRect() || rect;
+  const x = Math.min(rect.left, badge.left),
+    y = Math.min(rect.top, badge.top),
+    right = Math.max(rect.right, badge.right),
+    bottom = Math.max(rect.bottom, badge.bottom);
+  const edge = 8,
+    room = area.bottom - area.top;
+  const aside =
+    x < area.left || right > area.right
+      ? x - area.left - edge - Math.max(0, (area.right - area.left - 2 * edge - (right - x)) / 2)
+      : 0;
+  const by =
+    onlyIfCovered && y >= area.top && bottom <= area.bottom
+      ? 0
+      : y - area.top - Math.max(edge, Math.min(room * 0.3, room - (bottom - y) - edge));
+  if (by || aside) {
+    endJumpForScroll();
+    pane.scrollBy({ top: by, left: aside, behavior: 'instant' });
+  }
+  pinAtRest = {
+    band: BAND,
+    visit: SWITCHSEQ,
+    id: Number(mark.dataset.pin),
+    top: pane.scrollTop,
+    left: pane.scrollLeft,
+  };
+}
+
 export {
   watchPinPlacement,
   PINS_APPLIED_SEQ,
@@ -752,6 +863,8 @@ export {
   gotoPinRef,
   gotoReview,
   jumpPin,
+  visitPin,
+  openCardPreview,
   jumpToCard,
   loadPins,
   loadPinsNow,

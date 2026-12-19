@@ -97,3 +97,16 @@ kbd{background:var(--muted);border:1px solid var(--border);border-radius:var(--r
 .spin{width:12px;height:12px;border:2px solid var(--border);border-top-color:var(--primary);border-radius:50%;
   animation:rot .8s linear infinite;display:inline-block}
 @keyframes rot{to{transform:rotate(360deg)}}
+
+/* The progress count already names the section total. Leave room for the controls at narrow widths. */
+.sec-head:has(.pin-walk){column-gap:var(--space-1)}
+.sec-head:has(.pin-walk) .sec-n,.sec-head:has(.pin-walk)>.sp{display:none}
+.sec-head:has(.pin-walk) button.btn-sm{padding-inline:var(--space-1)}
+/* A steady pair of targets in the sticky heading, in the same order as the cards below it. */
+.pin-walk{display:inline-flex;align-items:center;gap:var(--space-1);margin-inline:auto;color:var(--muted-foreground);font-size:var(--text-sm);font-variant-numeric:tabular-nums;white-space:nowrap}
+.pin-walk button{width:var(--control-h);height:var(--control-h);padding:0;color:var(--foreground);background:transparent;border:0}
+.pin-walk button[aria-disabled=true]{color:var(--subtle-foreground);cursor:default}
+.pin-walk .ic{width:16px;height:16px}
+@media (pointer:coarse){.pin-walk button{width:var(--hit);height:var(--hit)}}
+@media (hover:hover){.pin-walk button:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
+body.side-open .mark.reading-mark button.mark-jump,body.side-open .md-badge.reading-mark{box-shadow:0 0 0 2px var(--card),0 0 0 4px var(--primary)}
