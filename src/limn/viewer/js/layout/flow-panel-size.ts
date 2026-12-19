@@ -7,10 +7,8 @@
 // minimum width. The outline's width bounds: 220-320px as an overlay; beside the document at most what leaves the PDF
 // 290px beside the panel.
 import { BAND, LAYOUT, COARSE_POINTER_QUERY } from '../app/state.ts';
-import { html, setHtml } from '../platform/markup.ts';
 import { prefs } from '../platform/prefs.ts';
 import { $, typingNow } from '../platform/dom.ts';
-import { segmentFocusAt, keepSegmentFocus, roveSegment } from '../platform/segments.ts';
 import { LAYOUT_BAND, LAYOUT_MODE } from '../app/rules-tables.ts';
 import { showSideWidth } from './view-panel-grip.ts';
 // A panel's width range, and with it (the side panel's) the default width and the three presets.
@@ -62,13 +60,10 @@ function clampSide(width: number, bounds: PanelBounds) {
   return Math.round(Math.min(bounds.max, Math.max(bounds.min, width)));
 }
 // Cycles through preset steps: the next step wider than the current width, wrapping to the narrowest if already at the
-// widest. presetIndex is the step within +-4px (or -1 if none matches).
+// widest.
 function nextPreset(presets: number[], width: number) {
   const wider = presets.find((preset) => preset > width + 4);
   return wider === undefined ? presets[0] : wider;
-}
-function presetIndex(presets: number[], width: number) {
-  return presets.findIndex((preset) => Math.abs(preset - width) <= 4);
 }
 // Where a handle drag lands (docs/handbook/viewer.md §패널 폭과 시트 높이). requestedWidth = the width the pointer asks
 // for: the drag-start width plus how far it moved left, unclamped (a drag from the collapsed rail starts at 0).
@@ -108,7 +103,7 @@ function currentSideWidth() {
   return Math.round($('#right').getBoundingClientRect().width);
 }
 // The width the panel has in this layout, open or folded: the layout's saved width (sideKey), else its default, inside
-// its bounds. applySideWidth draws it; renderSizeSegment checks it.
+// its bounds. applySideWidth draws it.
 function sideWidthFor(bounds: SideBounds) {
   const saved = prefs()[sideKey()];
   return clampSide(typeof saved === 'number' ? saved : bounds.def, bounds);
@@ -159,7 +154,9 @@ function sheetFraction() {
 // Draws the sheet height: the band's own (sheetFraction), or on the tablet sheet its composing lift (tabletLift). Never
 // saved.
 function applySheet() {
-  document.documentElement.style.setProperty('--sheet-f', String(tabletLift()));
+  const fraction = tabletLift();
+  document.documentElement.style.setProperty('--sheet-f', String(fraction));
+  $('#sheet-grip').setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
 }
 // The tablet sheet's height for need (the fraction of the screen the composer down to its note or open editor and the
 // save row take): its own height if they fit, else just what they need, at most SHEET_TAB_LIFT_MAX; a higher chosen
@@ -184,36 +181,6 @@ function tabletLift() {
     last = open ? editor : verdictRow.getClientRects().length ? verdictRow : $('#note'),
     bottom = last.getBoundingClientRect().bottom - panel.getBoundingClientRect().top + panel.scrollTop;
   return sheetLift(fraction, (bottom + 8 + $('#c-actions').offsetHeight) / window.innerHeight);
-}
-// The '패널 폭' (wide/mid) / '시트 높이' (narrow) segment control inside [⋯], the size now chosen checked. The width
-// checked is the one the layout gives the panel (sideWidthFor), not one measured or last shown: a folded panel measures
-// 0 wide (the tablet's [더보기], its panel folded at first, would check no width at all), and a layout change draws
-// this row (applyLayout) before the panel takes the new layout's width (applySideWidth), so a measured width is the old
-// layout's - a step checked that the panel does not open at, and Home on the row choosing nothing.
-function renderSizeSegment() {
-  const box = $('#m-size');
-  if (!box) return;
-  const narrow = LAYOUT === LAYOUT_MODE.NARROW,
-    at = segmentFocusAt(box);
-  $('#m-size-l').textContent = narrow ? '시트 높이' : '패널 폭';
-  box.setAttribute('aria-label', narrow ? '시트 높이' : '패널 폭');
-  let names, checkedIndex;
-  if (narrow) {
-    names = ['낮게', '보통', '높게'];
-    const fraction = sheetFraction();
-    checkedIndex = SHEET_FRACTIONS.findIndex((stop) => Math.abs(stop - fraction) <= 0.02);
-  } else {
-    names = ['좁게', '보통', '넓게'];
-    const bounds = sideBounds(LAYOUT, window.innerWidth);
-    checkedIndex = presetIndex(bounds.presets, sideWidthFor(bounds));
-  }
-  setHtml(
-    box,
-    html`${names.map((name, index) => html`<button class="${index === checkedIndex ? 'on' : ''}" role="radio" aria-checked="${index === checkedIndex}" data-act="size-preset" data-i="${index}">${name}</button>`)}`,
-  );
-  // One Tab stop, the size chosen (else the first: a dragged width has none), and the focus kept (main.ts).
-  roveSegment(box);
-  keepSegmentFocus(box, at);
 }
 // Sets SHEET_KEPT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
 function setSheetKept<Value extends typeof SHEET_KEPT>(value: Value): Value {
@@ -243,7 +210,6 @@ export {
   gripKey,
   keepSheet,
   outlineBounds,
-  renderSizeSegment,
   setSheetKept,
   sheetFraction,
   showOutlineWidth,

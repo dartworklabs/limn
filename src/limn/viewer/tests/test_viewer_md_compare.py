@@ -527,7 +527,7 @@ class CodeBody(OneNote):
         self.assertNotIn("바뀐 블록 없음", status)
         self.assertFalse(
             page.evaluate(
-                "document.querySelector('#revision-rendered').textContent.includes('두 판의 그린 문서가 같습니다')"
+                "document.querySelector('#revision-rendered').textContent.includes('두 버전의 그린 문서가 같습니다')"
             )
         )
 
@@ -718,7 +718,7 @@ class SidePastLimit(OneNote):
         note = page.locator("#revision-rendered .mdc-note")
         self.assertEqual(note.get_attribute("role"), "status")
         text = note.text_content()
-        self.assertIn("새 판이", text)
+        self.assertIn("새 버전이", text)
         self.assertIn("한도 1 MiB", text)
         self.assertIn("그려 비교하지 않습니다", page.locator("#revision-rendered").aria_snapshot())
         note.get_by_role("button", name="소스 diff 보기").click()
@@ -820,7 +820,7 @@ class Rewrapped(OneNote):
         fails."""
         page = self.open_compare()
         self.assertEqual(self.marks(page), [])
-        self.assertIn("두 판의 그린 문서가 같습니다", page.locator("#revision-rendered").text_content())
+        self.assertIn("두 버전의 그린 문서가 같습니다", page.locator("#revision-rendered").text_content())
         self.assertIn("바뀐 블록 없음", page.locator("#revision-status").text_content())
 
 
@@ -1039,7 +1039,7 @@ class BoxesSplit(OneNote):
         'the same', fails."""
         page = self.open_compare()
         self.assertEqual(self.marks(page), [])
-        self.assertIn("두 판의 그린 문서가 같습니다", page.locator("#revision-rendered").text_content())
+        self.assertIn("두 버전의 그린 문서가 같습니다", page.locator("#revision-rendered").text_content())
         whys = (
             "[...document.querySelectorAll('#revision-rendered [data-mdc]')].map(e=>[e.tagName,e.dataset.mdcWhy||''])"
         )

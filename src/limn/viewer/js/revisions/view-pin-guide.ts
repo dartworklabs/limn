@@ -46,7 +46,7 @@ function drawPinGuide(message?: string) {
   let text = message
     ? translate(message)
     : REVISION_VIEW.format === DIFF_FORMAT.RENDERED
-      ? target.mdcMsg || translate('두 판을 그려 견주는 중입니다.')
+      ? target.mdcMsg || translate('두 버전을 그려 견주는 중입니다.')
       : REVISION_VIEW.format === DIFF_FORMAT.OVERLAY
         ? translateTemplate('직전 빌드와 지금 빌드의 {page}쪽을 겹쳐 보입니다 — [이전]·[지금]으로 바꿔 보세요', {
             page: target.page,

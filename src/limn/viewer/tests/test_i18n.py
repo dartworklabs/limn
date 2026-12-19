@@ -226,7 +226,9 @@ class MessageTable(unittest.TestCase):
         for s in (
             "PDF 재빌드",
             "도움말",
-            "더보기",
+            "메뉴",
+            "도구 및 설정",
+            "메뉴로 돌아가기",
             "선택",
             "닫힌 핀",
             "— 사용법",
@@ -311,7 +313,7 @@ class BrowserLanguage(ChromiumTestCase):
         page = self.open("?lang=en", "ko-KR")
         self.assertEqual(page.evaluate("document.documentElement.lang"), "en")
         self.assertEqual(page.text_content("#btn-rebuild .lbl").strip(), UI_EN["PDF 재빌드"])
-        self.assertEqual(page.get_attribute("#btn-more", "aria-label"), UI_EN["더보기"])
+        self.assertEqual(page.get_attribute("#btn-more", "aria-label"), UI_EN["메뉴"])
         # the language segment checks the current language (it showed the other one's name, UX audit P4.4)
         self.assertEqual(page.text_content("#m-lang [aria-checked=true]").strip(), "English")
         page.evaluate("lineNote('저장을 되돌렸습니다',NOTICE_KIND.OK)")

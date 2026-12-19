@@ -159,7 +159,7 @@ body.marks-off .md .md-badges{visibility:hidden}
 .md .md-version{position:relative;display:flex;min-width:0;flex-direction:column;gap:var(--space-1)}
 .md .md-version>.md-pic{width:100%;margin:0}
 .md .md-version>:is(.md-diagram,.md-pic){position:static}
-.md .md-version .md-enlarge{position:absolute;top:0;right:0;opacity:1}
+.md .md-version .md-enlarge{position:absolute;top:0;right:0}
 .md .md-version .md-caption{min-height:var(--space-6);display:flex;align-items:center}
 .md .md-version img{width:100%}
 .md-caption,.md-versions,.md-inspect-tools{font:var(--text-sm)/1.5 var(--font-sans);color:var(--muted-foreground);user-select:none;white-space:normal}

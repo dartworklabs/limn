@@ -1385,7 +1385,7 @@ function segmentFocusAt(group) {
 // Three groups draw their words again: the assignee row on every pick and every change of the note
 // (composer/input-mentions.ts assigneeRowHtml), the range ladder with every range (composer/view-levels.ts drawLadder - a
 // pick that leaves the excerpt short of lines draws it again once more when they come back, composer/view-excerpt.ts
-// excerptFetch) and [더보기]'s size on every pick and relayout (layout/flow-panel-size.ts renderSizeSegment). The word
+// excerptFetch). The word
 // with the focus goes with the old words, and the focus would land on the body: an arrow's walk would end there, as
 // would Enter or Space on the chosen word, and the next Tab would begin again from the page's start. So each draw notes
 // where the focus was (segmentFocusAt) and gives it back to the word now at `index` - the last when there are fewer -
@@ -1573,7 +1573,17 @@ function i18nStart() {
     attributeFilter: I18N_ATTRS,
   });
 }
-// [더보기]'s language segment: saves lang (ko or en) as this device's choice and reloads in it - the tab's draft is
+// Only a language switch should reopen the menu. Consume this tab-local hint
+// once, so an ordinary reload or a link to another document stays on the page.
+function takeLanguageMenu() {
+  try {
+    const saved = sessionStorage.getItem('limnLanguageMenu');
+    sessionStorage.removeItem('limnLanguageMenu');
+    if (saved !== null && Number.isFinite(Number(saved))) return Number(saved);
+  } catch (error) {}
+  return null;
+}
+// The language segment saves lang (ko or en) as this device's choice and reloads in it - the tab's draft is
 // kept (sessionStorage). The language on screen does nothing; nothing asks first. A ?lang= would beat the saved choice,
 // so the reload drops it and keeps the hash (document and place). Without one the address is unchanged, and replacing
 // an address that has a hash with itself only jumps to that hash inside the page, loading nothing - so that case
@@ -1582,6 +1592,7 @@ function switchLang(lang) {
   if ((lang !== UI_LANG.KO && lang !== UI_LANG.EN) || lang === LANG) return;
   try {
     localStorage.setItem('limnLang', lang);
+    if ($('#more').open) sessionStorage.setItem('limnLanguageMenu', String($('#more').scrollTop));
   } catch (error) {}
   const address = new URL(window.location.href);
   address.searchParams.delete('lang');
@@ -3857,13 +3868,10 @@ function clampSide(width, bounds) {
   return Math.round(Math.min(bounds.max, Math.max(bounds.min, width)));
 }
 // Cycles through preset steps: the next step wider than the current width, wrapping to the narrowest if already at the
-// widest. presetIndex is the step within +-4px (or -1 if none matches).
+// widest.
 function nextPreset(presets, width) {
   const wider = presets.find((preset) => preset > width + 4);
   return wider === undefined ? presets[0] : wider;
-}
-function presetIndex(presets, width) {
-  return presets.findIndex((preset) => Math.abs(preset - width) <= 4);
 }
 // Where a handle drag lands (docs/handbook/viewer.md §패널 폭과 시트 높이). requestedWidth = the width the pointer asks
 // for: the drag-start width plus how far it moved left, unclamped (a drag from the collapsed rail starts at 0).
@@ -3902,7 +3910,7 @@ function currentSideWidth() {
   return Math.round($('#right').getBoundingClientRect().width);
 }
 // The width the panel has in this layout, open or folded: the layout's saved width (sideKey), else its default, inside
-// its bounds. applySideWidth draws it; renderSizeSegment checks it.
+// its bounds. applySideWidth draws it.
 function sideWidthFor(bounds) {
   const saved = prefs()[sideKey()];
   return clampSide(typeof saved === 'number' ? saved : bounds.def, bounds);
@@ -3953,7 +3961,9 @@ function sheetFraction() {
 // Draws the sheet height: the band's own (sheetFraction), or on the tablet sheet its composing lift (tabletLift). Never
 // saved.
 function applySheet() {
-  document.documentElement.style.setProperty('--sheet-f', String(tabletLift()));
+  const fraction = tabletLift();
+  document.documentElement.style.setProperty('--sheet-f', String(fraction));
+  $('#sheet-grip').setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
 }
 // The tablet sheet's height for need (the fraction of the screen the composer down to its note or open editor and the
 // save row take): its own height if they fit, else just what they need, at most SHEET_TAB_LIFT_MAX; a higher chosen
@@ -3978,36 +3988,6 @@ function tabletLift() {
     last = open ? editor : verdictRow.getClientRects().length ? verdictRow : $('#note'),
     bottom = last.getBoundingClientRect().bottom - panel.getBoundingClientRect().top + panel.scrollTop;
   return sheetLift(fraction, (bottom + 8 + $('#c-actions').offsetHeight) / window.innerHeight);
-}
-// The '패널 폭' (wide/mid) / '시트 높이' (narrow) segment control inside [⋯], the size now chosen checked. The width
-// checked is the one the layout gives the panel (sideWidthFor), not one measured or last shown: a folded panel measures
-// 0 wide (the tablet's [더보기], its panel folded at first, would check no width at all), and a layout change draws
-// this row (applyLayout) before the panel takes the new layout's width (applySideWidth), so a measured width is the old
-// layout's - a step checked that the panel does not open at, and Home on the row choosing nothing.
-function renderSizeSegment() {
-  const box = $('#m-size');
-  if (!box) return;
-  const narrow = LAYOUT === LAYOUT_MODE.NARROW,
-    at = segmentFocusAt(box);
-  $('#m-size-l').textContent = narrow ? '시트 높이' : '패널 폭';
-  box.setAttribute('aria-label', narrow ? '시트 높이' : '패널 폭');
-  let names, checkedIndex;
-  if (narrow) {
-    names = ['낮게', '보통', '높게'];
-    const fraction = sheetFraction();
-    checkedIndex = SHEET_FRACTIONS.findIndex((stop) => Math.abs(stop - fraction) <= 0.02);
-  } else {
-    names = ['좁게', '보통', '넓게'];
-    const bounds = sideBounds(LAYOUT, window.innerWidth);
-    checkedIndex = presetIndex(bounds.presets, sideWidthFor(bounds));
-  }
-  setHtml(
-    box,
-    html`${names.map((name, index) => html`<button class="${index === checkedIndex ? 'on' : ''}" role="radio" aria-checked="${index === checkedIndex}" data-act="size-preset" data-i="${index}">${name}</button>`)}`,
-  );
-  // One Tab stop, the size chosen (else the first: a dragged width has none), and the focus kept (main.ts).
-  roveSegment(box);
-  keepSegmentFocus(box, at);
 }
 // Sets SHEET_KEPT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
 function setSheetKept(value) {
@@ -4253,7 +4233,6 @@ function applyLayout() {
   stickTop();
   frameHost().placeStatus();
   if ($('#more').open) {
-    renderSizeSegment();
     placeMore();
   }
   frameHost().drawChangesView();
@@ -4313,23 +4292,19 @@ function applySide() {
   if (!composing) setSheetKept(false);
   // The phone sheet's composing lift; the tablet sheet's is tabletLift (layout/flow-panel-size.ts).
   body.classList.toggle('sheet-up', composing && !SHEET_KEPT && BAND === LAYOUT_BAND.PHONE);
-  // The toggles' names: the review count only where its pill sits inside them (the wide nav bar); every compact bar's
-  // [핀 N] names what it shows first and leaves the count to its own half [검토 M].
+  // Name the panel before its count so a collapse never sounds like closing several pins.
   const label =
-      translate(open ? '패널 접기' : '패널 펴기') +
-      ' · ' +
-      translateTemplate('열린 핀 {n}', { n: pinCount }) +
-      (reviewCount ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
-      (dot ? ' · ' + translate('작성 중') : ''),
-    sheet =
-      (open && LAYOUT === LAYOUT_MODE.NARROW ? translate('닫기') + ' · ' : '') +
-      translateTemplate('핀 {n}', { n: pinCount }) +
-      ' · ' +
-      translate(open ? '패널 접기' : '패널 펴기') +
-      (dot ? ' · ' + translate('작성 중') : '');
+    (open && LAYOUT === LAYOUT_MODE.NARROW ? translate('닫기') + ' · ' : '') +
+    translate('핀 목록') +
+    ' · ' +
+    translate(open ? '패널 접기' : '패널 펴기') +
+    ' · ' +
+    translateTemplate('열린 핀 {n}', { n: pinCount }) +
+    (reviewCount && LAYOUT === LAYOUT_MODE.WIDE ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
+    (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.setAttribute('aria-label', LAYOUT !== LAYOUT_MODE.WIDE ? sheet : label);
+    toggle.setAttribute('aria-label', label);
     findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
@@ -4846,7 +4821,7 @@ function showSheet(dialog) {
   dialog.showModal();
   dialog.focus({ preventScroll: true });
 }
-// Opens [더보기] with its view group drawn for now: the sheet-height or panel-width segment and the zoom figure, and
+// Opens [더보기] with its view group drawn for now: the zoom figure, and
 // its foot on one ink line (footInk); on the wide desktop it is a menu under [⋯] (placeMore), which says it is open
 // (aria-expanded).
 function openMore() {
@@ -4854,7 +4829,6 @@ function openMore() {
   if (sheet.open) return;
   hideTip();
   frameHost().drawZoom();
-  renderSizeSegment();
   placeMore();
   showSheet(sheet);
   footInk();
@@ -5249,6 +5223,9 @@ function dialogFrame() {
   return html`<div class="ns-head">
       <span class="ns-grab" aria-hidden="true"></span>
       <div class="row">
+        <button class="btn-ghost more-back" aria-label="${translate('메뉴로 돌아가기')}" hidden>
+          ${lucideIcon('chevron-left')}<span>${translate('메뉴')}</span>
+        </button>
         <h2 id="access-h">${translate('접근 관리')}</h2>
         <span class="sp"></span>
         <button class="btn-sm" data-act="access-close" data-tip="${translate('접근 관리 닫기 (Esc)')}">
@@ -7354,7 +7331,6 @@ function drawPos() {
         );
   const nameSpan = $('#btn-pos-n');
   nameSpan.textContent = label.name;
-  nameSpan.hidden = !label.name;
   // Beside the phone's split and more buttons, keep the current page or line intact.
   // The sheet and accessible name still give the total when the counter is too long.
   const compact = multiDoc() && !isRevisions && window.innerWidth < 480;
@@ -7365,6 +7341,10 @@ function drawPos() {
   button.setAttribute('aria-label', label.label);
   button.dataset.tip = translate('문서·보기·쪽·목차로 갑니다');
   $('#btn-pos-dot').hidden = !DOCS.some((other) => other.key !== DOC && (other.stale_build || other.building));
+  // A partial title can describe a different document. Keep the full title in
+  // the accessible name, and show only the location if the title cannot fit.
+  nameSpan.hidden = !label.name;
+  if (label.name && nameSpan.scrollWidth > nameSpan.clientWidth) nameSpan.hidden = true;
 }
 
 // REVISION_VIEW: one changes-view visit owns the selected commit, source text and request sequence (seq). overlay is a
@@ -8166,7 +8146,7 @@ function drawPinGuide(message) {
   let text = message
     ? translate(message)
     : REVISION_VIEW.format === DIFF_FORMAT.RENDERED
-      ? target.mdcMsg || translate('두 판을 그려 견주는 중입니다.')
+      ? target.mdcMsg || translate('두 버전을 그려 견주는 중입니다.')
       : REVISION_VIEW.format === DIFF_FORMAT.OVERLAY
         ? translateTemplate('직전 빌드와 지금 빌드의 {page}쪽을 겹쳐 보입니다 — [이전]·[지금]으로 바꿔 보세요', {
             page: target.page,
@@ -9954,6 +9934,8 @@ async function pollBuildOnce() {
   } catch (error) {
     return;
   }
+  // Reloading during the body read can leave this poll without a result in WebKit.
+  if (!build) return;
   // showDoc queries again after a switch, including a return to this key
   if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
   const chip = $('#build-chip');
@@ -15295,7 +15277,6 @@ function setSideWidth(width) {
   showSideWidth(width, bounds);
   savePrefs({ [sideKey()]: width });
   relayout();
-  renderSizeSegment();
 }
 // The handle's double click and Space: the next preset width.
 function cycleSideWidth() {
@@ -15311,7 +15292,6 @@ function setSheetFraction(fraction) {
   savePrefs({ [sheetPref().key]: Math.round(fraction * 10000) / 10000 });
   applySheet();
   if (!SIDE_OPEN) setSide(true);
-  renderSizeSegment();
 }
 // The next height stop above the one shown (the composing lift counts as shown); wraps to the lowest.
 function cycleSheet() {
@@ -15320,14 +15300,6 @@ function cycleSheet() {
       : sheetFraction(),
     nextIndex = SHEET_FRACTIONS.findIndex((stop) => stop > shown + 0.02);
   setSheetFraction(SHEET_FRACTIONS[nextIndex < 0 ? 0 : nextIndex]);
-}
-// Applies the size row's preset at index: a sheet height on narrow, else a panel width.
-function sizePreset(index) {
-  if (LAYOUT === LAYOUT_MODE.NARROW) {
-    setSheetFraction(SHEET_FRACTIONS[index]);
-    return;
-  }
-  setSideWidth(sideBounds(LAYOUT, window.innerWidth).presets[index]);
 }
 
 // Panel width handle - mouse, touch and pen all share one Pointer Events path. The handle has touch-action:none, so
@@ -18946,10 +18918,10 @@ function bindPictures(
       missing = true;
       box.dataset.reason =
         item?.status === 'file_not_found'
-          ? translate('이 판에는 그림 파일이 없습니다.')
+          ? translate('이 버전에는 그림 파일이 없습니다.')
           : item?.status === 'asset_too_large'
             ? translate('그림이 8 MiB를 넘습니다.')
-            : translate('이 판의 그림을 확인할 수 없습니다.');
+            : translate('이 버전의 그림을 확인할 수 없습니다.');
     }
   }
   return missing;
@@ -20260,7 +20232,7 @@ function showMarkdownHint() {
   setHtml(
     help,
     html`<span class="t-mouse">${translate('글을')} <b>${translate('끌어')}</b> ${translate('고르면 그 줄을,')} <b>${translate('블록을 누르면')}</b> ${translate('그 블록을 고르고')}</span><span class="t-touch"><b>${translate('블록을 누르면')}</b> ${translate('그 블록을,')} <b>${translate('길게 눌러')}</b> ${translate('글을 고르면 그 줄을 고르고')}</span> ${translate('그 자리의')} <b>${translate('원문 줄 번호')}</b>${translate('가 핀의 위치가 됩니다.')}<br>
-    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [더보기]에 있습니다.')}</span>`,
+    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [메뉴]에 있습니다.')}</span>`,
   );
 }
 // The empty list's help (#empty) for a text document: a line is picked by a press, lines by a drag.
@@ -20270,7 +20242,7 @@ function showTextHint() {
   setHtml(
     help,
     html`<span class="t-mouse"><b>${translate('줄을 누르면')}</b> ${translate('그 줄을,')} ${translate('글을')} <b>${translate('끌어')}</b> ${translate('고르면 그 줄들을 고르고')}</span><span class="t-touch"><b>${translate('줄을 누르면')}</b> ${translate('그 줄을,')} <b>${translate('길게 눌러')}</b> ${translate('글을 고르면 그 줄들을 고르고')}</span> ${translate('그 자리의')} <b>${translate('원문 줄 번호')}</b>${translate('가 핀의 위치가 됩니다.')}<br>
-    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [더보기]에 있습니다.')}</span>`,
+    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [메뉴]에 있습니다.')}</span>`,
   );
 }
 
@@ -21974,7 +21946,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
   }
   // the guide line says what this compare finds, once it has (ringPinBlocks)
   if (REVISION_VIEW.target) setTargetGuideLine(REVISION_VIEW.target, '');
-  pane.replaceChildren(waitLine(translate('두 판을 읽는 중입니다.')));
+  pane.replaceChildren(waitLine(translate('두 버전을 읽는 중입니다.')));
   drawCompareNavigator();
   const pinTarget = revisionPinFor(id);
   let answer,
@@ -21984,7 +21956,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
     const [sides, pinDiff] = await Promise.all([
       api('GET /api/revision-source', {
         query: withDocQuery(query + '&images=1', docKey),
-        what: '두 판 읽기',
+        what: '두 버전 읽기',
         silent: true,
       }),
       pinTarget
@@ -22003,8 +21975,8 @@ async function showRenderedCompare(id, base, seq, docKey) {
       pane.replaceChildren(
         compareNotice(
           why
-            ? translateTemplate('두 판을 읽지 못했습니다: {error}', { error: why })
-            : translate('두 판을 읽지 못했습니다.'),
+            ? translateTemplate('두 버전을 읽지 못했습니다: {error}', { error: why })
+            : translate('두 버전을 읽지 못했습니다.'),
         ),
       );
     }
@@ -22013,8 +21985,8 @@ async function showRenderedCompare(id, base, seq, docKey) {
   if (!live()) return;
   const bad = (
     [
-      [answer.old, translate('옛 판')],
-      [answer.new, translate('새 판')],
+      [answer.old, translate('기존 버전')],
+      [answer.new, translate('새 버전')],
     ]
   ).find(([side]) => side && !Array.isArray(side.lines));
   if (bad) {
@@ -22022,7 +21994,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
     sayCompareStatus(answer, null);
     return;
   }
-  pane.replaceChildren(waitLine(translate('두 판을 그려 견주는 중입니다.')));
+  pane.replaceChildren(waitLine(translate('두 버전을 그려 견주는 중입니다.')));
   const oldSide = await drawSide(answer.old ? answer.old.lines : null, live);
   if (!live()) return;
   const newSide = oldSide.root ? await drawSide(answer.new ? answer.new.lines : null, live) : { root: null, why: '' };
@@ -22096,7 +22068,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
     frame.insertBefore(
       compareInfoLine(
         translate(
-          '두 판의 그린 문서가 같습니다 — 줄 끝·공백·HTML 주석처럼 그리지 않는 곳만 바뀌었습니다. 정확한 변경은 [소스 diff]에 있습니다.',
+          '두 버전의 그린 문서가 같습니다 — 줄 끝·공백·HTML 주석처럼 그리지 않는 곳만 바뀌었습니다. 정확한 변경은 [소스 diff]에 있습니다.',
         ),
       ),
       head,
@@ -22227,7 +22199,7 @@ function ringPinBlocks(
           : '')
       : meets.length
         ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 보라 테두리로 표시했습니다')
-        : translate('새 판에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
+        : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
   const first = shown[0];
   if (!first) return -1;
@@ -22795,11 +22767,11 @@ function renderCommitList() {
     const classes = ['rc-row'];
     const endpoint =
       REVISION_VIEW.picking && row.id === REVISION_VIEW.commit
-        ? translate('선택한 판')
+        ? translate('선택한 버전')
         : REVISION_VIEW.base && row.id === REVISION_VIEW.commit
-          ? translate('이후 판')
+          ? translate('이후 버전')
           : REVISION_VIEW.base && row.id === REVISION_VIEW.base
-            ? translate('이전 판')
+            ? translate('이전 버전')
             : '';
     if (inside.has(row.id)) classes.push('in');
     if (ends.has(row.id)) classes.push('end');
@@ -29127,7 +29099,7 @@ function drawDoneRead(list, open) {
 // taken off:
 // - H, pressed and let go, turns them off, and on again; held, it flips them only for as long as it is down
 //   (MARKS_HOLD_MS).
-// - [더보기]'s switch [핀 표시] does the same on a touch screen; it closes the sheet so the page shows.
+// - [더보기]'s switch [핀 표시] does the same on a touch screen; the menu stays open for further adjustments.
 // While they are off the status line says so and offers [다시 보이기]. A card's [보기], which goes to a pin's mark,
 // brings them back. A save's or an append's undo chip sits on its mark and stays on show there, the marks still off
 // (components.css). Off is this page's state only (never stored): a reload shows every mark. Only the marks go. The
@@ -44141,7 +44113,11 @@ function areaWidth() {
     if (position === 'absolute' || position === 'fixed') continue;
     left = Math.max(left, element.getBoundingClientRect().right);
   }
-  return area.right - left;
+  // On opening, the overlay will reserve space for the panel and its grip (responsive.css).
+  const covered = document.body.matches('.mid-overlay.side-open:not(.split-open)')
+    ? $('#right').offsetWidth + $('#grip').offsetWidth
+    : 0;
+  return area.right - left - covered;
 }
 // Stands the two panes as the area's width allows and gives each its share: side by side the widths, one under the
 // other the heights (--split-main and --split-side as flex grows, --split-main-fr and --split-side-fr as grid rows,
@@ -44151,6 +44127,10 @@ function applyOrientation() {
     body = document.body,
     area = $('#pdf-body'),
     share = SPLIT.share;
+  // The launch buttons show the separator's direction even before the pane opens.
+  const grip = $('#split-grip');
+  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
+  if (!SPLIT.open) return orient;
   setSplitOrient(orient);
   body.classList.toggle('split-row', orient === SPLIT_ORIENT.ROW);
   body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
@@ -44158,8 +44138,6 @@ function applyOrientation() {
   area.style.setProperty('--split-side', String(share));
   area.style.setProperty('--split-main-fr', 1 - share + 'fr');
   area.style.setProperty('--split-side-fr', share + 'fr');
-  const grip = $('#split-grip');
-  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));
@@ -44904,7 +44882,7 @@ function shownSideDoc() {
 // A relayout of the frame (layout/flow.ts relayout, its areaShared step: before the main pane fits its pages to what is
 // left): the panes stand as the new width allows.
 function standSplitPanes() {
-  if (SPLIT.open) applyOrientation();
+  if (multiDoc()) applyOrientation();
 }
 // The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
 // reflowed already, goes back to the line it was at.
@@ -44950,6 +44928,7 @@ function bootSplit() {
   loadSideSpots();
   setSplitShare(splitShare(prefs().splitShare));
   offerSplit(multiDoc());
+  standSplitPanes();
   const side = hashSide();
   if (side && docInfo(side) && multiDoc()) openSplit(side);
   else if (side) setSideHash(null);
@@ -45065,6 +45044,13 @@ function listenToSplit() {
     },
     { passive: true },
   );
+  // A floating pin panel reveals its grip without resizing the document. A docked one
+  // changes the available width. Both affect the direction shown before the split opens.
+  const launch = new ResizeObserver(() => {
+    if (!SPLIT.open) standSplitPanes();
+  });
+  launch.observe($('#grip'));
+  launch.observe($('#pdf-center'));
   let width = 0;
   new ResizeObserver(() => {
     const now = $('#split-body').clientWidth;
@@ -45370,6 +45356,33 @@ setInterval(tickRel, 60000);
 window.addEventListener('pagehide', saveView);
 window.addEventListener('pagehide', syncDraft);
 
+// A child opened from the menu can return to the same entry. A direct shortcut
+// has no parent menu. Explicit close always dismisses the whole interaction.
+function prepareMenuReturn(dialog, opener) {
+  const back = findElement(dialog, '.more-back', HTMLButtonElement);
+  const scroll = $('#more').scrollTop;
+  back.hidden = false;
+  const resume = () => {
+    dialog.close();
+    openMore();
+    $('#more').scrollTop = scroll;
+    // Access refreshes its member count by rebuilding the menu entry.
+    const entry = opener.isConnected ? opener : document.getElementById(opener.id);
+    entry?.focus({ preventScroll: true });
+  };
+  back.onclick = resume;
+  dialog.addEventListener('cancel', resume);
+  dialog.addEventListener(
+    'close',
+    () => {
+      back.hidden = true;
+      back.onclick = null;
+      dialog.removeEventListener('cancel', resume);
+    },
+    { once: true },
+  );
+}
+
 let HELP_BACK = null;
 // Opens help with its head on one ink line (headInk); closing it gives the focus back to what had it.
 function openHelp() {
@@ -45381,7 +45394,7 @@ function openHelp() {
   headInk();
 }
 $('#help').addEventListener('close', () => {
-  if (HELP_BACK && HELP_BACK.focus) HELP_BACK.focus();
+  if (HELP_BACK && !$('#more').open) HELP_BACK.focus();
   HELP_BACK = null;
 });
 
@@ -45425,6 +45438,9 @@ document.addEventListener('click', (event) => {
     id = host ? Number(host.dataset.id) : null,
     inEdit = !!control.closest('.edit');
   const fromMore = !!control.closest('#more');
+  if (fromMore && control.dataset.act === 'trash-open') prepareMenuReturn($('#trash'), control);
+  if (fromMore && control.dataset.act === 'help') prepareMenuReturn($('#help'), control);
+  if (fromMore && control.dataset.act === 'access-open') prepareMenuReturn($('#access'), control);
   if (fromMore && (control.dataset.close || control.dataset.act === 'help')) $('#more').close();
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
@@ -45458,9 +45474,6 @@ document.addEventListener('click', (event) => {
       break;
     case 'more-close':
       $('#more').close();
-      break;
-    case 'size-preset':
-      sizePreset(Number(control.dataset.i));
       break;
     case 'card-toggle':
       if (id == null) break;
@@ -46269,6 +46282,12 @@ async function boot() {
   updateSectionStrip();
   bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)
+  const menuScroll = takeLanguageMenu();
+  if (menuScroll !== null) {
+    openMore();
+    $('#more').scrollTop = menuScroll;
+    findElement($('#m-lang'), '[aria-checked=true]', HTMLButtonElement).focus({ preventScroll: true });
+  }
   if (isMarkdownDoc())
     coach(
       COARSE_POINTER_QUERY.matches ? 'touch' : 'mouse',

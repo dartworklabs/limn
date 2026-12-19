@@ -1308,7 +1308,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
   }
   // the guide line says what this compare finds, once it has (ringPinBlocks)
   if (REVISION_VIEW.target) setTargetGuideLine(REVISION_VIEW.target, '');
-  pane.replaceChildren(waitLine(translate('두 판을 읽는 중입니다.')));
+  pane.replaceChildren(waitLine(translate('두 버전을 읽는 중입니다.')));
   drawCompareNavigator();
   const pinTarget = revisionPinFor(id);
   let answer,
@@ -1318,7 +1318,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     const [sides, pinDiff] = await Promise.all([
       api('GET /api/revision-source', {
         query: withDocQuery(query + '&images=1', docKey),
-        what: '두 판 읽기',
+        what: '두 버전 읽기',
         silent: true,
       }),
       pinTarget
@@ -1337,8 +1337,8 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
       pane.replaceChildren(
         compareNotice(
           why
-            ? translateTemplate('두 판을 읽지 못했습니다: {error}', { error: why })
-            : translate('두 판을 읽지 못했습니다.'),
+            ? translateTemplate('두 버전을 읽지 못했습니다: {error}', { error: why })
+            : translate('두 버전을 읽지 못했습니다.'),
         ),
       );
     }
@@ -1347,8 +1347,8 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
   if (!live()) return;
   const bad = (
     [
-      [answer.old, translate('옛 판')],
-      [answer.new, translate('새 판')],
+      [answer.old, translate('기존 버전')],
+      [answer.new, translate('새 버전')],
     ] as const
   ).find(([side]) => side && !Array.isArray(side.lines));
   if (bad) {
@@ -1356,7 +1356,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     sayCompareStatus(answer, null);
     return;
   }
-  pane.replaceChildren(waitLine(translate('두 판을 그려 견주는 중입니다.')));
+  pane.replaceChildren(waitLine(translate('두 버전을 그려 견주는 중입니다.')));
   const oldSide = await drawSide(answer.old ? answer.old.lines : null, live);
   if (!live()) return;
   const newSide = oldSide.root ? await drawSide(answer.new ? answer.new.lines : null, live) : { root: null, why: '' };
@@ -1430,7 +1430,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     frame.insertBefore(
       compareInfoLine(
         translate(
-          '두 판의 그린 문서가 같습니다 — 줄 끝·공백·HTML 주석처럼 그리지 않는 곳만 바뀌었습니다. 정확한 변경은 [소스 diff]에 있습니다.',
+          '두 버전의 그린 문서가 같습니다 — 줄 끝·공백·HTML 주석처럼 그리지 않는 곳만 바뀌었습니다. 정확한 변경은 [소스 diff]에 있습니다.',
         ),
       ),
       head,
@@ -1561,7 +1561,7 @@ function ringPinBlocks(
           : '')
       : meets.length
         ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 보라 테두리로 표시했습니다')
-        : translate('새 판에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
+        : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
   const first = shown[0];
   if (!first) return -1;

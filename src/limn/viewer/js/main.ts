@@ -35,7 +35,7 @@ import {
   setEditRequestKind,
   findAnyPin,
 } from './app/state.ts';
-import { switchLang, i18nStart, translate } from './platform/i18n.ts';
+import { switchLang, takeLanguageMenu, i18nStart, translate } from './platform/i18n.ts';
 import { accessAction, loadAccess } from './access/flow.ts';
 import { setTheme, applyTheme, savePrefs, prefs } from './platform/prefs.ts';
 import { copyText, setRequestFallback, api } from './platform/api.ts';
@@ -117,7 +117,6 @@ import {
 } from './documents/view-status.ts';
 import { applySideWidth, outlineOverlay } from './layout/flow-panel-size.ts';
 import { arrivalLetGo } from './layout/flow-scroll.ts';
-import { sizePreset } from './layout/flow-panel-actions.ts';
 import {
   actualSize,
   fitToWidth,
@@ -278,7 +277,7 @@ import { setPinVerdicts } from './pins/state-seams.ts';
 import { applyRepick, badgeMovePin, repickFromBadge, restartRepick, startRepick } from './composer/flow-repick.ts';
 import { downloadPdf, hideBuildErr, showBuildErr, syncBuildErrChip } from './documents/flow-rebuild.ts';
 import { NOTICE_HOST, NOTICE_KIND } from './platform/tables.ts';
-import { $, $$, eventElement, findClosest, focusedElement } from './platform/dom.ts';
+import { $, $$, eventElement, findClosest, findElement, focusedElement } from './platform/dom.ts';
 import { offeredWords, shownWords, roveSegment } from './platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from './app/rules-tables.ts';
 import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn, pdoc } from './documents/state.ts';
@@ -543,6 +542,33 @@ setInterval(tickRel, 60000);
 window.addEventListener('pagehide', saveView);
 window.addEventListener('pagehide', syncDraft);
 
+// A child opened from the menu can return to the same entry. A direct shortcut
+// has no parent menu. Explicit close always dismisses the whole interaction.
+function prepareMenuReturn(dialog: HTMLDialogElement, opener: HTMLElement) {
+  const back = findElement(dialog, '.more-back', HTMLButtonElement);
+  const scroll = $('#more').scrollTop;
+  back.hidden = false;
+  const resume = () => {
+    dialog.close();
+    openMore();
+    $('#more').scrollTop = scroll;
+    // Access refreshes its member count by rebuilding the menu entry.
+    const entry = opener.isConnected ? opener : document.getElementById(opener.id);
+    entry?.focus({ preventScroll: true });
+  };
+  back.onclick = resume;
+  dialog.addEventListener('cancel', resume);
+  dialog.addEventListener(
+    'close',
+    () => {
+      back.hidden = true;
+      back.onclick = null;
+      dialog.removeEventListener('cancel', resume);
+    },
+    { once: true },
+  );
+}
+
 let HELP_BACK: HTMLElement | null = null;
 // Opens help with its head on one ink line (headInk); closing it gives the focus back to what had it.
 function openHelp() {
@@ -554,7 +580,7 @@ function openHelp() {
   headInk();
 }
 $('#help').addEventListener('close', () => {
-  if (HELP_BACK && HELP_BACK.focus) HELP_BACK.focus();
+  if (HELP_BACK && !$('#more').open) HELP_BACK.focus();
   HELP_BACK = null;
 });
 
@@ -598,6 +624,9 @@ document.addEventListener('click', (event) => {
     id = host ? Number(host.dataset.id) : null,
     inEdit = !!control.closest('.edit');
   const fromMore = !!control.closest('#more');
+  if (fromMore && control.dataset.act === 'trash-open') prepareMenuReturn($('#trash'), control);
+  if (fromMore && control.dataset.act === 'help') prepareMenuReturn($('#help'), control);
+  if (fromMore && control.dataset.act === 'access-open') prepareMenuReturn($('#access'), control);
   if (fromMore && (control.dataset.close || control.dataset.act === 'help')) $('#more').close();
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
@@ -631,9 +660,6 @@ document.addEventListener('click', (event) => {
       break;
     case 'more-close':
       $('#more').close();
-      break;
-    case 'size-preset':
-      sizePreset(Number(control.dataset.i));
       break;
     case 'card-toggle':
       if (id == null) break;
@@ -1442,6 +1468,12 @@ async function boot() {
   updateSectionStrip();
   bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)
+  const menuScroll = takeLanguageMenu();
+  if (menuScroll !== null) {
+    openMore();
+    $('#more').scrollTop = menuScroll;
+    findElement($('#m-lang'), '[aria-checked=true]', HTMLButtonElement).focus({ preventScroll: true });
+  }
   if (isMarkdownDoc())
     coach(
       COARSE_POINTER_QUERY.matches ? 'touch' : 'mouse',

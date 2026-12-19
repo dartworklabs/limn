@@ -341,7 +341,15 @@ TEXT, ICON, INACTIVE = 4.5, 3.0, None
 # The dimming rules the walk does not reach, keyed as READ keys them: what each is held to instead, and why the walk does
 # not reach it. A rule here that the walk reaches, or that the page lacks, fails the walk's test, so the list stays true.
 NOT_WALKED: dict[str, tuple[float | None, str]] = {
+    ".md .md-diagram-tools, .md .md-diagram-error": (TEXT, "the notes fixture contains no Mermaid block"),
+    ".md-caption, .md-versions, .md-inspect-tools": (TEXT, "the walk does not open the image comparison"),
+    '@media (hover: hover) .md .md-pic:not(.md-version > *):not(:where(:not(:disabled, [aria-disabled="true"])):hover, :focus-within) > .md-enlarge': (
+        INACTIVE,
+        "the magnifier is hidden until its picture has hover or focus",
+    ),
     # icons: non-text, 3:1
+    ".outline-edge .outline-close": (ICON, "the outline edge close icon"),
+    "body.side-open #grip > svg": (ICON, "the pin panel collapse icon"),
     "#more .more-grid button > .ic:last-child:not(:first-child)": (ICON, "[더보기] rows' trailing chevron"),
     "#nav-toc-toggle": (ICON, "the outline toggle, an icon button"),
     "#sel-pop .sp-head button": (ICON, "the selection popover's cancel button"),

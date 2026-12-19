@@ -479,7 +479,10 @@ class Swap(SplitBase):
                 for coord, size in (("x", "width"), ("y", "height")):
                     offset = abs(swap[coord] + swap[size] / 2 - grip[coord] - grip[size] / 2)
                     self.assertLessEqual(offset, 0.5)
-                # Both visible handles flanking the button must belong to the separator.
+                # The separator remains draggable on both sides, without decoration flanking the button.
+                self.assertEqual(
+                    page.locator("#split-grip").evaluate("e=>getComputedStyle(e,'::before').content"), "none"
+                )
                 for delta in (-36, 36):
                     x = grip["x"] + grip["width"] / 2 + (delta if axis == "y" else 0)
                     y = grip["y"] + grip["height"] / 2 + (delta if axis == "x" else 0)
@@ -519,15 +522,15 @@ class Swap(SplitBase):
                     page.click("#split-swap")
                 page.wait_for_function("DOC==='nt' && SPLIT.doc==='ms'")
 
-    def test_drag_highlights_only_the_handles_and_dismisses_its_tooltip(self):
+    def test_drag_highlights_the_swap_control_and_dismisses_its_tooltip(self):
         """Feedback stays on the divider while it moves, with no tooltip left at the point of the press."""
         page = self.view()
         self.open_split(page, "rv")
         grip = page.locator("#split-grip")
         color = "e => getComputedStyle(e).backgroundColor"
         idle = grip.evaluate(color)
-        handles = "e => getComputedStyle(e, '::before').color"
-        handle_color = grip.evaluate(handles)
+        swap = page.locator("#split-swap")
+        swap_color = swap.evaluate(color)
         before = box(page, "#split-grip")
         # A press near the left edge of the extended hit area keeps its offset as the grip moves.
         x, y = before["x"] - 6, before["y"] + before["height"] / 2 - 36
@@ -537,7 +540,9 @@ class Swap(SplitBase):
         page.mouse.down()
         self.assertFalse(page.is_visible("#tip"))
         self.assertEqual(grip.evaluate(color), idle)
-        self.assertNotEqual(grip.evaluate(handles), handle_color)
+        page.wait_for_function(
+            "idle => getComputedStyle(document.querySelector('#split-swap')).backgroundColor !== idle", arg=swap_color
+        )
         page.mouse.move(x + 60, y)
         page.mouse.up()
         settle(page)
@@ -812,6 +817,37 @@ class Keyboard(SplitBase):
 
 class Bands(SplitBase):
     """The panes stand side by side on a wide area and one under the other on a narrow one."""
+
+    def test_closed_launch_buttons_predict_the_orientation_after_resizing(self):
+        page = self.view(device=PHONE, prefs={"midClosed": True})
+        for width, stacked in ((449, True), (1024, False), (673, True), (877, False)):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 901})
+                orientation = "horizontal" if stacked else "vertical"
+                page.wait_for_function(
+                    "expected => document.querySelector('#split-grip').getAttribute('aria-orientation') === expected",
+                    arg=orientation,
+                    timeout=3500,
+                )
+                self.assertFalse(page.is_visible("#split"))
+                selector = "#btn-split svg" if width == 449 else "#split-open svg"
+                if not page.is_visible(selector):
+                    page.click("#btn-more")
+                    selector = "#m-split svg"
+                self.assertTrue(page.is_visible(selector))
+                expected = "matrix(0, 1, -1, 0, 0, 0)" if stacked else "none"
+                self.assertEqual(page.locator(selector).evaluate("i => getComputedStyle(i).transform"), expected)
+                if page.is_visible("#more"):
+                    page.keyboard.press("Escape")
+
+    def test_overlay_is_counted_before_both_panes_are_visible(self):
+        page = self.view(device={"viewport": {"width": 877, "height": 901}})
+        self.assertEqual(page.get_attribute("#split-grip", "aria-orientation"), "vertical")
+        page.click("#nav-side")
+        settle(page)
+        self.assertEqual(page.get_attribute("#split-grip", "aria-orientation"), "horizontal")
+        self.open_split(page)
+        self.assertEqual(self.state(page)["orient"], "stack")
 
     def test_a_phone_stands_the_panes_one_under_the_other(self):
         page = self.view(device=VIEWPORTS["phone 390x844"])

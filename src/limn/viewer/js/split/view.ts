@@ -182,7 +182,11 @@ function areaWidth() {
     if (position === 'absolute' || position === 'fixed') continue;
     left = Math.max(left, element.getBoundingClientRect().right);
   }
-  return area.right - left;
+  // On opening, the overlay will reserve space for the panel and its grip (responsive.css).
+  const covered = document.body.matches('.mid-overlay.side-open:not(.split-open)')
+    ? $('#right').offsetWidth + $('#grip').offsetWidth
+    : 0;
+  return area.right - left - covered;
 }
 // Stands the two panes as the area's width allows and gives each its share: side by side the widths, one under the
 // other the heights (--split-main and --split-side as flex grows, --split-main-fr and --split-side-fr as grid rows,
@@ -192,6 +196,10 @@ function applyOrientation() {
     body = document.body,
     area = $('#pdf-body'),
     share = SPLIT.share;
+  // The launch buttons show the separator's direction even before the pane opens.
+  const grip = $('#split-grip');
+  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
+  if (!SPLIT.open) return orient;
   setSplitOrient(orient);
   body.classList.toggle('split-row', orient === SPLIT_ORIENT.ROW);
   body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
@@ -199,8 +207,6 @@ function applyOrientation() {
   area.style.setProperty('--split-side', String(share));
   area.style.setProperty('--split-main-fr', 1 - share + 'fr');
   area.style.setProperty('--split-side-fr', share + 'fr');
-  const grip = $('#split-grip');
-  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));

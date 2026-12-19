@@ -1174,6 +1174,27 @@ class OutlineFollow(OutlineBase):
         )
         self.assertEqual(got, {"still": 0, "samePage": 0, "moved": 1})
 
+    def test_outline_edge_closes_after_scrolling_and_returns_focus(self):
+        for device in (DESKTOP, FOLD, TABLET_SHEET):
+            with self.subTest(viewport=device["viewport"]):
+                page = self.long(**device)
+                if not page.is_visible("#outline"):
+                    page.click("#nav-toc-toggle")
+                button = page.locator(".outline-close")
+                outline = page.locator("#outline")
+                before = button.bounding_box()
+                outline.evaluate("e => e.scrollTop = e.scrollHeight")
+                self.assertEqual(button.bounding_box(), before)
+                panel = outline.bounding_box()
+                self.assertAlmostEqual(before["x"], panel["x"] + panel["width"], delta=1)
+                if device == DESKTOP:
+                    button.press("Enter")
+                else:
+                    page.touchscreen.tap(before["x"] + 3, panel["y"] + panel["height"] * 0.75)
+                self.assertFalse(outline.is_visible())
+                self.assertFalse(button.is_visible())
+                self.assertEqual(page.evaluate("document.activeElement.id"), "nav-toc-toggle")
+
     def test_the_overlay_opens_at_the_current_row(self):
         """The overlay of a folded-out phone is the same panel: it opens at the current row, and the focus stays on the toggle."""
         page = self.long(**FOLD)

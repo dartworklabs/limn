@@ -333,7 +333,7 @@ function shownSideDoc() {
 // A relayout of the frame (layout/flow.ts relayout, its areaShared step: before the main pane fits its pages to what is
 // left): the panes stand as the new width allows.
 function standSplitPanes() {
-  if (SPLIT.open) applyOrientation();
+  if (multiDoc()) applyOrientation();
 }
 // The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
 // reflowed already, goes back to the line it was at.
@@ -379,6 +379,7 @@ function bootSplit() {
   loadSideSpots();
   setSplitShare(splitShare(prefs().splitShare));
   offerSplit(multiDoc());
+  standSplitPanes();
   const side = hashSide();
   if (side && docInfo(side) && multiDoc()) openSplit(side);
   else if (side) setSideHash(null);

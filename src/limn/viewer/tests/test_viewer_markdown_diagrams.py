@@ -23,7 +23,7 @@ class Diagrams(MarkdownBase):
 
     MD_TEXT = FLOW + "\n" + SEQUENCE
 
-    def test_pin_toggle_without_review_count_shows_the_action(self):
+    def test_pin_panel_keeps_its_name_and_count_in_both_states(self):
         page = self.open_md()
         page.set_viewport_size({"width": 809, "height": 901})
         page.wait_for_selector("body.lay-mid")
@@ -31,13 +31,18 @@ class Diagrams(MarkdownBase):
         toggles = [page.locator(selector) for selector in ("#btn-side", "#nav-side")]
         widths = []
         for button in toggles:
-            self.assertIn("열기", button.inner_text())
-            self.assertNotIn("닫기", button.inner_text())
+            self.assertIn("핀 목록", button.inner_text())
+            self.assertTrue(button.locator(".ic-panel-left").is_visible())
+            self.assertEqual(button.locator(".side-n").inner_text(), "0")
+            self.assertIn("패널 펴기", button.get_attribute("aria-label"))
+            self.assertEqual(button.evaluate("e=>getComputedStyle(e).boxShadow"), "none")
+            self.assertEqual(button.evaluate("e=>getComputedStyle(e).borderLeftWidth"), "0px")
             widths.append(button.bounding_box()["width"])
         toggles[1].click()
         for button, width in zip(toggles, widths, strict=True):
-            self.assertIn("닫기", button.inner_text())
-            self.assertNotIn("열기", button.inner_text())
+            self.assertIn("핀 목록", button.inner_text())
+            self.assertNotIn("닫기", button.inner_text())
+            self.assertIn("패널 접기", button.get_attribute("aria-label"))
             self.assertEqual(button.bounding_box()["width"], width)
         toggles[0].click()
         self.assertEqual(toggles[1].get_attribute("aria-expanded"), "false")

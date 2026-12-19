@@ -4,7 +4,7 @@
 // taken off:
 // - H, pressed and let go, turns them off, and on again; held, it flips them only for as long as it is down
 //   (MARKS_HOLD_MS).
-// - [더보기]'s switch [핀 표시] does the same on a touch screen; it closes the sheet so the page shows.
+// - [더보기]'s switch [핀 표시] does the same on a touch screen; the menu stays open for further adjustments.
 // While they are off the status line says so and offers [다시 보이기]. A card's [보기], which goes to a pin's mark,
 // brings them back. A save's or an append's undo chip sits on its mark and stays on show there, the marks still off
 // (components.css). Off is this page's state only (never stored): a reload shows every mark. Only the marks go. The

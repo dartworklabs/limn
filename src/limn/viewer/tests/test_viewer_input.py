@@ -752,7 +752,7 @@ class DesktopPanelCollapse(ViewerBase):
         self.drag_grip(page, [page.evaluate(PROBE)["w"]])
         page.wait_for_function("!SIDE_OPEN&&!document.body.classList.contains('side-closing')")
 
-    def test_current_pin_marks_its_number_and_leaves_the_card_edge_clear(self):
+    def test_current_pin_tints_the_card_and_leaves_its_number_and_edge_clear(self):
         for device in (DESK, FOLD):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.view(device)
@@ -763,7 +763,12 @@ class DesktopPanelCollapse(ViewerBase):
                 current.wait_for(timeout=3000)
                 self.assertEqual(current.locator(".head").evaluate("e=>getComputedStyle(e,'::after').content"), "none")
                 number = current.locator(".pin-id:visible")
-                self.assertNotEqual(number.evaluate("e=>getComputedStyle(e).backgroundColor"), "rgba(0, 0, 0, 0)")
+                self.assertEqual(number.evaluate("e=>getComputedStyle(e).backgroundColor"), "rgba(0, 0, 0, 0)")
+                self.assertEqual(number.evaluate("e=>getComputedStyle(e).boxShadow"), "none")
+                other = page.locator("#pins .pin:not([aria-current])").first
+                current.evaluate("e=>e.getAnimations().forEach(a=>a.finish())")
+                color = "e=>getComputedStyle(e).backgroundColor"
+                self.assertNotEqual(current.evaluate(color), other.evaluate(color))
                 self.assertTrue(number.inner_text().startswith("No. "))
 
     def test_the_close_handle_answers_across_its_visible_width(self):
@@ -2299,6 +2304,18 @@ class PhoneTouchSizes(ViewerBase):
         self.assertRegex(head[0], r"^No\. \d+ · L30-L31 · 1쪽$")
         self.assertEqual(page.evaluate(MISSES_44, card + " .acts button," + card + " .head [data-act=view]"), [])
 
+    def test_the_mouse_actions_share_one_compact_gap(self):
+        page = self.view(MOUSE_MID)
+        card = self.open_card(page)
+        gaps = page.locator(card + " .acts button:visible").evaluate_all(
+            """buttons => {
+                const rects = buttons.map(b => b.getBoundingClientRect());
+                return rects.slice(1).map((rect, index) => Math.round(rect.left - rects[index].right));
+            }"""
+        )
+        self.assertGreaterEqual(len(gaps), 3)
+        self.assertEqual(set(gaps), {4})
+
     def test_the_card_row_sits_one_step_under_metadata_and_its_icons_match(self):
         """Actions follow the note's readable metadata by 8px, leaving its touch padding intact.
 
@@ -2336,7 +2353,7 @@ class PhoneTouchSizes(ViewerBase):
         self.assertNotIn(got["fills"][0], ("rgba(0, 0, 0, 0)", "transparent"))
         self.assertEqual(len(set(got["sizes"])), 1, got["sizes"])
         self.assertNotEqual(got["glyphs"][0], got["glyphs"][1])
-        self.assertEqual(got["apart"], [12, 12])
+        self.assertEqual(got["apart"], [8, 8])
         self.assertTrue(got["lock"])
 
     def test_a_tap_anywhere_on_a_collapsed_card_opens_it(self):
@@ -2480,7 +2497,7 @@ class PhoneComposer(ViewerBase):
         """A preset chosen while composing applies at once (the lift never overrides the user)."""
         page = self.view(PHONE_360)
         self.compose(page)
-        page.evaluate("sizePreset(0)")
+        page.evaluate("setSheetFraction(0.45)")
         settle(page)
         self.assertAlmostEqual(page.locator("#right").bounding_box()["height"] / 780, 0.45, delta=0.01)
 
@@ -2965,14 +2982,14 @@ class SegmentedControl(ViewerBase):
                     self.assertEqual(got, [36, 4, 4, 4, 4, 4], s)
 
     def test_more_rows_stand_8px_apart(self):
-        """411x908 [더보기]: the zoom buttons and the sheet-height, theme and language tracks have 8px between each other
+        """411x908 [더보기]: the zoom buttons and the theme and language tracks have 8px between each other
         (the tracks touched: 0px)."""
         page = self.view(phone(411, 908))
         page.evaluate("openMore()")
         settle(page)
         rows = page.evaluate(MORE_ROWS)
-        self.assertEqual(len(rows), 4)
-        self.assertEqual([round(b[0] - a[1], 1) for a, b in zip(rows, rows[1:], strict=False)], [8, 8, 8])
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([round(b[0] - a[1], 1) for a, b in zip(rows, rows[1:], strict=False)], [8, 8])
 
     def test_every_segment_answers_44px(self):
         """411x908: drawn at 28px, every segment of every control still answers a 44px tap."""
@@ -3458,10 +3475,10 @@ class BarChip(ViewerBase):
                         self.assertEqual(page.evaluate(HALF_HITS)["after"], [[-4, 0], [0, 0]])
 
     def test_each_half_is_named_by_what_it_shows_first(self):
-        """411x908: [검토 1]'s name starts with its words ('검토 1 · 검토 대기 핀으로 가기', 'Review 1 · …'), and [핀 3]'s starts with
-        its own and leaves the review count to the other half, in the mid bar too (the same chip there since 2b of the
+        """411x908: [검토 1]'s name starts with its words ('검토 1 · 검토 대기 핀으로 가기', 'Review 1 · …'), and the panel toggle starts
+        with its name and leaves the review count to the other half, in the mid bar too (the same chip there since 2b of the
         cross-resolution pass). A keyboard's ring on [핀 3] is drawn over the review half that meets it."""
-        for lang, side, rv in (("ko", "핀 3 · ", "검토 1 · "), ("en", "Pin 3 · ", "Review 1 · ")):
+        for lang, side, rv in (("ko", "핀 목록 · ", "검토 1 · "), ("en", "Pins · ", "Review 1 · ")):
             with self.subTest(lang=lang):
                 page = self.view(phone(411, 908), lang=lang)
                 names = page.evaluate(
@@ -3480,7 +3497,7 @@ class BarChip(ViewerBase):
         )  # fmt: skip
         page = self.view(MOUSE_MID)
         names = page.evaluate("['#btn-side','#btn-rv'].map(s=>document.querySelector(s).getAttribute('aria-label'))")
-        self.assertTrue(names[0].startswith("핀 3 · ") and names[1].startswith("검토 1 · "), names)
+        self.assertTrue(names[0].startswith("핀 목록 · ") and names[1].startswith("검토 1 · "), names)
 
 
 # The chip's halves: the pins half's drawn width, and each half's hit box against its own box - [left, right] offsets in px
@@ -3534,9 +3551,16 @@ class SheetFocus(ViewerBase):
                 settle(page)
                 self.assertEqual(page.evaluate(self.STATE), [sheet, "none"])
                 page.keyboard.press("Tab")
+                if sheet == "help":
+                    self.assertTrue(page.is_visible("#help .more-back:focus"))
+                    page.keyboard.press("Tab")
                 self.assertEqual(page.evaluate("document.activeElement.dataset.act"), close)
                 page.keyboard.press("Escape")
                 settle(page)
+                if sheet == "help":
+                    self.assertTrue(page.is_visible("#more[open] [data-act=help]:focus"))
+                    page.keyboard.press("Escape")
+                    settle(page)
                 self.before_next_tap(page)
 
 
@@ -3825,13 +3849,13 @@ class TouchLayoutBands(ViewerBase):
         """A height chosen on the tablet sheet goes to sheetFTab and leaves the phone's sheetF alone; its highest step ends
         under the nav bar instead of 48px from the top."""
         page = self.view(touch_device(768, 1024))
-        page.evaluate("sizePreset(1)")
+        page.evaluate("setSheetFraction(0.64)")
         settle(page)
         self.assertAlmostEqual(page.locator("#right").bounding_box()["height"], 0.64 * 1024, delta=1)
         prefs = page.evaluate("prefs()")
         self.assertEqual(prefs.get("sheetFTab"), 0.64)
         self.assertNotIn("sheetF", prefs)
-        page.evaluate("sizePreset(2)")
+        page.evaluate("setSheetFraction(1)")
         settle(page)
         nav = page.locator("#doc-nav").bounding_box()
         self.assertAlmostEqual(page.locator("#right").bounding_box()["y"], nav["y"] + nav["height"], delta=1)
@@ -4374,8 +4398,7 @@ SHEETS = (
             ["#more-label", "ink"],
             ["#more-info", "ink"],
             ["#m-zoom-l", "ink"],
-            ["#m-size-l", "ink"],
-            ["#m-size", "end"],
+            ["#m-lang", "end"],
             ["#m-theme", "end"],
             ["#more .more-grid button", "box"],
             ["#more .more-grid button", "end"],
@@ -5280,6 +5303,8 @@ class BarAndSheets(ViewerBase):
             with self.subTest(width=width):
                 page = self.docs_view(phone(width, 840))
                 self.assertEqual(page.evaluate(BAR)["right"], ["btn-pos", "btn-split", "btn-more"])
+                self.assertTrue(page.is_visible("#btn-pos .ic"))
+                self.assertTrue(page.eval_on_selector("#btn-pos", "b=>b.scrollWidth <= b.clientWidth"))
                 self.assertEqual(page.evaluate(BAR)["spill"], [])
                 self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
                 page.tap("#btn-side")
@@ -5293,6 +5318,15 @@ class BarAndSheets(ViewerBase):
                 page.tap("#split-close")
                 self.assertEqual(page.get_attribute("#btn-split", "aria-pressed"), "false")
                 self.assertEqual(page.evaluate("document.activeElement.id"), "btn-split")
+
+    def test_a_phone_never_shows_half_a_document_name(self):
+        page = self.docs_view(phone(449, 901))
+        page.evaluate("docInfo(DOC).name='측정 방법과 현장 관측 기록'; drawPos()")
+        self.assertFalse(page.is_visible("#btn-pos-n"))
+        self.assertIn("측정 방법과 현장 관측 기록", page.get_attribute("#btn-pos", "aria-label"))
+        self.assertTrue(page.is_visible("#btn-pos-p"))
+        pos, split = [page.locator(sel).bounding_box() for sel in ("#btn-pos", "#btn-split")]
+        self.assertGreaterEqual(split["x"] - pos["x"] - pos["width"], 4)
 
     def test_the_split_button_leaves_room_for_the_current_page_on_a_phone(self):
         for width in (320, 400):
@@ -5565,6 +5599,22 @@ class BarAndSheets(ViewerBase):
             ),
             ["en", "en", '{"note":"쓰던 메모"}'],
         )
+        self.assertTrue(page.is_visible("#more[open]"))
+        self.assertEqual(page.evaluate("document.activeElement.dataset.lang"), "en")
+        page.reload()
+        page.wait_for_function(BOOTED, timeout=20000)
+        self.assertFalse(page.is_visible("#more[open]"))
+
+    def test_menu_children_return_to_their_entry(self):
+        page = self.more_view(BAR_PHONES[0])
+        for child, entry in (("trash", "#m-trash"), ("help", "#more-foot [data-act=help]")):
+            page.locator(entry).click()
+            page.locator(f"#{child} .more-back").click()
+            self.assertTrue(page.is_visible("#more[open]"))
+            self.assertTrue(page.locator(entry).evaluate("e=>e===document.activeElement"))
+        page.locator("#m-trash").click()
+        page.locator("[data-act=trash-close]").click()
+        self.assertFalse(page.is_visible("#more[open]"))
 
     def test_a_language_pick_reloads_an_address_with_only_a_hash(self):
         """The viewer's usual address is /#doc=<key> with no ?lang= (several documents write the hash; a link carries

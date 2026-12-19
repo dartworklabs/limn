@@ -99,6 +99,16 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 @media (hover:hover){#view-switch button:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground)}}
 #outline{display:block;flex:none;width:var(--outline-width);min-width:var(--outline-width);overflow:auto;padding:0 var(--space-2) var(--space-3);
   background:var(--sidebar);font-size:var(--text-sm);box-shadow:inset -1px 0 0 var(--border-seam)}   /* the seam against the PDF area, drawn inside so the outline keeps its 240px and its content width */
+/* The close tab stays at the edge while the outline scrolls. An overlay has no resize
+   grip, so the narrow strip along the rest of that edge can dismiss it too. */
+.outline-edge{position:absolute;z-index:7;left:var(--outline-width);top:0;bottom:0;display:flex;align-items:center;pointer-events:none}
+.outline-edge .outline-close{pointer-events:auto;position:static;border:0;background:var(--sidebar);color:var(--muted-foreground);
+  border-radius:0 var(--radius) var(--radius) 0}
+body:is(.lay-mid,.band-tablet-sheet) .outline-edge{z-index:18}
+body:is(.lay-mid,.band-tablet-sheet) .outline-close::before{content:'';position:absolute;left:0;top:0;bottom:0;width:var(--space-2)}
+body.band-tablet-sheet .outline-edge{bottom:var(--sheet-h,0px)}
+@media (hover:hover){.outline-edge .outline-close:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
+body.outline-collapsed .outline-edge,body.band-phone .outline-edge{display:none}
 body.outline-collapsed #outline{display:none}
 body.outline-collapsed #outline-items,body.outline-collapsed #outline-search,body.outline-collapsed .outline-title{display:none}
 /* The panel's space above the head is the head's own margin, not the panel's padding: a sticky box stops short of its scroller's padding

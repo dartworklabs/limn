@@ -112,9 +112,8 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
 @media (hover:hover){#more .seg button:not(.on):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 @media (pointer:coarse){
   body.compact #nav-side{padding-inline:var(--space-1)}
-  body.compact #nav-side>:is(.side-action,.nav-pin-label){display:none}
-  body.compact #nav-side[aria-expanded=false]>.ic-panel-left,body.compact #nav-side[aria-expanded=true]>.ic-x{display:block}
-  body.band-tablet-sheet #nav-side>.ic-panel-left{transform:rotate(-90deg)}
+  body.compact #nav-side>.nav-pin-label,body.compact #nav-side[aria-expanded=true]>.ic-panel-left{display:none}
+  body.compact #nav-side[aria-expanded=true]>.ic-x{display:block}
   :root{--doc-nav-h:48px;--text-xs:12px}   /* no touch text below 12px: badges, counts, avatar initials and page numbers were 11px (diagnosis P7) */
   :root{--pin-badge-size:26px;--mark-hit:var(--hit)}
   button.tch{display:inline-flex}
@@ -180,7 +179,8 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   #c-actions button{min-height:var(--hit);font-size:var(--text-lg)}
   /* Card actions are drawn at --ctl-touch-sm (32px on the phone sheet, 36px in a tablet panel), each with the 44px hit area. */
   .pin .acts button{min-height:0;height:var(--ctl-touch-sm);padding-top:0;padding-bottom:0}
-  body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim,.b-pair){width:var(--ctl-touch-sm);min-width:var(--ctl-touch-sm)}
+  body.compact .pin .acts{gap:var(--space-2)}
+  body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim,.b-pair){width:var(--control-h-lg);min-width:var(--control-h-lg)}
   /* To keep an archive row flat, [원래 요청] is drawn at 28px and only its hit area is widened to 44px via ::after */
   button.arc-orig-t{min-height:var(--hit);min-width:var(--hit);padding:0 var(--space-1);font-size:var(--text-base)}   /* the box itself is 44px (QA: used to be 58x28) */
   .arc-reply{min-height:var(--hit);display:flex;align-items:center}
@@ -263,19 +263,10 @@ body.compact #bar1 .sp{display:none}
 body.compact #bar1 button{flex:1 1 auto;min-width:0;padding:0 var(--space-2);overflow:hidden;text-overflow:ellipsis;font-size:var(--text-lg);font-weight:400;
   border:0;background:transparent;color:var(--foreground)}
 @media (hover:hover){body.compact #bar1 button:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
-/* The compact bars' panel toggle is one split chip, words first: [핀 5 | 검토 1] - the owner's E2 on the phone and tablet sheet,
-   and 2b of the cross-resolution pass on the unfolded Fold, the landscape tablets and the landscape phone, where the icon pill
-   [📍 5 👁 1 ›] was. The right half (#btn-rv) goes to the review list. The halves and [⬚] share one tonal fill (--secondary,
-   --radius-lg) whether the panel is open or not; a pressed [⬚] is that chip in --primary. Counts, words and labels are
-   trimmed to their cap height (text-box), so the row centres its icons and its numbers on one line; icons are 18px. The pin
-   icon and its draft dot's corner stay for the wide nav bar's [핀 N 열기] (#nav-side). */
-#btn-side .pin-ic{position:relative;display:inline-flex}
-#btn-side .pin-ic .c-dot{position:absolute;top:-2px;right:-3px}
-#btn-side .side-n{font-weight:600;font-variant-numeric:tabular-nums}
-body.compact #btn-side .pin-ic{display:contents}   /* no glyph here: it takes no flex slot (nor a gap), its draft dot sits on the chip */
-body.compact #btn-side .pin-ic svg,body.compact #bar1 #btn-side .rv-n{display:none}
-body.compact #btn-side .pin-ic .c-dot{top:var(--space-1);right:var(--space-1)}   /* the draft dot on the chip's corner */
-body.compact #bar1 .side-l{display:block;color:var(--muted-foreground)}
+/* The pin panel and pending reviews share one flat control when both are present. */
+body.compact #bar1 #btn-side .rv-n{display:none}
+body.compact #btn-side>.c-dot{position:absolute;top:var(--space-1);right:var(--space-1)}
+body.compact #bar1 .side-l{display:block}
 body.compact #bar1 #btn-rv:not([hidden]){display:inline-flex}
 body.compact #bar1 :is(#btn-side,#btn-rv,#btn-select){background:var(--secondary);color:var(--secondary-foreground);border-radius:var(--radius-lg)}
 body.compact #bar1 #btn-select[aria-pressed=true]{background:var(--primary);color:var(--primary-foreground);font-weight:600}
@@ -310,13 +301,21 @@ body.lay-narrow #bar1 button{flex:none}
    sheet whose cell is too narrow (fitBarWords) drops the word the same way before the chip steps down. */
 body.band-phone #btn-select .lbl,body.lay-narrow #bar1.bar-sel-icon #btn-select .lbl{display:none}
 body.compact:not(.band-phone) #bar1:not(.bar-sel-icon) #btn-select{min-width:var(--sel-w,var(--hit));justify-content:center}
-/* [본문 3/25 ▾] (#btn-pos, the phone only): the document's name is the one item that shrinks (an ellipsis, the whole name in
-   aria-label). With a split button, long counters give up their chevron or total first. */
+/* Show complete names only. The accessible name retains the document if the counter needs the space. */
 #btn-pos{display:none;align-items:center;gap:var(--space-1)}
 body.band-phone #btn-pos{display:inline-flex}
+body.band-phone #bar1 #btn-pos{font-size:var(--text-base)}
+.ns-head .more-back{padding-inline:var(--space-1);color:var(--primary);gap:var(--space-1)}
+.ns-head .more-back:not([hidden]) + h2{margin-left:var(--space-2)}
+@media (max-width:379.98px){
+  #more .more-view{column-gap:var(--space-1)}
+  #more .m-c{gap:var(--space-1)}
+  #more #m-zoom{min-width:4ch}
+  #more #m-actual{padding-inline:var(--space-1)}
+}
 body.lay-narrow #bar1 #btn-pos{flex:0 1 auto;min-width:0}
-#btn-pos .nm{flex:0 1 auto;min-width:0;margin-right:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-block:var(--space-1)}
-/* ^ trimmed to its cap height (text-box) and clipped for the ellipsis: the 4px above and below keep the Hangul that reaches past
+#btn-pos .nm{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;padding-block:var(--space-1)}
+/* ^ trimmed to its cap height (text-box): the 4px above and below keep the Hangul that reaches past
    the cap height and the baseline inside the clip - a phone's system Korean font cut the foot of '본문' (0.4.15) - and, equal,
    keep its cap height on the row's centre line */
 #btn-pos b{flex:none;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -327,16 +326,22 @@ body.lay-narrow #bar1 #btn-pos{flex:0 1 auto;min-width:0}
 @media (max-width:359.98px){body.lay-narrow #bar1 .bar-r{gap:var(--space-1)}body.lay-narrow #bar1 button:not(.btn-icon){padding:0 var(--space-1)}}
 body.compact #bar1 #btn-more{flex:0 0 var(--hit);padding:0}   /* utility = ghost (the same convention as notification/theme/help on desktop) */
 /* Centre the two utility icons in equal touch targets. The page label can give up its
-   document name first, and on the smallest covers its chevron, before the targets shrink. */
+   document name first, and for longer counters its chevron, before the targets shrink. */
 body.lay-narrow #bar1 #btn-more{justify-content:center}
 #btn-split{display:none}
 body.band-phone:not(.revision-open) #bar1 #btn-split{display:inline-flex;justify-content:center;flex:0 0 var(--hit);padding:0}
 body.band-phone #bar1 #btn-split[aria-pressed=true]{background:var(--accent);color:var(--primary)}
 body.band-phone:not(.revision-open) #bar1 .bar-r:has(#btn-split:not([hidden])){gap:0}
-body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{min-width:var(--hit);padding-inline:var(--space-1)}
+@media (min-width:360px){
+  body.band-phone:not(.revision-open) #bar1 .bar-r:has(#btn-split:not([hidden])) #btn-pos{margin-right:var(--space-1)}
+}
+@media (max-width:359.98px){
+  body.band-phone #bar1 #btn-split[aria-pressed=true]{background:transparent}
+}
+body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{min-width:var(--hit);padding-inline:0 var(--space-1)}
 @media (max-width:359.98px){
   body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{padding-inline:0}
-  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos .ic{display:none}
+  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos .ic{width:12px;height:12px}
 }
 @media (max-width:479.98px){
   body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos:is([data-long-position=true],:has(.ddot:not([hidden]))) .ic{display:none}
@@ -492,20 +497,21 @@ body.lay-narrow #sec-open>.sec-head{border-top:1px solid var(--border)}   /* the
    cross-resolution pass found 12 over 4 and 12 over 8 read low and asked for equal space above and below;
    one 8px gap (the chip's halves meet); 18px icons; counts, words and the page figures trimmed to their cap height
    (text-box), so the row centres every icon on the numbers' cap-height centre; each control answers 44px round its centre. */
-.side-l,#btn-rv,#btn-side>.side-action,#btn-side>.ic-panel-left,#btn-side>.ic-x,#btn-side .side-close{display:none}
-/* The open sheet already shows counts in its section heads. Its first action closes it. */
-body.lay-narrow.side-open #bar1 #btn-side :is(.side-l,.side-n,.side-d){display:none}
+.side-l,#btn-rv,#btn-side>.nav-pin-label,#btn-side>.ic-panel-left,#btn-side>.ic-x,#btn-side .side-close{display:none}
+/* Reserve a panel icon and a name when space allows. The joined phone control keeps its short labels. */
 body.lay-mid #bar1 #btn-side:has(+ #btn-rv[hidden]){padding-inline:var(--space-2)}
-body.compact:not(.side-open) #bar1 #btn-side{box-shadow:inset 0 0 0 1px var(--border-seam),var(--shadow-sm)}
-/* Keep both counts and their separate touch targets on joined phone controls. */
-body.lay-mid:not(.band-short) #bar1 #btn-side>.side-action,
-body.lay-narrow:not(.side-open) #bar1:not(.bar-tight) #btn-side:has(+ #btn-rv[hidden])>.side-action{display:inline-grid}
+body.lay-mid:not(.band-short) #bar1 #btn-side:has(+ #btn-rv[hidden])>.side-l,
+body.lay-narrow #bar1 #btn-side:has(+ #btn-rv[hidden])>.side-l{display:none}
+body.lay-mid:not(.band-short) #bar1 #btn-side:has(+ #btn-rv[hidden])>:is(.nav-pin-label,.ic-panel-left),
+body.lay-narrow:not(.side-open) #bar1:not(.bar-snug) #btn-side:has(+ #btn-rv[hidden])>.nav-pin-label,
+body.lay-narrow:not(.side-open) #bar1 #btn-side:has(+ #btn-rv[hidden])>.ic-panel-left{display:block}
 body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden]){padding-inline:var(--space-1)}
 body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])>.side-l{display:none}
-body.band-short #bar1 #btn-side>.ic{order:-1}
 body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])[aria-expanded=false]>.ic-panel-left,
 body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])[aria-expanded=true]>.ic-x,
 body.lay-narrow.side-open #bar1 #btn-side>.ic-x{display:block;width:16px;height:16px}
+/* The open sheet already shows counts in its section heads. Its first action closes it. */
+body.lay-narrow.side-open #bar1 #btn-side :is(.side-l,.side-n,.side-d){display:none}
 body.lay-narrow.side-open #bar1 #btn-side .side-close{display:block;text-box:trim-both cap alphabetic}
 body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-close{display:none}
 body.lay-narrow #bar1{padding-top:var(--space-3);padding-bottom:var(--space-3);--tb-h:var(--control-h)}   /* open or collapsed: 12 above the row, 12 under it (plus the bottom safe area when collapsed) */

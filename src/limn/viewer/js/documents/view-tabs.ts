@@ -710,7 +710,6 @@ function drawPos() {
         );
   const nameSpan = $('#btn-pos-n');
   nameSpan.textContent = label.name;
-  nameSpan.hidden = !label.name;
   // Beside the phone's split and more buttons, keep the current page or line intact.
   // The sheet and accessible name still give the total when the counter is too long.
   const compact = multiDoc() && !isRevisions && window.innerWidth < 480;
@@ -721,6 +720,10 @@ function drawPos() {
   button.setAttribute('aria-label', label.label);
   button.dataset.tip = translate('문서·보기·쪽·목차로 갑니다');
   $('#btn-pos-dot').hidden = !DOCS.some((other) => other.key !== DOC && (other.stale_build || other.building));
+  // A partial title can describe a different document. Keep the full title in
+  // the accessible name, and show only the location if the title cannot fit.
+  nameSpan.hidden = !label.name;
+  if (label.name && nameSpan.scrollWidth > nameSpan.clientWidth) nameSpan.hidden = true;
 }
 export {
   closeDocMenu,

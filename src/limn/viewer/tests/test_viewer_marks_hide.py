@@ -280,7 +280,7 @@ class MarksHide(BrowserBase):
         )
 
     def test_the_switch_in_more_takes_the_marks_off_on_a_phone(self):
-        """On a phone [더보기]'s [핀 표시] switch is on; pressed, the sheet closes, the marks are off and the switch off;
+        """On a phone [더보기]'s [핀 표시] switch is on; pressed, the menu stays open, the marks are off and the switch off;
         pressed again they are back."""
         page = self.view(**PHONE)
         page.evaluate("openMore()")
@@ -292,13 +292,11 @@ class MarksHide(BrowserBase):
             ["switch", "true", "핀 표시"],
         )
         page.tap("#m-marks")
-        page.wait_for_function("!document.querySelector('#more').open", timeout=5000)
+        self.assertTrue(page.is_visible("#more[open]"))
         settle(page)
         self.assertEqual((self.shown(page), page.evaluate(SWITCH)), ({self.one: False, self.two: False}, "false"))
-        page.evaluate("openMore()")
-        page.wait_for_selector("#more[open]", timeout=5000)
         page.tap("#m-marks")
-        page.wait_for_function("!document.querySelector('#more').open", timeout=5000)
+        self.assertTrue(page.is_visible("#more[open]"))
         settle(page)
         self.assertEqual((self.shown(page), page.evaluate(SWITCH)), ({self.one: True, self.two: True}, "true"))
 

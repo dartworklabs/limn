@@ -61,6 +61,9 @@ function dialogFrame() {
   return html`<div class="ns-head">
       <span class="ns-grab" aria-hidden="true"></span>
       <div class="row">
+        <button class="btn-ghost more-back" aria-label="${translate('메뉴로 돌아가기')}" hidden>
+          ${lucideIcon('chevron-left')}<span>${translate('메뉴')}</span>
+        </button>
         <h2 id="access-h">${translate('접근 관리')}</h2>
         <span class="sp"></span>
         <button class="btn-sm" data-act="access-close" data-tip="${translate('접근 관리 닫기 (Esc)')}">

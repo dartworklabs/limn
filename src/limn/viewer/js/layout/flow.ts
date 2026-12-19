@@ -42,7 +42,6 @@ import {
   SHEET_KEPT,
   applySheet,
   applySideWidth,
-  renderSizeSegment,
   setSheetKept,
   showOutlineWidth,
   outlineOverlay,
@@ -206,7 +205,6 @@ function applyLayout() {
   stickTop();
   frameHost().placeStatus();
   if ($('#more').open) {
-    renderSizeSegment();
     placeMore();
   }
   frameHost().drawChangesView();
@@ -266,23 +264,19 @@ function applySide() {
   if (!composing) setSheetKept(false);
   // The phone sheet's composing lift; the tablet sheet's is tabletLift (layout/flow-panel-size.ts).
   body.classList.toggle('sheet-up', composing && !SHEET_KEPT && BAND === LAYOUT_BAND.PHONE);
-  // The toggles' names: the review count only where its pill sits inside them (the wide nav bar); every compact bar's
-  // [핀 N] names what it shows first and leaves the count to its own half [검토 M].
+  // Name the panel before its count so a collapse never sounds like closing several pins.
   const label =
-      translate(open ? '패널 접기' : '패널 펴기') +
-      ' · ' +
-      translateTemplate('열린 핀 {n}', { n: pinCount }) +
-      (reviewCount ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
-      (dot ? ' · ' + translate('작성 중') : ''),
-    sheet =
-      (open && LAYOUT === LAYOUT_MODE.NARROW ? translate('닫기') + ' · ' : '') +
-      translateTemplate('핀 {n}', { n: pinCount }) +
-      ' · ' +
-      translate(open ? '패널 접기' : '패널 펴기') +
-      (dot ? ' · ' + translate('작성 중') : '');
+    (open && LAYOUT === LAYOUT_MODE.NARROW ? translate('닫기') + ' · ' : '') +
+    translate('핀 목록') +
+    ' · ' +
+    translate(open ? '패널 접기' : '패널 펴기') +
+    ' · ' +
+    translateTemplate('열린 핀 {n}', { n: pinCount }) +
+    (reviewCount && LAYOUT === LAYOUT_MODE.WIDE ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
+    (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.setAttribute('aria-label', LAYOUT !== LAYOUT_MODE.WIDE ? sheet : label);
+    toggle.setAttribute('aria-label', label);
     findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
@@ -799,7 +793,7 @@ function showSheet(dialog: HTMLDialogElement) {
   dialog.showModal();
   dialog.focus({ preventScroll: true });
 }
-// Opens [더보기] with its view group drawn for now: the sheet-height or panel-width segment and the zoom figure, and
+// Opens [더보기] with its view group drawn for now: the zoom figure, and
 // its foot on one ink line (footInk); on the wide desktop it is a menu under [⋯] (placeMore), which says it is open
 // (aria-expanded).
 function openMore() {
@@ -807,7 +801,6 @@ function openMore() {
   if (sheet.open) return;
   hideTip();
   frameHost().drawZoom();
-  renderSizeSegment();
   placeMore();
   showSheet(sheet);
   footInk();

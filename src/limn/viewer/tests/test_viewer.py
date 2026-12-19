@@ -325,6 +325,10 @@ class FrontendLogic(unittest.TestCase):
               nextState={state:'fail',seq:6,errors:[]};
               const e=pollBuild(); resolveApi(); await e;
               out.skip={said:said.slice(), panels:panels.slice()};
+              // Reloading during the body read can end the poll without a build.
+              nextState=null;
+              const interrupted=pollBuild(); resolveApi(); await interrupted;
+              out.interrupted={said:said.slice(), panels:panels.slice(), pending:!!BUILD.inflight};
               console.log(JSON.stringify(out));
             })();
             """,
@@ -337,6 +341,7 @@ class FrontendLogic(unittest.TestCase):
         self.assertEqual(out["burst"], {"calls": 1, "said": [], "refreshes": 1, "updates": 1})
         self.assertEqual(out["again"], {"calls": 2, "said": [], "refreshes": 1, "updates": 1})
         self.assertEqual(out["hidden"], 2)
+        self.assertEqual(out["interrupted"], {"said": [], "panels": ["fail"], "pending": False})
         self.assertEqual(out["skip"], {"said": [], "panels": ["fail"]})  # the failure's place is its panel
 
     def test_rel_badge_matches_python_smallest_inside_rule(self):
@@ -1442,16 +1447,13 @@ class FrontendPanelWidthLogic(unittest.TestCase):
             [
                 extract_js_fn("clampSide"),
                 extract_js_fn("nextPreset"),
-                extract_js_fn("presetIndex"),
                 r"""
             const b={min:300,max:528},P=[300,334,440];
             console.log(JSON.stringify([[100,300.4,420,999].map(w=>clampSide(w,b)),
-              [300,334,420,440,500,302].map(w=>nextPreset(P,w)), [300,331,338,420,440].map(w=>presetIndex(P,w))]));""",
+              [300,334,420,440,500,302].map(w=>nextPreset(P,w))]));""",
             ]
         )
-        self.assertEqual(
-            json.loads(run_node(js)), [[300, 300, 420, 528], [334, 440, 440, 300, 300, 334], [0, 1, 1, -1, 2]]
-        )
+        self.assertEqual(json.loads(run_node(js)), [[300, 300, 420, 528], [334, 440, 440, 300, 300, 334]])
 
     def test_level_name_is_short_and_disambiguates_nested_same_env(self):
         js = "\n".join(
@@ -1590,9 +1592,9 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         self.assertIn("body.compact:not(.side-open) #right>:not(#bar1):not(#bar2):not(#banner){display:none}", HTML)
         self.assertIn("var(--sheet-f,.64)", HTML)
         more = HTML[HTML.index('<dialog id="more"') : HTML.index('<dialog id="help"')]
-        self.assertIn('id="m-size"', more)
-        self.assertIn(sq("case 'size-preset':sizePreset(Number(control.dataset.i))"), SCRIPT_SQ)
-        self.assertIn(sq("renderSizeSegment(); placeMore(); showSheet(sheet)"), SCRIPT_SQ)
+        self.assertNotIn('id="m-size"', more)
+        self.assertNotIn("size-preset", SCRIPT_SQ)
+        self.assertIn(sq("placeMore(); showSheet(sheet)"), SCRIPT_SQ)
 
     def test_actions_row_is_fixed_at_panel_bottom_outside_composer(self):
         right = HTML[HTML.index('<div id="right">') : HTML.index('<div id="tip"')]
@@ -3900,7 +3902,7 @@ class FrontendIcons(unittest.TestCase):
         for bid, label in (
             ("btn-zoom-out", "축소"),
             ("btn-zoom-in", "확대"),
-            ("btn-more", "더보기"),
+            ("btn-more", "메뉴"),
             ("c-copy", "위치 복사"),
         ):
             tag = re.search(r'<button[^>]*id="%s"[^>]*>' % bid, HTML).group(0)
@@ -4231,7 +4233,7 @@ class FrontendToolbarOneRow(unittest.TestCase):
         self.assertNotIn("<svg", label)
         self.assertIn('<i class="more-dot" aria-hidden="true"></i><b translate="no">__LABEL__</b>', label)
         out = page_for("Long-DemoPaper1", "#1d4ed8")
-        self.assertIn('<dialog id="more" tabindex="-1" aria-label="더보기 · Long-DemoPaper1">', out)
+        self.assertIn('<dialog id="more" tabindex="-1" aria-label="도구 및 설정" aria-describedby="more-label">', out)
         self.assertIn("#more .more-dot{", css)
         self.assertIn("background:var(--brand)", css[css.index("#more .more-dot{") :][:200])
 
@@ -4561,7 +4563,8 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                         page.evaluate("coach('touch','길게 누르면 문단을 고릅니다')")
                     self.assertEqual(page.evaluate("SIDE_OPEN"), width > 900)
                     toggle = page.locator("#nav-toc-toggle")
-                    self.assertEqual(page.locator('[data-act="outline"]').count(), 1)
+                    self.assertEqual(page.locator('[data-act="outline"]').count(), 2)
+                    self.assertEqual(page.locator('.outline-close[data-act="outline"]').count(), 1)
                     before = toggle.bounding_box()
                     was = toggle.get_attribute("aria-expanded")  # wide: open with a mouse, collapsed on touch
                     self.assertEqual(was, "true" if page.evaluate("LAYOUT") == "wide" and not touch else "false")

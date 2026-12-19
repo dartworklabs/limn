@@ -652,11 +652,11 @@ function renderCommitList() {
     const classes = ['rc-row'];
     const endpoint =
       REVISION_VIEW.picking && row.id === REVISION_VIEW.commit
-        ? translate('선택한 판')
+        ? translate('선택한 버전')
         : REVISION_VIEW.base && row.id === REVISION_VIEW.commit
-          ? translate('이후 판')
+          ? translate('이후 버전')
           : REVISION_VIEW.base && row.id === REVISION_VIEW.base
-            ? translate('이전 판')
+            ? translate('이전 버전')
             : '';
     if (inside.has(row.id)) classes.push('in');
     if (ends.has(row.id)) classes.push('end');

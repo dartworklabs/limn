@@ -8,7 +8,7 @@ import { endPress, hideTip } from '../platform/tooltip.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { SPLIT } from './state.ts';
 import { SPLIT_SHARE } from './rules.ts';
-import { chooseSideDoc, setShare, sideResized, sideScrolled } from './flow.ts';
+import { chooseSideDoc, setShare, sideResized, sideScrolled, standSplitPanes } from './flow.ts';
 
 // Keep the initial pointer offset, including presses on the extended hit area. Only the two panes share
 // the available distance, so the divider's own thickness never contributes to a drag.
@@ -114,6 +114,13 @@ function listenToSplit() {
     },
     { passive: true },
   );
+  // A floating pin panel reveals its grip without resizing the document. A docked one
+  // changes the available width. Both affect the direction shown before the split opens.
+  const launch = new ResizeObserver(() => {
+    if (!SPLIT.open) standSplitPanes();
+  });
+  launch.observe($('#grip'));
+  launch.observe($('#pdf-center'));
   let width = 0;
   new ResizeObserver(() => {
     const now = $('#split-body').clientWidth;

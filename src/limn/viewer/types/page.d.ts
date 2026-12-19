@@ -108,8 +108,6 @@ interface PageElements {
   'm-offline': HTMLButtonElement;
   'm-offline-n': HTMLSpanElement;
   'm-rebuild': HTMLButtonElement;
-  'm-size': HTMLDivElement;
-  'm-size-l': HTMLSpanElement;
   'm-split': HTMLButtonElement;
   'm-theme': HTMLDivElement;
   'm-theme-now': HTMLElement;

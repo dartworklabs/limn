@@ -29,10 +29,10 @@ function bindPictures(
       missing = true;
       box.dataset.reason =
         item?.status === 'file_not_found'
-          ? translate('이 판에는 그림 파일이 없습니다.')
+          ? translate('이 버전에는 그림 파일이 없습니다.')
           : item?.status === 'asset_too_large'
             ? translate('그림이 8 MiB를 넘습니다.')
-            : translate('이 판의 그림을 확인할 수 없습니다.');
+            : translate('이 버전의 그림을 확인할 수 없습니다.');
     }
   }
   return missing;

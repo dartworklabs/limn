@@ -16,14 +16,13 @@ button.badge-review{font-weight:600}
 .pin.st{border-color:var(--warning)}
 .pin.editing{border-color:var(--primary)}
 .pin.card:not(.st,.editing){border-color:transparent;box-shadow:var(--shadow-xs)}
-.pin.card:is(.cur,.open,[aria-current=true]):not(.st,.editing){background:var(--note-paper);box-shadow:var(--shadow-note)}
-.lsec:has(.pin[aria-current]) .pin.card.open:not([aria-current],.editing,.st){background:var(--card);box-shadow:var(--shadow-xs)}
-/* Identify the selected pin at its number without obscuring the status dot or moving the rest of the line. */
-.pin.card:is(.cur,.editing,[aria-current=true]) .pin-id,.lsec:not(:has(.pin[aria-current])) .pin.card.open .pin-id{
-  --pin-tint:color-mix(in srgb,var(--primary) 12%,var(--note-paper));
-  background:var(--pin-tint);border-radius:var(--radius-sm);box-shadow:0 0 0 2px var(--pin-tint);font-weight:700}
+/* A quiet wash identifies the current card without changing its dimensions or status dot. */
+.pin.card:is(.cur,.editing,[aria-current=true]),.lsec:not(:has(.pin[aria-current])) .pin.card.open{
+  background:color-mix(in srgb,var(--primary) 6%,var(--note-paper))}
+/* Keep warning text legible on tinted cards and during the stronger focus flash. */
+.pin .badge-warning{background:color-mix(in srgb,var(--status-warning) 14%,var(--card))}
 .pin.flash{animation:pinflash 1.2s ease-in-out 1}
-@keyframes pinflash{0%,100%{background:var(--note-paper)}50%{background:color-mix(in srgb,var(--primary) 9%,var(--note-paper))}}
+@keyframes pinflash{50%{background:color-mix(in srgb,var(--primary) 12%,var(--note-paper))}}
 .pin .n,.arc-row .n{white-space:nowrap;font-variant-numeric:tabular-nums}
 .pin .n{color:var(--card-foreground);font-weight:600}
 .pin .n.go{cursor:pointer;color:var(--primary);border-radius:var(--radius);padding:0 var(--space-1);margin:0 calc(-1 * var(--space-1))}
@@ -63,7 +62,7 @@ button.badge-review{font-weight:600}
 .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .ic{display:none}
 body.compact .pin .go-all{display:inline-flex;align-items:center;white-space:nowrap;color:var(--primary);font-weight:600;cursor:pointer;border-radius:var(--radius)}
 body.compact .pin .head>:is(.n.go,.loc,.pg-link){display:none}
-body.compact .pin .acts{display:flex;align-items:center;gap:var(--space-3)}
+body.compact .pin .acts{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-1)}
 body.compact .pin .acts .b-view{display:none}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .ic{display:inline-block}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .lbl{display:none}
@@ -71,7 +70,6 @@ body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim,.b-pair){flex:none;paddin
 /* Keep the same gap between all actions. Only the delete glyph is red. */
 body.compact .pin .acts .b-drop{background:var(--secondary)}
 @media (hover:hover){body.compact .pin .acts .b-drop:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--destructive) 12%,var(--secondary))}}
-body.compact .pin .acts .b-reply{margin-left:auto}   /* the row's order is the markup's (cardActs), so Tab follows what is seen */
 body.compact .pin .acts button:not(.btn-icon){padding-left:var(--space-3);padding-right:var(--space-3)}
 button.b-close{font-weight:600}
 /* Buttons inside a card are borderless and filled (secondary) - so six bordered buttons never line up inside an already-bordered card.
