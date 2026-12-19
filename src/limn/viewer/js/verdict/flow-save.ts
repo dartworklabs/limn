@@ -83,7 +83,7 @@ function verdictPress(button: HTMLElement, how?: string) {
 //   Pressing a word never makes a second pin of the word that is current. Right after it was taken back the same word
 //   waits CANCEL_HOLD_MS (TAKEN_BACK_HOLD): a double press takes back one verdict and does not save it again.
 // - Any other word saves (savePageVerdict), a confirm word on its second press.
-/** Bind a queued press to the person, visit, build and Trash they saw, even if a save refreshes the list. */
+/** Bind a queued press to the person, visit, build, verdict and Trash they saw before the next list refresh. */
 function pressPageVerdict(choice: VerdictChoice, page: number, how?: string) {
   if (!META) return;
   const key = choice.key,
@@ -108,6 +108,7 @@ function pressPageVerdict(choice: VerdictChoice, page: number, how?: string) {
       visit: captureVisit(),
       login: META.me.login,
       build: META.pages_build || '',
+      visibleId: currentVerdictOn(DOC, page)?.id ?? 0,
       dropped: DROPPED,
     });
     drawPageVerdicts();
@@ -245,7 +246,7 @@ function pageSaveContext(page: number): {
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
 // page's verdict by then. No save opens the reason popover: the line offers [이유 추가], and 'Enter 이유 쓰기' while
 // the keys act on it.
-/** Reuse a matching press's key until the line catches up. Verify replays before offering undo or moving a reason. */
+/** Verify replays before offering undo or moving a reason. A queued press can supersede a visibly newer verdict. */
 async function savePageVerdict(
   page: number,
   key: string,
@@ -480,9 +481,24 @@ async function savePageVerdict(
       if (!(cur && verdictOf(cur) === next.key)) {
         // The last write may have replaced a replay. Carry its key even if the refreshed line retired it.
         const samePress = next.key === key && next.visit.seq === visit.seq && next.build === context.build;
+        // A repeat can answer a newer choice only if it saw that very verdict and our own save is still live.
+        const answersNewer =
+          saved &&
+          cur &&
+          cur.id === next.visibleId &&
+          cur.id > got &&
+          findAnyPin(got) &&
+          !DROPPED.some((pin) => pin.id === got);
         const fresh = here() && !samePress ? pageSaveContext(page) : null;
         if (next.how === 'key') KEY_SAVE_OUT.add(slot);
-        savePageVerdict(page, next.key, !!next.how, fresh || context, samePress ? attempt : undefined, next.dropped);
+        savePageVerdict(
+          page,
+          next.key,
+          !!next.how,
+          fresh || context,
+          samePress && !answersNewer ? attempt : undefined,
+          next.dropped,
+        );
       }
     }
     settleFailedCancelDraft(slot);

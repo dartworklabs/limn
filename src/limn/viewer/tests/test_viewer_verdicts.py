@@ -7295,6 +7295,26 @@ class PageVerdictRetry(VerdictBase):
         self.assertEqual(list(self.pins()), [saved])
         self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
 
+    def test_accept_queued_after_seeing_a_newer_hold_supersedes_it_once(self):
+        """A press after seeing Bob's newer hold is a new choice even while the earlier accept's replay is out."""
+        page, older, saved = self.unanswered_change()
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (retry,) = self.take_held(page)
+        reply = self.answer(retry.request)
+        newer = verdict_as(self, BOB, 1, "보류")
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertIn(f"판정 #{newer} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        word.click()
+        retry.fulfill(**reply)
+        settle(page)
+        pins = self.pins()
+        self.assertEqual(len(pins), 4)
+        (fresh,) = pins.keys() - {older, saved, newer}
+        self.assertEqual(pins[fresh]["verdict"], "채택")
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
+
     def test_a_queued_repeat_cannot_replace_two_verdicts_deleted_between_reads(self):
         """A repeat queued while both pins were live cannot save again or claim success after both reach Trash."""
         page, older, saved = self.unanswered_change()

@@ -38,10 +38,10 @@ function setReadingLinePages(readingPage: number, keyedPage: number) {
   KEYED_PAGE = keyedPage;
 }
 
-/** Keep the last press and its Trash snapshot. A deletion first seen while the press waits cannot authorize a new pin. */
+/** Only the verdict and Trash seen at the last press can justify a new choice when the current save settles. */
 const NEXT_PRESS = new Map<
   string,
-  { key: string; how: string; visit: Visit; login: string; build: string; dropped: readonly Pin[] }
+  { key: string; how: string; visit: Visit; login: string; build: string; visibleId: number; dropped: readonly Pin[] }
 >();
 
 // A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press

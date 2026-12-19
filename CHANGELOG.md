@@ -15,6 +15,9 @@
 - During the same document visit, retrying the same verdict on the same page and build reuses
   the save attempt’s key if both the save response and lookup are lost or the following pin list
   fails to confirm the save. This includes a repeat press queued while that attempt was pending.
+  A queued repeat press can start a new save if a newer, different verdict was already
+  visible at the press and that same verdict is still current after Limn confirms the earlier save
+  is in the pin list and outside Trash.
   A rejected retry, such as a rate limit, keeps the key for the same memo or verdict.
 - When a page verdict retry returns an existing pin, Limn checks the refreshed pin list before
   showing success, **Undo**, or a prompt to enter a reason. If the list cannot confirm the pin
