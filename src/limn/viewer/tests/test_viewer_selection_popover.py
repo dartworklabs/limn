@@ -398,8 +398,8 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         line = {"left": q["x"], "top": q["y"], "right": q["x"] + q["width"], "bottom": q["y"] + q["height"]}
         self.assertFalse(overlaps(g["pop"], line))
 
-    def test_a_touch_pick_keeps_the_composer_alone(self):
-        """Phone: the sheet's composer is the place to write; no popover."""
+    def test_a_pick_without_an_anchor_keeps_the_composer_alone(self):
+        """A programmatic pick has no box to place a quick note by."""
         page = self.open(0, **PHONE)
         page.evaluate("()=>{LAST_POINTER='touch'; pick({page:1,x0:10,y0:10,x1:200,y1:60});}")
         page.wait_for_function("COMPOSE.current&&!COMPOSE.picking", timeout=8000)

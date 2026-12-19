@@ -28,6 +28,8 @@ function textSurface(): TextSurface {
 // What a pick of lines fills (composer/flow-pick.ts, composer/flow-repick.ts, verdict/flow-line.ts): the re-placing
 // banner's comparison, the composer's busy state and its drawing, and the verdict row.
 interface LinePick {
+  /** Show the quick note next to the chosen lines. */
+  openPopover(anchor: HTMLElement): void;
   /** Draws the re-placing banner's comparison of the old and the new place. */
   compare(): void;
   /** Shows the composer as waiting for an answer, or not. */

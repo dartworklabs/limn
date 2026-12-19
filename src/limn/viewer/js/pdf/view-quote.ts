@@ -108,11 +108,13 @@ function readMarkedPage(number: number) {
   if (read) read.redraw = true;
 }
 
+export type Stroke = { frac: number[]; downhill: boolean };
 type DragMode = 'text' | 'area' | 'inside';
-interface DragChoice {
+export interface DragChoice {
   mode: DragMode;
   text: Passage | null;
   inside: Passage | null;
+  held?: { text: Stroke; area: Stroke };
 }
 const choices = new WeakMap<ComposerSelection, DragChoice>();
 
@@ -124,18 +126,36 @@ function passageQuote(passage: Passage) {
 function dragChoice(selection: ComposerSelection) {
   return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
 }
-function changeDragMode(selection: ComposerSelection, mode: string | undefined) {
-  const choice = dragChoice(selection);
-  if (!choice || (mode !== 'area' && mode !== 'text' && mode !== 'inside')) return false;
+function initialChoice(page: SearchPage, frac: number[], downhill: boolean, last?: Stroke): DragChoice {
+  const { text, inside } = passageChoices(page, frac, downhill);
+  if (!text && last) {
+    const held = passageChoices(page, last.frac, last.downhill).text;
+    if (held) return { text: held, inside, mode: 'text', held: { text: last, area: { frac, downhill } } };
+  }
+  return { text, inside, mode: text ? 'text' : 'area' };
+}
+function selectMode(choice: DragChoice, mode: string | undefined) {
+  if (mode !== 'area' && mode !== 'text' && mode !== 'inside') return false;
   const passage = mode === 'area' ? null : choice[mode];
   if (mode !== 'area' && !passage) return false;
   choice.mode = mode;
+  return true;
+}
+function changeDragMode(selection: ComposerSelection, mode: string | undefined) {
+  const choice = dragChoice(selection);
+  if (!choice || !selectMode(choice, mode)) return false;
+  const passage = choice.mode === 'area' ? null : choice[choice.mode];
+  if (choice.held && selection.page) {
+    const stroke = choice.mode === 'text' ? choice.held.text : choice.held.area;
+    selection.frac = stroke.frac;
+    selection.downhill = stroke.downhill;
+  }
   selection.quote = passage ? passageQuote(passage) : '';
   if (selection.kind === 'region') selection.n_chars = passage ? Array.from(passage.quote).length : 0;
   return true;
 }
 
-async function prepareDrag(selection: PagePick, downhill: boolean, restore = false) {
+async function prepareDrag(selection: PagePick, downhill: boolean, restore = false, pending?: DragChoice) {
   if (selection.el || selection.offline || !isFrac(selection.frac) || selection.pdf_build !== META?.pages_build) return;
   const read = dragPage(selection.page);
   if (!read) return;
@@ -146,15 +166,17 @@ async function prepareDrag(selection: PagePick, downhill: boolean, restore = fal
       ? read.ready
       : Promise.race([read.ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 300))])));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
-  const { text, inside } = passageChoices(page, selection.frac, downhill);
-  let mode: DragMode = text && !selection.default_level?.startsWith('env') ? 'text' : 'area';
+  const choice = pending?.held ? { ...pending } : initialChoice(page, selection.frac, downhill);
+  const { text, inside } = choice;
+  if (pending) selectMode(choice, pending.mode);
+  let mode = choice.mode;
   if (restore) {
     if (!selection.quote) mode = 'area';
     else if (text && passageQuote(text) === selection.quote) mode = 'text';
     else if (inside && passageQuote(inside) === selection.quote) mode = 'inside';
     else return;
   }
-  choices.set(selection, { mode, text, inside });
+  choices.set(selection, { ...choice, mode });
   selection.downhill = downhill;
   if (!restore) changeDragMode(selection, mode);
 }
@@ -251,6 +273,8 @@ export {
   readMarkedPage,
   dragPage,
   prepareDrag,
+  initialChoice,
+  selectMode,
   dragChoice,
   dragPieces,
   changeDragMode,

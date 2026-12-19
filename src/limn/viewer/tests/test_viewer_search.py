@@ -49,6 +49,9 @@ from helpers_browser import (
     ime_end_with,
     search_shortcut,
     settle,
+    touch_drag,
+    touch_line,
+    until,
     watch_idle,
 )
 from helpers_csp import add_test_style
@@ -1040,24 +1043,189 @@ class SearchBase(BrowserBase):
 class SearchFinds(SearchBase):
     """What a query finds in the three-page fixture and how its hits are shown and stepped through."""
 
+    def passage_page(self, *, table=False, dev=DESKTOP):
+        """Two consecutive lines and their on-screen drag endpoints, optionally with another cell to the right."""
+        paragraph = [(72, 652, [("F1", "A quiet dawn; the first")]), (72, 637, [("F1", "reading comes later.")])]
+        if table:
+            self.main.write_text(
+                "\\documentclass{article}\n\\begin{document}\n\\begin{table}\n\\begin{tabular}{ll}\n"
+                "A quiet dawn; the first reading comes later. & Other column\\\\\n"
+                "\\end{tabular}\n\\end{table}\n\\end{document}\n",
+                encoding="utf-8",
+            )
+            paragraph.insert(1, (312, 652, [("F1", "Other column")]))
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([paragraph, *PAGES[1:]]))
+        page = self.view(dev)
+        page.set_default_timeout(5000)
+        if dev.get("has_touch"):
+            page.tap("#btn-select")
+            until(page, "SELMODE")
+            settle(page)
+        box = page.locator("#p1").bounding_box()
+        self.PICK = {"frac": [108 / 612, 134 / 792, 44 / 612, 19 / 792]}
+        start, end = [
+            (box["x"] + box["width"] * x / 612, box["y"] + box["height"] * y / 792) for x, y in ((152, 134), (108, 153))
+        ]
+        return page, start, end
+
+    def test_passage_cursor_distinguishes_text_from_blank_paper(self):
+        """Hovering a selectable word shows an I-beam. Moving into the margin restores the area cursor."""
+        page, start, _ = self.passage_page()
+        cursor = "([x,y]) => getComputedStyle(document.elementFromPoint(x,y)).cursor"
+        page.mouse.move(*start)
+        until(page, lambda: page.evaluate(cursor, start) == "text")
+        margin = (page.locator("#p1").bounding_box()["x"] + 24, start[1])
+        page.mouse.move(*margin)
+        until(page, lambda: page.evaluate(cursor, margin) == "crosshair")
+
+    def test_multiline_ink_and_mode_survive_a_delayed_pick(self):
+        """The release retains both underlines. A mode chosen before source lookup finishes wins over the reply."""
+        page, start, end = self.passage_page()
+        held = []
+        page.route("**/api/pick*", lambda route: held.append(route))
+        page.mouse.move(*start)
+        page.mouse.down()
+        page.mouse.move(*end, steps=12)
+        ink = page.locator("#p1 .sel.quoted:visible")
+        self.assertEqual(ink.count(), 2)
+        page.mouse.up()
+        until(page, lambda: page.evaluate("COMPOSE.picking") and held)
+        tools = page.locator("#pick-tools")
+        try:
+            self.assertEqual(ink.count(), 2)
+            self.assertEqual(page.locator("#p1 .sel.pending:not(.quoted):visible").count(), 0)
+            tools.locator('[data-pick-mode="area"]').click()
+            self.assertEqual(ink.count(), 0)
+            self.assertEqual(page.locator("#p1 .sel.pending:visible").count(), 1)
+        finally:
+            held[0].fallback()
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        self.assertEqual(tools.locator("[aria-pressed=true]").get_attribute("data-pick-mode"), "area")
+        self.assertEqual(ink.count(), 0)
+        self.assertTrue(page.locator("#c-quote").is_hidden())
+
+    def test_passage_stays_locked_across_table_gaps_and_release_in_margin(self):
+        """The raw end stays available for area mode. The saved passage ends at the last valid letter."""
+        page, start, end = self.passage_page(table=True)
+        box = page.locator("#p1").bounding_box()
+        margin = (box["x"] + box["width"] * 24 / 612, end[1])
+        other = (box["x"] + box["width"] * 335 / 612, start[1])
+        page.mouse.move(*start)
+        until(page, "document.querySelector('#p1').classList.contains('text-hit')")
+        page.mouse.down()
+        ink = page.locator("#p1 .sel.quoted:visible")
+        page.mouse.move(*other)
+        self.assertEqual(ink.count(), 1)
+        for point in (end, margin, other, end, margin):
+            page.mouse.move(*point)
+            self.assertEqual(ink.count(), 2)
+            self.assertTrue(page.locator("#p1.text-hit").count())
+        with page.expect_request("**/api/pick*") as request:
+            page.mouse.up()
+        self.assertAlmostEqual(request.value.post_data_json["x0"], 108, delta=2)
+        self.assertEqual(ink.count(), 2)
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        self.assertEqual(ink.count(), 2)
+        tools = page.locator("#pick-tools")
+        self.assertEqual(tools.locator("[aria-pressed=true]").get_attribute("data-pick-mode"), "text")
+        tools.locator('[data-pick-mode="area"]').click()
+        self.assertAlmostEqual(page.evaluate("COMPOSE.current.frac[2]"), 128 / 612, delta=0.004)
+        tools.locator('[data-pick-mode="text"]').click()
+        self.assertAlmostEqual(page.evaluate("COMPOSE.current.frac[2]"), 44 / 612, delta=0.004)
+        page.locator("#sel-pop textarea").fill("Keep these two lines")
+        page.locator('[data-act="pop-save"]').click()
+        page.locator(".mark.quoted").first.wait_for()
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('#p1 .mark.quoted').length === 2", timeout=5000)
+
+    def test_multiline_table_text_keeps_its_quote_and_table_source(self):
+        """A table is the editable source range, but a drag in one cell still highlights just its text."""
+        page, start, end = self.passage_page(table=True)
+        page.mouse.move(*start)
+        page.mouse.down()
+        page.mouse.move(*end, steps=12)
+        page.mouse.up()
+        group = page.locator("#composer .pick-modes")
+        group.wait_for()
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        self.assertIn("L3-L7", page.locator("#c-loc").inner_text())
+        self.assertEqual(group.locator("[aria-pressed=true]").get_attribute("data-pick-mode"), "text")
+        quote = page.locator("#c-quote .q-t").text_content()
+        self.assertIn("first read", quote)
+        self.assertNotIn("Other column", quote)
+        self.assertEqual(page.locator("#p1 .sel.pending.quoted").count(), 2)
+
+    def test_touch_tools_and_quick_note_leave_both_lines_visible(self):
+        """A phone pick leaves the sheet closed until Details, even while switching modes."""
+        page, start, end = self.passage_page(table=True, dev=PHONES["phone 320x720"])
+        touch_drag(page.context.new_cdp_session(page), touch_line(*start, *end, 12))
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        settle(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertTrue(page.is_visible("#sel-pop"))
+        self.assertFalse(page.evaluate("document.activeElement.matches('textarea')"))
+        tools = page.locator("#pick-tools")
+        tools.wait_for()
+        self.assertEqual(page.evaluate(MISSES_44, "#pick-tools button"), [])
+        lines = page.locator("#p1 .sel.pending.quoted")
+        self.assertEqual(lines.count(), 2)
+        self.assertTrue(
+            lines.evaluate_all("""lines => {
+                const tools = document.getElementById('pick-tools').getBoundingClientRect();
+                const sheet = document.getElementById('sel-pop').getBoundingClientRect();
+                return tools.bottom <= sheet.top && lines.every(line => {
+                    const r = line.getBoundingClientRect();
+                    return r.bottom <= sheet.top && (r.right <= tools.left || r.left >= tools.right ||
+                        r.bottom <= tools.top || r.top >= tools.bottom);
+                });
+            }"""),
+            "the toolbar and the quick note must leave both underlines visible",
+        )
+        tools.locator('[data-pick-mode="area"]').tap()
+        page.locator('#pick-tools [data-pick-mode="area"][aria-pressed=true]').wait_for()
+        self.assertTrue(page.locator("#c-quote").is_hidden())
+        tools.locator('[data-pick-mode="text"]').tap()
+        self.assertIn("first read", page.locator("#c-quote .q-t").inner_text())
+
+        page.locator("#sel-pop textarea").fill("Keep the quote")
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        page.locator('[data-act="pop-more"]').tap()
+        self.assertTrue(page.is_hidden("#sel-pop"))
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        self.assertEqual(page.input_value("#note"), "Keep the quote")
+
+    def test_touch_quick_save_does_not_raise_the_sheet(self):
+        page, start, end = self.passage_page(table=True, dev=PHONES["phone 390x844"])
+        touch_drag(page.context.new_cdp_session(page), touch_line(*start, *end, 12))
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        self.assertTrue(page.is_visible("#sel-pop"))
+        page.locator("#sel-pop textarea").fill("Keep the quick note")
+        page.locator('[data-act="pop-save"]').tap()
+        page.locator(".mark.quoted").first.wait_for()
+        self.assertTrue(page.is_hidden("#sel-pop"))
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertEqual(page.evaluate("PINS.at(-1).note"), "Keep the quick note")
+
     def test_passage_switch_and_saved_lines(self):
         """Dragging back across a line break follows reading order. A mode change preserves the source and note."""
-        paragraph = [(72, 652, [("F1", "A quiet dawn; the first")]), (72, 637, [("F1", "reading comes later.")])]
-        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([paragraph, *PAGES[1:]]))
-        page = self.view()
-        page.set_default_timeout(5000)
-        box = page.locator("#p1").bounding_box()
-        start, end = (152, 134), (108, 153)
-        self.PICK = {"frac": [108 / 612, 134 / 792, 44 / 612, 19 / 792]}
+        page, start, end = self.passage_page()
         for first, last in [(start, end), (end, start)]:
-            for index, (x, y) in enumerate((first, last)):
-                page.mouse.move(box["x"] + box["width"] * x / 612, box["y"] + box["height"] * y / 792, steps=6)
-                if index == 0:
-                    page.mouse.down()
+            page.mouse.move(*first, steps=6)
+            page.mouse.down()
+            page.mouse.move(*last, steps=6)
             page.mouse.up()
-            group = page.locator("#sel-pop .pick-modes")
+            group = page.locator("#pick-tools")
             group.wait_for()
-            self.assertEqual(group.locator("[aria-pressed=true]").inner_text(), "글자")
+            until(page, "!!COMPOSE.current && !COMPOSE.picking")
+            self.assertEqual(group.locator("[aria-pressed=true]").get_attribute("aria-label"), "글자")
+            self.assertCountEqual(
+                group.locator("button:visible:has(svg)").evaluate_all("buttons => buttons.map(b => b.ariaLabel)"),
+                ["글자", "영역", "영역 안 글자"],
+            )
+            tools = group.bounding_box()
+            for axis, size, point in (("x", "width", last[0]), ("y", "height", last[1])):
+                gap = max(tools[axis] - point, point - tools[axis] - tools[size])
+                self.assertLessEqual(gap, 44, "the controls must stay within one touch target of the drag end")
             original = page.locator("#c-quote .q-t").text_content()
             self.assertIn("first read", original)
             self.assertEqual(page.locator("#p1 .sel.pending.quoted").count(), 2)
@@ -1077,6 +1245,7 @@ class SearchFinds(SearchBase):
         self.assertEqual(page.locator("#note").input_value(), "Check these words")
         page.locator('[data-act="pop-save"]').click()
         page.locator(".mark.quoted").first.wait_for()
+        self.assertTrue(group.is_hidden())
         page.reload()
         page.wait_for_function("document.querySelectorAll('#p1 .mark.quoted').length === 2", timeout=5000)
         self.assertEqual(page.locator(".mark.quoted button.mark-jump").count(), 1)
@@ -1096,6 +1265,10 @@ class SearchFinds(SearchBase):
         group.wait_for()
         self.assertEqual(group.locator("[aria-pressed=true]").inner_text(), "영역")
         self.assertTrue(group.locator('[data-pick-mode="text"]').is_hidden())
+        self.assertCountEqual(
+            page.locator("#pick-tools button:visible").evaluate_all("buttons => buttons.map(b => b.dataset.pickMode)"),
+            ["area", "inside"],
+        )
         page.locator("#note").fill("Check this column")
         group.locator('[data-pick-mode="inside"]').click()
         quote = page.locator("#c-quote .q-t").text_content()
@@ -3267,10 +3440,11 @@ class SearchPhone(SearchBase):
         cdp = page.context.new_cdp_session(page)
         point = [{"x": 150, "y": 250}]
         cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": point})
-        page.wait_for_selector("#composer", state="visible", timeout=8000)
+        page.wait_for_selector("#sel-pop", state="visible", timeout=8000)
         cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
         page.wait_for_function("document.querySelector('#c-loc').textContent.trim()!==''", timeout=8000)
         settle(page)
+        page.tap("[data-act=pop-more]")
         page.fill("#note", "휴대폰 초안")
         page.evaluate("document.activeElement.blur()")
         settle(page)

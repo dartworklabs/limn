@@ -50,6 +50,8 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 | `rotate-ccw` | 'reopened' badge (pin sent back from review) |
 | `rotate-cw` | [Reload pins] in [More] (compact bands) |
 | `search` | the in-document search: the field's lead icon, the magnifier it folds to, the phone's navigation-sheet row |
+| `underline` | Select text in reading order |
+| `scan-text` | Select text inside the rectangle |
 | `square-dashed` | [Select] button and the select mode's bar — a dashed square, symmetric both ways: pick a spot or drag a region on touch devices |
 | `trash-2` | deleted-pin row head; [삭제] on a compact card |
 | `triangle-alert` | 'location lost' badge, a warning message's lead icon |

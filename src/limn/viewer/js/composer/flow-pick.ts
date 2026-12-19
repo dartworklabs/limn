@@ -22,11 +22,16 @@ import { errText } from '../platform/i18n.ts';
 import { API_OUT, API_WAIT, api, isApiError, isRefusal } from '../platform/api.ts';
 import { endTopic } from '../platform/notices.ts';
 import { LAST_POINTER } from '../platform/tooltip.ts';
-import { applySide, relayout, setSide } from '../layout/flow.ts';
-import { clearSelectionParts, revealBox } from '../pdf/input-selection.ts';
+import { applySide, relayout, showComposerPanel, releaseComposerPanel } from '../layout/flow.ts';
+import { clearSelectionParts, revealBox, releasedDrag } from '../pdf/input-selection.ts';
 import { clearPendingSave } from './view-save.ts';
 import { savePin } from './flow-save.ts';
-import { SELECTION_POPOVER_FIELD, drawSelectionPopover, isSelectionPopoverOpen } from './view-selection-popover.ts';
+import {
+  SELECTION_POPOVER_FIELD,
+  drawSelectionPopover,
+  isSelectionPopoverOpen,
+  wantsSelectionPopover,
+} from './view-selection-popover.ts';
 import { refreshDoc } from '../documents/flow-rebuild.ts';
 import { NOTICE_TOPIC } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
@@ -40,7 +45,7 @@ import type { PickDrag } from './state-seams.ts';
 import { banner, bannerCompare, bannerRepick } from './flow-repick-banner.ts';
 
 // Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
-// new selection opens a collapsed panel; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
+// floating note leaves a collapsed panel alone; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
 // The first-visit hint on how to pick goes (endTopic): it has been done.
 async function pick(region: PickDrag, downhill?: boolean) {
   const seq = setPickseq(PICKSEQ + 1),
@@ -59,17 +64,18 @@ async function pick(region: PickDrag, downhill?: boolean) {
     setComposeCurrent(null);
     setComposeIntent(COMPOSE.intent + 1);
     $('#composer').hidden = false;
-    setBusy(true);
     setComposePicking(true);
+    setBusy(true);
     $('#c-err').hidden = true;
     $('#c-body').hidden = false;
     // a second pick over a selection: its verdict buttons go off, with the reason, until the place is found
     composerVerdict().drawRow();
-    setSide(true);
-    applySide(); // a collapsed panel opens for a new selection in every layout (wide included)
+    const floating = COMPOSE.box && wantsSelectionPopover();
+    if (floating) applySide();
+    else showComposerPanel();
     // composing in the overlay pads the PDF by the panel width (CSS): re-fit now, then reveal the box
     if (MID_OVERLAY) relayout();
-    if (LAYOUT !== LAYOUT_MODE.WIDE) {
+    if (LAYOUT !== LAYOUT_MODE.WIDE && !floating) {
       $('#right').scrollTop = 0;
       revealBox(COMPOSE.box);
     }
@@ -115,7 +121,7 @@ async function pick(region: PickDrag, downhill?: boolean) {
       }
       if (!COMPOSE.current) {
         $('#composer').hidden = true;
-        applySide();
+        releaseComposerPanel();
       }
       drawSelectionPopover();
     }
@@ -123,7 +129,7 @@ async function pick(region: PickDrag, downhill?: boolean) {
   }
   if (seq !== PICKSEQ) return;
   if (downhill !== undefined && !repick && !isRefusal(answer)) {
-    await prepareDrag(answer, downhill);
+    await prepareDrag(answer, downhill, false, releasedDrag(COMPOSE.box)?.choice);
     if (seq !== PICKSEQ) return;
   }
   setBusy(false);
@@ -155,6 +161,7 @@ async function pick(region: PickDrag, downhill?: boolean) {
     $('#c-err').textContent = errText(answer);
     $('#c-err').hidden = false;
     $('#c-body').hidden = true;
+    showComposerPanel(); // A refusal closes the popover, so its message needs the composer.
     drawSelectionPopover();
     return;
   }

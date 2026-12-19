@@ -844,6 +844,7 @@ class FrontendMobileStructure(unittest.TestCase):
             [x.strip() for x in re.findall(r"([^{}]*)\{[^{}]*touch-action", css_nc)],
             [
                 "#left",
+                "body.lay-wide .outline-close",
                 "#outline-grip",
                 "#revision-pdf",
                 "#grip",
@@ -1662,8 +1663,8 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         self.assertIn(
             "body.lay-narrow #bar1{display:grid;grid-template-columns:minmax(0,1fr) var(--hit) minmax(0,1fr);", css
         )
-        self.assertIn("body.lay-narrow #bar1 .bar-l{grid-column:1}", css)
-        self.assertIn("body.lay-narrow #bar1 .bar-r{grid-column:3;justify-content:flex-end}", css)
+        self.assertIn("body.lay-narrow #bar1 .bar-r{grid-column:1}", css)
+        self.assertIn("body.lay-narrow #bar1 .bar-l{grid-column:3;justify-content:flex-end}", css)
         self.assertIn(".bar-l,.bar-r{display:contents}", css)
         self.assertIn("body.compact #bar1 #btn-more{flex:0 0 var(--hit)", css)
 
@@ -4311,6 +4312,7 @@ class FrontendSaveWhilePicking(unittest.TestCase):
             function banner(){} function bannerRepick(){} function bannerCompare(){} function revealBox(){}
             async function refreshDoc(){} function setSide(){} function setSelectMode(){} function dropPin(){}
             function endTopic(){} function undoNote(){return null;} function settleChip(){} function endNotice(){} const BANNERS=new Map();
+            function showComposerPanel(){} function releaseComposerPanel(){} function wantsSelectionPopover(){return false;}
             function closeSelectionPopover(){} function drawSelectionPopover(){} function isSelectionPopoverOpen(){return false;}   // the note popover by the box (composer/view-selection-popover.ts)
             const SUGGEST_DRAFT={on:false,text:'',base:null}; let META=null; function suggestClear(){} function suggestPending(){return false;}
             function suggestOff(){return null;} function suggestForSave(){return null;}   // no suggested edit (composer/flow-suggest.ts)
@@ -4737,6 +4739,26 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
         shot = page.screenshot(clip={"x": round(x), "y": round(y), "width": 1, "height": 1})
         return page.evaluate(self.PIXEL_AT, [base64.b64encode(shot).decode()])
 
+    def assert_one_rail_seam(self, page, selector):
+        """Measure the whole rail plus the neighbouring panel edges, away from the chevron."""
+        box = page.locator(selector).bounding_box()
+        width = round(box["width"])
+        x, y = round(box["x"]), round(box["y"] + box["height"] / 4)
+        shot = page.screenshot(clip={"x": x - 1, "y": y, "width": width + 2, "height": 1})
+        pixels = page.evaluate(
+            """async data => {
+              const img = await createImageBitmap(new Blob([Uint8Array.from(atob(data), ch => ch.charCodeAt(0))]));
+              const c = document.createElement("canvas"), g = c.getContext("2d");
+              g.drawImage(img, 0, 0);
+              return Array.from({length: img.width}, (_, x) =>
+                "rgb(" + g.getImageData(x, 0, 1, 1).data.slice(0, 3).join(", ") + ")");
+            }""",
+            base64.b64encode(shot).decode(),
+        )
+        seam = page.evaluate(self.SEAM_PROBE, [selector, "left", "border-seam"])["seam"]
+        self.assertEqual(pixels.count(seam), 1, (selector, pixels))
+        self.assertAlmostEqual(pixels.index(seam) + 0.5, len(pixels) / 2, delta=0.5)
+
     def test_the_panels_meet_on_a_seam_one_step_stronger_than_the_border(self):
         """Red first for #190 (variant A): wherever the nav bar, the outline and the panel's header and tool rows meet, a 1px
         line in --border-seam - between --border and --border-strong in both themes - runs along the edge, on the desktop
@@ -4750,10 +4772,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                 False,
                 (
                     ("#doc-nav", "bottom"),
-                    ("#outline", "right"),
                     ("#section-strip", "bottom"),
-                    ("#grip", "left"),
-                    ("#right", "left"),
                     ("#bar2", "bottom"),
                 ),
                 (),
@@ -4763,16 +4782,19 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                 1024,
                 768,
                 True,
-                (("#doc-nav", "bottom"), ("#grip", "left"), ("#right", "left"), ("#bar1", "top")),
+                (("#doc-nav", "bottom"), ("#bar1", "top")),
                 (("#outline", "right"),),
             ),
             ("tablet sheet", 820, 1180, True, (("#doc-nav", "bottom"),), (("#outline", "right"),)),
-            ("tablet short", 932, 430, True, (("#doc-nav", "bottom"), ("#right", "left"), ("#bar1", "bottom")), ()),
+            ("tablet short", 932, 430, True, (("#doc-nav", "bottom"), ("#bar1", "bottom")), ()),
         )
         for theme in ("light", "dark"):
             for name, width, height, touch, edges, overlay_edges in screens:
                 with self.subTest(theme=theme, screen=name):
                     page = self.open_viewer(width, touch, {"theme": theme}, height=height)
+                    for rail in ("#outline-grip", "#grip"):
+                        if page.locator(rail).is_visible():
+                            self.assert_one_rail_seam(page, rail)
                     for step, group in enumerate((edges, overlay_edges)):
                         if step:
                             page.locator("#nav-toc-toggle").click()

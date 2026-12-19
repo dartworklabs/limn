@@ -2319,6 +2319,7 @@ class FigureDocuments(BrowserBase):
         page = self.open_fig(**DEVICES["phone"])
         page.evaluate("setSelectMode(true)")
         self.drag_touch(page, helpers_figure.CELL_DRAG)
+        page.tap("[data-act=pop-more]")
         self.assertEqual(page.evaluate("getComputedStyle(document.getElementById('c-path'), '::after').height"), "44px")
         page.tap("#c-path")
         self.assertTrue(page.evaluate("document.querySelector('#doc .sel').classList.contains('flash')"))

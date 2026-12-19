@@ -40,7 +40,7 @@ import {
   frameHost,
   closeTopLayer,
 } from './flow.ts';
-import { $, eventElement } from '../platform/dom.ts';
+import { $, eventElement, findElement } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { watchBackLayer } from './flow-back.ts';
 const LONGPRESS_MS = 450;
@@ -168,38 +168,59 @@ const LONGPRESS_MS = 450;
 // Outline width is independent of the right work panel's handle. While dragging, only the width changes; the PDF
 // position is restored when it ends.
 (function () {
-  const grip = $('#outline-grip');
-  let drag: { id: number; x: number; w: number } | null = null;
-  grip.addEventListener('pointerdown', (event: PointerEvent) => {
+  const grip = $('#outline-grip'),
+    close = findElement(document, '.outline-close', HTMLButtonElement);
+  let drag: { id: number; x: number; w: number; moved: boolean } | null = null;
+  const start = (event: PointerEvent) => {
     if (
-      LAYOUT === LAYOUT_MODE.NARROW ||
+      LAYOUT !== LAYOUT_MODE.WIDE ||
+      drag ||
       document.body.classList.contains('outline-collapsed') ||
       (event.pointerType === 'mouse' && event.button !== 0)
     )
       return;
     event.preventDefault();
-    drag = { id: event.pointerId, x: event.clientX, w: Math.round($('#outline').getBoundingClientRect().width) };
+    drag = {
+      id: event.pointerId,
+      x: event.clientX,
+      w: Math.round($('#outline').getBoundingClientRect().width),
+      moved: false,
+    };
     try {
-      grip.setPointerCapture(event.pointerId);
+      (event.currentTarget === close ? close : grip).setPointerCapture(event.pointerId);
     } catch (_) {}
     grip.classList.add('on');
     document.body.classList.add('resizing');
-  });
-  grip.addEventListener('pointermove', (event: PointerEvent) => {
-    if (drag && event.pointerId === drag.id) showOutlineWidth(drag.w + event.clientX - drag.x);
-  });
+  };
+  const move = (event: PointerEvent) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const deltaX = event.clientX - drag.x;
+    if (!drag.moved && Math.abs(deltaX) < 4) return;
+    drag.moved = true;
+    showOutlineWidth(drag.w + deltaX);
+  };
   const end = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.id) return;
+    const released = drag;
     drag = null;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
     if (event.type === 'pointercancel') {
       applyOutlineState();
       relayout();
-    } else setOutlineWidth($('#outline').getBoundingClientRect().width);
+    } else if (released.moved) {
+      // Both the rail and its chevron resize. Only a plain press on the button should also click it.
+      if (event.currentTarget === close) setSwallowClick(Date.now() + 400);
+      setOutlineWidth($('#outline').getBoundingClientRect().width);
+    }
   };
-  grip.addEventListener('pointerup', end);
-  grip.addEventListener('pointercancel', end);
+  const handles: HTMLElement[] = [grip, close];
+  for (const handle of handles) {
+    handle.addEventListener('pointerdown', start);
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  }
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
     if (LAYOUT === LAYOUT_MODE.NARROW) return;
     const bounds = outlineBounds(),

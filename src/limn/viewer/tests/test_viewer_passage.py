@@ -80,3 +80,75 @@ def test_unsupported_angles_or_excessive_text_leave_area_selection_available(pas
       page(...Array(9000).fill(run('', 10, 82)), run('ABC', 10, 82)),
     ].map(candidate => passageChoices(candidate, [.11, .12, .13, .06], true))""")
     assert results == [{"text": None, "inside": None}] * 4
+
+
+def test_interleaved_cells_follow_the_dragged_column_in_visual_order(passage):
+    result = passage("""(() => {
+      const table = page(run('ABCDE', 10, 82, false), run('other', 65, 82),
+                         run('FGHI', 10, 68, false), run('wrong', 65, 68),
+                         run('JKLM', 10, 54, false), run('cells', 65, 54));
+      return [passageChoices(table, [.17, .14, .11, .28], true),
+              passageChoices(table, [.17, .14, .11, .28], false),
+              passageChoices(table, [.67, .14, .11, .28], true),
+              passageChoices(table, [.17, .14, .61, .28], true)];
+    })()""")
+    forward, backward, neighbor, diagonal = result
+    assert forward["text"]["quote"] == "BCDE FGHI JKLM"
+    assert backward["text"]["quote"] == "DE FGHI JK"
+    assert neighbor["text"]["quote"] == "other wrong cel"
+    assert forward["inside"] == backward["inside"]
+    assert len(forward["text"]["pieces"]) == 3
+    assert all(x + width <= 0.35 for x, _, width, _ in forward["text"]["pieces"])
+    assert diagonal["text"] is None
+
+
+def test_pointer_crosses_word_and_line_spacing_without_losing_the_passage(passage):
+    result = passage("""(() => {
+      const p = page(run('ABC DEF', 10, 82), run('GH IJKL', 10, 67));
+      return Array.from({length: 101}, (_, i) => {
+        const dx = .27 * i / 100, dy = .15 * i / 100;
+        return passageChoices(p, [.12, .15, dx, dy], true).text?.quote || null;
+      });
+    })()""")
+    assert all(result)
+    assert result[-1] == "ABC DEF GH IJK"
+
+
+def test_text_cursor_and_selection_agree_on_gutters_and_readable_gaps(passage):
+    hits = passage("""(() => {
+      const p = page(run('ABC DEF', 10, 82, false), run('end', 70, 82), run('GHIJK', 10, 67));
+      return [[.12, .15], [.275, .15], [.25, .226], [.58, .15], [.245, .04], [.27, .6]]
+        .map(([x,y]) => [passageTextAt(p, x, y), !!passageChoices(p, [x,y,0,0], true).text]);
+    })()""")
+    assert hits == [[True, True]] * 3 + [[False, False]] * 3
+
+
+def test_visual_fallback_never_bridges_a_tall_gap_or_an_ambiguous_row(passage):
+    result = passage("""[
+      page(run('ABCD', 10, 82), run('EFGH', 10, 42)),
+      page(run('ABCD', 10, 82), run('EFGH', 10, 67), run('IJKL', 10, 67), run('MNOP', 10, 52)),
+    ].map((p,i) => passageChoices(p, [.12, .15, .14, i ? .3 : .4], true).text)""")
+    assert result == [None, None]
+
+
+def test_interline_gap_above_a_short_last_line_keeps_the_first_line(passage):
+    hits = passage("""(() => {
+      const p = page(run('ABCDEFGHIJ', 10, 82), run('xyz', 10, 67));
+      return [.225, .3].map(y => passageChoices(p, [.12, .15, .32, y - .15], true).text?.quote || null);
+    })()""")
+    assert hits == ["ABCDEFG", None]
+
+
+def test_spaced_table_rows_keep_the_column_across_every_pointer_step(passage):
+    """Tables with enlarged struts can have a line pitch of two em even with ordinary text."""
+    frames = passage("""(() => {
+      const p = page(run('06:00', 10, 82, false), run('23.0', 65, 82),
+                     run('08:00', 10, 62, false), run('24.0', 65, 62),
+                     run('10:00', 10, 42, false), run('26.2', 65, 42));
+      return Array.from({length: 44}, (_, i) => {
+        const t = (i + 1) / 44;
+        return passageChoices(p, [.11, .15, .23*t, .4*t], true).text?.quote || null;
+      });
+    })()""")
+    assert all(frames)
+    assert frames[-1] == "06:00 08:00 10:00"

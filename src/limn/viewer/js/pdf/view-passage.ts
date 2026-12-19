@@ -8,6 +8,8 @@ interface PassageLine {
   raw: string;
   units: number[];
   bounds: number[];
+  centre: number;
+  fontSize: number;
   glyph: (index: number) => number[];
 }
 type PassageRun = { line: PassageLine; first: number; last: number };
@@ -18,6 +20,7 @@ const passagePages = new WeakMap<SearchPage, (PassageLine | null)[]>();
 function passageLines(page: SearchPage) {
   const cached = passagePages.get(page);
   if (cached) return cached;
+  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536) return [];
   const lines = page.lines.map((line, index): PassageLine | null => {
     if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
     // Binary search requires left-to-right advances on the displayed page.
@@ -50,7 +53,8 @@ function passageLines(page: SearchPage) {
       }
       return box;
     }
-    return { index, raw, units, bounds, glyph };
+    const fontSize = (line.box.size * Math.hypot(page.vt[0], page.vt[1])) / page.h;
+    return { index, raw, units, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
   });
   passagePages.set(page, lines);
   return lines;
@@ -70,16 +74,25 @@ function clusterAt(line: PassageLine, x: number, after = false) {
   return low;
 }
 
-// Reject the gap between columns. A slight allowance at a letter's edge accounts for the
-// difference between the PDF's advances and the canvas font used to measure partial text runs.
-function passagePoint(lines: (PassageLine | null)[], x: number, y: number, aspect: number) {
-  let best = Infinity,
-    hit: { index: number; position: number } | null = null;
+// Nearest printed cluster, allowing word spacing within one run but not the gutter beyond it.
+// Only bridge vertical whitespace between two nearby rows of text at this x.
+function passagePoint(page: SearchPage, x: number, y: number) {
+  const lines = passageLines(page),
+    aspect = page.w / page.h;
+  type Hit = { line: PassageLine; position: number; distance: number };
+  let hit: Hit | null = null,
+    above: Hit | null = null,
+    below: Hit | null = null;
   for (const line of lines) {
     if (!line) continue;
     const [left, top, width, height] = line.bounds;
     const slack = height / 8;
-    if (x < left - slack / aspect || x > left + width + slack / aspect || y < top - slack || y > top + height + slack)
+    if (
+      x < left - slack / aspect ||
+      x > left + width + slack / aspect ||
+      y < top - line.fontSize ||
+      y > top + height + line.fontSize
+    )
       continue;
     const next = clusterAt(line, x);
     for (const position of [next - 1, next]) {
@@ -87,16 +100,97 @@ function passagePoint(lines: (PassageLine | null)[], x: number, y: number, aspec
       const [start, upper, span, depth] = line.glyph(position);
       const across = Math.abs(x - start - span / 2),
         down = Math.abs(y - upper - depth / 2);
-      if (span <= 0 || depth <= 0 || across > span / 2 + slack / aspect || down > depth / 2 + slack) continue;
-      // A wide letter still owns its edges even if the centre of a narrow neighbour is closer.
-      const distance = Math.hypot(across * aspect, down) + (across > span / 2 || down > depth / 2 ? 1 : 0);
-      if (distance < best) {
-        best = distance;
-        hit = { index: line.index, position };
-      }
+      if (span <= 0 || depth <= 0 || (across - span / 2) * aspect > line.fontSize / 2) continue;
+      // A letter owns its edges even if the centre of a narrow neighbour is closer.
+      const distance = Math.hypot(across * aspect, down) + (across > span / 2 ? 1 : 0);
+      const candidate = { line, position, distance };
+      if (down <= depth / 2 + slack) {
+        if (!hit || distance < hit.distance) hit = candidate;
+      } else if (line.centre < y) {
+        if (
+          !above ||
+          line.centre > above.line.centre ||
+          (line.centre === above.line.centre && distance < above.distance)
+        )
+          above = candidate;
+      } else if (
+        !below ||
+        line.centre < below.line.centre ||
+        (line.centre === below.line.centre && distance < below.distance)
+      )
+        below = candidate;
     }
   }
-  return hit;
+  if (hit) return hit;
+  // Beside a short line, keep the longer neighbour only in the whitespace between
+  // the two lines. A blank margin has no text endpoint of its own.
+  const upper = above?.line,
+    lower = below?.line;
+  if (upper && !lower && lines.some((line) => line && line.bounds[1] >= y && neighbouringRows(page, upper, line)))
+    return above;
+  if (
+    lower &&
+    !upper &&
+    lines.some((line) => line && line.bounds[1] + line.bounds[3] <= y && neighbouringRows(page, line, lower))
+  )
+    return below;
+  if (!above || !below || !neighbouringRows(page, above.line, below.line)) return null;
+  return y - above.line.centre <= below.line.centre - y ? above : below;
+}
+
+// A fast first move can skip every intermediate letter. Seed the drag with the
+// pressed glyph, using interior points so replay cannot select its neighbours.
+function passageSeed(page: SearchPage, x: number, y: number) {
+  const hit = passagePoint(page, x, y);
+  if (!hit) return;
+  const [left, top, width, height] = hit.line.glyph(hit.position);
+  return [left + width / 4, top + height / 4, width / 2, height / 2];
+}
+
+function passageTextAt(page: SearchPage, x: number, y: number) {
+  return !!passagePoint(page, x, y);
+}
+
+// PDF.js may emit each row's neighbouring cells before returning to the same column. Search
+// deliberately breaks there. For a directed drag require comparable type, a shared alignment
+// and a single line pitch. This also handles centred and right-aligned table entries.
+function neighbouringRows(page: SearchPage, previous: PassageLine, next: PassageLine) {
+  const [x, , span] = previous.bounds,
+    [left, , width] = next.bounds;
+  if (Math.min(x + span, left + width) <= Math.max(x, left)) return false;
+  if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
+    return true;
+  const aspect = page.w / page.h;
+  const pitch = next.centre - previous.centre,
+    fontSize = Math.max(previous.fontSize, next.fontSize);
+  if (Math.min(previous.fontSize, next.fontSize) < fontSize * 0.8 || pitch < fontSize * 0.65 || pitch > fontSize * 2.25)
+    return false;
+  return [0, 0.5, 1].some(
+    (alignment) => Math.abs(x + alignment * span - (left + alignment * width)) * aspect <= fontSize * 0.5,
+  );
+}
+
+// Read only rows that intersect the two endpoints' common column. Reject a split or
+// ambiguous row instead of walking sideways into another cell or skipping over it.
+function passageRows(page: SearchPage, lines: (PassageLine | null)[], first: PassageLine, last: PassageLine) {
+  if (first === last) return [first];
+  const left = Math.max(first.bounds[0], last.bounds[0]);
+  const right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
+  if (right <= left || first.centre >= last.centre) return [];
+  const rows = lines
+    .filter(
+      (line): line is PassageLine =>
+        !!line &&
+        line.centre >= first.centre &&
+        line.centre <= last.centre &&
+        line.bounds[0] < right &&
+        line.bounds[0] + line.bounds[2] > left,
+    )
+    .sort((previous, next) => previous.centre - next.centre);
+  for (let i = 1; i < rows.length; i++) {
+    if (!neighbouringRows(page, rows[i - 1], rows[i])) return [];
+  }
+  return rows;
 }
 
 function passageFrom(page: SearchPage, runs: PassageRun[]): Passage | null {
@@ -121,33 +215,18 @@ function passageFrom(page: SearchPage, runs: PassageRun[]): Passage | null {
 }
 
 function passageChoices(page: SearchPage, frac: number[], downhill: boolean) {
-  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536)
-    return { text: null, inside: null };
   const [left, top, width, height] = frac,
     right = left + width,
     bottom = top + height;
   const lines = passageLines(page);
-  const start = passagePoint(lines, downhill ? left : right, top, page.w / page.h);
-  const end = passagePoint(lines, downhill ? right : left, bottom, page.w / page.h);
+  const start = passagePoint(page, downhill ? left : right, top);
+  const end = passagePoint(page, downhill ? right : left, bottom);
   const stream: PassageRun[] = [],
     inside: PassageRun[] = [];
-  if (start && end && start.index <= end.index) {
-    for (let i = start.index; i <= end.index; i++) {
-      const line = lines[i];
-      // Adjacent rows in the PDF stream can belong to non-overlapping columns.
-      const previous = stream[stream.length - 1]?.line.bounds;
-      if (
-        !line ||
-        (previous &&
-          (page.flow.t[page.flow.rows[i].at - 1] === SEARCH_BREAK.HARD ||
-            previous[0] + previous[2] <= line.bounds[0] ||
-            line.bounds[0] + line.bounds[2] <= previous[0]))
-      ) {
-        stream.length = 0;
-        break;
-      }
-      const from = i === start.index ? start.position : 0;
-      const to = i === end.index ? end.position : line.units.length - 1;
+  if (start && end) {
+    for (const line of passageRows(page, lines, start.line, end.line)) {
+      const from = line === start.line ? start.position : 0;
+      const to = line === end.line ? end.position : line.units.length - 1;
       stream.push({ line, first: Math.min(from, to), last: Math.max(from, to) });
     }
   }
@@ -177,5 +256,5 @@ function passageChoices(page: SearchPage, frac: number[], downhill: boolean) {
   }
   return { text: passageFrom(page, stream), inside: passageFrom(page, inside) };
 }
-export { passageChoices };
+export { passageChoices, passageSeed, passageTextAt };
 export type { Passage };
