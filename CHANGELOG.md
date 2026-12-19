@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.81 — 2026-12-19
+
+- Linux automatic updates now check the running version on the exact local connection, even when a
+  reverse proxy shares the port number. Each check gets permission to read the version once. It
+  needs no agent token. If any instance fails the check, the installation stays in place.
+  The agent API and pin format are unchanged.
+- On accounts affected by shared ports, run `limn update --ref v0.4.81` once and refresh the schedule
+  with `limn auto-update enable` after all managed instances restart.
+
 ## 0.4.80 — 2026-12-19
 
 - Linux service owners can opt in to hourly updates with `limn auto-update enable`. Limn waits for

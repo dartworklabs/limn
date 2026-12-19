@@ -1,6 +1,7 @@
 """The HTTP request handler and server classes: transport, the per-request guard, body reading and route dispatch.
 
-Every request reads its body to completion, passes the Host/Origin check, is identified and admitted (and, for a
+Every request reads its body to completion and passes the Host/Origin check. A managed loopback version proof
+can answer only that probe. All other requests are identified and admitted (and, for a
 POST, role-checked) before any route runs; a refusal anywhere becomes one response in _run. The routes parse what
 they take from the body or query string (limn.web.parse) and answer a refused field at once, then call the application
 through `app` (limn.web.app.App), which the composition root binds (server.Handler), with the parsed values; no route
@@ -19,13 +20,15 @@ import traceback
 from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from socketserver import TCPServer
+from socketserver import BaseServer, TCPServer
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
 from limn.platform.diagnostics import diagnostics
 from limn.platform.effects import observing_changes, reading
+from limn.platform.readiness import Readiness
 from limn.runtime.config import AccessOptions
+from limn.runtime.startup import APP_NAME, app_version
 from limn.web import answers, csp as page_csp, parse, request_input
 from limn.web.answers import accepted
 from limn.web.app import Document, Json, Principal, WebApplication
@@ -44,6 +47,7 @@ READ_SLOTS = threading.BoundedSemaphore(4)
 # many readers stall. A GET that finds all 32 taken waits for one - it is never refused.
 ANSWER_SLOTS = threading.BoundedSemaphore(32)
 MAX_BODY = 1 << 20
+_READINESS_HEADER = "X-Limn-Readiness"
 INTERNAL_ERROR = "서버 내부 오류"  # the 500 sentence; the contract of its two forms is internal_error_body's
 
 
@@ -63,6 +67,7 @@ class Server(ThreadingHTTPServer):
     """The IPv4 listener: daemon request threads, a burst-sized backlog and no reverse DNS during binding."""
 
     daemon_threads = True
+    readiness: Readiness | None = None
     report_activity: Callable[[], None] | None = None
     request_queue_size = 128  # so dozens of concurrent requests don't stall a second at a time on SYN retransmits
 
@@ -75,6 +80,15 @@ class Server(ThreadingHTTPServer):
         TCPServer.server_bind(self)
         host, self.server_port = self.server_address[:2]
         self.server_name = str(host)
+
+    def server_close(self) -> None:
+        """Invalidate this listener's proof key even if closing the socket fails."""
+        try:
+            super().server_close()
+        finally:
+            if self.readiness is not None:
+                self.readiness.close()
+                self.readiness = None
 
     def service_actions(self) -> None:
         """Use the accepting loop's existing poll to publish activity even when the listener is idle."""
@@ -95,6 +109,7 @@ class Handler(BaseHTTPRequestHandler):
     # If the body arrives shorter than Content-Length and the connection never closes, the read would hang forever. Idle keep-alive connections are also closed after this time.
     timeout = 30
 
+    connection: socket.socket
     app: ClassVar[WebApplication]
     principal: Principal
     _admitted: Principal | None  # this request's principal once _guard admits it; None before (reset per request)
@@ -221,6 +236,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(self.headers.get_all("Authorization") or []) > 1:
             raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
         names = [
+            _READINESS_HEADER,
             "Host",
             "Origin",
             "Content-Type",
@@ -266,13 +282,45 @@ class Handler(BaseHTTPRequestHandler):
                 403, "다른 출처의 요청은 받지 않습니다: %s" % self.app.header_text(site)[:100], reason="bad_origin"
             )
 
-    def _guard(self) -> Json:
-        """Every request: read the body, check Host/Origin, identify (401), admit (403). Leaves the admitted principal
-        on self.principal and self._admitted (what a 500 body is chosen by) and returns its actor (what pins record)."""
+    def _accept_readiness(self, proof: str) -> bool:
+        """Verify exactly the updater's direct request, never a forwarded or mixed-credential request."""
+        match self.server:
+            case Server(readiness=Readiness() as verifier, server_port=port):
+                # BaseHTTPRequestHandler normalizes leading double slashes in self.path.
+                return (
+                    self.requestline == "GET /api/version HTTP/1.1"
+                    and self.client_address[0] == "127.0.0.1"
+                    and self.connection.getsockname()[0] == "127.0.0.1"
+                    and not self.headers.defects
+                    and self._direct_headers(proof, port)
+                    and verifier.verify(proof)
+                )
+            case BaseServer():
+                return False
+
+    def _direct_headers(self, proof: str, port: int) -> bool:
+        """Require the exact authority and allow only the manager's HTTP transport headers, each once."""
+        expected = {
+            "host": f"127.0.0.1:{port}",
+            "accept-encoding": "identity",
+            "connection": "close",
+            _READINESS_HEADER.lower(): proof,
+        }
+        for name, value in self.headers.items():
+            if expected.pop(name.lower(), None) != value:
+                return False
+        return "host" not in expected
+
+    def _guard(self) -> Json | None:
+        """Read the body, check Host/Origin and admit the actor. Only a verified version check has no actor."""
         self._read_raw()
         if len(self.path) > 4096:
             raise HTTPError(414, "경로가 너무 깁니다.", reason="bad_file")
         self._check_origin()
+        if (proof := self.headers.get(_READINESS_HEADER)) is not None:
+            if not self._accept_readiness(proof):
+                raise HTTPError(401, "서버 준비 확인을 인증할 수 없습니다.", reason="unauthenticated")
+            return None
         peer = self.client_address[0] if isinstance(self.client_address, tuple) and self.client_address else ""
         p = self.app.guards.identify(self.headers, peer)
         self.app.guards.admit(p, self.headers.get("Host"), self.headers)
@@ -366,6 +414,14 @@ class Handler(BaseHTTPRequestHandler):
         A refusal raised by a route is sent after both are released (_run); its body is a short JSON object.
         Only the version probe leaves the admitted reader's activity clock untouched."""
         actor = self._guard()
+        if actor is None:
+            self.close_connection = True
+            with ExitStack() as held:
+                with READ_SLOTS:
+                    held.enter_context(ANSWER_SLOTS)
+                    reply = _json_reply({"name": APP_NAME, "version": app_version()})
+                self._send(*reply)
+            return
         u = urlparse(self.path)
         path, q = u.path, accepted(request_input.query_values(u.query))
         self.app.guards.check_read(path, self.principal)
@@ -428,6 +484,8 @@ class Handler(BaseHTTPRequestHandler):
         """A POST: the guard, the role check before counting activity, the body/query, scoped authority, then the route (the caller records real changes) -
         for the request's document when the route acts on one."""
         actor = self._guard()
+        if actor is None:
+            return  # A version probe can never reach a document operation.
         u = urlparse(self.path)
         path = u.path
         self.app.guards.check_role(self.principal, path)  # the one place roles are enforced, before any state change

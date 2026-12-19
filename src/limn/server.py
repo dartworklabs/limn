@@ -26,6 +26,7 @@ Python 3.10 standard library only.
 
 import argparse
 import os
+import signal
 import sys
 import time
 from dataclasses import dataclass, field
@@ -65,6 +66,7 @@ from limn.pins import (
 )
 from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
 from limn.platform.git import git as _git
+from limn.platform.readiness import start_readiness
 from limn.platform.tailnet import read_directory as read_tailnet_directory
 from limn.revisions import (
     RevisionJobs,
@@ -599,10 +601,20 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
                     any(doc.lock.locked() for doc in app.environment.docs) or app.environment.RT.revision_jobs.busy()
                 ),
             )
+            if name := os.environ.get("LIMN_READINESS_INSTANCE"):
+                try:
+                    result.readiness = start_readiness(name, result.server_port)
+                except (OSError, ValueError):
+                    print("warning: managed version checks unavailable", file=sys.stderr)
         return StartedServer(result, app.web, app.environment.RT)
     except BaseException:
         app.environment.RT.stop()
         raise
+
+
+def _terminate(_signum: int, _frame: object) -> None:
+    """Let a managed stop unwind through normal listener and runtime cleanup."""
+    raise SystemExit(0)
 
 
 def main() -> None:
@@ -618,6 +630,8 @@ def main() -> None:
         sys.exit(started.status)
     serving_error: BaseException | None = None
     try:
+        if started.server.readiness is not None:
+            signal.signal(signal.SIGTERM, _terminate)
         started.server.serve_forever()
     except BaseException as e:
         serving_error = e
