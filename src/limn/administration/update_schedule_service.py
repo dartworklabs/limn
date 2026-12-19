@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .update_artifacts_service import latest_version, verify_installed
-from .update_fleet_service import FleetDeferred, idle_fleet
+from .update_fleet_service import FleetDeferred, idle_fleet, preflight_fleet
 from .update_journal_parse import read_pending, version_key
 from .update_journal_store import account_lock, owned, private_dir, read, state_dir, user_units, write
 from .update_transaction_service import Tools, recover, reload_units, run_update
@@ -181,6 +181,7 @@ def _check(state: Path, tools: Tools, version: str) -> None:
     verify_installed(version, state, tools.limn.resolve(strict=True))
     try:
         names = idle_fleet(version)
+        preflight_fleet(names, version, binary=tools.limn)
     except FleetDeferred as exc:
         print("Deferred:", exc)
         return

@@ -27,6 +27,7 @@ ConditionPathExists=@LIMN_CONFIG_DIR@/%i.env
 Type=simple
 # Only the server process may publish activity, never a compiler or manuscript build command.
 NotifyAccess=main
+Environment=LIMN_READINESS_INSTANCE=%i
 Environment=LIMN_CONFIG_DIR=@LIMN_CONFIG_DIR@
 # Put the TeX used for rebuilds first on PATH. systemd units do not read shell rc files, so they do
 # not inherit the interactive PATH; without this, rebuilds pick the distribution's pdflatex and fail

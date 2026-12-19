@@ -13,19 +13,20 @@
 # A 401 from the readiness check is a warning, not a failure: see update_usage.
 UPDATE_PARTIAL_RC=3
 
-# auto_ready <name> <MainPID> — internal, one attempt. The token travels only over stdin, after the
-# account check. The probe also verifies the accepted socket belongs to MainPID before sending it.
+# auto_ready <name> <MainPID> [version] — use the installed package, including during offline recovery.
+# Verify this exact connection before reading readiness material. Other addresses can share the port.
 auto_ready() {
-    [[ $# == 2 && "$2" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+    [[ ( $# == 2 || $# == 3 ) && "$2" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
     need_name "$1"
-    load "$1" && valid_port "$C_PORT" && own_listener "$C_PORT" || return 1
-    local token
-    token=$(token_of "$1") || token=""
+    load "$1" && valid_port "$C_PORT" || return 1
     "$PYTHON" -I -c 'import sys
 sys.path.insert(0, sys.argv[1])
+from limn import __version__
 from limn.administration.update_fleet_service import probe_main
-sys.exit(probe_main(int(sys.argv[2]), int(sys.argv[3]), sys.stdin.readline().rstrip("\n")))' \
-        "$_PKG_ROOT" "$2" "$C_PORT" <<< "$token"
+from limn.platform.readiness import proof_for
+version = sys.argv[5] if len(sys.argv) == 6 else __version__
+sys.exit(probe_main(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), version, proof_for))' \
+        "$_PKG_ROOT" "$1" "$2" "$C_PORT" "${@:3}"
 }
 
 update_usage() {

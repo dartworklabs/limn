@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .update_artifacts_parse import wheel_name
 from .update_artifacts_service import latest_version, prepare
-from .update_fleet_service import idle_fleet, restart_fleet
+from .update_fleet_service import idle_fleet, preflight_fleet, restart_fleet
 from .update_journal_parse import Pending, read_pending, version_key
 from .update_journal_store import owned, private_dir, read, sync_dir, user_units, write
 
@@ -103,7 +103,7 @@ def recover(state: Path, tools: Tools) -> None:
         elif template.exists():
             template.unlink()
             reload_units()
-        restart_fleet(pending.names, pending.previous, recovery=True)
+        restart_fleet(pending.names, pending.previous, binary=tools.limn, recovery=True)
         write(state / "blocked", pending.candidate)
         _finish(
             state,
@@ -150,6 +150,7 @@ def run_update(state: Path, tools: Tools, current: str) -> None:
         write(state / "last", f"quarantined {candidate} after failed update")
         return
     fleet = idle_fleet(current)
+    preflight_fleet(fleet, current, binary=tools.limn)
     try:
         _stage(state, tools, current, candidate, fleet)
     finally:
@@ -165,7 +166,7 @@ def run_update(state: Path, tools: Tools, current: str) -> None:
     try:
         install(tools, state / "installed" / wheel_name(candidate), candidate)
         refresh_unit(tools)
-        restart_fleet(sorted(fleet), candidate)
+        restart_fleet(sorted(fleet), candidate, binary=tools.limn)
         _finish(state, candidate, current, f"updated {current} to {candidate}")
     except Exception as exc:
         if owned(state / "pending.json"):

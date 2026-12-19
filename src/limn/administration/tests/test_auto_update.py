@@ -7,7 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from limn.administration import update_schedule_service as schedule, update_transaction_service as swap
+from limn.administration import (
+    update_fleet_service as fleet,
+    update_schedule_service as schedule,
+    update_transaction_service as swap,
+)
 from limn.administration.update_journal_parse import read_pending
 from limn.administration.update_journal_store import account_lock, state_dir
 
@@ -29,6 +33,7 @@ def fake_account(tmp_path, monkeypatch):
             result.append(wheel)
         return tuple(result)
 
+    monkeypatch.setattr(fleet, "_ready", lambda name, pid, version, binary: True)
     monkeypatch.setattr(swap, "prepare", prepare)
     monkeypatch.setattr(swap, "latest_version", lambda: "0.4.80")
     monkeypatch.setattr(swap, "idle_fleet", lambda v: {"paper": 123, "review": 456})
@@ -37,7 +42,7 @@ def fake_account(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(swap, "refresh_unit", lambda tools: log.append("refresh"))
     monkeypatch.setattr(
-        swap, "restart_fleet", lambda names, version, recovery=False: log.append((names, version, recovery))
+        swap, "restart_fleet", lambda names, version, *, binary, recovery=False: log.append((names, version, recovery))
     )
     (tmp_path / "limn").touch()
     tools = swap.Tools(Path("/usr/bin/uv"), tmp_path / "limn", Path(sys.executable).resolve())
@@ -73,7 +78,8 @@ def test_rollback_restores_old_unit_and_quarantines_candidate(fake_account, monk
     unit.write_text(old)
     monkeypatch.setattr(swap, "reload_units", lambda: None)
 
-    def restart(names, version, recovery=False):
+    def restart(names, version, *, binary, recovery=False):
+        assert binary == tools.limn
         if not recovery:
             unit.write_text("# limn:generated\nbad")
             raise RuntimeError("second failed")
@@ -101,7 +107,8 @@ def test_interruption_then_offline_recovery(fake_account, monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             swap.run_update(state, tools, "0.4.79")
     monkeypatch.setattr(swap, "latest_version", lambda: pytest.fail("network during rollback"))
-    swap.recover(state, tools)
+    monkeypatch.setattr(fleet, "_ready", lambda *args: pytest.fail("preflight during rollback"))
+    swap.run_update(state, tools, "0.4.79")
     assert log[-1] == (["paper", "review"], "0.4.79", True)
     assert not (state / "pending.json").exists()
 
@@ -283,3 +290,24 @@ def test_manual_update_respects_timer_lock_and_interrupted_swap(fake_account):
     schedule.write(state / "pending.json", "{}")
     with pytest.raises(RuntimeError, match="pending"), manual_update_lock():
         pytest.fail("manual update during recovery")
+
+
+def test_readiness_failure_prevents_swap_and_is_reported_by_check(fake_account, monkeypatch):
+    state, tools, log = fake_account
+    attempts = []
+
+    def ready(name, pid, version, binary):
+        assert binary == tools.limn
+        attempts.append((name, pid, version))
+        return name == "paper"
+
+    monkeypatch.setattr(fleet, "_ready", ready)
+    monkeypatch.setattr(schedule, "latest_version", swap.latest_version)
+    monkeypatch.setattr(schedule, "verify_installed", lambda *args: None)
+    monkeypatch.setattr(schedule, "idle_fleet", swap.idle_fleet)
+    for action in (schedule._check, swap.run_update):
+        with pytest.raises(RuntimeError, match="review.*readiness"):
+            action(state, tools, "0.4.79")
+        assert attempts == [("paper", 123, "0.4.79"), ("review", 456, "0.4.79")]
+        attempts.clear()
+        assert not log and not (state / "pending.json").exists()
