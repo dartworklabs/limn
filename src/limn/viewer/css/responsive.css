@@ -111,6 +111,10 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
 #more .more-foot [data-act=help] .ic{transform:translateY(var(--help-chev,0px))}   /* on [도움말]'s ink centre (footInk) */
 @media (hover:hover){#more .seg button:not(.on):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 @media (pointer:coarse){
+  body.compact #nav-side{padding-inline:var(--space-1)}
+  body.compact #nav-side>:is(.side-action,.nav-pin-label){display:none}
+  body.compact #nav-side[aria-expanded=false]>.ic-panel-left,body.compact #nav-side[aria-expanded=true]>.ic-x{display:block}
+  body.band-tablet-sheet #nav-side>.ic-panel-left{transform:rotate(-90deg)}
   :root{--doc-nav-h:48px;--text-xs:12px}   /* no touch text below 12px: badges, counts, avatar initials and page numbers were 11px (diagnosis P7) */
   :root{--pin-badge-size:26px;--mark-hit:var(--hit)}
   button.tch{display:inline-flex}
@@ -183,7 +187,7 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   .q-hint,.q-hint button{font-size:var(--text-base)}   /* the suggestion button is also 44px (the global button rule); the text is bumped up a step */
   /* [변경 보기] phone/folded-layout QA (2026-09-25): commit selection was 18px, [빌드 경고 보기] was 16px tall */
   #revision-file-row select{min-height:var(--control-h-touch)}
-  .rc-options summary,#revision-range button{min-height:var(--hit)}
+  #revision-range button,.revision-summary{min-height:var(--hit)}
   button.rc-row{min-height:var(--row-h-touch);padding:0 var(--space-3) 0 0;font-size:var(--text-base)}
   button.rc-row.side{min-height:var(--row-h)}
   #revision-info{min-width:var(--hit)}
@@ -264,7 +268,7 @@ body.compact #bar1 button{flex:1 1 auto;min-width:0;padding:0 var(--space-2);ove
    [📍 5 👁 1 ›] was. The right half (#btn-rv) goes to the review list. The halves and [⬚] share one tonal fill (--secondary,
    --radius-lg) whether the panel is open or not; a pressed [⬚] is that chip in --primary. Counts, words and labels are
    trimmed to their cap height (text-box), so the row centres its icons and its numbers on one line; icons are 18px. The pin
-   icon and its draft dot's corner stay for the wide nav bar's [핀 N ‹] (#nav-side). */
+   icon and its draft dot's corner stay for the wide nav bar's [핀 N 열기] (#nav-side). */
 #btn-side .pin-ic{position:relative;display:inline-flex}
 #btn-side .pin-ic .c-dot{position:absolute;top:-2px;right:-3px}
 #btn-side .side-n{font-weight:600;font-variant-numeric:tabular-nums}
@@ -488,15 +492,19 @@ body.lay-narrow #sec-open>.sec-head{border-top:1px solid var(--border)}   /* the
    cross-resolution pass found 12 over 4 and 12 over 8 read low and asked for equal space above and below;
    one 8px gap (the chip's halves meet); 18px icons; counts, words and the page figures trimmed to their cap height
    (text-box), so the row centres every icon on the numbers' cap-height centre; each control answers 44px round its centre. */
-.side-l,#btn-rv,#btn-side>.ic-chevron-left,#btn-side>.ic-x,#btn-side .side-close{display:none}
+.side-l,#btn-rv,#btn-side>.side-action,#btn-side>.ic-panel-left,#btn-side>.ic-x,#btn-side .side-close{display:none}
 /* The open sheet already shows counts in its section heads. Its first action closes it. */
 body.lay-narrow.side-open #bar1 #btn-side :is(.side-l,.side-n,.side-d){display:none}
 body.lay-mid #bar1 #btn-side:has(+ #btn-rv[hidden]){padding-inline:var(--space-2)}
 body.compact:not(.side-open) #bar1 #btn-side{box-shadow:inset 0 0 0 1px var(--border-seam),var(--shadow-sm)}
-body.lay-narrow #bar1 #btn-side>.ic-chevron-left{transform:rotate(90deg)}
-/* The joined review action needs both labels and two independent touch targets. */
-body.compact:not(.side-open) #bar1:not(.bar-tight) #btn-side:has(+ #btn-rv[hidden])>.ic-chevron-left,
-body.lay-mid.side-open #bar1 #btn-side:has(+ #btn-rv[hidden])>.ic-x,
+/* Keep both counts and their separate touch targets on joined phone controls. */
+body.lay-mid:not(.band-short) #bar1 #btn-side>.side-action,
+body.lay-narrow:not(.side-open) #bar1:not(.bar-tight) #btn-side:has(+ #btn-rv[hidden])>.side-action{display:inline-grid}
+body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden]){padding-inline:var(--space-1)}
+body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])>.side-l{display:none}
+body.band-short #bar1 #btn-side>.ic{order:-1}
+body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])[aria-expanded=false]>.ic-panel-left,
+body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])[aria-expanded=true]>.ic-x,
 body.lay-narrow.side-open #bar1 #btn-side>.ic-x{display:block;width:16px;height:16px}
 body.lay-narrow.side-open #bar1 #btn-side .side-close{display:block;text-box:trim-both cap alphabetic}
 body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-close{display:none}

@@ -219,7 +219,8 @@ function card(pin: Pin) {
     viewTip = past ? translate('카드 펼치기') : TIP_TEXT.view;
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : viewTip}"><span class="lbl">No. ${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
+  const pinNumber = html`<span class="pin-id">No. ${pin.id}</span>`;
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -251,8 +252,8 @@ function card(pin: Pin) {
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
   const number = compare
-    ? html`<span class="n go" role="button" tabindex="0" data-act="change" data-tip="${TIP_TEXT.change}">No. ${pin.id}</span>`
-    : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">No. ${pin.id}</span>`;
+    ? html`<span class="n go" role="button" tabindex="0" data-act="change" data-tip="${TIP_TEXT.change}">${pinNumber}</span>`
+    : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
   const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
 ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\

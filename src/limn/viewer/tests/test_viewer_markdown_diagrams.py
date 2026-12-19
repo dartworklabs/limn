@@ -28,13 +28,19 @@ class Diagrams(MarkdownBase):
         page.set_viewport_size({"width": 809, "height": 901})
         page.wait_for_selector("body.lay-mid")
         page.evaluate("setSide(false, true, false)")
-        button = page.locator("#btn-side")
-        button.locator(".ic-chevron-left").wait_for()
-        start = button.bounding_box()["x"]
-        button.click()
-        button.locator(".ic-x").wait_for()
-        self.assertEqual(button.bounding_box()["x"], start)
-        self.assertFalse(button.locator(".ic-chevron-left").is_visible())
+        toggles = [page.locator(selector) for selector in ("#btn-side", "#nav-side")]
+        widths = []
+        for button in toggles:
+            self.assertIn("열기", button.inner_text())
+            self.assertNotIn("닫기", button.inner_text())
+            widths.append(button.bounding_box()["width"])
+        toggles[1].click()
+        for button, width in zip(toggles, widths, strict=True):
+            self.assertIn("닫기", button.inner_text())
+            self.assertNotIn("열기", button.inner_text())
+            self.assertEqual(button.bounding_box()["width"], width)
+        toggles[0].click()
+        self.assertEqual(toggles[1].get_attribute("aria-expanded"), "false")
 
     def test_sequence_fits_without_scrolling_the_code_block(self):
         page = self.open_md()

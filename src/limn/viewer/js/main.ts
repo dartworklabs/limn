@@ -904,6 +904,13 @@ document.addEventListener('click', (event) => {
     case 'mdc-step':
       stepChangeGroup(Number(control.dataset.step) || 0);
       break;
+    case 'revision-summary': {
+      const expanded = control.getAttribute('aria-expanded') !== 'true';
+      control.setAttribute('aria-expanded', String(expanded));
+      control.dataset.tip = translate(expanded ? '비교 정보 닫기' : '비교 정보');
+      control.setAttribute('aria-label', control.dataset.tip);
+      break;
+    }
     case 'revision-info':
       control.setAttribute('aria-expanded', String(control.getAttribute('aria-expanded') !== 'true'));
       $('#revision-warning').open = true;
@@ -1314,6 +1321,11 @@ document.addEventListener('keydown', (event) => {
       closeDocMenu(true);
       return;
     } // so does the documents popover
+    if (!$('#revision-commits').hidden && REVISION_VIEW.picking && $('#revision-commits').contains(target)) {
+      event.preventDefault();
+      setRevisionRange('from');
+      return;
+    }
     if (!TIP.hidden) {
       hideTip();
       if (!inField) {

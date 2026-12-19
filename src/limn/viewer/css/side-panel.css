@@ -40,7 +40,15 @@ body.lay-wide.side-opening #right{animation:side-in .18s ease-out}
 /* Keep the compact navigation stable as the panel opens. Short puts the tools in this row already. */
 body.compact #nav-side{margin-left:0;min-width:var(--hit);min-height:0;border:0;background:var(--secondary);white-space:nowrap}
 body.compact #nav-side[aria-expanded=true]{background:var(--accent);color:var(--primary)}
-body.compact #nav-side>:is(.ic,.rv-n){display:none}
+body.compact #nav-side>.rv-n,#nav-side>.ic{display:none}
+/* Keep the pin count and panel affordance within one touch target in the document row. */
+:is(#nav-side,#btn-side)>.ic-panel-left{transform:scaleX(-1)}
+/* Superimpose the two action labels so opening a panel never shifts its toggle. */
+.side-action{display:inline-grid;white-space:nowrap}
+.side-action>span{grid-area:1/1;text-box:trim-both cap alphabetic}
+[aria-expanded=false]>.side-action>span:last-child,[aria-expanded=true]>.side-action>span:first-child{visibility:hidden}
+:lang(en)>.side-action{order:-1}
+body.compact #nav-side[aria-expanded=false]{box-shadow:inset 0 0 0 1px var(--border-seam),var(--shadow-sm)}
 /* A draft the collapsed panel is holding (draftOpen): a dot on [핀 N] - the note is only hidden, not gone. */
 .c-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--primary)}
 #sheet-grip{display:none}

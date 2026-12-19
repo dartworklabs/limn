@@ -22,11 +22,9 @@ body.split-open #split-grip:not([hidden]){position:absolute;inset:0}
    these insets must not move. */
 @media not all and (pointer:coarse){#split-grip::after{content:'';position:absolute;inset:0 -9px}
   body.split-stack #split-grip::after{inset:-9px 0}}
-#split-grip.on,#split-grip:focus-visible{background:var(--border-strong)}
 #split-grip.on + #split-swap{cursor:col-resize}
 body.split-stack #split-grip.on + #split-swap{cursor:row-resize}
 #split-grip.on::before,#split-grip:focus-visible::before{color:var(--primary)}
-@media (hover:hover){#split-grip:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--border-strong)}}
 body.split-row:not(.revision-open) #pdf-center{flex:var(--split-main,.5) 1 0}
 body.split-row #left{min-width:0}
 body.split-row #split{flex:var(--split-side,.5) 1 0}

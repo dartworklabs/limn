@@ -7405,6 +7405,7 @@ const REVISION_VIEW = {
   imagesLimited: false,
   rowsDoc: '',
   more: false,
+  picking: false,
   range: { mode: RANGE_MODE.ONE, start: '', end: '', endSet: false },
   seen: null,
   seenState: SEEN_STATE.NONE,
@@ -7561,6 +7562,7 @@ function advanceRevisionVisit() {
 
 /** Choose a single commit against its parent. */
 function chooseSingleRevision(id) {
+  REVISION_VIEW.picking = false;
   REVISION_VIEW.range = { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
 }
 
@@ -7631,8 +7633,14 @@ function setRevisionHistoryAvailable(value) {
   REVISION_VIEW.history = value;
 }
 
+/** The first click arms a comparison without replacing the displayed revision. */
+function pickRevisionPartner(picking) {
+  REVISION_VIEW.picking = picking;
+}
+
 /** Keep the range chosen in the revision picker. */
 function chooseRevisionRange(value) {
+  REVISION_VIEW.picking = false;
   REVISION_VIEW.range = value;
 }
 
@@ -21842,7 +21850,9 @@ function drawCompareNavigator() {
   const count = RENDERED_COMPARE.stops.length,
     box = $('#revision-nav');
   box.hidden = REVISION_VIEW.format !== DIFF_FORMAT.RENDERED || !count;
-  $('#mdc-at').textContent = !count
+  const position = $('#mdc-at');
+  position.dataset.compact = RENDERED_COMPARE.at < 0 ? String(count) : RENDERED_COMPARE.at + 1 + '/' + count;
+  findElement(position, 'span', HTMLElement).textContent = !count
     ? ''
     : RENDERED_COMPARE.at < 0
       ? translateTemplate('바뀐 곳 {n}곳', { n: count })
@@ -22374,6 +22384,10 @@ function revisionFormatFor(asked, figure, source, drawn) {
 // Shows REVISION_VIEW.format: the pressed tab, the pane, [이전 | 지금] with the overlay, and the overlay's status line
 // on a figure document (its source diff has none). Loads nothing.
 function drawRevisionFormat() {
+  const summary = findElement($('#revision-controls'), '.revision-summary', HTMLButtonElement);
+  summary.setAttribute('aria-expanded', 'false');
+  summary.setAttribute('aria-label', translate('비교 정보'));
+  summary.dataset.tip = translate('비교 정보');
   $('#revision-pdf-tab').setAttribute('aria-pressed', String(REVISION_VIEW.format === DIFF_FORMAT.PDF));
   $('#revision-overlay-tab').setAttribute('aria-pressed', String(REVISION_VIEW.format === DIFF_FORMAT.OVERLAY));
   $('#revision-source-tab').setAttribute('aria-pressed', String(REVISION_VIEW.format === DIFF_FORMAT.SOURCE));
@@ -22610,7 +22624,7 @@ async function loadRevisions() {
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING && !isFigure) {
-    showRange(rangeMode(rows, REVISION_VIEW.range, RANGE_MODE.LAST, REVISION_VIEW.seen));
+    showRange(rangeMode(rows, REVISION_VIEW.range, RANGE_MODE.LAST));
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING) resolveSeen(docKey || '', rows[0].id);
@@ -22620,49 +22634,24 @@ async function loadRevisions() {
   drawRange();
 }
 // ------------------------------------------------ Comparing two commits (docs/handbook/viewer.md §변경 보기)
-// The quick range [커밋 하나 | 여러 커밋 | 마지막으로 본 뒤 N] (#revision-range) and the collapsible commit list
-// (#revision-commits). The rules below are pure functions of the loaded rows (newest first); showRange() shows
-// their request. What is painted and counted comes from the server's range answer (commit_ids, commits): a range
-// follows ancestry, which the list's positions do not show (a merged line, a base on another line, a pull that merged
-// older commits).
+// A row opens one change. Only an explicit comparison supplies an anchor. Rows are newest
+// first in Git topology order, so either selection order gives the same two snapshots.
+function rangePress(rows, anchor, id) {
+  const first = rows.findIndex((row) => row.id === anchor);
+  const second = rows.findIndex((row) => row.id === id);
+  if (first < 0 || second < 0 || first === second) return { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
+  const base = first > second ? anchor : id;
+  return { mode: RANGE_MODE.FROM, start: base, base, end: first > second ? id : anchor, endSet: true };
+}
 
-// The range after a row press (id): in [커밋 하나] that commit alone; otherwise that commit to the newest - except
-// that, right after such a press, a newer row ends the range there, and the start pressed again is that commit alone.
-// Pure.
-function rangePress(rows, range, id) {
-  const at = (commit) => rows.findIndex((row) => row.id === commit),
-    newest = rows.length ? rows[0].id : id;
-  if (range.mode === RANGE_MODE.ONE) return { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
-  if (range.mode === RANGE_MODE.FROM && id === range.start)
-    return { mode: RANGE_MODE.FROM, start: id, end: id, endSet: true };
-  if (range.mode === RANGE_MODE.FROM && !range.endSet && at(id) >= 0 && at(id) < at(range.start))
-    return { mode: RANGE_MODE.FROM, start: range.start, end: id, endSet: true };
-  return { mode: RANGE_MODE.FROM, start: id, end: newest, endSet: false };
+// End a comparison at its newer commit or return to the last-seen comparison.
+function rangeMode(rows, range, mode) {
+  const focus = mode === RANGE_MODE.LAST ? rows[0].id : range.end;
+  return { mode, start: focus, end: focus, endSet: false };
 }
-// The range after a segment press: [마지막으로 본 뒤] the last-seen commit to the newest; [여러 커밋] the commit in
-// focus to the newest; [커밋 하나] the commit in focus alone (the newest after [마지막으로 본 뒤]). Pure.
-function rangeMode(rows, range, mode, seen) {
-  const newest = rows.length ? rows[0].id : range.end;
-  if (mode === RANGE_MODE.LAST) return { mode, start: newest, end: newest, endSet: false };
-  const focus = range.mode === RANGE_MODE.LAST && mode === RANGE_MODE.ONE ? range.end : range.start;
-  return { mode, start: focus, end: mode === RANGE_MODE.FROM ? newest : focus, endSet: false };
-}
-// What a range asks the server: {commit, base}, base '' for one commit against its first parent. [마지막으로 본 뒤]
-// compares the last-seen commit with the newest; [여러 커밋] the start's first parent with the end - a start that is
-// the end, or a root commit (no parent), is that commit alone - or, for the range an update message opened, its base
-// (the last seen commit, range.base) with the end. Pure.
-function rangeRequest(
-  rows,
-  range,
-  seen,
-) {
-  if (range.mode === RANGE_MODE.LAST && seen) return { commit: range.end, base: seen.id };
-  if (range.mode === RANGE_MODE.FROM && range.base) return { commit: range.end, base: range.base };
-  if (range.mode !== RANGE_MODE.FROM || range.start === range.end) return { commit: range.start, base: '' };
-  const start = rows.find((row) => row.id === range.start);
-  return start && start.parents.length
-    ? { commit: range.end, base: start.parents[0] }
-    : { commit: range.start, base: '' };
+
+function rangeRequest(range, seen) {
+  return { commit: range.end, base: range.mode === RANGE_MODE.LAST && seen ? seen.id : range.base || '' };
 }
 // The commits the list paints for a request: one commit itself; a range the commits the server's answer names (ids, its
 // commit_ids), none while that answer is unknown. Pure.
@@ -22687,7 +22676,7 @@ function sideRows(rows) {
 // the tab shown, for a range too: its rendered compare builds nothing (revisions/view-rendered-compare.ts).
 function showRange(range, format) {
   chooseRevisionRange(range);
-  const request = rangeRequest(REVISION_VIEW.rows, range, REVISION_VIEW.seen);
+  const request = rangeRequest(range, REVISION_VIEW.seen);
   const drawn = isDrawnFromMarkdown()
     ? REVISION_VIEW.format === DIFF_FORMAT.SOURCE
       ? DIFF_FORMAT.SOURCE
@@ -22700,52 +22689,57 @@ function showRange(range, format) {
   );
   drawRange();
 }
-// A row of the list pressed (rangePress) and a quick-range segment pressed (rangeMode).
 function pressRevisionRow(id) {
-  if (id) showRange(rangePress(REVISION_VIEW.rows, REVISION_VIEW.range, id));
+  if (!id) return;
+  if (REVISION_VIEW.picking && id === REVISION_VIEW.commit) {
+    pickRevisionPartner(false);
+    drawRange();
+    return;
+  }
+  showRange(rangePress(REVISION_VIEW.rows, REVISION_VIEW.picking ? REVISION_VIEW.commit : '', id));
 }
+
 function setRevisionRange(mode) {
-  if (mode === undefined || !REVISION_VIEW.rows.length || mode === REVISION_VIEW.range.mode) return;
-  showRange(rangeMode(REVISION_VIEW.rows, REVISION_VIEW.range, mode, REVISION_VIEW.seen));
+  if (!mode || !REVISION_VIEW.rows.length) return;
+  if (mode === RANGE_MODE.FROM) {
+    pickRevisionPartner(!REVISION_VIEW.picking);
+    drawRange();
+    return;
+  }
+  if (mode !== REVISION_VIEW.range.mode) showRange(rangeMode(REVISION_VIEW.rows, REVISION_VIEW.range, mode));
 }
-// Draws the quick range: the pressed segment, and [마지막으로 본 뒤 N] - hidden without a record of this document in
-// this browser; N is the server's count ('…' while it is asked); not pressable when nothing is new (N = 0) or the
-// record could not be read; a record the history no longer has says so (SEEN_STATE.GONE). Then the list.
+
 function drawRange() {
-  const rows = REVISION_VIEW.rows,
-    range = REVISION_VIEW.range,
-    seenState = REVISION_VIEW.seenState;
-  $('#revision-range').hidden = !rows.length;
-  for (const button of findAll(document, '#revision-range [role=radio]', HTMLButtonElement)) {
-    const on = button.dataset.range === range.mode;
-    button.setAttribute('aria-checked', String(on));
-    button.classList.toggle('on', on);
-    if (button.dataset.range !== RANGE_MODE.LAST) continue;
-    const label = button.querySelector('.lbl'),
-      count = button.querySelector('.k');
-    button.hidden = seenState === SEEN_STATE.NONE;
-    button.disabled =
-      (seenState !== SEEN_STATE.OK && seenState !== SEEN_STATE.PENDING) ||
-      (seenState === SEEN_STATE.OK && REVISION_VIEW.seenN === 0);
-    if (label)
-      label.textContent = translate(
-        seenState === SEEN_STATE.GONE
-          ? '기록한 커밋을 찾을 수 없음'
-          : seenState === SEEN_STATE.OLD
-            ? '기록한 커밋이 최근 500개보다 오래됨'
-            : '마지막으로 본 뒤',
-      );
-    if (count)
-      count.textContent =
-        seenState === SEEN_STATE.OK ? String(REVISION_VIEW.seenN) : seenState === SEEN_STATE.PENDING ? '…' : '';
-  }
-  const selected = findMaybe(document, '#revision-range [aria-checked=true]', HTMLButtonElement);
-  if (selected) {
-    findElement($('#revision-commits'), '.rc-current', HTMLElement).textContent = selected.textContent;
-    findElement($('#revision-note'), 'span', HTMLElement).textContent = translate(selected.dataset.tip || '');
-  }
-  roveSegment($('#revision-range')); // the group's one Tab stop is the range now chosen (platform/segments.ts)
+  const { rows, picking, base, range, seenState, seenN: seenCount } = REVISION_VIEW;
+  const group = $('#revision-range');
+  const compare = findElement(group, '[data-range=from]', HTMLButtonElement);
+  const done = findElement(group, '[data-range=one]', HTMLButtonElement);
+  const last = findElement(group, '[data-range=last]', HTMLButtonElement);
+  const note = $('#revision-note');
+  const leaving = document.activeElement === done && !base;
+  group.hidden = !rows.length || (!base && rows.length === 1 && !REVISION_VIEW.more && seenState === SEEN_STATE.NONE);
+  compare.hidden = !!base || (rows.length < 2 && !REVISION_VIEW.more);
+  compare.setAttribute('aria-pressed', String(picking));
+  findElement(compare, 'span', HTMLElement).textContent = translate(picking ? '취소' : '다른 커밋과 비교');
+  done.hidden = !base;
+  note.hidden = !picking && range.mode !== RANGE_MODE.FROM;
+  note.textContent = picking ? translate('비교할 커밋을 고르세요') : translate('커밋 두 개 비교 중');
+  last.hidden = picking || seenState === SEEN_STATE.NONE || range.mode === RANGE_MODE.FROM;
+  last.setAttribute('aria-pressed', String(range.mode === RANGE_MODE.LAST));
+  last.disabled =
+    (seenState !== SEEN_STATE.OK && seenState !== SEEN_STATE.PENDING) ||
+    (seenState === SEEN_STATE.OK && seenCount === 0);
+  findElement(last, '.lbl', HTMLElement).textContent = translate(
+    seenState === SEEN_STATE.GONE
+      ? '기록한 커밋을 찾을 수 없음'
+      : seenState === SEEN_STATE.OLD
+        ? '기록한 커밋이 최근 500개보다 오래됨'
+        : '마지막으로 본 뒤',
+  );
+  findElement(last, '.k', HTMLElement).textContent =
+    seenState === SEEN_STATE.OK ? String(seenCount) : seenState === SEEN_STATE.PENDING ? '…' : '';
   renderCommitList();
+  if (leaving) compare.focus();
 }
 // A commit's time as the list shows it: MM-DD HH:MM of its ISO commit time (the committer's own clock), else its date.
 function rowWhen(row) {
@@ -22756,6 +22750,10 @@ function rowWhen(row) {
 }
 /** Keep the comparison and its selection intact. On a phone the list reopens above the scrolled comparison. */
 function toggleRevisionCommits() {
+  if (REVISION_VIEW.picking) {
+    pickRevisionPartner(false);
+    drawRange();
+  }
   const list = $('#revision-commits');
   list.hidden = !list.hidden;
   const toggle = $('#revision-commits-toggle');
@@ -22795,6 +22793,14 @@ function renderCommitList() {
     LAYOUT === LAYOUT_MODE.NARROW && !REVISION_VIEW.listOpen ? Math.min(REVISION_PHONE_ROWS, rows.length) : rows.length;
   const items = rows.map((row, index) => {
     const classes = ['rc-row'];
+    const endpoint =
+      REVISION_VIEW.picking && row.id === REVISION_VIEW.commit
+        ? translate('선택한 판')
+        : REVISION_VIEW.base && row.id === REVISION_VIEW.commit
+          ? translate('이후 판')
+          : REVISION_VIEW.base && row.id === REVISION_VIEW.base
+            ? translate('이전 판')
+            : '';
     if (inside.has(row.id)) classes.push('in');
     if (ends.has(row.id)) classes.push('end');
     if (row.parents.length > 1) classes.push('merge');
@@ -22810,7 +22816,7 @@ function renderCommitList() {
     return html`${line}<button class="${classes.join(' ')}" data-act="revision-row" data-commit="${row.id}" data-i="${index}" aria-pressed="${inside.has(row.id)}">\
 <span class="rc-rail" aria-hidden="true"><span class="rc-dot"></span></span><span class="rc-txt"><span class="rc-t" translate="no">${row.subject}</span>\
 <span class="rc-m">${row.images_only ? html`<strong>${translate('그림 변경')}</strong> · ` : ''}<span translate="no">${row.author || ''}</span> · ${rowWhen(row)} · <span class="rc-code" translate="no">${row.id.slice(0, 7)}</span></span></span>\
-${fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
+${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
   });
   const more =
     cut < rows.length
@@ -27949,7 +27955,8 @@ function card(pin) {
     viewTip = past ? translate('카드 펼치기') : TIP_TEXT.view;
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : viewTip}"><span class="lbl">No. ${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
+  const pinNumber = html`<span class="pin-id">No. ${pin.id}</span>`;
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -27981,8 +27988,8 @@ function card(pin) {
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
   const number = compare
-    ? html`<span class="n go" role="button" tabindex="0" data-act="change" data-tip="${TIP_TEXT.change}">No. ${pin.id}</span>`
-    : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">No. ${pin.id}</span>`;
+    ? html`<span class="n go" role="button" tabindex="0" data-act="change" data-tip="${TIP_TEXT.change}">${pinNumber}</span>`
+    : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
   const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
 ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
@@ -45724,6 +45731,13 @@ document.addEventListener('click', (event) => {
     case 'mdc-step':
       stepChangeGroup(Number(control.dataset.step) || 0);
       break;
+    case 'revision-summary': {
+      const expanded = control.getAttribute('aria-expanded') !== 'true';
+      control.setAttribute('aria-expanded', String(expanded));
+      control.dataset.tip = translate(expanded ? '비교 정보 닫기' : '비교 정보');
+      control.setAttribute('aria-label', control.dataset.tip);
+      break;
+    }
     case 'revision-info':
       control.setAttribute('aria-expanded', String(control.getAttribute('aria-expanded') !== 'true'));
       $('#revision-warning').open = true;
@@ -46134,6 +46148,11 @@ document.addEventListener('keydown', (event) => {
       closeDocMenu(true);
       return;
     } // so does the documents popover
+    if (!$('#revision-commits').hidden && REVISION_VIEW.picking && $('#revision-commits').contains(target)) {
+      event.preventDefault();
+      setRevisionRange('from');
+      return;
+    }
     if (!TIP.hidden) {
       hideTip();
       if (!inField) {

@@ -41,6 +41,7 @@ interface RevisionViewState {
   imagesLimited: boolean;
   rowsDoc: string;
   more: boolean;
+  picking: boolean;
   range: RevRange;
   seen: RevSeen | null;
   seenState: string;
@@ -74,6 +75,7 @@ const REVISION_VIEW: RevisionViewState = {
   imagesLimited: false,
   rowsDoc: '',
   more: false,
+  picking: false,
   range: { mode: RANGE_MODE.ONE, start: '', end: '', endSet: false },
   seen: null,
   seenState: SEEN_STATE.NONE,
@@ -230,6 +232,7 @@ function advanceRevisionVisit() {
 
 /** Choose a single commit against its parent. */
 function chooseSingleRevision(id: string) {
+  REVISION_VIEW.picking = false;
   REVISION_VIEW.range = { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
 }
 
@@ -300,8 +303,14 @@ function setRevisionHistoryAvailable(value: boolean) {
   REVISION_VIEW.history = value;
 }
 
+/** The first click arms a comparison without replacing the displayed revision. */
+function pickRevisionPartner(picking: boolean) {
+  REVISION_VIEW.picking = picking;
+}
+
 /** Keep the range chosen in the revision picker. */
 function chooseRevisionRange(value: RevRange) {
+  REVISION_VIEW.picking = false;
   REVISION_VIEW.range = value;
 }
 
@@ -342,6 +351,7 @@ export {
   setRevisionPdfKey,
   setRevisionHistoryAvailable,
   chooseRevisionRange,
+  pickRevisionPartner,
   setRevisionRangeSummary,
   setRevisionPinScope,
   REVISION_VIEW,

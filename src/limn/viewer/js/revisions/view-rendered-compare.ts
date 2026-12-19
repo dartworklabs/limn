@@ -20,7 +20,7 @@ import { api, isApiError } from '../platform/api.ts';
 import { limitText, formatMebibytes, waitLine, markedCharactersText } from '../markdown/view-source.ts';
 import { buildApart, newApartParser, parseApart, stopApartParse } from '../markdown/flow-apart.ts';
 import type { ApartParser } from '../markdown/flow-apart.ts';
-import { $, findAll } from '../platform/dom.ts';
+import { $, findAll, findElement } from '../platform/dom.ts';
 import { DIFF_FORMAT, LAYOUT_MODE, MARKDOWN_LIMIT, SCOPE_MODE, SCOPE_SOURCE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, isTextDoc, withDocQuery } from '../documents/state.ts';
 import { REVISION_VIEW, setTargetGuideLine, revisionKey, revisionCurrent, revisionPinFor } from './state.ts';
@@ -1180,7 +1180,9 @@ function drawCompareNavigator() {
   const count = RENDERED_COMPARE.stops.length,
     box = $('#revision-nav');
   box.hidden = REVISION_VIEW.format !== DIFF_FORMAT.RENDERED || !count;
-  $('#mdc-at').textContent = !count
+  const position = $('#mdc-at');
+  position.dataset.compact = RENDERED_COMPARE.at < 0 ? String(count) : RENDERED_COMPARE.at + 1 + '/' + count;
+  findElement(position, 'span', HTMLElement).textContent = !count
     ? ''
     : RENDERED_COMPARE.at < 0
       ? translateTemplate('바뀐 곳 {n}곳', { n: count })

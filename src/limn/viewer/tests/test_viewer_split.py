@@ -519,21 +519,25 @@ class Swap(SplitBase):
                     page.click("#split-swap")
                 page.wait_for_function("DOC==='nt' && SPLIT.doc==='ms'")
 
-    def test_drag_highlights_the_grip_and_dismisses_its_tooltip(self):
+    def test_drag_highlights_only_the_handles_and_dismisses_its_tooltip(self):
         """Feedback stays on the divider while it moves, with no tooltip left at the point of the press."""
         page = self.view()
         self.open_split(page, "rv")
         grip = page.locator("#split-grip")
         color = "e => getComputedStyle(e).backgroundColor"
         idle = grip.evaluate(color)
+        handles = "e => getComputedStyle(e, '::before').color"
+        handle_color = grip.evaluate(handles)
         before = box(page, "#split-grip")
         # A press near the left edge of the extended hit area keeps its offset as the grip moves.
         x, y = before["x"] - 6, before["y"] + before["height"] / 2 - 36
         page.mouse.move(x, y)
         page.wait_for_selector("#tip:visible")
+        self.assertEqual(grip.evaluate(color), idle)
         page.mouse.down()
         self.assertFalse(page.is_visible("#tip"))
-        self.assertNotEqual(grip.evaluate(color), idle)
+        self.assertEqual(grip.evaluate(color), idle)
+        self.assertNotEqual(grip.evaluate(handles), handle_color)
         page.mouse.move(x + 60, y)
         page.mouse.up()
         settle(page)

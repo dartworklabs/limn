@@ -1,4 +1,12 @@
 {
+ "비교 정보 닫기": "Close comparison details",
+ "커밋 두 개 비교 중": "Comparing two commits",
+ "이후 판": "After",
+ "이전 판": "Before",
+ "선택한 판": "Selected",
+ "비교할 커밋을 고르세요": "Choose a commit to compare",
+ "비교 종료": "End comparison",
+ "다른 커밋과 비교": "Compare with another commit",
  "일부 그림 비교 불가": "Some figures could not be compared",
  "그림 이력 일부를 확인하지 못했습니다.": "Some figure history is unavailable.",
  "이 판에는 그림 파일이 없습니다.": "This revision has no such image file.",

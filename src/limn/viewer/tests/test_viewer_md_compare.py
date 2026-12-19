@@ -293,7 +293,7 @@ class RangeDisplay(CompareBase):
     def test_a_range_keeps_the_rendered_compare_and_paints_its_commits(self):
         """Every kind at once; the list paints the range's commits (the source diff's answer read beside the compare) and
         the status line says the range's commits and files with the blocks it changed. Mutation: leave REVISION_VIEW.rangeN out of
-        sayCompareStatus (the two ends only) -> the line has no '커밋 4개', fails."""
+        sayCompareStatus (the two ends only) -> the line has no '커밋 3개', fails."""
         page = self.open_compare()
         page.evaluate("setRevisionRange(RANGE_MODE.FROM)")
         page.locator("#revision-commits .rc-row").nth(3).click()
@@ -301,10 +301,11 @@ class RangeDisplay(CompareBase):
         settle(page)
         kinds = sorted({k for k, _, _ in self.marks(page)})
         self.assertEqual(kinds, ["del", "ins", "mod", "move"])
-        self.assertEqual(page.evaluate("document.querySelectorAll('#revision-commits .rc-row.in').length"), 4)
+        self.assertEqual(page.evaluate("document.querySelectorAll('#revision-commits .rc-row.in').length"), 3)
+        self.assertEqual(page.evaluate("REVISION_VIEW.base"), self.c[-4])
         self.assertEqual(page.evaluate("REVISION_VIEW.format"), "rendered")
         status = page.evaluate("document.getElementById('revision-status').textContent")
-        self.assertIn("커밋 4개 · 파일 1개", status)
+        self.assertIn("커밋 3개 · 파일 1개", status)
         self.assertIn("바뀐 블록", status)
         self.assertEqual(
             page.evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth"), True
@@ -389,6 +390,12 @@ class Layout(CompareBase):
         )
         self.assertLessEqual(widths[0], widths[1], widths)
         self.assertLessEqual(widths[2], widths[3], widths)
+        for width in (320, 344, 390):
+            page.set_viewport_size({"width": width, "height": 800})
+            settle(page)
+            bar = page.locator("#revision-controls")
+            self.assertLessEqual(bar.bounding_box()["height"], 54)
+            self.assertTrue(bar.locator(".revision-summary").is_visible())
 
 
 STRUCT = "# 구조\n\n{warn}\n\n{quote}인용한 문장이다.\n\n{n}. 첫 항목\n{m}. 둘째 항목\n\n![{alt}](figs/v1.png)\n\n끝 문단이다.\n"
@@ -594,6 +601,17 @@ class RenderedEquations(OneNote):
             r"기온 차이 $\Delta T$ 계산." + "\n\n$$\nx = " + str(x) + "\n$$\n\n" + r"오류 $\badcommand$."
             for x in (1, 2)
         ]
+
+    def test_comparison_info_can_open_and_close_without_a_permanent_row(self):
+        page = self.open_compare()
+        status = page.locator("#revision-status")
+        info = page.locator(".revision-summary")
+        self.assertIn("바뀐 블록", status.text_content())
+        self.assertLessEqual(status.bounding_box()["height"], 1)
+        info.click()
+        self.assertGreater(status.bounding_box()["height"], 10)
+        info.click()
+        self.assertLessEqual(status.bounding_box()["height"], 1)
 
     def test_math_after_comparison(self):
         page = self.open_compare()

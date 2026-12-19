@@ -31,7 +31,6 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 #revision-inner{container:revision / inline-size;height:100%;display:flex;flex-direction:column;min-height:0}
 #revision-head{padding:var(--space-2) var(--space-4);background:var(--sidebar);border-bottom:1px solid var(--border-seam)}
 #revision-head:has(#revision-list[hidden]),#revision-view[data-format=overlay] #revision-head{display:none}
-#revision-note{color:var(--muted-foreground);font-size:var(--text-xs);line-height:round(1.55em,1px);padding:var(--space-2) var(--space-3)}
 #revision-file-row{display:flex;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2);padding:var(--space-2) var(--space-3) 0;font-size:var(--text-sm)}
 #revision-file-row select{max-width:min(100%,500px);background:var(--sidebar)}
 /* The source diff's lines - and a card's suggested edit's (.sg-diff, suggest.css) in the same look, always wrapped. */
@@ -84,23 +83,17 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 #revision-view:not([data-format=pdf]) .revision-tools{display:none}
 #revision-zoom{display:flex;align-items:center;gap:var(--space-1)}
 #revision-zoom-value{min-width:4ch;text-align:center;font-size:var(--text-sm);font-variant-numeric:tabular-nums;text-box:trim-both cap alphabetic}   /* the figure on its buttons' centre, as [더보기]'s */
-/* Comparing two commits (issue #188, docs/handbook/viewer.md §변경 보기): the quick range (#revision-range) opens
-   inside the commit list (#revision-commits) beside the changes - a 304px column on a wide screen, above
-   them on the phone (responsive.css). Each row is a commit on one rail, newest first: the range's rows ride a primary rail, its
-   ends bold, a merge's dot ringed, the base (left out of the range) a hollow primary dot, the commits after the last-seen one
-   tagged new below the line that says where reading stopped. The overlay of a figure document compares builds, not commits:
-   the picker steps aside there. */
-.rc-options{flex:none;border-bottom:1px solid var(--border)}
-.rc-options summary{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-lg);padding:0 var(--space-3);
-  cursor:pointer;font-size:var(--text-sm);color:var(--muted-foreground);list-style:none}
-.rc-options summary::-webkit-details-marker{display:none}
-.rc-options summary:focus-visible{outline-offset:-2px}
-.rc-options[open] summary .ic{transform:rotate(180deg)}
-.rc-current{margin-left:auto;font-weight:600;color:var(--foreground)}
-#revision-range.seg{margin:0 var(--space-2);flex-direction:column;min-width:0}
-#revision-range button{height:auto;min-height:var(--control-h);justify-content:flex-start;white-space:normal;text-align:left}
-#revision-range button .k{margin-left:auto}
-@media (hover:hover){.rc-options summary:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--accent-foreground)}}
+/* The comparison action uses the selected row as the first snapshot. Keep cancellation
+   and the endpoint hint in reach while older pages of history scroll underneath. */
+#revision-range{position:sticky;top:0;z-index:1;flex:none;display:flex;align-items:center;flex-wrap:wrap;
+  gap:var(--space-1);padding:var(--space-2);background:var(--sidebar);border-bottom:1px solid var(--border)}
+#revision-range button{flex:1 1 auto;min-width:0;max-width:100%;height:auto;min-height:var(--control-h);
+  padding-inline:var(--space-2);font-size:var(--text-sm);white-space:normal}
+#revision-range [aria-pressed=true]{background:var(--accent);color:var(--primary)}
+#revision-range [data-range=from][aria-pressed=true] .ic{display:none}
+#revision-range [data-range=last] .k{font-weight:600;font-variant-numeric:tabular-nums}
+#revision-note{font-size:var(--text-sm);padding:0 var(--space-1);flex:1 1 50%;font-weight:600;color:var(--foreground)}
+.rc-endpoint{align-self:center;flex:none;font-size:var(--text-sm);font-weight:600;color:var(--primary)}
 #revision-view[data-format=overlay] :is(#revision-range,#revision-commits,#revision-commits-toggle){display:none}
 /* Reserve the longer action's width so the format buttons stay put when the label changes. */
 #revision-commits-toggle .labels{display:grid}
@@ -111,9 +104,18 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 #revision-commits-toggle .medium,#revision-controls .short,#revision-whole .ic,#revision-info:not(.has-warnings) :is(.ic-triangle-alert,span),#revision-info.has-warnings .ic-info{display:none}
 #revision-info{padding-inline:var(--space-1);min-width:var(--control-h);font-variant-numeric:tabular-nums}
 #revision-info.has-warnings{color:var(--warning)}
-/* Only a completed PDF folds away. Build progress, failures and changes to the scope stay visible. */
+/* Keep text comparisons independent from an in-flight PDF and its warnings. */
+#revision-controls .revision-summary{display:none}
+#revision-view:is([data-format=rendered],[data-format=source]):has(#revision-status:not(:empty)) .revision-summary{display:inline-flex}
+#revision-nav[hidden]~.revision-summary{margin-left:auto}
+.revision-summary[aria-expanded=false] .ic-x,.revision-summary[aria-expanded=true] .ic-info{display:none}
+#revision-controls .revision-summary[aria-expanded=true]{background:var(--accent);color:var(--primary)}
+#revision-view:is([data-format=rendered],[data-format=source]) #revision-status:not(:empty){
+  font-size:var(--text-sm);padding:var(--space-2) var(--space-3);color:var(--foreground);background:var(--accent);border-bottom:1px solid var(--border-seam)}
+/* Build progress, failures and changes to the PDF scope stay visible. */
 #revision-status:empty,#revision-view:not([data-format=pdf]) :is(#revision-info,#revision-warning),
 #revision-controls:has(#revision-info:not([hidden])[aria-expanded=false])~#revision-warning{display:none}
+#revision-view:is([data-format=rendered],[data-format=source]) #revision-controls:has(.revision-summary[aria-expanded=false])+#revision-status:not(:empty),
 #revision-view[data-format=pdf] #revision-controls:has(#revision-info:not([hidden])[aria-expanded=false])+#revision-status{
   position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;padding:0}
 #revision-body{flex:1;min-height:0;display:flex}
@@ -179,6 +181,12 @@ button.rc-row{position:relative;display:flex;align-items:stretch;justify-content
 }
 @container revision (width < 440px){
   #revision-controls,#revision-zoom{gap:0}
+  #revision-controls #mdc-at{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  #revision-view[data-format=rendered] #revision-controls{flex-wrap:nowrap}
+  #revision-controls #revision-nav{min-width:0}
+  #revision-controls #mdc-at span{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+  #revision-controls #mdc-at::after{content:attr(data-compact)}
+  #revision-controls .revision-summary{padding:0}
   #revision-controls{padding-inline:var(--space-1)}
   #revision-controls>button{padding-inline:var(--space-1)}
   #revision-controls>button,#revision-zoom button{border-color:transparent}

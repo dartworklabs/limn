@@ -752,6 +752,20 @@ class DesktopPanelCollapse(ViewerBase):
         self.drag_grip(page, [page.evaluate(PROBE)["w"]])
         page.wait_for_function("!SIDE_OPEN&&!document.body.classList.contains('side-closing')")
 
+    def test_current_pin_marks_its_number_and_leaves_the_card_edge_clear(self):
+        for device in (DESK, FOLD):
+            with self.subTest(width=device["viewport"]["width"]):
+                page = self.view(device)
+                page.evaluate("setSide(true, true, false)")
+                card = page.locator("#pins .pin").first
+                card.locator(".head [data-act=view]:visible").first.click()
+                current = page.locator("#pins .pin[aria-current=true]")
+                current.wait_for(timeout=3000)
+                self.assertEqual(current.locator(".head").evaluate("e=>getComputedStyle(e,'::after').content"), "none")
+                number = current.locator(".pin-id:visible")
+                self.assertNotEqual(number.evaluate("e=>getComputedStyle(e).backgroundColor"), "rgba(0, 0, 0, 0)")
+                self.assertTrue(number.inner_text().startswith("No. "))
+
     def test_the_close_handle_answers_across_its_visible_width(self):
         for inset in (2, -2):
             with self.subTest(inset=inset):
@@ -1501,6 +1515,19 @@ class PhoneSheet(ViewerBase):
     """The bottom sheet moves by its whole tool bar and by pulling down content that is scrolled to the top."""
 
     SH = "(()=>{const r=document.querySelector('#right').getBoundingClientRect();return {top:r.top,h:r.height,open:SIDE_OPEN};})()"
+
+    def test_touch_nav_panel_icon_switches_to_close_without_moving_the_count(self):
+        for device in (FOLD, phone(673, 841)):
+            with self.subTest(width=device["viewport"]["width"]):
+                page = self.view(device)
+                toggle = page.locator("#nav-side")
+                self.assertTrue(toggle.locator(".ic-panel-left").is_visible())
+                self.assertFalse(toggle.locator(".ic-x").is_visible())
+                left = toggle.locator(".side-n").bounding_box()["x"]
+                toggle.tap()
+                self.assertTrue(toggle.locator(".ic-x").is_visible())
+                self.assertFalse(toggle.locator(".ic-panel-left").is_visible())
+                self.assertEqual(toggle.locator(".side-n").bounding_box()["x"], left)
 
     def test_one_tap_on_the_close_button_collapses_the_sheet(self):
         for device in (PHONE, phone(320, 720), phone(673, 841)):

@@ -228,7 +228,7 @@ interface RevTarget {
 
 // The changes view's quick range (revisions/flow.ts REVISION_VIEW.range, issue #188): mode is a RANGE_MODE value, start and end the
 // commits it spans (start the older; equal for one commit), endSet whether the end was chosen (pressed after the start, or
-// named by an update message), base the commit an update message's range is compared from (its last seen commit).
+// named by an update message), base the earlier selected snapshot or the update message's last seen commit.
 interface RevRange {
   mode: string;
   start: string;

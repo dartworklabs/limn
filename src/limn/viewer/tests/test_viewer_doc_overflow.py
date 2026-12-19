@@ -774,7 +774,7 @@ LADDER_SHORT = {
     ("844x390", False): ("tabs", ["ms", "rr"]),
     ("844x390", True): ("tabs", ["ms"]),
     ("740x360", False): ("tabs", ["ms"]),
-    ("740x360", True): ("name", "…"),
+    ("740x360", True): ("name", "본문 원고"),
     ("667x375", False): ("tabs", ["ms"]),
     ("667x375", True): ("icon", None),
 }
