@@ -898,6 +898,10 @@ document.addEventListener('click', (event) => {
     case 'mdc-step':
       stepChangeGroup(Number(control.dataset.step) || 0);
       break;
+    case 'revision-info':
+      control.setAttribute('aria-expanded', String(control.getAttribute('aria-expanded') !== 'true'));
+      $('#revision-warning').open = true;
+      break;
     case 'revision-commits':
       toggleRevisionCommits();
       break;

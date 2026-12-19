@@ -5281,6 +5281,13 @@ class BarAndSheets(ViewerBase):
                 page = self.view(device)
                 if not page.is_visible("#open-toggle"):
                     page.click("#btn-side")
+                if device == MOUSE_MID:
+                    head, button, order = (
+                        page.locator(s).bounding_box() for s in ("#sec-open .sec-head", "#open-toggle", "#list-order")
+                    )
+                    self.assertAlmostEqual(
+                        button["y"] - head["y"], order["y"] - button["y"] - button["height"], delta=1
+                    )
                 # Review cards also use the ordering row between the two section headings.
                 page.click("#review-toggle")
                 page.click("#open-toggle")

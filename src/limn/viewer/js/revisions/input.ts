@@ -300,6 +300,7 @@ async function paintRevisionPdf() {
       } catch (error) {
         if (generation === REVISION_ZOOM.gen && item.canvas === canvas) {
           item.el.dataset.state = 'error';
+          $('#revision-info').hidden = true;
           $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
         }
       } finally {
@@ -308,8 +309,10 @@ async function paintRevisionPdf() {
       }
     }
   } catch (error) {
-    if (generation === REVISION_ZOOM.gen && revisionPdfActive())
+    if (generation === REVISION_ZOOM.gen && revisionPdfActive()) {
+      $('#revision-info').hidden = true;
       $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
+    }
   } finally {
     if (REVISION_ZOOM.busy === generation) {
       REVISION_ZOOM.busy = 0;

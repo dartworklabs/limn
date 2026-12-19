@@ -78,6 +78,41 @@ class RevisionZoom(BrowserBase):
         page.wait_for_selector('.revision-page[data-state="ready"] canvas')
         return page
 
+    def test_ready_comparison_info_shares_the_toolbar_and_follows_the_pdf(self):
+        """Warnings stay available without pushing the PDF down, even in a narrow desktop pane or phone."""
+        status = self.caches[self.commits[-1]] / "status.json"
+        status.write_text(json.dumps({"state": "ready", "warnings": ["Warning A", "Warning B"]}), encoding="utf-8")
+        for width in (800, 390, 320):
+            with self.subTest(width=width):
+                page = self.comparison(
+                    viewport={"width": width, "height": 900}, has_touch=width < 800, is_mobile=width < 800
+                )
+                if width == 800 and not page.is_visible("#open-toggle"):
+                    page.click("#btn-side")
+                info = page.locator("#revision-info")
+                self.assertEqual(info.text_content().strip(), "2")
+                self.assertFalse(page.is_visible("#revision-warning"))
+                toolbar = page.locator("#revision-controls").bounding_box()
+                for selector in ("#revision-commits-toggle", "#revision-source-tab", "#revision-fit", "#revision-info"):
+                    box = page.locator(selector).bounding_box()
+                    self.assertAlmostEqual(box["y"] + box["height"] / 2, toolbar["y"] + toolbar["height"] / 2, delta=1)
+                    self.assertLessEqual(box["x"] + box["width"], toolbar["x"] + toolbar["width"])
+                self.assertAlmostEqual(
+                    page.locator("#revision-body").bounding_box()["y"], toolbar["y"] + toolbar["height"], delta=1
+                )
+                info.click()
+                self.assertIn("읽기 전용", page.inner_text("#revision-status"))
+                self.assertTrue(page.is_visible("#revision-warning pre"))
+                self.assertIn("Warning B", page.inner_text("#revision-warning pre"))
+                info.click()
+                self.assertFalse(page.is_visible("#revision-warning"))
+                page.click("#revision-source-tab")
+                self.assertFalse(info.is_visible())
+                page.click("#revision-pdf-tab")
+                self.assertEqual(info.get_attribute("aria-expanded"), "false")
+                self.assertTrue(info.is_visible())
+                page.close()
+
     def test_buttons_fit_bounds_and_no_refetch(self):
         """Zoom stays bounded, rerenders and leaves manuscript settings alone."""
         page = self.comparison()

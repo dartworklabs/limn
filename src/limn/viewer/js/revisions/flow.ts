@@ -80,7 +80,7 @@ import {
   setRevisionRangeSummary,
   setRevisionPinScope,
 } from './state.ts';
-import { releaseComparisonPdf, setComparisonLoading, setComparisonDocument } from './state-pdf.ts';
+import { COMPARISON_PDF, releaseComparisonPdf, setComparisonLoading, setComparisonDocument } from './state-pdf.ts';
 import { drawPinGuide, drawPinGuideActions } from './view-pin-guide.ts';
 import { pinFileIndex, touchesPin } from './rules-diff.ts';
 // What rangeSummary reads of GET /api/revision-diff with a base: the two ends, the commits and files between them, the
@@ -223,6 +223,7 @@ function setRevisionWhole(on: boolean) {
 }
 // Releases the comparison's rendering and PDF.js resources on a new visit or a change of scope.
 function clearRevisionPdf() {
+  $('#revision-info').hidden = true;
   disposeRevisionZoom();
   releaseComparisonPdf();
   $('#revision-pdf').replaceChildren();
@@ -249,6 +250,8 @@ function drawRevisionFormat() {
   $('#revision-pdf').hidden = REVISION_VIEW.format !== DIFF_FORMAT.PDF;
   $('#revision-source').hidden = REVISION_VIEW.format !== DIFF_FORMAT.SOURCE;
   $('#revision-overlay').hidden = $('#revision-side').hidden = REVISION_VIEW.format !== DIFF_FORMAT.OVERLAY;
+  if (COMPARISON_PDF.summary && !$('#revision-info').hidden)
+    $('#revision-status').textContent = REVISION_VIEW.format === DIFF_FORMAT.PDF ? COMPARISON_PDF.summary : '';
   if (REVISION_VIEW.overlay)
     $('#revision-status').textContent =
       REVISION_VIEW.format === DIFF_FORMAT.OVERLAY ? overlayStatus(REVISION_VIEW.overlay) : '';
@@ -617,7 +620,10 @@ function rowWhen(row: RevisionRow) {
 function toggleRevisionCommits() {
   const list = $('#revision-commits');
   list.hidden = !list.hidden;
-  $('#revision-commits-toggle').setAttribute('aria-expanded', String(!list.hidden));
+  const toggle = $('#revision-commits-toggle');
+  toggle.setAttribute('aria-expanded', String(!list.hidden));
+  toggle.dataset.tip = translate(list.hidden ? '커밋 목록 펼치기' : '커밋 목록 접기');
+  toggle.setAttribute('aria-label', toggle.dataset.tip);
   if (!list.hidden) $('#revision-body').scrollTop = 0;
 }
 
@@ -1305,7 +1311,6 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
       } catch (error) {}
       return;
     }
-    setComparisonDocument(pdf);
     const lead =
       pin && status.scope === SCOPE_MODE.PIN
         ? translateTemplate('핀 #{id}의 변경만', { id: pin }) + ' · '
@@ -1313,7 +1318,7 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
           ? translate('이 핀의 변경만으로는 비교 PDF를 만들지 못해 커밋 전체를 비교합니다') + ' · '
           : '';
     const sides = { base: String(status.base || '').slice(0, 8), head: id.slice(0, 8), n: pdf.numPages };
-    statusBox.textContent =
+    const summary =
       lead +
       (base
         ? translateTemplate('기준 {base} → {head} · {n}쪽 · 읽기 전용 · 빨강 삭제 / 파랑 추가', sides) +
@@ -1321,6 +1326,17 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
             ? ' · ' + translateTemplate('공통 조상 {mb}부터 비교', { mb: String(status.merge_base).slice(0, 8) })
             : '')
         : translateTemplate('첫 부모 {base} → {head} · {n}쪽 · 읽기 전용 · 빨강 삭제 / 파랑 추가', sides));
+    setComparisonDocument(pdf, summary);
+    const info = $('#revision-info');
+    info.hidden = false;
+    info.setAttribute('aria-expanded', String(COMPARISON_SCOPE.fallback));
+    info.classList.toggle('has-warnings', warnings.length > 0);
+    findElement(info, 'span', HTMLElement).textContent = warnings.length ? String(warnings.length) : '';
+    info.dataset.tip = warnings.length
+      ? translateTemplate('빌드 경고 {n}건 보기', { n: warnings.length })
+      : translate('비교 정보');
+    info.setAttribute('aria-label', info.dataset.tip);
+    statusBox.textContent = REVISION_VIEW.format === DIFF_FORMAT.PDF ? summary : REVISION_VIEW.rangeLine;
     await mountRevisionPdf(pdf, seq, docKey, id);
   } catch (error) {
     if (revisionCurrent(seq, docKey, id)) {

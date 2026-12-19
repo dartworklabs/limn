@@ -74,7 +74,9 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
   color:var(--muted-foreground);font-size:var(--text-sm);text-align:center}
 .ov-no{position:absolute;top:var(--space-2);left:var(--space-2);color:var(--muted-foreground);font-size:var(--text-xs);background:var(--card);
   padding:1px var(--space-2);border-radius:var(--radius-sm);box-shadow:var(--shadow-sm);line-height:1.5}
-#revision-zoom{display:flex;align-items:center;gap:var(--space-1);margin-left:auto}
+.revision-tools{display:flex;align-items:center;gap:inherit;margin-left:auto}
+#revision-view:not([data-format=pdf]) .revision-tools{display:none}
+#revision-zoom{display:flex;align-items:center;gap:var(--space-1)}
 #revision-zoom-value{min-width:4ch;text-align:center;font-size:var(--text-sm);font-variant-numeric:tabular-nums;text-box:trim-both cap alphabetic}   /* the figure on its buttons' centre, as [더보기]'s */
 /* Comparing two commits (issue #188, docs/handbook/viewer.md §변경 보기): the quick range (#revision-range) opens
    inside the commit list (#revision-commits) beside the changes - a 304px column on a wide screen, above
@@ -99,7 +101,15 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 #revision-commits-toggle .labels>span{grid-area:1/1}
 #revision-commits-toggle[aria-expanded=true] .labels>span:last-child,
 #revision-commits-toggle[aria-expanded=false] .labels>span:first-child{visibility:hidden}
-#revision-commits-toggle[aria-expanded=true] .ic{transform:rotate(90deg)}
+#revision-commits-toggle[aria-expanded=true],#revision-info[aria-expanded=true]{background:var(--accent)}
+#revision-commits-toggle .medium,#revision-controls .short,#revision-whole .ic,#revision-info:not(.has-warnings) :is(.ic-triangle-alert,span),#revision-info.has-warnings .ic-info{display:none}
+#revision-info{padding-inline:var(--space-1);min-width:var(--control-h);font-variant-numeric:tabular-nums}
+#revision-info.has-warnings{color:var(--warning)}
+/* Only a completed PDF folds away. Build progress, failures and changes to the scope stay visible. */
+#revision-status:empty,#revision-view:not([data-format=pdf]) :is(#revision-info,#revision-warning),
+#revision-controls:has(#revision-info:not([hidden])[aria-expanded=false])~#revision-warning{display:none}
+#revision-view[data-format=pdf] #revision-controls:has(#revision-info:not([hidden])[aria-expanded=false])+#revision-status{
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;padding:0}
 #revision-body{flex:1;min-height:0;display:flex}
 #revision-pane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 #revision-commits{flex:none;width:304px;display:flex;flex-direction:column;min-height:0;overflow:auto;background:var(--sidebar);
@@ -143,14 +153,35 @@ button.rc-row{position:relative;display:flex;align-items:stretch;justify-content
   #revision-body{flex-direction:column}
   #revision-commits{width:auto;max-height:35%;border-right:0;border-bottom:1px solid var(--border)}
 }
-@container revision (width < 480px){
-  #revision-controls{padding-inline:var(--space-2)}
+/* Base the labels on the document pane, which may be much narrower than the window.
+   The zoom group stays together and the touch targets keep their full size. */
+@container revision (width < 640px){
+  #revision-controls{padding-inline:var(--space-2);gap:var(--space-1)}
+  #revision-controls [data-act=revision-format] .full,#revision-commits-toggle .labels{display:none}
+  #revision-controls .short{display:block}
+  #revision-controls>button{padding-inline:var(--space-2);white-space:nowrap}
+  #revision-controls #revision-commits-toggle{padding:0;width:var(--control-h);height:var(--control-h)}
 }
-@container revision (width < 384px){
+@container revision (width < 704px){
+  #revision-controls #revision-whole{padding:0;width:var(--control-h);height:var(--control-h)}
+  #revision-whole .ic{display:block}
+  #revision-whole .full{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
+@container revision (440px <= width < 640px){
+  #revision-controls:has(#revision-whole[hidden]) #revision-commits-toggle{width:auto;padding-inline:var(--space-2)}
+  #revision-controls:has(#revision-whole[hidden]) #revision-commits-toggle .medium{display:block}
+}
+@container revision (width < 440px){
+  #revision-controls,#revision-zoom{gap:0}
+  #revision-controls{padding-inline:var(--space-1)}
   #revision-controls>button{padding-inline:var(--space-1)}
+  #revision-controls>button,#revision-zoom button{border-color:transparent}
 }
-@container revision (width < 340px){
-  #revision-commits-toggle .ic{display:none}
+@container revision (width < 404px){
+  #revision-controls:has(#revision-whole:not([hidden])) #revision-zoom-value{position:absolute;width:1px;min-width:0;overflow:hidden;clip-path:inset(50%)}
+}
+@container revision (width < 360px){
+  #revision-info.has-warnings span,#revision-zoom-value{position:absolute;width:1px;min-width:0;overflow:hidden;clip-path:inset(50%)}
 }
 /* The phone and tablet sheet: the list sits above the changes (REVISION_PHONE_ROWS rows until
    [더 보기]) and scrolls with the source diff in one box; the comparison PDF keeps its own scroll box, a view tall, below it. */

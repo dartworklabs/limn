@@ -1918,8 +1918,8 @@ function noticeComposer() {
 const NOTICE_MS = 6000;
 // a hold (a mouse on it, the '+N' list open) stretches a window by at most this: a send always goes
 const NOTICE_HOLD_MAX = 30000;
-// ...and a page verdict line's save chip by at most this, so a mouse resting by the words does not keep it up for 30s
-const VERDICT_CHIP_HOLD_MAX = 4000;
+// A pointer near the text must not leave a save chip covering the page for half a minute.
+const CHIP_HOLD_MAX = 4000;
 const LINE_MAX = 5; // the status line keeps five messages besides its undos (lineCap); its '+N' lists the rest
 const NOTICES = new Map();
 const LINE = []; // the status line's messages, newest first
@@ -2279,12 +2279,8 @@ function armNotice(notice) {
   notice.timer = undefined;
   notice.held = false;
   if (notice.busy) return;
-  const line =
-    notice.place === NOTICE_PLACE.CHIP &&
-    !!notice.el &&
-    !!notice.el.parentElement &&
-    notice.el.parentElement.classList.contains('pv');
-  const left = notice.at + NOTICE_MS + (line ? VERDICT_CHIP_HOLD_MAX : NOTICE_HOLD_MAX) - Date.now();
+  const cap = notice.place === NOTICE_PLACE.CHIP ? CHIP_HOLD_MAX : NOTICE_HOLD_MAX;
+  const left = notice.at + NOTICE_MS + cap - Date.now();
   notice.held = noticeHeld(notice);
   notice.timer = setTimeout(
     () => {
@@ -3109,10 +3105,10 @@ document.addEventListener(
 
 // One message's element, made once and kept on n.el (a redraw moves it, so a focus inside survives and an alert is not
 // read out again): status icon, title and description (already in the UI language, so translate="no"), its action, and
-// [x] - none on a chip, which goes by itself. ERR and WARN banners are alerts. A TIMER message holds while a mouse is
+// [x] except on a verdict line's compact chip. ERR and WARN banners are alerts. A TIMER message holds while a mouse is
 // on it - from a real movement over it (realMove), not from being drawn under a resting pointer - until the pointer
 // leaves (armNotice).
-function noticeElement(notice, className) {
+function noticeElement(notice, className, closable = true) {
   if (notice.el) return notice.el;
   const element = document.createElement('div');
   element.className = 'nt ' + className + ' nk-' + notice.kind;
@@ -3124,7 +3120,7 @@ function noticeElement(notice, className) {
     description = chip ? '' : notice.desc;
   setHtml(
     element,
-    html`<span class="nt-ic">${noticeIcon(notice.kind)}</span><span class="nt-t" translate="no"><span class="nt-ti">${title}</span>${description ? html`<span class="nt-d">${description}</span>` : ''}</span><span class="nt-acts">${noticeButtons(notice, !chip)}</span>`,
+    html`<span class="nt-ic">${noticeIcon(notice.kind)}</span><span class="nt-t" translate="no"><span class="nt-ti">${title}</span>${description ? html`<span class="nt-d">${description}</span>` : ''}</span><span class="nt-acts">${noticeButtons(notice, closable)}</span>`,
   );
   if (chip)
     for (const eventType of ['pointerdown', 'mousedown'])
@@ -3272,7 +3268,7 @@ function drawChips() {
       return;
     }
     const focused = noticeFocus(),
-      element = noticeElement(notice, 'nt-chip');
+      element = noticeElement(notice, 'nt-chip', anchor.classList.contains('mark'));
     if (element.parentNode !== anchor) anchor.appendChild(element);
     element.style.left = '';
     element.style.right = '';
@@ -14794,6 +14790,7 @@ async function openVectorDocument() {
 // PDF.js resources held by the current comparison.
 const COMPARISON_PDF = {
   doc: null,
+  summary: '',
   loading: null,
   observer: null,
   tasks: new Set(),
@@ -14818,6 +14815,7 @@ function releaseComparisonPdf() {
     COMPARISON_PDF.loading = null;
   }
   COMPARISON_PDF.doc = null;
+  COMPARISON_PDF.summary = '';
 }
 
 /** Keep the active PDF.js request so a change of visit can destroy it. */
@@ -14825,7 +14823,8 @@ function setComparisonLoading(loading) {
   COMPARISON_PDF.loading = loading;
 }
 /** Keep the PDF associated with the completed request until the view releases it. */
-function setComparisonDocument(pdf) {
+function setComparisonDocument(pdf, summary) {
+  COMPARISON_PDF.summary = summary;
   COMPARISON_PDF.doc = pdf;
 }
 
@@ -16555,6 +16554,7 @@ async function paintRevisionPdf() {
       } catch (error) {
         if (generation === REVISION_ZOOM.gen && item.canvas === canvas) {
           item.el.dataset.state = 'error';
+          $('#revision-info').hidden = true;
           $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
         }
       } finally {
@@ -16563,8 +16563,10 @@ async function paintRevisionPdf() {
       }
     }
   } catch (error) {
-    if (generation === REVISION_ZOOM.gen && revisionPdfActive())
+    if (generation === REVISION_ZOOM.gen && revisionPdfActive()) {
+      $('#revision-info').hidden = true;
       $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
+    }
   } finally {
     if (REVISION_ZOOM.busy === generation) {
       REVISION_ZOOM.busy = 0;
@@ -21031,6 +21033,7 @@ function setRevisionWhole(on) {
 }
 // Releases the comparison's rendering and PDF.js resources on a new visit or a change of scope.
 function clearRevisionPdf() {
+  $('#revision-info').hidden = true;
   disposeRevisionZoom();
   releaseComparisonPdf();
   $('#revision-pdf').replaceChildren();
@@ -21057,6 +21060,8 @@ function drawRevisionFormat() {
   $('#revision-pdf').hidden = REVISION_VIEW.format !== DIFF_FORMAT.PDF;
   $('#revision-source').hidden = REVISION_VIEW.format !== DIFF_FORMAT.SOURCE;
   $('#revision-overlay').hidden = $('#revision-side').hidden = REVISION_VIEW.format !== DIFF_FORMAT.OVERLAY;
+  if (COMPARISON_PDF.summary && !$('#revision-info').hidden)
+    $('#revision-status').textContent = REVISION_VIEW.format === DIFF_FORMAT.PDF ? COMPARISON_PDF.summary : '';
   if (REVISION_VIEW.overlay)
     $('#revision-status').textContent =
       REVISION_VIEW.format === DIFF_FORMAT.OVERLAY ? overlayStatus(REVISION_VIEW.overlay) : '';
@@ -21425,7 +21430,10 @@ function rowWhen(row) {
 function toggleRevisionCommits() {
   const list = $('#revision-commits');
   list.hidden = !list.hidden;
-  $('#revision-commits-toggle').setAttribute('aria-expanded', String(!list.hidden));
+  const toggle = $('#revision-commits-toggle');
+  toggle.setAttribute('aria-expanded', String(!list.hidden));
+  toggle.dataset.tip = translate(list.hidden ? '커밋 목록 펼치기' : '커밋 목록 접기');
+  toggle.setAttribute('aria-label', toggle.dataset.tip);
   if (!list.hidden) $('#revision-body').scrollTop = 0;
 }
 
@@ -22107,7 +22115,6 @@ async function loadRevisionPdf(id, seq, docKey) {
       } catch (error) {}
       return;
     }
-    setComparisonDocument(pdf);
     const lead =
       pin && status.scope === SCOPE_MODE.PIN
         ? translateTemplate('핀 #{id}의 변경만', { id: pin }) + ' · '
@@ -22115,7 +22122,7 @@ async function loadRevisionPdf(id, seq, docKey) {
           ? translate('이 핀의 변경만으로는 비교 PDF를 만들지 못해 커밋 전체를 비교합니다') + ' · '
           : '';
     const sides = { base: String(status.base || '').slice(0, 8), head: id.slice(0, 8), n: pdf.numPages };
-    statusBox.textContent =
+    const summary =
       lead +
       (base
         ? translateTemplate('기준 {base} → {head} · {n}쪽 · 읽기 전용 · 빨강 삭제 / 파랑 추가', sides) +
@@ -22123,6 +22130,17 @@ async function loadRevisionPdf(id, seq, docKey) {
             ? ' · ' + translateTemplate('공통 조상 {mb}부터 비교', { mb: String(status.merge_base).slice(0, 8) })
             : '')
         : translateTemplate('첫 부모 {base} → {head} · {n}쪽 · 읽기 전용 · 빨강 삭제 / 파랑 추가', sides));
+    setComparisonDocument(pdf, summary);
+    const info = $('#revision-info');
+    info.hidden = false;
+    info.setAttribute('aria-expanded', String(COMPARISON_SCOPE.fallback));
+    info.classList.toggle('has-warnings', warnings.length > 0);
+    findElement(info, 'span', HTMLElement).textContent = warnings.length ? String(warnings.length) : '';
+    info.dataset.tip = warnings.length
+      ? translateTemplate('빌드 경고 {n}건 보기', { n: warnings.length })
+      : translate('비교 정보');
+    info.setAttribute('aria-label', info.dataset.tip);
+    statusBox.textContent = REVISION_VIEW.format === DIFF_FORMAT.PDF ? summary : REVISION_VIEW.rangeLine;
     await mountRevisionPdf(pdf, seq, docKey, id);
   } catch (error) {
     if (revisionCurrent(seq, docKey, id)) {
@@ -44129,6 +44147,10 @@ document.addEventListener('click', (event) => {
       break;
     case 'mdc-step':
       stepChangeGroup(Number(control.dataset.step) || 0);
+      break;
+    case 'revision-info':
+      control.setAttribute('aria-expanded', String(control.getAttribute('aria-expanded') !== 'true'));
+      $('#revision-warning').open = true;
       break;
     case 'revision-commits':
       toggleRevisionCommits();

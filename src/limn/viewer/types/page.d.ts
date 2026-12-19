@@ -197,6 +197,7 @@ interface PageElements {
   'revision-file-row': HTMLDivElement;
   'revision-fit': HTMLButtonElement;
   'revision-head': HTMLDivElement;
+  'revision-info': HTMLButtonElement;
   'revision-inner': HTMLDivElement;
   'revision-list': HTMLDivElement;
   'revision-nav': HTMLDivElement;

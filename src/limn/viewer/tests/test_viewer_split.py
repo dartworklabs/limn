@@ -470,6 +470,12 @@ class Swap(SplitBase):
                 page = self.view(device=device, prefs={"splitShare": 0.4})
                 self.open_split(page, "nt")
                 grip, swap = box(page, "#split-grip"), box(page, "#split-swap")
+                icon = page.locator("#split-open svg" if axis == "x" else "#btn-split svg")
+                self.assertTrue(icon.is_visible())
+                self.assertEqual(
+                    icon.evaluate("e=>getComputedStyle(e).transform"),
+                    "none" if axis == "x" else "matrix(0, 1, -1, 0, 0, 0)",
+                )
                 for coord, size in (("x", "width"), ("y", "height")):
                     offset = abs(swap[coord] + swap[size] / 2 - grip[coord] - grip[size] / 2)
                     self.assertLessEqual(offset, 0.5)
