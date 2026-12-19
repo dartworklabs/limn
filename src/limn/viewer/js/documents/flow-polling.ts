@@ -15,6 +15,9 @@ import { BUILD_STATE, SYNC_STATE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery } from './state.ts';
 import { documentPins, markdownSurface, offlineQueue, pinNotifications, splitPane } from './state-seams.ts';
 import { drawStatus } from './view-status.ts';
+import { PAIR_PINS_STALE, forgetPlace, markPairPins, touchPair } from './state-pair.ts';
+import { refreshPair } from './flow-pair.ts';
+import { retryLag } from './flow-pair-lag.ts';
 let LAST_PINS_REVISION: string | null = null,
   LAST_SRC_MTIME: string | number | null = null,
   LIGHT_TIMER: ReturnType<typeof setInterval> | undefined = undefined,
@@ -102,8 +105,11 @@ async function pollLightOnce() {
     if (back) digestSoon();
     if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
     setPollFails(POLL_FAILS + 1);
-    // read out once, as it is lost (rule 1)
-    if (POLL_FAILS === 2) announce(translate('연결 끊김 · 다시 잇는 중'), true);
+    // read out once, as it is lost (rule 1); the pair's switch cannot be pressed from now on
+    if (POLL_FAILS === 2) {
+      announce(translate('연결 끊김 · 다시 잇는 중'), true);
+      refreshPair();
+    }
     if (POLL_FAILS >= 2) $('#conn-lost').hidden = false;
     return;
   }
@@ -116,12 +122,20 @@ async function pollLightOnce() {
   } // a return to the same document is a new visit too
   setPollFails(0);
   $('#conn-lost').hidden = true;
+  if (was >= 2) refreshPair(); // the connection is back: the pair's switch can be pressed again
   if (back || was > 0 || versionDue()) checkVersion(drawStatus);
   // the connection is back: the pins kept while it was gone are written (offline/flow.ts)
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
-  noteOtherDocs(meta.docs);
+  // A moved pair (the link, the alignment or the lag list: pair_rev), or a link switch this tab made (PAIR_PINS_STALE),
+  // moves the pins' pair places: they are read again as for a new pins revision, and again on the next poll if that
+  // read does not apply. A lag list whose read failed is read again (retryLag).
+  if (noteOtherDocs(meta.docs) || PAIR_PINS_STALE) {
+    LAST_PINS_REVISION = null;
+    markPairPins(false);
+  }
+  retryLag();
   // With multiple documents, re-read even if src_sig (per-document src_mtime) changed - another document's manuscript
   // changing shifts that document's pins' lines too.
   const sig = meta.src_sig || meta.src_mtime;
@@ -160,13 +174,18 @@ async function pollLightOnce() {
 // background, says so on the status line with [열기] - a success for NOTICE_MS, a failure until [x] - and drops the
 // meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
 // Markdown or text document - is its update: said as that document's update message with [열기]
-// (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식).
+// (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식). Each entry's translation pair is kept as
+// it comes; whether any entry's pair_rev moved (a pair appearing or going is a move) is the answer, and a move forgets
+// the remembered pair place, counts a pair touch and redraws the pair (documents/flow-pair.ts).
 function noteOtherDocs(list: DocEntry[] | undefined) {
-  if (!Array.isArray(list) || !list.length) return;
-  let redraw = false;
+  if (!Array.isArray(list) || !list.length) return false;
+  let redraw = false,
+    pairMoved = false;
   list.forEach((fresh) => {
     const stored = docInfo(fresh.key);
     if (!stored) return;
+    if ((stored.pair ? stored.pair.pair_rev : null) !== (fresh.pair ? fresh.pair.pair_rev : null)) pairMoved = true;
+    stored.pair = fresh.pair;
     if (stored.stale_build !== fresh.stale_build || stored.building !== fresh.building) {
       stored.stale_build = fresh.stale_build;
       stored.building = fresh.building;
@@ -195,6 +214,12 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
   });
   if (redraw) drawDocTabs();
   splitPane().docsNoted(); // the side pane's document may be one that changed (split/flow.ts)
+  if (pairMoved) {
+    forgetPlace();
+    touchPair();
+    refreshPair();
+  }
+  return pairMoved;
 }
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
@@ -218,10 +243,4 @@ function setLastSrcMtime<Value extends typeof LAST_SRC_MTIME>(value: Value): Val
   LAST_SRC_MTIME = value;
   return value;
 }
-// Whether this tab should keep a pin instead of sending it: the light poll has lost the server (POLL_FAILS, the same
-// judgment the status line's '연결 끊김' uses) or the browser says there is no network at all.
-function offlineNow() {
-  return POLL_FAILS >= 2 || navigator.onLine === false;
-}
-
-export { pollLight, setLastPinsRevision, setLastSrcMtime, startLightPolling, syncHiddenNotifyTimer, offlineNow };
+export { pollLight, setLastPinsRevision, setLastSrcMtime, startLightPolling, syncHiddenNotifyTimer };

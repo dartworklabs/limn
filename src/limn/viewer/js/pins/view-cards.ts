@@ -36,6 +36,7 @@ import {
   messageHtml,
   nodeAvatar,
   noteHead,
+  pairPress,
   relBadge,
   reopenedTurn,
   replyCount,
@@ -44,6 +45,7 @@ import {
   threadOf,
   reviewerLabel,
 } from './view-card-parts.ts';
+import type { PairPress } from './view-card-parts.ts';
 import type { Html } from '../platform/markup.ts';
 import { NOTICE_PLACE, UI_LANG } from '../platform/tables.ts';
 import { $, TABBABLE, isTabStop, findAll, findMaybe, focusedElement } from '../platform/dom.ts';
@@ -53,7 +55,8 @@ import { who, isMe, isOwner } from '../app/state-people.ts';
 import { avatar } from '../app/view-people.ts';
 import { pinVerdicts } from './state-seams.ts';
 import { PURGING } from './state.ts';
-import { relSpan, stampSpan, relTime, stampText, timeParts } from './view-time.ts';
+import { relSpan, stampSpan, relTime, stampText } from './view-time.ts';
+import { timeParts } from '../app/rules-time.ts';
 import { multiDoc } from '../documents/view-tabs.ts';
 
 /** Native active/review cards and archive rows preserve their state-specific actions.
@@ -208,7 +211,8 @@ function card(pin: Pin) {
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
   const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}"><span class="lbl">No. ${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
-  const replyTotal = replyCount(pin);
+  const replyTotal = replyCount(pin),
+    pair = pairPress(pin);
   const replyCountLink = replyTotal
     ? html`<span class="th-n" role="button" tabindex="0" data-act="reply-open" aria-label="${translateTemplate('답글 {n}건 — 답글 쓰기', { n: replyTotal })}" data-tip="${translateTemplate('이 핀의 답글 {n}건 — 누르면 카드를 펴고 답글 칸을 엽니다', { n: replyTotal })}">${lucideIcon('message-square')}<span class="lbl">${replyTotal}</span></span>`
     : '';
@@ -246,25 +250,26 @@ ${sum}<div class="tags">${tags}</div>`;
   if (inReview)
     return html`<div class="pin card review${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}\
 ${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
-<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}\
+<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${pairButton(pair)}\
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\
 ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessText()}</div>`}</div>`;
   const body = editing
     ? html`${comment('')}<div class="edit-slot"></div>${metadata}`
     : html`${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no" data-act="edit" data-tip="${translate('클릭하면 메모와 범위를 고칩니다')}">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}\
-${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin))}</div>`;
+${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
   return html`<div class="pin card${pin.stale || isElementLost(pin) ? ' st' : ''}${claimed ? ' claimed' : ''}${editing ? ' editing' : ''}${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}${body}</div>`;
 }
-// An open card's action row, in the order it is seen so that Tab follows it. wide: [보기] [수정] [답글] ([풀기]) [삭제]
-// [완료], by name. compact (narrow and mid, any pointer): [삭제] [수정] ([풀기]) ...... [답글] [완료] - [보기] is the
-// head's '#N · L… · N쪽' link, and [수정][풀기][삭제] show only their icon (the name stays in aria-label and the
-// tooltip); CSS picks icon or name per layout. canDrop false (an agent's verdict card, D16) leaves [삭제] out. On a
-// verdict pin's card it is [지우기] (verdict): a word file may name a verdict '삭제' (the figure goes), and the card's
-// '판정 삭제' badge beside a [삭제] would read as that verdict. Two or three syllables like the row's other names, so
-// it keeps one line in the row's equal cells ('핀 지우기' would break in two on a narrow row); its description says
-// what taking a verdict back does.
-function cardActs(claimed: boolean, compact: boolean, canDrop = true, verdict = false) {
+// An open card's action row, in the order it is seen so that Tab follows it. wide: [보기] ([짝 자리 보기]) [수정]
+// [답글] ([풀기]) [삭제] [완료], by name. compact (narrow and mid, any pointer): [삭제] [수정] ([풀기]) ...... [답글]
+// ([짝 자리 보기]) [완료] - [보기] is the head's '#N · L… · N쪽' link, and [수정][풀기][삭제] show only their icon
+// (the name stays in aria-label and the tooltip); CSS picks icon or name per layout. [짝 자리 보기], there for a pin
+// with a pair place (pair), is an icon on every layout (pairButton). canDrop false (an agent's verdict card, D16)
+// leaves [삭제] out. On a verdict pin's card it is [지우기] (verdict): a word file may name a verdict '삭제' (the
+// figure goes), and the card's '판정 삭제' badge beside a [삭제] would read as that verdict. Two or three syllables
+// like the row's other names, so it keeps one line in the row's equal cells ('핀 지우기' would break in two on a
+// narrow row); its description says what taking a verdict back does.
+function cardActs(claimed: boolean, compact: boolean, canDrop = true, verdict = false, pair: PairPress | null = null) {
   const dropLabel = verdict ? '지우기' : '삭제';
   const buttons = {
     view: html`<button class="btn-sm b-view" data-act="view" data-tip="${TIP_TEXT.view}">보기</button>`,
@@ -277,8 +282,19 @@ function cardActs(claimed: boolean, compact: boolean, canDrop = true, verdict = 
       ? html`<button class="btn-sm btn-destructive b-drop" data-act="drop" aria-label="${dropLabel}" data-tip="${verdict ? TIP_TEXT.dropVerdict : TIP_TEXT.drop}">${lucideIcon('trash-2')}<span class="lbl">${dropLabel}</span></button>`
       : '',
     close: html`<button class="btn-sm btn-soft b-close" data-act="close" data-tip="${TIP_TEXT.close}">완료</button>`,
+    pair: pairButton(pair),
   };
-  return html`${(compact ? (['drop', 'edit', 'unclaim', 'reply', 'close'] as const) : (['view', 'edit', 'reply', 'unclaim', 'drop', 'close'] as const)).map((name) => buttons[name])}`;
+  return html`${(compact ? (['drop', 'edit', 'unclaim', 'reply', 'pair', 'close'] as const) : (['view', 'pair', 'edit', 'reply', 'unclaim', 'drop', 'close'] as const)).map((name) => buttons[name])}`;
+}
+// A card's [짝 자리 보기] for pair (pairPress): it shows the pin's pair place in pair.doc (documents/flow-pair.ts
+// showPairPlace). The pair link's icon on every layout, its name in aria-label and the tooltip: five syllables take
+// three lines in the wide row's equal cells and push [답글] and [완료] onto two lines in a compact card. aria-disabled
+// while it cannot be pressed (the connection lost), so it stays in the Tab order and its tooltip still says what it
+// does. Nothing for a pin with no pair place.
+function pairButton(pair: PairPress | null) {
+  if (!pair) return '';
+  const entry = docInfo(pair.doc);
+  return html`<button class="btn-sm b-pair" data-act="pair-place" aria-label="짝 자리 보기"${pair.disabled ? html` aria-disabled="true"` : ''} data-tip="${translateTemplate('{name} 문서에서 이 핀의 짝 자리를 잠깐 표시합니다', { name: entry ? entry.name : pair.doc })}">${lucideIcon('link')}</button>`;
 }
 // Archive row (docs/handbook/viewer.md §보관함): a closed/dropped pin is a flat, borderless, backgroundless row with
 // faded text, not a card. The first line is icon/#number/location/reference/time/[다시 열기|되살리기]; the second line

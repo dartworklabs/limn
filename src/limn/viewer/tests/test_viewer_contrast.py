@@ -382,6 +382,10 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     # inactive or passing: not held
     "button:disabled": (INACTIVE, "a disabled control"),
     '.vd-btns button[aria-disabled="true"]': (INACTIVE, "a verdict button that cannot be pressed"),
+    'body.role-viewer button.pair-switch[aria-disabled="true"]': (
+        INACTIVE,
+        "the viewer role's pair link switch, which it can never press",
+    ),
     "#composer:has(#c-body.busy) #c-verdict-row button": (INACTIVE, "the verdict buttons while their save is out"),
     ".busy": (INACTIVE, "a control waiting for the server's answer"),
     '.nt-act[aria-busy="true"]': (INACTIVE, "a message's action while its request is out"),

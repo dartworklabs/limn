@@ -26,6 +26,8 @@ from limn.pins import model, suggestion
 from limn.pins.editing import values as edit
 from limn.pins.listing.projection import pin_state
 from limn.pins.location import mapping, position
+from limn.pins.pairing import model as pair_model
+from limn.pins.pairing.place_answer import place_answer
 from limn.revisions import scope
 from limn.runtime import documents
 from limn.security import access
@@ -41,6 +43,8 @@ CORPUS = Path(__file__).resolve().parents[4] / "tests" / "data" / "pin_records.j
 # a call lost to a paste accident.
 ENTRY_POINTS = {
     "claimLabel": "the claim badge's text alone; nothing in the page calls it, FrontendClaimEta and FrontendClaimUI pin it",
+    "partnerOf": "a translation pair rule (documents/rules-pair.ts) the pair views call once they are built; "
+    "test_viewer_pair_rules.py runs it",
 }
 
 # A '//' comment whose text holds code: a minified assignment from a call (`a.b=f(`) or a call closed with ';' at its
@@ -366,6 +370,13 @@ def pull_states() -> set[str]:
     return {pull.pull_record(o)["state"] for o in outcomes}
 
 
+def place_level_none() -> str:
+    """The level GET /api/pair-place answers when it can give no place (limn.pins.pairing.place_answer)."""
+    level = place_answer(pair_model.PlaceNone(pair_model.DocKey("en"), False, "unlinked"))["level"]
+    assert isinstance(level, str)
+    return level
+
+
 # Each closed set that carries API values, with the server's values it must equal exactly.
 SERVER_SETS = {
     "PIN_STATE": lambda: set(get_args(model.StateName)),
@@ -384,6 +395,10 @@ SERVER_SETS = {
     "DOC_KIND": lambda: set(get_args(documents.DocKind)),
     "ELEMENT_SYNC": lambda: set(get_args(figure_map.ElSync)),
     "SUGGEST_STATE": lambda: set(get_args(suggestion.SuggestState)),
+    "PAIR_ROLE": lambda: set(get_args(pair_model.Side)),
+    "PAIR_LEVEL": lambda: set(get_args(pair_model.Level)) | {place_level_none()},
+    "LAG_STATE": lambda: set(get_args(pair_model.LagState)),
+    "LAG_WHY": lambda: set(get_args(pair_model.LagWhy)),
     "LOCAL_LOGIN": lambda: {access.LOCAL_LOGIN},
     "ASSIGNEE_AGENT": lambda: {edit.ASSIGNEE_AGENT},
 }

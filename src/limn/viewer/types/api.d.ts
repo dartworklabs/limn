@@ -81,6 +81,9 @@ interface Pin {
   // lines (ADR-0049). Computed on read like mark/mark_page; absent when there is no answer, never empty. A figure
   // pin's mark comes from its element map instead, so the two never meet on one pin.
   boxes?: MarkPiece[];
+  // The place a line pin of a linked translation pair has in the other document (spec §5): computed on read, and only
+  // while the pin's anchor stands on its lines, like boxes; absent for a pin of no linked pair.
+  pair?: PinPair;
   kind?: string;
   scope?: string;
   via?: string;
@@ -273,6 +276,132 @@ interface DocEntry {
   n_open: number;
   verdicts?: DocVerdicts;
   verdicts_error?: string;
+  // Only on a document of a translation pair (docs/handbook/api.md §번역 짝): what the server remembers of it.
+  pair?: PairFacts;
+}
+
+// Who switched a translation pair's link last, as pairs.json records them.
+interface PairChanger {
+  login: string;
+  name: string;
+}
+
+// A translation pair as a document entry carries it (GET /api/docs, /api/meta, light too) and POST /api/pair-link
+// answers it: the other document's key, this one's role, whether the pair is linked, then - only when they exist - why
+// the link file could not be used (link_error, the pair then reads unlinked), when and by whom it was switched last,
+// then the lag list's state, its row count (a number only while ready) and pair_rev, which moves with any of these.
+interface PairFacts {
+  doc: string;
+  role: 'source' | 'translation';
+  linked: boolean;
+  link_error?: 'damaged' | 'unreadable';
+  at?: string;
+  by?: PairChanger;
+  lag_state: 'ready' | 'pending' | 'off' | 'unavailable';
+  lag_n: number | null;
+  pair_rev: string;
+}
+
+// One line range of a pair place: a manuscript file (its path below the manuscript root) and its lines lo..hi.
+interface PairRange {
+  file: string;
+  lo: number;
+  hi: number;
+}
+
+// One line of one file: the line an empty side of a pair place stands after, or before at the head of the document.
+interface PairLine {
+  file: string;
+  line: number;
+}
+
+// A pin's place in the other document of its linked pair (Pin.pair): that document's key and the place's line facts -
+// its ranges in reading order ([] for an empty side, which then stands after or before a line), its level and how it
+// was matched; more says there were more than eight ranges. No page and no boxes.
+interface PinPair {
+  doc: string;
+  ranges: PairRange[];
+  level: 'block' | 'group' | 'section';
+  how: string;
+  more?: boolean;
+  after?: PairLine;
+  before?: PairLine;
+}
+
+// One side of GET /api/pair-place (from, to): its ranges (and more, after, before as a pin's place has them), then
+// where its first line prints on the build on screen - page, y (a page fraction), that build and the boxes the range
+// takes there ([] for a side placed at a neighbouring line) - or place_error when it does not print.
+interface PairSide {
+  ranges: PairRange[];
+  more?: boolean;
+  after?: PairLine;
+  before?: PairLine;
+  page?: number;
+  y?: number;
+  pdf_build?: string;
+  boxes?: MarkPiece[];
+  place_error?: 'no_build' | 'not_in_build';
+}
+
+// GET /api/pair-place: the pair document's key, the link, the arriving place's level and how, partial when a document
+// was read only to its file limit, and the leaving (from) and arriving (to) sides; or, when no place can be given,
+// level none and the reason.
+interface PairPlaceAnswer {
+  pair: string;
+  linked: boolean;
+  level: 'block' | 'group' | 'section' | 'none';
+  how?: string;
+  reason?: 'unlinked' | 'pdf_build_gone' | 'no_text_here' | 'no_source_here' | 'source_unreadable' | 'pair_too_large';
+  partial?: boolean;
+  from?: PairSide;
+  to?: PairSide;
+}
+
+// One side of a lag row: a pin's place's line facts (ranges, more, after, before), and on the source side head, the
+// first characters of its first block, when it has one.
+interface LagSide {
+  ranges: PairRange[];
+  more?: boolean;
+  after?: PairLine;
+  before?: PairLine;
+  head?: string;
+}
+
+// The translation side's base commit of a lag row, by the short name git gives it, and its time (ISO 8601 with offset).
+interface LagSince {
+  commit: string;
+  at: string;
+}
+
+// One row of a pair's lag list, in the source's reading order: why it is listed, its level, both sides, and since,
+// null when the translation side's base is the working tree.
+interface LagRow {
+  why: 'changed' | 'untranslated' | 'source_removed' | 'unsure';
+  level: 'block' | 'group' | 'section';
+  source: LagSide;
+  translation: LagSide;
+  since: LagSince | null;
+}
+
+// How many bundles of each level a pair's alignment holds.
+interface PairBlockCounts {
+  block: number;
+  group: number;
+  section: number;
+}
+
+// GET /api/pair: the pair facts as the document entries carry them, the alignment's bundle counts, and the lag list -
+// its state, row count (a number only while ready), why it cannot be had (null unless unavailable) and one page of its
+// rows from offset, with the next page's offset (null when there is no more).
+interface PairAnswer {
+  pair: PairFacts;
+  blocks: PairBlockCounts;
+  lag_state: 'ready' | 'pending' | 'off' | 'unavailable';
+  lag_n: number | null;
+  lag_error: string | null;
+  lag: LagRow[];
+  offset: number;
+  next_offset: number | null;
 }
 
 // GET /api/docs.
@@ -852,6 +981,9 @@ interface ApiAnswers {
   'POST /api/members/role': MemberChanged;
   'POST /api/members/remove': MemberChanged;
   'POST /api/access/managed': ManagedChanged;
+  'GET /api/pair': PairAnswer;
+  'GET /api/pair-place': PairPlaceAnswer;
+  'POST /api/pair-link': PairFacts;
 }
 
 // The refusals a caller may hand api() in options.expect, by endpoint and status, with the body each answers: api()
@@ -867,6 +999,7 @@ interface ApiRefusals {
   'POST /api/members/role': { 400: ErrorBody; 409: ErrorBody };
   'POST /api/members/remove': { 400: ErrorBody; 409: ErrorBody };
   'POST /api/access/managed': { 400: ErrorBody; 409: ErrorBody };
+  'POST /api/pair-link': { 403: ErrorBody; 500: ErrorBody; 503: ErrorBody };
 }
 
 // An endpoint the viewer calls (ApiAnswers).

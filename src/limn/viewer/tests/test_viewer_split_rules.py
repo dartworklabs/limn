@@ -47,6 +47,22 @@ def test_the_first_side_document():
     assert node(["firstSideDoc"], expr) == [c[3] for c in cases]
 
 
+def test_first_side_doc_prefers_the_linked_partner():
+    """The main document's linked translation partner first, before the remembered document and the next one; a partner
+    that is the main document itself or no document of the instance leaves the rule as it is."""
+    cases = [
+        (["ms", "en", "nt"], "ms", "nt", "en", "en"),
+        (["ms", "en", "nt"], "en", "nt", "ms", "ms"),
+        (["nt", "ms", "en"], "en", None, "ms", "ms"),
+        (["ms", "en", "nt"], "ms", "nt", "ms", "nt"),
+        (["ms", "en", "nt"], "nt", None, "gone", "ms"),
+        (["ms", "en", "nt"], "nt", "en", None, "en"),
+        (["ms"], "ms", None, "en", None),
+    ]
+    expr = "[%s]" % ",".join("firstSideDoc(%s)" % ",".join(json.dumps(v) for v in c[:4]) for c in cases)
+    assert node(["firstSideDoc"], expr) == [c[4] for c in cases]
+
+
 def test_the_spot_at_the_top():
     """The first page whose bottom is past the top, and how far into it the top is; page 1 at 0 with no pages."""
     expr = (

@@ -41,6 +41,7 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 | `minus` · `plus` | PDF zoom out/in (the side pane's too); shrink/grow a range by one line |
 | `moon` · `sun` · `sun-moon` | the theme segments in [More] (dark, light, system) |
 | `lock-open` | [풀기] (release the in-progress claim) on a compact card |
+| `link` · `unlink` | the translation pair's link switch in the document row, the documents popover and the navigation sheet: on and off. `link` is also a pin card's [짝 자리 보기] |
 | `move-vertical` | 'lines moved +N' badge |
 | `move-horizontal` | fit PDF width (desktop toolbar) |
 | `panel-left` | open/close the outline (document navigation bar) |

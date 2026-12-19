@@ -2,7 +2,6 @@
 // (docs/handbook/domain.md §여러 문서)
 import {
   DOC,
-  DOCS,
   DONE_ALL,
   PAGE_SCALE,
   LAYOUT,
@@ -53,6 +52,7 @@ import {
   splitPane,
 } from './state-seams.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
+import { loadLag } from './flow-pair-lag.ts';
 // The phone's navigation sheet (docs/handbook/viewer.md §모바일 레이아웃): documents, [원고 | 변경사항], the page field
 // with the page rows under it (drawSheetPages, scrolled to the current page) and the outline, each a destination -
 // picking one goes there and closes the sheet. The focus is the sheet itself (showSheet) and the outline's current
@@ -469,9 +469,11 @@ function restoreView(view: KeptView | undefined) {
 // page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
 // document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending). Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not
-// happen from one the person has moved on from since).
-async function switchDoc(doc: string | undefined): Promise<boolean> {
+// (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
+// translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
+// Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
+// the person has moved on from since).
+async function switchDoc(doc: string | undefined, arrive?: () => void): Promise<boolean> {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
@@ -518,6 +520,7 @@ async function switchDoc(doc: string | undefined): Promise<boolean> {
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
+  if (arrive && seq === SWITCHSEQ) arrive();
   documentWork().openDraft();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
@@ -548,8 +551,8 @@ function switchPending(doc: string) {
   return !!pending && pending.k === doc && pending.seq === SWITCHSEQ && pending.nav === NAVGEN;
 }
 // Redraws the screen from the current META (tab switching), including open and done rows from this document before the
-// background refresh. The build chip, error panel, and auto-polling baseline are switched to that document's values
-// too.
+// background refresh, and the translation pair's lag section (its rows stay when the other document of the same pair
+// was on screen). The build chip, error panel, and auto-polling baseline are switched to that document's values too.
 function showDoc(view: KeptView | undefined) {
   endJumpForScroll();
   drawMeta();
@@ -563,6 +566,7 @@ function showDoc(view: KeptView | undefined) {
   documentPins().draw();
   documentPins().marks();
   drawDocTabs();
+  void loadLag(true);
   $('#outline-items').textContent = translate('PDF 목차를 읽는 중입니다.');
   if (document.body.classList.contains('revision-open')) changesView().load();
   pageSurface().openVector();
@@ -579,11 +583,6 @@ function docTitle(review: boolean) {
     ' · ' +
     translateTemplate('열린 {n}', { n: PINS.length }) +
     (review && REVIEW_ALL.length ? ' · ' + translateTemplate('검토 {n}', { n: REVIEW_ALL.length }) : '');
-}
-function cycleDoc(step: number) {
-  if (!multiDoc()) return;
-  const index = DOCS.findIndex((entry) => entry.key === DOC);
-  switchDoc(DOCS[(index + step + DOCS.length) % DOCS.length].key);
 }
 // Each history traversal is a new navigation generation (NAVGEN), also one back to the document on screen - except the
 // back layer's own entry (layout/input.ts: a back that closes a sheet, or the entry it pops itself), which leaves the
@@ -619,7 +618,6 @@ function viaDoc(id: number, then: (id: number) => void) {
 }
 export {
   applyViewWidth,
-  cycleDoc,
   docTitle,
   drawNavigationView,
   forgetView,

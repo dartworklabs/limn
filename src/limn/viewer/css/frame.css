@@ -55,7 +55,7 @@ body.lay-narrow #paper-identity{display:none}
 #doc-links::-webkit-scrollbar{display:none}
 #doc-links button{flex:none}
 body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #doc-links{display:flex}
-#doc-links button{position:relative;border:0;border-radius:0;background:transparent;color:var(--muted-foreground);padding:0 var(--space-1);font-size:var(--text-sm);white-space:nowrap}
+#doc-links button:where(:not(.pair-switch)){position:relative;border:0;border-radius:0;background:transparent;color:var(--muted-foreground);padding:0 var(--space-1);font-size:var(--text-sm);white-space:nowrap}
 #doc-links button[aria-current=page]{color:var(--foreground);font-weight:600}
 #doc-links button[aria-current=page]::after{content:'';position:absolute;bottom:0;left:2px;right:2px;height:2px;background:var(--brand);border-radius:var(--radius-sm) var(--radius-sm) 0 0}
 #doc-links button:focus-visible{color:var(--foreground)}
@@ -75,6 +75,9 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 #doc-links #doc-more{display:inline-flex;align-items:center;gap:var(--space-1);align-self:center;height:var(--control-h);margin-inline:2px;padding:0 var(--space-1) 0 var(--space-2);
   border-radius:var(--radius)}
 #doc-links #doc-more .ic{width:16px;height:16px}
+/* The translation pair's link switch beside the source link (documents/view-pair-switch.ts): the small toggle (.btn-sm.tg)
+   drawn at the row's control height as [+N], in the same 2px margins, its words trimmed to the cap height as the links'. */
+#doc-links button.pair-switch{align-self:center;height:var(--control-h);margin-inline:2px;white-space:nowrap}
 #doc-more .dm-files{display:none}
 #doc-more[data-fit=icon] .dm-files{display:inline-flex}
 #doc-more[data-fit=icon] .lbl{display:none}

@@ -392,7 +392,7 @@ class PinListLoading(unittest.TestCase):
                 function drawPins(){} function marks(){} function docTitle(){}
                 function recomputeOverlap(){} function renderOverlapBanner(){} function parkReply(){} function gotoReview(){}
                 function notifyHandle(){} function updateStaleBadge(){} function updateSyncBadge(){}
-                function noteOtherDocs(){} function pollBuild(){} function bootSplit(){}
+                function noteOtherDocs(){} function pollBuild(){} function bootSplit(){} function loadLag(){}
                 (async()=>{
                   await boot(); const before={rev:LAST_PINS_REVISION,src:LAST_SRC_MTIME,open:OPEN_ALL.map(p=>p.id)};
                   await pollLightOnce();
@@ -444,7 +444,7 @@ class PinListLoading(unittest.TestCase):
                 function drawNotify(){} function prefs(){return {};}
                 async function loadPins(){pinReads++;return true;}
                 function notifyHandle(){} function updateStaleBadge(){} function updateSyncBadge(){}
-                function noteOtherDocs(){} function pollBuild(){} function bootSplit(){}
+                function noteOtherDocs(){} function pollBuild(){} function bootSplit(){} function loadLag(){}
                 (async()=>{await boot(); await pollLightOnce();
                   console.log(JSON.stringify({rev:LAST_PINS_REVISION,src:LAST_SRC_MTIME,pinReads}));})();
                 """,
@@ -478,7 +478,7 @@ class PinListLoading(unittest.TestCase):
                 function hideTip(){} function drawMeta(){} function buildDoc(){} function autoFitWidth(){} function endJumpForScroll(){}
                 function restoreView(){} function applyViewWidth(){return false;}
                 function drawPins(){drawn.push(DONE.map(p=>p.id));}
-                function marks(){} function drawDocTabs(){} function openVectorDocument(){} function pollBuild(){}
+                function marks(){} function drawDocTabs(){} function loadLag(){} function openVectorDocument(){} function pollBuild(){}
                 function docTitle(){} function translate(s){return s;}
                 function api(){return new Promise(()=>{});}
                 switchDoc('b');

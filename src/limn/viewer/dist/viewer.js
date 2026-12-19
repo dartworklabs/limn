@@ -50,6 +50,20 @@ const DOC_KIND = Object.freeze({
 const ELEMENT_SYNC = Object.freeze({ OK: 'ok', MOVED: 'moved', LOST: 'lost' });
 // whether a pin's suggested edit still fits its lines: a pin's `suggest_state` (limn.pins.suggestion.SuggestState)
 const SUGGEST_STATE = Object.freeze({ READY: 'ready', CHANGED: 'changed', UNKNOWN: 'unknown' });
+// a document's side of its translation pair: a document entry's `pair.role` (limn.pins.pairing.model.Side)
+const PAIR_ROLE = Object.freeze({ SOURCE: 'source', TRANSLATION: 'translation' });
+// how closely a pair place matches: GET /api/pair-place `level` and a pin's `pair.level` (limn.pins.pairing.model.Level),
+// with none for a place that cannot be given (limn.pins.pairing.place_answer)
+const PAIR_LEVEL = Object.freeze({ BLOCK: 'block', GROUP: 'group', SECTION: 'section', NONE: 'none' });
+// what a pair's lag list is now: `lag_state` (limn.pins.pairing.model.LagState)
+const LAG_STATE = Object.freeze({ READY: 'ready', PENDING: 'pending', OFF: 'off', UNAVAILABLE: 'unavailable' });
+// why a row is in a pair's lag list: a lag row's `why` (limn.pins.pairing.model.LagWhy)
+const LAG_WHY = Object.freeze({
+  CHANGED: 'changed',
+  UNTRANSLATED: 'untranslated',
+  SOURCE_REMOVED: 'source_removed',
+  UNSURE: 'unsure',
+});
 // what a save of the composer's note does: a new pin, or the note joins the open pin the selection overlaps
 // (assignOutcome)
 const SAVE_MODE = Object.freeze({ NEW: 'new', APPEND: 'append' });
@@ -6036,12 +6050,13 @@ function setStatusSync(value) {
 // ------------------------------------------------ What documents asks the features above it
 // documents decides which document is open and when it is drawn, saved, left and refreshed; drawing it, its outline
 // and page list, its search, its Markdown lines and the changes view, the drafts and edits on it, its pins and the
-// browser notifications, the verdict's reading line and the queued pins are the features above (pdf, markdown,
-// revisions, composer, pins, verdict, offline). documents may not import them (docs/handbook/viewer.md §모듈 경계), so each need is a seam here: an
-// interface for what documents asks, a registration function and an accessor. js/main.ts registers every seam once, at
-// its top level before boot() runs (no code that runs while the script loads reaches one), and documents calls the
-// registered function at the point, with the arguments and in the order it called the feature function directly. An
-// accessor called before its registration throws, naming the seam.
+// browser notifications, the verdict's reading line, the queued pins and the pair place on the pages are the features
+// above (pdf, markdown, revisions, composer, pins, verdict, offline). documents may not import them
+// (docs/handbook/viewer.md §모듈 경계), so each need is a seam here: an interface for what documents asks, a
+// registration function and an accessor. js/main.ts registers every seam once, at its top level before boot() runs (no
+// code that runs while the script loads reaches one), and documents calls the registered function at the point, with
+// the arguments and in the order it called the feature function directly. An accessor called before its registration
+// throws, naming the seam.
 
 // The pages of a PDF document (pdf/view-pages.ts, pdf/flow-open.ts, pdf/view-draw.ts): drawing them, their scale and
 // the PDF.js document behind them.
@@ -6179,6 +6194,459 @@ function setSplitPane(pane) {
 function splitPane() {
   if (!SPLIT_PANE) throw new Error('setSplitPane() has not run: documents has no side pane to tell');
   return SPLIT_PANE;
+}
+// Where a pair-place request starts on the pages: a point on a page as fractions of it, how far under the PDF pane's
+// top it stands (px) and the page's height (px).
+// The translation pair's place on the pages (pdf/view-pair-place.ts): the reading point a switch asks the pair place
+// of and its depth, the scroll that brings the answer's place to the depth the reading point stood at, and the flash
+// on its boxes.
+let PAIR_PLACES = null;
+// Registers the pair place on the pages; js/main.ts calls it once.
+function setPairPlaces(places) {
+  PAIR_PLACES = places;
+}
+// The registered pair place; throws before setPairPlaces() has run.
+function pairPlaces() {
+  if (!PAIR_PLACES) throw new Error('setPairPlaces() has not run: documents cannot place a pair place on the pages');
+  return PAIR_PLACES;
+}
+
+// ------------------------------------------------ When, as a wall clock reads it
+// A stored time ('2026-12-18 14:02:11', the server's form) as its parts and as the absolute words the viewer shows: a
+// pin's and a comment's time (pins/view-time.ts) and the pair switch's tip (documents/view-pair-switch.ts). Pure but
+// for the device's time zone and the current year.
+
+// A stored time as its wall-clock parts and the instant they name on this device ({y, mo, d, md:'MM-DD', hm:'HH:MM',
+// t}), or null for a string that is no time. Pure but for the device's time zone.
+function timeParts(stamp) {
+  const match = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(String(stamp || ''));
+  if (!match) return null;
+  return {
+    y: +match[1],
+    mo: +match[2],
+    d: +match[3],
+    md: match[2] + '-' + match[3],
+    hm: match[4] + ':' + match[5],
+    t: new Date(+match[1], +match[2] - 1, +match[3], +match[4], +match[5]).getTime(),
+  };
+}
+// The absolute part of a comment's time: 'MM-DD HH:MM', with the year ('2025-09-25 00:01') when it is not now's. A
+// string that is no time comes back as it is. now is injected by tests.
+function timeAbs(stamp, now) {
+  const parts = timeParts(stamp);
+  if (!parts) return String(stamp || '');
+  return (
+    (parts.y === new Date(now == null ? Date.now() : now).getFullYear() ? '' : parts.y + '-') +
+    parts.md +
+    ' ' +
+    parts.hm
+  );
+}
+
+// ------------------------------------------------ Translation pair: pure decisions
+// A document of a translation pair (docs/handbook/viewer.md §여러 문서 전환): the server answers where a place of one
+// document stands in the other (GET /api/pair-place) and which source paragraphs are ahead of their translation
+// (GET /api/pair). These decide whether an answer may still move the view, what note an arrival shows and how the lag
+// list and the link switch read; nothing here reads the page or asks the server.
+
+// How long a tab switch waits for the pair place before it stays at the remembered spot (ms), and where the reading
+// point stands in the pane (a fraction of its height from the top).
+const PAIR_TIMING = Object.freeze({ waitMs: 250, pointDepth: 1 / 3 });
+
+// The visit a pair-place request was made in, and the one when its answer comes: the switch's own count (seq), the
+// navigation count, the pair touches (a press or a poll that moved the pair), the build on screen and the link.
+
+// The arrival note of an answer that gives no place (level none), by its reason.
+const PLACE_NONE_NOTE = Object.freeze({
+  unlinked: '연결이 꺼져 있어 기억한 자리로 왔습니다',
+  pdf_build_gone: '빌드가 바뀌어 짝 자리를 찾지 못했습니다',
+  no_text_here: '이 자리에서 본문 줄을 찾지 못했습니다',
+  no_source_here: '이 자리의 원고 줄을 찾지 못했습니다',
+  source_unreadable: '원고 파일을 읽지 못했습니다',
+  pair_too_large: '원고가 커서 짝을 맞추지 못했습니다',
+});
+// The arrival note of a place whose arriving side has no page (to.place_error).
+const ARRIVAL_ERROR_NOTE = Object.freeze({
+  no_build: '짝 문서에 빌드가 없어 기억한 자리로 왔습니다',
+  not_in_build: '짝 자리가 빌드에 없어 기억한 자리로 왔습니다',
+});
+// The note of a list row that goes to its own document's side when that side has no page (from.place_error).
+const DEPARTURE_ERROR_NOTE = Object.freeze({
+  no_build: '빌드가 없어 기억한 자리로 왔습니다',
+  not_in_build: '그 자리가 빌드에 없어 기억한 자리로 왔습니다',
+});
+// The arrival note of a place found only as a whole group or section (§9 구간(절)); a block needs none.
+const LEVEL_NOTE = Object.freeze({
+  group: '짝 문단을 가리지 못해 구간 첫머리로 왔습니다',
+  section: '짝 문단을 가리지 못해 절 첫머리로 왔습니다',
+});
+// Why a row is in the lag list, as its badge says it (§9).
+const LAG_WHY_TEXT = Object.freeze({
+  changed: '원문 바뀜',
+  untranslated: '번역 없음',
+  source_removed: '원문에서 지워짐',
+  unsure: '가리지 못함',
+});
+// The word a lag row of a whole group or section adds to its row (§9 구간(절)); a block row needs none.
+const LAG_LEVEL_TEXT = Object.freeze({
+  group: '구간',
+  section: '절',
+});
+// Why a pair's lag list is unavailable (GET /api/pair lag_error), as the section head says it.
+const LAG_ERROR_TEXT = Object.freeze({
+  no_git: 'git 저장소가 아님',
+  git_failed: 'git 이력을 읽지 못함',
+  timeout: '시간 초과',
+  too_much_history: '이력이 너무 김',
+  pair_too_large: '원고가 너무 큼',
+});
+
+// The partner document's key of a document entry in a translation pair, linked or not; null for an entry in no pair.
+// Pure.
+function partnerOf(entry) {
+  return entry && entry.pair ? entry.pair.doc : null;
+}
+// The partner document's key while the pair's link is on; null otherwise. Pure.
+function linkedPartner(entry) {
+  return entry && entry.pair && entry.pair.linked ? entry.pair.doc : null;
+}
+// The key a pair-place answer for a point is remembered by: its page, x and y rounded to 3 places, the build it was
+// asked on and the pair's revision. Pure.
+function pointKey(point, build, pairRevision) {
+  return [point.page, point.x.toFixed(3), point.y.toFixed(3), build, pairRevision].join(' ');
+}
+// Whether an answer to a pair-place request asked in visit `asked` still speaks to visit `now`, elapsedMs after the
+// request: it came inside the wait, and the switch, the navigation and the pair touches are the ones it was asked in.
+// Pure.
+function visitHolds(asked, now, elapsedMs) {
+  return (
+    elapsedMs <= PAIR_TIMING.waitMs &&
+    now.seq === asked.seq &&
+    now.navigation === asked.navigation &&
+    now.touches === asked.touches
+  );
+}
+// Whether an answer to a pair-place request asked in visit `asked` may still move the view of visit `now`, elapsedMs
+// after the request: the visit holds (visitHolds), it was measured on the build now on screen, the link is still on,
+// and it gives a place with a page. Pure.
+function landingHolds(asked, now, answer, elapsedMs) {
+  const to = answer.to;
+  return (
+    visitHolds(asked, now, elapsedMs) &&
+    to !== undefined &&
+    now.build === to.pdf_build &&
+    now.linked &&
+    answer.level !== 'none' &&
+    !to.place_error
+  );
+}
+// Whether an answer that gives no place to go to - level none, or an arriving side with no page (to.place_error) - is
+// still said in visit `now` (arrivalNote) while the view stays: the visit it was asked in holds (visitHolds). Pure.
+function stayHolds(asked, now, answer, elapsedMs) {
+  return visitHolds(asked, now, elapsedMs) && (answer.level === 'none' || !!(answer.to && answer.to.place_error));
+}
+// Where a side's place stands on its pages: its page and y - where its first range's first line prints (spec §4) -,
+// unless the side is one range none of whose boxes is on that page: a float the build carried to a later page leaves
+// its first line's record behind, so the place is its first box's page and top. With more ranges a box elsewhere can
+// be a later range's (a first range too long to mark gives none), and a box on the page keeps the first line's place,
+// as a range running into the next column can hold a box above it. null for a side with no page. Pure.
+function placeOnPage(side) {
+  if (!side || typeof side.page !== 'number' || typeof side.y !== 'number') return null;
+  const boxes = side.boxes || [],
+    page = side.page;
+  if (side.ranges.length !== 1 || !boxes.length || boxes.some((box) => box.page === page)) return { page, y: side.y };
+  return { page: boxes[0].page, y: boxes[0].frac[1] };
+}
+// How far under the PDF pane's top an arriving place stands (px): as far from the reading point's depth as the leaving
+// block's place (from, placeOnPage) stood from the point, when from was measured on the point's page and on the build
+// the point was read on (build); else at the point's own depth. Pure.
+function arrivalDepth(
+  point,
+  build,
+  from,
+) {
+  const place = placeOnPage(from);
+  if (!from || !place || place.page !== point.page || from.pdf_build !== build) return point.depth;
+  return point.depth + (place.y - point.y) * point.pageHeight;
+}
+// The note an arrival shows for answer: why no place was given, why the arriving side has no page, or that the place is
+// a whole group or section; null for a block. Pure.
+function arrivalNote(answer) {
+  if (answer.level === 'none') return answer.reason ? translate(PLACE_NONE_NOTE[answer.reason]) : null;
+  const error = answer.to ? answer.to.place_error : undefined;
+  if (error) return translate(ARRIVAL_ERROR_NOTE[error]);
+  const note = LEVEL_NOTE[answer.level];
+  return note ? translate(note) : null;
+}
+// The note of a list row that goes to its own side (from) when it does not land there: the side has no page
+// (from.place_error) or - given the build on screen, build - was measured on another build, or the answer gives no
+// place at all (level none, by its reason); null when it lands. Pure.
+function departureNote(answer, build) {
+  const from = answer.from,
+    error = from ? from.place_error : undefined;
+  if (error) return translate(DEPARTURE_ERROR_NOTE[error]);
+  if (!from) return answer.level === 'none' && answer.reason ? translate(PLACE_NONE_NOTE[answer.reason]) : null;
+  if (build !== undefined && typeof from.page === 'number' && from.pdf_build !== build)
+    return translate(DEPARTURE_ERROR_NOTE.not_in_build);
+  return null;
+}
+// Where a list row's own side (from) lands on build `build`, the build on screen: its page and y (placeOnPage) and the
+// boxes its range takes, when it was measured on that build; null when it has no page there. Pure.
+function departurePlace(answer, build) {
+  const from = answer.from;
+  if (!from || from.place_error || from.pdf_build !== build) return null;
+  const place = placeOnPage(from);
+  return place ? { page: place.page, y: place.y, boxes: from.boxes || [] } : null;
+}
+// The line range a side of a lag row is asked by (GET /api/pair-place): its first range, or - for a side with none -
+// the one line it stands after, else before; null for a side with neither. Pure.
+function sideRange(side) {
+  if (side.ranges.length) return side.ranges[0];
+  const line = side.after || side.before;
+  return line ? { file: line.file, lo: line.line, hi: line.line } : null;
+}
+// The keys of a pair's source and translation documents, seen from document doc, whose pair is facts. Pure.
+function pairRoles(doc, facts) {
+  return facts.role === 'source' ? { source: doc, translation: facts.doc } : { source: facts.doc, translation: doc };
+}
+// Whether a lag list read for document `listed` is the list of document doc's pair (facts): read for doc or for its
+// partner. Pure.
+function lagOfPair(listed, doc, facts) {
+  return listed === doc || listed === facts.doc;
+}
+// Whether a lag list (the document it was read for and the pair revision it was read at) is the list of document doc's
+// pair now: that pair's (lagOfPair), at the revision the pair has now. Pure.
+function lagCurrent(list, doc, facts) {
+  return lagOfPair(list.doc, doc, facts) && list.revision === facts.pair_rev;
+}
+// A lag row's reason as its badge says it. Pure.
+function lagWhyText(why) {
+  return translate(LAG_WHY_TEXT[why]);
+}
+// The word a lag row's level adds to it: 구간 for a group, 절 for a section, null for a block. Pure.
+function lagLevelText(level) {
+  const word = LAG_LEVEL_TEXT[level];
+  return word ? translate(word) : null;
+}
+// What a lag row is titled by: the source side's head; without one, where the source side stands, by its file's name -
+// its first range, or the line it stands after or before -; null for a side with none of these. Pure.
+function lagTitle(side) {
+  if (side.head) return side.head;
+  const fileName = (file) => file.slice(file.lastIndexOf('/') + 1),
+    range = side.ranges[0];
+  if (range) {
+    const lines =
+      range.lo === range.hi
+        ? translateTemplate('{lo}줄', { lo: range.lo })
+        : translateTemplate('{lo}–{hi}줄', { lo: range.lo, hi: range.hi });
+    return fileName(range.file) + ' ' + lines;
+  }
+  if (side.after) return fileName(side.after.file) + ' ' + translateTemplate('{line}줄 뒤', { line: side.after.line });
+  if (side.before)
+    return fileName(side.before.file) + ' ' + translateTemplate('{line}줄 앞', { line: side.before.line });
+  return null;
+}
+// The day a lag row's translation side was last committed (YYYY-MM-DD of since.at), or that it is not committed yet.
+// Pure.
+function lagDate(since) {
+  return since ? since.at.slice(0, 10) : translate('커밋 전');
+}
+// What the lag section head shows beside its name: the count while the list is ready, else a word for a list being
+// computed or one that cannot be (with its reason, lag_error, when it is a known one); neither while the link is off.
+// Pure.
+function lagHead(facts, error) {
+  if (facts.lag_state === 'ready') return { count: facts.lag_n, say: null };
+  if (facts.lag_state === 'pending') return { count: null, say: translate('계산 중') };
+  if (facts.lag_state === 'unavailable') {
+    const reason = error !== null && Object.hasOwn(LAG_ERROR_TEXT, error) ? LAG_ERROR_TEXT[error] : null;
+    const say = reason
+      ? translateTemplate('확인 불가({reason})', { reason: translate(reason) })
+      : translate('확인 불가');
+    return { count: null, say };
+  }
+  return { count: null, say: null };
+}
+// The link switch's tip: who switched it and when (at: facts.at as the screen says a time), that it was on from the
+// start, or that the link file cannot be read; a viewer is also told it cannot change it. Pure.
+function switchTip(facts, viewer, at) {
+  let tip;
+  if (facts.link_error) tip = translate('연결 꺼짐(연결 상태 파일을 읽지 못함)');
+  else if (facts.by && facts.at) {
+    const values = { name: facts.by.name, at };
+    tip = facts.linked
+      ? translateTemplate('{name}님이 {at}에 켰습니다', values)
+      : translateTemplate('{name}님이 {at}에 껐습니다', values);
+  } else tip = facts.linked ? translate('처음부터 켜져 있습니다') : translate('연결 꺼짐');
+  return viewer ? tip + ' · ' + translate('보기 권한은 바꿀 수 없습니다') : tip;
+}
+// Whether the lag section shows: the link is on and its list is being computed, cannot be, or holds rows. Pure.
+function sectionShown(facts) {
+  if (!facts || !facts.linked) return false;
+  if (facts.lag_state === 'pending' || facts.lag_state === 'unavailable') return true;
+  return facts.lag_state === 'ready' && facts.lag_n !== null && facts.lag_n > 0;
+}
+
+// ---------------- Limn itself was updated
+// The page's version (the [더보기] foot's 'v0.4.51', filled in when the server made the page) and the server's (GET
+// /api/version, asked by documents/flow-polling.ts after a lost connection comes back, on return and every
+// VERSION_EVERY_MS): when they differ, this tab runs the old viewer against a new server, and the status line says so
+// with [새로 고침] until it reloads. A call while one is out (busy) is left to it, and asked again once it is answered
+// (again): the one out may fail, or have been answered by the process a restart has just replaced - the return after a
+// lost connection must not go unasked.
+const VERSION = { page: '', server: '', at: 0, busy: false, again: false };
+const VERSION_EVERY_MS = 60000;
+function versionDue() {
+  return Date.now() - VERSION.at >= VERSION_EVERY_MS;
+}
+function versionOutdated() {
+  if (!VERSION.page) {
+    const versionElement = document.querySelector('#more-foot .m-ver');
+    VERSION.page = versionElement
+      ? String(versionElement.textContent || '')
+          .trim()
+          .replace(/^v/, '')
+      : '';
+  }
+  return VERSION.server && VERSION.page && VERSION.server !== VERSION.page ? VERSION.server : '';
+}
+
+async function checkVersion(drawStatus) {
+  if (VERSION.busy) {
+    VERSION.again = true;
+    return;
+  }
+  VERSION.busy = true;
+  VERSION.again = false;
+  VERSION.at = Date.now();
+  try {
+    const answer = (await api('GET /api/version', { what: '버전 확인', silent: true })).data,
+      version = String((answer && answer.version) || '');
+    if (version && version !== VERSION.server) {
+      const was = versionOutdated();
+      VERSION.server = version;
+      if (versionOutdated() !== was) drawStatus();
+    }
+  } catch (error) {
+  } finally {
+    VERSION.busy = false;
+  }
+  if (VERSION.again) checkVersion(drawStatus);
+}
+// Consecutive light-poll failures used by the status line and the offline pin queue.
+let POLL_FAILS = 0;
+function setPollFails(value) {
+  POLL_FAILS = value;
+  return value;
+}
+// Whether this tab should keep a pin instead of sending it: the light poll has lost the server (POLL_FAILS, the same
+// judgment the status line's '연결 끊김' uses) or the browser says there is no network at all.
+function offlineNow() {
+  return POLL_FAILS >= 2 || navigator.onLine === false;
+}
+
+// ------------------------------------------------ Translation pair: the link switch
+// The pair's link switch (docs/handbook/viewer.md §여러 문서 전환): shown while the document on screen is in a pair, it
+// says whether the link is on through its icon and words ('연결 켜짐'/'연결 꺼짐', aria-pressed) and in its tip who
+// switched it and when (switchTip). It stands in one place at a time: in the nav bar's document row beside the source
+// link (docFit, documents/view-tabs.ts, gives it room and calls placeRowSwitch), above the documents popover's rows
+// while the source link is folded, and above the navigation sheet's documents. The viewer role and a tab that has lost
+// the connection (offlineNow) see it but cannot press it (aria-disabled). A redraw writes only what changed, into the
+// same element: one that has the focus keeps it.
+
+// The pair facts of the document on screen, or null when it is in no pair.
+function shownPair() {
+  const entry = docInfo(DOC);
+  return (entry && entry.pair) || null;
+}
+// The key of the shown pair's source document, or null when the document on screen is in no pair.
+function pairSource() {
+  const facts = shownPair();
+  return facts ? (facts.role === PAIR_ROLE.SOURCE ? DOC : facts.doc) : null;
+}
+// Hides or shows an element, writing only a change.
+function setHidden(element, hidden) {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+// What a switch's inside was last drawn from, so a redraw that changes nothing writes nothing.
+const SWITCH_DRAWN = new WeakMap();
+// Draws switch `button` from the pair's facts: pressed or not, its icon and words, its name and tip, and whether it can
+// be pressed.
+function drawSwitch(button, facts) {
+  const setAttribute = (name, value) => {
+    if (button.getAttribute(name) !== value) button.setAttribute(name, value);
+  };
+  const viewer = isViewer();
+  setAttribute('aria-pressed', String(facts.linked));
+  setAttribute('aria-label', translate('번역 짝 연결'));
+  setAttribute('data-tip', switchTip(facts, viewer, timeAbs(facts.at)));
+  if (viewer || offlineNow()) setAttribute('aria-disabled', 'true');
+  else if (button.hasAttribute('aria-disabled')) button.removeAttribute('aria-disabled');
+  const key = [facts.linked, LANG].join('\u0001');
+  if (SWITCH_DRAWN.get(button) === key) return;
+  setHtml(
+    button,
+    facts.linked
+      ? html`${lucideIcon('link')}<span class="lbl">${translate('연결 켜짐')}</span>`
+      : html`${lucideIcon('unlink')}<span class="lbl">${translate('연결 꺼짐')}</span>`,
+  );
+  SWITCH_DRAWN.set(button, key);
+}
+// The switch in host, drawn from the shown pair - made in front of `before` when host has none - or taken away when
+// the document on screen is in no pair (null).
+function switchIn(host, before) {
+  const facts = shownPair();
+  let button = findMaybe(host, ':scope>[data-act=pair-link]', HTMLElement);
+  if (!facts) {
+    if (button) button.remove();
+    return null;
+  }
+  if (!button) {
+    const holder = document.createElement('div');
+    setHtml(holder, html`<button class="btn-sm tg hit pair-switch" data-act="pair-link"></button>`);
+    button = findElement(holder, 'button', HTMLElement);
+    host.insertBefore(button, before);
+  }
+  drawSwitch(button, facts);
+  return button;
+}
+// The row's switch (#doc-links, made in front of [+N]), drawn, or null when the document on screen is in no pair.
+function rowSwitch() {
+  return switchIn($('#doc-links'), $('#doc-more'));
+}
+// Puts the row's switch where the row's links (tabs, in order, each hidden when folded) leave it: beside the source link
+// - between it and its partner's link when the two are shown side by side, else right after it - or hidden while the
+// source link is folded. It is moved only when it stands elsewhere, and keeps the focus it had.
+function placeRowSwitch(button, tabs) {
+  const facts = shownPair(),
+    source = pairSource(),
+    partner = facts && facts.role === PAIR_ROLE.SOURCE ? facts.doc : DOC,
+    shown = tabs.filter((link) => !link.hidden),
+    at = shown.findIndex((link) => link.dataset.doc === source);
+  setHidden(button, at < 0);
+  if (at < 0) return;
+  const before = shown[at - 1],
+    after = before && before.dataset.doc === partner ? before : shown[at];
+  if (after.nextElementSibling === button) return;
+  const had = focusedElement() === button;
+  after.after(button);
+  if (had) button.focus({ preventScroll: true });
+}
+// The documents popover's switch, above its rows (under the filter), shown while the row shows none: the source link is
+// folded under [+N] or the row is down to its chooser. A switch hidden while it has the focus gives it to the current
+// document's row.
+function drawMenuSwitch() {
+  const pop = $('#doc-pop'),
+    button = switchIn(pop, $('#doc-pop-list'));
+  if (!button) return;
+  const row = findMaybe($('#doc-links'), ':scope>[data-act=pair-link]', HTMLElement),
+    hide = !!row && !row.hidden;
+  if (hide && focusedElement() === button)
+    (findMaybe(pop, '#doc-pop-list [aria-selected=true]', HTMLElement) || pop).focus({ preventScroll: true });
+  setHidden(button, hide);
+}
+// The navigation sheet's switch, above its documents.
+function drawSheetSwitch() {
+  switchIn($('#ns-docs'), $('#ns-docs-list'));
 }
 
 // ------------------------------------------- Multiple documents - list/tabs/links (docs/handbook/domain.md §여러 문서)
@@ -6341,6 +6809,7 @@ function drawDocTabs() {
   if (back) back.focus({ preventScroll: true });
   if ($('#nav-sheet').open) drawDocsMenu();
   if (!$('#doc-pop').hidden) drawDocMenu();
+  splitPane().docsDrawn(); // the side pane's head follows the document on screen and its pair (split/flow.ts)
 }
 
 // ---- The document row's fit (docs/handbook/viewer.md §문서 링크가 넘칠 때)
@@ -6394,14 +6863,18 @@ let DOC_FIT = ''; // the row's last fit: a measure that changes nothing writes n
 // left out gives it to the button or the current link. When the fit changes the search is fitted again; an open popover
 // is placed again under its button (which may have moved), or shuts when the button has gone. A control marked
 // data-bar-yield ([나란히 보기]) is no part of that room: it stands only where every link fits beside it, and gives way
-// (class bar-yielded) before the first link folds, so the ladder is the bar's without it. Where the row is not drawn
-// (the phone, one document) nothing is.
+// (class bar-yielded) before the first link folds, so the ladder is the bar's without it. The translation pair's link
+// switch (documents/view-pair-switch.ts), while the document on screen is in a pair, stands beside the source link and
+// shows only with it: the source link is measured with the switch's width, its margins and one gap more, and where the
+// source link is folded the switch moves to the top of the popover. Where the row is not drawn (the phone, one
+// document) nothing is.
 function docFit() {
   const row = $('#doc-links'),
     more = $('#doc-more'),
     bar = $('#doc-nav'),
     label = findElement(more, '.lbl', Element),
     tabs = findAll(row, ':scope>[data-doc]', HTMLElement),
+    pairButton = rowSwitch(),
     pixels = (value) => parseFloat(value) || 0,
     had = document.activeElement;
   let fit = '',
@@ -6449,6 +6922,7 @@ function docFit() {
     tabs.forEach((link) => {
       link.hidden = false;
     });
+    if (pairButton) pairButton.hidden = false;
     const moreStyle = getComputedStyle(more),
       // the button's width counts its margins (frame.css)
       moreMargins = pixels(moreStyle.marginLeft) + pixels(moreStyle.marginRight);
@@ -6456,6 +6930,14 @@ function docFit() {
       gap = pixels(rowStyle.columnGap),
       seen = new Map(),
       was = more.hidden;
+    const sourceIndex = pairButton ? tabs.findIndex((link) => link.dataset.doc === pairSource()) : -1;
+    let pairWidth = 0;
+    if (pairButton && sourceIndex >= 0) {
+      const pairStyle = getComputedStyle(pairButton);
+      pairWidth =
+        pairButton.getBoundingClientRect().width + pixels(pairStyle.marginLeft) + pixels(pairStyle.marginRight) + gap;
+      widths[sourceIndex] += pairWidth;
+    }
     // A control that yields stands, with the bar's gap before it, only where every link still fits beside it: it gives
     // way before the first link folds, so the ladder below is the one the bar has without it.
     const allLinks = widths.reduce((sum, linkWidth) => sum + linkWidth, 0) + gap * Math.max(0, widths.length - 1);
@@ -6511,6 +6993,7 @@ function docFit() {
     tabs.forEach((link, index) => {
       link.hidden = !shown.includes(index);
     });
+    if (pairButton) placeRowSwitch(pairButton, tabs);
     showAs(mode, mode === 'more' ? '+' + hiddenCount : mode === 'name' ? currentEntry.name : '');
     more.style.maxWidth = cap;
     if (mode === 'more') {
@@ -6532,11 +7015,13 @@ function docFit() {
       currentEntry.name,
       drop,
       yielding.map((control) => control.classList.contains('bar-yielded')).join(),
+      pairButton ? Math.round(pairWidth) + (pairButton.hidden ? '' : '+') : '',
     ].join('|');
   } else {
     tabs.forEach((link) => {
       link.hidden = false;
     });
+    if (pairButton) placeRowSwitch(pairButton, tabs);
     more.hidden = true;
     for (const control of findAll(bar, ':scope>[data-bar-yield]', HTMLElement)) control.classList.remove('bar-yielded');
   }
@@ -6554,6 +7039,7 @@ function docFit() {
     DOC_FIT = fit;
     pageNavigation().fitSearch();
   }
+  drawMenuSwitch();
   placeDocMenu();
 }
 // Re-fits once a frame when the bar or a control beside the row changes size (the window, the pin panel, the page
@@ -6593,9 +7079,10 @@ $('#doc-links').addEventListener(
 // ---- The documents popover ([+N] or the chooser, docs/handbook/viewer.md §문서 링크가 넘칠 때)
 // Every document in DOCS order, one row each: the current one's check, the name (user text) with its build state
 // (docState), the page count and, for the first nine, the Alt+number that picks it. Choosing a row is a document link's
-// click (data-act "doc": switchDoc). With nine documents or more a field on top filters the rows by name or path. Draws
-// the popover's rows. A redraw with the same documents in the same order (polling) updates each row in place - only
-// what changed - so a focused row keeps its node and the focus, and the filter and the list's scroll stay.
+// click (data-act "doc": a tab switch, documents/flow-pair.ts switchDocByTab). With nine documents or more a field on
+// top filters the rows by name or path. Draws the popover's rows. A redraw with the same documents in the same order
+// (polling) updates each row in place - only what changed - so a focused row keeps its node and the focus, and the
+// filter and the list's scroll stay.
 function drawDocMenu() {
   const list = $('#doc-pop-list'),
     old = findAll(list, ':scope>*', HTMLElement);
@@ -6617,6 +7104,7 @@ function drawDocMenu() {
       [entry.name, entry.n_pages || '', on, state, LANG].join('\u0001'),
     );
   });
+  drawMenuSwitch();
   docMenuFilter();
 }
 // Shows the rows whose document's name or path holds the field's text (case folded, as the outline's search), and says
@@ -6699,9 +7187,11 @@ function docMenuNext() {
 // first shown when it is filtered out) and Enter chooses the first row shown; on a row ↓/↑ move one row, Home/End to
 // the ends, ↑ on the first goes back to the filter. Alt+1…9 picks that document from anywhere in the popover, the
 // filter too (the shortcut is otherwise not taken inside a text field). Tab leaves the popover forward: from the filter
-// to the list's row, from a row out - the popover shuts and the focus goes to the bar's next stop after the button;
-// Shift+Tab goes back: from a row to the filter, from the filter (or a row with no filter) out to the button, the
-// popover shut. Esc is the viewer's (main.ts): it shuts the popover with the focus on the button.
+// to the translation pair's link switch when it stands there, from the filter or the switch to the list's row, from a
+// row out - the popover shuts and the focus goes to the bar's next stop after the button; Shift+Tab goes back: from a
+// row to the switch, else the filter, from the switch to the filter, from the filter (or a row or the switch with no
+// filter) out to the button, the popover shut. Esc is the viewer's (main.ts): it shuts the popover with the focus on
+// the button.
 $('#doc-more').addEventListener('keydown', (event) => {
   if (event.key === 'ArrowDown' && !event.altKey) {
     event.preventDefault();
@@ -6713,25 +7203,31 @@ $('#doc-pop').addEventListener('keydown', (event) => {
     filter = $('#doc-pop-in');
   if (imeKey(event)) return;
   const rows = findAll($('#doc-pop-list'), ':scope>*', HTMLElement).filter((row) => !row.hidden),
-    field = !filter.hidden;
+    field = !filter.hidden,
+    pairButton = findMaybe($('#doc-pop'), ':scope>[data-act=pair-link]:not([hidden])', HTMLElement);
   if (event.altKey && !event.ctrlKey && !event.metaKey && /^Digit[1-9]$/.test(event.code || '')) {
     const entry = DOCS[+event.code.slice(5) - 1];
     event.preventDefault();
     event.stopPropagation();
     if (entry) {
       closeDocMenu(true);
-      documentNavigation().open(entry.key);
+      documentNavigation().openTab(entry.key);
     }
     return;
   }
   if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
     event.preventDefault();
     if (event.shiftKey) {
-      if (target !== filter && field) filter.focus();
+      if (pairButton && rows.some((row) => row === target)) pairButton.focus();
+      else if (target !== filter && field) filter.focus();
       else closeDocMenu(true);
       return;
     }
-    if (target === filter && rows.length) {
+    if (pairButton && target === filter) {
+      pairButton.focus();
+      return;
+    }
+    if ((target === filter || target === pairButton) && rows.length) {
       (rows.find((row) => row.classList.contains('on')) || rows[0]).focus();
       return;
     }
@@ -6783,9 +7279,11 @@ document.addEventListener(
 );
 window.addEventListener('resize', placeDocMenu);
 
-// Draws the navigation sheet's document rows: the name and path are user text (translate="no"), the badges UI. One
-// document leaves the section out - there is nothing to switch to.
+// Draws the navigation sheet's document rows: the name and path are user text (translate="no"), the badges UI; above
+// them the translation pair's link switch while the document on screen is in a pair (drawSheetSwitch). One document
+// leaves the section out - there is nothing to switch to.
 function drawDocsMenu() {
+  drawSheetSwitch();
   $('#ns-docs').hidden = !multiDoc();
   setHtml(
     $('#ns-docs-list'),
@@ -8696,59 +9194,6 @@ function reloadForUpdate() {
   window.location.reload();
 }
 
-// ---------------- Limn itself was updated
-// The page's version (the [더보기] foot's 'v0.4.51', filled in when the server made the page) and the server's (GET
-// /api/version, asked by documents/flow-polling.ts after a lost connection comes back, on return and every
-// VERSION_EVERY_MS): when they differ, this tab runs the old viewer against a new server, and the status line says so
-// with [새로 고침] until it reloads. A call while one is out (busy) is left to it, and asked again once it is answered
-// (again): the one out may fail, or have been answered by the process a restart has just replaced - the return after a
-// lost connection must not go unasked.
-const VERSION = { page: '', server: '', at: 0, busy: false, again: false };
-const VERSION_EVERY_MS = 60000;
-function versionDue() {
-  return Date.now() - VERSION.at >= VERSION_EVERY_MS;
-}
-function versionOutdated() {
-  if (!VERSION.page) {
-    const versionElement = document.querySelector('#more-foot .m-ver');
-    VERSION.page = versionElement
-      ? String(versionElement.textContent || '')
-          .trim()
-          .replace(/^v/, '')
-      : '';
-  }
-  return VERSION.server && VERSION.page && VERSION.server !== VERSION.page ? VERSION.server : '';
-}
-
-async function checkVersion(drawStatus) {
-  if (VERSION.busy) {
-    VERSION.again = true;
-    return;
-  }
-  VERSION.busy = true;
-  VERSION.again = false;
-  VERSION.at = Date.now();
-  try {
-    const answer = (await api('GET /api/version', { what: '버전 확인', silent: true })).data,
-      version = String((answer && answer.version) || '');
-    if (version && version !== VERSION.server) {
-      const was = versionOutdated();
-      VERSION.server = version;
-      if (versionOutdated() !== was) drawStatus();
-    }
-  } catch (error) {
-  } finally {
-    VERSION.busy = false;
-  }
-  if (VERSION.again) checkVersion(drawStatus);
-}
-// Consecutive light-poll failures used by the status line and the offline pin queue.
-let POLL_FAILS = 0;
-function setPollFails(value) {
-  POLL_FAILS = value;
-  return value;
-}
-
 // ---------------------------------------- The status line (docs/handbook/viewer.md §모바일 레이아웃, 상태는 한 줄이다)
 // One element, #status, shows one state at a time on every band, in the band's place (placeStatus): a 24px line on the
 // phone and tablet sheet's top edge (#status-dock, outside the sheet so its action can reach 44px up over the PDF), a
@@ -9754,6 +10199,270 @@ function setLastScrollAt(value) {
   LAST_SCROLL_AT = value;
 }
 
+// ------------------------------------------------ Translation pair: its state
+// What the viewer keeps of a translation pair between requests (docs/handbook/viewer.md §여러 문서 전환): the one
+// pair-place answer it remembers, a count of the pair's touches, and the rows of the lag list it has read.
+
+// The one remembered pair-place answer: the key it was asked by (rules-pair.ts pointKey), the document it was asked on
+// and the answer.
+let PAIR_MEMO = null;
+// How many times the pair was touched - the link pressed, or a poll that moved the pair: an answer asked before a touch
+// no longer moves the view (rules-pair.ts landingHolds).
+let PAIR_TOUCHES = 0;
+// The lag list read so far: the document it was read for, its rows, the offset of the next page (null: no more), why
+// it cannot be computed (lag_error), the pair revision (pair_rev) the rows are of, and whether its section is open -
+// open at first and kept in memory only.
+const LAG = { doc: '', rows: [], next: null, error: null, revision: '', open: true };
+// Whether the next light poll reads the pins again, as for a new pins revision: a link switch answered in this tab keeps
+// its new pair_rev on both documents' entries, so that poll sees no pair_rev of its own move, while the pins' pair places
+// (computed on read, only while the pair is linked) moved with the link.
+let PAIR_PINS_STALE = false;
+
+// Sets PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1): the answer to the
+// request asked by key on document doc, in place of any other.
+function rememberPlace(key, doc, answer) {
+  PAIR_MEMO = { key, doc, answer };
+}
+// Clears PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1).
+function forgetPlace() {
+  PAIR_MEMO = null;
+}
+// Adds one to PAIR_TOUCHES, which this module declares, for another module that changes it (ADR-0042 D1).
+function touchPair() {
+  PAIR_TOUCHES++;
+}
+// The lag list read for document doc: its rows, the next page's offset, its error and the pair revision the rows are
+// of; whether the section is open stays.
+function setLag(doc, rows, next, error, revision) {
+  LAG.doc = doc;
+  LAG.rows = rows;
+  LAG.next = next;
+  LAG.error = error;
+  LAG.revision = revision;
+}
+// Opens or closes the lag section.
+function setLagOpen(open) {
+  LAG.open = open;
+}
+// Sets PAIR_PINS_STALE, which this module declares, for another module that changes it (ADR-0042 D1).
+function markPairPins(stale) {
+  PAIR_PINS_STALE = stale;
+}
+
+// ------------------------------------------------ Translation pair: its requests
+// The pair paths (docs/handbook/api.md §번역 짝 문서): where a point or a line range of one document stands in the other
+// (GET /api/pair-place), a page of the lag list (GET /api/pair), and the link switch (POST /api/pair-link). Each names
+// its document in the query as withDocQuery() does.
+
+// How many lag rows one GET /api/pair asks for.
+const LAG_PAGE_ROWS = 200;
+
+// The place in the other document of the point (page, x and y as fractions of the page) of document doc on build
+// `build`. Silent: a tab switch that gets no answer stays at the remembered spot. signal ends the request.
+async function askPlaceAtPoint(
+  doc,
+  point,
+  build,
+  signal,
+) {
+  const query = '?page=' + point.page + '&x=' + point.x + '&y=' + point.y + '&pdf_build=' + encodeURIComponent(build);
+  return (
+    await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기', silent: true, signal })
+  ).data;
+}
+// The place in the other document of a line range of document doc.
+async function askPlaceOfLines(doc, range) {
+  const query = '?file=' + encodeURIComponent(range.file) + '&lo=' + range.lo + '&hi=' + range.hi;
+  return (await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기' })).data;
+}
+// The pair of document doc with the page of its lag list that starts at offset. Silent: the lag section says itself
+// what it could not read.
+async function readPair(doc, offset) {
+  const query = '?offset=' + offset + '&limit=' + LAG_PAGE_ROWS;
+  return (await api('GET /api/pair', { query: withDocQuery(query, doc), what: '원문이 앞선 문단 읽기', silent: true }))
+    .data;
+}
+// The source the link switch's failures are said under: a later press that is answered clears them (sourceOk).
+const PAIR_LINK_SOURCE = 'pair-link';
+// Switches the link of document doc's pair to linked: the changed pair's facts, or the body of a refusal the switch
+// says itself - not allowed (403), the state written but pins.md not (500), the state file unreadable (503).
+async function setLink(doc, linked) {
+  return (
+    await api('POST /api/pair-link', {
+      query: withDocQuery('', doc),
+      body: { doc, linked },
+      what: '번역 짝 연결 바꾸기',
+      expect: [403, 500, 503],
+      source: PAIR_LINK_SOURCE,
+    })
+  ).data;
+}
+
+// ------------------------------------------------ Translation pair: the paragraphs whose source is ahead
+// The list section of the source paragraphs that changed after their translation (docs/handbook/viewer.md §목록 구획,
+// GET /api/pair): shown on both documents of a linked pair while its list is being computed, cannot be, or has rows
+// read - never as an empty list. Its head is the name with the count, or the words that say why there is none; folded,
+// it keeps the same head (no '새 N': the list is no news). Each row, in the server's order, is a press that goes to the
+// source paragraph - its title (the source's first words, else where the source stands), its reason, the day of the
+// translation side's commit and a group's or section's word - followed by [짝 자리 보기], which goes to the
+// translation's. While the connection is lost the rows read before stay and nothing can be pressed: each press asks the
+// server. A redraw writes only what changed: the focus and a press waiting for its answer keep their element.
+
+// What each part of the section was last drawn from, so a redraw that changes nothing writes nothing.
+const LAG_DRAWN = new WeakMap();
+
+// Writes markup into element unless it holds that markup already.
+function drawOnce(element, markup) {
+  if (LAG_DRAWN.get(element) === markup.text) return;
+  setHtml(element, markup);
+  LAG_DRAWN.set(element, markup.text);
+}
+// Hides or shows an element, writing only a change.
+function writeHidden(element, hidden) {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+// Sets or removes aria-disabled on a control, writing only a change.
+function setDisabled(control, disabled) {
+  if (disabled && control.getAttribute('aria-disabled') !== 'true') control.setAttribute('aria-disabled', 'true');
+  else if (!disabled && control.hasAttribute('aria-disabled')) control.removeAttribute('aria-disabled');
+}
+// One row: the press that goes to the source paragraph, holding its title, reason, day and level word, and
+// [짝 자리 보기]. index is the row's place in LAG.rows; disabled while the connection is lost.
+function lagRow(row, index, disabled) {
+  const title = lagTitle(row.source),
+    level = lagLevelText(row.level),
+    off = disabled ? html` aria-disabled="true"` : '';
+  return html`<div class="lag-row"><button type="button" class="lag-go" data-act="lag-go" data-row="${index}" data-tip="${translate('원문의 그 자리로 갑니다')}"${off}>\
+${title ? html`<span class="lag-title" translate="no">${title}</span>` : ''}\
+<span class="lag-meta"><span class="badge lag-why">${lagWhyText(row.why)}</span><span class="dim lag-date">${lagDate(row.since)}</span>\
+${level ? html`<span class="dim lag-level">${level}</span>` : ''}</span></button>\
+<button type="button" class="btn-sm hit lag-pair" data-act="lag-pair" data-row="${index}" data-tip="${translate('번역문의 짝 자리로 갑니다')}"${off}>${translate('짝 자리 보기')}</button></div>`;
+}
+// Draws the section from the pair of the document on screen and the lag list read for it (LAG).
+function drawLag() {
+  const section = $('#sec-lag'),
+    doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair ? entry.pair : null,
+    listed = !!facts && !!doc && lagOfPair(LAG.doc, doc, facts),
+    rows = listed ? LAG.rows : [],
+    shown = !!facts && sectionShown(facts) && (facts.lag_state !== 'ready' || rows.length > 0);
+  writeHidden(section, !shown);
+  if (!facts || !shown) return;
+  const head = lagHead(facts, listed ? LAG.error : null),
+    toggle = $('#lag-toggle'),
+    say = $('#lag-say'),
+    disabled = offlineNow();
+  drawOnce(
+    toggle,
+    html`${lucideIcon(LAG.open ? 'chevron-down' : 'chevron-right')}<span class="sec-name" id="lag-h">${translate('원문이 앞선 문단')}${head.count !== null ? html` <span class="badge badge-secondary sec-n">${head.count}</span>` : ''}</span>`,
+  );
+  if (toggle.getAttribute('aria-expanded') !== String(LAG.open)) toggle.setAttribute('aria-expanded', String(LAG.open));
+  if (say.textContent !== (head.say || '')) say.textContent = head.say || '';
+  writeHidden(say, !head.say);
+  writeHidden($('#lag-body'), !LAG.open);
+  const focused = focusedElement(),
+    kept = focused && focused.closest('#lag-rows') ? [focused.dataset.act, focused.dataset.row] : null,
+    rowsBefore = $('#lag-rows').children.length;
+  drawOnce($('#lag-rows'), html`${rows.map((row, index) => lagRow(row, index, disabled))}`);
+  if (kept && !focused?.isConnected) {
+    const again = findMaybe($('#lag-rows'), `[data-act="${kept[0]}"][data-row="${kept[1]}"]`, HTMLElement);
+    if (again) again.focus({ preventScroll: true });
+  }
+  const more = $('#lag-more'),
+    hideMore = !listed || LAG.next === null;
+  // [더 읽기] that goes with the last page while it has the focus gives it to the first row that page added (the last
+  // row when it added none), so the focus stays in the list.
+  if (hideMore && !more.hidden && focused === more) {
+    const goes = findAll($('#lag-rows'), ':scope>.lag-row>[data-act="lag-go"]', HTMLElement),
+      next = goes[rowsBefore] || goes[goes.length - 1];
+    if (next) next.focus({ preventScroll: true });
+  }
+  writeHidden(more, hideMore);
+  setDisabled(more, disabled);
+}
+// Marks [더 읽기] busy while the next page is being read, or not.
+function markLagMore(busy) {
+  const more = $('#lag-more');
+  if (busy) more.setAttribute('aria-busy', 'true');
+  else more.removeAttribute('aria-busy');
+}
+
+// ------------------------------------------------ Translation pair: reading the paragraphs whose source is ahead
+// The lag section's list (GET /api/pair, docs/handbook/viewer.md §목록 구획) is read a page at a time for the document on
+// screen while its section shows. One list serves both documents of a pair: a switch between them draws the rows read
+// already and reads nothing, and a moved pair_rev (the light poll's refreshPair, documents/flow-pair.ts) reads it again
+// from the start while the rows read before stay on screen until the new ones come. [더 읽기] adds the next page.
+// Nothing is read while the connection is lost.
+
+// How many reads of the list were started: an answer whose read is no longer the latest is dropped.
+let LAG_READS = 0;
+// The read out: its number, the document and pair revision it reads for, and whether it reads from the start.
+let LAG_OUT = null;
+
+// Draws the lag section, then reads its list when it needs one. reset: the first page, read only when the list held is
+// not the current one of the pair on screen (another pair, or an older pair_rev) and no such read is out. Otherwise the
+// next page, read only when the list held is current, has one, and no read is out. A page whose list moved since the
+// pages before it (its pair_rev is not theirs) is dropped and the list read again from the start.
+async function loadLag(reset) {
+  drawLag();
+  const doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair ? entry.pair : null;
+  if (!doc || !facts || !sectionShown(facts) || offlineNow()) return;
+  const current = lagCurrent(LAG, doc, facts),
+    out = LAG_OUT;
+  if (reset && current) {
+    // Back on the pair whose list is held: a read out for another pair would put that pair's list in its place.
+    if (out && !lagOfPair(out.doc, doc, facts)) {
+      LAG_READS += 1;
+      LAG_OUT = null;
+    }
+    return;
+  }
+  if (reset) {
+    if (out && out.reset && out.revision === facts.pair_rev && lagOfPair(out.doc, doc, facts)) return;
+  } else if (!current || LAG.next === null || out) return;
+  const read = ++LAG_READS,
+    offset = reset ? 0 : LAG.next || 0;
+  LAG_OUT = { read, doc, revision: facts.pair_rev, reset };
+  if (!reset) markLagMore(true);
+  let again = false;
+  try {
+    const answer = await readPair(doc, offset);
+    if (read !== LAG_READS) return;
+    const revision = answer.pair.pair_rev;
+    if (reset) setLag(doc, answer.lag, answer.next_offset, answer.lag_error, revision);
+    else if (revision === LAG.revision)
+      setLag(LAG.doc, LAG.rows.concat(answer.lag), answer.next_offset, answer.lag_error, revision);
+    else again = true;
+  } catch (error) {
+    // silent (readPair): the rows read before stay, and the next light poll reads again (retryLag)
+  } finally {
+    if (LAG_OUT && LAG_OUT.read === read) LAG_OUT = null;
+    if (!reset) markLagMore(false);
+  }
+  if (again) {
+    setLag(LAG.doc, LAG.rows, LAG.next, LAG.error, '');
+    await loadLag(true);
+  } else drawLag();
+}
+// Reads the list again from the start (loadLag) when the pair on screen shows its section and the list held is not its
+// current one: a first read that failed is tried again by the next light poll, as no moved pair_rev would ask for it.
+// Nothing is asked while the list is current, and loadLag asks nothing while a read for it is out.
+function retryLag() {
+  const doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair ? entry.pair : null;
+  if (!doc || !facts || !sectionShown(facts) || offlineNow() || lagCurrent(LAG, doc, facts)) return;
+  void loadLag(true);
+}
+// Folds or opens the lag section (kept in memory only).
+function toggleLag() {
+  setLagOpen(!LAG.open);
+  drawLag();
+}
+
 // ---------------- Switching documents - the navigation sheet, remembered view positions
 // (docs/handbook/domain.md §여러 문서)
 // The phone's navigation sheet (docs/handbook/viewer.md §모바일 레이아웃): documents, [원고 | 변경사항], the page field
@@ -10149,9 +10858,11 @@ function restoreView(view) {
 // page's line and scroll there. A history traversal (the browser's back or forward) ends a switch still waiting for its
 // document's meta (NAVGEN): the address already names where the traversal went, so the late answer neither opens its
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
-// (switchPending). Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not
-// happen from one the person has moved on from since).
-async function switchDoc(doc) {
+// (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
+// translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
+// Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
+// the person has moved on from since).
+async function switchDoc(doc, arrive) {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
@@ -10198,6 +10909,7 @@ async function switchDoc(doc) {
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
+  if (arrive && seq === SWITCHSEQ) arrive();
   documentWork().openDraft();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
@@ -10228,8 +10940,8 @@ function switchPending(doc) {
   return !!pending && pending.k === doc && pending.seq === SWITCHSEQ && pending.nav === NAVGEN;
 }
 // Redraws the screen from the current META (tab switching), including open and done rows from this document before the
-// background refresh. The build chip, error panel, and auto-polling baseline are switched to that document's values
-// too.
+// background refresh, and the translation pair's lag section (its rows stay when the other document of the same pair
+// was on screen). The build chip, error panel, and auto-polling baseline are switched to that document's values too.
 function showDoc(view) {
   endJumpForScroll();
   drawMeta();
@@ -10243,6 +10955,7 @@ function showDoc(view) {
   documentPins().draw();
   documentPins().marks();
   drawDocTabs();
+  void loadLag(true);
   $('#outline-items').textContent = translate('PDF 목차를 읽는 중입니다.');
   if (document.body.classList.contains('revision-open')) changesView().load();
   pageSurface().openVector();
@@ -10259,11 +10972,6 @@ function docTitle(review) {
     ' · ' +
     translateTemplate('열린 {n}', { n: PINS.length }) +
     (review && REVIEW_ALL.length ? ' · ' + translateTemplate('검토 {n}', { n: REVIEW_ALL.length }) : '');
-}
-function cycleDoc(step) {
-  if (!multiDoc()) return;
-  const index = DOCS.findIndex((entry) => entry.key === DOC);
-  switchDoc(DOCS[(index + step + DOCS.length) % DOCS.length].key);
 }
 // Each history traversal is a new navigation generation (NAVGEN), also one back to the document on screen - except the
 // back layer's own entry (layout/input.ts: a back that closes a sheet, or the entry it pops itself), which leaves the
@@ -21347,6 +22055,333 @@ async function loadRevisionPdf(id, seq, docKey) {
   }
 }
 
+// ------------------------------------------------ Translation pair: the switches, the card's pair place, the redraws
+// A user tab switch between the documents of a linked pair lands on the paragraph that matches the one being read
+// (switchDocByTab, docs/handbook/viewer.md §여러 문서 전환); every other switch goes through switchDoc as it is. A row
+// of the lag list goes to either of its sides (goToSide), and a pin card's [짝 자리 보기] shows the pin's own lines in
+// the other document (showPairPlace). What shows the pair's facts is drawn again when they move: the light poll calls
+// refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list changed) and when the
+// connection is lost or back, the browser's network events call it, and so does the answer to a press of the link
+// switch (pressPairSwitch).
+
+// The source an arrival's note is said under: the next arrival's note takes its place.
+const PAIR_ARRIVAL_SOURCE = 'pair-arrival';
+// What a switch from the document on screen (leaving) to its linked partner (arriving) asks the pair place with: the
+// reading point, the build it is read on and the key its answer is remembered by (rules-pair.ts pointKey).
+// The pair-place request out: what it asked and its answer to come. A switch or a pointer asking the same key on the
+// same document while it is out waits for that answer instead of asking again; once it has come the answer is the
+// remembered one (PAIR_MEMO).
+let PLACE_ASKING = null;
+
+// The visit on screen as an answer is held against (rules-pair.ts landingHolds): the switch's count, the navigation's,
+// the pair touches, the build on screen and whether the document's pair is linked.
+function visitNow() {
+  return {
+    seq: SWITCHSEQ,
+    navigation: NAVGEN,
+    touches: PAIR_TOUCHES,
+    build: META ? META.pages_build : '',
+    linked: linkedPartner(docInfo(DOC)) !== null,
+  };
+}
+// What a switch to document doc asks the pair place with: null unless doc is the linked partner of the document on
+// screen, the connection is up and a page of a build stands under the reading point.
+function placeAsk(doc) {
+  const leaving = DOC,
+    entry = docInfo(leaving),
+    facts = entry ? entry.pair : undefined;
+  if (!leaving || !doc || !facts || !META || linkedPartner(entry) !== doc || offlineNow()) return null;
+  const point = pairPlaces().readingPoint(),
+    build = META.pages_build;
+  return point ? { leaving, arriving: doc, point, build, key: pointKey(point, build, facts.pair_rev) } : null;
+}
+// The answer to ask: that of the request out for the same key and document, else of a new request (askPlaceAtPoint),
+// remembered once it comes (rememberPlace).
+function askPlace(ask) {
+  const out = PLACE_ASKING;
+  if (out && out.ask.key === ask.key && out.ask.leaving === ask.leaving) return out.answer;
+  const asking = { ask, answer: askPlaceAtPoint(ask.leaving, ask.point, ask.build) };
+  PLACE_ASKING = asking;
+  asking.answer
+    .then(
+      (answer) => rememberPlace(ask.key, ask.leaving, answer),
+      () => {}, // silent: nothing is remembered, and the next switch or pointer asks again
+    )
+    .finally(() => {
+      if (PLACE_ASKING === asking) PLACE_ASKING = null;
+    });
+  return asking.answer;
+}
+// The remembered pair-place answer (PAIR_MEMO) when it was asked by ask's key on its leaving document and - for an
+// arriving document whose meta is read already, which a switch draws at once - its place was measured on the build that
+// meta shows; null otherwise.
+function rememberedPlace(ask) {
+  const memo = PAIR_MEMO,
+    shown = META_BY.get(ask.arriving),
+    to = memo ? memo.answer.to : undefined;
+  if (!memo || memo.key !== ask.key || memo.doc !== ask.leaving) return null;
+  return !shown || !to || to.pdf_build === shown.pages_build ? memo.answer : null;
+}
+// Brings the arrival to answer's place (placeOnPage) when the answer may still move the view (landingHolds): at once
+// when it lands at the arrival's own draw (instant), else in a glide, with the flash on the place's boxes. An answer that gives no
+// place, or none on a page, keeps the view while its visit holds (stayHolds). Either says its note (arrivalNote) on the
+// status line; an answer that does neither is dropped unsaid.
+function arriveAt(ask, answer, elapsedMs, asked, instant) {
+  const now = visitNow(),
+    to = answer.to,
+    place = placeOnPage(to);
+  if (landingHolds(asked, now, answer, elapsedMs) && to && place) {
+    pairPlaces().placeAt(place.page, place.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
+    pairPlaces().flashBoxes(to.boxes || []);
+  } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
+  sayArrival(answer);
+}
+// Says answer's arrival note (arrivalNote) on the status line, in the place of the arrival's note before it.
+function sayArrival(answer) {
+  const note = arrivalNote(answer);
+  if (note)
+    lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
+}
+// A user tab switch (a document link, the documents popover, the navigation sheet's documents, the document chooser,
+// Ctrl+PgUp/PgDn, Alt+number) to document doc. To the linked partner of the document on screen, with a reading point
+// on a build and the connection up (placeAsk), it lands on the pair place of that point (§9 같은 문단으로 전환);
+// otherwise it is switchDoc as it is. A remembered answer for the point now that gives a place (rememberedPlace) makes
+// the first draw the pair place. Without one the remembered spot is drawn first, exactly as switchDoc draws it, and
+// the pair place is asked then: its answer moves the view only while it holds (arriveAt) - within PAIR_TIMING.waitMs
+// of the switch, in the visit drawn, with no input since, measured on the build on screen and the link still on. One
+// that comes before the draw (a document whose meta is still being read) lands at the draw.
+async function switchDocByTab(doc) {
+  const ask = placeAsk(doc);
+  if (!ask) {
+    await switchDoc(doc);
+    return;
+  }
+  const memo = rememberedPlace(ask);
+  let came = memo && memo.level !== 'none' && memo.to && !memo.to.place_error ? { answer: memo, elapsedMs: 0 } : null,
+    asked = null;
+  // The touches counted when the switch started: input while an uncached document's meta is read counts too.
+  const remembered = came !== null,
+    touches = PAIR_TOUCHES,
+    switching = switchDoc(ask.arriving, () => {
+      asked = { ...visitNow(), touches };
+      if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
+    });
+  if (!remembered) {
+    const started = performance.now();
+    askPlace(ask).then(
+      (answer) => {
+        came = { answer, elapsedMs: performance.now() - started };
+        if (asked) arriveAt(ask, answer, came.elapsedMs, asked, false);
+      },
+      () => {}, // silent: the switch stays at the remembered spot
+    );
+  }
+  await switching;
+}
+// Ctrl+PgUp/PgDn: the document step places away from the one on screen in DOCS order, round the ends, as a tab switch.
+function cycleDoc(step) {
+  if (!multiDoc()) return;
+  const index = DOCS.findIndex((entry) => entry.key === DOC);
+  switchDocByTab(DOCS[(index + step + DOCS.length) % DOCS.length].key);
+}
+// A pointer or the focus reaching the link of the linked partner of the document on screen (in the row, the documents
+// popover or the navigation sheet's documents) asks the pair place of the reading point ahead (askPlace), so the switch
+// the link may start finds it remembered; nothing is asked when a switch would not ask (placeAsk) or the answer is
+// remembered already.
+function askAhead(event) {
+  const control = event.target instanceof HTMLElement && event.target.matches('[data-act=doc]') ? event.target : null,
+    ask = control ? placeAsk(control.dataset.doc) : null;
+  if (ask && !rememberedPlace(ask)) void askPlace(ask);
+}
+for (const list of [$('#doc-links'), $('#doc-pop-list'), $('#ns-docs-list')]) {
+  list.addEventListener('pointerenter', askAhead, true);
+  list.addEventListener('focusin', askAhead);
+}
+// The person's own wheel, press, touch or key counts a pair touch (touchPair): a pair place asked before it no longer
+// moves the view. Scrolls the pages make themselves are no input and do not count.
+for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'keydown'])
+  document.addEventListener(eventType, touchPair, { capture: true, passive: true });
+
+// How many presses that land a place in the main pane were made - a lag row's side and a card's [짝 자리 보기]
+// alike -: the answer to one that a later press of either replaced is dropped.
+let PLACE_PRESSES = 0;
+// Shows the manuscript when the changes view covers it (it would hide the place a press lands on), as a switch does.
+function showManuscript() {
+  if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
+}
+// Goes to one side of a lag row on document doc: asks doc's own place of the side's line range (sideRange) - its first
+// range, or the one line it stands after or before when it has none -, then switches to doc and puts that place at the
+// reading depth, at once on the arrival's draw or in a glide on the document on screen, flashing its boxes only when
+// the side has a range (the answer for a neighbouring line describes the block next to the place). A place that does
+// not print on the build on screen, or an answer with none, still goes to doc and says why (departureNote). The answer
+// is dropped when another press, switch or navigation came while it was out; a failed request (said by api()) goes
+// nowhere, and a side with no line at all just switches.
+async function goToSide(doc, side) {
+  const range = sideRange(side),
+    press = ++PLACE_PRESSES,
+    seq = SWITCHSEQ,
+    navigation = NAVGEN;
+  if (!range) {
+    await switchDoc(doc);
+    return;
+  }
+  let answer;
+  try {
+    answer = await askPlaceOfLines(doc, range);
+  } catch (error) {
+    return; // said by api()
+  }
+  if (press !== PLACE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  const land = (instant) => {
+    const build = META ? META.pages_build : '',
+      place = departurePlace(answer, build),
+      note = departureNote(answer, build);
+    if (place) {
+      pairPlaces().placeAt(place.page, place.y, pairPlaces().readingDepth(), instant);
+      if (side.ranges.length) pairPlaces().flashBoxes(place.boxes);
+    }
+    if (note)
+      lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: PAIR_ARRIVAL_SOURCE, life: NOTICE_LIFE.TIMER });
+  };
+  if (doc === DOC) {
+    showManuscript();
+    land(false);
+  } else await switchDoc(doc, () => land(true));
+}
+// A press on row `index` of the lag list: its source side (act 'lag-go') or its translation side ('lag-pair'), each on
+// its own document of the pair on screen (goToSide). Nothing is asked while the connection is lost or when the row is
+// not one of the list of that pair.
+function pressLagRow(act, index) {
+  const doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair,
+    row = LAG.rows[index];
+  if (!doc || !facts || !row || offlineNow() || !lagOfPair(LAG.doc, doc, facts)) return;
+  const roles = pairRoles(doc, facts);
+  if (act === 'lag-go') void goToSide(roles.source, row.source);
+  else if (act === 'lag-pair') void goToSide(roles.translation, row.translation);
+}
+
+// The [짝 자리 보기] requests out, by the pin's document and lines: a press on a pin whose request is out sends nothing
+// and waits for that answer, even from a button the list drew again meanwhile.
+const PIN_PLACES_OUT = new Map();
+// Shows answer's place (placeOnPage) in the document on screen: it stands depth px under the PDF pane's top - at once when the
+// arrival's own draw shows it (instant), else in a glide - and its boxes flash, when the answer gives a place on a page
+// of the build on screen. Its note says why there is none, or that the place is a whole group or section (sayArrival).
+function landPinPlace(answer, depth, instant) {
+  const to = answer.to,
+    place = placeOnPage(to);
+  if (answer.level !== 'none' && to && !to.place_error && place && META && to.pdf_build === META.pages_build) {
+    pairPlaces().placeAt(place.page, place.y, depth, instant);
+    pairPlaces().flashBoxes(to.boxes || []);
+  }
+  sayArrival(answer);
+}
+// A card's [짝 자리 보기] (button) on lines range of document doc, whose pair place lies in document partner (spec §9
+// 핀 카드): asks where those lines stand in partner (askPlaceOfLines, a line request), the button aria-busy meanwhile,
+// then shows partner with that place at the reading depth (the reading point's, a third down the free PDF area),
+// flashed (landPinPlace) - through a switch (switchDoc), whose first draw shows it, or on the pages as they stand when
+// partner is on screen already (the list of every document shows the partner's pin). An answer with no place (level
+// none) or none on a page (to.place_error) still shows partner and says why. An answer that comes after another press,
+// a switch or a history traversal shows nothing and says nothing. Nothing is asked while the connection is lost
+// (offlineNow); a press on a pin whose request is out asks nothing more and takes that answer as its own, the latest
+// press as any other.
+async function showPairPlace(doc, range, partner, button = null) {
+  if (offlineNow()) return;
+  const out = [doc, range.file, range.lo, range.hi].join('\u0001'),
+    press = ++PLACE_PRESSES,
+    seq = SWITCHSEQ,
+    navigation = NAVGEN,
+    pressPoint = pairPlaces().readingPoint();
+  let asking = PIN_PLACES_OUT.get(out);
+  if (!asking) {
+    const request = askPlaceOfLines(doc, range),
+      done = () => {
+        if (PIN_PLACES_OUT.get(out) === request) PIN_PLACES_OUT.delete(out);
+      };
+    PIN_PLACES_OUT.set(out, request);
+    request.then(done, done);
+    asking = request;
+  }
+  if (button) button.setAttribute('aria-busy', 'true');
+  let answer;
+  try {
+    answer = await asking;
+  } catch (error) {
+    return; // said by api() (a request that got no answer or an error status): the view stays
+  } finally {
+    if (button) button.removeAttribute('aria-busy');
+  }
+  if (press !== PLACE_PRESSES || seq !== SWITCHSEQ || navigation !== NAVGEN) return;
+  // The reading depth as the pages stand when the place is shown; the press's when no page is under the point then.
+  const land = (instant) => {
+    const point = pairPlaces().readingPoint() || pressPoint;
+    landPinPlace(answer, point ? point.depth : 0, instant);
+  };
+  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false); // the list's sheet would cover the place
+  if (partner === DOC) {
+    showManuscript();
+    land(false);
+  } else await switchDoc(partner, () => land(true));
+}
+
+// Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
+// documents popover and the navigation sheet), the lag section, whose list is read again from the start when the
+// pair_rev moved (loadLag), and the pin list when a pin has a pair place - its card's [짝 자리 보기] cannot be pressed
+// while the connection is lost (pairPress). The pins are read again by the poll itself.
+function refreshPair() {
+  drawDocTabs();
+  void loadLag(true);
+  if (OPEN_ALL.some((pin) => !!pin.pair) || REVIEW_ALL.some((pin) => !!pin.pair)) documentPins().draw();
+}
+window.addEventListener('online', refreshPair);
+window.addEventListener('offline', refreshPair);
+
+// Keeps facts as document doc's pair, and the values the pair shares (its link, who switched it and when, its lag
+// list's state and its revision) on the partner's entry, whose switch and tab switch would otherwise go by the old link
+// until the next light poll: the remembered pair place is forgotten and a pair touch counted. The pins follow at that
+// poll, which reads them again (markPairPins): it sees the new pair_rev already kept, so no moved one of its own.
+function keepPair(doc, facts) {
+  const entry = docInfo(doc),
+    partner = docInfo(facts.doc);
+  if (entry) entry.pair = facts;
+  if (partner && partner.pair && partner.pair.doc === doc) partner.pair = { ...facts, doc, role: partner.pair.role };
+  forgetPlace();
+  touchPair();
+  markPairPins(true);
+}
+// Whether a press of the link switch is waiting for its answer: another press sends nothing until it comes.
+let PAIR_PRESS = false;
+// The link switch's press on document doc: turns its pair's link the other way (setLink) and draws the answer. A 500
+// (pins_md_not_written) did switch it: that is said and the pair read again to show the new value. A 403 or 503 changed
+// nothing: the status line says why, and the switch stays as it was. Nothing is sent for the viewer role, while the
+// connection is lost (offlineNow) or while a press is waiting.
+async function pressPairSwitch(doc) {
+  const entry = docInfo(doc),
+    facts = entry && entry.pair;
+  if (!facts || PAIR_PRESS || isViewer() || offlineNow()) return;
+  PAIR_PRESS = true;
+  try {
+    const answer = await setLink(doc, !facts.linked);
+    if (!isRefusal(answer)) keepPair(doc, answer);
+    else if (answer.reason === 'pins_md_not_written') {
+      lineNote(errText(answer), NOTICE_KIND.WARN, null, { literal: true, source: PAIR_LINK_SOURCE });
+      keepPair(doc, (await readPair(doc, 0)).pair);
+    } else
+      lineNote(
+        translateTemplate('{what} 실패', { what: translate('번역 짝 연결 바꾸기') }) + ' — ' + errText(answer),
+        NOTICE_KIND.ERR,
+        null,
+        { literal: true, source: PAIR_LINK_SOURCE },
+      );
+  } catch (error) {
+    // said by api() (a request that got no answer); a pair read again that failed is left to the next light poll
+  } finally {
+    PAIR_PRESS = false;
+    refreshPair();
+  }
+}
+
 // ------------------ Auto sync - lightweight meta polling (docs/handbook/build-sync.md §자동 동기화 (가벼운 meta 폴링))
 let LAST_PINS_REVISION = null,
   LAST_SRC_MTIME = null,
@@ -21435,8 +22470,11 @@ async function pollLightOnce() {
     if (back) digestSoon();
     if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
     setPollFails(POLL_FAILS + 1);
-    // read out once, as it is lost (rule 1)
-    if (POLL_FAILS === 2) announce(translate('연결 끊김 · 다시 잇는 중'), true);
+    // read out once, as it is lost (rule 1); the pair's switch cannot be pressed from now on
+    if (POLL_FAILS === 2) {
+      announce(translate('연결 끊김 · 다시 잇는 중'), true);
+      refreshPair();
+    }
     if (POLL_FAILS >= 2) $('#conn-lost').hidden = false;
     return;
   }
@@ -21449,12 +22487,20 @@ async function pollLightOnce() {
   } // a return to the same document is a new visit too
   setPollFails(0);
   $('#conn-lost').hidden = true;
+  if (was >= 2) refreshPair(); // the connection is back: the pair's switch can be pressed again
   if (back || was > 0 || versionDue()) checkVersion(drawStatus);
   // the connection is back: the pins kept while it was gone are written (offline/flow.ts)
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
-  noteOtherDocs(meta.docs);
+  // A moved pair (the link, the alignment or the lag list: pair_rev), or a link switch this tab made (PAIR_PINS_STALE),
+  // moves the pins' pair places: they are read again as for a new pins revision, and again on the next poll if that
+  // read does not apply. A lag list whose read failed is read again (retryLag).
+  if (noteOtherDocs(meta.docs) || PAIR_PINS_STALE) {
+    LAST_PINS_REVISION = null;
+    markPairPins(false);
+  }
+  retryLag();
   // With multiple documents, re-read even if src_sig (per-document src_mtime) changed - another document's manuscript
   // changing shifts that document's pins' lines too.
   const sig = meta.src_sig || meta.src_mtime;
@@ -21493,13 +22539,18 @@ async function pollLightOnce() {
 // background, says so on the status line with [열기] - a success for NOTICE_MS, a failure until [x] - and drops the
 // meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
 // Markdown or text document - is its update: said as that document's update message with [열기]
-// (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식).
+// (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식). Each entry's translation pair is kept as
+// it comes; whether any entry's pair_rev moved (a pair appearing or going is a move) is the answer, and a move forgets
+// the remembered pair place, counts a pair touch and redraws the pair (documents/flow-pair.ts).
 function noteOtherDocs(list) {
-  if (!Array.isArray(list) || !list.length) return;
-  let redraw = false;
+  if (!Array.isArray(list) || !list.length) return false;
+  let redraw = false,
+    pairMoved = false;
   list.forEach((fresh) => {
     const stored = docInfo(fresh.key);
     if (!stored) return;
+    if ((stored.pair ? stored.pair.pair_rev : null) !== (fresh.pair ? fresh.pair.pair_rev : null)) pairMoved = true;
+    stored.pair = fresh.pair;
     if (stored.stale_build !== fresh.stale_build || stored.building !== fresh.building) {
       stored.stale_build = fresh.stale_build;
       stored.building = fresh.building;
@@ -21528,6 +22579,12 @@ function noteOtherDocs(list) {
   });
   if (redraw) drawDocTabs();
   splitPane().docsNoted(); // the side pane's document may be one that changed (split/flow.ts)
+  if (pairMoved) {
+    forgetPlace();
+    touchPair();
+    refreshPair();
+  }
+  return pairMoved;
 }
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
@@ -21550,11 +22607,6 @@ function setLastPinsRevision(value) {
 function setLastSrcMtime(value) {
   LAST_SRC_MTIME = value;
   return value;
-}
-// Whether this tab should keep a pin instead of sending it: the light poll has lost the server (POLL_FAILS, the same
-// judgment the status line's '연결 끊김' uses) or the browser says there is no network at all.
-function offlineNow() {
-  return POLL_FAILS >= 2 || navigator.onLine === false;
 }
 
 // ------------------------------------------------ Range levels
@@ -24678,32 +25730,6 @@ function relTime(stamp, now) {
 function relSpan(stamp, className, tip) {
   return html`<span class="rt${className ? ' ' + className : ''}" data-at="${stamp || ''}" data-tip="${(tip ? tip + ' ' : '') + (stamp || '?')}">${relTime(stamp)}</span>`;
 }
-// A stored time as its wall-clock parts and the instant they name on this device ({y, mo, d, md:'MM-DD', hm:'HH:MM',
-// t}), or null for a string that is no time. Pure but for the device's time zone.
-function timeParts(stamp) {
-  const match = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(String(stamp || ''));
-  if (!match) return null;
-  return {
-    y: +match[1],
-    mo: +match[2],
-    d: +match[3],
-    md: match[2] + '-' + match[3],
-    hm: match[4] + ':' + match[5],
-    t: new Date(+match[1], +match[2] - 1, +match[3], +match[4], +match[5]).getTime(),
-  };
-}
-// The absolute part of a comment's time: 'MM-DD HH:MM', with the year ('2025-09-25 00:01') when it is not now's. A
-// string that is no time comes back as it is. now is injected by tests.
-function timeAbs(stamp, now) {
-  const parts = timeParts(stamp);
-  if (!parts) return String(stamp || '');
-  return (
-    (parts.y === new Date(now == null ? Date.now() : now).getFullYear() ? '' : parts.y + '-') +
-    parts.md +
-    ' ' +
-    parts.hm
-  );
-}
 // The relative part of a comment's time, relTime's words, for a time less than seven days old; else ''. now is injected
 // by tests.
 function timeAgo(stamp, now) {
@@ -25210,6 +26236,12 @@ function threadHtml(pin, wide) {
     slot = REPLY && REPLY.id === pin.id ? html`<div class="reply-slot"></div>` : '';
   return more || entries.length || slot ? html`<div class="thread">${more}${entries}${slot}</div>` : html``;
 }
+// What a card's [짝 자리 보기] stands for: the document the pin's pair place lies in, and whether the button cannot be
+// pressed - while the connection is lost (offlineNow), as the pair place is the server's answer. Null for a pin with
+// no pair place (spec §5: none of a linked pair, or its anchor off its lines).
+function pairPress(pin) {
+  return pin.pair ? { doc: pin.pair.doc, disabled: offlineNow() } : null;
+}
 function reviewerLabel(pin) {
   if (!pin.author || !(pin.author.name || pin.author.login)) return translate('확인 필요');
   return isMe(pin.author)
@@ -25411,7 +26443,8 @@ function card(pin) {
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
   const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}"><span class="lbl">No. ${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
-  const replyTotal = replyCount(pin);
+  const replyTotal = replyCount(pin),
+    pair = pairPress(pin);
   const replyCountLink = replyTotal
     ? html`<span class="th-n" role="button" tabindex="0" data-act="reply-open" aria-label="${translateTemplate('답글 {n}건 — 답글 쓰기', { n: replyTotal })}" data-tip="${translateTemplate('이 핀의 답글 {n}건 — 누르면 카드를 펴고 답글 칸을 엽니다', { n: replyTotal })}">${lucideIcon('message-square')}<span class="lbl">${replyTotal}</span></span>`
     : '';
@@ -25449,25 +26482,26 @@ ${sum}<div class="tags">${tags}</div>`;
   if (inReview)
     return html`<div class="pin card review${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}\
 ${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
-<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}\
+<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${pairButton(pair)}\
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\
 ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessText()}</div>`}</div>`;
   const body = editing
     ? html`${comment('')}<div class="edit-slot"></div>${metadata}`
     : html`${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no" data-act="edit" data-tip="${translate('클릭하면 메모와 범위를 고칩니다')}">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}\
-${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin))}</div>`;
+${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
   return html`<div class="pin card${pin.stale || isElementLost(pin) ? ' st' : ''}${claimed ? ' claimed' : ''}${editing ? ' editing' : ''}${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}${body}</div>`;
 }
-// An open card's action row, in the order it is seen so that Tab follows it. wide: [보기] [수정] [답글] ([풀기]) [삭제]
-// [완료], by name. compact (narrow and mid, any pointer): [삭제] [수정] ([풀기]) ...... [답글] [완료] - [보기] is the
-// head's '#N · L… · N쪽' link, and [수정][풀기][삭제] show only their icon (the name stays in aria-label and the
-// tooltip); CSS picks icon or name per layout. canDrop false (an agent's verdict card, D16) leaves [삭제] out. On a
-// verdict pin's card it is [지우기] (verdict): a word file may name a verdict '삭제' (the figure goes), and the card's
-// '판정 삭제' badge beside a [삭제] would read as that verdict. Two or three syllables like the row's other names, so
-// it keeps one line in the row's equal cells ('핀 지우기' would break in two on a narrow row); its description says
-// what taking a verdict back does.
-function cardActs(claimed, compact, canDrop = true, verdict = false) {
+// An open card's action row, in the order it is seen so that Tab follows it. wide: [보기] ([짝 자리 보기]) [수정]
+// [답글] ([풀기]) [삭제] [완료], by name. compact (narrow and mid, any pointer): [삭제] [수정] ([풀기]) ...... [답글]
+// ([짝 자리 보기]) [완료] - [보기] is the head's '#N · L… · N쪽' link, and [수정][풀기][삭제] show only their icon
+// (the name stays in aria-label and the tooltip); CSS picks icon or name per layout. [짝 자리 보기], there for a pin
+// with a pair place (pair), is an icon on every layout (pairButton). canDrop false (an agent's verdict card, D16)
+// leaves [삭제] out. On a verdict pin's card it is [지우기] (verdict): a word file may name a verdict '삭제' (the
+// figure goes), and the card's '판정 삭제' badge beside a [삭제] would read as that verdict. Two or three syllables
+// like the row's other names, so it keeps one line in the row's equal cells ('핀 지우기' would break in two on a
+// narrow row); its description says what taking a verdict back does.
+function cardActs(claimed, compact, canDrop = true, verdict = false, pair = null) {
   const dropLabel = verdict ? '지우기' : '삭제';
   const buttons = {
     view: html`<button class="btn-sm b-view" data-act="view" data-tip="${TIP_TEXT.view}">보기</button>`,
@@ -25480,8 +26514,19 @@ function cardActs(claimed, compact, canDrop = true, verdict = false) {
       ? html`<button class="btn-sm btn-destructive b-drop" data-act="drop" aria-label="${dropLabel}" data-tip="${verdict ? TIP_TEXT.dropVerdict : TIP_TEXT.drop}">${lucideIcon('trash-2')}<span class="lbl">${dropLabel}</span></button>`
       : '',
     close: html`<button class="btn-sm btn-soft b-close" data-act="close" data-tip="${TIP_TEXT.close}">완료</button>`,
+    pair: pairButton(pair),
   };
-  return html`${(compact ? (['drop', 'edit', 'unclaim', 'reply', 'close']) : (['view', 'edit', 'reply', 'unclaim', 'drop', 'close'])).map((name) => buttons[name])}`;
+  return html`${(compact ? (['drop', 'edit', 'unclaim', 'reply', 'pair', 'close']) : (['view', 'pair', 'edit', 'reply', 'unclaim', 'drop', 'close'])).map((name) => buttons[name])}`;
+}
+// A card's [짝 자리 보기] for pair (pairPress): it shows the pin's pair place in pair.doc (documents/flow-pair.ts
+// showPairPlace). The pair link's icon on every layout, its name in aria-label and the tooltip: five syllables take
+// three lines in the wide row's equal cells and push [답글] and [완료] onto two lines in a compact card. aria-disabled
+// while it cannot be pressed (the connection lost), so it stays in the Tab order and its tooltip still says what it
+// does. Nothing for a pin with no pair place.
+function pairButton(pair) {
+  if (!pair) return '';
+  const entry = docInfo(pair.doc);
+  return html`<button class="btn-sm b-pair" data-act="pair-place" aria-label="짝 자리 보기"${pair.disabled ? html` aria-disabled="true"` : ''} data-tip="${translateTemplate('{name} 문서에서 이 핀의 짝 자리를 잠깐 표시합니다', { name: entry ? entry.name : pair.doc })}">${lucideIcon('link')}</button>`;
 }
 // Archive row (docs/handbook/viewer.md §보관함): a closed/dropped pin is a flat, borderless, backgroundless row with
 // faded text, not a card. The first line is icon/#number/location/reference/time/[다시 열기|되살리기]; the second line
@@ -40798,6 +41843,107 @@ async function applyRepick() {
   } catch (error) {}
 }
 
+// ------------------------------------------------ The translation pair's place on the pages
+// What documents' pairPlaces seam (documents/state-seams.ts) asks of the pages: the reading point a switch asks the
+// pair place of and its depth, the scroll that brings the answer's place to the depth that point stood at, and the
+// flash on the answer's boxes as the pages arrive.
+// How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
+const PAIR_FLASH_MS = 1200;
+
+// The height, in the viewport, of the reading point: PAIR_TIMING.pointDepth of the free PDF area (popoverFreeArea)
+// down.
+function readingHeight(area) {
+  return area.top + (area.bottom - area.top) * PAIR_TIMING.pointDepth;
+}
+// How far under the PDF pane's top the reading point stands (px).
+function pairReadingDepth() {
+  return readingHeight(popoverFreeArea()) - $('#left').getBoundingClientRect().top;
+}
+// The point at the middle of the free PDF area (popoverFreeArea), PAIR_TIMING.pointDepth of its height down, read on
+// the page under it. Null when no page is under the point, or no build is on screen (the document is drawn from its
+// source or has never built), or the pages are not laid out (the changes view hides the PDF area: every box is empty).
+function pairReadingPoint() {
+  if (!META || !META.pages_build) return null;
+  const area = popoverFreeArea(),
+    x = (area.left + area.right) / 2,
+    y = readingHeight(area);
+  for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
+    const rect = pageElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+    return {
+      page: Number(pageElement.dataset.page),
+      x: (x - rect.left) / rect.width,
+      y: (y - rect.top) / rect.height,
+      depth: y - $('#left').getBoundingClientRect().top,
+      pageHeight: rect.height,
+    };
+  }
+  return null;
+}
+// #left's scrollTop that puts the place y down a page box depth px under the PDF pane's top, as far as the pages
+// scroll.
+function depthScrollTop(pageBox, y, depth) {
+  const pdfArea = $('#left'),
+    rect = pageBox.getBoundingClientRect(),
+    want = pdfArea.getBoundingClientRect().top + depth;
+  return Math.max(
+    0,
+    Math.min(
+      pdfArea.scrollHeight - pdfArea.clientHeight,
+      Math.round(pdfArea.scrollTop + rect.top + y * rect.height - want),
+    ),
+  );
+}
+// Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
+// page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
+// pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor), after the jump on its way is
+// ended (endJumpForScroll), whose settling would take them back to its own place: nothing is on its way to watch.
+function placeAtDepth(page, y, depth, instant) {
+  const pageBox = document.getElementById('p' + page);
+  if (!pageBox) return;
+  if (instant) {
+    endJumpForScroll();
+    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
+    return;
+  }
+  glideTo(depthScrollTop(pageBox, y, depth));
+  arrivalWatch(() => {
+    const currentBox = document.getElementById('p' + page);
+    return currentBox ? depthScrollTop(currentBox, y, depth) : null;
+  });
+}
+// Takes the flash boxes away, in the main pane and the side pane, and stops waiting for the press that would.
+function clearPairFlash() {
+  document.removeEventListener('pointerdown', clearPairFlash, true);
+  for (const box of findAll(document, '.sel[data-pair-flash]', HTMLElement)) box.remove();
+}
+// The main pane's box of page `page`, or null while it is not drawn.
+function mainPageBox(page) {
+  return document.getElementById('p' + page);
+}
+// Flashes a box over each piece on its page box (pageBox: the main pane's, or the side pane's for split/flow-pair.ts),
+// as a composer's box is drawn (newBox) and pulsed (pdf/view-figure.ts showElementBox), marked data-pair-flash. The
+// boxes are no selection: the selection is the composer's own box (COMPOSE.box), which these never become. They go when
+// the flash ends and at the next press, whichever comes first; a flash replaces the one before it, in either pane.
+function flashPairBoxes(boxes, pageBox = mainPageBox) {
+  clearPairFlash();
+  let drawn = 0;
+  for (const piece of boxes) {
+    const pageElement = pageBox(piece.page);
+    if (!pageElement) continue;
+    drawn += 1;
+    const box = newBox(pageElement);
+    box.dataset.pairFlash = '';
+    boxOnFrac(box, piece.frac);
+    void box.offsetWidth;
+    box.classList.add('flash');
+    box.addEventListener('animationend', () => box.remove(), { once: true });
+    if (!box.getAnimations().length) setTimeout(() => box.remove(), PAIR_FLASH_MS);
+  }
+  if (drawn) document.addEventListener('pointerdown', clearPairFlash, { capture: true, once: true });
+}
+
 // ------------------------------------------------ Side by side: reading its document
 // The side pane reads its document with the paths the main pane reads one with (docs/handbook/api.md): GET /api/meta
 // for a PDF document's pages, GET /api/source for a Markdown or text document's lines. Nothing is said when a read
@@ -40833,10 +41979,12 @@ function standsSideBySide(areaWidth) {
   return areaWidth >= SPLIT_ROW_MIN;
 }
 // The document the side pane opens with, of the instance's documents (keys, in their order) while main is on the main
-// pane: the one it showed last (remembered) while it is still a document and not the main one, else the document after
-// main, round to the first; null for fewer than two documents. Pure.
-function firstSideDoc(keys, main, remembered) {
+// pane: main's linked translation partner (partner) while it is a document and not the main one, else the one the pane
+// showed last (remembered) on the same terms, else the document after main, round to the first; null for fewer than two
+// documents. Pure.
+function firstSideDoc(keys, main, remembered, partner = null) {
   if (keys.length < 2) return null;
+  if (partner && partner !== main && keys.includes(partner)) return partner;
   if (remembered && remembered !== main && keys.includes(remembered)) return remembered;
   const at = main === null ? -1 : keys.indexOf(main);
   return keys[(at + 1) % keys.length];
@@ -40946,7 +42094,8 @@ function asSideSpot(value) {
 // ------------------------------------------------ Side by side: the pane and its head
 // The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
 // wide enough (standsSideBySide), else under it, its share of the area set by the grip. Its head is the document
-// chooser, the page indicator and [−][+] of a PDF document, [⇄] the swap and [×] the close.
+// chooser, the page indicator and [−][+] of a PDF document, [짝 자리로] beside the main document's linked translation
+// partner, [⇄] the swap and [×] the close.
 
 // Shows or hides the pane and its grip; the nav bar's button and [더보기]'s row say whether it is open.
 function showSplit(open) {
@@ -40966,8 +42115,42 @@ function drawnFromSource(doc) {
   const entry = docInfo(doc);
   return !!entry && rendersInBrowser(entry.kind);
 }
+// Whether [짝 자리로] stands: the pane shows the main document's linked translation partner - a linked pair names each
+// other, so either way round - and that document is pages, not drawn from its source.
+function sidePairShown() {
+  return !!SPLIT.doc && linkedPartner(docInfo(DOC)) === SPLIT.doc && !drawnFromSource(SPLIT.doc);
+}
+// [짝 자리로] (#split-pair, split/flow-pair.ts moveSideToPair) in the head, after the page indicator and [−][+]: made
+// while it stands (sidePairShown), taken away otherwise - its focus going to the chooser -, and while the tab has lost
+// the connection (offlineNow) it cannot be pressed (aria-disabled). Its words are its name too, kept in aria-label for
+// the head that shows only its icon (fitSplitHead). Returns whether it came or went, so the head is fitted again.
+function drawSplitPair() {
+  const head = $('#split-head');
+  let button = findMaybe(head, '#split-pair', HTMLElement);
+  if (!sidePairShown()) {
+    if (!button) return false;
+    if (focusedElement() === button) $('#split-doc').focus({ preventScroll: true });
+    button.remove();
+    return true;
+  }
+  const made = !button;
+  if (!button) {
+    const holder = document.createElement('div'),
+      name = translate('짝 자리로');
+    setHtml(
+      holder,
+      html`<button id="split-pair" class="btn-ghost btn-sm hit" data-act="split-pair" aria-label="${name}" data-tip="${translate('주 칸에서 읽던 문단의 짝 자리로 옆 칸만 옮깁니다')}">${lucideIcon('link')}<span class="lbl">${name}</span></button>`,
+    );
+    button = findElement(holder, 'button', HTMLElement);
+    head.insertBefore(button, findElement(head, ':scope>.sp', HTMLElement));
+  }
+  if (offlineNow()) {
+    if (button.getAttribute('aria-disabled') !== 'true') button.setAttribute('aria-disabled', 'true');
+  } else if (button.hasAttribute('aria-disabled')) button.removeAttribute('aria-disabled');
+  return made;
+}
 // The head: the chooser lists the instance's documents with the pane's chosen; the page indicator and the zoom are a
-// PDF document's.
+// PDF document's, [짝 자리로] the main document's linked partner's.
 function drawSplitHead() {
   const chooser = $('#split-doc'),
     shown = SPLIT.doc || '';
@@ -40990,23 +42173,46 @@ function drawSplitHead() {
   $('#split-page').hidden = !pages;
   $('#split-zoom-out').hidden = !pages;
   $('#split-zoom-in').hidden = !pages;
+  drawSplitPair();
   const entry = docInfo(SPLIT.doc);
   $('#split-body').setAttribute('aria-label', entry ? translateTemplate('옆 칸: {name}', { name: entry.name }) : '');
   fitSplitHead();
 }
-// [−][+] give way first (class tight) when the chooser cannot show its document's whole name beside the head's other
-// controls and their room would widen it. Where giving way would not widen it (the chooser already stands at its widest,
-// its max-width), [−][+] stay, and a longer name ends where the chooser does.
+// [짝 자리로] as its icon alone (data-fit="icon", its words hidden; an icon button's square, .btn-icon) or with its words.
+function pairIconOnly(pair, iconOnly) {
+  if (iconOnly) pair.dataset.fit = 'icon';
+  else pair.removeAttribute('data-fit');
+  pair.classList.toggle('btn-icon', iconOnly);
+}
+// The head gives way when the chooser cannot show its document's whole name beside the head's other controls, a step at
+// a time and in this order: [짝 자리로] shows only its icon (pairIconOnly; its name stays in aria-label), then [−][+] go
+// (class tight). Steps are taken until the name shows whole. When every step leaves it short, the last steps are given
+// back as long as the chooser stays as wide without them: where giving way does not widen it (the chooser already
+// stands at its widest, its max-width) the controls stay, and a longer name ends where the chooser does.
 function fitSplitHead() {
   const head = $('#split-head'),
-    chooser = $('#split-doc');
-  head.classList.remove('tight');
+    chooser = $('#split-doc'),
+    pair = findMaybe(head, '#split-pair', HTMLElement),
+    steps = [];
+  if (pair) steps.push((taken) => pairIconOnly(pair, taken));
+  steps.push((taken) => head.classList.toggle('tight', taken));
+  for (const step of steps) step(false);
   if (!head.getClientRects().length) return;
   const need = nameWidth(chooser),
-    room = chooser.getBoundingClientRect().width;
-  if (room >= need - 0.5) return;
-  head.classList.add('tight');
-  if (chooser.getBoundingClientRect().width <= room + 0.5) head.classList.remove('tight');
+    width = () => chooser.getBoundingClientRect().width;
+  if (width() >= need - 0.5) return;
+  for (const step of steps) {
+    step(true);
+    if (width() >= need - 0.5) return;
+  }
+  const widest = width();
+  for (let i = steps.length - 1; i >= 0; i--) {
+    steps[i](false);
+    if (width() < widest - 0.5) {
+      steps[i](true);
+      return;
+    }
+  }
 }
 // The width the engine gives a chooser holding only the shown document's name, in the chooser's font, padding and
 // border: the width that shows the whole name with the chooser's arrow. The arrow's room is the engine's own (a phone's
@@ -41647,8 +42853,9 @@ function rememberedSideDoc() {
   const doc = prefs().splitDoc;
   return typeof doc === 'string' ? doc : null;
 }
-// Opens the pane on document doc, or - with none - on the one it showed last, else on the document after the main
-// one. The main pane takes its new width at its reading spot, as when the outline opens.
+// Opens the pane on document doc, or - with none - on the main document's linked translation partner, else on the one
+// it showed last, else on the document after the main one. The main pane takes its new width at its reading spot, as
+// when the outline opens.
 function openSplit(doc) {
   if (!multiDoc() || SPLIT.open) return;
   const side =
@@ -41658,6 +42865,7 @@ function openSplit(doc) {
           DOCS.map((entry) => entry.key),
           DOC,
           rememberedSideDoc(),
+          linkedPartner(docInfo(DOC)),
         );
   if (!side) return;
   const anchor = topAnchor();
@@ -41785,12 +42993,19 @@ function zoomSide(steps) {
   zoomSidePages(steps);
   keepCurrentSideSpot();
 }
-// The light poll noted the documents (documents/flow-polling.ts): the side document is read again - drawn at the
-// pane's spot as the drawing goes in, or, where a notice stands in its place, at the spot kept before it (sideSpot) -
-// once its build or source is not the one the pane shows (a read that failed shows none), unless it is being read
-// already.
+// The document links were drawn again (documents/view-tabs.ts drawDocTabs, SplitPane.docsDrawn): the main pane's
+// document, a pair's link or the connection may have moved, and [짝 자리로] follows them - it stands, goes or cannot be
+// pressed as they say now -, the head fitted again when it came or went.
+function followMainPane() {
+  if (SPLIT.open && SPLIT.doc && drawSplitPair()) fitSplitHead();
+}
+// The light poll noted the documents (documents/flow-polling.ts): [짝 자리로] follows a moved pair (followMainPane), and
+// the side document is read again - drawn at the pane's spot as the drawing goes in, or, where a notice stands in its
+// place, at the spot kept before it (sideSpot) - once its build or source is not the one the pane shows (a read that
+// failed shows none), unless it is being read already.
 function refreshSide() {
   if (!SPLIT.open || !SPLIT.doc) return;
+  followMainPane();
   const doc = SPLIT.doc,
     stamp = noteStamp(doc);
   if (stamp === null || stamp === SIDE_READING || stamp === SIDE_DRAWN) return;
@@ -41939,6 +43154,92 @@ function listenToSplit() {
   }).observe($('#split-body'));
 }
 
+// ------------------------------------------------ Side by side: the translation pair's place in the side pane
+// While the side pane shows the main document's linked translation partner as pages, [짝 자리로] in its head
+// (split/view.ts drawSplitPair) moves the side pane - and only the side pane - to the pair place of the paragraph the
+// main pane is reading (docs/handbook/viewer.md §나란히 보기, 번역 짝과의 이음매): the server answers where the main
+// pane's reading point stands in the partner (GET /api/pair-place), and that place stands at the side pane's own reading
+// depth and flashes there. The main pane's document, meta, scroll and kept view are never touched. The press is the
+// person's own, so unlike a tab switch's answer (documents/flow-pair.ts) this one has no time limit: it holds while the
+// visits it was asked in do.
+
+// The source the side pane's pair-place note is said under: the next press's note takes its place.
+const SIDE_PAIR_SOURCE = 'split-pair';
+// Whether a press of [짝 자리로] waits for its answer: another press asks nothing until it comes.
+let SIDE_PAIR_ASKING = false;
+
+// The side pane's box of page `page`, or null when the pane draws none.
+function sidePageBox(page) {
+  return findMaybe($('#split-body'), '.sp-pg[data-page="' + page + '"]', HTMLElement);
+}
+// Marks [짝 자리로] as waiting for its answer (aria-busy) or not.
+function markSidePairBusy(busy) {
+  const button = findMaybe($('#split-head'), '#split-pair', HTMLElement);
+  if (!button) return;
+  if (busy) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+}
+// Puts y down page `page` of the side pane at its reading depth - PAIR_TIMING.pointDepth of the pane's height under its
+// top, as the reading point stands in the main pane -, flashes boxes on the side pane's pages and keeps the pane's spot
+// there, so a redraw or a close keeps it. False when the pane draws no box of that page.
+function placeSidePair(page, y, boxes) {
+  const pageBox = sidePageBox(page);
+  if (!pageBox) return false;
+  const height = pageBox.getBoundingClientRect().height,
+    depth = $('#split-body').clientHeight * PAIR_TIMING.pointDepth;
+  placePageSpot({ page, frac: height > 0 ? y - depth / height : y });
+  flashPairBoxes(boxes, sidePageBox);
+  keepCurrentSideSpot();
+  return true;
+}
+// [짝 자리로]: asks where the main pane's reading point stands in its linked partner (askPlaceAtPoint, on the build the
+// main pane shows) and moves the side pane to that place (placeOnPage). Nothing is asked unless the side pane shows
+// that partner's pages, the connection holds (offlineNow), no press waits and a page of a build stands under the
+// reading point. The answer is put only while the visits it was asked in hold - the side pane's (its document and
+// visit: another document chosen, the pane closed and a redraw for a new build each start a new one) and the main
+// pane's (its document and switch count) -, the link is still on, and it gives a place on a page (not level none, no
+// to.place_error) measured on the build the side pane shows. An answer that gives no place, or none on a page, leaves
+// the side pane where it is and says why (arrivalNote) while those visits hold, as a group or section place says it
+// came to the start once it is put; any other answer is dropped unsaid, as is a request that fails.
+async function moveSideToPair() {
+  const side = SPLIT.doc;
+  if (SIDE_PAIR_ASKING || !SPLIT.open || !side || !META || offlineNow()) return;
+  if (linkedPartner(docInfo(DOC)) !== side || drawnFromSource(side) || !SPLIT.meta || !sidePageBox(1)) return;
+  const point = pairReadingPoint(),
+    main = DOC,
+    switchCount = SWITCHSEQ,
+    visit = SPLIT.visit;
+  if (!point || !main) return;
+  SIDE_PAIR_ASKING = true;
+  markSidePairBusy(true);
+  let answer;
+  try {
+    answer = await askPlaceAtPoint(main, point, META.pages_build);
+  } catch (error) {
+    return; // silent, as a tab switch's: the side pane stays where it is
+  } finally {
+    SIDE_PAIR_ASKING = false;
+    markSidePairBusy(false);
+  }
+  if (!SPLIT.open || SPLIT.doc !== side || SPLIT.visit !== visit || DOC !== main || SWITCHSEQ !== switchCount) return;
+  const to = answer.to,
+    place = placeOnPage(to);
+  if (
+    linkedPartner(docInfo(DOC)) === side &&
+    answer.level !== 'none' &&
+    to &&
+    !to.place_error &&
+    SPLIT.meta &&
+    to.pdf_build === SPLIT.meta.pages_build &&
+    place
+  ) {
+    if (!placeSidePair(place.page, place.y, to.boxes || [])) return;
+  } else if (answer.level !== 'none' && !(to && to.place_error)) return;
+  const note = arrivalNote(answer);
+  if (note)
+    lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: SIDE_PAIR_SOURCE, life: NOTICE_LIFE.TIMER });
+}
+
 // ------------------------------------------------ Viewer startup and page-wide input
 
 // The seams platform calls the features through (docs/handbook/viewer.md §모듈 경계), each registered here once. This
@@ -41977,6 +43278,12 @@ setPageSurface({
   pageSource: pageSrc,
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
+});
+setPairPlaces({
+  readingPoint: pairReadingPoint,
+  readingDepth: pairReadingDepth,
+  placeAt: placeAtDepth,
+  flashBoxes: flashPairBoxes,
 });
 setPageNavigation({
   leaveSearch: searchLeave,
@@ -42027,8 +43334,14 @@ setDocumentNavigation({
   open: async (doc) => {
     await switchDoc(doc);
   },
+  openTab: switchDocByTab,
 });
-setSplitPane({ docsNoted: refreshSide, sideDoc: shownSideDoc, addressChanged: followSideHash });
+setSplitPane({
+  docsNoted: refreshSide,
+  docsDrawn: followMainPane,
+  sideDoc: shownSideDoc,
+  addressChanged: followSideHash,
+});
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin
 // list first, then the pages, the Markdown surface, the composer), and the parts of the frame features draw.
@@ -42210,6 +43523,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'split-zoom':
       zoomSide(Number(control.dataset.step) || 0);
+      break;
+    case 'split-pair':
+      if (control.getAttribute('aria-disabled') !== 'true') void moveSideToPair();
       break;
     case 'selmode':
       setSelectMode(!SELMODE);
@@ -42398,12 +43714,13 @@ document.addEventListener('click', (event) => {
       if (id !== null) openEdit(id);
       break;
     case 'doc': {
-      // inMenu is read before switchDoc(): for a cached document switchDoc finishes synchronously through drawDocTabs,
-      // which redraws the open #nav-sheet (drawDocsMenu) and detaches the control from the DOM. control.closest() after
-      // switchDoc would return null, leaving the sheet open and blocking the next tap on a tab.
+      // A user tab switch (documents/flow-pair.ts switchDocByTab). inMenu is read before it: for a cached document the
+      // switch finishes synchronously through drawDocTabs, which redraws the open #nav-sheet (drawDocsMenu) and
+      // detaches the control from the DOM. control.closest() after the switch would return null, leaving the sheet
+      // open and blocking the next tap on a tab.
       const inMenu = !!control.closest('#nav-sheet');
       if (control.closest('#doc-pop')) closeDocMenu(true);
-      switchDoc(control.dataset.doc);
+      switchDocByTab(control.dataset.doc);
       if (inMenu) $('#nav-sheet').close();
       break;
     }
@@ -42413,6 +43730,26 @@ document.addEventListener('click', (event) => {
     case 'doc-more':
       toggleDocMenu();
       break; // [+N]: the documents popover (documents/view-tabs.ts)
+    case 'pair-link':
+      if (control.getAttribute('aria-disabled') !== 'true' && DOC) void pressPairSwitch(DOC);
+      break; // the translation pair's link switch (documents/flow-pair.ts)
+    case 'lag-toggle':
+      toggleLag();
+      break; // the lag section's head (documents/flow-pair-lag.ts)
+    case 'lag-go':
+    case 'lag-pair':
+      if (control.getAttribute('aria-disabled') !== 'true')
+        pressLagRow(control.dataset.act, Number(control.dataset.row));
+      break; // a lag row's source side, or its translation side (documents/flow-pair.ts)
+    case 'lag-more':
+      if (control.getAttribute('aria-disabled') !== 'true') void loadLag(false);
+      break; // the lag list's next page (documents/flow-pair-lag.ts)
+    case 'pair-place': {
+      const pin = findAnyPin(id);
+      if (pin && pin.pair && pin.file && pin.lo != null && pin.hi != null)
+        void showPairPlace(pdoc(pin), { file: pin.file, lo: pin.lo, hi: pin.hi }, pin.pair.doc, control);
+      break;
+    } // a card's [짝 자리 보기], aria-disabled while offline, which showPairPlace refuses (documents/flow-pair.ts)
     case 'nav-sheet':
       openNavigationSheet();
       break;
@@ -42679,7 +44016,7 @@ document.addEventListener('click', (event) => {
   }
 });
 $('#doc-select').addEventListener('change', (event) => {
-  if (event.target instanceof HTMLSelectElement) switchDoc(event.target.value);
+  if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
 $('#revision-file').addEventListener('change', renderRevisionFile);
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
@@ -42790,7 +44127,7 @@ document.addEventListener('keydown', (event) => {
         event.preventDefault();
         closePageList(false);
         closeDocMenu($('#doc-pop').contains(target));
-        switchDoc(entry.key);
+        switchDocByTab(entry.key);
       }
       return;
     }
@@ -42981,6 +44318,7 @@ async function boot() {
   const pinsLoaded = await loadPins();
   restoreView(view);
   drawDocTabs();
+  void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)
   updateSectionStrip();
   bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)
