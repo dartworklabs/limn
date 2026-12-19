@@ -78,6 +78,7 @@ OTHERS = {
     ("platform/notices.ts", "bannerNote"): 1,
     ("offline/view.ts", "offUiReveal"): 1,
     ("pdf/view-outline.ts", "outlineFollow"): 1,
+    ("pdf/view-reference.ts", "drawReference"): 2,  # only the preview scrolls to the destination
     ("pdf/view-page-list.ts", "pageListKey"): 1,
     ("pdf/view-page-list.ts", "revealPageRow"): 1,
     ("pins/flow-reply.ts", "openReply"): 1,

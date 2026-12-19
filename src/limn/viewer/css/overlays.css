@@ -85,3 +85,18 @@ button.dp-row:focus-visible{outline-offset:-2px}   /* inside the row: the list s
 #doc-pop-none{margin:0;padding:var(--space-2);color:var(--muted-foreground)}
 #doc-pop>.pair-switch{flex:none;align-self:flex-start;margin-bottom:var(--space-1)}   /* the pair switch above the rows while the source link is folded (documents/view-pair-switch.ts) */
 @media (hover:none) and (pointer:coarse){#doc-pop #doc-pop-list{grid-template-columns:var(--space-1) 16px minmax(0,1fr) auto var(--space-1)}.dp-row .dp-k{display:none}}   /* a touch-only screen has no Alt key to press (#doc-pop: over the touch rule in responsive.css) */
+
+/* PDF text and links share the page's own pointer gestures. Only the reference is a hit target. */
+.ref-layer{position:absolute;inset:0;z-index:0;pointer-events:none}
+.pg .pdf-ref{position:absolute;pointer-events:auto;background:transparent;color:var(--primary);border:0;padding:0;
+  border-radius:0;min-height:0;min-width:0;box-shadow:inset 0 -1px color-mix(in srgb,var(--primary) 50%,transparent)}
+.pg .pdf-ref:is([aria-expanded=true],:focus-visible){background:color-mix(in srgb,var(--primary) 10%,transparent);box-shadow:inset 0 -2px var(--primary)}
+body.selmode .pdf-ref{pointer-events:none}
+.ref-preview{position:fixed;z-index:15;display:flex;flex-direction:column;overflow:hidden;background:var(--popover);color:var(--popover-foreground);
+  border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);border:1px solid var(--border)}
+.ref-head{display:flex;align-items:center;gap:var(--space-1);padding:var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  font-size:var(--text-sm);font-weight:600;border-bottom:1px solid var(--border)}
+.ref-head span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ref-body{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;background:var(--card)}
+.ref-body canvas{display:block}
+@media(pointer:coarse){.ref-head .btn-icon{width:var(--control-h-touch);height:var(--control-h-touch)}}

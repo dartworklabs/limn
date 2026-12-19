@@ -144,7 +144,7 @@ STATUS_OWN = {
 }
 
 
-def search_pdf(pages=PAGES, outline=False):
+def search_pdf(pages=PAGES, outline=False, *, references=False):
     """A PDF of `pages` (the PAGES shape; a line may carry a fourth item, the text matrix's a b c d - (0, 1, -1, 0) runs it
     upward) that PDF.js reads as text: F1 is the standard Helvetica, F2 an unembedded CID
     font whose ToUnicode map gives each code its character, so Hangul - composed or as jamo - and combining marks come
@@ -187,6 +187,8 @@ def search_pdf(pages=PAGES, outline=False):
         outline = [("".join(text for _, text in page[0][2]), i + 1) for i, page in enumerate(pages)]
     entries = list(outline or [])
     catalog = "<< /Type /Catalog /Pages 2 0 R%s >>" % (" /Outlines %d 0 R" % root if entries else "")
+    if references:
+        catalog = catalog[:-2] + " /Names << /Dests << /Names [(cite.sample) [10 0 R /XYZ 72 410 null]] >> >> >>"
     objs = [
         catalog.encode(),
         ("<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, n)).encode(),
@@ -217,6 +219,13 @@ def search_pdf(pages=PAGES, outline=False):
                 " /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>" % (*LETTER, 9 + 2 * i)
             ).encode()
         )
+        if references and not i:
+            annotations = (
+                b" /Annots [<< /Subtype /Link /Rect [72 716 110 732] /Dest (cite.sample) >>"
+                b" << /Subtype /Link /Rect [112 716 168 732] /Dest [12 0 R /XYZ 72 690 null] >>"
+                b" << /Subtype /Link /Rect [180 716 225 732] /A << /S /URI /URI (https://example.com/) >> >>] >>"
+            )
+            objs[-1] = objs[-1][:-2] + annotations
         objs.append(stream(body.encode("ascii")))
     if entries:
         m = len(entries)
@@ -1298,6 +1307,76 @@ class SearchFinds(SearchBase):
         self.assertEqual(page.locator("#p1 .mark").count(), 1)
         self.assertEqual(page.locator("#p1 .mark.quoted").count(), 0)
         self.assertEqual(page.locator(".pin .q-t").count(), 0)
+
+    def reference_page(self, dev=DESKTOP):
+        """One named and one explicit destination, and an external URL that must stay inert."""
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf(references=True))
+        page = self.view(dev)
+        page.set_default_timeout(5000)
+        page.locator("#p1 .pdf-ref").first.wait_for()
+        return page
+
+    def test_reference_preview_stays_on_the_reading_page(self):
+        page = self.reference_page()
+        links = page.locator("#p1 .pdf-ref")
+        self.assertEqual(links.count(), 2)
+        top = page.locator("#left").evaluate("e=>e.scrollTop")
+        links.first.hover()
+        preview = page.locator(".ref-preview")
+        preview.locator("canvas").wait_for()
+        self.assertIn("2쪽", preview.inner_text())
+        self.assertGreater(preview.locator(".ref-body").evaluate("e=>e.scrollTop"), 80)
+        links.last.click()
+        page.wait_for_function(
+            "document.querySelector('.ref-preview canvas') && document.querySelector('.ref-preview').innerText.includes('3쪽')"
+        )
+        page.keyboard.press("Escape")
+        preview.wait_for(state="hidden")
+        self.assertEqual(page.locator("#left").evaluate("e=>e.scrollTop"), top)
+        links.first.focus()
+        page.keyboard.press("Enter")
+        preview.locator("canvas").wait_for()
+        page.locator(".ref-preview button").last.click()
+        preview.wait_for(state="hidden")
+        self.assertEqual(page.locator(".sel.pending").count(), 0)
+
+    def test_reference_hover_leaves_and_click_holds_until_scroll(self):
+        page = self.reference_page()
+        link = page.locator("#p1 .pdf-ref").first
+        preview = page.locator(".ref-preview")
+        link.hover()
+        preview.wait_for()
+        page.mouse.move(1, 1)
+        preview.wait_for(state="hidden")
+        link.click()
+        preview.wait_for()
+        preview.locator("button").first.click()
+        self.assertGreater(preview.locator("canvas").evaluate("e=>e.offsetWidth/e.parentNode.clientWidth"), 1.9)
+        page.locator("#left").evaluate("e=>e.scrollTop+=60")
+        preview.wait_for(state="hidden")
+
+    def test_reference_drag_is_still_a_selection(self):
+        page = self.reference_page()
+        link = page.locator("#p1 .pdf-ref").first
+        link.hover()
+        page.locator(".ref-preview canvas").wait_for()
+        box = link.bounding_box()
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * 2, box["y"] + box["height"] / 2, steps=6)
+        page.mouse.up()
+        page.locator("#sel-pop").wait_for()
+        self.assertFalse(page.locator(".ref-preview").is_visible())
+
+    def test_reference_touch_opens_and_dismisses_without_a_pick(self):
+        page = self.reference_page(PHONES["phone 320x720"])
+        page.locator("#p1 .pdf-ref").last.tap()
+        page.locator(".ref-preview canvas").wait_for()
+        box = page.locator(".ref-preview").bounding_box()
+        self.assertGreaterEqual(box["x"], 0)
+        self.assertLessEqual(box["x"] + box["width"], 320)
+        page.locator(".ref-preview button").last.tap()
+        self.assertFalse(page.locator(".ref-preview").is_visible())
+        self.assertFalse(page.evaluate("!!COMPOSE.current || SIDE_OPEN"))
 
     def test_rebuilt_pin_keeps_a_wrapped_quote_after_a_rounded_indent(self):
         """The author's four lines moved to the second column. The 12.0024pt indent rounds to 12pt.

@@ -237,12 +237,23 @@ class HandingTheSelection(unittest.TestCase):
             extract_js_fn("dragRect"),
             extract_js_fn("finishRect"),
             r"""
+            function dismissReference(){LOG.push(["dismissReference"]);}
             const page={dataset:{page:'1'}}, box=()=>({id:'box',classList:{add(){}},remove(){}});
             finishRect(page,box(),0,0,0.5,0.5); LOG.push(['--']);
             REPICK={}; finishRect(page,box(),0,0,0.5,0.5); console.log(JSON.stringify(LOG));
             """,
         )
-        self.assertEqual(got, [["pick", 1, "a"], ["openPopover", "box"], ["--"], ["pick", 1, "a"]])
+        self.assertEqual(
+            got,
+            [
+                ["dismissReference"],
+                ["pick", 1, "a"],
+                ["openPopover", "box"],
+                ["--"],
+                ["dismissReference"],
+                ["pick", 1, "a"],
+            ],
+        )
 
     def test_a_click_off_its_box_drops_the_selection_before_swallowing_the_next_click(self):
         got = run(
