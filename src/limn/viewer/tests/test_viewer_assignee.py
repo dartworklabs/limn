@@ -336,6 +336,8 @@ class ComposerBase(BrowserBase):
             page.mouse.up()
         page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo&&!COMPOSE.picking", timeout=8000)
         settle(page)
+        if device.get("has_touch") and page.evaluate("LAYOUT === 'narrow' && !SIDE_OPEN"):
+            self.press(page, device, "[data-act=pop-more]")
 
     def press(self, page, device, selector):
         """Press the control as the device's person does: a tap, or a mouse click."""

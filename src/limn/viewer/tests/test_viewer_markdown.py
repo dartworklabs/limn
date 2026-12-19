@@ -1776,8 +1776,7 @@ class Phone(MarkdownBase):
         self.assertEqual(page.evaluate("[COMPOSE.current.lo,COMPOSE.current.hi]"), [3, 5])
 
     def test_the_chosen_lines_come_out_from_under_the_sheet(self):
-        """A tap on a block near the screen's bottom opens the sheet over it: the column scrolls so the chosen lines stand
-        above the sheet, as a PDF selection box does (revealBox)."""
+        """A tap opens a quick note. Only Details lifts the sheet and reveals the chosen lines."""
         page = self.open_md(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
         quote = fixture_line("인용 첫")
         page.evaluate(
@@ -1786,7 +1785,13 @@ class Phone(MarkdownBase):
         )
         self.line_el(page, quote).tap()
         page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo===%d" % quote, timeout=5000)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertTrue(page.is_visible("#sel-pop"))
+        page.fill("#sel-pop textarea", "Check this quote")
+        page.tap("[data-act=pop-more]")
         settle(page)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        self.assertEqual(page.input_value("#note"), "Check this quote")
         got = page.evaluate(
             "[document.querySelector('#md .md-sel').getBoundingClientRect().bottom,"
             "document.getElementById('right').getBoundingClientRect().top]"
@@ -1933,8 +1938,12 @@ class ReadingSpot(MarkdownBase):
         for size in ({"width": 841, "height": 673}, {"width": 673, "height": 841}):
             with self.subTest(size=size):
                 page.set_viewport_size(size)
+                band = "mid-overlay" if size["width"] > size["height"] else "tablet-sheet"
+                page.wait_for_function("band => BAND === band", arg=band, timeout=5000)
                 settle(page)
                 self.assertTrue(page.evaluate(SEEN))
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+                self.assertTrue(page.is_visible("#sel-pop"))
 
     def test_a_chosen_line_low_on_screen_is_brought_back_when_the_column_narrows(self):
         """A line clicked near the bottom of a 1440px window, then the window narrowed to 760px (the panel laid over the

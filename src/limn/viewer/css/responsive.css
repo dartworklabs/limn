@@ -239,7 +239,8 @@ body.side-open #grip>svg{display:block;pointer-events:all;position:absolute;top:
 body.side-open #grip:is(.on,:focus-visible)>svg{color:var(--primary)}
 /* Keep the 20 by 28 face independent of the larger touch targets. */
 .outline-edge .outline-close .ic,body.side-open #grip>svg{
-  width:var(--space-5);height:var(--control-h);border-radius:var(--radius);background:var(--popover);stroke-width:2.4}
+  box-sizing:border-box;width:var(--space-5);height:var(--control-h);border:1px solid var(--border-strong);
+  border-radius:var(--radius);background:var(--popover);stroke-width:2.4}
 /* Continue the adjoining surfaces up to the single seam. The transparent hit
    area must not paint a sidebar-coloured strip across the document canvas. */
 body:is(.lay-wide,.lay-mid).side-open #right{border-left-color:transparent}

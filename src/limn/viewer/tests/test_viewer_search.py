@@ -1155,12 +1155,15 @@ class SearchFinds(SearchBase):
         self.assertNotIn("Other column", quote)
         self.assertEqual(page.locator("#p1 .sel.pending.quoted").count(), 2)
 
-    def test_touch_tools_leave_both_lines_visible_above_the_note_sheet(self):
-        """Even a short strip of paper above the phone sheet fits the tools beside a two-line selection."""
+    def test_touch_tools_and_quick_note_leave_both_lines_visible(self):
+        """A phone pick leaves the sheet closed until Details, even while switching modes."""
         page, start, end = self.passage_page(table=True, dev=PHONES["phone 320x720"])
         touch_drag(page.context.new_cdp_session(page), touch_line(*start, *end, 12))
         until(page, "!!COMPOSE.current && !COMPOSE.picking")
         settle(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertTrue(page.is_visible("#sel-pop"))
+        self.assertFalse(page.evaluate("document.activeElement.matches('textarea')"))
         tools = page.locator("#pick-tools")
         tools.wait_for()
         self.assertEqual(page.evaluate(MISSES_44, "#pick-tools button"), [])
@@ -1169,20 +1172,39 @@ class SearchFinds(SearchBase):
         self.assertTrue(
             lines.evaluate_all("""lines => {
                 const tools = document.getElementById('pick-tools').getBoundingClientRect();
-                const sheet = document.getElementById('right').getBoundingClientRect();
+                const sheet = document.getElementById('sel-pop').getBoundingClientRect();
                 return tools.bottom <= sheet.top && lines.every(line => {
                     const r = line.getBoundingClientRect();
                     return r.bottom <= sheet.top && (r.right <= tools.left || r.left >= tools.right ||
                         r.bottom <= tools.top || r.top >= tools.bottom);
                 });
             }"""),
-            "the toolbar and the sheet must leave both underlines visible",
+            "the toolbar and the quick note must leave both underlines visible",
         )
         tools.locator('[data-pick-mode="area"]').tap()
-        page.locator('#composer [data-pick-mode="area"][aria-pressed=true]').wait_for()
+        page.locator('#pick-tools [data-pick-mode="area"][aria-pressed=true]').wait_for()
         self.assertTrue(page.locator("#c-quote").is_hidden())
         tools.locator('[data-pick-mode="text"]').tap()
         self.assertIn("first read", page.locator("#c-quote .q-t").inner_text())
+
+        page.locator("#sel-pop textarea").fill("Keep the quote")
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        page.locator('[data-act="pop-more"]').tap()
+        self.assertTrue(page.is_hidden("#sel-pop"))
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        self.assertEqual(page.input_value("#note"), "Keep the quote")
+
+    def test_touch_quick_save_does_not_raise_the_sheet(self):
+        page, start, end = self.passage_page(table=True, dev=PHONES["phone 390x844"])
+        touch_drag(page.context.new_cdp_session(page), touch_line(*start, *end, 12))
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        self.assertTrue(page.is_visible("#sel-pop"))
+        page.locator("#sel-pop textarea").fill("Keep the quick note")
+        page.locator('[data-act="pop-save"]').tap()
+        page.locator(".mark.quoted").first.wait_for()
+        self.assertTrue(page.is_hidden("#sel-pop"))
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertEqual(page.evaluate("PINS.at(-1).note"), "Keep the quick note")
 
     def test_passage_switch_and_saved_lines(self):
         """Dragging back across a line break follows reading order. A mode change preserves the source and note."""
@@ -3418,10 +3440,11 @@ class SearchPhone(SearchBase):
         cdp = page.context.new_cdp_session(page)
         point = [{"x": 150, "y": 250}]
         cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": point})
-        page.wait_for_selector("#composer", state="visible", timeout=8000)
+        page.wait_for_selector("#sel-pop", state="visible", timeout=8000)
         cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
         page.wait_for_function("document.querySelector('#c-loc').textContent.trim()!==''", timeout=8000)
         settle(page)
+        page.tap("[data-act=pop-more]")
         page.fill("#note", "휴대폰 초안")
         page.evaluate("document.activeElement.blur()")
         settle(page)

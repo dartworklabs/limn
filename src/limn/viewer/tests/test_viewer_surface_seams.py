@@ -295,6 +295,7 @@ class HandingTheSelection(unittest.TestCase):
 # the pins' marks (pins/flow-list.ts).
 LINE_FEATURES = r"""
 const LOG=[];
+function openSelectionPopover(box){LOG.push(['openPopover',box.id]);}
 const TEXT_RUNGS=[{level:'raw'}];
 function buildTextView(stale,ends){LOG.push(['textBuild',typeof stale,ends]); return Promise.resolve(null);}
 function textLevels(range){LOG.push(['textLevels',range.lo,range.hi]); return TEXT_RUNGS;}

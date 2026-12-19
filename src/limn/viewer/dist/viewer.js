@@ -4228,9 +4228,8 @@ function applyLayout() {
   // An in-progress note, edit or reply is never left hidden in a collapsed panel.
   if (!REPICK && (EDITOR.current || REPLY)) setSideOpen(true);
   else if (!REPICK && (COMPOSE.current || !$('#composer').hidden)) {
-    // Keep a floating mouse note on the page across desktop widths. When it becomes a phone sheet,
-    // only its composer is needed, even if this band's default would normally show the list.
-    if (!wasOpen && mode !== LAYOUT_MODE.NARROW && !$('#sel-pop').hidden) setSideOpen(false);
+    // Keep a floating note reachable without lifting a sheet when the device turns or unfolds.
+    if (!wasOpen && !$('#sel-pop').hidden) setSideOpen(false);
     else {
       if (!wasOpen) $('#list').hidden = true;
       setSideOpen(true);
@@ -4710,7 +4709,7 @@ document.addEventListener(
 // Whether syncTyping() is waiting for the press that took the focus (its click or 350ms).
 let TYPING_HELD = false;
 function syncTyping() {
-  const on = !!panelField(),
+  const on = !!panelField() || (LAYOUT === LAYOUT_MODE.NARROW && $('#sel-pop').contains(document.activeElement)),
     body = document.body;
   if (!on && body.classList.contains('typing') && performance.now() - TYPING_PRESS < 300) {
     if (TYPING_HELD) return;
@@ -26739,7 +26738,7 @@ function clearPendingSave() {
 // composer's @-list by the field; a pick's tag is kept on the composer's note (composer/input-mentions.ts mentionModel).
 // [자세히 →] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
 // click off the box cancel the selection as they do without it; a press on the popover is a press inside the box
-// (pressOutsideSelection). Touch and the phone keep the composer alone (it is a sheet).
+// (pressOutsideSelection). A closed phone or tablet sheet stays folded until Details.
 const SELECTION_POPOVER = $('#sel-pop'),
   SELECTION_POPOVER_FIELD = findElement(SELECTION_POPOVER, 'textarea', HTMLTextAreaElement),
   SELECTION_POPOVER_GAP = 8;
@@ -26802,17 +26801,16 @@ function popPlace(
     shown: box.bottom > area.top && box.top < area.bottom,
   };
 }
-// Whether this selection gets the popover: a mouse drag outside the phone layout, not a re-place.
+// Pick the surface once. A keyboard resize or a change of pointer must not take an active note away.
 function wantsSelectionPopover() {
-  return LAYOUT !== LAYOUT_MODE.NARROW && LAST_POINTER === 'mouse' && !REPICK;
+  return !REPICK && (LAYOUT === LAYOUT_MODE.NARROW ? !SIDE_OPEN : LAST_POINTER === 'mouse');
 }
-// Opens the popover for the box a mouse drag just drew (finishRect): the field takes the composer's note and the focus.
 function openSelectionPopover(box) {
   if (!wantsSelectionPopover()) return;
   SELECTION_POPOVER_BOX = box;
   SELECTION_POPOVER_FIELD.value = $('#note').value;
   drawSelectionPopover();
-  if (!SELECTION_POPOVER.hidden) SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
+  if (!SELECTION_POPOVER.hidden && LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
 }
 function closeSelectionPopover() {
   SELECTION_POPOVER_BOX = null;
@@ -26823,17 +26821,16 @@ function isSelectionPopoverOpen() {
   return !SELECTION_POPOVER.hidden;
 }
 // Draws the popover from the selection: the location (or '찾는 중' while the pick runs), the note's placeholder, its
-// place. It closes when its box is not the selection's, the composer is closed, the pick failed or the layout is the
-// phone's.
+// place. It closes when its box is not the selection's, the composer is closed, the pick failed or the document changed.
 function drawSelectionPopover() {
   const selection = COMPOSE.current;
   if (
     !SELECTION_POPOVER_BOX ||
-    COMPOSE.box !== SELECTION_POPOVER_BOX ||
+    (!isMarkdownDoc() && COMPOSE.box !== SELECTION_POPOVER_BOX) ||
     !document.contains(SELECTION_POPOVER_BOX) ||
     $('#composer').hidden ||
     (!selection && !COMPOSE.picking) ||
-    !wantsSelectionPopover()
+    REPICK
   ) {
     closeSelectionPopover();
     return;
@@ -26905,12 +26902,18 @@ function placePickTools() {
 function placeSelectionPopover() {
   const tools = placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
-  if (!wantsSelectionPopover()) {
+  if (LAYOUT === LAYOUT_MODE.NARROW && SIDE_OPEN) {
     closeSelectionPopover();
     return;
   }
-  const area = popoverFreeArea(),
-    box = SELECTION_POPOVER_BOX.getBoundingClientRect(),
+  const area = popoverFreeArea();
+  const viewport = window.visualViewport;
+  if (viewport && LAYOUT === LAYOUT_MODE.NARROW) {
+    area.top = Math.max(area.top, viewport.offsetTop);
+    area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
+  }
+  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
+  const box = anchor.getBoundingClientRect(),
     parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);
   if (span && tools) {
@@ -26933,7 +26936,8 @@ function placeSelectionPopover() {
     else if (tools.bottom + noteHeight + SELECTION_POPOVER_GAP <= area.bottom)
       place.top = Math.round(tools.bottom + SELECTION_POPOVER_GAP);
   }
-  const shown = span !== null;
+  // On a phone the folded sheet offers no second field when the keyboard scrolls the selection away.
+  const shown = span !== null || LAYOUT === LAYOUT_MODE.NARROW;
   SELECTION_POPOVER.style.left = place.left + 'px';
   SELECTION_POPOVER.style.top = place.top + 'px';
   SELECTION_POPOVER.dataset.side = place.side;
@@ -26965,12 +26969,23 @@ SELECTION_POPOVER_FIELD.addEventListener('focus', () => {
 // [자세히 →]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
 // selection.
 function handPopoverToComposer() {
+  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
   closeSelectionPopover();
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    showComposerPanel();
+    revealBox(anchor);
+    if (LAST_POINTER === 'mouse') $('#note').focus();
+    return;
+  }
   setSide(true);
   applySide();
   $('#note').focus();
 }
-new ResizeObserver(placeSelectionPopover).observe($('#doc')); // a zoom moves the box with its page
+window.visualViewport?.addEventListener('resize', placeSelectionPopover);
+window.visualViewport?.addEventListener('scroll', placeSelectionPopover);
+const selectionSize = new ResizeObserver(placeSelectionPopover);
+selectionSize.observe($('#doc'));
+selectionSize.observe($('#right'));
 
 // ------------------------------------------------ Input method composition
 // Whether an input method's composition is open (imeOpen): the element it is open in, kept by three listeners.
@@ -32167,16 +32182,24 @@ function pickLines(
   linePick().setBusy(false);
   $('#c-err').hidden = true;
   $('#c-body').hidden = false;
-  showComposerPanel();
+  const quick = LAYOUT === LAYOUT_MODE.NARROW && !SIDE_OPEN;
+  if (quick) applySide();
+  else showComposerPanel();
   setComposeDismissedOverlap(null);
   selection.overlaps = overlapsFor(selection, PINS);
   setSnipOpen(false);
   linePick().renderComposer();
   linePick().renderVerdictRow();
+  const leaf = findMaybe(document, '#md .md-sel', HTMLElement);
+  if (quick && leaf) {
+    linePick().openPopover(leaf);
+    return;
+  }
+  if (quick) showComposerPanel();
   $('#composer').scrollTop = 0;
   if (LAYOUT !== LAYOUT_MODE.WIDE) $('#right').scrollTop = 0;
   // the chosen lines out from under the sheet (compact), as a PDF box is
-  revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement));
+  revealBox(chosenPassage() || leaf);
   if (LAST_POINTER === 'mouse') $('#note').focus({ preventScroll: true });
 }
 
@@ -33072,7 +33095,7 @@ function suggestSaveRefused(selection, data) {
 // ------------------------------------------------ composer
 
 // Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
-// mouse popover leaves a collapsed panel alone; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
+// floating note leaves a collapsed panel alone; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
 // The first-visit hint on how to pick goes (endTopic): it has been done.
 async function pick(region, downhill) {
   const seq = setPickseq(PICKSEQ + 1),
@@ -33097,11 +33120,12 @@ async function pick(region, downhill) {
     $('#c-body').hidden = false;
     // a second pick over a selection: its verdict buttons go off, with the reason, until the place is found
     composerVerdict().drawRow();
-    if (COMPOSE.box && wantsSelectionPopover()) applySide();
+    const floating = COMPOSE.box && wantsSelectionPopover();
+    if (floating) applySide();
     else showComposerPanel();
     // composing in the overlay pads the PDF by the panel width (CSS): re-fit now, then reveal the box
     if (MID_OVERLAY) relayout();
-    if (LAYOUT !== LAYOUT_MODE.WIDE) {
+    if (LAYOUT !== LAYOUT_MODE.WIDE && !floating) {
       $('#right').scrollTop = 0;
       revealBox(COMPOSE.box);
     }
@@ -45606,7 +45630,7 @@ setPageMarkdown({
 setPageChanges({ setMode: setViewMode });
 // The seams the Markdown surface calls the features above it through (markdown/state-seams.ts).
 setTextSurface({ build: buildTextView, levels: textLevels });
-setLinePick({ compare: bannerCompare, setBusy, renderComposer, renderVerdictRow });
+setLinePick({ openPopover: openSelectionPopover, compare: bannerCompare, setBusy, renderComposer, renderVerdictRow });
 setLineMarks({ draw: marks, quoteOpen });
 // The composer's seams (composer/state-seams.ts) and the pin list's (pins/state-seams.ts): the verdict row and the
 // verdict a save carries, the pin list a save changes, the queue a save goes into while cut off, the edit card and the
@@ -45881,6 +45905,7 @@ document.addEventListener('click', (event) => {
       break; // a take-back's [되돌리기] on its line (verdict/flow-cancel.ts)
     case 'pop-more':
       handPopoverToComposer();
+      if (COMPOSE.current) renderComposer();
       break; // the note popover by the box hands over to the composer in the panel
     case 'overlap-append': {
       const text = $('#note').value.trim();

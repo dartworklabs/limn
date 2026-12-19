@@ -1197,11 +1197,12 @@ class OutlineFollow(OutlineBase):
                     style = "e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderWidth,s.color]}"
                     thumb = button.locator("svg")
                     paint = """e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderWidth,
-                        s.boxShadow,s.strokeWidth,s.borderRadius,s.width,s.height]}"""
+                        s.boxShadow,s.strokeWidth,s.borderRadius,s.width,s.height,s.borderColor,s.borderStyle]}"""
                     self.assertEqual(thumb.evaluate(paint), pin_handle.evaluate(paint))
-                    self.assertEqual(thumb.evaluate(paint)[1:3], ["0px", "none"])
+                    self.assertEqual(thumb.evaluate(paint)[1:3], ["1px", "none"])
+                    self.assertEqual(thumb.evaluate(paint)[-2:], ["rgb(162, 158, 153)", "solid"])
                     self.assertEqual(thumb.evaluate(paint)[0], "rgb(255, 255, 255)")
-                    self.assertEqual(thumb.evaluate("e => [e.clientWidth, e.clientHeight]"), [20, 28])
+                    self.assertEqual((right["width"], right["height"]), (20, 28))
                     self.assertEqual(button.evaluate(style)[:2], ["rgba(0, 0, 0, 0)", "0px"])
                     self.assertEqual(
                         page.locator("#outline-grip").evaluate(style), page.locator("#grip").evaluate(style)

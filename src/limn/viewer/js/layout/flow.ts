@@ -200,9 +200,8 @@ function applyLayout() {
   // An in-progress note, edit or reply is never left hidden in a collapsed panel.
   if (!REPICK && (EDITOR.current || REPLY)) setSideOpen(true);
   else if (!REPICK && (COMPOSE.current || !$('#composer').hidden)) {
-    // Keep a floating mouse note on the page across desktop widths. When it becomes a phone sheet,
-    // only its composer is needed, even if this band's default would normally show the list.
-    if (!wasOpen && mode !== LAYOUT_MODE.NARROW && !$('#sel-pop').hidden) setSideOpen(false);
+    // Keep a floating note reachable without lifting a sheet when the device turns or unfolds.
+    if (!wasOpen && !$('#sel-pop').hidden) setSideOpen(false);
     else {
       if (!wasOpen) $('#list').hidden = true;
       setSideOpen(true);
@@ -682,7 +681,7 @@ document.addEventListener(
 // Whether syncTyping() is waiting for the press that took the focus (its click or 350ms).
 let TYPING_HELD = false;
 function syncTyping() {
-  const on = !!panelField(),
+  const on = !!panelField() || (LAYOUT === LAYOUT_MODE.NARROW && $('#sel-pop').contains(document.activeElement)),
     body = document.body;
   if (!on && body.classList.contains('typing') && performance.now() - TYPING_PRESS < 300) {
     if (TYPING_HELD) return;

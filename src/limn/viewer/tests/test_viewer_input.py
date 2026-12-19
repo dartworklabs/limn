@@ -1209,6 +1209,7 @@ class DraftPersistence(ViewerBase):
         cdp = self.cdp(page)
         self.long_press_pick(cdp, page)
         lo = page.evaluate("COMPOSE.current.lo")
+        page.tap("[data-act=pop-more]")
         page.locator("#note").fill("폰에서 쓰던 메모")
         page.wait_for_function(DRAFT_SAVED, arg="폰에서 쓰던 메모")
         page.go_back()
@@ -1502,11 +1503,15 @@ class FoldOverlay(ViewerBase):
                 self.tap(cdp, x, y)
                 page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo", timeout=8000)
                 nothing_follows(page)  # the tap-pick's ghost click and focus, after the opening transition
-                panel = page.locator("#right").bounding_box()
-                self.assertLessEqual(panel["x"], x)
-                self.assertLessEqual(x, panel["x"] + panel["width"])
-                self.assertLessEqual(panel["y"], y)
-                self.assertLessEqual(y, panel["y"] + panel["height"])
+                if dev == PHONE:
+                    self.assertTrue(page.is_visible("#sel-pop"))
+                    self.assertFalse(page.evaluate("SIDE_OPEN || document.activeElement.matches('textarea')"))
+                else:
+                    panel = page.locator("#right").bounding_box()
+                    self.assertLessEqual(panel["x"], x)
+                    self.assertLessEqual(x, panel["x"] + panel["width"])
+                    self.assertLessEqual(panel["y"], y)
+                    self.assertLessEqual(y, panel["y"] + panel["height"])
                 self.assertEqual(page.evaluate("window.__clicks"), [])
                 self.assertEqual(page.evaluate("KIND_NEW"), "fix")
                 self.assertNotEqual(page.evaluate("document.activeElement.id"), "note")
@@ -1608,8 +1613,9 @@ class PhoneSheet(ViewerBase):
                 count = page.evaluate("PINS.length")
                 self.long_press_pick(cdp, page)
                 self.assertEqual(page.locator("#list").is_visible(), was_open)
-                page.fill("#note", "Phone note")
-                page.tap("#btn-save")
+                self.assertEqual(page.evaluate("SIDE_OPEN"), was_open)
+                page.fill("#note" if was_open else "#sel-pop textarea", "Phone note")
+                page.tap("#btn-save" if was_open else "[data-act=pop-save]")
                 page.wait_for_function("n=>PINS.length>n && !COMPOSE.saving", arg=count, timeout=8000)
                 settle(page)
                 self.assertEqual(page.evaluate("SIDE_OPEN"), was_open)
@@ -1708,6 +1714,7 @@ class PhoneSheet(ViewerBase):
         page = self.view(PHONE)
         cdp = self.cdp(page)
         self.long_press_pick(cdp, page)
+        page.tap("[data-act=pop-more]")
         x, y = self.center(page, "#sheet-grip")
         self.swipe(cdp, x, y, x, 825, steps=14)
         settle(page)
@@ -2668,6 +2675,26 @@ class BottomActionRow(ViewerBase):
         settle(page)
         f = page.evaluate(FOOTERS)
         self.assertAlmostEqual(f["save"]["bottom"], 908 - 330, delta=1)
+
+    def test_a_phone_quick_note_stays_above_the_keyboard_and_survives_scroll(self):
+        page = self.view(phone(390, 844), init=KB_VISUAL_ONLY)
+        self.long_press_pick(self.cdp(page), page, 180, 450)
+        page.tap("#sel-pop textarea")
+        page.keyboard.insert_text("간편 메모")
+        page.evaluate("window.__setKb(370)")
+        settle(page)
+        for scroll in (False, True):
+            if scroll:
+                page.evaluate("document.getElementById('left').scrollTop = 1400")
+                settle(page)
+            pop = page.locator("#sel-pop").bounding_box()
+            self.assertGreaterEqual(pop["y"], 0)
+            self.assertLessEqual(pop["y"] + pop["height"], 474)
+            self.assertFalse(page.evaluate("SIDE_OPEN"))
+            self.assertEqual(page.input_value("#sel-pop textarea"), "간편 메모")
+        page.tap("#sel-pop [data-act=cancel]")
+        self.assertTrue(page.is_hidden("#sel-pop"))
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
 
     def test_the_save_row_sits_on_a_keyboard_that_shrinks_only_the_visual_viewport(self):
         """411x908, the note focused, a browser that keeps the layout and shrinks only the visual viewport by 330px (iOS
@@ -4293,7 +4320,10 @@ class TouchLayoutBands(ViewerBase):
         for w, h in ((768, 1024), (820, 1180)):
             with self.subTest(w=w, h=h):
                 page = self.view(touch_device(w, h))
-                self.long_press_pick(self.cdp(page), page)  # a real touch selection, with its pending box
+                self.long_press_pick(self.cdp(page), page)
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+                page.tap("[data-act=pop-more]")
+                settle(page)
                 got = page.evaluate(
                     """() => {const R = s => document.querySelector(s).getBoundingClientRect(), box = R('.sel.pending');
                       return {sheet: [R('#right').top, R('#right').height], nav: R('#doc-nav').bottom, box: [box.top, box.bottom],
@@ -5237,7 +5267,7 @@ class BarAndSheets(ViewerBase):
         """While the note has focus the line steps aside for the keyboard."""
         page = self.stale_view(BAR_PHONES[0])
         self.long_press_pick(self.cdp(page), page)
-        page.focus("#note")
+        page.focus("#sel-pop textarea")
         page.wait_for_function("!document.querySelector('#status-dock').getClientRects().length")
 
     def test_every_compact_band_moves_rebuild_into_more(self):
@@ -5656,7 +5686,7 @@ class BarAndSheets(ViewerBase):
         bar does this job): the sheet closes, and the note and the reading spot stay (s10_fold_cover)."""
         page = self.docs_view(BAR_PHONES[4])
         self.long_press_pick(self.cdp(page), page)
-        page.fill("#note", "펼치기 전 메모")
+        page.fill("#sel-pop textarea", "펼치기 전 메모")
         page.evaluate("document.activeElement.blur()")
         page.evaluate("openNavigationSheet()")
         settle(page)
@@ -6294,6 +6324,7 @@ class SheetCloseFocus(ViewerBase):
         page = self.view(phone(411, 908), init=NO_PNG_CHIP)
         cdp = self.cdp(page)
         self.long_press_pick(cdp, page)
+        page.tap("[data-act=pop-more]")
         self.tap(cdp, *self.center(page, "#note"))
         settle(page)
         self.assertEqual(page.evaluate(self.STATE), ["note", "solid"])
@@ -7846,7 +7877,7 @@ class ClickOffCancelsSelection(ViewerBase):
             with self.subTest(device=name):
                 page = self.view(device)
                 cdp = self.select(page, device)
-                page.locator("#note").fill("이 문장을 고쳐 주세요")
+                page.locator("#sel-pop textarea" if device == PHONE else "#note").fill("이 문장을 고쳐 주세요")
                 lo = page.evaluate("COMPOSE.current.lo")
                 x, y = self.blank(page)
                 self.press(page, cdp, x, y)

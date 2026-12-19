@@ -45,7 +45,7 @@ import type { PickDrag } from './state-seams.ts';
 import { banner, bannerCompare, bannerRepick } from './flow-repick-banner.ts';
 
 // Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
-// mouse popover leaves a collapsed panel alone; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
+// floating note leaves a collapsed panel alone; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
 // The first-visit hint on how to pick goes (endTopic): it has been done.
 async function pick(region: PickDrag, downhill?: boolean) {
   const seq = setPickseq(PICKSEQ + 1),
@@ -70,11 +70,12 @@ async function pick(region: PickDrag, downhill?: boolean) {
     $('#c-body').hidden = false;
     // a second pick over a selection: its verdict buttons go off, with the reason, until the place is found
     composerVerdict().drawRow();
-    if (COMPOSE.box && wantsSelectionPopover()) applySide();
+    const floating = COMPOSE.box && wantsSelectionPopover();
+    if (floating) applySide();
     else showComposerPanel();
     // composing in the overlay pads the PDF by the panel width (CSS): re-fit now, then reveal the box
     if (MID_OVERLAY) relayout();
-    if (LAYOUT !== LAYOUT_MODE.WIDE) {
+    if (LAYOUT !== LAYOUT_MODE.WIDE && !floating) {
       $('#right').scrollTop = 0;
       revealBox(COMPOSE.box);
     }
