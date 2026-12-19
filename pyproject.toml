@@ -43,6 +43,7 @@ exclude = ["**/tests/**", "**/test_*.py", "src/limn/viewer/types/**"]
 
 [tool.hatch.build.targets.sdist]
 include = [
+    "package.json", "package-lock.json",
     "src/limn", "typst/Cargo.toml", "typst/Cargo.lock", "typst/src", "tests", "conftest.py", "tools", "docs", "skill",
     "README.md", "README.ko.md", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md",
     "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md",

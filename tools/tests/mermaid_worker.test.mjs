@@ -1,0 +1,85 @@
+/** Run the shipped worker in a fresh DOM-free thread. Bridge only the dedicated worker message and close APIs. */
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import test from 'node:test';
+import { Worker } from 'node:worker_threads';
+
+const moduleURL = new URL('../../src/limn/vendor/mermaid/worker.mjs', import.meta.url);
+const harness = `
+  const {parentPort,workerData} = require('node:worker_threads');
+  globalThis.self = new EventTarget();
+  self.close = () => parentPort.close();
+  self.postMessage = data => parentPort.postMessage(data);
+  import(workerData).then(() => {
+    parentPort.on('message', requests => {
+      for (const data of requests) self.dispatchEvent(new MessageEvent('message',{data}));
+    });
+  });
+`;
+
+/** Queue requests before startup, collect replies through exit, and fail a worker that never closes itself. */
+async function send(...requests) {
+  const worker = new Worker(harness, { eval: true, workerData: moduleURL.href });
+  const replies = [];
+  worker.on('message', (data) => replies.push(data));
+  try {
+    const exited = once(worker, 'exit', { signal: AbortSignal.timeout(5000) });
+    worker.postMessage(requests);
+    assert.deepEqual(await exited, [0]);
+    assert.equal(replies.length, 1);
+    return replies[0];
+  } finally {
+    await worker.terminate();
+  }
+}
+
+test('one worker answers the first request only, with plain Korean SVG and fixed paint', async () => {
+  const code = 'graph TD\nsubgraph 검토\nA[초안] --> B[수정]\nend';
+  const reply = await send({ code }, { code: 'sequenceDiagram\nA->>B: 결정' }, null);
+  assert.deepEqual(Object.keys(reply), ['svg']);
+  assert.match(reply.svg, /<text\b[^>]*>초안<\/text>/);
+  assert.doesNotMatch(reply.svg, /결정|<foreignObject|<style| style=|var\(/i);
+});
+
+test('invalid messages, syntax errors and unavailable diagrams return no source or partial picture', async () => {
+  for (const data of [
+    null,
+    {},
+    { code: 1 },
+    { code: 'graph TD\nA-->B', config: {} },
+    { code: 'flowchart TD\nA[broken' },
+  ]) {
+    assert.deepEqual(await send(data), { error: 'invalid' });
+  }
+  assert.deepEqual(await send({ code: 'pie\n"검토": 1' }), { error: 'unsupported' });
+});
+
+test('reject directives, HTML, images, clicks, links and styling even inside groups', async () => {
+  for (const code of [
+    '---\nconfig:\n  theme: dark\n---\nflowchart LR\nA-->B',
+    'flowchart LR\n%%{init: {"securityLevel":"loose"}}%%\nA-->B',
+    'graph LR\nA["<b>rich</b>"]',
+    'graph LR\nA@{ img: "/image.png", label: "test" }',
+    'graph LR\nA --> B\nclick A "/local"',
+    'graph LR\nA --> B\nclick A call onClick()',
+    'graph LR\nsubgraph test\nA --> B\nstyle A fill:red\nend',
+    'graph LR\nA:::named --> B',
+    'graph LR\nA --> B\nclassDef named fill:red',
+    'graph LR\nA --> B\nlinkStyle 0 stroke:red',
+    'sequenceDiagram\nA->>B: [link](/local)',
+    'sequenceDiagram\nloop 다시\nlink A: local @ /local\nA->>B: 검토\nend',
+    'sequenceDiagram\nA->>B: test\nproperties A: {"action":"test"}',
+    'sequenceDiagram\nrect red\nA->>B: 확인\nend',
+  ]) {
+    assert.deepEqual(await send({ code }), { error: 'unsupported' }, code);
+  }
+});
+
+test('the 16 KiB limit counts UTF-8 bytes and a short source cannot expand to more than 256 edges', async () => {
+  const start = 'sequenceDiagram\nA->>B: 요청\n%%';
+  const code = start + 'x'.repeat(16384 - Buffer.byteLength(start));
+  assert.ok((await send({ code })).svg);
+  assert.deepEqual(await send({ code: code + 'x' }), { error: 'limit' });
+  const nodes = Array.from({ length: 17 }, (_, i) => 'x' + i).join(' & ');
+  assert.deepEqual(await send({ code: 'flowchart TD\n' + nodes + ' --> ' + nodes }), { error: 'limit' });
+});

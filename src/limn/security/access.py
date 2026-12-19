@@ -747,6 +747,7 @@ READ_PATHS = frozenset(
         "/api/version",
         "/sw.js",
         "/md-parse.mjs",
+        "/vendor/mermaid/worker.mjs",
         "/viewer.js",
         "/api/build",
         "/pdf",

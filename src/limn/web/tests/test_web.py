@@ -284,6 +284,7 @@ GET_ROUTES = (
     "/api/meta",
     "/sw.js",
     "/md-parse.mjs",
+    "/vendor/mermaid/worker.mjs",
     "/viewer.js",
     "/api/revisions",
     "/api/revision-diff",

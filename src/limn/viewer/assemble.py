@@ -48,9 +48,9 @@ from limn.viewer.mark import FILES as BRAND_FILES, Brand, Icon, brand
 # One entry of the message table: an English string, or plural forms {"one": ..., "other": ...} for a key with {n}.
 Message: TypeAlias = str | dict[str, str]
 # The bundled libraries GET /vendor/<library>/<file> serves: PDF.js (default_pdfjs_dir), the Pretendard font
-# (default_pretendard_dir), markdown-it (default_markdown_it_dir) and KaTeX (default_katex_dir). Lucide's icons are
-# inlined in the page, never served.
-VendorLibrary: TypeAlias = Literal["pdfjs", "pretendard", "markdown-it", "katex"]
+# (default_pretendard_dir), markdown-it (default_markdown_it_dir) and KaTeX (default_katex_dir), plus the Mermaid worker.
+# Lucide's icons are inlined in the page, never served.
+VendorLibrary: TypeAlias = Literal["pdfjs", "pretendard", "markdown-it", "katex", "mermaid"]
 
 
 def default_pdfjs_dir() -> Path:
@@ -62,6 +62,11 @@ def default_markdown_it_dir() -> Path:
     """Return the package's bundled markdown-it directory: the ESM browser build the Markdown parse worker imports
     (vendor/markdown-it/README.md). There is no run setting for another one."""
     return Path(__file__).resolve().parent.parent / "vendor" / "markdown-it"
+
+
+def default_mermaid_dir() -> Path:
+    """Locate the package's standalone diagram worker, with no run-specific override."""
+    return Path(__file__).resolve().parent.parent / "vendor" / "mermaid"
 
 
 def default_katex_dir() -> Path:

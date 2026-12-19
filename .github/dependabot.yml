@@ -5,7 +5,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-  # The viewer's type checker (package.json devDependencies); nothing here ships with Limn.
+  # Viewer tooling and Mermaid packages. Rebuild and review the committed worker on updates.
   - package-ecosystem: npm
     directory: /
     schedule:
