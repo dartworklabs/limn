@@ -1,0 +1,9 @@
+{
+  "guards": "An explicit page break and paragraph commands divide adjacent source lines without any blank line.",
+  "tex_files": ["article.cls"],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Matched observations", "file": "main.tex", "page": 2, "line": 5, "oracle": "exact", "range": "default", "default_within": [5, 5]},
+    {"phrase": "Shaded pavement", "file": "main.tex", "page": 2, "line": 6, "oracle": "exact", "range": "default", "default_within": [6, 6]}
+  ]
+}

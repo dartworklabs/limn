@@ -1653,18 +1653,47 @@ def expand_block(lines: Sequence[str], lo: int, hi: int, envs: Sequence[str]) ->
     return a, b, "paragraph"
 
 
-def para_bounds(lines: Sequence[str], lo: int, hi: int) -> tuple[int, int]:
-    """Expands lo..hi (1-based, inside the file) to the nearest blank line. A section-heading line (\\section/
-    \\subsection/...) is never crossed in either direction, and a range that starts or ends on a blank line is not
-    widened on that side: the blank line is already the paragraph's edge, and widening past it took in the next block."""
-    n = len(lines)
+_PARAGRAPH_BREAKS = frozenset({r"\par", r"\newpage", r"\clearpage", r"\cleardoublepage"})
+
+
+def _paragraph_edges(line: str) -> tuple[bool, bool]:
+    """Whether a command separates this line from the preceding or following line, respectively.
+
+    A leading break starts new text, a trailing break ends the current text, and a standalone break does both.
+    A break between words cannot split a source line. Skip escaped commands, literal arguments and comments.
+    """
+    if "\\" not in line:
+        return False, False
+    code = _candidate_code(line).strip()
+    pos = 0
+    before = after = False
+    while token := CONTROL_TOKEN_RE.search(code, pos):
+        if token[0] in _PARAGRAPH_BREAKS:
+            before |= token.start() == 0
+            after = token.end() == len(code)
+        pos = _after_literal(code, token)
+    return before, after
+
+
+def para_bounds(lines: Sequence[str], lo: int, hi: int, *, verbatim: bool = False) -> tuple[int, int]:
+    """Expand lo..hi (1-based, inclusive) up to blank lines, headings and explicit paragraph or page breaks.
+
+    Only the two outer edges may grow. A break inside the selected range never removes selected lines.
+    In a verbatim environment commands are printed literally.
+    """
+
+    def edges(number: int) -> tuple[bool, bool]:
+        """Return the boundaries before and after the given source line. A blank stops both directions."""
+        line = lines[number - 1]
+        if not line.strip():
+            return True, True
+        return (False, False) if verbatim else _paragraph_edges(line)
+
     a, b = lo, hi
-    if not (1 <= a <= n and not lines[a - 1].strip()):
-        while a > 1 and lines[a - 2].strip() and not SECTION_RE.match(lines[a - 2]):
-            a -= 1
-    if not (1 <= b <= n and not lines[b - 1].strip()):
-        while b < n and lines[b].strip() and not SECTION_RE.match(lines[b]):
-            b += 1
+    while a > 1 and not edges(a)[0] and not SECTION_RE.match(lines[a - 2]) and not edges(a - 1)[1]:
+        a -= 1
+    while b < len(lines) and not edges(b)[1] and not SECTION_RE.match(lines[b]) and not edges(b + 1)[0]:
+        b += 1
     return a, b
 
 
@@ -1920,7 +1949,8 @@ def rung_ladder(lines: Sequence[str], raw_lo: int, raw_hi: int, envs: Sequence[s
     encl = sorted(
         (s for s in spans if s[0] <= raw_lo <= s[1] and s[2] != "document"), key=lambda s: (s[1] - s[0], -s[0])
     )
-    pa, pb = para_bounds(lines, raw_lo, raw_hi)
+    verbatim = any(name in VERBATIM_ENVS for _, _, name in encl)
+    pa, pb = para_bounds(lines, raw_lo, raw_hi, verbatim=verbatim)
     # Nor does it leave the document body. document is no environment rung, but the preamble above its \begin line
     # and its \end line are no paragraph's: with no blank line in the preamble, the first paragraph reached back to
     # \documentclass, and the last one took in \end{document}.

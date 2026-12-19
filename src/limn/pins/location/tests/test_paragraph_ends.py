@@ -1727,6 +1727,47 @@ def test_a_lone_blank_line_is_not_widened_into_the_paragraphs_on_both_sides():
     assert (para["lo"], para["hi"]) == (6, 6)
 
 
+@given(
+    separator=st.sampled_from([r"\par", r"\newpage", r"\clearpage", r"\cleardoublepage"]),
+    left=st.integers(1, 8),
+    right=st.integers(1, 8),
+)
+def test_explicit_break_limits_expansion_but_keeps_a_drag_across_it(separator, left, right):
+    """A command alone separates paragraphs of any length unless the selected lines span it."""
+    lines = ["First page."] * left + ["  " + separator + " % break"] + ["Second page."] * right
+    for lo, hi, expected in [
+        (left, left, (1, left)),
+        (left + 2, left + 2, (left + 2, len(lines))),
+        (left, left + 2, (1, len(lines))),
+    ]:
+        pick = mapping.compute_levels(lines, lo, hi, ENVS)
+        assert (pick["lo"], pick["hi"]) == expected
+
+
+@pytest.mark.parametrize("ending", [r"\par", r"\newpage", r"\par % note"])
+def test_a_trailing_break_keeps_its_text_in_the_preceding_paragraph(ending):
+    """The line ending a paragraph belongs with the text above, even with no intervening blank line."""
+    lines = ["Opening words", "and last words." + ending, "New paragraph", "continues here."]
+    for line, expected in enumerate([(1, 2), (1, 2), (3, 4), (3, 4)], 1):
+        pick = mapping.compute_levels(lines, line, line, ENVS)
+        assert (pick["lo"], pick["hi"]) == expected
+
+
+@pytest.mark.parametrize("text", [r"Words % \newpage", r"Words\\par", r"\parindent", r"\verb|\par|", r"\string\par"])
+def test_a_literal_break_does_not_split_a_paragraph(text):
+    """Only a whole executed control word can separate the quoted examples from their surrounding prose."""
+    lines = ["Before", text, "after."]
+    pick = mapping.compute_levels(lines, 3, 3, ENVS)
+    assert (pick["lo"], pick["hi"]) == (1, 3)
+
+
+def test_page_commands_printed_verbatim_are_part_of_the_example():
+    """A page command printed as code does not split the code block's paragraph."""
+    lines = [r"\begin{verbatim}", "Before", r"\newpage", "After", r"\end{verbatim}"]
+    pick = mapping.compute_levels(lines, 4, 4, ENVS)
+    assert (pick["lo"], pick["hi"]) == (2, 4)
+
+
 # ---------------------------------------------------------------- A drag on one item of a list
 
 # A numbered list in a box: a first item wrapped onto a second source line with a list of its own, and a labelled
