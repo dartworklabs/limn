@@ -211,7 +211,11 @@ def plain_git(cwd: Path, *args: str) -> str:
         "GIT_AUTHOR_DATE": "2026-12-11T09:30:12+09:00",
         "GIT_COMMITTER_DATE": "2026-12-11T09:30:12+09:00",
     }
-    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+    # Setup must leave no background writer racing the first snapshot of .git/objects/maintenance.lock.
+    # Scope this to the fixture commands so the reads under test still use the repository's real configuration.
+    return subprocess.run(
+        ["git", "-c", "maintenance.auto=false", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
+    ).stdout
 
 
 @unittest.skipUnless(shutil.which("git"), "git not available")
