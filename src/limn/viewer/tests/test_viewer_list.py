@@ -247,20 +247,46 @@ class PinListLoading(unittest.TestCase):
             """
         self.assertEqual(self._pins_run(scenario, "serverActivePinIds"), [[], [8], [8]])
 
-    def test_missing_trash_body_preserves_the_applied_snapshot(self):
-        """A lost Trash body fails the refresh and leaves both the displayed and server observations intact."""
+    def test_malformed_pin_lists_cannot_confirm_a_write_or_replace_the_applied_pair(self):
+        """Malformed active or Trash bodies must fail without throwing, redrawing, or changing server evidence."""
         scenario = """
             trashData={dropped:[{id:9}]};
             const first=loadPins(); answer(0,1); await first;
-            trashData=null;
-            const refresh=loadPins(); answer(1,2);
-            const result=await refresh.catch(error=>error.message);
-            console.log(JSON.stringify({result,open:open(),dropped:DROPPED.map(p=>p.id),
+            const rejected=[null,{},'[]',[null],[{}],[{id:2},false],[{id:'2'}]];
+            const pairs=[
+              ...rejected.map(rows=>[rows,{dropped:[]}]),
+              ...[null,{},[],...rejected.map(dropped=>({dropped}))].map(body=>[[{id:2}],body])
+            ];
+            const results=[];
+            for(const [rows,body] of pairs){
+              trashData=body;
+              const refresh=loadServerPins();
+              pending.at(-1).resolve({data:rows});
+              const result=await refresh.catch(error=>error.message);
+              if(result!==false)results.push({rows,body,result});
+            }
+            console.log(JSON.stringify({results,open:open(),dropped:DROPPED.map(p=>p.id),
               drawn,applied:PINS_APPLIED_SEQ,server:[...serverActivePinIds()]}));
             """
         self.assertEqual(
-            self._pins_run(scenario, "serverActivePinIds"),
-            {"result": False, "open": [1], "dropped": [9], "drawn": [[1]], "applied": 1, "server": [1]},
+            self._pins_run(scenario, "loadServerPins", "serverPinsCurrent", "serverActivePinIds"),
+            {"results": [], "open": [1], "dropped": [9], "drawn": [[1]], "applied": 1, "server": [1]},
+        )
+
+    def test_an_invalid_newer_read_cannot_overtake_an_earlier_verification(self):
+        """A truncated poll does not turn an old displayed list into proof or suppress the pending server answer."""
+        scenario = """
+            const first=loadPins(); answer(0,1); await first;
+            const verify=loadServerPins(), poll=loadPins();
+            pending[2].resolve({data:null});
+            const newer=await poll.catch(error=>error.message);
+            trashData={dropped:[{id:1,rev:0}]};
+            pending[1].resolve({data:[]});
+            console.log(JSON.stringify([newer, await verify, open(), DROPPED.map(pin=>pin.id), drawn]));
+            """
+        self.assertEqual(
+            self._pins_run(scenario, "loadServerPins", "serverPinsCurrent"),
+            [False, True, [], [1], [[1], []]],
         )
 
     def test_a_pin_link_opens_its_card_when_a_newer_read_overtakes_its_own(self):

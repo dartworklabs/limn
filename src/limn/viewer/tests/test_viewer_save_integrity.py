@@ -13,13 +13,17 @@ class ComposerRetry(BrowserBase):
         self.answer(route.request)
         route.abort()
 
-    def uncertain_save(self, *, lose_list=False, clock=None):
-        """Commit a note but lose its response and either the keyed reply or the following Trash read."""
+    def open_note(self, clock=None):
+        """Prepare a draft with polling controlled by the test so only the intended read can lose its answer."""
         page = self.open(0, clock=clock)
         page.evaluate("clearInterval(LIGHT_TIMER)")
         self.open_composer(page)
         page.fill("#note", "Check wording")
+        return page
 
+    def uncertain_save(self, *, lose_list=False, clock=None):
+        """Commit a note but lose its response and either the keyed reply or the following Trash read."""
+        page = self.open_note(clock)
         if lose_list:
             page.route("**/api/pins/dropped", lambda route: route.abort(), times=1)
         page.route("**/api/pin", self.lose_answer, times=1 if lose_list else 2)
@@ -58,6 +62,61 @@ class ComposerRetry(BrowserBase):
         self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
         self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
         self.assertFalse(page.is_visible("#composer"))
+
+    def truncate_active_list(self, page):
+        """Deliver only the opening bracket of the next HTTP 200 list response."""
+        page.route(
+            "**/api/pins?all=1",
+            lambda route: route.fulfill(status=200, content_type="application/json", body="["),
+            times=1,
+        )
+
+    def test_truncated_list_after_lost_write_reply_keeps_the_retry_on_the_same_pin(self):
+        """If verification of the automatic lookup fails, an explicit retry must recover the original write."""
+        page = self.open_note()
+        page.route("**/api/pin", self.lose_answer, times=1)
+        self.truncate_active_list(page)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        (saved,) = ps.APP.snapshot_pins()
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertEqual(page.locator(".nt-chip").count(), 0)
+        retry = page.inner_text("#btn-save")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved.core.id])
+        self.assertTrue(retry.startswith("다시 저장"))
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved.core.id))
+        self.assertFalse(page.is_visible("#composer"))
+
+    def check_truncated_poll(self, *, restored):
+        """A newer unreadable poll must not make a pre-withdrawal list count as verification of a pending retry."""
+        page, saved = self.uncertain_save()
+        if restored:
+            self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        route, active = self.hold_retry(page, "**/api/pins?all=1")
+        if restored:
+            page.evaluate("id=>api('POST /api/pins/{id}/restore',{id,body:{}})", saved)
+        self.drop_elsewhere(page, saved)
+        self.truncate_active_list(page)
+        with page.expect_response("**/api/pins?all=1"):
+            error = page.evaluate("pollLight().catch(error=>String(error))")
+        route.fulfill(**active)
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [])
+        self.assertEqual([row["id"] for row in trash_records()], [saved])
+        self.check_draft_kept(page)
+        self.assertIsNone(error)
+
+    def test_truncated_poll_cannot_confirm_a_withdrawn_pin(self):
+        """The old active list still contains the pin that was just withdrawn."""
+        self.check_truncated_poll(restored=False)
+
+    def test_truncated_poll_cannot_authorize_a_save_after_another_withdrawal(self):
+        """The old Trash entry predates a restore and a second deletion."""
+        self.check_truncated_poll(restored=True)
 
     def check_fresh_save(self, page, saved):
         """One explicit press after seeing the deletion creates one new pin with undo and leaves the old one in Trash."""
