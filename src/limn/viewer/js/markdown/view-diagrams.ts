@@ -1,0 +1,195 @@
+/** Draw visible Mermaid fences one at a time. Source lines remain the authority for picks and diffs. */
+import { findAll } from '../platform/dom.ts';
+import { translate } from '../platform/i18n.ts';
+import { figureButton, pairFigures, enlargeButton } from './view-figures.ts';
+import { diagramSvg } from './view-diagram-svg.ts';
+import { refreshMovedSpot, putSpotBack } from './view-reading.ts';
+import { lineMarks } from './state-seams.ts';
+
+const compared = new WeakMap<HTMLElement, string[]>();
+const sourceViews = new WeakMap<HTMLElement, () => void>();
+const fence = 'pre[data-lang="mermaid" i]';
+
+// Save the two literal programs before the comparator inserts its word-level markup.
+function pairDiagrams(before: HTMLElement, after: HTMLElement) {
+  if (before.matches(fence) && after.matches(fence)) {
+    const old = before.querySelector('code')?.textContent || '';
+    const current = after.querySelector('code')?.textContent || '';
+    compared.set(after, old === current ? [current] : [old, current]);
+  }
+}
+
+type DiagramResult = { svg: string } | { error: 'invalid' | 'limit' | 'timeout' | 'unavailable' | 'unsupported' };
+const SOURCE_BYTES = 16 * 1024;
+function renderDiagram(code: string): Promise<DiagramResult> {
+  if (code.length > SOURCE_BYTES || new TextEncoder().encode(code).length > SOURCE_BYTES)
+    return Promise.resolve({ error: 'limit' });
+  return new Promise((resolve) => {
+    let worker: Worker;
+    try {
+      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module' });
+    } catch {
+      resolve({ error: 'unavailable' });
+      return;
+    }
+    const done = (reply: DiagramResult) => {
+      clearTimeout(timer);
+      worker.terminate();
+      resolve(reply);
+    };
+    const timer = setTimeout(() => done({ error: 'timeout' }), 2000);
+    worker.onerror = (event) => {
+      event.preventDefault();
+      done({ error: 'unavailable' });
+    };
+    worker.onmessage = ({ data }: MessageEvent<{ svg?: unknown; error?: unknown }>) => {
+      if (typeof data?.svg === 'string') done({ svg: data.svg });
+      else if (data?.error === 'limit' || data?.error === 'invalid') done({ error: data.error });
+      else done({ error: 'unsupported' });
+    };
+    worker.postMessage({ code });
+  });
+}
+
+function diagramPanel(svg: string) {
+  const graphic = diagramSvg(svg);
+  if (!graphic) return null;
+  const panel = document.createElement('span');
+  panel.className = 'md-diagram';
+  panel.append(
+    graphic,
+    enlargeButton(panel, () => diagramSvg(svg)),
+  );
+  return panel;
+}
+
+function renderFailure(pre: HTMLElement, reason: Extract<DiagramResult, { error: string }>['error'] = 'unsupported') {
+  const message = document.createElement('span');
+  message.className = 'md-diagram-error';
+  message.textContent = translate(
+    {
+      limit: '다이어그램이 크기 한도를 넘어 원문을 표시합니다.',
+      timeout: '그리는 시간이 길어져 원문을 표시합니다.',
+      unavailable: 'Mermaid를 불러올 수 없어 원문을 표시합니다.',
+      invalid: 'Mermaid 문법을 확인해 주세요.',
+      unsupported: '지원하지 않는 다이어그램이라 원문을 표시합니다.',
+    }[reason],
+  );
+  pre.prepend(message);
+}
+
+// Detach, rather than copy, the source while the figure is visible. Its original line nodes and
+// comparison marks come back intact, and no hidden lines enter the reading-position search.
+function showDiagram(pre: HTMLElement, code: HTMLElement, body: HTMLElement) {
+  const tools = document.createElement('span'),
+    label = document.createElement('span');
+  tools.className = 'md-diagram-tools';
+  label.textContent = 'Mermaid';
+  const diagram = figureButton(translate('그림'), () => change(true)),
+    source = figureButton(translate('원문'), () => change(false));
+  source.classList.add('md-source');
+  tools.append(label, diagram, source);
+  const enlarge = body.querySelector(':scope > .md-diagram > .md-enlarge');
+  if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
+  pre.prepend(tools);
+  const program = code.textContent || '';
+  function change(drawn: boolean) {
+    const here = !!pre.closest('#md');
+    if (here) refreshMovedSpot();
+    if (enlarge instanceof HTMLButtonElement) enlarge.hidden = !drawn;
+    diagram.setAttribute('aria-pressed', String(drawn));
+    source.setAttribute('aria-pressed', String(!drawn));
+    if (drawn) {
+      pre.dataset.diagramSource = program;
+      code.replaceWith(body);
+    } else {
+      delete pre.dataset.diagramSource;
+      body.replaceWith(code);
+    }
+    if (here) {
+      lineMarks().draw();
+      putSpotBack();
+    }
+  }
+  sourceViews.set(pre, () => change(false));
+  change(!pre.hasAttribute('data-prefer-source') && !pre.querySelector('.md-sel'));
+}
+
+// A jump to a line within a program must reveal that line even while its worker is starting.
+function revealDiagramSource(root: HTMLElement, low: number, high: number) {
+  for (const pre of findAll(root, fence, HTMLElement)) {
+    const start = Number(pre.dataset.lo),
+      end = Number(pre.dataset.hi);
+    if (low > end || high < start || (low <= start && high >= end)) continue;
+    pre.dataset.preferSource = 'true';
+    sourceViews.get(pre)?.();
+  }
+}
+
+async function drawDiagram(pre: HTMLElement) {
+  const code = pre.querySelector('code');
+  if (!code) return;
+  const programs = compared.get(pre) || [code.textContent || ''];
+  const body = document.createElement('span');
+  body.className = 'md-diagram-body';
+  if (code.querySelector('.cc')) return renderFailure(pre);
+  for (const program of programs) {
+    if (!pre.isConnected) return;
+    const reply = await renderDiagram(program);
+    if (!pre.isConnected) return;
+    if ('error' in reply) return renderFailure(pre, reply.error);
+    const panel = diagramPanel(reply.svg);
+    if (!panel) return renderFailure(pre);
+    body.append(panel);
+  }
+  const [before, after] = findAll(body, '.md-diagram', HTMLElement);
+  if (after) pairFigures(before, after);
+  showDiagram(pre, code, body);
+}
+
+let drawing = false;
+const waiting = new Set<HTMLElement>();
+async function drawVisible() {
+  if (drawing) return;
+  drawing = true;
+  try {
+    for (const pre of waiting) {
+      waiting.delete(pre);
+      if (pre.isConnected) {
+        try {
+          await drawDiagram(pre);
+        } catch {
+          if (pre.isConnected) renderFailure(pre);
+        }
+      }
+    }
+  } finally {
+    drawing = false;
+  }
+}
+
+// Each surface owns at most one set of off-screen fences. Disconnect the old observer
+// even when the next document has no diagrams.
+const observers = new Map<string, IntersectionObserver>();
+function prepareDiagrams(root: HTMLElement) {
+  const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
+  observers.get(surface)?.disconnect();
+  observers.delete(surface);
+  const blocks = findAll(root, fence, HTMLElement);
+  if (!blocks.length) return;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        const pre = entry.target;
+        if (!(pre instanceof HTMLElement) || !entry.isIntersecting) continue;
+        observer.unobserve(pre);
+        waiting.add(pre);
+      }
+      void drawVisible();
+    },
+    { rootMargin: '250px' },
+  );
+  observers.set(surface, observer);
+  for (const pre of blocks) observer.observe(pre);
+}
+export { prepareDiagrams, revealDiagramSource, pairDiagrams };

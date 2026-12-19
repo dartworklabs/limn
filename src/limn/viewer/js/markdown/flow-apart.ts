@@ -80,6 +80,7 @@ interface ApartDraw {
   className: string;
   linkTip: string;
   treeDoc?: string;
+  historical?: boolean;
   tex: boolean;
 }
 // tokens (of the source lines lines) drawn into a root of their own (ApartDraw), with a yield to the browser whenever
@@ -95,6 +96,7 @@ async function buildApart(
 ): Promise<HTMLElement | null> {
   const root = document.createElement('div'),
     context = newRenderContext(lines);
+  if (draw.historical) context.historical = true;
   if (draw.treeDoc) context.treeDoc = draw.treeDoc;
   if (draw.tex) context.tex = 0;
   root.className = draw.className;

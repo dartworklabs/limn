@@ -32,14 +32,14 @@ function* drawImage(
     img.loading = 'lazy';
     img.decoding = 'async';
     img.draggable = false;
-    const known = IMAGE_SIZES.get(place.path);
+    const known = !context.historical && IMAGE_SIZES.get(place.path);
     if (known) {
       sizeImage(img, known.w, known.h);
       box.classList.add('md-pic-ok');
     }
     img.addEventListener('load', onImageLoad);
     img.addEventListener('error', onImageError);
-    img.src = imageUrl(context.treeDoc || DOC, place.path);
+    if (!context.historical) img.src = imageUrl(context.treeDoc || DOC, place.path);
     box.appendChild(img);
     return box;
   }
@@ -73,6 +73,11 @@ function onImageLoad(event: Event) {
   if (!(img instanceof HTMLImageElement)) return;
   const box = img.parentElement;
   if (!box) return;
+  if (img.dataset.revisionSrc) {
+    sizeImage(img, img.naturalWidth, img.naturalHeight);
+    box.classList.add('md-pic-ok');
+    return;
+  }
   void noteShownTag(img.getAttribute('src') || '');
   const width = img.naturalWidth,
     height = img.naturalHeight,
@@ -135,7 +140,7 @@ function onImageError(event: Event) {
   const plainPath = markHiddenPlain(path);
   fallback.dataset.tip = translateTemplate('그림을 불러오지 못했습니다 · {src}', { src: plainPath });
   fallback.dataset.tipUrl = plainPath;
-  const here = isMarkdownDoc() && !box.closest('#split'); // the side pane keeps no spot of the main pane's
+  const here = isMarkdownDoc() && !!box.closest('#md'); // the side pane keeps no spot of the main pane's
   if (here) refreshMovedSpot(); // the spot where the pane stands, before the alt text takes the box's place
   box.replaceWith(fallback);
   if (here) afterImageChange();

@@ -38,6 +38,7 @@ interface RevisionViewState {
   history: boolean;
   base: string;
   rows: RevisionRow[];
+  imagesLimited: boolean;
   rowsDoc: string;
   more: boolean;
   range: RevRange;
@@ -70,6 +71,7 @@ const REVISION_VIEW: RevisionViewState = {
   history: false,
   base: '',
   rows: [],
+  imagesLimited: false,
   rowsDoc: '',
   more: false,
   range: { mode: RANGE_MODE.ONE, start: '', end: '', endSet: false },
@@ -159,7 +161,14 @@ function beginRevisionComparison(id: string, base?: string) {
 }
 
 /** Replace the history page, retaining the expanded list on a repeat visit. */
-function setRevisionRows(rows: RevisionRow[], docKey: string | null, more: boolean, again: boolean) {
+function setRevisionRows(
+  rows: RevisionRow[],
+  docKey: string | null,
+  more: boolean,
+  again: boolean,
+  imagesLimited = false,
+) {
+  REVISION_VIEW.imagesLimited = imagesLimited;
   REVISION_VIEW.rows = rows;
   REVISION_VIEW.rowsDoc = docKey || '';
   REVISION_VIEW.more = more;

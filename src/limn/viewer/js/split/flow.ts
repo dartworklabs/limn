@@ -4,6 +4,8 @@
 // it. The main pane stays the viewer it is - pins, selection, search, zoom, the changes view, rebuilds - and the swap
 // goes through the main pane's own switch (switchDoc), which keeps a draft and an edit with their document. The
 // address names both documents (#doc=<main>&side=<side>), so a reload opens both again.
+import { preparePictures } from '../markdown/view-figures.ts';
+import { prepareDiagrams } from '../markdown/view-diagrams.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { DOC, DOCS, LAYOUT, SIDE_OPEN, showsSourceLines } from '../app/state.ts';
 import { prefs, savePrefs } from '../platform/prefs.ts';
@@ -113,6 +115,8 @@ async function drawSideDoc(doc: string, visit: number, at: () => SideSpot | null
       if (!root || !live()) return;
       const spot = at();
       body.replaceChildren(root);
+      preparePictures(root);
+      prepareDiagrams(root);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
       placeLineSpot(spot && typeof spot.line === 'number' ? spot : null);
     } else {

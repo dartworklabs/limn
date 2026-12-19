@@ -1,0 +1,132 @@
+"""Mermaid stays attached to the Markdown source in the real viewer."""
+
+from limn.viewer.tests.test_viewer_markdown import MarkdownBase
+from limn.viewer.tests.test_viewer_md_compare import OneNote
+
+FLOW = """# 배포 순서
+
+```mermaid
+flowchart LR
+    A[검토] --> B[배포]
+```
+"""
+SEQUENCE = """```mermaid
+sequenceDiagram
+    사용자->>서버: 검토 요청
+    서버-->>사용자: 응답
+```
+"""
+
+
+class Diagrams(MarkdownBase):
+    """Rendered programs keep their source selection and pin navigation."""
+
+    MD_TEXT = FLOW + "\n" + SEQUENCE
+
+    def test_diagram_block_and_source_pin(self):
+        page = self.open_md()
+        page.set_default_timeout(8000)
+        block = page.locator("#md pre").first
+        chart = block.locator(".md-diagram > svg")
+        chart.wait_for()
+        self.assertIn("배포", chart.text_content())
+        self.assertIn("응답", page.locator("#md pre").last.locator(".md-diagram > svg").text_content())
+        block.locator(".md-diagram").click()
+        page.wait_for_function("COMPOSE.current?.scope === 'block'")
+        self.assertEqual(page.evaluate("[COMPOSE.current.lo,COMPOSE.current.hi,COMPOSE.current.env]"), [3, 6, "code"])
+        self.assertEqual(page.evaluate("COMPOSE.current.quote"), "flowchart LR A[검토] --> B[배포]")
+        page.keyboard.press("Escape")
+        block.locator(".md-source").click()
+        line = block.locator('[data-line="5"]')
+        line.wait_for()
+        page.evaluate("""() => {
+          const line = document.querySelector('#md [data-line="5"]');
+          const text = line.firstChild;
+          const start = text.data.indexOf("검토");
+          getSelection().setBaseAndExtent(text,start,text,start+2);
+          line.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+        }""")
+        page.wait_for_function("COMPOSE.current?.quote === '검토'")
+        self.save(page)
+        page.reload()
+        chart.wait_for()
+        page.evaluate("jumpToPinLines(PINS[0].id)")
+        line.wait_for()
+        self.assertEqual(page.evaluate("[...CSS.highlights.get('limn-md-open')][0].toString()"), "검토")
+
+    def test_unsupported_and_invalid_diagrams_keep_the_source(self):
+        self.write("```mermaid\nunknownChart\n```\n\n```mermaid\nflowchart LR\nA --> [\n```\n\n" + FLOW)
+        page = self.open_md()
+        page.wait_for_selector("#md .md-diagram > svg", timeout=12000)
+        self.assertEqual(page.locator("#md .md-diagram-error").count(), 2)
+        self.assertTrue(page.locator("#md pre").first.locator("code").is_visible())
+
+    def test_split_draws_its_own_copy_and_enlarging_does_not_create_a_pin(self):
+        page = self.open_md()
+        page.set_default_timeout(8000)
+        page.locator("#split-open").click()
+        page.select_option("#split-doc", "nt")
+        block = page.locator("#split-body pre").first
+        block.locator(".md-diagram > svg").wait_for()
+        block.locator(".md-enlarge").click()
+        dialog = page.locator("dialog.md-inspect")
+        self.assertIn("검토", dialog.locator(".md-inspect-stage svg").text_content())
+        dialog.locator('[aria-label="닫기"]').click()
+        block.locator(".md-source").click()
+        self.assertTrue(block.locator("code").is_visible())
+        self.assertTrue(page.locator("#md .md-diagram").first.is_visible())
+        self.assertFalse(page.evaluate("!!COMPOSE.current"))
+
+    def test_reconstruction_keeps_plain_labels_and_rejects_unrecognized_drawing_content(self):
+        page = self.open_md()
+        root = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">'
+
+        def read(body):
+            return page.evaluate("raw => diagramSvg(raw)?.outerHTML ?? null", root + body + "</svg>")
+
+        label = read('<text x="12" y="24" id="sample" style="opacity:0">두 판 &amp; 원문</text>')
+        self.assertIn("두 판 &amp; 원문", label)
+        self.assertNotIn("sample", label)
+        self.assertNotIn("opacity", label)
+        for body in ("<image/>", '<rect fill="url(#paint)"/>', '<rect width="50000"/>', "<g>" * 33 + "</g>" * 33):
+            self.assertIsNone(read(body))
+
+    def test_reader_keeps_code_if_the_worker_is_unavailable(self):
+        page = self.open_md()
+        page.route("**/vendor/mermaid/worker.mjs", lambda route: route.abort())
+        page.reload()
+        page.locator("#md .md-diagram-error").first.wait_for(timeout=8000)
+        self.assertIn("flowchart LR", page.locator("#md pre code").first.text_content())
+
+    def test_large_program_keeps_the_source_without_blocking_the_next_diagram(self):
+        self.write("```mermaid\nflowchart LR\nA[" + "긴" * 6000 + "]\n```\n\n" + FLOW)
+        page = self.open_md()
+        page.wait_for_selector("#md .md-diagram > svg", timeout=8000)
+        self.assertIn("크기 한도", page.locator("#md .md-diagram-error").text_content())
+        self.assertIn("긴", page.locator("#md pre code").first.text_content())
+
+    def test_plain_code_does_not_load_a_renderer(self):
+        self.write("```python\nprint('mermaid')\n```")
+        page = self.open_md()
+        self.assertEqual(page.locator("#md pre code").count(), 1)
+        self.assertFalse(
+            page.evaluate("performance.getEntriesByType('resource').some(e=>e.name.includes('/vendor/mermaid/'))")
+        )
+
+
+class DiagramChanges(OneNote):
+    """A comparison pairs the programs before drawing either version."""
+
+    def texts(self):
+        return [FLOW, FLOW.replace("배포]", "승인]")]
+
+    def test_changed_diagram_shows_both_versions(self):
+        page = self.open_compare()
+        pair = page.locator("#revision-rendered .md-pair")
+        page.wait_for_selector("#revision-rendered .md-pair .md-diagram > svg", state="attached", timeout=10000)
+        labels = pair.locator(".md-diagram > svg").all_text_contents()
+        self.assertEqual(len(labels), 2)
+        self.assertIn("배포", labels[0])
+        self.assertIn("승인", labels[1])
+        page.locator("#revision-rendered .md-source").click()
+        self.assertTrue(page.locator("#revision-rendered pre code").is_visible())

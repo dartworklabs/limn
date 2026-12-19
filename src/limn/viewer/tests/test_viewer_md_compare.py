@@ -200,8 +200,50 @@ class Compare(CompareBase):
             [(k, t) for k, t, _ in self.marks(page)], [("ins", "LI"), ("mod", "TR"), ("ins", "TR")], self.marks(page)
         )
 
-    def test_a_changed_picture_shows_both_pictures_from_the_tree(self):
-        """The picture's commit takes out the old picture and adds the new one; both load from GET /api/asset only."""
+    def test_picture_only_commit_uses_the_two_blobs_and_keeps_zoom_on_switch(self):
+        """The working tree has a third size. Neither compared image may come from it."""
+        picture = self.src / "figs/v2.png"
+        picture.write_bytes(blank_png(120, 40))
+        replacement = self.commit("replace the picture")
+        picture.write_bytes(blank_png(180, 60))
+        page = self.open_compare()
+        page.set_default_timeout(6000)
+        self.assertEqual(page.evaluate("REVISION_VIEW.commit"), replacement)
+        pair = page.locator("#revision-rendered .md-pair")
+        pair.wait_for()
+        if page.locator("#revision-commits").is_visible():
+            page.locator("#revision-commits-toggle").click()
+        pair.scroll_into_view_if_needed()
+        until(
+            page,
+            "document.querySelectorAll('.md-pair img').length === 2 && "
+            "[...document.querySelectorAll('.md-pair img')].every(i=>i.naturalWidth)",
+            8,
+        )
+        self.assertEqual(pair.locator("img").evaluate_all("imgs=>imgs.map(i=>i.naturalWidth)"), [60, 120])
+        self.assertEqual(page.locator("#revision-rendered [data-mdc=mod]").count(), 1)
+        self.assertEqual(page.locator("#revision-rendered .mdc-info").count(), 0)
+        page.set_viewport_size({"width": 390, "height": 844})
+        pair.locator(".md-before").click()
+        self.assertTrue(pair.locator("img").first.is_visible())
+        self.assertFalse(pair.locator("img").last.is_visible())
+        pair.locator(".md-enlarge").first.click()
+        dialog = page.locator("dialog.md-inspect")
+        dialog.locator("[aria-label='확대']").click()
+        viewport = dialog.locator(".md-inspect-view")
+        viewport.evaluate("v=>{v.scrollLeft=35;v.scrollTop=72}")
+        offset = viewport.evaluate("v=>[v.scrollLeft,v.scrollTop]")
+        self.assertGreater(min(offset), 0)
+        dialog.locator(".md-after").click()
+        self.assertEqual(viewport.evaluate("v=>[v.scrollLeft,v.scrollTop]"), offset)
+        until(page, "document.querySelector('dialog.md-inspect img')?.naturalWidth === 120", 5)
+        self.assertEqual(dialog.locator("output").text_content(), "150%")
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached")
+        self.assertTrue(pair.locator("img").first.is_visible())
+
+    def test_a_changed_picture_shows_both_pictures_from_git(self):
+        """The picture's commit takes out the old picture and adds the new one; each comes from its own Git tree."""
         page = self.open_compare()
         self.show(page, self.c[3])
         self.assertEqual([(k, t) for k, t, _ in self.marks(page)], [("del", "P"), ("ins", "P")])
@@ -211,7 +253,12 @@ class Compare(CompareBase):
         srcs = page.evaluate(
             "[...document.querySelectorAll('#revision-rendered img')].map(i=>new URL(i.src).pathname+new URL(i.src).search)"
         )
-        self.assertEqual(srcs, ["/api/asset?doc=nt&path=figs%2Fv1.png", "/api/asset?doc=nt&path=figs%2Fv2.png"])
+        self.assertEqual(len(srcs), 2)
+        for url, side in zip(srcs, ("old", "new"), strict=True):
+            self.assertTrue(url.startswith("/api/revision-asset?"))
+            self.assertIn("side=" + side, url)
+            self.assertIn("commit=" + self.c[3], url)
+            self.assertNotIn("path=", url)
 
     def test_the_navigator_steps_through_the_changes(self):
         """[다음 바뀐 곳] goes to the next change group and rings it; at the last one it cannot be pressed."""
@@ -522,18 +569,17 @@ class PinInTheLastGitLine(OneNote):
         self.assertEqual(self.ringed(self.c[2]), [["mod", "B 문단을 또 고쳤다."]])
 
 
-class ImageNotice(CompareBase):
-    """The note draws an image from the tree: the compare says, where it is read and seen, that both sides' images are the
-    tree's files of now."""
+class MissingFigure(CompareBase):
+    """A later local file cannot fill in for a missing committed figure."""
 
-    def test_the_image_notice_is_in_the_accessibility_tree_and_visible(self):
+    def test_missing_reference_does_not_claim_a_match_or_show_the_working_copy(self):
+        self.md.write_text("# Document\n\n![Chart](figs/absent.png)\n", encoding="utf-8")
+        self.commit("reference an absent chart")
+        (self.src / "figs/absent.png").write_bytes(blank_png(32, 32))
         page = self.open_compare()
-        notice = "그림은 두 판 모두 지금 원고 트리의 파일입니다"
-        self.assertIn(notice, page.locator("#revision-rendered").aria_snapshot())
-        found = page.get_by_text(notice)
-        self.assertTrue(found.is_visible())
-        self.assertFalse(found.evaluate("e=>!!e.closest('[aria-hidden=true]')"))
-        self.assertNotIn(notice, page.evaluate("document.querySelector('#revision-rendered .mdc-legend').textContent"))
+        self.assertEqual(page.locator("#revision-rendered img[alt=Chart]").count(), 0)
+        self.assertIn("Chart", page.locator("#revision-rendered .md-img").last.text_content())
+        self.assertIn("그림", page.locator("#revision-rendered .mdc-info").first.text_content())
 
 
 ZWSP, WJ = "​", "⁠"
@@ -816,7 +862,7 @@ class RewrappedInsideInline(OneNote):
         a formula's pieces only when nothing lies between (as an emphasis's) -> the formula's paragraph is, fails."""
         page = self.open_compare()
         self.assertEqual(self.marks(page), [])
-        self.assertIn("바뀐 블록 없음", page.locator("#revision-status").text_content())
+        self.assertIn("일부 그림 비교 불가", page.locator("#revision-status").text_content())
 
 
 class TableAlignment(OneNote):

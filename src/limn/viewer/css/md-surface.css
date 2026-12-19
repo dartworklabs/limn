@@ -143,3 +143,57 @@ body.marks-off .md .md-badges{visibility:hidden}
   .md{border-radius:0;border-left:0;border-right:0;padding:var(--space-4) var(--space-4) var(--space-4) calc(var(--space-4) + var(--space-6))}
   .md .md-badges{left:var(--space-1)}
 }
+
+/* Figure inspection stays separate from the click that creates a paragraph pin. */
+.md .md-pic{position:relative}
+.md .md-pic.md-thumbnail:not(.md-version>*){display:inline-flex;align-items:center;gap:var(--space-1)}
+.md .md-pic.md-thumbnail:not(.md-version>*)>.md-enlarge{position:static;flex:none}
+.md button.md-enlarge{background:var(--popover);color:var(--popover-foreground);border:1px solid var(--border);box-shadow:var(--shadow-sm)}
+.md .md-pic>.md-enlarge{position:absolute;top:var(--space-1);right:var(--space-1)}
+@media (hover:hover){
+  .md .md-pic:not(.md-version>*):not(:where(:not(:disabled,[aria-disabled="true"])):hover,:focus-within)>.md-enlarge{opacity:0}
+}
+.md .md-pair{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2);container:md-versions / inline-size;width:100%;align-items:start;padding:var(--space-2)}
+.md .md-version{position:relative;display:flex;min-width:0;flex-direction:column;gap:var(--space-1)}
+.md .md-version>.md-pic{width:100%;margin:0}
+.md .md-version>:is(.md-diagram,.md-pic){position:static}
+.md .md-version .md-enlarge{position:absolute;top:0;right:0;opacity:1}
+.md .md-version .md-caption{min-height:var(--space-6);display:flex;align-items:center}
+.md .md-version img{width:100%}
+.md-caption,.md-versions,.md-inspect-tools{font:var(--text-sm)/1.5 var(--font-sans);color:var(--muted-foreground);user-select:none;white-space:normal}
+.md-caption{font-weight:600}
+.md-versions{display:inline-flex;gap:var(--space-1);background:var(--muted);border-radius:var(--radius);padding:var(--space-1)}
+.md-versions [aria-pressed=true]{color:var(--foreground);background:var(--card);box-shadow:var(--shadow-sm)}
+.md-pair>.md-versions{display:none}
+@container md-versions (max-width: 30rem){
+  .md .md-pair>.md-versions{display:inline-flex;grid-column:1/-1;justify-self:center}
+  .md .md-pair>.md-version{position:static;grid-column:1/-1;grid-row:2}
+  .md .md-version .md-enlarge{top:var(--space-3);right:var(--space-2)}
+  .md .md-version>.md-caption{display:none}
+  /* Reserve the taller figure’s space while switching between revisions. */
+  .md-pair[data-side="1"]>.md-version:nth-child(2),.md-pair[data-side="0"]>.md-version:nth-child(3){visibility:hidden;pointer-events:none}
+}
+dialog.md-inspect[open]{display:flex;flex-direction:column;width:96vw;height:92dvh;max-width:none;max-height:none;padding:0;overflow:hidden}
+.md-inspect-tools{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-1);padding:var(--space-2);border-bottom:1px solid var(--border)}
+.md-inspect-tools output{min-width:4ch;font-variant-numeric:tabular-nums;text-align:center}
+.md-inspect-tools .md-versions{margin-right:auto}
+.md-inspect-tools button,.md-versions button{min-width:36px;padding-inline:var(--space-1)}
+.md-inspect-view{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;background:var(--image-plate)}
+.md-inspect-stage{display:grid;place-items:center}
+.md-inspect-view:has(svg){background:var(--card)}
+.md-inspect-stage>:is(img,svg){display:block;width:100%;height:100%;max-width:none;min-width:0;min-height:0;object-fit:contain}
+@media (pointer:coarse){
+  .md .md-version .md-caption{min-height:40px}
+  .md-inspect-tools button,.md-versions button,.md .md-enlarge{min-width:40px;height:40px}
+}
+
+/* Mermaid keeps a single source block, including when shown as a pair of revisions. */
+.md .md-diagram-tools,.md .md-diagram-error{display:flex;align-items:center;gap:var(--space-1);margin-bottom:var(--space-2);font:var(--text-sm)/1.5 var(--font-sans);color:var(--muted-foreground);white-space:normal;user-select:none}
+.md .md-diagram-tools>span{margin-right:auto;font-weight:600}
+.md .md-diagram-tools button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:var(--shadow-sm)}
+.md .md-diagram-body,.md .md-diagram{display:block;position:relative;user-select:none;white-space:normal}
+.md .md-diagram{background:var(--card);border-radius:var(--radius-sm);padding:var(--space-2)}
+.md .md-diagram>svg{display:block;margin:auto;width:100%;height:auto;max-height:65dvh;pointer-events:none}
+
+.md pre:has(.md-diagram-tools){font-family:var(--font-sans);white-space:normal}
+.md pre:has(.md-diagram-tools)>code{display:block;overflow:auto;white-space:pre}

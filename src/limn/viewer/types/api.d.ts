@@ -170,6 +170,7 @@ interface PeopleAnswer {
 // One commit of GET /api/revisions (newest first): its full id, commit date, subject, author name, ISO 8601 commit time and
 // full parent ids (first parent first; none for a root commit). author, time and parents since issue #188.
 interface RevisionRow {
+  images_only?: boolean;
   id: string;
   date: string;
   subject: string;
@@ -757,6 +758,7 @@ interface PinPurged {
 // (reason too_many_files with the limit when it has too many history files); a page of them (?before=, ?limit=) says
 // whether more follow, and a figure document adds its two builds (overlay).
 interface RevisionsAnswer {
+  images_limited?: boolean;
   available: boolean;
   revisions: RevisionRow[];
   more?: boolean;
@@ -815,6 +817,8 @@ interface RevisionDiff {
 // One side of GET /api/revision-source: the file's lines, and where git's lines start among them when the two count
 // lines differently; or, for a side that cannot be drawn, why (with the size and limit for source_too_large).
 interface RevisionSide {
+  images_limited?: boolean;
+  images?: { ref: number; line: number; path: string; oid: string | null; status: string }[];
   lines?: string[];
   git_line_starts?: number[][];
   reason?: string;

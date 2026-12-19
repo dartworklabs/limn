@@ -76,6 +76,18 @@ function allowedChild(parent: string, name: string): boolean {
   return (parent === 'svg' || parent === 'g') && SHAPES.has(name);
 }
 
+// Geometry comes from the worker. Only the viewer chooses the ink and paper colours.
+// Leave open paths unfilled and solid arrowheads the same colour as their shafts.
+function drawingPaint(name: string, key: string, value: string, attributes: Map<string, string>) {
+  if ((key !== 'fill' && key !== 'stroke') || value === 'none') return value;
+  if (attributes.get('class') === 'arrowhead') return 'var(--foreground)';
+  const node = name === 'rect' || (attributes.has('stroke') && attributes.get('stroke') !== 'none' && name !== 'line');
+  if (!node) return 'var(--foreground)';
+  if (attributes.get('class') === 'actor')
+    return key === 'fill' ? 'color-mix(in srgb, var(--primary) 6%, var(--card))' : 'var(--primary)';
+  return key === 'fill' ? 'var(--secondary)' : 'var(--border-strong)';
+}
+
 function drawingRoot(attributes: Map<string, string>): SVGSVGElement | null {
   if (attributes.get('xmlns') !== SVG_NAMESPACE) return null;
   const bounds = attributes.get('viewBox')?.trim().split(/\s+/);
@@ -86,7 +98,7 @@ function drawingRoot(attributes: Map<string, string>): SVGSVGElement | null {
   drawing.setAttribute('width', bounds[2]);
   drawing.setAttribute('font-family', 'Pretendard Variable, sans-serif');
   drawing.setAttribute('font-size', '14');
-  drawing.setAttribute('fill', '#1f2240');
+  drawing.setAttribute('fill', 'var(--foreground)');
   drawing.setAttribute('role', 'img');
   return drawing;
 }
@@ -99,7 +111,7 @@ function drawingShape(name: string, attributes: Map<string, string>): SVGElement
   for (const [key, value] of attributes) {
     const allowed = drawingAttribute(key, value);
     if (allowed === false) return null;
-    if (allowed) shape.setAttribute(key, value);
+    if (allowed) shape.setAttribute(key, drawingPaint(name, key, value, attributes));
   }
   if (name === 'text' && attributes.get('xml:space') === 'preserve')
     shape.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
@@ -163,7 +175,10 @@ export function diagramSvg(raw: string): SVGSVGElement | null {
       }
     }
   }
-  return !stack.length && drawing?.querySelector('rect,line,circle,ellipse,polygon,polyline,path,text')
-    ? drawing
-    : null;
+  if (stack.length || !drawing?.querySelector('rect,line,circle,ellipse,polygon,polyline,path,text')) return null;
+  const description =
+    drawing.querySelector('title')?.textContent ||
+    Array.from(drawing.querySelectorAll('text'), (element) => element.textContent).join(' · ');
+  drawing.setAttribute('aria-label', description || 'Mermaid');
+  return drawing;
 }

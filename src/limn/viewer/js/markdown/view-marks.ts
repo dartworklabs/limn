@@ -1,5 +1,6 @@
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 import { paintPassages, quotedPassage } from './view-passages.ts';
+import { revealDiagramSource } from './view-diagrams.ts';
 import { lineMarks } from './state-seams.ts';
 import { pdoc, isMarkdownDoc, isRegion } from '../documents/state.ts';
 import { REPICK, COMPOSE, DOC, PINS, REVIEW_ALL, SWITCHSEQ } from '../app/state.ts';
@@ -145,12 +146,14 @@ function topBlockOf(column: HTMLElement, element: Element): Element | null {
 // before this document is on screen - [보기] on a pin of another document: switchDoc settles before the source is read
 // and drawn - waits for the draw (showDocumentNode) of this visit; another switch drops it.
 function jumpToPinLines(id: number) {
-  if (MARKDOWN_VIEW.shown !== DOC || !$('#md')) {
+  const column = $('#md');
+  if (MARKDOWN_VIEW.shown !== DOC || !column) {
     PENDING_PIN_JUMP = { id, doc: DOC, seq: SWITCHSEQ };
     return;
   }
   const pin = PINS.find((candidate) => candidate.id === id) || REVIEW_ALL.find((candidate) => candidate.id === id);
   if (!pin || typeof pin.lo !== 'number' || typeof pin.hi !== 'number') return;
+  revealDiagramSource(column, pin.lo, pin.hi);
   const leaves = lineLeaves(pin.lo, pin.hi);
   if (leaves.length) showLines(leaves, pinPassage(pin, leaves));
 }

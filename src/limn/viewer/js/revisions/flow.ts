@@ -325,6 +325,10 @@ function setViewMode(mode: string | undefined, leaving?: 'tab') {
   drawPos();
   searchOffer(); // the changes view has no search
 }
+function revisionQuery(query: string, doc: string | null) {
+  return withDocQuery(query + (isDrawnFromMarkdown() ? '&images=1' : ''), doc);
+}
+
 // Reads the document's recent commits into the changes view. Without history (not Git, a view-only PDF, no recent
 // commit, or more history files than the server names one by one: reason too_many_files) the one reason line stays and
 // the unusable [변경 PDF] [소스 diff] and the comparison note are hidden; a pin's guide line stays. A figure document's
@@ -360,7 +364,7 @@ async function loadRevisions() {
   try {
     data = (
       await api('GET /api/revisions', {
-        query: withDocQuery('?limit=' + REVISION_PAGE, docKey),
+        query: revisionQuery('?limit=' + REVISION_PAGE, docKey),
         what: '변경사항 읽기',
         silent: true,
       })
@@ -372,7 +376,7 @@ async function loadRevisions() {
   if (seq !== REVISION_VIEW.seq || docKey !== DOC) return;
   const rows: RevisionRow[] = data.available ? data.revisions : [],
     kept = REVISION_VIEW.range;
-  setRevisionRows(rows, docKey, !!data.more, again);
+  setRevisionRows(rows, docKey, !!data.more, again, !!data.images_limited);
   if (!again || !REVISION_VIEW.seen || REVISION_VIEW.seenState !== SEEN_STATE.OK)
     openSeen(seenRecordOf(docKey || ''), rows);
   setRevisionHistoryAvailable(!!data.available && rows.length > 0);
@@ -671,7 +675,7 @@ function renderCommitList() {
         : '';
     return html`${line}<button class="${classes.join(' ')}" data-act="revision-row" data-commit="${row.id}" data-i="${index}" aria-pressed="${inside.has(row.id)}">\
 <span class="rc-rail" aria-hidden="true"><span class="rc-dot"></span></span><span class="rc-txt"><span class="rc-t" translate="no">${row.subject}</span>\
-<span class="rc-m"><span translate="no">${row.author || ''}</span> · ${rowWhen(row)} · <span class="rc-code" translate="no">${row.id.slice(0, 7)}</span></span></span>\
+<span class="rc-m">${row.images_only ? html`<strong>${translate('그림 변경')}</strong> · ` : ''}<span translate="no">${row.author || ''}</span> · ${rowWhen(row)} · <span class="rc-code" translate="no">${row.id.slice(0, 7)}</span></span></span>\
 ${fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
   });
   const more =
@@ -682,7 +686,7 @@ ${fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
         : '';
   setHtml(
     list,
-    html`${items}\
+    html`${REVISION_VIEW.imagesLimited ? html`<div class="rc-m">${translate('그림 이력 일부를 확인하지 못했습니다.')}</div>` : ''}${items}\
 ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-more">${lucideIcon('chevron-down')}<span>${more}</span></button>` : ''}`,
   );
   for (const element of findAll(document, '#revision-commits [data-i]', HTMLElement))
@@ -713,7 +717,7 @@ async function moreRows(docKey: string | null, limit: number) {
   try {
     data = (
       await api('GET /api/revisions', {
-        query: withDocQuery('?before=' + encodeURIComponent(last) + '&limit=' + limit, docKey),
+        query: revisionQuery('?before=' + encodeURIComponent(last) + '&limit=' + limit, docKey),
         what: '변경사항 읽기',
         silent: true,
       })
@@ -757,7 +761,7 @@ async function resolveSeen(docKey: string, newest: string) {
   try {
     const answer = (
       await api('GET /api/revision-diff', {
-        query: withDocQuery('?commit=' + encodeURIComponent(newest) + '&base=' + encodeURIComponent(seen.id), docKey),
+        query: revisionQuery('?commit=' + encodeURIComponent(newest) + '&base=' + encodeURIComponent(seen.id), docKey),
         what: '변경사항 읽기',
         silent: true,
       })
@@ -968,7 +972,7 @@ async function loadRevisionSource(id: string, seq: number, docKey: string | null
   try {
     const answer = (
       await api('GET /api/revision-diff', {
-        query: withDocQuery('?commit=' + encodeURIComponent(id) + query, docKey),
+        query: revisionQuery('?commit=' + encodeURIComponent(id) + query, docKey),
         what: '변경 내용 읽기',
         silent: true,
       })
@@ -1106,7 +1110,7 @@ async function pickRevisionFor(
       try {
         const answer = (
           await api('GET /api/revision-diff', {
-            query: withDocQuery('?commit=' + encodeURIComponent(row.id), docKey),
+            query: revisionQuery('?commit=' + encodeURIComponent(row.id), docKey),
             what: '변경 내용 읽기',
             silent: true,
           })

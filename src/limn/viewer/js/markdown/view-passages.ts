@@ -70,6 +70,7 @@ function findPassage(leaves: HTMLElement[], quote: string): Range | null {
       }
       if (end < node.length) space = true;
     } else if (node instanceof Element) {
+      if (node.matches('.md-diagram-tools,.md-diagram-error,.md-enlarge')) return;
       if (node.matches('[data-tex],.cc')) {
         if (space && text) text += ' ';
         const start = text.length;
@@ -78,7 +79,7 @@ function findPassage(leaves: HTMLElement[], quote: string): Range | null {
         space = false;
         return;
       }
-      if (node.matches('.md-pic,.md-badges,button,[hidden],.sr-only')) {
+      if (node.matches('[data-diagram-source],.md-pic,.md-badges,button,[hidden],.sr-only')) {
         text += '\u0000';
         return;
       }

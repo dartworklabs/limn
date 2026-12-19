@@ -45,7 +45,12 @@ function pickSelection(tapTarget: EventTarget | null) {
       { lo: first, hi: last },
       blockAt(range.startContainer),
       blockAt(range.endContainer),
-      range === selected && !MARKDOWN_VIEW.tex && !crossesBadge ? selection.toString() : rangeText(passage),
+      range === selected &&
+        !MARKDOWN_VIEW.tex &&
+        !crossesBadge &&
+        !column.querySelector('.md-diagram-tools,.md-diagram-error')
+        ? selection.toString()
+        : rangeText(passage),
       false,
       passage,
     );
@@ -116,7 +121,12 @@ function rangeText(range: Range) {
   box.setAttribute('aria-hidden', 'true');
   copy.className = 'md';
   copy.append(range.cloneContents());
-  copy.querySelectorAll('.md-badges').forEach((element) => element.remove());
+  copy
+    .querySelectorAll('[data-diagram-source]')
+    .forEach((element) => (element.textContent = element.getAttribute('data-diagram-source')));
+  copy
+    .querySelectorAll('.md-badges,.md-diagram-tools,.md-diagram-error,.md-enlarge')
+    .forEach((element) => element.remove());
   const tex: string[] = [];
   copy.querySelectorAll('[data-tex]').forEach((element) => {
     tex.push(element.getAttribute('data-tex') || '');
@@ -160,6 +170,7 @@ function widenToFormulas(range: Range): Range {
 // The text an element shows, as rangeText reads a range: a tap's quote. A drawn formula tapped whole is its source TeX
 // - selectNodeContents would leave the element itself, which carries data-tex, outside the range.
 function elementText(element: Element) {
+  if (element instanceof HTMLElement && element.dataset.diagramSource) return element.dataset.diagramSource;
   const tex = element instanceof HTMLElement ? element.dataset.tex : undefined;
   if (tex !== undefined) return tex;
   const range = document.createRange();

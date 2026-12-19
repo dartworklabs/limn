@@ -421,6 +421,7 @@ class DrawingTheLines(unittest.TestCase):
             const MARKDOWN_VIEW={want:null,shown:'a',spot:null};
             const DOCROOT={replaceChildren(){LOG.push(['replace']);}}; function $(){return DOCROOT;}
             function isColumnShown(){return true;} function readingAnchor(){return null;}
+            function prepareDiagrams(){} function preparePictures(){}
             function fitWideFormulas(){} function restoreReadingAnchor(){} function drawOutline(){LOG.push(['outline']);}
             function relevelForLineView(){LOG.push(['relevel']);} function markChosenLines(){} function shownChoice(){}
             function updateMarkdownStrip(){LOG.push(['strip']);} function readSpot(){} function tintChangedLines(){}
