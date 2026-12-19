@@ -47,12 +47,12 @@ Install Limn on the computer that will serve the documents. You need:
   [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.83
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.84
 limn version
 ```
 
 If the shell can't find `limn`, run `uv tool update-shell` and open a new terminal.
-If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.83`.
+If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.84`.
 
 ### Update Limn
 

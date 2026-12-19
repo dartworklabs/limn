@@ -229,11 +229,24 @@ function placeBarTools() {
     toolsGroup = findElement(bar, '.bar-r', Element);
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
-    had = !!focused && bar.contains(focused);
-  // Keep one set of actions and listeners. On desktop they belong to the document even with the pin list closed.
+    search = $('#doc-search'),
+    had = !!focused && (bar.contains(focused) || search.contains(focused) || focused === $('#nav-page'));
+  // Keep keyboard order and visual order together as the controls move between headers.
   if (LAYOUT === LAYOUT_MODE.WIDE) {
-    if (bar.parentElement !== $('#doc-nav')) $('#nav-side').before(bar);
-  } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
+    const strip = $('#section-strip');
+    if (bar.parentElement !== strip) strip.append(bar, search);
+  } else {
+    if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
+    if (search.parentElement !== $('#doc-nav')) $('#btn-split').before(search);
+  }
+  const pages = $('#nav-page');
+  if (BAND === LAYOUT_BAND.SHORT) {
+    // The page count leads the tool group even when search folds into an icon.
+    if (pages.nextElementSibling !== search) search.before(pages);
+  } else {
+    const anchor = BAND === LAYOUT_BAND.TABLET_SHEET || LAYOUT === LAYOUT_MODE.MID ? $('#doc-links') : $('#split-open');
+    if (pages.previousElementSibling !== anchor) anchor.after(pages);
+  }
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
@@ -288,7 +301,9 @@ function applySide() {
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
     toggle.setAttribute('aria-label', label);
-    findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
+    const count = findElement(toggle, '.side-n', HTMLElement);
+    count.textContent = String(pinCount);
+    count.hidden = !pinCount;
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
   $('#nav-side').hidden = BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;
@@ -393,10 +408,12 @@ function focusSideToggle() {
 // A persistent toggle keeps keyboard focus. A collapsing panel only releases focus from controls it hides.
 function toggleSide() {
   const open = !SIDE_OPEN;
+  const fromEdge = document.activeElement === $('#pin-reopen');
   setSide(open, true, true);
   if (!open) focusSideToggle();
+  else if (fromEdge) (BAND === LAYOUT_BAND.SHORT ? $('#btn-side') : $('#nav-side')).focus({ preventScroll: true });
 }
-// The first drag-collapse on a wide screen says once how to bring the panel back (it leaves only a 6px rail behind).
+// The first drag-collapse on a wide screen says once how to bring the panel back (the rail keeps its reopen handle).
 function coachSideCollapsed() {
   if (LAYOUT === LAYOUT_MODE.WIDE && !SIDE_OPEN)
     coach('side', '핀 패널은 오른쪽 위 [핀 N] 또는 Ctrl+\\ 로 다시 엽니다');
@@ -819,30 +836,64 @@ function showSheet(dialog: HTMLDialogElement) {
   dialog.showModal();
   dialog.focus({ preventScroll: true });
 }
-// Opens [더보기] with its view group drawn for now: the zoom figure, and
-// its foot on one ink line (footInk); on the wide desktop it is a menu under [⋯] (placeMore), which says it is open
-// (aria-expanded).
-function openMore() {
-  const sheet = $('#more');
-  if (sheet.open) return;
-  hideTip();
-  frameHost().drawZoom();
-  placeMore();
-  showSheet(sheet);
-  footInk();
-  $('#btn-more').setAttribute('aria-expanded', 'true');
+// One dialog keeps the same controls, keyboard handlers and return path for each entry point.
+// Switching groups must not change the launcher that receives focus on dismissal.
+let menuLauncher: HTMLElement | undefined;
+// The same toolbar slot shows either the PDF scale or the View icon. Follow the visible
+// label even when switching documents or folding the device without changing the URL.
+const viewLauncher = $('#btn-more');
+function syncViewLauncher() {
+  const scale = !!$('#view-zoom').getClientRects().length;
+  const label = translate(scale ? '배율' : '보기 도구');
+  if (scale) viewLauncher.setAttribute('aria-labelledby', 'm-zoom-l view-zoom');
+  else viewLauncher.removeAttribute('aria-labelledby');
+  viewLauncher.setAttribute('aria-label', label);
+  viewLauncher.dataset.tip = label;
+  if ($('#more').hasAttribute('data-zoom-only') && $('#more').open && !scale) $('#more').close();
 }
-$('#more').addEventListener('close', () => $('#btn-more').setAttribute('aria-expanded', 'false'));
-// The wide desktop's [더보기] as a menu under [⋯]: its top 4px under the button and its right edge on the button's -
-// the --more-top and --more-right that body.lay-wide #more reads (the compact sheets ignore them). Again on a relayout
-// while open.
+if (window.ResizeObserver) new ResizeObserver(syncViewLauncher).observe($('#view-zoom'));
+function openMore(group = 'settings', launcher?: HTMLElement) {
+  const sheet = $('#more');
+  if (!sheet.open) {
+    menuLauncher = launcher ?? menuLauncher ?? $('#btn-settings');
+    const scale = launcher === viewLauncher && !!$('#view-zoom').getClientRects().length;
+    sheet.toggleAttribute('data-zoom-only', scale);
+    sheet.setAttribute('aria-label', translate(scale ? '배율' : '도구 및 설정'));
+    sheet.setAttribute('aria-describedby', scale ? 'm-zoom' : 'more-label');
+    hideTip();
+    frameHost().drawZoom();
+    menuLauncher.setAttribute('aria-expanded', 'true');
+  }
+  sheet.dataset.group = group;
+  for (const tab of findAll(sheet, '#more-groups button', HTMLButtonElement))
+    tab.setAttribute('aria-pressed', String(tab.dataset.group === group));
+  placeMore();
+  if (!sheet.open) showSheet(sheet);
+  sheet.scrollTop = 0;
+  if (!sheet.hasAttribute('data-zoom-only')) footInk();
+}
+$('#more').addEventListener('close', () => {
+  if (!$('#more').open) menuLauncher?.setAttribute('aria-expanded', 'false');
+});
+// The document tab can be near the left edge. Keep the full menu on screen.
 function placeMore() {
-  const button = $('#btn-more');
-  if (LAYOUT !== LAYOUT_MODE.WIDE || !button.getClientRects().length) return;
+  const button = menuLauncher;
+  if (!button?.getClientRects().length) return;
   const rect = button.getBoundingClientRect(),
-    menu = $('#more');
+    menu = $('#more'),
+    width = document.documentElement.clientWidth;
+  if (menu.hasAttribute('data-zoom-only')) {
+    const bar = $('#bar1').getBoundingClientRect();
+    // A fully raised pin sheet can leave no space above its toolbar.
+    const below = bar.top < 56;
+    menu.style.setProperty('--zoom-top', below ? bar.bottom + 4 + 'px' : 'auto');
+    menu.style.setProperty('--zoom-bottom', below ? 'auto' : window.innerHeight - bar.top + 4 + 'px');
+    menu.style.setProperty('--zoom-left', rect.left + 'px');
+    return;
+  }
+  if (LAYOUT !== LAYOUT_MODE.WIDE) return;
   menu.style.setProperty('--more-top', rect.bottom + 4 + 'px');
-  menu.style.setProperty('--more-right', document.documentElement.clientWidth - rect.right + 'px');
+  menu.style.setProperty('--more-right', Math.max(8, Math.min(width - rect.right, width - 368)) + 'px');
 }
 // How far the foot's wordmark and version drop so their ink bottoms meet [도움말]'s: from the label's Hangul ink
 // descent below the shared baseline and the version's (px, positive = below). The wordmark has none ("limn" ends on the
@@ -937,7 +988,8 @@ for (const dialogSelector of ['#more', '#help', '#nav-sheet', '#status-list', '#
 // However the navigation sheet closes, the focus goes back to the button that opens it - unless it closed for the
 // search.
 $('#nav-sheet').addEventListener('close', () => {
-  const button = $('#btn-pos');
+  const button = $('#nav-sheet').dataset.from === 'phone-doc' ? $('#phone-doc') : $('#btn-pos');
+  delete $('#nav-sheet').dataset.from;
   // Its search row has put the focus in the search field.
   if (frameHost().searchOpen()) return;
   if (button.getClientRects().length) button.focus({ preventScroll: true });

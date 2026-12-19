@@ -1,7 +1,7 @@
 """A control that cannot be pressed answers no mouse (docs/handbook/viewer.md §뜻과 모양, issue #416).
 
 A disabled button and one that waits (aria-disabled, a page line's verdict words) keep the look they have at rest when the
-mouse is over them: the hover fill said "press me" on a control that a press does nothing to - [더보기]'s disabled
+mouse is over them: the hover fill said "press me" on a control that a press does nothing to - [설정]'s disabled
 [브라우저 알림] row filled with --accent. Each scene is read in Chromium and Firefox: hover is the browser's to set, and the
 transition that eases a hover's fill in is waited out (settle) before the look is read. An enabled control beside it is
 read the same way and does change, so a hover that never reached the page cannot pass for a guard.
@@ -98,16 +98,17 @@ class DisabledHover(BrowserBase):
         return rest, page.evaluate(LOOK, sel)
 
     def test_the_disabled_notifications_row_keeps_its_resting_look_under_the_mouse(self):
-        """[더보기]'s [브라우저 알림] cannot turn on over http://viewer.test (disabled, the reason under it): under the mouse
+        """[설정]'s [브라우저 알림] cannot turn on over http://viewer.test (disabled, the reason under it): under the mouse
         it keeps its resting look and the pointer says not-allowed, while the [휴지통] row under it fills with --accent."""
         page = self.open(0, viewport={"width": 1440, "height": 900})
-        page.locator("#btn-more").click()
+        page.locator("#btn-settings").click()
         page.wait_for_selector("#more[open]")
         settle(page)
         self.assertTrue(page.evaluate("document.querySelector('#m-notify').disabled"))
         rest, hovered = self.look_at_rest_and_under_mouse(page, "#m-notify")
         self.assertEqual(hovered, rest)
         self.assertEqual(page.evaluate(CURSOR, "#m-notify"), "not-allowed")
+        page.locator("#more-groups [data-group=pins]").click()
         rest, hovered = self.look_at_rest_and_under_mouse(page, "#m-trash")
         self.assertNotEqual(hovered["background"], rest["background"])
 
@@ -119,7 +120,9 @@ class DisabledHover(BrowserBase):
         self.assertEqual(page.get_attribute(WORD, "aria-disabled"), "true")
         rest, hovered = self.look_at_rest_and_under_mouse(page, WORD)
         self.assertEqual(hovered, rest)
-        self.assertNotEqual(rest["background"], "rgba(0, 0, 0, 0)")  # a drawn word, not an empty box
+        self.assertEqual(rest["background"], "rgba(0, 0, 0, 0)")
+        self.assertNotEqual(rest["color"], rest["background"])
+        self.assertIn("보류", page.locator(WORD).inner_text())
         self.assertEqual(page.evaluate(CURSOR, WORD), "progress")
         release()
         self.assertIsNone(page.get_attribute(WORD, "aria-disabled"))

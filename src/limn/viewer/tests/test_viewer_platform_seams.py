@@ -450,7 +450,15 @@ class FrameSeams(unittest.TestCase):
 
     def test_more_draws_the_zoom_after_the_tooltip_goes(self):
         """openMore(): the tooltip goes, the zoom is drawn, then the menu is positioned."""
-        got = [s[0] for s in self.run_frame(["openMore"], "ELS['#more']={open:false}; openMore();")]
+        got = [
+            s[0]
+            for s in self.run_frame(
+                ["openMore"],
+                "let menuLauncher; const viewLauncher=ANY; class HTMLButtonElement {} "
+                "ELS['#more']={open:false,dataset:{},setAttribute:ANY,toggleAttribute:ANY,hasAttribute:()=>false};"
+                "openMore();",
+            )
+        ]
         self.assertEqual(got[:3], ["hideTip", "drawZoom", "placeMore"])
 
     def test_the_changes_view_draws_only_what_it_shows(self):

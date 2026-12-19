@@ -627,7 +627,7 @@ function dropOutlinePick() {
   updateSectionStrip();
 }
 // The section strip under the nav bar (the section at the reading line and 'page / pages') and the outline's
-// highlight; mid has no strip, so the same page count also goes to the nav bar's right end (#nav-page) and the phone's
+// highlight; mid has no strip, so the same page count also goes to the navigation row (#nav-page) and the phone's
 // position button (drawPos). Both page counts open the page list (openPageList).
 function updateSectionStrip() {
   // The Markdown surface's strip and position button.
@@ -658,7 +658,7 @@ function updateSectionStrip() {
   const pageCount = META && META.pages ? META.pages.length : 0,
     pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
   $('#section-page-t').textContent = pageText;
-  $('#nav-page').textContent = pageText;
+  $('#nav-page-text').textContent = pageText;
   const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
   $('#section-page').setAttribute('aria-label', name);
   $('#nav-page').setAttribute('aria-label', name);

@@ -4265,11 +4265,24 @@ function placeBarTools() {
     toolsGroup = findElement(bar, '.bar-r', Element);
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
-    had = !!focused && bar.contains(focused);
-  // Keep one set of actions and listeners. On desktop they belong to the document even with the pin list closed.
+    search = $('#doc-search'),
+    had = !!focused && (bar.contains(focused) || search.contains(focused) || focused === $('#nav-page'));
+  // Keep keyboard order and visual order together as the controls move between headers.
   if (LAYOUT === LAYOUT_MODE.WIDE) {
-    if (bar.parentElement !== $('#doc-nav')) $('#nav-side').before(bar);
-  } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
+    const strip = $('#section-strip');
+    if (bar.parentElement !== strip) strip.append(bar, search);
+  } else {
+    if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
+    if (search.parentElement !== $('#doc-nav')) $('#btn-split').before(search);
+  }
+  const pages = $('#nav-page');
+  if (BAND === LAYOUT_BAND.SHORT) {
+    // The page count leads the tool group even when search folds into an icon.
+    if (pages.nextElementSibling !== search) search.before(pages);
+  } else {
+    const anchor = BAND === LAYOUT_BAND.TABLET_SHEET || LAYOUT === LAYOUT_MODE.MID ? $('#doc-links') : $('#split-open');
+    if (pages.previousElementSibling !== anchor) anchor.after(pages);
+  }
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
@@ -4324,7 +4337,9 @@ function applySide() {
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
     toggle.setAttribute('aria-label', label);
-    findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
+    const count = findElement(toggle, '.side-n', HTMLElement);
+    count.textContent = String(pinCount);
+    count.hidden = !pinCount;
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
   $('#nav-side').hidden = BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;
@@ -4429,10 +4444,12 @@ function focusSideToggle() {
 // A persistent toggle keeps keyboard focus. A collapsing panel only releases focus from controls it hides.
 function toggleSide() {
   const open = !SIDE_OPEN;
+  const fromEdge = document.activeElement === $('#pin-reopen');
   setSide(open, true, true);
   if (!open) focusSideToggle();
+  else if (fromEdge) (BAND === LAYOUT_BAND.SHORT ? $('#btn-side') : $('#nav-side')).focus({ preventScroll: true });
 }
-// The first drag-collapse on a wide screen says once how to bring the panel back (it leaves only a 6px rail behind).
+// The first drag-collapse on a wide screen says once how to bring the panel back (the rail keeps its reopen handle).
 function coachSideCollapsed() {
   if (LAYOUT === LAYOUT_MODE.WIDE && !SIDE_OPEN)
     coach('side', '핀 패널은 오른쪽 위 [핀 N] 또는 Ctrl+\\ 로 다시 엽니다');
@@ -4855,30 +4872,64 @@ function showSheet(dialog) {
   dialog.showModal();
   dialog.focus({ preventScroll: true });
 }
-// Opens [더보기] with its view group drawn for now: the zoom figure, and
-// its foot on one ink line (footInk); on the wide desktop it is a menu under [⋯] (placeMore), which says it is open
-// (aria-expanded).
-function openMore() {
-  const sheet = $('#more');
-  if (sheet.open) return;
-  hideTip();
-  frameHost().drawZoom();
-  placeMore();
-  showSheet(sheet);
-  footInk();
-  $('#btn-more').setAttribute('aria-expanded', 'true');
+// One dialog keeps the same controls, keyboard handlers and return path for each entry point.
+// Switching groups must not change the launcher that receives focus on dismissal.
+let menuLauncher;
+// The same toolbar slot shows either the PDF scale or the View icon. Follow the visible
+// label even when switching documents or folding the device without changing the URL.
+const viewLauncher = $('#btn-more');
+function syncViewLauncher() {
+  const scale = !!$('#view-zoom').getClientRects().length;
+  const label = translate(scale ? '배율' : '보기 도구');
+  if (scale) viewLauncher.setAttribute('aria-labelledby', 'm-zoom-l view-zoom');
+  else viewLauncher.removeAttribute('aria-labelledby');
+  viewLauncher.setAttribute('aria-label', label);
+  viewLauncher.dataset.tip = label;
+  if ($('#more').hasAttribute('data-zoom-only') && $('#more').open && !scale) $('#more').close();
 }
-$('#more').addEventListener('close', () => $('#btn-more').setAttribute('aria-expanded', 'false'));
-// The wide desktop's [더보기] as a menu under [⋯]: its top 4px under the button and its right edge on the button's -
-// the --more-top and --more-right that body.lay-wide #more reads (the compact sheets ignore them). Again on a relayout
-// while open.
+if (window.ResizeObserver) new ResizeObserver(syncViewLauncher).observe($('#view-zoom'));
+function openMore(group = 'settings', launcher) {
+  const sheet = $('#more');
+  if (!sheet.open) {
+    menuLauncher = launcher ?? menuLauncher ?? $('#btn-settings');
+    const scale = launcher === viewLauncher && !!$('#view-zoom').getClientRects().length;
+    sheet.toggleAttribute('data-zoom-only', scale);
+    sheet.setAttribute('aria-label', translate(scale ? '배율' : '도구 및 설정'));
+    sheet.setAttribute('aria-describedby', scale ? 'm-zoom' : 'more-label');
+    hideTip();
+    frameHost().drawZoom();
+    menuLauncher.setAttribute('aria-expanded', 'true');
+  }
+  sheet.dataset.group = group;
+  for (const tab of findAll(sheet, '#more-groups button', HTMLButtonElement))
+    tab.setAttribute('aria-pressed', String(tab.dataset.group === group));
+  placeMore();
+  if (!sheet.open) showSheet(sheet);
+  sheet.scrollTop = 0;
+  if (!sheet.hasAttribute('data-zoom-only')) footInk();
+}
+$('#more').addEventListener('close', () => {
+  if (!$('#more').open) menuLauncher?.setAttribute('aria-expanded', 'false');
+});
+// The document tab can be near the left edge. Keep the full menu on screen.
 function placeMore() {
-  const button = $('#btn-more');
-  if (LAYOUT !== LAYOUT_MODE.WIDE || !button.getClientRects().length) return;
+  const button = menuLauncher;
+  if (!button?.getClientRects().length) return;
   const rect = button.getBoundingClientRect(),
-    menu = $('#more');
+    menu = $('#more'),
+    width = document.documentElement.clientWidth;
+  if (menu.hasAttribute('data-zoom-only')) {
+    const bar = $('#bar1').getBoundingClientRect();
+    // A fully raised pin sheet can leave no space above its toolbar.
+    const below = bar.top < 56;
+    menu.style.setProperty('--zoom-top', below ? bar.bottom + 4 + 'px' : 'auto');
+    menu.style.setProperty('--zoom-bottom', below ? 'auto' : window.innerHeight - bar.top + 4 + 'px');
+    menu.style.setProperty('--zoom-left', rect.left + 'px');
+    return;
+  }
+  if (LAYOUT !== LAYOUT_MODE.WIDE) return;
   menu.style.setProperty('--more-top', rect.bottom + 4 + 'px');
-  menu.style.setProperty('--more-right', document.documentElement.clientWidth - rect.right + 'px');
+  menu.style.setProperty('--more-right', Math.max(8, Math.min(width - rect.right, width - 368)) + 'px');
 }
 // How far the foot's wordmark and version drop so their ink bottoms meet [도움말]'s: from the label's Hangul ink
 // descent below the shared baseline and the version's (px, positive = below). The wordmark has none ("limn" ends on the
@@ -4973,7 +5024,8 @@ for (const dialogSelector of ['#more', '#help', '#nav-sheet', '#status-list', '#
 // However the navigation sheet closes, the focus goes back to the button that opens it - unless it closed for the
 // search.
 $('#nav-sheet').addEventListener('close', () => {
-  const button = $('#btn-pos');
+  const button = $('#nav-sheet').dataset.from === 'phone-doc' ? $('#phone-doc') : $('#btn-pos');
+  delete $('#nav-sheet').dataset.from;
   // Its search row has put the focus in the search field.
   if (frameHost().searchOpen()) return;
   if (button.getClientRects().length) button.focus({ preventScroll: true });
@@ -6775,7 +6827,7 @@ function docLinkInner(entry) {
   const count = entry.n_pages
     ? html`<span class="doc-link-count">${translateTemplate('{n}쪽', { n: entry.n_pages })}</span>`
     : '';
-  return html`<span class="lbl">${entry.name}</span>${count}`;
+  return html`<span class="lbl">${entry.name}</span>${count}${entry.key === DOC ? lucideIcon('chevron-down') : ''}`;
 }
 // What a link's or a popover row's inside was last drawn from, so a redraw that changes nothing writes nothing.
 const DOC_DRAWN = new WeakMap();
@@ -6823,8 +6875,20 @@ function drawDocTabs() {
   findAll(row, ':scope>[data-doc]', HTMLElement).forEach((link, index) => {
     const entry = DOCS[index];
     setAttributeIfChanged(link, 'aria-current', entry.key === DOC ? 'page' : 'false');
-    setAttributeIfChanged(link, 'title', docTip(entry));
-    docInner(link, docLinkInner(entry), entry.name + '\u0001' + (entry.n_pages || ''));
+    if (entry.key !== DOC) setAttributeIfChanged(link, 'title', docTip(entry));
+    if (entry.key === DOC) {
+      setAttributeIfChanged(link, 'aria-haspopup', 'dialog');
+      setAttributeIfChanged(link, 'aria-controls', 'more');
+      setAttributeIfChanged(link, 'title', docTip(entry) + ' · ' + translate('문서 도구'));
+    } else {
+      link.removeAttribute('aria-haspopup');
+      link.removeAttribute('aria-controls');
+    }
+    docInner(
+      link,
+      docLinkInner(entry),
+      entry.name + '\u0001' + (entry.n_pages || '') + (entry.key === DOC ? 'on' : ''),
+    );
   });
   drawPos();
   docFit();
@@ -6886,9 +6950,8 @@ let DOC_FIT = ''; // the row's last fit: a measure that changes nothing writes n
 // shown, then each hidden or shown whole. Nothing that has the focus is hidden to be measured (a hidden control loses
 // it): the links are measured all shown, the button where it stands; a link or the button that has the focus and is
 // left out gives it to the button or the current link. When the fit changes the search is fitted again; an open popover
-// is placed again under its button (which may have moved), or shuts when the button has gone. A control marked
-// data-bar-yield ([나란히 보기]) is no part of that room: it stands only where every link fits beside it, and gives way
-// (class bar-yielded) before the first link folds, so the ladder is the bar's without it. The translation pair's link
+// is placed again under its button (which may have moved), or shuts when the button has gone.
+// Reserve the split control's width even when tabs fold. The translation pair's link
 // switch (documents/view-pair-switch.ts), while the document on screen is in a pair, stands beside the source link and
 // shows only with it: the source link is measured with the switch's width, its margins and one gap more, and where the
 // source link is folded the switch moves to the top of the popover. Where the row is not drawn (the phone, one
@@ -6919,14 +6982,10 @@ function docFit() {
     };
     let used = 0,
       controls = 0;
-    const yielding = [];
     for (const control of findAll(bar, ':scope>*', HTMLElement)) {
-      if (control.matches('[data-bar-yield]')) {
-        if (!control.hidden) yielding.push(control);
-        continue;
-      } // measured apart: it stands only where every link fits beside it
       if (control === row || !control.getClientRects().length) continue;
       const style = getComputedStyle(control);
+      if (style.position === 'fixed') continue;
       controls++;
       if (control.id === 'doc-search') {
         used += pixels(getComputedStyle($('#search-open')).width);
@@ -6934,7 +6993,8 @@ function docFit() {
       } // its margin is the bar's one flexible gap
       if (control.id === 'paper-identity' || control.id === 'status') used += whole(control);
       else used += control.getBoundingClientRect().width;
-      if (!control.matches('#nav-page,#nav-side,#bar1')) used += pixels(style.marginLeft) + pixels(style.marginRight);
+      if (!control.matches('#nav-page,#nav-side,#view-switch'))
+        used += pixels(style.marginLeft) + pixels(style.marginRight);
     } // these controls can follow or own the flexible gap
     const room =
       bar.clientWidth -
@@ -6963,23 +7023,6 @@ function docFit() {
         pairButton.getBoundingClientRect().width + pixels(pairStyle.marginLeft) + pixels(pairStyle.marginRight) + gap;
       widths[sourceIndex] += pairWidth;
     }
-    // A control that yields stands, with the bar's gap before it, only where every link still fits beside it: it gives
-    // way before the first link folds, so the ladder below is the one the bar has without it.
-    const allLinks = widths.reduce((sum, linkWidth) => sum + linkWidth, 0) + gap * Math.max(0, widths.length - 1);
-    let linkRoom = room;
-    for (const control of yielding) {
-      control.classList.remove('bar-yielded');
-      const style = getComputedStyle(control),
-        cost = control.getClientRects().length
-          ? control.getBoundingClientRect().width +
-            pixels(style.marginLeft) +
-            pixels(style.marginRight) +
-            pixels(barStyle.columnGap)
-          : 0,
-        stands = cost > 0 && allLinks <= linkRoom - cost + 0.01;
-      control.classList.toggle('bar-yielded', !stands);
-      if (stands) linkRoom -= cost;
-    }
     const showAs = (mode, text) => {
       more.dataset.fit = mode;
       label.textContent = text;
@@ -7004,16 +7047,16 @@ function docFit() {
         tabs.findIndex((link) => link.dataset.doc === DOC),
       ),
       currentEntry = docInfo(tabs[currentIndex].dataset.doc || '') || DOCS[currentIndex];
-    const shown = docTabsShown(widths, gap, currentIndex, linkRoom, moreWidth),
+    const shown = docTabsShown(widths, gap, currentIndex, room, moreWidth),
       hiddenCount = tabs.length - shown.length;
     let mode = 'more',
       cap = '';
     if (!shown.length) {
       const full = width('name', currentEntry.name),
         chrome = width('name', '');
-      mode = docChooser(linkRoom, full, chrome, pixels(getComputedStyle(label).fontSize));
-      if (mode === 'name' && full > linkRoom) cap = Math.floor(linkRoom - moreMargins) + 'px';
-      drop = mode === 'icon' && bar.contains(statusLine) && width('icon', '') > linkRoom + 0.5;
+      mode = docChooser(room, full, chrome, pixels(getComputedStyle(label).fontSize));
+      if (mode === 'name' && full > room) cap = Math.floor(room - moreMargins) + 'px';
+      drop = mode === 'icon' && bar.contains(statusLine) && width('icon', '') > room + 0.5;
     } // the short band's status line gives way: all its words
     tabs.forEach((link, index) => {
       link.hidden = !shown.includes(index);
@@ -7039,7 +7082,6 @@ function docFit() {
       cap,
       currentEntry.name,
       drop,
-      yielding.map((control) => control.classList.contains('bar-yielded')).join(),
       pairButton ? Math.round(pairWidth) + (pairButton.hidden ? '' : '+') : '',
     ].join('|');
   } else {
@@ -7048,13 +7090,10 @@ function docFit() {
     });
     if (pairButton) placeRowSwitch(pairButton, tabs);
     more.hidden = true;
-    for (const control of findAll(bar, ':scope>[data-bar-yield]', HTMLElement)) control.classList.remove('bar-yielded');
   }
   statusLine.classList.toggle('st-words-off', drop);
   const lost =
-    had instanceof HTMLElement &&
-    (had.classList.contains('bar-yielded') ||
-      (row.contains(had) ? had.hidden : !more.hidden ? false : $('#doc-pop').contains(had)));
+    had instanceof HTMLElement && (row.contains(had) ? had.hidden : !more.hidden ? false : $('#doc-pop').contains(had));
   if (more.hidden) closeDocMenu(false);
   if (lost) {
     const to = more.hidden ? tabs.find((link) => link.getAttribute('aria-current') === 'page') : more;
@@ -7303,7 +7342,12 @@ document.addEventListener(
   },
   true,
 );
-window.addEventListener('resize', placeDocMenu);
+// Fit before the first resized paint. While the menu is open, keep its anchor until
+// the observer measures the new layout, otherwise a transient fit can dismiss it.
+window.addEventListener('resize', () => {
+  if ($('#doc-pop').hidden) docFitSoon();
+  else placeDocMenu();
+});
 
 // Draws the navigation sheet's document rows: the name and path are user text (translate="no"), the badges UI; above
 // them the translation pair's link switch while the document on screen is in a pair (drawSheetSwitch). One document
@@ -7364,6 +7408,7 @@ function drawPos() {
           window.innerWidth >= 400,
           isRevisions ? VIEW_MODE.REVISIONS : VIEW_MODE.MANUSCRIPT,
         );
+  $('#phone-doc-name').textContent = shown?.name || translate('문서');
   const nameSpan = $('#btn-pos-n');
   nameSpan.textContent = label.name;
   // Beside the phone's split and more buttons, keep the current page or line intact.
@@ -12028,9 +12073,9 @@ function searchOrder(first, second) {
 // standing on them - while they are up: where a hit is shown.
 function searchArea() {
   const area = popoverFreeArea(),
-    navigationBar = $('#doc-nav'),
+    navigationBar = $('#doc-search'),
     dock = $('#status-dock');
-  if (BAND === LAYOUT_BAND.PHONE && navigationBar.getClientRects().length) {
+  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open && navigationBar.getClientRects().length) {
     area.bottom = Math.min(area.bottom, navigationBar.getBoundingClientRect().top);
     if (dock.getClientRects().length) area.bottom = Math.min(area.bottom, dock.getBoundingClientRect().top);
   }
@@ -12042,7 +12087,7 @@ function searchRows() {
   if (BAND === LAYOUT_BAND.PHONE && SEARCH.open)
     document.documentElement.style.setProperty(
       '--search-rows',
-      Math.round($('#doc-nav').getBoundingClientRect().height) + 'px',
+      Math.round($('#doc-search').getBoundingClientRect().height) + 'px',
     );
 }
 // Scrolls a hit into the free part of the PDF area unless every line of it already is there, with 8px to spare: its
@@ -12272,7 +12317,7 @@ function searchGo(direction) {
 // has squeezed it, it would leave the field more room, and the field taking it would squeeze it further.
 function searchFit() {
   const searchRoot = $('#doc-search'),
-    navigationBar = $('#doc-nav');
+    navigationBar = searchRoot.parentElement ?? $('#doc-nav');
   if (BAND === LAYOUT_BAND.PHONE) {
     searchRoot.dataset.mode = 'dock';
     searchRoot.style.width = '';
@@ -12293,13 +12338,19 @@ function searchFit() {
     if (neighbour === searchRoot || !neighbour.getClientRects().length) continue;
     const neighbourStyle = getComputedStyle(neighbour);
     let width = neighbour.getBoundingClientRect().width;
-    if (neighbour.id === 'doc-links') width = Math.max(width, neighbour.scrollWidth);
+    // A section title can be arbitrarily long. Reserve a readable excerpt before allocating the field.
+    if (neighbour.id === 'section-current') width = Math.min(neighbour.scrollWidth, 120);
+    else if (neighbour.id === 'doc-links') width = Math.max(width, neighbour.scrollWidth);
     else if (neighbour.id === 'paper-identity') {
       neighbour.style.flex = 'none';
       width = neighbour.getBoundingClientRect().width;
       neighbour.style.flex = '';
     }
-    used += width + px(neighbourStyle.marginLeft) + px(neighbourStyle.marginRight);
+    used +=
+      width +
+      // The short row's page button owns the flexible space before the tools.
+      (neighbour.id === 'bar1' || neighbour.id === 'nav-page' ? 0 : px(neighbourStyle.marginLeft)) +
+      (neighbour.id === 'view-switch' ? 0 : px(neighbourStyle.marginRight));
     counted++;
   }
   const left = navigationBar.getBoundingClientRect().left + px(barStyle.paddingLeft),
@@ -12329,7 +12380,7 @@ function searchFit() {
 // so its links' focus rings stand clear of their words; frame.css): the field keeps one gap from the row's room.
 function searchCover() {
   const searchRoot = $('#doc-search'),
-    navigationBar = $('#doc-nav'),
+    navigationBar = searchRoot.parentElement ?? $('#doc-nav'),
     box = $('#search-box'),
     neighbours = findAll(navigationBar, ':scope > *', HTMLElement).filter((neighbour) => neighbour !== searchRoot);
   const right = (neighbour) =>
@@ -12337,9 +12388,9 @@ function searchCover() {
   // The natural box first: the span is worked out from it.
   if (searchRoot.style.getPropertyValue('--search-span')) searchRoot.style.removeProperty('--search-span');
   searchRoot.classList.remove('search-squeezed');
-  for (const neighbour of neighbours) {
-    if (neighbour.matches('.search-covered,.search-left,.search-kept,.search-tight'))
-      neighbour.classList.remove('search-covered', 'search-left', 'search-kept', 'search-tight');
+  // A rotation may have moved the field since the previous cover pass.
+  for (const neighbour of findAll(document, '.search-covered,.search-left,.search-kept,.search-tight', HTMLElement)) {
+    neighbour.classList.remove('search-covered', 'search-left', 'search-kept', 'search-tight');
     if (neighbour.style.maxWidth) neighbour.style.maxWidth = '';
   }
   const openBox =
@@ -12363,7 +12414,7 @@ function searchCover() {
     )
       continue;
     const rect = neighbour.getBoundingClientRect();
-    if (rect.width && right(neighbour) <= openBox.left - gap + 0.5) left.push(neighbour);
+    if (rect.width && right(neighbour) <= openBox.left - gap) left.push(neighbour);
     else if (rect.width || !(rect.left >= openBox.right))
       (neighbour.matches('[role=status],[aria-live]') || neighbour.querySelector('[role=status],[aria-live]')
         ? keep
@@ -12379,6 +12430,8 @@ function searchCover() {
       (edgeReached, neighbour) => Math.max(edgeReached, right(neighbour) + gap),
       navigationBar.getBoundingClientRect().left + navigationBar.clientLeft + (parseFloat(barStyle.paddingLeft) || 0),
     );
+  // Covering just the trailing tools must not turn the flexible space before them into input width.
+  if (!keep.length && off[0]?.id === 'bar1') return;
   let span = searchRoot.getBoundingClientRect().right - edge();
   if (!keep.length) {
     searchRoot.style.setProperty('--search-span', Math.max(openBox.width, span) + 'px');
@@ -12496,7 +12549,7 @@ function searchFrom(previous) {
   SEARCH.back =
     previous instanceof HTMLElement &&
     previous !== document.body &&
-    previous !== $('#search-open') &&
+    (previous !== $('#search-open') || BAND === LAYOUT_BAND.PHONE) &&
     !previous.closest('dialog')
       ? previous
       : null;
@@ -12538,6 +12591,7 @@ function searchHide() {
       else setSide(true);
     }
   }
+  searchInk();
   searchCover();
 }
 // Whether an element is on screen to take the focus: in the document, laid out, and not hidden by visibility - a
@@ -12671,6 +12725,8 @@ $('#search-hint').textContent = IS_MAC ? '⌘F' : 'Ctrl F';
 if (window.ResizeObserver) {
   const fitObserver = new ResizeObserver(() => requestAnimationFrame(searchFit));
   fitObserver.observe($('#doc-nav'));
+  fitObserver.observe($('#section-strip'));
+  fitObserver.observe($('#section-page'));
   fitObserver.observe($('#bar1'));
   fitObserver.observe($('#search-box'));
   for (const child of $('#doc-nav').children) if (child.id !== 'doc-search') fitObserver.observe(child);
@@ -13144,30 +13200,43 @@ function measuredPage(number) {
   return null;
 }
 
-// Require a single occurrence on the measured page. Never follow even a unique
-// occurrence outside the pin's current line boxes or across unrelated columns.
+// A source box can end just above the last line of a wrapped sentence. Only
+// extend the bottom edge for a unique wrap whose preceding line is inside
+// the same box. The search flow already checks line spacing and column breaks.
+function inSourceBox(frac, boxes, previous) {
+  const [x, y, width, height] = frac;
+  if (!isFrac(frac) || width <= 0 || height <= 0) return false;
+  const middle = y + height / 2;
+  return boxes.some(({ frac: [left, top, span, depth] }) => {
+    const bottom = top + depth;
+    if (x < left || x + width > left + span || middle < top) return false;
+    if (middle <= bottom) return true;
+    if (!previous || middle > bottom + height) return false;
+    const anchor = previous[1] + previous[3] / 2;
+    return previous[0] >= left && previous[0] + previous[2] <= left + span && anchor >= top && anchor <= bottom;
+  });
+}
+
+// Count complete matches within the current source range. A repeated phrase
+// elsewhere on the page says nothing about the passage in this paragraph.
 function matchedQuote(page, quote, boxes) {
   const text = searchFold(quote).t.trim();
   if (!text) return null;
   const matches = searchFind(page.flow, searchPattern(text));
-  if (matches.length !== 1) return null;
-  const pieces = [];
-  for (const run of matches[0]) {
-    const frac = searchPieceBox(page, run);
-    const [x, y, spanWidth, spanHeight] = frac;
-    if (
-      !isFrac(frac) ||
-      spanWidth <= 0 ||
-      spanHeight <= 0 ||
-      !boxes.some(
-        ({ frac: [left, top, width, height] }) =>
-          x >= left && x + spanWidth <= left + width && y + spanHeight / 2 >= top && y + spanHeight / 2 <= top + height,
-      )
-    )
-      return null;
-    pieces.push({ page: boxes[0].page, frac });
+  let result = null;
+  for (const match of matches) {
+    const pieces = [];
+    for (const run of match) {
+      const frac = searchPieceBox(page, run);
+      const last = matches.length === 1 && pieces.length === match.length - 1;
+      if (!inSourceBox(frac, boxes, last ? pieces.at(-1)?.frac : undefined)) break;
+      pieces.push({ page: boxes[0].page, frac });
+    }
+    if (!pieces.length || pieces.length !== match.length) continue;
+    if (result) return null;
+    result = pieces;
   }
-  return pieces.length ? pieces : null;
+  return result;
 }
 
 function pinQuotePieces(pin) {
@@ -14114,6 +14183,7 @@ function drawZoom() {
   const figure = zoomPercent(PAGE_SCALE) + '%',
     moreFigure = $('#m-zoom');
   if (moreFigure) moreFigure.textContent = figure;
+  $('#view-zoom').textContent = figure;
   const button = $('#btn-actual');
   if (!button) return;
   const buttonFigure = button.querySelector('.z');
@@ -14908,7 +14978,7 @@ function dropOutlinePick() {
   updateSectionStrip();
 }
 // The section strip under the nav bar (the section at the reading line and 'page / pages') and the outline's
-// highlight; mid has no strip, so the same page count also goes to the nav bar's right end (#nav-page) and the phone's
+// highlight; mid has no strip, so the same page count also goes to the navigation row (#nav-page) and the phone's
 // position button (drawPos). Both page counts open the page list (openPageList).
 function updateSectionStrip() {
   // The Markdown surface's strip and position button.
@@ -14939,7 +15009,7 @@ function updateSectionStrip() {
   const pageCount = META && META.pages ? META.pages.length : 0,
     pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
   $('#section-page-t').textContent = pageText;
-  $('#nav-page').textContent = pageText;
+  $('#nav-page-text').textContent = pageText;
   const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
   $('#section-page').setAttribute('aria-label', name);
   $('#nav-page').setAttribute('aria-label', name);
@@ -15159,7 +15229,7 @@ function setOutlineSelected(value) {
 }
 
 // ------------------------------------------------ The page list (docs/handbook/viewer.md §조작 한눈에, §쪽 목록)
-// Going to a page without typing. The page count above the page (wide: #section-page) or at the nav bar's end (mid,
+// Going to a page without typing. The page count above the page (wide: #section-page) or on the compact toolbar (mid,
 // short and the tablet sheet: #nav-page) opens a popover (#page-pop): a page field on top and one row per page below
 // it, each with the sections that start on that page. The phone's navigation sheet carries the same rows under its page
 // field (#ns-pages). Choosing a row goes there at once - there is no confirm step.
@@ -15311,9 +15381,8 @@ function refreshPageLists() {
     tipCutTitles($('#ns-pages'));
   }
 }
-// Puts the open popover under its page count, its right edge on the count's and inside the window by 8px, and lets it
-// grow only down to 8px above the window's bottom (--pl-room; 480px at most); its list scrolls inside that. A count
-// that is no longer shown shuts it.
+// Open toward the document, above the bottom toolbar or below the header.
+// A hidden page count dismisses its popover.
 function placePageList() {
   const popover = $('#page-pop'),
     from = PAGE_LIST_FROM;
@@ -15324,10 +15393,12 @@ function placePageList() {
   }
   const rect = from.getBoundingClientRect(),
     popoverWidth = popover.offsetWidth,
-    top = rect.bottom + 4;
+    above = rect.top > window.innerHeight / 2,
+    edge = (above ? window.innerHeight - rect.top : rect.bottom) + 4;
   popover.style.left = Math.max(8, Math.min(rect.right - popoverWidth, window.innerWidth - 8 - popoverWidth)) + 'px';
-  popover.style.top = top + 'px';
-  popover.style.setProperty('--pl-room', Math.max(0, window.innerHeight - 8 - top) + 'px');
+  popover.style.top = above ? 'auto' : edge + 'px';
+  popover.style.bottom = above ? edge + 'px' : 'auto';
+  popover.style.setProperty('--pl-room', Math.max(0, window.innerHeight - 8 - edge) + 'px');
 }
 // Shuts the popover; back gives the focus back to the page count that opened it (Esc, a choice), an outside click
 // leaves it.
@@ -18489,7 +18560,7 @@ function figureButton(label, action, icon) {
 
 function figureSwitch(active, change) {
   const group = document.createElement('span');
-  group.className = 'md-versions';
+  group.className = 'md-versions seg';
   const buttons = [translate('이전'), translate('이후')].map((label, at) => {
     const button = figureButton(label, () => {
       buttons.forEach((item, index) => item.setAttribute('aria-pressed', String(index === at)));
@@ -19338,7 +19409,12 @@ function showDiagram(pre, code, body) {
   const diagram = figureButton(translate('그림'), () => change(true)),
     source = figureButton(translate('원문'), () => change(false));
   source.classList.add('md-source');
-  tools.append(label, diagram, source);
+  const modes = document.createElement('span');
+  modes.className = 'seg';
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', 'Mermaid');
+  modes.append(diagram, source);
+  tools.append(label, modes);
   const enlarge = body.querySelector(':scope > .md-diagram > .md-enlarge');
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
   pre.prepend(tools);
@@ -20784,7 +20860,7 @@ function showMarkdownHint() {
   setHtml(
     help,
     html`<span class="t-mouse">${translate('글을')} <b>${translate('끌어')}</b> ${translate('고르면 그 줄을,')} <b>${translate('블록을 누르면')}</b> ${translate('그 블록을 고르고')}</span><span class="t-touch"><b>${translate('블록을 누르면')}</b> ${translate('그 블록을,')} <b>${translate('길게 눌러')}</b> ${translate('글을 고르면 그 줄을 고르고')}</span> ${translate('그 자리의')} <b>${translate('원문 줄 번호')}</b>${translate('가 핀의 위치가 됩니다.')}<br>
-    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [메뉴]에 있습니다.')}</span>`,
+    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [설정]에 있습니다.')}</span>`,
   );
 }
 // The empty list's help (#empty) for a text document: a line is picked by a press, lines by a drag.
@@ -20794,7 +20870,7 @@ function showTextHint() {
   setHtml(
     help,
     html`<span class="t-mouse"><b>${translate('줄을 누르면')}</b> ${translate('그 줄을,')} ${translate('글을')} <b>${translate('끌어')}</b> ${translate('고르면 그 줄들을 고르고')}</span><span class="t-touch"><b>${translate('줄을 누르면')}</b> ${translate('그 줄을,')} <b>${translate('길게 눌러')}</b> ${translate('글을 고르면 그 줄들을 고르고')}</span> ${translate('그 자리의')} <b>${translate('원문 줄 번호')}</b>${translate('가 핀의 위치가 됩니다.')}<br>
-    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [메뉴]에 있습니다.')}</span>`,
+    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [설정]에 있습니다.')}</span>`,
   );
 }
 
@@ -30426,12 +30502,8 @@ function holdSelectWidth() {
   label.textContent = text;
   button.style.setProperty('--sel-w', Math.ceil(width) + 'px');
 }
-// The phone and tablet sheet bar's right cell steps down until [핀 N | 검토 M] and [⬚] fit it (English, three-digit
-// counts, a folded cover): first [⬚ 선택] drops its label for the 36px icon the phone has (#bar1.bar-sel-icon) - the
-// chip never shrinks for it; then the chip's halves pad one 4px step less and the cell's gap is 4px (#bar1.bar-snug);
-// then the words '핀' and '검토' give way to a dot each - green for the open pins, purple for those awaiting review
-// (#bar1.bar-tight) - so a count never stands alone. Measured each time a count or the band changes, after [⬚ 선택] has
-// its width (holdSelectWidth, every band); decoration only - nothing moves.
+// Fit the sheet's right cell without moving the pin or its badge. Drop the selection label first,
+// then reduce review padding, then replace its label with a dot. Keep the centre hit clear.
 function fitBarWords() {
   const bar = $('#bar1');
   bar.classList.remove('bar-sel-icon', 'bar-snug', 'bar-tight');
@@ -43196,8 +43268,8 @@ document.addEventListener('focusin', (event) => {
   if (target && target !== $('#left')) PRESSED_ON_PAGES = false;
 });
 
-// So does Tab with nothing focused where no stop is drawn before the pages - a phone, whose nav bar, outline and
-// section strip are not, whose first Tab after opening would otherwise go to a later page's line and scroll there.
+// With no earlier stop, the first Tab would reach an off-screen line and scroll there.
+// When the header is visible, let that first Tab follow its ordinary order.
 window.addEventListener('keydown', (event) => {
   const active = document.activeElement;
   if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented)
@@ -43310,16 +43382,14 @@ document.addEventListener('focusin', (event) => {
   }
 });
 
-// Where Shift+Tab leaves the pages to: where the focus came from (CAME_FROM) while it is still a stop of this document
-// and build before the pages - or, where nothing comes before them (a phone: the nav bar, the outline and the section
-// strip are not drawn), one in the tool bar over the sheet (#bar1) -, else the last stop before the pages
-// (findEdgeStop: the section strip's or the nav bar's page button), else the phone's position button (#btn-pos, which
-// opens its pages as those do). null for none.
+// Shift+Tab returns to the header or outline that led into the pages. On a phone a digit can also come
+// from the bottom toolbar. If no origin survives, prefer its page chooser to the header's settings button.
 function findOutStop() {
   const came = CAME_FROM;
   if (came && !(currentVisit(came.visit) && came.build === ((META && META.pages_build) || ''))) CAME_FROM = null;
   const area = $('#left'),
-    edge = findEdgeStop(false),
+    positionButton = $('#btn-pos'),
+    position = isTabStop(positionButton) ? positionButton : null,
     control = CAME_FROM ? CAME_FROM.el : null;
   // the summary whose press brought the focus to the panel (goToSummaryPage)
   if (control && control.isConnected && control.classList.contains('pv-sum')) return control;
@@ -43328,11 +43398,10 @@ function findOutStop() {
     control.isConnected &&
     !area.contains(control) &&
     isTabStop(control) &&
-    (control.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING || (!edge && control.closest('#bar1')))
+    (control.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING || (position && control.closest('#bar1')))
   )
     return control;
-  const positionButton = $('#btn-pos');
-  return edge || (isTabStop(positionButton) ? positionButton : null);
+  return position || findEdgeStop(false);
 }
 
 window.addEventListener('keydown', (event) => {
@@ -46285,7 +46354,7 @@ function prepareMenuReturn(dialog, opener) {
   back.hidden = false;
   const resume = () => {
     dialog.close();
-    openMore();
+    openMore($('#more').dataset.group);
     $('#more').scrollTop = scroll;
     // Access refreshes its member count by rebuilding the menu entry.
     const entry = opener.isConnected ? opener : document.getElementById(opener.id);
@@ -46391,7 +46460,7 @@ document.addEventListener('click', (event) => {
       setSelectMode(false);
       break; // the mode bar's [끝내기]: one press, no confirmation
     case 'more':
-      openMore();
+      openMore(control.dataset.group, control);
       break;
     case 'more-close':
       $('#more').close();
@@ -46576,6 +46645,10 @@ document.addEventListener('click', (event) => {
       if (id !== null) openEdit(id);
       break;
     case 'doc': {
+      if (control.closest('#doc-links') && control.getAttribute('aria-current') === 'page') {
+        openMore('document', control);
+        break;
+      }
       // A user tab switch (documents/flow-pair.ts switchDocByTab). inMenu is read before it: for a cached document the
       // switch finishes synchronously through drawDocTabs, which redraws the open #nav-sheet (drawDocsMenu) and
       // detaches the control from the DOM. control.closest() after the switch would return null, leaving the sheet
@@ -46613,6 +46686,7 @@ document.addEventListener('click', (event) => {
       break;
     } // a card's [짝 자리 보기], aria-disabled while offline, which showPairPlace refuses (documents/flow-pair.ts)
     case 'nav-sheet':
+      $('#nav-sheet').dataset.from = control.id;
       openNavigationSheet();
       break;
     case 'nav-sheet-close':

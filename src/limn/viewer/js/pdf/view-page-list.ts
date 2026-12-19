@@ -1,5 +1,5 @@
 // ------------------------------------------------ The page list (docs/handbook/viewer.md §조작 한눈에, §쪽 목록)
-// Going to a page without typing. The page count above the page (wide: #section-page) or at the nav bar's end (mid,
+// Going to a page without typing. The page count above the page (wide: #section-page) or on the compact toolbar (mid,
 // short and the tablet sheet: #nav-page) opens a popover (#page-pop): a page field on top and one row per page below
 // it, each with the sections that start on that page. The phone's navigation sheet carries the same rows under its page
 // field (#ns-pages). Choosing a row goes there at once - there is no confirm step.
@@ -163,9 +163,8 @@ function refreshPageLists() {
     tipCutTitles($('#ns-pages'));
   }
 }
-// Puts the open popover under its page count, its right edge on the count's and inside the window by 8px, and lets it
-// grow only down to 8px above the window's bottom (--pl-room; 480px at most); its list scrolls inside that. A count
-// that is no longer shown shuts it.
+// Open toward the document, above the bottom toolbar or below the header.
+// A hidden page count dismisses its popover.
 function placePageList() {
   const popover = $('#page-pop'),
     from = PAGE_LIST_FROM;
@@ -176,10 +175,12 @@ function placePageList() {
   }
   const rect = from.getBoundingClientRect(),
     popoverWidth = popover.offsetWidth,
-    top = rect.bottom + 4;
+    above = rect.top > window.innerHeight / 2,
+    edge = (above ? window.innerHeight - rect.top : rect.bottom) + 4;
   popover.style.left = Math.max(8, Math.min(rect.right - popoverWidth, window.innerWidth - 8 - popoverWidth)) + 'px';
-  popover.style.top = top + 'px';
-  popover.style.setProperty('--pl-room', Math.max(0, window.innerHeight - 8 - top) + 'px');
+  popover.style.top = above ? 'auto' : edge + 'px';
+  popover.style.bottom = above ? edge + 'px' : 'auto';
+  popover.style.setProperty('--pl-room', Math.max(0, window.innerHeight - 8 - edge) + 'px');
 }
 // Shuts the popover; back gives the focus back to the page count that opened it (Esc, a choice), an outside click
 // leaves it.

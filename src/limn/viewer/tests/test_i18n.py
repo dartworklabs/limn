@@ -313,7 +313,7 @@ class BrowserLanguage(ChromiumTestCase):
         page = self.open("?lang=en", "ko-KR")
         self.assertEqual(page.evaluate("document.documentElement.lang"), "en")
         self.assertEqual(page.text_content("#btn-rebuild .lbl").strip(), UI_EN["PDF 재빌드"])
-        self.assertEqual(page.get_attribute("#btn-more", "aria-label"), UI_EN["메뉴"])
+        self.assertEqual(page.get_attribute("#btn-settings", "aria-label"), UI_EN["설정"])
         # the language segment checks the current language (it showed the other one's name, UX audit P4.4)
         self.assertEqual(page.text_content("#m-lang [aria-checked=true]").strip(), "English")
         page.evaluate("lineNote('저장을 되돌렸습니다',NOTICE_KIND.OK)")
@@ -925,7 +925,7 @@ class EnglishChrome(ChromiumTestCase):
                 self.assertEqual(page.locator("#bar1 input").count(), 0)
                 icon = page.locator("#btn-rebuild .ic-refresh-cw")
                 self.assertTrue(icon.is_visible())
-                self.assertTrue(page.locator("#btn-rebuild .lbl").is_visible())
-                self.assertNotEqual(
+                self.assertFalse(page.locator("#btn-rebuild .lbl").is_visible())
+                self.assertEqual(
                     page.locator("#btn-rebuild").evaluate("e=>getComputedStyle(e).borderColor"), "rgba(0, 0, 0, 0)"
                 )

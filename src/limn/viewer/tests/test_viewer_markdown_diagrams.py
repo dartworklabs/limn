@@ -31,16 +31,27 @@ class Diagrams(MarkdownBase):
         toggles = [page.locator(selector) for selector in ("#btn-side", "#nav-side")]
         widths = []
         for button in toggles:
-            self.assertIn("핀 목록", button.inner_text())
-            self.assertTrue(button.locator(".ic-panel-left").is_visible())
+            self.assertIn("핀 목록", button.get_attribute("aria-label"))
+            self.assertTrue(button.locator(".ic-pin").is_visible())
             self.assertEqual(button.locator(".side-n").inner_text(), "0")
             self.assertIn("패널 펴기", button.get_attribute("aria-label"))
             self.assertEqual(button.evaluate("e=>getComputedStyle(e).boxShadow"), "none")
             self.assertEqual(button.evaluate("e=>getComputedStyle(e).borderLeftWidth"), "0px")
             widths.append(button.bounding_box()["width"])
+        self.assertFalse(toggles[1].locator(".side-n").is_visible())
+        # Without the PDF search field the spare room still belongs before the entire tool group.
+        self.assertFalse(page.is_visible("#doc-search"))
+        self.assertEqual(
+            page.evaluate("""() => {
+              const [split, pins, settings] = ['#split-open','#nav-side','#btn-settings']
+                .map(s => document.querySelector(s).getBoundingClientRect());
+              return [pins.left - split.right, settings.left - pins.right];
+            }"""),
+            [4, 4],
+        )
         toggles[1].click()
         for button, width in zip(toggles, widths, strict=True):
-            self.assertIn("핀 목록", button.inner_text())
+            self.assertIn("핀 목록", button.get_attribute("aria-label"))
             self.assertNotIn("닫기", button.inner_text())
             self.assertIn("패널 접기", button.get_attribute("aria-label"))
             self.assertEqual(button.bounding_box()["width"], width)
@@ -54,6 +65,22 @@ class Diagrams(MarkdownBase):
         block.locator(".md-diagram > svg").wait_for()
         self.assertTrue(block.evaluate("e=>e.scrollHeight<=e.clientHeight+1 && e.scrollWidth<=e.clientWidth+1"))
         self.assertTrue(block.locator(".md-enlarge").is_visible())
+
+    def test_diagram_switch_keeps_its_position_and_zoom_is_a_separate_action(self):
+        page = self.open_md(viewport={"width": 673, "height": 841}, is_mobile=True, has_touch=True)
+        tools = page.locator("#md .md-diagram-tools").first
+        modes = tools.locator(".seg")
+        zoom = tools.locator(":scope > .md-enlarge")
+        self.assertEqual(modes.bounding_box()["height"], 36)
+        self.assertEqual(zoom.bounding_box()["height"], 28)
+        self.assertEqual(modes.locator("button").count(), 2)
+        x = modes.bounding_box()["x"]
+        modes.locator(".md-source").tap()
+        self.assertTrue(zoom.is_hidden())
+        self.assertEqual(modes.bounding_box()["x"], x)
+        self.assertEqual(modes.locator("[aria-pressed=true]").count(), 1)
+        modes.locator("button").first.tap()
+        self.assertTrue(zoom.is_visible())
 
     def test_diagram_block_and_source_pin(self):
         page = self.open_md()

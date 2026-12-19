@@ -554,7 +554,7 @@ function prepareMenuReturn(dialog: HTMLDialogElement, opener: HTMLElement) {
   back.hidden = false;
   const resume = () => {
     dialog.close();
-    openMore();
+    openMore($('#more').dataset.group);
     $('#more').scrollTop = scroll;
     // Access refreshes its member count by rebuilding the menu entry.
     const entry = opener.isConnected ? opener : document.getElementById(opener.id);
@@ -660,7 +660,7 @@ document.addEventListener('click', (event) => {
       setSelectMode(false);
       break; // the mode bar's [끝내기]: one press, no confirmation
     case 'more':
-      openMore();
+      openMore(control.dataset.group, control);
       break;
     case 'more-close':
       $('#more').close();
@@ -845,6 +845,10 @@ document.addEventListener('click', (event) => {
       if (id !== null) openEdit(id);
       break;
     case 'doc': {
+      if (control.closest('#doc-links') && control.getAttribute('aria-current') === 'page') {
+        openMore('document', control);
+        break;
+      }
       // A user tab switch (documents/flow-pair.ts switchDocByTab). inMenu is read before it: for a cached document the
       // switch finishes synchronously through drawDocTabs, which redraws the open #nav-sheet (drawDocsMenu) and
       // detaches the control from the DOM. control.closest() after the switch would return null, leaving the sheet
@@ -882,6 +886,7 @@ document.addEventListener('click', (event) => {
       break;
     } // a card's [짝 자리 보기], aria-disabled while offline, which showPairPlace refuses (documents/flow-pair.ts)
     case 'nav-sheet':
+      $('#nav-sheet').dataset.from = control.id;
       openNavigationSheet();
       break;
     case 'nav-sheet-close':

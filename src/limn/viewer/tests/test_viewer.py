@@ -1595,7 +1595,7 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         more = HTML[HTML.index('<dialog id="more"') : HTML.index('<dialog id="help"')]
         self.assertNotIn('id="m-size"', more)
         self.assertNotIn("size-preset", SCRIPT_SQ)
-        self.assertIn(sq("placeMore(); showSheet(sheet)"), SCRIPT_SQ)
+        self.assertIn(sq("placeMore(); if (!sheet.open) showSheet(sheet)"), SCRIPT_SQ)
 
     def test_actions_row_is_fixed_at_panel_bottom_outside_composer(self):
         right = HTML[HTML.index('<div id="right">') : HTML.index('<div id="tip"')]
@@ -1647,12 +1647,10 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         self.assertRegex(body, r"cardActs\([^;]*!!verdictOf\(pin\),\s*pair\)")
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
         self.assertIn(".pin .acts{display:grid;grid-auto-flow:column;grid-auto-columns:1fr", css)
-        # done = soft (pale blue, author-specified 09-23), drop = destructive
+        # Done and drop keep distinct action colours without their own surface.
         self.assertIn('class="btn-sm btn-soft b-close"', body)
         self.assertNotIn("btn-secondary b-close", body)
-        self.assertIn(
-            "button.btn-soft{background:color-mix(in srgb,var(--primary) 14%,transparent);color:var(--primary)", css
-        )
+        self.assertIn("button.btn-soft{color:var(--primary)", css)
         self.assertIn('class="btn-sm btn-destructive b-drop"', body)
 
     def test_compact_toolbar_is_one_even_row(self):
@@ -1886,6 +1884,24 @@ class FrontendDesignTokens(unittest.TestCase):
         defined = set(re.findall(r"(--[a-z0-9-]+)\s*:", css))
         self.assertEqual(used - defined - runtime, set())  # no old tokens left over from a rename (--acc, --dim, ...)
 
+    def test_only_the_primary_button_has_a_resting_fill(self):
+        """All other actions share the flat base button and neutral hover, with emphasis carried by ink."""
+        rules = {}
+        for sel, decls in css_rules():
+            rules.setdefault(sel, {}).update(decls)
+        self.assertEqual(rules["button.btn-default"]["background"], "var(--primary)")
+        self.assertEqual(rules["button"]["background"], "transparent")
+        self.assertEqual(rules["button"]["border"], "1px solid transparent")
+        hover = ':where(:not(:disabled,[aria-disabled="true"])):hover'
+        self.assertEqual(rules["button" + hover]["background"], "var(--accent)")
+        for variant in ("secondary", "ghost", "soft", "destructive"):
+            selector = "button.btn-" + variant
+            with self.subTest(variant=variant):
+                surface = {"background", "background-color", "border-color", "box-shadow"}
+                self.assertFalse(surface & rules[selector].keys())
+                self.assertFalse(surface & rules.get(selector + hover, {}).keys())
+        self.assertIn("var(--destructive)", rules["button.btn-destructive"]["color"])
+
     def test_component_variants_exist(self):
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
         for cls in (
@@ -1991,17 +2007,16 @@ class FrontendNoNestedOutlines(unittest.TestCase):
                         bad.append("%s { %s:%s }" % (part, k, v))
         self.assertEqual(bad, [])
 
-    def test_card_buttons_are_filled_and_destructive_is_quiet(self):
-        css = HTML[HTML.index("<style>") : HTML.index("</style>")]
-        self.assertIn(
-            ".pin :is(.acts,.e-acts,.r-acts) button:not(.btn-soft):not(.btn-destructive):not(.btn-default){background:var(--secondary);"
-            "color:var(--secondary-foreground);border-color:transparent}",
-            css,
-        )
-        self.assertIn(".pin .acts button.btn-destructive{background:transparent}", css)
-        self.assertIn(".seg button.on{background:var(--popover);border-color:transparent;", css)
-        # [더보기]'s zoom buttons are filled and borderless (secondary); its pin-group rows are rows - an icon and a name on the
-        # sheet, a fill only under a mouse's hover (UX spec §V7)
+    def test_card_actions_inherit_button_variants_and_segments_use_a_flat_track(self):
+        rules = dict(css_rules())
+        for selector, declarations in rules.items():
+            if ".pin " in selector and ".acts" in selector:
+                self.assertTrue({"background", "box-shadow"}.isdisjoint(dict(declarations)), selector)
+        selected = dict(rules[".seg button.on,.seg button[aria-pressed=true]"])
+        self.assertEqual(selected["background"], "var(--popover)")
+        self.assertNotIn("box-shadow", selected)
+
+    def test_settings_uses_secondary_zoom_controls_and_plain_menu_rows(self):
         more = HTML[HTML.index('<dialog id="more"') :]
         more = more[: more.index("</dialog>")]
         for act in ("zoom-out", "zoom-in"):
@@ -2245,14 +2260,13 @@ class FrontendColourRoles(unittest.TestCase):
         ]
         self.assertEqual(bad, [])
 
-    def test_the_grab_bars_reach_3_to_1_on_their_surface_in_both_themes(self):
-        """The phone and tablet sheet handle and the mid panel handle, over --sidebar, light and dark."""
-        for sel in ("body.lay-narrow #sheet-grip::before", "body:is(.lay-mid,.lay-wide) #grip::before"):
-            for theme in ("light", "dark"):
-                with self.subTest(handle=sel, theme=theme):
-                    t = theme_tokens(theme)
-                    ratio = contrast(css_colour(rule_value(sel, "background"), t), css_colour("var(--sidebar)", t))
-                    self.assertGreaterEqual(ratio, 3.0)
+    def test_the_sheet_grab_bar_reaches_3_to_1_on_its_surface_in_both_themes(self):
+        """Panel handles are icons checked by the browser contrast sweep."""
+        for theme in ("light", "dark"):
+            with self.subTest(theme=theme):
+                t = theme_tokens(theme)
+                ink = css_colour(rule_value("body.lay-narrow #sheet-grip::before", "background"), t)
+                self.assertGreaterEqual(contrast(ink, css_colour("var(--sidebar)", t)), 3.0)
 
     def test_the_review_pill_and_the_neutral_count_read_at_4_5_to_1(self):
         """The [핀 N] review pill (its number and eye icon) and the neutral count badge, both themes."""
@@ -2267,11 +2281,12 @@ class FrontendColourRoles(unittest.TestCase):
                     self.assertGreaterEqual(ratio, 4.5)
 
     def test_the_bars_review_half_reads_at_4_5_to_1_in_both_themes(self):
-        """Every compact bar's review count is the split chip's right half [검토 M] (the [👁 M] pill inside [📍 N] went with
-        2b of the cross-resolution pass): its review-coloured words and count read at 4.5:1 on the chip's tonal fill in both
-        themes."""
+        """The review action now sits directly on the sidebar surface."""
         fg = rule_value("body.compact #bar1 #btn-rv,body.compact #bar1 #btn-rv .side-l", "color")
-        bg = rule_value("body.compact #bar1 :is(#btn-side,#btn-rv,#btn-select)", "background")
+        self.assertEqual(
+            rule_value("body.compact #bar1 :is(#btn-side,#btn-rv,#btn-select)", "background"), "transparent"
+        )
+        bg = rule_value("body.compact #bar1", "background")
         for theme in ("light", "dark"):
             with self.subTest(theme=theme):
                 t = theme_tokens(theme)
@@ -2400,8 +2415,8 @@ class FrontendHoverForMouse(unittest.TestCase):
     def test_a_touch_press_gets_a_brief_token_wash_instead(self):
         """With hover answering a mouse only, a touch screen still sees a press: while a control is pressed (:active) an
         inset wash of the text colour covers its surface, from tokens, under the no-hover query only - so nothing stays
-        after the finger lifts and a mouse keeps its hover look. The only other :active rule paints nothing: it makes a
-        card's suggestion diff a node that answers taps on touch, so the browser's touch adjustment leaves a tap on it
+        after the finger lifts and a mouse keeps its hover look. Toolbar feedback stays inside the icon face. A separate
+        rule makes a card's suggestion diff a node that answers taps, so the browser's touch adjustment leaves a tap on it
         there (docs/handbook/viewer.md §모바일 레이아웃). A control that cannot be pressed, disabled or aria-disabled, is not
         washed (§뜻과 모양)."""
         css = HTML[HTML.index("<style>") + len("<style>") : HTML.index("</style>")]
@@ -2411,7 +2426,10 @@ class FrontendHoverForMouse(unittest.TestCase):
             css,
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 2)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 4)
+        self.assertIn("box-shadow:none;--face-fill:var(--accent)", rules)
+        self.assertIn('button:active:not(:disabled,[aria-disabled="true"])', rules)
+        self.assertIn(':active[aria-expanded=false]:not(:disabled,[aria-disabled="true"])>.pin-face', rules)
         self.assertIn(".pin .sg-diff:active{cursor:text}", rules)
 
     def test_no_hover_rule_answers_a_control_that_cannot_be_pressed(self):
@@ -2960,7 +2978,7 @@ class FrontendFigure(unittest.TestCase):
         self.assertIn("body.no-rebuild #btn-rebuild{display:none}", css)
         # compact bars have no [PDF 재빌드]: the status line and the [⋯] row do it, and neither shows without a rebuild (UX spec §V8)
         self.assertIn("body.compact #btn-rebuild{display:none}", css)
-        self.assertIn("body.compact:not(.no-rebuild) #m-rebuild{display:flex}", css)
+        self.assertIn("body:not(.no-rebuild) #more[data-group=document] #m-rebuild{display:flex}", css)
         self.assertIn(
             sq("canRebuild:!!META&&buildsFromSource(META.kind)&&!isViewer()"), sq(extract_js_fn("statusInput"))
         )
@@ -3903,7 +3921,8 @@ class FrontendIcons(unittest.TestCase):
         for bid, label in (
             ("btn-zoom-out", "축소"),
             ("btn-zoom-in", "확대"),
-            ("btn-more", "메뉴"),
+            ("btn-more", "보기 도구"),
+            ("btn-settings", "설정"),
             ("c-copy", "위치 복사"),
         ):
             tag = re.search(r'<button[^>]*id="%s"[^>]*>' % bid, HTML).group(0)
@@ -4553,7 +4572,8 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                         page.evaluate("coach('touch','길게 누르면 문단을 고릅니다')")
                     self.assertEqual(page.evaluate("SIDE_OPEN"), width > 900)
                     toggle = page.locator("#nav-toc-toggle")
-                    self.assertEqual(page.locator('[data-act="outline"]').count(), 2)
+                    self.assertEqual(page.locator('[data-act="outline"]').count(), 3)
+                    self.assertEqual(page.locator('#outline-reopen[data-act="outline"]').count(), 1)
                     self.assertEqual(page.locator('.outline-close[data-act="outline"]').count(), 1)
                     before = toggle.bounding_box()
                     was = toggle.get_attribute("aria-expanded")  # wide: open with a mouse, collapsed on touch
@@ -4663,7 +4683,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
         page.keyboard.press("Home")  # the window-splitter key for the panel's minimum (End is its maximum)
         self.assertEqual(page.locator("#right").bounding_box()["width"], 300)
         page = self.open_viewer(390, True)
-        self.assertFalse(page.locator("#doc-nav").is_visible())
+        self.assertTrue(page.locator("#doc-nav #btn-settings").is_visible())
         self.assertTrue(page.locator("#btn-pos").is_visible())  # the phone's position button, documents or not
         self.assertFalse(page.evaluate("SIDE_OPEN"))
         page.locator("#btn-side").click()

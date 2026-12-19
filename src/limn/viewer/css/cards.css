@@ -67,17 +67,8 @@ body.compact .pin .acts .b-view{display:none}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .ic{display:inline-block}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .lbl{display:none}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim,.b-pair){flex:none;padding:0;width:var(--control-h)}
-/* Keep the same gap between all actions. Only the delete glyph is red. */
-body.compact .pin .acts .b-drop{background:var(--secondary)}
-@media (hover:hover){body.compact .pin .acts .b-drop:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--destructive) 12%,var(--secondary))}}
 body.compact .pin .acts button:not(.btn-icon){padding-left:var(--space-3);padding-right:var(--space-3)}
 button.b-close{font-weight:600}
-/* Buttons inside a card are borderless and filled (secondary) - so six bordered buttons never line up inside an already-bordered card.
-   Only [완료] gets the soft emphasis; [삭제] is plain destructive-colored text with no fill, so it never becomes the most eye-catching button. [취소] next to an input field uses the same fill. */
-.pin :is(.acts,.e-acts,.r-acts) button:not(.btn-soft):not(.btn-destructive):not(.btn-default){background:var(--secondary);color:var(--secondary-foreground);border-color:transparent}
-@media (hover:hover){.pin :is(.acts,.e-acts,.r-acts) button:not(.btn-soft):not(.btn-destructive):not(.btn-default):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
-.pin .acts button.btn-destructive{background:transparent}
-@media (hover:hover){.pin .acts button.btn-destructive:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--destructive) 12%,transparent)}}   /* [완료] = soft, [삭제] = destructive - the variant is set by the class in the markup */
 .e-acts{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:var(--space-2);margin-top:var(--space-2)}
 /* Pin kind (fix request / question). The question badge has a primary-color border. */
 .kind-seg{margin:var(--space-2) 0 0}
@@ -182,14 +173,13 @@ body.band-phone #trash .arc-l2{grid-column:1}
 .arc-acts{flex:none;display:inline-flex;gap:var(--space-1);margin-left:auto}
 #trash-link{display:flex;margin:var(--space-3) auto 0;color:var(--muted-foreground);background:transparent;border-color:transparent}
 @media (hover:hover){#trash-link:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
-body.compact #trash-link{display:none}   /* compact: the Trash is in [⋯], like the other secondary lists */
 .arc-row.flash{animation:pinflash 1.2s ease-in-out 1;border-radius:var(--radius)}
 /* @-tag autocomplete: a list that appears right below the input field (above it if there's no room). Never steals the input field's focus (blocks pointerdown).
    Cut to the room it has by the note popover's field in a short window (mentionRoom sets max-height), it scrolls. */
 #mention-pop{position:fixed;z-index:90;min-width:200px;max-width:min(360px,calc(100vw - 16px));padding:var(--space-1) 0;overflow:hidden auto;background:var(--popover);
   color:var(--popover-foreground);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg)}
 #mention-pop button{display:flex;width:100%;justify-content:flex-start;gap:var(--space-2);border:0;border-radius:0;background:transparent;text-align:left;padding:var(--space-2) var(--space-3)}   /* a selected row = a full-width flat band (shadcn Command) - never a rounded box within a box (single nesting level) */
-#mention-pop button[aria-selected=true]{background:var(--accent)}
+#mention-pop button[aria-selected=true]{background:var(--active-surface)}
 #mention-pop .ml{color:var(--muted-foreground);font-size:var(--text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :is(.as-seg,.m-preview,.card-meta) .ml{color:var(--muted-foreground);font-weight:400}   /* the login beside a name two people share (personLabel) */
 #mention-pop .dim{padding:var(--space-2) var(--space-3)}

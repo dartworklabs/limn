@@ -770,9 +770,9 @@ function searchOrder(first: SearchHit, second: SearchHit) {
 // standing on them - while they are up: where a hit is shown.
 function searchArea() {
   const area = popoverFreeArea(),
-    navigationBar = $('#doc-nav'),
+    navigationBar = $('#doc-search'),
     dock = $('#status-dock');
-  if (BAND === LAYOUT_BAND.PHONE && navigationBar.getClientRects().length) {
+  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open && navigationBar.getClientRects().length) {
     area.bottom = Math.min(area.bottom, navigationBar.getBoundingClientRect().top);
     if (dock.getClientRects().length) area.bottom = Math.min(area.bottom, dock.getBoundingClientRect().top);
   }
@@ -784,7 +784,7 @@ function searchRows() {
   if (BAND === LAYOUT_BAND.PHONE && SEARCH.open)
     document.documentElement.style.setProperty(
       '--search-rows',
-      Math.round($('#doc-nav').getBoundingClientRect().height) + 'px',
+      Math.round($('#doc-search').getBoundingClientRect().height) + 'px',
     );
 }
 // Scrolls a hit into the free part of the PDF area unless every line of it already is there, with 8px to spare: its
@@ -1014,7 +1014,7 @@ function searchGo(direction: 1 | -1) {
 // has squeezed it, it would leave the field more room, and the field taking it would squeeze it further.
 function searchFit() {
   const searchRoot = $('#doc-search'),
-    navigationBar = $('#doc-nav');
+    navigationBar = searchRoot.parentElement ?? $('#doc-nav');
   if (BAND === LAYOUT_BAND.PHONE) {
     searchRoot.dataset.mode = 'dock';
     searchRoot.style.width = '';
@@ -1035,13 +1035,19 @@ function searchFit() {
     if (neighbour === searchRoot || !neighbour.getClientRects().length) continue;
     const neighbourStyle = getComputedStyle(neighbour);
     let width = neighbour.getBoundingClientRect().width;
-    if (neighbour.id === 'doc-links') width = Math.max(width, neighbour.scrollWidth);
+    // A section title can be arbitrarily long. Reserve a readable excerpt before allocating the field.
+    if (neighbour.id === 'section-current') width = Math.min(neighbour.scrollWidth, 120);
+    else if (neighbour.id === 'doc-links') width = Math.max(width, neighbour.scrollWidth);
     else if (neighbour.id === 'paper-identity') {
       neighbour.style.flex = 'none';
       width = neighbour.getBoundingClientRect().width;
       neighbour.style.flex = '';
     }
-    used += width + px(neighbourStyle.marginLeft) + px(neighbourStyle.marginRight);
+    used +=
+      width +
+      // The short row's page button owns the flexible space before the tools.
+      (neighbour.id === 'bar1' || neighbour.id === 'nav-page' ? 0 : px(neighbourStyle.marginLeft)) +
+      (neighbour.id === 'view-switch' ? 0 : px(neighbourStyle.marginRight));
     counted++;
   }
   const left = navigationBar.getBoundingClientRect().left + px(barStyle.paddingLeft),
@@ -1071,7 +1077,7 @@ function searchFit() {
 // so its links' focus rings stand clear of their words; frame.css): the field keeps one gap from the row's room.
 function searchCover() {
   const searchRoot = $('#doc-search'),
-    navigationBar = $('#doc-nav'),
+    navigationBar = searchRoot.parentElement ?? $('#doc-nav'),
     box = $('#search-box'),
     neighbours = findAll(navigationBar, ':scope > *', HTMLElement).filter((neighbour) => neighbour !== searchRoot);
   const right = (neighbour: HTMLElement) =>
@@ -1079,9 +1085,9 @@ function searchCover() {
   // The natural box first: the span is worked out from it.
   if (searchRoot.style.getPropertyValue('--search-span')) searchRoot.style.removeProperty('--search-span');
   searchRoot.classList.remove('search-squeezed');
-  for (const neighbour of neighbours) {
-    if (neighbour.matches('.search-covered,.search-left,.search-kept,.search-tight'))
-      neighbour.classList.remove('search-covered', 'search-left', 'search-kept', 'search-tight');
+  // A rotation may have moved the field since the previous cover pass.
+  for (const neighbour of findAll(document, '.search-covered,.search-left,.search-kept,.search-tight', HTMLElement)) {
+    neighbour.classList.remove('search-covered', 'search-left', 'search-kept', 'search-tight');
     if (neighbour.style.maxWidth) neighbour.style.maxWidth = '';
   }
   const openBox =
@@ -1105,7 +1111,7 @@ function searchCover() {
     )
       continue;
     const rect = neighbour.getBoundingClientRect();
-    if (rect.width && right(neighbour) <= openBox.left - gap + 0.5) left.push(neighbour);
+    if (rect.width && right(neighbour) <= openBox.left - gap) left.push(neighbour);
     else if (rect.width || !(rect.left >= openBox.right))
       (neighbour.matches('[role=status],[aria-live]') || neighbour.querySelector('[role=status],[aria-live]')
         ? keep
@@ -1121,6 +1127,8 @@ function searchCover() {
       (edgeReached, neighbour) => Math.max(edgeReached, right(neighbour) + gap),
       navigationBar.getBoundingClientRect().left + navigationBar.clientLeft + (parseFloat(barStyle.paddingLeft) || 0),
     );
+  // Covering just the trailing tools must not turn the flexible space before them into input width.
+  if (!keep.length && off[0]?.id === 'bar1') return;
   let span = searchRoot.getBoundingClientRect().right - edge();
   if (!keep.length) {
     searchRoot.style.setProperty('--search-span', Math.max(openBox.width, span) + 'px');
@@ -1238,7 +1246,7 @@ function searchFrom(previous: Element | null) {
   SEARCH.back =
     previous instanceof HTMLElement &&
     previous !== document.body &&
-    previous !== $('#search-open') &&
+    (previous !== $('#search-open') || BAND === LAYOUT_BAND.PHONE) &&
     !previous.closest('dialog')
       ? previous
       : null;
@@ -1280,6 +1288,7 @@ function searchHide() {
       else setSide(true);
     }
   }
+  searchInk();
   searchCover();
 }
 // Whether an element is on screen to take the focus: in the document, laid out, and not hidden by visibility - a
@@ -1413,6 +1422,8 @@ $('#search-hint').textContent = IS_MAC ? '⌘F' : 'Ctrl F';
 if (window.ResizeObserver) {
   const fitObserver = new ResizeObserver(() => requestAnimationFrame(searchFit));
   fitObserver.observe($('#doc-nav'));
+  fitObserver.observe($('#section-strip'));
+  fitObserver.observe($('#section-page'));
   fitObserver.observe($('#bar1'));
   fitObserver.observe($('#search-box'));
   for (const child of $('#doc-nav').children) if (child.id !== 'doc-search') fitObserver.observe(child);

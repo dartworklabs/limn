@@ -32,7 +32,8 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 | `columns-2` | [나란히 보기] in the document navigation bar and [More]: open another document beside this one |
 | `copy` | copy-location button |
 | `download` | [PDF 내려받기] in [More] |
-| `menu` | tools and settings menu (every layout) |
+| `pin` | pin list toggle |
+| `settings` | personal settings (every layout) |
 | `external-link` | after the help's [User guide] link: it opens the online guide on another site, in a new tab |
 | `files` | the nav bar's document chooser when even one document link and [+N] do not fit (the icon-only step) |
 | `eye` | 'awaiting review' badge (whose turn it is to confirm) |

@@ -895,7 +895,8 @@ class PairSide(PairDocsBase):
         if page.is_visible("#split-open"):
             page.click("#split-open")
         else:
-            page.click("#btn-more")
+            page.click("#btn-settings")
+            page.click("#more-groups [data-group=view]")
             page.click("#m-split")
         self.wait_drawn(page)
 

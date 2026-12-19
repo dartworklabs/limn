@@ -56,31 +56,30 @@ LONG = [
     "sp=Supplementary information, adaptive mode:sp.pdf",
     *MANY[3:],
 ]
-FEW = [MANY[0], MANY[2], MANY[5], MANY[10]]  # four short names, with room for three on the inner fold
-FIVE = [MANY[0], MANY[2], MANY[5], MANY[7], MANY[10]]  # five short names: the crowded 1300px desktop has room for them
+FEW = [MANY[0], MANY[2], MANY[5], MANY[10]]  # two of four names fit beside split on the inner fold
+FIVE = [MANY[0], MANY[2], MANY[5], MANY[7], MANY[10]]  # five short names near the desktop's fit threshold
 BUILD = "pages-20260926100000"
 LABEL = "조류 관측 논문 2026"  # the instance's name: wide enough that a squeezed bar would shorten it
 PDF_READY = "typeof VECTOR_PDF!=='undefined'&&!!VECTOR_PDF.doc&&!VECTOR_PDF.pumping&&!VECTOR_PDF.cur"  # the PDF on screen is open and drawn
-# The viewports with a nav bar (the fixed list's tablets, foldables and desktop) and the phones, which have none.
+# Tablets, inner foldable screens and desktops have a tab row. Phones have a single document chooser.
 BARS = {k: v for k, v in VIEWPORTS.items() if not k.startswith(("phone", "fold outer"))}
 PHONES = {k: v for k, v in VIEWPORTS.items() if k.startswith(("phone", "fold outer"))}
 # A 1100px mouse window with the outline and the pin panel open: the desktop's most crowded bar.
 CROWDED = {"viewport": {"width": 1100, "height": 800}, "device_scale_factor": 1}
-# The links each bar shows with the first document current, and with the last one current: what fits of the names at
-# the row's text size (12px; a link is its name, 4px, its page count '1쪽', with 2px each side - 'Response to reviewers'
-# is about 160px, '보충 자료' about 70px), the row's gap (20px on the desktop, 8px on touch) and [+N] (about 48px with a
-# mouse, 56px on touch) in the room the bar leaves the row - on 768x1024 about 377px: four links and [+8] need about 481.
+# The current tab has a chevron. Reserve room for split, search, pins and settings;
+# the page chooser follows the tabs on both tablet orientations.
+# The active tab stays in the row whether it is the first or last document.
 SHOWN_FIRST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "db"],
     "tablet 768x1024": ["ms", "rr", "sp"],
     "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "ga"],
-    "fold inner 673x841": ["ms", "rr"],
+    "fold inner 673x841": ["ms"],
     "fold inner 841x673": ["ms", "rr", "sp", "cl"],
 }
 SHOWN_LAST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "dv"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "dv"],
     "tablet 768x1024": ["ms", "dv"],
-    "tablet 1024x768": ["ms", "rr", "sp", "cl", "dv"],
+    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "dv"],
     "fold inner 673x841": ["ms", "dv"],
     "fold inner 841x673": ["ms", "rr", "dv"],
 }
@@ -239,6 +238,11 @@ class WholeLinks(ManyDocsBase):
                 page = self.view(dev, "ms")
                 self.assert_pretendard(page)
                 self.check_row(self.row(page), SHOWN_FIRST[name])
+                self.assertTrue(page.is_visible("#btn-settings"))
+                self.assertTrue(page.is_visible("#split-open"))
+                self.assertTrue(page.is_visible("#doc-links [aria-current=page] .ic-chevron-down"))
+                if name in ("tablet 768x1024", "fold inner 673x841"):
+                    self.assertTrue(page.is_visible("#doc-nav #nav-page"))
 
     def test_the_current_document_takes_the_last_place(self):
         """With the last document on screen it stands in the last place shown; the links before it keep their order."""
@@ -259,7 +263,7 @@ class WholeLinks(ManyDocsBase):
         page.keyboard.press("Alt+Digit9")
         page.wait_for_function("DOC==='r1'")
         settle(page)
-        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "hl", "r1"])
+        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "hl", "ga", "da", "r1"])
 
     def test_the_paper_name_stays_whole_while_links_fold(self):
         """On the desktop and in the crowded 1100px window the instance's name is drawn whole while links are folded:
@@ -298,33 +302,36 @@ class FewDocs(ManyDocsBase):
 
     DOCS = FEW
 
-    def test_four_documents_only_fold_on_the_inner_portrait_display(self):
-        """Only the 673px bar needs [+1] to keep the top pins toggle."""
+    def test_four_short_document_names_fit_even_on_the_inner_portrait_display(self):
+        """Keep split and pins available alongside all four names."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
                 page = self.view(dev, "ms")
                 r = self.row(page)
                 if name == "fold inner 673x841":
                     self.assertTrue(page.is_visible("#nav-side"))
-                    self.assertEqual((r["shown"], r["n"]), (["ms", "sp", "ga"], 1))
-                else:
-                    self.assertEqual((r["shown"], r["n"]), (["ms", "sp", "ga", "ac"], 0))
+                self.assertEqual((r["shown"], r["n"]), (["ms", "sp", "ga", "ac"], 0))
                 self.assertEqual((r["cut"], r["scrolls"]), ([], False))
 
 
 class Phones(ManyDocsBase):
-    """The phones have no nav bar: no row and no button; the navigation sheet lists all twelve documents."""
+    """Phones keep a document chooser in the header and the list in the navigation sheet."""
 
     def test_phones_keep_the_navigation_sheet(self):
-        """On each phone the row is not drawn, and [본문 1/2 ▾] opens the sheet with twelve document rows."""
+        """Both the header's document chooser and the page button reach the full list on each phone."""
         for name, dev in PHONES.items():
             with self.subTest(viewport=name):
                 page = self.view(dev, "ms")
                 r = self.row(page)
                 self.assertEqual((r["drawn"], r["n"]), (False, 0))
-                page.tap("#btn-pos")
-                page.wait_for_function("document.querySelector('#nav-sheet').open")
-                self.assertEqual(page.locator("#ns-docs-list .dm-item").count(), 12)
+                self.assertTrue(page.is_visible("#btn-split"))
+                self.assertTrue(page.is_visible("#btn-settings"))
+                for selector in ("#phone-doc", "#btn-pos"):
+                    page.tap(selector)
+                    page.wait_for_selector("#nav-sheet[open]")
+                    self.assertEqual(page.locator("#ns-docs-list .dm-item").count(), 12)
+                    page.keyboard.press("Escape")
+                    page.wait_for_selector("#nav-sheet", state="hidden")
 
 
 class ButtonLooks(ManyDocsBase):
@@ -385,7 +392,7 @@ class ButtonLooks(ManyDocsBase):
                 self.assertTrue(all(abs(m - button) <= 1 / dpr + 0.01 for m in mids), (button, mids))
 
     def test_the_button_name_is_english_on_an_english_screen(self):
-        """In English the button's name is the message table's plural with its visible '+N' ('+7 more documents')."""
+        """In English the button's name is the message table's plural with its visible '+N' ('+N more documents')."""
         page = self.view(BARS["desktop 1440x900"], "ms", lang="en")
         r = self.row(page)
         self.assertEqual((r["label"], r["name"]), ("+%d" % r["n"], "+%d more documents" % r["n"]))
@@ -614,12 +621,12 @@ class WithSearch(ManyDocsBase):
     """The search field beside the row (docs/handbook/viewer.md §탐색 줄의 검색 칸)."""
 
     def test_the_search_opens_over_the_row_and_closing_puts_it_back(self):
-        """Desktop: the search is its magnifier beside the twelve documents' row. The native find shortcut opens
+        """Desktop: the search field is in the document header below the twelve documents. The native find shortcut opens
         the field and shuts an open popover; Esc restores the row, [+N] and every link to their previous geometry."""
         page = self.view(BARS["desktop 1440x900"], "ms")
         where = "[...document.querySelectorAll('#doc-links>*')].filter(e=>e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect(); return [e.id||e.dataset.doc,r.left,r.width];})"
         before, row = page.evaluate(where), self.row(page)
-        self.assertEqual(page.evaluate("document.querySelector('#doc-search').dataset.mode"), "icon")
+        self.assertEqual(page.evaluate("document.querySelector('#doc-search').dataset.mode"), "inline")
         self.open_menu(page)
         page.locator("#left").focus()
         search_shortcut(page)
@@ -630,11 +637,11 @@ class WithSearch(ManyDocsBase):
         settle(page)
         self.assertEqual((page.evaluate(where), self.row(page)), (before, row))
 
-    def test_four_documents_keep_their_names_when_search_folds(self):
-        """The search switches to its icon before any of the four long document names fold."""
+    def test_four_documents_keep_their_names_above_the_search(self):
+        """All four long names fit while the search stays inline."""
         page = self.view(BARS["desktop 1440x900"], "ms")
         page.evaluate("DOCS=DOCS.slice(0,4); drawDocTabs()")
-        for width, mode in ((1440, "icon"), (1560, "inline")):
+        for width, mode in ((1440, "inline"), (1560, "inline")):
             page.set_viewport_size({"width": width, "height": 900})
             settle(page)
             self.assertEqual(page.locator("#doc-search").get_attribute("data-mode"), mode)
@@ -743,12 +750,14 @@ class CrowdedDesktop(CrowdedBase):
 
     DOCS = FIVE
 
-    def test_five_short_documents_at_1300_fit_as_before(self):
-        """1300x800 with the outline and the panel open, five short names, a fresh load: all five links and no button, the
-        instance's name whole, the search folded to its magnifier - as 0.4.21 drew it."""
-        page = self.view({"viewport": {"width": 1300, "height": 800}}, "ms")
-        shown, button, search, _, cut = page.evaluate(LAYOUT)
-        self.assertEqual((shown, button, search, cut), ("ms,sp,ga,db,ac", "", "icon", False))
+    def test_five_short_documents_fit_beside_the_instance_name(self):
+        """Both panels open, inline search below, settings in reach. At both widths all five tabs fit."""
+        for width, tabs, more in ((1300, "ms,sp,ga,db,ac", ""), (1350, "ms,sp,ga,db,ac", "")):
+            with self.subTest(width=width):
+                page = self.view({"viewport": {"width": width, "height": 800}}, "ms")
+                shown, button, search, _, cut = page.evaluate(LAYOUT)
+                self.assertEqual((shown, button, search, cut), (tabs, more, "inline", False))
+                self.assertTrue(page.is_visible("#btn-settings"))
 
     def test_the_layout_at_a_width_is_the_same_narrowing_and_widening(self):
         """The same bar at every width, narrowing and widening (same_both_ways)."""
@@ -767,28 +776,28 @@ class CrowdedDesktopLong(CrowdedBase):
 
 # The row's ladder (docs/handbook/viewer.md §문서 링크가 넘칠 때) - chosen per screen from the names and the room the bar
 # leaves: 'tabs' with the keys shown (and [+N] for the rest), 'name' (the chooser saying the current document's name,
-# whole or shortened to an ellipsis) or 'icon'. The short band at 844, 740 and 667px wide, with and without the stale
-# PDF's message on its status line ('원고 수정됨 [재빌드]', about 146px, in this row): beside [목차], 원고|변경사항, the
-# magnifier and the page count, '본문 원고' and [+11] need about 135px and 'Response to reviewers' 160px more; at 740px
-# with the message only the chooser fits ('본문 원고' whole), at 667px not even three em of it.
-SHORT = {"844x390": (844, 390), "740x360": (740, 360), "667x375": (667, 375)}
+# whole or shortened to an ellipsis) or 'icon'. The split button and the stale build action stay visible.
+SHORT = {"844x390": (844, 390), "740x360": (740, 360), "726x375": (726, 375), "667x375": (667, 375)}
 LADDER_SHORT = {
-    ("844x390", False): ("tabs", ["ms", "rr"]),
-    ("844x390", True): ("tabs", ["ms"]),
+    ("844x390", False): ("tabs", ["ms"]),
+    ("844x390", True): ("name", "본문 원고"),
     ("740x360", False): ("tabs", ["ms"]),
     ("740x360", True): ("name", "본문 원고"),
+    ("726x375", True): ("icon", None),
     ("667x375", False): ("tabs", ["ms"]),
-    ("667x375", True): ("icon", None),
+    ("667x375", True): ("tabs", ["ms"]),
 }
 # Twelve documents with two of the longest names, the current one each of them in turn: the Hangul one is about 370px as
 # a link, the Latin one about 260px.
 LADDER_LONG = {
-    ("tablet 768x1024", "rr"): ("name", "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본"),
+    ("tablet 768x1024", "rr"): ("name", "…"),
     ("tablet 768x1024", "sp"): ("tabs", ["sp"]),
     ("fold inner 673x841", "rr"): ("name", "…"),
-    ("fold inner 673x841", "sp"): ("name", "Supplementary information, adaptive mode"),
-    ("crowded 1100x800", "rr"): ("name", "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본"),
-    ("crowded 1100x800", "sp"): ("tabs", ["sp"]),
+    ("fold inner 673x841", "sp"): ("name", "…"),
+    ("crowded 1100x800", "rr"): ("tabs", ["ms", "rr"]),
+    ("crowded 1100x800", "sp"): ("tabs", ["ms", "sp"]),
+    ("crowded 1150x800", "rr"): ("tabs", ["ms", "rr"]),
+    ("crowded 1150x800", "sp"): ("tabs", ["ms", "sp"]),
 }
 
 
@@ -832,10 +841,30 @@ class LadderBase(ManyDocsBase):
 class LadderShort(LadderBase):
     """The landscape phone's one row, with and without its status line's message, at device scale factors 1 and 2."""
 
+    def check_settings_clear_of_select(self, page):
+        """The two bars share one horizontal strip. A stale build must not push the gear over Select."""
+        settings = page.locator("#btn-settings").bounding_box()
+        select = page.locator("#btn-select").bounding_box()
+        self.assertLessEqual(settings["x"] + settings["width"], select["x"])
+
+    def test_english_warning_leaves_settings_and_selection_in_reach(self):
+        """Longer labels on a stale manuscript squeezed out Select at some landscape widths."""
+        self.STALE = True
+        page = self.view(touch(844, 375, 2), lang="en")
+        page.wait_for_selector("#doc-nav #status button")
+        for width in (844, 821, 805, 781, 740, 726, 701, 681, 680, 667, 640, 600):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 375})
+                settle(page)
+                self.check_settings_clear_of_select(page)
+                self.assertTrue(page.is_visible("#split-open"))
+                if width <= 680:
+                    nav = page.locator("#doc-nav").bounding_box()
+                    rebuild = page.locator("#status button").bounding_box()
+                    self.assertGreaterEqual(rebuild["y"], nav["y"] + nav["height"])
+
     def test_each_width_takes_its_step(self):
-        """Each short-band width and status takes the chosen step (LADDER_SHORT); with the status line's message its
-        icon and [재빌드] stay, and its words are whole - or, at 667px where the row is down to its icon and they still do
-        not fit, not drawn at all (never a one- or two-letter stub)."""
+        """Keep both the status icon and rebuild action. Hide the message where it would be cut."""
         for (size, stale), want in LADDER_SHORT.items():
             for dpr in (1, 2):
                 with self.subTest(size=size, stale=stale, dpr=dpr):
@@ -845,6 +874,7 @@ class LadderShort(LadderBase):
                         page.wait_for_function("document.querySelector('#doc-nav #status:not([hidden])')")
                         settle(page)
                     self.check_step(page, want, (size, stale, dpr))
+                    self.check_settings_clear_of_select(page)
                     if stale:
                         st = page.evaluate(
                             "(s=>({act: !!s.querySelector('button') && s.querySelector('button').getClientRects().length>0,"
@@ -854,7 +884,7 @@ class LadderShort(LadderBase):
                         words = page.evaluate(
                             "(t=>!t.getClientRects().length?'hidden':t.scrollWidth>t.clientWidth?'cut':'whole')(document.querySelector('#status .st-tx'))"
                         )
-                        self.assertEqual(words, "hidden" if want[0] == "icon" else "whole", (size, dpr))
+                        self.assertEqual(words, "whole", (size, dpr))
 
 
 class LadderLong(LadderBase):
@@ -869,6 +899,7 @@ class LadderLong(LadderBase):
             "tablet 768x1024": BARS["tablet 768x1024"],
             "fold inner 673x841": BARS["fold inner 673x841"],
             "crowded 1100x800": CROWDED,
+            "crowded 1150x800": dict(CROWDED, viewport={"width": 1150, "height": 800}),
         }
         for (name, doc), want in LADDER_LONG.items():
             for dpr in (1, 2):

@@ -207,7 +207,7 @@ class MarkdownBase(BrowserBase):
 class Drawing(MarkdownBase):
     """The document is drawn from its source with the server's line numbers."""
 
-    def test_pin_toggle_stays_at_the_end_without_pdf_search_or_page_count(self):
+    def test_pin_toggle_stays_next_to_settings_without_pdf_search_or_page_count(self):
         for w, h, touch in ((1440, 900, False), (814, 901, False), (768, 1024, True), (1024, 768, True)):
             with self.subTest(width=w):
                 page = self.open_md(viewport={"width": w, "height": h}, has_touch=touch)
@@ -216,9 +216,10 @@ class Drawing(MarkdownBase):
                         "#doc-nav",
                         """nav => nav.getBoundingClientRect().right
                         - parseFloat(getComputedStyle(nav).paddingRight)
-                        - nav.querySelector('#nav-side').getBoundingClientRect().right""",
+                        - nav.querySelector('#btn-settings').getBoundingClientRect().right""",
                     )
                     self.assertAlmostEqual(gap, 0, delta=1)
+                    self.assertEqual(page.locator("#nav-side + #btn-settings").count(), 1)
                     page.click("#nav-side")
                     settle(page)
 

@@ -10,7 +10,7 @@
      and more on every surface it sits on as drawn, hover --accent and tinted rows included (RenderedSecondaryContrast); never
      dimmed further by opacity - a third step is the next token down; a neutral badge 7:1 on --muted, as in light (FrontendColourRoles) */
   --secondary:#27272a;--secondary-foreground:#fafafa;--accent:#2e2e33;--accent-foreground:#fafafa;
-  --border:#27272a;--border-seam:#3f3f45;--border-strong:#52525b;--input:#3f3f46;--field:#0c0c0e;--code:#0c0c0e;--outline-bg:#3f3f4633;
+  --border:#27272a;--border-seam:#3f3f45;--border-strong:#52525b;--input:#3f3f46;--field:#0c0c0e;--code:#0c0c0e;
   --quote-ink:#ffab98;--note-paper:#222124;--note-shade:#00000070;
   --primary:#ffab94;--primary-foreground:#27130d;--ring:var(--primary);
   --destructive:#f0787a;--destructive-foreground:#1f0708;
@@ -28,7 +28,7 @@
   --sidebar:#fcfcfb;--card:#ffffff;--card-foreground:#262523;--popover:#ffffff;--popover-foreground:#262523;
   --muted:#f1f0ee;--muted-foreground:#504e4b;--subtle-foreground:#625f5c;   /* zinc-500 read 3.8:1 under a hover's --accent */
   --secondary:#f3f2f0;--secondary-foreground:#292824;--accent:#ebeae7;--accent-foreground:#262523;
-  --border:#e5e4e1;--border-seam:#d2d1ce;--border-strong:#a29e99;--input:#d3d1cd;--field:#ffffff;--code:#f4f4f2;--outline-bg:#ffffff;
+  --border:#e5e4e1;--border-seam:#d2d1ce;--border-strong:#a29e99;--input:#d3d1cd;--field:#ffffff;--code:#f4f4f2;
   --quote-ink:#a23929;--note-paper:#fffefd;--note-shade:#32241b26;
   --primary:#ac3c22;--primary-foreground:#ffffff;
   --destructive:#cf222e;--destructive-foreground:#ffffff;
@@ -51,6 +51,7 @@
    pair for the theme. */
 :root{--brand:__ACCENT__;--brand-foreground:#ffffff;
   --limn-ink:#15161a;--limn-ver:#e8452c;--limn-bone:#fbf1e6;--limn-cream:#f4ede1;
+  --active-surface:color-mix(in srgb,var(--primary) 10%,transparent);
   --outline-width:240px;--doc-nav-h:44px;--strip-h:38px;
   --radius-sm:4px;--radius:6px;--radius-lg:10px;
   --text-xs:11px;--text-sm:12px;--text-base:13px;--text-lg:14px;--text-xl:16px;
@@ -58,6 +59,8 @@
   --list-end:32px;   /* the room under the pin list's last card, so it scrolls clear of the panel's bottom edge */
   --edge:var(--space-4);
   --grabber:color-mix(in srgb,var(--foreground) 50%,transparent);
+  /* Adjacent tools share one pitch. Touch buttons already include their own clearance. */
+  --tool-face:var(--control-h);--tool-gap:var(--space-1);--tool-width:var(--control-h);--tool-icon:16px;
   --control-h-sm:24px;--control-h:28px;--control-h-md:32px;--control-h-lg:36px;--control-h-touch:44px;--hit:44px;--ctl-touch-sm:36px;--ctl-touch:40px;
   /* --control-h-md: a mouse target that floats over the page (the page verdict line's words and links) - pressed on the move, over the plot */
   --line-label:round(1.4em,2px);   /* a control label's line box: 1.4 of its text to the nearest even px, so a control's height is whole px and its label's box starts on one */
@@ -68,7 +71,7 @@
   /* The nav bar's search field (search.css): ten 24px steps wide, the outline column's width; under ten 20px steps it folds to
      its magnifier; its width while it is open (touch widens it) and the least width of the query it shows then - about six
      Hangul letters at the field's 12px (touch: seven at 16px) - which a long count widens the open field to keep. */
-  --search-w:240px;--search-min:200px;--search-open:240px;--search-q-min:80px;
+  --search-w:168px;--search-min:136px;--search-open:240px;--search-q-min:80px;
   --pin-badge-size:22px;   /* native mark buttons retain the existing round badge geometry; touch changes this to 26px */
   --mark-hit:24px;   /* a mark badge's press area with a mouse (WCAG 2.5.8); touch changes this to --hit */
   --foot-word:16px;   /* [더보기]'s foot wordmark height (the owner's pick); its x-height reads about 1.7 times the version's */

@@ -7,7 +7,6 @@ body.md-surface #sel-bar,body.md-surface #m-download,body.md-surface #ns-page,bo
 body.md-surface .m-row:has(#m-zoom-l){display:none!important}
 /* Without search and the page counter, push the remaining actions to the right. */
 body.lay-wide.md-surface #bar1{margin-left:auto}
-body.compact.md-surface #doc-nav #nav-side{margin-left:auto}
 /* The column is as wide as the pane allows (46rem at most), never as wide as its widest line: #doc is fit-content for pages
    (components.css, responsive.css), and a code line's or a table's min-content width would widen the column past a phone's
    screen. A long code line or a wide table scrolls inside its own box instead. */
@@ -167,9 +166,9 @@ body.marks-off .md .md-badges{visibility:hidden}
 .md .md-version img{width:100%}
 .md-caption,.md-versions,.md-inspect-tools{font:var(--text-sm)/1.5 var(--font-sans);color:var(--muted-foreground);user-select:none;white-space:normal}
 .md-caption{font-weight:600}
-.md-versions{display:inline-flex;gap:var(--space-1);background:var(--muted);border-radius:var(--radius);padding:var(--space-1)}
-.md-versions [aria-pressed=true]{color:var(--foreground);background:var(--card);box-shadow:var(--shadow-sm)}
-.md-pair>.md-versions{display:none}
+.md-versions.seg{display:inline-flex;margin:0}
+.md-versions.seg button{padding-inline:var(--space-1)}
+.md-pair>.md-versions.seg{display:none}
 @container md-versions (max-width: 30rem){
   .md .md-pair>.md-versions{display:inline-flex;grid-column:1/-1;justify-self:center}
   .md .md-pair>.md-version{position:static;grid-column:1/-1;grid-row:2}
@@ -194,8 +193,17 @@ dialog.md-inspect[open]{display:flex;flex-direction:column;width:96vw;height:92d
 
 /* Mermaid keeps a single source block, including when shown as a pair of revisions. */
 .md .md-diagram-tools,.md .md-diagram-error{display:flex;align-items:center;gap:var(--space-1);margin-bottom:var(--space-2);font:var(--text-sm)/1.5 var(--font-sans);color:var(--muted-foreground);white-space:normal;user-select:none}
-.md .md-diagram-tools>span{margin-right:auto;font-weight:600}
-.md .md-diagram-tools button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:var(--shadow-sm)}
+.md .md-diagram-tools>span:first-child{margin-right:auto;font-weight:600}
+.md .md-diagram-tools .seg{margin:0;background:var(--border)}
+.md .md-diagram-tools .seg button{padding-inline:var(--space-2)}
+/* Reserve the zoom slot in source mode so the switch does not move between taps. */
+.md .md-diagram-tools:has(.md-enlarge[hidden])::after{content:'';flex:none;width:var(--tool-face)}
+.md .md-diagram-tools .md-enlarge{position:relative;background:transparent;box-shadow:none;border:0;
+  color:var(--foreground);width:var(--tool-face);height:var(--tool-face);min-height:0;min-width:var(--tool-face)}
+@media (pointer:coarse){
+  .md .md-diagram-tools:has(.md-enlarge[hidden])::after,.md .md-diagram-tools .md-enlarge{margin-inline:var(--space-2)}
+  .md .md-diagram-tools .md-enlarge::after{content:'';position:absolute;inset:calc(-1 * var(--space-2))}
+}
 .md .md-diagram-body,.md .md-diagram{display:block;position:relative;user-select:none;white-space:normal}
 .md .md-diagram{background:var(--card);border-radius:var(--radius-sm);padding:var(--space-2)}
 .md .md-diagram>svg{display:block;margin:auto;width:100%;height:auto;max-height:44dvh;pointer-events:none}

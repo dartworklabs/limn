@@ -69,15 +69,43 @@ class PdfDownloadRow(BrowserBase):
 
     def open_more(self, page, device):
         """[⋯] pressed (tapped on the phone) and the menu or sheet open."""
-        button = page.locator("#btn-more")
+        button = page.locator("#btn-settings")
         button.tap() if device == "phone" else button.click()
         page.wait_for_selector("#more[open]")
+        page.click('#more-groups [data-group="document"]')
 
     def switch(self, page, key):
         """The viewer on document key, settled."""
         page.evaluate("async k=>await switchDoc(k)", key)
         page.wait_for_function("k=>DOC===k", arg=key, timeout=8000)
         settle(page)
+
+    def test_current_document_opens_actions_without_switching_tabs(self):
+        page = self.open_real(**DEVICES["desktop"])
+        tab = page.locator('#doc-links [aria-current="page"]')
+        tab.focus()
+        page.keyboard.press("Enter")
+        self.assertTrue(page.is_visible('#more[data-group="document"] #m-download'))
+        self.assertFalse(page.is_visible("#m-lang"))
+        self.assertFalse(page.is_visible("#m-trash"))
+        self.assertEqual(tab.get_attribute("aria-expanded"), "true")
+        page.keyboard.press("Escape")
+        page.wait_for_selector('#doc-links [aria-current="page"][aria-expanded="false"]:focus')
+
+    def test_fold_pages_open_below_the_header_and_follow_rotation(self):
+        page = self.open_real(viewport={"width": 673, "height": 841}, is_mobile=True, has_touch=True)
+        for w, h in ((673, 841), (841, 673), (673, 841)):
+            page.set_viewport_size({"width": w, "height": h})
+            page.wait_for_selector("#doc-nav #nav-page")
+            self.assertFalse(page.is_visible("#bar1 #nav-page"))
+            settle(page)
+            page.tap("#nav-page")
+            page.wait_for_selector("#page-pop")
+            box = page.locator("#page-pop").bounding_box()
+            button = page.locator("#nav-page").bounding_box()
+            self.assertGreater(box["height"], 60)
+            self.assertGreaterEqual(box["y"], button["y"] + button["height"])
+            page.keyboard.press("Escape")
 
     def test_the_row_saves_the_pdf_of_the_build_on_screen_under_the_documents_label(self):
         """Pressing the row starts a download whose name is the document's label + .pdf and whose bytes are that
@@ -111,9 +139,12 @@ class PdfDownloadRow(BrowserBase):
                 settle(page)
                 rows = {r["row"]: r for r in page.evaluate(MORE_ROWS)}
                 row = rows.pop("m-download")
+                page.click('#more-groups [data-group="pins"]')
+                settle(page)
+                rows.update({r["row"]: r for r in page.evaluate(MORE_ROWS)})
                 self.assertEqual(row["name"], "ic ic-download", row)
                 self.assertIn("m-trash", rows)
-                self.assertEqual("m-rebuild" in rows, device == "phone", rows)
+                self.assertIn("m-rebuild", rows)
                 for other in rows.values():
                     self.assertEqual(row["size"], other["size"], (row, other))
                     self.assertAlmostEqual(row["icon"], other["icon"], delta=0.5, msg=(row, other))

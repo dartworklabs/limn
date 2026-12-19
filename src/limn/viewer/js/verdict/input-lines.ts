@@ -254,8 +254,8 @@ document.addEventListener('focusin', (event) => {
   if (target && target !== $('#left')) PRESSED_ON_PAGES = false;
 });
 
-// So does Tab with nothing focused where no stop is drawn before the pages - a phone, whose nav bar, outline and
-// section strip are not, whose first Tab after opening would otherwise go to a later page's line and scroll there.
+// With no earlier stop, the first Tab would reach an off-screen line and scroll there.
+// When the header is visible, let that first Tab follow its ordinary order.
 window.addEventListener('keydown', (event) => {
   const active = document.activeElement;
   if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented)
@@ -368,16 +368,14 @@ document.addEventListener('focusin', (event) => {
   }
 });
 
-// Where Shift+Tab leaves the pages to: where the focus came from (CAME_FROM) while it is still a stop of this document
-// and build before the pages - or, where nothing comes before them (a phone: the nav bar, the outline and the section
-// strip are not drawn), one in the tool bar over the sheet (#bar1) -, else the last stop before the pages
-// (findEdgeStop: the section strip's or the nav bar's page button), else the phone's position button (#btn-pos, which
-// opens its pages as those do). null for none.
+// Shift+Tab returns to the header or outline that led into the pages. On a phone a digit can also come
+// from the bottom toolbar. If no origin survives, prefer its page chooser to the header's settings button.
 function findOutStop() {
   const came = CAME_FROM;
   if (came && !(currentVisit(came.visit) && came.build === ((META && META.pages_build) || ''))) CAME_FROM = null;
   const area = $('#left'),
-    edge = findEdgeStop(false),
+    positionButton = $('#btn-pos'),
+    position = isTabStop(positionButton) ? positionButton : null,
     control = CAME_FROM ? CAME_FROM.el : null;
   // the summary whose press brought the focus to the panel (goToSummaryPage)
   if (control && control.isConnected && control.classList.contains('pv-sum')) return control;
@@ -386,11 +384,10 @@ function findOutStop() {
     control.isConnected &&
     !area.contains(control) &&
     isTabStop(control) &&
-    (control.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING || (!edge && control.closest('#bar1')))
+    (control.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING || (position && control.closest('#bar1')))
   )
     return control;
-  const positionButton = $('#btn-pos');
-  return edge || (isTabStop(positionButton) ? positionButton : null);
+  return position || findEdgeStop(false);
 }
 
 window.addEventListener('keydown', (event) => {

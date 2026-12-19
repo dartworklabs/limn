@@ -319,7 +319,7 @@ class QueuedPinsScreen(BrowserBase):
         page = self.view()
         self.assertTrue(page.evaluate("document.getElementById('m-offline-n').hidden"))
         page.evaluate("async()=>{await offKeptSet(v=>v||{key:OFF_KEPT,docs:{},old:[]});}")
-        page.evaluate("openMore()")
+        page.evaluate("openMore('document')")
         settle(page)
         self.assertEqual(page.inner_text("#m-offline-n"), "받아 둠")
         self.assertTrue(page.is_visible("#m-offline-n"))

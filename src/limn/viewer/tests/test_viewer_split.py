@@ -113,7 +113,8 @@ class SplitBase(BrowserBase):
         if page.is_visible("#split-open"):
             page.click("#split-open")
         else:
-            page.click("#btn-more")
+            page.click("#btn-settings")
+            page.click("#more-groups [data-group=view]")
             page.click("#m-split")
         self.wait_drawn(page)
         if doc:
@@ -783,7 +784,8 @@ class Address(SplitBase):
 
     def test_a_menu_closing_by_history_keeps_the_side(self):
         page = self.view(device=PHONE, init=NO_CLOSE_WATCHER)
-        page.click("#btn-more")
+        page.click("#btn-settings")
+        page.click("#more-groups [data-group=view]")
         page.wait_for_function("BACK && BACK.kind==='history'")
         page.click("#m-split")
         self.wait_drawn(page)
@@ -832,7 +834,8 @@ class Bands(SplitBase):
                 self.assertFalse(page.is_visible("#split"))
                 selector = "#btn-split svg" if width == 449 else "#split-open svg"
                 if not page.is_visible(selector):
-                    page.click("#btn-more")
+                    page.click("#btn-settings")
+                    page.click("#more-groups [data-group=view]")
                     selector = "#m-split svg"
                 self.assertTrue(page.is_visible(selector))
                 expected = "matrix(0, 1, -1, 0, 0, 0)" if stacked else "none"
@@ -931,8 +934,7 @@ class Bands(SplitBase):
 
 
 class BarRoom(SplitBase):
-    """[나란히 보기] in the nav bar gives way before any document link folds; [더보기] keeps its row. The names are long
-    enough that the narrower desktops fold links."""
+    """A long list of documents must leave room for the split button and both panel handles."""
 
     SPECS = [
         "ms=본문 원고 한국어판 최종:main.tex",
@@ -941,23 +943,61 @@ class BarRoom(SplitBase):
         "tx=그림 생성 스크립트:check.py",
     ]
 
-    def test_the_button_yields_before_a_link_folds(self):
+    def test_the_split_button_stays_when_tabs_fold(self):
         page = self.view()
-        self.assertTrue(page.is_visible("#split-open"), "the 1440 desktop has room for every link and the button")
-        yielded = False
-        for width in (1300, 1200, 1100, 1000, 900, 800, 720):
+        for width in (1440, 1300, 1200, 1100, 1000, 900, 800, 720):
             with self.subTest(width=width):
                 page.set_viewport_size({"width": width, "height": 900})
                 settle(page)
-                folded = page.is_visible("#doc-more")
-                if folded:
-                    yielded = True
-                    self.assertFalse(page.is_visible("#split-open"), "a link folded while the button stood")
+                self.assertTrue(page.is_visible("#split-open"))
+                self.assertTrue(page.locator("#doc-nav").evaluate("e=>e.scrollWidth<=e.clientWidth"))
                 page.click("#btn-more")
                 self.assertTrue(page.is_visible("#m-split"))
                 page.keyboard.press("Escape")
                 settle(page)
-        self.assertTrue(yielded, "no width folded a link: the test checks nothing")
+        self.assertTrue(page.is_visible("#doc-more"))
+
+    def test_fold_opens_split_and_reopens_both_panels_at_the_edges(self):
+        for name in ("fold inner 673x841", "tablet 768x1024", "fold inner 841x673", "desktop 1440x900"):
+            device = VIEWPORTS[name]
+            with self.subTest(device=name):
+                page = self.view(device=device, prefs={"outlineClosed": True, "sideClosed": True})
+                wide = page.locator("body.lay-wide").count()
+                tap = page.click if wide else page.tap
+                if page.locator("body.side-open").count():
+                    tap("#nav-side")
+                    settle(page)
+                if not wide:
+                    self.assertTrue(page.is_visible("#doc-more"))
+                    self.assertTrue(page.is_visible("#split-open"))
+                    tap("#split-open")
+                    page.wait_for_selector("#split")
+                    tap("#split-close")
+                    settle(page)
+                left, right = "#outline-reopen", "#grip svg" if wide else "#pin-reopen"
+                self.assertTrue(page.is_visible(left))
+                self.assertTrue(page.is_visible(right))
+                self.assertLessEqual(box(page, left)["x"], 4)
+                r = box(page, right)
+                self.assertAlmostEqual(r["x"] + r["width"], device["viewport"]["width"], delta=4)
+                self.assertAlmostEqual(
+                    box(page, left + " svg")["y"], r["y"] if wide else box(page, right + " svg")["y"], delta=1
+                )
+                if not wide:
+                    for handle in (left, right):
+                        target = box(page, handle)
+                        self.assertEqual((target["width"], target["height"]), (44, 44))
+                tap(left)
+                self.assertTrue(page.is_visible("#outline"))
+                self.assertFalse(page.is_visible(left))
+                tap(".outline-close")
+                self.assertTrue(page.is_visible(left))
+                tap(right)
+                page.wait_for_selector("body.side-open")
+                self.assertEqual(page.get_attribute("#nav-side", "aria-expanded"), "true")
+                if not wide:
+                    self.assertFalse(page.is_visible(right))
+                page.close()
 
 
 # What the head's chooser needs for its document's whole name and the width it has: the width the engine itself gives a

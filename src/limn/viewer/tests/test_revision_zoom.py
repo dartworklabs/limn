@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from helpers import extract_js_fn, ps, run_node
-from helpers_browser import BrowserBase
+from helpers_browser import BrowserBase, settle
 
 
 def comparison_pdf():
@@ -77,6 +77,37 @@ class RevisionZoom(BrowserBase):
             page.locator("#nav-sheet [data-mode=revisions]").click()
         page.wait_for_selector('.revision-page[data-state="ready"] canvas')
         return page
+
+    def test_format_selection_has_a_track_distinct_from_open_panels(self):
+        """The chosen format and open details stay distinct from idle toolbar actions."""
+        page = self.comparison()
+
+        def appearance(selector):
+            return page.locator(selector).evaluate(
+                "e=>{const s=getComputedStyle(e);return [s.color,s.backgroundColor,s.boxShadow]}"
+            )
+
+        page.mouse.move(0, 0)
+        settle(page)
+        selected = appearance("#revision-pdf-tab")
+        idle = appearance("#revision-source-tab")
+        self.assertNotEqual(selected[0], idle[0])
+        self.assertNotEqual(selected[1], idle[1])
+        self.assertEqual(selected[2], "none")
+        self.assertEqual(idle[2], "none")
+        page.click("#revision-info")
+        page.mouse.move(0, 0)
+        settle(page)
+        panel = appearance("#revision-info")
+        self.assertEqual(panel[0], selected[0])
+        self.assertNotIn(panel[1], (selected[1], idle[1]))
+        self.assertEqual(panel[2], "none")
+        self.assertNotIn(appearance(".revision-formats")[1], (selected[1], idle[1]))
+        page.click("#revision-source-tab")
+        page.mouse.move(0, 0)
+        settle(page)
+        self.assertEqual(appearance("#revision-source-tab"), selected)
+        self.assertEqual(appearance("#revision-pdf-tab"), idle)
 
     def test_ready_comparison_info_shares_the_toolbar_and_follows_the_pdf(self):
         """Warnings stay available without pushing the PDF down, even in a narrow desktop pane or phone."""
@@ -349,13 +380,19 @@ class RevisionZoom(BrowserBase):
 
     def test_shared_zoom_buttons_route_to_visible_comparison(self):
         """Existing zoom actions must not change an invisible manuscript."""
-        page = self.comparison()
+        page = self.comparison(viewport={"width": 1024, "height": 768}, has_touch=True)
         width = page.evaluate("PAGE_SCALE")
-        page.locator('[data-act="zoom-in"]:visible').first.click()
+        page.click("#btn-more")
+        page.wait_for_selector("#more[open]")
+        self.assertFalse(page.locator("#m-actual").is_visible())
+        page.locator('#more [data-act="zoom-in"]:visible').click()
+        page.keyboard.press("Escape")
         self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "120%")
         self.assertEqual(page.evaluate("PAGE_SCALE"), width)
         page.click("#revision-source-tab")
-        page.locator('[data-act="zoom-in"]:visible').first.click()
+        page.click("#btn-more")
+        page.locator('#more [data-act="zoom-in"]:visible').click()
+        page.keyboard.press("Escape")
         self.assertEqual(page.evaluate("PAGE_SCALE"), width)
 
     def test_pages_keep_their_sizes_on_paper_and_100_is_not_offered(self):
@@ -374,10 +411,7 @@ class RevisionZoom(BrowserBase):
         self.assertAlmostEqual(portrait / landscape, 612 / 792, places=2)
         self.assertAlmostEqual(mid1, mid2, delta=1)
         self.assertFalse(page.locator("#btn-actual").is_visible())
-        page.click("#btn-more")
-        page.wait_for_selector("#more[open]")
-        self.assertFalse(page.locator("#m-actual").is_visible())
-        page.keyboard.press("Escape")
+        self.assertFalse(page.locator("#btn-more").is_visible())
         page.click("#revision-zoom-in")
         page.evaluate("document.activeElement&&document.activeElement.blur()")
         page.keyboard.press("Control+1")

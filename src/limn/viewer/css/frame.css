@@ -19,10 +19,9 @@ html,body{overscroll-behavior-x:none}
 #left.pv-glide{overflow-anchor:none}   /* while a jump glides (verdict/flow-line.ts setJumpTarget): WebKit ends a smooth scroll at any anchoring adjustment */
 #pdf-body{flex:1;display:flex;min-height:0;min-width:0}
 #pdf-center{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}   /* holds the select mode's frame and bar (#sel-mode) */
-#doc-nav{display:none;flex:none;align-items:center;gap:var(--space-3);height:var(--doc-nav-h);padding:0 var(--space-4);
+#doc-nav{display:none;flex:none;align-items:center;gap:var(--tool-gap);height:var(--doc-nav-h);padding:0 var(--space-4);
   background:var(--sidebar);border-bottom:1px solid var(--border-seam);font-size:var(--text-base)}
 body:not(.lay-narrow) #doc-nav,body.band-tablet-sheet #doc-nav{display:flex}   /* the tablet sheet keeps the nav bar above its document */
-#doc-nav>.bar-yielded{display:none}   /* a control that gives way before any document link folds (docFit) */
 #paper-identity{display:inline-flex;align-items:center;gap:var(--space-2);flex:0 1 auto;min-width:0;max-width:180px;margin-right:var(--space-3);padding-right:var(--space-3);
   border-right:1px solid var(--border);color:var(--muted-foreground);font-size:var(--text-xs);font-weight:600;white-space:nowrap}
 #paper-identity-mark{display:grid;place-items:center;width:16px;height:16px}
@@ -87,16 +86,17 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 @media (hover:hover){#doc-links #doc-more:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 #doc-select-wrap label{color:var(--muted-foreground);font-size:var(--text-sm)}
 #doc-select{max-width:230px;min-width:120px;background:var(--sidebar);border:0;font-weight:600;padding:var(--space-1) var(--space-5) var(--space-1) 2px}
-/* The track stays inside the existing bar. Buttons use their whole height for touch. */
-#view-switch{--switch-inset:0px;position:relative;isolation:isolate}
-#view-switch::before,#view-switch button[aria-pressed=true]::before{content:'';position:absolute;z-index:-1;pointer-events:none}
-#view-switch::before{inset:var(--space-1) 0 var(--space-1) var(--switch-inset);background:var(--muted);border-radius:var(--radius-lg)}
-#view-switch button[aria-pressed=true]::before{inset:var(--space-2) var(--space-1);border-radius:var(--radius);background:var(--popover);box-shadow:var(--shadow-xs)}
-#view-switch{padding-left:var(--switch-inset);display:inline-flex;align-items:stretch;gap:0;height:100%;flex:none}
+/* One track for mutually exclusive modes. The whole height remains clickable. */
+#view-switch{--switch-pad:var(--space-1);--switch-inset:0px;--switch-end:0px;position:relative;isolation:isolate;display:inline-flex;align-items:stretch;
+  padding-inline:var(--switch-inset) var(--switch-end);height:100%;flex:none}
+#view-switch::before,#view-switch button::before{content:'';position:absolute;z-index:-1;pointer-events:none}
+#view-switch::before{inset:var(--space-1) var(--switch-end) var(--space-1) var(--switch-inset);border-radius:var(--radius-lg);background:var(--accent)}
 #view-switch button{position:relative;isolation:isolate;border:0;border-radius:var(--radius);background:transparent;color:var(--muted-foreground);
   padding:0 var(--space-3);white-space:nowrap;font-size:var(--text-sm)}
-#view-switch button[aria-pressed=true]{color:var(--foreground);font-weight:600}
-@media (hover:hover){#view-switch button:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground)}}
+#view-switch button::before{inset:calc(var(--space-1) + var(--switch-pad)) var(--switch-pad);border-radius:var(--radius)}
+#view-switch button[aria-pressed=true]::before{background:var(--popover)}
+#view-switch button[aria-pressed=true]{color:var(--primary);font-weight:600}
+@media (hover:hover){#view-switch button[aria-pressed=false]:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground);background:transparent}}
 #outline{display:block;flex:none;width:var(--outline-width);min-width:var(--outline-width);overflow:auto;padding:0 var(--space-2) var(--space-3);
   background:var(--sidebar);font-size:var(--text-sm)}
 /* The close tab stays at the edge while the outline scrolls. An overlay has no resize
@@ -122,7 +122,6 @@ body.outline-collapsed #outline-items,body.outline-collapsed #outline-search,bod
 .outline-head{display:flex;align-items:center;min-height:32px;gap:var(--space-2);margin-top:var(--space-3);padding:0 var(--space-2) var(--space-2)}
 #outline .outline-title{font-weight:600}
 #nav-toc-toggle{display:inline-flex;flex:none;align-self:center;padding:0;color:var(--muted-foreground)}
-#nav-toc-toggle[aria-expanded=true]{background:var(--accent);color:var(--foreground)}
 /* The filter and its hint stay at the top of the panel however far the list has scrolled: the panel follows the current section, so
    the list is rarely at its top, and a filter scrolled away is out of reach. A band of the panel's own colour, so that rows pass under
    it and not behind the field's corners; its space above the field comes out of the head's, so at rest nothing moves. The panel sets
@@ -184,8 +183,7 @@ body.outline-collapsed #outline-grip,body.band-phone #outline,body.lay-narrow #o
 #section-current{color:var(--foreground);font-weight:600;line-height:var(--line-label);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body.revision-open #section-strip{display:none}
 body.lay-narrow #section-strip,body.lay-mid #section-strip{display:none}   /* mid: it repeated the nav bar's 원고 tab (38px, diagnosis P4); its page count is #nav-page */
-/* The page count at the nav bar's right end (tablet sheet, mid, short) is a button: it opens the page list (overlays.css) - the
-   way to a page where [더보기] has no page field. */
+/* The page trigger follows the document tabs on tablets, with one counter for the visible document. */
 #nav-page{display:none;flex:none;margin-left:auto;padding:0 var(--space-1);background:transparent;border:0;font-size:var(--text-sm);
   color:var(--muted-foreground);white-space:nowrap;font-variant-numeric:tabular-nums}
 body.lay-mid #nav-page,body.band-tablet-sheet #nav-page{display:inline-flex}

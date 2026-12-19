@@ -1,7 +1,7 @@
 """Taking the pin marks off the page for a look at what is under them (docs/handbook/viewer.md §핀 표시 숨기기).
 
 A pin's mark lies over what it marks, so a pinned figure is seen through a frame, a tint and a badge. The marks can be
-taken off without touching a pin: H switches them, H held flips them only while it is down, and [더보기]'s [핀 표시]
+taken off without touching a pin: H switches them, H held flips them only while it is down, and [보기 도구]'s [핀 표시]
 switch does it on a touch screen. Read in the real viewer: what a person sees of the marks (visibility, the tint, the
 badge as a Tab stop), what the status line and the switch say, and that the marks come back when one of them has something
 to show - a card's [보기], a save's undo chip. The pins themselves are read from the server before and after: hiding sends
@@ -280,11 +280,12 @@ class MarksHide(BrowserBase):
         )
 
     def test_the_switch_in_more_takes_the_marks_off_on_a_phone(self):
-        """On a phone [더보기]'s [핀 표시] switch is on; pressed, the menu stays open, the marks are off and the switch off;
+        """On a phone [보기 도구]'s [핀 표시] switch is on; pressed, the menu stays open, the marks are off and the switch off;
         pressed again they are back."""
         page = self.view(**PHONE)
-        page.evaluate("openMore()")
-        page.wait_for_selector("#more[open]", timeout=5000)
+        page.tap("#btn-settings")
+        page.tap("#more-groups [data-group=view]")
+        page.wait_for_selector("#more[open][data-group=view]", timeout=5000)
         self.assertEqual(
             page.evaluate(
                 "(()=>{const m=document.querySelector('#m-marks');return [m.getAttribute('role'),m.getAttribute('aria-checked'),m.textContent.trim()];})()"

@@ -342,7 +342,8 @@ TEXT, ICON, INACTIVE = 4.5, 3.0, None
 # not reach it. A rule here that the walk reaches, or that the page lacks, fails the walk's test, so the list stays true.
 NOT_WALKED: dict[str, tuple[float | None, str]] = {
     ".outline-edge .outline-close": (ICON, "the outline handle paints a chevron with no text"),
-    "body.side-open #grip > svg": (ICON, "the pin panel handle paints a chevron with no text"),
+    ".panel-reopen": (ICON, "the collapsed panel's edge shows a chevron with no text"),
+    "#grip > svg": (ICON, "the pin panel handle paints a chevron with no text"),
     ".md .md-diagram-tools, .md .md-diagram-error": (TEXT, "the notes fixture contains no Mermaid block"),
     ".md-caption, .md-versions, .md-inspect-tools": (TEXT, "the walk does not open the image comparison"),
     '@media (hover: hover) .md .md-pic:not(.md-version > *):not(:where(:not(:disabled, [aria-disabled="true"])):hover, :focus-within) > .md-enlarge': (
@@ -350,7 +351,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
         "the magnifier is hidden until its picture has hover or focus",
     ),
     # icons: non-text, 3:1
-    "#more .more-grid button > .ic:last-child:not(:first-child)": (ICON, "[더보기] rows' trailing chevron"),
+    "#more .more-grid button > .ic:last-child:not(:first-child)": (ICON, "[도구 및 설정] rows' trailing chevron"),
     "#nav-toc-toggle": (ICON, "the outline toggle, an icon button"),
     "#sel-pop .sp-head button": (ICON, "the selection popover's cancel button"),
     "#search-box button": (ICON, "search's previous, next and close, icon buttons"),
@@ -365,7 +366,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     '.pin-walk button[aria-disabled="true"]': (ICON, "the end of a pin list, a disabled arrow"),
     ".sec-tg > .ic": (ICON, "a section head's chevron"),
     "body.lay-narrow #bar1 #btn-pos .ic": (ICON, "the phone tool bar's location icon"),
-    "body.lay-wide #bar1 #btn-more": (ICON, "the desktop tool bar's [더보기], an icon button"),
+    "body.lay-wide #bar1 #btn-more": (ICON, "the desktop tool bar's [보기 도구], an icon button"),
     # text: held to 4.5:1 on the surfaces
     ".md-wait, .md-note": (
         TEXT,
@@ -401,7 +402,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     '.nt-act[aria-busy="true"]': (INACTIVE, "a message's action while its request is out"),
     "#m-rebuild .m-tail": (
         INACTIVE,
-        "[더보기]'s '빌드 중', shown only while its button is disabled by a running build",
+        "[도구 및 설정]'s '빌드 중', shown only while its button is disabled by a running build",
     ),
     "body.side-snap-collapse :is(#bar2, #build-err, #banner, #composer, #list, #c-actions)": (
         INACTIVE,
@@ -428,7 +429,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     ),
     # text in a state the walk's fixture does not reach
     "#doc-select-wrap label": (TEXT, "the documents select's label: no rule shows #doc-select-wrap in any band"),
-    "#more .m-l small": (TEXT, "[더보기]'s '지금 밝게' under the system theme: the walk sets the theme"),
+    "#more .m-l small": (TEXT, "[도구 및 설정]'s '지금 밝게' under the system theme: the walk sets the theme"),
     "#revision-more": (TEXT, "the commit list's [더 보기]: needs more commits than one page of the list"),
     "#split-head": (TEXT, "the side pane's head, its page indicator: the walk opens no side-by-side view"),
     ".ov-no": (TEXT, "the figure overlay's page number: needs a figure with two builds in the changes view"),
@@ -716,7 +717,7 @@ class ContrastWalk(BrowserBase):
         warning badge and the warning line over its diff and its action, read on its own too, and its edit card's
         warning line); the review section picking, its rows (one ticked, one with no result) and its bar; a reply being written, with its mention list and its preview naming a stranger; the thread's edit
         card; a hovered card, done row and section tool; a banner of each kind on the list and a message on the status
-        line; [더보기]; the desktop's search field and a search; the outline (hovered and focused entries, filtered to
+        line; [도구 및 설정]; the desktop's search field and a search; the outline (hovered and focused entries, filtered to
         nothing) or the navigation sheet (likewise); the documents bar's popover, filtered to nothing; the Trash and a
         hovered trash row."""
         page = self.open(2, **DEVICES[self.device])
@@ -772,10 +773,14 @@ class ContrastWalk(BrowserBase):
         page.evaluate("()=>lineNote('상태 줄 알림 — 설명',NOTICE_KIND.WARN,{label:'보기',run:()=>{}},{literal:true})")
         settle(page)
         self.look(page, "status line", "#status")
-        page.click("#btn-more")
-        page.wait_for_selector("#more[open]")
+        page.click("#btn-settings")
+        page.wait_for_selector("#more[open][data-group=settings]")
         settle(page)
-        self.look(page, "more", "#more")
+        self.look(page, "settings", "#more")
+        for group in ("document", "view", "pins"):
+            page.click(f"#more-groups [data-group={group}]")
+            settle(page)
+            self.look(page, group + " tools", "#more")
         page.keyboard.press("Escape")
         settle(page)
         if self.device == "desktop":
@@ -1031,7 +1036,7 @@ class ContrastWalk(BrowserBase):
             with mock.patch.object(ps, "read_tailnet_directory", return_value=listed):
                 page = self.open(0, **DEVICES[self.device])
                 page.wait_for_selector("#m-access", state="attached")
-                page.click("#btn-more")
+                page.click("#btn-settings")
                 page.click("#m-access")
                 page.wait_for_selector("#access[open] #access-body .acc-sec")
                 settle(page)
