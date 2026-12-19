@@ -1409,6 +1409,43 @@ class SearchFinds(SearchBase):
         self.search(page, "첫관측값 두번째관측")
         self.assertEqual(self.count(page), "1/1")
 
+    def test_rebuilt_pin_counts_repetitions_only_in_the_current_source_range(self):
+        """A second occurrence elsewhere on the page must not hide the only one in this paragraph."""
+        page = self.view()
+        page.evaluate("""async () => {
+          await dragPage(1).ready;
+          for (const [i,top,height] of [[0,.21,.04],[1,.12,.13],[2,.075,.04]]) {
+            PINS.push({id:401+i,via:'synctex',kind:'paragraph',scope:'para',page:1,lo:5,hi:5,quote:'tide',
+              est:true,pdf_build:'older',frac:[.1,.12,.08,.02],boxes:[{page:1,frac:[.08,top,.8,height]}]});
+          }
+          marks();
+        }""")
+        ink = page.locator('.mark.quoted[data-pin="401"]')
+        self.assertEqual(ink.count(), 1)
+        self.assertGreater(ink.evaluate("e=>parseFloat(e.style.top)"), 21)
+        self.assertEqual(page.locator(".mark.quoted").count(), 1)
+
+    def test_rebuilt_pin_keeps_only_an_attached_last_line_at_the_lower_edge(self):
+        """The first line is inside. The end of a unique wrap may overhang by a glyph, never a separate hit."""
+        page = self.view()
+        page.locator("#p3").scroll_into_view_if_needed()
+        page.locator("#p3.drawn").wait_for()
+        page.evaluate("""async () => {
+          const pg=await dragPage(3).ready;
+          const quote='breakwater shelters';
+          const [first,last]=searchFind(pg.flow,searchPattern(quote))[0].map(run=>searchPieceBox(pg,run));
+          const edge=last[1]-last[3]*.15;
+          const right=first[0]+first[2]+.01;
+          for(const [i,text,left,bottom] of [[0,quote,.1,edge],[1,'shelters',.1,edge],
+              [2,quote,.1,last[1]-last[3]],[3,quote,first[0]-.01,edge]]) {
+            PINS.push({id:501+i,via:'synctex',kind:'paragraph',scope:'para',page:3,lo:7,hi:7,quote:text,
+              est:true,pdf_build:'older',frac:[.1,.7,.08,.02],boxes:[{page:3,frac:[left,.11,right-left,bottom-.11]}]});
+          }
+          marks();
+        }""")
+        self.assertEqual(page.locator('.mark.quoted[data-pin="501"]').count(), 2)
+        self.assertEqual(page.locator("#p3 .mark.quoted").count(), 2)
+
     def test_rebuilt_pin_needs_one_match_inside_its_current_boxes(self):
         """The new page contains one matching heading, a repeated word and a unique phrase outside these lines.
         No old rectangle is reused, and a quote read must not change the search results."""

@@ -13144,30 +13144,43 @@ function measuredPage(number) {
   return null;
 }
 
-// Require a single occurrence on the measured page. Never follow even a unique
-// occurrence outside the pin's current line boxes or across unrelated columns.
+// A source box can end just above the last line of a wrapped sentence. Only
+// extend the bottom edge for a unique wrap whose preceding line is inside
+// the same box. The search flow already checks line spacing and column breaks.
+function inSourceBox(frac, boxes, previous) {
+  const [x, y, width, height] = frac;
+  if (!isFrac(frac) || width <= 0 || height <= 0) return false;
+  const middle = y + height / 2;
+  return boxes.some(({ frac: [left, top, span, depth] }) => {
+    const bottom = top + depth;
+    if (x < left || x + width > left + span || middle < top) return false;
+    if (middle <= bottom) return true;
+    if (!previous || middle > bottom + height) return false;
+    const anchor = previous[1] + previous[3] / 2;
+    return previous[0] >= left && previous[0] + previous[2] <= left + span && anchor >= top && anchor <= bottom;
+  });
+}
+
+// Count complete matches within the current source range. A repeated phrase
+// elsewhere on the page says nothing about the passage in this paragraph.
 function matchedQuote(page, quote, boxes) {
   const text = searchFold(quote).t.trim();
   if (!text) return null;
   const matches = searchFind(page.flow, searchPattern(text));
-  if (matches.length !== 1) return null;
-  const pieces = [];
-  for (const run of matches[0]) {
-    const frac = searchPieceBox(page, run);
-    const [x, y, spanWidth, spanHeight] = frac;
-    if (
-      !isFrac(frac) ||
-      spanWidth <= 0 ||
-      spanHeight <= 0 ||
-      !boxes.some(
-        ({ frac: [left, top, width, height] }) =>
-          x >= left && x + spanWidth <= left + width && y + spanHeight / 2 >= top && y + spanHeight / 2 <= top + height,
-      )
-    )
-      return null;
-    pieces.push({ page: boxes[0].page, frac });
+  let result = null;
+  for (const match of matches) {
+    const pieces = [];
+    for (const run of match) {
+      const frac = searchPieceBox(page, run);
+      const last = matches.length === 1 && pieces.length === match.length - 1;
+      if (!inSourceBox(frac, boxes, last ? pieces.at(-1)?.frac : undefined)) break;
+      pieces.push({ page: boxes[0].page, frac });
+    }
+    if (!pieces.length || pieces.length !== match.length) continue;
+    if (result) return null;
+    result = pieces;
   }
-  return pieces.length ? pieces : null;
+  return result;
 }
 
 function pinQuotePieces(pin) {
