@@ -8864,7 +8864,7 @@ class RcRound3(VerdictBase):
         self.assertTrue(page.evaluate("document.querySelector('#page-pop').hidden"))
 
     def test_tab_from_the_section_strip_goes_to_the_reading_line(self):
-        """(5) Page 2 zoomed and read; Tab from the section strip's page button goes to page 2's line - not to page 1's,
+        """(5) Page 2 zoomed and read; Tab from the section strip's View button goes to page 2's line - not to page 1's,
         which scrolled there - and the pages stay where they are."""
         page = self.on("fig")
         page.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
@@ -8874,7 +8874,7 @@ class RcRound3(VerdictBase):
         page.evaluate(END_CHIPS)
         page.evaluate(SCROLL, [2, "top"])
         settle(page)
-        page.focus("#section-page")
+        page.focus("#btn-more")
         top = page.evaluate("document.querySelector('#left').scrollTop")
         page.keyboard.press("Tab")
         self.assertEqual(page.evaluate(FOCUS_AT)[0], 2)
@@ -9080,7 +9080,7 @@ class EdgeKeys(VerdictBase):
     the pages' controls (#308)."""
 
     def test_shift_tab_from_the_reading_lines_first_control_goes_back_to_the_section_strip(self):
-        """Page 2 zoomed and read; Tab from the section strip's page button goes to page 2's line, and Shift+Tab from its
+        """Page 2 zoomed and read; Tab from the section strip's View button goes to page 2's line, and Shift+Tab from its
         first control goes back to that button - not to page 1's line, which scrolled the pages there (80 of them on 91
         pages never reached the outline) - and the pages do not move. Shift+Tab from a later control stays on the line."""
         page = self.on("fig")
@@ -9088,7 +9088,7 @@ class EdgeKeys(VerdictBase):
         settle(page)
         page.evaluate(SCROLL, [2, "top"])
         settle(page)
-        page.focus("#section-page")
+        page.focus("#btn-more")
         top = page.evaluate("document.querySelector('#left').scrollTop")
         page.keyboard.press("Tab")
         first = page.evaluate(FOCUS_AT)
@@ -9098,7 +9098,7 @@ class EdgeKeys(VerdictBase):
         page.keyboard.press("Shift+Tab")
         self.assertEqual(page.evaluate(FOCUS_AT), first)
         page.keyboard.press("Shift+Tab")
-        self.assertEqual(page.evaluate("document.activeElement.id"), "section-page")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "btn-more")
         self.assertEqual(page.evaluate("[document.querySelector('#left').scrollTop, READING_LINE_PAGE]"), [top, 2])
 
     def test_shift_tab_reaches_the_reading_pages_marks_before_it_leaves(self):
@@ -9115,20 +9115,20 @@ class EdgeKeys(VerdictBase):
         page.evaluate(SCROLL, [2, "top"])
         settle(page)
         badge = '.mark[data-pin="%d"] .mark-jump' % made["id"]
-        page.focus("#section-page")
+        page.focus("#btn-more")
         top = page.evaluate("document.querySelector('#left').scrollTop")
         page.keyboard.press("Tab")
         self.assertEqual(page.evaluate(FOCUS_AT)[0], 2)
         page.keyboard.press("Shift+Tab")
         self.assertTrue(page.evaluate("s=>document.activeElement===document.querySelector(s)", badge))
         page.keyboard.press("Shift+Tab")
-        self.assertEqual(page.evaluate("document.activeElement.id"), "section-page")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "btn-more")
         self.assertEqual(page.evaluate("[document.querySelector('#left').scrollTop, READING_LINE_PAGE]"), [top, 2])
 
     def test_shift_tab_goes_back_to_where_a_digit_was_pressed_before_the_pages(self):
         """1 pressed on a document tab saves 채택 with the focus then on page 1's line: Shift+Tab from its first control goes
         back to that tab. 2 pressed on the verdict's card (after the pages in the Tab order) saves 보류: Shift+Tab from the
-        line's first control goes to the section strip's page button, the stop before the pages - Enter on the line's
+        line's first control goes to the section strip's View button, the stop before the pages - Enter on the line's
         '#N' is the way back to the card."""
         page = self.on("fig")
         tab = page.evaluate(
@@ -9155,7 +9155,7 @@ class EdgeKeys(VerdictBase):
         settle(page)
         page.focus('#doc .pv[data-page="1"] .pv-ref')
         page.keyboard.press("Shift+Tab")
-        self.assertEqual(page.evaluate("document.activeElement.id"), "section-page")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "btn-more")
         self.assertEqual(page.evaluate("document.querySelector('#left').scrollTop"), top)
 
     PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
@@ -9196,7 +9196,7 @@ class EdgeKeys(VerdictBase):
     def test_an_origin_in_another_document_is_not_gone_back_to(self):
         """1 pressed on a document tab of the figure document; the focus, left in the pages, moves on to the view-only PDF
         (a switch made with the focus on the line) and Tab from the PDF area takes it to that document's reading line:
-        Shift+Tab goes to the section strip's page button, not to the tab the first document's digit was pressed on. The
+        Shift+Tab goes to the section strip's View button, not to the tab the first document's digit was pressed on. The
         same after 2 pressed on the tab in the PDF and a switch to the figure document and back (the PDF's origin was
         only refused while another document showed, and came back with it)."""
         page = self.on("fig")
@@ -9217,7 +9217,7 @@ class EdgeKeys(VerdictBase):
         self.assertEqual(page.evaluate(FOCUS_AT)[0], 1)
         self.assertTrue(page.evaluate(self.FIRST_STOP, 1))
         page.keyboard.press("Shift+Tab")
-        self.assertEqual(page.evaluate("document.activeElement.id"), "section-page")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "btn-more")
         # Away and back with the focus in the pages all along: the origin stays forgotten.
         page.focus(tab)
         page.keyboard.press("2")
@@ -9232,7 +9232,7 @@ class EdgeKeys(VerdictBase):
         self.assertEqual(page.evaluate(FOCUS_AT)[0], 1)
         self.assertTrue(page.evaluate(self.FIRST_STOP, 1))
         page.keyboard.press("Shift+Tab")
-        self.assertEqual(page.evaluate("document.activeElement.id"), "section-page")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "btn-more")
 
     def test_a_scrolling_key_outside_the_pages_leaves_the_glide_guard_on(self):
         """↓ in the outline's filter and on a control outside the pages just before a jump is not the person's hand on the
@@ -9315,7 +9315,7 @@ class EdgeKeys(VerdictBase):
             for shift in (False, True):
                 with self.subTest(sel=sel, shift=shift):
                     self.assertEqual(page.evaluate(TAB_READS, [sel, shift]), [0, True])
-        page.focus("#section-page")
+        page.focus("#btn-more")
         page.keyboard.press("Tab")
         self.assertEqual(page.evaluate(FOCUS_AT)[0], 1)
 
@@ -9460,13 +9460,13 @@ class EdgeKeys(VerdictBase):
         self.assertEqual(page.evaluate("[pageUnderReadingLine(), readingPageWithLine()]"), [2, 0])
         badge = '.mark[data-pin="%d"] .mark-jump' % made["id"]
         top = page.evaluate("document.querySelector('#left').scrollTop")
-        page.focus("#section-page")
+        page.focus("#btn-more")
         page.keyboard.press("Tab")
         self.assertEqual(page.evaluate("document.activeElement.id"), "left")
         page.keyboard.press("Tab")
         self.assertTrue(page.evaluate("s=>document.activeElement===document.querySelector(s)", badge))
         page.keyboard.press("Shift+Tab")
-        self.assertEqual(page.evaluate("document.activeElement.id"), "section-page")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "btn-more")
         self.assertEqual(page.evaluate("[document.querySelector('#left').scrollTop, pageUnderReadingLine()]"), [top, 2])
 
 

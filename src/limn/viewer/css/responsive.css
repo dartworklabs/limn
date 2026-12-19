@@ -112,8 +112,6 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
 @media (hover:hover){#more .seg button:not(.on):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 @media (pointer:coarse){
   body.compact #nav-side{padding-inline:var(--space-1)}
-  body.compact #nav-side>.nav-pin-label,body.compact #nav-side[aria-expanded=true]>.ic-pin{display:none}
-  body.compact #nav-side[aria-expanded=true]>.ic-x{display:block}
   :root{--doc-nav-h:48px;--text-xs:12px}   /* no touch text below 12px: badges, counts, avatar initials and page numbers were 11px (diagnosis P7) */
   :root{--pin-badge-size:26px;--mark-hit:var(--hit)}
   button.tch{display:inline-flex}
@@ -699,7 +697,7 @@ body.band-short.typing :is(#doc-nav,#bar1){display:none}
    viewer role have neither (body.no-rebuild, body.role-viewer). */
 body.compact #btn-rebuild{display:none}
 #m-rebuild{display:none}
-body.compact:not(.no-rebuild) #more[data-group=document] #m-rebuild{display:flex}
+body:not(.no-rebuild) #more[data-group=document] #m-rebuild{display:flex}
 #m-rebuild .m-tail{margin-left:auto;font-size:var(--text-sm);color:var(--muted-foreground)}
 /* ---- Tablet sheet (touch 600-839px, or up to 900px in portrait; docs/handbook/viewer.md §모바일 레이아웃): the narrow sheet under
    the nav bar of the mid layout. The overlay panel covered the right 43% of a 768px page; the sheet leaves the page its whole width.
@@ -934,4 +932,26 @@ body.band-phone{--sheet-gap:calc(var(--hit) + max(4px,env(safe-area-inset-top)))
 @media (max-width:680px){
   body.band-short #doc-nav #status{position:fixed;top:var(--mid-top);right:var(--space-2);max-width:calc(100vw - 2 * var(--space-2));
     padding-inline:var(--space-2);background:var(--popover);border-radius:var(--radius);box-shadow:var(--shadow-sm)}
+}
+
+/* The desktop document row also runs on large touch displays. */
+@media (pointer:coarse){
+  body.lay-wide{--strip-h:48px}
+  body.lay-wide #doc-nav :is(#btn-settings,#split-open,#nav-side){min-width:var(--hit)}
+  @container section (max-width:560px){
+    #section-current,#bar1 #btn-select .lbl{display:none}
+    body.lay-wide #bar1 #btn-select{width:var(--hit);padding:0}
+  }
+  @container section (max-width:500px){
+    body.lay-wide #bar1 :is(#btn-zoom-in,#btn-zoom-out){display:none}
+  }
+  @container section (max-width:390px){
+    body.lay-wide #bar1 :is(#btn-fit,#btn-actual){display:none}
+  }
+  @container section (max-width:300px){
+    body.lay-wide #bar1 #btn-rebuild{display:none}
+  }
+  @container section (max-width:230px){
+    body.lay-wide #bar1 #btn-more{display:none}
+  }
 }

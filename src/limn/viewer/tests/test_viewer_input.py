@@ -1621,7 +1621,7 @@ class PhoneSheet(ViewerBase):
                 self.assertEqual(page.evaluate("SIDE_OPEN"), was_open)
                 self.assertEqual(page.locator("#list").is_visible(), was_open)
 
-    def test_touch_nav_panel_icon_switches_to_close_without_moving_the_count(self):
+    def test_touch_nav_keeps_the_pin_and_its_count_in_place(self):
         for device in (FOLD, phone(673, 841)):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.view(device)
@@ -1630,8 +1630,12 @@ class PhoneSheet(ViewerBase):
                 self.assertFalse(toggle.locator(".ic-x").is_visible())
                 left = toggle.locator(".side-n").bounding_box()["x"]
                 toggle.tap()
-                self.assertTrue(toggle.locator(".ic-x").is_visible())
-                self.assertFalse(toggle.locator(".ic-pin").is_visible())
+                self.assertTrue(toggle.locator(".ic-pin").is_visible())
+                self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
+                icon = toggle.locator(".ic-pin").bounding_box()
+                badge = toggle.locator(".side-n").bounding_box()
+                self.assertLess(badge["y"], icon["y"])
+                self.assertGreater(badge["x"], icon["x"])
                 self.assertEqual(toggle.locator(".side-n").bounding_box()["x"], left)
 
     def test_one_tap_on_the_close_button_collapses_the_sheet(self):
@@ -2195,7 +2199,7 @@ DESK_GEOMETRY = """() => {const q = s => document.querySelector(s), R = Math.rou
     B = e => {const r = e.getBoundingClientRect(); return [R(r.x), R(r.y), R(r.width), R(r.height)];},
     P = e => {const c = getComputedStyle(e); return [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft];},
     spacer = q('#bar1 .sp'), card = q('#pins .pin'), tools = q('#bar1').getBoundingClientRect();
-  return {left: P(q('#left')), page: B(q('#p1')), badge: B(q('.mark [data-act=mark-jump]')), right: B(q('#right')), tool: [R(tools.y),R(tools.height),R(tools.right - q('#nav-side').getBoundingClientRect().left)],
+  return {left: P(q('#left')), page: B(q('#p1')), badge: B(q('.mark [data-act=mark-jump]')), right: B(q('#right')), tool: [R(tools.y),R(tools.height),R(tools.right - q('#section-strip').getBoundingClientRect().right)],
     bar: [...q('#bar1').children].flatMap(e => getComputedStyle(e).display === 'contents' ? [...e.children] : [e])
       .filter(e => e.getClientRects().length).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
       .map(e => {const r = e.getBoundingClientRect();
@@ -2209,7 +2213,7 @@ DESK_DIALOG = """s => {const e = document.querySelector(s), r = e.getBoundingCli
   return {box: [R(r.x), R(r.y), R(r.width), R(r.height)], pad: [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft],
     max_height: c.maxHeight, mid: R((r.top + r.bottom) / 2), below: R(innerHeight - r.bottom)};}"""
 # Tool-bar items whose width a label sets (the spacer's, the free room); the others are icon buttons of a CSS length.
-BAR_LABEL_SIZED = ("btn-rebuild", "sp")
+BAR_LABEL_SIZED = ("sp",)
 # How each dialog is anchored: a centred one by its middle (its text-made height moves both edges), a bottom sheet by the gap
 # under it.
 DIALOG_ANCHOR = {"#help": "mid", "#trash": "mid"}
@@ -2251,15 +2255,15 @@ DESK_1440 = {
     "page": [290, 98, 780, 1009],
     "badge": [386, 300, 22, 22],
     "right": [1092, 45, 348, 855],
-    "tool": [4, 40, -12],
+    "tool": [45, 36, -16],
     "bar": [
-        ["btn-rebuild", 10, 28, None],
-        ["sp", 24, 0, None],
-        ["btn-zoom-out", 10, 28, 28],
-        ["btn-zoom-in", 10, 28, 28],
-        ["btn-actual", 10, 28, 44],
-        ["btn-fit", 10, 28, 28],
-        ["btn-more", 10, 28, 28],
+        ["btn-rebuild", 49, 28, 28],
+        ["sp", 63, 0, None],
+        ["btn-zoom-out", 49, 28, 28],
+        ["btn-zoom-in", 49, 28, 28],
+        ["btn-actual", 49, 28, 44],
+        ["btn-fit", 49, 28, 28],
+        ["btn-more", 49, 28, 28],
     ],
     "bar_start": 0,
     "bar_ends": {
@@ -6780,13 +6784,15 @@ class DesktopMoreMenu(ViewerBase):
         for width in (1100, 1440):
             with self.subTest(width=width):
                 page = self.view({"viewport": {"width": width, "height": 900}})
-                tools = page.locator("#doc-nav > #bar1")
+                tools = page.locator("#section-strip > #bar1")
                 self.assertTrue(tools.is_visible())
-                self.assertEqual(tools.locator("#btn-rebuild .lbl").is_visible(), width == 1440)
+                self.assertFalse(tools.locator("#btn-rebuild .lbl").is_visible())
                 before = tools.bounding_box()
                 page.click("#nav-side")
                 page.wait_for_function("!SIDE_OPEN && !document.body.classList.contains('side-closing')")
-                self.assertEqual(tools.bounding_box(), before)
+                self.assertEqual(tools.bounding_box()["y"], before["y"])
+                self.assertGreater(tools.bounding_box()["x"], before["x"])
+                self.assertEqual(page.locator("#section-strip").evaluate("e=>e.scrollWidth-e.clientWidth"), 0)
                 self.assertEqual(page.locator("#doc-nav").evaluate("e=>e.scrollWidth-e.clientWidth"), 0)
                 page.click("#btn-fit")
                 fitted = page.locator("#p1").bounding_box()["width"]
@@ -6809,8 +6815,28 @@ class DesktopMoreMenu(ViewerBase):
                 self.assertEqual(got["last"], "btn-settings", got)
                 self.assertEqual(got["ghosts"], [["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]] * 2, got)
                 fit = page.evaluate("(r=>[r.top,r.bottom])(document.querySelector('#btn-fit').getBoundingClientRect())")
-                for button in ("view", "more"):
-                    self.assertEqual([round(v, 2) for v in got[button][1::2]], [round(v, 2) for v in fit], got)
+                self.assertEqual(got["view"][1::2], fit)
+                self.assertLess(got["more"][3], fit[0])
+                for selector in ("#split-open", "#nav-side"):
+                    if page.is_visible(selector):
+                        self.assertEqual(
+                            page.locator(selector).bounding_box()["height"], got["more"][3] - got["more"][1]
+                        )
+
+    def test_pin_count_does_not_change_toolbar_spacing(self):
+        for device in (MOUSE_WIDE, FOLD):
+            with self.subTest(width=device["viewport"]["width"]):
+                page = self.view(device)
+                button = page.locator("#nav-side")
+                for label in ("1", "20", "425"):
+                    before = button.bounding_box()
+                    badge = button.locator(".side-n")
+                    badge.evaluate("(e,label)=>e.textContent=label", label)
+                    self.assertEqual(button.bounding_box(), before)
+                    rect = badge.bounding_box()
+                    self.assertGreaterEqual(rect["x"], before["x"])
+                    self.assertLessEqual(rect["x"] + rect["width"], before["x"] + before["width"])
+                    self.assertLessEqual(rect["y"] + rect["height"], before["y"] + before["height"] / 2 + 1)
 
     def test_view_opens_at_its_own_button_and_switching_sections_keeps_the_launcher(self):
         page = self.view(DESK)
@@ -7347,12 +7373,12 @@ class SymmetryAudit(ViewerBase):
                 if "midEnds" in g["out"]:
                     self.assertEqual(g["out"]["midEnds"], [g["edge"], g["edge"]], g)
 
-    def test_the_desktop_tool_row_has_6px_above_and_below_its_controls(self):
-        """1440x900 (mouse): the header has 40px under the stripe with 6px either side of its 28px controls."""
+    def test_the_desktop_tool_row_has_4px_above_and_below_its_controls(self):
+        """1440x900 (mouse): the document row has 36px with 4px either side of its 28px controls."""
         page = self.view(MOUSE_WIDE)
         g = self.got(page)
-        self.assertEqual(g["out"]["toolTB"], [6, 6], g)
-        self.assertEqual(round(page.evaluate("document.querySelector('#bar1').getBoundingClientRect().height")), 40)
+        self.assertEqual(g["out"]["toolTB"], [4, 4], g)
+        self.assertEqual(round(page.evaluate("document.querySelector('#bar1').getBoundingClientRect().height")), 36)
 
     def test_every_head_and_the_foot_start_and_end_their_labels_on_one_line_and_centre_title_and_close(self):
         """411x908 at DPR 2.625 ([더보기], the navigation sheet, help, the Trash), 1180x820 ([더보기]) and 1440x900 (help, the

@@ -38,11 +38,18 @@ body.lay-wide.side-opening #right{animation:side-in .18s ease-out}
 #nav-side{flex:none;margin-left:auto;min-width:var(--hit);min-height:0;height:var(--control-h);gap:var(--space-1);padding:0 var(--space-2);
   border:0;background:transparent;white-space:nowrap}
 body.compact #nav-side{margin-left:0}
+#nav-side{position:relative;overflow:visible}
+#nav-side .nav-pin-label{display:none}
+#nav-side:has(.side-n:not([hidden])) .ic-pin{transform:translate(-6px,2px)}
+#nav-side .side-n{position:absolute;right:0;bottom:50%;min-width:16px;padding:0 2px;
+  background:var(--primary);color:var(--primary-foreground);border-radius:var(--radius-lg);line-height:16px;font-size:var(--text-xs);pointer-events:none}
+body.lay-wide #nav-side:has(.rv-n:not([hidden])) .side-n{left:var(--space-4);right:auto}
+body.lay-wide #nav-side>.rv-n{margin-left:var(--space-5)}
 body.compact #nav-side>.rv-n,#nav-side>.ic-x{display:none}
 #nav-side[aria-expanded=true],body.compact #bar1 #btn-side[aria-expanded=true]{background:var(--active-surface);color:var(--primary)}
 @media (hover:hover){#nav-side:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 .side-n{font-weight:600;font-variant-numeric:tabular-nums}
-#nav-side .side-n,body:is(.lay-mid:not(.band-short),.lay-narrow:not(.side-open)) #bar1 #btn-side:has(+ #btn-rv[hidden]) .side-n{
+body:is(.lay-mid:not(.band-short),.lay-narrow:not(.side-open)) #bar1 #btn-side:has(+ #btn-rv[hidden]) .side-n{
   display:inline-flex;align-items:center;justify-content:center;min-width:var(--space-5);height:var(--space-5);padding-inline:var(--space-1);
   font-size:var(--text-sm);line-height:1;}
 /* A draft the collapsed panel is holding (draftOpen): a dot on [핀 N] - the note is only hidden, not gone. */
@@ -60,7 +67,7 @@ body.compact #nav-side>.rv-n,#nav-side>.ic-x{display:none}
    as wide as it was. Measured before: boxes at 8, 12 and 13px, text at 12, 13, 25 and 31px. The meta row (#bar2) keeps its text
    on the box line with its chips, as the composer keeps its labels with its fields: a chip wraps to the row's start when the text
    is long, and on the text line it would leave the box line. */
-/* A single document header spans the workspace. Neither its width nor the tools depend on the pin panel. */
+/* The tab row spans the workspace. Reading tools follow their document below it. */
 body.lay-wide{--header-h:calc(var(--doc-nav-h) + env(safe-area-inset-top))}
 body.lay-wide #doc-nav{width:100vw;height:var(--header-h);padding-top:max(env(safe-area-inset-top),var(--space-1));
   padding-left:max(var(--space-4),env(safe-area-inset-left));padding-right:max(var(--space-4),env(safe-area-inset-right))}
@@ -68,7 +75,27 @@ body.lay-wide #grip,body.lay-wide.side-open #right{margin-top:calc(var(--header-
 body.lay-wide #bar1{flex:none;flex-wrap:nowrap;padding:0;border:0;align-self:stretch}
 body.lay-wide #bar1 .sp{flex:none;width:var(--space-1)}
 body.lay-wide:is(.md-surface,.no-rebuild,.role-viewer) #bar1 .sp{display:none}
-body.lay-wide #doc-search[hidden]~#bar1{margin-left:auto}
+body.lay-wide #view-switch{margin-left:auto;padding-right:var(--space-3)}
+body.lay-wide #view-switch::after{content:"";position:absolute;right:0;top:25%;height:50%;width:1px;background:var(--border-seam)}
+body.lay-wide #doc-nav :is(#btn-settings,#split-open,#nav-side){min-width:var(--ctl-touch);height:var(--control-h-md)}
+body.lay-wide #section-page{margin-left:0}
+body.lay-wide #bar1{margin-left:auto}
+#section-strip{container:section / inline-size;position:relative}
+body.lay-wide #bar1 #btn-rebuild .lbl{display:none}
+body.lay-wide #bar1 #btn-rebuild{width:var(--tb-h);min-width:var(--tb-h);padding:0}
+@container section (max-width:400px){
+  #section-current{display:none}
+  body.lay-wide #bar1 .sp{display:none}
+}
+@container section (max-width:335px){
+  body.lay-wide #bar1 :is(#btn-zoom-in,#btn-zoom-out){display:none}
+}
+@container section (max-width:255px){
+  body.lay-wide #bar1 :is(#btn-fit,#btn-actual){display:none}
+}
+@container section (max-width:195px){
+  body.lay-wide #bar1 #btn-rebuild{display:none}
+}
 body.lay-wide #nav-side{margin-left:0}
 body.lay-wide .sec-head{padding-left:var(--space-6)}   /* the chevron's box on the text line: the toggle's -4px margin, 1px border and 4px padding */
 body.lay-wide .sec-head button:not(.sec-tg){padding-left:var(--space-3);padding-right:var(--space-3)}   /* a tool's label ends on the text line */
@@ -82,11 +109,6 @@ body.lay-wide #list .arc-row{padding-left:calc(var(--space-3) + 1px)}   /* an ar
 body.lay-wide #bar1 #btn-more{display:inline-flex;order:1;background:transparent;border-color:transparent;color:var(--muted-foreground)}
 body.lay-wide #bar1 #btn-more[aria-expanded=true]{background:var(--active-surface);color:var(--primary)}
 @media (hover:hover){body.lay-wide #bar1 #btn-more:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
-/* Preserve room for tabs and search on smaller desktops. */
-@media (max-width:1199px){
-  body.lay-wide #bar1 #btn-rebuild .lbl{display:none}
-  body.lay-wide #bar1 #btn-rebuild{width:var(--tb-h);min-width:var(--tb-h);padding:0}
-}
 #btn-rebuild:disabled .ic{animation:rot .8s linear infinite}
 /* The zoom button (before [↔]): a bordered navigation control as its neighbours that shows the zoom now (drawZoom) and goes to
    100%, pressed while it reads 100%. Its width is fixed - 44px, a control height and 16px - and its figure (tabular digits,

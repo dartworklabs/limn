@@ -31,16 +31,17 @@ class Diagrams(MarkdownBase):
         toggles = [page.locator(selector) for selector in ("#btn-side", "#nav-side")]
         widths = []
         for button in toggles:
-            self.assertIn("핀 목록", button.inner_text())
+            self.assertIn("핀 목록", button.get_attribute("aria-label"))
             self.assertTrue(button.locator(".ic-pin").is_visible())
             self.assertEqual(button.locator(".side-n").inner_text(), "0")
             self.assertIn("패널 펴기", button.get_attribute("aria-label"))
             self.assertEqual(button.evaluate("e=>getComputedStyle(e).boxShadow"), "none")
             self.assertEqual(button.evaluate("e=>getComputedStyle(e).borderLeftWidth"), "0px")
             widths.append(button.bounding_box()["width"])
+        self.assertFalse(toggles[1].locator(".side-n").is_visible())
         toggles[1].click()
         for button, width in zip(toggles, widths, strict=True):
-            self.assertIn("핀 목록", button.inner_text())
+            self.assertIn("핀 목록", button.get_attribute("aria-label"))
             self.assertNotIn("닫기", button.inner_text())
             self.assertIn("패널 접기", button.get_attribute("aria-label"))
             self.assertEqual(button.bounding_box()["width"], width)

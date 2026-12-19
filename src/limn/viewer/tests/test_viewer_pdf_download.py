@@ -146,7 +146,7 @@ class PdfDownloadRow(BrowserBase):
                 rows.update({r["row"]: r for r in page.evaluate(MORE_ROWS)})
                 self.assertEqual(row["name"], "ic ic-download", row)
                 self.assertIn("m-trash", rows)
-                self.assertEqual("m-rebuild" in rows, device == "phone", rows)
+                self.assertIn("m-rebuild", rows)
                 for other in rows.values():
                     self.assertEqual(row["size"], other["size"], (row, other))
                     self.assertAlmostEqual(row["icon"], other["icon"], delta=0.5, msg=(row, other))

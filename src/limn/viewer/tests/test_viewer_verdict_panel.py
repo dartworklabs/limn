@@ -473,18 +473,18 @@ class Panel(PanelBase):
         self.assertEqual(page.evaluate(FOCUS)["card"], str(first))
 
     def test_shift_tab_leaves_to_where_tab_came_from_and_tab_from_the_last_control_goes_to_the_pin_panel(self):
-        """From the section strip's page button Tab goes to the panel's first word; Shift+Tab from it goes back there. Tab
+        """From the section strip's View button Tab goes to the panel's first word; Shift+Tab from it goes back there. Tab
         through the panel ends in the pin panel; the pages never scroll."""
         self.verdict(2, "채택")
         page = self.on(n_open=1)
         self.to(page, 2)
         top = page.evaluate("()=>document.querySelector('#left').scrollTop")
-        page.locator("#section-page").focus()
+        page.locator("#btn-more").focus()
         page.keyboard.press("Tab")
         got = page.evaluate(FOCUS)
         self.assertEqual((got["panel"], got["act"]), (True, "pv-save"), got)
         page.keyboard.press("Shift+Tab")
-        self.assertEqual(page.evaluate(FOCUS)["id"], "section-page")
+        self.assertEqual(page.evaluate(FOCUS)["id"], "btn-more")
         page.keyboard.press("Tab")
         seen = []
         for _ in range(12):
@@ -2430,7 +2430,7 @@ class Reach(PanelBase):
         self.verdict(2, None)
         page = self.on(n_open=1)
         self.to(page, 2)
-        page.locator("#section-page").focus()
+        page.locator("#btn-more").focus()
         page.keyboard.press("Tab")
         self.assertTrue(page.evaluate(FOCUS)["panel"])
         page.keyboard.press("Shift+Tab")
@@ -2439,7 +2439,7 @@ class Reach(PanelBase):
         self.assertTrue(page.evaluate(FOCUS)["panel"])
         page.keyboard.press("Shift+Tab")
         page.keyboard.press("Shift+Tab")
-        self.assertEqual(page.evaluate(FOCUS)["id"], "section-page")
+        self.assertEqual(page.evaluate(FOCUS)["id"], "btn-more")
 
     def test_esc_on_the_panel_hands_the_focus_to_the_pdf_area_and_lets_a_confirm_word_go_first(self):
         """Esc on a word: the PDF area has the focus, and Tab comes back. With a confirm word armed the first Esc lets it go."""

@@ -95,7 +95,7 @@ body.lay-wide:not(.side-open) #right>#status-wide{max-width:min(420px,calc(100vw
 body.dot-side :is(#btn-side,#nav-side),body.dot-rv :is(#btn-rv,#rv-chip,#nav-side){position:relative;overflow:visible}
 body.dot-side :is(#btn-side,#nav-side)::before,body.dot-rv :is(#btn-rv,#rv-chip,#nav-side)::before{content:'';position:absolute;top:-2px;right:-2px;
   width:8px;height:8px;border-radius:50%;background:var(--destructive);box-shadow:0 0 0 2px var(--sidebar);pointer-events:none;z-index:2}
-body.dot-side.compact #bar1 #btn-side::before{right:auto;left:-2px}
+body.dot-side.compact #bar1 #btn-side::before,body.dot-side #nav-side::before{right:auto;left:-2px}
 
 /* A copy control that just copied (copiedMark, COPIED_MS): a check and '복사됨' in the success colour where it was - the
    composer's icon button grows to fit the word, a location keeps at least its own width. */

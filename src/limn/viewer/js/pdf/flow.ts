@@ -1014,7 +1014,7 @@ function searchGo(direction: 1 | -1) {
 // has squeezed it, it would leave the field more room, and the field taking it would squeeze it further.
 function searchFit() {
   const searchRoot = $('#doc-search'),
-    navigationBar = $('#doc-nav');
+    navigationBar = searchRoot.parentElement ?? $('#doc-nav');
   if (BAND === LAYOUT_BAND.PHONE) {
     searchRoot.dataset.mode = 'dock';
     searchRoot.style.width = '';
@@ -1035,13 +1035,15 @@ function searchFit() {
     if (neighbour === searchRoot || !neighbour.getClientRects().length) continue;
     const neighbourStyle = getComputedStyle(neighbour);
     let width = neighbour.getBoundingClientRect().width;
-    if (neighbour.id === 'doc-links') width = Math.max(width, neighbour.scrollWidth);
+    // A section title can be arbitrarily long. Reserve a readable excerpt before allocating the field.
+    if (neighbour.id === 'section-current') width = Math.min(neighbour.scrollWidth, 120);
+    else if (neighbour.id === 'doc-links') width = Math.max(width, neighbour.scrollWidth);
     else if (neighbour.id === 'paper-identity') {
       neighbour.style.flex = 'none';
       width = neighbour.getBoundingClientRect().width;
       neighbour.style.flex = '';
     }
-    used += width + px(neighbourStyle.marginLeft) + px(neighbourStyle.marginRight);
+    used += width + (neighbour.id === 'bar1' ? 0 : px(neighbourStyle.marginLeft)) + px(neighbourStyle.marginRight);
     counted++;
   }
   const left = navigationBar.getBoundingClientRect().left + px(barStyle.paddingLeft),
@@ -1071,7 +1073,7 @@ function searchFit() {
 // so its links' focus rings stand clear of their words; frame.css): the field keeps one gap from the row's room.
 function searchCover() {
   const searchRoot = $('#doc-search'),
-    navigationBar = $('#doc-nav'),
+    navigationBar = searchRoot.parentElement ?? $('#doc-nav'),
     box = $('#search-box'),
     neighbours = findAll(navigationBar, ':scope > *', HTMLElement).filter((neighbour) => neighbour !== searchRoot);
   const right = (neighbour: HTMLElement) =>
@@ -1079,9 +1081,9 @@ function searchCover() {
   // The natural box first: the span is worked out from it.
   if (searchRoot.style.getPropertyValue('--search-span')) searchRoot.style.removeProperty('--search-span');
   searchRoot.classList.remove('search-squeezed');
-  for (const neighbour of neighbours) {
-    if (neighbour.matches('.search-covered,.search-left,.search-kept,.search-tight'))
-      neighbour.classList.remove('search-covered', 'search-left', 'search-kept', 'search-tight');
+  // A rotation may have moved the field since the previous cover pass.
+  for (const neighbour of findAll(document, '.search-covered,.search-left,.search-kept,.search-tight', HTMLElement)) {
+    neighbour.classList.remove('search-covered', 'search-left', 'search-kept', 'search-tight');
     if (neighbour.style.maxWidth) neighbour.style.maxWidth = '';
   }
   const openBox =
@@ -1413,6 +1415,8 @@ $('#search-hint').textContent = IS_MAC ? '⌘F' : 'Ctrl F';
 if (window.ResizeObserver) {
   const fitObserver = new ResizeObserver(() => requestAnimationFrame(searchFit));
   fitObserver.observe($('#doc-nav'));
+  fitObserver.observe($('#section-strip'));
+  fitObserver.observe($('#section-page'));
   fitObserver.observe($('#bar1'));
   fitObserver.observe($('#search-box'));
   for (const child of $('#doc-nav').children) if (child.id !== 'doc-search') fitObserver.observe(child);

@@ -2975,7 +2975,7 @@ class FrontendFigure(unittest.TestCase):
         self.assertIn("body.no-rebuild #btn-rebuild{display:none}", css)
         # compact bars have no [PDF 재빌드]: the status line and the [⋯] row do it, and neither shows without a rebuild (UX spec §V8)
         self.assertIn("body.compact #btn-rebuild{display:none}", css)
-        self.assertIn("body.compact:not(.no-rebuild) #more[data-group=document] #m-rebuild{display:flex}", css)
+        self.assertIn("body:not(.no-rebuild) #more[data-group=document] #m-rebuild{display:flex}", css)
         self.assertIn(
             sq("canRebuild:!!META&&buildsFromSource(META.kind)&&!isViewer()"), sq(extract_js_fn("statusInput"))
         )

@@ -865,6 +865,8 @@ BAR = """() => {const q = s => document.querySelector(s), vis = e => !!e && e.ge
       ['view', '#view-switch'], ['viewLbl', '#view-manuscript .lbl'], ['otherLbl', '#view-revisions .lbl'],
       ['nav-page', '#nav-page'], ['bar1', '#bar1'], ['side', '#nav-side'], ['settings', '#btn-settings']])
     out[k] = vis(q(s)) ? R(q(s)) : null;
+  const strip=q('#section-strip');
+  if(strip.contains(q('#doc-search'))) out.strip=R(strip);
   out.mode = q('#doc-search').dataset.mode; out.linksCut = q('#doc-links').scrollWidth - q('#doc-links').clientWidth;
   return out;}"""
 
@@ -2089,7 +2091,7 @@ class SearchShortcutFocus(SearchBase):
         """With the field's row out of the layout (a state where no rule brings it back - here the bar is taken out by a
         style), the native find shortcut is not intercepted - the browser's find - and the search does not open."""
         page = self.view()
-        add_test_style(page, "#doc-nav{display:none!important}")
+        add_test_style(page, "#doc-search{display:none!important}")
         page.focus("#section-page")
         page.evaluate("window.__kd=[]; addEventListener('keydown',e=>window.__kd.push([e.key,e.defaultPrevented]))")
         search_shortcut(page)
@@ -2473,7 +2475,7 @@ class SearchAcrossDocuments(FiveDocsBase):
 # What is drawn and what answers a press across the nav bar while the field is open: the open box, every child of the bar
 # with whether it shows, whether its box meets the open box and where it is, what a press reaches along the rows 2px above and 2px
 # below the box (within the box's width), and the Tab order from the field.
-OVER_BAR = """() => {const q = s => document.querySelector(s), box = q('#search-box').getBoundingClientRect(), nav = q('#doc-nav');
+OVER_BAR = """() => {const q = s => document.querySelector(s), box = q('#search-box').getBoundingClientRect(), nav = q('#doc-search').parentElement;
   const shows = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
   const meets = r => r.right > box.left + 0.01 && r.left < box.right - 0.01;
   const kids = [...nav.children].filter(e => e.id !== 'doc-search' && e.getClientRects().length).map(e => {const r = e.getBoundingClientRect(), m = getComputedStyle(e);
@@ -2499,6 +2501,31 @@ class SearchCrowdedBar(FiveDocsBase):
     """A bar with five document links: the field gives way before its neighbours do, and while it is open over them
     nothing of them is left on screen."""
 
+    def test_split_search_stays_in_its_own_quarter_and_leaves_tabs_alone(self):
+        for touch in (False, True):
+            with self.subTest(touch=touch):
+                page = self.view(device(1440, 900, touch=touch))
+                page.click("#split-open")
+                page.wait_for_selector("body.split-row")
+                page.focus("#split-grip")
+                page.keyboard.press("End")
+                settle(page)
+                strip = page.locator("#section-strip")
+                self.assertLess(strip.bounding_box()["width"], 350)
+                self.assertEqual(strip.evaluate("e=>e.scrollWidth-e.clientWidth"), 0)
+                tabs = page.locator("#doc-links").bounding_box()
+                self.search(page, "tide")
+                self.assertEqual(tabs, page.locator("#doc-links").bounding_box())
+                self.assertTrue(page.is_visible("#view-switch"))
+                bounds = strip.bounding_box()
+                for selector in ("#search-q", "#search-next", "#search-close"):
+                    rect = page.locator(selector).bounding_box()
+                    self.assertGreaterEqual(rect["x"], bounds["x"])
+                    self.assertLessEqual(rect["x"] + rect["width"], bounds["x"] + bounds["width"])
+                page.click("#search-next", timeout=3000)
+                page.click("#search-close", timeout=3000)
+                self.assertTrue(page.is_visible("#search-open"))
+
     def test_the_field_shrinks_to_its_minimum_then_folds_to_the_magnifier(self):
         """A mouse window narrowed from 1560 to 710px: the field is its full 240px, then the room that is left, never
         under 200px, then the magnifier alone - and at every width the view switch ends before the search begins, the
@@ -2514,7 +2541,11 @@ class SearchCrowdedBar(FiveDocsBase):
             settle(page)
             g = page.evaluate(BAR)
             seen.append((g["mode"], round(g["search"]["w"])))
-            self.assertLessEqual(g["view"]["r"], g["search"]["l"] + 0.01, width)
+            if "strip" in g:
+                self.assertLessEqual(g["bar1"]["r"], g["search"]["l"] + 0.01, width)
+                self.assertLessEqual(g["search"]["r"], g["strip"]["r"], width)
+            else:
+                self.assertLessEqual(g["view"]["r"], g["search"]["l"] + 0.01, width)
             self.assertLessEqual(g["spill"], 0, width)
             if g["mode"] == "inline":
                 self.assertLessEqual(g["linksCut"], 0, width)
@@ -2538,12 +2569,12 @@ class SearchCrowdedBar(FiveDocsBase):
         return gaps, (round(g["box"][0] - max(before), 2) if before else None)
 
     def check_compact_links(self, page):
-        """At 760px the current document and one neighbour fit beside pins and settings. The other three are in [+3]."""
+        """At 760px three documents fit beside pins and settings. The others are in [+2]."""
         self.assertTrue(page.is_visible("#doc-links [aria-current=page]"))
         self.assertTrue(page.is_visible("#nav-side"))
         self.assertTrue(page.is_visible("#btn-settings"))
-        self.assertEqual(page.locator("#doc-links [data-doc]:visible").count(), 2)
-        self.assertEqual(page.locator("#doc-more .lbl").inner_text(), "+3")
+        self.assertEqual(page.locator("#doc-links [data-doc]:visible").count(), 3)
+        self.assertEqual(page.locator("#doc-more .lbl").inner_text(), "+2")
 
     def open_folded(self, name):
         """The viewer on the crowded viewport `name` with the folded field opened by its magnifier and 'tide' typed.
@@ -3244,6 +3275,15 @@ class SearchBarGeometry(SearchBase):
 
     def assert_search_tail(self, g, *between):
         """The search, its neighbours, pin list and settings are separated by exactly one gap each."""
+        if "strip" in g:
+            self.assertNotIn("doc-search", g["kids"])
+            self.assertNotIn("bar1", g["kids"])
+            self.assertLessEqual(g["nav"]["b"], g["search"]["t"])
+            self.assertAlmostEqual(g["search"]["l"] - g["bar1"]["r"], 8, delta=0.01)
+            self.assertAlmostEqual(g["strip"]["r"] - g["search"]["r"], 16, delta=0.01)
+            self.assertAlmostEqual(g["settings"]["l"] - g["side"]["r"], g["gap"], delta=0.01)
+            self.assertLessEqual(g["spill"], 0)
+            return
         tail = g["kids"][g["kids"].index("view-switch") :]
         self.assertEqual(tail, ["view-switch", "doc-search", *between, "nav-side", "btn-settings"])
         self.assertLessEqual(g["spill"], 0)
@@ -3277,7 +3317,7 @@ class SearchBarGeometry(SearchBase):
         settle(page)
         g = page.evaluate(BAR)
         self.assert_search_tail(g, "bar1")
-        self.assertEqual((g["box"]["t"], g["box"]["b"]), (g["side"]["t"], g["side"]["b"]))
+        self.assertEqual(g["box"]["m"], g["strip"]["m"])
 
     def test_the_field_is_its_rows_control_height_and_centred_in_the_band(self):
         """With a mouse the field is the 28px control, its top and bottom on the outline toggle's; on touch it is drawn
@@ -3291,10 +3331,9 @@ class SearchBarGeometry(SearchBase):
                 self.assertEqual(g["box"]["h"], 36 if touch else 28)
                 if touch:
                     self.assertEqual((g["box"]["t"] - g["band"]["t"], g["band"]["b"] - g["box"]["b"]), (4, 4))
-                else:
-                    self.assertEqual((g["box"]["t"], g["box"]["b"]), (g["toc"]["t"], g["toc"]["b"]))
                 for k in ("box", "toc", "tocIcon", "viewLbl", "icon"):
-                    self.assertAlmostEqual(g[k]["m"], band, delta=0.5, msg=k)
+                    centre = g["strip"]["m"] if k in ("box", "icon") and "strip" in g else band
+                    self.assertAlmostEqual(g[k]["m"], centre, delta=0.5, msg=k)
                 self.assertEqual((g["icon"]["w"], g["icon"]["h"]), (16, 16))
                 self.assertEqual(g["icon"]["t"] % 1, 0)  # icons are drawn on whole pixels
 
@@ -3429,22 +3468,30 @@ class SearchInk(SearchBase):
             "(()=>{const q=document.querySelector('#search-q'),c=document.createElement('canvas').getContext('2d'),cs=getComputedStyle(q);"
             "c.font=cs.fontWeight+' '+cs.fontSize+' '+cs.fontFamily; return c.measureText(q.value||q.placeholder).width;})()"
         )
-        shot = page.screenshot(clip={"x": 0, "y": 0, "width": g["nav"]["w"], "height": g["nav"]["b"] + 2})
+        shot = page.screenshot(
+            clip={"x": 0, "y": 0, "width": g["nav"]["w"], "height": max(g["nav"]["b"], g["box"]["b"]) + 2}
+        )
         band = g["band"]
         # Sample the same vertical strip for field and labels. The active tab's lower shadow
         # otherwise registers as a row of Hangul ink at fractional device scale factors.
         top, bottom = g["box"]["t"] + 2, g["box"]["b"] - 2
+        offset = g["box"]["m"] - (band["t"] + band["b"]) / 2
         boxes = [
             [g["q"]["l"], top, min(g["q"]["r"], g["q"]["l"] + shown + 1), bottom],
-            [g["viewLbl"]["l"], top, g["viewLbl"]["r"], bottom],
-            [g["otherLbl"]["l"], top, g["otherLbl"]["r"], bottom],
+            [g["viewLbl"]["l"], top - offset, g["viewLbl"]["r"], bottom - offset],
+            [g["otherLbl"]["l"], top - offset, g["otherLbl"]["r"], bottom - offset],
         ]
         if g["hint"]:
             boxes.append([g["hint"]["l"], top, g["hint"]["r"], bottom])
         mids = page.evaluate(INK_MID, [base64.b64encode(shot).decode(), dpr, boxes])
         centre = (band["t"] + band["b"]) / 2
         field, tab, other = (m - centre for m in mids[:3])
-        return {"field": field, "tab": tab, "other": other, "hint": mids[3] - centre if g["hint"] else None}
+        return {
+            "field": field - offset,
+            "tab": tab,
+            "other": other,
+            "hint": mids[3] - centre - offset if g["hint"] else None,
+        }
 
     def assert_on_the_rows_line(self, dev, dpr, init=None):
         """On dev: the placeholder against the regular-weight tab label beside it, capitals and digits typed against

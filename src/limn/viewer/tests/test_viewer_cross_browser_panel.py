@@ -266,7 +266,7 @@ class PanelFlows:
         self.assertIn("채택", page.evaluate(PANEL)["text"])
 
     def test_tab_goes_through_the_panel_to_the_pin_panel_and_shift_tab_comes_back(self):
-        """From the section strip's page button Tab goes to the panel's first word, its ring showing; Shift+Tab goes back.
+        """From the section strip's View button Tab goes to the panel's first word, its ring showing; Shift+Tab goes back.
         Tab through the panel ends past the pages (the pin panel's grip); Shift+Tab from there comes back to the panel's last
         control. The pages never scroll."""
         page = self.on()
@@ -277,13 +277,13 @@ class PanelFlows:
         )  # the save chip, a stop of its own
         settle(page)
         top = page.evaluate(TOP)
-        page.locator("#section-page").focus()
+        page.locator("#btn-more").focus()
         page.keyboard.press("Tab")
         got = page.evaluate(FOCUS)
         self.assertEqual((got["panel"], got["act"], got["ring"]), (True, "pv-save", True), got)
         self.assertEqual(page.evaluate(RING_CUT), [], "a box cuts the word's focus ring")
         page.keyboard.press("Shift+Tab")
-        self.assertEqual(page.evaluate(FOCUS)["id"], "section-page")
+        self.assertEqual(page.evaluate(FOCUS)["id"], "btn-more")
         page.keyboard.press("Tab")
         seen = []
         for _ in range(12):

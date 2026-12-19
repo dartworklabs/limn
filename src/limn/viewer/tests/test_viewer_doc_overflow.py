@@ -70,14 +70,14 @@ CROWDED = {"viewport": {"width": 1100, "height": 800}, "device_scale_factor": 1}
 # the tablet sheet keeps its page chooser on the bottom bar.
 # The active tab stays in the row whether it is the first or last document.
 SHOWN_FIRST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da"],
     "tablet 768x1024": ["ms", "rr"],
     "tablet 1024x768": ["ms", "rr", "sp", "cl"],
     "fold inner 673x841": ["ms"],
     "fold inner 841x673": ["ms", "rr"],
 }
 SHOWN_LAST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl", "dv"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "dv"],
     "tablet 768x1024": ["ms", "dv"],
     "tablet 1024x768": ["ms", "rr", "sp", "dv"],
     "fold inner 673x841": ["dv"],
@@ -263,7 +263,7 @@ class WholeLinks(ManyDocsBase):
         page.keyboard.press("Alt+Digit9")
         page.wait_for_function("DOC==='r1'")
         settle(page)
-        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "r1"])
+        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "hl", "ga", "r1"])
 
     def test_the_paper_name_stays_whole_while_links_fold(self):
         """On the desktop and in the crowded 1100px window the instance's name is drawn whole while links are folded:
@@ -623,12 +623,12 @@ class WithSearch(ManyDocsBase):
     """The search field beside the row (docs/handbook/viewer.md §탐색 줄의 검색 칸)."""
 
     def test_the_search_opens_over_the_row_and_closing_puts_it_back(self):
-        """Desktop: the search is its magnifier beside the twelve documents' row. The native find shortcut opens
+        """Desktop: the search field is in the document header below the twelve documents. The native find shortcut opens
         the field and shuts an open popover; Esc restores the row, [+N] and every link to their previous geometry."""
         page = self.view(BARS["desktop 1440x900"], "ms")
         where = "[...document.querySelectorAll('#doc-links>*')].filter(e=>e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect(); return [e.id||e.dataset.doc,r.left,r.width];})"
         before, row = page.evaluate(where), self.row(page)
-        self.assertEqual(page.evaluate("document.querySelector('#doc-search').dataset.mode"), "icon")
+        self.assertEqual(page.evaluate("document.querySelector('#doc-search').dataset.mode"), "inline")
         self.open_menu(page)
         page.locator("#left").focus()
         search_shortcut(page)
@@ -639,11 +639,11 @@ class WithSearch(ManyDocsBase):
         settle(page)
         self.assertEqual((page.evaluate(where), self.row(page)), (before, row))
 
-    def test_four_documents_keep_their_names_when_search_folds(self):
-        """The search switches to its icon before any of the four long document names fold."""
+    def test_four_documents_keep_their_names_above_the_search(self):
+        """All four long names fit while the search stays inline."""
         page = self.view(BARS["desktop 1440x900"], "ms")
         page.evaluate("DOCS=DOCS.slice(0,4); drawDocTabs()")
-        for width, mode in ((1440, "icon"), (1560, "inline")):
+        for width, mode in ((1440, "inline"), (1560, "inline")):
             page.set_viewport_size({"width": width, "height": 900})
             settle(page)
             self.assertEqual(page.locator("#doc-search").get_attribute("data-mode"), mode)
@@ -752,13 +752,13 @@ class CrowdedDesktop(CrowdedBase):
 
     DOCS = FIVE
 
-    def test_five_short_documents_fold_before_the_instance_name_is_cut(self):
-        """Both panels open, search folded to its magnifier, settings in reach. At 1350px all five tabs fit."""
-        for width, tabs, more in ((1300, "ms,sp,ga", "more +2"), (1350, "ms,sp,ga,db,ac", "")):
+    def test_five_short_documents_fit_beside_the_instance_name(self):
+        """Both panels open, inline search below, settings in reach. At both widths all five tabs fit."""
+        for width, tabs, more in ((1300, "ms,sp,ga,db,ac", ""), (1350, "ms,sp,ga,db,ac", "")):
             with self.subTest(width=width):
                 page = self.view({"viewport": {"width": width, "height": 800}}, "ms")
                 shown, button, search, _, cut = page.evaluate(LAYOUT)
-                self.assertEqual((shown, button, search, cut), (tabs, more, "icon", False))
+                self.assertEqual((shown, button, search, cut), (tabs, more, "inline", False))
                 self.assertTrue(page.is_visible("#btn-settings"))
 
     def test_the_layout_at_a_width_is_the_same_narrowing_and_widening(self):
@@ -796,10 +796,10 @@ LADDER_LONG = {
     ("tablet 768x1024", "sp"): ("tabs", ["sp"]),
     ("fold inner 673x841", "rr"): ("name", "…"),
     ("fold inner 673x841", "sp"): ("name", "…"),
-    ("crowded 1100x800", "rr"): ("name", "…"),
-    ("crowded 1100x800", "sp"): ("name", "Supplementary information, adaptive mode"),
-    ("crowded 1150x800", "rr"): ("name", "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본"),
-    ("crowded 1150x800", "sp"): ("tabs", ["sp"]),
+    ("crowded 1100x800", "rr"): ("tabs", ["ms", "rr"]),
+    ("crowded 1100x800", "sp"): ("tabs", ["ms", "sp"]),
+    ("crowded 1150x800", "rr"): ("tabs", ["ms", "rr"]),
+    ("crowded 1150x800", "sp"): ("tabs", ["ms", "sp"]),
 }
 
 

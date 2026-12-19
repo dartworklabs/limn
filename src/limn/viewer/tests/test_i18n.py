@@ -925,7 +925,7 @@ class EnglishChrome(ChromiumTestCase):
                 self.assertEqual(page.locator("#bar1 input").count(), 0)
                 icon = page.locator("#btn-rebuild .ic-refresh-cw")
                 self.assertTrue(icon.is_visible())
-                self.assertTrue(page.locator("#btn-rebuild .lbl").is_visible())
+                self.assertFalse(page.locator("#btn-rebuild .lbl").is_visible())
                 self.assertEqual(
                     page.locator("#btn-rebuild").evaluate("e=>getComputedStyle(e).borderColor"), "rgba(0, 0, 0, 0)"
                 )

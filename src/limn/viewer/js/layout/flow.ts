@@ -229,11 +229,16 @@ function placeBarTools() {
     toolsGroup = findElement(bar, '.bar-r', Element);
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
-    had = !!focused && bar.contains(focused);
-  // Keep one set of actions and listeners. On desktop they belong to the document even with the pin list closed.
+    search = $('#doc-search'),
+    had = !!focused && (bar.contains(focused) || search.contains(focused));
+  // Keep keyboard order and visual order together as the controls move between headers.
   if (LAYOUT === LAYOUT_MODE.WIDE) {
-    if (bar.parentElement !== $('#doc-nav')) $('#nav-side').before(bar);
-  } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
+    const strip = $('#section-strip');
+    if (bar.parentElement !== strip) strip.append(bar, search);
+  } else {
+    if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
+    if (search.parentElement !== $('#doc-nav')) $('#btn-split').before(search);
+  }
   const pages = $('#nav-page');
   if (BAND === LAYOUT_BAND.TABLET_SHEET) {
     if (pages.parentElement !== toolsGroup) toolsGroup.prepend(pages);
@@ -294,7 +299,9 @@ function applySide() {
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
     toggle.setAttribute('aria-label', label);
-    findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
+    const count = findElement(toggle, '.side-n', HTMLElement);
+    count.textContent = String(pinCount);
+    count.hidden = toggle === $('#nav-side') && !pinCount;
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
   $('#nav-side').hidden = BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;

@@ -27,7 +27,17 @@ body.search-open #doc-search #search-box{display:grid;position:absolute;right:0;
 #search-box:has(#search-q:focus-visible){outline:2px solid var(--ring);outline-offset:1px}
 /* A neighbour the open field lies over (searchCover): not drawn, no press, no focus - and still in its place, so the bar
    does not move. Nothing of it is left beside the field: no cut word, no underline, no separator. */
-#doc-nav>.search-covered{visibility:hidden}
+#section-strip #doc-search{margin-left:0}
+/* A narrow split has room for the field or its matches. Keep both within this pane. */
+@container section (max-width:340px){
+  body.search-open #section-strip #doc-search #search-box{
+    width:100cqi;min-width:0;height:auto;grid-auto-flow:row;grid-template-columns:minmax(0,1fr) auto;
+    grid-auto-rows:var(--search-h);row-gap:var(--space-2)}
+  #section-strip #search-hint{display:none}
+  #section-strip #search-nav{grid-column:1/-1;grid-row:2;justify-content:flex-end}
+  #section-strip #search-count{margin-right:auto;margin-left:var(--space-2)}
+}
+:is(#doc-nav,#section-strip)>.search-covered{visibility:hidden}
 #doc-nav>#doc-links.search-covered{min-width:0}   /* not drawn while covered: the bar may squeeze it, as the status line's words need the room (the row's least width is otherwise its content's) */
 /* The status line is never taken off (the short band holds it in this row, documents/view-status.ts): what stays on the field's left keeps its
    place first, then the status, then the neighbours taken off - so the status stands one gap after what is left and the field

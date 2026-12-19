@@ -286,7 +286,8 @@ function docFit() {
       } // its margin is the bar's one flexible gap
       if (control.id === 'paper-identity' || control.id === 'status') used += whole(control);
       else used += control.getBoundingClientRect().width;
-      if (!control.matches('#nav-page,#nav-side,#bar1')) used += pixels(style.marginLeft) + pixels(style.marginRight);
+      if (!control.matches('#nav-page,#nav-side,#view-switch'))
+        used += pixels(style.marginLeft) + pixels(style.marginRight);
     } // these controls can follow or own the flexible gap
     const room =
       bar.clientWidth -
