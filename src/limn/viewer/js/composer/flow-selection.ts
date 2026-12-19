@@ -151,7 +151,7 @@ function renderComposer() {
   $('#c-loc').dataset.copy = copy;
   // The box over the lines being chosen, before renderElement: on a figure document the element's own box is what the
   // pin will carry, and that draw is the one that stands.
-  followRange(selection, COMPOSE.box, renderComposer);
+  followRange(selection, COMPOSE.box, renderComposer, QUOTE_OPEN_SELECTION === selection);
   renderElement(selection, COMPOSE.box);
   const pageTag = $('#c-page'),
     pageText = typeof selection.page === 'number' ? translateTemplate('{page}쪽', { page: selection.page }) : '',
@@ -230,8 +230,13 @@ function toggleQuote(line: HTMLElement) {
   hideTip();
   if (open) delete line.dataset.tip;
   else line.dataset.tip = text ? markHiddenPlain(text.textContent || '') : '';
-  if (line.id === 'c-quote') QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
-  else {
+  if (line.id === 'c-quote') {
+    QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
+    if (COMPOSE.current && !isMarkdownDoc()) {
+      followRange(COMPOSE.current, COMPOSE.box, renderComposer, open);
+      drawSelectionPopover();
+    }
+  } else {
     const key = line.dataset.key || '';
     if (open) QUOTE_OPEN.add(key);
     else QUOTE_OPEN.delete(key);

@@ -7,6 +7,7 @@ import { findAnyPin, LAYOUT, DOC } from '../app/state.ts';
 import { isMe } from '../app/state-people.ts';
 import { lineRange, pinState } from '../app/rules-pins.ts';
 import { setHtml, html } from '../platform/markup.ts';
+import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { tableEntry } from '../platform/tables.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 
@@ -40,7 +41,7 @@ function drawPinGuide(message?: string) {
     ? translateTemplate('이 핀의 변경 {n}곳만 보입니다', { n: pinScope.hunks }) +
       ' (' +
       translate(pinScope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') +
-      ') · '
+      ')'
     : '';
   let text = message
     ? translate(message)
@@ -50,7 +51,7 @@ function drawPinGuide(message?: string) {
         ? translateTemplate('직전 빌드와 지금 빌드의 {page}쪽을 겹쳐 보입니다 — [이전]·[지금]으로 바꿔 보세요', {
             page: target.page,
           }) + (REVISION_VIEW.history ? ' · ' + translate('고친 줄은 [소스 diff]') : '')
-        : scopeText +
+        : (scopeText ? scopeText + ' · ' : '') +
           (REVISION_VIEW.format === DIFF_FORMAT.PDF
             ? translateTemplate(
                 '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
@@ -65,9 +66,21 @@ function drawPinGuide(message?: string) {
               ));
   const pin = findAnyPin(target.id),
     access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
+  const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
+  if (!message && source && target.past) {
+    text = scopeText || translate('이전 핀 위치가 달라져 커밋의 변경 내용을 보여 줍니다.');
+  }
+  const request = source && pin && pinState(pin) === PIN_STATE.REVIEW ? String(pin.note || pin.quote || '').trim() : '';
+  const label = translateTemplate('핀 #{id}', { id: target.id });
+  const location = html`${where}${target.ref ? ' · ' + translateTemplate('참조 {ref}', { ref: target.ref }) : ''}${via ? ' · ' + via : ''}`;
+  // Keep the reason for a fallback visible. For a known commit, its reference and location can sit inside the request.
+  const compact = request && pinScope && (target.via === 'sha' || target.via === 'pr');
+  const original = request
+    ? html`<details class="rp-request"><summary><b>${compact ? label + ' · ' : ''}${translate('원래 요청')}</b><span translate="no">${markHiddenHtml(request)}</span></summary><div><span translate="no">${markHiddenHtml(request)}</span>${compact ? html`<div class="muted">${location}</div>` : ''}</div></details>`
+    : '';
   setHtml(
     box,
-    html`<span><b>${translateTemplate('핀 #{id}', { id: target.id })}</b> · ${where}${target.ref ? ' · ' + translateTemplate('참조 {ref}', { ref: target.ref }) : ''}${via ? ' · ' + via : ''}</span><span class="rp-msg">${text}${access ? html` <span class="review-access">${access}</span>` : ''}</span>`,
+    html`${original}${compact ? '' : html`<span><b>${label}</b> · ${location}</span>`}<span class="rp-msg">${text}${access ? html` <span class="review-access">${access}</span>` : ''}</span>`,
   );
   box.dataset.id = String(target.id);
   box.hidden = false;

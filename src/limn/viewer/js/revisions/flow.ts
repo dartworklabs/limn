@@ -22,7 +22,7 @@ import {
   revisionPdfActive,
 } from './input.ts';
 import { setSide } from '../layout/flow.ts';
-import { pinPlace } from '../pdf/view-figure.ts';
+import { pastPlace, pinPlace } from '../pdf/view-figure.ts';
 import {
   RENDERED_COMPARE,
   clearRenderedCompare,
@@ -1119,6 +1119,15 @@ async function pickRevisionFor(
 }
 // A target without lines (a region pin's) marks none and neither hits nor comes near.
 function highlightPinLines(target: RevTarget) {
+  if (target.past) {
+    // A stale line number can fall on unrelated context. Only a pin-specific patch identifies its changed rows.
+    drawPinGuide();
+    if (REVISION_VIEW.scope?.mode === SCOPE_MODE.PIN) {
+      const change = $('#revision-diff').querySelector('.rd-del, .rd-add');
+      if (change) requestAnimationFrame(() => change.scrollIntoView({ block: 'center' }));
+    }
+    return;
+  }
   const { lo: firstLine, hi: lastLine } = target;
   if (firstLine == null || lastLine == null) {
     target.hit = false;
@@ -1195,6 +1204,7 @@ async function showChange(id: number) {
     page: pinPlace(pin).page,
     ref: pin.close_ref || '',
     region: isRegion(pin),
+    past: pastPlace(pin),
   });
   if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   if (document.body.classList.contains('revision-open')) loadRevisions();
@@ -1355,6 +1365,8 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
 }
 
 export {
+  matchRevision,
+  REVISION_RECENT,
   COMPARISON_SCOPE,
   loadRevisions,
   moreRevisions,

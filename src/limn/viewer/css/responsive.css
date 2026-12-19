@@ -188,6 +188,7 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   button.rc-row.side{min-height:var(--row-h)}
   #revision-info{min-width:var(--hit)}
   #revision-warning summary{line-height:var(--control-h-touch)}
+  #revision-pin .rp-request summary{line-height:var(--control-h-touch)}
   .arc-reply.open{display:block;padding:var(--space-2) 0}
   .th-n{min-height:var(--hit);min-width:var(--hit);justify-content:center}
   .thread :is(button.msg-more,button.th-more){padding-left:var(--space-1);padding-right:var(--space-1);text-align:left}   /* 44px wide at least: a short label stays on the posts' left edge */

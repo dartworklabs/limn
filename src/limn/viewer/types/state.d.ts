@@ -216,6 +216,7 @@ interface RevTarget {
   page: number;
   ref: string;
   region: boolean;
+  past?: boolean;
   commit?: string;
   via?: string;
   hit?: boolean;

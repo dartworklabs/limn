@@ -1040,6 +1040,25 @@ class SearchBase(BrowserBase):
 class SearchFinds(SearchBase):
     """What a query finds in the three-page fixture and how its hits are shown and stepped through."""
 
+    def test_rebuilt_pin_needs_one_match_inside_its_current_boxes(self):
+        """The new page contains one matching heading, a repeated word and a unique phrase outside these lines.
+        No old rectangle is reused, and a quote read must not change the search results."""
+        page = self.view()
+        page.evaluate("""() => {
+          for (const [i,quote] of ['station notes','tide','a quiet dawn'].entries()) {
+            PINS.push({id:101+i,via:'synctex',kind:'paragraph',scope:'para',page:1,lo:5,hi:5,quote,
+              est:true,pdf_build:'older',frac:[0.5,0.75,0.1,0.05],boxes:[{page:1,frac:[0.1,0.08,0.75,0.08]}]});
+          }
+          marks();
+        }""")
+        match = page.locator('.mark.quoted[data-pin="101"]')
+        match.wait_for(state="attached", timeout=5000)
+        self.assertLess(match.evaluate("e=>parseFloat(e.style.width)"), 20)
+        self.assertEqual(page.locator(".mark.quoted").count(), 1)
+        self.assertEqual(page.locator(".mark.est").count(), 3)
+        self.search(page, "tide")
+        self.assertEqual(self.count(page), "1/7")
+
     def test_latin_hits_are_counted_across_pages_whatever_their_case(self):
         """'tide' is on page 1 three times, page 2 once and page 3 three times - 'Tide' and 'TIDE' included: 1/7, the
         first one current and announced with its page, the pages near the view carry one box a hit, and stepping

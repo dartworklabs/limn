@@ -68,6 +68,8 @@ import { syncPinWalk, revealListRow } from './view-walk.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
 import { applySide, makePinRoom, setSide } from '../layout/flow.ts';
 import { isElementLost, hasMark, pastPlace, pinPieces, pinPlace } from '../pdf/view-figure.ts';
+import { pinQuotePieces } from '../pdf/view-quote.ts';
+import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { movingPin } from '../pdf/input-selection.ts';
 import { jumpToPinLines, drawPinMarks } from '../markdown/view-marks.ts';
 import { recomputeOverlap, renderOverlapBanner } from '../composer/view-overlap.ts';
@@ -489,7 +491,8 @@ function marks() {
     // The pieces come page by page and then down each page, and the pages stand in that order on screen: the first one
     // drawn is this pin's first .mark in the document. That is the piece the number badge goes on - one badge for the
     // pin - and the one every lookup of its mark finds: its undo chip (drawChips), [보기] (jumpPin) and its tooltip.
-    const places = pinPieces(pin).flatMap((piece) => {
+    const focus = pin.quote && pin.via && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id) ? pinQuotePieces(pin) : null;
+    const places = (focus || pinPieces(pin)).flatMap((piece) => {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
     });
@@ -510,6 +513,7 @@ function marks() {
       const mark = document.createElement('div');
       mark.className =
         'mark' +
+        (focus ? ' quoted' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
@@ -651,8 +655,8 @@ function focusCard(id: number) {
   if (target) target.focus({ preventScroll: true });
 } // a result row (pins/view-review-pick.ts): its box, or its first link when the box is off
 // Scrolls the mark of pin id into view and flashes it (switching to the pin's document first) - its first piece, where
-// its badge stands, when the mark is drawn as several; a pin whose mark is not drawn scrolls to the page the mark would
-// be on.
+// its badge stands, when the mark is drawn as several. A page is a fallback only when it still describes the pin;
+// a mark withheld because the PDF changed must not send the reader to an old page number.
 function jumpPin(id: number) {
   if (viaDoc(id, jumpPin)) return;
   const pin = PINS.find((x) => x.id === id) || REVIEW_ALL.find((x) => x.id === id && pdoc(x) === DOC);
@@ -681,7 +685,7 @@ function jumpPin(id: number) {
     mark.classList.remove('flash');
     void mark.offsetWidth;
     mark.classList.add('flash');
-  } else {
+  } else if (!pastPlace(pin)) {
     arrivePage(pinPlace(pin).page); // the page's top, or a figure page's figure
   }
 }
@@ -763,6 +767,7 @@ function openCardPreview(id: number) {
   if (
     pin &&
     pdoc(pin) === DOC &&
+    !pastPlace(pin) &&
     !COMPOSE.current &&
     !EDITOR.current &&
     !REPLY &&

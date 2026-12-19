@@ -237,8 +237,8 @@ function notePinChanges(
         gone.push(pin);
         return;
       } // a re-render lost a figure pin's element
-      const move = /^moved ([+-]\d+)$/.exec(pin.sync || ''),
-        earlierMove = /^moved ([+-]\d+)$/.exec(was.sync || '');
+      const move = /^moved ([+-][1-9]\d*)$/.exec(pin.sync || ''),
+        earlierMove = /^moved ([+-][1-9]\d*)$/.exec(was.sync || '');
       if (move && pin.el_sync !== ELEMENT_SYNC.OK && (!earlierMove || earlierMove[1] !== move[1]))
         moved.push({ id: pin.id, delta: move[1], p: pin });
     });

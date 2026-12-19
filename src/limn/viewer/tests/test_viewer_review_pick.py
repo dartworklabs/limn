@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import unittest
 from datetime import datetime
 from urllib.parse import urlparse
@@ -141,6 +142,130 @@ class ReviewPickBase(BrowserBase):
     def send_now(self, page):
         """Close the undo row of [N건 확인] with its [x], which sends at once."""
         page.click(".nt:has-text('%s') [data-act=notice-x]" % UNDO)
+
+
+class SharedChangeReview(ReviewPickBase):
+    """Read the diff of a real commit shared by two requests, with an unrelated edit in the same file."""
+
+    def shared(self, replacement="The shaded route stayed cooler.", *, second=True):
+        """Commit a one-line replacement and close two requests against that exact replacement."""
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+
+        def git(*args):
+            """Run Git only on this test's manuscript."""
+            return subprocess.check_output(["git", *args], cwd=self.main.parent, text=True).strip()
+
+        git("init", "-q")
+        git("config", "user.name", "Alice")
+        git("config", "user.email", "alice@example.com")
+        lines = [f"A paragraph {i}." for i in range(32)]
+        lines[3] = "The shaded route was cool."
+        self.main.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        git("add", self.main.name)
+        git("commit", "-qm", "First")
+        if replacement is None:
+            del lines[3]
+        else:
+            lines[3] = replacement
+        if second:
+            lines[18] = "Another change."
+        self.main.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        git("commit", "-qam", "Rewrite the route")
+        change = lifecycle_input.CloseChange(str(self.main.resolve()), 4, 4).record()
+        ref = git("rev-parse", "HEAD")[:8]
+        store = ps.APP.pin_lifecycle.context().store
+        for pid in (self.p1, self.p2):
+            ps.APP.pin_lifecycle.reopen_pin(pid, post_authority(store, dict(LOCAL_ACTOR), "reopen", pid))
+            self.close(pid, reply="Reworded.", ref=ref, changes=(change,))
+
+    def test_group_displays_the_actual_change_once_then_picks_each_close_for_undo(self):
+        """Grouping neither confirms nor preselects. Each checkbox, the keyboard and undo still work."""
+        self.shared()
+        page = self.review_page()
+        self.pick(page)
+        box = page.locator("input[data-review-group]")
+        box.wait_for(state="attached", timeout=4500)
+        self.assertEqual(page.locator(".rv-patch").count(), 1)
+        shared = page.inner_text(".rv-group")
+        for text in ("alpha", "beta", "was cool.", "stayed cooler."):
+            self.assertIn(text, shared)
+        self.assertNotIn("Another change.", shared)
+        self.assertEqual(self.ticked(page), [])
+        box.focus()
+        page.keyboard.press("Space")
+        self.assertTrue(box.evaluate("b=>document.activeElement===b"))
+        self.assertCountEqual(self.ticked(page), [self.p1, self.p2])
+        self.tick(page, self.p1)
+        self.assertTrue(box.evaluate("b=>b.indeterminate"))
+        page.locator(".rv-shared label").click()
+        page.click("#rv-go")
+        page.click("#review-pins .nt-act")
+        self.assertCountEqual(self.ticked(page), [self.p1, self.p2])
+        self.assertEqual(page.evaluate("window.CONFIRMS"), [])
+
+    def test_sensitive_edit_is_shown_but_cannot_be_picked_in_bulk(self):
+        """The only hunk in the commit is a numerical edit. The phone still offers individual review."""
+        self.shared("It was cooler by 3 degrees.", second=False)
+        page = self.review_page(**DEVICES["phone"])
+        self.pick(page)
+        page.wait_for_selector(".rv-patch", timeout=4500)
+        self.assertIn("3 degrees", page.inner_text(".rv-patch"))
+        self.assertEqual(page.locator("[data-review-group]").count(), 0)
+        page.click("#rv-bar label")
+        self.assertCountEqual(self.ticked(page), [self.p3, self.p4])
+        self.tick(page, self.p1)
+        self.assertCountEqual(self.ticked(page), [self.p1, self.p3, self.p4])
+
+    def test_negation_without_figures_still_needs_individual_review(self):
+        self.shared("그늘의 기온이 같지 않았다.")
+        page = self.review_page()
+        self.pick(page)
+        page.wait_for_selector(".rv-patch", timeout=4500)
+        self.assertEqual(page.locator("[data-review-group]").count(), 0)
+        page.click("#rv-bar label")
+        self.assertCountEqual(self.ticked(page), [self.p3, self.p4])
+
+    def test_deletion_has_no_new_location_to_group(self):
+        """An exact shared reference and range alone do not turn a deletion into a verified replacement."""
+        self.shared(None, second=False)
+        page = self.review_page()
+        self.pick(page)
+        page.wait_for_selector(".rv-separate:has-text('개별 선택')", timeout=4500)
+        self.assertEqual(page.locator("[data-review-group],.rv-patch").count(), 0)
+        page.click("#rv-bar label")
+        self.assertCountEqual(self.ticked(page), [self.p3, self.p4])
+
+    def test_a_late_diff_cannot_enable_a_new_pick(self):
+        """End one pick, then let its verified answer arrive after another pick failed to verify the same group."""
+        self.shared()
+        page = self.review_page()
+        held = []
+        page.route("**/api/revision-diff?*", lambda route: held.append(route))
+        with page.expect_request("**/api/revision-diff?*"):
+            self.pick(page)
+        page.click("#review-pick")
+        with page.expect_request("**/api/revision-diff?*"):
+            self.pick(page)
+        held[1].abort()
+        page.wait_for_selector(".rv-separate:has-text('개별 선택')", timeout=4500)
+        held[0].fulfill(**self.answer(held[0].request))
+        settle(page)
+        self.assertEqual(page.locator("[data-review-group],.rv-patch").count(), 0)
+        self.assertEqual(page.evaluate("window.CONFIRMS"), [])
+
+    def test_a_new_close_cannot_reuse_a_verified_group(self):
+        """Even identical coordinates do not group after a newer close replaces a checked version."""
+        self.shared()
+        page = self.review_page()
+        self.pick(page)
+        page.wait_for_selector(".rv-patch", timeout=4500)
+        store = ps.APP.pin_lifecycle.context().store
+        ps.APP.pin_lifecycle.reopen_pin(self.p1, post_authority(store, dict(LOCAL_ACTOR), "reopen", self.p1))
+        self.close(self.p1, reply="Addressed a different request")
+        page.evaluate("loadPins()")
+        page.wait_for_selector(".rv-group", state="detached", timeout=4000)
+        self.assertEqual(self.ticked(page), [])
 
 
 class ReviewPickFlows(ReviewPickBase):

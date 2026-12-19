@@ -7876,103 +7876,6 @@ function overlapsFor(selection, pins) {
   return out;
 }
 
-// The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
-// shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
-function drawPinGuide(message) {
-  const target = REVISION_VIEW.target,
-    box = $('#revision-pin');
-  if (!target) {
-    box.hidden = true;
-    return;
-  }
-  const via =
-    tableEntry(
-      {
-        sha: translateTemplate('참조의 커밋 {tok}', { tok: target.tokOf || '' }),
-        pr: translate('참조의 PR'),
-        lines: translate('이 줄을 바꾼 가장 최근 커밋'),
-        latest: translate('참조로 커밋을 찾지 못해 가장 최근 커밋'),
-      },
-      target.via,
-    ) || '';
-  const where = target.region
-    ? translateTemplate('쪽 {page} 영역', { page: target.page })
-    : target.name + ' ' + lineRange(target.lo, target.hi);
-  const pinScope =
-    REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.scope && REVISION_VIEW.scope.mode === SCOPE_MODE.PIN
-      ? REVISION_VIEW.scope
-      : null;
-  const scopeText = pinScope
-    ? translateTemplate('이 핀의 변경 {n}곳만 보입니다', { n: pinScope.hunks }) +
-      ' (' +
-      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') +
-      ') · '
-    : '';
-  let text = message
-    ? translate(message)
-    : REVISION_VIEW.format === DIFF_FORMAT.RENDERED
-      ? target.mdcMsg || translate('두 판을 그려 견주는 중입니다.')
-      : REVISION_VIEW.format === DIFF_FORMAT.OVERLAY
-        ? translateTemplate('직전 빌드와 지금 빌드의 {page}쪽을 겹쳐 보입니다 — [이전]·[지금]으로 바꿔 보세요', {
-            page: target.page,
-          }) + (REVISION_VIEW.history ? ' · ' + translate('고친 줄은 [소스 diff]') : '')
-        : scopeText +
-          (REVISION_VIEW.format === DIFF_FORMAT.PDF
-            ? translateTemplate(
-                '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
-                { page: target.page },
-              )
-            : translate(
-                target.hit === false
-                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                  : target.near
-                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                    : '강조한 줄이 핀 범위입니다',
-              ));
-  const pin = findAnyPin(target.id),
-    access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
-  setHtml(
-    box,
-    html`<span><b>${translateTemplate('핀 #{id}', { id: target.id })}</b> · ${where}${target.ref ? ' · ' + translateTemplate('참조 {ref}', { ref: target.ref }) : ''}${via ? ' · ' + via : ''}</span><span class="rp-msg">${text}${access ? html` <span class="review-access">${access}</span>` : ''}</span>`,
-  );
-  box.dataset.id = String(target.id);
-  box.hidden = false;
-  drawPinGuideActions();
-}
-// The guide line's buttons (docs/handbook/viewer.md §변경 보기): [원고로] and, for a pin awaiting review that this
-// person may confirm (a person with write access, not a view-only region pin), the card's [확인] - the same
-// data-act="confirm" and confirmPin(), soft for the author as on the card. On the phone and tablet sheet they sit in
-// the thumb row (#revision-acts) right above the status line and the tool bar; in the other bands at the guide line's
-// right. Redrawn on a band change and whenever the pin lists change.
-function drawPinGuideActions() {
-  const target = REVISION_VIEW.target,
-    row = $('#revision-acts'),
-    narrow = LAYOUT === LAYOUT_MODE.NARROW;
-  $$('.rp-acts').forEach((element) => element.remove());
-  if (!target || $('#revision-pin').hidden) {
-    row.hidden = true;
-    document.body.classList.remove('rev-thumb');
-    return;
-  }
-  const pin = findAnyPin(target.id),
-    confirm = !!pin && pinState(pin) === PIN_STATE.REVIEW && !target.region && canConfirmReview();
-  const backDoc = REVISION_VIEW.back && REVISION_VIEW.back !== DOC ? docInfo(REVISION_VIEW.back) : null,
-    back = backDoc ? backDoc.name : null,
-    actionBox = document.createElement('span');
-  actionBox.className = 'rp-acts';
-  const confirmButton = confirm
-    ? html`<button class="btn-sm b-confirm ${isMe(pin.author) ? 'btn-soft' : 'btn-secondary'}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>`
-    : '';
-  setHtml(
-    actionBox,
-    html`<button class="btn-sm" data-act="rev-back" data-tip="${back ? translateTemplate('{name} 원고 보기로 돌아갑니다', { name: back }) : translate('원고 보기로 돌아갑니다')}">${back ? translateTemplate('{name}(으)로', { name: back }) : translate('원고로')}</button>${confirmButton}`,
-  );
-  (narrow ? row : $('#revision-pin')).appendChild(actionBox);
-  row.dataset.id = String(target.id);
-  row.hidden = !narrow;
-  document.body.classList.toggle('rev-thumb', narrow);
-}
-
 // ------------------------------------------------ Characters that hide or reorder text
 // (ADR-0029 D5, docs/superpowers/specs/2026-11-05-text-documents.md §결정 5) A bidirectional control can make a line
 // read in another order than its source, and a zero-width, filler or control character can make two texts look the same
@@ -8210,6 +8113,115 @@ function markHiddenHtml(input) {
   }
   out.push(text.slice(at));
   return html`${out}`;
+}
+
+// The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
+// shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
+function drawPinGuide(message) {
+  const target = REVISION_VIEW.target,
+    box = $('#revision-pin');
+  if (!target) {
+    box.hidden = true;
+    return;
+  }
+  const via =
+    tableEntry(
+      {
+        sha: translateTemplate('참조의 커밋 {tok}', { tok: target.tokOf || '' }),
+        pr: translate('참조의 PR'),
+        lines: translate('이 줄을 바꾼 가장 최근 커밋'),
+        latest: translate('참조로 커밋을 찾지 못해 가장 최근 커밋'),
+      },
+      target.via,
+    ) || '';
+  const where = target.region
+    ? translateTemplate('쪽 {page} 영역', { page: target.page })
+    : target.name + ' ' + lineRange(target.lo, target.hi);
+  const pinScope =
+    REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.scope && REVISION_VIEW.scope.mode === SCOPE_MODE.PIN
+      ? REVISION_VIEW.scope
+      : null;
+  const scopeText = pinScope
+    ? translateTemplate('이 핀의 변경 {n}곳만 보입니다', { n: pinScope.hunks }) +
+      ' (' +
+      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') +
+      ')'
+    : '';
+  let text = message
+    ? translate(message)
+    : REVISION_VIEW.format === DIFF_FORMAT.RENDERED
+      ? target.mdcMsg || translate('두 판을 그려 견주는 중입니다.')
+      : REVISION_VIEW.format === DIFF_FORMAT.OVERLAY
+        ? translateTemplate('직전 빌드와 지금 빌드의 {page}쪽을 겹쳐 보입니다 — [이전]·[지금]으로 바꿔 보세요', {
+            page: target.page,
+          }) + (REVISION_VIEW.history ? ' · ' + translate('고친 줄은 [소스 diff]') : '')
+        : (scopeText ? scopeText + ' · ' : '') +
+          (REVISION_VIEW.format === DIFF_FORMAT.PDF
+            ? translateTemplate(
+                '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
+                { page: target.page },
+              )
+            : translate(
+                target.hit === false
+                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
+                  : target.near
+                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
+                    : '강조한 줄이 핀 범위입니다',
+              ));
+  const pin = findAnyPin(target.id),
+    access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
+  const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
+  if (!message && source && target.past) {
+    text = scopeText || translate('이전 핀 위치가 달라져 커밋의 변경 내용을 보여 줍니다.');
+  }
+  const request = source && pin && pinState(pin) === PIN_STATE.REVIEW ? String(pin.note || pin.quote || '').trim() : '';
+  const label = translateTemplate('핀 #{id}', { id: target.id });
+  const location = html`${where}${target.ref ? ' · ' + translateTemplate('참조 {ref}', { ref: target.ref }) : ''}${via ? ' · ' + via : ''}`;
+  // Keep the reason for a fallback visible. For a known commit, its reference and location can sit inside the request.
+  const compact = request && pinScope && (target.via === 'sha' || target.via === 'pr');
+  const original = request
+    ? html`<details class="rp-request"><summary><b>${compact ? label + ' · ' : ''}${translate('원래 요청')}</b><span translate="no">${markHiddenHtml(request)}</span></summary><div><span translate="no">${markHiddenHtml(request)}</span>${compact ? html`<div class="muted">${location}</div>` : ''}</div></details>`
+    : '';
+  setHtml(
+    box,
+    html`${original}${compact ? '' : html`<span><b>${label}</b> · ${location}</span>`}<span class="rp-msg">${text}${access ? html` <span class="review-access">${access}</span>` : ''}</span>`,
+  );
+  box.dataset.id = String(target.id);
+  box.hidden = false;
+  drawPinGuideActions();
+}
+// The guide line's buttons (docs/handbook/viewer.md §변경 보기): [원고로] and, for a pin awaiting review that this
+// person may confirm (a person with write access, not a view-only region pin), the card's [확인] - the same
+// data-act="confirm" and confirmPin(), soft for the author as on the card. On the phone and tablet sheet they sit in
+// the thumb row (#revision-acts) right above the status line and the tool bar; in the other bands at the guide line's
+// right. Redrawn on a band change and whenever the pin lists change.
+function drawPinGuideActions() {
+  const target = REVISION_VIEW.target,
+    row = $('#revision-acts'),
+    narrow = LAYOUT === LAYOUT_MODE.NARROW;
+  $$('.rp-acts').forEach((element) => element.remove());
+  if (!target || $('#revision-pin').hidden) {
+    row.hidden = true;
+    document.body.classList.remove('rev-thumb');
+    return;
+  }
+  const pin = findAnyPin(target.id),
+    confirm = !!pin && pinState(pin) === PIN_STATE.REVIEW && !target.region && canConfirmReview();
+  const backDoc = REVISION_VIEW.back && REVISION_VIEW.back !== DOC ? docInfo(REVISION_VIEW.back) : null,
+    back = backDoc ? backDoc.name : null,
+    actionBox = document.createElement('span');
+  actionBox.className = 'rp-acts';
+  const confirmButton = confirm
+    ? html`<button class="btn-sm b-confirm ${isMe(pin.author) ? 'btn-soft' : 'btn-secondary'}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>`
+    : '';
+  setHtml(
+    actionBox,
+    html`<button class="btn-sm" data-act="rev-back" data-tip="${back ? translateTemplate('{name} 원고 보기로 돌아갑니다', { name: back }) : translate('원고 보기로 돌아갑니다')}">${back ? translateTemplate('{name}(으)로', { name: back }) : translate('원고로')}</button>${confirmButton}`,
+  );
+  (narrow ? row : $('#revision-pin')).appendChild(actionBox);
+  row.dataset.id = String(target.id);
+  row.hidden = !narrow;
+  document.body.classList.toggle('rev-thumb', narrow);
 }
 
 function buildChipText(build) {
@@ -11146,24 +11158,6 @@ function setVectorOpenedAt(time) {
   VECTOR_PDF.tDoc = time;
 }
 
-// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
-// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
-// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
-function popoverFreeArea() {
-  const leftPane = $('#left'),
-    paneRect = leftPane.getBoundingClientRect(),
-    frameRect = $('#sel-mode').getBoundingClientRect(),
-    bar = $('#sel-bar');
-  const area = {
-    left: Math.max(paneRect.left, frameRect.left),
-    top: Math.max(paneRect.top, frameRect.top),
-    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
-    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
-  };
-  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
-  return area;
-}
-
 // ------------------------------------------------ What the page surface asks the features above it
 // pdf draws a document's pages, sizes them, takes a selection on them and goes to a page; the pins' marks on them, the
 // verdict's page lines and reason field, the composer that takes a selection, the Markdown surface a document drawn in
@@ -11237,6 +11231,39 @@ function setPageChanges(changes) {
 function pageChanges() {
   if (!PAGE_CHANGES) throw new Error('setPageChanges() has not run: the pages cannot leave the changes view');
   return PAGE_CHANGES;
+}
+
+// Whether box is a page box [x, y, w, h] of four finite numbers - the shape of a pin's frac and an element's frac.
+function isFrac(box) {
+  return (
+    Array.isArray(box) &&
+    box.length === 4 &&
+    box.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
+  );
+}
+// Whether a piece of a mark can be drawn: an entry with a page of the build (1-based) and a box on it. The entry itself
+// is read as it came - a row of a server's answer this page does not share a version with can be anything, and one that
+// is not an object must leave the rest of the answer drawn.
+function isPiece(piece) {
+  return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
+}
+
+// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
+// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
+// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
+function popoverFreeArea() {
+  const leftPane = $('#left'),
+    paneRect = leftPane.getBoundingClientRect(),
+    frameRect = $('#sel-mode').getBoundingClientRect(),
+    bar = $('#sel-bar');
+  const area = {
+    left: Math.max(paneRect.left, frameRect.left),
+    top: Math.max(paneRect.top, frameRect.top),
+    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
+    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
+  };
+  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
+  return area;
 }
 
 // ------------------------------------------------ In-document text search (docs/handbook/viewer.md §본문 검색)
@@ -12054,6 +12081,20 @@ async function pageText(
     viewport = page.getViewport({ scale: 1 });
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
+// Read-only measurement shared by quote recovery and interactive search.
+async function readTextPage(doc, number) {
+  const { items, styles, vp: viewport } = await pageText(doc, number);
+  const lines = searchLines(items);
+  return {
+    items,
+    styles,
+    vt: viewport.transform,
+    w: viewport.width,
+    h: viewport.height,
+    lines,
+    flow: searchFlow(lines),
+  };
+}
 // Reads the text of the searched document's unread pages, from the reference page on and then round to the pages
 // before it, one page at a time and never while a page is being drawn; each page read adds its hits. Stops when the
 // query is cleared or another document is searched. A page whose text cannot be read is left unread and not tried again
@@ -12078,17 +12119,7 @@ async function searchRead() {
         if (SEARCH.doc !== doc || !SEARCH.q) return;
       }
       try {
-        const { items, styles, vp: viewport } = await pageText(doc, pageNumber),
-          lines = searchLines(items);
-        pages[pageNumber - 1] = {
-          items,
-          styles,
-          vt: viewport.transform,
-          w: viewport.width,
-          h: viewport.height,
-          lines,
-          flow: searchFlow(lines),
-        };
+        pages[pageNumber - 1] = await readTextPage(doc, pageNumber);
       } catch (error) {
         if (VECTOR_PDF.doc !== doc) return;
         if (SEARCH.doc === doc) SEARCH.failed.add(pageNumber);
@@ -12596,6 +12627,116 @@ function watchSearchDismissal() {
   );
 }
 
+// A drag is the reader's selection. The source range remains the editor's context.
+// A different build can only recover that selection inside a verified current range.
+
+
+function isTextSelection(selection) {
+  return (
+    !!selection.via &&
+    typeof selection.quote === 'string' &&
+    !!selection.quote.trim() &&
+    !selection.el &&
+    typeof selection.lo === 'number' &&
+    typeof selection.hi === 'number' &&
+    (selection.scope === 'para' || selection.scope === 'raw' || (!selection.scope && selection.kind === 'paragraph'))
+  );
+}
+
+// A pick can resolve to a neighbouring line. A drag outside every current box
+// must not replace that evidence with a confident-looking underline.
+function quoteDrag(selection, boxes, build) {
+  const { page, frac } = selection;
+  if (
+    !isTextSelection(selection) ||
+    !build ||
+    selection.pdf_build !== build ||
+    !page ||
+    !isFrac(frac) ||
+    frac[2] <= 0 ||
+    frac[3] <= 0
+  )
+    return null;
+  const [x, y, spanWidth, spanHeight] = frac;
+  if (
+    boxes.length &&
+    !boxes.some((piece) => {
+      const [left, top, width, height] = piece.frac;
+      return (
+        piece.page === page && x < left + width && x + spanWidth > left && y < top + height && y + spanHeight > top
+      );
+    })
+  )
+    return null;
+  return { page, frac };
+}
+
+// Keep successful reads, failures and work already in flight scoped to their
+// PDF.js document. The search field and its current hit are never changed.
+const quotePages = new WeakMap();
+function readMarkedPage(number) {
+  const doc = VECTOR_PDF.doc;
+  if (!doc || VECTOR_PDF.build !== META?.pages_build) return;
+  let cache = quotePages.get(doc);
+  if (!cache) quotePages.set(doc, (cache = new Map()));
+  if (cache.has(number)) return;
+  cache.set(number, null);
+  void loadQuotePage(doc, number, cache);
+}
+async function loadQuotePage(doc, number, cache) {
+  try {
+    cache.set(number, await readTextPage(doc, number));
+  } catch {
+    // Image-only or unreadable PDF. The source boxes are still usable.
+    return;
+  }
+  if (VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
+}
+
+// Require a single occurrence on the measured page. Never follow even a unique
+// occurrence outside the pin's current line boxes or across unrelated columns.
+function matchedQuote(page, quote, boxes) {
+  const text = searchFold(quote).t.trim();
+  if (!text) return null;
+  const matches = searchFind(page.flow, searchPattern(text));
+  if (matches.length !== 1) return null;
+  const pieces = [];
+  for (const run of matches[0]) {
+    const frac = searchPieceBox(page, run);
+    const [x, y, spanWidth, spanHeight] = frac;
+    if (
+      !isFrac(frac) ||
+      spanWidth <= 0 ||
+      spanHeight <= 0 ||
+      !boxes.some(
+        ({ frac: [left, top, width, height] }) =>
+          x >= left && x + spanWidth <= left + width && y + spanHeight / 2 >= top && y + spanHeight / 2 <= top + height,
+      )
+    )
+      return null;
+    pieces.push({ page: boxes[0].page, frac });
+  }
+  return pieces.length ? pieces : null;
+}
+
+function pinQuotePieces(pin) {
+  if (!META || !buildsFromSource(META.kind) || pin.stale || !isTextSelection(pin)) return null;
+  const boxes = Array.isArray(pin.boxes) ? pin.boxes.filter(isPiece) : [];
+  if (!pin.est) {
+    const placement = quoteDrag(pin, boxes, META.pages_build || '');
+    if (placement) return [placement];
+  }
+  const doc = VECTOR_PDF.doc,
+    number = boxes[0]?.page;
+  if (!number || !boxes.every((piece) => piece.page === number)) return null;
+  const page = doc && VECTOR_PDF.build === META.pages_build && quotePages.get(doc)?.get(number);
+  if (page) return matchedQuote(page, pin.quote || '', boxes);
+  const host = document.getElementById('p' + number);
+  if (host?.classList.contains('drawn')) readMarkedPage(number);
+  else if (host) host.dataset.quotePending = '1';
+  return null;
+}
+
 // ------------------------------------------ Vector rendering: drawing the pages (docs/handbook/viewer.md §벡터 렌더링)
 // The pages of the PDF pdf/flow-open.ts opened, drawn onto canvases one job at a time: pages within the viewport first,
 // each page's canvas sized to the screen, a detail canvas over a capped one, and every canvas released when its page
@@ -12919,6 +13060,10 @@ async function runDrawJob(job) {
     canvas.className = 'vb';
     pageElement.prepend(canvas);
     pageElement.classList.add('drawn');
+    if (pageElement.dataset.quotePending) {
+      delete pageElement.dataset.quotePending;
+      readMarkedPage(pageNumber);
+    }
     if (VECTOR_PDF.tFirst === null) setVectorFirstDrawn(performance.now());
   } else if (region) {
     // A detail job always measures its region above.
@@ -16721,15 +16866,6 @@ function useLevel(owner, key) {
 // element (levels[].el with id, path root first, label, part, impl and its box `frac` on the pick's page). The composer
 // shows that element without another request (docs/handbook/viewer.md §패널 정리): the pending box snaps to it - the
 // mark the pin will get - and the location line names its path. The selection keeps the element it shows as elSel.
-
-// Whether box is a page box [x, y, w, h] of four finite numbers - the shape of a pin's frac and an element's frac.
-function isFrac(box) {
-  return (
-    Array.isArray(box) &&
-    box.length === 4 &&
-    box.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
-  );
-}
 // A person's name for an element: its label, else its part, else its id - the rule the pick answer's rung labels
 // follow.
 function elementName(element) {
@@ -16880,12 +17016,6 @@ function hasMark(pin) {
 // caller draws nothing for it.
 function pinPlace(pin) {
   return hasMark(pin) ? { page: pin.mark_page, frac: pin.mark } : { page: pin.page, frac: pin.frac };
-}
-// Whether a piece of a mark can be drawn: an entry with a page of the build (1-based) and a box on it. The entry itself
-// is read as it came - a row of a server's answer this page does not share a version with can be anything, and one that
-// is not an object must leave the rest of the answer drawn.
-function isPiece(piece) {
-  return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
 }
 // The pieces a pin's mark is drawn as (docs/adr/0049-pin-marks-follow-the-range.md): for a LaTeX line pin the boxes the
 // server computed - where that pin's own lines print on the build on screen - in the order it answers them, page by page
@@ -21923,6 +22053,15 @@ async function pickRevisionFor(
 }
 // A target without lines (a region pin's) marks none and neither hits nor comes near.
 function highlightPinLines(target) {
+  if (target.past) {
+    // A stale line number can fall on unrelated context. Only a pin-specific patch identifies its changed rows.
+    drawPinGuide();
+    if (REVISION_VIEW.scope?.mode === SCOPE_MODE.PIN) {
+      const change = $('#revision-diff').querySelector('.rd-del, .rd-add');
+      if (change) requestAnimationFrame(() => change.scrollIntoView({ block: 'center' }));
+    }
+    return;
+  }
   const { lo: firstLine, hi: lastLine } = target;
   if (firstLine == null || lastLine == null) {
     target.hit = false;
@@ -21999,6 +22138,7 @@ async function showChange(id) {
     page: pinPlace(pin).page,
     ref: pin.close_ref || '',
     region: isRegion(pin),
+    past: pastPlace(pin),
   });
   if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   if (document.body.classList.contains('revision-open')) loadRevisions();
@@ -23072,7 +23212,7 @@ function answeredElsewhere(owner, shown) {
 // sent until the pages move, because a request cannot bring this page's meta forward and would be answered exactly as
 // before (RANGE_ELSEWHERE). This draw happens on every redraw of the panel, so without that the panel would send a
 // request on each of them for as long as the meta took to catch up.
-function followRange(selection, box, after) {
+function followRange(selection, box, after, context = false) {
   if (!box || isFigureKind(META ? META.kind : undefined) || !onLines(selection)) return;
   const shown = shownBuild(),
     pieces = rangeBoxes(selection, shown);
@@ -23080,7 +23220,13 @@ function followRange(selection, box, after) {
     if (!answeredElsewhere(selection, shown)) refetchSnip(selection, after);
     return;
   }
-  snapSelectionBox(box, pieces, draggedPlace(selection), rangeRole(selection) === 'repick' ? 'repick' : 'compose');
+  const owner = rangeRole(selection) === 'repick' ? 'repick' : 'compose';
+  const focus =
+    owner === 'compose' && pieces.length && !context && selection.scope === selection.default_level
+      ? quoteDrag(selection, pieces, shown)
+      : null;
+  box.classList.toggle('quoted', !!focus);
+  snapSelectionBox(box, focus ? [focus] : pieces, draggedPlace(selection), owner);
 }
 // Where the drag that began the selection was made - its page and its rectangle as it was sent - which a range with no
 // pieces puts the box back on; null when the answer carries neither.
@@ -25537,7 +25683,7 @@ function renderComposer() {
   $('#c-loc').dataset.copy = copy;
   // The box over the lines being chosen, before renderElement: on a figure document the element's own box is what the
   // pin will carry, and that draw is the one that stands.
-  followRange(selection, COMPOSE.box, renderComposer);
+  followRange(selection, COMPOSE.box, renderComposer, QUOTE_OPEN_SELECTION === selection);
   renderElement(selection, COMPOSE.box);
   const pageTag = $('#c-page'),
     pageText = typeof selection.page === 'number' ? translateTemplate('{page}쪽', { page: selection.page }) : '',
@@ -25616,8 +25762,13 @@ function toggleQuote(line) {
   hideTip();
   if (open) delete line.dataset.tip;
   else line.dataset.tip = text ? markHiddenPlain(text.textContent || '') : '';
-  if (line.id === 'c-quote') QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
-  else {
+  if (line.id === 'c-quote') {
+    QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
+    if (COMPOSE.current && !isMarkdownDoc()) {
+      followRange(COMPOSE.current, COMPOSE.box, renderComposer, open);
+      drawSelectionPopover();
+    }
+  } else {
     const key = line.dataset.key || '';
     if (open) QUOTE_OPEN.add(key);
     else QUOTE_OPEN.delete(key);
@@ -26419,7 +26570,7 @@ function card(pin) {
   // the element, whose mark and path have not moved. A moved or lost element, and a pin with no element (no el_sync),
   // show it.
   else {
-    const moved = /^moved ([+-]\d+)$/.exec(pin.sync || '');
+    const moved = /^moved ([+-][1-9]\d*)$/.exec(pin.sync || '');
     if (moved && pin.el_sync !== ELEMENT_SYNC.OK)
       tags.push(
         html`<span class="badge" data-tip="${translateTemplate(
@@ -26545,11 +26696,20 @@ function card(pin) {
   // compact's head link (CSS shows it in place of the number, the line range and N쪽): one 44px target that does what
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
+  // When the manuscript has moved on, offer the referenced change in place of an unreliable page link.
   const at = pinPlace(pin).page,
-    page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '';
+    past = pastPlace(pin),
+    compare = past && inReview && pinHasComparison(pin) && hasRef(pin.close_ref),
+    action = compare ? 'change' : 'view',
+    page = compare
+      ? translate('변경 보기')
+      : !past && typeof at === 'number' && !isMarkdownPin(pin)
+        ? translateTemplate('{page}쪽', { page: at })
+        : '',
+    viewTip = past ? translate('카드 펼치기') : TIP_TEXT.view;
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}"><span class="lbl">No. ${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : viewTip}"><span class="lbl">No. ${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -26580,9 +26740,12 @@ function card(pin) {
     body,
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
-  const head = html`<div class="row head">${dot}${go}<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.n}">No. ${pin.id}</span>${docChip(pin)}\
+  const number = compare
+    ? html`<span class="n go" role="button" tabindex="0" data-act="change" data-tip="${TIP_TEXT.change}">No. ${pin.id}</span>`
+    : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">No. ${pin.id}</span>`;
+  const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
-${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="클릭하면 그 쪽으로 이동">${page}</span>` : ''}\
+${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
 ${sum}<div class="tags">${tags}</div>`;
@@ -27172,6 +27335,77 @@ function revealListRow(row) {
     list.scrollTop += rect.top - top - Math.max(0, (bottom - top - rect.height) / 3);
 }
 
+// A candidate names one recorded edit. Only a verified, complete replacement gets a group checkbox.
+
+/** A new close, another file, even one extra range or a different document requires a fresh comparison. */
+function reviewCandidateKey(pin, doc) {
+  const change = pin.changes?.[0];
+  if (
+    !change ||
+    pin.changes?.length !== 1 ||
+    !pin.done_at ||
+    pin.changes_at !== pin.done_at ||
+    !change.file ||
+    !Number.isSafeInteger(change.lo) ||
+    !Number.isSafeInteger(change.hi) ||
+    change.lo < 1 ||
+    change.hi < change.lo ||
+    typeof pin.close_ref !== 'string' ||
+    !pin.close_ref.trim()
+  )
+    return null;
+  return JSON.stringify([doc, pin.close_ref, change.file, change.lo, change.hi]);
+}
+
+/** Read only the one recorded block the server attributed to this pin. A whole-commit answer is usable
+ * only if this one block accounts for the entire commit. The new-side line numbers must agree exactly. */
+function recordedReviewEdit(answer, commit, pin) {
+  const scope = answer.scope,
+    change = pin.changes?.[0];
+  if (
+    !change ||
+    answer.id !== commit ||
+    !scope ||
+    scope.pin !== pin.id ||
+    scope.source !== 'changes' ||
+    scope.hunks !== 1 ||
+    (scope.mode !== 'pin' && !(scope.mode === 'commit' && scope.other === 0))
+  )
+    return null;
+  const patch = scope.mode === 'pin' ? scope : answer;
+  if (patch.truncated || !patch.diff) return null;
+  const lines = patch.diff.split('\n');
+  const index = lines.findIndex((line) => line.startsWith('@@ '));
+  const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(lines[index] || '');
+  const path = /^\+\+\+ b\/(.+)$/.exec(lines[index - 1] || '')?.[1];
+  if (!header || !path || !(change.file === path || change.file.endsWith('/' + path))) return null;
+  let start = Number(header[1]);
+  let trailing = false;
+  const before = [],
+    after = [];
+  for (const line of lines.slice(index + 1)) {
+    if (line.startsWith(' ')) {
+      if (!before.length && !after.length) start++;
+      else trailing = true;
+    } else if (trailing && line) return null;
+    else if (line.startsWith('-')) before.push(line.slice(1));
+    else if (line.startsWith('+')) after.push(line.slice(1));
+    else if (line) return null;
+  }
+  if (!before.length || !after.length || start !== change.lo || start + after.length - 1 !== change.hi) return null;
+  const oldText = before.join('\n'),
+    newText = after.join('\n');
+  if (!oldText.trim() || !newText.trim() || oldText === newText) return null;
+  // Flag numeric and polarity language conservatively. Never infer that a replacement is correct.
+  const sensitive =
+    /\p{N}|[<>=±−]|\b(?:no|not|never|none|without|higher|lower|increase\w*|decrease\w*)\b|n['’]t\b|않|없|못|아니|아닌|높|낮|증가|감소|(?:^|\s)안\s/iu;
+  return {
+    before: oldText,
+    after: newText,
+    separate: before.length > after.length || sensitive.test(oldText) || sensitive.test(newText),
+  };
+}
+
 // ------------------------------------------------ The pin list's sections (docs/handbook/viewer.md §목록 구획)
 // Which pins each section lists - open, awaiting review, done, from the lists as this tab shows them (derivePinLists) -
 // in the chosen order, drawn as day-grouped rows under a section head with its count and order control.
@@ -27375,7 +27609,9 @@ function drawOrderControl(any) {
 // The ticked rows while the review section picks: pin id -> the done_at its row showed when it was ticked ('' for a
 // close with none). null while the section shows cards.
 let REVIEW_PICK = null;
+const REVIEW_EDITS = new Map();
 function setReviewPick(value) {
+  REVIEW_EDITS.clear();
   REVIEW_PICK = value;
 }
 
@@ -27410,13 +27646,65 @@ function canPickReviews(list) {
   return canConfirmReview() && list.length >= 2 && list.some(showsResult);
 }
 
+/** A matching close reference alone is insufficient. Tie answers to the exact set of listed close
+ * versions, so a replacement close, a document switch or a filter change can never inherit a check. */
+function reviewCandidates(list) {
+  const groups = new Map();
+  for (const pin of list) {
+    const key = pinHasComparison(pin) && reviewCandidateKey(pin, pdoc(pin));
+    if (!key) continue;
+    const group = groups.get(key);
+    if (group) group.push(pin);
+    else groups.set(key, [pin]);
+  }
+  return [...groups]
+    .filter(([, pins]) => pins.length > 1)
+    .map(([key, pins]) => {
+      const stamp = JSON.stringify([
+        key,
+        pins.map((pin) => [pin.id, pin.done_at]).sort(([left], [right]) => Number(left) - Number(right)),
+      ]);
+      return { pins, stamp, edit: REVIEW_EDITS.has(stamp) ? REVIEW_EDITS.get(stamp) : null };
+    });
+}
+
+/** Keep pending checks, uncertain matches and sensitive edits out of bulk actions. */
+function bulkReviews(list) {
+  const separate = new Set(
+    reviewCandidates(list).flatMap((group) => (!group.edit || group.edit.separate ? group.pins : [])),
+  );
+  return list.filter((pin) => showsResult(pin) && !separate.has(pin));
+}
+
+/** Paint one verified replacement and keep each original request and individual checkbox below it. */
+function reviewRows(list) {
+  const groups = reviewCandidates(list),
+    members = new Set(groups.flatMap((group) => group.pins));
+  const firsts = new Map(groups.map((group) => [group.pins[0], group]));
+  return list.map((pin) => {
+    if (!members.has(pin)) return resultRow(pin);
+    const group = firsts.get(pin);
+    if (!group) return null;
+    const { pins, edit } = group,
+      count = pins.filter((item) => REVIEW_PICK?.has(item.id)).length;
+    const id = 'rv-edit-' + pin.id;
+    const heading =
+      edit && !edit.separate
+        ? html`<label class="rv-all"><span class="ck"><input type="checkbox" data-review-group="${pin.id}" id="rv-group-${pin.id}" aria-describedby="${id}"${count === pins.length ? ' checked' : ''}${count && count < pins.length ? ' data-mixed="true"' : ''}>${lucideIcon('check')}${lucideIcon('minus')}</span><span class="lbl">${translateTemplate('같은 변경 {n}건 고르기', { n: pins.length })}</span></label>`
+        : html`<span class="rv-separate">${edit === undefined ? translate('수정 내용 확인 중') : edit ? translate('수치·표현 검토 · 개별 선택') : translate('같은 변경인지 불확실 · 개별 선택')}</span>`;
+    return html`<div class="rv-group"><div class="rv-shared">${heading}
+    ${edit ? html`<div id="${id}" class="rv-patch" translate="no"><div class="rv-old">− ${markHiddenHtml(edit.before)}</div><div class="rv-new">+ ${markHiddenHtml(edit.after)}</div></div>` : ''}</div>
+    ${pins.map((item) => resultRow(item, false, true))}</div>`;
+  });
+}
+
 // One result row of a pin: the review section's while it picks, or (read) the done section's while it reads. A picking
 // row's box is named by its first line (#N · place · page) and described by its explanation; a reading row has a check
 // where the box stands and its whole request. The explanation folds at six lines as a thread post does (messageBody,
 // [더 보기]); the reference and the changed lines are a line under it, each kept whole. A reading row shows them even when
 // the close said nothing else. A picking row with no result has its box disabled and offers [카드에서 확인] on its first
 // line, beside [변경 보기].
-function resultRow(pin, read = false) {
+function resultRow(pin, read = false, grouped = false) {
   const ok = showsResult(pin),
     on = !!REVIEW_PICK && REVIEW_PICK.has(pin.id),
     first = String(pin.note || '')
@@ -27453,11 +27741,11 @@ ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, in
     : html`<label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\
 ${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
   const note = String(pin.note || '').trim(),
-    request = read && note ? fmtText(note, pin.mentions) : ask;
+    request = (read || grouped) && note ? fmtText(note, pin.mentions) : ask;
   return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
 <div class="rv-l1">${lead}${card}${pinHasComparison(pin) ? html`<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button>` : ''}</div>\
 <div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
-<span class="rv-k">${translate('요청')}</span><span class="rv-ask${read ? ' rv-whole' : ''}" translate="no">${request}</span>\
+<span class="rv-k">${translate('요청')}</span><span class="rv-ask${read || grouped ? ' rv-whole' : ''}" translate="no">${request}</span>\
 <span class="rv-k">${translate('설명')}</span><div class="rv-ans"${read ? '' : html` id="rv-a-${pin.id}"`}>${said}</div></div></div>`;
 }
 
@@ -27471,16 +27759,17 @@ function drawPickBar(list) {
     bar.replaceChildren();
     return;
   }
-  const can = list.filter(showsResult),
-    tickedCount = can.filter((pin) => !!REVIEW_PICK && REVIEW_PICK.has(pin.id)).length,
-    all = tickedCount > 0 && tickedCount === can.length;
+  const can = bulkReviews(list),
+    tickedCount = list.filter((pin) => !!REVIEW_PICK && REVIEW_PICK.has(pin.id)).length,
+    picked = can.filter((pin) => REVIEW_PICK?.has(pin.id)).length,
+    all = picked > 0 && picked === can.length;
   setHtml(
     bar,
-    html`<label class="rv-all"><span class="ck"><input type="checkbox" id="rv-all"${all ? ' checked' : ''}>${lucideIcon('check')}${lucideIcon('minus')}</span>\
-<span class="lbl">${translateTemplate('모두 고르기 ({n})', { n: can.length })}</span></label><span class="sp"></span>\
+    html`<label class="rv-all"><span class="ck"><input type="checkbox" id="rv-all"${all ? ' checked' : ''}${can.length ? '' : ' disabled'}>${lucideIcon('check')}${lucideIcon('minus')}</span>\
+<span class="lbl">${can.length === list.filter(showsResult).length ? translateTemplate('모두 고르기 ({n})', { n: can.length }) : translateTemplate('일괄 선택 ({n})', { n: can.length })}</span></label><span class="sp"></span>\
 <button type="button" class="btn-sm btn-soft rv-go" id="rv-go" data-act="rv-go"${tickedCount ? '' : ' disabled'} data-tip="${translate('고른 핀을 확인해 완료로 옮깁니다. 6초 안에 되돌릴 수 있습니다')}">${tickedCount ? translateTemplate('{n}건 확인', { n: tickedCount }) : translate('확인')}</button>`,
   );
-  findElement(document, '#rv-all', HTMLInputElement).indeterminate = tickedCount > 0 && !all;
+  findElement(document, '#rv-all', HTMLInputElement).indeterminate = picked > 0 && !all;
 }
 
 // What has the focus in the section of result rows scope (#sec-review or #sec-done), as a redraw can find it again: a
@@ -27490,6 +27779,7 @@ function drawPickBar(list) {
 function findRowFocus(scope) {
   const focused = focusedElement();
   if (!focused || !scope.contains(focused)) return null;
+  if (focused.matches('input[data-review-group]')) return { sel: '#' + CSS.escape(focused.id), i: 0 };
   const row = findClosest(focused, '.rv-row[data-id]', HTMLElement),
     at = row ? '#' + CSS.escape(scope.id) + ' .rv-row[data-id="' + row.dataset.id + '"] ' : '';
   if (row && focused.matches('input[data-pick]')) return { sel: at + 'input[data-pick]', i: 0 };
@@ -27523,7 +27813,7 @@ function drawReviewPick(list) {
   const can = canPickReviews(list),
     keep = REVIEW_PICK ? findRowFocus($('#sec-review')) : null;
   if (REVIEW_PICK && (!can || !SECTION_OPEN.review)) {
-    REVIEW_PICK = null;
+    setReviewPick(null);
     if (keep) $('#review-toggle').focus({ preventScroll: true });
   } // the cards drawn next hold no focus
   if (REVIEW_PICK) {
@@ -27540,7 +27830,11 @@ function drawReviewPick(list) {
   setHtml(pickButton, html`${REVIEW_PICK ? lucideIcon('check') : ''}${translate('골라서 확인')}`);
   $('#sec-review').classList.toggle('rv-picking', !!REVIEW_PICK);
   drawPickBar(list);
-  if (REVIEW_PICK) setHtml($('#review-pins'), html`${orderPins(list, ORDER).map((pin) => resultRow(pin))}`);
+  if (REVIEW_PICK) {
+    setHtml($('#review-pins'), html`${reviewRows(orderPins(list, ORDER))}`);
+    for (const box of $('#review-pins').querySelectorAll('input[data-mixed]'))
+      if (box instanceof HTMLInputElement) box.indeterminate = true;
+  }
   restoreRowFocus(keep, [$('#review-pick'), $('#review-toggle')]);
   return !!REVIEW_PICK;
 }
@@ -28035,8 +28329,8 @@ function notePinChanges(
         gone.push(pin);
         return;
       } // a re-render lost a figure pin's element
-      const move = /^moved ([+-]\d+)$/.exec(pin.sync || ''),
-        earlierMove = /^moved ([+-]\d+)$/.exec(was.sync || '');
+      const move = /^moved ([+-][1-9]\d*)$/.exec(pin.sync || ''),
+        earlierMove = /^moved ([+-][1-9]\d*)$/.exec(was.sync || '');
       if (move && pin.el_sync !== ELEMENT_SYNC.OK && (!earlierMove || earlierMove[1] !== move[1]))
         moved.push({ id: pin.id, delta: move[1], p: pin });
     });
@@ -28879,7 +29173,8 @@ function marks() {
     // The pieces come page by page and then down each page, and the pages stand in that order on screen: the first one
     // drawn is this pin's first .mark in the document. That is the piece the number badge goes on - one badge for the
     // pin - and the one every lookup of its mark finds: its undo chip (drawChips), [보기] (jumpPin) and its tooltip.
-    const places = pinPieces(pin).flatMap((piece) => {
+    const focus = pin.quote && pin.via && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id) ? pinQuotePieces(pin) : null;
+    const places = (focus || pinPieces(pin)).flatMap((piece) => {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
     });
@@ -28900,6 +29195,7 @@ function marks() {
       const mark = document.createElement('div');
       mark.className =
         'mark' +
+        (focus ? ' quoted' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
@@ -29041,8 +29337,8 @@ function focusCard(id) {
   if (target) target.focus({ preventScroll: true });
 } // a result row (pins/view-review-pick.ts): its box, or its first link when the box is off
 // Scrolls the mark of pin id into view and flashes it (switching to the pin's document first) - its first piece, where
-// its badge stands, when the mark is drawn as several; a pin whose mark is not drawn scrolls to the page the mark would
-// be on.
+// its badge stands, when the mark is drawn as several. A page is a fallback only when it still describes the pin;
+// a mark withheld because the PDF changed must not send the reader to an old page number.
 function jumpPin(id) {
   if (viaDoc(id, jumpPin)) return;
   const pin = PINS.find((x) => x.id === id) || REVIEW_ALL.find((x) => x.id === id && pdoc(x) === DOC);
@@ -29071,7 +29367,7 @@ function jumpPin(id) {
     mark.classList.remove('flash');
     void mark.offsetWidth;
     mark.classList.add('flash');
-  } else {
+  } else if (!pastPlace(pin)) {
     arrivePage(pinPlace(pin).page); // the page's top, or a figure page's figure
   }
 }
@@ -29153,6 +29449,7 @@ function openCardPreview(id) {
   if (
     pin &&
     pdoc(pin) === DOC &&
+    !pastPlace(pin) &&
     !COMPOSE.current &&
     !EDITOR.current &&
     !REPLY &&
@@ -41115,6 +41412,54 @@ function setDoneReading(on) {
 // again since is refused (409 conflict) instead of confirmed (ADR-0013). docs/handbook/viewer.md §스레드와 검토 has the
 // rules.
 
+// A pick checks the visible candidates once, serially. Opening a large inbox must not fan out into
+// one request per pin. Beyond the recent window or this read budget, keep the individual actions.
+const REVIEW_CHECK_LIMIT = 12;
+async function checkReviewGroups(pick, list) {
+  const history = new Map();
+  const candidates = reviewCandidates(list).slice(0, REVIEW_CHECK_LIMIT);
+  for (const { stamp } of candidates) REVIEW_EDITS.set(stamp, undefined);
+  let reads = 0;
+  for (const { stamp, pins } of candidates) {
+    const pin = pins[0],
+      doc = pdoc(pin);
+    let edit = null;
+    try {
+      if (!history.has(doc) && reads < REVIEW_CHECK_LIMIT) {
+        history.set(doc, []);
+        reads++;
+        const result = await api('GET /api/revisions', {
+          query: withDocQuery('?limit=50', doc),
+          silent: true,
+          wait: 5000,
+        });
+        if (pick !== REVIEW_PICK) return;
+        history.set(doc, result.data.revisions || []);
+      }
+      const rows = history.get(doc) || [];
+      const match = matchRevision(pin.close_ref, rows, REVISION_RECENT);
+      if (
+        match?.via === 'sha' &&
+        reads < REVIEW_CHECK_LIMIT &&
+        rows.filter((row) => matchRevision(pin.close_ref, [row], 1)).length === 1
+      ) {
+        reads++;
+        const answer = await api('GET /api/revision-diff', {
+          query: withDocQuery('?commit=' + encodeURIComponent(match.id) + '&pin=' + pin.id, doc),
+          silent: true,
+          wait: 5000,
+        });
+        edit = recordedReviewEdit(answer.data, match.id, pin);
+      }
+    } catch {
+      // History may be unavailable. The user can still read each response and open its full changes.
+    }
+    if (pick !== REVIEW_PICK) return;
+    REVIEW_EDITS.set(stamp, edit);
+    drawPins();
+  }
+}
+
 // Starts (on) or ends picking. Starting opens a collapsed section (and keeps it open, as [검토 M] does), brings the
 // section to the top of the list and gives the focus to [모두 고르기]; ending gives it back to [골라서 확인].
 function setReviewPicking(on) {
@@ -41123,10 +41468,11 @@ function setReviewPicking(on) {
     setSectionOpen('review', true);
     savePrefs({ sec: SECTION_OPEN });
   }
+  if (on && REVIEW_PICK) checkReviewGroups(REVIEW_PICK, listReviewShown());
   drawPins();
   // the section, not its head: a stuck head is where it is shown already and would not scroll
   if (on) $('#sec-review').scrollIntoView({ block: 'start' });
-  const target = on ? $('#rv-all') : $('#review-pick');
+  const target = on && !$('#rv-all')?.disabled ? $('#rv-all') : $('#review-pick');
   if (target && target.getClientRects().length) target.focus({ preventScroll: true });
 }
 
@@ -41146,16 +41492,18 @@ function goToReviewCard(id) {
 function tickResultBox(box) {
   if (!REVIEW_PICK) return;
   const list = listReviewShown();
-  if (box.id === 'rv-all') {
-    setReviewPick(
-      new Map(box.checked ? list.filter(showsResult).map((pin) => [pin.id, String(pin.done_at || '')]) : []),
+  let rows;
+  if (box.id === 'rv-all') rows = bulkReviews(list);
+  else if (box.dataset.reviewGroup) {
+    const group = reviewCandidates(list).find(({ pins }) =>
+      pins.some((pin) => pin.id === Number(box.dataset.reviewGroup)),
     );
-  } else {
-    const id = Number(box.dataset.pick),
-      pin = list.find((listed) => listed.id === id);
-    if (!pin) return;
-    if (box.checked) REVIEW_PICK.set(id, String(pin.done_at || ''));
-    else REVIEW_PICK.delete(id);
+    if (!group?.edit || group.edit.separate) return;
+    rows = group.pins;
+  } else rows = list.filter((pin) => pin.id === Number(box.dataset.pick) && showsResult(pin));
+  for (const pin of rows) {
+    if (!box.checked) REVIEW_PICK.delete(pin.id);
+    else if (!REVIEW_PICK.has(pin.id)) REVIEW_PICK.set(pin.id, String(pin.done_at || ''));
   }
   drawPins();
 }
@@ -44002,6 +44350,7 @@ document.addEventListener('click', (event) => {
       break;
     case 'quote':
       toggleQuote(control);
+      if (control.id !== 'c-quote' && !isMarkdownDoc()) marks();
       break; // the dragged PDF text's line: open in full, or fold back to one line
     case 'sg-toggle':
     case 'sg-reload':

@@ -564,7 +564,7 @@ interface SearchFlow {
   rows: { at: number; cut: number; n: number }[];
 }
 // A page of the document as searchRead keeps it once read.
-interface SearchPage {
+export interface SearchPage {
   items: PdfTextItem[];
   styles: Record<string, PdfTextStyle>;
   vt: number[];
@@ -887,6 +887,20 @@ async function pageText(
     viewport = page.getViewport({ scale: 1 });
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
+// Read-only measurement shared by quote recovery and interactive search.
+async function readTextPage(doc: PdfDocument, number: number): Promise<SearchPage> {
+  const { items, styles, vp: viewport } = await pageText(doc, number);
+  const lines = searchLines(items);
+  return {
+    items,
+    styles,
+    vt: viewport.transform,
+    w: viewport.width,
+    h: viewport.height,
+    lines,
+    flow: searchFlow(lines),
+  };
+}
 // Reads the text of the searched document's unread pages, from the reference page on and then round to the pages
 // before it, one page at a time and never while a page is being drawn; each page read adds its hits. Stops when the
 // query is cleared or another document is searched. A page whose text cannot be read is left unread and not tried again
@@ -911,17 +925,7 @@ async function searchRead() {
         if (SEARCH.doc !== doc || !SEARCH.q) return;
       }
       try {
-        const { items, styles, vp: viewport } = await pageText(doc, pageNumber),
-          lines = searchLines(items);
-        pages[pageNumber - 1] = {
-          items,
-          styles,
-          vt: viewport.transform,
-          w: viewport.width,
-          h: viewport.height,
-          lines,
-          flow: searchFlow(lines),
-        };
+        pages[pageNumber - 1] = await readTextPage(doc, pageNumber);
       } catch (error) {
         if (VECTOR_PDF.doc !== doc) return;
         if (SEARCH.doc === doc) SEARCH.failed.add(pageNumber);
@@ -1430,6 +1434,13 @@ function watchSearchDismissal() {
 }
 
 export {
+  readTextPage,
+  searchFold,
+  searchPattern,
+  searchFind,
+  searchPieceBox,
+  searchLines,
+  searchFlow,
   watchSearchDismissal,
   SEARCH,
   pageText,

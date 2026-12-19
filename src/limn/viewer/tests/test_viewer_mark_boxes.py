@@ -303,6 +303,26 @@ class MarkBoxesOnScreen(BrowserBase):
             pin,
         )
 
+    def test_opening_a_saved_quote_shows_the_entire_source_range(self):
+        page = self.view()
+        page.evaluate(
+            """id => {
+          Object.assign(PINS.find(pin => pin.id === id), {via:'typst',quote:'Line 4',scope:'para',
+            pdf_build:META.pages_build,est:false,frac:[0.15,0.2,0.1,0.02],boxes:[{page:1,frac:[0.1,0.18,0.6,0.08]}]});
+          drawPins();
+          marks();
+        }""",
+            self.whole,
+        )
+        mark = page.locator(f'.mark[data-pin="{self.whole}"]')
+        self.assertAlmostEqual(mark.evaluate("m=>parseFloat(m.style.width)"), 10)
+        mark.locator("button.mark-jump").click()
+        quote = page.locator(f'.pin.card[data-id="{self.whole}"] .quote')
+        quote.click()
+        self.assertAlmostEqual(mark.evaluate("m=>parseFloat(m.style.width)"), 60)
+        quote.click()
+        self.assertAlmostEqual(mark.evaluate("m=>parseFloat(m.style.width)"), 10)
+
     def test_a_pin_with_two_pieces_is_drawn_on_both_its_pages_with_one_badge(self):
         """The pieces stand on the pages they name, the badge on the first alone; the pin beside them, which the server
         answered no pieces for, is one mark on the page it was pinned on."""

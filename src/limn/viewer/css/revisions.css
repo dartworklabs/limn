@@ -7,7 +7,13 @@ body.revision-open :is(#left,#split-open,#m-split){display:none}
 #revision-pin{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);padding:var(--space-2) var(--space-4);background:var(--card);
   border-bottom:1px solid var(--border);font-size:var(--text-sm)}
 #revision-pin .rp-msg{color:var(--muted-foreground);min-width:0;flex:1 1 12em;overflow-wrap:anywhere}
-#revision-pin>span:first-child{min-width:0;overflow-wrap:anywhere}
+#revision-pin>span:first-of-type{min-width:0;overflow-wrap:anywhere}
+#revision-pin .rp-request{min-width:0;flex:1 1 18em}
+#revision-pin .rp-request[open]{flex-basis:100%}
+.rp-request summary{cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:var(--control-h)}
+.rp-request summary b{margin-right:var(--space-2)}
+.rp-request[open] summary span{display:none}
+.rp-request>div{white-space:pre-wrap;overflow-wrap:anywhere;max-height:6lh;overflow:auto}
 #revision-pin .rp-acts{display:flex;gap:var(--space-2);flex:none;margin-left:auto}   /* if the text is long it wraps - the buttons are never clipped (QA: at 842px, [원고로] was going off-screen) */
 #revision-acts{display:flex;position:fixed;left:0;right:0;bottom:calc(var(--sheet-h,0px) + var(--kb,0px));z-index:20;
   padding:var(--space-2) max(var(--edge),env(safe-area-inset-right)) var(--space-2) max(var(--edge),env(safe-area-inset-left));

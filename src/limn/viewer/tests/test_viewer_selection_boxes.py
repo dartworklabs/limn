@@ -594,7 +594,21 @@ class SelectionBoxesOnScreen(BrowserBase):
         page.click('#c-levels [data-act=level][data-level="%s"]' % level)
         settle(page)
 
-    def test_the_new_pin_box_snaps_to_the_default_level(self):
+    def test_a_quote_keeps_its_drag_until_the_reader_expands_it(self):
+        self.PICK["levels"][1]["boxes"] = [{"page": 1, "frac": [0.08, 0.09, 0.6, 0.125]}]
+        page = self.view()
+        self.drag(page)
+        self.assertAlmostEqual(self.height(page), 0.05, places=2)
+        self.assertIn("quoted", self.boxes(page)[0]["cls"])
+        page.click("#c-quote")
+        self.assertAlmostEqual(self.height(page), 0.125, places=2)
+        page.click("#c-quote")
+        self.assertAlmostEqual(self.height(page), 0.05, places=2)
+        self.rung(page, "env")
+        self.assertEqual(len(self.boxes(page)), 2)
+        self.assertNotIn("quoted", self.boxes(page)[0]["cls"])
+
+    def test_a_drag_outside_the_reported_text_snaps_to_the_default_level(self):
         """The drag is one text line high; the pick's default rung is its paragraph, and the box is drawn over the
         paragraph's pieces - taller than what was dragged - so the person sees the range the pin will carry."""
         page = self.view()
@@ -897,6 +911,7 @@ class SelectionBoxesOnScreen(BrowserBase):
         """Two pieces of the range on screen, a heading line and the paragraph under it: the note popover stands 8px
         under the lower one, with the first's left edge, so it covers neither - under the first alone it would lie over
         the paragraph the person just chose (issue #541)."""
+        self.PICK["quote"] = ""  # An unquoted pick still shows both pieces.
         self.PICK["levels"][1]["boxes"] = [
             {"page": 1, "frac": [0.125, 0.125, 0.5, 0.03125]},
             {"page": 1, "frac": [0.125, 0.1875, 0.5, 0.25]},

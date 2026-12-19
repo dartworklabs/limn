@@ -159,6 +159,13 @@ body.marks-off .mark>.nt-chip{visibility:visible}   /* an undo keeps its place, 
 .mark.in button.mark-jump{left:0;top:0}
 .mark.st button.mark-jump{background:var(--warning);color:var(--warning-foreground)}
 .mark.rv{border-color:var(--status-review);background:color-mix(in srgb,var(--status-review) 8%,transparent)}
+/* A quote is ink on a line. Expanding it shows the source range with its usual outline. */
+.mark.quoted,.sel.pending.quoted{
+  --quote-color:var(--status-open);
+  border:0;border-bottom:2px solid var(--quote-color);background:color-mix(in srgb,var(--quote-color) 18%,transparent)}
+.mark.quoted.est{border-bottom-style:dashed}
+.mark.quoted.rv{--quote-color:var(--status-review)}
+.sel.pending.quoted{--quote-color:var(--primary)}
 .mark.rv button.mark-jump{background:var(--status-review);color:var(--status-review-foreground)}
 .mark.flash{animation:flash .6s ease-in-out 3}
 @keyframes flash{50%{box-shadow:0 0 0 5px var(--primary)}}

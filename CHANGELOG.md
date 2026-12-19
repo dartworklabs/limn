@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Open text pins follow uniquely identifiable passages across line wraps. The viewer highlights the drag first.
+  Expand its quote to see the full source range. After a rebuild, the viewer can recover a unique quote within
+  current line boxes. It never highlights an old drag on a different build.
+- A review pin with no reliable current page opens its referenced change alongside the original request.
+  In the review picker, requests for the same verified edit can share one before/after comparison and a checkbox.
+  Uncertain or sensitive matches require individual selection. Confirmation remains explicit and undoable.
+
 - **The viewer shows translation pairs (ADR-0067).** On a paired document a link switch (`연결 켜짐`/`연결 꺼짐`,
   who switched it and when in its tip) stands beside the source link, in the documents popover while that link is
   folded, and in the phone's navigation sheet; viewers and a tab that lost the connection cannot press it. While the

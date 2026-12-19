@@ -3343,9 +3343,9 @@ class FrontendFigure(unittest.TestCase):
                 JS_UPDATE_STUBS + extract_js_fn("notePinChanges"),
                 r"""
             const at=(id,extra)=>Object.assign({id,sync:'ok'},extra);
-            notePinChanges([at(1),at(2),at(3),at(4),at(5)],
+            notePinChanges([at(1),at(2),at(3),at(4),at(5),at(6)],
               [at(1,{sync:'moved +3',el_sync:'ok'}),at(2,{sync:'moved +3',el_sync:'moved'}),at(3,{sync:'moved -1'}),
-               at(4,{sync:'moved +2',el_sync:'ok'}),at(5,{sync:'ok',el_sync:'ok'})],[],()=>{},restorePin);
+               at(4,{sync:'moved +2',el_sync:'ok'}),at(5,{sync:'ok',el_sync:'ok'}),at(6,{sync:'moved +0'})],[],()=>{},restorePin);
             notePinChanges([at(2,{sync:'moved +3',el_sync:'moved'})],[at(2,{sync:'moved +3',el_sync:'moved'})],[],()=>{},restorePin);
             console.log(JSON.stringify(SAID));""",
             ]
@@ -3359,7 +3359,7 @@ class FrontendFigure(unittest.TestCase):
         link uses pinPlace; a placed mark is not dashed; a lost element marks the card and mark like a lost line; [보기]
         falls back to the mark's page; a figure region card is labelled by what the map found."""
         m = extract_js_fn("marks")
-        self.assertIn(sq("const places=pinPieces(pin).flatMap(piece=>{"), sq(m))
+        self.assertIn(sq("const places=(focus||pinPieces(pin)).flatMap(piece=>{"), sq(m))
         self.assertIn(
             sq("const page=document.getElementById('p'+piece.page);return page?[{page,frac:piece.frac}]:[];"), sq(m)
         )

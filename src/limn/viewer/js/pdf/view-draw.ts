@@ -18,6 +18,7 @@ import {
   setVectorCurrent,
   setVectorFirstDrawn,
 } from './state-vector.ts';
+import { readMarkedPage } from './view-quote.ts';
 import { searchOffer } from './flow.ts';
 import { $, $$ } from '../platform/dom.ts';
 // Closes one document - PDFDocumentProxy has no destroy of its own; loadingTask frees the worker-side resources too.
@@ -339,6 +340,10 @@ async function runDrawJob(job: { n: number; kind: string }) {
     canvas.className = 'vb';
     pageElement.prepend(canvas);
     pageElement.classList.add('drawn');
+    if (pageElement.dataset.quotePending) {
+      delete pageElement.dataset.quotePending;
+      readMarkedPage(pageNumber);
+    }
     if (VECTOR_PDF.tFirst === null) setVectorFirstDrawn(performance.now());
   } else if (region) {
     // A detail job always measures its region above.

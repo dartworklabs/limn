@@ -752,6 +752,7 @@ document.addEventListener('click', (event) => {
       break;
     case 'quote':
       toggleQuote(control);
+      if (control.id !== 'c-quote' && !isMarkdownDoc()) marks();
       break; // the dragged PDF text's line: open in full, or fold back to one line
     case 'sg-toggle':
     case 'sg-reload':
