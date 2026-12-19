@@ -1,0 +1,285 @@
+"""The account timer, isolated package swap and interrupted rollback."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from limn.administration import update_schedule_service as schedule, update_transaction_service as swap
+from limn.administration.update_journal_parse import read_pending
+from limn.administration.update_journal_store import account_lock, state_dir
+
+
+@pytest.fixture
+def fake_account(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("LIMN_USER_UNIT_DIR", raising=False)
+    state = state_dir()
+    log = []
+
+    def prepare(version, current, workspace, installed, uv):
+        result = []
+        for v in [current, version]:
+            wheel = workspace / f"dartwork_limn-{v}-py3-none-any.whl"
+            wheel.write_bytes(v.encode())
+            wheel.chmod(0o600)
+            result.append(wheel)
+        return tuple(result)
+
+    monkeypatch.setattr(swap, "prepare", prepare)
+    monkeypatch.setattr(swap, "latest_version", lambda: "0.4.80")
+    monkeypatch.setattr(swap, "idle_fleet", lambda v: {"paper": 123, "review": 456})
+    monkeypatch.setattr(
+        swap, "install", lambda tools, wheel, version: log.append(("install", version, wheel.read_text()))
+    )
+    monkeypatch.setattr(swap, "refresh_unit", lambda tools: log.append("refresh"))
+    monkeypatch.setattr(
+        swap, "restart_fleet", lambda names, version, recovery=False: log.append((names, version, recovery))
+    )
+    (tmp_path / "limn").touch()
+    tools = swap.Tools(Path("/usr/bin/uv"), tmp_path / "limn", Path(sys.executable).resolve())
+    return state, tools, log
+
+
+def test_success_keeps_verified_candidate_and_does_not_touch_stopped_units(fake_account):
+    state, tools, log = fake_account
+    swap.run_update(state, tools, "0.4.79")
+    assert log == [("install", "0.4.80", "0.4.80"), "refresh", (["paper", "review"], "0.4.80", False)]
+    assert not (state / "pending.json").exists()
+    assert (state / "installed" / "sha256").stat().st_mode & 0o777 == 0o600
+    assert len(list((state / "installed").glob("*.whl"))) == 1
+    assert (state / "last").read_text().startswith("updated")
+
+
+def test_recheck_changes_while_preparing(fake_account, monkeypatch):
+    state, tools, log = fake_account
+    snapshots = iter([{"paper": 123}, {"paper": 789}])
+    monkeypatch.setattr(swap, "idle_fleet", lambda v: next(snapshots))
+    with pytest.raises(RuntimeError, match="changed"):
+        swap.run_update(state, tools, "0.4.79")
+    assert log == []
+    assert not (state / "pending.json").exists()
+    assert len(list((state / "installed").glob("*.whl"))) == 1
+
+
+def test_rollback_restores_old_unit_and_quarantines_candidate(fake_account, monkeypatch):
+    state, tools, log = fake_account
+    unit = schedule.user_units() / "limn@.service"
+    unit.parent.mkdir(parents=True)
+    old = "# limn:generated\nEnvironment=PATH=/exact"
+    unit.write_text(old)
+    monkeypatch.setattr(swap, "reload_units", lambda: None)
+
+    def restart(names, version, recovery=False):
+        if not recovery:
+            unit.write_text("# limn:generated\nbad")
+            raise RuntimeError("second failed")
+        assert unit.read_text() == old
+        log.append(("restored", names, version))
+
+    monkeypatch.setattr(swap, "restart_fleet", restart)
+    with pytest.raises(RuntimeError, match="rolled back"):
+        swap.run_update(state, tools, "0.4.79")
+    assert log[-2:] == [("install", "0.4.79", "0.4.79"), ("restored", ["paper", "review"], "0.4.79")]
+    assert not (state / "pending.json").exists()
+    log.clear()
+    swap.run_update(state, tools, "0.4.79")
+    assert not log and "quarantined" in (state / "last").read_text()
+
+
+def test_interruption_then_offline_recovery(fake_account, monkeypatch):
+    state, tools, log = fake_account
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swap, "restart_fleet", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            swap.run_update(state, tools, "0.4.79")
+    monkeypatch.setattr(swap, "latest_version", lambda: pytest.fail("network during rollback"))
+    swap.recover(state, tools)
+    assert log[-1] == (["paper", "review"], "0.4.79", True)
+    assert not (state / "pending.json").exists()
+
+
+def test_corrupt_rollback_never_installs_and_stops_retries(fake_account, monkeypatch):
+    state, tools, log = fake_account
+
+    def fail(*args, **kwargs):
+        next((state / "installed").glob("*0.4.79*.whl")).write_bytes(b"changed")
+        raise RuntimeError("failed")
+
+    monkeypatch.setattr(swap, "restart_fleet", fail)
+    with pytest.raises(RuntimeError, match="recovery failed"):
+        swap.run_update(state, tools, "0.4.79")
+    assert (state / "pending.json").is_file()
+    log.clear()
+    with pytest.raises(RuntimeError, match="manual"):
+        swap.recover(state, tools)
+    assert not log
+
+
+def test_lock_and_unsafe_state(fake_account, tmp_path):
+    state, _, _ = fake_account
+    with account_lock(state), pytest.raises(RuntimeError, match="another"), account_lock(state):
+        pytest.fail("nested update")
+    (state / "blocked").symlink_to(tmp_path / "other")
+    with pytest.raises(RuntimeError, match="unsafe"):
+        swap.run_update(state, fake_account[1], "0.4.79")
+    assert not (tmp_path / "other").exists()
+
+
+@pytest.mark.parametrize("value", ["{}", "[]", '{"names":["../../test"]}', "not json"])
+def test_invalid_pending_is_not_a_command(value):
+    with pytest.raises(ValueError):
+        read_pending(value)
+
+
+def test_cli_help_never_writes_or_calls_systemd(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-m", "limn", "auto-update", "--help"],
+        env={**os.environ, "XDG_STATE_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert all(s in result.stdout for s in ["enable", "disable", "check", "status"])
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux user timer")
+def test_enable_twice_disable_and_check_do_not_change_the_fleet(fake_account, monkeypatch, capsys):
+    state, tools, log = fake_account
+    calls = []
+    monkeypatch.setattr(schedule, "_tools", lambda binary: tools)
+    monkeypatch.setattr(schedule, "_systemctl", lambda *args: calls.append(args) or "ActiveState=active")
+    monkeypatch.setattr(schedule, "reload_units", lambda: None)
+    monkeypatch.setattr(schedule, "verify_installed", lambda *args: None)
+    monkeypatch.setattr(schedule, "latest_version", lambda: "0.4.80")
+    monkeypatch.setattr(schedule, "idle_fleet", lambda version: {"paper": 123})
+
+    def cmd(action):
+        assert schedule.cmd_auto_update([action], tools.limn, "0.4.79") == 0
+
+    cmd("check")
+    assert not state.exists() and not calls
+    cmd("enable")
+    timer = schedule.user_units() / schedule.TIMER
+    service = schedule.user_units() / schedule.SERVICE
+    first = timer.read_bytes(), service.read_bytes()
+    cmd("enable")
+    assert first == (timer.read_bytes(), service.read_bytes())
+    assert b"OnCalendar=hourly" in first[0] and b"Persistent=true" in first[0]
+    assert b"runner.pyz" in first[1] and b"UMask=0077" in first[1]
+    cmd("status")
+    cmd("disable")
+    assert "ActiveState=active" in capsys.readouterr().out
+    assert calls[-1] == ("disable", "--now", schedule.TIMER)
+    assert not log
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux user timer")
+def test_never_replaces_a_foreign_timer(fake_account, monkeypatch, symlink, tmp_path):
+    _, tools, _ = fake_account
+    monkeypatch.setattr(schedule, "_tools", lambda binary: tools)
+    monkeypatch.setattr(schedule, "verify_installed", lambda *args: None)
+    monkeypatch.setattr(schedule, "_systemctl", lambda *args: pytest.fail("unexpected systemctl"))
+    timer = schedule.user_units() / schedule.TIMER
+    timer.parent.mkdir(parents=True)
+    if symlink:
+        timer.symlink_to(tmp_path / "other")
+    else:
+        timer.write_text("mine")
+        timer.chmod(0o600)
+    with pytest.raises(RuntimeError):
+        schedule.cmd_auto_update(["enable"], tools.limn, "0.4.79")
+    assert not (schedule.user_units() / schedule.SERVICE).exists()
+    assert timer.is_symlink() if symlink else timer.read_text() == "mine"
+
+
+def test_offline_launcher_runs_without_installed_cli(fake_account, monkeypatch, tmp_path):
+    state, tools, _ = fake_account
+
+    def forced_exit(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(swap, "restart_fleet", forced_exit)
+    monkeypatch.setattr(swap, "idle_fleet", lambda version: {})
+    with pytest.raises(KeyboardInterrupt):
+        swap.run_update(state, tools, "0.4.79")
+    schedule.write_runner(state)
+    tools.limn.unlink()
+    uv = tmp_path / "uv"
+    uv.write_text("""#!/bin/sh
+set -eu
+case " $* " in
+  *" --offline "*" --no-index "*"0.4.79-py3-none-any.whl "*) ;;
+  *) exit 55 ;;
+esac
+printf '#!/bin/sh\\necho limn 0.4.79\\n' > "$HOME/limn"
+chmod 700 "$HOME/limn"
+""")
+    uv.chmod(0o700)
+    result = subprocess.run(
+        [tools.python, "-I", state / "runner.pyz", tools.limn, uv],
+        env={"HOME": str(tmp_path), "XDG_STATE_HOME": str(state.parents[1]), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "rolled back" in result.stdout and not (state / "pending.json").exists()
+    assert (state / "blocked").read_text() == "0.4.80"
+
+
+def test_no_live_update_when_not_newer(fake_account, monkeypatch):
+    state, tools, log = fake_account
+    swap.run_update(state, tools, "0.4.80")
+    swap.run_update(state, tools, "0.5.0")
+    assert not log
+    assert (state / "last").read_text() == "up to date (0.5.0)"
+
+
+def test_busy_is_a_normal_deferral_even_at_the_last_check(fake_account, monkeypatch, capsys):
+    state, tools, log = fake_account
+    schedule.private_dir(state)
+    monkeypatch.setattr(schedule, "_systemctl", lambda *args: "enabled")
+
+    def busy(version):
+        raise schedule.FleetDeferred("paper: busy")
+
+    monkeypatch.setattr(schedule, "idle_fleet", busy)
+    monkeypatch.setattr(schedule, "latest_version", lambda: "0.4.80")
+    monkeypatch.setattr(schedule, "verify_installed", lambda *args: None)
+    schedule._check(state, tools, "0.4.79")
+    assert "Deferred: paper: busy" in capsys.readouterr().out
+
+    def first(version):
+        monkeypatch.setattr(swap, "idle_fleet", busy)
+        return {"paper": 123}
+
+    monkeypatch.setattr(swap, "idle_fleet", first)
+    schedule._run(state, tools, "0.4.79")
+    assert (state / "last").read_text() == "deferred: paper: busy"
+    assert not log and not (state / "pending.json").exists()
+    assert not (state / "installed" / "dartwork_limn-0.4.80-py3-none-any.whl").exists()
+
+
+def test_manual_update_respects_timer_lock_and_interrupted_swap(fake_account):
+    from limn.administration.update_journal_store import manual_update_lock
+
+    state, _, _ = fake_account
+    with manual_update_lock():
+        assert not state.exists()
+    with account_lock(state), pytest.raises(RuntimeError, match="another"), manual_update_lock():
+        pytest.fail("manual update during auto-update")
+    schedule.write(state / "pending.json", "{}")
+    with pytest.raises(RuntimeError, match="pending"), manual_update_lock():
+        pytest.fail("manual update during recovery")

@@ -18,11 +18,15 @@ if TYPE_CHECKING:
     )
     from .targets import CliError as CliError
     from .tokens import cmd_token as cmd_token
+    from .update_journal_store import manual_update_lock as manual_update_lock
+    from .update_schedule_service import cmd_auto_update as cmd_auto_update
 
 __all__ = [
     "doc_awaiting_map_line",
     "doc_start_line",
     "CliError",
+    "cmd_auto_update",
+    "manual_update_lock",
     "cmd_member",
     "cmd_token",
     "docs_of",
@@ -35,6 +39,8 @@ __all__ = [
 ]
 
 _EXPORTS = {
+    "cmd_auto_update": ("update_schedule_service", "cmd_auto_update"),
+    "manual_update_lock": ("update_journal_store", "manual_update_lock"),
     "doc_awaiting_map_line": ("serve_documents", "doc_awaiting_map_line"),
     "doc_start_line": ("serve_documents", "doc_start_line"),
     "CliError": ("targets", "CliError"),
