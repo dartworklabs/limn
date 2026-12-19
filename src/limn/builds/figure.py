@@ -75,6 +75,7 @@ COMMAND_RUNNING_FILE = "command_running.txt"
 DeferReason: TypeAlias = Literal[
     "map_missing", "map_rejected", "pdf_outside", "pdf_missing", "pdf_too_large", "pdf_mismatch"
 ]
+LocalPublication: TypeAlias = Literal["current", "pending", "unknown"]
 
 
 @dataclass(frozen=True)
@@ -514,6 +515,45 @@ def figure_src_hash(pdf_raw: bytes, map_raw: bytes) -> str:
     file changes it, so pins made on the previous build are drawn as estimates (est)."""
     pair = hashlib.sha256(pdf_raw).digest() + hashlib.sha256(map_raw).digest()
     return hashlib.sha256(pair).hexdigest()[:32]
+
+
+def local_publication(D: BuildDoc, looks: MapLooks, deadline: float) -> LocalPublication:
+    """Compare the local pair to both copies on screen under D's build lock, without settling or importing anything.
+
+    A settled signature can belong to a deferral or failure, and the PDF's stat can survive an overwrite. Recheck
+    the producer's digest and compare the actual bytes in the current page directory. A missing published copy
+    means the pair is pending. A failed build, unreadable file or expired deadline leaves publication unknown.
+    """
+    match read_figure_import(D, looks):
+        case ImportDeferred(reason="pdf_mismatch"):
+            return "pending"
+        case ImportDeferred():
+            return "unknown"
+        case FigureImport() as pair:
+            if build.last_build_failed(D) or settled_rejected(D):
+                return "unknown"
+            pages = build.cur_pages(D)
+            if not build.count_folder_pages(pages):
+                return "pending"
+            for name, expected in ((build.FIGMAP_NAME, pair.map_raw), (D.pdf_name, pair.pdf_raw)):
+                if time.monotonic() >= deadline:
+                    return "unknown"
+                path = pages / name
+                copy = _read_file(path, len(expected))
+                if copy is None:
+                    try:
+                        path.lstat()
+                    except FileNotFoundError:
+                        return "pending"
+                    except OSError:
+                        return "unknown"
+                    return "unknown"
+                if copy.raw != expected:
+                    return "pending"
+            # The build lock protects publication, but an external producer can still replace either input.
+            if time.monotonic() >= deadline:
+                return "unknown"
+            return "current" if watch_signature(D, looks) == pair.signature else "unknown"
 
 
 def map_scripts(D: BuildDoc, state: Path, figure_map: FigureMap) -> list[str]:

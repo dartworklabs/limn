@@ -887,7 +887,8 @@ class FreshCloneThroughTheServer(Base):
         script.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
         fig, _ = self.prepare(no_build=True)
         self.wait_built(fig)
-        ps.APP.set_docs(self.docs())
+        # The startup watch is still running. The HTTP rebuild must share its document and build lock.
+        ps.APP.set_docs([fig])
         code, _, body = split_resp(self.talk(req("GET", "/api/docs")))
         self.assertEqual(code, 200, body)
         self.assertEqual([(d["key"], d["n_pages"]) for d in json.loads(body)["docs"]], [("fig", 0)])

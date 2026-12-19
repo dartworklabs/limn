@@ -213,12 +213,12 @@ def assemble_pins(
     remote_base_for: Callable[[str], str],
     identity_source: Callable[[Principal], IdentitySource],
     verdict_keys: VerdictKeys,
-    refresh_watched: Callable[[str], object] = lambda key: None,
+    refresh_watched: Callable[[str], Mapping[str, object]] = lambda key: {},
     document_boxes: DocumentBoxes = lambda doc: None,
 ) -> PinSubsystem:
     """Assemble pin reads, transactions, routes and startup using explicit deferred collaborators. refresh_watched brings the
     files of a watched document (by key) up to date - the sync capability's pull and the builds' import, wired by the
-    composition root - and runs before an agent's close of one of its pins is written
+    composition root - and reports a figure's local publication before an agent's close of one of its pins is written
     (docs/handbook/api.md §닫을 때 사유 남기기). verdict_keys answers the verdict words a document declares now - the
     document capability's answer, wired by the composition root - which a new verdict pin is checked against.
     document_boxes answers where a document's line ranges print on the build it has on screen - the build capability's

@@ -561,12 +561,15 @@ def _resolve_styles(D: BuildDoc, spelled: list[str], tracked: frozenset[str]) ->
     )
 
 
-def _cold_digest(D: BuildDoc, styles: list[str], magic: int | None) -> str:
-    """warm.cold_digest as the machine and the copy are now: every latexmkrc latexmk may read (_rc_paths) by its bytes,
+def _cold_digest(D: BuildDoc, styles: list[str], magic: int | None, *, legacy: bool = False) -> str:
+    """warm.cold_digest of the registered root and main, every latexmkrc latexmk may read (_rc_paths) by its bytes,
     with ENGINE_RC_FILE when a project rc has latexmk read them through it; latexmk and each tool the rc files name (warm.tool_names) by the real path PATH gives and that file's stat; and
-    styles - side tools' style files - by their bytes inside the copy, their stat outside it."""
+    styles - side tools' style files - by their bytes inside the copy, their stat outside it. Only startup reads a
+    legacy recipe, which did not count the original paths: latexmk itself sees only the copy under the document key."""
     chosen = _rc_paths(D)
     rc = [("%s=%s" % (role, f or "-"), _rc_token(f) if f else None) for role, f in chosen]
+    if not legacy:
+        rc.extend(((f"root={D.src}", None), (f"main={D.main}", None)))
     if dict(chosen).get("project") is not None:
         rc.append(("engine=%s" % ENGINE_RC_FILE.name, _rc_token(ENGINE_RC_FILE)))
     # Switches other than the plain -pdf ones (latexmk_args: another engine, the -e code of a project rc) are part of
@@ -681,6 +684,48 @@ def _stored_recipe(folder: Path) -> object:
         return json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError):
         return None
+
+
+def _matches_registration(doc: Manuscript, pages: Path, state: Path) -> bool:
+    """Can startup reuse this publication for the registered source? Check the saved copy's recipe so an edit to
+    the checkout alone does not invalidate --no-build. For an older recipe or Typst, which only know paths inside
+    the copy, require the entry file and the source fingerprint of the successful publication to agree."""
+    main = doc.main_rel.as_posix()
+    if doc.uses_typst:
+        if main not in build.build_reads(doc, pages.name):
+            return False
+    else:
+        stored = _stored_recipe(pages)
+        if not source_parse.is_object(stored) or stored.get("main") != main:
+            return False
+        styles = warm.stored_styles(stored)
+        magic = magic_mode(doc)
+        if not warm.goes_cold(stored, _cold_digest(doc, styles, magic)):
+            return True
+        if warm.goes_cold(stored, _cold_digest(doc, styles, magic, legacy=True)):
+            return False
+    return warm.keeps_pages(build.load_builds(doc), pages.name, build.doc_fingerprint(doc, state))
+
+
+def check_startup_publication(doc: Manuscript, state: Path) -> None:
+    """Before seeding history or starting a build, withhold a different registration's pages for this run.
+
+    A failed replacement leaves the old publication intact for a restart with the old settings. The unversioned
+    pages/ of an original single-document instance has no recipe and keeps its existing migration path."""
+    pages = build.published_pages(doc)
+    if not pages.is_dir() or (doc.legacy and pages.name == "pages"):
+        return
+    try:
+        if _signature(pages / doc.pdf_name) is not None and _matches_registration(doc, pages, state):
+            return
+    except (OSError, ValueError):
+        pass  # The old publication cannot be attributed to this registration.
+    # Normally the empty legacy path means "no pages". If a previous generation still occupies it, choose an
+    # unused name whose zero timestamp can never collide with a publication. No directory is created.
+    empty = doc.dir / "pages"
+    if empty.exists():
+        empty = doc.dir / _new_build_name(doc, "00000000000000")
+    doc.withheld_pages = (pages.name, empty)
 
 
 def _signature(f: Path) -> tuple[int, int, int] | None:
@@ -1022,12 +1067,12 @@ def draw_pages(
     return failures[0] if failures else None
 
 
-def _new_build_name(D: BuildDoc) -> str:
-    """A page folder name for a new build: pages-<YYYYmmddHHMMSS>, with the first free -<n> suffix when that folder
+def _new_build_name(D: BuildDoc, stamp: str | None = None) -> str:
+    """A free page folder name at stamp (default now): pages-<YYYYmmddHHMMSS>, with the first free -<n> suffix when that folder
     exists or the build history still names it - a name is never given to two builds, so a URL that names a build
     always means the same images."""
     used = set(build.load_builds(D)["by"])
-    bid = time.strftime("%Y%m%d%H%M%S")
+    bid = stamp or time.strftime("%Y%m%d%H%M%S")
     name = "pages-" + bid
     k = 1
     while (D.dir / name).exists() or name in used:
@@ -1146,7 +1191,7 @@ def commit_pages(D: BuildDoc, newdir: Path, on_swap: Callable[[], None] | None =
     on_swap, when given, is called once, right after the pointer names the new directory and before anything else is
     done (the removal of old directories and the call to git can take seconds): the caller's caches that depend on the
     page on screen are dropped there."""
-    prev = build.cur_pages(D).name
+    prev = build.published_pages(D).name  # retain the previous folder even when startup withheld it
     atomic_write(D.dir / "pages.cur", newdir.name)  # a single atomic swap
     if on_swap is not None:
         on_swap()

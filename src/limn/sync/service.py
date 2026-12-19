@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from limn.runtime.documents import Doc
 from limn.sync import run
@@ -23,7 +24,7 @@ REFRESH_BUDGET_S = 30.0
 @dataclass(frozen=True)
 class SyncContext:
     """The current run facts used by pull and the remote main watch. refresh_now brings a watched document's pages up
-    to date within the seconds it is given (the builds' refresh_now); refresh_budget and ticks (a monotonic clock) bound
+    to date within the seconds it is given and reports the local publication for a figure. refresh_budget and ticks bound
     a close's refresh, and build_timeout (--build-timeout, seconds) is added to that bound for a document with a build
     command. command_due says whether a figure document's build command is due (the builds' command_due: its last
     run was for another commit than the one checked out); by default none is."""
@@ -36,7 +37,7 @@ class SyncContext:
     start_build: Callable[[Doc], object]
     last_failed: Callable[[Doc], bool]
     built_head: Callable[[Doc], str]
-    refresh_now: Callable[[Doc, float], object]
+    refresh_now: Callable[[Doc, float], Literal["current", "pending", "unknown"] | None]
     git: run.Git
     clock: run.Clock
     stamp: run.Stamp = run.local_stamp
@@ -111,7 +112,8 @@ class SyncService:
         the close waits until its command is neither due nor running, starting it when it is due and free (run.
         settle_command) - a round in flight may have fast-forwarded and not yet started it, or a LaTeX rebuild's pull may
         have moved HEAD before. A key this run does not serve is pulled for and refreshed never. Returns the round's
-        status - "deferred" when the budget ran out before it could pull."""
+        status - "deferred" when the budget ran out before it could pull. Only this call's answer includes the local
+        figure publication. A failed pull, unsettled command or timeout leaves it unknown even with old pages on screen."""
         c = self.context()
         doc = next((d for d in c.docs if d.key == key), None)
         budget = c.refresh_budget + (c.build_timeout if doc is not None and doc.runs_build_command else 0.0)
@@ -132,9 +134,14 @@ class SyncService:
             ticks=c.ticks,
         )
         if doc is not None:
+            settled = True
             if doc.runs_build_command and run.round_pulled(out):
-                run.settle_command(doc, c.command_due, c.start_build, deadline, c.ticks)
-            c.refresh_now(doc, max(0.0, deadline - c.ticks()))
+                settled = run.settle_command(doc, c.command_due, c.start_build, deadline, c.ticks)
+            publication = c.refresh_now(doc, max(0.0, deadline - c.ticks()))
+            if doc.has_element_map and publication is not None:
+                if not settled or (c.enabled and not run.round_pulled(out)) or c.ticks() >= deadline:
+                    publication = "unknown"
+                return dict(out, publication=publication)
         return out
 
     def watch(self, stop: threading.Event) -> None:

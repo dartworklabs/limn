@@ -1,6 +1,9 @@
 """Pin-owned storage, location and command composition for one run."""
 
+import contextlib
+import sys
 import time
+import traceback
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -9,7 +12,7 @@ from typing import Any
 
 from limn.pins.application import people_facts
 from limn.pins.claims.service import PinClaims
-from limn.pins.context import Json, PinContext, who
+from limn.pins.context import Json, LocalPublication, PinContext, who
 from limn.pins.editing.http import EditingRequests
 from limn.pins.editing.service import EditScope, PinEditing
 from limn.pins.lifecycle.service import PinLifecycle
@@ -188,7 +191,7 @@ class PinCommands:
     identity_source: Callable[[Principal], IdentitySource]
     # The composition root's effect that brings a watched document's files up to date (pull, then import) by its key,
     # run before a close awaiting review is written; by default nothing.
-    refresh_watched: Callable[[str], object] = lambda key: None
+    refresh_watched: Callable[[str], Mapping[str, object]] = lambda key: {}
     # The verdict keys a document declares now (limn.pins.needs.VerdictKeys), the document owner's answer the
     # composition root wires; by default no document declares any.
     verdict_keys: VerdictKeys = lambda doc: ()
@@ -308,9 +311,23 @@ class PinCommands:
         doc = self.doc_by_key(self.pin_doc_key(r))
         return doc is None or not doc.renders_in_browser
 
-    def refresh_files(self, r: Record) -> None:
-        """Bring the files of the document pin record r belongs to up to date (the refresh_watched collaborator, by key)."""
-        self.refresh_watched(self.pin_doc_key(r))
+    def refresh_files(self, r: Record) -> LocalPublication | None:
+        """Refresh before taking the pin lock. Report local publication for figures only, even on a failed refresh."""
+        key = self.pin_doc_key(r)
+        doc = self.doc_by_key(key)
+        try:
+            publication = self.refresh_watched(key).get("publication")
+        except Exception:  # A failed pull or import must not prevent the close. The watch can catch up later.
+            with contextlib.suppress(OSError, ValueError):
+                traceback.print_exc(file=sys.stderr)
+            publication = None
+        if doc is None or not doc.has_element_map:
+            return None
+        if publication == "current":
+            return "current"
+        if publication == "pending":
+            return "pending"
+        return "unknown"
 
     def doc_by_key(self, key: object) -> Doc | None:
         """The document of this instance whose key is `key`, or None (limn.runtime.documents.doc_by_key)."""

@@ -922,17 +922,14 @@ class BadgeWords(unittest.TestCase):
                 r"^\| `[⊂∩⏳✎⚠]",
             )
 
-    def test_skill_teaches_figure_pins_and_rebuilds_only_latex(self):
-        """Both SKILLs carry the 요소 잃음 marker row, the figure pin rule tied to the section title — 그림(요소 지도),
-        the three origins of a figure region pin, and a rebuild rule keyed on kind "tex" (not the old view-only
-        line)."""
+    def test_skill_teaches_figure_pins_and_rebuilds_tex_and_typst(self):
+        """Both guides explain figure pin recovery and give the rebuild command for LaTeX and Typst manuscripts."""
         for path, head, end, words in (
             (
                 SKILL_MD,
                 "### Markers in the number column",
                 "### Rules",
                 (
-                    'kind` in `GET /api/docs` is `"tex"`',
                     "figure repository",
                     "— 그림(요소 지도)",
                     "design file",
@@ -943,13 +940,17 @@ class BadgeWords(unittest.TestCase):
                 SKILL_KO,
                 "### 번호 칸의 표시",
                 "### 규칙",
-                ('`kind` 가 `"tex"`', "그림 저장소", "— 그림(요소 지도)", "디자인 파일", "읽지 못"),
+                ("그림 저장소", "— 그림(요소 지도)", "디자인 파일", "읽지 못"),
             ),
         ):
             skill = path.read_text(encoding="utf-8")
             self.assertIn("| `요소 잃음` |", skill[skill.index(head) : skill.index(end)])
             for w in words:
                 self.assertIn(w, skill)
+            rules = skill[skill.index(end) : skill.index("\n## ", skill.index(end))]
+            rebuild = next((line for line in rules.splitlines() if "`POST /api/rebuild?async=1" in line), "")
+            self.assertIn('`"tex"`', rebuild, path.name)
+            self.assertIn('`"typst"`', rebuild, path.name)
             self.assertNotIn("View-only documents have no rebuild.", skill)
             self.assertNotIn("보기 전용 문서는 재빌드가 없다.", skill)
 

@@ -7,26 +7,31 @@ input records untouched. Persistence and transaction ordering belong to callers.
 from dataclasses import dataclass
 from typing import Any
 
+from limn.pins.guard_rules import BaseRevision, StaleRevision, revision_conflict
 from limn.pins.model import Actor, Claim, DonePin, OpenPin, Pin, ReviewPin
 from limn.pins.thread import CLAIM_FIELDS, rev_after, signature
+from limn.platform.values import is_int
 
 
 @dataclass(frozen=True)
 class ClaimRequest:
-    """A claim command with positive minute values, even when created outside HTTP.
+    """A claim command with positive minute values and an optional observed pin revision.
 
     The HTTP boundary clamps its separate ceiling; internal callers may use a longer positive lifetime.
     """
 
     ttl_min: int
     eta_min: int | None = None
+    base_rev: BaseRevision | None = None
 
     def __post_init__(self) -> None:
-        """Reject durations that would make a new marker expired or have a non-integer minute count."""
+        """Reject invalid durations and revisions even when the command was constructed outside HTTP."""
         if type(self.ttl_min) is not int or self.ttl_min < 1:
             raise ValueError("ttl_min must be a positive integer")
         if self.eta_min is not None and (type(self.eta_min) is not int or self.eta_min < 1):
             raise ValueError("eta_min must be a positive integer")
+        if self.base_rev is not None and not is_int(self.base_rev):
+            raise ValueError("base_rev must be an integer")
 
 
 @dataclass(frozen=True)
@@ -54,12 +59,15 @@ class NotClaimed:
 
 def claim(
     pin: Pin, by: Actor, now: float, at: str, request: ClaimRequest, legacy_start: float | None
-) -> OpenPin | ClaimClosedPin | ClaimedByOther:
-    """Place or extend the in-progress marker on an open pin; a closed pin is refused.
+) -> OpenPin | StaleRevision | ClaimClosedPin | ClaimedByOther:
+    """Place or extend the in-progress marker only on the observed revision, before checking state and holder.
 
     now is epoch seconds and at the same moment as the store's time string. legacy_start is the epoch of an old
     claim's claimed_at, used only to backfill claim_ts when extending a claim written before claim_ts existed.
     """
+    conflict = revision_conflict(pin, request.base_rev)
+    if conflict is not None:
+        return conflict
     match pin:
         case OpenPin():
             return claim_open(pin, by, now, at, request, legacy_start)

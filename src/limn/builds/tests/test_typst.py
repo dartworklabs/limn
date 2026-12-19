@@ -13,7 +13,7 @@ import pytest
 
 from limn.builds import artifacts, engine, typst_parse
 from limn.builds.queries import TypstGeometry
-from limn.builds.values import BuildFailed, BuildOk
+from limn.builds.values import BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 
 from helpers import Base, jreq, pick, ps, req, set_config, split_resp
@@ -126,6 +126,23 @@ class Typst(Base):
         """Use a real request so document inference and the suggestion checks both run."""
         code, _, out = split_resp(self.talk(jreq("POST", route, body)))
         return code, json.loads(out)
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_same_key_and_filename_do_not_reuse_a_different_typst_manuscript(self):
+        """The saved inputs name main.typ in either folder. Their published sources still differ."""
+        first, second = self.src / "first", self.src / "second"
+        for folder in (first, second):
+            folder.mkdir()
+            (folder / "main.typ").write_text(folder.name)
+        for folder in (first, second):
+            doc = Doc("paper", "Paper", "typst", folder, folder / "main.typ", paths=ps.APP.C.paths)
+            self.assertIsInstance(self.builds.init_doc(doc, no_build=True, wait=True), BuildOk)
+            self.assertIsInstance(self.builds.init_doc(doc, no_build=True, wait=True), BuildSkipped)
+            pdf = artifacts.cur_pages(doc) / doc.pdf_name
+            self.assertIn(folder.name, subprocess.check_output(["pdftotext", pdf, "-"], text=True))
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),

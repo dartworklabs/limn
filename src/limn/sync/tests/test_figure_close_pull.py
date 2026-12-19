@@ -352,6 +352,7 @@ class FigureCloseThroughTheServer(AccessBase):
         the merged PDF: the pull and the import came first."""
         answer = self.close({"reply": "키웠습니다", "ref": "PR #3 (%s)" % self.merged[:7]})
         self.assertEqual(answer["state"], "review")
+        self.assertEqual(answer.get("publication"), "current")
         self.assertEqual(len(self.seen), 1)
         types, head, pages = self.seen[0]
         self.assertEqual((types, head), (["review_requested"], self.merged))
@@ -366,7 +367,7 @@ class FigureCloseThroughTheServer(AccessBase):
             ("no reference", {"reply": "done"}, None),
         ):
             with self.subTest(name):
-                self.close(body, headers)
+                self.assertNotIn("publication", self.close(body, headers))
                 self.assertEqual((self.repo.head(), cur_pages(self.fig).name), (self.before, self.first))
                 ps.APP.pin_lifecycle.reopen_pin(self.pid, self.reopen_authority())
 
@@ -408,6 +409,7 @@ class FigureCloseThroughTheServer(AccessBase):
         ):
             answer = self.close({"ref": "PR #3 (%s)" % self.merged[:7]})
         self.assertEqual(answer["state"], "review")
+        self.assertEqual(answer.get("publication"), "unknown")
         self.assertEqual([types for types, _, _ in self.seen], [["review_requested"]])
         self.assertEqual(err.getvalue().count("OSError: No space left on device"), 1)
 
@@ -436,14 +438,24 @@ class FigureCloseThroughTheServer(AccessBase):
         answer = self.close({"ref": "PR #3 (%s)" % self.merged[:7]})
         self.assertLess(time.monotonic() - began, 1.0 + 1.5)
         self.assertEqual(answer["state"], "review")
+        self.assertEqual(answer.get("publication"), "unknown")
         self.assertEqual(self.seen, [(["review_requested"], self.before, self.first)])
 
     def test_without_git_pull_a_close_never_pulls(self):
         """--git-pull off: the agent's close with a reference leaves the checkout at its commit (Limn moves a checkout
-        only when the instance pulls), and nothing new is imported."""
+        only when the instance pulls). The local pair is current even though the named commit is still upstream."""
         set_config(git_pull=False)
-        self.close({"ref": "PR #3 (%s)" % self.merged[:7]})
+        answer = self.close({"ref": "PR #3 (%s)" % self.merged[:7]})
+        self.assertEqual(answer.get("publication"), "current")
         self.assertEqual((self.repo.head(), cur_pages(self.fig).name), (self.before, self.first))
+
+    def test_a_mismatched_local_pair_still_closes_into_review_with_publication_pending(self):
+        """A producer has replaced only the PDF. The close reports the gap and keeps serving the last good build."""
+        set_config(git_pull=False)
+        (self.fig.src / "figures.pdf").write_bytes(minimal_pdf("fig v2"))
+        answer = self.close({"ref": "PR #3"})
+        self.assertEqual((answer["state"], answer.get("publication")), ("review", "pending"))
+        self.assertEqual((cur_pages(self.fig) / self.fig.pdf_name).read_bytes(), minimal_pdf("fig v1"))
 
     def builds_done(self, docs):
         """Wait until no build of docs is running (each build lock comes free within 30 s)."""
@@ -534,6 +546,7 @@ class CommandCloseThroughTheServer(AccessBase):
         command made from it; the build is recorded with the merged commit as its head."""
         code, answer = self.call("POST", "/api/pins/%d/close" % self.pid, {"reply": "키웠습니다", "ref": "PR #3"})
         self.assertEqual((code, answer["state"]), (200, "review"), answer)
+        self.assertEqual(answer.get("publication"), "current")
         self.assertEqual(self.seen, [(["review_requested"], self.merged, minimal_pdf("fig v2"))])
         self.assertEqual((self.fig.dir / "head.txt").read_text(encoding="utf-8"), self.merged[:7])
 

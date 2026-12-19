@@ -8,7 +8,7 @@ run settings and a frozen clock or a patched setting in a test reaches them.
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, NamedTuple, Protocol, TypeAlias
+from typing import Any, Literal, NamedTuple, Protocol, TypeAlias
 
 from limn.pins.location.lookup import PinLocation
 from limn.pins.mentions import NoteTags
@@ -21,6 +21,7 @@ from limn.security.audit import AuditAction
 Json: TypeAlias = dict[str, Any]  # a request's actor, a stored pin record, a notice
 Row: TypeAlias = dict[str, Any]  # one stored pin record as JSON gives it (limn.pins.store.Row)
 Event: TypeAlias = dict[str, Any]  # one events.jsonl record before emit fills in seq/at/ts
+LocalPublication: TypeAlias = Literal["current", "pending", "unknown"]
 
 
 class MakeEvent(Protocol):
@@ -96,9 +97,10 @@ class PinContext:
     builds: BuildAnswers
     # Whether the document a pin record belongs to has its files watched (a figure document, a view-only PDF), and the
     # effect that brings those files up to date - one fast-forward pull and the import it lets in - before a close
-    # awaiting review is written (lifecycle.rules.refreshes_before_close). By default nothing is watched.
+    # awaiting review is written (lifecycle.rules.refreshes_before_close). Only a figure reports local publication.
+    # By default nothing is watched.
     watches_files: Callable[[Mapping[str, Any]], bool] = lambda record: False
-    refresh_files: Callable[[Mapping[str, Any]], object] = lambda record: None
+    refresh_files: Callable[[Mapping[str, Any]], LocalPublication | None] = lambda record: None
     # The verdict keys a document declares now (limn.pins.needs.VerdictKeys), read just before a new pin's transaction
     # takes the pin lock. By default no document declares any, so every verdict pin is refused.
     verdict_keys: VerdictKeys = lambda doc: ()

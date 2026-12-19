@@ -200,7 +200,8 @@ class BuildRequests:
         return until
 
     def init_doc(self, doc: Doc, no_build: bool, wait: bool) -> FinishedBuild | BuildStarted | BuildBusy | BuildSkipped:
-        """Restore build history and start a needed build, synchronously only when requested. A document with an element
+        """Check the publication before restoring history and starting a needed build, waiting only when requested.
+        Old pages under a reused key are not the new manuscript's first build. A document with an element
         map first has what a build command's run cut short by the server stopping left rejected
         (figure.reject_interrupted_run, under its build lock when that is free; with no command configured now, its mark
         is dropped too). One with a build command then runs that command (and imports what it leaves) when
@@ -211,6 +212,8 @@ class BuildRequests:
         doc.dir.mkdir(parents=True, exist_ok=True)
         if doc.root:
             build.migrate_pages(doc)
+        if doc.builds_from_source:
+            engine.check_startup_publication(doc, self.settings().state)
         build.seed_builds(doc, self.settings().state)
         # a lock held now is a build of doc already running, which rewrites the mark itself
         if doc.has_element_map and doc.lock.acquire(blocking=False):
@@ -288,6 +291,28 @@ class BuildRequests:
             "manuscript watch:%s:%s" % (what, type(error).__name__),
             lambda: "warning: manuscript watch failed for %s: %s: %s" % (what, type(error).__name__, error),
         )
+
+    def refresh_for_close(self, doc: Doc, wait: float) -> figure.LocalPublication | None:
+        """Run the waiting watch tick and verify a figure's local publication within the same budget.
+
+        A tick may have had nothing to start or lost the start to the regular watch. Wait for the build lock again
+        before reading the publication in either case. A view-only PDF still gets its redraw but no figure answer.
+        """
+        if doc.has_element_map and wait <= 0:
+            return "unknown"
+        deadline = time.monotonic() + wait
+        self.refresh_watched_now(doc, wait)
+        if not doc.has_element_map:
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not doc.lock.acquire(timeout=remaining):
+            return "unknown"
+        try:
+            if time.monotonic() >= deadline:
+                return "unknown"
+            return figure.local_publication(doc, self.figure_looks, deadline)
+        finally:
+            doc.lock.release()
 
     def refresh_watched_now(self, doc: Doc, wait: float) -> bool:
         """The watch tick for doc, waited for within `wait` seconds: first doc's build lock (an import or redraw the

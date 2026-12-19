@@ -7,10 +7,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from posixpath import isabs
 from types import MappingProxyType
+from typing import NewType, TypeGuard
 
+from limn.pins.guard_rules import BaseRevision, StaleRevision, revision_conflict
 from limn.pins.model import Actor, Agent, DonePin, OpenPin, Person, Pin, Record, ReviewPin, ThreadEntry
-from limn.pins.thread import CLAIM_FIELDS, PinT, author, rev_after, signature, thread_message, with_entry
+from limn.pins.thread import CLAIM_FIELDS, PinT, author, rev_after, round_marks, signature, thread_message, with_entry
 from limn.platform.values import is_int
+
+CloseId = NewType("CloseId", int)
 
 # What a reopen forgets: the last close and any review or confirmation of it.
 CLOSE_FIELDS = ("close_reply", "close_ref", "changes", "changes_at", "review", "confirmed_by", "confirmed_at")
@@ -52,17 +56,33 @@ def confirmer(actor: Actor) -> Person | AgentCannotConfirm:
             return AgentCannotConfirm()
 
 
-def confirm(
-    pin: Pin, by: Person, at: str, shown: str | None = None
-) -> DonePin | AlreadyDone | PinStillOpen | ShownCloseChanged:
-    """Confirm a pin awaiting review; a done pin comes back as AlreadyDone and an open one as PinStillOpen.
+def is_close_id(value: object) -> TypeGuard[CloseId]:
+    """Only a positive integer can name a close entry. A boolean must never compare equal to entry one."""
+    return is_int(value) and value > 0
 
-    shown is the done_at of the close the person saw, when the request names one. A closed pin whose close is another
-    one comes back as ShownCloseChanged and is not confirmed, so an approval never lands on a result nobody looked at.
-    Without shown any close is confirmed, as before the field existed.
+
+def _matches_close_id(pin: ReviewPin | DonePin, close_id: CloseId) -> bool:
+    """Check the last close, ignoring later replies and confirmations. A missing close cannot match."""
+    thread = pin.core.thread or ()
+    last_close, _ = round_marks(thread)
+    return last_close >= 0 and thread[last_close].id == close_id
+
+
+def confirm(
+    pin: Pin, by: Person, at: str, shown: str | None = None, close_id: CloseId | None = None
+) -> DonePin | AlreadyDone | PinStillOpen | ShownCloseChanged:
+    """Confirm the shown close, leaving an open pin or an already confirmed result unchanged.
+
+    Both optional observations must match when present. The latest close entry distinguishes closes in the same
+    second even when other entries follow it. A legacy thread without a close can only match by time or omission.
+    A malformed close id supplied directly by an internal caller raises ValueError.
     """
+    if close_id is not None and not is_close_id(close_id):
+        raise ValueError("close_id must be a positive integer")
     match pin:
         case ReviewPin() | DonePin() if shown is not None and pin.close.at != shown:
+            return ShownCloseChanged(pin)
+        case ReviewPin() | DonePin() if close_id is not None and not _matches_close_id(pin, close_id):
             return ShownCloseChanged(pin)
         case ReviewPin():
             return confirm_review(pin, by, at)
@@ -88,7 +108,7 @@ def confirm_review(pin: ReviewPin, by: Person, at: str) -> DonePin:
 
 @dataclass(frozen=True)
 class CloseRequest:
-    """A close's reply, ref, changed ranges and review choice, with local shapes guarded on construction.
+    """A close's reply, ref, changed ranges, review choice and optional observed pin revision.
 
     The boundary checks text limits and paths against the manuscript; changes are copied into immutable mappings so a
     caller cannot change a range after validation. review None leaves the choice to the closer: an agent's close
@@ -99,6 +119,7 @@ class CloseRequest:
     ref: str | None = None
     changes: tuple[Record, ...] = ()
     review: bool | None = None
+    base_rev: BaseRevision | None = None
 
     def __post_init__(self) -> None:
         """Reject malformed local fields before a direct caller can save a broken close record."""
@@ -108,6 +129,8 @@ class CloseRequest:
             raise ValueError("ref must be a string")
         if self.review is not None and not isinstance(self.review, bool):
             raise ValueError("review must be a boolean")
+        if self.base_rev is not None and not is_int(self.base_rev):
+            raise ValueError("base_rev must be an integer")
         if not isinstance(self.changes, tuple):
             raise ValueError("changes must be a tuple of ranges")
         for change in self.changes:
@@ -158,11 +181,13 @@ def refreshes_before_close(by: Actor, request: CloseRequest, watched: bool) -> b
     return watched and bool(request.ref and request.ref.strip()) and closes_into_review(by, request)
 
 
-def decide_close(pin: Pin, by: Actor, at: str, request: CloseRequest) -> PinClosed | AlreadyClosed:
-    """What closing does: an open pin is closed (into review when an agent closes it, unless the request says -
-    closes_into_review), a closed one is left alone."""
+def decide_close(pin: Pin, by: Actor, at: str, request: CloseRequest) -> PinClosed | AlreadyClosed | StaleRevision:
+    """Only an open pin must match the supplied revision. Replaying a completed close stays idempotent."""
     match pin:
         case OpenPin():
+            conflict = revision_conflict(pin, request.base_rev)
+            if conflict is not None:
+                return conflict
             return PinClosed(by, at, request.reply, request.ref, request.changes, closes_into_review(by, request))
         case ReviewPin() | DonePin():
             return AlreadyClosed(pin)
