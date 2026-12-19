@@ -4236,7 +4236,7 @@ function applyLayout() {
     placeMore();
   }
   frameHost().drawChangesView();
-  // From the sheet straight to wide the bar shows only once applySide has drawn the panel: the focus goes back now.
+  // A band change may reveal the focused control only after the panel and status line have settled.
   if (keep && document.activeElement !== keep) keep.focus({ preventScroll: true });
   return true;
 }
@@ -4253,6 +4253,10 @@ function placeBarTools() {
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
     had = !!focused && bar.contains(focused);
+  // Keep one set of actions and listeners. On desktop they belong to the document even with the pin list closed.
+  if (LAYOUT === LAYOUT_MODE.WIDE) {
+    if (bar.parentElement !== $('#doc-nav')) $('#nav-side').before(bar);
+  } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== leftGroup || leftGroup.previousElementSibling !== rightGroup)
@@ -4308,7 +4312,7 @@ function applySide() {
     findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
-  $('#nav-side').hidden = LAYOUT === LAYOUT_MODE.WIDE ? open : BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;
+  $('#nav-side').hidden = BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;
   gripAria();
   frameHost().updateReviewCount();
   syncBackLayer(closeTopLayer);
@@ -4388,15 +4392,11 @@ function focusSideToggle() {
       !(LAYOUT !== LAYOUT_MODE.WIDE && $('#bar1').contains(focused)));
   if (hidden) (LAYOUT === LAYOUT_MODE.WIDE ? $('#nav-side') : $('#btn-side')).focus({ preventScroll: true });
 }
-// [핀 N], Ctrl/⌘+\ and the handle's Enter: collapse with the slide, or open. Collapsing moves a focus out of the hidden
-// panel; opening from the wide nav bar's [핀 N] (which hides as the panel opens) moves the focus to the handle beside the
-// panel.
+// A persistent toggle keeps keyboard focus. A collapsing panel only releases focus from controls it hides.
 function toggleSide() {
-  const open = !SIDE_OPEN,
-    focused = document.activeElement;
+  const open = !SIDE_OPEN;
   setSide(open, true, true);
   if (!open) focusSideToggle();
-  else if (LAYOUT === LAYOUT_MODE.WIDE && focused === $('#nav-side')) $('#grip').focus({ preventScroll: true });
 }
 // The first drag-collapse on a wide screen says once how to bring the panel back (it leaves only a 6px rail behind).
 function coachSideCollapsed() {
@@ -6900,8 +6900,8 @@ function docFit() {
       } // its margin is the bar's one flexible gap
       if (control.id === 'paper-identity' || control.id === 'status') used += whole(control);
       else used += control.getBoundingClientRect().width;
-      if (!control.matches('#nav-page,#nav-side')) used += pixels(style.marginLeft) + pixels(style.marginRight);
-    } // those two stand after the flexible gap
+      if (!control.matches('#nav-page,#nav-side,#bar1')) used += pixels(style.marginLeft) + pixels(style.marginRight);
+    } // these controls can follow or own the flexible gap
     const room =
       bar.clientWidth -
       pixels(barStyle.paddingLeft) -
@@ -7047,6 +7047,7 @@ function docFitSoon() {
 if (window.ResizeObserver) {
   const observer = new ResizeObserver(docFitSoon);
   observer.observe($('#doc-nav'));
+  observer.observe($('#bar1'));
   observer.observe($('#status'));
   for (const control of $$('#doc-nav>*')) if (control.id !== 'doc-links') observer.observe(control);
 }
@@ -12600,6 +12601,7 @@ $('#search-hint').textContent = IS_MAC ? '⌘F' : 'Ctrl F';
 if (window.ResizeObserver) {
   const fitObserver = new ResizeObserver(() => requestAnimationFrame(searchFit));
   fitObserver.observe($('#doc-nav'));
+  fitObserver.observe($('#bar1'));
   fitObserver.observe($('#search-box'));
   for (const child of $('#doc-nav').children) if (child.id !== 'doc-search') fitObserver.observe(child);
   // The short band moves the status line into the bar (documents/view-status.ts); a new message changes its width.
@@ -15328,7 +15330,10 @@ const LONGPRESS_MS = 450;
     if (LAYOUT === LAYOUT_MODE.NARROW || (event.pointerType === 'mouse' && event.button !== 0)) return;
     event.preventDefault();
     hideTip();
+    // Pressing the departing handle settles it. Only a press on the collapsed rail should reopen it.
+    const closing = document.body.classList.contains('side-closing');
     finishSideSlide();
+    if (closing) return;
     drag = {
       id: event.pointerId,
       x: event.clientX,

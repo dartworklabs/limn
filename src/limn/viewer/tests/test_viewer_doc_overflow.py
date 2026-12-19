@@ -78,7 +78,7 @@ SHOWN_FIRST = {
     "fold inner 841x673": ["ms", "rr", "sp", "cl"],
 }
 SHOWN_LAST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl", "dv"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "dv"],
     "tablet 768x1024": ["ms", "dv"],
     "tablet 1024x768": ["ms", "rr", "sp", "cl", "dv"],
     "fold inner 673x841": ["ms", "dv"],
@@ -259,7 +259,7 @@ class WholeLinks(ManyDocsBase):
         page.keyboard.press("Alt+Digit9")
         page.wait_for_function("DOC==='r1'")
         settle(page)
-        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "r1"])
+        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "hl", "r1"])
 
     def test_the_paper_name_stays_whole_while_links_fold(self):
         """On the desktop and in the crowded 1100px window the instance's name is drawn whole while links are folded:
@@ -274,7 +274,7 @@ class WholeLinks(ManyDocsBase):
 
     def test_the_row_refits_as_the_bar_changes(self):
         """The 1440 desktop narrowed to 1100px folds more links, the instance's name still whole; collapsing the pin
-        panel there (Ctrl+\\) gives some back; each time the links shown are whole."""
+        panel there (Ctrl+\\) keeps the same links; each time the links shown are whole."""
         page = self.view(BARS["desktop 1440x900"], "ms")
         wide = self.row(page)["n"]
         page.set_viewport_size({"width": 1100, "height": 900})
@@ -289,7 +289,7 @@ class WholeLinks(ManyDocsBase):
         page.wait_for_function("!SIDE_OPEN")
         settle(page)
         roomy = self.row(page)
-        self.assertLess(roomy["n"], narrow["n"])
+        self.assertEqual(roomy["shown"], narrow["shown"])
         self.assertEqual(roomy["cut"], [])
 
 
@@ -630,13 +630,15 @@ class WithSearch(ManyDocsBase):
         settle(page)
         self.assertEqual((page.evaluate(where), self.row(page)), (before, row))
 
-    def test_four_documents_leave_the_search_its_field(self):
-        """With four documents on the desktop the search is a field in the bar, not the magnifier."""
+    def test_four_documents_keep_their_names_when_search_folds(self):
+        """The search switches to its icon before any of the four long document names fold."""
         page = self.view(BARS["desktop 1440x900"], "ms")
         page.evaluate("DOCS=DOCS.slice(0,4); drawDocTabs()")
-        settle(page)
-        self.assertEqual(page.evaluate("document.querySelector('#doc-search').dataset.mode"), "inline")
-        self.assertEqual(self.row(page)["n"], 0)
+        for width, mode in ((1440, "icon"), (1560, "inline")):
+            page.set_viewport_size({"width": width, "height": 900})
+            settle(page)
+            self.assertEqual(page.locator("#doc-search").get_attribute("data-mode"), mode)
+            self.assertEqual(self.row(page)["n"], 0)
 
 
 # A focused control's ring as drawn: its outline (style, width, offset), the box the ring's outer edge makes, every box
@@ -785,7 +787,7 @@ LADDER_LONG = {
     ("tablet 768x1024", "sp"): ("tabs", ["sp"]),
     ("fold inner 673x841", "rr"): ("name", "…"),
     ("fold inner 673x841", "sp"): ("name", "Supplementary information, adaptive mode"),
-    ("crowded 1100x800", "rr"): ("name", "…"),
+    ("crowded 1100x800", "rr"): ("name", "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본"),
     ("crowded 1100x800", "sp"): ("tabs", ["sp"]),
 }
 

@@ -4753,7 +4753,6 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                     ("#section-strip", "bottom"),
                     ("#grip", "left"),
                     ("#right", "left"),
-                    ("#bar1", "bottom"),
                     ("#bar2", "bottom"),
                 ),
                 (),

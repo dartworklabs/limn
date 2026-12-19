@@ -1408,6 +1408,7 @@ $('#search-hint').textContent = IS_MAC ? '⌘F' : 'Ctrl F';
 if (window.ResizeObserver) {
   const fitObserver = new ResizeObserver(() => requestAnimationFrame(searchFit));
   fitObserver.observe($('#doc-nav'));
+  fitObserver.observe($('#bar1'));
   fitObserver.observe($('#search-box'));
   for (const child of $('#doc-nav').children) if (child.id !== 'doc-search') fitObserver.observe(child);
   // The short band moves the status line into the bar (documents/view-status.ts); a new message changes its width.

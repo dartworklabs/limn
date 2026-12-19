@@ -5,8 +5,9 @@ body.md-surface #nav-page,body.md-surface #section-page,body.md-surface #doc-sea
 body.md-surface #btn-zoom-out,body.md-surface #btn-zoom-in,body.md-surface #btn-actual,body.md-surface #btn-fit,body.md-surface #btn-select,
 body.md-surface #sel-bar,body.md-surface #m-download,body.md-surface #ns-page,body.md-surface #ns-pages,body.md-surface #ns-search,
 body.md-surface .m-row:has(#m-zoom-l){display:none!important}
-/* Without search and the page counter, the pin toggle owns the remaining nav space. */
-body.md-surface #doc-nav #nav-side{margin-left:auto}
+/* Without search and the page counter, push the remaining actions to the right. */
+body.lay-wide.md-surface #bar1{margin-left:auto}
+body.compact.md-surface #doc-nav #nav-side{margin-left:auto}
 /* The column is as wide as the pane allows (46rem at most), never as wide as its widest line: #doc is fit-content for pages
    (components.css, responsive.css), and a code line's or a table's min-content width would widen the column past a phone's
    screen. A long code line or a wide table scrolls inside its own box instead. */

@@ -796,7 +796,7 @@ class DesktopPanelCollapse(ViewerBase):
                 page.wait_for_function("!SIDE_OPEN&&!document.body.classList.contains('side-closing')")
                 s = page.evaluate(PROBE)
                 self.assertIsNone(s["list"])
-                self.assertIsNone(s["bar1"])  # the tools hide with the panel
+                self.assertIsNotNone(s["bar1"])  # document tools stay in the header
                 self.assertAlmostEqual(s["grip"]["r"], s["vw"], delta=1)  # the rail sits at the right edge
                 self.assertEqual(s["grip"]["w"], 6)
                 self.assertIsNotNone(s["nav"])
@@ -813,7 +813,7 @@ class DesktopPanelCollapse(ViewerBase):
                 page.wait_for_function("SIDE_OPEN")
                 s = page.evaluate(PROBE)
                 self.assertEqual((s["w"], s["prefs"].get("sideClosed")), (400, False))
-                self.assertIsNone(s["nav"])
+                self.assertEqual(nav.get_attribute("aria-expanded"), "true")
 
     def test_rail_drag_opens_at_the_minimum_once_past_half_and_then_follows(self):
         """From the rail: below T nothing opens, from T the panel shows at its minimum, above it the width follows."""
@@ -1055,13 +1055,15 @@ class ReviewRegressions(ViewerBase):
         page.wait_for_function("SIDE_OPEN&&!document.body.classList.contains('side-opening')")
         self.assertEqual(page.evaluate(PROBE)["w"], 400)
 
-    def test_opening_from_the_nav_toggle_moves_focus_to_the_handle(self):
-        """[핀 N] in the nav bar hides as the panel opens; the keyboard focus used to fall to <body>."""
+    def test_the_persistent_nav_toggle_keeps_focus_when_opening(self):
+        """Pressing Enter twice on the same header control opens and closes the panel."""
         page = self.view(DESK, prefs={"sideClosed": True})
         page.locator("#nav-side").focus()
         page.keyboard.press("Enter")
         page.wait_for_function("SIDE_OPEN")
-        self.assertEqual(page.evaluate("document.activeElement.id"), "grip")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "nav-side")
+        page.keyboard.press("Enter")
+        page.wait_for_function("!SIDE_OPEN")
 
     def test_a_hash_rewrite_keeps_the_back_layers_history_entry(self):
         """setHash() used replaceState(null): after a document switch the pushed entry was no longer recognized as ours."""
@@ -2091,14 +2093,7 @@ class LayoutNotPointer(ViewerBase):
         )
 
     def test_a_mouse_at_1440_keeps_the_desktop_geometry_to_the_pixel(self):
-        """1440x900 with a mouse: the page's margins and box, its first mark's badge, the panel's tool bar, section head and
-        first card, and the help and Trash dialogs sit where they sat before the touch edge grid (UX audit V2/V6): the
-        desktop layout is unchanged - but for the cross-resolution pass: the tool bar ends in one [⋯] where the bell, the theme
-        button and [?] were (3b), its ends and the section head's chevron moved onto the panel's box and text lines (4a: the
-        tool bar 4px in on either side, the toggle and chevron 12px right), and its controls 2px down, 6px from the instance
-        stripe over the panel's top and 6px from the row's line (the symmetry audit), and the zoom button (a fixed 44px)
-        stands before [↔] (the actual-size view, which moved the group's left edges). (The documents sheet, which only the
-        phone opened, is the phone's navigation sheet.)
+        """1440x900 with a mouse: the tools share the document header. The pin content keeps its position.
         What CSS lengths, the viewport or the page size is compared to the pixel. What a label or a wrapped note sizes is
         compared by where it starts and ends, how tall it is and its order, never by its width or by the height its text
         makes - those follow the installed fonts (a tool-bar button was 71px wide here and 79px on CI), so desk_shape()
@@ -2118,18 +2113,18 @@ class LayoutNotPointer(ViewerBase):
 
 # Where the desktop's chrome sits at 1440x900 with a mouse on the ViewerBase fixture, as measured in the page: boxes are
 # [x, y, width, height] (rounded), paddings [top, right, bottom, left] (computed). A tool-bar item - the bar's children, with its
-# two groups' (display:contents) in their place, in screen order - also carries its left edge from the panel's left edge
-# (start), its right edge from the panel's right edge (end) and whether it stands right of the spacer (after: the right-aligned
+# two groups' (display:contents) in their place, in screen order - also carries its left edge from the toolbar's left edge
+# (start), its right edge from the toolbar's right edge (end) and whether it stands right of the spacer (after: the right-aligned
 # group), all taken from the unrounded boxes.
-DESK_GEOMETRY = """() => {const q = s => document.querySelector(s), R = Math.round, panel = q('#right').getBoundingClientRect(),
+DESK_GEOMETRY = """() => {const q = s => document.querySelector(s), R = Math.round,
     B = e => {const r = e.getBoundingClientRect(); return [R(r.x), R(r.y), R(r.width), R(r.height)];},
     P = e => {const c = getComputedStyle(e); return [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft];},
-    spacer = q('#bar1 .sp'), card = q('#pins .pin');
-  return {left: P(q('#left')), page: B(q('#p1')), badge: B(q('.mark [data-act=mark-jump]')), right: B(q('#right')), tool: B(q('#bar1')),
+    spacer = q('#bar1 .sp'), card = q('#pins .pin'), tools = q('#bar1').getBoundingClientRect();
+  return {left: P(q('#left')), page: B(q('#p1')), badge: B(q('.mark [data-act=mark-jump]')), right: B(q('#right')), tool: [R(tools.y),R(tools.height),R(tools.right - q('#nav-side').getBoundingClientRect().left)],
     bar: [...q('#bar1').children].flatMap(e => getComputedStyle(e).display === 'contents' ? [...e.children] : [e])
       .filter(e => e.getClientRects().length).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
       .map(e => {const r = e.getBoundingClientRect();
-        return {id: e.id || e.className, box: B(e), start: R(r.left - panel.left), end: R(panel.right - r.right),
+        return {id: e.id || e.className, box: B(e), start: R(r.left - tools.left), end: R(tools.right - r.right),
           after: r.left >= spacer.getBoundingClientRect().right};}),
     head: B(q('#sec-open .sec-head')), toggle: B(q('#open-toggle')), chevron: B(q('#open-toggle svg')), card: B(card), card_pad: P(card),
     dot: B(q('#pins .pin .st-dot')), list: P(q('#list'))};}"""
@@ -2149,7 +2144,7 @@ def desk_shape(got: dict[str, Any]) -> dict[str, Any]:
     """DESK_GEOMETRY and DESK_DIALOG's answers reduced to what the installed fonts do not move. Kept as measured: every
     box and padding that a CSS length, the viewport or the page sizes, and each dialog's x, width, paddings, max-height and
     anchor. Reduced: the tool bar to its items' order, y and height, the icon buttons' width, the first item's left edge and
-    the right-aligned group's right edges (both from the panel's edges); the section toggle to x, y and height; the card to
+    the right-aligned group's right edges (both from the toolbar's edges); the section toggle to x, y and height; the card to
     x, y and width and its paddings; a dialog's own height and, for a centred one, its y to its middle."""
     shape = {
         k: got[k] for k in ("left", "page", "badge", "right", "tool", "head", "chevron", "card_pad", "dot", "list")
@@ -2180,8 +2175,8 @@ DESK_1440 = {
     "left": ["16px", "16px", "540px", "44px"],
     "page": [290, 98, 780, 1009],
     "badge": [386, 300, 22, 22],
-    "right": [1092, 0, 348, 900],
-    "tool": [1093, 0, 347, 45],
+    "right": [1092, 45, 348, 855],
+    "tool": [4, 40, -12],
     "bar": [
         ["btn-rebuild", 10, 28, None],
         ["sp", 24, 0, None],
@@ -2191,13 +2186,13 @@ DESK_1440 = {
         ["btn-fit", 10, 28, 28],
         ["btn-more", 10, 28, 28],
     ],
-    "bar_start": 13,
+    "bar_start": 0,
     "bar_ends": {
-        "btn-zoom-out": 156,
-        "btn-zoom-in": 124,
-        "btn-actual": 76,
-        "btn-fit": 44,
-        "btn-more": 12,
+        "btn-zoom-out": 144,
+        "btn-zoom-in": 112,
+        "btn-actual": 64,
+        "btn-fit": 32,
+        "btn-more": 0,
     },
     "head": [1093, 106, 347, 40],  # The 22px toggle has 9px of space on each side.
     "toggle": [1113, 115, 22],
@@ -6591,6 +6586,28 @@ class DesktopMoreMenu(ViewerBase):
         settle(page)
         return page.evaluate(DESK_MORE)
 
+    def test_document_tools_stay_in_the_header_with_the_panel_closed(self):
+        for width in (1100, 1440):
+            with self.subTest(width=width):
+                page = self.view({"viewport": {"width": width, "height": 900}})
+                tools = page.locator("#doc-nav > #bar1")
+                self.assertTrue(tools.is_visible())
+                self.assertEqual(tools.locator("#btn-rebuild .lbl").is_visible(), width == 1440)
+                before = tools.bounding_box()
+                page.click("#nav-side")
+                page.wait_for_function("!SIDE_OPEN && !document.body.classList.contains('side-closing')")
+                self.assertEqual(tools.bounding_box(), before)
+                self.assertEqual(page.locator("#doc-nav").evaluate("e=>e.scrollWidth-e.clientWidth"), 0)
+                page.click("#btn-fit")
+                fitted = page.locator("#p1").bounding_box()["width"]
+                page.click("#btn-zoom-in")
+                zoomed = page.locator("#p1").bounding_box()["width"]
+                page.click("#btn-fit")
+                self.assertGreater(zoomed, fitted)
+                self.assertAlmostEqual(page.locator("#p1").bounding_box()["width"], fitted, delta=1)
+                self.assertTrue(self.open_more(page)["open"])
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+
     def test_the_wide_row_ends_in_one_ghost_more_button_and_the_three_icons_are_gone(self):
         """1400x850 and 1440x900 (mouse): the bell, the theme button and [?] are not in the page; [⋯] is the row's last
         control, a ghost (no fill, no border) as tall as the row's other controls."""
@@ -6727,9 +6744,9 @@ class HelpGuideLink(ViewerBase):
 
 
 # The desktop panel's x-lines as drawn (4a of the cross-resolution pass), each [from the panel's inner left edge, from its right
-# edge]: what the grid puts on the box line - the tool row's first and last controls, the meta's text, person and review chip, the
+# edge]: what the grid puts on the box line - the meta's text, person and review chip, the
 # composer's location row, fields and save row, the section head's last tool, a card - and the unboxed text and glyphs it puts
-# on the text line - the tool row's first label, the section chevron, a card's dot and note, the last section tool's label. A text
+# on the text line - the section chevron, a card's dot and note, the last section tool's label. A text
 # line is the text's box (a range), not its ink: where it starts does not follow the installed fonts.
 DESK_LINES = """() => {const q = s => document.querySelector(s), vis = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
   const P = q('#right').getBoundingClientRect(), L = P.left + parseFloat(getComputedStyle(q('#right')).borderLeftWidth), Rt = P.right;
@@ -6739,8 +6756,6 @@ DESK_LINES = """() => {const q = s => document.querySelector(s), vis = e => !!e 
     while ((n = w.nextNode())) {if (!n.nodeValue.trim()) continue; const g = document.createRange(); g.selectNodeContents(n);
       for (const x of g.getClientRects()) if (x.width > 0.5) {a = Math.min(a, x.left); b = Math.max(b, x.right);}}
     if (a < 1e9) out[k] = [r2(a - L), r2(Rt - b)];};
-  const bar = [...q('#bar1').querySelectorAll('button,input')].filter(vis).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-  box('barFirst', bar[0]); text('barFirstText', bar[0]); box('barLast', bar[bar.length - 1]);
   text('metaText', q('#meta-txt')); box('metaMe', q('#me')); box('metaChip', q('#rv-chip'));
   text('loc', q('#c-loc')); box('copy', q('#c-copy')); box('note', q('#note')); box('kind', q('#c-kind')); box('kindEnd', q('#c-sg-tg')); text('cap', q('#c-cap'));
   const ca = [...document.querySelectorAll('#c-actions button')].filter(vis); if (ca.length) {box('saveFirst', ca[0]); box('saveLast', ca[ca.length - 1]);}
@@ -6759,7 +6774,6 @@ class DesktopGrid(ViewerBase):
     row's start, as the composer keeps its labels with its fields."""
 
     BOX = (
-        "barFirst",
         "metaText",
         "metaMe",
         "metaChip",
@@ -6774,7 +6788,7 @@ class DesktopGrid(ViewerBase):
         "tool",
         "card",
     )
-    TEXT = ("barFirstText", "chevron", "cardDot")
+    TEXT = ("chevron", "cardDot")
 
     def lines(self, device, lang="ko"):
         """DESK_LINES on device in lang, with the panel open, a review chip in the meta and the composer open on a pick."""
@@ -6785,11 +6799,10 @@ class DesktopGrid(ViewerBase):
         return page.evaluate(DESK_LINES)
 
     def test_boxes_start_on_the_box_line_and_unboxed_text_on_the_text_line(self):
-        """1440x900 and 1400x850 with a mouse, Korean and English: the tool row's first and last controls, the meta's text and
+        """1440x900 and 1400x850 with a mouse, Korean and English: the meta's text and
         person, the composer's location row, note, kind, range caption and save row, the section head's last tool and a
-        card start 12px in from the panel's inner edge and the controls end 12px in from its right edge (the tool row was 8;
-        the kind row ends in its [제안 수정] switch);
-        the tool row's first label, the section chevron and a card's dot start 25px in (13, 13 and 25 before), and the last
+        card start 12px in from the panel's inner edge and the controls end 12px in from its right edge (the kind row ends in its [제안 수정] switch);
+        the section chevron and a card's dot start 25px in (13, 13 and 25 before), and the last
         section tool's label ends 25px in (21). A card's note, its first comment's, starts on a reply's text edge, 28px past
         the text line. The meta's review chip starts 12px in when it wraps to the row's start, and the person ends the row,
         12px in from the panel's right edge, wherever the chip stands."""
@@ -6798,11 +6811,8 @@ class DesktopGrid(ViewerBase):
                 with self.subTest(w=device["viewport"]["width"], lang=lang):
                     got = self.lines(device, lang)
                     self.assertEqual(set(self.BOX + self.TEXT) - set(got), set(), got)
-                    left = {
-                        k: got[k][0]
-                        for k in ("barFirst", "metaText", "loc", "note", "kind", "cap", "saveFirst", "card")
-                    }
-                    right = {k: got[k][1] for k in ("barLast", "copy", "note", "kindEnd", "saveLast", "tool", "card")}
+                    left = {k: got[k][0] for k in ("metaText", "loc", "note", "kind", "cap", "saveFirst", "card")}
+                    right = {k: got[k][1] for k in ("copy", "note", "kindEnd", "saveLast", "tool", "card")}
                     if got["metaChip"][0] == got["metaText"][0]:  # the chip wrapped to the row's start
                         left["metaChip"] = got["metaChip"][0]
                     right["metaMe"] = got["metaMe"][1]  # the person ends its row
@@ -7129,12 +7139,11 @@ class SymmetryAudit(ViewerBase):
                     self.assertEqual(g["out"]["midEnds"], [g["edge"], g["edge"]], g)
 
     def test_the_desktop_tool_row_has_6px_above_and_below_its_controls(self):
-        """1440x900 (mouse): the stripe covers the panel's top 4px, so the tool row's controls stood 4px under it and 8px over
-        the row's line; they stand 6px from either, the row still 45px tall."""
+        """1440x900 (mouse): the header has 40px under the stripe with 6px either side of its 28px controls."""
         page = self.view(MOUSE_WIDE)
         g = self.got(page)
         self.assertEqual(g["out"]["toolTB"], [6, 6], g)
-        self.assertEqual(round(page.evaluate("document.querySelector('#bar1').getBoundingClientRect().height")), 45)
+        self.assertEqual(round(page.evaluate("document.querySelector('#bar1').getBoundingClientRect().height")), 40)
 
     def test_every_head_and_the_foot_start_and_end_their_labels_on_one_line_and_centre_title_and_close(self):
         """411x908 at DPR 2.625 ([더보기], the navigation sheet, help, the Trash), 1180x820 ([더보기]) and 1440x900 (help, the

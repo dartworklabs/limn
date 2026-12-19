@@ -840,7 +840,7 @@ BAR = """() => {const q = s => document.querySelector(s), vis = e => !!e && e.ge
   for (const [k, s] of [['box', '#search-box'], ['search', '#doc-search'], ['open', '#search-open'], ['icon', '#search-field .ic'],
       ['q', '#search-q'], ['hint', '#search-hint'], ['count', '#search-count'], ['prev', '#search-prev'], ['next', '#search-next'],
       ['close', '#search-close'], ['toc', '#nav-toc-toggle'], ['tocIcon', '#nav-toc-toggle .ic'], ['links', '#doc-links'],
-      ['view', '#view-switch'], ['viewLbl', '#view-manuscript .lbl'], ['otherLbl', '#view-revisions .lbl'], ['page', '#nav-page'], ['side', '#nav-side']])
+      ['view', '#view-switch'], ['viewLbl', '#view-manuscript .lbl'], ['otherLbl', '#view-revisions .lbl'], ['page', '#nav-page'], ['tools', '#bar1'], ['side', '#nav-side']])
     out[k] = vis(q(s)) ? R(q(s)) : null;
   out.mode = q('#doc-search').dataset.mode; out.linksCut = q('#doc-links').scrollWidth - q('#doc-links').clientWidth;
   return out;}"""
@@ -1739,13 +1739,13 @@ class SearchShortcutFocus(SearchBase):
         style), the native find shortcut is not intercepted - the browser's find - and the search does not open."""
         page = self.view()
         add_test_style(page, "#doc-nav{display:none!important}")
-        page.focus("#btn-fit")
+        page.focus("#section-page")
         page.evaluate("window.__kd=[]; addEventListener('keydown',e=>window.__kd.push([e.key,e.defaultPrevented]))")
         search_shortcut(page)
         self.assertEqual(page.evaluate("window.__kd.filter(k=>k[0]==='f')"), [["f", False]])
         self.assertEqual(
             page.evaluate("[document.body.classList.contains('search-open'),document.activeElement.id]"),
-            [False, "btn-fit"],
+            [False, "section-page"],
         )
 
 
@@ -2149,12 +2149,12 @@ class SearchCrowdedBar(FiveDocsBase):
     nothing of them is left on screen."""
 
     def test_the_field_shrinks_to_its_minimum_then_folds_to_the_magnifier(self):
-        """A mouse window narrowed from 1480 to 710px: the field is its full 240px, then the room that is left, never
+        """A mouse window narrowed from 1560 to 710px: the field is its full 240px, then the room that is left, never
         under 200px, then the magnifier alone - and at every width the view switch ends before the search begins, the
         document links are not cut short while the field shows, and the bar does not spill."""
-        page = self.view(device(1480, 800, touch=False))
+        page = self.view(device(1560, 800, touch=False))
         seen = []
-        for width in range(1480, 700, -10):
+        for width in range(1560, 700, -10):
             page.set_viewport_size({"width": width, "height": 800})
             page.wait_for_function(
                 "innerWidth===%d&&document.body.classList.contains('%s')"
@@ -2891,35 +2891,31 @@ class SearchBarGeometry(SearchBase):
         return page, page.evaluate(BAR)
 
     def test_the_search_comes_after_the_view_switch_and_before_the_page_count(self):
-        """In every bar the visible controls end ... view switch, search, and then the page count where the band has
-        one; nothing spills out of the bar and the search's right neighbour is one bar gap away - or the search ends
-        on the bar's content edge."""
+        """The search precedes the page count or desktop tools, with one gap before each neighbour."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
                 _, g = self.bar(dev)
                 tail = g["kids"][g["kids"].index("view-switch") :]
-                self.assertEqual(tail, ["view-switch", "doc-search"] + (["nav-page", "nav-side"] if g["page"] else []))
+                self.assertEqual(tail, ["view-switch", "doc-search", "nav-page" if g["page"] else "bar1", "nav-side"])
                 self.assertLessEqual(g["spill"], 0)
                 self.assertEqual(g["mode"], "inline")
                 self.assertEqual(g["search"]["w"], 240)
-                if g["page"]:
-                    self.assertAlmostEqual(g["page"]["l"] - g["search"]["r"], g["gap"], delta=0.01)
-                    self.assertAlmostEqual(g["side"]["l"] - g["page"]["r"], g["gap"], delta=0.01)
-                    self.assertAlmostEqual(g["side"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
-                else:
-                    self.assertAlmostEqual(g["search"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
+                neighbour = g["page"] or g["tools"]
+                self.assertAlmostEqual(neighbour["l"] - g["search"]["r"], g["gap"], delta=0.01)
+                self.assertAlmostEqual(g["side"]["l"] - neighbour["r"], g["gap"], delta=0.01)
+                self.assertAlmostEqual(g["side"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
                 self.assertGreaterEqual(g["search"]["l"] - g["view"]["r"], g["gap"] - 0.01)
 
     def test_a_collapsed_wide_panel_keeps_its_toggle_last(self):
-        """With the desktop panel folded (Ctrl+\\) the bar ends ... search, [핀 N ‹]: the toggle stays at the bar's right
-        end, one gap after the search, on the field's top and bottom."""
+        """The tools and pin toggle keep their positions after the desktop panel folds."""
         page = self.view()
         page.keyboard.press("Control+\\")
         page.wait_for_selector("#nav-side", state="visible")
         settle(page)
         g = page.evaluate(BAR)
-        self.assertEqual(g["kids"][-2:], ["doc-search", "nav-side"])
-        self.assertAlmostEqual(g["side"]["l"] - g["search"]["r"], g["gap"], delta=0.01)
+        self.assertEqual(g["kids"][-3:], ["doc-search", "bar1", "nav-side"])
+        self.assertAlmostEqual(g["tools"]["l"] - g["search"]["r"], g["gap"], delta=0.01)
+        self.assertAlmostEqual(g["side"]["l"] - g["tools"]["r"], g["gap"], delta=0.01)
         self.assertAlmostEqual(g["side"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
         self.assertEqual((g["box"]["t"], g["box"]["b"]), (g["side"]["t"], g["side"]["b"]))
 

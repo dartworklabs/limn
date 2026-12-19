@@ -208,7 +208,7 @@ class Drawing(MarkdownBase):
     """The document is drawn from its source with the server's line numbers."""
 
     def test_pin_toggle_stays_at_the_end_without_pdf_search_or_page_count(self):
-        for w, h, touch in ((814, 901, False), (768, 1024, True), (1024, 768, True)):
+        for w, h, touch in ((1440, 900, False), (814, 901, False), (768, 1024, True), (1024, 768, True)):
             with self.subTest(width=w):
                 page = self.open_md(viewport={"width": w, "height": h}, has_touch=touch)
                 for _ in range(2):

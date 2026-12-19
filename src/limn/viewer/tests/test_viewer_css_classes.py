@@ -16,6 +16,8 @@ import re
 import unittest
 from pathlib import Path
 
+from limn.viewer import assemble
+
 import helpers_js
 
 VIEWER = Path(__file__).resolve().parents[1]
@@ -31,12 +33,12 @@ BUILT = {
     "dot-": ("platform/notices.ts (the red dot on the control a message leads to)", {"rv", "side"}),
     "nk-": ("platform/notices.ts, documents/view-status.ts (a message's kind)", {"err", "info", "ok", "warn"}),
     "ev-": ("pins/view-card-parts.ts (a thread's state record)", {"assign", "close", "confirm", "reopen"}),
-    "rd-": ("revisions/flow.ts, composer/flow-suggest.ts (a diff line's kind)", {"del", "file", "hunk", "meta"}),
+    "rd-": ("revisions/flow.ts, composer/flow-suggest.ts (a diff line's kind)", {"file", "hunk", "meta"}),
     "md-al-": ("markdown/view-blocks.ts (a Markdown table cell's alignment)", {"center", "left", "right"}),
     "mdc-chip-": ("revisions/view-rendered-compare.ts (a change chip's kind)", {"pin"}),
     "mdc-": ("revisions/view-rendered-compare.ts (a compared block's change)", {"del", "ins", "mod", "move"}),
     "ol-depth-": ("pdf/view-outline.ts (an outline entry's depth)", {"0", "1", "2", "3", "4"}),
-    "ic-": ("platform/markup.ts (an icon's name)", {"check", "minus", "pencil"}),
+    "ic-": ("platform/markup.ts (an icon's name)", {"pencil"}),
 }
 BUILT_NAMES = {p + v for p, (_, values) in BUILT.items() for v in values}
 # Classes kept with no writer, and why.
@@ -78,7 +80,8 @@ def viewer_classes() -> dict[str, list[str]]:
 def writers() -> str:
     """The texts that can put a class on an element: the page template, the viewer scripts, and the Python under
     src/limn (server-made HTML), tests excepted."""
-    parts = [(VIEWER / "index.html").read_text(encoding="utf-8")]
+    template = (VIEWER / "index.html").read_text(encoding="utf-8")
+    parts = [assemble.ICON_TOKEN_RE.sub(lambda match: assemble.icon_svg(match[1]), template)]
     parts += helpers_js.module_texts(sorted(JS_DIR.rglob("*.ts")))  # the code, without its TypeScript types
     parts += [p.read_text(encoding="utf-8") for p in sorted(VIEWER.glob("*.mjs"))]
     parts += [p.read_text(encoding="utf-8") for p in sorted(SRC.rglob("*.py")) if "tests" not in p.parts]

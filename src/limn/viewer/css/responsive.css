@@ -238,9 +238,8 @@ body.side-open #grip>svg{display:block;pointer-events:all;position:absolute;top:
   background:var(--sidebar);border:1px solid var(--border-strong);border-radius:var(--radius-lg);color:var(--foreground);cursor:pointer}
 body.side-open #grip:is(.on,:focus-visible)>svg{color:var(--primary);border-color:currentColor}
 @media (pointer:coarse){body.side-open #grip>svg{left:auto;right:0;transform:translateY(-50%);pointer-events:none}}
-/* Bound both sides of the rail and continue the nav rule up to the panel toolbar. */
-body.lay-wide.side-open #grip{box-shadow:inset 1px 0 var(--border-seam);background-image:linear-gradient(var(--border-seam),var(--border-seam));
-  background-repeat:no-repeat;background-size:100% 1px;background-position:0 calc(var(--doc-nav-h) + env(safe-area-inset-top))}
+/* Both sides of the rail meet the same header seam. */
+body.lay-wide.side-open #grip{box-shadow:inset 1px 0 var(--border-seam)}
 body.compact button.cmp{display:inline-flex}
 body.compact .sec{display:none}
 /* The fitted page sits in the middle of the PDF column (docs/handbook/viewer.md §모바일 레이아웃): --edge on both sides. The left

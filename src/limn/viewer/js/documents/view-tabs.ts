@@ -279,8 +279,8 @@ function docFit() {
       } // its margin is the bar's one flexible gap
       if (control.id === 'paper-identity' || control.id === 'status') used += whole(control);
       else used += control.getBoundingClientRect().width;
-      if (!control.matches('#nav-page,#nav-side')) used += pixels(style.marginLeft) + pixels(style.marginRight);
-    } // those two stand after the flexible gap
+      if (!control.matches('#nav-page,#nav-side,#bar1')) used += pixels(style.marginLeft) + pixels(style.marginRight);
+    } // these controls can follow or own the flexible gap
     const room =
       bar.clientWidth -
       pixels(barStyle.paddingLeft) -
@@ -426,6 +426,7 @@ function docFitSoon() {
 if (window.ResizeObserver) {
   const observer = new ResizeObserver(docFitSoon);
   observer.observe($('#doc-nav'));
+  observer.observe($('#bar1'));
   observer.observe($('#status'));
   for (const control of $$('#doc-nav>*')) if (control.id !== 'doc-links') observer.observe(control);
 }

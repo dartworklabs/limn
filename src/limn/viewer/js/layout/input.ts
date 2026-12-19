@@ -75,7 +75,10 @@ const LONGPRESS_MS = 450;
     if (LAYOUT === LAYOUT_MODE.NARROW || (event.pointerType === 'mouse' && event.button !== 0)) return;
     event.preventDefault();
     hideTip();
+    // Pressing the departing handle settles it. Only a press on the collapsed rail should reopen it.
+    const closing = document.body.classList.contains('side-closing');
     finishSideSlide();
+    if (closing) return;
     drag = {
       id: event.pointerId,
       x: event.clientX,

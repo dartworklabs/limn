@@ -401,8 +401,10 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
         INACTIVE,
         "[더보기]'s '빌드 중', shown only while its button is disabled by a running build",
     ),
-    "body.lay-wide.side-snap-collapse #bar1, body.side-snap-collapse :is(#bar2, #build-err, #banner, #composer, #list, "
-    "#c-actions)": (INACTIVE, "the panel fading while a drag is about to collapse it"),
+    "body.side-snap-collapse :is(#bar2, #build-err, #banner, #composer, #list, #c-actions)": (
+        INACTIVE,
+        "the panel fading while a drag is about to collapse it",
+    ),
     ".mark.moving": (
         INACTIVE,
         "the mark of the pin whose badge is under the hand, standing back while that drag runs",
