@@ -87,13 +87,13 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 #doc-select-wrap label{color:var(--muted-foreground);font-size:var(--text-sm)}
 #doc-select{max-width:230px;min-width:120px;background:var(--sidebar);border:0;font-weight:600;padding:var(--space-1) var(--space-5) var(--space-1) 2px}
 /* One track for mutually exclusive modes. The whole height remains clickable. */
-#view-switch{--switch-inset:0px;--switch-end:0px;position:relative;isolation:isolate;display:inline-flex;align-items:stretch;
+#view-switch{--switch-pad:var(--space-1);--switch-inset:0px;--switch-end:0px;position:relative;isolation:isolate;display:inline-flex;align-items:stretch;
   padding-inline:var(--switch-inset) var(--switch-end);height:100%;flex:none}
 #view-switch::before,#view-switch button::before{content:'';position:absolute;z-index:-1;pointer-events:none}
 #view-switch::before{inset:var(--space-1) var(--switch-end) var(--space-1) var(--switch-inset);border-radius:var(--radius-lg);background:var(--accent)}
 #view-switch button{position:relative;isolation:isolate;border:0;border-radius:var(--radius);background:transparent;color:var(--muted-foreground);
   padding:0 var(--space-3);white-space:nowrap;font-size:var(--text-sm)}
-#view-switch button::before{inset:calc(var(--space-1) + 2px) 2px;border-radius:var(--radius)}
+#view-switch button::before{inset:calc(var(--space-1) + var(--switch-pad)) var(--switch-pad);border-radius:var(--radius)}
 #view-switch button[aria-pressed=true]::before{background:var(--popover)}
 #view-switch button[aria-pressed=true]{color:var(--primary);font-weight:600}
 @media (hover:hover){#view-switch button[aria-pressed=false]:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground);background:transparent}}
@@ -184,7 +184,7 @@ body.outline-collapsed #outline-grip,body.band-phone #outline,body.lay-narrow #o
 #section-current{color:var(--foreground);font-weight:600;line-height:var(--line-label);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body.revision-open #section-strip{display:none}
 body.lay-narrow #section-strip,body.lay-mid #section-strip{display:none}   /* mid: it repeated the nav bar's 원고 tab (38px, diagnosis P4); its page count is #nav-page */
-/* The page trigger belongs with reading tools except in the single-row landscape layout. */
+/* The page trigger follows the document tabs on tablets, with one counter for the visible document. */
 #nav-page{display:none;flex:none;margin-left:auto;padding:0 var(--space-1);background:transparent;border:0;font-size:var(--text-sm);
   color:var(--muted-foreground);white-space:nowrap;font-variant-numeric:tabular-nums}
 body.lay-mid #nav-page,body.band-tablet-sheet #nav-page{display:inline-flex}

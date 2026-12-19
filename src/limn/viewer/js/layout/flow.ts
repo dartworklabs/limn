@@ -221,7 +221,7 @@ function applyLayout() {
   return true;
 }
 // Keep Tab in visual order. The sheet puts navigation and tools on the left, then the centred
-// grabber, then selection and the pin/review pair. The mid row starts with page navigation and selection and also
+// grabber, then selection and the pin/review pair. The mid row starts with selection and also
 // ends on the pin pair. Restore focus after moving controls between their containers.
 function placeBarTools() {
   const bar = $('#bar1'),
@@ -240,18 +240,13 @@ function placeBarTools() {
     if (search.parentElement !== $('#doc-nav')) $('#btn-split').before(search);
   }
   const pages = $('#nav-page');
-  const bottomPage = LAYOUT === LAYOUT_MODE.MID && BAND !== LAYOUT_BAND.SHORT;
-  if (bottomPage) {
-    if (pages.parentElement !== bar) bar.prepend(pages);
-  } else if (BAND === LAYOUT_BAND.TABLET_SHEET) {
-    if (pages.parentElement !== toolsGroup) toolsGroup.prepend(pages);
-  } else if (pages.parentElement !== $('#doc-nav')) {
-    $('#split-open').after(pages);
-  }
+  const pageAnchor =
+    BAND === LAYOUT_BAND.TABLET_SHEET || (LAYOUT === LAYOUT_MODE.MID && BAND !== LAYOUT_BAND.SHORT)
+      ? $('#doc-links')
+      : $('#split-open');
+  if (pages.previousElementSibling !== pageAnchor) pageAnchor.after(pages);
   if (LAYOUT === LAYOUT_MODE.MID) {
-    if (bottomPage) {
-      if (pages.nextElementSibling !== selectButton) pages.after(selectButton);
-    } else if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
+    if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
       bar.append(toolsGroup, pinGroup);
   } else if (LAYOUT === LAYOUT_MODE.NARROW) {

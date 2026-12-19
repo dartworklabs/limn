@@ -4257,7 +4257,7 @@ function applyLayout() {
   return true;
 }
 // Keep Tab in visual order. The sheet puts navigation and tools on the left, then the centred
-// grabber, then selection and the pin/review pair. The mid row starts with page navigation and selection and also
+// grabber, then selection and the pin/review pair. The mid row starts with selection and also
 // ends on the pin pair. Restore focus after moving controls between their containers.
 function placeBarTools() {
   const bar = $('#bar1'),
@@ -4276,18 +4276,13 @@ function placeBarTools() {
     if (search.parentElement !== $('#doc-nav')) $('#btn-split').before(search);
   }
   const pages = $('#nav-page');
-  const bottomPage = LAYOUT === LAYOUT_MODE.MID && BAND !== LAYOUT_BAND.SHORT;
-  if (bottomPage) {
-    if (pages.parentElement !== bar) bar.prepend(pages);
-  } else if (BAND === LAYOUT_BAND.TABLET_SHEET) {
-    if (pages.parentElement !== toolsGroup) toolsGroup.prepend(pages);
-  } else if (pages.parentElement !== $('#doc-nav')) {
-    $('#split-open').after(pages);
-  }
+  const pageAnchor =
+    BAND === LAYOUT_BAND.TABLET_SHEET || (LAYOUT === LAYOUT_MODE.MID && BAND !== LAYOUT_BAND.SHORT)
+      ? $('#doc-links')
+      : $('#split-open');
+  if (pages.previousElementSibling !== pageAnchor) pageAnchor.after(pages);
   if (LAYOUT === LAYOUT_MODE.MID) {
-    if (bottomPage) {
-      if (pages.nextElementSibling !== selectButton) pages.after(selectButton);
-    } else if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
+    if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
       bar.append(toolsGroup, pinGroup);
   } else if (LAYOUT === LAYOUT_MODE.NARROW) {
@@ -12317,7 +12312,10 @@ function searchFit() {
       width = neighbour.getBoundingClientRect().width;
       neighbour.style.flex = '';
     }
-    used += width + (neighbour.id === 'bar1' ? 0 : px(neighbourStyle.marginLeft)) + px(neighbourStyle.marginRight);
+    used +=
+      width +
+      (neighbour.id === 'bar1' ? 0 : px(neighbourStyle.marginLeft)) +
+      (neighbour.id === 'view-switch' ? 0 : px(neighbourStyle.marginRight));
     counted++;
   }
   const left = navigationBar.getBoundingClientRect().left + px(barStyle.paddingLeft),
@@ -12397,6 +12395,8 @@ function searchCover() {
       (edgeReached, neighbour) => Math.max(edgeReached, right(neighbour) + gap),
       navigationBar.getBoundingClientRect().left + navigationBar.clientLeft + (parseFloat(barStyle.paddingLeft) || 0),
     );
+  // Covering just the trailing tools must not turn the flexible space before them into input width.
+  if (!keep.length && off[0]?.id === 'bar1') return;
   let span = searchRoot.getBoundingClientRect().right - edge();
   if (!keep.length) {
     searchRoot.style.setProperty('--search-span', Math.max(openBox.width, span) + 'px');
@@ -12556,6 +12556,7 @@ function searchHide() {
       else setSide(true);
     }
   }
+  searchInk();
   searchCover();
 }
 // Whether an element is on screen to take the focus: in the document, laid out, and not hidden by visibility - a
@@ -14942,7 +14943,7 @@ function dropOutlinePick() {
   updateSectionStrip();
 }
 // The section strip under the nav bar (the section at the reading line and 'page / pages') and the outline's
-// highlight; mid has no strip, so the same page count also goes to the compact toolbar (#nav-page) and the phone's
+// highlight; mid has no strip, so the same page count also goes to the navigation row (#nav-page) and the phone's
 // position button (drawPos). Both page counts open the page list (openPageList).
 function updateSectionStrip() {
   // The Markdown surface's strip and position button.

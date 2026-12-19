@@ -1043,7 +1043,10 @@ function searchFit() {
       width = neighbour.getBoundingClientRect().width;
       neighbour.style.flex = '';
     }
-    used += width + (neighbour.id === 'bar1' ? 0 : px(neighbourStyle.marginLeft)) + px(neighbourStyle.marginRight);
+    used +=
+      width +
+      (neighbour.id === 'bar1' ? 0 : px(neighbourStyle.marginLeft)) +
+      (neighbour.id === 'view-switch' ? 0 : px(neighbourStyle.marginRight));
     counted++;
   }
   const left = navigationBar.getBoundingClientRect().left + px(barStyle.paddingLeft),
@@ -1123,6 +1126,8 @@ function searchCover() {
       (edgeReached, neighbour) => Math.max(edgeReached, right(neighbour) + gap),
       navigationBar.getBoundingClientRect().left + navigationBar.clientLeft + (parseFloat(barStyle.paddingLeft) || 0),
     );
+  // Covering just the trailing tools must not turn the flexible space before them into input width.
+  if (!keep.length && off[0]?.id === 'bar1') return;
   let span = searchRoot.getBoundingClientRect().right - edge();
   if (!keep.length) {
     searchRoot.style.setProperty('--search-span', Math.max(openBox.width, span) + 'px');
@@ -1282,6 +1287,7 @@ function searchHide() {
       else setSide(true);
     }
   }
+  searchInk();
   searchCover();
 }
 // Whether an element is on screen to take the focus: in the document, laid out, and not hidden by visibility - a

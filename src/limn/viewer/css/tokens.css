@@ -69,7 +69,7 @@
   /* The nav bar's search field (search.css): ten 24px steps wide, the outline column's width; under ten 20px steps it folds to
      its magnifier; its width while it is open (touch widens it) and the least width of the query it shows then - about six
      Hangul letters at the field's 12px (touch: seven at 16px) - which a long count widens the open field to keep. */
-  --search-w:240px;--search-min:200px;--search-open:240px;--search-q-min:80px;
+  --search-w:168px;--search-min:136px;--search-open:240px;--search-q-min:80px;
   --pin-badge-size:22px;   /* native mark buttons retain the existing round badge geometry; touch changes this to 26px */
   --mark-hit:24px;   /* a mark badge's press area with a mouse (WCAG 2.5.8); touch changes this to --hit */
   --foot-word:16px;   /* [더보기]'s foot wordmark height (the owner's pick); its x-height reads about 1.7 times the version's */

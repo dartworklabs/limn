@@ -627,7 +627,7 @@ function dropOutlinePick() {
   updateSectionStrip();
 }
 // The section strip under the nav bar (the section at the reading line and 'page / pages') and the outline's
-// highlight; mid has no strip, so the same page count also goes to the compact toolbar (#nav-page) and the phone's
+// highlight; mid has no strip, so the same page count also goes to the navigation row (#nav-page) and the phone's
 // position button (drawPos). Both page counts open the page list (openPageList).
 function updateSectionStrip() {
   // The Markdown surface's strip and position button.

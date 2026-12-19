@@ -67,19 +67,19 @@ PHONES = {k: v for k, v in VIEWPORTS.items() if k.startswith(("phone", "fold out
 # A 1100px mouse window with the outline and the pin panel open: the desktop's most crowded bar.
 CROWDED = {"viewport": {"width": 1100, "height": 800}, "device_scale_factor": 1}
 # The current tab has a chevron. Reserve room for split, search, pins and settings;
-# both tablet orientations keep the page chooser on the bottom bar.
+# the page chooser follows the tabs on both tablet orientations.
 # The active tab stays in the row whether it is the first or last document.
 SHOWN_FIRST = {
     "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "db"],
     "tablet 768x1024": ["ms", "rr"],
-    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl"],
+    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "ga"],
     "fold inner 673x841": ["ms"],
     "fold inner 841x673": ["ms", "rr", "sp"],
 }
 SHOWN_LAST = {
     "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "dv"],
     "tablet 768x1024": ["ms", "dv"],
-    "tablet 1024x768": ["ms", "rr", "sp", "cl", "dv"],
+    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "dv"],
     "fold inner 673x841": ["dv"],
     "fold inner 841x673": ["ms", "rr", "dv"],
 }
@@ -242,7 +242,7 @@ class WholeLinks(ManyDocsBase):
                 self.assertTrue(page.is_visible("#split-open"))
                 self.assertTrue(page.is_visible("#doc-links [aria-current=page] .ic-chevron-down"))
                 if name in ("tablet 768x1024", "fold inner 673x841"):
-                    self.assertTrue(page.is_visible("#bar1 #nav-page"))
+                    self.assertTrue(page.is_visible("#doc-nav #nav-page"))
 
     def test_the_current_document_takes_the_last_place(self):
         """With the last document on screen it stands in the last place shown; the links before it keep their order."""
@@ -793,7 +793,7 @@ LADDER_SHORT = {
 # a link, the Latin one about 260px.
 LADDER_LONG = {
     ("tablet 768x1024", "rr"): ("name", "…"),
-    ("tablet 768x1024", "sp"): ("tabs", ["sp"]),
+    ("tablet 768x1024", "sp"): ("name", "Supplementary information, adaptive mode"),
     ("fold inner 673x841", "rr"): ("name", "…"),
     ("fold inner 673x841", "sp"): ("name", "…"),
     ("crowded 1100x800", "rr"): ("tabs", ["ms", "rr"]),

@@ -293,7 +293,7 @@ body.compact #bar1 #btn-rv{padding:0 var(--space-3);margin-left:calc(-1 * var(--
 body.compact #bar1 #btn-side:focus-visible{z-index:1}
 body.compact #bar1 #btn-rv,body.compact #bar1 #btn-rv .side-l{color:var(--status-review)}
 body.compact #bar1 .rv-c{font-weight:600}   /* proportional figures: a tabular '1' left the half's label 1px off its centre */
-body.compact #bar1 :is(.side-l,.rv-c,#btn-select .lbl,#view-zoom,#nav-page span,#btn-pos b,#btn-pos .nm){text-box:trim-both cap alphabetic}
+body.compact #bar1 :is(.side-l,.rv-c,#btn-select .lbl,#view-zoom,#btn-pos b,#btn-pos .nm){text-box:trim-both cap alphabetic}
 body.compact #bar1 .ic{width:18px;height:18px}
 /* min-width:0 above (body.compact #bar1 button) is more specific (includes an id) than @media(pointer:coarse)'s
    button{min-width:44px} (line 3647), so it won for narrow screens (lay-mid), and that's why [선택] used to shrink all the way to 40px (observed).
@@ -534,7 +534,7 @@ body.lay-narrow #bar1 #btn-pos .ic{width:16px;height:16px;color:var(--muted-fore
    332px only the bar's edges give, to 4px: the cell is 134px at 320. The gap, the icon, the grid and the grabber's 44px stay,
    and nothing changes rows - the decoration a width query may carry (docs/handbook/viewer.md §모바일 레이아웃, issue #418). */
 @media (max-width:331.98px){body.lay-narrow #bar1{padding-left:var(--space-1);padding-right:var(--space-1)}}
-@media (pointer:coarse){body.lay-narrow #bar1 :is(#btn-side,#btn-rv,#btn-select,#btn-pos,#nav-page,#btn-more)::after{top:calc(50% - var(--hit) / 2);height:var(--hit)}
+@media (pointer:coarse){body.lay-narrow #bar1 :is(#btn-side,#btn-rv,#btn-select,#btn-pos,#btn-more)::after{top:calc(50% - var(--hit) / 2);height:var(--hit)}
   body.lay-narrow #bar1 #btn-select::after{left:0;right:auto}   /* the 36px chip's hit reaches right into the gap, never into the grabber's column */
   /* The chip's halves are each at least 44px wide (min-width) and meet: each answers its own box, set by its edges - a
      centring translateX of half a fractional width put the review half's hit box a pixel into the pins half (hit testing
@@ -604,7 +604,7 @@ body.lay-mid #doc-nav{position:fixed;top:0;left:0;right:0;z-index:22;height:var(
    its controls are centred in is even and they stand on whole pixels (the symmetry audit of the cross-resolution pass: the band
    between the stripe and the line was 4px shorter than the bar's box, and the controls stood 2-3px above its middle). The touch
    bars' ends are the band's edge line, as the panel's (they were 12px in where the panel's content is 16). */
-body:is(.lay-mid,.band-tablet-sheet,.lay-wide) #doc-nav{border-bottom:0;box-shadow:0 1px 0 var(--border-seam)}
+body:is(.lay-mid,.band-tablet-sheet,.lay-wide,.band-phone) #doc-nav{border-bottom:0;box-shadow:0 1px 0 var(--border-seam)}
 body:is(.band-tablet-sheet,.lay-wide) #doc-nav{position:relative;z-index:7}   /* its line is a shadow below the box (the border would move the centring half a pixel): above the outline, the strip, the grips and the pages' shadows that would paint over it (mid's bar is fixed already) */
 /* The document links' and the view tabs' words are trimmed to their cap height (text-box), so each tab centres its words' cap
    height on the band: as line boxes a bold '원고' stood 1px above the band's middle. */
@@ -885,10 +885,16 @@ body.band-phone:not(.search-open) #doc-nav #search-box{display:none}
   body.band-phone #doc-nav{gap:0;padding-inline:var(--space-1)}
   body.band-phone #view-switch button{padding-inline:var(--space-1)}
 }
-body.lay-mid #bar1 #nav-page,body.band-tablet-sheet #bar1 #nav-page{margin:0;padding-inline:var(--space-2)}
-body.band-tablet-sheet #bar1 :is(#nav-page,#view-zoom){font-size:var(--text-lg);font-weight:600}
-body:is(.lay-mid,.band-tablet-sheet) #nav-side{margin-left:auto}
-body:is(.lay-mid,.band-tablet-sheet) #doc-search:not([hidden])~#nav-side{margin-left:0}
+body:is(.lay-mid:not(.band-short),.band-tablet-sheet) #nav-page{margin:0;padding-inline:var(--space-2);height:var(--control-h)}
+body:is(.lay-mid:not(.band-short),.band-tablet-sheet) #nav-page-text{text-box:trim-both cap alphabetic}
+body:is(.lay-mid:not(.band-short),.band-tablet-sheet) #doc-links .doc-link-count{display:none}
+body.band-tablet-sheet #bar1 #view-zoom{font-size:var(--text-lg);font-weight:600}
+/* Keep one flexible gap before the workspace tools, even while search is unavailable. */
+body:is(.lay-mid:not(.band-short),.band-tablet-sheet) #view-switch{margin-right:auto;--switch-end:var(--space-2)}
+body:is(.lay-mid:not(.band-short),.band-tablet-sheet) #doc-search{margin-left:0}
+@media not all and (pointer:coarse){
+  body:is(.lay-mid,.band-tablet-sheet) #doc-nav :is(#split-open,#search-open,#nav-side,#btn-settings){width:var(--control-h-md);min-width:var(--control-h-md)}
+}
 body.band-phone #phone-doc{flex:1;min-width:var(--hit);padding-inline:var(--space-1);justify-content:flex-start}
 #phone-doc span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #phone-doc .ic{flex:none;width:14px}
@@ -918,7 +924,6 @@ body.band-phone{--sheet-gap:calc(var(--hit) + max(4px,env(safe-area-inset-top)))
 
 /* On touch the icon boxes already include their spacing. */
 body:is(.lay-mid:not(.band-short),.band-tablet-sheet) #doc-nav{gap:var(--space-1)}
-body:is(.lay-mid:not(.band-short),.band-tablet-sheet) #view-switch{--switch-end:var(--space-2)}
 body.compact #bar1 #btn-side .ic-pin,#nav-side .ic-pin{width:16px;height:16px}
 /* The desktop document row also runs on large touch displays. */
 @media (pointer:coarse){

@@ -3685,15 +3685,14 @@ TAB_LANDSCAPE = {"viewport": {"width": 1024, "height": 768}, "is_mobile": True, 
 
 
 class MidChrome(ViewerBase):
-    """The mid layout's fixed chrome (input diagnosis P4): nav bar 48 + section strip 38 + action row 61 = 147px. The strip
-    repeated the nav bar's 원고 tab and goes; its page count moves to the bottom left; the action row is drawn at 40px."""
+    """Mid layouts keep the page count with the document tabs and actions below the page."""
 
     def test_the_section_strip_goes_and_the_action_row_is_at_most_52px(self):
-        """1024x768: no section strip, the page count in the action row, an action row of 52px or less whose buttons answer 44px."""
+        """1024x768: no section strip, the page count by the tabs, an action row of 52px or less whose buttons answer 44px."""
         page = self.view(TAB_LANDSCAPE)
         self.assertTrue(page.evaluate("document.body.classList.contains('lay-mid')"))
         self.assertFalse(page.is_visible("#section-strip"))
-        self.assertTrue(page.is_visible("#bar1 > #nav-page"))
+        self.assertTrue(page.is_visible("#doc-nav > #nav-page"))
         self.assertRegex(page.inner_text("#nav-page"), r"^1 / 2쪽$")
         self.assertLessEqual(round(page.locator("#bar1").bounding_box()["height"]), 52)
         self.assertEqual(page.evaluate(MISSES_44, "#bar1 button"), [])
@@ -5165,9 +5164,10 @@ class BarAndSheets(ViewerBase):
                     page.evaluate("getComputedStyle(document.querySelector('#bar1 .bar-r')).columnGap"), right
                 )
 
-    def test_the_tablet_sheet_pairs_the_page_and_zoom_controls(self):
+    def test_the_tablet_sheet_keeps_the_page_by_the_tabs_and_zoom_below(self):
         page = self.view(BAR_TABLETS[0])
-        self.assertEqual(page.evaluate(BAR)["tools"], ["nav-page", "btn-more"])
+        self.assertEqual(page.evaluate(BAR)["tools"], ["btn-more"])
+        self.assertTrue(page.is_visible("#doc-links + #nav-page"))
         self.assertTrue(page.is_visible("#doc-nav #btn-settings"))
 
     # ---- the status line (V8)
@@ -6575,7 +6575,7 @@ class CompactRowCentre(ViewerBase):
                 for dark in (False, True):
                     with self.subTest(w=w, dpr=dpr, dark=dark):
                         g = self.row(phone(w, h, dpr), dark=dark)
-                        self.assert_centred(g, {"pins", "review", "select", "more", "page", "icon", "text", "action"})
+                        self.assert_centred(g, {"pins", "review", "select", "more", "icon", "text", "action"})
                         self.assertEqual((round(g["above"], 2), round(g["below"], 2)), (4, 4), g)
 
     def test_the_tablet_sheets_row_has_12px_above_and_below_open_or_collapsed(self):
@@ -6587,7 +6587,7 @@ class CompactRowCentre(ViewerBase):
                 for open_ in (False, True):
                     with self.subTest(dpr=dpr, dark=dark, open=open_):
                         g = self.row(phone(884, 1104, dpr), dark=dark, open_=open_)
-                        self.assert_centred(g, {"pins", "review", "select", "more", "page"})
+                        self.assert_centred(g, {"pins", "review", "select", "more"})
                         self.assertEqual((round(g["above"], 2), round(g["below"], 2)), (12, 12), g)
 
     def test_a_bottom_safe_area_goes_under_the_row(self):
@@ -6595,10 +6595,10 @@ class CompactRowCentre(ViewerBase):
         the area is added under them, inside the bar; the collapsed tablet sheet (884x1104) keeps 12 and 12 and the area is
         the sheet's, under the bar. The ink stays centred."""
         g = self.row(phone(1180, 820, 2), safe=20)
-        self.assert_centred(g, {"pins", "review", "select", "more", "page", "icon", "text", "action"})
+        self.assert_centred(g, {"pins", "review", "select", "more", "icon", "text", "action"})
         self.assertEqual((g["safe"], round(g["above"], 2), round(g["below"], 2), g["under"]), (20, 4, 4, 0), g)
         g = self.row(phone(884, 1104, 2), safe=20, open_=False)
-        self.assert_centred(g, {"pins", "review", "select", "more", "page"})
+        self.assert_centred(g, {"pins", "review", "select", "more"})
         self.assertEqual(
             (g["safe"], round(g["above"], 2), round(g["below"], 2), round(g["under"], 2)), (20, 12, 12, 20), g
         )

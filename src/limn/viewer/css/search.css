@@ -1,8 +1,5 @@
-/* ---------------- In-document search (docs/handbook/viewer.md §본문 검색; pdf/flow.ts). One field, #doc-search, at the nav
-   bar's right end: after the document and view context and the bar's one flexible gap, before the page count (#nav-page) or
-   the collapsed panel's toggle (#nav-side), which stay last. It is a tool-row field at the row's control height - 28px with a
-   mouse, on the outline toggle's top and bottom; drawn at 36px on touch, 4px clear of the stripe and of the bar's line, and
-   answering 44px (.hit) - and takes no height of its own. Its width is --search-w down to --search-min as the bar's room
+/* ---------------- In-document search (docs/handbook/viewer.md §본문 검색; pdf/flow.ts).
+   The resting field uses --search-w down to --search-min as the bar's room
    allows (searchFit sets it); with less room it folds to a magnifier (data-mode=icon) and opens over the bar. While it is
    open it is --search-open wide - more when the count needs it, so the query keeps --search-q-min - anchored to its right
    end, so nothing beside it moves; what it lies over is taken off the bar whole (.search-covered) and the field takes its
@@ -11,7 +8,13 @@
    only), the count and the two arrows once there is a query (#search-nav), the close button. The field's border is the one
    outline: nothing inside it has a border, and its focus ring is the field's. */
 #doc-search{--search-h:var(--control-h);display:flex;flex:none;align-items:center;position:relative;width:var(--search-w);height:var(--search-h);margin-left:auto}
-#doc-search:not([hidden])~:is(#nav-page,#nav-side){margin-left:0}   /* the bar's one flexible gap is before the search */
+body.band-short #doc-search:not([hidden])~#nav-page{margin-left:0}
+body:not(.search-open,.band-phone) #doc-search{--search-h:var(--control-h-sm)}
+body:not(.search-open) #search-field{gap:var(--space-1)}
+body:not(.search-open) :is(#search-q,#search-probe,#search-ref-own){font-size:var(--text-xs)}
+@media (pointer:coarse){
+  body:not(.search-open,.band-phone) #doc-search{--search-h:var(--control-h)}
+}
 #search-open{display:none;color:var(--muted-foreground)}
 body.search-open #search-open{visibility:hidden}   /* the open field stands in its place: on touch its 44px box showed above and below the 36px field */
 #doc-search[data-mode=icon]{width:auto}

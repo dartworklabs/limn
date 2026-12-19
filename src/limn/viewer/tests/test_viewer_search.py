@@ -1765,9 +1765,9 @@ class SearchKeys(SearchBase):
         send = "([key,code])=>{const e=new KeyboardEvent('keydown',{key,code,ctrlKey:true,bubbles:true,cancelable:true}); document.activeElement.dispatchEvent(e); return e.defaultPrevented;}"
         for key, code, taken in (("u", "KeyF", False), ("f", "KeyY", True), ("ㄹ", "KeyF", True)):
             with self.subTest(key=key, code=code):
-                page.focus("#btn-fit")
+                page.focus("#nav-toc-toggle")
                 self.assertEqual(page.evaluate(send, [key, code]), taken)
-                self.assertEqual(self.focus_id(page), "search-q" if taken else "btn-fit")
+                self.assertEqual(self.focus_id(page), "search-q" if taken else "nav-toc-toggle")
 
     def test_under_an_open_dialog_the_shortcut_is_the_browsers(self):
         """With the help open, the native find shortcut is not taken and the focus stays in the dialog."""
@@ -2527,8 +2527,8 @@ class SearchCrowdedBar(FiveDocsBase):
                 self.assertTrue(page.is_visible("#search-open"))
 
     def test_the_field_shrinks_to_its_minimum_then_folds_to_the_magnifier(self):
-        """A mouse window narrowed from 1560 to 710px: the field is its full 240px, then the room that is left, never
-        under 200px, then the magnifier alone - and at every width the view switch ends before the search begins, the
+        """A mouse window narrowed from 1560 to 710px: the field is its full 168px, then the room that is left, never
+        under 136px, then the magnifier alone - and at every width the view switch ends before the search begins, the
         document links are not cut short while the field shows, and the bar does not spill."""
         page = self.view(device(1560, 800, touch=False))
         seen = []
@@ -2549,14 +2549,14 @@ class SearchCrowdedBar(FiveDocsBase):
             self.assertLessEqual(g["spill"], 0, width)
             if g["mode"] == "inline":
                 self.assertLessEqual(g["linksCut"], 0, width)
-                self.assertTrue(200 <= g["search"]["w"] <= 240, (width, g["search"]))
+                self.assertTrue(136 <= g["search"]["w"] <= 168, (width, g["search"]))
             else:
                 self.assertEqual((g["mode"], g["box"]), ("icon", None), width)
-                self.assertEqual((g["open"]["w"], g["open"]["h"]), (28, 28), width)
+                self.assertEqual((g["open"]["w"], g["open"]["h"]), (32 if width < 1100 else 28, 28), width)
         modes = [m for m, _ in seen]
-        self.assertEqual(seen[0], ("inline", 240))
+        self.assertEqual(seen[0], ("inline", 168))
         self.assertEqual(modes[-1], "icon")
-        self.assertTrue(any(m == "inline" and 200 <= w < 240 for m, w in seen), seen)
+        self.assertTrue(any(m == "inline" and 136 <= w < 168 for m, w in seen), seen)
 
     @staticmethod
     def drawn_gaps(g):
@@ -2569,12 +2569,12 @@ class SearchCrowdedBar(FiveDocsBase):
         return gaps, (round(g["box"][0] - max(before), 2) if before else None)
 
     def check_compact_links(self, page):
-        """At 760px three documents fit beside pins and settings. The others are in [+2]."""
+        """At 760px all five names fit when the page count appears only once."""
         self.assertTrue(page.is_visible("#doc-links [aria-current=page]"))
         self.assertTrue(page.is_visible("#nav-side"))
         self.assertTrue(page.is_visible("#btn-settings"))
-        self.assertEqual(page.locator("#doc-links [data-doc]:visible").count(), 3)
-        self.assertEqual(page.locator("#doc-more .lbl").inner_text(), "+2")
+        self.assertEqual(page.locator("#doc-links [data-doc]:visible").count(), 5)
+        self.assertFalse(page.is_visible("#doc-more"))
 
     def open_folded(self, name):
         """The viewer on the crowded viewport `name` with the folded field opened by its magnifier and 'tide' typed.
@@ -2686,7 +2686,7 @@ class SearchCrowdedBar(FiveDocsBase):
         self.assertEqual(back[0], "nav-toc-toggle")
 
     def test_closing_the_opened_field_brings_the_neighbours_back(self):
-        """Esc folds the field to its magnifier with the focus on it, and the links, overflow button and both tabs are drawn again,
+        """Esc folds the field to its magnifier with the focus on it, and the links and both tabs are drawn again,
         each exactly where it stood before the field opened."""
         page = self.view(CROWDED["mouse 760x800"])
         where = "[...document.querySelectorAll('#doc-nav>*,#doc-links button,#view-switch button')].filter(e=>e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect(); return [e.id||e.textContent,r.left,r.top,r.width,r.height];})"
@@ -2725,14 +2725,16 @@ class SearchCrowdedBar(FiveDocsBase):
                     kid["r"] <= left - g["gap"] + 0.01 or kid["l"] >= right + g["gap"] - 0.01, (width, kid, g["box"])
                 )
             hidden = {kid["id"] for kid in g["kids"] if not kid["shows"]}
-            if hidden:
+            if hidden == {"bar1"}:
+                self.assertEqual(right - left, 240)
+            elif hidden:
                 gaps, before = self.drawn_gaps(g)
                 self.assertTrue(all(x <= g["gap"] + 0.5 for x, field in gaps if field), (width, gaps, hidden))
                 self.assertAlmostEqual(before, g["gap"], delta=0.5, msg=(width, hidden))
                 self.assertAlmostEqual(g["box"][2], g["end"], delta=0.01, msg=width)
             seen.append(hidden)
         self.assertIn({"view-switch"}, seen)  # some neighbours off and some left: the document links stay
-        self.assertIn({"doc-links", "view-switch"}, seen)
+        self.assertIn({"doc-links", "nav-page", "view-switch"}, seen)
 
     def test_switching_documents_with_the_focus_elsewhere_closes_the_search_in_the_same_frame(self):
         """In the 760px mouse window, with a query and the focus taken off the field, Ctrl+PgDn opens the next document:
@@ -2768,7 +2770,7 @@ class SearchCrowdedBar(FiveDocsBase):
     def test_a_new_build_folds_an_open_field_that_has_no_focus(self):
         """In the 760px mouse window the field is open over the bar with a query and the focus is taken off it; a new
         build of the manuscript arrives (refreshDoc, as the build poll calls it): the query goes and the field folds to
-        its magnifier, with the links and overflow button visible again."""
+        its magnifier, with the document links visible again."""
         page = self.open_folded("mouse 760x800")
         page.evaluate("document.activeElement.blur()")
         settle(page)
@@ -3295,16 +3297,16 @@ class SearchBarGeometry(SearchBase):
         self.assertAlmostEqual(g["settings"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
 
     def test_the_search_keeps_the_workspace_actions_together(self):
-        """The page button stays on the bottom toolbar on both tablet orientations."""
+        """The page button stays next to the documents on both tablet orientations."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
                 page, g = self.bar(dev)
                 self.assertEqual(g["mode"], "inline")
-                self.assertEqual(g["search"]["w"], 240)
+                self.assertEqual(g["search"]["w"], 168)
                 if dev == DESKTOP:
                     self.assert_search_tail(g, "bar1")
                 else:
-                    self.assertTrue(page.is_visible("#bar1 #nav-page"))
+                    self.assertTrue(page.is_visible("#doc-nav #nav-page"))
                     self.assert_search_tail(g)
 
     def test_a_collapsed_wide_panel_keeps_its_toggle_beside_settings(self):
@@ -3318,22 +3320,40 @@ class SearchBarGeometry(SearchBase):
         self.assertEqual(g["box"]["m"], g["strip"]["m"])
 
     def test_the_field_is_its_rows_control_height_and_centred_in_the_band(self):
-        """With a mouse the field is the 28px control, its top and bottom on the outline toggle's; on touch it is drawn
-        at 36px, 4px clear of the stripe above and of the bar's line below. Everywhere its centre is the band's, the
-        outline toggle's and the view tab's label's, within half a pixel, and its icon is 16px on the same centre."""
+        """At rest, centre a 16px icon inside the compact field on the control row's centre line."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
                 _, g = self.bar(dev)
                 touch = dev.get("has_touch", False)
                 band = (g["band"]["t"] + g["band"]["b"]) / 2
-                self.assertEqual(g["box"]["h"], 36 if touch else 28)
+                self.assertEqual(g["box"]["h"], 28 if touch else 24)
                 if touch:
-                    self.assertEqual((g["box"]["t"] - g["band"]["t"], g["band"]["b"] - g["box"]["b"]), (4, 4))
+                    self.assertEqual((g["box"]["t"] - g["band"]["t"], g["band"]["b"] - g["box"]["b"]), (8, 8))
                 for k in ("box", "toc", "tocIcon", "viewLbl", "icon"):
                     centre = g["strip"]["m"] if k in ("box", "icon") and "strip" in g else band
                     self.assertAlmostEqual(g[k]["m"], centre, delta=0.5, msg=k)
                 self.assertEqual((g["icon"]["w"], g["icon"]["h"]), (16, 16))
                 self.assertEqual(g["icon"]["t"] % 1, 0)  # icons are drawn on whole pixels
+
+    def test_mode_track_and_both_choices_have_concentric_corners(self):
+        for name, dev in {**BARS, **PHONES}.items():
+            with self.subTest(viewport=name):
+                page = self.view(dev)
+                self.assertEqual(
+                    page.evaluate("""() => {
+                      const group = document.querySelector('#view-switch'), box = group.getBoundingClientRect();
+                      const track = getComputedStyle(group, '::before'), px = parseFloat;
+                      return [...group.querySelectorAll('button')].map((button, i) => {
+                        const b = button.getBoundingClientRect(), inner = getComputedStyle(button, '::before');
+                        return [b.top + px(inner.top) - box.top - px(track.top),
+                          box.bottom - px(track.bottom) - b.bottom + px(inner.bottom),
+                          i ? box.right - px(track.right) - b.right + px(inner.right)
+                            : b.left + px(inner.left) - box.left - px(track.left),
+                          px(track.borderTopLeftRadius) - px(inner.borderTopLeftRadius)];
+                      });
+                    }"""),
+                    [[4, 4, 4, 4], [4, 4, 4, 4]],
+                )
 
     def test_showing_the_search_moves_nothing_before_it(self):
         """The view switch, the document links and the outline toggle stand where they stand without the search."""
@@ -3373,7 +3393,7 @@ class SearchBarGeometry(SearchBase):
             "return [h.fontSize,getComputedStyle(document.querySelector('#search-q')).fontSize,h.color,c,r.getPropertyValue('--text-xs').trim()];})()"
         )
         self.assertEqual(style[0], style[4])
-        self.assertLess(float(style[0][:-2]), float(style[1][:-2]))
+        self.assertEqual(style[0], style[1])
         self.assertEqual(style[2], style[3])
         self.assertAlmostEqual(hint_inner_inset(page), 8, delta=0.01)
         self.assertAlmostEqual(g["hint"]["m"], g["box"]["m"], delta=0.5)
@@ -3499,7 +3519,7 @@ class SearchInk(SearchBase):
         if not page.is_visible("#search-q"):
             self.disclose(page)
             page.evaluate("document.activeElement.blur()")
-        rest = self.inks(page, dpr)
+        rest = self.inks(page, dpr, write=page.get_attribute("#search-q", "placeholder"))
         self.assertLessEqual(abs(rest["field"] - rest["other"]), 0.5, ("placeholder", rest))
         if rest["hint"] is not None:
             self.assertLessEqual(abs(rest["hint"]), 0.5, ("hint", rest))

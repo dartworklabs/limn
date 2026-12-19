@@ -39,6 +39,16 @@ class Diagrams(MarkdownBase):
             self.assertEqual(button.evaluate("e=>getComputedStyle(e).borderLeftWidth"), "0px")
             widths.append(button.bounding_box()["width"])
         self.assertFalse(toggles[1].locator(".side-n").is_visible())
+        # Without the PDF search field the spare room still belongs before the entire tool group.
+        self.assertFalse(page.is_visible("#doc-search"))
+        self.assertEqual(
+            page.evaluate("""() => {
+              const [split, pins, settings] = ['#split-open','#nav-side','#btn-settings']
+                .map(s => document.querySelector(s).getBoundingClientRect());
+              return [pins.left - split.right, settings.left - pins.right];
+            }"""),
+            [4, 4],
+        )
         toggles[1].click()
         for button, width in zip(toggles, widths, strict=True):
             self.assertIn("핀 목록", button.get_attribute("aria-label"))
