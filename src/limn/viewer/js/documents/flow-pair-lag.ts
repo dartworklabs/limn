@@ -54,7 +54,7 @@ async function loadLag(reset: boolean) {
       setLag(LAG.doc, LAG.rows.concat(answer.lag), answer.next_offset, answer.lag_error, revision);
     else again = true;
   } catch (error) {
-    // silent (readPair): the rows read before stay, and the next redraw of the pair reads again
+    // silent (readPair): the rows read before stay, and the next light poll reads again (retryLag)
   } finally {
     if (LAG_OUT && LAG_OUT.read === read) LAG_OUT = null;
     if (!reset) markLagMore(false);
@@ -64,10 +64,20 @@ async function loadLag(reset: boolean) {
     await loadLag(true);
   } else drawLag();
 }
+// Reads the list again from the start (loadLag) when the pair on screen shows its section and the list held is not its
+// current one: a first read that failed is tried again by the next light poll, as no moved pair_rev would ask for it.
+// Nothing is asked while the list is current, and loadLag asks nothing while a read for it is out.
+function retryLag() {
+  const doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair ? entry.pair : null;
+  if (!doc || !facts || !sectionShown(facts) || offlineNow() || lagCurrent(LAG, doc, facts)) return;
+  void loadLag(true);
+}
 // Folds or opens the lag section (kept in memory only).
 function toggleLag() {
   setLagOpen(!LAG.open);
   drawLag();
 }
 
-export { loadLag, toggleLag };
+export { loadLag, retryLag, toggleLag };

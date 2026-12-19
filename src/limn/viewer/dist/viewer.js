@@ -10213,6 +10213,10 @@ let PAIR_TOUCHES = 0;
 // it cannot be computed (lag_error), the pair revision (pair_rev) the rows are of, and whether its section is open -
 // open at first and kept in memory only.
 const LAG = { doc: '', rows: [], next: null, error: null, revision: '', open: true };
+// Whether the next light poll reads the pins again, as for a new pins revision: a link switch answered in this tab keeps
+// its new pair_rev on both documents' entries, so that poll sees no pair_rev of its own move, while the pins' pair places
+// (computed on read, only while the pair is linked) moved with the link.
+let PAIR_PINS_STALE = false;
 
 // Sets PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1): the answer to the
 // request asked by key on document doc, in place of any other.
@@ -10239,6 +10243,10 @@ function setLag(doc, rows, next, error, revision) {
 // Opens or closes the lag section.
 function setLagOpen(open) {
   LAG.open = open;
+}
+// Sets PAIR_PINS_STALE, which this module declares, for another module that changes it (ADR-0042 D1).
+function markPairPins(stale) {
+  PAIR_PINS_STALE = stale;
 }
 
 // ------------------------------------------------ Translation pair: its requests
@@ -10429,7 +10437,7 @@ async function loadLag(reset) {
       setLag(LAG.doc, LAG.rows.concat(answer.lag), answer.next_offset, answer.lag_error, revision);
     else again = true;
   } catch (error) {
-    // silent (readPair): the rows read before stay, and the next redraw of the pair reads again
+    // silent (readPair): the rows read before stay, and the next light poll reads again (retryLag)
   } finally {
     if (LAG_OUT && LAG_OUT.read === read) LAG_OUT = null;
     if (!reset) markLagMore(false);
@@ -10438,6 +10446,16 @@ async function loadLag(reset) {
     setLag(LAG.doc, LAG.rows, LAG.next, LAG.error, '');
     await loadLag(true);
   } else drawLag();
+}
+// Reads the list again from the start (loadLag) when the pair on screen shows its section and the list held is not its
+// current one: a first read that failed is tried again by the next light poll, as no moved pair_rev would ask for it.
+// Nothing is asked while the list is current, and loadLag asks nothing while a read for it is out.
+function retryLag() {
+  const doc = DOC,
+    entry = docInfo(doc),
+    facts = entry && entry.pair ? entry.pair : null;
+  if (!doc || !facts || !sectionShown(facts) || offlineNow() || lagCurrent(LAG, doc, facts)) return;
+  void loadLag(true);
 }
 // Folds or opens the lag section (kept in memory only).
 function toggleLag() {
@@ -22322,7 +22340,7 @@ window.addEventListener('offline', refreshPair);
 // Keeps facts as document doc's pair, and the values the pair shares (its link, who switched it and when, its lag
 // list's state and its revision) on the partner's entry, whose switch and tab switch would otherwise go by the old link
 // until the next light poll: the remembered pair place is forgotten and a pair touch counted. The pins follow at that
-// poll, whose moved pair_rev reads them again.
+// poll, which reads them again (markPairPins): it sees the new pair_rev already kept, so no moved one of its own.
 function keepPair(doc, facts) {
   const entry = docInfo(doc),
     partner = docInfo(facts.doc);
@@ -22330,6 +22348,7 @@ function keepPair(doc, facts) {
   if (partner && partner.pair && partner.pair.doc === doc) partner.pair = { ...facts, doc, role: partner.pair.role };
   forgetPlace();
   touchPair();
+  markPairPins(true);
 }
 // Whether a press of the link switch is waiting for its answer: another press sends nothing until it comes.
 let PAIR_PRESS = false;
@@ -22474,9 +22493,14 @@ async function pollLightOnce() {
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
-  // A moved pair (the link, the alignment or the lag list: pair_rev) moves the pins' pair places: they are read again as
-  // for a new pins revision, and again on the next poll if that read does not apply.
-  if (noteOtherDocs(meta.docs)) LAST_PINS_REVISION = null;
+  // A moved pair (the link, the alignment or the lag list: pair_rev), or a link switch this tab made (PAIR_PINS_STALE),
+  // moves the pins' pair places: they are read again as for a new pins revision, and again on the next poll if that
+  // read does not apply. A lag list whose read failed is read again (retryLag).
+  if (noteOtherDocs(meta.docs) || PAIR_PINS_STALE) {
+    LAST_PINS_REVISION = null;
+    markPairPins(false);
+  }
+  retryLag();
   // With multiple documents, re-read even if src_sig (per-document src_mtime) changed - another document's manuscript
   // changing shifts that document's pins' lines too.
   const sig = meta.src_sig || meta.src_mtime;

@@ -25,6 +25,10 @@ interface LagList {
   open: boolean;
 }
 const LAG: LagList = { doc: '', rows: [], next: null, error: null, revision: '', open: true };
+// Whether the next light poll reads the pins again, as for a new pins revision: a link switch answered in this tab keeps
+// its new pair_rev on both documents' entries, so that poll sees no pair_rev of its own move, while the pins' pair places
+// (computed on read, only while the pair is linked) moved with the link.
+let PAIR_PINS_STALE = false;
 
 // Sets PAIR_MEMO, which this module declares, for another module that changes it (ADR-0042 D1): the answer to the
 // request asked by key on document doc, in place of any other.
@@ -52,5 +56,20 @@ function setLag(doc: string, rows: LagRow[], next: number | null, error: string 
 function setLagOpen(open: boolean) {
   LAG.open = open;
 }
+// Sets PAIR_PINS_STALE, which this module declares, for another module that changes it (ADR-0042 D1).
+function markPairPins(stale: boolean) {
+  PAIR_PINS_STALE = stale;
+}
 
-export { PAIR_MEMO, PAIR_TOUCHES, LAG, rememberPlace, forgetPlace, touchPair, setLag, setLagOpen };
+export {
+  PAIR_MEMO,
+  PAIR_TOUCHES,
+  PAIR_PINS_STALE,
+  LAG,
+  rememberPlace,
+  forgetPlace,
+  touchPair,
+  setLag,
+  setLagOpen,
+  markPairPins,
+};

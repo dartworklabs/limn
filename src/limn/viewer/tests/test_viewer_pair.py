@@ -102,6 +102,24 @@ class PairPoll(PairDocsBase):
         settle(page)
         self.assertEqual(self.pair_requests, [])
 
+    def test_a_link_switch_made_here_reads_the_pins_at_the_next_poll(self):
+        """This tab switches the link off: its answer keeps the new pair_rev on both entries, so the next light poll sees
+        no pair_rev move of its own, and still reads the pins once - their pair places moved with the link -; the poll
+        after reads none."""
+        page = self.view()
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        page.click(ROW_SWITCH)
+        until(page, "docInfo('ms').pair.linked === false && docInfo('en').pair.linked === false")
+        settle(page)
+        pin_reads = []
+        page.on("request", lambda r: pin_reads.append(r.url) if "/api/pins?" in r.url else None)
+        page.evaluate("pollLight()")
+        settle(page)
+        self.assertEqual(len(pin_reads), 1, pin_reads)
+        page.evaluate("pollLight()")
+        settle(page)
+        self.assertEqual(len(pin_reads), 1, pin_reads)
+
     def test_the_same_pair_rev_reads_no_pins(self):
         """A light poll whose pair facts did not move keeps the remembered place and reads no pins."""
         page = self.view()
@@ -1611,6 +1629,28 @@ class PairLag(PairDocsBase):
         page = self.view()
         self.assertFalse(page.evaluate(LAG_SAYS)["shown"])
         self.assertEqual(self.lag_reads(), [])
+
+    def test_a_failed_first_read_is_read_again_by_the_next_poll(self):
+        """The first GET /api/pair gets no answer: the section shows no row, and the next light poll - the pair_rev not
+        moved - reads the list again and shows its row; the poll after reads nothing more."""
+        answer_pair, failed = self.answer_pair, []
+
+        def first_fails(route):
+            if urlparse(route.request.url).path == "/api/pair" and not failed:
+                failed.append(route.request.url)
+                return route.abort("connectionreset")
+            return answer_pair(route)
+
+        self.answer_pair = first_fails
+        page = self.view()
+        until(page, lambda: len(failed) == 1)
+        settle(page)
+        self.assertEqual(page.evaluate(LAG_SAYS)["rows"], [])
+        self.poll(page)
+        until(page, lambda: len(page.evaluate(LAG_SAYS)["rows"]) == 1)
+        reads = len(self.lag_reads())
+        self.poll(page)
+        self.assertEqual(len(self.lag_reads()), reads)
 
     def test_pending_head_says_computing(self):
         """A list being computed: the head says so beside the name, with no count and no row."""

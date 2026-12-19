@@ -15,8 +15,9 @@ import { BUILD_STATE, SYNC_STATE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery } from './state.ts';
 import { documentPins, markdownSurface, offlineQueue, pinNotifications, splitPane } from './state-seams.ts';
 import { drawStatus } from './view-status.ts';
-import { forgetPlace, touchPair } from './state-pair.ts';
+import { PAIR_PINS_STALE, forgetPlace, markPairPins, touchPair } from './state-pair.ts';
 import { refreshPair } from './flow-pair.ts';
+import { retryLag } from './flow-pair-lag.ts';
 let LAST_PINS_REVISION: string | null = null,
   LAST_SRC_MTIME: string | number | null = null,
   LIGHT_TIMER: ReturnType<typeof setInterval> | undefined = undefined,
@@ -127,9 +128,14 @@ async function pollLightOnce() {
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
-  // A moved pair (the link, the alignment or the lag list: pair_rev) moves the pins' pair places: they are read again as
-  // for a new pins revision, and again on the next poll if that read does not apply.
-  if (noteOtherDocs(meta.docs)) LAST_PINS_REVISION = null;
+  // A moved pair (the link, the alignment or the lag list: pair_rev), or a link switch this tab made (PAIR_PINS_STALE),
+  // moves the pins' pair places: they are read again as for a new pins revision, and again on the next poll if that
+  // read does not apply. A lag list whose read failed is read again (retryLag).
+  if (noteOtherDocs(meta.docs) || PAIR_PINS_STALE) {
+    LAST_PINS_REVISION = null;
+    markPairPins(false);
+  }
+  retryLag();
   // With multiple documents, re-read even if src_sig (per-document src_mtime) changed - another document's manuscript
   // changing shifts that document's pins' lines too.
   const sig = meta.src_sig || meta.src_mtime;

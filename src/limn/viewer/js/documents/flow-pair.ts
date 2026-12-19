@@ -14,7 +14,7 @@ import { $ } from '../platform/dom.ts';
 import { lineNote } from '../platform/notices.ts';
 import { NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { docInfo, isViewer } from './state.ts';
-import { LAG, PAIR_MEMO, PAIR_TOUCHES, forgetPlace, rememberPlace, touchPair } from './state-pair.ts';
+import { LAG, PAIR_MEMO, PAIR_TOUCHES, forgetPlace, markPairPins, rememberPlace, touchPair } from './state-pair.ts';
 import { PAIR_LINK_SOURCE, askPlaceAtPoint, askPlaceOfLines, readPair, setLink } from './api-pair.ts';
 import {
   type AskedPlace,
@@ -321,7 +321,7 @@ window.addEventListener('offline', refreshPair);
 // Keeps facts as document doc's pair, and the values the pair shares (its link, who switched it and when, its lag
 // list's state and its revision) on the partner's entry, whose switch and tab switch would otherwise go by the old link
 // until the next light poll: the remembered pair place is forgotten and a pair touch counted. The pins follow at that
-// poll, whose moved pair_rev reads them again.
+// poll, which reads them again (markPairPins): it sees the new pair_rev already kept, so no moved one of its own.
 function keepPair(doc: string, facts: PairFacts) {
   const entry = docInfo(doc),
     partner = docInfo(facts.doc);
@@ -329,6 +329,7 @@ function keepPair(doc: string, facts: PairFacts) {
   if (partner && partner.pair && partner.pair.doc === doc) partner.pair = { ...facts, doc, role: partner.pair.role };
   forgetPlace();
   touchPair();
+  markPairPins(true);
 }
 // Whether a press of the link switch is waiting for its answer: another press sends nothing until it comes.
 let PAIR_PRESS = false;
