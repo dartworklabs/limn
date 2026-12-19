@@ -7203,6 +7203,7 @@ class PageVerdictRetry(VerdictBase):
     def lose_answers(self, page):
         """Let the real handler save and look up the verdict, then lose both answers before the next poll."""
         page.evaluate(NO_POLL)
+        before = set(self.pins())
 
         def lose(route):
             """Hide only the response, including for a replay-only lookup."""
@@ -7213,9 +7214,103 @@ class PageVerdictRetry(VerdictBase):
         page.locator(WORD % (1, "채택")).click()
         settle(page)
         self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
-        (saved,) = self.pins().values()
-        self.assertEqual(saved["verdict"], "채택")
-        return saved["id"]
+        pins = self.pins()
+        (saved,) = pins.keys() - before
+        self.assertEqual(pins[saved]["verdict"], "채택")
+        return saved
+
+    def unanswered_change(self):
+        """The page still shows the older hold after an accept reaches the server but neither answer arrives."""
+        older = verdict_as(self, ALICE, 1, "보류")
+        page = self.on("fig", n_open=1)
+        saved = self.lose_answers(page)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], older)
+        return page, older, saved
+
+    def check_replacement_retry(self, *, lose_write):
+        """Seeing the old hold disappear during the replay must not make the replacement lose its own retry key."""
+        page, older, saved = self.unanswered_change()
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], older)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % older, {})[0], 200)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (replay,) = self.take_held(page)
+        self.held = []
+        self.forward(replay)
+        (replacement,) = self.take_held(page)
+        key = replacement.request.post_data_json["idem"]
+        self.assertNotEqual(key, replay.request.post_data_json["idem"])
+        if lose_write:
+            self.forward(_Swallowed(replacement))
+            self.held = []
+            replacement.abort()
+            (lookup,) = self.take_held(page)
+            self.forward(_Swallowed(lookup))
+            lookup.abort()
+        else:
+            page.route("**/api/pins?all=1", lambda route: route.abort(), times=1)
+            self.forward(replacement)
+        settle(page)
+        (fresh,) = self.pins()
+        self.assertIsNone(page.evaluate(LINE, 1)["cancel"])
+        with page.expect_request("**/api/pin") as retry:
+            word.click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [fresh])
+        self.assertEqual(retry.value.post_data_json["idem"], key)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
+
+    def test_retry_recovers_the_replacement_after_losing_both_answers(self):
+        """A lost replacement save and lookup still belong to the same accept after both older pins disappear."""
+        self.check_replacement_retry(lose_write=True)
+
+    def test_retry_recovers_the_replacement_after_a_failed_list_read(self):
+        """An acknowledged replacement whose list failed must not be written twice."""
+        self.check_replacement_retry(lose_write=False)
+
+    def test_losing_the_older_verdict_does_not_duplicate_a_late_accept(self):
+        """A refresh that sees the old hold withdrawn before the accept reaches the server cannot retire its key."""
+        older = verdict_as(self, ALICE, 1, "보류")
+        page = self.on("fig", n_open=1)
+        page.evaluate(NO_POLL)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (write,) = self.take_held(page)
+        late = _Late(write)
+        page.route("**/api/pin", lambda route: route.abort(), times=1)
+        write.abort()
+        settle(page)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], older)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % older, {})[0], 200)
+        self.reload(page)
+        self.assertIsNone(page.evaluate(LINE, 1)["pin"])
+        self.forward(late)
+        (saved,) = self.pins()
+        word.click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_a_queued_repeat_cannot_replace_two_verdicts_deleted_between_reads(self):
+        """A repeat queued while both pins were live cannot save again or claim success after both reach Trash."""
+        page, older, saved = self.unanswered_change()
+        word = page.locator(WORD % (1, "채택"))
+        self.held_list = []
+        word.click()
+        (rows,) = self.take_held_list(page)
+        old = self.answer(rows.request)
+        self.assertEqual({p["id"] for p in json.loads(old["body"])}, {older, saved})
+        word.click()
+        for pid in (older, saved):
+            self.assertEqual(self.call("POST", "/api/pins/%d/drop" % pid, {})[0], 200)
+        rows.fulfill(**old)
+        settle(page)
+        self.assertEqual(list(self.pins()), [])
+        self.check_unconfirmed(page)
 
     def test_retry_before_refresh_recovers_the_original_verdict(self):
         """A repeat after losing both answers recovers the first pin and offers to withdraw that pin."""

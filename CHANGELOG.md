@@ -12,13 +12,16 @@
   draft or offering **Undo**. If the pin was deleted during the retry or the list cannot confirm
   it, the draft stays open. If the same pin was already in Trash when you clicked **Save again**
   and is still there, Limn makes one attempt to save a new pin.
-- Retrying the same verdict on the same page and build reuses the original save key if both the save
-  response and lookup are lost, or if the pin list fails to show the saved verdict. A rejected retry,
-  such as a rate limit, keeps the original key for the same memo or verdict.
+- During the same document visit, retrying the same verdict on the same page and build reuses
+  the save attempt’s key if both the save response and lookup are lost or the following pin list
+  fails to confirm the save. This includes a repeat press queued while that attempt was pending.
+  A rejected retry, such as a rate limit, keeps the key for the same memo or verdict.
 - When a page verdict retry returns an existing pin, Limn checks the refreshed pin list before
   showing success, **Undo**, or a prompt to enter a reason. If the list cannot confirm the pin
-  or another tab deleted it during the retry, the save reports a failure. A later press can save
-  a new verdict once the same pin is already known to be in Trash and a fresh list confirms it.
+  or Limn first sees its deletion after the press, the save reports a failure. This includes
+  deletions first seen after a queued press. A later press can save a new verdict once the same
+  pin is already known to be in Trash and a fresh check confirms it. If that new save needs a
+  retry, Limn reuses its new key even if the verdict previously shown on the page was also deleted.
 - When a document key is reused for a different manuscript path, startup rejects an old PDF when build evidence identifies the previous source.
   For Typst, this includes choosing a previously included file as the new main file. On upgrade, existing
   Typst documents rebuild once even with `--no-build`. Pins from the previous PDFs may show estimated positions.

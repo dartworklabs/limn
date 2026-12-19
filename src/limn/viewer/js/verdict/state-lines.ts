@@ -14,18 +14,18 @@ function pageLineSlot(page: number, doc?: string | null) {
 // the page lines whose verdict is being saved (pageLineSlot), with the word it saves
 const SAVING_LINES: Map<string, string> = new Map();
 
-/** A page press may be retried until the list shows a change to that line, even if the save itself answered. */
-const PAGE_SAVE_KEYS = new Map<
-  number,
-  {
-    readonly visit: Visit;
-    readonly login: string;
-    readonly build: string;
-    readonly previousId: number;
-    readonly key: string;
-    readonly idem: string;
-  }
->();
+/** Only a verdict newer than those already seen before this write can retire its key on a later list read. */
+interface PageSaveKey {
+  readonly visit: Visit;
+  readonly login: string;
+  readonly build: string;
+  readonly previousId: number;
+  readonly key: string;
+  readonly idem: string;
+}
+
+/** Keep a write retryable until a newer verdict appears on the line, even if the write itself answered. */
+const PAGE_SAVE_KEYS = new Map<number, PageSaveKey>();
 
 // The lines whose save out was a digit key's (pageLineSlot): Enter on any control of that line then means the reason,
 // one intent with the key (openReasonOnEnter). On the word the focus rests on it pressed that word: a second verdict,
@@ -41,7 +41,7 @@ function setReadingLinePages(readingPage: number, keyedPage: number) {
 /** Keep the last press and its Trash snapshot. A deletion first seen while the press waits cannot authorize a new pin. */
 const NEXT_PRESS = new Map<
   string,
-  { key: string; how: string; visit: Visit; login: string; dropped: readonly Pin[] }
+  { key: string; how: string; visit: Visit; login: string; build: string; dropped: readonly Pin[] }
 >();
 
 // A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press
@@ -66,6 +66,7 @@ const CANCEL_OUT: Map<string, number> = new Map();
 const LINE_UNDO_OFFERS: Map<string, { id: number; n: number }> = new Map();
 
 export {
+  type PageSaveKey,
   CANCEL_HOLD,
   CANCEL_OUT,
   KEYED_PAGE,

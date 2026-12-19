@@ -132,7 +132,7 @@ function watchLineChips(line: HTMLElement) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
-/** Redraw verdicts and retire retry keys as soon as a line changes, before a withdrawal can restore its old state. */
+/** Retire a retry when a newer verdict appears. Losing an older verdict cannot account for a pending write. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
     focused = focusedElement();
@@ -163,7 +163,7 @@ function drawPageVerdicts() {
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
         press.build !== (META.pages_build || '') ||
-        press.previousId !== (map.get(page)?.[0]?.id ?? 0)
+        (map.get(page)?.[0]?.id ?? 0) > press.previousId
       )
         PAGE_SAVE_KEYS.delete(page);
     }
