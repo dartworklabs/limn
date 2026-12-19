@@ -308,7 +308,7 @@ class Drawing(MarkdownBase):
         """No page count, page jump, zoom buttons, [선택], Limn search or PDF download on screen; Ctrl+F is left to the
         browser (not taken by the page)."""
         page = self.open_md()
-        for sel in ("#nav-page", "#section-page", "#doc-search", "#jump", "#btn-zoom-in", "#btn-select"):
+        for sel in ("#nav-page", "#section-page", "#doc-search", "#btn-zoom-in", "#btn-select"):
             with self.subTest(sel=sel):
                 self.assertFalse(page.locator(sel).is_visible())
         taken = page.evaluate(

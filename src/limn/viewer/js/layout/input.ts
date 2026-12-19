@@ -5,7 +5,7 @@
 // previews a collapse (the panel's contents at 40%, a w-resize cursor) that a release carries out; a draft blocks that
 // zone (not-allowed cursor, release = minimum).
 // A collapsed wide panel leaves the handle as a 6px rail at the right edge: dragging it left past half the minimum
-// opens the panel at the minimum and then follows; a double-click (a tap on touch) opens it at the saved width. A tap
+// opens the panel at the minimum and then follows; one click or tap opens it at the saved width. A tap
 // or click on an open handle closes it. Keys follow gripKey() (WAI-ARIA window splitter).
 import { LAYOUT, MID_OVERLAY, REDUCED_MOTION_QUERY, SIDE_OPEN } from '../app/state.ts';
 import { SWALLOW_CLICK, endPress, hideTip, setSwallowClick } from '../platform/tooltip.ts';
@@ -121,7 +121,7 @@ const LONGPRESS_MS = 450;
       return;
     }
     if (!released.moved) {
-      if ((released.mouse && released.rail) || Date.now() < SWALLOW_CLICK) return;
+      if (Date.now() < SWALLOW_CLICK) return;
       if (released.rail) setSide(true, true, true);
       else toggleSide();
       // The tap moved the panel: the click that follows would land on whatever is under the finger now.
@@ -149,9 +149,6 @@ const LONGPRESS_MS = 450;
   };
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
-  grip.addEventListener('dblclick', () => {
-    if (!SIDE_OPEN) setSide(true, true, true);
-  });
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
     if (LAYOUT === LAYOUT_MODE.NARROW) return;
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);

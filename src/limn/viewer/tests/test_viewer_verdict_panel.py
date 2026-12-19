@@ -1898,7 +1898,10 @@ class FastKeys(PanelBase):
 
     def test_a_digit_before_the_first_scroll_of_an_outline_or_page_list_jump_acts_on_no_page(self):
         """An entry that names a page, and the page list's jump."""
-        for jump, n in (("OUTLINE_ENTRIES=[{page:5,frac:0,title:'F05',level:0}]; pickOutline(0)", 5), ("goPage(4)", 4)):
+        for jump, n in (
+            ("OUTLINE_ENTRIES=[{page:5,frac:0,title:'F05',level:0}]; pickOutline(0)", 5),
+            ("arrivePage(4)", 4),
+        ):
             with self.subTest(jump=jump):
                 page = self.on()
                 self.to(page, 2)
@@ -1927,11 +1930,12 @@ class FastKeys(PanelBase):
         page = self.on()
         self.to(page, 2)
         got = self.refused(
-            page, "HAND_ON_PAGES(); goPage(5); document.querySelector('#left').dispatchEvent(new Event('scrollend'))"
+            page,
+            "HAND_ON_PAGES(); arrivePage(5); document.querySelector('#left').dispatchEvent(new Event('scrollend'))",
         )
         self.assertEqual(got, 5)
         self.to(page, 2)
-        page.evaluate("()=>{goPage(5); HAND_ON_PAGES();}")
+        page.evaluate("()=>{arrivePage(5); HAND_ON_PAGES();}")
         self.assertFalse(page.evaluate("isAutoScrolling()"))
         self.assertIsNone(page.evaluate("JUMP_TARGET"))
 
@@ -1940,7 +1944,7 @@ class FastKeys(PanelBase):
         arms nothing."""
         page = self.on()
         self.to(page, 2)
-        page.evaluate("goPage(4)")
+        page.evaluate("arrivePage(4)")
         page.wait_for_function(RESTING, polling="raf", timeout=10000)
         settle(page)
         self.assertEqual((page.evaluate("JUMP_TARGET"), page.evaluate("isAutoScrolling()")), (None, False))
@@ -2748,7 +2752,7 @@ class FarJump(PanelBase):
       const note = () => {const n = p.dataset.page; if (w.pages[w.pages.length - 1] !== n) w.pages.push(n); if (p.classList.contains('flash') && !w.flash.includes(n)) w.flash.push(n);};
       new MutationObserver(note).observe(p, {attributes: true, attributeFilter: ['data-page', 'class']});
       const tick = () => {note(); requestAnimationFrame(tick);}; requestAnimationFrame(tick);}"""
-    # The page list's jump from page 1 to page 5 (goPage), and at the first scroll event of its glide that brings page 3 or
+    # The page list's jump from page 1 to page 5 (arrivePage), and at the first scroll event of its glide that brings page 3 or
     # a later one under the reading line while the viewer still glides, the pin list's redraw (drawPageVerdicts) - in the
     # page, in the same event: the jump, the look and the redraw are one call. A test that started the jump, then looked
     # on its frames from its own process, then redrew, had to catch the glide across three round trips: a test process
@@ -2760,7 +2764,7 @@ class FarJump(PanelBase):
       const at = await new Promise(done => {let timer = 0; const stop = n => {clearTimeout(timer); L.removeEventListener('scroll', look); L.removeEventListener('scrollend', end); done(n);};
         const look = () => {if (isAutoScrolling() && pageUnderReadingLine() >= 3) stop(pageUnderReadingLine());}, end = () => stop(0);
         timer = setTimeout(() => stop(-1), wait);
-        L.addEventListener('scroll', look, {passive: true}); L.addEventListener('scrollend', end); goPage(5);});
+        L.addEventListener('scroll', look, {passive: true}); L.addEventListener('scrollend', end); arrivePage(5);});
       if (at < 0) return {timeout: wait, reading: pageUnderReadingLine(), gliding: isAutoScrolling(), top: L.scrollTop};
       if (!at) return null;
       drawPageVerdicts();
@@ -2775,7 +2779,7 @@ class FarJump(PanelBase):
       try {const at = await new Promise(done => {look = () => {if (isAutoScrolling() && pageUnderReadingLine() > 1) done(pageUnderReadingLine());};
           hold = e => {if (e.target === L) {e.stopImmediatePropagation(); ends++; done(0);}};
           timer = setTimeout(() => done(-1), wait);
-          addEventListener('scrollend', hold, true); L.addEventListener('scroll', look, {passive: true}); goPage(5);});
+          addEventListener('scrollend', hold, true); L.addEventListener('scroll', look, {passive: true}); arrivePage(5);});
         clearTimeout(timer); L.removeEventListener('scroll', look);
         if (at < 0) return {timeout: wait, reading: pageUnderReadingLine(), gliding: isAutoScrolling(), top: L.scrollTop, ends};
         if (!at) return null;
@@ -2804,7 +2808,7 @@ class FarJump(PanelBase):
         section strip and the keys name the page landed on: a digit saves there."""
         page = self.on()
         page.evaluate(self.WATCH)
-        page.evaluate("goPage(5)")
+        page.evaluate("arrivePage(5)")
         self.landed(page, 5)
         self.assertEqual(page.evaluate("window.__shown.pages"), ["1", "5"])
         page.evaluate(self.WATCH)

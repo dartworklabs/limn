@@ -130,7 +130,7 @@ class GoingToAPlace(unittest.TestCase):
     const document={body:{classList:{contains:(c)=>c==='revision-open'&&OPEN}}};
     var VIEW_MODE={MANUSCRIPT:'manuscript',REVISIONS:'revisions'};
     const ELS={'#ns-page-in':{value:'2'},'#nav-sheet':{close(){LOG.push(['closeSheet']);}}}; function $(s){return ELS[s];}
-    function clampPage(v){return +v;} function goPage(page){LOG.push(['goPage',page]);}
+    function clampPage(v){return +v;} function arrivePage(page){LOG.push(['arrivePage',page]);}
     function closePageList(back){LOG.push(['closePageList',back]);} function isMarkdownDoc(){return MD;}
     """
 
@@ -146,16 +146,16 @@ class GoingToAPlace(unittest.TestCase):
             got,
             [
                 ["closeSheet"],
-                ["goPage", 2],
+                ["arrivePage", 2],
                 ["closePageList", True],
-                ["goPage", 3],
+                ["arrivePage", 3],
                 ["--"],
                 ["closeSheet"],
                 ["setMode", "manuscript"],
-                ["goPage", 2],
+                ["arrivePage", 2],
                 ["closePageList", True],
                 ["setMode", "manuscript"],
-                ["goPage", 3],
+                ["arrivePage", 3],
             ],
         )
 
@@ -174,7 +174,15 @@ class GoingToAPlace(unittest.TestCase):
         )
         self.assertEqual(
             got,
-            [["goToHeading", 4], ["--"], ["markOutline"], ["strip"], ["setMode", "manuscript"], ["top"], ["goPage", 2]],
+            [
+                ["goToHeading", 4],
+                ["--"],
+                ["markOutline"],
+                ["strip"],
+                ["setMode", "manuscript"],
+                ["top"],
+                ["arrivePage", 2],
+            ],
         )
 
     def test_the_section_strip_of_a_drawn_document_is_the_markdown_surfaces(self):

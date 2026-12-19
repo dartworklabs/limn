@@ -3806,7 +3806,7 @@ function gripAria() {
     grip.setAttribute('aria-valuemin', '0');
     grip.setAttribute('aria-label', translate('패널 폭') + ' · ' + translate('접힘'));
     grip.dataset.tip = translate(
-      '끌어서 핀 패널을 폅니다. 두 번 클릭(터치는 탭)하거나 Enter 를 누르면 전에 쓰던 폭으로 폅니다',
+      '누르거나 Enter를 누르면 전에 쓰던 폭으로 핀 목록을 폅니다. 끌어서 폭을 정할 수도 있습니다',
     );
     return;
   }
@@ -13423,7 +13423,7 @@ function readingDepth(pane) {
   return pane ? Math.min(160, pane.clientHeight / 4) : 0;
 }
 
-// Arriving at a page - from the outline, a page field or the page list (goPage) and from a card's [보기] (jumpPin,
+// Arriving at a page - from the outline, a page field or the page list and from a card's [보기] (jumpPin,
 // jumpToPageLine): a figure page, one whose map names its figure body (meta figure_top), at its figure (figureTop); any
 // other page at its top.
 // The same arrival again while the pages rest on that figure goes to the page's top, and once more to the figure
@@ -13472,10 +13472,6 @@ function figureTop(pageNumber) {
     pageFacts.figure_top,
     Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
   );
-}
-// Goes to the page typed in the tool bar's [쪽 이동] field, or to the page given.
-function goPage(entry) {
-  arrivePage(parseInt(entry === undefined ? $('#jump').value : String(entry), 10));
 }
 // The page a typed entry goes to in a document of pageCount pages: a whole number clamped to 1..pageCount; null for an
 // empty or non-number entry, which goes nowhere. Pure.
@@ -13851,9 +13847,6 @@ $('#left').addEventListener(
 new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
-$('#jump').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !imeKey(event)) goPage();
-});
 // The navigation sheet's page field (Enter or [이동]): goes to the clamped page and closes the sheet; nothing typed
 // does nothing.
 function goSheetPage() {
@@ -13861,7 +13854,7 @@ function goSheetPage() {
   if (page === null) return;
   $('#nav-sheet').close();
   if (document.body.classList.contains('revision-open')) pageChanges().setMode(VIEW_MODE.MANUSCRIPT);
-  goPage(page);
+  arrivePage(page);
 }
 $('#ns-page-in').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !imeKey(event)) {
@@ -14423,14 +14416,14 @@ function pickOutline(index) {
   pageChanges().setMode('manuscript');
   const top = outlinePickTop(entry);
   if (top === null) {
-    goPage(entry.page);
+    arrivePage(entry.page);
     return;
   }
   glideTo(top);
   arrivalWatch(() => outlinePickTop(entry));
 }
 // Where a pick scrolls the pages to, as #left's scrollTop: a heading with a place on its page (an XYZ destination below
-// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - goPage's arrival (arrivePage: the
+// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - the default arrival (arrivePage: the
 // page's top, or a figure page's figure) - for an entry that names a whole page (frac 0) and for every entry of a
 // figure document, whose pages are its figures.
 function outlinePickTop(entry) {
@@ -14914,7 +14907,7 @@ function togglePageList(from) {
 function goListedPage(page) {
   closePageList(true);
   if (document.body.classList.contains('revision-open')) pageChanges().setMode(VIEW_MODE.MANUSCRIPT);
-  goPage(page);
+  arrivePage(page);
 }
 // The phone's navigation sheet: its page rows under the page field, scrolled to the current page (openNavigationSheet).
 function drawSheetPages() {
@@ -15309,7 +15302,7 @@ function cycleSheet() {
 // previews a collapse (the panel's contents at 40%, a w-resize cursor) that a release carries out; a draft blocks that
 // zone (not-allowed cursor, release = minimum).
 // A collapsed wide panel leaves the handle as a 6px rail at the right edge: dragging it left past half the minimum
-// opens the panel at the minimum and then follows; a double-click (a tap on touch) opens it at the saved width. A tap
+// opens the panel at the minimum and then follows; one click or tap opens it at the saved width. A tap
 // or click on an open handle closes it. Keys follow gripKey() (WAI-ARIA window splitter).
 const LONGPRESS_MS = 450;
 
@@ -15381,7 +15374,7 @@ const LONGPRESS_MS = 450;
       return;
     }
     if (!released.moved) {
-      if ((released.mouse && released.rail) || Date.now() < SWALLOW_CLICK) return;
+      if (Date.now() < SWALLOW_CLICK) return;
       if (released.rail) setSide(true, true, true);
       else toggleSide();
       // The tap moved the panel: the click that follows would land on whatever is under the finger now.
@@ -15409,9 +15402,6 @@ const LONGPRESS_MS = 450;
   };
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
-  grip.addEventListener('dblclick', () => {
-    if (!SIDE_OPEN) setSide(true, true, true);
-  });
   grip.addEventListener('keydown', (event) => {
     if (LAYOUT === LAYOUT_MODE.NARROW) return;
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);

@@ -87,7 +87,6 @@ interface PageElements {
   'help-guide': HTMLAnchorElement;
   'help-h': HTMLHeadingElement;
   'help-pins-md': HTMLElement;
-  'jump': HTMLInputElement;
   'lag-body': HTMLDivElement;
   'lag-h': HTMLSpanElement;
   'lag-more': HTMLButtonElement;

@@ -39,7 +39,6 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
     <div id="status-slot"></div>
     <button id="btn-rebuild" data-act="rebuild" aria-label="PDF 재빌드" data-tip="지금 원고(.tex)로 PDF를 새로 컴파일해 화면을 바꿉니다. 에이전트가 원고를 고친 뒤 결과를 볼 때 누르세요. 30초~1분쯤 걸리며, 끝나면 보던 자리 그대로 화면만 바뀝니다. 원본 폴더는 건드리지 않고 사본에서 빌드합니다.">{{ic:refresh-cw}}<span class="lbl">PDF 재빌드</span></button>
     <span class="sp"></span>
-    <input class="n sec" id="jump" placeholder="쪽 이동" inputmode="numeric" aria-label="쪽 번호로 이동" data-tip="쪽 번호를 넣고 Enter">
     <button id="btn-zoom-out" class="sec btn-icon" data-act="zoom-out" aria-label="축소" data-tip="PDF 쪽만 축소합니다 (Ctrl/⌘ −, PDF 위에서 Ctrl/⌘+휠). 패널은 그대로입니다">{{ic:minus}}</button>
     <button id="btn-zoom-in" class="sec btn-icon" data-act="zoom-in" aria-label="확대" data-tip="PDF 쪽만 확대합니다 (Ctrl/⌘ +, PDF 위에서 Ctrl/⌘+휠·트랙패드 핀치). 패널은 그대로입니다">{{ic:plus}}</button>
     <button id="btn-actual" class="sec" data-act="actual" aria-pressed="false" aria-label="실제 크기(100%)로" data-tip="실제 크기(100%)로: PDF 쪽을 인쇄한 지면 크기로 봅니다"><span class="lbl"><span class="z">100%</span></span></button>

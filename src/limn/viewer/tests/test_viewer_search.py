@@ -1369,7 +1369,7 @@ class SearchKeys(SearchBase):
         platform = page.evaluate("navigator.platform")
         self.assertEqual("Mac" in platform, sys.platform == "darwin", platform)
         self.watch_keys(page)
-        page.focus("#jump")
+        page.focus("#btn-fit")
         search_shortcut(page)
         self.assertEqual(self.focus_id(page), "search-q")
         self.assertEqual(page.evaluate("window.__kd.filter(k=>k[0]==='f')"), [["f", True]])
@@ -1379,14 +1379,14 @@ class SearchKeys(SearchBase):
         self.assertEqual(self.count(page), "1/7")
         page.keyboard.press("Escape")
         settle(page)
-        self.assertEqual((self.focus_id(page), page.input_value("#search-q")), ("jump", ""))
+        self.assertEqual((self.focus_id(page), page.input_value("#search-q")), ("btn-fit", ""))
 
     def test_ctrl_f_focuses_the_field_and_a_second_one_is_the_browsers(self):
         """Outside Apple platforms Ctrl+F from another control focuses the field and is not the browser's; pressed
         again in the field it is left to the browser's own find. The hint names the key."""
         page = self.view(init="Object.defineProperty(navigator,'platform',{get:()=>'Linux x86_64'});")
         self.watch_keys(page)
-        page.focus("#jump")
+        page.focus("#btn-fit")
         page.keyboard.press("Control+f")
         self.assertEqual(self.focus_id(page), "search-q")
         page.keyboard.press("Control+f")
@@ -1412,9 +1412,9 @@ class SearchKeys(SearchBase):
         send = "([key,code])=>{const e=new KeyboardEvent('keydown',{key,code,ctrlKey:true,bubbles:true,cancelable:true}); document.activeElement.dispatchEvent(e); return e.defaultPrevented;}"
         for key, code, taken in (("u", "KeyF", False), ("f", "KeyY", True), ("ㄹ", "KeyF", True)):
             with self.subTest(key=key, code=code):
-                page.focus("#jump")
+                page.focus("#btn-fit")
                 self.assertEqual(page.evaluate(send, [key, code]), taken)
-                self.assertEqual(self.focus_id(page), "search-q" if taken else "jump")
+                self.assertEqual(self.focus_id(page), "search-q" if taken else "btn-fit")
 
     def test_under_an_open_dialog_the_shortcut_is_the_browsers(self):
         """With the help open, the native find shortcut is not taken and the focus stays in the dialog."""
@@ -1430,7 +1430,7 @@ class SearchKeys(SearchBase):
         """Esc in the field empties it, removes every hit box and the count, and returns the focus to the control
         that had it."""
         page = self.view()
-        page.focus("#jump")
+        page.focus("#btn-fit")
         search_shortcut(page)
         page.keyboard.type("tide")
         page.wait_for_function(COUNTED)
@@ -1440,14 +1440,14 @@ class SearchKeys(SearchBase):
         self.assertEqual(page.input_value("#search-q"), "")
         self.assertEqual(self.hits(page), [])
         self.assertEqual((self.count(page), self.said(page)), ("", ""))
-        self.assertEqual(self.focus_id(page), "jump")
+        self.assertEqual(self.focus_id(page), "btn-fit")
         self.assertFalse(page.is_visible("#search-close"))
 
     def test_esc_returns_to_what_had_the_focus_before_this_visit_to_the_field(self):
         """Find from the page field, type a query, then focus the outline's search and invoke the native shortcut
         again: Esc returns to the outline's field rather than the first visit's page field."""
         page = self.view()
-        page.focus("#jump")
+        page.focus("#btn-fit")
         search_shortcut(page)
         page.keyboard.type("tide")
         page.wait_for_function(COUNTED)
@@ -1485,7 +1485,7 @@ class SearchKeys(SearchBase):
     def test_the_close_button_does_what_esc_does(self):
         """[검색 닫기] empties the field, removes the hits and returns the focus."""
         page = self.view()
-        page.focus("#jump")
+        page.focus("#btn-fit")
         search_shortcut(page)
         page.keyboard.type("tide")
         page.wait_for_function(COUNTED)
@@ -1493,7 +1493,7 @@ class SearchKeys(SearchBase):
         settle(page)
         self.assertEqual(page.input_value("#search-q"), "")
         self.assertEqual(self.hits(page), [])
-        self.assertEqual(self.focus_id(page), "jump")
+        self.assertEqual(self.focus_id(page), "btn-fit")
 
     def test_typing_in_the_field_runs_no_viewer_shortcut(self):
         """'?' typed in the field is a character, not help; Ctrl+= and Ctrl+\\ there neither zoom the page nor fold
@@ -1739,13 +1739,13 @@ class SearchShortcutFocus(SearchBase):
         style), the native find shortcut is not intercepted - the browser's find - and the search does not open."""
         page = self.view()
         add_test_style(page, "#doc-nav{display:none!important}")
-        page.focus("#jump")
+        page.focus("#btn-fit")
         page.evaluate("window.__kd=[]; addEventListener('keydown',e=>window.__kd.push([e.key,e.defaultPrevented]))")
         search_shortcut(page)
         self.assertEqual(page.evaluate("window.__kd.filter(k=>k[0]==='f')"), [["f", False]])
         self.assertEqual(
             page.evaluate("[document.body.classList.contains('search-open'),document.activeElement.id]"),
-            [False, "jump"],
+            [False, "btn-fit"],
         )
 
 

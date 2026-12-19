@@ -815,7 +815,7 @@ class FrontendMobileStructure(unittest.TestCase):
             self.assertRegex(tag, r'class="sec( btn-[a-z]+)*"')
             more = HTML[HTML.index('<dialog id="more"') : HTML.index('<dialog id="help"')]
             self.assertIn('data-act="%s"' % act, more)
-        self.assertRegex(HTML, r'<input class="n sec" id="jump"')
+        self.assertNotIn('id="jump"', HTML)
         self.assertIn("body.compact .sec{display:none}", HTML)
         for act in ("side", "selmode", "more", "more-close", "card-toggle"):
             self.assertIn("case '%s':" % act, HTML)
@@ -4249,26 +4249,13 @@ class FrontendToolbarOneRow(unittest.TestCase):
 class FrontendToolbarSize(unittest.TestCase):
     """Whether the toolbar's 쪽 (page) field matches the buttons' height/font size (desktop 28px, touch 44px). Measured live with Playwright."""
 
-    def test_page_field_matches_toolbar_buttons(self):
-        """The tool bar's page field is as tall as its buttons (28px, 44px on touch) and reads as a field; the other ways to a
-        page stay: the navigation sheet's page field and the nav bar's page count, which opens the page list."""
+    def test_page_fields_belong_to_the_page_list_and_navigation_sheet(self):
+        """The desktop toolbar has a single button height. Page entry lives with the page list."""
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
-        self.assertIn("#bar1{flex-wrap:wrap;gap:var(--space-1);padding:var(--space-2);--tb-h:var(--control-h)}", css)
-        self.assertIn("--control-h:28px", css)
-        self.assertIn("--control-h-touch:44px", css)
-        self.assertIn("#bar1>button,#bar1>input{height:var(--tb-h)}", css)
-        # the single-character '쪽' field used to read as a button (QA 2026-09-24) — now left-aligned like a real input, placeholder '쪽 이동'. Height/font size match the buttons.
-        # basis 40px, growing first to 54px: the English toolbar ('Rebuild PDF') still fits one row (FrontendEnglishChrome)
-        self.assertIn(
-            "#bar1 input.n{width:54px;flex:100 1 40px;min-width:40px;max-width:54px;padding:0 var(--space-1);font-size:var(--text-base);",
-            css,
-        )
+        self.assertIn("#bar1>button{height:var(--tb-h)}", css)
         self.assertIn("#bar1 button.btn-icon{padding:0;width:var(--tb-h);min-width:var(--tb-h)}", css)
-        coarse = css[css.index("@media (pointer:coarse){") :]
-        self.assertIn("#bar1{flex-wrap:wrap;--tb-h:var(--control-h-touch)}", coarse)
-        self.assertIn("#bar1 input.n{width:84px;flex:0 0 84px;max-width:none;font-size:var(--text-xl)}", coarse)
-        self.assertRegex(HTML, r'<input class="n sec" id="jump" placeholder="쪽 이동"')
-        # [더보기] has no page field any more: the phone's navigation sheet and the nav bar's page count (its page list) take it (UX spec §V7)
+        self.assertIn("#bar1{flex-wrap:wrap;--tb-h:var(--control-h-touch)}", css)
+        self.assertIn('<input id="page-pop-in" inputmode="numeric"', HTML)
         self.assertRegex(HTML, r'<button id="nav-page" data-act="page-list"')
         self.assertIn('<input id="ns-page-in" inputmode="numeric"', HTML)
 

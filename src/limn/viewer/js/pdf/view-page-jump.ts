@@ -33,7 +33,7 @@ function readingDepth(pane: HTMLElement | null) {
   return pane ? Math.min(160, pane.clientHeight / 4) : 0;
 }
 
-// Arriving at a page - from the outline, a page field or the page list (goPage) and from a card's [보기] (jumpPin,
+// Arriving at a page - from the outline, a page field or the page list and from a card's [보기] (jumpPin,
 // jumpToPageLine): a figure page, one whose map names its figure body (meta figure_top), at its figure (figureTop); any
 // other page at its top.
 // The same arrival again while the pages rest on that figure goes to the page's top, and once more to the figure
@@ -83,10 +83,6 @@ function figureTop(pageNumber: number) {
     Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
   );
 }
-// Goes to the page typed in the tool bar's [쪽 이동] field, or to the page given.
-function goPage(entry?: number) {
-  arrivePage(parseInt(entry === undefined ? $('#jump').value : String(entry), 10));
-}
 // The page a typed entry goes to in a document of pageCount pages: a whole number clamped to 1..pageCount; null for an
 // empty or non-number entry, which goes nowhere. Pure.
 function clampPage(entry: string, pageCount: number) {
@@ -94,4 +90,4 @@ function clampPage(entry: string, pageCount: number) {
   if (!/^-?\d+$/.test(text) || !(pageCount >= 1)) return null;
   return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
 }
-export { figureTop, arrivePage, jumpOnItsWay, clampPage, goPage, OUTLINE_PICK_GAP, spotTop, readingDepth };
+export { figureTop, arrivePage, jumpOnItsWay, clampPage, OUTLINE_PICK_GAP, spotTop, readingDepth };

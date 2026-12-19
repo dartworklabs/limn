@@ -333,7 +333,7 @@ class NavLogic(unittest.TestCase):
 
     def test_a_typed_page_is_clamped_to_the_document_and_nothing_is_no_page(self):
         """clampPage(v, n): a number below 1 goes to the first page, past the last to the last; an empty or non-number
-        entry is null - nothing happens (goPage did nothing for a page out of range)."""
+        entry is null - nothing happens (arrivePage did nothing for a page out of range)."""
         got = self.run_js(
             ["clampPage"],
             "[clampPage('3',25),clampPage('0',25),clampPage('99',25),clampPage('',25),clampPage('abc',25),clampPage(' 7 ',25),clampPage('-4',25)]",
@@ -782,7 +782,7 @@ class DesktopPanelCollapse(ViewerBase):
                 self.assertEqual(page.evaluate(PROBE)["prefs"]["side"], 400)
 
     def test_drag_below_half_the_minimum_collapses_and_the_rail_reopens_to_the_saved_width(self):
-        """The three zones while dragging, the collapsed wide layout, and a double-click on the rail."""
+        """The three zones while dragging, the collapsed wide layout, and a single click on the rail."""
         for dev in (DESK, LAP):
             with self.subTest(width=dev["viewport"]["width"]):
                 page = self.view(dev, prefs={"side": 400})
@@ -809,7 +809,7 @@ class DesktopPanelCollapse(ViewerBase):
                 self.assertTrue(nav.locator(".rv-n").is_visible())  # the purple review pill
                 self.assertGreater(s["nav"]["x"], s["vw"] - 200)  # right end of the nav bar
                 self.assertLess(s["nav"]["y"], 50)
-                page.mouse.dblclick(s["grip"]["x"] + 3, 400)
+                page.mouse.click(s["grip"]["x"] + 3, 400)
                 page.wait_for_function("SIDE_OPEN")
                 s = page.evaluate(PROBE)
                 self.assertEqual((s["w"], s["prefs"].get("sideClosed")), (400, False))
@@ -2139,7 +2139,7 @@ DESK_DIALOG = """s => {const e = document.querySelector(s), r = e.getBoundingCli
   return {box: [R(r.x), R(r.y), R(r.width), R(r.height)], pad: [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft],
     max_height: c.maxHeight, mid: R((r.top + r.bottom) / 2), below: R(innerHeight - r.bottom)};}"""
 # Tool-bar items whose width a label sets (the spacer's, the free room); the others are icon buttons of a CSS length.
-BAR_LABEL_SIZED = ("btn-rebuild", "sp", "jump")
+BAR_LABEL_SIZED = ("btn-rebuild", "sp")
 # How each dialog is anchored: a centred one by its middle (its text-made height moves both edges), a bottom sheet by the gap
 # under it.
 DIALOG_ANCHOR = {"#help": "mid", "#trash": "mid"}
@@ -2185,7 +2185,6 @@ DESK_1440 = {
     "bar": [
         ["btn-rebuild", 10, 28, None],
         ["sp", 24, 0, None],
-        ["jump", 10, 28, None],
         ["btn-zoom-out", 10, 28, 28],
         ["btn-zoom-in", 10, 28, 28],
         ["btn-actual", 10, 28, 44],
@@ -2194,7 +2193,6 @@ DESK_1440 = {
     ],
     "bar_start": 13,
     "bar_ends": {
-        "jump": 188,
         "btn-zoom-out": 156,
         "btn-zoom-in": 124,
         "btn-actual": 76,
@@ -5822,7 +5820,7 @@ class PageList(ViewerBase):
             (pages / ("page-%d.png" % i)).write_bytes(blank_png(1275, 1650))
         page = self.view(DESK, init=NO_PNG_CHIP, reduced=True)
         page.wait_for_function("document.querySelectorAll('#doc .pg').length===40")
-        page.evaluate("goPage(30)")
+        page.evaluate("arrivePage(30)")
         page.wait_for_function("OUTLINE_ACTIVE_PAGE===30")
         self.open_list(page)
         got = page.evaluate(
@@ -5837,15 +5835,16 @@ class PageList(ViewerBase):
 
     def test_a_typed_page_still_goes_there(self):
         """The list's page field takes the focus on a mouse; a typed page past the end goes to the last page and closes
-        the list. The tool bar's [쪽 이동] field still works too."""
+        the list. Reopening it allows another typed jump."""
         page = self.docs_view(DESK)
         self.open_list(page)
         self.assertEqual(page.evaluate("document.activeElement.id"), "page-pop-in")
         page.keyboard.type("99")
         page.keyboard.press("Enter")
         page.wait_for_function(POP_SHUT + "&&topAnchor().page===2")
-        page.fill("#jump", "1")
-        page.press("#jump", "Enter")
+        self.open_list(page)
+        page.fill("#page-pop-in", "1")
+        page.press("#page-pop-in", "Enter")
         page.wait_for_function("topAnchor().page===1")
 
     def test_the_tablet_nav_bars_page_count_opens_the_same_list(self):

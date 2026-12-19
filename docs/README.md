@@ -125,17 +125,17 @@ While the link is on, Limn also notes the paragraphs whose source changed after 
 
 <img src="assets/walkthrough/viewer.en.png" width="760" alt="The viewer with six numbered regions: 1 the toolbar, 2 the outline, 3 the page, 4 the summary, 5 the pin list and 6 a pin card.">
 
-1. **Toolbar.** Switch between **Manuscript** and **Changes** (the history of edits), search the text, rebuild the PDF, go to a page and zoom. **More** (**⋯**) holds the theme, language, notifications, **Trash**, **Download PDF** and **Help**.
+1. **Toolbar.** Switch between **Manuscript** and **Changes** (the history of edits), search the text, rebuild the PDF and zoom. **More** (**⋯**) holds the theme, language, notifications, **Trash**, **Download PDF** and **Help**.
 2. **Outline.** Jump to a chapter or section.
 3. **Page.** Drag to select a passage. Each pin's number sits beside its passage, in the color of its state.
 4. **Summary.** The source file, page count, commit and build time, how many pins await review, and who you are signed in as.
-5. **Pin list.** Open pins sorted by **Newest**, **Position** or **Number**. Pins awaiting review and **Done** pins follow. **All documents** adds open pins from the other documents.
+5. **Pin list.** On desktop, click the right edge once to reopen the collapsed list. Open pins sorted by **Newest**, **Position** or **Number**. Pins awaiting review and **Done** pins follow. **All documents** adds open pins from the other documents.
 6. **Pin card.** The number, source line and page, badges, the note and its thread, and actions. **View** scrolls the page to the passage.
 
 ### Find your way
 
 - **Search the text** (⌘F or Ctrl+F) highlights each match on the page. Enter goes to the next match.
-- Type a page number in **Page** and press Enter. The page count above the page opens a list of pages with the sections that start on each.
+- Select the **page count** above the document to see which sections start on each page. Choose a page or type its number at the top of the list and press Enter.
 - Select a pin's number on the page to open its card. Select the number on a card to go to the passage.
 - **H** hides pin marks so you can read the page. Press it again or choose **Show again**.
 - **Read results** in the **Done** section lists every finished request with the agent's explanation and the changed lines.

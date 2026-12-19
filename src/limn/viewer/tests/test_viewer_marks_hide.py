@@ -189,11 +189,11 @@ class MarksHide(BrowserBase):
     def test_h_typed_in_a_field_or_under_a_dialog_is_not_the_marks_key(self):
         """An h typed into the page field is a letter, and H under the help dialog does nothing: the marks stay."""
         page = self.view()
-        page.click("#jump")
+        page.click("#section-page")
         page.keyboard.type("h")
-        self.assertEqual(page.input_value("#jump"), "h")
+        self.assertEqual(page.input_value("#page-pop-in"), "h")
         self.assertEqual(self.shown(page), {self.one: True, self.two: True})
-        page.fill("#jump", "")
+        page.keyboard.press("Escape")
         page.evaluate("document.activeElement.blur()")
         page.evaluate("openHelp()")
         page.wait_for_selector("#help[open]", timeout=5000)

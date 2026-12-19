@@ -144,7 +144,6 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   /* A text field answers 44px too: at 16px with 8px padding the navigation sheet's page field and outline search were 43px, the
      nav bar's page field 36px. */
   input:not([type=checkbox]):not([type=radio]){min-height:var(--hit)}
-  #bar1 input.n{width:84px;flex:0 0 84px;max-width:none;font-size:var(--text-xl)}   /* iOS zooms the screen when focusing an input field smaller than 16px */
   #page-pop-in{width:84px;height:var(--hit);font-size:var(--text-xl)}   /* the page list's field (overlays.css), 16px like every touch field */
   button.pl-row{height:var(--hit);padding:0 var(--space-3);font-size:var(--text-base)}   /* the page list's rows: 44px */
   :is(#doc-links,#view-switch) button:not(#doc-more){min-width:calc(var(--hit) + var(--space-1))}   /* the 44px least width plus the 2px each side the boxes reach past their words (frame.css): a short word stays where it was */
