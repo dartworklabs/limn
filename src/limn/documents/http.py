@@ -6,22 +6,20 @@ from typing import Any
 from limn.documents import input as document_input
 from limn.documents.assets import (
     ASSET_CACHE,
-    ASSET_TYPES,
     AssetBytes,
-    AssetNotImage,
     AssetPathRefused,
     AssetTags,
-    AssetTooLarge,
-    AssetTooManyPixels,
     AssetUnreadable,
     asset_path,
 )
 from limn.documents.service import DocumentViews
 from limn.documents.source import SourceLines, SourceNotUtf8, SourceTooLarge, SourceUnreadable, read_source
+from limn.platform.images import ASSET_TYPES, AssetNotImage, AssetTooLarge, AssetTooManyPixels
 from limn.runtime.documents import Doc
 from limn.security import access
 from limn.web import parse
 from limn.web.answers import accepted
+from limn.web.asset import asset_refusal
 from limn.web.errors import HTTPError
 from limn.web.reply import Reply, etag_matches
 
@@ -125,24 +123,7 @@ def asset(doc: Doc, query: Mapping[str, list[str]], tags: AssetTags, if_none_mat
         case AssetBytes(data=data, media=media, etag=etag) as read:
             tags.keep(read, wanted.suffix)
             return Reply(200, data, media, ASSET_CACHE, etag)
-        case AssetTooLarge(size=size, limit=limit):
-            raise HTTPError(
-                413,
-                "그림이 너무 커서 보내지 않습니다(%d바이트, 한도 %d바이트)." % (size, limit),
-                reason="asset_too_large",
-                bytes=size,
-                limit=limit,
-            )
-        case AssetTooManyPixels(width=width, height=height, limit=limit):
-            raise HTTPError(
-                413,
-                "그림의 화소가 너무 많아 보내지 않습니다(%d×%d, 한도 %d화소)." % (width, height, limit),
-                reason="asset_too_many_pixels",
-                width=width,
-                height=height,
-                limit=limit,
-            )
-        case AssetNotImage():
-            raise HTTPError(415, "그림 파일의 내용이 확장자와 맞지 않습니다: %s" % rel, reason="asset_not_image")
+        case AssetTooLarge() | AssetTooManyPixels() | AssetNotImage() as error:
+            raise asset_refusal(rel, error)
         case AssetUnreadable():
             raise HTTPError(422, "그림 파일을 읽지 못했습니다: %s" % rel, reason="asset_unreadable")

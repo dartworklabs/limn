@@ -121,3 +121,26 @@ def parse_history_query(q: Query) -> HistoryPage | None | InputRejected:
     if limit is not None and not (re.fullmatch(r"[0-9]{1,3}", limit) and 1 <= int(limit) <= REVISION_PAGE_MAX):
         return InputRejected("limit 은 1–%d 사이의 정수여야 합니다." % REVISION_PAGE_MAX, "bad_limit")
     return HistoryPage(before, int(limit) if limit is not None else REVISION_RECENT)
+
+
+class AssetQuery(NamedTuple):
+    """A selected side and a positive ordinal, never a path or an independent object id."""
+
+    commit: str
+    base: str | None
+    side: str
+    ref: int
+
+
+def parse_asset_query(q: Query) -> AssetQuery | InputRejected:
+    """Parse exactly one value for each revision-asset field and reject ambiguous selectors."""
+    if set(q) - {"doc", "commit", "base", "side", "ref"} or any(len(values) != 1 for values in q.values()):
+        return InputRejected("허용되지 않는 그림 요청 필드입니다.", "unknown_fields")
+    pair = parse_source_query(q)
+    if isinstance(pair, InputRejected):
+        return pair
+    side = query_first(q, "side")
+    ref = query_first(q, "ref") or ""
+    if side not in ("old", "new") or not re.fullmatch(r"[1-9][0-9]{0,8}", ref):
+        return InputRejected("그림의 비교 쪽이나 번호가 올바르지 않습니다.", "bad_query")
+    return AssetQuery(pair.commit, pair.base, side, int(ref))

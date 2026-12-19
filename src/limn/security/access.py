@@ -754,6 +754,7 @@ READ_PATHS = frozenset(
         "/api/revisions",
         "/api/revision-diff",
         "/api/revision-source",
+        "/api/revision-asset",
         "/api/revision-build",
         "/api/revision-pdf",
         "/api/meta",
