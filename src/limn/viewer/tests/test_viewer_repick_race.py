@@ -38,6 +38,7 @@ class RepickRequestLifetime(unittest.TestCase):
                 function withDocQuery(path,k){return path+'?doc='+k;}
                 function clearPendingSave(){COMPOSE.pendingSave=false;clears++;} function applySide(){} function applySheet(){} function translateTemplate(s){return s;}
                 function saveDraftSoon(){} function endTopic(){} function renderVerdictRow(){}   // the verdict row (verdict/flow-line.ts)
+                function showComposerPanel(){} function releaseComposerPanel(){} function wantsSelectionPopover(){return false;}
                 function closeSelectionPopover(){} function drawSelectionPopover(){} function isSelectionPopoverOpen(){return false;}   // the note popover by the box (composer/view-selection-popover.ts)
                 function markChosenLines(){} function shownChoice(){return null;}   // the chosen lines on the Markdown surface (markdown/view.ts)
                 function errText(d){return d.error;}

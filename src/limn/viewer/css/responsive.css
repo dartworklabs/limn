@@ -229,17 +229,27 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
 }
 body.lay-narrow #grip,body.lay-mid:not(.side-open) #grip{display:none}
 /* Centre one visible grab mark in both rails, independent of their extended touch targets. */
-body.lay-mid #grip{width:8px;background:var(--sidebar);border-left:1px solid var(--border-seam)}
+body.lay-mid #grip{width:8px}
 body:is(.lay-mid,.lay-wide) #grip::before{content:'';position:absolute;left:50%;top:50%;width:4px;height:44px;border-radius:var(--radius-sm);
   background:var(--grabber);transform:translate(-50%,-50%)}
 body #grip:is(.on,:focus-visible)::before{background:var(--primary)}
 #grip>svg,body.side-open #grip::before{display:none}
-body.side-open #grip>svg{display:block;pointer-events:all;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:var(--space-6);height:var(--hit);
-  background:var(--sidebar);border:1px solid var(--border-strong);border-radius:var(--radius-lg);color:var(--foreground);cursor:pointer}
-body.side-open #grip:is(.on,:focus-visible)>svg{color:var(--primary);border-color:currentColor}
-@media (pointer:coarse){body.side-open #grip>svg{left:auto;right:0;transform:translateY(-50%);pointer-events:none}}
-/* Both sides of the rail meet the same header seam. */
-body.lay-wide.side-open #grip{box-shadow:inset 1px 0 var(--border-seam)}
+body.side-open #grip>svg{display:block;pointer-events:all;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  color:var(--muted-foreground);cursor:pointer}
+body.side-open #grip:is(.on,:focus-visible)>svg{color:var(--primary)}
+/* Keep the 20 by 28 face independent of the larger touch targets. */
+.outline-edge .outline-close .ic,body.side-open #grip>svg{
+  width:var(--space-5);height:var(--control-h);border-radius:var(--radius);background:var(--popover);stroke-width:2.4}
+/* Continue the adjoining surfaces up to the single seam. The transparent hit
+   area must not paint a sidebar-coloured strip across the document canvas. */
+body:is(.lay-wide,.lay-mid).side-open #right{border-left-color:transparent}
+body.lay-wide #outline-grip{--rail-start:var(--sidebar);--rail-end:var(--background)}
+body:is(.lay-wide,.lay-mid).side-open #grip{--rail-start:var(--background);--rail-end:var(--sidebar)}
+body.lay-wide #outline-grip,body:is(.lay-wide,.lay-mid).side-open #grip{
+  background-color:transparent;
+  background-image:linear-gradient(var(--border-seam) 0 0),linear-gradient(to right,var(--rail-start) 50%,var(--rail-end) 50%);
+  background-size:1px 100%,100% 100%;background-repeat:no-repeat;background-position:center}
+body:is(.lay-wide,.lay-mid).side-open #grip.snap-min{background:var(--primary)}
 body.compact button.cmp{display:inline-flex}
 body.compact .sec{display:none}
 /* The fitted page sits in the middle of the PDF column (docs/handbook/viewer.md §모바일 레이아웃): --edge on both sides. The left
@@ -281,8 +291,8 @@ body.compact #bar1 .ic{width:18px;height:18px}
    button{min-width:44px} (line 3647), so it won for narrow screens (lay-mid), and that's why [선택] used to shrink all the way to 40px (observed).
    The same selector is re-pinned here, touch-only - since it comes later in source order than the rule above, it wins the specificity tie. */
 @media (pointer:coarse){body.compact #bar1 button{min-width:var(--hit)}}
-/* The phone and tablet-sheet bar is a three-column grid (docs/handbook/viewer.md §모바일 레이아웃): [📍 N 👁 M] [⬚] | the grabber |
-   [본문 ▾] [나란히 보기] [⋯] - [⋯] alone on the tablet sheet, whose nav bar has the documents. The outer columns are equal, so the grabber's
+/* The phone and tablet-sheet bar is a three-column grid: [본문 ▾] [나란히 보기] [⋯] | the grabber | [⬚] [📍 N 👁 M].
+   The tablet sheet keeps only [⋯] on the left, as its nav bar has the documents. The outer columns are equal, so the grabber's
    centre is the bar's, the screen's, whatever the language, counts or document; as a flex item centred in the space left between
    unequal groups it sat 31-89px right of it (UX audit P2). Outside the sheet the two groups are display:contents, so the mid and
    wide bars keep their flex order. [⬚] is its icon, named by aria-label. */
@@ -290,8 +300,8 @@ body.compact #bar1 .ic{width:18px;height:18px}
 body.lay-narrow #bar1{display:grid;grid-template-columns:minmax(0,1fr) var(--hit) minmax(0,1fr);align-items:start;column-gap:0}
 body.lay-narrow #bar1>:not(.bar-l):not(.bar-r):not(#sheet-grip){display:none}
 body.lay-narrow #bar1 :is(.bar-l,.bar-r){display:flex;align-items:center;gap:var(--space-2);min-width:0}
-body.lay-narrow #bar1 .bar-l{grid-column:1}
-body.lay-narrow #bar1 .bar-r{grid-column:3;justify-content:flex-end}
+body.lay-narrow #bar1 .bar-r{grid-column:1}
+body.lay-narrow #bar1 .bar-l{grid-column:3;justify-content:flex-end}
 body.lay-narrow #bar1 button{flex:none}
 /* [⬚] says its name where the bar has room (docs/handbook/viewer.md §모바일 레이아웃 선택 모드): [⬚ 선택], pressed [⬚ 선택 중], on
    the tablet sheet as on the mid and short rows, as wide as its pressed face (--sel-w, holdSelectWidth) with its content
@@ -318,8 +328,8 @@ body.lay-narrow #bar1 #btn-pos{flex:0 1 auto;min-width:0}
    keep its cap height on the row's centre line */
 #btn-pos b{flex:none;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 #btn-pos :is(.ic,.ddot){flex:none}
-/* The width budget (UX spec §V4 폭 예산): under 360px the bar buttons' side padding and the right cell's gap go from 8 to 4px (the
-   pin chip's halves step down on their own, below; the left cell keeps its 8px, which [⬚]'s 44px hit reaches into). Decoration
+/* The width budget (UX spec §V4 폭 예산): under 360px the bar buttons' side padding and the left cell's gap go from 8 to 4px (the
+   pin chip's halves step down on their own, below; the right cell keeps its 8px, which [⬚]'s 44px hit reaches into). Decoration
    only - the layout never changes by width here. */
 @media (max-width:359.98px){body.lay-narrow #bar1 .bar-r{gap:var(--space-1)}body.lay-narrow #bar1 button:not(.btn-icon){padding:0 var(--space-1)}}
 body.compact #bar1 #btn-more{flex:0 0 var(--hit);padding:0}   /* utility = ghost (the same convention as notification/theme/help on desktop) */
@@ -336,9 +346,16 @@ body.band-phone:not(.revision-open) #bar1 .bar-r:has(#btn-split:not([hidden])){g
 @media (max-width:359.98px){
   body.band-phone #bar1 #btn-split[aria-pressed=true]{background:transparent}
 }
-body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{min-width:var(--hit);padding-inline:0 var(--space-1)}
+body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{min-width:var(--hit);padding-inline:var(--space-2)}
 @media (max-width:359.98px){
-  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{padding-inline:0}
+  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{padding-inline:var(--space-1)}
+  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos .ic{width:12px;height:12px}
+}
+/* Make room for a short document title beside the counter without cutting the
+   button padding, either utility's hit target or the gap before split. */
+@media (min-width:400px) and (max-width:429.98px){
+  body.band-phone.docs-multi:not(.revision-open) #bar1{padding-inline:var(--space-2)}
+  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{gap:2px}
   body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos .ic{width:12px;height:12px}
 }
 @media (max-width:479.98px){
@@ -352,6 +369,7 @@ body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{min-width:var(--hi
    640px column a box of its own); the line under it parts it from the list. Its [⧉] is a ghost at the row's end (R2, btn-ghost on
    every band), drawn at 36px with a 44px hit on touch - it was a 44px bordered box beside the location line. */
 body.compact #composer{max-height:none;overflow:visible}
+body.compact #composer:has(~#list[hidden]){min-height:var(--excerpt-floor,0)}
 @media (pointer:coarse){body.compact #c-copy{width:var(--control-h-lg);min-width:var(--control-h-lg);height:var(--control-h-lg);min-height:0;padding:0}}
 /* Touch only (a mouse window scrolls as it always did): a field scrolled into view stays clear of the stuck save row (56px plus the
    bottom safe area) and, on a sheet, of the tool bar stuck at its top (whose hit areas reach 6px below it). */
@@ -508,7 +526,7 @@ body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])>.side-l{display:none}
 body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])[aria-expanded=false]>.ic-panel-left,
 body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])[aria-expanded=true]>.ic-x,
 body.lay-narrow.side-open #bar1 #btn-side>.ic-x{display:block;width:16px;height:16px}
-/* The open sheet already shows counts in its section heads. Its first action closes it. */
+/* The open sheet shows counts in its section heads. The pin toggle becomes its close action. */
 body.lay-narrow.side-open #bar1 #btn-side :is(.side-l,.side-n,.side-d){display:none}
 body.lay-narrow.side-open #bar1 #btn-side .side-close{display:block;text-box:trim-both cap alphabetic}
 body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-close{display:none}
@@ -518,7 +536,7 @@ body.lay-narrow #bar1 #btn-select{padding:0 var(--space-3)}   /* the tablet shee
 body.band-phone #bar1 #btn-select,body.lay-narrow #bar1.bar-sel-icon #btn-select{width:36px;min-width:36px;padding:0;justify-content:center}
 body.lay-narrow #bar1 #btn-pos{gap:var(--space-1);padding:0 var(--space-2)}
 body.lay-narrow #bar1 #btn-pos .ic{width:16px;height:16px;color:var(--muted-foreground)}
-/* The narrowest phones. The left cell's least is fixed: the chip's two halves at their 44px each and [⬚]'s 44px hit, which
+/* The narrowest phones. The right cell's least is fixed: the chip's two halves at their 44px each and [⬚]'s 44px hit, which
    is the 8px gap and the 36px icon - 132px, whatever the words. The centred 44px grabber leaves each cell half of what is left
    after the bar's edges: at 12px edges a phone under 332px wide has a cell under 132px, and [⬚] stood in the grabber's column
    (126px at 320: 6px into it, its hit cut to 38px) - narrowing the gap or the icon only moves its hit into the chip. So under
@@ -526,16 +544,15 @@ body.lay-narrow #bar1 #btn-pos .ic{width:16px;height:16px;color:var(--muted-fore
    and nothing changes rows - the decoration a width query may carry (docs/handbook/viewer.md §모바일 레이아웃, issue #418). */
 @media (max-width:331.98px){body.lay-narrow #bar1{padding-left:var(--space-1);padding-right:var(--space-1)}}
 @media (pointer:coarse){body.lay-narrow #bar1 :is(#btn-side,#btn-rv,#btn-select,#btn-pos,#btn-split,#btn-more)::after{top:calc(50% - var(--hit) / 2);height:var(--hit)}
-  body.lay-narrow #bar1 #btn-select::after{left:auto;right:0}   /* the 36px chip's hit reaches left into the gap, never into the grabber's column */
+  body.lay-narrow #bar1 #btn-select::after{left:0;right:auto}   /* the 36px chip's hit reaches right into the gap, never into the grabber's column */
   /* The chip's halves are each at least 44px wide (min-width) and meet: each answers its own box, set by its edges - a
      centring translateX of half a fractional width put the review half's hit box a pixel into the pins half (hit testing
-     rounds a transformed box out to whole pixels; the pins half answered 43px on CI's fonts) - and the pins half also
-     4px outwards, into the bar's edge, where no neighbour is. */
+     rounds a transformed box out to whole pixels; the pins half answered 43px on CI's fonts). */
   body.lay-narrow #bar1 :is(#btn-side,#btn-rv)::after{left:0;right:0;width:auto}
-  body.lay-narrow #bar1 #btn-side::after{left:calc(-1 * var(--space-1))}}
-/* The width budget: under 400px the chip's halves pad 8px. When the left cell still overflows (English, three-digit counts, a
+  body.lay-narrow #bar1 :is(#btn-side:has(+ #btn-rv[hidden]),#btn-rv)::after{right:calc(-1 * var(--space-1))}}
+/* The width budget: under 400px the chip's halves pad 8px. When the right cell still overflows (English, three-digit counts, a
    folded cover) it steps down (fitBarWords): the halves pad one 4px step less (.bar-snug), then the words give way to a dot
-   each, green for the open pins and purple for awaiting review (.bar-tight), so a count never stands alone. The gap before
+   each, green for the open pins and purple for awaiting review (.bar-tight), so a count never stands alone. The gap after
    [⬚] stays 8px: its 44px hit reaches into it. Decoration only - the row's layout never changes by width. */
 @media (max-width:399.98px){body.lay-narrow #bar1 :is(#btn-side,#btn-rv){padding:0 var(--space-2)}}
 body.lay-narrow #bar1.bar-snug :is(#btn-side,#btn-rv){padding:0 var(--space-2)}

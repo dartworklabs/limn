@@ -98,22 +98,22 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 #view-switch button[aria-pressed=true]{color:var(--foreground);font-weight:600}
 @media (hover:hover){#view-switch button:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground)}}
 #outline{display:block;flex:none;width:var(--outline-width);min-width:var(--outline-width);overflow:auto;padding:0 var(--space-2) var(--space-3);
-  background:var(--sidebar);font-size:var(--text-sm);box-shadow:inset -1px 0 0 var(--border-seam)}   /* the seam against the PDF area, drawn inside so the outline keeps its 240px and its content width */
+  background:var(--sidebar);font-size:var(--text-sm)}
 /* The close tab stays at the edge while the outline scrolls. An overlay has no resize
    grip, so the narrow strip along the rest of that edge can dismiss it too. */
 .outline-edge{position:absolute;z-index:7;left:var(--outline-width);top:0;bottom:0;width:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
-body.lay-wide .outline-edge{left:calc(var(--outline-width) + var(--rail-w) / 2)}
+body.lay-wide .outline-edge{top:calc(var(--header-h) + 1px);left:calc(var(--outline-width) + var(--rail-w) / 2)}
+body.lay-wide .outline-close{touch-action:none}
 /* The strip uses the full-height edge as its containing block. Keep the expanded
    touch target at the handle itself so it never steals a row or a document tap. */
 #pdf-body .outline-close.hit{position:static}
 #pdf-body .outline-close.hit::after{height:var(--hit)}
 .outline-edge .outline-close{pointer-events:auto;min-width:var(--space-6);width:var(--space-6);height:var(--hit);
-  background:var(--sidebar);border:1px solid var(--border-strong);color:var(--foreground);border-radius:var(--radius-lg)}
-.outline-edge .outline-close .ic{width:100%;height:100%}
+  background:transparent;border:0;color:var(--muted-foreground);border-radius:0}
 body:is(.lay-mid,.band-tablet-sheet) .outline-edge{z-index:18}
 body:is(.lay-mid,.band-tablet-sheet) .outline-close::before{content:'';position:absolute;left:0;top:0;bottom:0;width:var(--space-2)}
 body.band-tablet-sheet .outline-edge{bottom:var(--sheet-h,0px)}
-@media (hover:hover){.outline-edge .outline-close:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
+@media (hover:hover){.outline-edge .outline-close:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent;color:var(--primary)}}
 body.outline-collapsed .outline-edge,body.band-phone .outline-edge{display:none}
 body.outline-collapsed #outline{display:none}
 body.outline-collapsed #outline-items,body.outline-collapsed #outline-search,body.outline-collapsed .outline-title{display:none}
@@ -174,7 +174,7 @@ body.outline-collapsed #outline-items,body.outline-collapsed #outline-search,bod
 @media (hover:hover){#outline-items button:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
 #outline-items button:is(.ol-active,:focus-visible) .ol-page{color:var(--muted-foreground)}   /* the faint page number measured 3.8 contrast on --accent here (QA) */
 @media (hover:hover){#outline-items button:where(:not(:disabled,[aria-disabled="true"])):hover .ol-page{color:var(--muted-foreground)}}
-#outline-grip{position:relative;z-index:6;width:var(--rail-w,6px);flex:none;cursor:col-resize;touch-action:none;background:var(--border)}
+#outline-grip{position:relative;z-index:6;width:var(--rail-w,6px);flex:none;cursor:col-resize;touch-action:none;background:var(--sidebar)}
 @media not all and (pointer:coarse){#outline-grip::after{content:'';position:absolute;inset:0 -9px}}   /* touch: the .hit utility's 44px (responsive.css) */
 #outline-grip.on,#outline-grip:focus-visible{background:var(--border-strong)}
 @media (hover:hover){#outline-grip:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--border-strong)}}

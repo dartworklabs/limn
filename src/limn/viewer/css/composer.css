@@ -52,6 +52,8 @@ button.tg[aria-pressed=true]{border-color:var(--border-strong)}
 /* The action row is fixed to the bottom of the panel (visible while scrolling the list, or with the virtual keyboard up). It hides along with the composer panel closing. */
 #c-actions{flex:none;display:grid;grid-template-columns:1fr 2fr;gap:var(--space-2);padding:var(--space-2) var(--space-3);border-top:1px solid var(--border);background:var(--sidebar);z-index:3}
 #composer[hidden]~#c-actions{display:none}
+/* A note without a pin list takes the available space, keeping Save at its usual edge. */
+body.lay-wide #composer:has(~#list[hidden]){flex:1;min-height:0;max-height:none;border-bottom:0}
 #c-actions button{min-height:var(--control-h-lg);font-size:var(--text-base)}
 #composer:not([hidden])~#list #empty{display:none}   /* the first-screen guidance paragraph is hidden while selecting */
 .loc{font-family:var(--font-mono);color:var(--primary);font-size:var(--text-base);cursor:copy;overflow-wrap:anywhere}

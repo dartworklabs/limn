@@ -23,7 +23,7 @@ import { MARKDOWN_QUOTE_LIMIT, chosenPassage, rememberPassage } from './view-pas
 import { linePick } from './state-seams.ts';
 import { endTopic } from '../platform/notices.ts';
 import { NOTICE_TOPIC } from '../platform/tables.ts';
-import { setSide, applySide } from '../layout/flow.ts';
+import { showComposerPanel } from '../layout/flow.ts';
 import { overlapsFor } from '../app/rules-pins.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { revealBox } from '../pdf/input-selection.ts';
@@ -115,8 +115,7 @@ function pickLines(
   linePick().setBusy(false);
   $('#c-err').hidden = true;
   $('#c-body').hidden = false;
-  setSide(true);
-  applySide();
+  showComposerPanel();
   setComposeDismissedOverlap(null);
   selection.overlaps = overlapsFor(selection, PINS);
   setSnipOpen(false);

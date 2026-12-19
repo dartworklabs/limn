@@ -261,6 +261,7 @@ export {
   closeSelectionPopover,
   drawSelectionPopover,
   openSelectionPopover,
+  wantsSelectionPopover,
   placeSelectionPopover,
   handPopoverToComposer,
   isSelectionPopoverOpen,

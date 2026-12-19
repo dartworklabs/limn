@@ -221,8 +221,18 @@ function applyRange(owner: RangeOwner | null, range: number[] | null, anchor: nu
   }
   excerptRedraw(owner, redraw);
   const rowAfter = row();
-  if (rowBefore && rowAfter && topBefore !== null)
-    $('#right').scrollTop += rowAfter.getBoundingClientRect().top - topBefore;
+  if (rowBefore && rowAfter && topBefore !== null) {
+    const panel = $('#right');
+    const target = panel.scrollTop + rowAfter.getBoundingClientRect().top - topBefore;
+    // Without a list below the note, a short sheet can run out of scroll range.
+    // Reserve just enough room below the excerpt to keep the same line under the finger.
+    if (owner === COMPOSE.current && $('#list').hidden && target > panel.scrollHeight - panel.clientHeight) {
+      const composer = $('#composer');
+      const floor = panel.clientHeight - composer.offsetTop - $('#c-actions').offsetHeight + target;
+      composer.style.setProperty('--excerpt-floor', floor + 'px');
+    }
+    panel.scrollTop = target;
+  }
   refetchSnip(owner, () => excerptRedraw(owner, redraw));
 }
 export { applyRange, drawExcerpt, dropLine, widenTo };

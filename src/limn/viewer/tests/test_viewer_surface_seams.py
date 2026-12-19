@@ -223,6 +223,7 @@ class HandingTheSelection(unittest.TestCase):
     const COMPOSE={box:null,current:{}},EDITOR={current:null};
     const ELS={'#composer':{hidden:false},'#left':{clientWidth:500,clientHeight:500}}; function $(s){return ELS[s];}
     function drawBox(){} function pendingBadge(){}
+    const releases = new WeakMap(); function paintRelease(){}
     function isMarkdownDoc(){return false;} function hitsAny(rects){LOG.push(['rects',rects.length]); return false;}
     const document={querySelectorAll:()=>[]};
     """
@@ -233,6 +234,7 @@ class HandingTheSelection(unittest.TestCase):
             # the boxes drawn beside the selection's own, which a new drag takes off (pdf/input-selection.ts)
             extract_js_fn("selectionParts"),
             extract_js_fn("clearSelectionParts"),
+            extract_js_fn("dragRect"),
             extract_js_fn("finishRect"),
             r"""
             const page={dataset:{page:'1'}}, box=()=>({id:'box',classList:{add(){}},remove(){}});
@@ -325,7 +327,7 @@ class PickingLines(unittest.TestCase):
     const document={querySelector:()=>null}; class HTMLElement {}
     function isTextDoc(){return false;} function markdownLevels(){return [];} function levelOf(){return null;}
     function lineSnippet(){return '';} function endTopic(){} function setPickseq(v){PICKSEQ=v;}
-    function useLevel(){LOG.push(['useLevel']);} function setSide(){LOG.push(['setSide']);} function applySide(){}
+    function useLevel(){LOG.push(['useLevel']);} function showComposerPanel(){LOG.push(['showComposerPanel']);}
     function overlapsFor(){return [];} function setSnipOpen(){LOG.push(['setSnipOpen']);}
     const MARKDOWN_QUOTE_LIMIT=160;
     function chosenPassage(){return null;} function revealBox(){LOG.push(['revealBox']);}
@@ -353,7 +355,7 @@ class PickingLines(unittest.TestCase):
             [
                 ["useLevel"],
                 ["setBusy", False],
-                ["setSide"],
+                ["showComposerPanel"],
                 ["setSnipOpen"],
                 ["renderComposer"],
                 ["renderVerdictRow"],

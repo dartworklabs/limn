@@ -123,7 +123,7 @@ function passagePoint(page: SearchPage, x: number, y: number) {
   }
   if (hit) return hit;
   // Beside a short line, keep the longer neighbour only in the whitespace between
-  // the two lines. A drag into the blank margin itself still selects an area.
+  // the two lines. A blank margin has no text endpoint of its own.
   const upper = above?.line,
     lower = below?.line;
   if (upper && !lower && lines.some((line) => line && line.bounds[1] >= y && neighbouringRows(page, upper, line)))
@@ -136,6 +136,15 @@ function passagePoint(page: SearchPage, x: number, y: number) {
     return below;
   if (!above || !below || !neighbouringRows(page, above.line, below.line)) return null;
   return y - above.line.centre <= below.line.centre - y ? above : below;
+}
+
+// A fast first move can skip every intermediate letter. Seed the drag with the
+// pressed glyph, using interior points so replay cannot select its neighbours.
+function passageSeed(page: SearchPage, x: number, y: number) {
+  const hit = passagePoint(page, x, y);
+  if (!hit) return;
+  const [left, top, width, height] = hit.line.glyph(hit.position);
+  return [left + width / 4, top + height / 4, width / 2, height / 2];
 }
 
 function passageTextAt(page: SearchPage, x: number, y: number) {
@@ -247,5 +256,5 @@ function passageChoices(page: SearchPage, frac: number[], downhill: boolean) {
   }
   return { text: passageFrom(page, stream), inside: passageFrom(page, inside) };
 }
-export { passageChoices, passageTextAt };
+export { passageChoices, passageSeed, passageTextAt };
 export type { Passage };

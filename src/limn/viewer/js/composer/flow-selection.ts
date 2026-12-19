@@ -14,7 +14,6 @@ import {
   setPickseq,
   setSnipOpen,
   COMPOSE,
-  EDITOR,
   setComposeBox,
   setComposeCurrent,
   setComposeDismissedOverlap,
@@ -29,7 +28,7 @@ import { translateTemplate, translate, warnText } from '../platform/i18n.ts';
 import { lineNote } from '../platform/notices.ts';
 import { hideTip, LAST_POINTER } from '../platform/tooltip.ts';
 import { applySheet } from '../layout/flow-panel-size.ts';
-import { applySide, setSelectMode, setSide } from '../layout/flow.ts';
+import { releaseComposerPanel, setSelectMode, showComposerPanel } from '../layout/flow.ts';
 import { clearSelectionParts, revealBox, releasedDrag, changePendingMode } from '../pdf/input-selection.ts';
 import { drawLadder, followRange, onLines, rangeCap, scopeLabel, setCap, snipText, viaTag } from './view-levels.ts';
 import { drawExcerpt } from './view-excerpt.ts';
@@ -348,8 +347,7 @@ function cancelSelection(clearNote: boolean) {
     suggestClear();
   }
   if (!REPICK) setSelectMode(false);
-  if (LAYOUT === LAYOUT_MODE.NARROW && !EDITOR.current) setSide(false);
-  applySide();
+  releaseComposerPanel();
   if (LAYOUT === LAYOUT_MODE.NARROW) applySheet();
 }
 // What a discarded or saved selection needs to come back (restoreSelection): the pick (COMPOSE.current), its box on the
@@ -407,8 +405,7 @@ function restoreSelection(snapshot: ReturnType<typeof selectionSnapshot>, focus?
   $('#c-body').hidden = false;
   $('#composer').hidden = false;
   renderComposer();
-  setSide(true);
-  applySide();
+  showComposerPanel();
   if (LAYOUT !== LAYOUT_MODE.WIDE) revealBox(COMPOSE.box);
   if (LAST_POINTER === 'mouse' && focus !== false) noteField.focus({ preventScroll: true });
   return true;

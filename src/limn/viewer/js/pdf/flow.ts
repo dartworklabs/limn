@@ -15,7 +15,7 @@
 import { BAND, IS_MAC, MID_OVERLAY, SIDE_OPEN, imeKey } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { VECTOR_PDF } from './state-vector.ts';
-import { relayout, setSide, topAnchor } from '../layout/flow.ts';
+import { relayout, setSide, showComposerPanel, topAnchor } from '../layout/flow.ts';
 import { $, $$, searchToPage, eventElement, findElement, findAll, focusedElement } from '../platform/dom.ts';
 import { LAYOUT_BAND } from '../app/rules-tables.ts';
 import { isMarkdownDoc } from '../documents/state.ts';
@@ -1273,7 +1273,10 @@ function searchHide() {
   $('#search-open').setAttribute('aria-expanded', 'false');
   if (SEARCH.side) {
     SEARCH.side = false;
-    if (BAND === LAYOUT_BAND.PHONE && !SIDE_OPEN) setSide(true);
+    if (BAND === LAYOUT_BAND.PHONE && !SIDE_OPEN) {
+      if ($('#list').hidden) showComposerPanel();
+      else setSide(true);
+    }
   }
   searchCover();
 }

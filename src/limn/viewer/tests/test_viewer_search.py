@@ -1104,6 +1104,40 @@ class SearchFinds(SearchBase):
         self.assertEqual(ink.count(), 0)
         self.assertTrue(page.locator("#c-quote").is_hidden())
 
+    def test_passage_stays_locked_across_table_gaps_and_release_in_margin(self):
+        """The raw end stays available for area mode. The saved passage ends at the last valid letter."""
+        page, start, end = self.passage_page(table=True)
+        box = page.locator("#p1").bounding_box()
+        margin = (box["x"] + box["width"] * 24 / 612, end[1])
+        other = (box["x"] + box["width"] * 335 / 612, start[1])
+        page.mouse.move(*start)
+        until(page, "document.querySelector('#p1').classList.contains('text-hit')")
+        page.mouse.down()
+        ink = page.locator("#p1 .sel.quoted:visible")
+        page.mouse.move(*other)
+        self.assertEqual(ink.count(), 1)
+        for point in (end, margin, other, end, margin):
+            page.mouse.move(*point)
+            self.assertEqual(ink.count(), 2)
+            self.assertTrue(page.locator("#p1.text-hit").count())
+        with page.expect_request("**/api/pick*") as request:
+            page.mouse.up()
+        self.assertAlmostEqual(request.value.post_data_json["x0"], 108, delta=2)
+        self.assertEqual(ink.count(), 2)
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        self.assertEqual(ink.count(), 2)
+        tools = page.locator("#pick-tools")
+        self.assertEqual(tools.locator("[aria-pressed=true]").get_attribute("data-pick-mode"), "text")
+        tools.locator('[data-pick-mode="area"]').click()
+        self.assertAlmostEqual(page.evaluate("COMPOSE.current.frac[2]"), 128 / 612, delta=0.004)
+        tools.locator('[data-pick-mode="text"]').click()
+        self.assertAlmostEqual(page.evaluate("COMPOSE.current.frac[2]"), 44 / 612, delta=0.004)
+        page.locator("#sel-pop textarea").fill("Keep these two lines")
+        page.locator('[data-act="pop-save"]').click()
+        page.locator(".mark.quoted").first.wait_for()
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('#p1 .mark.quoted').length === 2", timeout=5000)
+
     def test_multiline_table_text_keeps_its_quote_and_table_source(self):
         """A table is the editable source range, but a drag in one cell still highlights just its text."""
         page, start, end = self.passage_page(table=True)

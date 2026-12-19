@@ -1,11 +1,11 @@
 """The narrowest phone's sheet bar keeps every press area whole (docs/handbook/viewer.md §모바일 레이아웃, issue #418).
 
-At 320px with a pin awaiting review the bar's left cell holds the chip's two 44px halves and [⬚], whose 44px hit is the 8px
+At 320px with a pin awaiting review the bar's right cell holds [⬚] and the chip's two 44px halves, whose 44px hit is the 8px
 gap and its 36px icon: 132px, more than the cell the centred grabber left at 12px edges. [⬚] stood 6px in the grabber's
 column and answered 38px; narrowing the gap and the icon instead (the first attempt) moved its hit 8px over the chip's review
 half. Read by touch in Korean and English, with a pin awaiting review and without, at 320px and round the 332px step (330,
 331, 332, 334: the review half's width is its words', and an odd width puts the grabber's column on a half pixel), in
-Chromium and Firefox (the words' widths are the fonts'): [⬚]'s drawn box ends before the grabber's column, its hit box
+Chromium and Firefox (the words' widths are the fonts'): [⬚]'s drawn box starts after the grabber's column, its hit box
 neither reaches the grabber's box nor the chip, every bar control and the grabber answer 44px round their centre - by whole
 pixels and, for [⬚] and the grabber, along their centre line in 0.05px steps (a hit test rounded a transformed box's
 fractional edge, and in Firefox [⬚] answered 43.6px at 331) - nothing spills out of its cell or the bar, the gap stays 8px
@@ -33,7 +33,7 @@ SPAN = """sel => {const e = document.querySelector(sel), r = e.getBoundingClient
   let a = null, b = null; for (let x = r.left - 30; x <= r.right + 30; x += 0.05) if (own(x)) {if (a === null) a = x; b = x;}
   return a === null ? 0 : b - a + 0.05;}"""
 # The bar as drawn: boxes as [left, right] in CSS px - [⬚]'s drawn box and its hit box (its ::after, from the computed box and
-# transform), the grabber's 44px box, the chip's halves, the left cell - the bar's overflow, the children that spill out of
+# transform), the grabber's 44px box, the chip's halves, the right cell - the bar's overflow, the children that spill out of
 # their cell, the cell's gap, [⬚]'s width and the bar's edge padding.
 BAR = """() => {const q = s => document.querySelector(s), X = e => {const r = e.getBoundingClientRect(); return [r.left, r.right];};
   const sel = q('#btn-select'), a = getComputedStyle(sel, '::after'), m = new DOMMatrix(a.transform === 'none' ? undefined : a.transform);
@@ -92,14 +92,11 @@ class NarrowBar(BrowserBase):
                         page = self.open(2, lang=lang, **phone(w))
                         bar = page.evaluate(BAR)
                         self.assertEqual(bar["review"] is not None, bool(review), bar)
-                        self.assertLessEqual(
-                            bar["select"][1], bar["grip"][0], bar
-                        )  # the drawn [⬚] is out of the grabber's column
-                        self.assertLessEqual(
-                            bar["hit"][1], bar["grip"][0] + 0.05, bar
-                        )  # its hit does not reach the grabber's box
-                        chip = bar["review"] or bar["side"]
-                        self.assertGreaterEqual(bar["hit"][0], chip[1] - 0.05, bar)  # nor the chip
+                        self.assertGreaterEqual(bar["select"][0], bar["grip"][1], bar)
+                        self.assertGreaterEqual(bar["hit"][0], bar["grip"][1] - 0.05, bar)
+                        self.assertLessEqual(bar["hit"][1], bar["side"][0] + 0.05, bar)
+                        if review:
+                            self.assertAlmostEqual(bar["side"][1], bar["review"][0], delta=0.05, msg=bar)
                         self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
                         for sel in ("#btn-select", "#sheet-grip"):
                             self.assertGreaterEqual(page.evaluate(SPAN, sel), 43.95, sel)

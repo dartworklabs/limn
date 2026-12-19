@@ -731,7 +731,7 @@ class ViewerBase(BrowserBase):
 
 class DesktopPanelCollapse(ViewerBase):
     """Wide (1100px and up): the panel collapses by dragging its handle past half its minimum and comes back from the rail,
-    the nav bar's [핀 N], Ctrl+\\, the handle's keys, or anything that needs the panel (a pick, a mark, a link)."""
+    the nav bar's [핀 N], Ctrl+\\, the handle's keys, or anything that needs the panel (a mark, a link)."""
 
     def drag_grip(self, page, dx_list, release=True):
         """Mouse-drag the handle right by each dx in turn (from its start), probing after each step."""
@@ -930,11 +930,53 @@ class DesktopPanelCollapse(ViewerBase):
         self.assertLessEqual(t["y"] + t["height"], s["vh"])
         self.assertFalse(page.locator("#rv-chip").is_visible())  # the review count rides on [핀 N]
 
+    def test_mouse_pick_keeps_a_collapsed_list_closed_through_cancel_and_save(self):
+        """A note next to the selection needs no panel, including the next drag and a keyboard save."""
+        page = self.view(DESK, prefs={"sideClosed": True})
+        width = page.locator("#p1").bounding_box()["width"]
+        self.mouse_pick(page)
+        self.assertTrue(page.locator("#sel-pop textarea").is_visible())
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertEqual(page.locator("#p1").bounding_box()["width"], width)
+        page.keyboard.press("Escape")
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.mouse_pick(page)
+        page.keyboard.type("Keep reading")
+        page.keyboard.press("Control+Enter")
+        page.wait_for_function("PINS.some(pin=>pin.note==='Keep reading') && !COMPOSE.saving", timeout=8000)
+        settle(page)
+        self.assertEqual(page.evaluate("[SIDE_OPEN,prefs().sideClosed]"), [False, True])
+        self.assertEqual(page.locator("#p1").bounding_box()["width"], width)
+        self.assertTrue(page.locator("#sel-pop").is_hidden())
+
+    def test_pick_error_is_visible_without_revealing_the_closed_list(self):
+        page = self.view(DESK, prefs={"sideClosed": True})
+        page.route("**/api/pick*", lambda route: route.fulfill(json={"error": "Pick refused"}))
+        page.mouse.move(*self.on_page(page, 0.3, 0.07))
+        page.mouse.down()
+        page.mouse.move(*self.on_page(page, 0.7, 0.12), steps=5)
+        page.mouse.up()
+        page.locator("#c-err").wait_for(timeout=5000)
+        self.assertIn("Pick refused", page.locator("#c-err").inner_text())
+        self.assertTrue(page.locator("#list").is_hidden())
+        page.keyboard.press("Escape")
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+
+    def test_explicit_details_can_open_a_collapsed_list(self):
+        page = self.view(DESK, prefs={"sideClosed": True})
+        self.mouse_pick(page)
+        page.keyboard.type("More detail")
+        page.click("#sel-pop [data-act=pop-more]")
+        self.assertEqual(page.locator("#note").input_value(), "More detail")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "note")
+        self.assertTrue(page.locator("#list").is_visible())
+        page.keyboard.press("Escape")
+        self.assertTrue(page.locator("#list").is_visible())
+
     def test_whatever_needs_the_panel_opens_a_collapsed_one_without_remembering(self):
-        """A new pick, a mark badge, a pin link, the review list and an in-text #N all open it; the saved choice stays."""
+        """A mark badge, a pin link, the review list and an in-text #N all open it; the saved choice stays."""
         page = self.view(DESK, prefs={"sideClosed": True})
         steps = [
-            ("pick", lambda: self.mouse_pick(page)),
             ("mark", lambda: page.locator(".mark [data-act=mark-jump]").first.click()),
             ("link", lambda: page.evaluate("openPinFromLink(DOC,1)")),
             ("review", lambda: page.evaluate("gotoReview()")),
@@ -1361,16 +1403,24 @@ class FoldOverlay(ViewerBase):
                 self.assertEqual(self.follow_during(page, cdp, x - 60, y, 150), 0)
                 self.assertTrue(page.evaluate("SIDE_OPEN"))
         page.keyboard.press("Escape")  # no draft from here on
+        self.open_panel(page, cdp)
         x, y = self.panel_point(page)
         self.assertEqual(self.follow_during(page, cdp, x, y, 150, hold=0.55), 0)
         self.assertEqual(self.follow_during(page, cdp, x, y + 200, 40, -300), 0)
         self.assertTrue(page.evaluate("SIDE_OPEN"))
 
-    def test_escape_closes_the_overlay_after_cancelling_a_selection(self):
-        """Esc: first the selection, then the overlay panel."""
+    def test_cancel_only_closes_the_overlay_opened_for_the_note(self):
+        """A long press borrows the panel for the note. An already open list stays open after cancel."""
         page = self.view(FOLD)
         cdp = self.cdp(page)
         self.long_press_pick(cdp, page)
+        self.assertTrue(page.locator("#note").is_visible())
+        self.assertTrue(page.locator("#list").is_hidden())
+        page.keyboard.press("Escape")
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.open_panel(page, cdp)
+        self.long_press_pick(cdp, page)
+        self.assertTrue(page.locator("#list").is_visible())
         page.keyboard.press("Escape")
         self.assertTrue(page.evaluate("SIDE_OPEN&&document.querySelector('#composer').hidden"))
         page.keyboard.press("Escape")
@@ -1546,6 +1596,24 @@ class PhoneSheet(ViewerBase):
     """The bottom sheet moves by its whole tool bar and by pulling down content that is scrolled to the top."""
 
     SH = "(()=>{const r=document.querySelector('#right').getBoundingClientRect();return {top:r.top,h:r.height,open:SIDE_OPEN};})()"
+
+    def test_saving_a_touch_pick_preserves_the_list_state(self):
+        for was_open in (False, True):
+            with self.subTest(list_open=was_open):
+                page = self.view(PHONE)
+                cdp = self.cdp(page)
+                if was_open:
+                    page.tap("#btn-side")
+                    settle(page)
+                count = page.evaluate("PINS.length")
+                self.long_press_pick(cdp, page)
+                self.assertEqual(page.locator("#list").is_visible(), was_open)
+                page.fill("#note", "Phone note")
+                page.tap("#btn-save")
+                page.wait_for_function("n=>PINS.length>n && !COMPOSE.saving", arg=count, timeout=8000)
+                settle(page)
+                self.assertEqual(page.evaluate("SIDE_OPEN"), was_open)
+                self.assertEqual(page.locator("#list").is_visible(), was_open)
 
     def test_touch_nav_panel_icon_switches_to_close_without_moving_the_count(self):
         for device in (FOLD, phone(673, 841)):
@@ -3426,8 +3494,8 @@ class BarChip(ViewerBase):
                         (got["insetTop"], got["insetBottom"], got["height"], got["grabber"]), (12, 12, 28, [4, 4]), got
                     )
                     self.assertLessEqual(abs(got["centre"]), 1)
-                    self.assertEqual(got["gaps"][0], 0)
-                    self.assertEqual(set(got["gaps"][1:]), {8})
+                    self.assertEqual(got["gaps"][-1], 0)
+                    self.assertEqual(set(got["gaps"][:-1]), {8})
                     self.assertEqual(got["edges"], [edge, edge])
                     self.assertTrue(all(abs(o) <= 0.5 for o in got["off"]), got["off"])
                     self.assertEqual(got["words"], ["닫기", "검토 1"])
@@ -3468,8 +3536,8 @@ class BarChip(ViewerBase):
         centred by translating half its fractional width, was rounded out a pixel into the pins half. Independent of the
         fonts: with the pins half at its floor and the review half every fractional width from 44 to 46px, each half, [⬚],
         the page and [⋯] answer 44px in every step - words, snug, dots - at 344, 360, 411 and 430, Korean and English;
-        and the halves' hits are their own boxes, set by their edges (no horizontal translate), the pins half's reaching
-        4px outwards."""
+        and the halves' hits are their own boxes, set by their edges (no horizontal translate), the review half reaching
+        4px into the free space on the right."""
         base = "#bar1 :is(.side-l,.side-n,.rv-c){font-size:4px!important} #bar1 #btn-rv{min-width:var(--rvw)!important}"
         for w, h in ((344, 882), (360, 800), (411, 908), (430, 932)):
             for lang in ("ko", "en"):
@@ -3489,7 +3557,7 @@ class BarChip(ViewerBase):
                             self.assertEqual(
                                 page.evaluate(MISSES_44, "#btn-side,#btn-rv,#btn-select,#btn-pos,#btn-more"), [], rvw
                             )
-                        self.assertEqual(page.evaluate(HALF_HITS)["after"], [[-4, 0], [0, 0]])
+                        self.assertEqual(page.evaluate(HALF_HITS)["after"], [[0, 0], [0, -4]])
 
     def test_each_half_is_named_by_what_it_shows_first(self):
         """411x908: [검토 1]'s name starts with its words ('검토 1 · 검토 대기 핀으로 가기', 'Review 1 · …'), and the panel toggle starts
@@ -3524,7 +3592,7 @@ HALF_HITS = """() => {const q = s => document.querySelector(s);
     const r = e.getBoundingClientRect(), left = parseFloat(a.left) + tx, width = parseFloat(a.width);
     return [Math.round(left * 100) / 100, Math.round((r.width - left - width) * 100) / 100];};
   return {side: Math.round(q('#btn-side').getBoundingClientRect().width), after: [after(q('#btn-side')), after(q('#btn-rv'))]};}"""
-# The sheet bar's left cell: its width step (bar-snug, bar-tight or ''), what identifies each visible half ('word' and/or
+# The sheet bar's pin group: its width step (bar-snug, bar-tight or ''), what identifies each visible half ('word' and/or
 # 'dot'), the dots' colours and the colours they should be (--status-open, --status-review), and how far each dot's centre
 # sits from its count's.
 BAR_IDS = """() => {const q = s => document.querySelector(s), vis = e => !!e && e.getClientRects().length > 0, b = q('#bar1');
@@ -4191,13 +4259,12 @@ class TouchLayoutBands(ViewerBase):
             page.evaluate("Math.round(document.querySelector('#right').getBoundingClientRect().width)"), width
         )
         grip = page.locator("#grip").bounding_box()
-        self.assertEqual(
-            page.evaluate(
-                "([x,y])=>!!document.elementFromPoint(x,y).closest('#right')",
-                [grip["x"] + grip["width"] + 1, grip["y"] + grip["height"] / 2],
-            ),
-            True,
-        )  # one px right of the bar is the panel, not the handle
+        # Only the centred chevron can extend into the panel gutter. It must stop before the card.
+        thumb = page.locator("#grip svg").bounding_box()
+        self.assertLess(thumb["x"] + thumb["width"], b["x"])
+        x = grip["x"] + grip["width"] + 1
+        for y in (thumb["y"] - 1, thumb["y"] + thumb["height"] + 1):
+            self.assertTrue(page.evaluate("([x,y])=>!!document.elementFromPoint(x,y).closest('#right')", [x, y]))
 
     def test_a_primary_pointer_turning_fine_and_back_switches_wide_and_side_panel(self):
         """1180x820: touch is mid-side; a mouse becoming the primary pointer (CDP turns touch emulation off, so pointer:coarse
@@ -4594,8 +4661,42 @@ class TouchHandleHits(ViewerBase):
     def test_the_wide_outline_handle_answers_44px_on_touch(self):
         """1440x900 touch with the outline open: the 6px handle answers 44px."""
         page = self.view(touch_device(1440, 900), prefs={"outlineClosed": False})
-        self.assertEqual(page.evaluate(MISSES_44, "#outline-grip"), [])
-        self.assertEqual(page.evaluate(GRIP_BOX, "#outline-grip")[0], 6)
+        # The chevron is a distinct button at the rail midpoint. Both resize targets must remain 44px.
+        self.assertEqual(page.evaluate(MISSES_44, ".outline-close"), [])
+        self.assertEqual(page.evaluate(GRIP_BOX, "#outline-grip"), [6, "44px"])
+        self.assertTrue(
+            page.locator("#outline-grip").evaluate("""e=>{
+          const r=e.getBoundingClientRect(), y=r.top+r.height/4;
+          return Array.from({length:44},(_,i)=>document.elementFromPoint(r.left+i+0.5,y)===e).every(Boolean);
+        }""")
+        )
+
+    def test_outline_chevron_resizes_on_drag_and_closes_only_on_a_press(self):
+        """The midpoint is both a resize target and an independent, keyboard-operable close button."""
+        for touch in (False, True):
+            with self.subTest(touch=touch):
+                device = touch_device(1440, 900) if touch else DESK
+                page = self.view(device, prefs={"outlineClosed": False})
+                x, y = self.center(page, ".outline-close")
+                outline = page.locator("#outline")
+                before = outline.bounding_box()["width"]
+                if touch:
+                    self.swipe(self.cdp(page), x, y, x + 40, y)
+                else:
+                    page.mouse.move(x, y)
+                    page.mouse.down()
+                    page.mouse.move(x + 40, y, steps=5)
+                    page.mouse.up()
+                settle(page)
+                self.assertTrue(outline.is_visible())
+                self.assertAlmostEqual(outline.bounding_box()["width"], before + 40, delta=1)
+                x, y = self.center(page, ".outline-close")
+                if touch:
+                    self.before_next_tap(page)
+                    page.touchscreen.tap(x, y)
+                else:
+                    page.mouse.click(x, y)
+                self.assertFalse(outline.is_visible())
 
     def test_a_mouse_keeps_its_handle_hit_widths(self):
         """1400x850 with a mouse: the panel handle reaches 3px each side (12px, clear of the scrollbar), the outline's 9px."""
@@ -4815,7 +4916,7 @@ BAR_PHONES = (phone(411, 908), phone(360, 800, 3), phone(393, 852, 3), phone(430
 BAR_TABLETS = (phone(820, 1180, 2), phone(884, 1104, 2.5))
 # The bottom bar as drawn: the grabber's centre minus the screen's, the children that spill out of their cell, the bar buttons
 # that draw a border, the text [⬚] shows, whether [📍 N] shows a word, the collapsed sheet's chrome under the PDF, the visible
-# ids of the right cell, and the left cell's gap and [📍]'s side padding.
+# ids of the tools cell, and the pin cell's gap and [📍]'s side padding.
 BAR = """() => {const q = s => document.querySelector(s), R = e => e.getBoundingClientRect(), vis = e => !!e && e.getClientRects().length > 0;
   const bar = q('#bar1'), g = R(q('#sheet-grip')), r1 = v => Math.round(v * 10) / 10;
   const spill = [];
@@ -4826,7 +4927,7 @@ BAR = """() => {const q = s => document.querySelector(s), R = e => e.getBounding
   return {off: r1(g.left + g.width / 2 - innerWidth / 2), spill,
     borders: buttons.filter(b => ['Top', 'Right', 'Bottom', 'Left'].some(s => parseFloat(getComputedStyle(b)['border' + s + 'Width']))).map(b => b.id),
     select: q('#btn-select').innerText.trim(), sideWord: /[A-Za-z\\uac00-\\ud7a3]/.test(q('#btn-side').innerText),
-    chrome: Math.round(innerHeight - R(q('#right')).top), right: [...q('#bar1 .bar-r').children].filter(vis).map(e => e.id),
+    chrome: Math.round(innerHeight - R(q('#right')).top), tools: [...q('#bar1 .bar-r').children].filter(vis).map(e => e.id),
     gap: getComputedStyle(q('#bar1 .bar-l')).columnGap, pad: getComputedStyle(q('#btn-side')).paddingLeft,
     eye: vis(q('#btn-side .rv-n svg.ic'))};}"""
 # The status line as drawn: the id of its parent (where placeStatus put it), the dock's and the sheet's boxes, the visible
@@ -4982,9 +5083,9 @@ class BarAndSheets(ViewerBase):
                 self.assertEqual(page.get_attribute("#btn-select", "aria-label"), "선택")
                 self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
 
-    def test_the_width_budget_pads_8px_under_400_and_keeps_8px_before_the_select(self):
+    def test_the_width_budget_pads_8px_under_400_and_keeps_8px_after_the_select(self):
         """The chip's halves pad 12px from 400px and 8px under it, then one 4px step less when the cell is snug (344, Korean);
-        the left cell's gap stays 8px at every width - [⬚]'s 44px hit reaches 8px into it - and under 360px only the right
+        the pin cell's gap stays 8px at every width - [⬚]'s 44px hit reaches 8px into it - and under 360px only the tools
         cell's gap is 4px (UX spec §V4 폭 예산). BarChip checks the steps."""
         for device, pad, right in (
             (BAR_PHONES[0], "12px", "8px"),
@@ -5000,10 +5101,10 @@ class BarAndSheets(ViewerBase):
                     page.evaluate("getComputedStyle(document.querySelector('#bar1 .bar-r')).columnGap"), right
                 )
 
-    def test_the_tablet_sheet_bar_has_only_more_in_its_right_cell(self):
-        """820x1180: documents, view, page and outline are the nav bar's, so the right cell holds [⋯] alone."""
+    def test_the_tablet_sheet_bar_has_only_more_in_its_tools_cell(self):
+        """820x1180: documents, view, page and outline are the nav bar's, so the tools cell holds [⋯] alone."""
         page = self.view(BAR_TABLETS[0])
-        self.assertEqual(page.evaluate(BAR)["right"], ["btn-more"])
+        self.assertEqual(page.evaluate(BAR)["tools"], ["btn-more"])
 
     # ---- the status line (V8)
 
@@ -5203,7 +5304,7 @@ class BarAndSheets(ViewerBase):
         (edge 16) and on a phone (edge 12). Review of PR D: at 768 the line's box was the whole column, so its icon sat
         4px left of [📍]'s fill and [재빌드] 16px past [⋯]; the thumb row's [확인] ended at 704 with the bar at 688."""
         edges = """(sel) => {const r = e => e.getBoundingClientRect(), q = s => document.querySelector(s);
-          return {box: [r(q(sel)).left, r(q(sel)).right], bar: [r(q('#bar1 .bar-l')).left, r(q('#bar1 .bar-r')).right]};}"""
+          return {box: [r(q(sel)).left, r(q(sel)).right], bar: [r(q('#bar1 .bar-r')).left, r(q('#bar1 .bar-l')).right]};}"""
         for device in (phone(768, 1024, 2), BAR_TABLETS[0], BAR_TABLETS[1], BAR_PHONES[0]):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.stale_view(device)
@@ -5316,11 +5417,15 @@ class BarAndSheets(ViewerBase):
                 self.assertAlmostEqual(button["x"] + button["width"] / 2, icon["x"] + icon["width"] / 2, delta=0.5)
 
     def test_the_phone_offers_split_beside_the_page_and_more_buttons(self):
-        for width in (320, 344, 390, 430):
+        for width in (320, 344, 390, 400, 411, 430):
             with self.subTest(width=width):
                 page = self.docs_view(phone(width, 840))
-                self.assertEqual(page.evaluate(BAR)["right"], ["btn-pos", "btn-split", "btn-more"])
+                self.assertEqual(page.evaluate(BAR)["tools"], ["btn-pos", "btn-split", "btn-more"])
                 self.assertTrue(page.is_visible("#btn-pos .ic"))
+                padding = page.locator("#btn-pos").evaluate(
+                    "e=>[getComputedStyle(e).paddingLeft, getComputedStyle(e).paddingRight]"
+                )
+                self.assertEqual(padding, ["4px" if width < 360 else "8px"] * 2)
                 self.assertTrue(page.eval_on_selector("#btn-pos", "b=>b.scrollWidth <= b.clientWidth"))
                 self.assertEqual(page.evaluate(BAR)["spill"], [])
                 self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])

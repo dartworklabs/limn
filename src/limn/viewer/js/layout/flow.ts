@@ -198,7 +198,16 @@ function applyLayout() {
   // Turning a foldable during a pin walk keeps the active list beside the manuscript or below it.
   if (wasOpen && body.classList.contains('pin-room')) setSideOpen(true);
   // An in-progress note, edit or reply is never left hidden in a collapsed panel.
-  if (!REPICK && (COMPOSE.current || EDITOR.current || REPLY || !$('#composer').hidden)) setSideOpen(true);
+  if (!REPICK && (EDITOR.current || REPLY)) setSideOpen(true);
+  else if (!REPICK && (COMPOSE.current || !$('#composer').hidden)) {
+    // Keep a floating mouse note on the page across desktop widths. When it becomes a phone sheet,
+    // only its composer is needed, even if this band's default would normally show the list.
+    if (!wasOpen && mode !== LAYOUT_MODE.NARROW && !$('#sel-pop').hidden) setSideOpen(false);
+    else {
+      if (!wasOpen) $('#list').hidden = true;
+      setSideOpen(true);
+    }
+  }
   if (band !== LAYOUT_BAND.PHONE && $('#nav-sheet').open) $('#nav-sheet').close();
   const keep = placeBarTools();
   applySide();
@@ -212,16 +221,13 @@ function applyLayout() {
   if (keep && document.activeElement !== keep) keep.focus({ preventScroll: true });
   return true;
 }
-// Puts the tool bar's markup (#bar1) in the order the band draws it, so Tab crosses the bar from left to right. The
-// markup is the sheet's, whose grid draws it as it stands: [핀 N | 검토 M] [⬚] (.bar-l), the grabber, [본문 ▾] [⋯]
-// (.bar-r), then the wide row's tools. The wide row ends on [⋯] (CSS order), so .bar-r goes last; the mid and short
-// rows read [⬚] ··· [⋯] [핀 N | 검토 M] (CSS order, for the thumbs), so [⬚] also leaves its group for the bar's start
-// and the chip's two halves, still one group, follow [⋯]. A control that has the focus keeps it; a focus that cannot go
-// back yet (its bar not shown before applySide) is returned, and applyLayout tries again.
+// Keep Tab in visual order. The sheet puts navigation and tools on the left, then the centred
+// grabber, then selection and the pin/review pair. The mid row starts with selection and also
+// ends on the pin pair. Restore focus after moving controls between their containers.
 function placeBarTools() {
   const bar = $('#bar1'),
-    leftGroup = findElement(bar, '.bar-l', Element),
-    rightGroup = findElement(bar, '.bar-r', Element);
+    pinGroup = findElement(bar, '.bar-l', Element),
+    toolsGroup = findElement(bar, '.bar-r', Element);
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
     had = !!focused && bar.contains(focused);
@@ -231,15 +237,17 @@ function placeBarTools() {
   } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
-    if (bar.lastElementChild !== leftGroup || leftGroup.previousElementSibling !== rightGroup)
-      bar.append(rightGroup, leftGroup);
+    if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
+      bar.append(toolsGroup, pinGroup);
+  } else if (LAYOUT === LAYOUT_MODE.NARROW) {
+    if (pinGroup.firstElementChild !== selectButton) pinGroup.prepend(selectButton);
+    const grip = $('#sheet-grip');
+    if (grip.previousElementSibling !== toolsGroup) grip.before(toolsGroup);
+    if (grip.nextElementSibling !== pinGroup) grip.after(pinGroup);
   } else {
-    if (leftGroup.lastElementChild !== selectButton) leftGroup.append(selectButton);
-    if (bar.firstElementChild !== leftGroup) bar.prepend(leftGroup);
-    if (LAYOUT === LAYOUT_MODE.WIDE) {
-      if (bar.lastElementChild !== rightGroup) bar.append(rightGroup);
-    } else if (leftGroup.nextElementSibling !== $('#sheet-grip') || $('#sheet-grip').nextElementSibling !== rightGroup)
-      $('#sheet-grip').after(rightGroup);
+    if (pinGroup.lastElementChild !== selectButton) pinGroup.append(selectButton);
+    if (bar.firstElementChild !== pinGroup) bar.prepend(pinGroup);
+    if (bar.lastElementChild !== toolsGroup) bar.append(toolsGroup);
   }
   if (had && focused && document.activeElement !== focused) focused.focus({ preventScroll: true });
   return had && focused && document.activeElement !== focused ? focused : null;
@@ -294,13 +302,32 @@ function applySide() {
 // sheet). remember = the user did it (a toggle, Ctrl+\, a handle drag or key, a swipe): wide keeps it per device in
 // pinPrefs.sideClosed, mid in midClosed; narrow always starts collapsed. slide = move with the 0.18s slide where the
 // layout has one (wide, and the 701-900px overlay, whose opening slide is CSS's own); things that merely need the panel
-// (a pick, a link) open it at once. Opening the mid panel or the tablet sheet closes the outline overlay (one at a
+// (a detailed note, a link) open it at once. Opening the mid panel or the tablet sheet closes the outline overlay (one at a
 // time). Collapsing never touches the saved width - once collapsed, the panel's width is put back to it for the next
 // opening. Opening counts as seeing the list (noticeSeen).
 function setSide(open: boolean, remember?: boolean, slide?: boolean) {
+  if (open) {
+    $('#list').hidden = false;
+    noticeSeen(NOTICE_DOT.SIDE);
+  }
+  setPanelOpen(open, remember, slide);
+}
+// The composer can borrow a closed panel without opening the pin list. A second pick keeps the same
+// arrangement. An explicit request for the list (setSide) takes ownership until the user closes it.
+function showComposerPanel() {
+  if (SIDE_OPEN) return applySide();
+  $('#list').hidden = true;
+  setPanelOpen(true);
+}
+function releaseComposerPanel() {
+  $('#composer').style.removeProperty('--excerpt-floor');
+  const borrowed = $('#list').hidden;
+  $('#list').hidden = false;
+  if (borrowed && SIDE_OPEN) setPanelOpen(false);
+  else applySide();
+}
+function setPanelOpen(open: boolean, remember?: boolean, slide?: boolean) {
   open = !!open;
-  // The panel is on screen: [핀 N]'s dot and the hint on how to open it go.
-  if (open) noticeSeen(NOTICE_DOT.SIDE);
   if (open && outlineOverlay()) {
     setOutlineMidOpen(false);
     applyOutlineState();
@@ -1057,6 +1084,8 @@ export {
   relayout,
   setSelectMode,
   setSide,
+  showComposerPanel,
+  releaseComposerPanel,
   showSheet,
   toggleSide,
   topAnchor,

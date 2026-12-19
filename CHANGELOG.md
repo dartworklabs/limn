@@ -4,7 +4,9 @@
 
 - PDF text selection follows wrapped lines within a table column and keeps the underline visible while
   locating the source. Switch between text, area and text inside the area beside the drag endpoint.
-  The HTTP API and pin format are unchanged.
+  Dragging through a margin keeps the last readable endpoint. Selecting a passage or area leaves
+  the pin list as you set it. Phone controls keep the pin list on the right, and the outline and
+  pin panel use matching handles. The HTTP API and pin format are unchanged.
 
 ## 0.4.81 — 2026-12-19
 

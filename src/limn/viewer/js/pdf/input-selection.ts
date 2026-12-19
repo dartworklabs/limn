@@ -24,8 +24,9 @@ import {
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate } from '../platform/i18n.ts';
 import { SWALLOW_CLICK, setSwallowClick } from '../platform/tooltip.ts';
-import { dragPage, initialChoice, selectMode, type DragChoice } from './view-quote.ts';
-import { passageChoices, passageTextAt } from './view-passage.ts';
+import { dragPage, initialChoice, selectMode } from './view-quote.ts';
+import type { DragChoice, Stroke } from './view-quote.ts';
+import { passageSeed, passageTextAt } from './view-passage.ts';
 import { fitScale, zoomTo } from './view-pages.ts';
 import { $, eventElement } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
@@ -52,6 +53,7 @@ let DRAG: {
     badge?: boolean;
     move?: BadgeMove | null;
     began?: boolean;
+    lastText?: Stroke;
   } | null = null,
   LONG_PRESS: { id: number; pg: HTMLElement; cx: number; cy: number; t: ReturnType<typeof setTimeout> } | null = null;
 const clampUnit = (value: number) => Math.min(1, Math.max(0, value));
@@ -392,6 +394,23 @@ function hoverCursor(event: PointerEvent) {
         host.classList.toggle('text-hit', passageTextAt(page, hover.x, hover.y));
     });
 }
+// Keep the last readable endpoint across gutters, other cells and page margins.
+// The raw pointer is still needed for the tools and an explicit area choice.
+function strokeAt(drag: NonNullable<typeof DRAG>, x: number, y: number) {
+  const number = Number(drag.pg.dataset.page);
+  const page = !REPICK && dragPage(number)?.page;
+  if (!page) return;
+  const { sx: startX, sy: startY } = drag;
+  if (!drag.lastText) {
+    const seed = passageSeed(page, startX, startY);
+    if (seed) drag.lastText = { frac: seed, downhill: true };
+  }
+  const frac = dragRect(number, startX, startY, x, y);
+  const downhill = (x - startX) * (y - startY) >= 0;
+  const choice = initialChoice(page, frac, downhill, drag.lastText);
+  if (choice.text && !choice.held) drag.lastText = { frac, downhill };
+  return choice;
+}
 window.addEventListener('pointermove', (event) => {
   if (!DRAG && event.pointerType === 'mouse') hoverCursor(event);
   if (
@@ -422,10 +441,7 @@ window.addEventListener('pointermove', (event) => {
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
   const { box, sx: startX, sy: startY } = DRAG;
-  const number = Number(DRAG.pg.dataset.page);
-  const page = !REPICK && dragPage(number)?.page;
-  const frac = dragRect(number, startX, startY, x, y);
-  const text = page && passageChoices(page, frac, (x - startX) * (y - startY) >= 0).text;
+  const text = strokeAt(DRAG, x, y)?.text;
   if (DRAG.mouse) DRAG.pg.classList.toggle('text-hit', !!text);
   box.classList.toggle('reading', !!text);
   if (text) {
@@ -506,9 +522,11 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
+  const choice = strokeAt(drag, x, y);
+  if (drag.mouse) hoverCursor(event);
   drag.box.classList.remove('reading');
   // Too small for a box: a click.
-  if (!finishRect(drag.pg, drag.box, drag.sx, drag.sy, x, y) && off && off.mouse) clickOffNow(off.box);
+  if (!finishRect(drag.pg, drag.box, drag.sx, drag.sy, x, y, false, choice) && off && off.mouse) clickOffNow(off.box);
 });
 window.addEventListener('pointercancel', (event) => {
   if (PRESS_OFF && PRESS_OFF.id === event.pointerId) PRESS_OFF = null;
@@ -693,6 +711,7 @@ function finishRect(
   x: number,
   y: number,
   quick = false,
+  choice?: DragChoice,
 ) {
   const width = Math.abs(x - startX),
     height = Math.abs(y - startY);
@@ -704,7 +723,9 @@ function finishRect(
     meta = knownMeta(),
     pageInfo = meta.pages[page - 1],
     repick = !!REPICK;
-  const frac = dragRect(page, startX, startY, x, y);
+  const area = dragRect(page, startX, startY, x, y);
+  // Locate the source under the ink even when the pointer was released far outside the text.
+  const frac = choice?.held?.text.frac ?? area;
   const [left, top, span, depth] = frac;
   const downhill = repick || quick ? undefined : (x - startX) * (y - startY) >= 0;
   drawBox(box, left, top, left + span, top + depth);
@@ -719,13 +740,12 @@ function finishRect(
     setComposeBox(box);
     pendingBadge(box, '새 핀');
     if (downhill !== undefined) {
-      const measured = dragPage(page)?.page;
       const drag = {
         pg: pageElement,
         x,
         y,
-        region: { page, frac },
-        choice: measured ? initialChoice(measured, frac, downhill) : undefined,
+        region: { page, frac: area },
+        choice,
       };
       releases.set(box, drag);
       paintRelease(box, drag);
@@ -742,7 +762,7 @@ function finishRect(
       pdf_build: meta.pages_build || undefined,
       doc: DOC || undefined,
     },
-    downhill,
+    choice?.held?.text.downhill ?? downhill,
   );
   // A mouse drag's note popover (composer/view-selection-popover.ts); pick() has opened the composer.
   if (!repick) pageSelection().openPopover(box);

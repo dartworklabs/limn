@@ -4226,7 +4226,16 @@ function applyLayout() {
   // Turning a foldable during a pin walk keeps the active list beside the manuscript or below it.
   if (wasOpen && body.classList.contains('pin-room')) setSideOpen(true);
   // An in-progress note, edit or reply is never left hidden in a collapsed panel.
-  if (!REPICK && (COMPOSE.current || EDITOR.current || REPLY || !$('#composer').hidden)) setSideOpen(true);
+  if (!REPICK && (EDITOR.current || REPLY)) setSideOpen(true);
+  else if (!REPICK && (COMPOSE.current || !$('#composer').hidden)) {
+    // Keep a floating mouse note on the page across desktop widths. When it becomes a phone sheet,
+    // only its composer is needed, even if this band's default would normally show the list.
+    if (!wasOpen && mode !== LAYOUT_MODE.NARROW && !$('#sel-pop').hidden) setSideOpen(false);
+    else {
+      if (!wasOpen) $('#list').hidden = true;
+      setSideOpen(true);
+    }
+  }
   if (band !== LAYOUT_BAND.PHONE && $('#nav-sheet').open) $('#nav-sheet').close();
   const keep = placeBarTools();
   applySide();
@@ -4240,16 +4249,13 @@ function applyLayout() {
   if (keep && document.activeElement !== keep) keep.focus({ preventScroll: true });
   return true;
 }
-// Puts the tool bar's markup (#bar1) in the order the band draws it, so Tab crosses the bar from left to right. The
-// markup is the sheet's, whose grid draws it as it stands: [핀 N | 검토 M] [⬚] (.bar-l), the grabber, [본문 ▾] [⋯]
-// (.bar-r), then the wide row's tools. The wide row ends on [⋯] (CSS order), so .bar-r goes last; the mid and short
-// rows read [⬚] ··· [⋯] [핀 N | 검토 M] (CSS order, for the thumbs), so [⬚] also leaves its group for the bar's start
-// and the chip's two halves, still one group, follow [⋯]. A control that has the focus keeps it; a focus that cannot go
-// back yet (its bar not shown before applySide) is returned, and applyLayout tries again.
+// Keep Tab in visual order. The sheet puts navigation and tools on the left, then the centred
+// grabber, then selection and the pin/review pair. The mid row starts with selection and also
+// ends on the pin pair. Restore focus after moving controls between their containers.
 function placeBarTools() {
   const bar = $('#bar1'),
-    leftGroup = findElement(bar, '.bar-l', Element),
-    rightGroup = findElement(bar, '.bar-r', Element);
+    pinGroup = findElement(bar, '.bar-l', Element),
+    toolsGroup = findElement(bar, '.bar-r', Element);
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
     had = !!focused && bar.contains(focused);
@@ -4259,15 +4265,17 @@ function placeBarTools() {
   } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
-    if (bar.lastElementChild !== leftGroup || leftGroup.previousElementSibling !== rightGroup)
-      bar.append(rightGroup, leftGroup);
+    if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
+      bar.append(toolsGroup, pinGroup);
+  } else if (LAYOUT === LAYOUT_MODE.NARROW) {
+    if (pinGroup.firstElementChild !== selectButton) pinGroup.prepend(selectButton);
+    const grip = $('#sheet-grip');
+    if (grip.previousElementSibling !== toolsGroup) grip.before(toolsGroup);
+    if (grip.nextElementSibling !== pinGroup) grip.after(pinGroup);
   } else {
-    if (leftGroup.lastElementChild !== selectButton) leftGroup.append(selectButton);
-    if (bar.firstElementChild !== leftGroup) bar.prepend(leftGroup);
-    if (LAYOUT === LAYOUT_MODE.WIDE) {
-      if (bar.lastElementChild !== rightGroup) bar.append(rightGroup);
-    } else if (leftGroup.nextElementSibling !== $('#sheet-grip') || $('#sheet-grip').nextElementSibling !== rightGroup)
-      $('#sheet-grip').after(rightGroup);
+    if (pinGroup.lastElementChild !== selectButton) pinGroup.append(selectButton);
+    if (bar.firstElementChild !== pinGroup) bar.prepend(pinGroup);
+    if (bar.lastElementChild !== toolsGroup) bar.append(toolsGroup);
   }
   if (had && focused && document.activeElement !== focused) focused.focus({ preventScroll: true });
   return had && focused && document.activeElement !== focused ? focused : null;
@@ -4322,13 +4330,32 @@ function applySide() {
 // sheet). remember = the user did it (a toggle, Ctrl+\, a handle drag or key, a swipe): wide keeps it per device in
 // pinPrefs.sideClosed, mid in midClosed; narrow always starts collapsed. slide = move with the 0.18s slide where the
 // layout has one (wide, and the 701-900px overlay, whose opening slide is CSS's own); things that merely need the panel
-// (a pick, a link) open it at once. Opening the mid panel or the tablet sheet closes the outline overlay (one at a
+// (a detailed note, a link) open it at once. Opening the mid panel or the tablet sheet closes the outline overlay (one at a
 // time). Collapsing never touches the saved width - once collapsed, the panel's width is put back to it for the next
 // opening. Opening counts as seeing the list (noticeSeen).
 function setSide(open, remember, slide) {
+  if (open) {
+    $('#list').hidden = false;
+    noticeSeen(NOTICE_DOT.SIDE);
+  }
+  setPanelOpen(open, remember, slide);
+}
+// The composer can borrow a closed panel without opening the pin list. A second pick keeps the same
+// arrangement. An explicit request for the list (setSide) takes ownership until the user closes it.
+function showComposerPanel() {
+  if (SIDE_OPEN) return applySide();
+  $('#list').hidden = true;
+  setPanelOpen(true);
+}
+function releaseComposerPanel() {
+  $('#composer').style.removeProperty('--excerpt-floor');
+  const borrowed = $('#list').hidden;
+  $('#list').hidden = false;
+  if (borrowed && SIDE_OPEN) setPanelOpen(false);
+  else applySide();
+}
+function setPanelOpen(open, remember, slide) {
   open = !!open;
-  // The panel is on screen: [핀 N]'s dot and the hint on how to open it go.
-  if (open) noticeSeen(NOTICE_DOT.SIDE);
   if (open && outlineOverlay()) {
     setOutlineMidOpen(false);
     applyOutlineState();
@@ -12466,7 +12493,10 @@ function searchHide() {
   $('#search-open').setAttribute('aria-expanded', 'false');
   if (SEARCH.side) {
     SEARCH.side = false;
-    if (BAND === LAYOUT_BAND.PHONE && !SIDE_OPEN) setSide(true);
+    if (BAND === LAYOUT_BAND.PHONE && !SIDE_OPEN) {
+      if ($('#list').hidden) showComposerPanel();
+      else setSide(true);
+    }
   }
   searchCover();
 }
@@ -12744,7 +12774,7 @@ function passagePoint(page, x, y) {
   }
   if (hit) return hit;
   // Beside a short line, keep the longer neighbour only in the whitespace between
-  // the two lines. A drag into the blank margin itself still selects an area.
+  // the two lines. A blank margin has no text endpoint of its own.
   const upper = above?.line,
     lower = below?.line;
   if (upper && !lower && lines.some((line) => line && line.bounds[1] >= y && neighbouringRows(page, upper, line)))
@@ -12757,6 +12787,15 @@ function passagePoint(page, x, y) {
     return below;
   if (!above || !below || !neighbouringRows(page, above.line, below.line)) return null;
   return y - above.line.centre <= below.line.centre - y ? above : below;
+}
+
+// A fast first move can skip every intermediate letter. Seed the drag with the
+// pressed glyph, using interior points so replay cannot select its neighbours.
+function passageSeed(page, x, y) {
+  const hit = passagePoint(page, x, y);
+  if (!hit) return;
+  const [left, top, width, height] = hit.line.glyph(hit.position);
+  return [left + width / 4, top + height / 4, width / 2, height / 2];
 }
 
 function passageTextAt(page, x, y) {
@@ -12973,8 +13012,12 @@ function passageQuote(passage) {
 function dragChoice(selection) {
   return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
 }
-function initialChoice(page, frac, downhill) {
+function initialChoice(page, frac, downhill, last) {
   const { text, inside } = passageChoices(page, frac, downhill);
+  if (!text && last) {
+    const held = passageChoices(page, last.frac, last.downhill).text;
+    if (held) return { text: held, inside, mode: 'text', held: { text: last, area: { frac, downhill } } };
+  }
   return { text, inside, mode: text ? 'text' : 'area' };
 }
 function selectMode(choice, mode) {
@@ -12988,6 +13031,11 @@ function changeDragMode(selection, mode) {
   const choice = dragChoice(selection);
   if (!choice || !selectMode(choice, mode)) return false;
   const passage = choice.mode === 'area' ? null : choice[choice.mode];
+  if (choice.held && selection.page) {
+    const stroke = choice.mode === 'text' ? choice.held.text : choice.held.area;
+    selection.frac = stroke.frac;
+    selection.downhill = stroke.downhill;
+  }
   selection.quote = passage ? passageQuote(passage) : '';
   if (selection.kind === 'region') selection.n_chars = passage ? Array.from(passage.quote).length : 0;
   return true;
@@ -13004,7 +13052,7 @@ async function prepareDrag(selection, downhill, restore = false, pending) {
       ? read.ready
       : Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))])));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
-  const choice = initialChoice(page, selection.frac, downhill);
+  const choice = pending?.held ? { ...pending } : initialChoice(page, selection.frac, downhill);
   const { text, inside } = choice;
   if (pending) selectMode(choice, pending.mode);
   let mode = choice.mode;
@@ -13014,7 +13062,7 @@ async function prepareDrag(selection, downhill, restore = false, pending) {
     else if (inside && passageQuote(inside) === selection.quote) mode = 'inside';
     else return;
   }
-  choices.set(selection, { mode, text, inside });
+  choices.set(selection, { ...choice, mode });
   selection.downhill = downhill;
   if (!restore) changeDragMode(selection, mode);
 }
@@ -15501,38 +15549,59 @@ const LONGPRESS_MS = 450;
 // Outline width is independent of the right work panel's handle. While dragging, only the width changes; the PDF
 // position is restored when it ends.
 (function () {
-  const grip = $('#outline-grip');
+  const grip = $('#outline-grip'),
+    close = findElement(document, '.outline-close', HTMLButtonElement);
   let drag = null;
-  grip.addEventListener('pointerdown', (event) => {
+  const start = (event) => {
     if (
-      LAYOUT === LAYOUT_MODE.NARROW ||
+      LAYOUT !== LAYOUT_MODE.WIDE ||
+      drag ||
       document.body.classList.contains('outline-collapsed') ||
       (event.pointerType === 'mouse' && event.button !== 0)
     )
       return;
     event.preventDefault();
-    drag = { id: event.pointerId, x: event.clientX, w: Math.round($('#outline').getBoundingClientRect().width) };
+    drag = {
+      id: event.pointerId,
+      x: event.clientX,
+      w: Math.round($('#outline').getBoundingClientRect().width),
+      moved: false,
+    };
     try {
-      grip.setPointerCapture(event.pointerId);
+      (event.currentTarget === close ? close : grip).setPointerCapture(event.pointerId);
     } catch (_) {}
     grip.classList.add('on');
     document.body.classList.add('resizing');
-  });
-  grip.addEventListener('pointermove', (event) => {
-    if (drag && event.pointerId === drag.id) showOutlineWidth(drag.w + event.clientX - drag.x);
-  });
+  };
+  const move = (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const deltaX = event.clientX - drag.x;
+    if (!drag.moved && Math.abs(deltaX) < 4) return;
+    drag.moved = true;
+    showOutlineWidth(drag.w + deltaX);
+  };
   const end = (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    const released = drag;
     drag = null;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
     if (event.type === 'pointercancel') {
       applyOutlineState();
       relayout();
-    } else setOutlineWidth($('#outline').getBoundingClientRect().width);
+    } else if (released.moved) {
+      // Both the rail and its chevron resize. Only a plain press on the button should also click it.
+      if (event.currentTarget === close) setSwallowClick(Date.now() + 400);
+      setOutlineWidth($('#outline').getBoundingClientRect().width);
+    }
   };
-  grip.addEventListener('pointerup', end);
-  grip.addEventListener('pointercancel', end);
+  const handles = [grip, close];
+  for (const handle of handles) {
+    handle.addEventListener('pointerdown', start);
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  }
   grip.addEventListener('keydown', (event) => {
     if (LAYOUT === LAYOUT_MODE.NARROW) return;
     const bounds = outlineBounds(),
@@ -16362,6 +16431,23 @@ function hoverCursor(event) {
         host.classList.toggle('text-hit', passageTextAt(page, hover.x, hover.y));
     });
 }
+// Keep the last readable endpoint across gutters, other cells and page margins.
+// The raw pointer is still needed for the tools and an explicit area choice.
+function strokeAt(drag, x, y) {
+  const number = Number(drag.pg.dataset.page);
+  const page = !REPICK && dragPage(number)?.page;
+  if (!page) return;
+  const { sx: startX, sy: startY } = drag;
+  if (!drag.lastText) {
+    const seed = passageSeed(page, startX, startY);
+    if (seed) drag.lastText = { frac: seed, downhill: true };
+  }
+  const frac = dragRect(number, startX, startY, x, y);
+  const downhill = (x - startX) * (y - startY) >= 0;
+  const choice = initialChoice(page, frac, downhill, drag.lastText);
+  if (choice.text && !choice.held) drag.lastText = { frac, downhill };
+  return choice;
+}
 window.addEventListener('pointermove', (event) => {
   if (!DRAG && event.pointerType === 'mouse') hoverCursor(event);
   if (
@@ -16392,10 +16478,7 @@ window.addEventListener('pointermove', (event) => {
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
   const { box, sx: startX, sy: startY } = DRAG;
-  const number = Number(DRAG.pg.dataset.page);
-  const page = !REPICK && dragPage(number)?.page;
-  const frac = dragRect(number, startX, startY, x, y);
-  const text = page && passageChoices(page, frac, (x - startX) * (y - startY) >= 0).text;
+  const text = strokeAt(DRAG, x, y)?.text;
   if (DRAG.mouse) DRAG.pg.classList.toggle('text-hit', !!text);
   box.classList.toggle('reading', !!text);
   if (text) {
@@ -16476,9 +16559,11 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
+  const choice = strokeAt(drag, x, y);
+  if (drag.mouse) hoverCursor(event);
   drag.box.classList.remove('reading');
   // Too small for a box: a click.
-  if (!finishRect(drag.pg, drag.box, drag.sx, drag.sy, x, y) && off && off.mouse) clickOffNow(off.box);
+  if (!finishRect(drag.pg, drag.box, drag.sx, drag.sy, x, y, false, choice) && off && off.mouse) clickOffNow(off.box);
 });
 window.addEventListener('pointercancel', (event) => {
   if (PRESS_OFF && PRESS_OFF.id === event.pointerId) PRESS_OFF = null;
@@ -16656,6 +16741,7 @@ function finishRect(
   x,
   y,
   quick = false,
+  choice,
 ) {
   const width = Math.abs(x - startX),
     height = Math.abs(y - startY);
@@ -16667,7 +16753,9 @@ function finishRect(
     meta = knownMeta(),
     pageInfo = meta.pages[page - 1],
     repick = !!REPICK;
-  const frac = dragRect(page, startX, startY, x, y);
+  const area = dragRect(page, startX, startY, x, y);
+  // Locate the source under the ink even when the pointer was released far outside the text.
+  const frac = choice?.held?.text.frac ?? area;
   const [left, top, span, depth] = frac;
   const downhill = repick || quick ? undefined : (x - startX) * (y - startY) >= 0;
   drawBox(box, left, top, left + span, top + depth);
@@ -16682,13 +16770,12 @@ function finishRect(
     setComposeBox(box);
     pendingBadge(box, '새 핀');
     if (downhill !== undefined) {
-      const measured = dragPage(page)?.page;
       const drag = {
         pg: pageElement,
         x,
         y,
-        region: { page, frac },
-        choice: measured ? initialChoice(measured, frac, downhill) : undefined,
+        region: { page, frac: area },
+        choice,
       };
       releases.set(box, drag);
       paintRelease(box, drag);
@@ -16705,7 +16792,7 @@ function finishRect(
       pdf_build: meta.pages_build || undefined,
       doc: DOC || undefined,
     },
-    downhill,
+    choice?.held?.text.downhill ?? downhill,
   );
   // A mouse drag's note popover (composer/view-selection-popover.ts); pick() has opened the composer.
   if (!repick) pageSelection().openPopover(box);
@@ -26581,8 +26668,18 @@ function applyRange(owner, range, anchor, redraw) {
   }
   excerptRedraw(owner, redraw);
   const rowAfter = row();
-  if (rowBefore && rowAfter && topBefore !== null)
-    $('#right').scrollTop += rowAfter.getBoundingClientRect().top - topBefore;
+  if (rowBefore && rowAfter && topBefore !== null) {
+    const panel = $('#right');
+    const target = panel.scrollTop + rowAfter.getBoundingClientRect().top - topBefore;
+    // Without a list below the note, a short sheet can run out of scroll range.
+    // Reserve just enough room below the excerpt to keep the same line under the finger.
+    if (owner === COMPOSE.current && $('#list').hidden && target > panel.scrollHeight - panel.clientHeight) {
+      const composer = $('#composer');
+      const floor = panel.clientHeight - composer.offsetTop - $('#c-actions').offsetHeight + target;
+      composer.style.setProperty('--excerpt-floor', floor + 'px');
+    }
+    panel.scrollTop = target;
+  }
   refetchSnip(owner, () => excerptRedraw(owner, redraw));
 }
 
@@ -27278,8 +27375,7 @@ function cancelSelection(clearNote) {
     suggestClear();
   }
   if (!REPICK) setSelectMode(false);
-  if (LAYOUT === LAYOUT_MODE.NARROW && !EDITOR.current) setSide(false);
-  applySide();
+  releaseComposerPanel();
   if (LAYOUT === LAYOUT_MODE.NARROW) applySheet();
 }
 // What a discarded or saved selection needs to come back (restoreSelection): the pick (COMPOSE.current), its box on the
@@ -27337,8 +27433,7 @@ function restoreSelection(snapshot, focus) {
   $('#c-body').hidden = false;
   $('#composer').hidden = false;
   renderComposer();
-  setSide(true);
-  applySide();
+  showComposerPanel();
   if (LAYOUT !== LAYOUT_MODE.WIDE) revealBox(COMPOSE.box);
   if (LAST_POINTER === 'mouse' && focus !== false) noteField.focus({ preventScroll: true });
   return true;
@@ -29995,7 +30090,7 @@ function holdSelectWidth() {
   label.textContent = text;
   button.style.setProperty('--sel-w', Math.ceil(width) + 'px');
 }
-// The phone and tablet sheet bar's left cell steps down until [핀 N | 검토 M] and [⬚] fit it (English, three-digit
+// The phone and tablet sheet bar's right cell steps down until [핀 N | 검토 M] and [⬚] fit it (English, three-digit
 // counts, a folded cover): first [⬚ 선택] drops its label for the 36px icon the phone has (#bar1.bar-sel-icon) - the
 // chip never shrinks for it; then the chip's halves pad one 4px step less and the cell's gap is 4px (#bar1.bar-snug);
 // then the words '핀' and '검토' give way to a dot each - green for the open pins, purple for those awaiting review
@@ -30006,14 +30101,11 @@ function fitBarWords() {
   bar.classList.remove('bar-sel-icon', 'bar-snug', 'bar-tight');
   holdSelectWidth();
   if (LAYOUT !== LAYOUT_MODE.NARROW) return;
-  const leftCell = findElement(bar, '.bar-l', HTMLElement);
+  const pinCell = findElement(bar, '.bar-l', HTMLElement);
   const over = () => {
-    // the last control's edge, not scrollWidth: the hits overflow too
-    const shown = [...leftCell.children].filter((child) => child.getClientRects().length);
-    return (
-      shown.length > 0 &&
-      shown[shown.length - 1].getBoundingClientRect().right > leftCell.getBoundingClientRect().right + 0.05
-    );
+    // the first control's edge, not scrollWidth: the hits overflow too
+    const shown = [...pinCell.children].filter((child) => child.getClientRects().length);
+    return shown.length > 0 && shown[0].getBoundingClientRect().left < pinCell.getBoundingClientRect().left - 0.05;
   }; // past the cell, [⬚]'s hit reaches the grabber's column
   for (const step of ['bar-sel-icon', 'bar-snug', 'bar-tight']) {
     if (!over()) return;
@@ -32075,8 +32167,7 @@ function pickLines(
   linePick().setBusy(false);
   $('#c-err').hidden = true;
   $('#c-body').hidden = false;
-  setSide(true);
-  applySide();
+  showComposerPanel();
   setComposeDismissedOverlap(null);
   selection.overlaps = overlapsFor(selection, PINS);
   setSnipOpen(false);
@@ -32981,7 +33072,7 @@ function suggestSaveRefused(selection, data) {
 // ------------------------------------------------ composer
 
 // Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
-// new selection opens a collapsed panel; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
+// mouse popover leaves a collapsed panel alone; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
 // The first-visit hint on how to pick goes (endTopic): it has been done.
 async function pick(region, downhill) {
   const seq = setPickseq(PICKSEQ + 1),
@@ -33006,8 +33097,8 @@ async function pick(region, downhill) {
     $('#c-body').hidden = false;
     // a second pick over a selection: its verdict buttons go off, with the reason, until the place is found
     composerVerdict().drawRow();
-    setSide(true);
-    applySide(); // a collapsed panel opens for a new selection in every layout (wide included)
+    if (COMPOSE.box && wantsSelectionPopover()) applySide();
+    else showComposerPanel();
     // composing in the overlay pads the PDF by the panel width (CSS): re-fit now, then reveal the box
     if (MID_OVERLAY) relayout();
     if (LAYOUT !== LAYOUT_MODE.WIDE) {
@@ -33056,7 +33147,7 @@ async function pick(region, downhill) {
       }
       if (!COMPOSE.current) {
         $('#composer').hidden = true;
-        applySide();
+        releaseComposerPanel();
       }
       drawSelectionPopover();
     }
@@ -33096,6 +33187,7 @@ async function pick(region, downhill) {
     $('#c-err').textContent = errText(answer);
     $('#c-err').hidden = false;
     $('#c-body').hidden = true;
+    showComposerPanel(); // A refusal closes the popover, so its message needs the composer.
     drawSelectionPopover();
     return;
   }
@@ -33464,8 +33556,7 @@ function restoreDraft() {
       });
     }
     rememberRestoredDraft(key, raw, keptPick);
-    setSide(true);
-    applySide();
+    showComposerPanel();
     if (LAYOUT !== LAYOUT_MODE.WIDE) revealBox(COMPOSE.box);
     if (isMarkdownDoc()) relevelForLineView();
   } // the Markdown surface's line view takes the kept lines as lines

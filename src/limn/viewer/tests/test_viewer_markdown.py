@@ -699,6 +699,17 @@ class Security(MarkdownBase):
 class Picking(MarkdownBase):
     """Picks, the ladder and the saved pin."""
 
+    def test_a_line_pick_borrows_only_the_composer_when_the_pin_list_is_closed(self):
+        page = self.open_md()
+        page.click("#nav-side")
+        settle(page)
+        self.pick_line(page, 4)
+        self.assertTrue(page.locator("#note").is_visible())
+        self.assertTrue(page.locator("#list").is_hidden())
+        self.save(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertTrue(page.locator("#list").is_hidden())
+
     def test_a_click_picks_the_block_with_the_three_rungs_and_saves_no_page(self):
         """A click on a paragraph's line: the composer offers the line, the paragraph (default) and the heading's section; the
         saved pin is that block's lines, kind md:paragraph, scope block, and carries no page, frac or pdf_build; pins.md writes
