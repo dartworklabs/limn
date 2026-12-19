@@ -4,7 +4,7 @@
 | --- | --- |
 | **번호** | ADR-0069 |
 | **제목** | 고른 문구와 원고 범위를 구분하고 같은 수정을 함께 검토한다 |
-| **상태** | 제안 |
+| **상태** | 승인됨 |
 | **부분 대체** | [ADR-0049](0049-pin-marks-follow-the-range.md) D1 중 텍스트를 고른 직후와 저장 후의 기본 표시 |
 | **출처** | [설계서](../superpowers/specs/2026-12-19-pin-focus-design.md), [계획](../superpowers/plans/2026-12-19-pin-focus.md) |
 

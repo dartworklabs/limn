@@ -4,7 +4,7 @@
 | --- | --- |
 | **번호** | ADR-0070 |
 | **제목** | Markdown 그림은 각 판에서 읽고 Mermaid 핀은 원문에 둔다 |
-| **상태** | 제안 |
+| **상태** | 승인됨 |
 | **부분 대체** | [ADR-0031](0031-markdown-rendered-compare.md) D8의 그림 읽기와 D3의 블록 비교 기준 |
 | **출처** | [설계서](../superpowers/specs/2026-12-19-markdown-figures-design.md), [계획](../superpowers/plans/2026-12-19-markdown-figures.md) |
 
