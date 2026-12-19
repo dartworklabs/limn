@@ -30,7 +30,7 @@ import { lineNote } from '../platform/notices.ts';
 import { hideTip, LAST_POINTER } from '../platform/tooltip.ts';
 import { applySheet } from '../layout/flow-panel-size.ts';
 import { applySide, setSelectMode, setSide } from '../layout/flow.ts';
-import { clearSelectionParts, revealBox } from '../pdf/input-selection.ts';
+import { clearSelectionParts, revealBox, releasedDrag, changePendingMode } from '../pdf/input-selection.ts';
 import { drawLadder, followRange, onLines, rangeCap, scopeLabel, setCap, snipText, viaTag } from './view-levels.ts';
 import { drawExcerpt } from './view-excerpt.ts';
 import { figureRegionBadge, renderElement } from '../pdf/view-figure.ts';
@@ -40,7 +40,7 @@ import { renderSuggest } from './flow-suggest.ts';
 import { suggestEdited, SUGGEST_DRAFT, suggestClear, suggestCopy, suggestDraft } from './state-suggest.ts';
 import { holdDraftUntil, saveDraftSoon, syncDraft } from './flow-draft.ts';
 import { clearPendingSave, syncComposeSaveButtons } from './view-save.ts';
-import { closeSelectionPopover, drawSelectionPopover } from './view-selection-popover.ts';
+import { closeSelectionPopover, drawSelectionPopover, placeSelectionPopover } from './view-selection-popover.ts';
 import { ASSIGN_NEW, setAssignNewTouched } from './state-assignee.ts';
 import { renderAssignNew } from './input-mentions.ts';
 import type { Html } from '../platform/markup.ts';
@@ -86,9 +86,11 @@ function composeOwns(selection: ComposerSelection | null, box: HTMLElement | nul
   return currentVisit(visit) && COMPOSE.current === selection && COMPOSE.box === box && composeFields() === fields;
 }
 function drawPickModes(selection: ComposerSelection | null) {
-  const choice = selection && dragChoice(selection);
+  const drag = releasedDrag(COMPOSE.box);
   for (const group of findAll(document, '.pick-modes', HTMLElement)) {
-    group.hidden = !choice || (!choice.text && !choice.inside);
+    const floating = group.id === 'pick-tools';
+    const choice = selection ? dragChoice(selection) : floating && COMPOSE.picking ? drag?.choice : undefined;
+    group.hidden = (floating && !drag) || !choice || (!choice.text && !choice.inside);
     if (!choice || group.hidden) continue;
     for (const button of findAll(group, 'button', HTMLButtonElement)) {
       const mode = button.dataset.pickMode;
@@ -98,8 +100,13 @@ function drawPickModes(selection: ComposerSelection | null) {
       button.setAttribute('aria-pressed', String(choice.mode === mode));
     }
   }
+  placeSelectionPopover();
 }
 function choosePickMode(mode: string | undefined) {
+  if (COMPOSE.picking && COMPOSE.box && changePendingMode(COMPOSE.box, mode)) {
+    drawPickModes(null);
+    return;
+  }
   const selection = COMPOSE.current;
   if (!selection || COMPOSE.saving || !changeDragMode(selection, mode)) return;
   QUOTE_OPEN_SELECTION = null;
@@ -108,6 +115,7 @@ function choosePickMode(mode: string | undefined) {
 }
 function setBusy(on: boolean) {
   if (on) drawPickModes(null);
+  else $('#pick-tools').hidden = true;
   $('#c-spin').hidden = !on;
   $('#c-body').classList.toggle('busy', on);
 }

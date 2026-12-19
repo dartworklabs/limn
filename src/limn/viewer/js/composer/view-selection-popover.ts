@@ -18,7 +18,7 @@ import { lineRange } from '../app/rules-pins.ts';
 import { isRegion } from '../documents/state.ts';
 import { LAST_POINTER } from '../platform/tooltip.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
-import { selectionParts } from '../pdf/input-selection.ts';
+import { selectionParts, releasedDrag } from '../pdf/input-selection.ts';
 import { autoGrow } from './view-text.ts';
 import { syncQuestionHint } from './view-note-hints.ts';
 const SELECTION_POPOVER = $('#sel-pop'),
@@ -130,10 +130,62 @@ function drawSelectionPopover() {
   SELECTION_POPOVER.hidden = false;
   placeSelectionPopover();
 }
+// Keep the mode switch at the release point across zoom, scroll and panel reflow.
+// The note reserves this strip even while the lookup is still in flight.
+function placePickTools() {
+  const tools = $('#pick-tools');
+  if (tools.hidden) return null;
+  const drag = releasedDrag(COMPOSE.box);
+  if (!drag || !drag.pg.isConnected || !COMPOSE.box?.isConnected) {
+    tools.hidden = true;
+    return null;
+  }
+  const page = drag.pg.getBoundingClientRect(),
+    area = popoverFreeArea();
+  const x = page.left + drag.x * page.width,
+    y = page.top + drag.y * page.height;
+  const width = tools.offsetWidth,
+    height = tools.offsetHeight,
+    gap = SELECTION_POPOVER_GAP;
+  const visible =
+    x >= area.left &&
+    x <= area.right &&
+    y >= area.top &&
+    y <= area.bottom &&
+    area.right - area.left >= width &&
+    area.bottom - area.top >= height;
+  tools.style.visibility = visible ? '' : 'hidden';
+  if (!visible) return null;
+  const pieces = [COMPOSE.box, ...selectionParts('compose')];
+  const span = shownSpan(
+    pieces.map((piece) => piece.getBoundingClientRect()),
+    area,
+  );
+  const above = Math.min(span?.top ?? y, y) - height - gap;
+  const below = Math.max(span?.bottom ?? y, y) + gap;
+  const fitsAbove = above >= area.top,
+    fitsBelow = below + height <= area.bottom;
+  let left = x - width / 2,
+    top = drag.y === drag.region.frac[1] ? y - height - gap : y + gap;
+  if (fitsAbove && (!fitsBelow || drag.y === drag.region.frac[1])) top = above;
+  else if (fitsBelow) top = below;
+  else if (span && span.right + gap + width <= area.right) {
+    left = span.right + gap;
+    top = y - height / 2;
+  } else if (span && span.left - gap - width >= area.left) {
+    left = span.left - gap - width;
+    top = y - height / 2;
+  } else if (top + height > area.bottom) top = y - height - gap;
+  const inset = Math.min(gap, (area.right - area.left - width) / 2);
+  tools.style.left = Math.round(Math.max(area.left + inset, Math.min(area.right - inset - width, left))) + 'px';
+  tools.style.top = Math.round(Math.max(area.top, Math.min(area.bottom - height, top))) + 'px';
+  return tools.getBoundingClientRect();
+}
 // Puts the popover in the free area by the pieces of its selection in view - its box and the boxes beside it for the
 // range's other pieces (shownSpan, popPlace); hidden while no piece is in the area, scrolled out of it either way -
 // up, down or, zoomed in, to the side. An @-list open on its field goes with it, and closes while it is hidden.
 function placeSelectionPopover() {
+  const tools = placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
   if (!wantsSelectionPopover()) {
     closeSelectionPopover();
@@ -143,6 +195,10 @@ function placeSelectionPopover() {
     box = SELECTION_POPOVER_BOX.getBoundingClientRect(),
     parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);
+  if (span && tools) {
+    span.top = Math.min(span.top, tools.top);
+    span.bottom = Math.max(span.bottom, tools.bottom);
+  }
   const place = popPlace(
     span || box,
     area,
@@ -150,6 +206,15 @@ function placeSelectionPopover() {
     SELECTION_POPOVER.offsetHeight,
     SELECTION_POPOVER_GAP,
   );
+  // A tall selection can fill the viewport. Keep the controls clickable even
+  // when the note has to stand over part of the selection.
+  const noteHeight = SELECTION_POPOVER.offsetHeight;
+  if (tools && place.top < tools.bottom && place.top + noteHeight > tools.top) {
+    const above = tools.top - noteHeight - SELECTION_POPOVER_GAP;
+    if (above >= area.top) place.top = Math.round(above);
+    else if (tools.bottom + noteHeight + SELECTION_POPOVER_GAP <= area.bottom)
+      place.top = Math.round(tools.bottom + SELECTION_POPOVER_GAP);
+  }
   const shown = span !== null;
   SELECTION_POPOVER.style.left = place.left + 'px';
   SELECTION_POPOVER.style.top = place.top + 'px';

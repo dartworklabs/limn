@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- PDF text selection follows wrapped lines within a table column and keeps the underline visible while
+  locating the source. Switch between text, area and text inside the area beside the drag endpoint.
+  The HTTP API and pin format are unchanged.
+
 ## 0.4.81 — 2026-12-19
 
 - Linux automatic updates now check the running version on the exact local connection, even when a

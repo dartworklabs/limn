@@ -3,7 +3,11 @@
 .pick-modes:not([hidden]){display:flex;align-items:center;gap:var(--space-1)}
 .pick-modes button{padding-inline:var(--space-2);white-space:nowrap;color:var(--muted-foreground)}
 .pick-modes button[aria-pressed=true]{color:var(--primary);background:var(--secondary);font-weight:600}
-#sel-pop .pick-modes{margin-top:var(--space-1)}
+#pick-tools{position:fixed;z-index:16;padding:var(--space-1);background:var(--popover);border-radius:var(--radius-lg);box-shadow:var(--shadow-note)}
+#pick-tools button{width:var(--control-h-md);height:var(--control-h-md);padding:0;color:var(--popover-foreground)}
+#pick-tools button[aria-pressed=true]{color:var(--primary-foreground);background:var(--primary)}
+@media (pointer:coarse){#pick-tools button{width:var(--control-h-touch);height:var(--control-h-touch)}}
+@media (forced-colors:active){#pick-tools,#pick-tools button[aria-pressed=true]{outline:1px solid CanvasText}}
 .c-loc-row{display:flex;align-items:center;gap:var(--space-2)}
 .c-loc-main{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
 .c-loc-main .loc{font-weight:600}

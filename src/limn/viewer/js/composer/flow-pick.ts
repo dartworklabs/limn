@@ -23,7 +23,7 @@ import { API_OUT, API_WAIT, api, isApiError, isRefusal } from '../platform/api.t
 import { endTopic } from '../platform/notices.ts';
 import { LAST_POINTER } from '../platform/tooltip.ts';
 import { applySide, relayout, setSide } from '../layout/flow.ts';
-import { clearSelectionParts, revealBox } from '../pdf/input-selection.ts';
+import { clearSelectionParts, revealBox, releasedDrag } from '../pdf/input-selection.ts';
 import { clearPendingSave } from './view-save.ts';
 import { savePin } from './flow-save.ts';
 import { SELECTION_POPOVER_FIELD, drawSelectionPopover, isSelectionPopoverOpen } from './view-selection-popover.ts';
@@ -59,8 +59,8 @@ async function pick(region: PickDrag, downhill?: boolean) {
     setComposeCurrent(null);
     setComposeIntent(COMPOSE.intent + 1);
     $('#composer').hidden = false;
-    setBusy(true);
     setComposePicking(true);
+    setBusy(true);
     $('#c-err').hidden = true;
     $('#c-body').hidden = false;
     // a second pick over a selection: its verdict buttons go off, with the reason, until the place is found
@@ -123,7 +123,7 @@ async function pick(region: PickDrag, downhill?: boolean) {
   }
   if (seq !== PICKSEQ) return;
   if (downhill !== undefined && !repick && !isRefusal(answer)) {
-    await prepareDrag(answer, downhill);
+    await prepareDrag(answer, downhill, false, releasedDrag(COMPOSE.box)?.choice);
     if (seq !== PICKSEQ) return;
   }
   setBusy(false);

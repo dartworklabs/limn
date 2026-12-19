@@ -12642,6 +12642,7 @@ const passagePages = new WeakMap();
 function passageLines(page) {
   const cached = passagePages.get(page);
   if (cached) return cached;
+  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536) return [];
   const lines = page.lines.map((line, index) => {
     if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
     // Binary search requires left-to-right advances on the displayed page.
@@ -12674,7 +12675,8 @@ function passageLines(page) {
       }
       return box;
     }
-    return { index, raw, units, bounds, glyph };
+    const fontSize = (line.box.size * Math.hypot(page.vt[0], page.vt[1])) / page.h;
+    return { index, raw, units, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
   });
   passagePages.set(page, lines);
   return lines;
@@ -12694,16 +12696,24 @@ function clusterAt(line, x, after = false) {
   return low;
 }
 
-// Reject the gap between columns. A slight allowance at a letter's edge accounts for the
-// difference between the PDF's advances and the canvas font used to measure partial text runs.
-function passagePoint(lines, x, y, aspect) {
-  let best = Infinity,
-    hit = null;
+// Nearest printed cluster, allowing word spacing within one run but not the gutter beyond it.
+// Only bridge vertical whitespace between two nearby rows of text at this x.
+function passagePoint(page, x, y) {
+  const lines = passageLines(page),
+    aspect = page.w / page.h;
+  let hit = null,
+    above = null,
+    below = null;
   for (const line of lines) {
     if (!line) continue;
     const [left, top, width, height] = line.bounds;
     const slack = height / 8;
-    if (x < left - slack / aspect || x > left + width + slack / aspect || y < top - slack || y > top + height + slack)
+    if (
+      x < left - slack / aspect ||
+      x > left + width + slack / aspect ||
+      y < top - line.fontSize ||
+      y > top + height + line.fontSize
+    )
       continue;
     const next = clusterAt(line, x);
     for (const position of [next - 1, next]) {
@@ -12711,16 +12721,88 @@ function passagePoint(lines, x, y, aspect) {
       const [start, upper, span, depth] = line.glyph(position);
       const across = Math.abs(x - start - span / 2),
         down = Math.abs(y - upper - depth / 2);
-      if (span <= 0 || depth <= 0 || across > span / 2 + slack / aspect || down > depth / 2 + slack) continue;
-      // A wide letter still owns its edges even if the centre of a narrow neighbour is closer.
-      const distance = Math.hypot(across * aspect, down) + (across > span / 2 || down > depth / 2 ? 1 : 0);
-      if (distance < best) {
-        best = distance;
-        hit = { index: line.index, position };
-      }
+      if (span <= 0 || depth <= 0 || (across - span / 2) * aspect > line.fontSize / 2) continue;
+      // A letter owns its edges even if the centre of a narrow neighbour is closer.
+      const distance = Math.hypot(across * aspect, down) + (across > span / 2 ? 1 : 0);
+      const candidate = { line, position, distance };
+      if (down <= depth / 2 + slack) {
+        if (!hit || distance < hit.distance) hit = candidate;
+      } else if (line.centre < y) {
+        if (
+          !above ||
+          line.centre > above.line.centre ||
+          (line.centre === above.line.centre && distance < above.distance)
+        )
+          above = candidate;
+      } else if (
+        !below ||
+        line.centre < below.line.centre ||
+        (line.centre === below.line.centre && distance < below.distance)
+      )
+        below = candidate;
     }
   }
-  return hit;
+  if (hit) return hit;
+  // Beside a short line, keep the longer neighbour only in the whitespace between
+  // the two lines. A drag into the blank margin itself still selects an area.
+  const upper = above?.line,
+    lower = below?.line;
+  if (upper && !lower && lines.some((line) => line && line.bounds[1] >= y && neighbouringRows(page, upper, line)))
+    return above;
+  if (
+    lower &&
+    !upper &&
+    lines.some((line) => line && line.bounds[1] + line.bounds[3] <= y && neighbouringRows(page, line, lower))
+  )
+    return below;
+  if (!above || !below || !neighbouringRows(page, above.line, below.line)) return null;
+  return y - above.line.centre <= below.line.centre - y ? above : below;
+}
+
+function passageTextAt(page, x, y) {
+  return !!passagePoint(page, x, y);
+}
+
+// PDF.js may emit each row's neighbouring cells before returning to the same column. Search
+// deliberately breaks there. For a directed drag require comparable type, a shared alignment
+// and a single line pitch. This also handles centred and right-aligned table entries.
+function neighbouringRows(page, previous, next) {
+  const [x, , span] = previous.bounds,
+    [left, , width] = next.bounds;
+  if (Math.min(x + span, left + width) <= Math.max(x, left)) return false;
+  if (previous.index + 1 === next.index && page.flow.t[page.flow.rows[next.index].at - 1] !== SEARCH_BREAK.HARD)
+    return true;
+  const aspect = page.w / page.h;
+  const pitch = next.centre - previous.centre,
+    fontSize = Math.max(previous.fontSize, next.fontSize);
+  if (Math.min(previous.fontSize, next.fontSize) < fontSize * 0.8 || pitch < fontSize * 0.65 || pitch > fontSize * 2.25)
+    return false;
+  return [0, 0.5, 1].some(
+    (alignment) => Math.abs(x + alignment * span - (left + alignment * width)) * aspect <= fontSize * 0.5,
+  );
+}
+
+// Read only rows that intersect the two endpoints' common column. Reject a split or
+// ambiguous row instead of walking sideways into another cell or skipping over it.
+function passageRows(page, lines, first, last) {
+  if (first === last) return [first];
+  const left = Math.max(first.bounds[0], last.bounds[0]);
+  const right = Math.min(first.bounds[0] + first.bounds[2], last.bounds[0] + last.bounds[2]);
+  if (right <= left || first.centre >= last.centre) return [];
+  const rows = lines
+    .filter(
+      (line) =>
+        !!line &&
+        line.centre >= first.centre &&
+        line.centre <= last.centre &&
+        line.bounds[0] < right &&
+        line.bounds[0] + line.bounds[2] > left,
+    )
+    .sort((previous, next) => previous.centre - next.centre);
+  for (let i = 1; i < rows.length; i++) {
+    if (!neighbouringRows(page, rows[i - 1], rows[i])) return [];
+  }
+  return rows;
 }
 
 function passageFrom(page, runs) {
@@ -12745,33 +12827,18 @@ function passageFrom(page, runs) {
 }
 
 function passageChoices(page, frac, downhill) {
-  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536)
-    return { text: null, inside: null };
   const [left, top, width, height] = frac,
     right = left + width,
     bottom = top + height;
   const lines = passageLines(page);
-  const start = passagePoint(lines, downhill ? left : right, top, page.w / page.h);
-  const end = passagePoint(lines, downhill ? right : left, bottom, page.w / page.h);
+  const start = passagePoint(page, downhill ? left : right, top);
+  const end = passagePoint(page, downhill ? right : left, bottom);
   const stream = [],
     inside = [];
-  if (start && end && start.index <= end.index) {
-    for (let i = start.index; i <= end.index; i++) {
-      const line = lines[i];
-      // Adjacent rows in the PDF stream can belong to non-overlapping columns.
-      const previous = stream[stream.length - 1]?.line.bounds;
-      if (
-        !line ||
-        (previous &&
-          (page.flow.t[page.flow.rows[i].at - 1] === SEARCH_BREAK.HARD ||
-            previous[0] + previous[2] <= line.bounds[0] ||
-            line.bounds[0] + line.bounds[2] <= previous[0]))
-      ) {
-        stream.length = 0;
-        break;
-      }
-      const from = i === start.index ? start.position : 0;
-      const to = i === end.index ? end.position : line.units.length - 1;
+  if (start && end) {
+    for (const line of passageRows(page, lines, start.line, end.line)) {
+      const from = line === start.line ? start.position : 0;
+      const to = line === end.line ? end.position : line.units.length - 1;
       stream.push({ line, first: Math.min(from, to), last: Math.max(from, to) });
     }
   }
@@ -12906,18 +12973,27 @@ function passageQuote(passage) {
 function dragChoice(selection) {
   return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
 }
-function changeDragMode(selection, mode) {
-  const choice = dragChoice(selection);
-  if (!choice || (mode !== 'area' && mode !== 'text' && mode !== 'inside')) return false;
+function initialChoice(page, frac, downhill) {
+  const { text, inside } = passageChoices(page, frac, downhill);
+  return { text, inside, mode: text ? 'text' : 'area' };
+}
+function selectMode(choice, mode) {
+  if (mode !== 'area' && mode !== 'text' && mode !== 'inside') return false;
   const passage = mode === 'area' ? null : choice[mode];
   if (mode !== 'area' && !passage) return false;
   choice.mode = mode;
+  return true;
+}
+function changeDragMode(selection, mode) {
+  const choice = dragChoice(selection);
+  if (!choice || !selectMode(choice, mode)) return false;
+  const passage = choice.mode === 'area' ? null : choice[choice.mode];
   selection.quote = passage ? passageQuote(passage) : '';
   if (selection.kind === 'region') selection.n_chars = passage ? Array.from(passage.quote).length : 0;
   return true;
 }
 
-async function prepareDrag(selection, downhill, restore = false) {
+async function prepareDrag(selection, downhill, restore = false, pending) {
   if (selection.el || selection.offline || !isFrac(selection.frac) || selection.pdf_build !== META?.pages_build) return;
   const read = dragPage(selection.page);
   if (!read) return;
@@ -12928,8 +13004,10 @@ async function prepareDrag(selection, downhill, restore = false) {
       ? read.ready
       : Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))])));
   if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
-  const { text, inside } = passageChoices(page, selection.frac, downhill);
-  let mode = text && !selection.default_level?.startsWith('env') ? 'text' : 'area';
+  const choice = initialChoice(page, selection.frac, downhill);
+  const { text, inside } = choice;
+  if (pending) selectMode(choice, pending.mode);
+  let mode = choice.mode;
   if (restore) {
     if (!selection.quote) mode = 'area';
     else if (text && passageQuote(text) === selection.quote) mode = 'text';
@@ -16225,6 +16303,7 @@ $('#doc').addEventListener('pointerdown', (event) => {
   if (!(pageElement instanceof HTMLElement)) return;
   if (mouse && event.button !== 0) return;
   if (mouse || SELMODE) {
+    if (!REPICK && !move) dragPage(Number(pageElement.dataset.page));
     const [startX, startY] = fracAt(pageElement, event.clientX, event.clientY);
     DRAG = {
       pg: pageElement,
@@ -16263,7 +16342,28 @@ $('#doc').addEventListener('pointerdown', (event) => {
     }, LONGPRESS_MS),
   };
 });
+// Resolve a cold text layer once, using the latest pointer position when it arrives.
+let hover = null;
+function hoverCursor(event) {
+  const host = eventElement(event)?.closest('.pg');
+  if (hover && (REPICK || hover.host !== host)) hover.host.classList.remove('text-hit');
+  if (!(host instanceof HTMLElement) || REPICK || !$('#doc').contains(host)) {
+    hover = null;
+    return;
+  }
+  const read = dragPage(Number(host.dataset.page));
+  const [x, y] = fracAt(host, event.clientX, event.clientY);
+  const entered = host !== hover?.host;
+  hover = { host, x, y };
+  host.classList.toggle('text-hit', !!read?.page && passageTextAt(read.page, x, y));
+  if (entered && read && !read.page)
+    void read.ready.then((page) => {
+      if (page && !DRAG && !REPICK && hover?.host === host && read === dragPage(Number(host.dataset.page)))
+        host.classList.toggle('text-hit', passageTextAt(page, hover.x, hover.y));
+    });
+}
 window.addEventListener('pointermove', (event) => {
+  if (!DRAG && event.pointerType === 'mouse') hoverCursor(event);
   if (
     LONG_PRESS &&
     event.pointerId === LONG_PRESS.id &&
@@ -16292,9 +16392,11 @@ window.addEventListener('pointermove', (event) => {
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
   const { box, sx: startX, sy: startY } = DRAG;
-  const page = !REPICK && dragPage(Number(DRAG.pg.dataset.page))?.page;
-  const frac = [Math.min(startX, x), Math.min(startY, y), Math.abs(x - startX), Math.abs(y - startY)];
+  const number = Number(DRAG.pg.dataset.page);
+  const page = !REPICK && dragPage(number)?.page;
+  const frac = dragRect(number, startX, startY, x, y);
   const text = page && passageChoices(page, frac, (x - startX) * (y - startY) >= 0).text;
+  if (DRAG.mouse) DRAG.pg.classList.toggle('text-hit', !!text);
   box.classList.toggle('reading', !!text);
   if (text) {
     box.replaceChildren(
@@ -16418,7 +16520,11 @@ function pressOutsideSelection(event) {
   if (!target || !selectionOpen()) return false;
   // A press on the Markdown surface picks (markdown/view.ts), never cancels.
   if (isMarkdownDoc() && target.closest('#md')) return false;
-  if (target.closest('.mark [data-act=mark-jump],button,a,input,textarea,select,[data-act],[role=button],#sel-pop'))
+  if (
+    target.closest(
+      '.mark [data-act=mark-jump],button,a,input,textarea,select,[data-act],[role=button],#sel-pop,#pick-tools',
+    )
+  )
     return false;
   const pdfArea = $('#left');
   if (target === pdfArea && (event.offsetX >= pdfArea.clientWidth || event.offsetY >= pdfArea.clientHeight))
@@ -16505,6 +16611,40 @@ function quickBox(x, y, figure) {
     halfHeight = figure ? QUICK_FIGURE_HALF : QUICK_HALF_HEIGHT;
   return [clampUnit(x - halfWidth), clampUnit(y - halfHeight), clampUnit(x + halfWidth), clampUnit(y + halfHeight)];
 }
+// A pending pick belongs to its box. A late reply cannot act on a newer gesture.
+const releases = new WeakMap();
+function releasedDrag(box) {
+  return box ? releases.get(box) : undefined;
+}
+function paintRelease(box, drag) {
+  const { choice, region } = drag;
+  const passage = choice && choice.mode !== 'area' && choice[choice.mode];
+  box.classList.toggle('quoted', !!passage);
+  snapSelectionBox(
+    box,
+    passage ? passage.pieces.map((frac) => ({ page: region.page, frac })) : [],
+    region,
+    'compose',
+    !!passage,
+  );
+}
+function changePendingMode(box, mode) {
+  const drag = releasedDrag(box);
+  if (!drag?.choice || !selectMode(drag.choice, mode)) return false;
+  paintRelease(box, drag);
+  return true;
+}
+// A horizontal or vertical stroke needs the same nonempty rectangle during the drag and on release.
+function dragRect(page, startX, startY, x, y) {
+  const width = Math.abs(x - startX),
+    height = Math.abs(y - startY);
+  const pageInfo = knownMeta().pages[page - 1];
+  const span = width || Math.min(1, 1 / pageInfo.pt_w);
+  const depth = height || Math.min(1, 1 / pageInfo.pt_h);
+  const left = width ? Math.min(startX, x) : Math.max(0, Math.min(1 - span, x - span / 2));
+  const top = height ? Math.min(startY, y) : Math.max(0, Math.min(1 - depth, y - depth / 2));
+  return [left, top, span, depth];
+}
 // Turns a drawn rectangle into a selection and asks the server for its lines. Returns false, drawing nothing and
 // removing the box, when the rectangle is smaller than a drag (under 0.4% of the page in both directions) - a click,
 // not a selection.
@@ -16523,15 +16663,13 @@ function finishRect(
     box.remove();
     return false;
   }
-  // Even a perfectly horizontal stroke needs a nonempty page rectangle for a region pin.
   const page = Number(pageElement.dataset.page),
     meta = knownMeta(),
     pageInfo = meta.pages[page - 1],
     repick = !!REPICK;
-  const span = width || Math.min(1, 1 / pageInfo.pt_w);
-  const depth = height || Math.min(1, 1 / pageInfo.pt_h);
-  const left = width ? Math.min(startX, x) : Math.max(0, Math.min(1 - span, x - span / 2));
-  const top = height ? Math.min(startY, y) : Math.max(0, Math.min(1 - depth, y - depth / 2));
+  const frac = dragRect(page, startX, startY, x, y);
+  const [left, top, span, depth] = frac;
+  const downhill = repick || quick ? undefined : (x - startX) * (y - startY) >= 0;
   drawBox(box, left, top, left + span, top + depth);
   box.classList.add('pending');
   if (REPICK) {
@@ -16543,6 +16681,18 @@ function finishRect(
     if (COMPOSE.box) COMPOSE.box.remove();
     setComposeBox(box);
     pendingBadge(box, '새 핀');
+    if (downhill !== undefined) {
+      const measured = dragPage(page)?.page;
+      const drag = {
+        pg: pageElement,
+        x,
+        y,
+        region: { page, frac },
+        choice: measured ? initialChoice(measured, frac, downhill) : undefined,
+      };
+      releases.set(box, drag);
+      paintRelease(box, drag);
+    }
   }
   pageSelection().pick(
     {
@@ -16551,11 +16701,11 @@ function finishRect(
       y0: top * pageInfo.pt_h,
       x1: (left + span) * pageInfo.pt_w,
       y1: (top + depth) * pageInfo.pt_h,
-      frac: [left, top, span, depth],
+      frac,
       pdf_build: meta.pages_build || undefined,
       doc: DOC || undefined,
     },
-    repick || quick ? undefined : (x - startX) * (y - startY) >= 0,
+    downhill,
   );
   // A mouse drag's note popover (composer/view-selection-popover.ts); pick() has opened the composer.
   if (!repick) pageSelection().openPopover(box);
@@ -26601,10 +26751,62 @@ function drawSelectionPopover() {
   SELECTION_POPOVER.hidden = false;
   placeSelectionPopover();
 }
+// Keep the mode switch at the release point across zoom, scroll and panel reflow.
+// The note reserves this strip even while the lookup is still in flight.
+function placePickTools() {
+  const tools = $('#pick-tools');
+  if (tools.hidden) return null;
+  const drag = releasedDrag(COMPOSE.box);
+  if (!drag || !drag.pg.isConnected || !COMPOSE.box?.isConnected) {
+    tools.hidden = true;
+    return null;
+  }
+  const page = drag.pg.getBoundingClientRect(),
+    area = popoverFreeArea();
+  const x = page.left + drag.x * page.width,
+    y = page.top + drag.y * page.height;
+  const width = tools.offsetWidth,
+    height = tools.offsetHeight,
+    gap = SELECTION_POPOVER_GAP;
+  const visible =
+    x >= area.left &&
+    x <= area.right &&
+    y >= area.top &&
+    y <= area.bottom &&
+    area.right - area.left >= width &&
+    area.bottom - area.top >= height;
+  tools.style.visibility = visible ? '' : 'hidden';
+  if (!visible) return null;
+  const pieces = [COMPOSE.box, ...selectionParts('compose')];
+  const span = shownSpan(
+    pieces.map((piece) => piece.getBoundingClientRect()),
+    area,
+  );
+  const above = Math.min(span?.top ?? y, y) - height - gap;
+  const below = Math.max(span?.bottom ?? y, y) + gap;
+  const fitsAbove = above >= area.top,
+    fitsBelow = below + height <= area.bottom;
+  let left = x - width / 2,
+    top = drag.y === drag.region.frac[1] ? y - height - gap : y + gap;
+  if (fitsAbove && (!fitsBelow || drag.y === drag.region.frac[1])) top = above;
+  else if (fitsBelow) top = below;
+  else if (span && span.right + gap + width <= area.right) {
+    left = span.right + gap;
+    top = y - height / 2;
+  } else if (span && span.left - gap - width >= area.left) {
+    left = span.left - gap - width;
+    top = y - height / 2;
+  } else if (top + height > area.bottom) top = y - height - gap;
+  const inset = Math.min(gap, (area.right - area.left - width) / 2);
+  tools.style.left = Math.round(Math.max(area.left + inset, Math.min(area.right - inset - width, left))) + 'px';
+  tools.style.top = Math.round(Math.max(area.top, Math.min(area.bottom - height, top))) + 'px';
+  return tools.getBoundingClientRect();
+}
 // Puts the popover in the free area by the pieces of its selection in view - its box and the boxes beside it for the
 // range's other pieces (shownSpan, popPlace); hidden while no piece is in the area, scrolled out of it either way -
 // up, down or, zoomed in, to the side. An @-list open on its field goes with it, and closes while it is hidden.
 function placeSelectionPopover() {
+  const tools = placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
   if (!wantsSelectionPopover()) {
     closeSelectionPopover();
@@ -26614,6 +26816,10 @@ function placeSelectionPopover() {
     box = SELECTION_POPOVER_BOX.getBoundingClientRect(),
     parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);
+  if (span && tools) {
+    span.top = Math.min(span.top, tools.top);
+    span.bottom = Math.max(span.bottom, tools.bottom);
+  }
   const place = popPlace(
     span || box,
     area,
@@ -26621,6 +26827,15 @@ function placeSelectionPopover() {
     SELECTION_POPOVER.offsetHeight,
     SELECTION_POPOVER_GAP,
   );
+  // A tall selection can fill the viewport. Keep the controls clickable even
+  // when the note has to stand over part of the selection.
+  const noteHeight = SELECTION_POPOVER.offsetHeight;
+  if (tools && place.top < tools.bottom && place.top + noteHeight > tools.top) {
+    const above = tools.top - noteHeight - SELECTION_POPOVER_GAP;
+    if (above >= area.top) place.top = Math.round(above);
+    else if (tools.bottom + noteHeight + SELECTION_POPOVER_GAP <= area.bottom)
+      place.top = Math.round(tools.bottom + SELECTION_POPOVER_GAP);
+  }
   const shown = span !== null;
   SELECTION_POPOVER.style.left = place.left + 'px';
   SELECTION_POPOVER.style.top = place.top + 'px';
@@ -26801,9 +27016,11 @@ function composeOwns(selection, box, visit, fields) {
   return currentVisit(visit) && COMPOSE.current === selection && COMPOSE.box === box && composeFields() === fields;
 }
 function drawPickModes(selection) {
-  const choice = selection && dragChoice(selection);
+  const drag = releasedDrag(COMPOSE.box);
   for (const group of findAll(document, '.pick-modes', HTMLElement)) {
-    group.hidden = !choice || (!choice.text && !choice.inside);
+    const floating = group.id === 'pick-tools';
+    const choice = selection ? dragChoice(selection) : floating && COMPOSE.picking ? drag?.choice : undefined;
+    group.hidden = (floating && !drag) || !choice || (!choice.text && !choice.inside);
     if (!choice || group.hidden) continue;
     for (const button of findAll(group, 'button', HTMLButtonElement)) {
       const mode = button.dataset.pickMode;
@@ -26813,8 +27030,13 @@ function drawPickModes(selection) {
       button.setAttribute('aria-pressed', String(choice.mode === mode));
     }
   }
+  placeSelectionPopover();
 }
 function choosePickMode(mode) {
+  if (COMPOSE.picking && COMPOSE.box && changePendingMode(COMPOSE.box, mode)) {
+    drawPickModes(null);
+    return;
+  }
   const selection = COMPOSE.current;
   if (!selection || COMPOSE.saving || !changeDragMode(selection, mode)) return;
   QUOTE_OPEN_SELECTION = null;
@@ -26823,6 +27045,7 @@ function choosePickMode(mode) {
 }
 function setBusy(on) {
   if (on) drawPickModes(null);
+  else $('#pick-tools').hidden = true;
   $('#c-spin').hidden = !on;
   $('#c-body').classList.toggle('busy', on);
 }
@@ -32777,8 +33000,8 @@ async function pick(region, downhill) {
     setComposeCurrent(null);
     setComposeIntent(COMPOSE.intent + 1);
     $('#composer').hidden = false;
-    setBusy(true);
     setComposePicking(true);
+    setBusy(true);
     $('#c-err').hidden = true;
     $('#c-body').hidden = false;
     // a second pick over a selection: its verdict buttons go off, with the reason, until the place is found
@@ -32841,7 +33064,7 @@ async function pick(region, downhill) {
   }
   if (seq !== PICKSEQ) return;
   if (downhill !== undefined && !repick && !isRefusal(answer)) {
-    await prepareDrag(answer, downhill);
+    await prepareDrag(answer, downhill, false, releasedDrag(COMPOSE.box)?.choice);
     if (seq !== PICKSEQ) return;
   }
   setBusy(false);

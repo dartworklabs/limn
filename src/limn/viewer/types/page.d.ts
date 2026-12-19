@@ -174,6 +174,7 @@ interface PageElements {
   'paper-identity-mark': HTMLSpanElement;
   'pdf-body': HTMLDivElement;
   'pdf-center': HTMLDivElement;
+  'pick-tools': HTMLDivElement;
   'pins': HTMLDivElement;
   'queue-body': HTMLDivElement;
   'queue-h': HTMLSpanElement;
