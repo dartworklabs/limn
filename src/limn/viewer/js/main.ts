@@ -184,6 +184,7 @@ import {
   renderComposer,
   setKind,
   toggleQuote,
+  choosePickMode,
   cancelSelection,
   setBusy,
 } from './composer/flow-selection.ts';
@@ -749,6 +750,9 @@ document.addEventListener('click', (event) => {
     case 'expand':
       setSnipOpen(!SNIP_OPEN);
       renderComposer();
+      break;
+    case 'pick-mode':
+      choosePickMode(control.dataset.mode);
       break;
     case 'quote':
       toggleQuote(control);

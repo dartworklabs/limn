@@ -2133,9 +2133,9 @@ DESK_1440 = {
         "btn-fit": 44,
         "btn-more": 12,
     },
-    "head": [1093, 106, 347, 32],
-    "toggle": [1113, 111, 22],
-    "chevron": [1118, 115, 14, 14],
+    "head": [1093, 106, 347, 40],  # The 22px toggle has 9px of space on each side.
+    "toggle": [1113, 115, 22],
+    "chevron": [1118, 119, 14, 14],
     "card": [1105, 214, 323],  # under the order control and the newest-first day line (§목록 순서): 72px lower
     "card_pad": ["8px", "12px", "8px", "12px"],
     "dot": [1118, 233, 8, 8],
@@ -7336,8 +7336,8 @@ SEL_PARTS = """() => {const q = s => document.querySelector(s), box = e => {cons
 SEL_DEVICES = (phone(411, 908), phone(908, 411), phone(820, 1180, 2), phone(884, 1104, 2.5))
 # The words the mode bar says, Korean and English.
 SEL_WORDS = {
-    "ko": ("선택 중 · 끌면 영역 · 탭하면 문단", "끝내기"),
-    "en": ("Selecting · drag for an area · tap for a paragraph", "Done"),
+    "ko": ("선택 중 · 끌어 선택 · 탭하면 문단", "끝내기"),
+    "en": ("Selecting · drag to select · tap for a paragraph", "Done"),
 }
 
 

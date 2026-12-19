@@ -491,7 +491,10 @@ function marks() {
     // The pieces come page by page and then down each page, and the pages stand in that order on screen: the first one
     // drawn is this pin's first .mark in the document. That is the piece the number badge goes on - one badge for the
     // pin - and the one every lookup of its mark finds: its undo chip (drawChips), [보기] (jumpPin) and its tooltip.
-    const focus = pin.quote && pin.via && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id) ? pinQuotePieces(pin) : null;
+    const focus =
+      typeof pin.quote === 'string' && (pin.via || pin.kind === 'region') && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id)
+        ? pinQuotePieces(pin)
+        : null;
     const places = (focus || pinPieces(pin)).flatMap((piece) => {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
@@ -513,7 +516,7 @@ function marks() {
       const mark = document.createElement('div');
       mark.className =
         'mark' +
-        (focus ? ' quoted' : '') +
+        (focus && pin.quote ? ' quoted' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +

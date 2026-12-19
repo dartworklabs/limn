@@ -4,7 +4,7 @@
 // page only once a query asks for it, after any page that is being drawn, and kept for as long as that document object
 // is open (one per build). A hit lies within one page and may run over its line ends; its boxes - one for each line it
 // lies on - are drawn over the page from the text items' geometry, in page fractions like a mark. No text layer is
-// added - a drag on the page stays a region selection (pdf/flow-open.ts).
+// added. Drag selection uses the same line and glyph measurements (pdf/view-passage.ts).
 // - Matching: searchFold() on both sides (case, Unicode composition and width, runs of spaces, curly quotes and
 //   dashes), then searchPattern(): a line break is a space or nothing, and a hyphen that ends a line may be left out.
 // - Where the field is: in the nav bar when there is room (inline), folded to a magnifier when there is not (icon), and
@@ -888,9 +888,14 @@ async function pageText(
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
 // Read-only measurement shared by quote recovery and interactive search.
-async function readTextPage(doc: PdfDocument, number: number): Promise<SearchPage> {
+async function readTextPage(doc: PdfDocument, number: number, bounded = false): Promise<SearchPage> {
   const { items, styles, vp: viewport } = await pageText(doc, number);
+  // Dragging can happen on every page, including plots made of thousands of labels.
+  // Bound the work before grouping columns. Explicit full-text search stays exhaustive.
+  if (bounded && (items.length > 8192 || items.reduce((count, item) => count + item.str.length, 0) > 65536))
+    throw new RangeError('Too many text items to select');
   const lines = searchLines(items);
+  if (bounded && lines.length > 512) throw new RangeError('Too many lines to select');
   return {
     items,
     styles,
@@ -1434,6 +1439,7 @@ function watchSearchDismissal() {
 }
 
 export {
+  SEARCH_BREAK,
   readTextPage,
   searchFold,
   searchPattern,

@@ -1,5 +1,9 @@
 /* ---------------- Composer panel (docs/handbook/viewer.md §패널 정리): an 8px grid, uniform heights, only [핀 저장] gets the accent color (--acc).
    The location line (file/line + page + match badge + copy) -> note -> kind -> overlap -> the range block (caption, ladder, excerpt) -> a fixed action row at the bottom. */
+.pick-modes:not([hidden]){display:flex;align-items:center;gap:var(--space-1)}
+.pick-modes button{padding-inline:var(--space-2);white-space:nowrap;color:var(--muted-foreground)}
+.pick-modes button[aria-pressed=true]{color:var(--primary);background:var(--secondary);font-weight:600}
+#sel-pop .pick-modes{margin-top:var(--space-1)}
 .c-loc-row{display:flex;align-items:center;gap:var(--space-2)}
 .c-loc-main{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
 .c-loc-main .loc{font-weight:600}

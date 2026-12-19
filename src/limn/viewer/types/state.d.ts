@@ -62,6 +62,7 @@ interface ComposerChoice {
 // offline: no lines, and its box in PDF points is kept so the same coordinates can be sent to pick once the
 // connection is back).
 interface PagePick extends PickAnswer, ComposerChoice {
+  downhill?: boolean; // The diagonal used for this drag, kept in the tab draft only.
   offline?: boolean;
   rect?: { x0: number; y0: number; x1: number; y1: number } | null;
 }

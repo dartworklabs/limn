@@ -1040,6 +1040,82 @@ class SearchBase(BrowserBase):
 class SearchFinds(SearchBase):
     """What a query finds in the three-page fixture and how its hits are shown and stepped through."""
 
+    def test_passage_switch_and_saved_lines(self):
+        """Dragging back across a line break follows reading order. A mode change preserves the source and note."""
+        paragraph = [(72, 652, [("F1", "A quiet dawn; the first")]), (72, 637, [("F1", "reading comes later.")])]
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([paragraph, *PAGES[1:]]))
+        page = self.view()
+        page.set_default_timeout(5000)
+        box = page.locator("#p1").bounding_box()
+        start, end = (152, 134), (108, 153)
+        self.PICK = {"frac": [108 / 612, 134 / 792, 44 / 612, 19 / 792]}
+        for first, last in [(start, end), (end, start)]:
+            for index, (x, y) in enumerate((first, last)):
+                page.mouse.move(box["x"] + box["width"] * x / 612, box["y"] + box["height"] * y / 792, steps=6)
+                if index == 0:
+                    page.mouse.down()
+            page.mouse.up()
+            group = page.locator("#sel-pop .pick-modes")
+            group.wait_for()
+            self.assertEqual(group.locator("[aria-pressed=true]").inner_text(), "글자")
+            original = page.locator("#c-quote .q-t").text_content()
+            self.assertIn("first read", original)
+            self.assertEqual(page.locator("#p1 .sel.pending.quoted").count(), 2)
+            if first == start:
+                page.keyboard.press("Escape")
+                group.wait_for(state="hidden")
+        page.locator("#sel-pop textarea").fill("Check these words")
+        location = page.locator("#c-loc").inner_text()
+        group.locator('[data-mode="area"]').click()
+        self.assertTrue(page.locator("#c-quote").is_hidden())
+        self.assertEqual(page.locator("#p1 .sel.pending").count(), 1)
+        group.locator('[data-mode="inside"]').click()
+        self.assertNotEqual(page.locator("#c-quote .q-t").text_content(), original)
+        group.locator('[data-mode="text"]').click()
+        self.assertEqual(page.locator("#c-quote .q-t").text_content(), original)
+        self.assertEqual(page.locator("#c-loc").inner_text(), location)
+        self.assertEqual(page.locator("#note").input_value(), "Check these words")
+        page.locator('[data-act="pop-save"]').click()
+        page.locator(".mark.quoted").first.wait_for()
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('#p1 .mark.quoted').length === 2", timeout=5000)
+        self.assertEqual(page.locator(".mark.quoted button.mark-jump").count(), 1)
+        self.assertEqual(page.locator(".pin .q-t").first.text_content(), original)
+
+    def test_rectangle_draft_and_saved_area(self):
+        """A drag starting in whitespace stays rectangular. Its clipped text can be revisited after a reload."""
+        page = self.view()
+        page.set_default_timeout(5000)
+        box = page.locator("#p1").bounding_box()
+        self.PICK = {"frac": [60 / 612, 75 / 792, 75 / 612, 48 / 792]}
+        page.mouse.move(box["x"] + box["width"] * 60 / 612, box["y"] + box["height"] * 75 / 792)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * 135 / 612, box["y"] + box["height"] * 123 / 792, steps=6)
+        page.mouse.up()
+        group = page.locator("#composer .pick-modes")
+        group.wait_for()
+        self.assertEqual(group.locator("[aria-pressed=true]").inner_text(), "영역")
+        self.assertTrue(group.locator('[data-mode="text"]').is_hidden())
+        page.locator("#note").fill("Check this column")
+        group.locator('[data-mode="inside"]').click()
+        quote = page.locator("#c-quote .q-t").text_content()
+        self.assertIn("Shore", quote)
+        self.assertIn("The tide", quote)
+        self.assertNotIn("notes", quote)
+        page.reload()
+        group.locator('[data-mode="inside"][aria-pressed=true]').wait_for()
+        self.assertEqual(page.locator("#c-quote .q-t").text_content(), quote)
+        self.assertEqual(page.locator("#note").input_value(), "Check this column")
+        self.assertEqual(page.locator(".sel.pending.quoted").count(), 2)
+        group.locator('[data-mode="area"]').click()
+        page.locator("#btn-save").click()
+        page.locator("#p1 .mark").first.wait_for()
+        page.reload()
+        page.locator("#p1 .mark").first.wait_for()
+        self.assertEqual(page.locator("#p1 .mark").count(), 1)
+        self.assertEqual(page.locator("#p1 .mark.quoted").count(), 0)
+        self.assertEqual(page.locator(".pin .q-t").count(), 0)
+
     def test_rebuilt_pin_needs_one_match_inside_its_current_boxes(self):
         """The new page contains one matching heading, a repeated word and a unique phrase outside these lines.
         No old rectangle is reused, and a quote read must not change the search results."""

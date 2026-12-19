@@ -21,6 +21,7 @@ import {
   setComposeIntent,
   setComposePicking,
 } from '../app/state.ts';
+import { dragChoice, changeDragMode } from '../pdf/view-quote.ts';
 import { renderOverlapBanner, recomputeOverlap } from './view-overlap.ts';
 import { html, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml, markHiddenPlain } from '../platform/hidden-chars.ts';
@@ -73,6 +74,7 @@ function composeFields() {
       kind: selection.kind,
       env: selection.env,
       elSel: selection.elSel,
+      quote: selection.quote,
     },
     sg: { on: SUGGEST_DRAFT.on, text: SUGGEST_DRAFT.text, base: SUGGEST_DRAFT.base },
   });
@@ -83,7 +85,29 @@ function composeFields() {
 function composeOwns(selection: ComposerSelection | null, box: HTMLElement | null, visit: Visit, fields: string) {
   return currentVisit(visit) && COMPOSE.current === selection && COMPOSE.box === box && composeFields() === fields;
 }
+function drawPickModes(selection: ComposerSelection | null) {
+  const choice = selection && dragChoice(selection);
+  for (const group of findAll(document, '.pick-modes', HTMLElement)) {
+    group.hidden = !choice || (!choice.text && !choice.inside);
+    if (!choice || group.hidden) continue;
+    for (const button of findAll(group, 'button', HTMLButtonElement)) {
+      const mode = button.dataset.mode;
+      button.hidden =
+        (mode === 'text' && !choice.text) ||
+        (mode === 'inside' && (!choice.inside || choice.inside.quote === choice.text?.quote));
+      button.setAttribute('aria-pressed', String(choice.mode === mode));
+    }
+  }
+}
+function choosePickMode(mode: string | undefined) {
+  const selection = COMPOSE.current;
+  if (!selection || COMPOSE.saving || !changeDragMode(selection, mode)) return;
+  QUOTE_OPEN_SELECTION = null;
+  setComposeIntent(COMPOSE.intent + 1);
+  renderComposer();
+}
 function setBusy(on: boolean) {
+  if (on) drawPickModes(null);
   $('#c-spin').hidden = !on;
   $('#c-body').classList.toggle('busy', on);
 }
@@ -139,9 +163,11 @@ function renderRegionComposer(selection: ComposerSelection) {
 function renderComposer() {
   const selection = COMPOSE.current;
   if (!selection) return;
+  drawPickModes(selection);
   saveDraftSoon();
   syncComposeSaveButtons();
   if (isRegion(selection)) {
+    if (dragChoice(selection)) followRange(selection, COMPOSE.box, renderComposer);
     renderRegionComposer(selection);
     return;
   }
@@ -439,6 +465,7 @@ export {
   composeFields,
   composeOwns,
   setBusy,
+  choosePickMode,
   renderComposer,
   quoteInner,
   toggleQuote,

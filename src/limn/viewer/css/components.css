@@ -122,6 +122,7 @@ input.n{width:58px;text-align:center}
 .pg .no{position:absolute;top:var(--space-2);left:var(--space-2);color:var(--muted-foreground);font-size:var(--text-xs);background:var(--card);
   padding:1px var(--space-2);border-radius:var(--radius-sm);box-shadow:var(--shadow-sm);line-height:1.5}
 .sel{position:absolute;border:2px solid var(--primary);background:color-mix(in srgb,var(--primary) 13%,transparent);pointer-events:none}
+.sel.reading{display:contents}
 .sel.pending{border-style:dashed}
 .sel.hi{border-width:3px;box-shadow:0 0 0 3px color-mix(in srgb,var(--primary) 35%,transparent)}   /* the composer's element path is pointed at: the box it names (highlightElementBox) */
 .sel.flash{animation:flash .6s ease-in-out 2}   /* ...and pressed (showElementBox) */
@@ -160,12 +161,12 @@ body.marks-off .mark>.nt-chip{visibility:visible}   /* an undo keeps its place, 
 .mark.st button.mark-jump{background:var(--warning);color:var(--warning-foreground)}
 .mark.rv{border-color:var(--status-review);background:color-mix(in srgb,var(--status-review) 8%,transparent)}
 /* A quote is ink on a line. Expanding it shows the source range with its usual outline. */
-.mark.quoted,.sel.pending.quoted{
+.mark.quoted,.sel.quoted{
   --quote-color:var(--status-open);
   border:0;border-bottom:2px solid var(--quote-color);background:color-mix(in srgb,var(--quote-color) 18%,transparent)}
 .mark.quoted.est{border-bottom-style:dashed}
 .mark.quoted.rv{--quote-color:var(--status-review)}
-.sel.pending.quoted{--quote-color:var(--primary)}
+.sel.quoted{--quote-color:var(--primary)}
 .mark.rv button.mark-jump{background:var(--status-review);color:var(--status-review-foreground)}
 .mark.flash{animation:flash .6s ease-in-out 3}
 @keyframes flash{50%{box-shadow:0 0 0 5px var(--primary)}}

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Drag between letters to highlight a passage across PDF lines in either direction. Switch to the drawn area
+  or just the text inside it without losing the note or changing the source range. The viewer restores the
+  highlight from the saved quote and rectangle on the same build.
+
 - Fix a subpixel offset in rotated PDF selections and pin marks when rendering rounds a page edge to a whole pixel.
 
 - Open text pins follow uniquely identifiable passages across line wraps. The viewer highlights the drag first.

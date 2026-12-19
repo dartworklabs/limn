@@ -11272,7 +11272,7 @@ function popoverFreeArea() {
 // page only once a query asks for it, after any page that is being drawn, and kept for as long as that document object
 // is open (one per build). A hit lies within one page and may run over its line ends; its boxes - one for each line it
 // lies on - are drawn over the page from the text items' geometry, in page fractions like a mark. No text layer is
-// added - a drag on the page stays a region selection (pdf/flow-open.ts).
+// added. Drag selection uses the same line and glyph measurements (pdf/view-passage.ts).
 // - Matching: searchFold() on both sides (case, Unicode composition and width, runs of spaces, curly quotes and
 //   dashes), then searchPattern(): a line break is a space or nothing, and a hyphen that ends a line may be left out.
 // - Where the field is: in the nav bar when there is room (inline), folded to a magnifier when there is not (icon), and
@@ -12082,9 +12082,14 @@ async function pageText(
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
 // Read-only measurement shared by quote recovery and interactive search.
-async function readTextPage(doc, number) {
+async function readTextPage(doc, number, bounded = false) {
   const { items, styles, vp: viewport } = await pageText(doc, number);
+  // Dragging can happen on every page, including plots made of thousands of labels.
+  // Bound the work before grouping columns. Explicit full-text search stays exhaustive.
+  if (bounded && (items.length > 8192 || items.reduce((count, item) => count + item.str.length, 0) > 65536))
+    throw new RangeError('Too many text items to select');
   const lines = searchLines(items);
+  if (bounded && lines.length > 512) throw new RangeError('Too many lines to select');
   return {
     items,
     styles,
@@ -12627,6 +12632,176 @@ function watchSearchDismissal() {
   );
 }
 
+// Selection and search share the PDF text runs, character measurements and column boundaries.
+// Keep the original spelling: a folded unit is only a way to look up its printed cluster.
+
+const passagePages = new WeakMap();
+
+// Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
+// pointer cannot measure cheaply remains selectable as an area.
+function passageLines(page) {
+  const cached = passagePages.get(page);
+  if (cached) return cached;
+  const lines = page.lines.map((line, index) => {
+    if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
+    // Binary search requires left-to-right advances on the displayed page.
+    let previous = -Infinity;
+    for (const part of line.parts) {
+      const item = page.items[part.i];
+      if (!item.str.trim()) continue;
+      if ('dir' in item && item.dir !== 'ltr') return null;
+      const matrix = item.transform;
+      const along = page.vt[0] * matrix[0] + page.vt[2] * matrix[1];
+      const across = page.vt[1] * matrix[0] + page.vt[3] * matrix[1];
+      const start = page.vt[0] * matrix[4] + page.vt[2] * matrix[5];
+      if (!(along > 0) || Math.abs(across) > along * 0.001 || start < previous) return null;
+      previous = start;
+    }
+    const units = [];
+    for (let i = 0; i < line.t.length; i++) {
+      if (line.at[i] !== line.at[i - 1] && line.t[i] !== ' ') units.push(i);
+    }
+    if (!units.length) return null;
+    const bounds = searchPieceBox(page, [index, units[0], units[units.length - 1] + 1]);
+    if (!bounds.every(Number.isFinite) || bounds[2] <= 0 || bounds[3] <= 0) return null;
+    const raw = line.parts.map((part) => page.items[part.i].str).join('');
+    const measured = new Map();
+    function glyph(position) {
+      let box = measured.get(position);
+      if (!box) {
+        box = searchPieceBox(page, [index, units[position], units[position] + 1]);
+        measured.set(position, box);
+      }
+      return box;
+    }
+    return { index, raw, units, bounds, glyph };
+  });
+  passagePages.set(page, lines);
+  return lines;
+}
+
+// The first printed cluster whose centre is at or beyond the requested horizontal position.
+function clusterAt(line, x, after = false) {
+  let low = 0,
+    high = line.units.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const box = line.glyph(middle);
+    const centre = box[0] + box[2] / 2;
+    if (after ? centre <= x : centre < x) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+// Reject the gap between columns. A slight allowance at a letter's edge accounts for the
+// difference between the PDF's advances and the canvas font used to measure partial text runs.
+function passagePoint(lines, x, y, aspect) {
+  let best = Infinity,
+    hit = null;
+  for (const line of lines) {
+    if (!line) continue;
+    const [left, top, width, height] = line.bounds;
+    const slack = height / 8;
+    if (x < left - slack / aspect || x > left + width + slack / aspect || y < top - slack || y > top + height + slack)
+      continue;
+    const next = clusterAt(line, x);
+    for (const position of [next - 1, next]) {
+      if (position < 0 || position >= line.units.length) continue;
+      const [start, upper, span, depth] = line.glyph(position);
+      const across = Math.abs(x - start - span / 2),
+        down = Math.abs(y - upper - depth / 2);
+      if (span <= 0 || depth <= 0 || across > span / 2 + slack / aspect || down > depth / 2 + slack) continue;
+      // A wide letter still owns its edges even if the centre of a narrow neighbour is closer.
+      const distance = Math.hypot(across * aspect, down) + (across > span / 2 || down > depth / 2 ? 1 : 0);
+      if (distance < best) {
+        best = distance;
+        hit = { index: line.index, position };
+      }
+    }
+  }
+  return hit;
+}
+
+function passageFrom(page, runs) {
+  if (!runs.length) return null;
+  const pieces = [],
+    text = [];
+  for (const { line, first, last } of runs) {
+    const from = line.units[first],
+      to = line.units[last] + 1;
+    const offsets = page.lines[line.index].at;
+    let end = to;
+    while (end < offsets.length - 1 && offsets[end] === offsets[to - 1]) end++;
+    text.push(line.raw.slice(offsets[from], offsets[end]));
+    const piece =
+      first === 0 && last === line.units.length - 1
+        ? line.bounds.slice()
+        : searchPieceBox(page, [line.index, from, to]);
+    if (!piece.every(Number.isFinite) || piece[2] <= 0 || piece[3] <= 0) return null;
+    pieces.push(piece);
+  }
+  return { quote: text.join(' ').replace(/\s+/g, ' ').trim(), pieces };
+}
+
+function passageChoices(page, frac, downhill) {
+  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536)
+    return { text: null, inside: null };
+  const [left, top, width, height] = frac,
+    right = left + width,
+    bottom = top + height;
+  const lines = passageLines(page);
+  const start = passagePoint(lines, downhill ? left : right, top, page.w / page.h);
+  const end = passagePoint(lines, downhill ? right : left, bottom, page.w / page.h);
+  const stream = [],
+    inside = [];
+  if (start && end && start.index <= end.index) {
+    for (let i = start.index; i <= end.index; i++) {
+      const line = lines[i];
+      // Adjacent rows in the PDF stream can belong to non-overlapping columns.
+      const previous = stream[stream.length - 1]?.line.bounds;
+      if (
+        !line ||
+        (previous &&
+          (page.flow.t[page.flow.rows[i].at - 1] === SEARCH_BREAK.HARD ||
+            previous[0] + previous[2] <= line.bounds[0] ||
+            line.bounds[0] + line.bounds[2] <= previous[0]))
+      ) {
+        stream.length = 0;
+        break;
+      }
+      const from = i === start.index ? start.position : 0;
+      const to = i === end.index ? end.position : line.units.length - 1;
+      stream.push({ line, first: Math.min(from, to), last: Math.max(from, to) });
+    }
+  }
+  for (const line of lines) {
+    if (!line) continue;
+    const [x, y, span, depth] = line.bounds;
+    if (x > right || x + span < left || y > bottom || y + depth < top) continue;
+    const first = clusterAt(line, left),
+      last = clusterAt(line, right, true) - 1;
+    if (first > last) continue;
+    if (page.lines[line.index].parts.length === 1 && (y + depth / 2 < top || y + depth / 2 > bottom)) continue;
+    if (page.lines[line.index].parts.length === 1 || (y >= top && y + depth <= bottom)) {
+      inside.push({ line, first, last });
+      continue;
+    }
+    // Only the edges of a rectangle can cut through a line. Mixed font sizes may put some
+    // centres outside it even when their neighbours are inside.
+    let begin = first;
+    for (let i = first; i <= last; i++) {
+      const box = line.glyph(i),
+        centre = box[1] + box[3] / 2;
+      if (centre >= top && centre <= bottom) continue;
+      if (i > begin) inside.push({ line, first: begin, last: i - 1 });
+      begin = i + 1;
+    }
+    if (begin <= last) inside.push({ line, first: begin, last });
+  }
+  return { text: passageFrom(page, stream), inside: passageFrom(page, inside) };
+}
+
 // A drag is the reader's selection. The source range remains the editor's context.
 // A different build can only recover that selection inside a verified current range.
 
@@ -12674,23 +12849,133 @@ function quoteDrag(selection, boxes, build) {
 // Keep successful reads, failures and work already in flight scoped to their
 // PDF.js document. The search field and its current hit are never changed.
 const quotePages = new WeakMap();
-function readMarkedPage(number) {
+
+function dragPage(number) {
   const doc = VECTOR_PDF.doc;
-  if (!doc || VECTOR_PDF.build !== META?.pages_build) return;
+  if (!doc || !META?.pages_build || VECTOR_PDF.build !== META.pages_build || isFigureKind(META.kind)) return null;
   let cache = quotePages.get(doc);
   if (!cache) quotePages.set(doc, (cache = new Map()));
-  if (cache.has(number)) return;
-  cache.set(number, null);
-  void loadQuotePage(doc, number, cache);
+  const existing = cache.get(number);
+  if (existing) return existing;
+  const read = {
+    redraw: false,
+    ready: readTextPage(doc, number, true).then(
+      (page) => {
+        read.page = page;
+        if (read.redraw && VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
+        return page;
+      },
+      () => null,
+    ),
+  };
+  cache.set(number, read);
+  return read;
 }
-async function loadQuotePage(doc, number, cache) {
-  try {
-    cache.set(number, await readTextPage(doc, number));
-  } catch {
-    // Image-only or unreadable PDF. The source boxes are still usable.
-    return;
+// A tab draft can arrive before the PDF worker has opened the document. Restore on
+// that page's first draw, without polling or holding onto a discarded page.
+const waitingDrafts = new WeakMap();
+function restoreDrag(host, selection, downhill, after) {
+  const resume = () => {
+    void prepareDrag(selection, downhill, true).then(() => {
+      if (dragChoice(selection)) after();
+    });
+  };
+  if (host.classList.contains('drawn')) resume();
+  else {
+    waitingDrafts.set(host, resume);
+    host.dataset.quotePending = '1';
   }
-  if (VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
+}
+function readMarkedPage(number) {
+  const host = document.getElementById('p' + number);
+  if (host) {
+    waitingDrafts.get(host)?.();
+    waitingDrafts.delete(host);
+  }
+  const read = dragPage(number);
+  if (read) read.redraw = true;
+}
+
+const choices = new WeakMap();
+
+// Match the server's PDF_QUOTE_MAX, counting Unicode code points.
+function passageQuote(passage) {
+  const points = Array.from(passage.quote);
+  return points.length > 160 ? points.slice(0, 159).join('') + '…' : passage.quote;
+}
+function dragChoice(selection) {
+  return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
+}
+function changeDragMode(selection, mode) {
+  const choice = dragChoice(selection);
+  if (!choice || (mode !== 'area' && mode !== 'text' && mode !== 'inside')) return false;
+  const passage = mode === 'area' ? null : choice[mode];
+  if (mode !== 'area' && !passage) return false;
+  choice.mode = mode;
+  selection.quote = passage ? passageQuote(passage) : '';
+  if (selection.kind === 'region') selection.n_chars = passage ? Array.from(passage.quote).length : 0;
+  return true;
+}
+
+async function prepareDrag(selection, downhill, restore = false) {
+  if (selection.el || selection.offline || !isFrac(selection.frac) || selection.pdf_build !== META?.pages_build) return;
+  const read = dragPage(selection.page);
+  if (!read) return;
+  // A PDF text layer is optional. An unresponsive worker must never hold up a note.
+  const page =
+    read.page ||
+    (await (restore
+      ? read.ready
+      : Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))])));
+  if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
+  const { text, inside } = passageChoices(page, selection.frac, downhill);
+  let mode = text && !selection.default_level?.startsWith('env') ? 'text' : 'area';
+  if (restore) {
+    if (!selection.quote) mode = 'area';
+    else if (text && passageQuote(text) === selection.quote) mode = 'text';
+    else if (inside && passageQuote(inside) === selection.quote) mode = 'inside';
+    else return;
+  }
+  choices.set(selection, { mode, text, inside });
+  selection.downhill = downhill;
+  if (!restore) changeDragMode(selection, mode);
+}
+function dragPieces(selection) {
+  const choice = dragChoice(selection);
+  if (!choice || !selection.page || !selection.frac) return null;
+  const pieces = choice.mode === 'area' ? [selection.frac] : choice[choice.mode]?.pieces;
+  return pieces?.map((frac) => ({ page: selection.page, frac })) || null;
+}
+
+// A saved rectangle has no direction. Recover its line boxes only when every
+// matching interpretation agrees, including when a long quote has been clipped.
+const replayed = new WeakMap();
+function replayPassage(pin, page, frac, quote) {
+  const key = frac.join(',') + ':' + quote;
+  const previous = replayed.get(pin);
+  if (previous?.page === page && previous.key === key) return previous.passage;
+  const forward = passageChoices(page, frac, true);
+  const backward = passageChoices(page, frac, false);
+  let passage = null;
+  for (const candidate of [forward.text, backward.text, forward.inside]) {
+    if (!candidate || passageQuote(candidate) !== quote) continue;
+    if (passage && JSON.stringify(passage.pieces) !== JSON.stringify(candidate.pieces)) {
+      passage = null;
+      break;
+    }
+    passage = candidate;
+  }
+  replayed.set(pin, { page, key, passage });
+  return passage;
+}
+function measuredPage(number) {
+  const doc = VECTOR_PDF.doc;
+  const page = doc && VECTOR_PDF.build === META?.pages_build && quotePages.get(doc)?.get(number)?.page;
+  if (page) return page;
+  const host = document.getElementById('p' + number);
+  if (host?.classList.contains('drawn')) readMarkedPage(number);
+  else if (host) host.dataset.quotePending = '1';
+  return null;
 }
 
 // Require a single occurrence on the measured page. Never follow even a unique
@@ -12720,21 +13005,26 @@ function matchedQuote(page, quote, boxes) {
 }
 
 function pinQuotePieces(pin) {
-  if (!META || !buildsFromSource(META.kind) || pin.stale || !isTextSelection(pin)) return null;
+  if (!META || isFigureKind(META.kind) || pin.stale || pin.el) return null;
   const boxes = Array.isArray(pin.boxes) ? pin.boxes.filter(isPiece) : [];
-  if (!pin.est) {
-    const placement = quoteDrag(pin, boxes, META.pages_build || '');
-    if (placement) return [placement];
+  const region = pin.kind === 'region';
+  if (!pin.est && pin.pdf_build && pin.pdf_build === META.pages_build && pin.page && isFrac(pin.frac)) {
+    const placement = { page: pin.page, frac: pin.frac };
+    if (pin.quote === '' && (region || pin.scope === 'para' || pin.scope === 'raw' || pin.scope?.startsWith('env')))
+      return [placement];
+    if (pin.quote && (region || isTextSelection(pin) || pin.scope?.startsWith('env'))) {
+      const page = measuredPage(pin.page);
+      const passage = page && replayPassage(pin, page, pin.frac, pin.quote);
+      if (passage) return passage.pieces.map((frac) => ({ page: pin.page, frac }));
+    }
+    const drag = quoteDrag(pin, boxes, META.pages_build);
+    if (drag) return [drag];
   }
-  const doc = VECTOR_PDF.doc,
-    number = boxes[0]?.page;
+  if (!buildsFromSource(META.kind) || !isTextSelection(pin)) return null;
+  const number = boxes[0]?.page;
   if (!number || !boxes.every((piece) => piece.page === number)) return null;
-  const page = doc && VECTOR_PDF.build === META.pages_build && quotePages.get(doc)?.get(number);
-  if (page) return matchedQuote(page, pin.quote || '', boxes);
-  const host = document.getElementById('p' + number);
-  if (host?.classList.contains('drawn')) readMarkedPage(number);
-  else if (host) host.dataset.quotePending = '1';
-  return null;
+  const page = measuredPage(number);
+  return page ? matchedQuote(page, pin.quote || '', boxes) : null;
 }
 
 // ------------------------------------------ Vector rendering: drawing the pages (docs/handbook/viewer.md §벡터 렌더링)
@@ -15662,7 +15952,7 @@ function markHitSides() {
 }
 
 // ------------------------------------------------ Drag selection (mouse/touch/pen - one Pointer Events path)
-// Mouse: press and drag draws a rectangle. Touch/pen: a drag draws a rectangle only in selection mode
+// Mouse: a drag follows text or draws an area. Touch/pen: the same gesture works only in selection mode
 // (SELMODE), and a tap does quick selection; outside selection mode, scroll/pinch zoom work as usual and a
 // long-press does quick selection. Only pages get touch-action:none in selection mode (a one-finger drag is
 // handled by this code, two fingers by the app zoom - §PDF 영역 전용 확대).
@@ -15748,6 +16038,7 @@ function snapSelectionBox(
   pieces,
   dragged,
   owner,
+  quoted = false,
 ) {
   if (!box) return;
   clearSelectionParts(owner);
@@ -15756,7 +16047,9 @@ function snapSelectionBox(
     const pageElement = document.getElementById('p' + piece.page);
     if (!pageElement) continue;
     if (!drew) boxOnPage(box, pageElement);
-    boxOnFrac(drew ? newSelectionPart(pageElement, owner) : box, piece.frac);
+    const part = drew ? newSelectionPart(pageElement, owner) : box;
+    if (drew && quoted) part.classList.add('quoted');
+    boxOnFrac(part, piece.frac);
     drew = true;
   }
   if (drew) {
@@ -16016,7 +16309,24 @@ window.addEventListener('pointermove', (event) => {
     return;
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
-  drawBox(DRAG.box, DRAG.sx, DRAG.sy, x, y);
+  const { box, sx: startX, sy: startY } = DRAG;
+  const page = !REPICK && dragPage(Number(DRAG.pg.dataset.page))?.page;
+  const frac = [Math.min(startX, x), Math.min(startY, y), Math.abs(x - startX), Math.abs(y - startY)];
+  const text = page && passageChoices(page, frac, (x - startX) * (y - startY) >= 0).text;
+  box.classList.toggle('reading', !!text);
+  if (text) {
+    box.replaceChildren(
+      ...text.pieces.map((piece) => {
+        const part = document.createElement('span');
+        part.className = 'sel quoted';
+        boxOnFrac(part, piece);
+        return part;
+      }),
+    );
+  } else {
+    if (box.firstChild) box.replaceChildren();
+    drawBox(box, startX, startY, x, y);
+  }
 });
 window.addEventListener('pointerup', (event) => {
   const off = PRESS_OFF && PRESS_OFF.id === event.pointerId ? PRESS_OFF : null;
@@ -16082,6 +16392,7 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
+  drag.box.classList.remove('reading');
   // Too small for a box: a click.
   if (!finishRect(drag.pg, drag.box, drag.sx, drag.sy, x, y) && off && off.mouse) clickOffNow(off.box);
 });
@@ -16200,7 +16511,7 @@ function doubleTapZoom(x, y) {
 function quickPick(pageElement, clientX, clientY) {
   const [x, y] = fracAt(pageElement, clientX, clientY),
     quickFrac = quickBox(x, y, isFigureKind(META ? META.kind : undefined));
-  finishRect(pageElement, newBox(pageElement), quickFrac[0], quickFrac[1], quickFrac[2], quickFrac[3]);
+  finishRect(pageElement, newBox(pageElement), quickFrac[0], quickFrac[1], quickFrac[2], quickFrac[3], true);
 }
 // The box a quick selection sends around the point (x, y), as page fractions [x0, y0, x1, y1]: about one text line on a
 // manuscript page (page width +-7%, height +-0.6%); on a figure a small box of +-0.4% of the page width by +-0.4% of
@@ -16215,14 +16526,31 @@ function quickBox(x, y, figure) {
 // Turns a drawn rectangle into a selection and asks the server for its lines. Returns false, drawing nothing and
 // removing the box, when the rectangle is smaller than a drag (under 0.4% of the page in both directions) - a click,
 // not a selection.
-function finishRect(pageElement, box, startX, startY, x, y) {
+function finishRect(
+  pageElement,
+  box,
+  startX,
+  startY,
+  x,
+  y,
+  quick = false,
+) {
   const width = Math.abs(x - startX),
     height = Math.abs(y - startY);
   if (width < 0.004 && height < 0.004) {
     box.remove();
     return false;
   }
-  drawBox(box, startX, startY, x, y);
+  // Even a perfectly horizontal stroke needs a nonempty page rectangle for a region pin.
+  const page = Number(pageElement.dataset.page),
+    meta = knownMeta(),
+    pageInfo = meta.pages[page - 1],
+    repick = !!REPICK;
+  const span = width || Math.min(1, 1 / pageInfo.pt_w);
+  const depth = height || Math.min(1, 1 / pageInfo.pt_h);
+  const left = width ? Math.min(startX, x) : Math.max(0, Math.min(1 - span, x - span / 2));
+  const top = height ? Math.min(startY, y) : Math.max(0, Math.min(1 - depth, y - depth / 2));
+  drawBox(box, left, top, left + span, top + depth);
   box.classList.add('pending');
   if (REPICK) {
     if (REPICK.box) REPICK.box.remove();
@@ -16234,20 +16562,19 @@ function finishRect(pageElement, box, startX, startY, x, y) {
     setComposeBox(box);
     pendingBadge(box, '새 핀');
   }
-  const page = Number(pageElement.dataset.page),
-    meta = knownMeta(),
-    pageInfo = meta.pages[page - 1],
-    repick = !!REPICK;
-  pageSelection().pick({
-    page,
-    x0: Math.min(startX, x) * pageInfo.pt_w,
-    y0: Math.min(startY, y) * pageInfo.pt_h,
-    x1: Math.max(startX, x) * pageInfo.pt_w,
-    y1: Math.max(startY, y) * pageInfo.pt_h,
-    frac: [Math.min(startX, x), Math.min(startY, y), width, height],
-    pdf_build: meta.pages_build || undefined,
-    doc: DOC || undefined,
-  });
+  pageSelection().pick(
+    {
+      page,
+      x0: left * pageInfo.pt_w,
+      y0: top * pageInfo.pt_h,
+      x1: (left + span) * pageInfo.pt_w,
+      y1: (top + depth) * pageInfo.pt_h,
+      frac: [left, top, span, depth],
+      pdf_build: meta.pages_build || undefined,
+      doc: DOC || undefined,
+    },
+    repick || quick ? undefined : (x - startX) * (y - startY) >= 0,
+  );
   // A mouse drag's note popover (composer/view-selection-popover.ts); pick() has opened the composer.
   if (!repick) pageSelection().openPopover(box);
   return true;
@@ -23213,7 +23540,20 @@ function answeredElsewhere(owner, shown) {
 // before (RANGE_ELSEWHERE). This draw happens on every redraw of the panel, so without that the panel would send a
 // request on each of them for as long as the meta took to catch up.
 function followRange(selection, box, after, context = false) {
-  if (!box || isFigureKind(META ? META.kind : undefined) || !onLines(selection)) return;
+  if (!box || isFigureKind(META ? META.kind : undefined)) return;
+  if (
+    !context &&
+    selection === COMPOSE.current &&
+    (selection.kind === 'region' || selection.scope === selection.default_level)
+  ) {
+    const highlights = dragPieces(selection);
+    if (highlights) {
+      box.classList.toggle('quoted', !!selection.quote);
+      snapSelectionBox(box, highlights, draggedPlace(selection), 'compose', !!selection.quote);
+      return;
+    }
+  }
+  if (!onLines(selection)) return;
   const shown = shownBuild(),
     pieces = rangeBoxes(selection, shown);
   if (!pieces) {
@@ -25605,6 +25945,7 @@ function composeFields() {
       kind: selection.kind,
       env: selection.env,
       elSel: selection.elSel,
+      quote: selection.quote,
     },
     sg: { on: SUGGEST_DRAFT.on, text: SUGGEST_DRAFT.text, base: SUGGEST_DRAFT.base },
   });
@@ -25615,7 +25956,29 @@ function composeFields() {
 function composeOwns(selection, box, visit, fields) {
   return currentVisit(visit) && COMPOSE.current === selection && COMPOSE.box === box && composeFields() === fields;
 }
+function drawPickModes(selection) {
+  const choice = selection && dragChoice(selection);
+  for (const group of findAll(document, '.pick-modes', HTMLElement)) {
+    group.hidden = !choice || (!choice.text && !choice.inside);
+    if (!choice || group.hidden) continue;
+    for (const button of findAll(group, 'button', HTMLButtonElement)) {
+      const mode = button.dataset.mode;
+      button.hidden =
+        (mode === 'text' && !choice.text) ||
+        (mode === 'inside' && (!choice.inside || choice.inside.quote === choice.text?.quote));
+      button.setAttribute('aria-pressed', String(choice.mode === mode));
+    }
+  }
+}
+function choosePickMode(mode) {
+  const selection = COMPOSE.current;
+  if (!selection || COMPOSE.saving || !changeDragMode(selection, mode)) return;
+  QUOTE_OPEN_SELECTION = null;
+  setComposeIntent(COMPOSE.intent + 1);
+  renderComposer();
+}
 function setBusy(on) {
+  if (on) drawPickModes(null);
   $('#c-spin').hidden = !on;
   $('#c-body').classList.toggle('busy', on);
 }
@@ -25671,9 +26034,11 @@ function renderRegionComposer(selection) {
 function renderComposer() {
   const selection = COMPOSE.current;
   if (!selection) return;
+  drawPickModes(selection);
   saveDraftSoon();
   syncComposeSaveButtons();
   if (isRegion(selection)) {
+    if (dragChoice(selection)) followRange(selection, COMPOSE.box, renderComposer);
     renderRegionComposer(selection);
     return;
   }
@@ -29173,7 +29538,10 @@ function marks() {
     // The pieces come page by page and then down each page, and the pages stand in that order on screen: the first one
     // drawn is this pin's first .mark in the document. That is the piece the number badge goes on - one badge for the
     // pin - and the one every lookup of its mark finds: its undo chip (drawChips), [보기] (jumpPin) and its tooltip.
-    const focus = pin.quote && pin.via && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id) ? pinQuotePieces(pin) : null;
+    const focus =
+      typeof pin.quote === 'string' && (pin.via || pin.kind === 'region') && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id)
+        ? pinQuotePieces(pin)
+        : null;
     const places = (focus || pinPieces(pin)).flatMap((piece) => {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
@@ -29195,7 +29563,7 @@ function marks() {
       const mark = document.createElement('div');
       mark.className =
         'mark' +
-        (focus ? ' quoted' : '') +
+        (focus && pin.quote ? ' quoted' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
@@ -31574,7 +31942,7 @@ function suggestSaveRefused(selection, data) {
 // Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
 // new selection opens a collapsed panel; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
 // The first-visit hint on how to pick goes (endTopic): it has been done.
-async function pick(region) {
+async function pick(region, downhill) {
   const seq = setPickseq(PICKSEQ + 1),
     repick = REPICK;
   endTopic(NOTICE_TOPIC.PICK); // the first-visit hint on how to pick has been done
@@ -31654,6 +32022,10 @@ async function pick(region) {
     return;
   }
   if (seq !== PICKSEQ) return;
+  if (downhill !== undefined && !repick && !isRefusal(answer)) {
+    await prepareDrag(answer, downhill);
+    if (seq !== PICKSEQ) return;
+  }
   setBusy(false);
   if (!repick) setComposePicking(false);
   if (isRefusal(answer)) {
@@ -31932,6 +32304,7 @@ function isPagePick(value) {
     absentOr(value.view_only, (only) => typeof only === 'boolean') &&
     absentOr(value.pdf, isString) &&
     absentOr(value.n_chars, isNumber) &&
+    absentOr(value.downhill, (downhill) => typeof downhill === 'boolean') &&
     absentOr(value.offline, (offline) => typeof offline === 'boolean') &&
     absentNullOr(value.rect, isPointBox) &&
     hasComposerChoice(value)
@@ -32044,6 +32417,11 @@ function restoreDraft() {
     $('#c-body').hidden = false;
     $('#composer').hidden = false;
     renderComposer();
+    if (page && keptPick.page && typeof keptPick.downhill === 'boolean') {
+      restoreDrag(page, keptPick, keptPick.downhill, () => {
+        if (keptPick === COMPOSE.current) renderComposer();
+      });
+    }
     rememberRestoredDraft(key, raw, keptPick);
     setSide(true);
     applySide();
@@ -44347,6 +44725,9 @@ document.addEventListener('click', (event) => {
     case 'expand':
       setSnipOpen(!SNIP_OPEN);
       renderComposer();
+      break;
+    case 'pick-mode':
+      choosePickMode(control.dataset.mode);
       break;
     case 'quote':
       toggleQuote(control);
