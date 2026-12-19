@@ -36,6 +36,7 @@ import { pageText } from '../pdf/flow.ts';
 import { kindFor, wireScope } from '../composer/view-levels.ts';
 import { figureFields } from '../pdf/view-figure.ts';
 import { MARKDOWN_VIEW } from '../markdown/state.ts';
+import { lookupPinSave, savedPin } from '../composer/api-save.ts';
 import { renderComposer } from '../composer/flow-selection.ts';
 import { offlineUiSync } from './view.ts';
 import { SELECTION_POPOVER_FIELD, isSelectionPopoverOpen } from '../composer/view-selection-popover.ts';
@@ -1751,13 +1752,11 @@ function fracSame(first: unknown, second: unknown) {
   return true;
 }
 // The pin this record already is on the server, or 0: mine, on its document, at the same place, with the same note.
-// A send whose answer was lost is found here instead of written twice - the judgment savePin makes for its own lost
-// answer. A line answer stands on its lines; a region answer stands on its page AND its box, because two region pins
-// on one page are told apart by nothing else, and a page-only judgment would delete a second pin that was never
-// written.
+// Only the queue on a server without keyed writes uses this fallback. A line answer stands on its lines; a region
+// answer stands on its page AND its box. A page alone cannot tell two region pins apart.
 // A pin this queue has already written - in this send or any earlier one (offWrote) - is not offered again: two
 // deliberate pins may be alike in every field this reads, and only one of them is that pin. Nor is a pin that was
-// already there when this record was attempted (rec.top, as findLandedVerdict reads its own lost answer): whatever that
+// already there when this record was attempted (rec.top): whatever that
 // pin is, it is not the write this record made afterwards.
 function offlineLanded(rec: QueuedPin, place: OfflinePlace, claimed: Set<number>): number {
   // A figure pin's box is its element's (offlineBody).
@@ -1779,6 +1778,7 @@ function offlineLanded(rec: QueuedPin, place: OfflinePlace, claimed: Set<number>
 // Sends the queue, oldest first: each record's own coordinates and build go to pick, its answer to the pin. A record is
 // dropped only once its pin is on the server. One whose place cannot be found again (the build is gone, or the drag no
 // longer reads as text) is kept and marked, so the count never hides it and the next send tries again.
+/** Flush oldest first. Advance an attempted keyed write only on an explicit replay or an explicit miss. */
 async function offlineFlush() {
   // The flag is taken before anything is awaited. Reconnecting fires several triggers within the same tick (the
   // 'online' event, the light poll's recovery, boot, the status line's [지금 반영]); a flag set after the first await
@@ -1824,33 +1824,23 @@ async function offlineFlush() {
       // nothing whichever way it is answered (api.md POST /api/pin, replay_only).
       const keyed = OFF.idem && !!rec.idem;
       if (keyed && rec.sent) {
-        try {
-          const answer = await api('POST /api/pin', {
-            body: { idem: rec.idem, replay_only: true, doc: rec.doc || undefined },
-            what: '핀 저장',
-            silent: true,
-            expect: [409],
-            wait: API_WAIT.SEND,
-          });
-          if (answer.status === 200 && answer.data && !isRefusal(answer.data) && typeof answer.data.id === 'number') {
-            claimed.add(answer.data.id);
-            await offWroteAdd(answer.data.id);
-            saved.push(answer.data.id);
-            await offDel(rec.id);
-            continue;
-          }
-          // The server knows no pin by this key: the attempt never arrived, so its mark comes off. A record then held
-          // for its place is one [다시 찍기] may take back - offline/view.ts refuses a record that may be on the
-          // server.
-          if (answer.status === 409 && (await offHas(rec.id))) {
-            rec.sent = false;
-            await offPut(rec);
-          }
-        } catch (error) {
-          // No answer to the question either: the record waits, unplaced and unheld.
+        const answer = await lookupPinSave(rec.idem, rec.doc, API_WAIT.SEND);
+        if (!answer) {
+          // A missing or inconclusive answer proves neither a write nor a miss. Leave the attempt intact.
           failed++;
           continue;
         }
+        if (!isRefusal(answer)) {
+          claimed.add(answer.id);
+          await offWroteAdd(answer.id);
+          saved.push(answer.id);
+          await offDel(rec.id);
+          continue;
+        }
+        // Only an explicit idem_unknown allows another placement and a fresh send.
+        if (!(await offHas(rec.id))) continue;
+        rec.sent = false;
+        await offPut(rec);
       }
       // Every record is placed afresh. A drag is asked of pick, on the build it was drawn on; the lines of a Markdown
       // or text document are looked for in its source as it reads now. The lines a pick once answered are never
@@ -1931,11 +1921,13 @@ async function offlineFlush() {
             silent: true,
             wait: API_WAIT.SEND,
           });
-          if (data && typeof data.id === 'number') {
-            claimed.add(data.id);
-            await offWroteAdd(data.id);
+          if (!savedPin(data)) {
+            failed++;
+            continue;
           }
-          saved.push(data && data.id);
+          claimed.add(data.id);
+          await offWroteAdd(data.id);
+          saved.push(data.id);
           await offDel(rec.id);
         } catch (error) {
           const refused = isApiError(error) ? error : null,
@@ -1984,11 +1976,13 @@ async function offlineFlush() {
           silent: true,
           wait: API_WAIT.SEND,
         });
-        if (data && typeof data.id === 'number') {
-          claimed.add(data.id);
-          await offWroteAdd(data.id);
+        if (!savedPin(data)) {
+          failed++;
+          continue;
         }
-        saved.push(data && data.id);
+        claimed.add(data.id);
+        await offWroteAdd(data.id);
+        saved.push(data.id);
         await offDel(rec.id);
       } catch (error) {
         const refused = isApiError(error) ? error : null;

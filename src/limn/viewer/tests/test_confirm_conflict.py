@@ -64,6 +64,32 @@ class ConfirmConflictText(unittest.TestCase):
         """A 409 body without the pin (an older server) cannot tell the state, so the warning stays today's."""
         self.assertEqual(self.texts("ko", [None]), [CLOSED_AGAIN.replace("{id}", "7")])
 
+    def test_only_the_last_close_names_the_result_even_with_replies(self):
+        """Replies leave the close intact. Reclosing in the same second at the same commit changes it."""
+        functions = "\n".join(extract_js_fn(name) for name in ("reviewClose", "sameReviewClose", "confirmFields"))
+        run_node(
+            functions
+            + """
+            const assert = require('node:assert/strict');
+            const pin = {id: 7, done_at: '2026-01-01T02:03:04Z', close_ref: 'abcdef0', thread: []};
+            for (let id = 1; id < 64; id += 3) {
+              const prior = reviewClose(pin);
+              pin.thread.push({ev: 'close', id});
+              assert.equal(sameReviewClose(prior, pin), false);
+              const shown = reviewClose(pin);
+              pin.thread.push({ev: 'reply', id: id + 1});
+              assert.equal(sameReviewClose(shown, pin), true);
+              assert.deepEqual(confirmFields(reviewClose(pin)), {done_at: pin.done_at, close_id: id});
+              pin.thread.push({ev: 'reopen', id: id + 2});
+            }
+            const fields = pin => JSON.parse(JSON.stringify(confirmFields(reviewClose(pin))));
+            assert.deepEqual(fields({done_at: 't'}), {done_at: 't'});
+            assert.deepEqual(fields({thread: pin.thread}), {close_id: 61});
+            pin.thread.push({ev: 'close', id: 0});
+            assert.equal(fields({...pin, done_at: ' '}), null);
+            """
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1134,16 +1134,14 @@ class Picking(MarkdownBase):
                 )
                 self.assertEqual(got, [[True, True, True], [True, True, True]])
 
-    def test_the_lost_save_answer_is_found_by_its_lines(self):
-        """A save whose answer never arrives finds the pin on the server by this person, document, file and lines - it has
-        no page - and reports it saved, not failed (no second pin)."""
+    def test_the_lost_save_answer_is_found_by_its_request_key(self):
+        """A save whose answer never arrives finds the pin on the server by its key, even with no page. The lookup
+        never creates a second pin."""
         page = self.open_md()
         self.pick_line(page, 4)
         page.fill("#note", "답을 잃은 저장")
         # The server stores the pin (answer() hands the request to it), and the answer is lost on the way back.
-        page.route(
-            "**/api/pin", lambda r: (self.answer(r.request), r.abort()) if r.request.method == "POST" else self.route(r)
-        )
+        page.route("**/api/pin", lambda route: (self.answer(route.request), route.abort()), times=1)
         page.click("#btn-save")
         page.wait_for_function("PINS.length===1&&!COMPOSE.current", timeout=8000)
         self.assertEqual(len(records(ps.APP.C.state)), 1)

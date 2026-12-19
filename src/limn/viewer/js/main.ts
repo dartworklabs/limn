@@ -1065,7 +1065,9 @@ document.addEventListener('click', (event) => {
     case 'confirm': {
       if (id == null) break;
       const inGuide = !!control.closest('#revision-pin,#revision-acts'); // before confirmPin redraws the guide line
-      confirmPin(id);
+      if (inGuide) {
+        if (REVISION_VIEW.target) confirmPin(id, REVISION_VIEW.target.shown);
+      } else confirmPin(id);
       if (inGuide) returnToManuscript();
       break;
     } // the review ends where it is read: back to the manuscript

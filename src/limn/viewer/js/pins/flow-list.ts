@@ -161,7 +161,7 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
   // A pin whose [확인] waits for its undo stays in the verdict order (verdictOrder) as this snapshot has it - still
   // awaiting review - and leaves it once the snapshot does not have it so (deleted from another window, reopened,
   // confirmed elsewhere).
-  CONFIRMING_PIN.forEach((_, id) => {
+  CONFIRMING.forEach((id) => {
     const fresh = rows.find((row) => row.id === id);
     if (fresh && pinState(fresh) === PIN_STATE.REVIEW) CONFIRMING_PIN.set(id, fresh);
     else CONFIRMING_PIN.delete(id);

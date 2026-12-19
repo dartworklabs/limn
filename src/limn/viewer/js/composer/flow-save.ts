@@ -2,15 +2,14 @@
 // that pin's mark ('덧붙임 [되돌리기]', docs/handbook/viewer.md §알림 자리), and a failure a banner over the composer's
 // save row. A focus the closed composer took goes to that pin's mark (focusPlace).
 import {
-  DEFAULT_DOC,
   DOC,
   KIND_NEW,
   META,
-  OPEN_ALL,
   PINS,
   captureVisit,
   COMPOSE,
   setComposeBox,
+  setComposeRetrySave,
   setComposeRetryVerdict,
   setComposeSaving,
   topPinId,
@@ -48,9 +47,8 @@ import { assignOutcome, composeAsk, mentionHints } from './input-mentions.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
 import { REQUEST_KIND, SAVE_MODE } from '../app/rules-tables.ts';
-import { verdictOf } from '../app/rules-pins.ts';
-import { isMe } from '../app/state-people.ts';
-import { isRegion, pdoc, verdictLabel, viewerBlocked } from '../documents/state.ts';
+import { lookupPinSave, savedPin } from './api-save.ts';
+import { isRegion, verdictLabel, viewerBlocked } from '../documents/state.ts';
 import { offlineNow } from '../documents/flow-connection.ts';
 import { composerPins, composerQueue, composerVerdict } from './state-seams.ts';
 /**
@@ -151,16 +149,7 @@ async function undoAppend(id: number, note: string, revision: number | undefined
 // current text against it and the failure's banner offers [지금 원문으로 맞추기]. With verdict (a word of the
 // document's, the composer's verdict row - which calls it only with a found selection: its buttons are off while the
 // pick runs) the pin is a verdict pin: a fix request with no suggestion; its undo withdraws it and does not bring the
-// composer back (verdictUndo, D10). Whether a stored pin stands where the selection was saved: on the same page - or,
-// for a selection with no page (a Markdown document's lines, ADR-0025 D2), on the same lines of the same file with no
-// page either. Pure.
-function samePlace(
-  pin: Pin,
-  selection: { page?: number | null; file?: string | null; lo?: number | null; hi?: number | null },
-) {
-  if (typeof selection.page === 'number') return pin.page === selection.page;
-  return pin.page == null && pin.file === selection.file && pin.lo === selection.lo && pin.hi === selection.hi;
-}
+// composer back (verdictUndo, D10).
 /** Save the submitted selection once, preserving any later edits as a draft and offering undo for the created pin. */
 async function savePin(verdict?: string) {
   if (COMPOSE.saving) return;
@@ -222,7 +211,8 @@ async function savePin(verdict?: string) {
     }; // view-only: page/region only
   // a figure pick: its element as el, the element's box as frac, its kind
   figureFields(body, selection.elSel, isRegion(selection) ? null : figureRung(selection));
-  body.doc = selection.doc || DOC || undefined;
+  const doc = selection.doc || DOC || undefined;
+  body.doc = doc;
   // The kind and the assignee are assignOutcome's answer for the note as it is at this moment - the answer the preview
   // line and the assignee row draw - never a value an earlier drawing left behind: a restored pick whose person cannot
   // be looked up yet is not sent. A pin created by the viewer always records an assignee (otherwise a legacy pin's
@@ -232,6 +222,46 @@ async function savePin(verdict?: string) {
   body.assignee = out.assignee;
   const hints = mentionHints($('#note'));
   if (hints.length) body.mentions = hints;
+  const suggestion =
+    isRegion(selection) || verdict
+      ? null
+      : suggestForSave(SUGGEST_DRAFT, suggestOff(selection, META ? META.kind : undefined));
+  if (suggestion) body.suggest = suggestion;
+  const plain = !verdict && !suggestion;
+  if (verdict) {
+    body.verdict = verdict;
+    body.kind_req = REQUEST_KIND.FIX;
+    // On a figure document the verdict is the figure's, whatever element the selection names (verdict/flow-line.ts
+    // figureVerdictBody).
+    const figureBody = composerVerdict().figureBody(selection);
+    if (figureBody)
+      body = Object.assign(
+        figureBody,
+        { note, doc: body.doc, kind_req: REQUEST_KIND.FIX, assignee: body.assignee },
+        hints.length ? { mentions: hints } : {},
+        { verdict },
+      );
+  }
+  const fields = composeFields(),
+    draft = savedDraftSnapshot();
+  // The same location in a later selection or the same text sent by another person is a new request.
+  const request = JSON.stringify([visit, intent, META?.me?.login, fields, body]),
+    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
+  /** Release only the submitted draft. A later draft keeps its selection, text and focus even on a delayed save. */
+  const finishDraft = () => {
+    if (composeOwns(selection, box, visit, fields)) {
+      setComposeBox(null);
+      cancelSelection(true);
+      if (box) box.remove();
+    } else if (restoredDraftOwns(draft)) {
+      cancelSelection(true);
+    } else {
+      clearSavedDraft(draft);
+      return false;
+    }
+    syncDraft();
+    return true;
+  };
   // Cut off, or a selection whose lines were never found (offlinePick): the pin goes into this browser's queue and is
   // written when the connection is back (offline/flow.ts §Sending the queue). The composer closes as a save does, so
   // the next pin can be drawn straight away. A verdict is not kept this way - it is a word of the document's that only
@@ -256,7 +286,7 @@ async function savePin(verdict?: string) {
     }
     // A suggested edit is checked against the source when it is written, and the source may not be the one it was
     // written against by then. It is not kept either: the note alone can be, with the switch off.
-    if (!isRegion(selection) && suggestForSave(SUGGEST_DRAFT, suggestOff(selection, META ? META.kind : undefined))) {
+    if (suggestion) {
       done();
       bannerNote(
         NOTICE_HOST.COMPOSER,
@@ -269,49 +299,26 @@ async function savePin(verdict?: string) {
     }
     let kept = false;
     try {
-      kept = await composerQueue().save(selection, note, out, hints);
+      kept = await composerQueue().save(
+        selection,
+        note,
+        out,
+        hints,
+        previous ? { idem: previous.idem, top: previous.top } : undefined,
+      );
     } finally {
       done();
     }
-    if (kept) {
-      setComposeBox(null);
-      cancelSelection(true);
-      if (box) box.remove();
-      syncDraft();
-      focusClosed();
-    }
+    if (kept && finishDraft()) focusClosed();
     return;
   }
-  const suggestion =
-    isRegion(selection) || verdict
-      ? null
-      : suggestForSave(SUGGEST_DRAFT, suggestOff(selection, META ? META.kind : undefined));
-  if (suggestion) body.suggest = suggestion;
-  // A plain pin - no verdict, no suggested edit - is one the queue can keep. It goes with a key where the server knows
-  // a write by its key, so that a save left without an answer can be kept and asked about by that key later instead
-  // of failing here (below).
-  const plain = !verdict && !suggestion,
-    idem = plain && composerQueue().keyed() ? composerQueue().key() : undefined;
-  if (idem !== undefined) body.idem = idem;
-  if (verdict) {
-    body.verdict = verdict;
-    body.kind_req = REQUEST_KIND.FIX;
-    // On a figure document the verdict is the figure's, whatever element the selection names (verdict/flow-line.ts
-    // figureVerdictBody).
-    const figureBody = composerVerdict().figureBody(selection);
-    if (figureBody)
-      body = Object.assign(
-        figureBody,
-        { note, doc: body.doc, kind_req: REQUEST_KIND.FIX, assignee: body.assignee },
-        hints.length ? { mentions: hints } : {},
-        { verdict },
-      );
-  }
-  const snapshot = selectionSnapshot(),
-    fields = composeFields(); // [되돌리기] takes the pin back and hands this selection and note back for another try
-  const draft = savedDraftSnapshot();
+  const snapshot = selectionSnapshot();
   const question = out.kind === REQUEST_KIND.QUESTION;
-  const top = topPinId(); // a save whose answer is lost is looked for above it before it is called a failure
+  // Attach the key after the figure verdict has replaced the body. Only plain pins can enter the queue.
+  const idem = composerQueue().keyed() ? previous?.idem || composerQueue().key() : undefined,
+    top = previous?.top ?? topPinId();
+  setComposeRetrySave(null);
+  if (idem !== undefined) body.idem = idem;
   try {
     let status = 0,
       data: PinSaved | SaveConflict | null = null;
@@ -322,61 +329,32 @@ async function savePin(verdict?: string) {
       save: true,
       expect: suggestion ? ([409] as const) : [],
       wait: API_WAIT.SAVE,
-      quietUnreached: plain,
+      quietUnreached: true,
     };
     try {
       ({ status, data } = await api('POST /api/pin', ask));
+      if (status !== 409 && !savedPin(data)) throw new Error('POST /api/pin answered no pin');
     } catch (error) {
-      if (isApiError(error) && error.status) throw error;
-      // No answer: the pin may be on the server - this person's, on this document and place, this note and verdict,
-      // newer than any before the press. Then it is a save (its failure banner goes below), not a failure whose [다시
-      // 저장] would make it twice.
-      await composerPins().load();
-      const got = OPEN_ALL.find(
-        (pin) =>
-          pin.id > top &&
-          isMe(pin.author) &&
-          pdoc(pin) === (body.doc || DEFAULT_DOC) &&
-          samePlace(pin, selection) &&
-          String(pin.note || '') === note &&
-          (verdictOf(pin) || '') === (verdict || ''),
-      );
-      if (!got) {
-        // Not there, or the list could not be read either. A save that waited out its time (ended at API_WAIT.SAVE,
-        // an AbortError) met a server that does not answer: the connection went before the poll could say so. A
-        // plain pin is then kept in the queue as one whose write was tried - with the key it went with and the pins
-        // that stood before it - so the send asks whether it arrived before writing it (offline/flow.ts §Sending the
-        // queue), and the composer closes as a save does. A save the network refuses at once is a failure,
-        // said above the save row with [다시 저장]; so is a pin the queue will not take.
-        if (
-          plain &&
-          error instanceof Error &&
-          error.name === 'AbortError' &&
-          (await composerQueue().save(selection, note, out, hints, { idem, top }))
-        ) {
+      if (isApiError(error) && error.status && error.status < 500) throw error;
+      // A timeout already waited out the connection. Let the queue ask by the original key on reconnect.
+      const queue = plain && error instanceof Error && error.name === 'AbortError';
+      const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
+      if (!got || isRefusal(got)) {
+        if (idem && COMPOSE.intent === intent && composeOwns(selection, box, visit, fields))
+          setComposeRetrySave({ request, idem, top });
+        if (queue && (await composerQueue().save(selection, note, out, hints, { idem, top }))) {
           const failed = BANNERS.get(NOTICE_HOST.COMPOSER);
           if (failed && failed.save) endNotice(failed, false);
-          const cleared = composeOwns(selection, box, visit, fields),
-            restored = restoredDraftOwns(draft);
-          if (cleared) {
-            setComposeBox(null);
-            cancelSelection(true);
-            if (box) box.remove();
-            syncDraft();
-          } else if (restored) {
-            cancelSelection(true);
-            syncDraft();
-          } else clearSavedDraft(draft);
-          if (cleared || restored) focusClosed();
+          if (finishDraft()) focusClosed();
           return;
         }
-        if (plain && !BANNERS.get(NOTICE_HOST.COMPOSER))
+        if (!BANNERS.get(NOTICE_HOST.COMPOSER)?.save)
           // the queue said why it would not take it, if it did
           apiFailed({ ...ask, source: 'POST /api/pin' }, translate('서버에 닿지 않습니다'), true);
         throw error;
       }
       status = 200;
-      data = { id: got.id };
+      data = got;
       sourceOk('POST /api/pin');
     }
     // the expected 409 (a suggested edit's lines changed meanwhile) is a refusal's body (isRefusal); a pin saved is not
@@ -384,25 +362,11 @@ async function savePin(verdict?: string) {
       suggestSaveRefused(selection, isRefusal(data) ? data : null);
       return;
     }
-    // a 2xx whose body was no JSON names no pin: the save ends as one that failed, unsaid (below)
-    if (!data) throw new Error('POST /api/pin answered no pin');
     const id = data.id,
       failed = BANNERS.get(NOTICE_HOST.COMPOSER);
     if (failed && failed.save) endNotice(failed, false); // this save went through: its earlier failure is over
-    const cleared = composeOwns(selection, box, visit, fields),
-      restored = restoredDraftOwns(draft);
-    if (cleared) {
-      setComposeBox(null);
-      cancelSelection(true);
-      if (box) box.remove();
-      syncDraft();
-    } // a saved pin leaves no draft
-    else if (restored) {
-      cancelSelection(true);
-      syncDraft();
-    } else clearSavedDraft(draft);
-    // a composer opened while the pins reload keeps the focus (focusPlace)
-    const after = cleared || restored ? focusClosed() : null;
+    const closed = finishDraft(),
+      after = closed ? focusClosed() : null;
     if (SECTION_SEEN.open) SECTION_SEEN.open.add(id); // my own new pin is never 'new' on a collapsed header
     const undo: (run?: NoticeRun) => Promise<boolean> = verdict
       ? composerVerdict().undo(id)
@@ -415,7 +379,7 @@ async function savePin(verdict?: string) {
           const away = run ? run.away() : !!mine && mine.away();
           if (
             ok &&
-            (cleared || restored) &&
+            closed &&
             DOC === visit.doc &&
             !COMPOSE.current &&
             !COMPOSE.box &&

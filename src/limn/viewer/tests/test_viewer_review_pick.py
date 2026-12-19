@@ -114,6 +114,12 @@ class ReviewPickBase(BrowserBase):
         """The done_at of pin pid's close on the server."""
         return find_record(ps.APP.snapshot_pins(), pid)["done_at"]
 
+    def close_fields(self, pid):
+        """The confirm request names the shown close event, even if later thread entries exist."""
+        record = find_record(ps.APP.snapshot_pins(), pid)
+        event = next(item for item in reversed(record["thread"]) if item.get("ev") == "close")
+        return {"done_at": record["done_at"], "close_id": event["id"]}
+
     def review_page(self, clock=None, **device):
         """The viewer as Alice with the pin panel and the review section open, recording its confirms (RECORD_CONFIRMS);
         clock, an aware datetime, puts the page on Playwright's clock from that instant (BrowserBase.open)."""
@@ -373,7 +379,7 @@ class ReviewPickFlows(ReviewPickBase):
         self.assertCountEqual([c["id"] for c in sent], [self.p1, self.p2])
         for c in sent:
             with self.subTest(pin=c["id"]):
-                self.assertEqual(c["body"], {"done_at": self.done_at(c["id"])})
+                self.assertEqual(c["body"], self.close_fields(c["id"]))
                 self.assertTrue(c["keepalive"])
         page.wait_for_function(
             "CONFIRMING.size===0&&DONE_ALL.filter(p=>[%d,%d].includes(p.id)).length===2" % (self.p1, self.p2)
@@ -475,6 +481,38 @@ class ReviewPickFlows(ReviewPickBase):
         self.assertIn("변경 보기", text)
         self.assertEqual([self.state(p) for p in (self.p1, self.p2, self.p4)], ["review", "open", "done"])
 
+    def test_each_row_needs_a_close_time_or_event_for_confirmation(self):
+        """Use whichever identifier is present on an old pin. Keep an unidentifiable result in review."""
+        edit_stored(lambda rows: [r.update(done_at="") for r in rows if r["id"] in (self.p1, self.p2)])
+        edit_stored(lambda rows: [r.update(thread=[]) for r in rows if r["id"] in (self.p1, self.p4)])
+        page = self.review_page()
+        self.pick(page)
+        self.tick(page, self.p1, self.p2, self.p4)
+        page.click("#rv-go")
+        self.send_now(page)
+        settle(page)
+        sent = {c["id"]: c["body"] for c in page.evaluate("CONFIRMS")}
+        self.assertEqual(sent, {self.p2: {"close_id": 1}, self.p4: {"done_at": self.done_at(self.p4)}})
+        self.assertEqual(self.state(self.p1), "review")
+        self.assertIn("닫기 기록", page.inner_text("#sec-review .nt-banner"))
+
+    def test_a_row_closed_again_in_the_same_second_does_not_take_the_old_tick(self):
+        """The new result has an identical timestamp and reference. Only the unchanged row can be confirmed."""
+        page = self.review_page()
+        self.pick(page)
+        self.tick(page, self.p1, self.p2)
+        at = self.done_at(self.p1)
+        store = ps.APP.pin_lifecycle.context().store
+        ps.APP.pin_lifecycle.reopen_pin(self.p1, post_authority(store, dict(LOCAL_ACTOR), "reopen", self.p1))
+        self.close(self.p1, reply="alpha fixed again", ref="PR #9")
+        edit_stored(lambda rows: [r.update(done_at=at) for r in rows if r["id"] == self.p1])
+        page.evaluate("loadPins()")
+        page.click("#rv-go")
+        self.send_now(page)
+        settle(page)
+        self.assertEqual([self.state(self.p1), self.state(self.p2)], ["review", "done"])
+        self.assertIn("#%d 다시 닫힘" % self.p1, page.inner_text("#sec-review .nt-banner"))
+
     def test_a_confirm_that_did_not_reach_the_server_is_sent_again_by_retry_with_the_same_close(self):
         """A confirm with no answer leaves its pin awaiting review and back in the picking list; an error banner names it
         and its [다시 시도] sends that pin alone again, with the done_at its row showed."""
@@ -494,7 +532,7 @@ class ReviewPickFlows(ReviewPickBase):
         settle(page)
         first, again = [c for c in page.evaluate("CONFIRMS") if c["id"] == self.p2]
         self.assertEqual(again["body"], first["body"])
-        self.assertEqual(again["body"], {"done_at": self.done_at(self.p2)})
+        self.assertEqual(again["body"], self.close_fields(self.p2))
         self.assertEqual(self.state(self.p2), "done")
 
     def test_a_confirm_left_unanswered_holds_back_neither_the_others_nor_the_banner(self):

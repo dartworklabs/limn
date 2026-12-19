@@ -39,7 +39,7 @@ import { PINS_APPLIED_SEQ, drawPins, loadPins, marks } from './flow-list.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
 import { $, searchToPage } from '../platform/dom.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
-import { pinState } from '../app/rules-pins.ts';
+import { confirmFields, pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { pdoc } from '../documents/state.ts';
 import { CONFIRMING, CONFIRMING_PIN, PURGING, markMine } from './state.ts';
 async function closePin(id: number) {
@@ -99,29 +99,50 @@ function confirmConflict(id: number, pin: Pin | null | undefined) {
 // view's guide line call this one function. Like a reply it is a deferred send: the card leaves the review section at
 // once (CONFIRMING, pins/state.ts, keeps it out of every pin snapshot meanwhile, derivePinLists), a row in its place offers [되돌리기]
 // for NOTICE_MS and the request goes when that row does; the undo puts the card back with nothing sent. The request
-// names the close the card showed (done_at), so a pin reopened and closed again in between answers 409 'conflict'
+// names the close the card showed (done_at and close_id), so a pin reopened and closed again answers 409 'conflict'
 // instead of confirming a result nobody looked at; a 409 'open' means it was reopened and is still open
 // (docs/handbook/api.md §검토 대기). Both are banners on top of the review section (confirmConflict).
-function confirmPin(id: number) {
+/** Confirm only the close shown in the guide or on the card, checking again after the undo window. */
+function confirmPin(id: number, guide?: ReviewClose) {
   if (CONFIRMING.has(id)) return;
   const at = REVIEW_ALL.findIndex((listed) => listed.id === id),
     pin = at < 0 ? null : REVIEW_ALL[at];
+  if (!pin) return;
+  const shown = guide || reviewClose(pin);
+  const body = confirmFields(shown);
+  if (!body) {
+    bannerNote(
+      NOTICE_HOST.REVIEW,
+      translateTemplate('핀 #{id} 확인 실패 — 닫기 기록을 식별할 수 없습니다', { id }),
+      NOTICE_KIND.WARN,
+    );
+    return;
+  }
+  if (!sameReviewClose(shown, pin)) {
+    confirmConflict(id, pin);
+    return;
+  }
   const cardBefore = drawnBefore($('#review-pins'), '.pin.card', id);
   CONFIRMING.add(id);
-  if (pin) CONFIRMING_PIN.set(id, pin);
+  CONFIRMING_PIN.set(id, pin);
   setReviewAll(REVIEW_ALL.filter((listed) => listed.id !== id));
   drawPins();
   marks();
   const pendingConfirm = deferred(
     async () => {
       try {
+        const fresh = CONFIRMING_PIN.get(id);
+        if (fresh && !sameReviewClose(shown, fresh)) {
+          confirmConflict(id, fresh);
+          return;
+        }
         const { data } = await api('POST /api/pins/{id}/confirm', {
           id,
           what: '확인',
           where: NOTICE_HOST.REVIEW,
           expect: [409],
           keepalive: true,
-          body: pin && pin.done_at ? { done_at: pin.done_at } : {},
+          body,
         });
         if (isRefusal(data) && data.error === PIN_STATE.OPEN)
           bannerNote(
@@ -137,10 +158,12 @@ function confirmPin(id: number) {
             NOTICE_KIND.ERR,
           );
         else markMine(id);
-      } catch (error) {}
-      CONFIRMING.delete(id);
-      CONFIRMING_PIN.delete(id);
-      await loadPins();
+      } catch (error) {
+      } finally {
+        CONFIRMING.delete(id);
+        CONFIRMING_PIN.delete(id);
+        await loadPins();
+      }
     },
     // The undo puts the pin back as the latest list has it (CONFIRMING_PIN, which applyPinLists keeps or drops): still
     // awaiting review, it goes back where it was; gone from that list it is not brought back - the order stays as the
@@ -152,11 +175,7 @@ function confirmPin(id: number) {
       if (now && !REVIEW_ALL.some((listed) => listed.id === id)) {
         const index = Math.min(at, REVIEW_ALL.length);
         setReviewAll([...REVIEW_ALL.slice(0, index), now, ...REVIEW_ALL.slice(index)]);
-      } else if (
-        pin &&
-        !now &&
-        ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === id))
-      )
+      } else if (!now && ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === id)))
         lineNote(translateTemplate('핀 #{id} 은 그사이 다른 곳에서 지워졌습니다', { id }), NOTICE_KIND.WARN);
       drawPins();
       marks();

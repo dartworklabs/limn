@@ -1,5 +1,6 @@
 // ------------------------------------------------ The changes view (docs/handbook/viewer.md §변경 보기)
 import { DOC, LAYOUT, SWITCHSEQ, findAnyPin } from '../app/state.ts';
+import { reviewClose } from '../app/rules-pins.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { errText, translateTemplate, translate } from '../platform/i18n.ts';
@@ -1178,11 +1179,12 @@ function returnToManuscript() {
   setViewMode(VIEW_MODE.MANUSCRIPT);
   if (back && back !== DOC && docInfo(back)) switchDoc(back);
 }
-// Opens a pin's changes view, only for the document visit that started the switch to its document.
+/** Open the diff for the selected close, even if another list arrives while switching to the pin's document. */
 async function showChange(id: number) {
   const pin = findAnyPin(id);
   if (!pin) return;
-  const docKey = pdoc(pin),
+  const shown = reviewClose(pin),
+    docKey = pdoc(pin),
     back = DOC,
     fromManuscript = !document.body.classList.contains('revision-open');
   if (docKey !== DOC && docInfo(docKey)) {
@@ -1203,7 +1205,8 @@ async function showChange(id: number) {
     lo: pin.lo,
     hi: pin.hi,
     page: pinPlace(pin).page,
-    ref: pin.close_ref || '',
+    ref: shown.ref,
+    shown,
     region: isRegion(pin),
     past: pastPlace(pin),
   });

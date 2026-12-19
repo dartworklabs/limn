@@ -1,24 +1,15 @@
 import { verdictOf } from '../app/rules-pins.ts';
 import { VERDICT_PLACE, REQUEST_KIND, ASSIGNEE_AGENT } from '../app/rules-tables.ts';
-import { isMe } from '../app/state-people.ts';
 import type { Visit } from '../app/state.ts';
-import {
-  COMPOSE,
-  isFigureKind,
-  META,
-  DOC,
-  captureVisit,
-  OPEN_ALL,
-  DEFAULT_DOC,
-  topPinId,
-  currentVisit,
-} from '../app/state.ts';
+import { COMPOSE, isFigureKind, META, DOC, captureVisit, currentVisit } from '../app/state.ts';
+import { lookupPinSave, savedPin } from '../composer/api-save.ts';
+import { composerQueue } from '../composer/state-seams.ts';
 import { savePin } from '../composer/flow-save.ts';
 import { refreshDoc } from '../documents/flow-rebuild.ts';
-import { docVerdicts, viewerBlocked, isRegion, pdoc, verdictLabel } from '../documents/state.ts';
+import { docVerdicts, viewerBlocked, isRegion, verdictLabel } from '../documents/state.ts';
 import { figureFields } from '../pdf/view-figure.ts';
 import { loadPins } from '../pins/flow-list.ts';
-import { api, isRefusal, isApiError } from '../platform/api.ts';
+import { API_WAIT, api, isRefusal, isApiError } from '../platform/api.ts';
 import { focusedElement, findMaybe } from '../platform/dom.ts';
 import { translateTemplate, translate, errText } from '../platform/i18n.ts';
 import { lineNote, sourceOk, undoNote, settleChip } from '../platform/notices.ts';
@@ -51,14 +42,7 @@ import {
   LINE_UNDO_OFFERS,
 } from './state-lines.ts';
 import { REASON_SESSION } from './state-reason.ts';
-import {
-  pageVerdictPins,
-  canCancelVerdict,
-  pageTargetShort,
-  WHOLE_PAGE,
-  pageTargetOf,
-  currentVerdictOn,
-} from './view-pins.ts';
+import { pageVerdictPins, canCancelVerdict, pageTargetShort, WHOLE_PAGE, currentVerdictOn } from './view-pins.ts';
 import { focusLine } from './view-reason.ts';
 
 // A press on a verdict button: a confirm word arms on the first press and saves on the second while what it is bound to
@@ -235,45 +219,19 @@ function pageSaveContext(page: number): {
   };
 }
 
-// A verdict pin this person saved with word key about page `page` of document doc since pin number top - a save whose
-// answer was lost may have landed: it is read again before the press is called a failure, or pressed again (a
-// duplicate).
-function findLandedVerdict(
-  doc: string | null,
-  page: number,
-  key: string,
-  top: number,
-  kind: string | undefined,
-): Pin | null {
-  return (
-    OPEN_ALL.find(
-      (pin) =>
-        pin.id > top &&
-        pdoc(pin) === (doc || DEFAULT_DOC) &&
-        verdictOf(pin) === key &&
-        isMe(pin.author) &&
-        (() => {
-          const target = pageTargetOf(pin, kind);
-          return !!target && target.page === page;
-        })(),
-    ) || null
-  );
-}
-
 // Saves word key as a verdict about page `page`'s whole target: a pick of the whole page on the build it was pressed
 // on, the body pageVerdictBody makes of it, with no note, saved as a fix request for the agent. The composer's
 // selection and draft stay as they are. The word becomes the page's current verdict - a new pin (the agent runs the
 // newest, D4 and D5); pressing the current word takes it back instead (pressPageVerdict). It runs on its press's
 // context (pageSaveContext): leaving the document while it runs does not drop it - it completes, and its undo is
 // offered on the status line. Saved: '#42 저장됨 [되돌리기]' on the line for NOTICE_MS. An answer lost on the network -
-// or a 5xx, which a server may send after writing - is checked against the list before anything is said
-// (findLandedVerdict): a verdict that landed is a save, not a failure a second press would duplicate. A refusal or a
+// or a 5xx, which a server may send after writing - is checked by its key before anything is said. A refusal or a
 // failure is said on the status line, result first ('판정 저장 실패 · <까닭> — <대상>'), and under the pressed line.
 // While it is out the line says what it saves ('보류 저장 중…') and presses wait in NEXT_PRESS; the last of them is
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
 // page's verdict by then. No save opens the reason popover: the line offers [이유 추가], and 'Enter 이유 쓰기' while
 // the keys act on it.
-/** @param [byKeyboard] - pressed from the keyboard: the focus goes to the line's way to the reason */
+/** Save the pressed page verdict and hand the keyboard focus to its reason only after a verified write. */
 async function savePageVerdict(
   page: number,
   key: string,
@@ -322,8 +280,7 @@ async function savePageVerdict(
   };
   document.addEventListener('focusin', moved);
   const before = currentVerdictOn(context.doc, page),
-    previousId = before ? before.id : 0,
-    top = topPinId(); // the verdict a save replaces: a draft kept for it moves on
+    previousId = before ? before.id : 0; // the verdict a save replaces: a draft kept for it moves on
   // A new verdict on the line ends the line's offer of a take-back's [되돌리기] (the status line keeps its own): the
   // line is about the new verdict, and while the offer lasts its [이유 추가] steps out (components.css), so the focus a
   // key save hands it would go nowhere.
@@ -371,17 +328,18 @@ async function savePageVerdict(
       assignee: ASSIGNEE_AGENT,
       verdict: key,
     });
-    let id = 0;
+    const idem = composerQueue().keyed() ? composerQueue().key() : undefined;
+    if (idem !== undefined) body.idem = idem;
+    let id;
     try {
-      id = (await api('POST /api/pin', { body, what: '판정 저장', silent: true })).data.id;
+      const { data } = await api('POST /api/pin', { body, what: '판정 저장', silent: true });
+      if (!savedPin(data)) throw new Error('POST /api/pin answered no pin');
+      id = data.id;
     } catch (error) {
-      const x = isApiError(error) ? error : null;
-      // no answer, or a 5xx (it may have been written first): the list says whether it landed
-      if (x && x.status && x.status < 500) throw error;
-      await loadPins();
-      const got = findLandedVerdict(context.doc, page, key, top, context.kind);
-      if (!got) throw error;
-      id = got.id;
+      if (isApiError(error) && error.status && error.status < 500) throw error;
+      const result = idem && composerQueue().keyed() ? await lookupPinSave(idem, context.doc, API_WAIT.READ) : null;
+      if (!result || isRefusal(result)) throw error;
+      id = result.id;
     }
     saved = true;
     got = id;

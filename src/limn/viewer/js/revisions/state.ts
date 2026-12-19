@@ -2,6 +2,7 @@ import { isRecord } from '../platform/tables.ts';
 import { isApiError } from '../platform/api.ts';
 import { DIFF_FORMAT, OVERLAY_SIDE, RANGE_MODE, SEEN_STATE } from '../app/rules-tables.ts';
 import { DOC } from '../app/state.ts';
+import type { ReviewClose } from '../app/rules-pins.ts';
 
 // REVISION_VIEW: one changes-view visit owns the selected commit, source text and request sequence (seq). overlay is a
 // figure document's two builds from /api/revisions (null for any other document), side the one its overlay shows,
@@ -30,7 +31,7 @@ interface RevisionViewState {
   format: string;
   scope: RevisionPinScope | RevisionCommitScope | null;
   other: string;
-  target: RevTarget | null;
+  target: (RevTarget & { readonly shown: ReviewClose }) | null;
   pdfCommit: string;
   back: string | null;
   overlay: RevisionOverlay | null;
@@ -236,8 +237,12 @@ function chooseSingleRevision(id: string) {
   REVISION_VIEW.range = { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
 }
 
-/** Remember the pin and its reference, preserving the return document on subsequent pin comparisons. */
-function openRevisionTarget(fromManuscript: boolean, back: string | null, target: RevTarget) {
+/** Keep the close behind this diff and preserve the return document on subsequent pin comparisons. */
+function openRevisionTarget(
+  fromManuscript: boolean,
+  back: string | null,
+  target: NonNullable<RevisionViewState['target']>,
+) {
   if (fromManuscript) REVISION_VIEW.back = back;
   REVISION_VIEW.target = target;
   const match = /\b[0-9a-f]{7,40}\b/.exec(target.ref);

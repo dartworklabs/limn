@@ -7529,8 +7529,25 @@ class RcFixes(VerdictBase):
         self.assertNotIn("#%d" % a, page.evaluate("document.querySelector('#status .st-sr').textContent"))
         self.assertIn("#%d" % b, page.evaluate("document.querySelector('#sr-news').textContent"))
 
+    def test_a_lost_page_verdict_does_not_take_credit_for_another_identical_press(self):
+        """An independent write on this page belongs to someone else's press, even under the same login."""
+        page = self.on("fig")
+
+        def lose_press(route):
+            """Write the same verdict under an independent request key and drop the viewer's press."""
+            body = {**route.request.post_data_json, "idem": "another-press-12345"}
+            self.assertEqual(self.call("POST", "/api/pin", body)[0], 200)
+            route.abort()
+
+        page.route("**/api/pin", lose_press, times=1)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertEqual(page.locator(".nt-chip").count(), 0)
+        self.assertEqual([p["verdict"] for p in self.pins().values()], ["채택"])
+
     def test_15_a_verdict_whose_answer_was_lost_is_a_save_not_a_failure(self):
-        """(15) The page line's verdict written but its answer lost: the list is read, the verdict is there - no
+        """(15) The page line's verdict written but its answer lost: the key identifies the verdict - no
         '판정 저장 실패', one pin, its save chip - so a second press is not needed and makes no duplicate."""
         page = self.on("fig")
         self.swallow.add("pin")

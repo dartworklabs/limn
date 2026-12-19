@@ -2,7 +2,7 @@
 // The review section's [골라서 확인] (#review-pick) turns its cards into result rows: a box with #N and the place, the
 // badges, what was asked, what the agent said (its explanation, reference and changed lines) and [변경 보기]. A person
 // ticks the rows whose result they have read and confirms them together with [N건 확인] in the section head's second
-// line (#rv-bar). Each confirm is the one-pin route with the done_at the row showed when it was ticked, so a pin closed
+// line (#rv-bar). Each confirm is the one-pin route with the close the row showed when it was ticked, so a pin closed
 // again since is refused (409 conflict) instead of confirmed (ADR-0013). docs/handbook/viewer.md §스레드와 검토 has the
 // rules.
 import { DONE_ALL, MENTION_ONLY, OPEN_ALL, OPEN_CARDS, REVIEW_ALL, setReviewAll } from '../app/state.ts';
@@ -26,14 +26,15 @@ import { drawPins, jumpToCard, loadPins, marks } from './flow-list.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
 import { $, findMaybe } from '../platform/dom.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
-import { pinState } from '../app/rules-pins.ts';
+import { confirmFields, pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { CONFIRMING, CONFIRMING_PIN, markMine } from './state.ts';
 import { listReview } from './view-list-sections.ts';
 
 // A pick checks the visible candidates once, serially. Opening a large inbox must not fan out into
 // one request per pin. Beyond the recent window or this read budget, keep the individual actions.
 const REVIEW_CHECK_LIMIT = 12;
-async function checkReviewGroups(pick: Map<number, string>, list: Pin[]) {
+/** Check shared patches only for this active picking session and the exact closes in it. */
+async function checkReviewGroups(pick: Map<number, ReviewClose>, list: Pin[]) {
   const history = new Map<string, RevisionRow[]>();
   const candidates = reviewCandidates(list).slice(0, REVIEW_CHECK_LIMIT);
   for (const { stamp } of candidates) REVIEW_EDITS.set(stamp, undefined);
@@ -105,8 +106,7 @@ function goToReviewCard(id: number) {
   if (confirmButton) confirmButton.focus({ preventScroll: true });
 }
 
-// A box was ticked or cleared: a row's records the done_at its row shows now (ADR-0035 D3); [모두 고르기] ticks every
-// row with a result the section lists, or clears them.
+/** Tick the close currently shown for each new choice, keeping any earlier choices (ADR-0035 D3). */
 function tickResultBox(box: HTMLInputElement) {
   if (!REVIEW_PICK) return;
   const list = listReviewShown();
@@ -121,7 +121,7 @@ function tickResultBox(box: HTMLInputElement) {
   } else rows = list.filter((pin) => pin.id === Number(box.dataset.pick) && showsResult(pin));
   for (const pin of rows) {
     if (!box.checked) REVIEW_PICK.delete(pin.id);
-    else if (!REVIEW_PICK.has(pin.id)) REVIEW_PICK.set(pin.id, String(pin.done_at || ''));
+    else if (!REVIEW_PICK.has(pin.id)) REVIEW_PICK.set(pin.id, reviewClose(pin));
   }
   drawPins();
 }
@@ -136,17 +136,17 @@ function listReviewShown(): Pin[] {
 // top for NOTICE_MS - the section is brought to the top of the list so it shows - and gets the focus. When it goes (or
 // the page is hidden) every confirm is sent at once (sendConfirms); its [되돌리기] sends nothing and puts the pins back
 // (undoConfirms).
+/** Submit the original choices together after one undo window, keeping the latest list for undo. */
 function confirmTicked() {
   if (!REVIEW_PICK) return;
   const items = [...REVIEW_PICK]
-    .map(([id, at]) => {
+    .map(([id, shown]) => {
       const pin = REVIEW_ALL.find((reviewed) => reviewed.id === id);
-      return pin && !CONFIRMING.has(id) ? { pin, at } : null;
+      return pin && !CONFIRMING.has(id) ? { pin, shown } : null;
     })
     .filter((item) => !!item);
   if (!items.length) return;
-  const where = new Map(items.map((item) => [item.pin.id, REVIEW_ALL.indexOf(item.pin)])),
-    ticks = new Map(items.map((item) => [item.pin.id, item.at]));
+  const where = new Map(items.map((item) => [item.pin.id, REVIEW_ALL.indexOf(item.pin)]));
   for (const { pin } of items) {
     CONFIRMING.add(pin.id);
     CONFIRMING_PIN.set(pin.id, pin);
@@ -159,7 +159,7 @@ function confirmTicked() {
     () => {
       sendConfirms(items);
     },
-    () => undoConfirms(items, where, ticks),
+    () => undoConfirms(items, where),
   );
   const note = deferredNote(
     pendingConfirm,
@@ -182,15 +182,18 @@ function confirmTicked() {
 // section picks - also a new pick started meanwhile - their ticks join the ticks it has, and the focus goes to [N건
 // 확인]; otherwise they come back as cards and the focus goes to [골라서 확인]. A pin gone from that list meanwhile is
 // not brought back; one deleted elsewhere is said so.
-function undoConfirms(items: { pin: Pin; at: string }[], where: Map<number, number>, ticks: Map<number, string>) {
+/** Restore the current rows in list order but keep the exact close each tick was made against. */
+function undoConfirms(items: ReviewChoice[], where: Map<number, number>) {
   const back: Pin[] = [],
     lost: number[] = [];
-  for (const { pin } of items) {
+  for (const { pin, shown } of items) {
     const now = CONFIRMING_PIN.get(pin.id);
     CONFIRMING.delete(pin.id);
     CONFIRMING_PIN.delete(pin.id);
-    if (now && !REVIEW_ALL.some((listed) => listed.id === pin.id)) back.push(now);
-    else if (!now && ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === pin.id)))
+    if (now && !REVIEW_ALL.some((listed) => listed.id === pin.id)) {
+      back.push(now);
+      REVIEW_PICK?.set(pin.id, shown);
+    } else if (!now && ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === pin.id)))
       lost.push(pin.id);
   }
   back.sort((left, right) => (where.get(left.id) || 0) - (where.get(right.id) || 0));
@@ -198,7 +201,6 @@ function undoConfirms(items: { pin: Pin; at: string }[], where: Map<number, numb
     const index = Math.min(where.get(pin.id) || 0, REVIEW_ALL.length);
     setReviewAll([...REVIEW_ALL.slice(0, index), pin, ...REVIEW_ALL.slice(index)]);
   }
-  if (REVIEW_PICK) for (const pin of back) REVIEW_PICK.set(pin.id, ticks.get(pin.id) || '');
   drawPins();
   marks();
   // the undo row that had the focus is gone
@@ -257,12 +259,29 @@ function confirmOutcome(
 // some milliseconds. Without it one request the network holds would keep every pin of the send out of the list and the
 // banner unsaid.
 const CONFIRM_SEND_MS = 15000;
-// Sends the confirm of one pin with the done_at its row showed when ticked (keepalive, so a page being closed sends it)
+/** A row can change after selection. Undo needs its latest contents, while sending needs the original close. */
+interface ReviewChoice {
+  readonly pin: Pin;
+  readonly shown: ReviewClose;
+}
+// Sends the confirm of one pin with the close its row showed when ticked (keepalive, so a page being closed sends it)
 // and lets the pin go back to the lists as soon as it is answered, whatever the others do: off CONFIRMING, the next
 // list read shows it where the server has it. No answer within CONFIRM_SEND_MS ends the request as unreached - a retry
-// of one that did reach the server answers as already done, with the same done_at. Resolves with its outcome
+// of one that did reach the server answers as already done, for the same close. Resolves with its outcome
 // (confirmOutcome).
-function sendOneConfirm(pin: Pin, at: string): Promise<{ out: string; why?: string }> {
+/** Reject a known replacement locally and send the original identifiers to guard against a later race. */
+function sendOneConfirm({ pin, shown }: ReviewChoice): Promise<{ out: string; why?: string }> {
+  const fresh = CONFIRMING_PIN.get(pin.id),
+    body = confirmFields(shown);
+  if (!body || (fresh && !sameReviewClose(shown, fresh))) {
+    CONFIRMING.delete(pin.id);
+    CONFIRMING_PIN.delete(pin.id);
+    return Promise.resolve(
+      body
+        ? { out: CONFIRM_OUTCOME.CLOSED_AGAIN }
+        : { out: CONFIRM_OUTCOME.REFUSED, why: translate('닫기 기록을 식별할 수 없습니다') },
+    );
+  }
   const stop = new AbortController(),
     bound = setTimeout(() => stop.abort(), CONFIRM_SEND_MS);
   return api('POST /api/pins/{id}/confirm', {
@@ -271,7 +290,7 @@ function sendOneConfirm(pin: Pin, at: string): Promise<{ out: string; why?: stri
     expect: [409],
     keepalive: true,
     signal: stop.signal,
-    body: at ? { done_at: at } : {},
+    body,
   })
     .then(
       (answer) => confirmOutcome(answer),
@@ -289,8 +308,9 @@ function sendOneConfirm(pin: Pin, at: string): Promise<{ out: string; why?: stri
 // sends them all) and, once each is answered or given up, says what came of them: all done is said quietly; anything
 // refused is one banner on top of the review section that names each pin with why (confirmsBanner). The list is read
 // again alongside, not before: a read the network holds would keep the banner and its [다시 시도] unsaid.
-async function sendConfirms(items: { pin: Pin; at: string }[]) {
-  const outs = await Promise.all(items.map(({ pin, at }) => sendOneConfirm(pin, at)));
+/** Start every request before yielding and offer retry only for choices without an answer. */
+async function sendConfirms(items: ReviewChoice[]) {
+  const outs = await Promise.all(items.map(sendOneConfirm));
   loadPins();
   const said = confirmsBanner(items.map((item, index) => ({ id: item.pin.id, ...outs[index] })));
   if (!said) {
@@ -347,17 +367,18 @@ function confirmsBanner(outcomes: { id: number; out: string; why?: string }[]): 
   };
 }
 
-// [다시 시도]: the pins that did not reach the server, sent again at once with the same done_at - no second undo. A pin
+// [다시 시도]: the pins that did not reach the server, sent again at once for the same close - no second undo. A pin
 // being sent again, or one the lists read since show done or open, is left out; one the lists have not shown again yet
-// (their read still out) is sent, and the server answers by the done_at as it would have. Resolves once they are
+// (their read still out) is sent, and the server checks the original close identifiers. Resolves once they are
 // answered and said, so the banner's button stays busy until then (noticeAct).
-function retryConfirms(items: { pin: Pin; at: string }[]): Promise<void> {
+/** Retry the same closes, taking current list entries only to detect replacements. */
+function retryConfirms(items: ReviewChoice[]): Promise<void> {
   const moved = (id: number) => [DONE_ALL, OPEN_ALL].some((list) => list.some((pin) => pin.id === id));
   const still = items.filter((item) => !CONFIRMING.has(item.pin.id) && !moved(item.pin.id));
   if (!still.length) return Promise.resolve();
   for (const { pin } of still) {
     CONFIRMING.add(pin.id);
-    CONFIRMING_PIN.set(pin.id, pin);
+    CONFIRMING_PIN.set(pin.id, REVIEW_ALL.find((listed) => listed.id === pin.id) || pin);
     if (REVIEW_PICK) REVIEW_PICK.delete(pin.id);
   }
   setReviewAll(REVIEW_ALL.filter((pin) => !CONFIRMING.has(pin.id)));

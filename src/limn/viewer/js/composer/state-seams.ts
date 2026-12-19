@@ -67,7 +67,7 @@ interface PickDrag {
 }
 
 // The queue a pin is kept in while cut off (offline/flow.ts): a selection made without the server, a save kept for
-// later, and the key a plain save goes with.
+// later, and the key a save goes with.
 interface ComposerQueue {
   /** Opens the composer on a selection the server could not be reached for. */
   pick(drag: PickDrag): Promise<void>;
@@ -79,7 +79,7 @@ interface ComposerQueue {
     mentions: string[],
     tried?: { idem?: string; top: number },
   ): Promise<boolean>;
-  /** Whether the server knows a write by its key, so a plain save goes with one. */
+  /** Whether the server knows a write by its key, so a save goes with one. */
   keyed(): boolean;
   /** A new key for a write. */
   key(): string;

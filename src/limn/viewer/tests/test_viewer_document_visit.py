@@ -76,7 +76,7 @@ class DocumentVisitActions(unittest.TestCase):
     def test_old_change_view_action_does_not_open_on_later_visit(self):
         """A delayed change-view navigation cannot open a pin on a later visit to the same key."""
         result = self._run(
-            ("switchDoc", "findAnyPin", "showChange"),
+            ("switchDoc", "findAnyPin", "reviewClose", "showChange"),
             """
             (async()=>{
               const old=showChange(7);

@@ -151,6 +151,14 @@ class QueuedPinsScreen(BrowserBase):
             {"page": 1, "frac": [0.2, 0.6, 0.5, 0.05], "note": "셋째", "held": True, "why": "빌드가 없어졌습니다"},
         ]
 
+    def test_an_attempted_save_stays_queued_when_the_lookup_does_not_prove_a_replay(self):
+        """A pin number alone in a lookup response must not erase an attempted write."""
+        page = self.view([{**self.three()[0], "sent": True}])
+        page.route("**/api/pin", lambda route: route.fulfill(json={"id": 42}))
+        page.evaluate("offlineFlush()")
+        self.assertEqual(page.evaluate(QUEUE), ["첫째"])
+        self.assertTrue(page.evaluate("async () => (await offAll())[0].sent"))
+
     def test_with_no_queue_nothing_is_drawn(self):
         """No record: no mark, no section, and the status line says nothing of kept pins."""
         page = self.view()

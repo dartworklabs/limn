@@ -325,6 +325,94 @@ class NoticeFlows(BrowserBase):
                 self.assertEqual(page.locator(".nt-chip").count(), 0)
                 self.no_toast(page)
 
+    def test_a_failed_save_keeps_its_draft_when_another_pin_on_the_page_has_the_same_note(self):
+        """A concurrent pin by this author with the same text is never offered for undo."""
+        page = self.view("desktop")
+        self.compose(page, "Check wording")
+        other = []
+
+        def fail_save(route):
+            """Let another request save a similar pin before the original fails."""
+            other.append(self.pin(12, "Check wording"))
+            route.abort()
+
+        page.route("**/api/pin", fail_save, times=1)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertTrue(page.inner_text("#btn-save").startswith("다시 저장"))
+        self.assertEqual(page.locator(".mark .nt-chip").count(), 0)
+        self.assertEqual(self.state(other[0]), "open")
+
+    def test_retry_after_both_answers_were_lost_reuses_only_an_unchanged_request(self):
+        """Losing the write and lookup replies cannot duplicate a retry or discard an edited request."""
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                self.tearDown()
+                self.setUp()
+                page = self.view("desktop")
+                self.compose(page, "Check wording")
+                page.evaluate("clearInterval(LIGHT_TIMER)")
+
+                def lose_answer(route):
+                    """Deliver both the write and its lookup without returning either answer to the viewer."""
+                    self.answer(route.request)
+                    route.abort()
+
+                page.route("**/api/pin", lose_answer, times=2)
+                page.click("#btn-save")
+                page.wait_for_selector("#c-actions .nt-banner.nk-err")
+                self.assertEqual(len(ps.APP.snapshot_pins()), 1)
+                if changed:
+                    page.fill("#note", "Check figures")
+                page.click("#btn-save")
+                page.wait_for_selector(".mark .nt-chip")
+                rows = [pin.record for pin in ps.APP.snapshot_pins()]
+                self.assertEqual(
+                    [r["note"] for r in rows], ["Check wording", "Check figures"] if changed else ["Check wording"]
+                )
+                self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(rows[-1]["id"]))
+
+    def test_an_empty_save_answer_recovers_the_write_without_erasing_a_later_edit(self):
+        """Even when only a response head arrives, the key recovers the saved pin while newer text stays a draft."""
+        page = self.view("desktop")
+        self.compose(page, "Check wording")
+        pending = []
+        page.route("**/api/pin", lambda route: pending.append(route), times=1)
+        with page.expect_request("**/api/pin"):
+            page.click("#btn-save")
+        page.fill("#note", "Check wording and figures")
+        route = pending[0]
+        saved = json.loads(self.answer(route.request)["body"])["id"]
+        route.fulfill(status=200, body="")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual(page.input_value("#note"), "Check wording and figures")
+        self.assertEqual(page.locator('.mark[data-pin="%d"] .nt-chip' % saved).count(), 1)
+
+    def test_a_lost_answer_offers_undo_only_for_the_pin_the_request_created(self):
+        """The original write landed. A concurrent look-alike stays open when the user undoes that write."""
+        page = self.view("desktop")
+        self.compose(page, "Check wording")
+        created = []
+
+        def lose_answer(route):
+            """Let another write finish, then deliver the save and lose its response."""
+            created.append(self.pin(12, "Check wording"))
+            created.append(json.loads(self.answer(route.request)["body"])["id"])
+            route.abort()
+
+        page.route("**/api/pin", lose_answer, times=1)
+        page.click("#btn-save")
+        page.wait_for_selector(".mark .nt-chip")
+        other, saved = created
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
+        page.click(".mark .nt-chip [data-act=notice-act]")
+        settle(page)
+        self.assertEqual(self.state(other), "open")
+        self.assertIn(saved, [r["id"] for r in trash_records()])
+        self.assertEqual(page.input_value("#note"), "Check wording")
+
     def test_a_failed_save_says_so_above_the_save_row_and_the_button_saves_again(self):
         """The server cannot be reached: an alert banner right above the save row ('핀 저장 실패 · 서버에 닿지 않습니다'),
         the note kept, [핀 저장] reading [다시 저장]. Once the server answers, [다시 저장] saves, the banner goes and the

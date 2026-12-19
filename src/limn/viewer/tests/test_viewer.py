@@ -2850,7 +2850,7 @@ class FrontendDocs(unittest.TestCase):
             ),
             sq(body),
         )
-        self.assertIn(sq("body.doc=selection.doc||DOC||undefined;"), sq(body))
+        self.assertIn(sq("const doc=selection.doc||DOC||undefined;body.doc=doc;"), sq(body))
         self.assertIn(
             sq("if(!selection||!selection.file||selection.lo==null||selection.hi==null)return out;"),
             sq(extract_js_fn("overlapsFor")),
@@ -4297,7 +4297,7 @@ class FrontendSaveWhilePicking(unittest.TestCase):
             let LAYOUT='wide', LAST_POINTER='mouse', SNIP_OPEN=false, PINS=[], DOC=undefined, SWITCHSEQ=0; const EDITOR={current:null,saving:false};
             let KIND_NEW='fix'; function setKind(k){KIND_NEW=k==='question'?'question':'fix';} function mentionHints(){return [];}
             const ASSIGN_NEW={v:'agent',touched:false}; function renderAssignNew(){} function mentionPreview(){}
-            function topPinId(){return 0;}   // the mark a lost save's answer is looked for above (app/state.ts)
+            function topPinId(){return 0;}   // the pre-save marker for a queued attempt (app/state.ts)
             function offlineNow(){return false;} function offlinePick(){return Promise.resolve();}   // connected (offline/flow.ts)
             var OFF={idem:false};   // a server that knows no write by its key: the save carries none
             function isMarkdownDoc(){return false;}
@@ -4338,6 +4338,7 @@ class FrontendSaveWhilePicking(unittest.TestCase):
                 extract_js_fn("findAll"),
                 "function renderVerdictRow(){}",  # no verdict words here (verdict/flow-line.ts)
                 js_seams_wired(COMPOSER_SEAMS),  # the composer's seams, wired as js/main.ts does
+                extract_js_fn("savedPin"),
                 extract_js_fn("savePin"),
                 extract_js_fn("cancelSelection"),
                 JS_API_WAIT + extract_js_fn("pick"),
