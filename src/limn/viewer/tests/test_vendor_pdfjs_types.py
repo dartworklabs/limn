@@ -120,6 +120,7 @@ const page = await returns('PdfDocument', 'getPage', () => doc.getPage(1));
 const viewport = await returns('PdfPage', 'getViewport', () => page.getViewport({ scale: 1 }));
 props('PdfViewport', viewport, ['width', 'height', 'transform']);
 const transformLength = viewport.transform.length;
+await returns('PdfPage', 'getAnnotations', () => page.getAnnotations());
 const content = await returns('PdfPage', 'getTextContent', () => page.getTextContent());
 props('PdfTextContent', content, ['items', 'styles']);
 for (const item of content.items) {

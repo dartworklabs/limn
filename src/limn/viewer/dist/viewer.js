@@ -11695,12 +11695,14 @@ function searchJoin(
     lineEdges = lineEdges.blk ?? lineEdges;
     nextEdges = nextEdges.blk ?? nextEdges;
   }
-  const pitch = lineBox.y - nextBox.y,
+  // PDF positions and font sizes can round independently at the same em boundary.
+  const rounding = 0.01,
+    pitch = lineBox.y - nextBox.y,
     starts = (x, edges, size) =>
-      x - edges.l <= SEARCH_EDGE_POINTS || (x - edges.l >= size && x - edges.l <= 2.5 * size);
+      x - edges.l <= SEARCH_EDGE_POINTS || (x - edges.l >= size - rounding && x - edges.l <= 2.5 * size + rounding);
   if (
-    pitch < lineBox.size - 0.01 ||
-    pitch > 1.5 * lineBox.size + 0.01 ||
+    pitch < lineBox.size - rounding ||
+    pitch > 1.5 * lineBox.size + rounding ||
     lineEdges.r - lineBox.x1 > SEARCH_EDGE_POINTS ||
     !starts(lineBox.x0, lineEdges, lineBox.size) ||
     !starts(nextBox.x0, nextEdges, nextBox.size)
@@ -13191,6 +13193,280 @@ function pinQuotePieces(pin) {
   return page ? matchedQuote(page, pin.quote || '', boxes) : null;
 }
 
+// Preview only the current PDF's internal destinations. The canvas and its scroll position
+// belong to the preview, independently of navigation, search, zoom and the pin composer.
+
+let preview = null;
+let dwell = 0,
+  leave = 0;
+
+function dismissReference(restore = false) {
+  clearTimeout(dwell);
+  clearTimeout(leave);
+  const old = preview;
+  preview = null;
+  if (!old) return false;
+  old.link.source.setAttribute('aria-expanded', 'false');
+  old.task?.cancel();
+  old.panel.remove();
+  const canvas = old.panel.querySelector('canvas');
+  if (canvas) canvas.width = canvas.height = 0;
+  if (restore) old.link.source.focus({ preventScroll: true });
+  return true;
+}
+
+function leaveReference() {
+  clearTimeout(dwell);
+  clearTimeout(leave);
+  if (!preview?.fixed) leave = window.setTimeout(() => dismissReference(), 300);
+}
+
+function referencePoint(view, x, y) {
+  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
+  return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
+}
+
+// PDF.js returns a heterogeneous annotation list. Discard actions, remote links and bad rectangles.
+function internalReference(data) {
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    !('subtype' in data) ||
+    data.subtype !== 'Link' ||
+    'url' in data ||
+    'unsafeUrl' in data ||
+    'action' in data ||
+    !('dest' in data) ||
+    !('rect' in data) ||
+    !Array.isArray(data.rect) ||
+    data.rect.length !== 4 ||
+    !data.rect.every(Number.isFinite)
+  )
+    return false;
+  const destination = data.dest;
+  if (typeof destination === 'string') return destination.length > 0;
+  if (!Array.isArray(destination) || destination.length < 2 || destination.length > 6) return false;
+  const parts = destination;
+  const [ref, kind, ...args] = parts;
+  return (
+    (Number.isInteger(ref) ||
+      (!!ref &&
+        typeof ref === 'object' &&
+        'num' in ref &&
+        'gen' in ref &&
+        Number.isInteger(ref.num) &&
+        Number.isInteger(ref.gen))) &&
+    !!kind &&
+    typeof kind === 'object' &&
+    'name' in kind &&
+    typeof kind.name === 'string' &&
+    args.every((value) => value === null || Number.isFinite(value))
+  );
+}
+
+function referenceButton(label, icon, action) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn-ghost btn-icon';
+  button.setAttribute('aria-label', label);
+  setHtml(button, html`${lucideIcon(icon)}`);
+  button.addEventListener('click', action);
+  return button;
+}
+
+function positionReference(current) {
+  const { panel, link } = current,
+    bounds = link.source.getBoundingClientRect(),
+    area = popoverFreeArea();
+  const gap = 8,
+    below = area.bottom - bounds.bottom,
+    above = bounds.top - area.top;
+  const width = Math.min(620, area.right - area.left - 2 * gap);
+  const height = Math.min(410, Math.max(below, above) - 2 * gap);
+  if (width < 132 || height < 88) return false;
+  const left = Math.max(
+    area.left + gap,
+    Math.min(bounds.left + bounds.width / 2 - width / 2, area.right - gap - width),
+  );
+  Object.assign(panel.style, {
+    width: width + 'px',
+    height: height + 'px',
+    left: left + 'px',
+    top: (below >= above ? bounds.bottom + gap : bounds.top - gap - height) + 'px',
+  });
+  return true;
+}
+
+async function drawReference(current) {
+  const {
+    link: { source, doc, destination },
+    panel,
+  } = current;
+  const target = typeof destination === 'string' ? await doc.getDestination(destination) : destination;
+  if (!target || target[0] == null || preview !== current) return;
+  const index = typeof target[0] === 'number' ? target[0] : await doc.getPageIndex(target[0]);
+  if (!Number.isInteger(index) || index < 0 || index >= doc.numPages || preview !== current) return;
+  const page = await doc.getPage(index + 1);
+  if (preview !== current || !source.isConnected || doc !== VECTOR_PDF.doc || !positionReference(current)) return;
+  const view = page.getViewport({ scale: 1 });
+  const kind = target[1]?.name;
+  const x = target[2],
+    y = kind === 'FitH' || kind === 'FitBH' ? target[2] : kind === 'FitR' ? target[5] : target[3];
+  const [atX, atY] = referencePoint(
+    view,
+    typeof x === 'number' && kind === 'XYZ' ? x : 0,
+    typeof y === 'number' ? y : 0,
+  );
+  const top = Number.isFinite(y) && Number.isFinite(atY) ? Math.min(1, Math.max(0, atY)) : 0;
+  const title = translateTemplate('{page}쪽', { page: index + 1 });
+  const head = document.createElement('div'),
+    body = document.createElement('div'),
+    canvas = document.createElement('canvas');
+  head.className = 'ref-head';
+  body.className = 'ref-body';
+  body.tabIndex = 0;
+  body.setAttribute('aria-label', title);
+  const label = document.createElement('span');
+  label.textContent = translate('참조 미리보기') + ' · ' + title;
+  let zoomed = false;
+  function fit() {
+    canvas.style.width = zoomed ? '200%' : '100%';
+    body.scrollTop = canvas.offsetHeight * top - Math.min(40, body.clientHeight / 5);
+    body.scrollLeft = Number.isFinite(atX) ? canvas.offsetWidth * atX - 24 : 0;
+  }
+  const zoom = referenceButton(translate('확대'), 'plus', () => {
+    zoomed = !zoomed;
+    zoom.setAttribute('aria-label', zoomed ? translate('폭 맞춤') : translate('확대'));
+    setHtml(zoom, html`${lucideIcon(zoomed ? 'move-horizontal' : 'plus')}`);
+    fit();
+  });
+  head.append(
+    label,
+    zoom,
+    referenceButton(translate('닫기'), 'x', () => dismissReference(true)),
+  );
+  panel.append(head, body);
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  const scale = Math.min(1600 / view.width, 3000 / view.height, Math.sqrt(3000000 / (view.width * view.height)));
+  if (!Number.isFinite(scale) || scale <= 0) return;
+  const viewport = page.getViewport({ scale });
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
+  await current.task.promise;
+  current.task = undefined;
+  if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(current)) return;
+  body.append(canvas);
+  document.body.append(panel);
+  fit();
+  if (current.fixed && source.matches(':focus-visible')) body.focus({ preventScroll: true });
+}
+
+function showReference(link, fixed) {
+  clearTimeout(dwell);
+  clearTimeout(leave);
+  if (
+    !link.source.isConnected ||
+    link.doc !== VECTOR_PDF.doc ||
+    SELMODE ||
+    REPICK ||
+    COMPOSE.picking ||
+    COMPOSE.current
+  )
+    return;
+  if (preview?.link === link) {
+    if (fixed && preview.fixed) dismissReference();
+    else if (fixed) preview.fixed = true;
+    return;
+  }
+  dismissReference();
+  const panel = document.createElement('aside');
+  panel.className = 'ref-preview';
+  panel.setAttribute('aria-label', translate('참조 미리보기'));
+  panel.addEventListener('pointerenter', () => clearTimeout(leave));
+  panel.addEventListener('pointerleave', leaveReference);
+  panel.addEventListener('pointerdown', () => {
+    if (preview) preview.fixed = true;
+  });
+  const current = { link, panel, fixed };
+  preview = current;
+  link.source.setAttribute('aria-expanded', 'true');
+  void drawReference(current)
+    .catch(() => {})
+    .finally(() => {
+      if (preview === current && !panel.isConnected) dismissReference();
+    });
+}
+
+function addReference(host, doc, view, data) {
+  if (!internalReference(data)) return;
+  const [x, y, endX, endY] = data.rect,
+    [startLeft, startTop] = referencePoint(view, x, y),
+    [endLeft, endTop] = referencePoint(view, endX, endY);
+  const left = Math.max(0, Math.min(startLeft, endLeft)),
+    top = Math.max(0, Math.min(startTop, endTop));
+  const width = Math.min(1, Math.max(startLeft, endLeft)) - left,
+    height = Math.min(1, Math.max(startTop, endTop)) - top;
+  if (!(width > 0 && height > 0)) return;
+  const source = document.createElement('button'),
+    link = { source, doc, destination: data.dest };
+  source.type = 'button';
+  source.className = 'pdf-ref';
+  source.setAttribute('aria-label', translate('참조 미리보기'));
+  source.setAttribute('aria-expanded', 'false');
+  Object.assign(source.style, {
+    left: left * 100 + '%',
+    top: top * 100 + '%',
+    width: width * 100 + '%',
+    height: height * 100 + '%',
+  });
+  source.addEventListener('pointerenter', (event) => {
+    if (event.pointerType !== 'mouse' || event.buttons || preview?.fixed) return;
+    clearTimeout(dwell);
+    dwell = window.setTimeout(() => showReference(link, false), 180);
+  });
+  source.addEventListener('pointerleave', leaveReference);
+  source.addEventListener('click', () => showReference(link, true));
+  host.append(source);
+}
+
+const layers = new WeakMap();
+async function readReferences(host, doc, page, view) {
+  if (layers.has(host)) return;
+  const layer = document.createElement('div');
+  layer.className = 'ref-layer';
+  layers.set(host, layer);
+  host.append(layer);
+  try {
+    const items = await page.getAnnotations();
+    if (!layer.isConnected || doc !== VECTOR_PDF.doc) return;
+    for (const item of items.slice(0, 512)) addReference(layer, doc, view, item);
+  } catch {
+    layer.remove();
+  }
+}
+function releaseReferences(host) {
+  const layer = layers.get(host);
+  if (!layer) return;
+  if (preview && layer.contains(preview.link.source)) dismissReference();
+  layer.remove();
+  layers.delete(host);
+}
+function watchReferences() {
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      clearTimeout(dwell);
+      const element = eventElement(event);
+      if (preview && !preview.panel.contains(element) && !preview.link.source.contains(element)) dismissReference();
+    },
+    true,
+  );
+  $('#left').addEventListener('scroll', () => dismissReference(), { passive: true });
+  window.addEventListener('resize', () => dismissReference());
+}
+
 // ------------------------------------------ Vector rendering: drawing the pages (docs/handbook/viewer.md §벡터 렌더링)
 // The pages of the PDF pdf/flow-open.ts opened, drawn onto canvases one job at a time: pages within the viewport first,
 // each page's canvas sized to the screen, a detail canvas over a capped one, and every canvas released when its page
@@ -13250,9 +13526,11 @@ function releasePageCanvases(pageNumber) {
   dropCanvas(pageState.dt);
   VECTOR_PDF.st.delete(pageNumber);
   const pageElement = document.getElementById('p' + pageNumber);
+  if (pageElement) releaseReferences(pageElement);
   if (pageElement) pageElement.classList.remove('drawn');
 }
 function releaseAllVectorPages() {
+  dismissReference();
   cancelVectorDraw();
   Array.from(VECTOR_PDF.st.keys()).forEach(releasePageCanvases);
 }
@@ -13514,6 +13792,7 @@ async function runDrawJob(job) {
     canvas.className = 'vb';
     pageElement.prepend(canvas);
     pageElement.classList.add('drawn');
+    void readReferences(pageElement, doc, page, unitViewport);
     if (pageElement.dataset.quotePending) {
       delete pageElement.dataset.quotePending;
       readMarkedPage(pageNumber);
@@ -16497,8 +16776,10 @@ window.addEventListener('pointermove', (event) => {
   if (TAP && event.pointerId === TAP.id && Math.hypot(event.clientX - TAP.x, event.clientY - TAP.y) > TAP_SLOP)
     TAP = null;
   if (!DRAG || event.pointerId !== DRAG.id) return;
+  const moved = Math.hypot(event.clientX - DRAG.cx, event.clientY - DRAG.cy) >= TAP_SLOP;
+  if (moved) dismissReference();
   if (!DRAG.box) {
-    if (Math.hypot(event.clientX - DRAG.cx, event.clientY - DRAG.cy) < TAP_SLOP) return;
+    if (!moved) return;
     DRAG.box = newBox(DRAG.pg);
     if (DRAG.move) badgeDragBegin(DRAG);
   }
@@ -16787,6 +17068,7 @@ function finishRect(
     box.remove();
     return false;
   }
+  dismissReference();
   const page = Number(pageElement.dataset.page),
     meta = knownMeta(),
     pageInfo = meta.pages[page - 1],
@@ -45963,6 +46245,7 @@ window.addEventListener('resize', arrivalLetGo);
 window.addEventListener('resize', dropOutlinePick);
 watchPageListPlacement();
 watchVectorViewport();
+watchReferences();
 watchFrameSize();
 watchReadingScroll();
 listenToSplit();
@@ -46776,6 +47059,10 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
+    if (dismissReference(true)) {
+      event.preventDefault();
+      return;
+    }
     if (
       $('#help').open ||
       $('#more').open ||

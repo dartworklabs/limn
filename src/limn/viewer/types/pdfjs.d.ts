@@ -67,6 +67,7 @@ interface PdfOutlineItem {
 interface PdfPage {
   getViewport(options: { scale: number }): PdfViewport;
   render(options: PdfRenderOptions): PdfRenderTask;
+  getAnnotations(): Promise<unknown[]>;
   getTextContent(): Promise<PdfTextContent>;
 }
 

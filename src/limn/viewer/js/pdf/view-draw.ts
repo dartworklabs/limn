@@ -19,6 +19,7 @@ import {
   setVectorFirstDrawn,
 } from './state-vector.ts';
 import { readMarkedPage } from './view-quote.ts';
+import { dismissReference, readReferences, releaseReferences } from './view-reference.ts';
 import { searchOffer } from './flow.ts';
 import { $, $$ } from '../platform/dom.ts';
 // Closes one document - PDFDocumentProxy has no destroy of its own; loadingTask frees the worker-side resources too.
@@ -76,9 +77,11 @@ function releasePageCanvases(pageNumber: number) {
   dropCanvas(pageState.dt);
   VECTOR_PDF.st.delete(pageNumber);
   const pageElement = document.getElementById('p' + pageNumber);
+  if (pageElement) releaseReferences(pageElement);
   if (pageElement) pageElement.classList.remove('drawn');
 }
 function releaseAllVectorPages() {
+  dismissReference();
   cancelVectorDraw();
   Array.from(VECTOR_PDF.st.keys()).forEach(releasePageCanvases);
 }
@@ -340,6 +343,7 @@ async function runDrawJob(job: { n: number; kind: string }) {
     canvas.className = 'vb';
     pageElement.prepend(canvas);
     pageElement.classList.add('drawn');
+    void readReferences(pageElement, doc, page, unitViewport);
     if (pageElement.dataset.quotePending) {
       delete pageElement.dataset.quotePending;
       readMarkedPage(pageNumber);

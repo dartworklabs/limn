@@ -289,6 +289,7 @@ import { loadLag, toggleLag } from './documents/flow-pair-lag.ts';
 import { setHtml } from './platform/markup.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
+import { dismissReference, watchReferences } from './pdf/view-reference.ts';
 import { flashPairBoxes, pairReadingDepth, pairReadingPoint, placeAtDepth } from './pdf/view-pair-place.ts';
 import {
   setChangesView,
@@ -520,6 +521,7 @@ window.addEventListener('resize', arrivalLetGo);
 window.addEventListener('resize', dropOutlinePick);
 watchPageListPlacement();
 watchVectorViewport();
+watchReferences();
 watchFrameSize();
 watchReadingScroll();
 listenToSplit();
@@ -1333,6 +1335,10 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
+    if (dismissReference(true)) {
+      event.preventDefault();
+      return;
+    }
     if (
       $('#help').open ||
       $('#more').open ||
