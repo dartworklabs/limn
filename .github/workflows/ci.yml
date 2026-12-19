@@ -7,7 +7,7 @@ on:
 
 # A new PR revision supersedes that PR's older read-only checks. Main runs keep a unique group so every integration
 # tree is validated. A release tag does not run: it points at the merge commit whose push to main has just run the
-# whole workflow on that same tree, and nothing reads a tag's run (`limn update` installs a tag without asking CI).
+# verification on that same tree, and nothing reads a tag's run (`limn update` installs a tag without asking CI).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -30,7 +30,26 @@ permissions:
 # minutes on a fast machine, and each job's limit leaves those 600 seconds after the job's usual length, so a test that
 # hangs late in a job still prints its stack before the limit stops the job.
 jobs:
+  tree:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      tree: ${{ steps.inspect.outputs.tree }}
+      reuse: ${{ steps.inspect.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compare the checkout with successful PR runs
+        id: inspect
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 tools/ci_reuse.py
+
   lint:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -102,6 +121,8 @@ jobs:
           PATH="$PWD/.handbook/pandoc-${PANDOC_VERSION}/bin:$PATH" uv run python tools/handbook-publish/publish.py check docs/handbook/index.md
 
   test:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -146,6 +167,8 @@ jobs:
   # job's Ruff and basedpyright (both target 3.10) and by the instances job's check of the 3.10 floor. A server path
   # that only a browser test reaches no longer runs on 3.10.
   browser-3-12:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
     name: browser (3.12)
     uses: ./.github/workflows/browser.yml
     with:
@@ -157,8 +180,8 @@ jobs:
   # as a pass.
   browser-result-3-12:
     name: test (3.12, browser, browser, 2)
-    needs: browser-3-12
-    if: always()
+    needs: [tree, browser-3-12]
+    if: always() && (github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -170,6 +193,8 @@ jobs:
           [ "$RESULT" = success ]
 
   macos:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
     # macOS semantics for tests that need no TeX or Chromium: BSD
     # userland (stat -f, no timeout(1)), /bin/bash 3.2 as the bash limn and the tests find first, and a system
     # python3 older than requires-python (issue #12). The Linux jobs cover bash 5 and the browser tests.
@@ -211,6 +236,8 @@ jobs:
         run: uv run pytest -q -rs -n auto -m "not browser and not tex" -o faulthandler_timeout=600
 
   macos-browser:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
     # Native Apple shortcuts and caret navigation need a real macOS browser;
     # injected navigator.platform fixtures alone do not exercise the OS keys.
     # The same host catches fallback ink and verifies test fonts are page-scoped.
@@ -284,6 +311,8 @@ jobs:
           tests/test_browser_font.py::BrowserFontProvision
 
   instances:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
     # Machine-wide dependencies are replaced at the owned shell adapter; each run has its own temporary tree.
     runs-on: ${{ matrix.os }}
     strategy:
@@ -374,6 +403,8 @@ jobs:
           fi
 
   tex:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
     # The tests that run real TeX-side tools (the `tex` marker, tests/support/helpers.py needs_tex): real latexmk builds and
     # page renders, pick end to end, --git-pull builds and the bwrap-sandboxed comparison builds. The other jobs have no
     # TeX, so those tests skip there; here LIMN_TEST_REQUIRE_TEX=1 makes a missing tool a failure.
@@ -436,6 +467,8 @@ jobs:
         run: uv run pytest -q -rs -n 2 -m tex -o faulthandler_timeout=600
 
   typst:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -472,3 +505,22 @@ jobs:
         run: |
           export PATH="$PWD/typst/target/debug:$PATH"
           uv run pytest -q -rs -n 0 -o faulthandler_timeout=600 src/limn/viewer/tests/test_typst_browser.py
+
+  # GitHub records the checkout tree in a job name, tied to this run and its head SHA.
+  # Only the complete PR suite can produce a successful record. The installation
+  # smoke test still builds and installs the actual commit on every main push.
+  verified:
+    name: Verified ${{ needs.tree.outputs.tree }} on ${{ github.event.pull_request.base.sha }}
+    if: always() && github.event_name == 'pull_request' && github.base_ref == 'main'
+    needs: [tree, lint, test, browser-result-3-12, macos, macos-browser, instances, install, tex, typst]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require every suite to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
+          [ -n "$RESULTS" ]

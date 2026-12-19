@@ -385,7 +385,7 @@ def test_ci_runs_every_part_once_on_3_12_and_fails_the_required_name_unless_all_
     its own job with its engine installed, all on the caller's Python. ci.yml calls it once, on 3.12, and reports
     `test (3.12, browser, browser, 2)`
     - the one browser result it has - from those jobs, failing on anything but success (a failed, cancelled or skipped
-    job) and running even then (`if: always()`)."""
+    job) and running even then on every PR and every push without verified results."""
     browser = browser_jobs()
     part, engines = (" ".join(browser[name].split()) for name in ("part", "engines"))
     assert "python-version: ${{ inputs.python }}" in part and "python-version: ${{ inputs.python }}" in engines
@@ -409,6 +409,28 @@ def test_ci_runs_every_part_once_on_3_12_and_fails_the_required_name_unless_all_
         job for job in ci.values() if re.search(r"^    name: test \([\d.]+, browser, browser, 2\)$", job, re.MULTILINE)
     ]
     assert "    name: test (%s, browser, browser, 2)\n" % BROWSER_PYTHON in gate, gate
-    assert "needs: %s\n" % caller in gate and "if: always()\n" in gate, gate
+    assert "needs: [tree, %s]\n" % caller in gate, gate
+    assert "if: always() && (github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true')\n" in gate, gate
     assert "RESULT: ${{ needs.%s.result }}" % caller in gate and '[ "$RESULT" = success ]' in gate, gate
     assert ci_parts() > 1
+
+
+def test_only_main_can_reuse_results_and_always_installs_the_merge():
+    """The PR must exercise every suite and the proof must cover them all."""
+    ci = jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    for name in ("tree", "install"):
+        assert "    if:" not in ci[name] and "    needs:" not in ci[name]
+    assert "fetch-depth: 2" in ci["tree"] and "python3 tools/ci_reuse.py" in ci["tree"]
+    assert "uv tool install ." in ci["install"]
+    suites = set(ci) - {"verified", "install", "tree", "browser-result-3-12"}
+    for name in suites:
+        assert (
+            "    needs: tree\n    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'\n"
+            in ci[name]
+        )
+    record = ci["verified"]
+    assert "Verified ${{ needs.tree.outputs.tree }} on ${{ github.event.pull_request.base.sha }}" in record
+    assert "github.event_name == 'pull_request' && github.base_ref == 'main'" in record
+    (needed,) = re.findall(r"^    needs: \[(.+)\]$", record, re.MULTILINE)
+    assert set(needed.split(", ")) == set(ci) - {"verified", "browser-3-12"}
+    assert "join(needs.*.result" in record and '[ "$result" = success ] || exit 1' in record
