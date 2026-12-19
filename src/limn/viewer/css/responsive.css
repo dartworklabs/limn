@@ -228,17 +228,28 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
     width:max(100%,24px);height:max(100%,24px);transform:translate(-50%,-50%)}
 }
 body.lay-narrow #grip,body.lay-mid:not(.side-open) #grip{display:none}
-/* Centre one visible grab mark in both rails, independent of their extended touch targets. */
+/* Closed panels keep a small handle at the document edge. The desktop's
+   existing rail still accepts a drag or key to restore the saved width. */
 body.lay-mid #grip{width:8px}
-body:is(.lay-mid,.lay-wide) #grip::before{content:'';position:absolute;left:50%;top:50%;width:4px;height:44px;border-radius:var(--radius-sm);
-  background:var(--grabber);transform:translate(-50%,-50%)}
-body #grip:is(.on,:focus-visible)::before{background:var(--primary)}
-#grip>svg,body.side-open #grip::before{display:none}
-body.side-open #grip>svg{display:block;pointer-events:all;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+#grip>svg{display:block;pointer-events:all;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
   color:var(--muted-foreground);cursor:pointer}
-body.side-open #grip:is(.on,:focus-visible)>svg{color:var(--primary)}
+body.lay-wide:not(.side-open) #grip>svg{left:auto;right:0;transform:translateY(-50%) rotate(180deg)}
+body #grip:is(.on,:focus-visible)>svg{color:var(--primary)}
+.panel-reopen{display:none;position:absolute;z-index:7;top:50%;transform:translateY(-50%);
+  width:var(--space-6);min-width:0;height:var(--hit);background:transparent;color:var(--muted-foreground);border:0;padding:0}
+#outline-reopen{left:0;justify-content:flex-start}
+#pin-reopen{right:0;justify-content:flex-end}
+body.outline-collapsed:not(.band-phone) #outline-reopen,
+body:is(.lay-mid,.band-tablet-sheet):not(.side-open) #pin-reopen{display:flex}
+body.lay-wide #outline-reopen{top:calc((100% + var(--header-h) + 1px) / 2)}
+body.band-tablet-sheet .panel-reopen{top:calc((100% - var(--sheet-h,0px)) / 2)}
+body.band-tablet-sheet #pin-reopen .ic path{transform-origin:center;transform:rotate(90deg)}
+@media (pointer:coarse){
+  .panel-reopen{width:var(--hit)}
+  body.lay-wide:not(.side-open) #grip.hit::after{height:var(--hit)}}
+@media (hover:hover){.panel-reopen:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent;color:var(--primary)}}
 /* Keep the 20 by 28 face independent of the larger touch targets. */
-.outline-edge .outline-close .ic,body.side-open #grip>svg{
+.outline-edge .outline-close .ic,.panel-reopen .ic,#grip>svg{
   box-sizing:border-box;width:var(--space-5);height:var(--control-h);border:1px solid var(--border-strong);
   border-radius:var(--radius);background:var(--popover);stroke-width:2.4}
 /* Continue the adjoining surfaces up to the single seam. The transparent hit

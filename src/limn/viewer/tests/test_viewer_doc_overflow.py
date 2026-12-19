@@ -56,7 +56,7 @@ LONG = [
     "sp=Supplementary information, adaptive mode:sp.pdf",
     *MANY[3:],
 ]
-FEW = [MANY[0], MANY[2], MANY[5], MANY[10]]  # four short names, with room for three on the inner fold
+FEW = [MANY[0], MANY[2], MANY[5], MANY[10]]  # two of four names fit beside split on the inner fold
 FIVE = [MANY[0], MANY[2], MANY[5], MANY[7], MANY[10]]  # five short names: the crowded 1300px desktop has room for them
 BUILD = "pages-20260926100000"
 LABEL = "조류 관측 논문 2026"  # the instance's name: wide enough that a squeezed bar would shorten it
@@ -66,22 +66,20 @@ BARS = {k: v for k, v in VIEWPORTS.items() if not k.startswith(("phone", "fold o
 PHONES = {k: v for k, v in VIEWPORTS.items() if k.startswith(("phone", "fold outer"))}
 # A 1100px mouse window with the outline and the pin panel open: the desktop's most crowded bar.
 CROWDED = {"viewport": {"width": 1100, "height": 800}, "device_scale_factor": 1}
-# The links each bar shows with the first document current, and with the last one current: what fits of the names at
-# the row's text size (12px; a link is its name, 4px, its page count '1쪽', with 2px each side - 'Response to reviewers'
-# is about 160px, '보충 자료' about 70px), the row's gap (20px on the desktop, 8px on touch) and [+N] (about 48px with a
-# mouse, 56px on touch) in the room the bar leaves the row - on 768x1024 about 377px: four links and [+8] need about 481.
+# The tabs that fit after reserving space for the split button, search, page and pin count.
+# The active tab stays in the row whether it is the first or last document.
 SHOWN_FIRST = {
     "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl"],
-    "tablet 768x1024": ["ms", "rr", "sp"],
-    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "ga"],
-    "fold inner 673x841": ["ms", "rr"],
-    "fold inner 841x673": ["ms", "rr", "sp", "cl"],
+    "tablet 768x1024": ["ms", "rr"],
+    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl"],
+    "fold inner 673x841": ["ms"],
+    "fold inner 841x673": ["ms", "rr", "sp"],
 }
 SHOWN_LAST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "dv"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "dv"],
     "tablet 768x1024": ["ms", "dv"],
     "tablet 1024x768": ["ms", "rr", "sp", "cl", "dv"],
-    "fold inner 673x841": ["ms", "dv"],
+    "fold inner 673x841": ["dv"],
     "fold inner 841x673": ["ms", "rr", "dv"],
 }
 
@@ -299,14 +297,14 @@ class FewDocs(ManyDocsBase):
     DOCS = FEW
 
     def test_four_documents_only_fold_on_the_inner_portrait_display(self):
-        """Only the 673px bar needs [+1] to keep the top pins toggle."""
+        """Only the 673px bar needs [+2] to keep both split and pins available."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
                 page = self.view(dev, "ms")
                 r = self.row(page)
                 if name == "fold inner 673x841":
                     self.assertTrue(page.is_visible("#nav-side"))
-                    self.assertEqual((r["shown"], r["n"]), (["ms", "sp", "ga"], 1))
+                    self.assertEqual((r["shown"], r["n"]), (["ms", "sp"], 2))
                 else:
                     self.assertEqual((r["shown"], r["n"]), (["ms", "sp", "ga", "ac"], 0))
                 self.assertEqual((r["cut"], r["scrolls"]), ([], False))
@@ -767,26 +765,23 @@ class CrowdedDesktopLong(CrowdedBase):
 
 # The row's ladder (docs/handbook/viewer.md §문서 링크가 넘칠 때) - chosen per screen from the names and the room the bar
 # leaves: 'tabs' with the keys shown (and [+N] for the rest), 'name' (the chooser saying the current document's name,
-# whole or shortened to an ellipsis) or 'icon'. The short band at 844, 740 and 667px wide, with and without the stale
-# PDF's message on its status line ('원고 수정됨 [재빌드]', about 146px, in this row): beside [목차], 원고|변경사항, the
-# magnifier and the page count, '본문 원고' and [+11] need about 135px and 'Response to reviewers' 160px more; at 740px
-# with the message only the chooser fits ('본문 원고' whole), at 667px not even three em of it.
+# whole or shortened to an ellipsis) or 'icon'. The split button and the stale build action stay visible.
 SHORT = {"844x390": (844, 390), "740x360": (740, 360), "667x375": (667, 375)}
 LADDER_SHORT = {
-    ("844x390", False): ("tabs", ["ms", "rr"]),
-    ("844x390", True): ("tabs", ["ms"]),
+    ("844x390", False): ("tabs", ["ms"]),
+    ("844x390", True): ("name", "본문 원고"),
     ("740x360", False): ("tabs", ["ms"]),
-    ("740x360", True): ("name", "본문 원고"),
-    ("667x375", False): ("tabs", ["ms"]),
+    ("740x360", True): ("icon", None),
+    ("667x375", False): ("name", "본문 원고"),
     ("667x375", True): ("icon", None),
 }
 # Twelve documents with two of the longest names, the current one each of them in turn: the Hangul one is about 370px as
 # a link, the Latin one about 260px.
 LADDER_LONG = {
-    ("tablet 768x1024", "rr"): ("name", "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본"),
+    ("tablet 768x1024", "rr"): ("name", "…"),
     ("tablet 768x1024", "sp"): ("tabs", ["sp"]),
     ("fold inner 673x841", "rr"): ("name", "…"),
-    ("fold inner 673x841", "sp"): ("name", "Supplementary information, adaptive mode"),
+    ("fold inner 673x841", "sp"): ("name", "…"),
     ("crowded 1100x800", "rr"): ("name", "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본"),
     ("crowded 1100x800", "sp"): ("tabs", ["sp"]),
 }
@@ -834,7 +829,7 @@ class LadderShort(LadderBase):
 
     def test_each_width_takes_its_step(self):
         """Each short-band width and status takes the chosen step (LADDER_SHORT); with the status line's message its
-        icon and [재빌드] stay, and its words are whole - or, at 667px where the row is down to its icon and they still do
+        icon and [재빌드] stay, and its words are whole - or, at 740px and below where the row is down to its icon and they still do
         not fit, not drawn at all (never a one- or two-letter stub)."""
         for (size, stale), want in LADDER_SHORT.items():
             for dpr in (1, 2):

@@ -4429,10 +4429,12 @@ function focusSideToggle() {
 // A persistent toggle keeps keyboard focus. A collapsing panel only releases focus from controls it hides.
 function toggleSide() {
   const open = !SIDE_OPEN;
+  const fromEdge = document.activeElement === $('#pin-reopen');
   setSide(open, true, true);
   if (!open) focusSideToggle();
+  else if (fromEdge) (BAND === LAYOUT_BAND.SHORT ? $('#btn-side') : $('#nav-side')).focus({ preventScroll: true });
 }
-// The first drag-collapse on a wide screen says once how to bring the panel back (it leaves only a 6px rail behind).
+// The first drag-collapse on a wide screen says once how to bring the panel back (the rail keeps its reopen handle).
 function coachSideCollapsed() {
   if (LAYOUT === LAYOUT_MODE.WIDE && !SIDE_OPEN)
     coach('side', '핀 패널은 오른쪽 위 [핀 N] 또는 Ctrl+\\ 로 다시 엽니다');
@@ -6886,9 +6888,8 @@ let DOC_FIT = ''; // the row's last fit: a measure that changes nothing writes n
 // shown, then each hidden or shown whole. Nothing that has the focus is hidden to be measured (a hidden control loses
 // it): the links are measured all shown, the button where it stands; a link or the button that has the focus and is
 // left out gives it to the button or the current link. When the fit changes the search is fitted again; an open popover
-// is placed again under its button (which may have moved), or shuts when the button has gone. A control marked
-// data-bar-yield ([나란히 보기]) is no part of that room: it stands only where every link fits beside it, and gives way
-// (class bar-yielded) before the first link folds, so the ladder is the bar's without it. The translation pair's link
+// is placed again under its button (which may have moved), or shuts when the button has gone.
+// Reserve the split control's width even when tabs fold. The translation pair's link
 // switch (documents/view-pair-switch.ts), while the document on screen is in a pair, stands beside the source link and
 // shows only with it: the source link is measured with the switch's width, its margins and one gap more, and where the
 // source link is folded the switch moves to the top of the popover. Where the row is not drawn (the phone, one
@@ -6919,12 +6920,7 @@ function docFit() {
     };
     let used = 0,
       controls = 0;
-    const yielding = [];
     for (const control of findAll(bar, ':scope>*', HTMLElement)) {
-      if (control.matches('[data-bar-yield]')) {
-        if (!control.hidden) yielding.push(control);
-        continue;
-      } // measured apart: it stands only where every link fits beside it
       if (control === row || !control.getClientRects().length) continue;
       const style = getComputedStyle(control);
       controls++;
@@ -6963,23 +6959,6 @@ function docFit() {
         pairButton.getBoundingClientRect().width + pixels(pairStyle.marginLeft) + pixels(pairStyle.marginRight) + gap;
       widths[sourceIndex] += pairWidth;
     }
-    // A control that yields stands, with the bar's gap before it, only where every link still fits beside it: it gives
-    // way before the first link folds, so the ladder below is the one the bar has without it.
-    const allLinks = widths.reduce((sum, linkWidth) => sum + linkWidth, 0) + gap * Math.max(0, widths.length - 1);
-    let linkRoom = room;
-    for (const control of yielding) {
-      control.classList.remove('bar-yielded');
-      const style = getComputedStyle(control),
-        cost = control.getClientRects().length
-          ? control.getBoundingClientRect().width +
-            pixels(style.marginLeft) +
-            pixels(style.marginRight) +
-            pixels(barStyle.columnGap)
-          : 0,
-        stands = cost > 0 && allLinks <= linkRoom - cost + 0.01;
-      control.classList.toggle('bar-yielded', !stands);
-      if (stands) linkRoom -= cost;
-    }
     const showAs = (mode, text) => {
       more.dataset.fit = mode;
       label.textContent = text;
@@ -7004,16 +6983,16 @@ function docFit() {
         tabs.findIndex((link) => link.dataset.doc === DOC),
       ),
       currentEntry = docInfo(tabs[currentIndex].dataset.doc || '') || DOCS[currentIndex];
-    const shown = docTabsShown(widths, gap, currentIndex, linkRoom, moreWidth),
+    const shown = docTabsShown(widths, gap, currentIndex, room, moreWidth),
       hiddenCount = tabs.length - shown.length;
     let mode = 'more',
       cap = '';
     if (!shown.length) {
       const full = width('name', currentEntry.name),
         chrome = width('name', '');
-      mode = docChooser(linkRoom, full, chrome, pixels(getComputedStyle(label).fontSize));
-      if (mode === 'name' && full > linkRoom) cap = Math.floor(linkRoom - moreMargins) + 'px';
-      drop = mode === 'icon' && bar.contains(statusLine) && width('icon', '') > linkRoom + 0.5;
+      mode = docChooser(room, full, chrome, pixels(getComputedStyle(label).fontSize));
+      if (mode === 'name' && full > room) cap = Math.floor(room - moreMargins) + 'px';
+      drop = mode === 'icon' && bar.contains(statusLine) && width('icon', '') > room + 0.5;
     } // the short band's status line gives way: all its words
     tabs.forEach((link, index) => {
       link.hidden = !shown.includes(index);
@@ -7039,7 +7018,6 @@ function docFit() {
       cap,
       currentEntry.name,
       drop,
-      yielding.map((control) => control.classList.contains('bar-yielded')).join(),
       pairButton ? Math.round(pairWidth) + (pairButton.hidden ? '' : '+') : '',
     ].join('|');
   } else {
@@ -7048,13 +7026,10 @@ function docFit() {
     });
     if (pairButton) placeRowSwitch(pairButton, tabs);
     more.hidden = true;
-    for (const control of findAll(bar, ':scope>[data-bar-yield]', HTMLElement)) control.classList.remove('bar-yielded');
   }
   statusLine.classList.toggle('st-words-off', drop);
   const lost =
-    had instanceof HTMLElement &&
-    (had.classList.contains('bar-yielded') ||
-      (row.contains(had) ? had.hidden : !more.hidden ? false : $('#doc-pop').contains(had)));
+    had instanceof HTMLElement && (row.contains(had) ? had.hidden : !more.hidden ? false : $('#doc-pop').contains(had));
   if (more.hidden) closeDocMenu(false);
   if (lost) {
     const to = more.hidden ? tabs.find((link) => link.getAttribute('aria-current') === 'page') : more;

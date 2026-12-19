@@ -393,10 +393,12 @@ function focusSideToggle() {
 // A persistent toggle keeps keyboard focus. A collapsing panel only releases focus from controls it hides.
 function toggleSide() {
   const open = !SIDE_OPEN;
+  const fromEdge = document.activeElement === $('#pin-reopen');
   setSide(open, true, true);
   if (!open) focusSideToggle();
+  else if (fromEdge) (BAND === LAYOUT_BAND.SHORT ? $('#btn-side') : $('#nav-side')).focus({ preventScroll: true });
 }
-// The first drag-collapse on a wide screen says once how to bring the panel back (it leaves only a 6px rail behind).
+// The first drag-collapse on a wide screen says once how to bring the panel back (the rail keeps its reopen handle).
 function coachSideCollapsed() {
   if (LAYOUT === LAYOUT_MODE.WIDE && !SIDE_OPEN)
     coach('side', '핀 패널은 오른쪽 위 [핀 N] 또는 Ctrl+\\ 로 다시 엽니다');

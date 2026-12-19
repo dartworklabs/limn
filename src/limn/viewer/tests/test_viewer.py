@@ -2245,14 +2245,13 @@ class FrontendColourRoles(unittest.TestCase):
         ]
         self.assertEqual(bad, [])
 
-    def test_the_grab_bars_reach_3_to_1_on_their_surface_in_both_themes(self):
-        """The phone and tablet sheet handle and the mid panel handle, over --sidebar, light and dark."""
-        for sel in ("body.lay-narrow #sheet-grip::before", "body:is(.lay-mid,.lay-wide) #grip::before"):
-            for theme in ("light", "dark"):
-                with self.subTest(handle=sel, theme=theme):
-                    t = theme_tokens(theme)
-                    ratio = contrast(css_colour(rule_value(sel, "background"), t), css_colour("var(--sidebar)", t))
-                    self.assertGreaterEqual(ratio, 3.0)
+    def test_the_sheet_grab_bar_reaches_3_to_1_on_its_surface_in_both_themes(self):
+        """Panel handles are icons checked by the browser contrast sweep."""
+        for theme in ("light", "dark"):
+            with self.subTest(theme=theme):
+                t = theme_tokens(theme)
+                ink = css_colour(rule_value("body.lay-narrow #sheet-grip::before", "background"), t)
+                self.assertGreaterEqual(contrast(ink, css_colour("var(--sidebar)", t)), 3.0)
 
     def test_the_review_pill_and_the_neutral_count_read_at_4_5_to_1(self):
         """The [핀 N] review pill (its number and eye icon) and the neutral count badge, both themes."""
@@ -4553,7 +4552,8 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                         page.evaluate("coach('touch','길게 누르면 문단을 고릅니다')")
                     self.assertEqual(page.evaluate("SIDE_OPEN"), width > 900)
                     toggle = page.locator("#nav-toc-toggle")
-                    self.assertEqual(page.locator('[data-act="outline"]').count(), 2)
+                    self.assertEqual(page.locator('[data-act="outline"]').count(), 3)
+                    self.assertEqual(page.locator('#outline-reopen[data-act="outline"]').count(), 1)
                     self.assertEqual(page.locator('.outline-close[data-act="outline"]').count(), 1)
                     before = toggle.bounding_box()
                     was = toggle.get_attribute("aria-expanded")  # wide: open with a mouse, collapsed on touch

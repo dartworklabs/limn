@@ -342,7 +342,8 @@ TEXT, ICON, INACTIVE = 4.5, 3.0, None
 # not reach it. A rule here that the walk reaches, or that the page lacks, fails the walk's test, so the list stays true.
 NOT_WALKED: dict[str, tuple[float | None, str]] = {
     ".outline-edge .outline-close": (ICON, "the outline handle paints a chevron with no text"),
-    "body.side-open #grip > svg": (ICON, "the pin panel handle paints a chevron with no text"),
+    ".panel-reopen": (ICON, "the collapsed panel's edge shows a chevron with no text"),
+    "#grip > svg": (ICON, "the pin panel handle paints a chevron with no text"),
     ".md .md-diagram-tools, .md .md-diagram-error": (TEXT, "the notes fixture contains no Mermaid block"),
     ".md-caption, .md-versions, .md-inspect-tools": (TEXT, "the walk does not open the image comparison"),
     '@media (hover: hover) .md .md-pic:not(.md-version > *):not(:where(:not(:disabled, [aria-disabled="true"])):hover, :focus-within) > .md-enlarge': (

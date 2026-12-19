@@ -165,6 +165,7 @@ interface PageElements {
   'outline-grip': HTMLDivElement;
   'outline-hint': HTMLParagraphElement;
   'outline-items': HTMLDivElement;
+  'outline-reopen': HTMLButtonElement;
   'outline-search': HTMLInputElement;
   'outline-sr': HTMLSpanElement;
   'page-pop': HTMLDivElement;
@@ -175,6 +176,7 @@ interface PageElements {
   'pdf-body': HTMLDivElement;
   'pdf-center': HTMLDivElement;
   'pick-tools': HTMLDivElement;
+  'pin-reopen': HTMLButtonElement;
   'pins': HTMLDivElement;
   'queue-body': HTMLDivElement;
   'queue-h': HTMLSpanElement;
