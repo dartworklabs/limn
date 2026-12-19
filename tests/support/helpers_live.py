@@ -240,6 +240,7 @@ class LiveTab:
         The server's hold (holds.json) is the last effect the page waits for, and OFF.prep is the page's own flag for
         the whole run; neither is a notice, so the wait does not depend on the language."""
         self.page.click("#btn-more")
+        self.page.click('#more-groups [data-group="document"]')
         self.page.click("#m-offline")
         build = self.build()
         self.until(lambda: build in self.test.holds(), what="the server's hold of the build")

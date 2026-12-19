@@ -83,10 +83,10 @@ class AccessScreenBase(BrowserBase):
         ps.APP.C.people_file.write_text(json.dumps({"version": 1, "people": list(rows)}), encoding="utf-8")
 
     def open_screen(self, **device):
-        """The viewer opened for the owner, [⋯] -> [접근 관리] pressed, and the dialog open with its body drawn."""
+        """The viewer opened for the owner, [설정] -> [접근 관리] pressed, and the dialog open with its body drawn."""
         page = self.open(0, **device)
         page.wait_for_selector("#m-access-host #m-access", state="attached")
-        page.click("#btn-more")
+        page.click("#btn-settings")
         page.click("#m-access")
         page.wait_for_selector("#access[open] #access-body .acc-sec")
         settle(page)
@@ -489,7 +489,7 @@ class AccessOff(AccessScreenBase):
         """Every word of the off comparison has an English pair too."""
         page = self.open(0, lang="en")
         page.wait_for_selector("#m-access", state="attached")
-        page.click("#btn-more")
+        page.click("#btn-settings")
         page.click("#m-access")
         page.wait_for_selector("#access[open] #access-body .acc-sec")
         page.click('[data-act="access-off"]')
@@ -723,7 +723,7 @@ class AccessDialog(AccessScreenBase):
                     write_access(ps.APP.C.access_file, True, "2026-11-23 10:00:00", OWNER["login"])
                 page = self.open(0, lang="en")
                 page.wait_for_selector("#m-access", state="attached")
-                page.click("#btn-more")
+                page.click("#btn-settings")
                 page.click("#m-access")
                 page.wait_for_selector("#access[open] #access-body .acc-sec")
                 text = page.inner_text("#access") + page.get_attribute("#m-access", "data-tip")

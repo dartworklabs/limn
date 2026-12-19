@@ -1,11 +1,11 @@
 /* ---------------- Components (docs/handbook/viewer.md §컴포넌트). Classes borrowing shadcn/ui's variant names - every button/badge uses this one set.
-   Button variants: (no class) = outline - .btn-default (primary action, one per panel) - .btn-secondary - .btn-soft ([완료]) - .btn-ghost - .btn-destructive
+   Button variants: (no class) = flat - .btn-default (primary action, one per panel) - .btn-secondary - .btn-soft ([완료]) - .btn-ghost - .btn-destructive
    Button sizes: (no class) = default (28px) - .btn-sm (24px) - .btn-icon (square, a smaller square when combined with .btn-sm)
    Badges: .badge (= outline) - .badge-default - .badge-secondary - .badge-destructive - status .badge-claimed - .badge-warning
    A button's lines are --line-label, a whole even number of px: at 13px x 1.4 a button was 28.2px, and everything under it
    started between pixels. */
 button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1);
-  background:var(--outline-bg);color:var(--foreground);border:1px solid var(--input);border-radius:var(--radius);
+  background:transparent;color:var(--foreground);border:1px solid transparent;border-radius:var(--radius);
   padding:var(--space-1) var(--space-3);cursor:pointer;font:inherit;font-size:var(--text-base);line-height:var(--line-label);
   transition:background-color .12s,border-color .12s,color .12s}
 /* Icons (Lucide, vendor/lucide/README.md): outline icons that follow the text color. Inside a button they sit next to the text with a 4px gap. */
@@ -25,18 +25,15 @@ button:disabled{opacity:.65;cursor:not-allowed}
 @media not all and (hover:hover){button:active:not(:disabled,[aria-disabled="true"]){box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--foreground) 8%,transparent)}}
 button.btn-default{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary);font-weight:600}
 @media (hover:hover){button.btn-default:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--primary) 88%,var(--background));color:var(--primary-foreground)}}
-button.btn-secondary{background:var(--secondary);color:var(--secondary-foreground);border-color:transparent}
-@media (hover:hover){button.btn-secondary:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--secondary) 88%,var(--foreground))}}
-button.btn-ghost{background:transparent;border-color:transparent}
-@media (hover:hover){button.btn-ghost:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
-/* soft: a light accent (a tint of the primary color). Only for the card's [완료] - set by the author 2026-09-23 (light blue). The secondary token is used by count badges, so it's left untouched */
-button.btn-soft{background:color-mix(in srgb,var(--primary) 14%,transparent);color:var(--primary);border-color:transparent}
-@media (hover:hover){button.btn-soft:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--primary) 14%,transparent);color:var(--primary);border-color:color-mix(in srgb,var(--primary) 45%,transparent)}}   /* darkening the background further drops light-mode text contrast below 4.5 - shown via a border instead */
+/* Quiet actions share the same surface and hover. Only their ink carries emphasis.
+   Mix destructive ink toward the text colour for contrast over --accent in both themes. */
+button.btn-secondary{color:var(--secondary-foreground)}
+button.btn-ghost{color:var(--muted-foreground)}
+button.btn-soft{color:var(--primary);font-weight:600}
+button.btn-destructive{color:color-mix(in srgb,var(--destructive) 85%,var(--foreground))}
 /* [핀 저장]'s "saving" - looks pressed-and-waiting. After the variants: it carries the same specificity as
    `button.btn-default`, and that rule is the one it has to win over ([핀 저장] is the panel's default action). */
 button[data-pending]{cursor:progress;background:color-mix(in srgb,var(--primary) 70%,var(--background));border-color:transparent}
-button.btn-destructive{background:color-mix(in srgb,var(--destructive) 10%,transparent);color:var(--destructive);border-color:transparent}
-@media (hover:hover){button.btn-destructive:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--destructive) 18%,transparent);color:var(--destructive)}}
 /* The small button is --control-h-sm tall by its token, not by its text (12px x 1.4 + padding made 22.8px), and its label's
    centre is its cap height's (docs/handbook/viewer.md §글자 가운데): a small button of words alone is a block container, so its
    line can be trimmed to the cap height over the baseline (text-box) and the button centres that; a label beside an icon is

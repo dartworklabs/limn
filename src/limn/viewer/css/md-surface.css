@@ -168,7 +168,7 @@ body.marks-off .md .md-badges{visibility:hidden}
 .md-caption,.md-versions,.md-inspect-tools{font:var(--text-sm)/1.5 var(--font-sans);color:var(--muted-foreground);user-select:none;white-space:normal}
 .md-caption{font-weight:600}
 .md-versions{display:inline-flex;gap:var(--space-1);background:var(--muted);border-radius:var(--radius);padding:var(--space-1)}
-.md-versions [aria-pressed=true]{color:var(--foreground);background:var(--card);box-shadow:var(--shadow-sm)}
+.md-versions [aria-pressed=true]{color:var(--primary);background:var(--active-surface)}
 .md-pair>.md-versions{display:none}
 @container md-versions (max-width: 30rem){
   .md .md-pair>.md-versions{display:inline-flex;grid-column:1/-1;justify-self:center}
@@ -195,7 +195,7 @@ dialog.md-inspect[open]{display:flex;flex-direction:column;width:96vw;height:92d
 /* Mermaid keeps a single source block, including when shown as a pair of revisions. */
 .md .md-diagram-tools,.md .md-diagram-error{display:flex;align-items:center;gap:var(--space-1);margin-bottom:var(--space-2);font:var(--text-sm)/1.5 var(--font-sans);color:var(--muted-foreground);white-space:normal;user-select:none}
 .md .md-diagram-tools>span{margin-right:auto;font-weight:600}
-.md .md-diagram-tools button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:var(--shadow-sm)}
+.md .md-diagram-tools button[aria-pressed=true]{color:var(--primary);background:var(--active-surface)}
 .md .md-diagram-body,.md .md-diagram{display:block;position:relative;user-select:none;white-space:normal}
 .md .md-diagram{background:var(--card);border-radius:var(--radius-sm);padding:var(--space-2)}
 .md .md-diagram>svg{display:block;margin:auto;width:100%;height:auto;max-height:44dvh;pointer-events:none}

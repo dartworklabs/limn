@@ -63,6 +63,7 @@ OTHERS = {
     ("layout/flow.ts", "keepFieldInView"): 2,
     ("layout/flow.ts", "noteRowInView"): 1,
     ("layout/flow.ts", "onViewport"): 1,
+    ("layout/flow.ts", "openMore"): 1,
     ("composer/view-levels.ts", "revealSegment"): 3,
     ("revisions/view-rendered-compare.ts", "goToChangeGroup"): 1,
     ("offline/flow.ts", "offlinePick"): 1,

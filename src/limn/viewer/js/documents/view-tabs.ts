@@ -120,7 +120,7 @@ function docLinkInner(entry: DocEntry) {
   const count = entry.n_pages
     ? html`<span class="doc-link-count">${translateTemplate('{n}쪽', { n: entry.n_pages })}</span>`
     : '';
-  return html`<span class="lbl">${entry.name}</span>${count}`;
+  return html`<span class="lbl">${entry.name}</span>${count}${entry.key === DOC ? lucideIcon('chevron-down') : ''}`;
 }
 // What a link's or a popover row's inside was last drawn from, so a redraw that changes nothing writes nothing.
 const DOC_DRAWN: WeakMap<Element, string> = new WeakMap();
@@ -168,8 +168,20 @@ function drawDocTabs() {
   findAll(row, ':scope>[data-doc]', HTMLElement).forEach((link, index) => {
     const entry = DOCS[index];
     setAttributeIfChanged(link, 'aria-current', entry.key === DOC ? 'page' : 'false');
-    setAttributeIfChanged(link, 'title', docTip(entry));
-    docInner(link, docLinkInner(entry), entry.name + '\u0001' + (entry.n_pages || ''));
+    if (entry.key !== DOC) setAttributeIfChanged(link, 'title', docTip(entry));
+    if (entry.key === DOC) {
+      setAttributeIfChanged(link, 'aria-haspopup', 'dialog');
+      setAttributeIfChanged(link, 'aria-controls', 'more');
+      setAttributeIfChanged(link, 'title', docTip(entry) + ' · ' + translate('문서 도구'));
+    } else {
+      link.removeAttribute('aria-haspopup');
+      link.removeAttribute('aria-controls');
+    }
+    docInner(
+      link,
+      docLinkInner(entry),
+      entry.name + '\u0001' + (entry.n_pages || '') + (entry.key === DOC ? 'on' : ''),
+    );
   });
   drawPos();
   docFit();
@@ -266,6 +278,7 @@ function docFit() {
     for (const control of findAll(bar, ':scope>*', HTMLElement)) {
       if (control === row || !control.getClientRects().length) continue;
       const style = getComputedStyle(control);
+      if (style.position === 'fixed') continue;
       controls++;
       if (control.id === 'doc-search') {
         used += pixels(getComputedStyle($('#search-open')).width);
@@ -682,6 +695,7 @@ function drawPos() {
           window.innerWidth >= 400,
           isRevisions ? VIEW_MODE.REVISIONS : VIEW_MODE.MANUSCRIPT,
         );
+  $('#phone-doc-name').textContent = shown?.name || translate('문서');
   const nameSpan = $('#btn-pos-n');
   nameSpan.textContent = label.name;
   // Beside the phone's split and more buttons, keep the current page or line intact.

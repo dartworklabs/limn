@@ -25,6 +25,7 @@ interface PageElements {
   'btn-rv': HTMLButtonElement;
   'btn-save': HTMLButtonElement;
   'btn-select': HTMLButtonElement;
+  'btn-settings': HTMLButtonElement;
   'btn-side': HTMLButtonElement;
   'btn-split': HTMLButtonElement;
   'btn-zoom-in': HTMLButtonElement;
@@ -133,9 +134,11 @@ interface PageElements {
   'meta-txt': HTMLSpanElement;
   'more': HTMLDialogElement;
   'more-foot': HTMLDivElement;
+  'more-groups': HTMLDivElement;
   'more-info': HTMLParagraphElement;
   'more-label': HTMLSpanElement;
   'nav-page': HTMLButtonElement;
+  'nav-page-text': HTMLSpanElement;
   'nav-sheet': HTMLDialogElement;
   'nav-sheet-h': HTMLHeadingElement;
   'nav-side': HTMLButtonElement;
@@ -175,6 +178,8 @@ interface PageElements {
   'paper-identity-mark': HTMLSpanElement;
   'pdf-body': HTMLDivElement;
   'pdf-center': HTMLDivElement;
+  'phone-doc': HTMLButtonElement;
+  'phone-doc-name': HTMLSpanElement;
   'pick-tools': HTMLDivElement;
   'pin-reopen': HTMLButtonElement;
   'pins': HTMLDivElement;
@@ -289,6 +294,7 @@ interface PageElements {
   'view-manuscript': HTMLButtonElement;
   'view-revisions': HTMLButtonElement;
   'view-switch': HTMLDivElement;
+  'view-zoom': HTMLSpanElement;
 }
 
 // Elements viewer markup makes at run time, present only in some states, by id, with the class every

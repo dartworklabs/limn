@@ -4270,6 +4270,12 @@ function placeBarTools() {
   if (LAYOUT === LAYOUT_MODE.WIDE) {
     if (bar.parentElement !== $('#doc-nav')) $('#nav-side').before(bar);
   } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
+  const pages = $('#nav-page');
+  if (BAND === LAYOUT_BAND.TABLET_SHEET) {
+    if (pages.parentElement !== toolsGroup) toolsGroup.prepend(pages);
+  } else if (pages.parentElement !== $('#doc-nav')) {
+    $('#split-open').after(pages);
+  }
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
@@ -4857,30 +4863,37 @@ function showSheet(dialog) {
   dialog.showModal();
   dialog.focus({ preventScroll: true });
 }
-// Opens [더보기] with its view group drawn for now: the zoom figure, and
-// its foot on one ink line (footInk); on the wide desktop it is a menu under [⋯] (placeMore), which says it is open
-// (aria-expanded).
-function openMore() {
+// One dialog keeps the same controls, keyboard handlers and return path for each entry point.
+// Switching groups must not change the launcher that receives focus on dismissal.
+let menuLauncher;
+function openMore(group = 'settings', launcher) {
   const sheet = $('#more');
-  if (sheet.open) return;
-  hideTip();
-  frameHost().drawZoom();
+  if (!sheet.open) {
+    menuLauncher = launcher ?? menuLauncher ?? $('#btn-settings');
+    hideTip();
+    frameHost().drawZoom();
+    menuLauncher.setAttribute('aria-expanded', 'true');
+  }
+  sheet.dataset.group = group;
+  for (const tab of findAll(sheet, '#more-groups button', HTMLButtonElement))
+    tab.setAttribute('aria-pressed', String(tab.dataset.group === group));
   placeMore();
-  showSheet(sheet);
+  if (!sheet.open) showSheet(sheet);
+  sheet.scrollTop = 0;
   footInk();
-  $('#btn-more').setAttribute('aria-expanded', 'true');
 }
-$('#more').addEventListener('close', () => $('#btn-more').setAttribute('aria-expanded', 'false'));
-// The wide desktop's [더보기] as a menu under [⋯]: its top 4px under the button and its right edge on the button's -
-// the --more-top and --more-right that body.lay-wide #more reads (the compact sheets ignore them). Again on a relayout
-// while open.
+$('#more').addEventListener('close', () => {
+  if (!$('#more').open) menuLauncher?.setAttribute('aria-expanded', 'false');
+});
+// The document tab can be near the left edge. Keep the full menu on screen.
 function placeMore() {
-  const button = $('#btn-more');
-  if (LAYOUT !== LAYOUT_MODE.WIDE || !button.getClientRects().length) return;
+  const button = menuLauncher;
+  if (LAYOUT !== LAYOUT_MODE.WIDE || !button?.getClientRects().length) return;
   const rect = button.getBoundingClientRect(),
-    menu = $('#more');
+    menu = $('#more'),
+    width = document.documentElement.clientWidth;
   menu.style.setProperty('--more-top', rect.bottom + 4 + 'px');
-  menu.style.setProperty('--more-right', document.documentElement.clientWidth - rect.right + 'px');
+  menu.style.setProperty('--more-right', Math.max(8, Math.min(width - rect.right, width - 368)) + 'px');
 }
 // How far the foot's wordmark and version drop so their ink bottoms meet [도움말]'s: from the label's Hangul ink
 // descent below the shared baseline and the version's (px, positive = below). The wordmark has none ("limn" ends on the
@@ -4975,7 +4988,8 @@ for (const dialogSelector of ['#more', '#help', '#nav-sheet', '#status-list', '#
 // However the navigation sheet closes, the focus goes back to the button that opens it - unless it closed for the
 // search.
 $('#nav-sheet').addEventListener('close', () => {
-  const button = $('#btn-pos');
+  const button = $('#nav-sheet').dataset.from === 'phone-doc' ? $('#phone-doc') : $('#btn-pos');
+  delete $('#nav-sheet').dataset.from;
   // Its search row has put the focus in the search field.
   if (frameHost().searchOpen()) return;
   if (button.getClientRects().length) button.focus({ preventScroll: true });
@@ -6777,7 +6791,7 @@ function docLinkInner(entry) {
   const count = entry.n_pages
     ? html`<span class="doc-link-count">${translateTemplate('{n}쪽', { n: entry.n_pages })}</span>`
     : '';
-  return html`<span class="lbl">${entry.name}</span>${count}`;
+  return html`<span class="lbl">${entry.name}</span>${count}${entry.key === DOC ? lucideIcon('chevron-down') : ''}`;
 }
 // What a link's or a popover row's inside was last drawn from, so a redraw that changes nothing writes nothing.
 const DOC_DRAWN = new WeakMap();
@@ -6825,8 +6839,20 @@ function drawDocTabs() {
   findAll(row, ':scope>[data-doc]', HTMLElement).forEach((link, index) => {
     const entry = DOCS[index];
     setAttributeIfChanged(link, 'aria-current', entry.key === DOC ? 'page' : 'false');
-    setAttributeIfChanged(link, 'title', docTip(entry));
-    docInner(link, docLinkInner(entry), entry.name + '\u0001' + (entry.n_pages || ''));
+    if (entry.key !== DOC) setAttributeIfChanged(link, 'title', docTip(entry));
+    if (entry.key === DOC) {
+      setAttributeIfChanged(link, 'aria-haspopup', 'dialog');
+      setAttributeIfChanged(link, 'aria-controls', 'more');
+      setAttributeIfChanged(link, 'title', docTip(entry) + ' · ' + translate('문서 도구'));
+    } else {
+      link.removeAttribute('aria-haspopup');
+      link.removeAttribute('aria-controls');
+    }
+    docInner(
+      link,
+      docLinkInner(entry),
+      entry.name + '\u0001' + (entry.n_pages || '') + (entry.key === DOC ? 'on' : ''),
+    );
   });
   drawPos();
   docFit();
@@ -6923,6 +6949,7 @@ function docFit() {
     for (const control of findAll(bar, ':scope>*', HTMLElement)) {
       if (control === row || !control.getClientRects().length) continue;
       const style = getComputedStyle(control);
+      if (style.position === 'fixed') continue;
       controls++;
       if (control.id === 'doc-search') {
         used += pixels(getComputedStyle($('#search-open')).width);
@@ -7339,6 +7366,7 @@ function drawPos() {
           window.innerWidth >= 400,
           isRevisions ? VIEW_MODE.REVISIONS : VIEW_MODE.MANUSCRIPT,
         );
+  $('#phone-doc-name').textContent = shown?.name || translate('문서');
   const nameSpan = $('#btn-pos-n');
   nameSpan.textContent = label.name;
   // Beside the phone's split and more buttons, keep the current page or line intact.
@@ -12003,9 +12031,9 @@ function searchOrder(first, second) {
 // standing on them - while they are up: where a hit is shown.
 function searchArea() {
   const area = popoverFreeArea(),
-    navigationBar = $('#doc-nav'),
+    navigationBar = $('#doc-search'),
     dock = $('#status-dock');
-  if (BAND === LAYOUT_BAND.PHONE && navigationBar.getClientRects().length) {
+  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open && navigationBar.getClientRects().length) {
     area.bottom = Math.min(area.bottom, navigationBar.getBoundingClientRect().top);
     if (dock.getClientRects().length) area.bottom = Math.min(area.bottom, dock.getBoundingClientRect().top);
   }
@@ -12017,7 +12045,7 @@ function searchRows() {
   if (BAND === LAYOUT_BAND.PHONE && SEARCH.open)
     document.documentElement.style.setProperty(
       '--search-rows',
-      Math.round($('#doc-nav').getBoundingClientRect().height) + 'px',
+      Math.round($('#doc-search').getBoundingClientRect().height) + 'px',
     );
 }
 // Scrolls a hit into the free part of the PDF area unless every line of it already is there, with 8px to spare: its
@@ -12471,7 +12499,7 @@ function searchFrom(previous) {
   SEARCH.back =
     previous instanceof HTMLElement &&
     previous !== document.body &&
-    previous !== $('#search-open') &&
+    (previous !== $('#search-open') || BAND === LAYOUT_BAND.PHONE) &&
     !previous.closest('dialog')
       ? previous
       : null;
@@ -14102,6 +14130,7 @@ function drawZoom() {
   const figure = zoomPercent(PAGE_SCALE) + '%',
     moreFigure = $('#m-zoom');
   if (moreFigure) moreFigure.textContent = figure;
+  $('#view-zoom').textContent = figure;
   const button = $('#btn-actual');
   if (!button) return;
   const buttonFigure = button.querySelector('.z');
@@ -14927,7 +14956,7 @@ function updateSectionStrip() {
   const pageCount = META && META.pages ? META.pages.length : 0,
     pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
   $('#section-page-t').textContent = pageText;
-  $('#nav-page').textContent = pageText;
+  $('#nav-page-text').textContent = pageText;
   const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
   $('#section-page').setAttribute('aria-label', name);
   $('#nav-page').setAttribute('aria-label', name);
@@ -15299,9 +15328,8 @@ function refreshPageLists() {
     tipCutTitles($('#ns-pages'));
   }
 }
-// Puts the open popover under its page count, its right edge on the count's and inside the window by 8px, and lets it
-// grow only down to 8px above the window's bottom (--pl-room; 480px at most); its list scrolls inside that. A count
-// that is no longer shown shuts it.
+// Open toward the document, above the bottom toolbar or below the header.
+// A hidden page count dismisses its popover.
 function placePageList() {
   const popover = $('#page-pop'),
     from = PAGE_LIST_FROM;
@@ -15312,10 +15340,12 @@ function placePageList() {
   }
   const rect = from.getBoundingClientRect(),
     popoverWidth = popover.offsetWidth,
-    top = rect.bottom + 4;
+    above = rect.top > window.innerHeight / 2,
+    edge = (above ? window.innerHeight - rect.top : rect.bottom) + 4;
   popover.style.left = Math.max(8, Math.min(rect.right - popoverWidth, window.innerWidth - 8 - popoverWidth)) + 'px';
-  popover.style.top = top + 'px';
-  popover.style.setProperty('--pl-room', Math.max(0, window.innerHeight - 8 - top) + 'px');
+  popover.style.top = above ? 'auto' : edge + 'px';
+  popover.style.bottom = above ? edge + 'px' : 'auto';
+  popover.style.setProperty('--pl-room', Math.max(0, window.innerHeight - 8 - edge) + 'px');
 }
 // Shuts the popover; back gives the focus back to the page count that opened it (Esc, a choice), an outside click
 // leaves it.
@@ -20772,7 +20802,7 @@ function showMarkdownHint() {
   setHtml(
     help,
     html`<span class="t-mouse">${translate('글을')} <b>${translate('끌어')}</b> ${translate('고르면 그 줄을,')} <b>${translate('블록을 누르면')}</b> ${translate('그 블록을 고르고')}</span><span class="t-touch"><b>${translate('블록을 누르면')}</b> ${translate('그 블록을,')} <b>${translate('길게 눌러')}</b> ${translate('글을 고르면 그 줄을 고르고')}</span> ${translate('그 자리의')} <b>${translate('원문 줄 번호')}</b>${translate('가 핀의 위치가 됩니다.')}<br>
-    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [메뉴]에 있습니다.')}</span>`,
+    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [설정]에 있습니다.')}</span>`,
   );
 }
 // The empty list's help (#empty) for a text document: a line is picked by a press, lines by a drag.
@@ -20782,7 +20812,7 @@ function showTextHint() {
   setHtml(
     help,
     html`<span class="t-mouse"><b>${translate('줄을 누르면')}</b> ${translate('그 줄을,')} ${translate('글을')} <b>${translate('끌어')}</b> ${translate('고르면 그 줄들을 고르고')}</span><span class="t-touch"><b>${translate('줄을 누르면')}</b> ${translate('그 줄을,')} <b>${translate('길게 눌러')}</b> ${translate('글을 고르면 그 줄들을 고르고')}</span> ${translate('그 자리의')} <b>${translate('원문 줄 번호')}</b>${translate('가 핀의 위치가 됩니다.')}<br>
-    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [메뉴]에 있습니다.')}</span>`,
+    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [설정]에 있습니다.')}</span>`,
   );
 }
 
@@ -43184,8 +43214,8 @@ document.addEventListener('focusin', (event) => {
   if (target && target !== $('#left')) PRESSED_ON_PAGES = false;
 });
 
-// So does Tab with nothing focused where no stop is drawn before the pages - a phone, whose nav bar, outline and
-// section strip are not, whose first Tab after opening would otherwise go to a later page's line and scroll there.
+// With no earlier stop, the first Tab would reach an off-screen line and scroll there.
+// When the header is visible, let that first Tab follow its ordinary order.
 window.addEventListener('keydown', (event) => {
   const active = document.activeElement;
   if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented)
@@ -43298,16 +43328,14 @@ document.addEventListener('focusin', (event) => {
   }
 });
 
-// Where Shift+Tab leaves the pages to: where the focus came from (CAME_FROM) while it is still a stop of this document
-// and build before the pages - or, where nothing comes before them (a phone: the nav bar, the outline and the section
-// strip are not drawn), one in the tool bar over the sheet (#bar1) -, else the last stop before the pages
-// (findEdgeStop: the section strip's or the nav bar's page button), else the phone's position button (#btn-pos, which
-// opens its pages as those do). null for none.
+// Shift+Tab returns to the header or outline that led into the pages. On a phone a digit can also come
+// from the bottom toolbar. If no origin survives, prefer its page chooser to the header's settings button.
 function findOutStop() {
   const came = CAME_FROM;
   if (came && !(currentVisit(came.visit) && came.build === ((META && META.pages_build) || ''))) CAME_FROM = null;
   const area = $('#left'),
-    edge = findEdgeStop(false),
+    positionButton = $('#btn-pos'),
+    position = isTabStop(positionButton) ? positionButton : null,
     control = CAME_FROM ? CAME_FROM.el : null;
   // the summary whose press brought the focus to the panel (goToSummaryPage)
   if (control && control.isConnected && control.classList.contains('pv-sum')) return control;
@@ -43316,11 +43344,10 @@ function findOutStop() {
     control.isConnected &&
     !area.contains(control) &&
     isTabStop(control) &&
-    (control.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING || (!edge && control.closest('#bar1')))
+    (control.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING || (position && control.closest('#bar1')))
   )
     return control;
-  const positionButton = $('#btn-pos');
-  return edge || (isTabStop(positionButton) ? positionButton : null);
+  return position || findEdgeStop(false);
 }
 
 window.addEventListener('keydown', (event) => {
@@ -46273,7 +46300,7 @@ function prepareMenuReturn(dialog, opener) {
   back.hidden = false;
   const resume = () => {
     dialog.close();
-    openMore();
+    openMore($('#more').dataset.group);
     $('#more').scrollTop = scroll;
     // Access refreshes its member count by rebuilding the menu entry.
     const entry = opener.isConnected ? opener : document.getElementById(opener.id);
@@ -46379,7 +46406,7 @@ document.addEventListener('click', (event) => {
       setSelectMode(false);
       break; // the mode bar's [끝내기]: one press, no confirmation
     case 'more':
-      openMore();
+      openMore(control.dataset.group, control);
       break;
     case 'more-close':
       $('#more').close();
@@ -46564,6 +46591,10 @@ document.addEventListener('click', (event) => {
       if (id !== null) openEdit(id);
       break;
     case 'doc': {
+      if (control.closest('#doc-links') && control.getAttribute('aria-current') === 'page') {
+        openMore('document', control);
+        break;
+      }
       // A user tab switch (documents/flow-pair.ts switchDocByTab). inMenu is read before it: for a cached document the
       // switch finishes synchronously through drawDocTabs, which redraws the open #nav-sheet (drawDocsMenu) and
       // detaches the control from the DOM. control.closest() after the switch would return null, leaving the sheet
@@ -46601,6 +46632,7 @@ document.addEventListener('click', (event) => {
       break;
     } // a card's [짝 자리 보기], aria-disabled while offline, which showPairPlace refuses (documents/flow-pair.ts)
     case 'nav-sheet':
+      $('#nav-sheet').dataset.from = control.id;
       openNavigationSheet();
       break;
     case 'nav-sheet-close':

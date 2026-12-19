@@ -86,16 +86,15 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 @media (hover:hover){#doc-links #doc-more:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 #doc-select-wrap label{color:var(--muted-foreground);font-size:var(--text-sm)}
 #doc-select{max-width:230px;min-width:120px;background:var(--sidebar);border:0;font-weight:600;padding:var(--space-1) var(--space-5) var(--space-1) 2px}
-/* The track stays inside the existing bar. Buttons use their whole height for touch. */
+/* Keep the full target height around the selected mode. */
 #view-switch{--switch-inset:0px;position:relative;isolation:isolate}
-#view-switch::before,#view-switch button[aria-pressed=true]::before{content:'';position:absolute;z-index:-1;pointer-events:none}
-#view-switch::before{inset:var(--space-1) 0 var(--space-1) var(--switch-inset);background:var(--muted);border-radius:var(--radius-lg)}
-#view-switch button[aria-pressed=true]::before{inset:var(--space-2) var(--space-1);border-radius:var(--radius);background:var(--popover);box-shadow:var(--shadow-xs)}
+#view-switch button[aria-pressed=true]::before{content:'';position:absolute;z-index:-1;pointer-events:none}
+#view-switch button[aria-pressed=true]::before{inset:var(--space-1) 0;border-radius:var(--radius);background:var(--active-surface)}
 #view-switch{padding-left:var(--switch-inset);display:inline-flex;align-items:stretch;gap:0;height:100%;flex:none}
 #view-switch button{position:relative;isolation:isolate;border:0;border-radius:var(--radius);background:transparent;color:var(--muted-foreground);
   padding:0 var(--space-3);white-space:nowrap;font-size:var(--text-sm)}
-#view-switch button[aria-pressed=true]{color:var(--foreground);font-weight:600}
-@media (hover:hover){#view-switch button:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground)}}
+#view-switch button[aria-pressed=true]{color:var(--primary);font-weight:600}
+@media (hover:hover){#view-switch button[aria-pressed=false]:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
 #outline{display:block;flex:none;width:var(--outline-width);min-width:var(--outline-width);overflow:auto;padding:0 var(--space-2) var(--space-3);
   background:var(--sidebar);font-size:var(--text-sm)}
 /* The close tab stays at the edge while the outline scrolls. An overlay has no resize

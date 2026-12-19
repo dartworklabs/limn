@@ -166,9 +166,9 @@ class ActualSize(BrowserBase):
         return page
 
     def zoom_figure(self, page):
-        """[더보기]'s zoom figure, as it reads when [더보기] opens."""
+        """[보기 도구]'s zoom figure, as it reads when [보기 도구] opens."""
         page.click("#btn-more")
-        page.wait_for_selector("#more[open]")
+        page.wait_for_selector("#more[open][data-group=view]")
         text = page.inner_text("#m-zoom")
         page.keyboard.press("Escape")
         page.wait_for_function("!document.querySelector('#more').open")
@@ -176,7 +176,7 @@ class ActualSize(BrowserBase):
 
     def test_a_figure_opens_at_print_size_its_pages_in_proportion(self):
         """A two-column figure (528pt) and a one-column one (252pt) whose widest page fits the PDF area open at print
-        size: 704px and 336px, the narrow page centred under the wide one, and [더보기] reads 100%. Nothing is saved
+        size: 704px and 336px, the narrow page centred under the wide one, and [보기 도구] reads 100%. Nothing is saved
         until a person zooms."""
         self.size_figure((1100, 700), (525, 900))
         page = self.on("fig")
@@ -217,7 +217,7 @@ class ActualSize(BrowserBase):
         self.assertNotIn("w", phone.evaluate("prefs()"))
 
     def test_the_zoom_button_shows_the_zoom_and_goes_to_100(self):
-        """The desktop tool bar's zoom button shows the zoom now, as [더보기] does, and its name says where it goes
+        """The desktop tool bar's zoom button shows the zoom now, as [보기 도구] does, and its name says where it goes
         ('실제 크기(100%)로 · 지금 N%'); pressed it shows the pages at print size (612pt -> 816px) and reads '100%',
         pressed (aria-pressed). It keeps one width whatever it reads. Ctrl/Cmd 1 is left to the browser (its first tab).
         The manuscript keeps its widest page's width (w), the figure its zoom against print size (figZoom) - so a figure
@@ -338,7 +338,7 @@ class ActualSize(BrowserBase):
         self.assertEqual({p["w"] for p in page.evaluate(PAGES)}, {900})
 
     def test_100_is_in_the_zoom_row_of_more_on_every_band(self):
-        """[더보기]'s zoom row has [100%] before [↔] on the desktop, the unfolded foldable and the phone; on touch it answers
+        """[보기 도구]'s zoom row has [100%] before [↔] on the desktop, the unfolded foldable and the phone; on touch it answers
         44px. On the foldable the figure's common page (528pt, 704px) fits and it opens at 100%; on the phone it does not
         and it opens with that page fitted, and [100%] brings it to print size."""
         self.size_figure((1100, 700), (525, 900))
@@ -346,7 +346,7 @@ class ActualSize(BrowserBase):
             with self.subTest(band=label):
                 page = self.on("fig", **device)
                 page.click("#btn-more")
-                page.wait_for_selector("#more[open]")
+                page.wait_for_selector("#more[open][data-group=view]")
                 if opens:
                     self.assertEqual(page.inner_text("#m-zoom"), opens)
                 else:

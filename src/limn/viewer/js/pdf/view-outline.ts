@@ -658,7 +658,7 @@ function updateSectionStrip() {
   const pageCount = META && META.pages ? META.pages.length : 0,
     pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
   $('#section-page-t').textContent = pageText;
-  $('#nav-page').textContent = pageText;
+  $('#nav-page-text').textContent = pageText;
   const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
   $('#section-page').setAttribute('aria-label', name);
   $('#nav-page').setAttribute('aria-label', name);

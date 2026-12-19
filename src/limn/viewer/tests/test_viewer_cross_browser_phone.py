@@ -58,7 +58,7 @@ class PhoneLineFlows:
 
     def test_a_key_save_and_shift_tab_leave_the_pages_where_they_are(self):
         """390 x 844, page 2 zoomed and read, its top at the area's top: Shift+Tab from its first stop goes to the position
-        button, 1 pressed on the tool bar's [더보기] saves 채택 there, and Shift+Tab from the line goes back to [더보기]. The
+        button, 1 pressed on the view toolbar saves 채택 there, and Shift+Tab from the line returns to that toolbar. The
         pages stay within 1px throughout - the save's measuring pass grew page 1's line, which WebKit anchored on."""
         page = self.open(0, **PHONE)
         page.evaluate("k=>switchDoc(k)", "fig")
@@ -70,7 +70,7 @@ class PhoneLineFlows:
             "()=>{const L=document.querySelector('#left'); L.scrollTop+=document.getElementById('p2').getBoundingClientRect().top-L.getBoundingClientRect().top;}"
         )
         settle(page)
-        self.assertEqual(page.evaluate("[READING_LINE_PAGE, findEdgeStop(false)]"), [2, None])
+        self.assertEqual(page.evaluate("[READING_LINE_PAGE, findEdgeStop(false)?.id]"), [2, "btn-settings"])
         top = page.evaluate(TOP)
         self.assertTrue(page.evaluate(FIRST_STOP, 2))
         page.keyboard.press("Shift+Tab")

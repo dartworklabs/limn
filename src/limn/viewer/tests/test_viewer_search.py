@@ -862,7 +862,8 @@ BAR = """() => {const q = s => document.querySelector(s), vis = e => !!e && e.ge
   for (const [k, s] of [['box', '#search-box'], ['search', '#doc-search'], ['open', '#search-open'], ['icon', '#search-field .ic'],
       ['q', '#search-q'], ['hint', '#search-hint'], ['count', '#search-count'], ['prev', '#search-prev'], ['next', '#search-next'],
       ['close', '#search-close'], ['toc', '#nav-toc-toggle'], ['tocIcon', '#nav-toc-toggle .ic'], ['links', '#doc-links'],
-      ['view', '#view-switch'], ['viewLbl', '#view-manuscript .lbl'], ['otherLbl', '#view-revisions .lbl'], ['page', '#nav-page'], ['tools', '#bar1'], ['side', '#nav-side']])
+      ['view', '#view-switch'], ['viewLbl', '#view-manuscript .lbl'], ['otherLbl', '#view-revisions .lbl'],
+      ['nav-page', '#nav-page'], ['bar1', '#bar1'], ['side', '#nav-side'], ['settings', '#btn-settings']])
     out[k] = vis(q(s)) ? R(q(s)) : null;
   out.mode = q('#doc-search').dataset.mode; out.linksCut = q('#doc-links').scrollWidth - q('#doc-links').clientWidth;
   return out;}"""
@@ -1224,6 +1225,26 @@ class SearchFinds(SearchBase):
         self.assertTrue(page.is_hidden("#sel-pop"))
         self.assertFalse(page.evaluate("SIDE_OPEN"))
         self.assertEqual(page.evaluate("PINS.at(-1).note"), "Keep the quick note")
+
+    def test_quick_note_reserves_solid_colour_for_save(self):
+        page, start, end = self.passage_page(table=True, dev=PHONES["phone 390x844"])
+        touch_drag(page.context.new_cdp_session(page), touch_line(*start, *end, 12))
+        until(page, "!!COMPOSE.current && !COMPOSE.picking")
+        for theme in ("light", "dark"):
+            with self.subTest(theme=theme):
+                page.evaluate("theme=>setTheme(theme)", theme)
+                settle(page)
+                fills = page.evaluate("""() => {
+                    const mode = getComputedStyle(document.querySelector('#pick-tools [aria-pressed=true]'));
+                    const save = getComputedStyle(document.querySelector('#sel-pop [data-act=pop-save]'));
+                    const other = document.querySelectorAll('#pick-tools [aria-pressed=false], #sel-pop button:not([data-act=pop-save])');
+                    return {ink: mode.color, selected: mode.backgroundColor, save: save.backgroundColor,
+                        others: [...other].map(b => getComputedStyle(b).backgroundColor)};
+                }""")
+                self.assertEqual(fills["ink"], fills["save"])
+                self.assertNotEqual(fills["selected"], fills["save"])
+                self.assertNotIn(fills["selected"], fills["others"])
+                self.assertEqual(set(fills["others"]), {"rgba(0, 0, 0, 0)"})
 
     def test_passage_switch_and_saved_lines(self):
         """Dragging back across a line break follows reading order. A mode change preserves the source and note."""
@@ -2517,11 +2538,12 @@ class SearchCrowdedBar(FiveDocsBase):
         return gaps, (round(g["box"][0] - max(before), 2) if before else None)
 
     def check_compact_links(self, page):
-        """The 760px bar keeps pins and the current document beside two links and the remaining two in [+2]."""
+        """At 760px the current document and one neighbour fit beside pins and settings. The other three are in [+3]."""
         self.assertTrue(page.is_visible("#doc-links [aria-current=page]"))
         self.assertTrue(page.is_visible("#nav-side"))
-        self.assertEqual(page.locator("#doc-links [data-doc]:visible").count(), 3)
-        self.assertEqual(page.locator("#doc-more .lbl").inner_text(), "+2")
+        self.assertTrue(page.is_visible("#btn-settings"))
+        self.assertEqual(page.locator("#doc-links [data-doc]:visible").count(), 2)
+        self.assertEqual(page.locator("#doc-more .lbl").inner_text(), "+3")
 
     def open_folded(self, name):
         """The viewer on the crowded viewport `name` with the folded field opened by its magnifier and 'tide' typed.
@@ -2813,8 +2835,8 @@ ROWS = """() => {const q = s => document.querySelector(s), R = s => {const e = q
   const range = document.createRange(), count = q('#search-count'); range.selectNodeContents(count);
   return {W: innerWidth, edge: px('--edge'), ink: px('--edge') + px('--space-3'), gap: px('--space-2'), field: R('#search-field'), count: range.getBoundingClientRect().left,
     next: R('#search-next .ic'), close: R('#search-close .ic'), stX: R('#status .nt-x .ic'), stIcon: R('#status .st-ic'),
-    dock: R('#status-dock'), status: R('#status'), nav: R('#doc-nav'), countRow: R('#search-nav'), fieldRow: R('#search-field'),
-    dockIn: q('#status-dock').getBoundingClientRect().top + q('#status-dock').clientTop, navIn: q('#doc-nav').getBoundingClientRect().top + q('#doc-nav').clientTop,
+    dock: R('#status-dock'), status: R('#status'), nav: R('#doc-search'), countRow: R('#search-nav'), fieldRow: R('#search-field'),
+    dockIn: q('#status-dock').getBoundingClientRect().top + q('#status-dock').clientTop, navIn: q('#doc-search').getBoundingClientRect().top + q('#doc-search').clientTop,
     words: (t => t ? t.getBoundingClientRect().top + parseFloat(getComputedStyle(t).paddingTop) : null)(q('#status .st-tx'))};}"""
 
 
@@ -2942,7 +2964,7 @@ class SearchStatusLine(FiveDocsBase):
         """On each phone, opening the search from the navigation sheet with nothing typed leaves the PDF its visible height
         - the status line and the search row together are as high as the status line and the sheet's bar at rest."""
         free = """() => {const top = document.querySelector('#brand-stripe').getBoundingClientRect().bottom;
-          const tops = [...document.querySelectorAll('#right,#doc-nav,#status-dock')].filter(e => e.getClientRects().length && getComputedStyle(e).display !== 'none').map(e => e.getBoundingClientRect().top);
+          const tops = [...document.querySelectorAll('#right,.search-open #doc-search,#status-dock')].filter(e => e.getClientRects().length && getComputedStyle(e).display !== 'none').map(e => e.getBoundingClientRect().top);
           return Math.min(...tops) - top;}"""
         for name, dev in PHONES.items():
             for status in (False, True):
@@ -2998,7 +3020,7 @@ class SearchStatusLine(FiveDocsBase):
                 settle(page)
                 self.search(page, "tide")
                 st = page.evaluate(STATUS)
-                rows = page.evaluate("document.querySelector('#doc-nav').getBoundingClientRect().top")
+                rows = page.evaluate("document.querySelector('#doc-search').getBoundingClientRect().top")
                 self.assertTrue(st["shown"] and st["inTree"], st)
                 self.assertAlmostEqual(st["box"]["b"], rows, delta=1, msg=(name, st["box"], rows))
                 self.assertTrue(st["action"]["reached"], st)
@@ -3018,7 +3040,7 @@ SHEET_ROW = """() => {const d = document.querySelector('#nav-sheet'), e = docume
 
 
 class SearchPhoneSheetRow(FiveDocsBase):
-    """The phone's one touch entry to the search - the navigation sheet's row - is on screen whenever the sheet opens."""
+    """The navigation sheet's search row is on screen whenever the sheet opens."""
 
     def rows(self, dev, pages):
         """Open the navigation sheet at each of `pages` on dev and read the search row (SHEET_ROW), then expand the
@@ -3220,33 +3242,41 @@ class SearchBarGeometry(SearchBase):
         self.assertEqual(fonts_ready(page), "loaded")
         return page, page.evaluate(BAR)
 
+    def assert_search_tail(self, g, *between):
+        """The search, its neighbours, pin list and settings are separated by exactly one gap each."""
+        tail = g["kids"][g["kids"].index("view-switch") :]
+        self.assertEqual(tail, ["view-switch", "doc-search", *between, "nav-side", "btn-settings"])
+        self.assertLessEqual(g["spill"], 0)
+        self.assertGreaterEqual(g["search"]["l"] - g["view"]["r"], g["gap"] - 0.01)
+        previous = g["search"]
+        for key in (*between, "side", "settings"):
+            self.assertAlmostEqual(g[key]["l"] - previous["r"], g["gap"], delta=0.01, msg=key)
+            previous = g[key]
+        self.assertAlmostEqual(g["settings"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
+
     def test_the_search_comes_after_the_view_switch_and_before_the_page_count(self):
-        """The search precedes the page count or desktop tools, with one gap before each neighbour."""
+        """The tablet sheet owns its page count. Wider bars put page navigation or tools after search."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
-                _, g = self.bar(dev)
-                tail = g["kids"][g["kids"].index("view-switch") :]
-                self.assertEqual(tail, ["view-switch", "doc-search", "nav-page" if g["page"] else "bar1", "nav-side"])
-                self.assertLessEqual(g["spill"], 0)
+                page, g = self.bar(dev)
                 self.assertEqual(g["mode"], "inline")
                 self.assertEqual(g["search"]["w"], 240)
-                neighbour = g["page"] or g["tools"]
-                self.assertAlmostEqual(neighbour["l"] - g["search"]["r"], g["gap"], delta=0.01)
-                self.assertAlmostEqual(g["side"]["l"] - neighbour["r"], g["gap"], delta=0.01)
-                self.assertAlmostEqual(g["side"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
-                self.assertGreaterEqual(g["search"]["l"] - g["view"]["r"], g["gap"] - 0.01)
+                if dev == DESKTOP:
+                    self.assert_search_tail(g, "bar1")
+                elif page.is_visible("body.band-tablet-sheet"):
+                    self.assertTrue(page.is_visible("#bar1 #nav-page"))
+                    self.assert_search_tail(g)
+                else:
+                    self.assert_search_tail(g, "nav-page")
 
-    def test_a_collapsed_wide_panel_keeps_its_toggle_last(self):
-        """The tools and pin toggle keep their positions after the desktop panel folds."""
+    def test_a_collapsed_wide_panel_keeps_its_toggle_beside_settings(self):
+        """The tools, pin toggle and settings keep their positions after the desktop panel folds."""
         page = self.view()
         page.keyboard.press("Control+\\")
         page.wait_for_selector("#nav-side", state="visible")
         settle(page)
         g = page.evaluate(BAR)
-        self.assertEqual(g["kids"][-3:], ["doc-search", "bar1", "nav-side"])
-        self.assertAlmostEqual(g["tools"]["l"] - g["search"]["r"], g["gap"], delta=0.01)
-        self.assertAlmostEqual(g["side"]["l"] - g["tools"]["r"], g["gap"], delta=0.01)
-        self.assertAlmostEqual(g["side"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
+        self.assert_search_tail(g, "bar1")
         self.assertEqual((g["box"]["t"], g["box"]["b"]), (g["side"]["t"], g["side"]["b"]))
 
     def test_the_field_is_its_rows_control_height_and_centred_in_the_band(self):
@@ -3506,20 +3536,31 @@ class SearchPhone(SearchBase):
         """The PDF's visible height: from under the stripe to the top of whatever stands at the screen's bottom (the
         sheet, or the search row over it)."""
         return page.evaluate(
-            """() => {const top = document.querySelector('#brand-stripe').getBoundingClientRect().bottom, nav = document.querySelector('#doc-nav');
-              const tops = [document.querySelector('#right').getBoundingClientRect().top]; if (nav.getClientRects().length) tops.push(nav.getBoundingClientRect().top);
+            """() => {const top = document.querySelector('#doc-nav').getBoundingClientRect().bottom, nav = document.querySelector('.search-open #doc-search');
+              const tops = [document.querySelector('#right').getBoundingClientRect().top]; if (nav && nav.getClientRects().length) tops.push(nav.getBoundingClientRect().top);
               return Math.min(...tops) - top;}"""
         )
 
-    def test_at_rest_the_phone_shows_no_field_and_gives_up_no_height(self):
-        """On each phone the nav bar and the field are not drawn, and the PDF's visible height is the screen less the
-        4px stripe and the 53px sheet bar - what it is without the search."""
+    def test_phone_navigation_and_search_return_to_their_header_buttons(self):
+        page = self.view(next(iter(PHONES.values())))
+        for trigger, target in (("#phone-doc", "#nav-sheet"), ("#search-open", "#search-q")):
+            page.focus(trigger)
+            page.keyboard.press("Enter")
+            page.wait_for_selector(target)
+            page.keyboard.press("Escape")
+            page.wait_for_selector(trigger + ":focus")
+            settle(page)
+            self.assertFalse(page.is_visible(target))
+
+    def test_at_rest_the_phone_search_uses_a_single_header_icon(self):
+        """The field only takes room once opened. The header and sheet remain available at rest."""
+
         for name, dev in PHONES.items():
             with self.subTest(viewport=name):
                 page = self.view(dev)
-                self.assertFalse(page.is_visible("#doc-nav"))
+                self.assertTrue(page.is_visible("#doc-nav #search-open"))
                 self.assertFalse(page.is_visible("#search-q"))
-                self.assertEqual(self.free(page), dev["viewport"]["height"] - 4 - 53)
+                self.assertEqual(self.free(page), dev["viewport"]["height"] - 48 - 53)
 
     def test_the_navigation_sheets_row_discloses_the_field_in_place_of_the_bar(self):
         """The navigation sheet's [본문 검색] row closes the sheet and puts the field with a close button where the bar
@@ -3561,7 +3602,7 @@ class SearchPhone(SearchBase):
                 )
                 page.tap("#search-close")
                 settle(page)
-                self.assertFalse(page.is_visible("#doc-nav"))
+                self.assertTrue(page.is_visible("#doc-nav #search-open"))
                 self.assertEqual(self.free(page), rest)
                 self.assertEqual(page.evaluate("document.activeElement.id"), "btn-pos")
 
@@ -3572,7 +3613,7 @@ class SearchPhone(SearchBase):
         self.disclose(page)
         page.touchscreen.tap(195, 300)
         settle(page)
-        self.assertFalse(page.is_visible("#doc-nav"))
+        self.assertTrue(page.is_visible("#doc-nav #search-open"))
         self.assertTrue(page.is_visible("#btn-pos"))
         self.search(page, "tide")
         page.touchscreen.tap(195, 300)
@@ -3587,7 +3628,8 @@ class SearchPhone(SearchBase):
         cur = self.current(page)
         self.assertEqual((cur["page"], [b["shows"] for b in cur["boxes"]]), (3, [True]))
         self.assertLessEqual(
-            cur["boxes"][0]["bottom"], page.evaluate("document.querySelector('#doc-nav').getBoundingClientRect().top")
+            cur["boxes"][0]["bottom"],
+            page.evaluate("document.querySelector('#doc-search').getBoundingClientRect().top"),
         )
 
     def test_a_phone_draft_survives_a_search(self):

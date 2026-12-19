@@ -387,6 +387,7 @@ class ViewerFlows(BrowserBase):
             page.click("#trash-link")
         else:
             page.click("#btn-more")
+            page.click('#more-groups [data-group="pins"]')
             page.click("#m-trash")
         page.wait_for_selector("#trash[open]")
 

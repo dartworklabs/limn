@@ -29,7 +29,7 @@ SRC = VIEWER.parent
 # Only prefix+value passes unnamed; a value is a quoted string in a script (a number for a depth).
 BUILT = {
     "band-": ("layout/flow.ts (the screen band on <body>)", {"short", "tablet-sheet"}),
-    "lay-": ("layout/flow.ts (the layout on <body>)", {"mid", "narrow"}),
+    "lay-": ("layout/flow.ts (the layout on <body>)", {"mid", "narrow", "wide"}),
     "dot-": ("platform/notices.ts (the red dot on the control a message leads to)", {"rv", "side"}),
     "nk-": ("platform/notices.ts, documents/view-status.ts (a message's kind)", {"err", "info", "ok", "warn"}),
     "ev-": ("pins/view-card-parts.ts (a thread's state record)", {"assign", "close", "confirm", "reopen"}),

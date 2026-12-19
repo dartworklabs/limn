@@ -89,8 +89,8 @@ body.band-short #search-open::after{content:'';position:absolute;left:50%;top:50
    so the PDF keeps its height: the field and the close button. A query adds one row above it, 8px away so the two rows'
    44px hits meet without overlapping: the count and the two arrows. */
 #ns-search{display:flex;justify-content:flex-start;gap:var(--space-2);width:100%;margin-bottom:var(--space-2);color:var(--muted-foreground)}
-body.band-phone #doc-nav>:not(#doc-search){display:none}
-body.band-phone.search-open #doc-nav{display:block;position:fixed;left:0;right:0;bottom:var(--kb,0px);z-index:24;height:auto;
+body.band-phone #doc-nav>:not(#doc-search,#phone-doc,#view-switch,#btn-settings,#btn-split){display:none}
+body.band-phone.search-open #doc-search{display:block;position:fixed;left:0;right:0;bottom:var(--kb,0px);z-index:24;height:auto;
   padding:var(--space-2) max(var(--edge),env(safe-area-inset-right)) calc(var(--space-2) + env(safe-area-inset-bottom)) max(var(--edge),env(safe-area-inset-left));
   background:var(--sidebar);border-top:1px solid var(--border-strong);border-bottom:0;border-radius:var(--radius-lg) var(--radius-lg) 0 0;box-shadow:0 -6px 24px var(--shadow-color)}
 /* The status line stays up while searching: it stands on the search rows (--search-rows, their height, searchRows) as it stands
@@ -102,7 +102,7 @@ body.lay-narrow.band-phone.has-status.search-open:not(.typing) #status-dock{bott
    within half a pixel; the rows' own top edge goes, so the status row's bottom is their padding's top. The line and the rows
    are as high as the line and the sheet's bar at rest (25 + 52 = 24 + 53px): an empty search costs the PDF no height. The
    status's dismiss is drawn 36px wide, so its icon stands in the column of the rows' last buttons. */
-body.lay-narrow.band-phone.has-status.search-open:not(.typing) #doc-nav{border-top:0;border-radius:0;box-shadow:none}
+body.lay-narrow.band-phone.has-status.search-open:not(.typing) #doc-search{border-top:0;border-radius:0;box-shadow:none}
 body.lay-narrow.band-phone.has-status.search-open:not(.typing) #status-dock{height:calc(var(--control-h-sm) + 1px)}
 body.lay-narrow.band-phone.has-status.search-open:not(.typing) #status-dock #status button.nt-x{width:var(--control-h-lg);min-width:var(--control-h-lg)}
 body.band-phone #doc-search{display:block;width:auto;height:auto;margin:0}
@@ -120,3 +120,5 @@ body.band-phone #search-close{margin:0}
    alone. */
 .search-hit{position:absolute;pointer-events:none;border-radius:0;background:color-mix(in srgb,var(--search-hit) 45%,transparent);mix-blend-mode:multiply}
 .search-hit.cur{background:color-mix(in srgb,var(--search-hit-current) 50%,transparent);outline:2px solid var(--search-hit-current)}
+/* On a landscape phone, leave room for the query and the status action together. */
+body.band-short.search-open #doc-nav :is(#split-open,#nav-page){display:none}

@@ -210,6 +210,7 @@ function drawZoom() {
   const figure = zoomPercent(PAGE_SCALE) + '%',
     moreFigure = $('#m-zoom');
   if (moreFigure) moreFigure.textContent = figure;
+  $('#view-zoom').textContent = figure;
   const button = $('#btn-actual');
   if (!button) return;
   const buttonFigure = button.querySelector('.z');

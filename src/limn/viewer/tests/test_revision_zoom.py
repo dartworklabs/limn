@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from helpers import extract_js_fn, ps, run_node
-from helpers_browser import BrowserBase
+from helpers_browser import BrowserBase, settle
 
 
 def comparison_pdf():
@@ -77,6 +77,33 @@ class RevisionZoom(BrowserBase):
             page.locator("#nav-sheet [data-mode=revisions]").click()
         page.wait_for_selector('.revision-page[data-state="ready"] canvas')
         return page
+
+    def test_format_selection_and_open_panels_share_a_flat_active_state(self):
+        """The chosen format and open details stay distinct from idle toolbar actions."""
+        page = self.comparison()
+
+        def appearance(selector):
+            return page.locator(selector).evaluate(
+                "e=>{const s=getComputedStyle(e);return [s.color,s.backgroundColor,s.boxShadow]}"
+            )
+
+        page.mouse.move(0, 0)
+        settle(page)
+        selected = appearance("#revision-pdf-tab")
+        idle = appearance("#revision-source-tab")
+        self.assertNotEqual(selected[0], idle[0])
+        self.assertNotEqual(selected[1], idle[1])
+        self.assertEqual(selected[2], "none")
+        self.assertEqual(idle[2], "none")
+        page.click("#revision-info")
+        page.mouse.move(0, 0)
+        settle(page)
+        self.assertEqual(appearance("#revision-info"), selected)
+        page.click("#revision-source-tab")
+        page.mouse.move(0, 0)
+        settle(page)
+        self.assertEqual(appearance("#revision-source-tab"), selected)
+        self.assertEqual(appearance("#revision-pdf-tab"), idle)
 
     def test_ready_comparison_info_shares_the_toolbar_and_follows_the_pdf(self):
         """Warnings stay available without pushing the PDF down, even in a narrow desktop pane or phone."""

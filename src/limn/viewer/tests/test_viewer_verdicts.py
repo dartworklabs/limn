@@ -9163,21 +9163,25 @@ class EdgeKeys(VerdictBase):
       b.focus({preventScroll:true}); return document.activeElement===b;}"""
 
     def test_shift_tab_on_a_phone_goes_to_the_position_button_or_the_tool_bar_it_came_from(self):
-        """390x844 by touch, page 2 zoomed and read: nothing comes before the pages (the nav bar, the outline and the section
-        strip are not drawn), so Shift+Tab from page 2's first stop goes to the position button - not to page 1's line,
-        which scrolled the pages back - and the pages do not move. 1 pressed on the tool bar's [더보기] saves 채택, and
-        Shift+Tab from the line goes back to [더보기]."""
+        """On a phone, Shift+Tab from page 2 returns to the control that brought focus into the pages.
+        Without such a control it reaches the position button. Neither case scrolls the pages."""
         page = self.on("fig", **self.PHONE)
         page.evaluate("setSide(false)")
         page.evaluate("()=>{setScale(PAGE_SCALE*2.5,false); ZOOMED=true;}")
         settle(page)
         page.evaluate(SCROLL, [2, "top"])
         settle(page)
-        self.assertEqual(page.evaluate("[READING_LINE_PAGE, findEdgeStop(false)]"), [2, None])
+        self.assertEqual(page.evaluate("[READING_LINE_PAGE, findEdgeStop(false)?.id]"), [2, "btn-settings"])
         self.assertTrue(page.evaluate(self.FIRST_STOP, 2))
         top = page.evaluate("document.querySelector('#left').scrollTop")
         page.keyboard.press("Shift+Tab")
         self.assertEqual(page.evaluate("document.activeElement.id"), "btn-pos")
+        self.assertEqual(page.evaluate("[document.querySelector('#left').scrollTop, READING_LINE_PAGE]"), [top, 2])
+        page.focus("#btn-settings")
+        page.keyboard.press("Tab")
+        self.assertEqual(page.evaluate(FOCUS_AT)[0], 2)
+        page.keyboard.press("Shift+Tab")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "btn-settings")
         self.assertEqual(page.evaluate("[document.querySelector('#left').scrollTop, READING_LINE_PAGE]"), [top, 2])
         page.focus("#btn-more")
         page.keyboard.press("1")
@@ -9364,11 +9368,8 @@ class EdgeKeys(VerdictBase):
         self.assertEqual(page.evaluate("[document.querySelector('#left').scrollTop, pageUnderReadingLine()]"), [top, 1])
 
     def test_a_phones_first_tab_keeps_the_pages_where_they_are(self):
-        """390x844, just opened, nothing focused: no stop is drawn before the pages on a phone (no nav bar, outline or
-        section strip), so its first Tab from a keyboard fell to the first line in the pages - page 4's on the 91-page
-        figure document, scrolled 0 -> 2067px (0.4.36 RC). Page 1 takes no verdict and is read, the pages zoomed in all
-        the way so page 2's line is far below: the first Tab goes past the pages, not into a line, and the pages stay
-        where they are."""
+        """On a phone the first Tab reaches the header. Page 1 takes no verdict and page 2's line is
+        far below the view. Reaching it through the DOM's tab order would scroll away from page 1."""
         fmap = helpers_figure.viewer_map()
         fmap["pages"][0]["verdict"] = False
         helpers_figure.viewer_build(self.fig, helpers_figure.BUILD2, fmap)
@@ -9379,16 +9380,22 @@ class EdgeKeys(VerdictBase):
         settle(page)
         page.evaluate("document.activeElement&&document.activeElement.blur()")
         self.assertEqual(
-            page.evaluate("[document.activeElement===document.body, findEdgeStop(false), pageUnderReadingLine()]"),
-            [True, None, 1],
+            page.evaluate("[document.activeElement===document.body, findEdgeStop(false)?.id, pageUnderReadingLine()]"),
+            [True, "btn-settings", 1],
         )
         self.assertFalse(page.evaluate(ON_TOP, '#doc .pv[data-page="2"] .vd-b'))
         top = page.evaluate("document.querySelector('#left').scrollTop")
         page.keyboard.press("Tab")
-        got = page.evaluate(
-            "()=>{const a=document.activeElement; return [a===document.body,!!a.closest&&!!a.closest('#doc .pv'),Math.round(document.querySelector('#left').scrollTop)];}"
-        )
-        self.assertEqual(got, [False, False, round(top)])
+        self.assertEqual(page.evaluate("document.activeElement.id"), "phone-doc")
+        self.assertEqual(page.evaluate("[document.querySelector('#left').scrollTop, pageUnderReadingLine()]"), [top, 1])
+
+        # Continue from the last header stop through the page with no verdict, past the off-screen line.
+        page.focus("#btn-settings")
+        page.keyboard.press("Tab")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "left")
+        page.keyboard.press("Tab")
+        self.assertTrue(page.evaluate("document.activeElement===findEdgeStop(true)"))
+        self.assertEqual(page.evaluate("[document.querySelector('#left').scrollTop, pageUnderReadingLine()]"), [top, 1])
 
     # Page 1 (landscape) f of the area tall at the top, read, page 2 (portrait) and its line under it.
     SMALL = """f=>{setScale(f*document.querySelector('#left').clientHeight/META.pages[0].pt_h,false); ZOOMED=true; document.querySelector('#left').scrollTop=0;}"""

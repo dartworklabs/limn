@@ -50,7 +50,8 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 .sg-diff .rd-del,#revision-other .rd-del,#revision-diff .rd-del{background:color-mix(in srgb,var(--destructive) 8%,var(--sidebar));
   color:color-mix(in srgb,var(--destructive) 75%,var(--foreground))}
 #revision-controls{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;padding:var(--space-1) var(--space-4);background:var(--sidebar);border-bottom:1px solid var(--border-seam)}
-#revision-controls button[aria-pressed=true]{background:var(--accent);color:var(--foreground)}
+#revision-controls :is([aria-pressed=true],[aria-expanded=true]),
+#revision-range button[aria-pressed=true],#revision-other-toggle[aria-expanded=true]{background-color:var(--active-surface);color:var(--primary)}
 #revision-status{font-size:var(--text-xs);line-height:round(1.55em,1px);color:var(--muted-foreground);padding:var(--space-1) var(--space-4);background:var(--sidebar)}
 #revision-warning{font-size:var(--text-xs);color:var(--warning);padding:0 var(--space-4);background:var(--sidebar)}
 #revision-warning summary{cursor:pointer}
@@ -89,7 +90,6 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
   gap:var(--space-1);padding:var(--space-2);background:var(--sidebar);border-bottom:1px solid var(--border)}
 #revision-range button{flex:1 1 auto;min-width:0;max-width:100%;height:auto;min-height:var(--control-h);
   padding-inline:var(--space-2);font-size:var(--text-sm);white-space:normal}
-#revision-range [aria-pressed=true]{background:var(--accent);color:var(--primary)}
 #revision-range [data-range=from][aria-pressed=true] .ic{display:none}
 #revision-range [data-range=last] .k{font-weight:600;font-variant-numeric:tabular-nums}
 #revision-note{font-size:var(--text-sm);padding:0 var(--space-1);flex:1 1 50%;font-weight:600;color:var(--foreground)}
@@ -100,7 +100,6 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 #revision-commits-toggle .labels>span{grid-area:1/1}
 #revision-commits-toggle[aria-expanded=true] .labels>span:last-child,
 #revision-commits-toggle[aria-expanded=false] .labels>span:first-child{visibility:hidden}
-#revision-commits-toggle[aria-expanded=true],#revision-info[aria-expanded=true]{background:var(--accent)}
 #revision-commits-toggle .medium,#revision-controls .short,#revision-whole .ic,#revision-info:not(.has-warnings) :is(.ic-triangle-alert,span),#revision-info.has-warnings .ic-info{display:none}
 #revision-info{padding-inline:var(--space-1);min-width:var(--control-h);font-variant-numeric:tabular-nums}
 #revision-info.has-warnings{color:var(--warning)}
@@ -109,7 +108,6 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 #revision-view:is([data-format=rendered],[data-format=source]):has(#revision-status:not(:empty)) .revision-summary{display:inline-flex}
 #revision-nav[hidden]~.revision-summary{margin-left:auto}
 .revision-summary[aria-expanded=false] .ic-x,.revision-summary[aria-expanded=true] .ic-info{display:none}
-#revision-controls .revision-summary[aria-expanded=true]{background:var(--accent);color:var(--primary)}
 #revision-view:is([data-format=rendered],[data-format=source]) #revision-status:not(:empty){
   font-size:var(--text-sm);padding:var(--space-2) var(--space-3);color:var(--foreground);background:var(--accent);border-bottom:1px solid var(--border-seam)}
 /* Build progress, failures and changes to the PDF scope stay visible. */
@@ -188,8 +186,8 @@ button.rc-row{position:relative;display:flex;align-items:stretch;justify-content
   #revision-controls #mdc-at::after{content:attr(data-compact)}
   #revision-controls .revision-summary{padding:0}
   #revision-controls{padding-inline:var(--space-1)}
-  #revision-controls>button{padding-inline:var(--space-1)}
-  #revision-controls>button,#revision-zoom button{border-color:transparent}
+  /* Keep adjacent active fills separate without narrowing the touch targets. */
+  #revision-controls>button{padding-inline:var(--space-1);background-clip:padding-box}
 }
 @container revision (width < 404px){
   #revision-controls:has(#revision-whole:not([hidden])) #revision-zoom-value{position:absolute;width:1px;min-width:0;overflow:hidden;clip-path:inset(50%)}

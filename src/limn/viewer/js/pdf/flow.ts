@@ -770,9 +770,9 @@ function searchOrder(first: SearchHit, second: SearchHit) {
 // standing on them - while they are up: where a hit is shown.
 function searchArea() {
   const area = popoverFreeArea(),
-    navigationBar = $('#doc-nav'),
+    navigationBar = $('#doc-search'),
     dock = $('#status-dock');
-  if (BAND === LAYOUT_BAND.PHONE && navigationBar.getClientRects().length) {
+  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open && navigationBar.getClientRects().length) {
     area.bottom = Math.min(area.bottom, navigationBar.getBoundingClientRect().top);
     if (dock.getClientRects().length) area.bottom = Math.min(area.bottom, dock.getBoundingClientRect().top);
   }
@@ -784,7 +784,7 @@ function searchRows() {
   if (BAND === LAYOUT_BAND.PHONE && SEARCH.open)
     document.documentElement.style.setProperty(
       '--search-rows',
-      Math.round($('#doc-nav').getBoundingClientRect().height) + 'px',
+      Math.round($('#doc-search').getBoundingClientRect().height) + 'px',
     );
 }
 // Scrolls a hit into the free part of the PDF area unless every line of it already is there, with 8px to spare: its
@@ -1238,7 +1238,7 @@ function searchFrom(previous: Element | null) {
   SEARCH.back =
     previous instanceof HTMLElement &&
     previous !== document.body &&
-    previous !== $('#search-open') &&
+    (previous !== $('#search-open') || BAND === LAYOUT_BAND.PHONE) &&
     !previous.closest('dialog')
       ? previous
       : null;

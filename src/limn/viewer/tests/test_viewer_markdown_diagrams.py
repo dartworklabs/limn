@@ -32,7 +32,7 @@ class Diagrams(MarkdownBase):
         widths = []
         for button in toggles:
             self.assertIn("핀 목록", button.inner_text())
-            self.assertTrue(button.locator(".ic-panel-left").is_visible())
+            self.assertTrue(button.locator(".ic-pin").is_visible())
             self.assertEqual(button.locator(".side-n").inner_text(), "0")
             self.assertIn("패널 펴기", button.get_attribute("aria-label"))
             self.assertEqual(button.evaluate("e=>getComputedStyle(e).boxShadow"), "none")

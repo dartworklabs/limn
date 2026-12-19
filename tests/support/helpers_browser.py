@@ -124,15 +124,16 @@ MISSES_24 = """sel => [...document.querySelectorAll(sel)].filter(e => {const r =
     return !!h && (h === e || e.contains(h));});}).map(e => e.className + ' ' + e.textContent.trim())"""
 # Every visible segmented control under root, as drawn: its drawn track (a ladder's .lad-t, else the .seg itself), the track's
 # height and radius, the selected thumb's insets from the track (top, bottom) and the end segments' (left, right), the thumb's
-# radius, and its shadow's reach below it (y offset + blur, px).
+# radius and shadow, and the fills of the track and its buttons.
 SEGMENTS = """root => [...document.querySelectorAll(root + ' .seg')].filter(s => s.getClientRects().length).map(s => {
   const t = s.querySelector(':scope>.lad-t') || s, T = t.getBoundingClientRect(), bs = [...t.querySelectorAll(':scope>button')];
   const on = t.querySelector(':scope>button.on') || bs[0], O = on.getBoundingClientRect(), cs = getComputedStyle(on);
-  const sh = cs.boxShadow === 'none' ? [0, 0] : cs.boxShadow.replace(/rgba?\\([^)]*\\)/, '').trim().split(/\\s+/).map(parseFloat).slice(1, 3);
   const r1 = v => Math.round(v * 10) / 10;
   return {id: s.id || s.className, h: r1(T.height), top: r1(O.top - T.top), bottom: r1(T.bottom - O.bottom),
     left: r1(bs[0].getBoundingClientRect().left - T.left), right: r1(T.right - bs[bs.length - 1].getBoundingClientRect().right),
-    rTrack: parseFloat(getComputedStyle(t).borderTopLeftRadius), rThumb: parseFloat(cs.borderTopLeftRadius), reach: sh[0] + sh[1]};})"""
+    rTrack: parseFloat(getComputedStyle(t).borderTopLeftRadius), rThumb: parseFloat(cs.borderTopLeftRadius), shadow: cs.boxShadow,
+    track: getComputedStyle(t).backgroundColor, selected: cs.backgroundColor,
+    others: bs.filter(b => b !== on).map(b => getComputedStyle(b).backgroundColor)};})"""
 # The ink of each box in a screenshot (base64 PNG at the device pixel ratio, boxes in the shot's CSS px): the pixels that differ
 # from the box's own background - read at its left edge, at mid height in a fill, at the top corner of a ghost - each pixel row's
 # and column's coverage the strongest difference over the box's strongest; the ink's vertical centre and its left and right

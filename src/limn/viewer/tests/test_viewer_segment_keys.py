@@ -2,7 +2,7 @@
 
 The whole group is one Tab stop - the chosen word - and Tab leaves it at once; inside it the arrows move the focus to the
 previous or next word and choose it (wrapping at the ends), Home and End go to its first and last word, and a word that is
-disabled is passed over. Each group kind is walked: one in the page's markup ([더보기]'s theme), one the composer shows
+disabled is passed over. Each group kind is walked: one in the page's markup ([설정]'s theme), one the composer shows
 later (its kind row), the assignee row that draws its words again on every pick - the focus must stay on the word in the
 same place - and the edit card's rows, drawn when it opens. The list order and the range ladders also keep their keyboard focus.
 Chromium and Firefox, since focus moves and Tab order are the browser's.
@@ -22,7 +22,7 @@ GROUPS = """() => [...document.querySelectorAll('[role=radiogroup]')].filter(g =
       w.getAttribute('aria-checked') === 'true', w.tabIndex])}))"""
 # Counts the presses (clicks) on any radio group's word, in SEG_CLICKS.
 CLICKS = "window.SEG_CLICKS=0; document.addEventListener('click',e=>{if(e.target.closest('[role=radio]'))SEG_CLICKS++;},true)"
-# [더보기]'s language row: the focused word's language and whether it is chosen, the words holding a Tab stop, the presses
+# [설정]'s language row: the focused word's language and whether it is chosen, the words holding a Tab stop, the presses
 # counted (CLICKS) and whether the page is still the one marked (STAY: a choice reopens it).
 LANG_STATE = """(() => {const a = document.activeElement, ws = [...document.querySelectorAll('#m-lang [role=radio]')];
   return {at: a.dataset.lang, checked: a.getAttribute('aria-checked') === 'true', stops: ws.filter(w => w.tabIndex === 0)
@@ -131,11 +131,30 @@ class SegmentKeys(BrowserBase):
         self.assertEqual((back["group"], back["checked"]), (group, True))
         self.assertNotEqual(at("Shift+Tab")["group"], group, "Shift+Tab stayed in %s" % group)
 
+    def test_switching_tools_keeps_the_launcher_for_escape(self):
+        """Both launchers open their own group. Tab and Enter change tools without losing the way back."""
+        page = self.open(0, viewport={"width": 1440, "height": 900})
+        for launcher, group, control in (("#btn-settings", "settings", "#m-theme"), ("#btn-more", "view", "#m-zoom")):
+            with self.subTest(group=group):
+                page.locator(launcher).press("Enter")
+                page.wait_for_selector(f"#more[open][data-group={group}] {control}")
+                self.assertEqual(page.get_attribute(launcher, "aria-expanded"), "true")
+                page.focus("#more-groups [data-group=view]")
+                page.keyboard.press("Tab")
+                self.assertTrue(page.is_visible("#more-groups [data-group=pins]:focus"))
+                page.keyboard.press("Enter")
+                self.assertTrue(page.is_visible("#m-trash"))
+                self.assertFalse(page.is_visible(control))
+                pressed = page.locator("#more-groups [aria-pressed=true]")
+                self.assertEqual(pressed.get_attribute("data-group"), "pins")
+                page.keyboard.press("Escape")
+                page.wait_for_selector(f"{launcher}[aria-expanded=false]:focus")
+
     def test_the_arrows_home_and_end_walk_and_choose_the_theme(self):
-        """[더보기]'s theme [시스템 | 밝게 | 어둡게], chosen 밝게: → chooses 어둡게 and the page turns dark, → wraps to
+        """[설정]'s theme [시스템 | 밝게 | 어둡게], chosen 밝게: → chooses 어둡게 and the page turns dark, → wraps to
         시스템, ← back to 어둡게, Home 시스템, End 어둡게, ↑ 밝게, ↓ 어둡게 - the focus on the chosen word every time."""
         page = self.open(0, viewport={"width": 1440, "height": 900})
-        page.locator("#btn-more").click()
+        page.locator("#btn-settings").click()
         page.wait_for_selector("#more[open]")
         settle(page)
         self.assert_one_stop_each(page)
@@ -158,10 +177,10 @@ class SegmentKeys(BrowserBase):
         self.tab_leaves(page, "m-theme")
 
     def test_a_key_onto_the_chosen_word_only_moves_the_focus(self):
-        """A key that lands on the word already chosen presses nothing: [더보기]'s theme, 시스템 chosen - Home presses
+        """A key that lands on the word already chosen presses nothing: [설정]'s theme, 시스템 chosen - Home presses
         nothing, End chooses 어둡게, a second End nothing."""
         page = self.open(0, viewport={"width": 1440, "height": 900})
-        page.locator("#btn-more").click()
+        page.locator("#btn-settings").click()
         page.wait_for_selector("#more[open]")
         page.evaluate("setTheme('system')")
         settle(page)
@@ -174,12 +193,12 @@ class SegmentKeys(BrowserBase):
         self.assert_one_stop_each(page)
 
     def test_the_language_is_walked_without_choosing_and_chosen_with_enter_or_space(self):
-        """[더보기]'s language reopens the page when chosen, so its keys only move the focus (data-seg-manual): → from
+        """[설정]'s language reopens the page when chosen, so its keys only move the focus (data-seg-manual): → from
         한국어 puts the focus on English and chooses nothing - the page stays, nothing is pressed - and Home, End and ←
         walk on; the stop goes with the focus, and once Tab has left it is the chosen word again, where Shift+Tab comes
         back. Enter on English reopens the page in English; there Space on 한국어, reached with ←, reopens it in Korean."""
         page = self.open(0, viewport={"width": 1440, "height": 900})
-        page.locator("#btn-more").click()
+        page.locator("#btn-settings").click()
         page.wait_for_selector("#more[open]")
         settle(page)
         page.evaluate(CLICKS + "; window.STAY = 1")
@@ -251,7 +270,7 @@ class SegmentKeys(BrowserBase):
     def test_a_disabled_word_is_passed_over(self):
         """With 밝게 disabled, → from 시스템 goes to 어둡게 and ← from 어둡게 back to 시스템."""
         page = self.open(0, viewport={"width": 1440, "height": 900})
-        page.locator("#btn-more").click()
+        page.locator("#btn-settings").click()
         page.wait_for_selector("#more[open]")
         page.evaluate("setTheme('system')")
         page.evaluate("document.querySelector('#m-theme [data-theme=light]').disabled = true")
@@ -398,7 +417,7 @@ class SegmentKeys(BrowserBase):
                 page = self.open(0, viewport={"width": width, "height": 900})
                 page.evaluate("setSide(true)")
                 settle(page)
-                page.locator("#btn-more").click()
+                page.locator("#btn-settings").click()
                 self.assertEqual(page.locator("#m-size").count(), 0)
                 self.assert_one_stop_each(page)
                 page.keyboard.press("Escape")
@@ -567,7 +586,7 @@ class SegmentKeys(BrowserBase):
         page.focus("#list-order [aria-checked=true]")
         self.assertEqual(self.key(page, "ArrowRight")["at"], "id")
         self.assertEqual(self.key(page, "ArrowLeft")["at"], "new")
-        page.locator("#btn-more").click()
+        page.locator("#btn-settings").click()
         page.wait_for_selector("#more[open]")
         settle(page)
         page.keyboard.press("Escape")

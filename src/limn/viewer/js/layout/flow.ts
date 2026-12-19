@@ -234,6 +234,12 @@ function placeBarTools() {
   if (LAYOUT === LAYOUT_MODE.WIDE) {
     if (bar.parentElement !== $('#doc-nav')) $('#nav-side').before(bar);
   } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
+  const pages = $('#nav-page');
+  if (BAND === LAYOUT_BAND.TABLET_SHEET) {
+    if (pages.parentElement !== toolsGroup) toolsGroup.prepend(pages);
+  } else if (pages.parentElement !== $('#doc-nav')) {
+    $('#split-open').after(pages);
+  }
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
@@ -821,30 +827,37 @@ function showSheet(dialog: HTMLDialogElement) {
   dialog.showModal();
   dialog.focus({ preventScroll: true });
 }
-// Opens [더보기] with its view group drawn for now: the zoom figure, and
-// its foot on one ink line (footInk); on the wide desktop it is a menu under [⋯] (placeMore), which says it is open
-// (aria-expanded).
-function openMore() {
+// One dialog keeps the same controls, keyboard handlers and return path for each entry point.
+// Switching groups must not change the launcher that receives focus on dismissal.
+let menuLauncher: HTMLElement | undefined;
+function openMore(group = 'settings', launcher?: HTMLElement) {
   const sheet = $('#more');
-  if (sheet.open) return;
-  hideTip();
-  frameHost().drawZoom();
+  if (!sheet.open) {
+    menuLauncher = launcher ?? menuLauncher ?? $('#btn-settings');
+    hideTip();
+    frameHost().drawZoom();
+    menuLauncher.setAttribute('aria-expanded', 'true');
+  }
+  sheet.dataset.group = group;
+  for (const tab of findAll(sheet, '#more-groups button', HTMLButtonElement))
+    tab.setAttribute('aria-pressed', String(tab.dataset.group === group));
   placeMore();
-  showSheet(sheet);
+  if (!sheet.open) showSheet(sheet);
+  sheet.scrollTop = 0;
   footInk();
-  $('#btn-more').setAttribute('aria-expanded', 'true');
 }
-$('#more').addEventListener('close', () => $('#btn-more').setAttribute('aria-expanded', 'false'));
-// The wide desktop's [더보기] as a menu under [⋯]: its top 4px under the button and its right edge on the button's -
-// the --more-top and --more-right that body.lay-wide #more reads (the compact sheets ignore them). Again on a relayout
-// while open.
+$('#more').addEventListener('close', () => {
+  if (!$('#more').open) menuLauncher?.setAttribute('aria-expanded', 'false');
+});
+// The document tab can be near the left edge. Keep the full menu on screen.
 function placeMore() {
-  const button = $('#btn-more');
-  if (LAYOUT !== LAYOUT_MODE.WIDE || !button.getClientRects().length) return;
+  const button = menuLauncher;
+  if (LAYOUT !== LAYOUT_MODE.WIDE || !button?.getClientRects().length) return;
   const rect = button.getBoundingClientRect(),
-    menu = $('#more');
+    menu = $('#more'),
+    width = document.documentElement.clientWidth;
   menu.style.setProperty('--more-top', rect.bottom + 4 + 'px');
-  menu.style.setProperty('--more-right', document.documentElement.clientWidth - rect.right + 'px');
+  menu.style.setProperty('--more-right', Math.max(8, Math.min(width - rect.right, width - 368)) + 'px');
 }
 // How far the foot's wordmark and version drop so their ink bottoms meet [도움말]'s: from the label's Hangul ink
 // descent below the shared baseline and the version's (px, positive = below). The wordmark has none ("limn" ends on the
@@ -939,7 +952,8 @@ for (const dialogSelector of ['#more', '#help', '#nav-sheet', '#status-list', '#
 // However the navigation sheet closes, the focus goes back to the button that opens it - unless it closed for the
 // search.
 $('#nav-sheet').addEventListener('close', () => {
-  const button = $('#btn-pos');
+  const button = $('#nav-sheet').dataset.from === 'phone-doc' ? $('#phone-doc') : $('#btn-pos');
+  delete $('#nav-sheet').dataset.from;
   // Its search row has put the focus in the search field.
   if (frameHost().searchOpen()) return;
   if (button.getClientRects().length) button.focus({ preventScroll: true });
