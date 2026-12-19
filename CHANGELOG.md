@@ -8,10 +8,12 @@
   Clicking **Undo** checks the original close and sends its revision to the server. If the pin changes
   before the server can reopen it, the viewer refreshes the pin list and reports the conflict.
 - When a pin save loses its response, Limn uses the original save key to identify the pin, even
-  when other pins have the same note. It confirms the pin is outside Trash before closing the
-  draft or offering **Undo**. If the pin was deleted during the retry or the list cannot confirm
-  it, the draft stays open. If the same pin was already in Trash when you clicked **Save again**
-  and is still there, Limn makes one attempt to save a new pin.
+  when other pins have the same note. It closes the draft and offers **Undo** only when the
+  active pin list and Trash from the server confirm the pin is active. Cached lists cannot confirm
+  the save. **Save again** can create a new pin once if the original was already known from the
+  server to be in Trash at the press and a fresh check finds the same ID and revision only in Trash.
+  If the pin was restored and withdrawn again in the meantime, the draft stays open without
+  **Undo**. Saving a new pin requires another press.
 - During the same document visit, retrying the same verdict on the same page and build reuses
   the save attempt’s key if both the save response and lookup are lost or the following pin list
   fails to confirm the save. This includes a repeat press queued while that attempt was pending.

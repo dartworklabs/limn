@@ -25069,8 +25069,7 @@ function composerVerdict() {
   return COMPOSER_VERDICT;
 }
 
-// The pin list a save changes (pins/flow-list.ts, pins/flow-actions.ts): read again after a save, an append or a move,
-// and a saved pin taken back by its [되돌리기].
+/** Refresh the displayed pin lists, verify replays against the server and undo a saved pin. */
 let COMPOSER_PINS = null;
 // Registers the pin list a save changes; js/main.ts calls it once.
 function setComposerPins(pins) {
@@ -32978,8 +32977,13 @@ async function savePin(verdict) {
   // The same location in a later selection or the same text sent by another person is a new request.
   const login = META?.me?.login,
     request = JSON.stringify([visit, intent, login, fields, body]),
-    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null,
-    droppedAtPress = previous ? DROPPED : [];
+    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
+  // Only an unambiguous server deletion at the press can authorize a replacement. A restore advances the revision.
+  const droppedAtPress = new Map();
+  if (previous && composerPins().serverPinsCurrent() && DROPPED.length) {
+    for (const pin of DROPPED) if (pin.rev !== undefined) droppedAtPress.set(pin.id, pin.rev);
+    for (const list of [OPEN_ALL, REVIEW_ALL, DONE_ALL]) for (const pin of list) droppedAtPress.delete(pin.id);
+  }
   /** A different visit, person or selection cannot inherit a pending key or authorize another write. */
   const ownsRequest = () =>
     META?.me?.login === login && COMPOSE.intent === intent && composeOwns(selection, box, visit, fields);
@@ -33097,21 +33101,25 @@ async function savePin(verdict) {
       return null;
     }
     if (!data.replay) return data;
-    // Replays include Trash. Confirm the live pin before clearing the draft or offering undo. A deletion during
-    // this request wins. Only a pin already in Trash at the press can make that press a new save, at most once.
+    // Replays include Trash. A cached or split snapshot can neither confirm the save nor authorize another write.
     const { id } = data,
-      loaded = await composerPins().load(),
-      dropped = DROPPED.some((pin) => pin.id === id);
-    if (loaded && !dropped && findAnyPin(id)) return data;
+      loaded = (await composerPins().loadServerPins()) && composerPins().serverPinsCurrent(),
+      dropped = DROPPED.find((pin) => pin.id === id),
+      live = findAnyPin(id);
+    if (loaded && live && !dropped) return data;
     if (!ownsRequest()) return null;
-    if (loaded && dropped && attempt && droppedAtPress.some((pin) => pin.id === id) && composerQueue().keyed())
-      return write(null);
+    if (loaded && !live && dropped && attempt && composerQueue().keyed()) {
+      const revision = droppedAtPress.get(id);
+      if (revision !== undefined && revision === dropped.rev) return write(null);
+    }
     if (idem) setComposeRetrySave({ request, idem, top });
-    const why = dropped
-      ? translateTemplate('핀 #{id} 삭제됨', { id })
-      : loaded
-        ? translateTemplate('핀 #{id} 이 없습니다', { id })
-        : translate('서버에 닿지 않습니다');
+    const why = !loaded
+      ? translate('서버에 닿지 않습니다')
+      : live && dropped
+        ? translateTemplate('{name}{p} 바뀌었습니다', { name: translate('핀 목록'), p: '이' })
+        : dropped
+          ? translateTemplate('핀 #{id} 삭제됨', { id })
+          : translateTemplate('핀 #{id} 이 없습니다', { id });
     apiFailed({ ...ask, source: 'POST /api/pin' }, why, false);
     return null;
   };
@@ -45931,7 +45939,7 @@ setComposerVerdict({
   undo: verdictUndo,
   dropped: verdictDropped,
 });
-setComposerPins({ load: loadPins, drop: dropPin });
+setComposerPins({ load: loadPins, loadServerPins, serverPinsCurrent, drop: dropPin });
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
 setPinFields({ snipEdit: editSnip, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({

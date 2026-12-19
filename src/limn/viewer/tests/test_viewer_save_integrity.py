@@ -8,6 +8,11 @@ from helpers_browser import BrowserBase, settle, until
 class ComposerRetry(BrowserBase):
     """A retry identifies the original write even after lost replies, refused requests and deletion in another tab."""
 
+    def lose_answer(self, route):
+        """Let the real handler process a write or its keyed lookup without delivering the response."""
+        self.answer(route.request)
+        route.abort()
+
     def uncertain_save(self, *, lose_list=False):
         """Commit a note but lose its response and either the keyed reply or the following Trash read."""
         page = self.open(0)
@@ -15,14 +20,9 @@ class ComposerRetry(BrowserBase):
         self.open_composer(page)
         page.fill("#note", "Check wording")
 
-        def lose_answer(route):
-            """Let the real handler answer both the write and its keyed lookup without delivering the responses."""
-            self.answer(route.request)
-            route.abort()
-
         if lose_list:
             page.route("**/api/pins/dropped", lambda route: route.abort(), times=1)
-        page.route("**/api/pin", lose_answer, times=1 if lose_list else 2)
+        page.route("**/api/pin", self.lose_answer, times=1 if lose_list else 2)
         page.click("#btn-save")
         page.wait_for_function("!COMPOSE.saving")
         self.assertEqual(page.input_value("#note"), "Check wording")
@@ -59,11 +59,8 @@ class ComposerRetry(BrowserBase):
         self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
         self.assertFalse(page.is_visible("#composer"))
 
-    def test_retry_after_observing_the_deletion_creates_a_fresh_pin(self):
-        """A new press after the original entered Trash must leave one active pin. Only that pin gets undo."""
-        page, saved = self.uncertain_save()
-        self.drop_elsewhere(page, saved)
-        self.assertTrue(page.evaluate("loadPins()"))
+    def check_fresh_save(self, page, saved):
+        """One explicit press after seeing the deletion creates one new pin with undo and leaves the old one in Trash."""
         page.click("#btn-save")
         page.wait_for_function("!COMPOSE.saving")
         self.assertEqual([pin.record["note"] for pin in ps.APP.snapshot_pins()], ["Check wording"])
@@ -73,27 +70,131 @@ class ComposerRetry(BrowserBase):
         self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(fresh.core.id))
         self.assertFalse(page.is_visible("#composer"))
 
-    def test_deletion_during_retry_keeps_the_draft_without_recreating_the_pin(self):
-        """A deletion after the press wins over its delayed replay. The user can submit the draft again."""
+    def test_retry_after_observing_the_deletion_creates_a_fresh_pin(self):
+        """A new press after the original entered Trash must leave one active pin. Only that pin gets undo."""
         page, saved = self.uncertain_save()
+        self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.check_fresh_save(page, saved)
+
+    def hold_retry(self, page, path="**/api/pin"):
+        """Hold a real replay or list answer from the retry while the server or connection changes."""
         pending = []
-        page.route("**/api/pin", lambda route: pending.append(route), times=1)
+        page.route(path, lambda route: pending.append(route), times=1)
         page.click("#btn-save")
         until(page, lambda: page.evaluate("true") and pending)
         (route,) = pending
-        reply = self.answer(route.request)
-        self.drop_elsewhere(page, saved)
-        route.fulfill(**reply)
+        return route, self.answer(route.request)
+
+    def lose_list(self, page, path):
+        """Let the browser detect a disconnect and fail the routed read so the viewer uses its own stored copy."""
+        page.context.set_offline(True)
+        page.wait_for_function("!navigator.onLine")
+        page.route(path, lambda route: route.abort(), times=1)
+
+    def check_draft_kept(self, page):
+        """An unverified retry leaves the submitted text editable without a saved-pin undo."""
         page.wait_for_function("!COMPOSE.saving")
         self.assertTrue(page.is_visible("#composer"))
         self.assertEqual(page.input_value("#note"), "Check wording")
         self.assertTrue(page.inner_text("#btn-save").startswith("다시 저장"))
         self.assertEqual(page.locator(".nt-chip").count(), 0)
+
+    def test_deletion_during_retry_keeps_the_draft_without_recreating_the_pin(self):
+        """A deletion after the press wins over its delayed replay. The user can submit the draft again."""
+        page, saved = self.uncertain_save()
+        route, reply = self.hold_retry(page)
+        self.drop_elsewhere(page, saved)
+        route.fulfill(**reply)
+        self.check_draft_kept(page)
+        self.assertFalse(ps.APP.snapshot_pins())
+        self.check_fresh_save(page, saved)
+
+    def test_retry_cannot_recreate_a_pin_restored_and_dropped_again_during_replay(self):
+        """A second deletion has the same pin number but was not the one visible at the press."""
+        page, saved = self.uncertain_save()
+        self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        first = trash_records()[0]["rev"]
+        route, reply = self.hold_retry(page)
+        page.evaluate("id=>api('POST /api/pins/{id}/restore',{id,body:{}})", saved)
+        self.drop_elsewhere(page, saved)
+        self.assertGreater(trash_records()[0]["rev"], first)
+        route.fulfill(**reply)
+        self.check_draft_kept(page)
+        self.assertFalse(ps.APP.snapshot_pins())
+        self.check_fresh_save(page, saved)
+
+    def test_retry_with_the_same_pin_in_both_server_lists_cannot_recreate_it(self):
+        """A withdrawal between the two reads leaves a split view. The next press must resolve it before saving."""
+        page, saved = self.uncertain_save()
+        route, active = self.hold_retry(page, "**/api/pins?all=1")
+        self.drop_elsewhere(page, saved)
+        route.fulfill(**active)
+        self.check_draft_kept(page)
         self.assertFalse(ps.APP.snapshot_pins())
         page.click("#btn-save")
+        self.check_draft_kept(page)
+        self.assertFalse(ps.APP.snapshot_pins())
+        self.check_fresh_save(page, saved)
+
+    def test_lookup_cannot_confirm_a_withdrawn_pin_from_cached_trash(self):
+        """The server's active list predates the withdrawal and the stored Trash list cannot reveal it."""
+        page, saved = self.uncertain_save()
+        page.route("**/api/pin", self.lose_answer, times=1)
+        route, active = self.hold_retry(page, "**/api/pins?all=1")
+        self.drop_elsewhere(page, saved)
+        self.lose_list(page, "**/api/pins/dropped")
+        route.fulfill(**active)
+        self.check_draft_kept(page)
+        self.assertIn("읽어 둔 화면", page.inner_text("body"))
+        self.assertFalse(ps.APP.snapshot_pins())
+
+    def test_retry_cannot_confirm_a_withdrawn_pin_from_cached_active_rows(self):
+        """Both cached lists still show the pin as live when verification loses the connection."""
+        page, saved = self.uncertain_save()
+        self.assertTrue(page.evaluate("loadPins()"))
+        route, reply = self.hold_retry(page)
+        self.drop_elsewhere(page, saved)
+        self.lose_list(page, "**/api/pins?all=1")
+        route.fulfill(**reply)
+        self.check_draft_kept(page)
+        self.assertIn("읽어 둔 화면", page.inner_text("body"))
+        self.assertFalse(ps.APP.snapshot_pins())
+
+    def test_cached_deletion_at_press_cannot_authorize_a_fresh_save_after_reconnect(self):
+        """The network returns before the press, but the last Trash list still came from storage."""
+        page, saved = self.uncertain_save()
+        self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.lose_list(page, "**/api/pins/dropped")
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertIn("읽어 둔 화면", page.inner_text("body"))
+        page.context.set_offline(False)
+        page.wait_for_function("navigator.onLine")
+        page.click("#btn-save")
+        self.check_draft_kept(page)
+        self.assertFalse(ps.APP.snapshot_pins())
+        self.check_fresh_save(page, saved)
+
+    def test_cached_deletion_during_replay_cannot_duplicate_a_restored_pin(self):
+        """The user saw a deletion, but a cache hit during verification hides a subsequent restore."""
+        page, saved = self.uncertain_save()
+        self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        route, reply = self.hold_retry(page)
+        page.evaluate("id=>api('POST /api/pins/{id}/restore',{id,body:{}})", saved)
+        self.lose_list(page, "**/api/pins?all=1")
+        route.fulfill(**reply)
+        self.check_draft_kept(page)
+        self.assertIn("읽어 둔 화면", page.inner_text("body"))
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        page.context.set_offline(False)
+        page.wait_for_function("navigator.onLine")
+        page.click("#btn-save")
         page.wait_for_function("!COMPOSE.saving")
-        self.assertEqual([pin.record["note"] for pin in ps.APP.snapshot_pins()], ["Check wording"])
-        self.assertEqual([row["id"] for row in trash_records()], [saved])
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
 
 
 class SaveIntegrity(BrowserBase):
