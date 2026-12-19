@@ -22,7 +22,7 @@ from limn.security.access import LOCAL_ACTOR
 from helpers import add_pin, edit_stored, extract_js_fn, find_record, js_i18n, ps, run_node, trash_records
 from helpers_access import ALICE, BOB_ACTOR, actor
 from helpers_authority import post_authority
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, settle, until
 from helpers_notices import COUNT_CONFIRMS, SCREENS, SEEN, WATCH_TOASTS, node_or_skip
 
 A = actor(ALICE)
@@ -447,6 +447,16 @@ class NoticeFlows(BrowserBase):
                 self.assertTrue(page.inner_text("#btn-save").startswith("핀 저장"))
                 self.no_toast(page)
 
+    def hold_successful_close(self, page, button, url):
+        """Apply the close once and return its intercepted route for the caller to abort after competing writes."""
+        held = []
+        page.route(url, lambda route: held.append(route), times=1)
+        page.click(button)
+        # Playwright can emit the request before it dispatches the route. Pump events until the route itself arrives.
+        until(page, lambda: page.evaluate("true") and held)
+        self.assertEqual(self.answer(held[0].request)["status"], 200)
+        return held[0]
+
     def test_close_and_retry_keep_the_revision_seen_before_another_person_claimed_the_pin(self):
         """An unseen claim blocks the first close. A claim on a reopened pin also blocks a lost close's retry."""
         for retry in (False, True):
@@ -467,18 +477,14 @@ class NoticeFlows(BrowserBase):
         close = '#pins .pin[data-id="%d"] [data-act=close]' % pid
         url = "**/api/pins/%d/close" % pid
         if retry:
-            held = []
-            page.route(url, lambda route: held.append(route), times=1)
-            with page.expect_request(url):
-                page.click(close)
-            self.assertEqual(self.answer(held[0].request)["status"], 200)
+            held = self.hold_successful_close(page, close, url)
             self.assertEqual(self.state(pid), "done")
             ps.APP.pin_lifecycle.reopen_pin(pid, post_authority(store, BOB_ACTOR, "reopen", pid))
         ps.APP.pin_claims.claim_pin(pid, post_authority(store, BOB_ACTOR, "claim", pid), 30)
         claimed = find_record(ps.APP.snapshot_pins(), pid)
         self.assertEqual(claimed["claimed_by"]["login"], BOB_ACTOR["login"])
         if retry:
-            held[0].abort()
+            held.abort()
             page.wait_for_function("rev => OPEN_ALL[0]?.rev === rev", arg=claimed["rev"])
         with page.expect_response(url) as answer:
             page.click('.nt-banner [data-act=notice-act]:has-text("다시 시도")' if retry else close)
@@ -488,7 +494,7 @@ class NoticeFlows(BrowserBase):
         self.assertEqual(answer.value.status, 409)
         self.assertEqual(answer.value.request.post_data_json, {"base_rev": rev})
         if retry:
-            self.assertEqual(held[0].request.post_data_json, {"base_rev": rev})
+            self.assertEqual(held.request.post_data_json, {"base_rev": rev})
         self.assertEqual(page.evaluate("OPEN_ALL[0].rev"), claimed["rev"])
         self.assertTrue(page.is_visible("#pins .pin.claimed"))
         self.assertIn("최신 값을 불러왔습니다", page.inner_text(".nt-banner"))
@@ -514,15 +520,11 @@ class NoticeFlows(BrowserBase):
         if case == "other login":
             ps.APP.pin_lifecycle.close_pin(pid, post_authority(store, BOB_ACTOR, "close", pid), CloseRequest())
         else:
-            held = []
-            page.route(url, lambda route: held.append(route), times=1)
-            with page.expect_request(url):
-                page.click(button)
-            self.assertEqual(self.answer(held[0].request)["status"], 200)
+            held = self.hold_successful_close(page, button, url)
             if case != "original":
                 ps.APP.pin_lifecycle.reopen_pin(pid, post_authority(store, A, "reopen", pid))
                 ps.APP.pin_claims.claim_pin(pid, post_authority(store, BOB_ACTOR, "claim", pid), 30)
-            held[0].abort()
+            held.abort()
             button = '.nt-banner [data-act=notice-act]:has-text("다시 시도")'
             page.wait_for_selector(button)
             if case == "original":
@@ -567,12 +569,7 @@ class NoticeFlows(BrowserBase):
         button = '#pins .pin[data-id="%d"] [data-act=close]' % pid
         url = "**/api/pins/%d" % pid
         if case == "retried and refreshed":
-            held = []
-            page.route(url + "/close", lambda route: held.append(route), times=1)
-            with page.expect_request(url + "/close"):
-                page.click(button)
-            self.assertEqual(self.answer(held[0].request)["status"], 200)
-            held[0].abort()
+            self.hold_successful_close(page, button, url + "/close").abort()
             button = '.nt-banner [data-act=notice-act]:has-text("다시 시도")'
         with page.expect_response(url + "/close") as answer:
             page.click(button)
