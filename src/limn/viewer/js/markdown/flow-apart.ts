@@ -75,7 +75,7 @@ function stopApartParse(parser: ApartParser, answer: { ok: false; limit: string 
 }
 // How a root is drawn apart: its class, the tip an in-document link gets instead of being followed (already in the
 // screen's language), the document whose tree its images are read from (treeDoc; the document on screen without one),
-// and whether its formulas are drawn (tex; the rendered compare keeps their source characters, ADR-0036 D3).
+// and whether its formulas are drawn (tex; compare defers typesetting until after the source diff).
 interface ApartDraw {
   className: string;
   linkTip: string;

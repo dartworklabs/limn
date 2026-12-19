@@ -1,10 +1,18 @@
 /** Load KaTeX and render formulas within the document budget while retaining their source TeX. */
 import type { MarkdownToken } from './flow-parse.ts';
 import { isRecord } from '../platform/tables.ts';
-import { MARKDOWN_LIMITS, MARKDOWN_VIEW } from './state.ts';
+import { MARKDOWN_LIMITS, MARKDOWN_VIEW, newRenderContext } from './state.ts';
 import type { RenderContext } from './state.ts';
 import { ANY_HIDDEN } from '../platform/hidden-chars.ts';
-import { OVER_ELEMENT_LIMIT, mapLines, countedElement, isPlainText, drawText, isPauseDue } from './view-elements.ts';
+import {
+  OVER_ELEMENT_LIMIT,
+  mapLines,
+  countedElement,
+  isPlainText,
+  drawText,
+  isPauseDue,
+  yieldToBrowser,
+} from './view-elements.ts';
 import { $, findAll } from '../platform/dom.ts';
 
 // ---------------- The TeX renderer (ADR-0036, docs/handbook/viewer.md §수식)
@@ -163,10 +171,9 @@ function drawTexBox(
 // every width read, then the classes on - so the whole document costs two layouts, not two per formula. The width read
 // is the drawn formula's own (.katex, an inline-block), which does not change when the box around it starts scrolling:
 // the pass settles at once.
-function fitWideFormulas() {
-  const column = $('#md');
-  if (!column || !MARKDOWN_VIEW.tex) return;
-  const boxes = findAll(column, 'code.md-math.md-tex', HTMLElement);
+function fitWideFormulas(column: HTMLElement | null = $('#md')) {
+  if (!column || (column.id === 'md' && !MARKDOWN_VIEW.tex)) return;
+  const boxes = findAll(column, 'code.md-math.md-tex,code.md-math>.md-formula-result', HTMLElement);
   if (!boxes.length) return;
   for (const box of boxes) box.classList.remove('md-tex-wide');
   const wide = boxes.filter((box) => {
@@ -208,6 +215,7 @@ function* drawMathBlock(
   const pre = countedElement('pre', context),
     code = countedElement('code', context);
   pre.className = 'md-math-block';
+  if (context.historical) deferFormula(pre, lines.join('\n'), blockTexBody(lines));
   mapLines(pre, token, 'math', context);
   pre.appendChild(code);
   top.appendChild(pre);
@@ -226,4 +234,61 @@ function* drawMathBlock(
   }
 }
 
-export { hasMath, loadTexRenderer, fitWideFormulas, drawMathBlock, inlineTexRun, drawTexBox, inlineTexBody };
+// Compare TeX as source. Keep the parser's delimiters and line pieces apart from the
+// comparison markup, so an inserted deletion never becomes part of a formula.
+type DeferredFormula = { source: string; tex: string | null; tails: HTMLElement[] };
+const deferredFormulas = new WeakMap<HTMLElement, DeferredFormula>();
+function deferFormula(box: HTMLElement, source: string, tex: string | null) {
+  const tails: HTMLElement[] = [];
+  deferredFormulas.set(box, { source, tex, tails });
+  return tails;
+}
+
+async function drawComparedFormulas(column: HTMLElement, live: () => boolean) {
+  const boxes = findAll(column, 'code.md-math,pre.md-math-block', HTMLElement);
+  if (!boxes.length || !(await loadTexRenderer()) || !live()) return;
+  const context = newRenderContext([]);
+  context.tex = 0;
+  context.els = column.querySelectorAll('*').length;
+  let started = performance.now();
+  for (const box of boxes) {
+    const formula = deferredFormulas.get(box);
+    if (!formula) continue;
+    if (performance.now() - started > 12) {
+      await yieldToBrowser();
+      if (!live()) return;
+      started = performance.now();
+    }
+    const display = box.tagName === 'PRE';
+    let drawn;
+    try {
+      drawn = drawTexBox('span', 'md-tex', formula.source, formula.tex, display, context);
+    } catch (error) {
+      if (error === OVER_ELEMENT_LIMIT) return;
+      throw error;
+    }
+    if (!drawn) continue;
+    // Keep changed source lines readable alongside the result, including deletions.
+    if ([box, ...formula.tails].some((piece) => piece.querySelector('.mdc-w'))) {
+      drawn.classList.add('md-formula-result');
+      box.prepend(drawn);
+    } else {
+      box.replaceChildren(...drawn.childNodes);
+      box.classList.add('md-tex');
+      box.dataset.tex = formula.source;
+      for (const tail of formula.tails) tail.remove();
+    }
+  }
+}
+
+export {
+  deferFormula,
+  drawComparedFormulas,
+  hasMath,
+  loadTexRenderer,
+  fitWideFormulas,
+  drawMathBlock,
+  inlineTexRun,
+  drawTexBox,
+  inlineTexBody,
+};

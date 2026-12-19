@@ -4718,7 +4718,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
     }"""
 
     def painted_at(self, page, sel, side, drawn_by_border):
-        """The colour Chromium paints on the 1px line along sel's `side`, mid-way along the edge (a screenshot of that pixel):
+        """The colour Chromium paints on the 1px line along sel's `side`, clear of the centre handle (a screenshot of that pixel):
         the border's row inside the box (a layout edge at a fraction of a pixel snaps to the nearest row), the shadow's row outside it - so a line something later in the page paints over
         reads as that something's colour."""
         r = page.evaluate(
@@ -4727,6 +4727,9 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
         )
         left, top, right, bottom = r
         along_x, along_y = left + (right - left) * 0.97, (top + bottom) / 2
+        if sel in ("#grip", "#right") and side == "left":
+            # The close handle straddles the seam at its midpoint.
+            along_y = top + (bottom - top) / 4
         inside = {
             "bottom": (along_x, bottom - 1),
             "top": (along_x, top),

@@ -8,6 +8,7 @@
 // changed in place (its words marked), one added, one taken out, one moved. One column: the new side, with the
 // taken-out blocks put back where they were. Nothing here picks, pins or follows an in-document link: the view reads.
 // Image loading is deferred until Git references have been bound to a side and the column has been laid out.
+import { drawComparedFormulas, fitWideFormulas } from '../markdown/view-math.ts';
 import { preparePictures } from '../markdown/view-figures.ts';
 import { prepareDiagrams, pairDiagrams } from '../markdown/view-diagrams.ts';
 import { bindPictures, loadPictures, pairPictures } from './view-pictures.ts';
@@ -1384,6 +1385,8 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     else if (operation.t === 'to') counts.move++;
   }
   const view = layColumn(oldSide.root, newSide.root, oldUnits, newUnits, ops, budget);
+  await drawComparedFormulas(view, live);
+  if (!live()) return;
   loadPictures(view);
   preparePictures(view);
   RENDERED_COMPARE.root = view;
@@ -1416,6 +1419,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     frame.appendChild(compareInfoLine(translate('이 커밋에서 파일을 지웠습니다 — 모든 블록이 뺀 블록입니다.')));
   frame.append(head, view);
   pane.replaceChildren(frame);
+  fitWideFormulas(view);
   prepareDiagrams(view);
   RENDERED_COMPARE.stops = changeGroups(view);
   const at = ringPinBlocks(pinTarget, scope, newUnits, answer.new);
@@ -1434,7 +1438,12 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     layGutterChips();
     RENDERED_COMPARE.ro = window.ResizeObserver
       ? new ResizeObserver(() => {
-          if (live()) requestAnimationFrame(layGutterChips);
+          if (live())
+            requestAnimationFrame(() => {
+              if (!live()) return;
+              fitWideFormulas(view);
+              layGutterChips();
+            });
         })
       : null;
     if (RENDERED_COMPARE.ro) RENDERED_COMPARE.ro.observe(view);

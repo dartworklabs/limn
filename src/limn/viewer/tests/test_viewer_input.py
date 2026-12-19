@@ -752,6 +752,16 @@ class DesktopPanelCollapse(ViewerBase):
         self.drag_grip(page, [page.evaluate(PROBE)["w"]])
         page.wait_for_function("!SIDE_OPEN&&!document.body.classList.contains('side-closing')")
 
+    def test_the_close_handle_answers_across_its_visible_width(self):
+        for inset in (2, -2):
+            with self.subTest(inset=inset):
+                page = self.view(DESK, prefs={"side": 400})
+                icon = page.locator("#grip svg").bounding_box()
+                x = icon["x"] + (icon["width"] if inset < 0 else 0) + inset
+                page.mouse.click(x, icon["y"] + icon["height"] / 2)
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+                self.assertEqual(page.evaluate(PROBE)["prefs"]["side"], 400)
+
     def test_drag_below_half_the_minimum_collapses_and_the_rail_reopens_to_the_saved_width(self):
         """The three zones while dragging, the collapsed wide layout, and a double-click on the rail."""
         for dev in (DESK, LAP):
@@ -1362,23 +1372,25 @@ class FoldOverlay(ViewerBase):
                 self.assertGreaterEqual((left + width) / 100, fx)
 
     def test_tapping_the_handle_never_clicks_what_lands_under_the_finger(self):
-        """s07: a tap cycles the width, and the ghost click that followed opened edits and cards."""
+        """A tap closes the panel without activating anything underneath it."""
         page = self.view(FOLD)
         cdp = self.cdp(page)
         self.open_panel(page, cdp)
         page.evaluate(CLICKS)
-        widths = []
-        for i in range(4):
-            if i:
-                self.before_next_tap(page)
-            g = page.locator("#grip").bounding_box()
-            self.tap(cdp, g["x"] + g["width"] / 2, 240)
-            settle(page)
-            widths.append(page.evaluate(PROBE)["w"])
-        nothing_follows(page)  # the taps' ghost clicks
-        self.assertEqual(len(set(widths)), 3)
+        width = page.evaluate(PROBE)["w"]
+        self.tap(cdp, *self.center(page, "#grip"))
+        settle(page)
+        nothing_follows(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertEqual(page.locator("#btn-side").get_attribute("aria-expanded"), "false")
         self.assertEqual([c for c in page.evaluate("window.__clicks") if c != "grip"], [])
         self.assertEqual(page.evaluate("[...document.querySelectorAll('.pin.editing')].length"), 0)
+
+        self.open_panel(page, cdp)
+        self.assertEqual(page.evaluate(PROBE)["w"], width)
+        page.mouse.click(*self.center(page, "#grip"))
+        settle(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
 
     def test_select_mode_tap_pick_never_clicks_the_panel_that_opens_under_it(self):
         """s12: a tap-pick in [선택] mode opened the panel under the finger and its ghost click (and ghost focus) hit it."""

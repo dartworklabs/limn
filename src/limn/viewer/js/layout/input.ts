@@ -6,7 +6,7 @@
 // zone (not-allowed cursor, release = minimum).
 // A collapsed wide panel leaves the handle as a 6px rail at the right edge: dragging it left past half the minimum
 // opens the panel at the minimum and then follows; a double-click (a tap on touch) opens it at the saved width. A tap
-// on an open handle (double-click with a mouse) cycles the presets. Keys follow gripKey() (WAI-ARIA window splitter).
+// or click on an open handle closes it. Keys follow gripKey() (WAI-ARIA window splitter).
 import { LAYOUT, MID_OVERLAY, REDUCED_MOTION_QUERY, SIDE_OPEN } from '../app/state.ts';
 import { SWALLOW_CLICK, endPress, hideTip, setSwallowClick } from '../platform/tooltip.ts';
 import {
@@ -103,7 +103,7 @@ const LONGPRESS_MS = 450;
     showSideWidth(snap.w, bounds);
     cue(snap.zone, drag.rail);
   });
-  // The release: a cancel restores the state before the drag; a tap opens the rail or cycles the presets; a rail drag
+  // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
   // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
   // in the min and blocked zones).
   const end = (event: PointerEvent) => {
@@ -121,11 +121,11 @@ const LONGPRESS_MS = 450;
       return;
     }
     if (!released.moved) {
-      if (released.mouse || Date.now() < SWALLOW_CLICK) return;
+      if ((released.mouse && released.rail) || Date.now() < SWALLOW_CLICK) return;
       if (released.rail) setSide(true, true, true);
-      else cycleSideWidth();
+      else toggleSide();
       // The tap moved the panel: the click that follows would land on whatever is under the finger now.
-      setSwallowClick(Date.now() + 400);
+      if (!released.mouse) setSwallowClick(Date.now() + 400);
       return;
     }
     if (released.rail) {
@@ -150,8 +150,7 @@ const LONGPRESS_MS = 450;
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
   grip.addEventListener('dblclick', () => {
-    if (SIDE_OPEN) cycleSideWidth();
-    else setSide(true, true, true);
+    if (!SIDE_OPEN) setSide(true, true, true);
   });
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
     if (LAYOUT === LAYOUT_MODE.NARROW) return;

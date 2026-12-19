@@ -89,7 +89,9 @@ body.md-surface #left{touch-action:pan-x pan-y pinch-zoom}
 .md code.md-math.md-tex{font-family:inherit;font-size:inherit}
 /* Only a drawn formula wider than the column (fitWideFormulas): it scrolls inside itself instead of reaching past the screen,
    where the page would put it out of reach. Such a box sits on its bottom edge, so the rule is never given to one that fits. */
-.md code.md-math.md-tex.md-tex-wide{display:inline-block;max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:bottom}
+.md .md-formula-result{margin-inline-end:var(--space-2);font-family:var(--font-sans)}
+.md pre.md-math-block.md-tex{padding:0;border:0;background:transparent;max-height:none;font:inherit}
+.md code.md-math.md-tex.md-tex-wide,.md code.md-math>.md-formula-result.md-tex-wide{display:inline-block;max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:bottom}
 .md .md-math-block.md-tex{margin:0 0 var(--space-3);overflow-x:auto;overflow-y:hidden}
 .md .md-math-block.md-tex .katex-display{margin:0}
 .md .md-tex .katex-mathml{user-select:none;-webkit-user-select:none}
@@ -193,7 +195,9 @@ dialog.md-inspect[open]{display:flex;flex-direction:column;width:96vw;height:92d
 .md .md-diagram-tools button[aria-pressed=true]{background:var(--card);color:var(--foreground);box-shadow:var(--shadow-sm)}
 .md .md-diagram-body,.md .md-diagram{display:block;position:relative;user-select:none;white-space:normal}
 .md .md-diagram{background:var(--card);border-radius:var(--radius-sm);padding:var(--space-2)}
-.md .md-diagram>svg{display:block;margin:auto;width:100%;height:auto;max-height:65dvh;pointer-events:none}
+.md .md-diagram>svg{display:block;margin:auto;width:100%;height:auto;max-height:44dvh;pointer-events:none}
 
+/* Constrain the drawing itself. Source mode keeps the ordinary scrollable code block. */
+.md pre[data-diagram-source]{max-height:none;overflow:visible}
 .md pre:has(.md-diagram-tools){font-family:var(--font-sans);white-space:normal}
 .md pre:has(.md-diagram-tools)>code{display:block;overflow:auto;white-space:pre}

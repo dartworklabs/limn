@@ -23,6 +23,27 @@ class Diagrams(MarkdownBase):
 
     MD_TEXT = FLOW + "\n" + SEQUENCE
 
+    def test_pin_toggle_without_review_count_shows_the_action(self):
+        page = self.open_md()
+        page.set_viewport_size({"width": 809, "height": 901})
+        page.wait_for_selector("body.lay-mid")
+        page.evaluate("setSide(false, true, false)")
+        button = page.locator("#btn-side")
+        button.locator(".ic-chevron-left").wait_for()
+        start = button.bounding_box()["x"]
+        button.click()
+        button.locator(".ic-x").wait_for()
+        self.assertEqual(button.bounding_box()["x"], start)
+        self.assertFalse(button.locator(".ic-chevron-left").is_visible())
+
+    def test_sequence_fits_without_scrolling_the_code_block(self):
+        page = self.open_md()
+        page.set_viewport_size({"width": 809, "height": 901})
+        block = page.locator("#md pre").last
+        block.locator(".md-diagram > svg").wait_for()
+        self.assertTrue(block.evaluate("e=>e.scrollHeight<=e.clientHeight+1 && e.scrollWidth<=e.clientWidth+1"))
+        self.assertTrue(block.locator(".md-enlarge").is_visible())
+
     def test_diagram_block_and_source_pin(self):
         page = self.open_md()
         page.set_default_timeout(8000)

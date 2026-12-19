@@ -586,6 +586,43 @@ ZWSP, WJ = "​", "⁠"
 HFM = "---\ntitle: {title}\nauthor: a\n---\n\n# 문서\n\nA{cc}B 문단이다.\n\n$$\nx = {x}\n$$\n\n인라인 {inl} 수식이다.\n\n끝 문단이다.\n"
 
 
+class RenderedEquations(OneNote):
+    """Compare source first, then typeset the surviving formulas."""
+
+    def texts(self):
+        return [
+            r"기온 차이 $\Delta T$ 계산." + "\n\n$$\nx = " + str(x) + "\n$$\n\n" + r"오류 $\badcommand$."
+            for x in (1, 2)
+        ]
+
+    def test_math_after_comparison(self):
+        page = self.open_compare()
+        view = page.locator("#revision-rendered .mdc-doc")
+        self.assertEqual(view.locator("p .katex").count(), 1)
+        self.assertEqual(view.locator("p[data-mdc]").count(), 0)
+        block = view.locator("pre.md-math-block[data-mdc=mod]")
+        self.assertIn("x=2", block.locator(".katex-html").text_content().replace(" ", ""))
+        self.assertIn("x = 1", block.locator("del.mdc-w").text_content())
+        self.assertIn("x = 2", block.locator("ins.mdc-w").text_content())
+        self.assertIn(r"$\badcommand$", view.text_content())
+
+
+class InlineEquations(OneNote):
+    """A token split across lines remains a single formula."""
+
+    def texts(self):
+        return [f"관측값 $x + {x}$을 구합니다.\n\n두 줄 $a +\nb$ 수식.\n" for x in (1, 2)]
+
+    def test_inline_formula_keeps_its_word_edits(self):
+        view = self.open_compare().locator("#revision-rendered .mdc-doc")
+        self.assertEqual(view.locator(".katex").count(), 2)
+        self.assertEqual(view.locator(".md-formula-result").get_attribute("data-tex"), "$x + 2$")
+        self.assertEqual(view.locator("del.mdc-w").text_content().strip(), "1")
+        self.assertEqual(view.locator("ins.mdc-w").text_content().strip(), "2")
+        self.assertEqual(view.locator("p").last.locator("code").count(), 1)
+        self.assertEqual(view.locator("p").last.locator("code").get_attribute("data-tex"), "$a +\nb$")
+
+
 class HiddenFrontMath(OneNote):
     """The front matter's title changes, a paragraph's hidden character changes (U+200B to U+2060, nothing else), display
     math changes, and an inline formula becomes inline code of the same text: the compare draws the same blocks the

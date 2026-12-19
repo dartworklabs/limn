@@ -15330,7 +15330,7 @@ function sizePreset(index) {
 // zone (not-allowed cursor, release = minimum).
 // A collapsed wide panel leaves the handle as a 6px rail at the right edge: dragging it left past half the minimum
 // opens the panel at the minimum and then follows; a double-click (a tap on touch) opens it at the saved width. A tap
-// on an open handle (double-click with a mouse) cycles the presets. Keys follow gripKey() (WAI-ARIA window splitter).
+// or click on an open handle closes it. Keys follow gripKey() (WAI-ARIA window splitter).
 const LONGPRESS_MS = 450;
 
 (function () {
@@ -15383,7 +15383,7 @@ const LONGPRESS_MS = 450;
     showSideWidth(snap.w, bounds);
     cue(snap.zone, drag.rail);
   });
-  // The release: a cancel restores the state before the drag; a tap opens the rail or cycles the presets; a rail drag
+  // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
   // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
   // in the min and blocked zones).
   const end = (event) => {
@@ -15401,11 +15401,11 @@ const LONGPRESS_MS = 450;
       return;
     }
     if (!released.moved) {
-      if (released.mouse || Date.now() < SWALLOW_CLICK) return;
+      if ((released.mouse && released.rail) || Date.now() < SWALLOW_CLICK) return;
       if (released.rail) setSide(true, true, true);
-      else cycleSideWidth();
+      else toggleSide();
       // The tap moved the panel: the click that follows would land on whatever is under the finger now.
-      setSwallowClick(Date.now() + 400);
+      if (!released.mouse) setSwallowClick(Date.now() + 400);
       return;
     }
     if (released.rail) {
@@ -15430,8 +15430,7 @@ const LONGPRESS_MS = 450;
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
   grip.addEventListener('dblclick', () => {
-    if (SIDE_OPEN) cycleSideWidth();
-    else setSide(true, true, true);
+    if (!SIDE_OPEN) setSide(true, true, true);
   });
   grip.addEventListener('keydown', (event) => {
     if (LAYOUT === LAYOUT_MODE.NARROW) return;
@@ -17394,6 +17393,548 @@ function lostElementTag(pin) {
     : null;
 }
 
+/** Own the source and reading state shared by the document surfaces, and the contexts used to render tokens. */
+const MARKDOWN_LIMITS = Object.freeze({
+  nesting: 20,
+  blocks: 30000,
+  inlines: 150000,
+  elements: 60000,
+  ms: 2000,
+  lines: 50000,
+  chunk: 2000,
+  tex: 10000,
+});
+// The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
+// shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
+// want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
+// redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
+const MARKDOWN_VIEW = {
+  gen: 0,
+  doc: '',
+  file: '',
+  name: '',
+  lines: [],
+  mtime: null,
+  asked: null,
+  at: 0,
+  limit: null,
+  heads: [],
+  els: 0,
+  marked: 0,
+  bom: false,
+  tex: 0,
+  shown: '',
+  want: null,
+  spot: null,
+};
+// A draw's render context (RenderContext): the source lines it numbers its blocks from (lines), the elements built so
+// far (els), the characters drawn in their boxes (marked), whether the next text drawn may be the file's first, its
+// byte-order mark kept (bom, drawText), the headings (heads), and how many formulas were drawn - a count to draw them
+// on, null not to draw them at all (tex, ADR-0036 D3: the rendered compare keeps the source characters, which its block
+// keys and its word diff read), and the document whose tree its images are read from (treeDoc; without one, the document
+// on screen). The renderer reads and writes only these; the document view's context is MARKDOWN_VIEW itself
+// (renderDocument), and a root drawn apart from it - the rendered compare's sides, the side pane's document
+// (markdown/flow-apart.ts) - is built with a context of its own (newRenderContext).
+// A fresh render context for lines: nothing built, its first text the file's first, its math kept as characters.
+function newRenderContext(lines) {
+  return { lines, els: 0, marked: 0, bom: String(lines[0] || '').charCodeAt(0) === 0xfeff, heads: [], tex: null };
+}
+// The render context a drawn root was built with (the compare's sides, keepRenderContext); any other root is the
+// document view's, MARKDOWN_VIEW.
+const ROOT_CONTEXTS = new WeakMap();
+function keepRenderContext(root, context) {
+  ROOT_CONTEXTS.set(root, context);
+}
+function renderContextOf(element) {
+  const root = element && element.closest('.md');
+  return (root && ROOT_CONTEXTS.get(root)) || MARKDOWN_VIEW;
+}
+
+/** Invalidate earlier requests and identify the draw that may publish its result. */
+function beginMarkdownDraw() {
+  return ++MARKDOWN_VIEW.gen;
+}
+
+/** Record which document owns the column, or an empty key while it is loading. */
+function setShownDocument(doc) {
+  MARKDOWN_VIEW.shown = doc;
+}
+
+/** Let the next poll retry a read that failed. */
+function forgetSourceStamp() {
+  MARKDOWN_VIEW.asked = null;
+  MARKDOWN_VIEW.mtime = null;
+}
+
+/** Remember a size refusal for the requested stamp, with no source or headings. */
+function recordOversizeSource() {
+  MARKDOWN_VIEW.lines = []; // 413: too large to send
+  MARKDOWN_VIEW.heads = [];
+  MARKDOWN_VIEW.mtime = MARKDOWN_VIEW.asked;
+}
+
+/** Install the source and return the previous lines when a new stamp replaces them on the same document. */
+function recordMarkdownSource(docKey, source) {
+  const before =
+    MARKDOWN_VIEW.doc === docKey && MARKDOWN_VIEW.mtime !== null && MARKDOWN_VIEW.mtime !== source.src_mtime
+      ? MARKDOWN_VIEW.lines
+      : null;
+  MARKDOWN_VIEW.doc = docKey;
+  MARKDOWN_VIEW.mtime = source.src_mtime;
+  MARKDOWN_VIEW.file = String(source.file || '');
+  MARKDOWN_VIEW.name = MARKDOWN_VIEW.file.split('/').pop() || MARKDOWN_VIEW.file;
+  MARKDOWN_VIEW.lines = Array.isArray(source.lines) ? source.lines.map(String) : [];
+  return before;
+}
+
+/** Line views and notices have no outline to restore. */
+function clearMarkdownHeadings() {
+  MARKDOWN_VIEW.heads = [];
+}
+
+/** Consume the requested reading anchor and preserve it across a redraw of a hidden column. */
+function prepareMarkdownColumn(doc, limit, shown) {
+  const want = MARKDOWN_VIEW.want;
+  MARKDOWN_VIEW.want = null;
+  MARKDOWN_VIEW.limit = limit;
+  if (!shown) {
+    const spot = MARKDOWN_VIEW.spot;
+    if (want)
+      MARKDOWN_VIEW.spot = {
+        doc,
+        w: 0,
+        top: 0,
+        el: null,
+        line: want.line,
+        key: '',
+        frac: 0,
+        past: 0,
+        off: want.off,
+        sel: false,
+        again: true,
+      };
+    else if (spot && spot.doc === doc && MARKDOWN_VIEW.shown === doc) {
+      spot.el = null;
+      spot.again = true;
+    } else MARKDOWN_VIEW.spot = null;
+  }
+  return want;
+}
+
+/** Reset the live render context for its source, enabling math and counting elements from zero. */
+function beginDocumentRender() {
+  MARKDOWN_VIEW.els = 0;
+  MARKDOWN_VIEW.marked = 0;
+  MARKDOWN_VIEW.tex = 0;
+  MARKDOWN_VIEW.bom = String(MARKDOWN_VIEW.lines[0] || '').charCodeAt(0) === 0xfeff;
+  MARKDOWN_VIEW.heads = [];
+  return MARKDOWN_VIEW;
+}
+
+/** Record the source line for the section strip and position button. */
+function setReadingLine(line) {
+  MARKDOWN_VIEW.at = line;
+}
+
+/** Record the hidden-character count in the source-line fallback. */
+function setMarkedCharacterCount(count) {
+  MARKDOWN_VIEW.marked = count;
+}
+
+/** Store the measured position for reflow, or clear it when the source is absent. */
+function setReadingSpot(spot) {
+  MARKDOWN_VIEW.spot = spot;
+}
+
+/** Remember whether reflow should keep the selected lines in view. */
+function setSpotSelectionVisible(visible) {
+  if (MARKDOWN_VIEW.spot) MARKDOWN_VIEW.spot.sel = visible;
+}
+
+/** Build source-mapped elements and draw hidden characters within the render budget. */
+
+// ---------------- Drawing the document
+// A yield to the browser between chunks of the DOM build: a message, not a timer, so a test's frozen clock does not
+// stop it.
+function yieldToBrowser() {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => resolve(undefined);
+    channel.port2.postMessage(0);
+  });
+}
+// One unit of work on counter work: true when MARKDOWN_LIMITS.chunk of them have been done since the last pause (and
+// the count restarts).
+function isPauseDue(work) {
+  if (++work.n < MARKDOWN_LIMITS.chunk) return false;
+  work.n = 0;
+  return true;
+}
+const OVER_ELEMENT_LIMIT = { over: true }; // thrown by countedElement past MARKDOWN_LIMITS.elements
+// One element of the drawn document, counted against MARKDOWN_LIMITS.elements on the draw's render context: the DOM
+// class of its tag (countedElement('a', context) is an HTMLAnchorElement).
+function countedElement(
+  tag,
+  context,
+) {
+  if (++context.els > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
+  return document.createElement(tag);
+}
+// The same for a tag the source names (a block token's tag, any lowercase name): an HTML element, of its tag's class
+// or HTMLUnknownElement; throws an Error for a name the document makes no HTML element of.
+function countedTagElement(tag, context) {
+  if (++context.els > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
+  const element = document.createElement(tag);
+  if (!(element instanceof HTMLElement)) throw new Error('countedTagElement: <' + tag + '> is no HTML element');
+  return element;
+}
+// ---------------- Hidden characters in the drawn document (ADR-0029 D5, docs/handbook/viewer.md §숨은 문자)
+// Every piece of the source's text the document draws - a paragraph's, a heading's, a list item's, a table cell's, a
+// link's, inline and block code, a raw HTML placeholder's first line, an image's alt text - goes in through drawText,
+// pausing with the rest of the build (drawTextNow only for the placeholder's first line, 120 characters at most): a
+// character of platform/hidden-chars.ts's repertoire stays in the text - a selection, a copy and a pin's quote keep it
+// - inside its box (hiddenBox), so no line reads in another order than its source; a box is two elements against
+// MARKDOWN_LIMITS.elements (markedBox) and one unit of work (isPauseDue). A string with none of them, nearly every one,
+// is one text node after one native test (isPlainText). The byte-order mark that starts the file is kept as on the text
+// surface (isKeptInSequence's first): line 1 is then a paragraph (the mark is no indent, no '#', no '<'), so the mark
+// is the first text drawn (the render context's bom). A marked character's box, counted on the draw's render context.
+function markedBox(character, context) {
+  if ((context.els += 2) > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
+  context.marked++;
+  return hiddenBox(character);
+}
+// Whether text goes in as one text node: no character of the repertoire, nor a draw whose first text is still to come
+// (context.bom).
+function isPlainText(text, context) {
+  return !context.bom && !ANY_HIDDEN.test(text);
+}
+// Text piece into parent, each marked character in its box, pausing (work: renderTokens's counter) after every
+// MARKDOWN_LIMITS.chunk units; work null: no pause. context is the draw's render context.
+function* drawText(
+  parent,
+  piece,
+  work,
+  context,
+) {
+  const text = String(piece),
+    first = context.bom && text.charCodeAt(0) === 0xfeff;
+  context.bom = false;
+  if (!ANY_HIDDEN.test(text)) {
+    if (text) parent.appendChild(document.createTextNode(text));
+    return;
+  }
+  let at = 0;
+  for (const hidden of scanHidden(text, first)) {
+    if (work && isPauseDue(work)) yield;
+    if (!hidden) continue;
+    if (hidden.at > at) parent.appendChild(document.createTextNode(text.slice(at, hidden.at)));
+    parent.appendChild(markedBox(hidden.ch, context));
+    at = hidden.at + hidden.ch.length;
+  }
+  if (at < text.length) parent.appendChild(document.createTextNode(text.slice(at)));
+}
+function drawTextNow(parent, piece, context) {
+  for (const pause of drawText(parent, piece, null, context)) void pause;
+} // work null: it never pauses
+// Text piece into parent once the document is drawn (an image's alt text when it fails), counted on the render context
+// of the draw it is in (renderContextOf): boxes while MARKDOWN_LIMITS.elements holds them, else the names as plain text
+// (markHiddenPlain).
+function drawTextLate(parent, piece, context) {
+  if (context.els + 2 * findHidden(piece).length > MARKDOWN_LIMITS.elements) {
+    parent.appendChild(document.createTextNode(markHiddenPlain(piece)));
+    return;
+  }
+  drawTextNow(parent, piece, context);
+}
+function tokenAttribute(token, name) {
+  const attributes = (token && token.attrs) || [];
+  for (const pair of attributes) if (pair[0] === name) return String(pair[1]);
+  return null;
+}
+// The lines first..last of a block token's map, its trailing blank lines (of the render context's lines) left out (a
+// loose list item's map runs over them).
+function tokenLines(token, context) {
+  if (!token.map) return null;
+  let first = token.map[0] + 1,
+    last = Math.max(first, token.map[1]);
+  while (last > first && !String(context.lines[last - 1] || '').trim()) last--;
+  return { lo: first, hi: last };
+}
+function mapLines(element, token, kind, context) {
+  const lines = tokenLines(token, context);
+  if (!lines) return;
+  element.dataset.lo = String(lines.lo);
+  element.dataset.hi = String(lines.hi);
+  element.dataset.kind = kind;
+}
+
+/** Load KaTeX and render formulas within the document budget while retaining their source TeX. */
+
+// ---------------- The TeX renderer (ADR-0036, docs/handbook/viewer.md §수식)
+const KATEX_VERSION = '__KATEX_VERSION__';
+// TEX_RENDERER: the vendored KaTeX module once the page has it (lib) and how far the one load got (state) - 'none'
+// before it is asked for, 'ready' with both the module and its stylesheet in, 'off' when either did not come. 'off' is
+// final: the math of every document then stays as its source characters (ADR-0036 D2), and nothing is asked for twice.
+const TEX_RENDERER = { state: 'none', lib: null };
+// The closing delimiter of each opening one the worker's math rules read (MD_MATH in md-parse.mjs).
+const TEX_CLOSE = { $: '$', $$: '$$', '\\(': '\\)', '\\[': '\\]' };
+// Whether the worker's tokens hold any math at all - whether this document needs the renderer. A document without math
+// (and a PDF or text document) asks for nothing.
+function hasMath(tokens) {
+  for (const token of tokens) {
+    if (token.type === 'math_block') return true;
+    for (const child of token.children || []) if (child.type === 'math_inline') return true;
+  }
+  return false;
+}
+// The renderer, or null when it is not to be had. One attempt per page: the module from this origin (the page imports
+// it, never the parse worker - that one returns tokens and touches no DOM, architecture.md 불변식 9) and its
+// stylesheet, both with the bundle's version, so a cached copy never needs revalidating. Unstyled KaTeX markup is
+// unreadable, so a stylesheet that does not arrive counts as no renderer.
+async function loadTexRenderer() {
+  if (TEX_RENDERER.state !== 'none') return TEX_RENDERER.lib;
+  TEX_RENDERER.state = 'off';
+  let katexModule = null;
+  try {
+    katexModule = await import('/vendor/katex/katex.mjs?v=' + KATEX_VERSION);
+  } catch (error) {
+    return null;
+  }
+  const lib = texLibraryOf(katexModule);
+  if (!lib) return null;
+  if (!(await loadTexStyle())) return null;
+  TEX_RENDERER.lib = lib;
+  TEX_RENDERER.state = 'ready';
+  return lib;
+}
+// Whether a value is the KaTeX library the viewer draws with (types/katex.d.ts): an object with a render function. Pure.
+function isKatexLibrary(value) {
+  return isRecord(value) && typeof value.render === 'function';
+}
+// The KaTeX library in what the import loaded: its default export, else the module itself - whichever is there - when
+// it is the library (isKatexLibrary); null for anything else, which is no renderer. Pure.
+function texLibraryOf(loaded) {
+  const library = isRecord(loaded) && loaded.default ? loaded.default : loaded;
+  return isKatexLibrary(library) ? library : null;
+}
+// The stylesheet, added once; true once the browser has it. A link element pointing at this origin - never an inline
+// style element and never a style attribute, which the page policy admits neither of (viewer.md §페이지 정책).
+function loadTexStyle() {
+  return new Promise((resolve) => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/vendor/katex/katex.css?v=' + KATEX_VERSION;
+    link.onload = () => resolve(true);
+    link.onerror = () => {
+      link.remove();
+      resolve(false);
+    };
+    document.head.appendChild(link);
+  });
+}
+// The TeX of an inline formula, without its delimiters, or null when what is given is no formula. source is the text to
+// read: a token's own for a formula that fits one source line (the worker marks it info 'whole'), and the pieces put
+// back together for one it cut at a line end (info 'head' on the first piece, inlineTexRun). A 'tail' piece is no TeX
+// on its own and is never read alone - its head draws the whole formula and passes it over (drawInline). Pure.
+function inlineTexBody(piece, source) {
+  const open = String(piece.markup || ''),
+    close = TEX_CLOSE[open] || '';
+  const text = source === undefined ? String(piece.content || '') : source;
+  if ((piece.info !== 'whole' && piece.info !== 'head') || !close || text.length < open.length + close.length + 1)
+    return null;
+  if (!text.startsWith(open) || !text.endsWith(close)) return null;
+  return text.slice(open.length, text.length - close.length);
+}
+// One formula's source as written, starting at child `at` of an inline token: that piece, and - when the worker cut the
+// formula at a line end ('head') - every piece after it, joined by the line ends it was cut at. last is the index of
+// the formula's final piece, so the caller knows which children the one formula covers (at itself when nothing was
+// cut). Pure.
+function inlineTexRun(children, at) {
+  const parts = [String(children[at].content || '')];
+  let next = at + 1;
+  while (
+    children[at].info === 'head' &&
+    next + 1 < children.length &&
+    children[next].type === 'softbreak' &&
+    children[next + 1].type === 'math_inline' &&
+    children[next + 1].info === 'tail'
+  ) {
+    parts.push(String(children[next + 1].content || ''));
+    next += 2;
+  }
+  return { src: parts.join('\n'), last: next - 1 };
+}
+// The TeX of a display math block, without its delimiters, or null when its lines do not open and close one. Pure.
+function blockTexBody(lines) {
+  const text = lines.join('\n').replace(/\n+$/, '');
+  const open = text.startsWith('$$') ? '$$' : text.startsWith('\\[') ? '\\[' : '',
+    close = open ? TEX_CLOSE[open] : '';
+  if (!open || !text.endsWith(close) || text.length < open.length + close.length + 1) return null;
+  return text.slice(open.length, text.length - close.length);
+}
+// A <tag class=className> with the TeX of source drawn into it (tex: source without its delimiters) and source on
+// data-tex, or null when it is not drawn - then the caller shows source as characters (ADR-0036 D2). Not drawn when:
+// there is no renderer; the context does not draw math (context.tex null - the rendered compare keeps the source
+// characters, ADR-0036 D3); the TeX is not whole (tex null); the TeX is longer than MARKDOWN_LIMITS.tex characters -
+// KaTeX lays a formula out in one call that cannot pause or be stopped, and past that length its time grows much faster
+// than the formula, which would hold the page still as no other part of the build may (ADR-0039); source holds a
+// character that hides or reorders text (ANY_HIDDEN, ADR-0029 D5) - drawn glyphs could show neither it nor its box, so
+// such a formula stays as its characters, each in its box; or KaTeX refuses it (throwOnError, so a refusal never draws
+// its own red markup and the style attribute that would carry its colour). The element is built outside countedElement
+// and counted
+// - with everything KaTeX put in it - only once it is used, so a refusal leaves the count where it was (ADR-0036 D6).
+// trust false leaves \href, \url and \includegraphics as characters, so no link or image of KaTeX's own gets past the
+// viewer's allowlists; strict false draws a Korean word in math mode instead of refusing it.
+function drawTexBox(
+  tag,
+  className,
+  source,
+  tex,
+  display,
+  context,
+) {
+  const library = TEX_RENDERER.lib;
+  if (
+    context.tex === null ||
+    TEX_RENDERER.state !== 'ready' ||
+    !library ||
+    tex === null ||
+    !tex.trim() ||
+    tex.length > MARKDOWN_LIMITS.tex ||
+    ANY_HIDDEN.test(source)
+  )
+    return null;
+  const box = document.createElement(tag);
+  try {
+    library.render(tex, box, { displayMode: display, throwOnError: true, strict: false, trust: false });
+  } catch (error) {
+    return null;
+  }
+  box.className = className;
+  box.dataset.tex = source;
+  context.els += 1 + box.querySelectorAll('*').length;
+  context.tex++;
+  if (context.els > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
+  return box;
+}
+// A drawn formula cannot be broken over lines: KaTeX lays it out as one inline-block. One wider than the column reaches
+// past the screen's edge, where the page's own rule (`body` does not scroll sideways) puts it out of reach - characters
+// the reader cannot get to, which is the one thing drawing must not cost. So after a build and after the column changes
+// width, the drawn inline formulas are measured and only those too wide are told to scroll inside themselves, as a
+// display block already does. The others are left alone: a box that scrolls sits on its bottom edge instead of the
+// sentence's baseline, which would lift every formula off its line. The measuring is batched - every class off, then
+// every width read, then the classes on - so the whole document costs two layouts, not two per formula. The width read
+// is the drawn formula's own (.katex, an inline-block), which does not change when the box around it starts scrolling:
+// the pass settles at once.
+function fitWideFormulas(column = $('#md')) {
+  if (!column || (column.id === 'md' && !MARKDOWN_VIEW.tex)) return;
+  const boxes = findAll(column, 'code.md-math.md-tex,code.md-math>.md-formula-result', HTMLElement);
+  if (!boxes.length) return;
+  for (const box of boxes) box.classList.remove('md-tex-wide');
+  const wide = boxes.filter((box) => {
+    const block = box.closest('p,li,td,th,blockquote') || column,
+      style = getComputedStyle(block);
+    // where the block's own text goes, not the column's padding box
+    const room = block.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
+    return room > 0 && (box.querySelector('.katex') || box).getBoundingClientRect().width > room + 0.5;
+  });
+  for (const box of wide) box.classList.add('md-tex-wide');
+}
+// Display math (the worker's math_block token, mdMathBlock in md-parse.mjs; ADR-0032, ADR-0036): the block's lines
+// (data-lo..hi, kind math - a block of its own, md:math) either drawn by KaTeX in one box (drawTexBox, with the source
+// TeX on data-tex so a pin's quote is still the TeX, rangeText) or, when it is not drawn, its TeX as written in a code
+// box with each line, its delimiters included, one span (data-line), as a code block's. Drawn, the block is the
+// smallest thing that can be chosen in it - none of its lines can be chosen alone (ADR-0036 D3). The lines are the
+// token's (indentation and quote markers left out).
+function* drawMathBlock(
+  token,
+  top,
+  work,
+  context,
+) {
+  const first = token.map ? token.map[0] + 1 : 0,
+    lines = String(token.content || '').split('\n');
+  const box = drawTexBox(
+    'div',
+    'md-math-block md-tex',
+    String(token.content || ''),
+    blockTexBody(lines),
+    true,
+    context,
+  );
+  if (box) {
+    mapLines(box, token, 'math', context);
+    top.appendChild(box);
+    return;
+  }
+  const pre = countedElement('pre', context),
+    code = countedElement('code', context);
+  pre.className = 'md-math-block';
+  if (context.historical) deferFormula(pre, lines.join('\n'), blockTexBody(lines));
+  mapLines(pre, token, 'math', context);
+  pre.appendChild(code);
+  top.appendChild(pre);
+  for (let i = 0; i < lines.length; i++) {
+    const span = countedElement('span', context),
+      text = lines[i];
+    span.className = 'ln';
+    if (first) span.dataset.line = String(first + i);
+    if (isPlainText(text, context)) span.textContent = text + '\n';
+    else {
+      yield* drawText(span, text, work, context);
+      span.appendChild(document.createTextNode('\n'));
+    } // hidden characters in their boxes, as a code line's
+    code.appendChild(span);
+    if (isPauseDue(work)) yield;
+  }
+}
+
+// Compare TeX as source. Keep the parser's delimiters and line pieces apart from the
+// comparison markup, so an inserted deletion never becomes part of a formula.
+const deferredFormulas = new WeakMap();
+function deferFormula(box, source, tex) {
+  const tails = [];
+  deferredFormulas.set(box, { source, tex, tails });
+  return tails;
+}
+
+async function drawComparedFormulas(column, live) {
+  const boxes = findAll(column, 'code.md-math,pre.md-math-block', HTMLElement);
+  if (!boxes.length || !(await loadTexRenderer()) || !live()) return;
+  const context = newRenderContext([]);
+  context.tex = 0;
+  context.els = column.querySelectorAll('*').length;
+  let started = performance.now();
+  for (const box of boxes) {
+    const formula = deferredFormulas.get(box);
+    if (!formula) continue;
+    if (performance.now() - started > 12) {
+      await yieldToBrowser();
+      if (!live()) return;
+      started = performance.now();
+    }
+    const display = box.tagName === 'PRE';
+    let drawn;
+    try {
+      drawn = drawTexBox('span', 'md-tex', formula.source, formula.tex, display, context);
+    } catch (error) {
+      if (error === OVER_ELEMENT_LIMIT) return;
+      throw error;
+    }
+    if (!drawn) continue;
+    // Keep changed source lines readable alongside the result, including deletions.
+    if ([box, ...formula.tails].some((piece) => piece.querySelector('.mdc-w'))) {
+      drawn.classList.add('md-formula-result');
+      box.prepend(drawn);
+    } else {
+      box.replaceChildren(...drawn.childNodes);
+      box.classList.add('md-tex');
+      box.dataset.tex = formula.source;
+      for (const tail of formula.tails) tail.remove();
+    }
+  }
+}
+
 /** Inspect an image or diagram without changing the document scroll, zoom or pin selection. */
 
 function figureButton(label, action, icon) {
@@ -17722,164 +18263,6 @@ function diagramSvg(raw) {
     Array.from(drawing.querySelectorAll('text'), (element) => element.textContent).join(' · ');
   drawing.setAttribute('aria-label', description || 'Mermaid');
   return drawing;
-}
-
-/** Own the source and reading state shared by the document surfaces, and the contexts used to render tokens. */
-const MARKDOWN_LIMITS = Object.freeze({
-  nesting: 20,
-  blocks: 30000,
-  inlines: 150000,
-  elements: 60000,
-  ms: 2000,
-  lines: 50000,
-  chunk: 2000,
-  tex: 10000,
-});
-// The source that was read (doc, file, lines, mtime) and the stamp the light poll requested (asked).
-// shown names the document currently mounted in #doc. During a switch it can differ from the source being rendered.
-// want is the reading anchor requested for a return visit; spot preserves the position across width changes or a
-// redraw while hidden. The drawing context is shared with renderTokens so it can count elements and collect headings.
-const MARKDOWN_VIEW = {
-  gen: 0,
-  doc: '',
-  file: '',
-  name: '',
-  lines: [],
-  mtime: null,
-  asked: null,
-  at: 0,
-  limit: null,
-  heads: [],
-  els: 0,
-  marked: 0,
-  bom: false,
-  tex: 0,
-  shown: '',
-  want: null,
-  spot: null,
-};
-// A draw's render context (RenderContext): the source lines it numbers its blocks from (lines), the elements built so
-// far (els), the characters drawn in their boxes (marked), whether the next text drawn may be the file's first, its
-// byte-order mark kept (bom, drawText), the headings (heads), and how many formulas were drawn - a count to draw them
-// on, null not to draw them at all (tex, ADR-0036 D3: the rendered compare keeps the source characters, which its block
-// keys and its word diff read), and the document whose tree its images are read from (treeDoc; without one, the document
-// on screen). The renderer reads and writes only these; the document view's context is MARKDOWN_VIEW itself
-// (renderDocument), and a root drawn apart from it - the rendered compare's sides, the side pane's document
-// (markdown/flow-apart.ts) - is built with a context of its own (newRenderContext).
-// A fresh render context for lines: nothing built, its first text the file's first, its math kept as characters.
-function newRenderContext(lines) {
-  return { lines, els: 0, marked: 0, bom: String(lines[0] || '').charCodeAt(0) === 0xfeff, heads: [], tex: null };
-}
-// The render context a drawn root was built with (the compare's sides, keepRenderContext); any other root is the
-// document view's, MARKDOWN_VIEW.
-const ROOT_CONTEXTS = new WeakMap();
-function keepRenderContext(root, context) {
-  ROOT_CONTEXTS.set(root, context);
-}
-function renderContextOf(element) {
-  const root = element && element.closest('.md');
-  return (root && ROOT_CONTEXTS.get(root)) || MARKDOWN_VIEW;
-}
-
-/** Invalidate earlier requests and identify the draw that may publish its result. */
-function beginMarkdownDraw() {
-  return ++MARKDOWN_VIEW.gen;
-}
-
-/** Record which document owns the column, or an empty key while it is loading. */
-function setShownDocument(doc) {
-  MARKDOWN_VIEW.shown = doc;
-}
-
-/** Let the next poll retry a read that failed. */
-function forgetSourceStamp() {
-  MARKDOWN_VIEW.asked = null;
-  MARKDOWN_VIEW.mtime = null;
-}
-
-/** Remember a size refusal for the requested stamp, with no source or headings. */
-function recordOversizeSource() {
-  MARKDOWN_VIEW.lines = []; // 413: too large to send
-  MARKDOWN_VIEW.heads = [];
-  MARKDOWN_VIEW.mtime = MARKDOWN_VIEW.asked;
-}
-
-/** Install the source and return the previous lines when a new stamp replaces them on the same document. */
-function recordMarkdownSource(docKey, source) {
-  const before =
-    MARKDOWN_VIEW.doc === docKey && MARKDOWN_VIEW.mtime !== null && MARKDOWN_VIEW.mtime !== source.src_mtime
-      ? MARKDOWN_VIEW.lines
-      : null;
-  MARKDOWN_VIEW.doc = docKey;
-  MARKDOWN_VIEW.mtime = source.src_mtime;
-  MARKDOWN_VIEW.file = String(source.file || '');
-  MARKDOWN_VIEW.name = MARKDOWN_VIEW.file.split('/').pop() || MARKDOWN_VIEW.file;
-  MARKDOWN_VIEW.lines = Array.isArray(source.lines) ? source.lines.map(String) : [];
-  return before;
-}
-
-/** Line views and notices have no outline to restore. */
-function clearMarkdownHeadings() {
-  MARKDOWN_VIEW.heads = [];
-}
-
-/** Consume the requested reading anchor and preserve it across a redraw of a hidden column. */
-function prepareMarkdownColumn(doc, limit, shown) {
-  const want = MARKDOWN_VIEW.want;
-  MARKDOWN_VIEW.want = null;
-  MARKDOWN_VIEW.limit = limit;
-  if (!shown) {
-    const spot = MARKDOWN_VIEW.spot;
-    if (want)
-      MARKDOWN_VIEW.spot = {
-        doc,
-        w: 0,
-        top: 0,
-        el: null,
-        line: want.line,
-        key: '',
-        frac: 0,
-        past: 0,
-        off: want.off,
-        sel: false,
-        again: true,
-      };
-    else if (spot && spot.doc === doc && MARKDOWN_VIEW.shown === doc) {
-      spot.el = null;
-      spot.again = true;
-    } else MARKDOWN_VIEW.spot = null;
-  }
-  return want;
-}
-
-/** Reset the live render context for its source, enabling math and counting elements from zero. */
-function beginDocumentRender() {
-  MARKDOWN_VIEW.els = 0;
-  MARKDOWN_VIEW.marked = 0;
-  MARKDOWN_VIEW.tex = 0;
-  MARKDOWN_VIEW.bom = String(MARKDOWN_VIEW.lines[0] || '').charCodeAt(0) === 0xfeff;
-  MARKDOWN_VIEW.heads = [];
-  return MARKDOWN_VIEW;
-}
-
-/** Record the source line for the section strip and position button. */
-function setReadingLine(line) {
-  MARKDOWN_VIEW.at = line;
-}
-
-/** Record the hidden-character count in the source-line fallback. */
-function setMarkedCharacterCount(count) {
-  MARKDOWN_VIEW.marked = count;
-}
-
-/** Store the measured position for reflow, or clear it when the source is absent. */
-function setReadingSpot(spot) {
-  MARKDOWN_VIEW.spot = spot;
-}
-
-/** Remember whether reflow should keep the selected lines in view. */
-function setSpotSelectionVisible(visible) {
-  if (MARKDOWN_VIEW.spot) MARKDOWN_VIEW.spot.sel = visible;
 }
 
 /** Paint quoted Markdown without splitting DOM text nodes, links or the browser's active selection. */
@@ -18593,123 +18976,6 @@ function pairPictures(before, after) {
   });
 }
 
-/** Build source-mapped elements and draw hidden characters within the render budget. */
-
-// ---------------- Drawing the document
-// A yield to the browser between chunks of the DOM build: a message, not a timer, so a test's frozen clock does not
-// stop it.
-function yieldToBrowser() {
-  return new Promise((resolve) => {
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => resolve(undefined);
-    channel.port2.postMessage(0);
-  });
-}
-// One unit of work on counter work: true when MARKDOWN_LIMITS.chunk of them have been done since the last pause (and
-// the count restarts).
-function isPauseDue(work) {
-  if (++work.n < MARKDOWN_LIMITS.chunk) return false;
-  work.n = 0;
-  return true;
-}
-const OVER_ELEMENT_LIMIT = { over: true }; // thrown by countedElement past MARKDOWN_LIMITS.elements
-// One element of the drawn document, counted against MARKDOWN_LIMITS.elements on the draw's render context: the DOM
-// class of its tag (countedElement('a', context) is an HTMLAnchorElement).
-function countedElement(
-  tag,
-  context,
-) {
-  if (++context.els > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
-  return document.createElement(tag);
-}
-// The same for a tag the source names (a block token's tag, any lowercase name): an HTML element, of its tag's class
-// or HTMLUnknownElement; throws an Error for a name the document makes no HTML element of.
-function countedTagElement(tag, context) {
-  if (++context.els > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
-  const element = document.createElement(tag);
-  if (!(element instanceof HTMLElement)) throw new Error('countedTagElement: <' + tag + '> is no HTML element');
-  return element;
-}
-// ---------------- Hidden characters in the drawn document (ADR-0029 D5, docs/handbook/viewer.md §숨은 문자)
-// Every piece of the source's text the document draws - a paragraph's, a heading's, a list item's, a table cell's, a
-// link's, inline and block code, a raw HTML placeholder's first line, an image's alt text - goes in through drawText,
-// pausing with the rest of the build (drawTextNow only for the placeholder's first line, 120 characters at most): a
-// character of platform/hidden-chars.ts's repertoire stays in the text - a selection, a copy and a pin's quote keep it
-// - inside its box (hiddenBox), so no line reads in another order than its source; a box is two elements against
-// MARKDOWN_LIMITS.elements (markedBox) and one unit of work (isPauseDue). A string with none of them, nearly every one,
-// is one text node after one native test (isPlainText). The byte-order mark that starts the file is kept as on the text
-// surface (isKeptInSequence's first): line 1 is then a paragraph (the mark is no indent, no '#', no '<'), so the mark
-// is the first text drawn (the render context's bom). A marked character's box, counted on the draw's render context.
-function markedBox(character, context) {
-  if ((context.els += 2) > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
-  context.marked++;
-  return hiddenBox(character);
-}
-// Whether text goes in as one text node: no character of the repertoire, nor a draw whose first text is still to come
-// (context.bom).
-function isPlainText(text, context) {
-  return !context.bom && !ANY_HIDDEN.test(text);
-}
-// Text piece into parent, each marked character in its box, pausing (work: renderTokens's counter) after every
-// MARKDOWN_LIMITS.chunk units; work null: no pause. context is the draw's render context.
-function* drawText(
-  parent,
-  piece,
-  work,
-  context,
-) {
-  const text = String(piece),
-    first = context.bom && text.charCodeAt(0) === 0xfeff;
-  context.bom = false;
-  if (!ANY_HIDDEN.test(text)) {
-    if (text) parent.appendChild(document.createTextNode(text));
-    return;
-  }
-  let at = 0;
-  for (const hidden of scanHidden(text, first)) {
-    if (work && isPauseDue(work)) yield;
-    if (!hidden) continue;
-    if (hidden.at > at) parent.appendChild(document.createTextNode(text.slice(at, hidden.at)));
-    parent.appendChild(markedBox(hidden.ch, context));
-    at = hidden.at + hidden.ch.length;
-  }
-  if (at < text.length) parent.appendChild(document.createTextNode(text.slice(at)));
-}
-function drawTextNow(parent, piece, context) {
-  for (const pause of drawText(parent, piece, null, context)) void pause;
-} // work null: it never pauses
-// Text piece into parent once the document is drawn (an image's alt text when it fails), counted on the render context
-// of the draw it is in (renderContextOf): boxes while MARKDOWN_LIMITS.elements holds them, else the names as plain text
-// (markHiddenPlain).
-function drawTextLate(parent, piece, context) {
-  if (context.els + 2 * findHidden(piece).length > MARKDOWN_LIMITS.elements) {
-    parent.appendChild(document.createTextNode(markHiddenPlain(piece)));
-    return;
-  }
-  drawTextNow(parent, piece, context);
-}
-function tokenAttribute(token, name) {
-  const attributes = (token && token.attrs) || [];
-  for (const pair of attributes) if (pair[0] === name) return String(pair[1]);
-  return null;
-}
-// The lines first..last of a block token's map, its trailing blank lines (of the render context's lines) left out (a
-// loose list item's map runs over them).
-function tokenLines(token, context) {
-  if (!token.map) return null;
-  let first = token.map[0] + 1,
-    last = Math.max(first, token.map[1]);
-  while (last > first && !String(context.lines[last - 1] || '').trim()) last--;
-  return { lo: first, hi: last };
-}
-function mapLines(element, token, kind, context) {
-  const lines = tokenLines(token, context);
-  if (!lines) return;
-  element.dataset.lo = String(lines.lo);
-  element.dataset.hi = String(lines.hi);
-  element.dataset.kind = kind;
-}
-
 /** Draw numbered source lines and explain drawing limits for Markdown and text documents. */
 
 function waitLine(text) {
@@ -19267,227 +19533,6 @@ function drawLink(href, context) {
   return inert;
 }
 
-/** Load KaTeX and render formulas within the document budget while retaining their source TeX. */
-
-// ---------------- The TeX renderer (ADR-0036, docs/handbook/viewer.md §수식)
-const KATEX_VERSION = '__KATEX_VERSION__';
-// TEX_RENDERER: the vendored KaTeX module once the page has it (lib) and how far the one load got (state) - 'none'
-// before it is asked for, 'ready' with both the module and its stylesheet in, 'off' when either did not come. 'off' is
-// final: the math of every document then stays as its source characters (ADR-0036 D2), and nothing is asked for twice.
-const TEX_RENDERER = { state: 'none', lib: null };
-// The closing delimiter of each opening one the worker's math rules read (MD_MATH in md-parse.mjs).
-const TEX_CLOSE = { $: '$', $$: '$$', '\\(': '\\)', '\\[': '\\]' };
-// Whether the worker's tokens hold any math at all - whether this document needs the renderer. A document without math
-// (and a PDF or text document) asks for nothing.
-function hasMath(tokens) {
-  for (const token of tokens) {
-    if (token.type === 'math_block') return true;
-    for (const child of token.children || []) if (child.type === 'math_inline') return true;
-  }
-  return false;
-}
-// The renderer, or null when it is not to be had. One attempt per page: the module from this origin (the page imports
-// it, never the parse worker - that one returns tokens and touches no DOM, architecture.md 불변식 9) and its
-// stylesheet, both with the bundle's version, so a cached copy never needs revalidating. Unstyled KaTeX markup is
-// unreadable, so a stylesheet that does not arrive counts as no renderer.
-async function loadTexRenderer() {
-  if (TEX_RENDERER.state !== 'none') return TEX_RENDERER.lib;
-  TEX_RENDERER.state = 'off';
-  let katexModule = null;
-  try {
-    katexModule = await import('/vendor/katex/katex.mjs?v=' + KATEX_VERSION);
-  } catch (error) {
-    return null;
-  }
-  const lib = texLibraryOf(katexModule);
-  if (!lib) return null;
-  if (!(await loadTexStyle())) return null;
-  TEX_RENDERER.lib = lib;
-  TEX_RENDERER.state = 'ready';
-  return lib;
-}
-// Whether a value is the KaTeX library the viewer draws with (types/katex.d.ts): an object with a render function. Pure.
-function isKatexLibrary(value) {
-  return isRecord(value) && typeof value.render === 'function';
-}
-// The KaTeX library in what the import loaded: its default export, else the module itself - whichever is there - when
-// it is the library (isKatexLibrary); null for anything else, which is no renderer. Pure.
-function texLibraryOf(loaded) {
-  const library = isRecord(loaded) && loaded.default ? loaded.default : loaded;
-  return isKatexLibrary(library) ? library : null;
-}
-// The stylesheet, added once; true once the browser has it. A link element pointing at this origin - never an inline
-// style element and never a style attribute, which the page policy admits neither of (viewer.md §페이지 정책).
-function loadTexStyle() {
-  return new Promise((resolve) => {
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = '/vendor/katex/katex.css?v=' + KATEX_VERSION;
-    link.onload = () => resolve(true);
-    link.onerror = () => {
-      link.remove();
-      resolve(false);
-    };
-    document.head.appendChild(link);
-  });
-}
-// The TeX of an inline formula, without its delimiters, or null when what is given is no formula. source is the text to
-// read: a token's own for a formula that fits one source line (the worker marks it info 'whole'), and the pieces put
-// back together for one it cut at a line end (info 'head' on the first piece, inlineTexRun). A 'tail' piece is no TeX
-// on its own and is never read alone - its head draws the whole formula and passes it over (drawInline). Pure.
-function inlineTexBody(piece, source) {
-  const open = String(piece.markup || ''),
-    close = TEX_CLOSE[open] || '';
-  const text = source === undefined ? String(piece.content || '') : source;
-  if ((piece.info !== 'whole' && piece.info !== 'head') || !close || text.length < open.length + close.length + 1)
-    return null;
-  if (!text.startsWith(open) || !text.endsWith(close)) return null;
-  return text.slice(open.length, text.length - close.length);
-}
-// One formula's source as written, starting at child `at` of an inline token: that piece, and - when the worker cut the
-// formula at a line end ('head') - every piece after it, joined by the line ends it was cut at. last is the index of
-// the formula's final piece, so the caller knows which children the one formula covers (at itself when nothing was
-// cut). Pure.
-function inlineTexRun(children, at) {
-  const parts = [String(children[at].content || '')];
-  let next = at + 1;
-  while (
-    children[at].info === 'head' &&
-    next + 1 < children.length &&
-    children[next].type === 'softbreak' &&
-    children[next + 1].type === 'math_inline' &&
-    children[next + 1].info === 'tail'
-  ) {
-    parts.push(String(children[next + 1].content || ''));
-    next += 2;
-  }
-  return { src: parts.join('\n'), last: next - 1 };
-}
-// The TeX of a display math block, without its delimiters, or null when its lines do not open and close one. Pure.
-function blockTexBody(lines) {
-  const text = lines.join('\n').replace(/\n+$/, '');
-  const open = text.startsWith('$$') ? '$$' : text.startsWith('\\[') ? '\\[' : '',
-    close = open ? TEX_CLOSE[open] : '';
-  if (!open || !text.endsWith(close) || text.length < open.length + close.length + 1) return null;
-  return text.slice(open.length, text.length - close.length);
-}
-// A <tag class=className> with the TeX of source drawn into it (tex: source without its delimiters) and source on
-// data-tex, or null when it is not drawn - then the caller shows source as characters (ADR-0036 D2). Not drawn when:
-// there is no renderer; the context does not draw math (context.tex null - the rendered compare keeps the source
-// characters, ADR-0036 D3); the TeX is not whole (tex null); the TeX is longer than MARKDOWN_LIMITS.tex characters -
-// KaTeX lays a formula out in one call that cannot pause or be stopped, and past that length its time grows much faster
-// than the formula, which would hold the page still as no other part of the build may (ADR-0039); source holds a
-// character that hides or reorders text (ANY_HIDDEN, ADR-0029 D5) - drawn glyphs could show neither it nor its box, so
-// such a formula stays as its characters, each in its box; or KaTeX refuses it (throwOnError, so a refusal never draws
-// its own red markup and the style attribute that would carry its colour). The element is built outside countedElement
-// and counted
-// - with everything KaTeX put in it - only once it is used, so a refusal leaves the count where it was (ADR-0036 D6).
-// trust false leaves \href, \url and \includegraphics as characters, so no link or image of KaTeX's own gets past the
-// viewer's allowlists; strict false draws a Korean word in math mode instead of refusing it.
-function drawTexBox(
-  tag,
-  className,
-  source,
-  tex,
-  display,
-  context,
-) {
-  const library = TEX_RENDERER.lib;
-  if (
-    context.tex === null ||
-    TEX_RENDERER.state !== 'ready' ||
-    !library ||
-    tex === null ||
-    !tex.trim() ||
-    tex.length > MARKDOWN_LIMITS.tex ||
-    ANY_HIDDEN.test(source)
-  )
-    return null;
-  const box = document.createElement(tag);
-  try {
-    library.render(tex, box, { displayMode: display, throwOnError: true, strict: false, trust: false });
-  } catch (error) {
-    return null;
-  }
-  box.className = className;
-  box.dataset.tex = source;
-  context.els += 1 + box.querySelectorAll('*').length;
-  context.tex++;
-  if (context.els > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
-  return box;
-}
-// A drawn formula cannot be broken over lines: KaTeX lays it out as one inline-block. One wider than the column reaches
-// past the screen's edge, where the page's own rule (`body` does not scroll sideways) puts it out of reach - characters
-// the reader cannot get to, which is the one thing drawing must not cost. So after a build and after the column changes
-// width, the drawn inline formulas are measured and only those too wide are told to scroll inside themselves, as a
-// display block already does. The others are left alone: a box that scrolls sits on its bottom edge instead of the
-// sentence's baseline, which would lift every formula off its line. The measuring is batched - every class off, then
-// every width read, then the classes on - so the whole document costs two layouts, not two per formula. The width read
-// is the drawn formula's own (.katex, an inline-block), which does not change when the box around it starts scrolling:
-// the pass settles at once.
-function fitWideFormulas() {
-  const column = $('#md');
-  if (!column || !MARKDOWN_VIEW.tex) return;
-  const boxes = findAll(column, 'code.md-math.md-tex', HTMLElement);
-  if (!boxes.length) return;
-  for (const box of boxes) box.classList.remove('md-tex-wide');
-  const wide = boxes.filter((box) => {
-    const block = box.closest('p,li,td,th,blockquote') || column,
-      style = getComputedStyle(block);
-    // where the block's own text goes, not the column's padding box
-    const room = block.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
-    return room > 0 && (box.querySelector('.katex') || box).getBoundingClientRect().width > room + 0.5;
-  });
-  for (const box of wide) box.classList.add('md-tex-wide');
-}
-// Display math (the worker's math_block token, mdMathBlock in md-parse.mjs; ADR-0032, ADR-0036): the block's lines
-// (data-lo..hi, kind math - a block of its own, md:math) either drawn by KaTeX in one box (drawTexBox, with the source
-// TeX on data-tex so a pin's quote is still the TeX, rangeText) or, when it is not drawn, its TeX as written in a code
-// box with each line, its delimiters included, one span (data-line), as a code block's. Drawn, the block is the
-// smallest thing that can be chosen in it - none of its lines can be chosen alone (ADR-0036 D3). The lines are the
-// token's (indentation and quote markers left out).
-function* drawMathBlock(
-  token,
-  top,
-  work,
-  context,
-) {
-  const first = token.map ? token.map[0] + 1 : 0,
-    lines = String(token.content || '').split('\n');
-  const box = drawTexBox(
-    'div',
-    'md-math-block md-tex',
-    String(token.content || ''),
-    blockTexBody(lines),
-    true,
-    context,
-  );
-  if (box) {
-    mapLines(box, token, 'math', context);
-    top.appendChild(box);
-    return;
-  }
-  const pre = countedElement('pre', context),
-    code = countedElement('code', context);
-  pre.className = 'md-math-block';
-  mapLines(pre, token, 'math', context);
-  pre.appendChild(code);
-  top.appendChild(pre);
-  for (let i = 0; i < lines.length; i++) {
-    const span = countedElement('span', context),
-      text = lines[i];
-    span.className = 'ln';
-    if (first) span.dataset.line = String(first + i);
-    if (isPlainText(text, context)) span.textContent = text + '\n';
-    else {
-      yield* drawText(span, text, work, context);
-      span.appendChild(document.createTextNode('\n'));
-    } // hidden characters in their boxes, as a code line's
-    code.appendChild(span);
-    if (isPauseDue(work)) yield;
-  }
-}
-
 /** Poll displayed tree images for changed ETags and update their versioned URLs. */
 
 // ---------------- A tree image changed on disk (docs/handbook/viewer.md §그림)
@@ -19824,6 +19869,7 @@ function* drawInline(
   // The pieces of a drawn formula still to pass over: its head drew all of them at once (inlineTexRun), so they add
   // nothing here.
   let skip = 0;
+  let deferredTails;
   for (let i = 0; i < children.length; i++) {
     const child = children[i],
       top = stack[stack.length - 1];
@@ -19902,6 +19948,10 @@ function* drawInline(
         }
         const element = countedElement('code', context);
         element.className = 'md-math';
+        if (context.historical) {
+          if (child.info === 'tail') deferredTails?.push(element);
+          else deferredTails = deferFormula(element, run.src, inlineTexBody(child, run.src));
+        }
         top.appendChild(element);
         yield* drawText(element, child.content, work, context);
         break;
@@ -20598,7 +20648,7 @@ function stopApartParse(parser, answer) {
 }
 // How a root is drawn apart: its class, the tip an in-document link gets instead of being followed (already in the
 // screen's language), the document whose tree its images are read from (treeDoc; the document on screen without one),
-// and whether its formulas are drawn (tex; the rendered compare keeps their source characters, ADR-0036 D3).
+// and whether its formulas are drawn (tex; compare defers typesetting until after the source diff).
 // tokens (of the source lines lines) drawn into a root of their own (ApartDraw), with a yield to the browser whenever
 // renderTokens pauses (every MARKDOWN_LIMITS.chunk units of work, as the document view builds) and live() asked after
 // each: null past MARKDOWN_LIMITS.elements, or once live() is false (a newer draw). Ids go (a heading's: the surface
@@ -21993,6 +22043,8 @@ async function showRenderedCompare(id, base, seq, docKey) {
     else if (operation.t === 'to') counts.move++;
   }
   const view = layColumn(oldSide.root, newSide.root, oldUnits, newUnits, ops, budget);
+  await drawComparedFormulas(view, live);
+  if (!live()) return;
   loadPictures(view);
   preparePictures(view);
   RENDERED_COMPARE.root = view;
@@ -22025,6 +22077,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
     frame.appendChild(compareInfoLine(translate('이 커밋에서 파일을 지웠습니다 — 모든 블록이 뺀 블록입니다.')));
   frame.append(head, view);
   pane.replaceChildren(frame);
+  fitWideFormulas(view);
   prepareDiagrams(view);
   RENDERED_COMPARE.stops = changeGroups(view);
   const at = ringPinBlocks(pinTarget, scope, newUnits, answer.new);
@@ -22043,7 +22096,12 @@ async function showRenderedCompare(id, base, seq, docKey) {
     layGutterChips();
     RENDERED_COMPARE.ro = window.ResizeObserver
       ? new ResizeObserver(() => {
-          if (live()) requestAnimationFrame(layGutterChips);
+          if (live())
+            requestAnimationFrame(() => {
+              if (!live()) return;
+              fitWideFormulas(view);
+              layGutterChips();
+            });
         })
       : null;
     if (RENDERED_COMPARE.ro) RENDERED_COMPARE.ro.observe(view);

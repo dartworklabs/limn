@@ -230,6 +230,11 @@ body.lay-mid #grip{width:8px;background:var(--sidebar);border-left:1px solid var
 body:is(.lay-mid,.lay-wide) #grip::before{content:'';position:absolute;left:50%;top:50%;width:4px;height:44px;border-radius:var(--radius-sm);
   background:var(--grabber);transform:translate(-50%,-50%)}
 body #grip:is(.on,:focus-visible)::before{background:var(--primary)}
+#grip>svg,body.side-open #grip::before{display:none}
+body.side-open #grip>svg{display:block;pointer-events:all;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:var(--space-5);height:var(--hit);
+  background:var(--sidebar);border:1px solid var(--border-seam);border-radius:var(--radius-lg);box-shadow:var(--shadow-sm);color:var(--muted-foreground);cursor:pointer}
+body.side-open #grip:is(.on,:focus-visible)>svg{color:var(--primary);border-color:currentColor}
+@media (pointer:coarse){body.side-open #grip>svg{left:auto;right:0;transform:translateY(-50%);pointer-events:none}}
 /* Continue the nav rule across the rail up to the panel's toolbar. */
 body.lay-wide.side-open #grip{background-image:linear-gradient(var(--border-seam),var(--border-seam));
   background-repeat:no-repeat;background-size:100% 1px;background-position:0 calc(var(--doc-nav-h) + env(safe-area-inset-top))}
@@ -483,9 +488,15 @@ body.lay-narrow #sec-open>.sec-head{border-top:1px solid var(--border)}   /* the
    cross-resolution pass found 12 over 4 and 12 over 8 read low and asked for equal space above and below;
    one 8px gap (the chip's halves meet); 18px icons; counts, words and the page figures trimmed to their cap height
    (text-box), so the row centres every icon on the numbers' cap-height centre; each control answers 44px round its centre. */
-.side-l,#btn-rv,#btn-side>.ic-x,#btn-side .side-close{display:none}
+.side-l,#btn-rv,#btn-side>.ic-chevron-left,#btn-side>.ic-x,#btn-side .side-close{display:none}
 /* The open sheet already shows counts in its section heads. Its first action closes it. */
 body.lay-narrow.side-open #bar1 #btn-side :is(.side-l,.side-n,.side-d){display:none}
+body.lay-mid #bar1 #btn-side:has(+ #btn-rv[hidden]){padding-inline:var(--space-2)}
+body.compact:not(.side-open) #bar1 #btn-side{box-shadow:inset 0 0 0 1px var(--border-seam),var(--shadow-sm)}
+body.lay-narrow #bar1 #btn-side>.ic-chevron-left{transform:rotate(90deg)}
+/* The joined review action needs both labels and two independent touch targets. */
+body.compact:not(.side-open) #bar1:not(.bar-tight) #btn-side:has(+ #btn-rv[hidden])>.ic-chevron-left,
+body.lay-mid.side-open #bar1 #btn-side:has(+ #btn-rv[hidden])>.ic-x,
 body.lay-narrow.side-open #bar1 #btn-side>.ic-x{display:block;width:16px;height:16px}
 body.lay-narrow.side-open #bar1 #btn-side .side-close{display:block;text-box:trim-both cap alphabetic}
 body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-close{display:none}
