@@ -23,19 +23,25 @@
   or finds that a third verdict took over during the location check, Limn skips the new save and
   reports the failure on the page and status line.
   A rejected retry, such as a rate limit, keeps the key for the same memo or verdict.
+  If a conditional verdict save is rate-limited, a queued press of the same word on unchanged or
+  unverified state shares that failure and sends no second write. The same word pressed after the
+  viewer shows a different server-confirmed verdict or confirms none remains gets its own checks.
 - If a queued **Accept** is still locating the page and the viewer shows a server-confirmed
   change to the current verdict or that no verdict remains, pressing **Accept** again can save
-  once if the latest choice is still valid on recheck. Pressing again with the same or unverified
-  state keeps the existing checks in force, including for a withdrawal or a new verdict first
-  observed after the press.
+  once if the latest choice is still valid on recheck. A failed read cannot authorize a new save.
+  A fresh server view before the new press lets Limn check that choice independently.
+  Pressing again with the same or unverified state keeps the existing checks in force, including
+  for a withdrawal or a new verdict first observed after the press.
 - When a page verdict retry returns an existing pin, Limn checks the pin list and Trash before
   showing success, **Undo**, or a prompt to enter a reason. A newer successful server refresh can
   supply that check. Cached lists still appear offline. Both lists must come from the server to
   confirm a save or allow a new one. If the lists cannot confirm the pin
   or Limn first sees its deletion after the press, the save reports a failure. This includes
   deletions first seen after a queued press. A later press can save a new verdict if the same pin
-  was already known to be in Trash at the press and a fresh check finds it only there. If that save needs a
-  retry, Limn reuses its new key even if the verdict previously shown on the page was also deleted.
+  was already known to be in Trash at the press and a fresh check finds it only there at the same
+  revision. Restoring and withdrawing the same pin again advances its revision and counts as a new
+  withdrawal. If that save needs a retry, Limn reuses its new key even if the verdict previously
+  shown on the page was also deleted.
 - When a document key is reused for a different manuscript path, startup rejects an old PDF when build evidence identifies the previous source.
   For Typst, this includes choosing a previously included file as the new main file. On upgrade, existing
   Typst documents rebuild once even with `--no-build`. Pins from the previous PDFs may show estimated positions.

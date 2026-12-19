@@ -237,7 +237,8 @@ function pageSaveContext(page: number): {
 
 /** Verify the first save and the verdict the press would replace. On an empty line the latter must be in Trash. */
 interface QueuedChoice {
-  readonly confirmedId: number | null;
+  readonly savedId: number;
+  readonly hasServerList: boolean;
   readonly targetId: number;
   readonly empty?: boolean;
 }
@@ -290,34 +291,32 @@ async function savePageVerdict(
   };
   const samePress = (next: PagePress) =>
     next.key === key && next.visit.seq === visit.seq && next.login === context.login && next.build === context.build;
+  // A restore advances the revision. A later withdrawal under the same id is a different action.
+  const sameWithdrawal = (dropped: Pin) =>
+    droppedAtPress.some((pin) => pin.id === dropped.id && pin.rev === dropped.rev);
   /** A press on a changed server line replaces the pending choice and gets its own pick and final check. */
   const replacement = (next: PagePress | undefined): QueuedChoice | undefined => {
     if (!supersede || !next || !samePress(next) || next.visibleId === null) return;
     if (next.visibleId === (supersede.empty ? 0 : supersede.targetId)) return;
+    // The write was acknowledged even if its refresh failed. This press saw a later server list.
     return {
-      confirmedId: supersede.confirmedId,
+      savedId: supersede.savedId,
+      hasServerList: true,
       targetId: next.visibleId || supersede.targetId,
       empty: !next.visibleId,
     };
   };
   /** Reject an inconclusive read visibly. A split live and Trash read cannot confirm either verdict. */
-  const canSupersede = ({ confirmedId, targetId, empty }: QueuedChoice, applied = true) => {
+  const canSupersede = ({ savedId, hasServerList, targetId, empty }: QueuedChoice, applied = true) => {
     if (!sameScope() || replacement(NEXT_PRESS.get(slot))) return false;
-    if (!confirmedId || !applied || !serverPinsCurrent() || !composerQueue().keyed()) {
+    if (!hasServerList || !applied || !serverPinsCurrent() || !composerQueue().keyed()) {
       failed(translate('서버에 닿지 않습니다'));
       return false;
     }
-    for (const id of [confirmedId, targetId]) {
+    for (const id of [savedId, targetId]) {
       const dropped = DROPPED.find((pin) => pin.id === id),
         live = findAnyPin(id);
-      // A restore advances the revision. A later withdrawal under the same id is a different action.
-      if (
-        dropped &&
-        !live &&
-        (id === confirmedId || empty) &&
-        droppedAtPress.some((pin) => pin.id === id && pin.rev === dropped.rev)
-      )
-        continue;
+      if (dropped && !live && (id === savedId || empty) && sameWithdrawal(dropped)) continue;
       if (dropped || !live) {
         failed(
           dropped ? translateTemplate('핀 #{id} 삭제됨', { id }) : translateTemplate('핀 #{id} 이 없습니다', { id }),
@@ -332,8 +331,8 @@ async function savePageVerdict(
     }
     return true;
   };
-  let confirmedId: number | null = null;
   let saved = false,
+    hasServerList = false,
     got = 0;
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
@@ -375,7 +374,7 @@ async function savePageVerdict(
   if (queuedRetry) rememberKey();
   if (onUndo) refocusLineWord(page, key);
   try {
-    if (supersede?.confirmedId && !canSupersede(supersede)) return;
+    if (supersede?.hasServerList && !canSupersede(supersede)) return;
     const answer = (
       await api('POST /api/pick', {
         body: {
@@ -453,10 +452,10 @@ async function savePageVerdict(
       const loaded = (await loadServerPins()) && serverPinsCurrent();
       if (!sameLogin()) return null;
       const { id } = data,
-        dropped = DROPPED.some((pin) => pin.id === id),
+        dropped = DROPPED.find((pin) => pin.id === id),
         live = findAnyPin(id);
       if (loaded && live && !dropped) return data;
-      if (loaded && !live && dropped && reuse && composerQueue().keyed() && droppedAtPress.some((pin) => pin.id === id))
+      if (loaded && !live && dropped && reuse && composerQueue().keyed() && sameWithdrawal(dropped))
         return write(undefined, id);
       rememberKey();
       failed(
@@ -493,7 +492,7 @@ async function savePageVerdict(
     );
     // the reason popover: a draft on this line moves to the new verdict
     if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
-    if (result.replay || (await loadServerPins())) confirmedId = id;
+    hasServerList = !!result.replay || (await loadServerPins());
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
@@ -539,15 +538,15 @@ async function savePageVerdict(
       if (!(cur && verdictOf(cur) === next.key)) {
         // The last write may have replaced a replay. Carry its key even if the refreshed line retired it.
         const repeat = samePress(next),
-          pendingChoice = supersede && attempt === queuedRetry;
-        // Before dispatch only a changed, verified line can justify another attempt. A repeat on an unchanged or
-        // unverified line shares the pending choice's result and cannot fall back to replaying its older key.
-        const choice = pendingChoice
+          unwrittenChoice = supersede && (!attempt || attempt === queuedRetry);
+        // Before dispatch or after a refusal, repeats share the choice's result. Only a changed, verified line
+        // justifies a new choice. An ambiguous response keeps its own key for replay.
+        const choice = unwrittenChoice
           ? replacement(next)
           : repeat && attempt && saved && next.visibleId !== null && next.visibleId > got
-            ? { confirmedId, targetId: next.visibleId }
+            ? { savedId: got, hasServerList, targetId: next.visibleId }
             : undefined;
-        if (!repeat || ((!pendingChoice || choice) && composerQueue().keyed() && (attempt || !saved))) {
+        if (!repeat || ((!unwrittenChoice || choice) && composerQueue().keyed() && (attempt || !saved))) {
           const fresh = here() && !repeat ? pageSaveContext(page) : null;
           if (next.how === 'key') KEY_SAVE_OUT.add(slot);
           savePageVerdict(
