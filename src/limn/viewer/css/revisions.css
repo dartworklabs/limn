@@ -49,7 +49,7 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
   color:color-mix(in srgb,var(--success) 75%,var(--foreground))}
 .sg-diff .rd-del,#revision-other .rd-del,#revision-diff .rd-del{background:color-mix(in srgb,var(--destructive) 8%,var(--sidebar));
   color:color-mix(in srgb,var(--destructive) 75%,var(--foreground))}
-#revision-controls{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;padding:var(--space-1) var(--space-4);background:var(--sidebar);border-bottom:1px solid var(--border-seam)}
+#revision-controls{display:flex;align-items:center;gap:var(--space-1);flex-wrap:wrap;padding:var(--space-1) var(--space-4);background:var(--sidebar);border-bottom:1px solid var(--border-seam)}
 #revision-controls :is([aria-pressed=true],[aria-expanded=true]),
 #revision-range button[aria-pressed=true],#revision-other-toggle[aria-expanded=true]{background-color:var(--active-surface);color:var(--primary)}
 #revision-status{font-size:var(--text-xs);line-height:round(1.55em,1px);color:var(--muted-foreground);padding:var(--space-1) var(--space-4);background:var(--sidebar)}
@@ -82,7 +82,7 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
   padding:1px var(--space-2);border-radius:var(--radius-sm);box-shadow:var(--shadow-sm);line-height:1.5}
 .revision-tools{display:flex;align-items:center;gap:inherit;margin-left:auto}
 #revision-view:not([data-format=pdf]) .revision-tools{display:none}
-#revision-zoom{display:flex;align-items:center;gap:var(--space-1)}
+#revision-zoom{display:flex;align-items:center;gap:var(--tool-gap)}
 #revision-zoom-value{min-width:4ch;text-align:center;font-size:var(--text-sm);font-variant-numeric:tabular-nums;text-box:trim-both cap alphabetic}   /* the figure on its buttons' centre, as [더보기]'s */
 /* The comparison action uses the selected row as the first snapshot. Keep cancellation
    and the endpoint hint in reach while older pages of history scroll underneath. */

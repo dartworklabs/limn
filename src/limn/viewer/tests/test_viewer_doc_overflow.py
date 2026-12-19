@@ -71,16 +71,16 @@ CROWDED = {"viewport": {"width": 1100, "height": 800}, "device_scale_factor": 1}
 # The active tab stays in the row whether it is the first or last document.
 SHOWN_FIRST = {
     "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "db"],
-    "tablet 768x1024": ["ms", "rr"],
+    "tablet 768x1024": ["ms", "rr", "sp"],
     "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "ga"],
     "fold inner 673x841": ["ms"],
-    "fold inner 841x673": ["ms", "rr", "sp"],
+    "fold inner 841x673": ["ms", "rr", "sp", "cl"],
 }
 SHOWN_LAST = {
     "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "dv"],
     "tablet 768x1024": ["ms", "dv"],
     "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "dv"],
-    "fold inner 673x841": ["dv"],
+    "fold inner 673x841": ["ms", "dv"],
     "fold inner 841x673": ["ms", "rr", "dv"],
 }
 
@@ -302,17 +302,15 @@ class FewDocs(ManyDocsBase):
 
     DOCS = FEW
 
-    def test_four_documents_only_fold_on_the_inner_portrait_display(self):
-        """Only the 673px bar needs [+2] to keep both split and pins available."""
+    def test_four_short_document_names_fit_even_on_the_inner_portrait_display(self):
+        """Keep split and pins available alongside all four names."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
                 page = self.view(dev, "ms")
                 r = self.row(page)
                 if name == "fold inner 673x841":
                     self.assertTrue(page.is_visible("#nav-side"))
-                    self.assertEqual((r["shown"], r["n"]), (["ms", "sp"], 2))
-                else:
-                    self.assertEqual((r["shown"], r["n"]), (["ms", "sp", "ga", "ac"], 0))
+                self.assertEqual((r["shown"], r["n"]), (["ms", "sp", "ga", "ac"], 0))
                 self.assertEqual((r["cut"], r["scrolls"]), ([], False))
 
 
@@ -784,7 +782,7 @@ LADDER_SHORT = {
     ("844x390", False): ("tabs", ["ms"]),
     ("844x390", True): ("name", "본문 원고"),
     ("740x360", False): ("tabs", ["ms"]),
-    ("740x360", True): ("icon", None),
+    ("740x360", True): ("name", "본문 원고"),
     ("726x375", True): ("icon", None),
     ("667x375", False): ("tabs", ["ms"]),
     ("667x375", True): ("tabs", ["ms"]),
@@ -793,7 +791,7 @@ LADDER_SHORT = {
 # a link, the Latin one about 260px.
 LADDER_LONG = {
     ("tablet 768x1024", "rr"): ("name", "…"),
-    ("tablet 768x1024", "sp"): ("name", "Supplementary information, adaptive mode"),
+    ("tablet 768x1024", "sp"): ("tabs", ["sp"]),
     ("fold inner 673x841", "rr"): ("name", "…"),
     ("fold inner 673x841", "sp"): ("name", "…"),
     ("crowded 1100x800", "rr"): ("tabs", ["ms", "rr"]),
@@ -886,7 +884,7 @@ class LadderShort(LadderBase):
                         words = page.evaluate(
                             "(t=>!t.getClientRects().length?'hidden':t.scrollWidth>t.clientWidth?'cut':'whole')(document.querySelector('#status .st-tx'))"
                         )
-                        self.assertEqual(words, "hidden" if size == "726x375" else "whole", (size, dpr))
+                        self.assertEqual(words, "whole", (size, dpr))
 
 
 class LadderLong(LadderBase):

@@ -240,11 +240,13 @@ function placeBarTools() {
     if (search.parentElement !== $('#doc-nav')) $('#btn-split').before(search);
   }
   const pages = $('#nav-page');
-  const pageAnchor =
-    BAND === LAYOUT_BAND.TABLET_SHEET || (LAYOUT === LAYOUT_MODE.MID && BAND !== LAYOUT_BAND.SHORT)
-      ? $('#doc-links')
-      : $('#split-open');
-  if (pages.previousElementSibling !== pageAnchor) pageAnchor.after(pages);
+  if (BAND === LAYOUT_BAND.SHORT) {
+    // The page count leads the tool group even when search folds into an icon.
+    if (pages.nextElementSibling !== search) search.before(pages);
+  } else {
+    const anchor = BAND === LAYOUT_BAND.TABLET_SHEET || LAYOUT === LAYOUT_MODE.MID ? $('#doc-links') : $('#split-open');
+    if (pages.previousElementSibling !== anchor) anchor.after(pages);
+  }
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)

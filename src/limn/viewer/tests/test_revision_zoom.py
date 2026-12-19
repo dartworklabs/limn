@@ -376,13 +376,19 @@ class RevisionZoom(BrowserBase):
 
     def test_shared_zoom_buttons_route_to_visible_comparison(self):
         """Existing zoom actions must not change an invisible manuscript."""
-        page = self.comparison()
+        page = self.comparison(viewport={"width": 1024, "height": 768}, has_touch=True)
         width = page.evaluate("PAGE_SCALE")
-        page.locator('[data-act="zoom-in"]:visible').first.click()
+        page.click("#btn-more")
+        page.wait_for_selector("#more[open]")
+        self.assertFalse(page.locator("#m-actual").is_visible())
+        page.locator('#more [data-act="zoom-in"]:visible').click()
+        page.keyboard.press("Escape")
         self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "120%")
         self.assertEqual(page.evaluate("PAGE_SCALE"), width)
         page.click("#revision-source-tab")
-        page.locator('[data-act="zoom-in"]:visible').first.click()
+        page.click("#btn-more")
+        page.locator('#more [data-act="zoom-in"]:visible').click()
+        page.keyboard.press("Escape")
         self.assertEqual(page.evaluate("PAGE_SCALE"), width)
 
     def test_pages_keep_their_sizes_on_paper_and_100_is_not_offered(self):
@@ -401,10 +407,7 @@ class RevisionZoom(BrowserBase):
         self.assertAlmostEqual(portrait / landscape, 612 / 792, places=2)
         self.assertAlmostEqual(mid1, mid2, delta=1)
         self.assertFalse(page.locator("#btn-actual").is_visible())
-        page.click("#btn-more")
-        page.wait_for_selector("#more[open]")
-        self.assertFalse(page.locator("#m-actual").is_visible())
-        page.keyboard.press("Escape")
+        self.assertFalse(page.locator("#btn-more").is_visible())
         page.click("#revision-zoom-in")
         page.evaluate("document.activeElement&&document.activeElement.blur()")
         page.keyboard.press("Control+1")

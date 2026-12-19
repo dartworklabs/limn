@@ -2258,7 +2258,6 @@ DESK_1440 = {
     "tool": [45, 36, -16],
     "bar": [
         ["btn-rebuild", 49, 28, 28],
-        ["sp", 63, 0, None],
         ["btn-zoom-out", 49, 28, 28],
         ["btn-zoom-in", 49, 28, 28],
         ["btn-actual", 49, 28, 44],
@@ -2267,6 +2266,7 @@ DESK_1440 = {
     ],
     "bar_start": 0,
     "bar_ends": {
+        "btn-rebuild": 176,
         "btn-zoom-out": 144,
         "btn-zoom-in": 112,
         "btn-actual": 64,
@@ -3522,7 +3522,7 @@ class BarChip(ViewerBase):
     def test_the_row_has_12px_over_and_under_its_controls_and_every_centre_on_one_line(self):
         """411x908 (phone, edges 12) and 768x1024 (tablet sheet, 16), light and dark: the controls are 28px high, 12px under
         the sheet's edge and 12px above the row's end (4px before the cross-resolution pass); the grabber 4px from the edge and 4px from the controls, on the centre
-        within 1px; gaps 8px (the chip's halves meet); the select icon, the review count and (the phone's) chevron and page
+        within 1px; adjacent touch targets; the select icon, the review count and (the phone's) chevron and page
         figures within 0.5px of the open count's cap-height centre; the words '닫기' and '검토 1'."""
         for (w, h), edge in (((411, 908), 12), ((768, 1024), 16)):
             for dark in (False, True):
@@ -3535,8 +3535,7 @@ class BarChip(ViewerBase):
                         (got["insetTop"], got["insetBottom"], got["height"], got["grabber"]), (12, 12, 28, [4, 4]), got
                     )
                     self.assertLessEqual(abs(got["centre"]), 1)
-                    self.assertEqual(got["gaps"][-1], 0)
-                    self.assertEqual(set(got["gaps"][:-1]), {8})
+                    self.assertEqual(set(got["gaps"]), {0})
                     self.assertEqual(got["edges"], [edge, edge])
                     self.assertTrue(all(abs(o) <= 0.5 for o in got["off"]), got["off"])
                     self.assertEqual(got["words"], ["닫기", "검토 1"])
@@ -5149,19 +5148,14 @@ class BarAndSheets(ViewerBase):
                 self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
 
     def test_the_pin_button_keeps_a_fixed_width_and_the_select_hit_clear(self):
-        """Only the reading tools use a smaller gap on the cover display."""
-        for device, right in (
-            (BAR_PHONES[0], "8px"),
-            (BAR_PHONES[2], "8px"),
-            (BAR_PHONES[1], "8px"),
-            (BAR_PHONES[4], "4px"),
-        ):
+        """Each touch target provides its own padding on every phone."""
+        for device in BAR_PHONES:
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.view(device)
                 bar = page.evaluate(BAR)
-                self.assertEqual((bar["pad"], bar["gap"]), ("0px", "8px"))
+                self.assertEqual((bar["pad"], bar["gap"]), ("0px", "0px"))
                 self.assertEqual(
-                    page.evaluate("getComputedStyle(document.querySelector('#bar1 .bar-r')).columnGap"), right
+                    page.evaluate("getComputedStyle(document.querySelector('#bar1 .bar-r')).columnGap"), "0px"
                 )
 
     def test_the_tablet_sheet_keeps_the_page_by_the_tabs_and_zoom_below(self):
@@ -5513,6 +5507,33 @@ class BarAndSheets(ViewerBase):
                 self.assertEqual(page.get_attribute("#btn-split", "aria-pressed"), "false")
                 self.assertEqual(page.evaluate("document.activeElement.id"), "btn-split")
 
+    def test_tool_icon_centres_follow_the_pointer_across_layouts(self):
+        """Measure the ink positions, including padding and margins outside the flex gap."""
+        screens = ((320, 720), (390, 844), (673, 841), (768, 1024), (841, 673), (908, 411), (1024, 768), (1440, 900))
+        for w, h in screens:
+            for touch in [True] if h < 480 else [True, False]:
+                with self.subTest(width=w, touch=touch):
+                    page = self.docs_view(phone(w, h) if touch else {"viewport": {"width": w, "height": h}})
+                    if page.is_visible("#btn-split"):
+                        pairs = [("#btn-split", "#btn-settings")]
+                        if page.is_visible("#search-open"):
+                            pairs.append(("#search-open", "#btn-split"))
+                        if touch:
+                            pairs.append(("#btn-select", "#btn-side"))
+                    elif h < 480:
+                        pairs = [("#split-open", "#btn-settings"), ("#btn-more", "#btn-side")]
+                    elif w == 1440:
+                        # A separate review count occupies the space between the pin and settings.
+                        pairs = [("#btn-zoom-out", "#btn-zoom-in"), ("#btn-fit", "#btn-more")]
+                    else:
+                        pairs = [("#nav-side", "#btn-settings")]
+                        if page.is_visible("#btn-more .ic-eye"):
+                            pairs.append(("#btn-more", "#btn-side"))
+                    for before, after in pairs:
+                        icons = [page.locator(k + " .ic:visible").first.bounding_box() for k in (before, after)]
+                        self.assertEqual([icon["width"] for icon in icons], [20 if touch else 16] * 2)
+                        self.assertAlmostEqual(icons[1]["x"] - icons[0]["x"], 44 if touch else 32, delta=0.5)
+
     def test_a_phone_never_shows_half_a_document_name(self):
         page = self.docs_view(phone(449, 901))
         page.evaluate("docInfo(DOC).name='측정 방법과 현장 관측 기록'; drawPos()")
@@ -5521,7 +5542,7 @@ class BarAndSheets(ViewerBase):
         self.assertTrue(page.is_visible("#btn-pos-p"))
         self.assertEqual(page.inner_text("#phone-doc span"), "측정 방법과 현장 관측 기록")
         pos, zoom = [page.locator(sel).bounding_box() for sel in ("#btn-pos", "#btn-more")]
-        self.assertGreaterEqual(zoom["x"] - pos["x"] - pos["width"], 4)
+        self.assertAlmostEqual(zoom["x"] - pos["x"], pos["width"])
 
     def test_the_split_button_leaves_room_for_the_current_page_on_a_phone(self):
         for width in (320, 400):
@@ -6697,8 +6718,8 @@ class ShortRow(ViewerBase):
                     off = {k: round(v["mid"] - g["mid"], 2) for k, v in ink.items()}
                     self.assertTrue(all(abs(v) <= 0.5 for v in off.values()), off)
 
-    def test_its_icons_are_18px_with_stroke_2_and_centred_in_their_boxes(self):
-        """844x390 at DPR 3, light and dark: the outline, selection, view and settings icons are 18px Lucide with stroke 2 and
+    def test_its_icons_use_stroke_2_and_are_centred_in_their_boxes(self):
+        """844x390 at DPR 3, light and dark: the outline, selection, view and settings icons are Lucide with stroke 2 and
         each glyph's ink is centred in its icon box within 0.5px both ways; each icon-only button's glyph is centred in the
         button's, and the status dot in its 16px box within 0.5px both ways."""
         for dark in (False, True):
@@ -6708,7 +6729,8 @@ class ShortRow(ViewerBase):
                 self.assertEqual(set(icons), {"nav-toc-toggle", "btn-select", "btn-more", "btn-settings"}, g)
                 for k, i in icons.items():
                     b, ink = i["icon"], g["inkOf"]["icon:" + k]
-                    self.assertEqual((round(b[2] - b[0], 2), round(b[3] - b[1], 2), i["stroke"]), (18, 18, "2"), k)
+                    size = 18 if k == "nav-toc-toggle" else 20
+                    self.assertEqual((round(b[2] - b[0], 2), round(b[3] - b[1], 2), i["stroke"]), (size, size, "2"), k)
                     self.assertLessEqual(abs((ink["left"] + ink["right"]) / 2 - (b[0] + b[2]) / 2), 0.5, (k, ink, b))
                     self.assertLessEqual(abs(ink["mid"] - (b[1] + b[3]) / 2), 0.5, (k, ink, b))
                 for k in ("nav-toc-toggle", "btn-more", "btn-settings"):
@@ -6720,10 +6742,9 @@ class ShortRow(ViewerBase):
                 self.assertLessEqual(abs((ink["left"] + ink["right"]) / 2 - (b[0] + b[2]) / 2), 0.5, ink)
                 self.assertLessEqual(abs(ink["mid"] - (b[1] + b[3]) / 2), 0.5, ink)
 
-    def test_its_neighbours_are_8px_apart_and_its_ends_are_on_the_edge_and_ink_lines(self):
-        """844x390 at DPR 3 and 908x411 at 2.625, with one document and with two: neighbouring controls are 8px apart - but
-        the free space before the page count, the view switch's extra 8px inset after document links, and the two
-        segmented pairs (view modes and pin counts), whose buttons meet;
+    def test_the_short_row_keeps_touch_spacing_and_the_edge_and_ink_lines(self):
+        """844x390 at DPR 3 and 908x411 at 2.625, with one document and with two: 40px controls leave 4px for touch,
+        full-width touch targets meet, and status and document text retain their internal spacing;
         the chip's fill ends on the edge line, 16px from the screen's right; the outline toggle's box starts on it at the
         left, its glyph's ink on the ink line (28px) - at 28.5, as the panel-left glyph's ink starts 1.5px into its box and
         icons are drawn at whole pixels; the nav bar and the tool bar meet with no seam (the PDF showed through 0.5px between
@@ -6739,7 +6760,17 @@ class ShortRow(ViewerBase):
                     self.assertEqual(("link1" in gaps or "doc-more" in gaps), two, gaps)
                     if two and g["vw"] == 908:
                         self.assertIn("link1", gaps)
-                    want = {"view-manuscript": 16 if two else 8, "view-revisions": 0, "btn-rv": 0}
+                    want = {
+                        "view-manuscript": 10 if two else 4,
+                        "view-revisions": 0,
+                        "btn-rv": 0,
+                        "link0": 6,
+                        "st-ic": 4,
+                        "btn-settings": 0,
+                        "btn-select": 0,
+                        "btn-more": 0,
+                        "btn-side": 0,
+                    }
                     self.assertEqual(gaps, {k: want.get(k, 8) for k in gaps}, gaps)
                     self.assertEqual((g["edge"], g["ink"]), (16, 28))
                     self.assertEqual(round(g["vw"] - items[-1]["box"][2], 2), g["edge"])
@@ -6829,7 +6860,7 @@ class DesktopMoreMenu(ViewerBase):
                 settings = page.locator("#btn-settings").bounding_box()
                 if device is MOUSE_WIDE:
                     nav = page.locator("#nav-side").bounding_box()
-                    self.assertEqual(settings["width"], 32)
+                    self.assertEqual(settings["width"], 28)
                     self.assertAlmostEqual(settings["x"] - nav["x"] - nav["width"], 4)
                 for button in toggles:
                     target = button.bounding_box()
@@ -7800,7 +7831,7 @@ class SelectModeBar(ViewerBase):
                     on = page.evaluate(SEL_STATE)
                     width = [round(s["button"][2] - s["button"][0], 2) for s in (off, on)]
                     if w == 411:
-                        self.assertEqual((off["label"], on["label"], width), ("", "", [36, 36]), (off, on))
+                        self.assertEqual((off["label"], on["label"], width), ("", "", [44, 44]), (off, on))
                     else:
                         want = {"ko": ("선택", "선택 중"), "en": ("Select", "Selecting")}[lang]
                         self.assertEqual((off["label"], on["label"]), want, (off, on))

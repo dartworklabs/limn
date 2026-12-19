@@ -2552,7 +2552,7 @@ class SearchCrowdedBar(FiveDocsBase):
                 self.assertTrue(136 <= g["search"]["w"] <= 168, (width, g["search"]))
             else:
                 self.assertEqual((g["mode"], g["box"]), ("icon", None), width)
-                self.assertEqual((g["open"]["w"], g["open"]["h"]), (32 if width < 1100 else 28, 28), width)
+                self.assertEqual((g["open"]["w"], g["open"]["h"]), (28, 28), width)
         modes = [m for m, _ in seen]
         self.assertEqual(seen[0], ("inline", 168))
         self.assertEqual(modes[-1], "icon")

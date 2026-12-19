@@ -1,15 +1,8 @@
 """The narrowest phone's sheet bar keeps every press area whole (docs/handbook/viewer.md §모바일 레이아웃, issue #418).
 
-At 320px with a pin awaiting review the bar's right cell holds [⬚] and the chip's two 44px halves, whose 44px hit is the 8px
-gap and its 36px icon: 132px, more than the cell the centred grabber left at 12px edges. [⬚] stood 6px in the grabber's
-column and answered 38px; narrowing the gap and the icon instead (the first attempt) moved its hit 8px over the chip's review
-half. Read by touch in Korean and English, with a pin awaiting review and without, at 320px and round the 332px step (330,
-331, 332, 334: the review half's width is its words', and an odd width puts the grabber's column on a half pixel), in
-Chromium and Firefox (the words' widths are the fonts'): [⬚]'s drawn box starts after the grabber's column, its hit box
-neither reaches the grabber's box nor the chip, every bar control and the grabber answer 44px round their centre - by whole
-pixels and, for [⬚] and the grabber, along their centre line in 0.05px steps (a hit test rounded a transformed box's
-fractional edge, and in Firefox [⬚] answered 43.6px at 331) - nothing spills out of its cell or the bar, the gap stays 8px
-and the icon 36px, and under 332px the bar's edges are what gives.
+At 320px the three 44px targets on the right need 132px beside the centred grabber. Only the outer padding can
+shrink. Check the 332px boundary in both languages and engines with and without review pins. Probe fractional
+edges too, since rounding a transformed hit box can steal part of the neighbouring target.
 """
 
 from limn.pins.lifecycle.rules import CloseRequest
@@ -102,7 +95,7 @@ class NarrowBar(BrowserBase):
                             self.assertGreaterEqual(page.evaluate(SPAN, sel), 43.95, sel)
                         self.assertEqual((bar["over"], bar["spill"]), (0, []), bar)
                         edge = "4px" if w < 332 else "12px"
-                        self.assertEqual((bar["gap"], bar["icon"], bar["edge"]), ("8px", 36, edge), bar)
+                        self.assertEqual((bar["gap"], bar["icon"], bar["edge"]), ("0px", 44, edge), bar)
                         if lang == "ko" and w == 320:
                             self.assertTrue(bar["words"], bar)
 

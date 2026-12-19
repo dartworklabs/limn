@@ -8,7 +8,7 @@
    only), the count and the two arrows once there is a query (#search-nav), the close button. The field's border is the one
    outline: nothing inside it has a border, and its focus ring is the field's. */
 #doc-search{--search-h:var(--control-h);display:flex;flex:none;align-items:center;position:relative;width:var(--search-w);height:var(--search-h);margin-left:auto}
-body.band-short #doc-search:not([hidden])~#nav-page{margin-left:0}
+body.band-short:not(.search-open) #doc-search{margin-left:0}
 body:not(.search-open,.band-phone) #doc-search{--search-h:var(--control-h-sm)}
 body:not(.search-open) #search-field{gap:var(--space-1)}
 body:not(.search-open) :is(#search-q,#search-probe,#search-ref-own){font-size:var(--text-xs)}
@@ -133,5 +133,8 @@ body.band-phone #search-close{margin:0}
    alone. */
 .search-hit{position:absolute;pointer-events:none;border-radius:0;background:color-mix(in srgb,var(--search-hit) 45%,transparent);mix-blend-mode:multiply}
 .search-hit.cur{background:color-mix(in srgb,var(--search-hit-current) 50%,transparent);outline:2px solid var(--search-hit-current)}
-/* On a landscape phone, leave room for the query and the status action together. */
+/* In landscape the open field can bring the outline and the live status together. Leave one gap between them. */
+body.band-short.search-open #doc-nav{gap:var(--space-1)}
 body.band-short.search-open #doc-nav :is(#split-open,#nav-page){display:none}
+body.band-short.search-open #doc-nav #nav-toc-toggle{margin-right:0}
+body.band-short.search-open #doc-nav #status{margin-left:0}

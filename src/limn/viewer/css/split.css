@@ -41,7 +41,7 @@ body:has(#split-grip[aria-orientation=horizontal]) :is(#split-swap,#split-open,#
 body.split-stack #split{grid-column:3;grid-row:3}
 /* The head: the document chooser, the page and the zoom of a PDF document, and the close - on the strip's height and
    ground, so the two panes' heads stand on one line side by side. */
-#split-head{display:flex;align-items:center;gap:var(--space-1);flex:none;height:var(--strip-h);padding:1px var(--space-2) 0;background:var(--sidebar);
+#split-head{display:flex;align-items:center;gap:var(--tool-gap);flex:none;height:var(--strip-h);padding:1px var(--space-2) 0;background:var(--sidebar);
   border-bottom:1px solid var(--border-seam);font-size:var(--text-sm);color:var(--muted-foreground)}
 /* A touch on close belongs to the header even where the pin handle extends into the pane. */
 @media (pointer:coarse){

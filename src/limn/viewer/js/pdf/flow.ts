@@ -1045,7 +1045,8 @@ function searchFit() {
     }
     used +=
       width +
-      (neighbour.id === 'bar1' ? 0 : px(neighbourStyle.marginLeft)) +
+      // The short row's page button owns the flexible space before the tools.
+      (neighbour.id === 'bar1' || neighbour.id === 'nav-page' ? 0 : px(neighbourStyle.marginLeft)) +
       (neighbour.id === 'view-switch' ? 0 : px(neighbourStyle.marginRight));
     counted++;
   }
@@ -1110,7 +1111,7 @@ function searchCover() {
     )
       continue;
     const rect = neighbour.getBoundingClientRect();
-    if (rect.width && right(neighbour) <= openBox.left - gap + 0.5) left.push(neighbour);
+    if (rect.width && right(neighbour) <= openBox.left - gap) left.push(neighbour);
     else if (rect.width || !(rect.left >= openBox.right))
       (neighbour.matches('[role=status],[aria-live]') || neighbour.querySelector('[role=status],[aria-live]')
         ? keep
