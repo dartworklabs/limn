@@ -30,25 +30,25 @@
 
 ## 병렬 작업 1. 서버 사용 신호
 
-- [ ] Step 1: src/limn/web/tests와 runtime/tests에서 활동과 무활동, 빌드, 통지 실패 검사를 먼저 작성한다. 기존 서버는 신호를 보내지 않아 실패해야 한다.
-- [ ] Step 2: src/limn/web, runtime, administration/systemd/limn@.service에 요청별 메모리 기록과 수락 루프 통지를 연결한다. 해당 pytest에서 GET 무쓰기와 호환성을 확인하고 서버 변경을 커밋한다.
+- [x] Step 1: src/limn/web/tests와 runtime/tests에서 활동과 무활동, 빌드, 통지 실패 검사를 먼저 작성한다. 기존 서버는 신호를 보내지 않아 실패해야 한다.
+- [x] Step 2: src/limn/web, runtime, administration/systemd/limn@.service에 요청별 메모리 기록과 수락 루프 통지를 연결한다. 해당 pytest에서 GET 무쓰기와 호환성을 확인하고 서버 변경을 커밋한다.
 
 ## 병렬 작업 2. 설치 자료
 
-- [ ] Step 1: src/limn/administration/tests에서 후보 필터, 출처와 오프라인 설치를 대역으로 검사한다. 시험판과 잘못된 출처를 거절해야 한다.
-- [ ] Step 2: src/limn/administration의 릴리스 조회와 패키지 준비를 구현한다. pytest와 격리 설치를 통과하면 커밋한다.
+- [x] Step 1: src/limn/administration/tests에서 후보 필터, 출처와 오프라인 설치를 대역으로 검사한다. 시험판과 잘못된 출처를 거절해야 한다.
+- [x] Step 2: src/limn/administration의 릴리스 조회와 패키지 준비를 구현한다. pytest와 격리 설치를 통과하면 커밋한다.
 
 ## 병렬 작업 3. 인스턴스 확인
 
-- [ ] Step 1: src/limn/administration/tests에서 사용 중, 알 수 없는 신호, 중지 상태와 복구 대상 회귀를 검사한다.
-- [ ] Step 2: src/limn/administration에서 systemd 상태 판정과 재시작 확인을 구현한다. 잘못된 버전과 401을 성공으로 보지 않는지 pytest로 확인하고 커밋한다.
+- [x] Step 1: src/limn/administration/tests에서 사용 중, 알 수 없는 신호, 중지 상태와 복구 대상 회귀를 검사한다.
+- [x] Step 2: src/limn/administration에서 systemd 상태 판정과 재시작 확인을 구현한다. 잘못된 버전과 401을 성공으로 보지 않는지 pytest로 확인하고 커밋한다.
 
 ## 통합 작업 4. 명령과 복구
 
-- [ ] Step 1: src/limn/administration/tests에서 타이머, 경합, 중간 종료와 실패 복구 검사를 먼저 작성한다. 실패한 후보를 반복 적용하지 않아야 한다.
-- [ ] Step 2: src/limn/cli.py와 administration에 예약, 잠금, 트랜잭션과 별도 복구 진입점을 연결한다. 명령과 복구 pytest 및 test_instances.sh를 통과하면 커밋한다.
+- [x] Step 1: src/limn/administration/tests에서 타이머, 경합, 중간 종료와 실패 복구 검사를 먼저 작성한다. 실패한 후보를 반복 적용하지 않아야 한다.
+- [x] Step 2: src/limn/cli.py와 administration에 예약, 잠금, 트랜잭션과 별도 복구 진입점을 연결한다. 명령과 복구 pytest 및 test_instances.sh를 통과하면 커밋한다.
 
 ## 통합 작업 5. 검증과 문서
 
-- [ ] Step 1: 격리 환경에서 설치 성공, 부분 실패, 강제 종료 복구와 기존 인스턴스 불변을 확인한다. Ruff, 타입, 경계, fitness, 관련 pytest를 실행한다.
-- [ ] Step 2: docs/handbook, README 두 벌, skill/SKILL 두 벌과 CHANGELOG.md를 실제 계약에 맞춰 동기화한다. 설치 안내와 문서 검증을 통과하면 커밋한다.
+- [x] Step 1: 격리 환경에서 설치 성공, 부분 실패, 강제 종료 복구와 기존 인스턴스 불변을 확인한다. Ruff, 타입, 경계, fitness, 관련 pytest를 실행한다.
+- [x] Step 2: docs/handbook, README 두 벌, skill/SKILL 두 벌과 CHANGELOG.md를 실제 계약에 맞춰 동기화한다. 설치 안내와 문서 검증을 통과하면 커밋한다.

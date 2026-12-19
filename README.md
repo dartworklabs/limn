@@ -65,6 +65,14 @@ limn update
 
 The first command only shows what would change. To go back, run `limn update --ref v<previous version>`.
 
+On Linux with systemd, the account that runs your instances can opt in to hourly checks with
+`limn auto-update enable`. Install a release that includes this command and restart the instances
+once first. Limn waits until all running instances have been idle for 15 minutes. An open viewer
+can keep an instance busy. If a restart fails, Limn restores the previous version offline.
+
+Use `limn auto-update check` to preview, `limn auto-update status` to see the last result and
+`limn auto-update disable` to stop future checks. Each account controls its own installation.
+
 ## Run one server
 
 Open a terminal in an existing manuscript folder. Here `.` means that folder.

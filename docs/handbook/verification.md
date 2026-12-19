@@ -260,6 +260,8 @@ pytest는 `tests`와 `src/limn`을 수집하고 `tests/support`에서 공용 도
 | 합격 기준 | 스크립트가 0으로 끝나고 실패 건수가 0이어야 한다 |
 | 보장 범위 | 여러 인스턴스를 격리해 관리하는 셸 계층의 동작을 보장한다. 실제 systemd 데몬·tailscale과의 상호작용은 대역으로 바꾸므로 보장하지 않는다 |
 
+계정 자동 업데이트는 `pytest src/limn/administration/tests/test_*update*.py src/limn/runtime/tests/test_activity.py src/limn/web/tests/test_admitted_http.py`로 검사한다. 예약 멱등성, 계정 격리, 사용 신호와 교체 직전 재검사, 출처 및 버전, 로컬 HTTP 200, 부분 실패 복구와 중단 뒤 독립 실행을 확인한다. 실제 교체와 복구는 임시 설치·유닛에서만 시험한다. 운영 인스턴스에는 고장을 주입하지 않는다.
+
 ## 3. 설치 스모크
 
 | 항목 | 내용 |
