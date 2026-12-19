@@ -36245,7 +36245,8 @@ function setReadingLinePages(readingPage, keyedPage) {
   KEYED_PAGE = keyedPage;
 }
 
-/** Only the verdict and Trash seen at the last press can justify a new choice when the current save settles. */
+/** A server list can show a verdict or an empty line (0). A stored list cannot establish either (null). */
+
 const NEXT_PRESS = new Map();
 
 // A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press
@@ -41821,7 +41822,7 @@ function pressPageVerdict(choice, page, how) {
       visit: captureVisit(),
       login: META.me.login,
       build: META.pages_build || '',
-      visibleId: serverPinsCurrent() ? (currentVerdictOn(DOC, page)?.id ?? 0) : 0,
+      visibleId: serverPinsCurrent() ? (currentVerdictOn(DOC, page)?.id ?? 0) : null,
       dropped: serverPinsCurrent() ? DROPPED : [],
     });
     drawPageVerdicts();
@@ -41938,7 +41939,7 @@ function pageSaveContext(page) {
   };
 }
 
-/** A queued choice lacks a confirmed id when the list after the first save could not be verified. */
+/** Verify the first save and the verdict the press would replace. On an empty line the latter must be in Trash. */
 
 // Saves word key as a verdict about page `page`'s whole target: a pick of the whole page on the build it was pressed
 // on, the body pageVerdictBody makes of it, with no note, saved as a fix request for the agent. The composer's
@@ -41986,22 +41987,36 @@ async function savePageVerdict(
     );
     fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
   };
-  // A restored verdict can be superseded while live. Any withdrawal after that is a different action.
-  let stillWithdrawn = !!supersede?.confirmedId && droppedAtPress.some((pin) => pin.id === supersede.confirmedId);
+  const samePress = (next) =>
+    next.key === key && next.visit.seq === visit.seq && next.login === context.login && next.build === context.build;
+  /** A press on a changed server line replaces the pending choice and gets its own pick and final check. */
+  const replacement = (next) => {
+    if (!supersede || !next || !samePress(next) || next.visibleId === null) return;
+    if (next.visibleId === (supersede.empty ? 0 : supersede.targetId)) return;
+    return {
+      confirmedId: supersede.confirmedId,
+      targetId: next.visibleId || supersede.targetId,
+      empty: !next.visibleId,
+    };
+  };
   /** Reject an inconclusive read visibly. A split live and Trash read cannot confirm either verdict. */
-  const canSupersede = ({ confirmedId, visibleId }, applied = true) => {
-    if (!sameScope()) return false;
+  const canSupersede = ({ confirmedId, targetId, empty }, applied = true) => {
+    if (!sameScope() || replacement(NEXT_PRESS.get(slot))) return false;
     if (!confirmedId || !applied || !serverPinsCurrent() || !composerQueue().keyed()) {
       failed(translate('서버에 닿지 않습니다'));
       return false;
     }
-    for (const id of [confirmedId, visibleId]) {
-      const dropped = DROPPED.some((pin) => pin.id === id),
+    for (const id of [confirmedId, targetId]) {
+      const dropped = DROPPED.find((pin) => pin.id === id),
         live = findAnyPin(id);
-      if (id === confirmedId) {
-        if (stillWithdrawn && dropped && !live) continue;
-        stillWithdrawn = false;
-      }
+      // A restore advances the revision. A later withdrawal under the same id is a different action.
+      if (
+        dropped &&
+        !live &&
+        (id === confirmedId || empty) &&
+        droppedAtPress.some((pin) => pin.id === id && pin.rev === dropped.rev)
+      )
+        continue;
       if (dropped || !live) {
         failed(
           dropped ? translateTemplate('핀 #{id} 삭제됨', { id }) : translateTemplate('핀 #{id} 이 없습니다', { id }),
@@ -42010,7 +42025,7 @@ async function savePageVerdict(
       }
     }
     const current = currentVerdictOn(context.doc, page);
-    if (current?.id !== visibleId || verdictOf(current) === key) {
+    if ((current?.id ?? 0) !== (empty ? 0 : targetId) || verdictOf(current) === key) {
       failed(translateTemplate('{name}{p} 바뀌었습니다', { name: translate('판정'), p: '이' }));
       return false;
     }
@@ -42154,7 +42169,7 @@ async function savePageVerdict(
     };
     // The pick can outlast either verdict. Keep the old key for any further repeats until the new write actually starts.
     if (supersede && (!canSupersede(supersede) || !canSupersede(supersede, await loadServerPins()))) return;
-    const result = await write(supersede ? undefined : retry);
+    const result = await write(supersede ? undefined : retry, supersede?.targetId);
     if (!result || !sameLogin()) return;
     const { id } = result;
     saved = true;
@@ -42222,25 +42237,24 @@ async function savePageVerdict(
       const cur = currentVerdictOn(context.doc, page); // the last press made meanwhile, on the document it was made on
       if (!(cur && verdictOf(cur) === next.key)) {
         // The last write may have replaced a replay. Carry its key even if the refreshed line retired it.
-        const samePress = next.key === key && next.visit.seq === visit.seq && next.build === context.build;
-        // A failed refresh leaves stale rows. Never use them to turn a repeat into a new write.
-        const choice =
-          samePress && attempt && saved && next.visibleId > got
-            ? { confirmedId, visibleId: next.visibleId }
+        const repeat = samePress(next),
+          pendingChoice = supersede && attempt === queuedRetry;
+        // Before dispatch only a changed, verified line can justify another attempt. A repeat on an unchanged or
+        // unverified line shares the pending choice's result and cannot fall back to replaying its older key.
+        const choice = pendingChoice
+          ? replacement(next)
+          : repeat && attempt && saved && next.visibleId !== null && next.visibleId > got
+            ? { confirmedId, targetId: next.visibleId }
             : undefined;
-        // Until the conditional write starts, pressing again over the same or an unverified verdict is the same
-        // choice. Replaying the older key after that choice failed could replace a verdict the person never saw.
-        const repeatChoice =
-          supersede && attempt === queuedRetry && (!next.visibleId || next.visibleId === supersede.visibleId);
-        if (!samePress || (!repeatChoice && composerQueue().keyed() && (attempt || !saved))) {
-          const fresh = here() && !samePress ? pageSaveContext(page) : null;
+        if (!repeat || ((!pendingChoice || choice) && composerQueue().keyed() && (attempt || !saved))) {
+          const fresh = here() && !repeat ? pageSaveContext(page) : null;
           if (next.how === 'key') KEY_SAVE_OUT.add(slot);
           savePageVerdict(
             page,
             next.key,
             !!next.how,
             fresh || context,
-            samePress ? attempt : undefined,
+            repeat ? attempt : undefined,
             next.dropped,
             choice,
           );

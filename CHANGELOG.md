@@ -23,6 +23,11 @@
   or finds that a third verdict took over during the location check, Limn skips the new save and
   reports the failure on the page and status line.
   A rejected retry, such as a rate limit, keeps the key for the same memo or verdict.
+- If a queued **Accept** is still locating the page and the viewer shows a server-confirmed
+  change to the current verdict or that no verdict remains, pressing **Accept** again can save
+  once if the latest choice is still valid on recheck. Pressing again with the same or unverified
+  state keeps the existing checks in force, including for a withdrawal or a new verdict first
+  observed after the press.
 - When a page verdict retry returns an existing pin, Limn checks the pin list and Trash before
   showing success, **Undo**, or a prompt to enter a reason. A newer successful server refresh can
   supply that check. Cached lists still appear offline. Both lists must come from the server to

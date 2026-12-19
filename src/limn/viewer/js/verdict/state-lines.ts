@@ -38,11 +38,18 @@ function setReadingLinePages(readingPage: number, keyedPage: number) {
   KEYED_PAGE = keyedPage;
 }
 
-/** Only the verdict and Trash seen at the last press can justify a new choice when the current save settles. */
-const NEXT_PRESS = new Map<
-  string,
-  { key: string; how: string; visit: Visit; login: string; build: string; visibleId: number; dropped: readonly Pin[] }
->();
+/** A server list can show a verdict or an empty line (0). A stored list cannot establish either (null). */
+interface PagePress {
+  readonly key: string;
+  readonly how: string;
+  readonly visit: Visit;
+  readonly login: string;
+  readonly build: string;
+  readonly visibleId: number | null;
+  readonly dropped: readonly Pin[];
+}
+
+const NEXT_PRESS = new Map<string, PagePress>();
 
 // A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press
 // takes back one).
@@ -66,6 +73,7 @@ const CANCEL_OUT: Map<string, number> = new Map();
 const LINE_UNDO_OFFERS: Map<string, { id: number; n: number }> = new Map();
 
 export {
+  type PagePress,
   type PageSaveKey,
   CANCEL_HOLD,
   CANCEL_OUT,

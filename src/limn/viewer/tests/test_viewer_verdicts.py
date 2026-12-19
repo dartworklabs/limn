@@ -7373,9 +7373,11 @@ class PageVerdictRetry(VerdictBase):
         """The Trash response that would have shown the newer hold withdrawn was lost."""
         self.check_queued_accept_after_failed_read("**/api/pins/dropped")
 
-    def hold_queued_pick(self, *, withdraw_first=False):
+    def hold_queued_pick(self, *, withdraw_first=False, restore_first=False):
         """Let the first save refresh both lists before pausing the queued choice at its pick."""
         page, first, reply, accepted, held = self.queue_accept_over_hold(withdraw_first=withdraw_first)
+        if restore_first:
+            self.assertEqual(self.call("POST", f"/api/pins/{accepted}/restore", {})[0], 200)
         self.held_pick = []
         first.fulfill(**reply)
         (pick,) = self._take_held(page, "held_pick", "no pick on queued choice", 10000)
@@ -7405,6 +7407,78 @@ class PageVerdictRetry(VerdictBase):
     def test_repeat_over_stale_hold_cannot_recreate_a_withdrawn_verdict(self):
         """Both verdicts have been withdrawn, but the user has seen only the first withdrawal."""
         self.check_repeat_over_stale_hold(withdraw_hold=True)
+
+    def test_repeat_after_seeing_a_new_verdict_supersedes_it_once_despite_restore(self):
+        """The last accept targets the visible delete even if the first accept returned beneath the hold."""
+        page, pick, accepted, held = self.hold_queued_pick(withdraw_first=True, restore_first=True)
+        newer = verdict_as(self, ALICE, 1, "삭제")
+        page.evaluate("pollLight()")
+        self.assertIn(f"판정 #{newer} 삭제", page.inner_text('#doc .pv[data-page="1"]'))
+        page.locator(WORD % (1, "채택")).click()
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(
+            {pid: pin["verdict"] for pid, pin in self.pins().items()},
+            {accepted: "채택", held: "보류", newer: "삭제", 4: "채택"},
+        )
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], 4)
+
+    def repeat_after_empty_line(self):
+        """Press accept again after the poll shows both verdicts gone, while the previous pick is still pending."""
+        page, pick, _, held = self.hold_queued_pick(withdraw_first=True)
+        self.assertEqual(self.call("POST", f"/api/pins/{held}/drop", {})[0], 200)
+        page.evaluate("pollLight()")
+        self.assertIn("판정 없음", page.inner_text('#doc .pv[data-page="1"]'))
+        page.locator(WORD % (1, "채택")).click()
+        return page, pick
+
+    def test_repeat_after_seeing_an_empty_line_saves_once(self):
+        """An empty line confirmed by the poll lets the user choose accept again."""
+        page, pick = self.repeat_after_empty_line()
+        self.forward(pick)
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, {3: "채택"})
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], 3)
+
+    def test_repeat_after_seeing_an_empty_line_cannot_replace_an_unseen_verdict(self):
+        """The user saw no verdict at the last press, then another window chose delete."""
+        page, pick = self.repeat_after_empty_line()
+        newer = verdict_as(self, ALICE, 1, "삭제")
+        self.forward(pick)
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, {newer: "삭제"})
+        self.assertIn(f"판정 #{newer} 삭제", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
+
+    def test_repeat_after_an_unconfirmed_empty_line_cannot_save(self):
+        """Reconnecting after a press on a cached empty line cannot turn it into a confirmed choice."""
+        page, pick, _, held = self.hold_queued_pick(withdraw_first=True)
+        self.assertEqual(self.call("POST", f"/api/pins/{held}/drop", {})[0], 200)
+        self.assertTrue(page.evaluate("loadPins()"))
+        page.route("**/api/meta?light=1*", lambda route: route.abort(), times=2)
+        page.evaluate("async () => { await pollLight(); await pollLight(); }")
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertIn("읽어 둔 화면", page.inner_text("#status"))
+        self.assertIn("판정 없음", page.inner_text('#doc .pv[data-page="1"]'))
+        page.locator(WORD % (1, "채택")).click()
+        page.evaluate("pollLight()")
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(self.pins(), {})
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+
+    def test_queued_accept_cannot_replace_an_accept_restored_then_withdrawn(self):
+        """A second withdrawal during the pick wins even though Trash shows the same pin at both ends."""
+        page, pick, accepted, held = self.hold_queued_pick(withdraw_first=True)
+        for action in ("restore", "drop"):
+            self.assertEqual(self.call("POST", f"/api/pins/{accepted}/{action}", {})[0], 200)
+            page.evaluate("pollLight()")
+            self.assertIn(f"판정 #{held} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        self.forward(pick)
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, {held: "보류"})
+        self.assertIn(f"판정 #{held} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
 
     def check_poll_overtaking_queued_accept(self, *, after_pick):
         """A newer light poll confirming the same two verdicts still lets the queued accept supersede the hold once."""
