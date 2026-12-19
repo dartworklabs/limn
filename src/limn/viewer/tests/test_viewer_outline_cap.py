@@ -1186,11 +1186,20 @@ class OutlineFollow(OutlineBase):
                 outline.evaluate("e => e.scrollTop = e.scrollHeight")
                 self.assertEqual(button.bounding_box(), before)
                 panel = outline.bounding_box()
-                self.assertAlmostEqual(before["x"], panel["x"] + panel["width"], delta=1)
+                self.assertTrue(button.locator(".ic-chevron-left").is_visible())
+                self.assertGreaterEqual(before["height"], 44)
+                seam = panel["x"] + panel["width"]
+                self.assertAlmostEqual(before["x"] + before["width"] / 2, seam, delta=3)
                 if device == DESKTOP:
                     button.press("Enter")
                 else:
-                    page.touchscreen.tap(before["x"] + 3, panel["y"] + panel["height"] * 0.75)
+                    lower = panel["y"] + panel["height"] * 0.75
+                    self.assertFalse(
+                        page.evaluate(
+                            "([x,y])=>!!document.elementFromPoint(x,y)?.closest('.outline-close')", [seam + 16, lower]
+                        )
+                    )
+                    page.touchscreen.tap(seam + 3, lower)
                 self.assertFalse(outline.is_visible())
                 self.assertFalse(button.is_visible())
                 self.assertEqual(page.evaluate("document.activeElement.id"), "nav-toc-toggle")

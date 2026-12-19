@@ -1009,6 +1009,30 @@ class ReviewRegressions(ViewerBase):
     """Findings of the code review of this change (fail before their fix): interrupted slides, a second finger mid-gesture,
     the back layer's history entry surviving a hash rewrite, and focus when reopening from the nav bar."""
 
+    def test_overlay_handle_tracks_the_panel_through_both_slides(self):
+        for device in ({"viewport": {"width": 814, "height": 901}}, FOLD):
+            with self.subTest(viewport=device["viewport"]):
+                page = self.view(device, prefs={"midClosed": True, "sideMid": 370})
+                for opening in (True, False):
+                    # Seek the CSS animations together. Wall-clock samples can miss the entire slide under load.
+                    frames = page.evaluate(
+                        """opening => {
+                      const grip = document.querySelector('#grip'), panel = document.querySelector('#right');
+                      setSide(opening, true, true);
+                      const animations = [grip, panel].flatMap(e => e.getAnimations());
+                      for (const a of animations) a.pause();
+                      return [0, .25, .5, .75, 1].map(t => {
+                        for (const a of animations) a.currentTime = a.effect.getTiming().duration * t;
+                        return [grip.getBoundingClientRect().right, panel.getBoundingClientRect().left];
+                      });
+                    }""",
+                        opening,
+                    )
+                    self.assertGreater(abs(frames[-1][1] - frames[0][1]), 250)
+                    for right, left in frames:
+                        self.assertAlmostEqual(right, left, delta=1)
+                    page.wait_for_function("!document.body.matches('.side-opening, .side-closing')")
+
     def test_a_handle_press_mid_slide_settles_the_collapsed_panel(self):
         """Ctrl+\\ starts the 0.18s slide; a click on the handle during it used to leave side-open on a collapsed panel."""
         page = self.view(DESK)

@@ -348,8 +348,6 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
         "the magnifier is hidden until its picture has hover or focus",
     ),
     # icons: non-text, 3:1
-    ".outline-edge .outline-close": (ICON, "the outline edge close icon"),
-    "body.side-open #grip > svg": (ICON, "the pin panel collapse icon"),
     "#more .more-grid button > .ic:last-child:not(:first-child)": (ICON, "[더보기] rows' trailing chevron"),
     "#nav-toc-toggle": (ICON, "the outline toggle, an icon button"),
     "#sel-pop .sp-head button": (ICON, "the selection popover's cancel button"),

@@ -4730,8 +4730,8 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
         )
         left, top, right, bottom = r
         along_x, along_y = left + (right - left) * 0.97, (top + bottom) / 2
-        if sel in ("#grip", "#right") and side == "left":
-            # The close handle straddles the seam at its midpoint.
+        if (sel, side) in {("#grip", "left"), ("#right", "left"), ("#outline", "right")}:
+            # The collapse handles straddle the seams at their midpoint.
             along_y = top + (bottom - top) / 4
         inside = {
             "bottom": (along_x, bottom - 1),
@@ -4764,6 +4764,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                     ("#doc-nav", "bottom"),
                     ("#outline", "right"),
                     ("#section-strip", "bottom"),
+                    ("#grip", "left"),
                     ("#right", "left"),
                     ("#bar1", "bottom"),
                     ("#bar2", "bottom"),
