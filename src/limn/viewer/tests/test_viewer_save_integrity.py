@@ -1,8 +1,99 @@
 """Save, edit, and append preserve later input and concurrent notes in the real viewer."""
 
-from helpers import add_pin, find_record, ps
+from helpers import add_pin, find_record, ps, trash_records
 from helpers_access import ALICE, BOB, CAROL, actor
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, settle, until
+
+
+class ComposerRetry(BrowserBase):
+    """A retry identifies the original write even after lost replies, refused requests and deletion in another tab."""
+
+    def uncertain_save(self, *, lose_list=False):
+        """Commit a note but lose its response and either the keyed reply or the following Trash read."""
+        page = self.open(0)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.open_composer(page)
+        page.fill("#note", "Check wording")
+
+        def lose_answer(route):
+            """Let the real handler answer both the write and its keyed lookup without delivering the responses."""
+            self.answer(route.request)
+            route.abort()
+
+        if lose_list:
+            page.route("**/api/pins/dropped", lambda route: route.abort(), times=1)
+        page.route("**/api/pin", lose_answer, times=1 if lose_list else 2)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertTrue(page.inner_text("#btn-save").startswith("다시 저장"))
+        (saved,) = ps.APP.snapshot_pins()
+        return page, saved.core.id
+
+    def drop_elsewhere(self, page, saved):
+        """Send a competing delete through the server without updating the composer's visible pin list."""
+        page.evaluate("id=>api('POST /api/pins/{id}/drop',{id,body:{}})", saved)
+        self.assertEqual([row["id"] for row in trash_records()], [saved])
+
+    def test_refused_retry_does_not_forget_the_uncertain_write(self):
+        """A rate limit on a retry says nothing about the first write. The next retry must recover that pin."""
+        page, saved = self.uncertain_save()
+        page.route("**/api/pin", lambda route: route.fulfill(status=429), times=1)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
+
+    def test_unverified_replay_keeps_the_draft_until_a_retry_confirms_the_live_pin(self):
+        """A replay identifies the pin but cannot show whether it is still live when the Trash read fails."""
+        page, saved = self.uncertain_save(lose_list=True)
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.locator(".nt-chip").count(), 0)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
+        self.assertFalse(page.is_visible("#composer"))
+
+    def test_retry_after_observing_the_deletion_creates_a_fresh_pin(self):
+        """A new press after the original entered Trash must leave one active pin. Only that pin gets undo."""
+        page, saved = self.uncertain_save()
+        self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.record["note"] for pin in ps.APP.snapshot_pins()], ["Check wording"])
+        (fresh,) = ps.APP.snapshot_pins()
+        self.assertNotEqual(fresh.core.id, saved)
+        self.assertEqual([row["id"] for row in trash_records()], [saved])
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(fresh.core.id))
+        self.assertFalse(page.is_visible("#composer"))
+
+    def test_deletion_during_retry_keeps_the_draft_without_recreating_the_pin(self):
+        """A deletion after the press wins over its delayed replay. The user can submit the draft again."""
+        page, saved = self.uncertain_save()
+        pending = []
+        page.route("**/api/pin", lambda route: pending.append(route), times=1)
+        page.click("#btn-save")
+        until(page, lambda: page.evaluate("true") and pending)
+        (route,) = pending
+        reply = self.answer(route.request)
+        self.drop_elsewhere(page, saved)
+        route.fulfill(**reply)
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertTrue(page.inner_text("#btn-save").startswith("다시 저장"))
+        self.assertEqual(page.locator(".nt-chip").count(), 0)
+        self.assertFalse(ps.APP.snapshot_pins())
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.record["note"] for pin in ps.APP.snapshot_pins()], ["Check wording"])
+        self.assertEqual([row["id"] for row in trash_records()], [saved])
 
 
 class SaveIntegrity(BrowserBase):

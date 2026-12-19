@@ -389,6 +389,18 @@ class WhenItRuns(CommandTree):
         self.assertIsInstance(self.requests.init_doc(self.doc, no_build=False, wait=True), BuildUnchanged)
         self.assertEqual(self.runs(), "run\n")
 
+    def test_an_unchanged_command_keeps_a_verified_legacy_publication(self):
+        """A matching legacy import keeps its name and fingerprint when a command reproduces both files."""
+        first = self.first_build()
+        path = self.doc.dir / build.HISTORY_FILE
+        history = json.loads(path.read_bytes())
+        legacy = figure.figure_src_hash(MINI_PDF, self.doc.main.read_bytes())
+        history["builds"][0]["src_hash"] = legacy
+        path.write_text(json.dumps(history), encoding="utf-8")
+        kept = self.requests.init_doc(self.doc, no_build=False, wait=True)
+        self.assertIsInstance(kept, BuildUnchanged)
+        self.assertEqual((kept.build, kept.src_hash), (first.build, legacy))
+
     def test_no_build_runs_the_command_while_nothing_is_imported(self):
         """A pair on disk but no page images yet: --no-build still runs the command and imports what it leaves."""
         self.stage(MINI_PDF)

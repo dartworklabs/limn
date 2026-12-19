@@ -342,7 +342,7 @@ async function savePageVerdict(
     });
     // A lost reply and a lost replay lookup leave the word unpressed. So does a failed list read after success.
     // Keep only the key in this visit, never a verdict in the offline queue.
-    /** Resolve only this write's key. A definite refusal ends it, but a missing answer leaves it reusable. */
+    /** A refusal rules out this attempt only. An earlier write with the same key may already have landed. */
     const write = async (reuse?: string) => {
       idem = composerQueue().keyed() ? reuse || composerQueue().key() : undefined;
       if (idem && !reuse && currentVisit(visit))
@@ -353,8 +353,10 @@ async function savePageVerdict(
         return data;
       } catch (error) {
         if (isApiError(error) && error.status && error.status < 500) {
-          if (currentVisit(visit)) PAGE_SAVE_KEYS.delete(page);
-          idem = undefined;
+          if (!reuse) {
+            if (currentVisit(visit)) PAGE_SAVE_KEYS.delete(page);
+            idem = undefined;
+          }
           throw error;
         }
         const result = idem && composerQueue().keyed() ? await lookupPinSave(idem, context.doc, API_WAIT.READ) : null;

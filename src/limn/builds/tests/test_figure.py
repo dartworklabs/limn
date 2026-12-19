@@ -25,6 +25,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from hypothesis import given, strategies as st
+
 from limn.administration import serve_documents as startup_documents
 from limn.builds import artifacts as build, built_source, engine, figure, figure_map as figmap
 from limn.builds.answer import build_failure_log
@@ -709,7 +711,8 @@ class Render(FigureTree):
         )
         self.assertEqual((pdir / "figures.pdf").read_bytes(), self.pdf.read_bytes())
         self.assertEqual((pdir / build.FIGMAP_NAME).read_bytes(), self.map.read_bytes())
-        self.assertEqual(res.src_hash, figure.figure_src_hash(self.pdf.read_bytes(), self.map.read_bytes()))
+        pair_hash = figure.figure_src_hash(self.pdf.read_bytes(), self.map.read_bytes())
+        self.assertEqual(res.src_hash, figure.registered_figure_hash(self.doc, pair_hash))
         self.assertEqual(figure.settled_signature(self.doc), figure.watch_signature(self.doc, self.looks))
         self.assertFalse((self.doc.dir / figure.STAGE_DIR).exists())
         self.assertIsInstance(build.load_build_map(self.doc, pdir.name), FigureMap)
@@ -842,6 +845,19 @@ class Render(FigureTree):
         map bytes, cut to 32 hex digits. Swapping the two digests, or hashing their hex text instead, gives another
         value, so either slip fails here."""
         self.assertEqual(figure.figure_src_hash(b"pdf bytes", b"map bytes"), "55f525c2f7fdff784c31e00fe04c29dc")
+
+    @given(st.binary(), st.binary())
+    def test_a_registered_fingerprint_distinguishes_the_root_map_and_pair(self, pdf: bytes, raw: bytes):
+        """For any file contents, changing either path or either input changes the 32-digit source fingerprint."""
+        digest = figure.figure_src_hash(pdf, raw)
+        bound = figure.registered_figure_hash(self.doc, digest)
+        self.assertEqual(len(bound), 32)
+        self.assertNotEqual(bound, digest)
+        for folder, path in ((self.map.parent, self.map), (self.figs, self.figs / self.map.name)):
+            other = Doc("fig", "Figure", "figure", folder, path, paths=self.doc.paths)
+            self.assertNotEqual(bound, figure.registered_figure_hash(other, digest))
+        for changed in (figure.figure_src_hash(pdf + b"a", raw), figure.figure_src_hash(pdf, raw + b"a")):
+            self.assertNotEqual(bound, figure.registered_figure_hash(self.doc, changed))
 
     def test_a_tracked_step_without_a_verified_pair_checks_the_files_itself(self):
         """import_now with no pair reads and checks the files: a pair that does not agree is BuildAborted
@@ -1005,6 +1021,102 @@ class FigureDocumentThroughTheServer(Base):
         """Back to the single document before the fixture removes the manuscript."""
         ps.APP.set_docs(None)
         super().tearDown()
+
+    def restart(self, source: str, *, no_build: bool = True):
+        """Recreate the registration and its runtime state, retaining only the document key's files."""
+        docs = startup_documents.make_docs(["ms=Body:main.tex", f"fig=Figure:{source}"], self.src, ps.APP.C.paths)
+        ps.APP.set_docs(docs)
+        self.fig = docs[1]
+        return ps.APP.build_requests.init_doc(self.fig, no_build=no_build, wait=True)
+
+    def get(self, path: str, *, named: str = ""):
+        """Read the figure's current resources or a publication requested explicitly by name."""
+        query = "?doc=fig" + ("&build=" + named if named else "")
+        code, _, body = split_resp(self.talk(req("GET", path + query)))
+        return code, body
+
+    def assert_withheld(self, previous: str):
+        """The old PDF is still available by name, but neither it nor its images are current."""
+        self.assertEqual(self.get("/pdf")[0], 404)
+        self.assertEqual(self.get("/pages/page-1.png")[0], 404)
+        self.assertEqual(json.loads(self.get("/api/meta")[1])["pages"], [])
+        self.assertEqual(self.get("/pdf", named=previous), (200, MINI_PDF))
+        self.assertEqual(ps.APP.build_requests.refresh_for_close(self.fig, 10), "pending")
+
+    def test_a_pdf_key_reassigned_to_a_pending_figure_recovers_on_restart(self):
+        """A matching PDF filename is no proof of a figure import, even after a second start."""
+        first = self.restart("figs/out/figures.pdf")
+        self.assertIsInstance(first, BuildOk)
+        self.producer.write(self.pdf, OTHER_PDF)
+        source = "figs::out/figures.limnmap.json"
+        for no_build in (False, True):
+            self.assertIsInstance(self.restart(source, no_build=no_build), BuildSkipped)
+            self.assert_withheld(first.build)
+        self.producer.write(self.map, map_bytes(figure_map(OTHER_PDF)))
+        self.assertIsInstance(self.restart(source), BuildOk)
+        self.assertEqual(self.get("/pdf"), (200, OTHER_PDF))
+        self.assertEqual(self.get("/pdf", named=first.build), (200, MINI_PDF))
+
+    def test_a_figure_key_reassigned_to_another_map_recovers_in_the_watch(self):
+        """Even identical map bytes at a different path must not authorize the old PDF for the new figure."""
+        first = self.restart("figs::out/figures.limnmap.json")
+        self.assertIsInstance(first, BuildOk)
+        other = self.figs / "other"
+        other.mkdir()
+        producer = Producer(other / self.pdf.name, other / self.map.name)
+        producer.render(OTHER_PDF, described=MINI_PDF)
+        source = "figs::other/figures.limnmap.json"
+        for no_build in (True, False):
+            self.assertIsInstance(self.restart(source, no_build=no_build), BuildSkipped)
+            self.assert_withheld(first.build)
+        producer.write(producer.map, map_bytes(figure_map(OTHER_PDF)))
+        self.assertEqual(ps.APP.build_requests.refresh_for_close(self.fig, 10), "current")
+        self.assertEqual(self.get("/pdf"), (200, OTHER_PDF))
+        self.assertEqual(self.get("/pdf", named=first.build), (200, MINI_PDF))
+        self.assertIsInstance(self.restart(source), BuildSkipped)
+        self.assertEqual(self.get("/pdf"), (200, OTHER_PDF))
+
+    def test_only_the_registered_figure_root_keeps_the_last_good_pair(self):
+        """An incomplete export keeps the proven publication across a restart, even after another root tried it."""
+        source = "figs::out/figures.limnmap.json"
+        first = self.restart(source)
+        self.assertIsInstance(first, BuildOk)
+        self.producer.write(self.pdf, OTHER_PDF)
+        self.assertEqual(ps.APP.build_requests.refresh_for_close(self.fig, 10), "pending")
+        self.assertEqual(self.get("/pdf"), (200, MINI_PDF))
+        self.assertIsInstance(self.restart("figs/out/figures.limnmap.json"), BuildSkipped)
+        self.assert_withheld(first.build)
+        self.assertIsInstance(self.restart(source), BuildSkipped)
+        self.assertEqual(self.get("/pdf"), (200, MINI_PDF))
+        self.assertEqual(len(json.loads(self.get("/api/meta")[1])["pages"]), 1)
+
+    def test_a_legacy_pair_needs_both_live_files_to_match(self):
+        """A pathless fingerprint can reuse matching copies but cannot establish ownership during an export."""
+        source = "figs::out/figures.limnmap.json"
+        first = self.restart(source)
+        self.assertIsInstance(first, BuildOk)
+        path = self.fig.dir / build.HISTORY_FILE
+        history = json.loads(path.read_bytes())
+        history["builds"][0]["src_hash"] = figure.figure_src_hash(MINI_PDF, self.map.read_bytes())
+        path.write_text(json.dumps(history), encoding="utf-8")
+        self.assertIsInstance(self.restart(source), BuildSkipped)
+        self.assertEqual(self.get("/pdf"), (200, MINI_PDF))
+        self.producer.write(self.pdf, OTHER_PDF)
+        self.assertIsInstance(self.restart(source), BuildSkipped)
+        self.assert_withheld(first.build)
+
+    def test_a_seeded_fingerprint_is_no_evidence_even_for_the_same_registration(self):
+        """A fingerprint inferred on startup cannot vouch for a publication when the source pair is incomplete."""
+        source = "figs::out/figures.limnmap.json"
+        first = self.restart(source)
+        self.assertIsInstance(first, BuildOk)
+        path = self.fig.dir / build.HISTORY_FILE
+        history = json.loads(path.read_bytes())
+        history["builds"][0]["seeded"] = True
+        path.write_text(json.dumps(history), encoding="utf-8")
+        self.producer.write(self.pdf, OTHER_PDF)
+        self.assertIsInstance(self.restart(source), BuildSkipped)
+        self.assert_withheld(first.build)
 
     def test_startup_imports_a_figure_document_whose_files_agree(self):
         """init_doc imports the pair even under --no-build; /pdf serves the checked PDF bytes, and /api/docs and

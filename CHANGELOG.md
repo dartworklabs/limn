@@ -7,9 +7,14 @@
   a reopened or reassigned pin and leaves it open. It offers no **Undo** for a close that someone else completed.
   Clicking **Undo** checks the original close and sends its revision to the server. If the pin changes
   before the server can reopen it, the viewer refreshes the pin list and reports the conflict.
-- When a pin save loses its response, Limn checks the original save key. A matching note on another pin can no longer offer to undo that pin.
+- When a pin save loses its response, Limn uses the original save key to identify the pin, even
+  when other pins have the same note. It confirms the pin is outside Trash before closing the
+  draft or offering **Undo**. If the pin was deleted during the retry or the list cannot confirm
+  it, the draft stays open. If the same pin was already in Trash when you clicked **Save again**
+  and is still there, Limn makes one attempt to save a new pin.
 - Retrying the same verdict on the same page and build reuses the original save key if both the save
-  response and lookup are lost, or if the pin list fails to show the saved verdict.
+  response and lookup are lost, or if the pin list fails to show the saved verdict. A rejected retry,
+  such as a rate limit, keeps the original key for the same memo or verdict.
 - When a document key is reused for a different manuscript path, startup rejects an old PDF when build evidence identifies the previous source.
   For Typst, this includes choosing a previously included file as the new main file. On upgrade, existing
   Typst documents rebuild once even with `--no-build`. Pins from the previous PDFs may show estimated positions.
@@ -17,6 +22,10 @@
   if the entry point and source fingerprint still match the successful build.
 - Reusing a view-only PDF document key for a different file withholds the previous file's PDF and
   pages, even if rendering the replacement fails and Limn restarts again.
+- Reusing a figure document key for a different source withholds the old PDF and map on restart.
+  Limn keeps the last successful pair when it can verify that the pair belongs to the current
+  registration. For older builds without that record, the current PDF and map must match the
+  published pair.
 - **Agent API (ADR-0073).** Confirmation accepts an optional `close_id`. Claim and close accept an optional `base_rev` to reject stale requests. A close that attempts a figure refresh can report whether the local figure is current, pending or unknown.
 - **Agent API (ADR-0074).** Reopen accepts an optional `base_rev` and returns the latest pin on a revision conflict.
 - The agent guide explains how to check a lost close or reply response, count actionable pins within scope and verify a Typst rebuild or figure publication separately from pin review.

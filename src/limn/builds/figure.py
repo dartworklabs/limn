@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypeAlias
 
-from limn.builds import artifacts as build, built_source, engine, warm
+from limn.builds import artifacts as build, built_source, engine, source_parse, warm
 from limn.builds.artifacts import (
     BuildAborted,
     BuildConfig,
@@ -510,11 +510,42 @@ def pending_import(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> Fi
 
 
 def figure_src_hash(pdf_raw: bytes, map_raw: bytes) -> str:
-    """The build fingerprint of an imported pair: SHA-256 over the SHA-256 digest of the PDF bytes followed by that of
-    the map bytes, cut to 32 hex digits like every build fingerprint (limn.builds.artifacts.doc_fingerprint). A change to either
-    file changes it, so pins made on the previous build are drawn as estimates (est)."""
+    """The content fingerprint of an imported pair, also the entire src_hash of a legacy figure build.
+
+    Hash each file separately so the boundary between the PDF and the map is significant."""
     pair = hashlib.sha256(pdf_raw).digest() + hashlib.sha256(map_raw).digest()
     return hashlib.sha256(pair).hexdigest()[:32]
+
+
+def registered_figure_hash(D: BuildDoc, pair_hash: str) -> str:
+    """Bind a pair's content fingerprint to the registered script root and map path, without storing either path."""
+    registration = b"\0figure\0" + os.fsencode(D.src) + b"\0" + os.fsencode(D.main) + b"\0"
+    return hashlib.sha256(registration + pair_hash.encode("ascii")).hexdigest()[:32]
+
+
+def matches_registration(D: BuildDoc, pages: Path) -> bool:
+    """Check the published pair against its own history entry, independent of later failures and watch signatures.
+
+    A path-bound match proves this registration's last good import even during a partial export. A legacy hash
+    proves only the contents, so both live files must still form that exact pair. Never settle the live files here.
+    """
+    published_map = built_source.read_below(pages, build.FIGMAP_NAME, MAP_MAX_BYTES)
+    if published_map is None:
+        return False
+    published_pdf = built_source.read_below(pages, D.pdf_name, PDF_MAX_BYTES)
+    if published_pdf is None:
+        return False
+    pair_hash = figure_src_hash(published_pdf, published_map)
+    history = build.load_builds(D)
+    if source_parse.publication_matches(history, pages.name, registered_figure_hash(D, pair_hash)):
+        return True
+    if not source_parse.publication_matches(history, pages.name, pair_hash):
+        return False
+    match read_figure_import(D):
+        case FigureImport() as pair:
+            return pair.map_raw == published_map and pair.pdf_raw == published_pdf
+        case ImportDeferred():
+            return False
 
 
 def local_publication(D: BuildDoc, looks: MapLooks, deadline: float) -> LocalPublication:
@@ -610,13 +641,13 @@ def render_figure_doc(
     (limn.builds.artifacts.FIGMAP_NAME) and the source record (limn.builds.built_source.SOURCE_NAME: the lines of the
     scripts the map names, source_record); then pages.cur moves to it (engine.commit_pages). The signature is settled
     after the commit, or after a failed render, so a pair that cannot be rendered is retried only when a file changes.
-    src_hash is figure_src_hash of the pair. head is the commit head.txt names (a build command's start, _import_built);
+    src_hash binds the pair to this registration. head is the commit head.txt names (a build command's start, _import_built);
     None reads the commit checked out now. With head given, the checkout is looked at again once the source record is
     read: when it is no longer head (superseded_run), nothing is rendered, the pair is settled as a rejection and the
     answer is BuildFailed figure_build, so a pin's lines never come from another commit than the pages. A staging
     failure is BuildFailed pdf_copy; the staging folder never survives."""
     t0 = time.time()
-    src_hash = figure_src_hash(ready.pdf_raw, ready.map_raw)
+    src_hash = registered_figure_hash(D, figure_src_hash(ready.pdf_raw, ready.map_raw))
     stage = D.dir / STAGE_DIR
     shutil.rmtree(stage, ignore_errors=True)
     newdir: Path | PagesNotRendered | None = None
@@ -666,16 +697,20 @@ def output_tail(out: str) -> str:
     return "\n".join(out.splitlines()[-OUTPUT_TAIL_LINES:])[-OUTPUT_TAIL_CHARS:]
 
 
-def _kept_build(D: BuildDoc, dpi: int, src_hash: str) -> tuple[str, int] | None:
-    """The page directory on screen and its page count when it may stay for the pair whose fingerprint is src_hash: it
-    has page images at dpi, the last counted build was ok and made it, and its history entry holds that fingerprint
-    (warm.keeps_pages, the rule a LaTeX rebuild keeps its pages by). None otherwise - and always after a failed build -
-    and then the pair is imported anew."""
+def _kept_build(D: BuildDoc, dpi: int, pair_hash: str) -> tuple[str, int, str] | None:
+    """Keep a successful on-screen build for an identical verified pair, returning its name, count and saved hash.
+
+    Startup already withheld other registrations. A legacy fingerprint still identifies the pair for an unchanged
+    command run, so retaining it avoids a needless reimport and a change of the pins' estimation basis."""
     cur = build.cur_pages(D)
     pages = build.page_list(cur, dpi)
-    if not pages or not warm.keeps_pages(build.load_builds(D), cur.name, src_hash):
+    if not pages:
         return None
-    return cur.name, len(pages)
+    history = build.load_builds(D)
+    for fingerprint in (registered_figure_hash(D, pair_hash), pair_hash):
+        if warm.keeps_pages(history, cur.name, fingerprint):
+            return cur.name, len(pages), fingerprint
+    return None
 
 
 def _import_built(
@@ -687,11 +722,10 @@ def _import_built(
     (render_figure_doc), whose log becomes the command's tail and whose time the command's and the import's together.
     command_build has checked that the checkout is still head, and render_figure_doc checks again once it has read the
     scripts' lines: a run a LaTeX rebuild's pull overtook is never published (superseded_run)."""
-    src_hash = figure_src_hash(ready.pdf_raw, ready.map_raw)
-    kept = None if force else _kept_build(D, cfg.dpi, src_hash)
+    kept = None if force else _kept_build(D, cfg.dpi, figure_src_hash(ready.pdf_raw, ready.map_raw))
     if kept is not None:
         settle(D, ready.signature)
-        name, pages = kept
+        name, pages, src_hash = kept
         kept_head = engine.keep_head(D, head)
         mtime = build.src_mtime(D, cfg.state, force=True)
         return BuildUnchanged(round(time.time() - t0, 1), None, mtime, src_hash, kept_head, name, pages)

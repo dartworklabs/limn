@@ -713,16 +713,21 @@ def _matches_registration(doc: Manuscript, pages: Path, state: Path) -> bool:
     return warm.keeps_pages(build.load_builds(doc), pages.name, build.doc_fingerprint(doc, state))
 
 
-def check_startup_publication(doc: Manuscript, state: Path) -> None:
+def check_startup_publication(
+    doc: Manuscript, state: Path, *, figure_matches: Callable[[BuildDoc, Path], bool]
+) -> None:
     """Before seeding history or starting a build, withhold a different registration's pages for this run.
 
-    A failed replacement leaves the old publication intact for a restart with the old settings. The unversioned
+    The figure importer checks its published map and PDF together. A failed replacement leaves the old
+    publication intact for a restart with the old settings. The unversioned
     pages/ of an original single-document instance has no recipe and keeps its existing migration path."""
     pages = build.published_pages(doc)
     if not pages.is_dir() or (doc.legacy and pages.name == "pages"):
         return
     try:
-        if _signature(pages / doc.pdf_name) is not None and _matches_registration(doc, pages, state):
+        if _signature(pages / doc.pdf_name) is not None and (
+            figure_matches(doc, pages) if doc.has_element_map else _matches_registration(doc, pages, state)
+        ):
             return
     except (OSError, ValueError):
         pass  # The old publication cannot be attributed to this registration.

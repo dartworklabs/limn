@@ -7226,6 +7226,37 @@ class PageVerdictRetry(VerdictBase):
         self.assertEqual(list(self.pins()), [saved])
         self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
 
+    def test_rate_limited_retry_keeps_the_original_verdict(self):
+        """A 429 on a retry says nothing about the missing first answer. The next press recovers that verdict."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (retry,) = self.take_held(page)
+        retry.fulfill(status=429, json={"error": "Too many requests"})
+        settle(page)
+        self.assertIsNone(page.evaluate(LINE, 1)["pin"])
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        word.click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_repeat_queued_during_a_refused_retry_recovers_the_original_verdict(self):
+        """A repeat queued before a retry is refused still belongs to the first, unanswered save."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (retry,) = self.take_held(page)
+        word.click()
+        retry.fulfill(status=403, json={"error": "Forbidden"})
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
     def test_list_catching_up_during_the_retry_does_not_issue_a_new_key(self):
         """A list refresh while the retry picks its figure cannot turn that retry into another new verdict."""
         page = self.on("fig")

@@ -32626,8 +32626,13 @@ async function savePin(verdict) {
   const fields = composeFields(),
     draft = savedDraftSnapshot();
   // The same location in a later selection or the same text sent by another person is a new request.
-  const request = JSON.stringify([visit, intent, META?.me?.login, fields, body]),
-    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
+  const login = META?.me?.login,
+    request = JSON.stringify([visit, intent, login, fields, body]),
+    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null,
+    droppedAtPress = previous ? DROPPED : [];
+  /** A different visit, person or selection cannot inherit a pending key or authorize another write. */
+  const ownsRequest = () =>
+    META?.me?.login === login && COMPOSE.intent === intent && composeOwns(selection, box, visit, fields);
   /** Release only the submitted draft. A later draft keeps its selection, text and focus even on a delayed save. */
   const finishDraft = () => {
     if (composeOwns(selection, box, visit, fields)) {
@@ -32695,16 +32700,15 @@ async function savePin(verdict) {
   }
   const snapshot = selectionSnapshot();
   const question = out.kind === REQUEST_KIND.QUESTION;
-  // Attach the key after the figure verdict has replaced the body. Only plain pins can enter the queue.
-  const idem = composerQueue().keyed() ? previous?.idem || composerQueue().key() : undefined,
-    top = previous?.top ?? topPinId();
-  setComposeRetrySave(null);
-  if (idem !== undefined) body.idem = idem;
-  try {
+  /** A refusal of this attempt cannot settle an earlier uncertain write. Only a known deletion permits a fresh key. */
+  const write = async (attempt) => {
+    setComposeRetrySave(attempt);
+    const idem = composerQueue().keyed() ? attempt?.idem || composerQueue().key() : undefined,
+      top = attempt?.top ?? topPinId();
     let status = 0,
       data = null;
     const ask = {
-      body,
+      body: { ...body, idem },
       what: verdict ? '판정 저장' : '핀 저장',
       where: NOTICE_HOST.COMPOSER,
       save: true,
@@ -32721,13 +32725,12 @@ async function savePin(verdict) {
       const queue = plain && error instanceof Error && error.name === 'AbortError';
       const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
       if (!got || isRefusal(got)) {
-        if (idem && COMPOSE.intent === intent && composeOwns(selection, box, visit, fields))
-          setComposeRetrySave({ request, idem, top });
+        if (idem && ownsRequest()) setComposeRetrySave({ request, idem, top });
         if (queue && (await composerQueue().save(selection, note, out, hints, { idem, top }))) {
           const failed = BANNERS.get(NOTICE_HOST.COMPOSER);
           if (failed && failed.save) endNotice(failed, false);
           if (finishDraft()) focusClosed();
-          return;
+          return null;
         }
         if (!BANNERS.get(NOTICE_HOST.COMPOSER)?.save)
           // the queue said why it would not take it, if it did
@@ -32741,8 +32744,32 @@ async function savePin(verdict) {
     // the expected 409 (a suggested edit's lines changed meanwhile) is a refusal's body (isRefusal); a pin saved is not
     if (status === 409 || isRefusal(data)) {
       suggestSaveRefused(selection, isRefusal(data) ? data : null);
-      return;
+      return null;
     }
+    if (!data.replay) return data;
+    // Replays include Trash. Confirm the live pin before clearing the draft or offering undo. A deletion during
+    // this request wins. Only a pin already in Trash at the press can make that press a new save, at most once.
+    const { id } = data,
+      loaded = await composerPins().load(),
+      dropped = DROPPED.some((pin) => pin.id === id);
+    if (loaded && !dropped && findAnyPin(id)) return data;
+    if (!ownsRequest()) return null;
+    if (loaded && dropped && attempt && droppedAtPress.some((pin) => pin.id === id) && composerQueue().keyed())
+      return write(null);
+    if (idem) setComposeRetrySave({ request, idem, top });
+    const why = dropped
+      ? translateTemplate('핀 #{id} 삭제됨', { id })
+      : loaded
+        ? translateTemplate('핀 #{id} 이 없습니다', { id })
+        : translate('서버에 닿지 않습니다');
+    apiFailed({ ...ask, source: 'POST /api/pin' }, why, false);
+    return null;
+  };
+  let data = null;
+  try {
+    data = await write(previous);
+    if (!data) return;
+    setComposeRetrySave(null);
     const id = data.id,
       failed = BANNERS.get(NOTICE_HOST.COMPOSER);
     if (failed && failed.save) endNotice(failed, false); // this save went through: its earlier failure is over
@@ -32797,15 +32824,15 @@ async function savePin(verdict) {
           { label: '되돌리기', wait: true, fn: undo },
           { pin: id, pending: true, label: translate('저장됨') },
         );
-    await composerPins().load();
+    if (!data.replay) await composerPins().load();
     settleChip(chip);
     if (after) focusPlace(selection, id, after); // a focus the closed composer took goes to the new pin's mark
   } catch (error) {
-    if (verdict) {
+  } finally {
+    if (verdict && !data) {
       if (COMPOSE.intent === intent) setComposeRetryVerdict({ key: verdict, sel: selection, gen: intent });
       else composerVerdict().dropped();
     }
-  } finally {
     // [다시 저장] saves this verdict again, or the banner says it was dropped
     setComposeSaving(false);
     syncComposeSaveButtons();
@@ -41667,7 +41694,7 @@ async function savePageVerdict(
     });
     // A lost reply and a lost replay lookup leave the word unpressed. So does a failed list read after success.
     // Keep only the key in this visit, never a verdict in the offline queue.
-    /** Resolve only this write's key. A definite refusal ends it, but a missing answer leaves it reusable. */
+    /** A refusal rules out this attempt only. An earlier write with the same key may already have landed. */
     const write = async (reuse) => {
       idem = composerQueue().keyed() ? reuse || composerQueue().key() : undefined;
       if (idem && !reuse && currentVisit(visit))
@@ -41678,8 +41705,10 @@ async function savePageVerdict(
         return data;
       } catch (error) {
         if (isApiError(error) && error.status && error.status < 500) {
-          if (currentVisit(visit)) PAGE_SAVE_KEYS.delete(page);
-          idem = undefined;
+          if (!reuse) {
+            if (currentVisit(visit)) PAGE_SAVE_KEYS.delete(page);
+            idem = undefined;
+          }
           throw error;
         }
         const result = idem && composerQueue().keyed() ? await lookupPinSave(idem, context.doc, API_WAIT.READ) : null;
