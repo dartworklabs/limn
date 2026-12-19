@@ -730,6 +730,94 @@ class Picking(MarkdownBase):
         head = page.evaluate("document.querySelector('.pin .go-all .lbl').textContent")
         self.assertEqual(head, "No. %d · L3-L5" % rec["id"])
 
+    def test_quoted_passage_survives_save_reload_and_context_switch(self):
+        """The browser selection crosses emphasis and a soft break. Both quote controls switch to the source context."""
+        page = self.open_md()
+        page.set_default_timeout(6000)
+        page.evaluate("""() => {
+          const first = document.querySelector('#md [data-line="3"]').firstChild;
+          const last = document.querySelector('#md [data-line="4"] strong').firstChild;
+          getSelection().setBaseAndExtent(last, last.length, first, 3);
+          first.parentElement.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+        }""")
+        page.wait_for_function("COMPOSE.current && COMPOSE.current.scope === 'raw'", timeout=5000)
+        quote = page.locator("#c-quote .q-t").text_content()
+        self.assertEqual(quote, "첫 줄이다. 문단 둘째 줄에 굵은 글")
+        read = """name => {
+          const ink = CSS.highlights.get('limn-md-' + name);
+          return ink ? [...ink].map(range => range.toString().replace(/\\s+/g,' ')) : [];
+        }"""
+        self.assertEqual(page.evaluate(read, "choice"), [quote])
+        self.assertEqual(page.locator("#md .md-exact").count(), 2)
+        page.locator("#c-quote").click()
+        self.assertEqual(page.evaluate(read, "choice"), [])
+        self.assertEqual(page.locator("#md .md-sel:not(.md-exact)").count(), 2)
+        page.locator("#c-quote").click()
+        self.assertEqual(page.evaluate(read, "choice"), [quote])
+        self.save(page)
+        self.assertEqual(page.evaluate(read, "open"), [quote])
+        self.assertEqual(page.evaluate(read, "choice"), [])
+        page.reload()
+        page.wait_for_selector("#md .md-badge")
+        self.assertEqual(page.evaluate(read, "open"), [quote])
+        self.assertEqual(page.locator("#md .md-pin").count(), 0)
+        page.locator("#md .md-badge").click()
+        card_quote = page.locator(".pin.cur .quote")
+        card_quote.click()
+        self.assertEqual(page.evaluate(read, "open"), [])
+        self.assertEqual(page.locator("#md .md-pin").count(), 2)
+        card_quote.click()
+        self.assertEqual(page.evaluate(read, "open"), [quote])
+        self.assertEqual(page.locator("#md .md-badge").count(), 1)
+
+    def test_ambiguous_passage_keeps_the_live_occurrence_and_falls_back_after_reload(self):
+        """Only the live range distinguishes two identical words on the same source line."""
+        self.write("one again two again three")
+        page = self.open_md()
+        page.evaluate("""() => {
+          const text = document.querySelector('#md [data-line="1"]').firstChild;
+          getSelection().setBaseAndExtent(text,14,text,19);
+          text.parentElement.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+        }""")
+        page.wait_for_function("COMPOSE.current && COMPOSE.current.quote === 'again'", timeout=5000)
+        self.assertEqual(page.evaluate("[...CSS.highlights.get('limn-md-choice')][0].startOffset"), 14)
+        self.save(page)
+        page.reload()
+        page.wait_for_selector("#md .md-badge", timeout=6000)
+        self.assertFalse(page.evaluate("CSS.highlights.has('limn-md-open')"))
+        self.assertEqual(page.locator("#md .md-pin").count(), 1)
+
+    def test_a_quote_at_the_storage_limit_can_be_a_prefix(self):
+        """A long drag must not silently shrink to its first 160 characters on reload."""
+        self.write("Long " + "x" * 160 + " tail.")
+        self.save_via_api(1, 1, kind="lines", scope="raw", quote="x" * 160)
+        page = self.open_md(1)
+        self.assertFalse(page.evaluate("CSS.highlights.has('limn-md-open')"))
+        self.assertEqual(page.locator("#md .md-pin").count(), 1)
+
+    def test_saved_passage_tracks_wrapped_words_and_ignores_other_lines(self):
+        """Another occurrence outside the source lines cannot move the badge to a different paragraph."""
+        self.write("Other phrase here.\n\n" + "Middle " * 34 + "phrase here. More words.")
+        self.save_via_api(3, 3, kind="lines", scope="raw", quote="phrase here")
+        page = self.open_md(1)
+        for width in (1400, 520):
+            page.set_viewport_size({"width": width, "height": 850})
+            page.wait_for_function(
+                """() => {
+              const ink = CSS.highlights.get('limn-md-open');
+              if (!ink || ink.size !== 1) return false;
+              const [range] = ink;
+              const badge = document.querySelector('#md .md-badges');
+              return range.toString() === 'phrase here' && range.startContainer.parentElement.dataset.line === '3'
+                && Math.abs(range.getBoundingClientRect().top - badge.getBoundingClientRect().top) < 2;
+            }""",
+                timeout=5000,
+            )
+        self.write("Other phrase here.\n\nThere are no matching words now.")
+        self.redraw(page)
+        self.assertFalse(page.evaluate("CSS.highlights.has('limn-md-open')"))
+        self.assertEqual(page.locator("#md .md-pin").count(), 1)
+
     def test_a_drag_picks_the_lines_it_covers(self):
         """A mouse drag from line 3 into line 4 picks lines 3-4 at the chosen-lines rung; a triple click that ends at the
         start of the next block does not take that block's line."""

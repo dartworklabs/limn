@@ -245,6 +245,9 @@ function shownQuote(
 function quoteInner(quote: string, drawnInBrowser: boolean): Html {
   return html`<span class="q-ic" aria-hidden="true">“</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
 }
+function quoteOpen(key?: string) {
+  return key === undefined ? !!COMPOSE.current && QUOTE_OPEN_SELECTION === COMPOSE.current : QUOTE_OPEN.has(key);
+}
 // Opens or folds a quote line (the composer's #c-quote or a card's .quote) where it is, without redrawing, so the focus
 // stays on it. Open, the whole text is on screen and the tooltip that repeated it goes; folded, it comes back. The
 // state is kept for the next draw: the composer's per selection (QUOTE_OPEN_SELECTION), a card's per pin (QUOTE_OPEN).
@@ -258,7 +261,8 @@ function toggleQuote(line: HTMLElement) {
   else line.dataset.tip = text ? markHiddenPlain(text.textContent || '') : '';
   if (line.id === 'c-quote') {
     QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
-    if (COMPOSE.current && !isMarkdownDoc()) {
+    if (isMarkdownDoc()) markChosenLines(shownChoice());
+    else if (COMPOSE.current) {
       followRange(COMPOSE.current, COMPOSE.box, renderComposer, open);
       drawSelectionPopover();
     }
@@ -469,6 +473,7 @@ export {
   renderComposer,
   quoteInner,
   toggleQuote,
+  quoteOpen,
   shownQuote,
   setKind,
   cancelSelection,

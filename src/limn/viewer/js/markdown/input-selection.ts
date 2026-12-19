@@ -40,14 +40,14 @@ function pickSelection(tapTarget: EventTarget | null) {
     const crossesBadge =
       ancestor instanceof Element &&
       Array.from(ancestor.querySelectorAll('.md-badges')).some((badge) => range.intersectsNode(badge));
+    const passage = widenToFormulas(range);
     pickLines(
       { lo: first, hi: last },
       blockAt(range.startContainer),
       blockAt(range.endContainer),
-      range === selected && !MARKDOWN_VIEW.tex && !crossesBadge
-        ? selection.toString()
-        : rangeText(widenToFormulas(range)),
+      range === selected && !MARKDOWN_VIEW.tex && !crossesBadge ? selection.toString() : rangeText(passage),
       false,
+      passage,
     );
     return true;
   }

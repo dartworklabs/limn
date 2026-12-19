@@ -1,4 +1,6 @@
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
+import { paintPassages, quotedPassage } from './view-passages.ts';
+import { lineMarks } from './state-seams.ts';
 import { pdoc, isMarkdownDoc, isRegion } from '../documents/state.ts';
 import { REPICK, COMPOSE, DOC, PINS, REVIEW_ALL, SWITCHSEQ } from '../app/state.ts';
 import { levelOf } from '../documents/rules.ts';
@@ -20,25 +22,45 @@ function shownChoice(): { file?: string; lo?: number | null; hi?: number | null;
   const level = levelOf(candidate, candidate.default_level) || candidate;
   return { file: candidate.file, lo: level.lo, hi: level.hi, kind: candidate.kind };
 }
-// The chosen lines drawn on the document: their line spans and blocks get .md-sel (null clears), and the reading spot
-// learns whether they are on screen (keepReadingSpot brings them back after a reflow only then).
+// Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
 function markChosenLines(
   chosen: { file?: string; lo?: number | null; hi?: number | null; kind?: string; pdf?: string } | null,
 ) {
-  $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel'));
+  $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
   const low = chosen && chosen.lo,
     high = chosen && chosen.hi;
-  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high)
-    lineLeaves(low, high).forEach((element) => element.classList.add('md-sel'));
+  let passage: Range | null = null;
+  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
+    const leaves = lineLeaves(low, high);
+    const pick = COMPOSE.current;
+    if (
+      chosen === pick &&
+      pick &&
+      pick.page === undefined &&
+      pick.scope === 'raw' &&
+      pick.default_level === 'raw' &&
+      !lineMarks().quoteOpen()
+    )
+      passage = quotedPassage(leaves, pick.quote, pick);
+    for (const leaf of leaves) {
+      leaf.classList.add('md-sel');
+      if (passage) leaf.classList.add('md-exact');
+    }
+  }
+  paintPassages('limn-md-choice', passage ? [passage] : [], 2);
   if (MARKDOWN_VIEW.spot && MARKDOWN_VIEW.spot.doc === DOC && isColumnShown()) setSpotSelectionVisible(isChosenSeen());
 } // hidden, nothing is on screen: what was stays
 // ---------------- Pins on the document
-// The marks of the pins on screen (marks()' branch): each pin's lines get .md-pin (review .rv, lost .st), and the first
-// of them a number badge in the left gutter that jumps to the card (data-act mark-jump, as on a PDF page). The badges
+// Mark a unique passage or fall back to the source lines (.md-pin, .rv for review, .st when lost). Each pin has
+// a gutter badge that jumps to the card (data-act mark-jump, as on a PDF page). The badges
 // are drawn in line order, each layer just before the block of #md its line is in: Tab and a screen reader meet a badge
 // where its line is - appended at the column's end they would come after the last link, in pin order (#1 L3, #2 L55, #4
 // L9). The badge's name and description (its tip: '#1 · L3-L5 · <note>') are what marks the pinned lines for them,
 // colour aside.
+function pinPassage(pin: Pin, leaves: HTMLElement[]) {
+  if (pin.stale || pin.scope !== 'raw' || lineMarks().quoteOpen(pdoc(pin) + ':' + pin.id)) return null;
+  return quotedPassage(leaves, pin.quote);
+}
 function drawPinMarks() {
   const column = $('#md');
   if (!column) return;
@@ -50,6 +72,8 @@ function drawPinMarks() {
         !isRegion(pin) && typeof pin.lo === 'number' && typeof pin.hi === 'number',
     )
     .sort((left, right) => left.lo - right.lo || left.id - right.id);
+  const open: Range[] = [],
+    review: Range[] = [];
   const rows: Map<number, HTMLElement> = new Map(),
     top = column.getBoundingClientRect().top;
   for (const pin of pins) {
@@ -57,14 +81,17 @@ function drawPinMarks() {
     if (!leaves.length) continue;
     const inReview = pinState(pin) === PIN_STATE.REVIEW,
       lost = !!pin.stale;
-    leaves.forEach((element) => {
-      element.classList.add('md-pin');
-      if (inReview) element.classList.add('rv');
-      if (lost) element.classList.add('st');
-    });
+    const passage = pinPassage(pin, leaves);
+    if (passage) (inReview ? review : open).push(passage);
+    else
+      leaves.forEach((element) => {
+        element.classList.add('md-pin');
+        if (inReview) element.classList.add('rv');
+        if (lost) element.classList.add('st');
+      });
     // The badge stands in the column's left gutter at the height of the pin's first line (a layer of #md, never inside
     // a paragraph, list or table, so it moves no text). Pins whose first lines share a height stack down.
-    const y = Math.round(leaves[0].getBoundingClientRect().top - top);
+    const y = Math.round((passage || leaves[0]).getBoundingClientRect().top - top);
     let box = rows.get(y);
     if (!box) {
       box = document.createElement('span');
@@ -95,6 +122,8 @@ function drawPinMarks() {
       (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)'));
     box.appendChild(badge);
   }
+  paintPassages('limn-md-open', open);
+  paintPassages('limn-md-review', review, 1);
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes
@@ -112,7 +141,7 @@ function topBlockOf(column: HTMLElement, element: Element): Element | null {
     child = child.parentElement;
   return child;
 }
-// Scrolls pin id's first line to the reading depth and flashes its lines (jumpPin's branch, showLines). A jump asked
+// Scrolls to the pin's passage or first line and flashes it (jumpPin's branch, showLines). A jump asked
 // before this document is on screen - [보기] on a pin of another document: switchDoc settles before the source is read
 // and drawn - waits for the draw (showDocumentNode) of this visit; another switch drops it.
 function jumpToPinLines(id: number) {
@@ -123,20 +152,27 @@ function jumpToPinLines(id: number) {
   const pin = PINS.find((candidate) => candidate.id === id) || REVIEW_ALL.find((candidate) => candidate.id === id);
   if (!pin || typeof pin.lo !== 'number' || typeof pin.hi !== 'number') return;
   const leaves = lineLeaves(pin.lo, pin.hi);
-  if (leaves.length) showLines(leaves);
+  if (leaves.length) showLines(leaves, pinPassage(pin, leaves));
 }
 // Scrolls the first of the line elements to the reading depth (30% down the document area) and flashes them - a pin's
 // [보기] (jumpToPinLines) and [바뀐 곳] (goToNextChange, documents/flow-updates.ts) - and reads the reading spot where
 // that put the pane: the page's own jump is over at once, so its place is the spot before the scroll's frame reads it
 // (as a heading jump's once it lands, endLandedJump). A width that changes before that frame puts back the jump's place
 // (keepReadingSpot), not the one read before it.
-function showLines(elements: HTMLElement[]) {
+function showLines(elements: HTMLElement[], passage?: Range | null) {
   const pane = $('#left'),
     area = popoverFreeArea(),
-    rect = elements[0].getBoundingClientRect();
+    rect = (passage || elements[0]).getBoundingClientRect();
   endJumpForScroll();
   pane.scrollTop += rect.top - (area.top + (area.bottom - area.top) * 0.3);
   readSpot(true);
+  if (passage) {
+    paintPassages('limn-md-jump', [passage], 3);
+    setTimeout(() => {
+      if (CSS.highlights.get('limn-md-jump')?.has(passage)) CSS.highlights.delete('limn-md-jump');
+    }, 1200);
+    return;
+  }
   elements.forEach((element) => {
     element.classList.remove('md-flash');
     void element.offsetWidth;

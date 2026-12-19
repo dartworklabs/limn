@@ -673,8 +673,13 @@ function finishRect(
 // wide, in every layout - the Markdown surface's chosen lines after a reflow, keepReadingSpot). The view's top is 28px
 // into the PDF area, or 8px under the select mode's bar while it shows, so the box never stays under the bar
 // (selectionRoom).
-function revealBox(box: HTMLElement | null, wide?: boolean) {
-  if (!box || (LAYOUT === LAYOUT_MODE.WIDE && !wide) || !document.contains(box)) return;
+function revealBox(box: HTMLElement | Range | null, wide?: boolean) {
+  if (
+    !box ||
+    (LAYOUT === LAYOUT_MODE.WIDE && !wide) ||
+    !document.contains(box instanceof Range ? box.commonAncestorContainer : box)
+  )
+    return;
   const pdfArea = $('#left'),
     boxRect = box.getBoundingClientRect(),
     { top, bottom } = selectionRoom();

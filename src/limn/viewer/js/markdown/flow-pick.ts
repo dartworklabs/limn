@@ -19,6 +19,7 @@ import { MARKDOWN_VIEW } from './state.ts';
 import { $, findMaybe } from '../platform/dom.ts';
 import { markdownLevels, lineSnippet } from './view-levels.ts';
 import { useLevel, levelOf } from '../documents/rules.ts';
+import { MARKDOWN_QUOTE_LIMIT, chosenPassage, rememberPassage } from './view-passages.ts';
 import { linePick } from './state-seams.ts';
 import { endTopic } from '../platform/notices.ts';
 import { NOTICE_TOPIC } from '../platform/tables.ts';
@@ -67,12 +68,13 @@ function pickLines(
   endBlock: HTMLElement | null,
   quote: string,
   tapped: boolean,
+  passage?: Range,
 ) {
   const levels = markdownLevels(range, startBlock, endBlock, tapped),
     quoted = String(quote || '')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 160);
+      .slice(0, MARKDOWN_QUOTE_LIMIT);
   const head = tapped && MARKDOWN_VIEW.heads.some((heading) => heading.lo === range.lo && heading.lo === range.hi);
   const defaultLevel =
     // a tap on a text document picks its line
@@ -95,6 +97,7 @@ function pickLines(
     quote: quoted,
     overlaps: [],
   };
+  if (passage) rememberPassage(selection, passage);
   if (REPICK) {
     setRepickCandidate(REPICK, selection);
     linePick().compare();
@@ -122,7 +125,7 @@ function pickLines(
   $('#composer').scrollTop = 0;
   if (LAYOUT !== LAYOUT_MODE.WIDE) $('#right').scrollTop = 0;
   // the chosen lines out from under the sheet (compact), as a PDF box is
-  revealBox(findMaybe(document, '#md .md-sel', HTMLElement));
+  revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement));
   if (LAST_POINTER === 'mouse') $('#note').focus({ preventScroll: true });
 }
 

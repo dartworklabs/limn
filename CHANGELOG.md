@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Highlight the words you select in Markdown, including across formatting and line breaks. Pin numbers
+  follow the text as it wraps. Expand the quote to see the source lines. Saved pins show those lines
+  when the quote alone cannot identify the passage.
+
 - Drag between letters to highlight a passage across PDF lines in either direction. Switch to the drawn area
   or just the text inside it without losing the note or changing the source range. The viewer restores the
   highlight from the saved quote and rectangle on the same build.

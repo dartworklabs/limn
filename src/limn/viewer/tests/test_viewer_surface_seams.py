@@ -319,7 +319,8 @@ class PickingLines(unittest.TestCase):
     function lineSnippet(){return '';} function endTopic(){} function setPickseq(v){PICKSEQ=v;}
     function useLevel(){LOG.push(['useLevel']);} function setSide(){LOG.push(['setSide']);} function applySide(){}
     function overlapsFor(){return [];} function setSnipOpen(){LOG.push(['setSnipOpen']);}
-    function revealBox(){LOG.push(['revealBox']);}
+    const MARKDOWN_QUOTE_LIMIT=160;
+    function chosenPassage(){return null;} function revealBox(){LOG.push(['revealBox']);}
     """
 
     def test_a_pick_while_replacing_a_pin_only_redraws_the_comparison(self):

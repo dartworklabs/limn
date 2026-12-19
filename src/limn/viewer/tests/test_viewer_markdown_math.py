@@ -299,6 +299,15 @@ class Quote(MathBase):
         self.assertEqual((rec["lo"], rec["hi"]), (PIECES_LINE, PIECES_LINE + 1))
         self.assertIn("$a_1 +", rec["quote"])
         self.assertIn("b_2$", rec["quote"])
+        page.reload()
+        page.wait_for_selector("#md .md-badge", timeout=6000)
+        self.assertEqual(
+            page.evaluate("""() => {
+              const [range] = CSS.highlights.get('limn-md-open');
+              return [...range.cloneContents().childNodes].map(node => node.dataset?.tex);
+            }"""),
+            ["$a_1 +\nb_2$"],
+        )
 
     def test_a_tap_on_drawn_display_math_picks_the_block_and_saves_md_math(self):
         """A tap on the drawn block offers the block and the section - the chosen lines are the block's, so that rung

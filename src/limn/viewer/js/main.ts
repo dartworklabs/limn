@@ -184,6 +184,7 @@ import {
   renderComposer,
   setKind,
   toggleQuote,
+  quoteOpen,
   choosePickMode,
   cancelSelection,
   setBusy,
@@ -482,7 +483,7 @@ setPageChanges({ setMode: setViewMode });
 // The seams the Markdown surface calls the features above it through (markdown/state-seams.ts).
 setTextSurface({ build: buildTextView, levels: textLevels });
 setLinePick({ compare: bannerCompare, setBusy, renderComposer, renderVerdictRow });
-setLineMarks({ draw: marks });
+setLineMarks({ draw: marks, quoteOpen });
 // The composer's seams (composer/state-seams.ts) and the pin list's (pins/state-seams.ts): the verdict row and the
 // verdict a save carries, the pin list a save changes, the queue a save goes into while cut off, the edit card and the
 // reply that share the composer's text tools, and what a verdict adds to the pin list.
@@ -756,8 +757,8 @@ document.addEventListener('click', (event) => {
       break;
     case 'quote':
       toggleQuote(control);
-      if (control.id !== 'c-quote' && !isMarkdownDoc()) marks();
-      break; // the dragged PDF text's line: open in full, or fold back to one line
+      if (control.id !== 'c-quote') marks();
+      break; // Show the source context or return to the quoted passage.
     case 'sg-toggle':
     case 'sg-reload':
     case 'sg-rebase':

@@ -16584,7 +16584,12 @@ function finishRect(
 // into the PDF area, or 8px under the select mode's bar while it shows, so the box never stays under the bar
 // (selectionRoom).
 function revealBox(box, wide) {
-  if (!box || (LAYOUT === LAYOUT_MODE.WIDE && !wide) || !document.contains(box)) return;
+  if (
+    !box ||
+    (LAYOUT === LAYOUT_MODE.WIDE && !wide) ||
+    !document.contains(box instanceof Range ? box.commonAncestorContainer : box)
+  )
+    return;
   const pdfArea = $('#left'),
     boxRect = box.getBoundingClientRect(),
     { top, bottom } = selectionRoom();
@@ -18434,6 +18439,118 @@ function* drawMathBlock(
   }
 }
 
+/** Paint quoted Markdown without splitting DOM text nodes, links or the browser's active selection. */
+
+const MARKDOWN_QUOTE_LIMIT = 160;
+const selected = new WeakMap();
+
+function rememberPassage(pick, range) {
+  selected.set(pick, range.cloneRange());
+}
+
+function canHighlight() {
+  return typeof Highlight === 'function' && typeof CSS !== 'undefined' && !!CSS.highlights;
+}
+
+function paintPassages(name, ranges, priority = 0) {
+  if (!canHighlight()) return;
+  if (!ranges.length) {
+    CSS.highlights.delete(name);
+    return;
+  }
+  const ink = new Highlight();
+  for (const range of ranges) ink.add(range);
+  ink.priority = priority;
+  CSS.highlights.set(name, ink);
+}
+
+function chosenPassage() {
+  if (!canHighlight()) return null;
+  const range = CSS.highlights.get('limn-md-choice')?.values().next().value;
+  return range instanceof Range && !range.collapsed ? range : null;
+}
+
+// Relate runs of visible non-space characters to their original UTF-16 DOM offsets.
+// A soft break, a table cell boundary and collapsed source whitespace each count
+// as one space. Treat a formula as its source TeX, never as individual rendered glyphs.
+
+function findPassage(leaves, quote) {
+  // The stored quote stops at 160 characters. It may be only a prefix.
+  if (quote.length >= MARKDOWN_QUOTE_LIMIT) return null;
+  // Avoid building a word index for an entire file on each resize of a large raw pin.
+  const scope = new Set(leaves);
+  const roots = leaves.filter((leaf) => {
+    const parent = leaf.parentElement?.closest('[data-line],[data-lo]');
+    return !parent || !scope.has(parent);
+  });
+  let budget = 64 * 1024;
+  for (const root of roots) {
+    budget -= root.textContent?.length || 0;
+    if (budget < 0) return null;
+  }
+  const runs = [];
+  let text = '',
+    space = false;
+  function visit(node) {
+    if (node instanceof Text) {
+      let end = 0;
+      for (const part of node.data.matchAll(/\S+/gu)) {
+        if ((space || part.index > end) && text) text += ' ';
+        const start = text.length;
+        text += part[0];
+        runs.push({ node, offset: part.index, start, end: text.length });
+        end = part.index + part[0].length;
+        space = false;
+      }
+      if (end < node.length) space = true;
+    } else if (node instanceof Element) {
+      if (node.matches('[data-tex],.cc')) {
+        if (space && text) text += ' ';
+        const start = text.length;
+        text += (node.getAttribute('data-tex') ?? node.textContent ?? '').replace(/\s+/gu, ' ');
+        runs.push({ node, offset: 0, start, end: text.length });
+        space = false;
+        return;
+      }
+      if (node.matches('.md-pic,.md-badges,button,[hidden],.sr-only')) {
+        text += '\u0000';
+        return;
+      }
+      if (node.matches('br,td,th')) space = true;
+      for (const child of node.childNodes) visit(child);
+    }
+  }
+  for (const leaf of roots) {
+    space = true;
+    visit(leaf);
+  }
+  const start = text.indexOf(quote);
+  if (start < 0 || text.indexOf(quote, start + 1) >= 0) return null;
+  const end = start + quote.length;
+  const first = runs.find((run) => run.start <= start && start < run.end);
+  const last = runs.find((run) => run.start < end && end <= run.end);
+  if (!first || !last) return null;
+  const range = document.createRange();
+  if (first.node instanceof Text) range.setStart(first.node, first.offset + start - first.start);
+  else if (start === first.start) range.setStartBefore(first.node);
+  else return null;
+  if (last.node instanceof Text) range.setEnd(last.node, last.offset + end - last.start);
+  else if (end === last.end) range.setEndAfter(last.node);
+  else return null;
+  if (range.collapsed) return null;
+  return range;
+}
+
+function quotedPassage(leaves, quote, pick) {
+  if (!quote || !leaves.length || !canHighlight() || isTextDoc()) return null;
+  // A live drag knows exactly which occurrence the reader chose, even when the
+  // same words appear twice. After a redraw only a unique match is safe.
+  const live = pick && selected.get(pick);
+  if (live && !live.collapsed && live.commonAncestorContainer.isConnected && live.intersectsNode(leaves[0]))
+    return live;
+  return findPassage(leaves, quote);
+}
+
 /** Track the reading anchor through scrolling, heading jumps, redraws and reflow. */
 
 let HEADING_JUMP = null;
@@ -18590,7 +18707,7 @@ function keepReadingSpot() {
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
-  if (spot.sel) revealBox(findMaybe(document, '#md .md-sel', HTMLElement), true);
+  if (spot.sel) revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement), true);
   readSpot(true);
 }
 // Something above the reading spot changed its height while the width stood - an image that got its size or gave way to
@@ -18643,7 +18760,7 @@ function isColumnShown() {
 // Whether any of the chosen lines (.md-sel) stands in the part of the document area they can be seen in
 // (selectionRoom).
 function isChosenSeen() {
-  const chosen = document.querySelector('#md .md-sel');
+  const chosen = chosenPassage() || document.querySelector('#md .md-sel');
   if (!chosen) return false;
   const rect = chosen.getBoundingClientRect(),
     room = selectionRoom();
@@ -19169,6 +19286,52 @@ function* drawInline(
   }
 }
 
+// ------------------------------------------------ What the Markdown surface asks the features above it
+// markdown draws a document from its source, offers its lines and takes a pick of them; a text document's own view and
+// ladder, the composer and the verdict row a line pick fills, and the pins' marks on the lines are the features above
+// (text, composer, verdict, pins). markdown may not import them (docs/handbook/viewer.md §모듈 경계), so each need is a
+// seam here: an interface for what markdown asks, a registration function and an accessor. js/main.ts registers every
+// seam once, at its top level before boot() runs (no code that runs while the script loads reaches one), and markdown
+// calls the registered function at the point, with the arguments and in the order it called the feature function
+// directly. An accessor called before its registration throws, naming the seam.
+
+// A text document (text/view.ts), drawn with this surface's line machinery: its view and its ladder.
+let TEXT_SURFACE = null;
+// Registers the text surface; js/main.ts calls it once.
+function setTextSurface(surface) {
+  TEXT_SURFACE = surface;
+}
+// The registered text surface; throws before setTextSurface() has run.
+function textSurface() {
+  if (!TEXT_SURFACE) throw new Error('setTextSurface() has not run: the Markdown surface cannot draw a text document');
+  return TEXT_SURFACE;
+}
+
+// What a pick of lines fills (composer/flow-pick.ts, composer/flow-repick.ts, verdict/flow-line.ts): the re-placing
+// banner's comparison, the composer's busy state and its drawing, and the verdict row.
+let LINE_PICK = null;
+// Registers what a pick of lines fills; js/main.ts calls it once.
+function setLinePick(pick) {
+  LINE_PICK = pick;
+}
+// The registered composer and verdict row; throws before setLinePick() has run.
+function linePick() {
+  if (!LINE_PICK) throw new Error('setLinePick() has not run: a pick of lines has no composer');
+  return LINE_PICK;
+}
+
+// The pins' marks on the drawn document's lines (pins/flow-list.ts).
+let LINE_MARKS = null;
+// Registers the pins' marks; js/main.ts calls it once.
+function setLineMarks(marks) {
+  LINE_MARKS = marks;
+}
+// The registered marks; throws before setLineMarks() has run.
+function lineMarks() {
+  if (!LINE_MARKS) throw new Error('setLineMarks() has not run: the drawn document has no pin marks to draw');
+  return LINE_MARKS;
+}
+
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 
 let PENDING_PIN_JUMP = null;
@@ -19180,25 +19343,45 @@ function shownChoice() {
   const level = levelOf(candidate, candidate.default_level) || candidate;
   return { file: candidate.file, lo: level.lo, hi: level.hi, kind: candidate.kind };
 }
-// The chosen lines drawn on the document: their line spans and blocks get .md-sel (null clears), and the reading spot
-// learns whether they are on screen (keepReadingSpot brings them back after a reflow only then).
+// Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
 function markChosenLines(
   chosen,
 ) {
-  $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel'));
+  $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
   const low = chosen && chosen.lo,
     high = chosen && chosen.hi;
-  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high)
-    lineLeaves(low, high).forEach((element) => element.classList.add('md-sel'));
+  let passage = null;
+  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
+    const leaves = lineLeaves(low, high);
+    const pick = COMPOSE.current;
+    if (
+      chosen === pick &&
+      pick &&
+      pick.page === undefined &&
+      pick.scope === 'raw' &&
+      pick.default_level === 'raw' &&
+      !lineMarks().quoteOpen()
+    )
+      passage = quotedPassage(leaves, pick.quote, pick);
+    for (const leaf of leaves) {
+      leaf.classList.add('md-sel');
+      if (passage) leaf.classList.add('md-exact');
+    }
+  }
+  paintPassages('limn-md-choice', passage ? [passage] : [], 2);
   if (MARKDOWN_VIEW.spot && MARKDOWN_VIEW.spot.doc === DOC && isColumnShown()) setSpotSelectionVisible(isChosenSeen());
 } // hidden, nothing is on screen: what was stays
 // ---------------- Pins on the document
-// The marks of the pins on screen (marks()' branch): each pin's lines get .md-pin (review .rv, lost .st), and the first
-// of them a number badge in the left gutter that jumps to the card (data-act mark-jump, as on a PDF page). The badges
+// Mark a unique passage or fall back to the source lines (.md-pin, .rv for review, .st when lost). Each pin has
+// a gutter badge that jumps to the card (data-act mark-jump, as on a PDF page). The badges
 // are drawn in line order, each layer just before the block of #md its line is in: Tab and a screen reader meet a badge
 // where its line is - appended at the column's end they would come after the last link, in pin order (#1 L3, #2 L55, #4
 // L9). The badge's name and description (its tip: '#1 · L3-L5 · <note>') are what marks the pinned lines for them,
 // colour aside.
+function pinPassage(pin, leaves) {
+  if (pin.stale || pin.scope !== 'raw' || lineMarks().quoteOpen(pdoc(pin) + ':' + pin.id)) return null;
+  return quotedPassage(leaves, pin.quote);
+}
 function drawPinMarks() {
   const column = $('#md');
   if (!column) return;
@@ -19210,6 +19393,8 @@ function drawPinMarks() {
         !isRegion(pin) && typeof pin.lo === 'number' && typeof pin.hi === 'number',
     )
     .sort((left, right) => left.lo - right.lo || left.id - right.id);
+  const open = [],
+    review = [];
   const rows = new Map(),
     top = column.getBoundingClientRect().top;
   for (const pin of pins) {
@@ -19217,14 +19402,17 @@ function drawPinMarks() {
     if (!leaves.length) continue;
     const inReview = pinState(pin) === PIN_STATE.REVIEW,
       lost = !!pin.stale;
-    leaves.forEach((element) => {
-      element.classList.add('md-pin');
-      if (inReview) element.classList.add('rv');
-      if (lost) element.classList.add('st');
-    });
+    const passage = pinPassage(pin, leaves);
+    if (passage) (inReview ? review : open).push(passage);
+    else
+      leaves.forEach((element) => {
+        element.classList.add('md-pin');
+        if (inReview) element.classList.add('rv');
+        if (lost) element.classList.add('st');
+      });
     // The badge stands in the column's left gutter at the height of the pin's first line (a layer of #md, never inside
     // a paragraph, list or table, so it moves no text). Pins whose first lines share a height stack down.
-    const y = Math.round(leaves[0].getBoundingClientRect().top - top);
+    const y = Math.round((passage || leaves[0]).getBoundingClientRect().top - top);
     let box = rows.get(y);
     if (!box) {
       box = document.createElement('span');
@@ -19255,6 +19443,8 @@ function drawPinMarks() {
       (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)'));
     box.appendChild(badge);
   }
+  paintPassages('limn-md-open', open);
+  paintPassages('limn-md-review', review, 1);
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes
@@ -19272,7 +19462,7 @@ function topBlockOf(column, element) {
     child = child.parentElement;
   return child;
 }
-// Scrolls pin id's first line to the reading depth and flashes its lines (jumpPin's branch, showLines). A jump asked
+// Scrolls to the pin's passage or first line and flashes it (jumpPin's branch, showLines). A jump asked
 // before this document is on screen - [보기] on a pin of another document: switchDoc settles before the source is read
 // and drawn - waits for the draw (showDocumentNode) of this visit; another switch drops it.
 function jumpToPinLines(id) {
@@ -19283,20 +19473,27 @@ function jumpToPinLines(id) {
   const pin = PINS.find((candidate) => candidate.id === id) || REVIEW_ALL.find((candidate) => candidate.id === id);
   if (!pin || typeof pin.lo !== 'number' || typeof pin.hi !== 'number') return;
   const leaves = lineLeaves(pin.lo, pin.hi);
-  if (leaves.length) showLines(leaves);
+  if (leaves.length) showLines(leaves, pinPassage(pin, leaves));
 }
 // Scrolls the first of the line elements to the reading depth (30% down the document area) and flashes them - a pin's
 // [보기] (jumpToPinLines) and [바뀐 곳] (goToNextChange, documents/flow-updates.ts) - and reads the reading spot where
 // that put the pane: the page's own jump is over at once, so its place is the spot before the scroll's frame reads it
 // (as a heading jump's once it lands, endLandedJump). A width that changes before that frame puts back the jump's place
 // (keepReadingSpot), not the one read before it.
-function showLines(elements) {
+function showLines(elements, passage) {
   const pane = $('#left'),
     area = popoverFreeArea(),
-    rect = elements[0].getBoundingClientRect();
+    rect = (passage || elements[0]).getBoundingClientRect();
   endJumpForScroll();
   pane.scrollTop += rect.top - (area.top + (area.bottom - area.top) * 0.3);
   readSpot(true);
+  if (passage) {
+    paintPassages('limn-md-jump', [passage], 3);
+    setTimeout(() => {
+      if (CSS.highlights.get('limn-md-jump')?.has(passage)) CSS.highlights.delete('limn-md-jump');
+    }, 1200);
+    return;
+  }
   elements.forEach((element) => {
     element.classList.remove('md-flash');
     void element.offsetWidth;
@@ -26116,6 +26313,9 @@ function shownQuote(
 function quoteInner(quote, drawnInBrowser) {
   return html`<span class="q-ic" aria-hidden="true">“</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
 }
+function quoteOpen(key) {
+  return key === undefined ? !!COMPOSE.current && QUOTE_OPEN_SELECTION === COMPOSE.current : QUOTE_OPEN.has(key);
+}
 // Opens or folds a quote line (the composer's #c-quote or a card's .quote) where it is, without redrawing, so the focus
 // stays on it. Open, the whole text is on screen and the tooltip that repeated it goes; folded, it comes back. The
 // state is kept for the next draw: the composer's per selection (QUOTE_OPEN_SELECTION), a card's per pin (QUOTE_OPEN).
@@ -26129,7 +26329,8 @@ function toggleQuote(line) {
   else line.dataset.tip = text ? markHiddenPlain(text.textContent || '') : '';
   if (line.id === 'c-quote') {
     QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
-    if (COMPOSE.current && !isMarkdownDoc()) {
+    if (isMarkdownDoc()) markChosenLines(shownChoice());
+    else if (COMPOSE.current) {
       followRange(COMPOSE.current, COMPOSE.box, renderComposer, open);
       drawSelectionPopover();
     }
@@ -30747,52 +30948,6 @@ function finishPendingHeading() {
   }
 }
 
-// ------------------------------------------------ What the Markdown surface asks the features above it
-// markdown draws a document from its source, offers its lines and takes a pick of them; a text document's own view and
-// ladder, the composer and the verdict row a line pick fills, and the pins' marks on the lines are the features above
-// (text, composer, verdict, pins). markdown may not import them (docs/handbook/viewer.md §모듈 경계), so each need is a
-// seam here: an interface for what markdown asks, a registration function and an accessor. js/main.ts registers every
-// seam once, at its top level before boot() runs (no code that runs while the script loads reaches one), and markdown
-// calls the registered function at the point, with the arguments and in the order it called the feature function
-// directly. An accessor called before its registration throws, naming the seam.
-
-// A text document (text/view.ts), drawn with this surface's line machinery: its view and its ladder.
-let TEXT_SURFACE = null;
-// Registers the text surface; js/main.ts calls it once.
-function setTextSurface(surface) {
-  TEXT_SURFACE = surface;
-}
-// The registered text surface; throws before setTextSurface() has run.
-function textSurface() {
-  if (!TEXT_SURFACE) throw new Error('setTextSurface() has not run: the Markdown surface cannot draw a text document');
-  return TEXT_SURFACE;
-}
-
-// What a pick of lines fills (composer/flow-pick.ts, composer/flow-repick.ts, verdict/flow-line.ts): the re-placing
-// banner's comparison, the composer's busy state and its drawing, and the verdict row.
-let LINE_PICK = null;
-// Registers what a pick of lines fills; js/main.ts calls it once.
-function setLinePick(pick) {
-  LINE_PICK = pick;
-}
-// The registered composer and verdict row; throws before setLinePick() has run.
-function linePick() {
-  if (!LINE_PICK) throw new Error('setLinePick() has not run: a pick of lines has no composer');
-  return LINE_PICK;
-}
-
-// The pins' marks on the drawn document's lines (pins/flow-list.ts).
-let LINE_MARKS = null;
-// Registers the pins' marks; js/main.ts calls it once.
-function setLineMarks(marks) {
-  LINE_MARKS = marks;
-}
-// The registered marks; throws before setLineMarks() has run.
-function lineMarks() {
-  if (!LINE_MARKS) throw new Error('setLineMarks() has not run: the drawn document has no pin marks to draw');
-  return LINE_MARKS;
-}
-
 /** Resolve source ranges into the line, block and section choices offered for a pin. */
 
 // ---------------- Picking: selection -> lines, and the ladder
@@ -31002,12 +31157,13 @@ function pickLines(
   endBlock,
   quote,
   tapped,
+  passage,
 ) {
   const levels = markdownLevels(range, startBlock, endBlock, tapped),
     quoted = String(quote || '')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 160);
+      .slice(0, MARKDOWN_QUOTE_LIMIT);
   const head = tapped && MARKDOWN_VIEW.heads.some((heading) => heading.lo === range.lo && heading.lo === range.hi);
   const defaultLevel =
     // a tap on a text document picks its line
@@ -31030,6 +31186,7 @@ function pickLines(
     quote: quoted,
     overlaps: [],
   };
+  if (passage) rememberPassage(selection, passage);
   if (REPICK) {
     setRepickCandidate(REPICK, selection);
     linePick().compare();
@@ -31057,7 +31214,7 @@ function pickLines(
   $('#composer').scrollTop = 0;
   if (LAYOUT !== LAYOUT_MODE.WIDE) $('#right').scrollTop = 0;
   // the chosen lines out from under the sheet (compact), as a PDF box is
-  revealBox(findMaybe(document, '#md .md-sel', HTMLElement));
+  revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement));
   if (LAST_POINTER === 'mouse') $('#note').focus({ preventScroll: true });
 }
 
@@ -31095,14 +31252,14 @@ function pickSelection(tapTarget) {
     const crossesBadge =
       ancestor instanceof Element &&
       Array.from(ancestor.querySelectorAll('.md-badges')).some((badge) => range.intersectsNode(badge));
+    const passage = widenToFormulas(range);
     pickLines(
       { lo: first, hi: last },
       blockAt(range.startContainer),
       blockAt(range.endContainer),
-      range === selected && !MARKDOWN_VIEW.tex && !crossesBadge
-        ? selection.toString()
-        : rangeText(widenToFormulas(range)),
+      range === selected && !MARKDOWN_VIEW.tex && !crossesBadge ? selection.toString() : rangeText(passage),
       false,
+      passage,
     );
     return true;
   }
@@ -44457,7 +44614,7 @@ setPageChanges({ setMode: setViewMode });
 // The seams the Markdown surface calls the features above it through (markdown/state-seams.ts).
 setTextSurface({ build: buildTextView, levels: textLevels });
 setLinePick({ compare: bannerCompare, setBusy, renderComposer, renderVerdictRow });
-setLineMarks({ draw: marks });
+setLineMarks({ draw: marks, quoteOpen });
 // The composer's seams (composer/state-seams.ts) and the pin list's (pins/state-seams.ts): the verdict row and the
 // verdict a save carries, the pin list a save changes, the queue a save goes into while cut off, the edit card and the
 // reply that share the composer's text tools, and what a verdict adds to the pin list.
@@ -44731,8 +44888,8 @@ document.addEventListener('click', (event) => {
       break;
     case 'quote':
       toggleQuote(control);
-      if (control.id !== 'c-quote' && !isMarkdownDoc()) marks();
-      break; // the dragged PDF text's line: open in full, or fold back to one line
+      if (control.id !== 'c-quote') marks();
+      break; // Show the source context or return to the quoted passage.
     case 'sg-toggle':
     case 'sg-reload':
     case 'sg-rebase':

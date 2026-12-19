@@ -56,7 +56,7 @@ body.md-surface #left{touch-action:pan-x pan-y pinch-zoom}
 .md .md-pin .md-pic img{outline:3px solid var(--status-open);outline-offset:2px}
 .md .md-pin.rv .md-pic img{outline-color:var(--status-review)}
 .md .md-pin.st .md-pic img{outline-color:var(--status-warning)}
-.md .md-sel .md-pic img{outline:2px solid var(--primary);outline-offset:2px}
+.md .md-sel:where(:not(.md-exact)) .md-pic img{outline:2px solid var(--primary);outline-offset:2px}
 .md .md-img{display:inline-block;padding:0 var(--space-1);border:1px dashed var(--border-strong);border-radius:var(--radius-sm);color:var(--muted-foreground);font-size:var(--text-lg)}
 /* Raw HTML is never drawn: a block is a muted placeholder that keeps its lines (it takes pins), an inline tag shows as code.
    Two or more blocks in a row are one closed run (markdown/view-html.ts htmlRunElement): a button that opens it, its blocks inside. */
@@ -103,14 +103,19 @@ body.md-surface #left{touch-action:pan-x pan-y pinch-zoom}
   color:var(--subtle-foreground);text-align:right;user-select:none;-webkit-user-select:none}
 /* The chosen lines (a selection before it is saved) and the lines of each pin, in the status colours; the chosen lines also
    have a 1px primary outline, so they read apart from a pin's tint where the two colours are near. */
-.md .ln.md-sel,.md [data-lo].md-sel{background:color-mix(in srgb,var(--primary) 22%,transparent);border-radius:var(--radius-sm);outline:1px solid var(--primary)}
+.md .ln.md-sel:where(:not(.md-exact)),.md [data-lo].md-sel:where(:not(.md-exact)){background:color-mix(in srgb,var(--primary) 22%,transparent);border-radius:var(--radius-sm);outline:1px solid var(--primary)}
 .md .ln.md-pin,.md [data-lo].md-pin{background:color-mix(in srgb,var(--status-open) 16%,transparent);border-radius:var(--radius-sm)}
 .md .ln.md-pin.rv,.md [data-lo].md-pin.rv{background:color-mix(in srgb,var(--status-review) 16%,transparent)}
 .md .ln.md-pin.st,.md [data-lo].md-pin.st{background:color-mix(in srgb,var(--status-warning) 18%,transparent)}
-.md .ln.md-pin.md-sel,.md [data-lo].md-pin.md-sel{background:color-mix(in srgb,var(--primary) 22%,transparent)}
+.md .ln.md-pin.md-sel:where(:not(.md-exact)),.md [data-lo].md-pin.md-sel:where(:not(.md-exact)){background:color-mix(in srgb,var(--primary) 22%,transparent)}
+/* Custom highlights follow the browser's own line wrapping without editing rendered Markdown. */
+.md ::highlight(limn-md-choice){background-color:color-mix(in srgb,var(--primary) 22%,transparent);text-decoration:underline var(--primary)}
+body:not(.marks-off) .md ::highlight(limn-md-open){background-color:color-mix(in srgb,var(--status-open) 18%,transparent);text-decoration:underline var(--status-open)}
+body:not(.marks-off) .md ::highlight(limn-md-review){background-color:color-mix(in srgb,var(--status-review) 18%,transparent);text-decoration:underline var(--status-review)}
+.md ::highlight(limn-md-jump){background-color:color-mix(in srgb,var(--primary) 32%,transparent);text-decoration:underline var(--primary)}
 /* The marks taken off (pins/input-hide-marks.ts): no tint on a pinned line, no frame on its image, no badge. The chosen lines stay. */
-body.marks-off .md .ln.md-pin:not(.md-sel),body.marks-off .md [data-lo].md-pin:not(.md-sel){background:none}
-body.marks-off .md .md-pin:not(.md-sel) .md-pic img{outline:none}
+body.marks-off .md :is(.ln,[data-lo]).md-pin:is(:not(.md-sel),.md-exact){background:none}
+body.marks-off .md .md-pin:is(:not(.md-sel),.md-exact) .md-pic img{outline:none}
 body.marks-off .md .md-badges{visibility:hidden}
 /* Lines that changed since the document was last drawn, while its update message stands (documents/flow-updates.ts, viewer.md §새 소식): a
    light amber wash under the text - not a pin's green, not a selection's blue - and no edge or stripe. It wins over a pin's
