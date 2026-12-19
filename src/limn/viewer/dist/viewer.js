@@ -11656,12 +11656,14 @@ function searchJoin(
     lineEdges = lineEdges.blk ?? lineEdges;
     nextEdges = nextEdges.blk ?? nextEdges;
   }
-  const pitch = lineBox.y - nextBox.y,
+  // PDF positions and font sizes can round independently at the same em boundary.
+  const rounding = 0.01,
+    pitch = lineBox.y - nextBox.y,
     starts = (x, edges, size) =>
-      x - edges.l <= SEARCH_EDGE_POINTS || (x - edges.l >= size && x - edges.l <= 2.5 * size);
+      x - edges.l <= SEARCH_EDGE_POINTS || (x - edges.l >= size - rounding && x - edges.l <= 2.5 * size + rounding);
   if (
-    pitch < lineBox.size - 0.01 ||
-    pitch > 1.5 * lineBox.size + 0.01 ||
+    pitch < lineBox.size - rounding ||
+    pitch > 1.5 * lineBox.size + rounding ||
     lineEdges.r - lineBox.x1 > SEARCH_EDGE_POINTS ||
     !starts(lineBox.x0, lineEdges, lineBox.size) ||
     !starts(nextBox.x0, nextEdges, nextBox.size)

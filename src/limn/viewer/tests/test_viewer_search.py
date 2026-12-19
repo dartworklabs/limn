@@ -368,6 +368,16 @@ class SearchLogic(unittest.TestCase):
         """How many hits each query finds on a page of these lines (found)."""
         return dict(zip(queries, [len(h) for h in self.found(lines, queries)], strict=True))
 
+    def test_pdf_rounding_at_indent_limits(self):
+        """The PDF can round an em down or a list indent up. A genuinely different indent still breaks the match."""
+        for indent, expected in [(9.94, 0), (9.96, 1), (24.91, 1), (24.93, 0)]:
+            with self.subTest(indent=indent):
+                lines = [
+                    ("first", 306.604 + indent, 557.659, 714.642, 9.9626),
+                    ("next", 306.604, 557.662, 702.687, 9.9626),
+                ]
+                self.assertEqual(self.counts(lines, ["first next"]), {"first next": expected})
+
     def test_a_line_break_between_latin_letters_is_a_word_space_and_beside_hangul_may_be_none(self):
         """Between full lines of a paragraph: TeX never breaks a Latin word without a hyphen, so a break between two Latin
         letters or digits is a word space - 'first reading' crosses it, 'firstreading' and 'into' (in / to) do not. With
@@ -1288,6 +1298,37 @@ class SearchFinds(SearchBase):
         self.assertEqual(page.locator("#p1 .mark").count(), 1)
         self.assertEqual(page.locator("#p1 .mark.quoted").count(), 0)
         self.assertEqual(page.locator(".pin .q-t").count(), 0)
+
+    def test_rebuilt_pin_keeps_a_wrapped_quote_after_a_rounded_indent(self):
+        """The author's four lines moved to the second column. The 12.0024pt indent rounds to 12pt.
+        A pin may recover that wrap, never a jump between columns or a run outside its source box."""
+        scale = (1.0002, 0, 0, 1.0002)
+        lines = [
+            (72, 682, [("F2", "왼쪽단")], scale),
+            (332, 652, [("F2", "첫관측값")], scale),
+            (320, 637, [("F2", "두번째관측")], scale),
+            (320, 622, [("F2", "세번째관측")], scale),
+            (320, 607, [("F2", "마지막")], scale),
+            (72, 592, [("F2", "다음단")], scale),
+        ]
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([lines, *PAGES[1:]]))
+        page = self.view()
+        page.evaluate("""async () => {
+          const quote = '첫관측값 두번째관측 세번째관측 마지막';
+          await dragPage(1).ready;
+          for (const [i, text] of [quote, quote, '마지막 다음단', '첫관측값 수정한관측'].entries()) {
+            PINS.push({id:201+i,via:'synctex',kind:'paragraph',scope:'para',page:1,lo:5,hi:5,quote:text,
+              est:true,pdf_build:'older',frac:[0.1,0.75,0.1,0.05],
+              boxes:[{page:1,frac: i===1 ? [0.5,0.15,0.45,0.04] : [0.05,0.1,0.9,0.3]}]});
+          }
+          marks();
+        }""")
+        ink = page.locator('#p1 .mark.quoted[data-pin="201"]')
+        self.assertEqual(ink.count(), 4)
+        self.assertTrue(ink.evaluate_all("els=>els.every(e=>parseFloat(e.style.left)>50)"))
+        self.assertEqual(page.locator("#p1 .mark.quoted").count(), 4)
+        self.search(page, "첫관측값 두번째관측")
+        self.assertEqual(self.count(page), "1/1")
 
     def test_rebuilt_pin_needs_one_match_inside_its_current_boxes(self):
         """The new page contains one matching heading, a repeated word and a unique phrase outside these lines.
