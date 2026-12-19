@@ -22,7 +22,7 @@ import {
   setComposePicking,
 } from '../app/state.ts';
 import { renderOverlapBanner, recomputeOverlap } from './view-overlap.ts';
-import { html, lucideIcon, setHtml } from '../platform/markup.ts';
+import { html, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml, markHiddenPlain } from '../platform/hidden-chars.ts';
 import { translateTemplate, translate, warnText } from '../platform/i18n.ts';
 import { lineNote } from '../platform/notices.ts';
@@ -211,13 +211,13 @@ function shownQuote(
   if (!pickOrPin || isRegion(pickOrPin) || isFigureKind(docKind)) return '';
   return String(pickOrPin.quote || '').trim();
 }
-// The quote line's inside: the icon, a name for screen readers and the text. The line is the manuscript's text and is
+// The quote line's inside: the opening mark, a name for screen readers and the text. The line is the manuscript's text and is
 // drawn translate="no", so the name is put in the screen's language here (translate); it says where the text was chosen
 // - in the PDF, or in a document drawn in the browser (drawnInBrowser: Markdown or text), which has none. A character
 // in the text that would hide or reorder it is in its box (markHiddenHtml), and its tooltip names it (markHiddenPlain).
 // CSS cuts the text to one line until it is opened.
 function quoteInner(quote: string, drawnInBrowser: boolean): Html {
-  return html`<span class="q-ic" aria-hidden="true">${lucideIcon('text-quote')}</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
+  return html`<span class="q-ic" aria-hidden="true">“</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
 }
 // Opens or folds a quote line (the composer's #c-quote or a card's .quote) where it is, without redrawing, so the focus
 // stays on it. Open, the whole text is on screen and the tooltip that repeated it goes; folded, it comes back. The

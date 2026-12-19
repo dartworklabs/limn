@@ -143,6 +143,7 @@ class QuoteLine(BrowserBase):
         bare = add_pin({"file": str(self.main), "lo": 8, "hi": 9, "page": 1, "note": "오타"}, actor(ALICE)).record["id"]
         page = self.open(2, **DESK)
         card = '.pin.card[data-id="%d"]' % quoted
+        self.assertEqual(page.locator(card + " .n.go").inner_text(), f"No. {quoted}")
         got = page.eval_on_selector(
             card,
             "c=>{const q=c.querySelector('.quote'),n=c.querySelector('.note');"

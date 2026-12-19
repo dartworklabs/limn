@@ -353,7 +353,6 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     ".av.agent": (ICON, "an agent's avatar, a bot icon on --accent"),
     ".pin .card-meta .as-chip .ic": (ICON, "the pressable assignee's pencil"),
     ".qmark button.qmark-jump": (ICON, "a kept pin's badge on the page: a clock in an icon button"),
-    ".quote .q-ic": (ICON, "a quote's icon"),
     ".sec-tg > .ic": (ICON, "a section head's chevron"),
     "body.lay-narrow #bar1 #btn-pos .ic": (ICON, "the phone tool bar's location icon"),
     "body.lay-wide #bar1 #btn-more": (ICON, "the desktop tool bar's [더보기], an icon button"),

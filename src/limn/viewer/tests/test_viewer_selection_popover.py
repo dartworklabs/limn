@@ -242,6 +242,25 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         self.assertEqual(g["loc"], "main.tex " + page.evaluate("lineRange(COMPOSE.current.lo,COMPOSE.current.hi)"))
         self.assertEqual(page.evaluate("document.activeElement.closest('#sel-pop')!==null"), True)
 
+    def test_the_floating_note_stands_off_the_page_without_a_frame(self):
+        """The paper and the floating note meet at a shadow, with a short accent by the location."""
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        for theme in ("light", "dark"):
+            with self.subTest(theme=theme):
+                page.evaluate("theme=>setTheme(theme)", theme)
+                style = page.locator("#sel-pop").evaluate(
+                    """el=>{
+                        const box=getComputedStyle(el), accent=getComputedStyle(el,'::before');
+                        return {edge:box.borderWidth,shadow:box.boxShadow,
+                            accent:parseFloat(accent.height),location:el.querySelector('.sp-head').offsetHeight};
+                    }"""
+                )
+                self.assertEqual(style["edge"], "0px")
+                self.assertNotEqual(style["shadow"], "none")
+                self.assertGreater(style["accent"], 0)
+                self.assertLessEqual(style["accent"], style["location"] + 4)
+
     def test_the_note_is_one_value_with_the_composer_both_ways(self):
         """Typing in the popover writes the composer's note (and its draft); typing in the composer shows in the popover."""
         page = self.open(0, **DESK)
@@ -387,8 +406,8 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                 self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
                 fonts_ready(page)
                 a = page.evaluate(ALIGN)
-                left = a["pop"]["left"] + 1 + a["pad"]
-                right = a["pop"]["right"] - 1 - a["pad"]
+                left = a["pop"]["left"] + a["pad"]
+                right = a["pop"]["right"] - a["pad"]
                 for what, x in (
                     ("loc", a["loc"]["left"]),
                     ("field", a["field"]["left"]),

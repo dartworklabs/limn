@@ -15,12 +15,17 @@ button.badge-review{font-weight:600}
 .rv-n .ic{width:12px;height:12px}   /* the eye says what the purple count is (docs/handbook/viewer.md §토큰, UX audit P10) */
 .pin.st{border-color:var(--warning)}
 .pin.editing{border-color:var(--primary)}
-.pin.cur{box-shadow:0 0 0 2px var(--primary)}
+.pin.card:not(.st,.editing){border-color:transparent;box-shadow:var(--shadow-xs)}
+.pin.card:is(.cur,.open):not(.st,.editing){background:var(--note-paper);box-shadow:var(--shadow-note)}
+/* The current note has a short bookmark at its head. State is still the labelled dot. */
+.pin.card:is(.cur,.open,.editing)>.head::after{content:'';position:absolute;top:var(--space-2);left:0;width:3px;height:var(--control-h);
+  border-radius:0 var(--radius-sm) var(--radius-sm) 0;background:var(--primary);pointer-events:none}
 .pin.flash{animation:pinflash 1.2s ease-in-out 1}
-@keyframes pinflash{0%,100%{box-shadow:0 0 0 2px var(--primary)}50%{box-shadow:0 0 0 5px var(--primary)}}
-.pin .n{color:var(--card-foreground);font-weight:700}
+@keyframes pinflash{0%,100%{background:var(--note-paper)}50%{background:color-mix(in srgb,var(--primary) 9%,var(--note-paper))}}
+.pin .n,.arc-row .n{white-space:nowrap;font-variant-numeric:tabular-nums}
+.pin .n{color:var(--card-foreground);font-weight:600}
 .pin .n.go{cursor:pointer;color:var(--primary);border-radius:var(--radius);padding:0 var(--space-1);margin:0 calc(-1 * var(--space-1))}
-/* One unified link style (QA 2026-09-24): the card header's #number/line-range/N페이지 and a #12 inside a post are all "a reference
+/* One unified link style (QA 2026-09-24): the card header's number/line-range/N페이지 and a #12 inside a post are all "a reference
    that navigates or copies on click" - there used to be three distinct looks: bold dotted underline, blue, gray dotted underline. Now one:
    primary-color text, no underline at rest, solid underline on hover/focus. Gray text is non-clickable information (author/timestamp).
    Same inside a faded archive row - the row's text is faded and only the clickable words are in the primary color. */
@@ -33,7 +38,7 @@ button.badge-review{font-weight:600}
 .pin .head{flex-wrap:wrap;gap:var(--space-1) var(--space-2);min-height:var(--control-h)}
 .pin .head .loc{white-space:nowrap}
 .pin .head .pg-link{white-space:nowrap;flex:none}
-/* With a mouse the head's #N, line range and N쪽 are trimmed to their cap height (text-box), so the row centres one cap
+/* With a mouse the head's number, line range and N쪽 are trimmed to their cap height (text-box), so the row centres one cap
    height on the dot in any font (docs/handbook/viewer.md §글자 가운데): as line boxes the monospace range stood 1.9px over it
    and #N 0.8px. Each keeps a step over and under its trimmed line: a link's focus ring then clears its glyphs and holds its
    underline (round a box of the cap height alone the ring touched the digits). */
@@ -49,8 +54,8 @@ button.badge-review{font-weight:600}
 @media (pointer:coarse){.pin .quote{margin-block:var(--space-2)} .pin .tags:empty+.quote{margin-top:var(--space-4)}}
 .pin .acts{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:var(--space-2);margin-top:var(--space-2)}
 .pin .acts button{min-width:0;padding-left:var(--space-1);padding-right:var(--space-1)}
-/* The card's head link and its row of actions (docs/handbook/viewer.md §패널 정리 핀 카드). wide: the head's #N, line range and N쪽 and the
-   named grid [보기] [수정] [답글] [삭제] [완료]. compact: '#N · L… · N쪽' is one link (= [보기]), and the row is [삭제] [수정] [풀기] as
+/* The card's head link and its row of actions (docs/handbook/viewer.md §패널 정리 핀 카드). wide: the head's number, line range and N쪽 and the
+   named grid [보기] [수정] [답글] [삭제] [완료]. compact: 'No. N · L… · N쪽' is one link (= [보기]), and the row is [삭제] [수정] [풀기] as
    icons ...... [답글] [완료] - six equal buttons were 40px wide in a 279px tablet panel (diagnosis P4). */
 .pin .go-all{display:none}
 .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .ic{display:none}

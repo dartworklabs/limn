@@ -728,7 +728,7 @@ class Picking(MarkdownBase):
         )
         self.assertEqual(page.evaluate("document.querySelectorAll('#md .md-pin').length"), 3)
         head = page.evaluate("document.querySelector('.pin .go-all .lbl').textContent")
-        self.assertEqual(head, "#%d · L3-L5" % rec["id"])
+        self.assertEqual(head, "No. %d · L3-L5" % rec["id"])
 
     def test_a_drag_picks_the_lines_it_covers(self):
         """A mouse drag from line 3 into line 4 picks lines 3-4 at the chosen-lines rung; a triple click that ends at the

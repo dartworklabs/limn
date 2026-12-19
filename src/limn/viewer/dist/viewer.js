@@ -24438,13 +24438,13 @@ function shownQuote(
   if (!pickOrPin || isRegion(pickOrPin) || isFigureKind(docKind)) return '';
   return String(pickOrPin.quote || '').trim();
 }
-// The quote line's inside: the icon, a name for screen readers and the text. The line is the manuscript's text and is
+// The quote line's inside: the opening mark, a name for screen readers and the text. The line is the manuscript's text and is
 // drawn translate="no", so the name is put in the screen's language here (translate); it says where the text was chosen
 // - in the PDF, or in a document drawn in the browser (drawnInBrowser: Markdown or text), which has none. A character
 // in the text that would hide or reorder it is in its box (markHiddenHtml), and its tooltip names it (markHiddenPlain).
 // CSS cuts the text to one line until it is opened.
 function quoteInner(quote, drawnInBrowser) {
-  return html`<span class="q-ic" aria-hidden="true">${lucideIcon('text-quote')}</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
+  return html`<span class="q-ic" aria-hidden="true">“</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
 }
 // Opens or folds a quote line (the composer's #c-quote or a card's .quote) where it is, without redrawing, so the focus
 // stays on it. Open, the whole text is on screen and the tooltip that repeated it goes; folded, it comes back. The
@@ -25403,14 +25403,14 @@ function card(pin) {
       inReview ? '검토 대기' : lost ? '위치 잃음' : claimed ? '처리 중' : reopened ? '다시 열림' : '열림',
       pressable,
     );
-  // compact's head link (CSS shows it in place of #N, the line range and N쪽): one 44px target that does what
+  // compact's head link (CSS shows it in place of the number, the line range and N쪽): one 44px target that does what
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
   const at = pinPlace(pin).page,
     page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '';
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}"><span class="lbl">#${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}"><span class="lbl">No. ${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin);
   const replyCountLink = replyTotal
     ? html`<span class="th-n" role="button" tabindex="0" data-act="reply-open" aria-label="${translateTemplate('답글 {n}건 — 답글 쓰기', { n: replyTotal })}" data-tip="${translateTemplate('이 핀의 답글 {n}건 — 누르면 카드를 펴고 답글 칸을 엽니다', { n: replyTotal })}">${lucideIcon('message-square')}<span class="lbl">${replyTotal}</span></span>`
@@ -25440,7 +25440,7 @@ function card(pin) {
     body,
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
-  const head = html`<div class="row head">${dot}${go}<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.n}">#${pin.id}</span>${docChip(pin)}\
+  const head = html`<div class="row head">${dot}${go}<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.n}">No. ${pin.id}</span>${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
 ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="클릭하면 그 쪽으로 이동">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
@@ -25586,7 +25586,7 @@ function doneCard(pin) {
     : '';
   const oldMarker = pinVerdicts().oldMarker(pin),
     targetTag = pinVerdicts().target(pin),
-    numberTag = html`${lucideIcon('check')}<span class="n" data-tip="완료한 핀 번호">#${pin.id}</span>`;
+    numberTag = html`${lucideIcon('check')}<span class="n" data-tip="완료한 핀 번호">No. ${pin.id}</span>`;
   const where = html`${docChip(pin)}${!oldMarker ? html`${pinVerdicts().badge(pin)}${targetTag}` : ''}${arcLoc(pin)}${ref}${relSpan(pin.done_at, 'arc-t', translateTemplate('닫은 사람 {name} · 닫은 시각', { name: who(pin.closed_by) || translate('기록 전') }))}`;
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
@@ -25628,7 +25628,7 @@ function droppedCard(pin) {
     ? html`<button class="btn-sm arc-b btn-destructive b-purge" data-act="purge" data-tip="${TIP_TEXT.purge}">영구 삭제</button>`
     : '';
   return html`<div class="arc-row dropped" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
-<div class="arc-l1">${lucideIcon('trash-2')}<span class="n" data-tip="삭제한 핀 번호">#${pin.id}</span>${docChip(pin)}${arcLoc(pin)}\
+<div class="arc-l1">${lucideIcon('trash-2')}<span class="n" data-tip="삭제한 핀 번호">No. ${pin.id}</span>${docChip(pin)}${arcLoc(pin)}\
 ${relSpan(pin.dropped_at, 'arc-t', translateTemplate('삭제한 사람 {name} · 삭제한 시각', { name: by }))}\
 <span class="arc-sep" aria-hidden="true">·</span><span class="arc-t trash-by">${translateTemplate('{name} 삭제', { name: by })}</span>${daysLeftTag}<span class="sp"></span>\
 </div><div class="arc-l2">${line}</div><span class="arc-acts">${restore}${purge}</span></div>`;

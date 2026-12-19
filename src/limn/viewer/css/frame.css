@@ -44,7 +44,7 @@ body.lay-narrow #paper-identity{display:none}
 #doc-select-wrap{display:none;align-items:center;gap:var(--space-2);min-width:0}
 /* Whole links only, never squeezed (docFit): the row's least width is its content's, so below its least step the bar's
    neighbours give way, and it never scrolls sideways. It stays a scroll box (overflow-x:auto, no scrollbar), as it has always
-   been, only for how it is painted: it clips the lower half of the current link's 2px bar, which reaches 1px under it, and
+   been, for how it is painted:
    Chromium draws the text of a scroll box with something to clip in a layer of its own - a clipping box (overflow:clip) drew
    one glyph pixel of the first link 1/255 off in the dark theme. The nav bar's gap before the line after it, its padding after:
    12 and 12.
@@ -57,7 +57,7 @@ body.lay-narrow #paper-identity{display:none}
 body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #doc-links{display:flex}
 #doc-links button{position:relative;border:0;border-radius:0;background:transparent;color:var(--muted-foreground);padding:0 var(--space-1);font-size:var(--text-sm);white-space:nowrap}
 #doc-links button[aria-current=page]{color:var(--foreground);font-weight:600}
-#doc-links button[aria-current=page]::after{content:'';position:absolute;bottom:-1px;left:2px;right:2px;height:2px;background:var(--brand)}   /* under the words' 2px, as before the box grew */
+#doc-links button[aria-current=page]::after{content:'';position:absolute;bottom:0;left:2px;right:2px;height:2px;background:var(--brand);border-radius:var(--radius-sm) var(--radius-sm) 0 0}
 #doc-links button:focus-visible{color:var(--foreground)}
 /* The row's and the view tabs' rings stand inside the button: the links fill the band and the row clips sideways, so a ring
    outside them was cut by the row and ran past the bar's line. The links' and the tabs' boxes reach 2px past their words, so
@@ -84,12 +84,17 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 @media (hover:hover){#doc-links #doc-more:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 #doc-select-wrap label{color:var(--muted-foreground);font-size:var(--text-sm)}
 #doc-select{max-width:230px;min-width:120px;background:var(--sidebar);border:0;font-weight:600;padding:var(--space-1) var(--space-5) var(--space-1) 2px}
-#view-switch{padding-left:0}
-body.docs-multi #view-switch{border-left:1px solid var(--border);padding-left:var(--space-3)}
-#view-switch{display:inline-flex;align-items:stretch;gap:var(--space-4);height:100%;flex:none}
-#view-switch button{position:relative;border:0;border-radius:0;background:transparent;color:var(--muted-foreground);padding:0 var(--space-1);margin:0 -2px;font-size:var(--text-sm)}   /* 2px past the words for the inside focus ring; the margins keep every word and gap where it was */
+/* The track stays inside the existing bar. Buttons use their whole height for touch. */
+#view-switch{--switch-inset:0px;position:relative;isolation:isolate}
+#view-switch::before,#view-switch button[aria-pressed=true]::before{content:'';position:absolute;z-index:-1;pointer-events:none}
+#view-switch::before{inset:var(--space-1) 0 var(--space-1) var(--switch-inset);background:var(--muted);border-radius:var(--radius-lg)}
+#view-switch button[aria-pressed=true]::before{inset:var(--space-2) 2px;border-radius:var(--radius);background:var(--popover);box-shadow:var(--shadow-xs)}
+body.docs-multi #view-switch{--switch-inset:var(--space-3);padding-left:var(--switch-inset)}
+#view-switch{display:inline-flex;align-items:stretch;gap:0;height:100%;flex:none}
+#view-switch button{position:relative;isolation:isolate;border:0;border-radius:var(--radius);background:transparent;color:var(--muted-foreground);
+  padding:0 calc(var(--space-3) / 2);white-space:nowrap;font-size:var(--text-sm)}
 #view-switch button[aria-pressed=true]{color:var(--foreground);font-weight:600}
-#view-switch button[aria-pressed=true]::after{content:'';position:absolute;bottom:-1px;left:2px;right:2px;height:2px;background:var(--brand)}
+@media (hover:hover){#view-switch button:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground)}}
 #outline{display:block;flex:none;width:var(--outline-width);min-width:var(--outline-width);overflow:auto;padding:0 var(--space-2) var(--space-3);
   background:var(--sidebar);font-size:var(--text-sm);box-shadow:inset -1px 0 0 var(--border-seam)}   /* the seam against the PDF area, drawn inside so the outline keeps its 240px and its content width */
 body.outline-collapsed #outline{display:none}

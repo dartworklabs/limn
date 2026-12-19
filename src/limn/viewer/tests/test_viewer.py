@@ -2382,7 +2382,7 @@ class FrontendHoverForMouse(unittest.TestCase):
             css,
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-        self.assertEqual(rules.count(":active"), 2)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 2)
         self.assertIn(".pin .sg-diff:active{cursor:text}", rules)
 
     def test_no_hover_rule_answers_a_control_that_cannot_be_pressed(self):
