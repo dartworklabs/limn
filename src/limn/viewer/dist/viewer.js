@@ -4299,10 +4299,10 @@ function draftOpen() {
   return !$('#composer').hidden || !!EDITOR.current || !!REPLY || !!REPICK;
 }
 // Draws the panel state (docs/handbook/viewer.md §패널 폭과 시트 높이): the body classes (with the phone sheet's
-// composing lift, the phone only), both [핀 N] toggles - the tool bar's and, for a collapsed wide panel, the nav bar's
+// composing lift, the phone only), both [핀 N] toggles - the tool bar's and the nav bar's
 // - with the open count and the draft dot, the handle's ARIA and the back-gesture layer. Their name says what they
 // show: the nav bar's icon and pill '패널 펴기 · 열린 핀 11 · 검토 대기 1', every compact bar's chip half '핀 11 · 패널
-// 펴기' (+ ' · 작성 중' for a draft). No arrow: the open state is the panel itself and aria-expanded. Also the build
+// 펴기' (+ ' · 작성 중' for a draft). Also the build
 // error chip, which shows while the panel holding the error is collapsed (syncBuildErrChip). Idempotent and cheap:
 // drawPins() calls it on every redraw. The panel keeps its open layout while it slides out.
 function applySide() {
@@ -4332,11 +4332,11 @@ function applySide() {
       (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.setAttribute('aria-label', toggle.id === 'btn-side' && LAYOUT !== LAYOUT_MODE.WIDE ? sheet : label);
+    toggle.setAttribute('aria-label', LAYOUT !== LAYOUT_MODE.WIDE ? sheet : label);
     findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
-  $('#nav-side').hidden = !(LAYOUT === LAYOUT_MODE.WIDE && !open);
+  $('#nav-side').hidden = LAYOUT === LAYOUT_MODE.WIDE ? open : BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;
   gripAria();
   frameHost().updateReviewCount();
   syncBackLayer(closeTopLayer);
@@ -4417,14 +4417,14 @@ function focusSideToggle() {
   if (hidden) (LAYOUT === LAYOUT_MODE.WIDE ? $('#nav-side') : $('#btn-side')).focus({ preventScroll: true });
 }
 // [핀 N], Ctrl/⌘+\ and the handle's Enter: collapse with the slide, or open. Collapsing moves a focus out of the hidden
-// panel; opening from the nav bar's [핀 N] (which hides as the panel opens) moves the focus to the handle beside the
+// panel; opening from the wide nav bar's [핀 N] (which hides as the panel opens) moves the focus to the handle beside the
 // panel.
 function toggleSide() {
   const open = !SIDE_OPEN,
     focused = document.activeElement;
   setSide(open, true, true);
   if (!open) focusSideToggle();
-  else if (focused === $('#nav-side')) $('#grip').focus({ preventScroll: true });
+  else if (LAYOUT === LAYOUT_MODE.WIDE && focused === $('#nav-side')) $('#grip').focus({ preventScroll: true });
 }
 // The first drag-collapse on a wide screen says once how to bring the panel back (it leaves only a 6px rail behind).
 function coachSideCollapsed() {
@@ -21225,8 +21225,8 @@ async function loadRevisions() {
   drawRange();
 }
 // ------------------------------------------------ Comparing two commits (docs/handbook/viewer.md §변경 보기)
-// The quick range [마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만] (#revision-range) and the commit list that stays on
-// screen (#revision-commits). The rules below are pure functions of the loaded rows (newest first); showRange() shows
+// The quick range [마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만] (#revision-range) and the collapsible commit list
+// (#revision-commits). The rules below are pure functions of the loaded rows (newest first); showRange() shows
 // their request. What is painted and counted comes from the server's range answer (commit_ids, commits): a range
 // follows ancestry, which the list's positions do not show (a merged line, a base on another line, a pull that merged
 // older commits).
@@ -21354,17 +21354,24 @@ function rowWhen(row) {
     ? time.slice(5, 10) + ' ' + time.slice(11, 16)
     : String(row.date || '');
 }
-// The commit list (#revision-commits): a row per loaded commit with its subject, author, time and short hash; a merged
-// line's rows indented under their merge (sideRows). The commits the shown comparison covers (paintedIds - the
-// server's, never the rows' positions) ride the rail, the first and last of them bold, its old side (left out) a hollow
-// dot; the commits the server counts since the last-seen one are marked new, with a line above the last-seen row saying
-// where reading stopped. The phone shows REVISION_PHONE_ROWS rows until [더 보기]; [더 보기] then reads the next page
-// while the server has more.
+/** Keep the comparison and its selection intact. On a phone the list reopens above the scrolled comparison. */
+function toggleRevisionCommits() {
+  const list = $('#revision-commits');
+  list.hidden = !list.hidden;
+  $('#revision-commits-toggle').setAttribute('aria-expanded', String(!list.hidden));
+  if (!list.hidden) $('#revision-body').scrollTop = 0;
+}
+
+/** Redraw loaded history and keep its disclosure state through range changes and late responses.
+ * The server's comparison determines the painted rows, while the phone limits how many are visible until [더 보기].
+ */
 function renderCommitList() {
   const box = $('#revision-commits'),
     rows = REVISION_VIEW.rows,
     seen = REVISION_VIEW.seen;
-  box.hidden = !rows.length;
+  const toggle = $('#revision-commits-toggle');
+  toggle.hidden = !rows.length;
+  box.hidden = toggle.hidden || toggle.getAttribute('aria-expanded') === 'false';
   if (!rows.length) {
     box.replaceChildren();
     return;
@@ -42304,7 +42311,7 @@ function asSideSpot(value) {
 // The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
 // wide enough (standsSideBySide), else under it, its share of the area set by the grip. Its head is the document
 // chooser, the page indicator and [−][+] of a PDF document, [짝 자리로] beside the main document's linked translation
-// partner, [⇄] the swap and [×] the close.
+// partner and [×] the close. The divider holds the grip and [⇄] the swap.
 
 // Shows or hides the pane and its grip; the nav bar's button and [더보기]'s row say whether it is open.
 function showSplit(open) {
@@ -43092,7 +43099,7 @@ function closeSplit() {
   if (!SPLIT.open) return;
   keepCurrentSideSpot();
   stopSideParse();
-  const focusInside = $('#split').contains(document.activeElement),
+  const focusInside = document.activeElement?.closest('#split, .split-divider'),
     anchor = topAnchor();
   setSplitOpen(false);
   nextSplitVisit();
@@ -43286,21 +43293,28 @@ function bootSplit() {
 // press. The pane itself scrolls as any scroller does - a wheel, a finger, its keys once it has the focus - and
 // nothing on it picks or pins.
 
-// The share a grip at clientX/clientY gives the side pane: the part of the document area after the grip.
-function shareAt(event) {
-  const center = $('#pdf-center').getBoundingClientRect(),
-    side = $('#split').getBoundingClientRect();
-  return SPLIT.orient === SPLIT_ORIENT.ROW
-    ? (side.right - event.clientX) / (side.right - center.left)
-    : (side.bottom - event.clientY) / (side.bottom - center.top);
+// Keep the initial pointer offset, including presses on the extended hit area. Only the two panes share
+// the available distance, so the divider's own thickness never contributes to a drag.
+function startGripDrag(event) {
+  const row = SPLIT.orient === SPLIT_ORIENT.ROW,
+    size = row ? 'width' : 'height',
+    axis = row ? 'clientX' : 'clientY',
+    distance = $('#pdf-center').getBoundingClientRect()[size] + $('#split').getBoundingClientRect()[size],
+    start = event[axis],
+    share = SPLIT.share;
+  return {
+    pointer: event.pointerId,
+    shareAt: (move) => share - (move[axis] - start) / distance,
+  };
 }
 function listenToSplitGrip() {
   const grip = $('#split-grip');
   let dragging = null;
   grip.addEventListener('pointerdown', (event) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (dragging || (event.pointerType === 'mouse' && event.button !== 0)) return;
     event.preventDefault();
-    dragging = event.pointerId;
+    hideTip();
+    dragging = startGripDrag(event);
     try {
       grip.setPointerCapture(event.pointerId);
     } catch (_) {}
@@ -43308,10 +43322,12 @@ function listenToSplitGrip() {
     document.body.classList.add('resizing');
   });
   grip.addEventListener('pointermove', (event) => {
-    if (dragging === event.pointerId) setShare(shareAt(event), false);
+    if (dragging?.pointer !== event.pointerId) return;
+    hideTip();
+    setShare(dragging.shareAt(event), false);
   });
   const end = (event) => {
-    if (dragging !== event.pointerId) return;
+    if (dragging?.pointer !== event.pointerId) return;
     dragging = null;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
@@ -44013,6 +44029,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'mdc-step':
       stepChangeGroup(Number(control.dataset.step) || 0);
+      break;
+    case 'revision-commits':
+      toggleRevisionCommits();
       break;
     case 'revision-row':
       pressRevisionRow(control.dataset.commit);

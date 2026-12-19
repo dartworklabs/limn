@@ -68,9 +68,8 @@ body.compact .pin .acts .b-view{display:none}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .ic{display:inline-block}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .lbl{display:none}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim,.b-pair){flex:none;padding:0;width:var(--control-h)}
-/* The three icons share one neutral fill and size; only the delete glyph is red, and [삭제] keeps one more spacing step from [수정]
-   so a thumb meant for edit does not land on delete. */
-body.compact .pin .acts .b-drop{background:var(--secondary);margin-right:var(--space-2)}
+/* Keep the same gap between all actions. Only the delete glyph is red. */
+body.compact .pin .acts .b-drop{background:var(--secondary)}
 @media (hover:hover){body.compact .pin .acts .b-drop:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--destructive) 12%,var(--secondary))}}
 body.compact .pin .acts .b-reply{margin-left:auto}   /* the row's order is the markup's (cardActs), so Tab follows what is seen */
 body.compact .pin .acts button:not(.btn-icon){padding-left:var(--space-3);padding-right:var(--space-3)}

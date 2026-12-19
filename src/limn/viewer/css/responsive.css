@@ -27,7 +27,8 @@ body.revision-open #sel-mode{display:none}
 body.lay-wide #sel-mode{top:var(--strip-h)}
 body.lay-narrow #sel-mode{bottom:var(--sheet-h,0px)}
 body.lay-narrow.has-status:not(.typing,.pv-typing) #sel-mode{bottom:calc(var(--sheet-h,0px) + 24px)}
-body.mid-overlay.side-open #sel-mode{right:calc(var(--side-w,330px) + 8px)}
+body.mid-overlay.side-open{--panel-end:calc(var(--side-w,330px) + var(--space-2))}
+body.mid-overlay.side-open:not(.split-open) #sel-mode{right:var(--panel-end)}
 body.selmode #sel-mode{box-shadow:inset 0 0 0 2px var(--primary)}
 #sel-bar{display:none;position:absolute;top:var(--space-2);left:var(--edge);right:var(--edge);width:fit-content;margin:0 auto;padding:var(--space-1);
   align-items:center;border-radius:var(--radius-lg);background:var(--primary);color:var(--primary-foreground);box-shadow:var(--shadow);
@@ -221,11 +222,14 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
     width:max(100%,24px);height:max(100%,24px);transform:translate(-50%,-50%)}
 }
 body.lay-narrow #grip,body.lay-mid:not(.side-open) #grip{display:none}
-/* mid: shows a grab bar in the middle of the handle (easier to find by touch) */
+/* Centre one visible grab mark in both rails, independent of their extended touch targets. */
 body.lay-mid #grip{width:8px;background:var(--sidebar);border-left:1px solid var(--border-seam)}
-body.lay-mid #grip::before{content:'';position:absolute;left:50%;top:50%;width:4px;height:44px;border-radius:var(--radius-sm);
+body:is(.lay-mid,.lay-wide) #grip::before{content:'';position:absolute;left:50%;top:50%;width:4px;height:44px;border-radius:var(--radius-sm);
   background:var(--grabber);transform:translate(-50%,-50%)}
-body.lay-mid #grip.on::before{background:var(--primary)}
+body #grip:is(.on,:focus-visible)::before{background:var(--primary)}
+/* Continue the nav rule across the rail up to the panel's toolbar. */
+body.lay-wide.side-open #grip{background-image:linear-gradient(var(--border-seam),var(--border-seam));
+  background-repeat:no-repeat;background-size:100% 1px;background-position:0 calc(var(--doc-nav-h) + env(safe-area-inset-top))}
 body.compact button.cmp{display:inline-flex}
 body.compact .sec{display:none}
 /* The fitted page sits in the middle of the PDF column (docs/handbook/viewer.md §모바일 레이아웃): --edge on both sides. The left
@@ -460,7 +464,11 @@ body.lay-narrow #sec-open>.sec-head{border-top:1px solid var(--border)}   /* the
    cross-resolution pass found 12 over 4 and 12 over 8 read low and asked for equal space above and below;
    one 8px gap (the chip's halves meet); 18px icons; counts, words and the page figures trimmed to their cap height
    (text-box), so the row centres every icon on the numbers' cap-height centre; each control answers 44px round its centre. */
-.side-l,#btn-rv{display:none}
+.side-l,#btn-rv,#btn-side>.ic-chevron-down{display:none}
+/* The whole pin chip collapses the sheet, including when the count is abbreviated. */
+body.lay-narrow.side-open #btn-side>.ic-chevron-down{display:block;width:16px;height:16px}
+body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-d{display:none}
+body.lay-narrow.side-open #bar1.bar-tight #btn-side>.ic-chevron-down{width:var(--space-3)}
 body.lay-narrow #bar1{padding-top:var(--space-3);padding-bottom:var(--space-3);--tb-h:var(--control-h)}   /* open or collapsed: 12 above the row, 12 under it (plus the bottom safe area when collapsed) */
 body.lay-narrow #bar1 #sheet-grip{position:absolute;grid-column:2/3;left:calc(50% - var(--hit) / 2);top:0;height:var(--hit);padding-top:var(--space-1)}   /* its bar in the inset, its 44px box the empty middle column, centred by its offset (no transform: see the hit areas above) */
 body.lay-narrow #bar1 #btn-select{padding:0 var(--space-3)}   /* the tablet sheet's [⬚ 선택] pads like the chip's halves */
@@ -556,7 +564,7 @@ body:is(.band-tablet-sheet,.lay-wide) #doc-nav{position:relative;z-index:7}   /*
 :is(#doc-links,#view-switch) button{display:inline-flex;align-items:center}
 :is(#doc-links,#view-switch) button>:is(.lbl,.doc-link-count){text-box:trim-both cap alphabetic}
 body:is(.lay-mid,.band-tablet-sheet) #doc-links{gap:var(--space-1);flex:0 1 auto}   /* the row's one 8px gap between the words' boxes (4px between the links' wider boxes, frame.css) */
-body:is(.lay-mid,.band-tablet-sheet) #view-switch button{padding-inline:var(--space-1)}
+body:is(.lay-mid,.band-tablet-sheet) #view-switch button{padding-inline:var(--space-2)}
 body.docs-multi:is(.lay-mid,.band-tablet-sheet) #view-switch{--switch-inset:var(--space-2)}
 body:is(.lay-mid,.band-tablet-sheet) #doc-nav button{white-space:nowrap}
 /* At mid width, the outline overlays on top of the document (#main already starts below the nav bar). On a narrow tablet, pins overlay too, preserving the body's width. */
@@ -575,12 +583,15 @@ body.mid-overlay.side-open #right{position:fixed;right:calc(-1 * var(--swipe-x,0
 body.mid-overlay.side-settling #right,body.mid-overlay.side-settling #grip{transition:right .18s ease-out}
 /* At the width where the pin panel floats overlaid (folded), the change view gets offset by the panel width - unlike the body PDF, the diff
    can't be pushed aside to view, so the right half under the panel (the end of a wrapped line, the guidance line's [원고로]) was hidden (QA 2026-09-25, 842px). */
-body.mid-overlay.side-open #revision-view{padding-right:var(--side-w,330px)}
+body.mid-overlay.side-open #revision-view{padding-right:var(--panel-end)}
+/* Both documents need to remain operable beside an open pin panel. The split uses this box's actual width
+   to decide whether to stack. The changes view already reserves its own space. */
+body.mid-overlay.side-open.split-open:not(.revision-open) #pdf-body{margin-right:var(--panel-end)}
 /* During pin navigation, as while composing: a pick in the right column would hide under the panel (fold QA 2026-09-26, s10) - the PDF re-fits
    to the space left of it (or scrolls there when zoomed). And while a search has a query (body.searching, pdf/flow.ts): a hit
    in the right column was shown under the panel, where no scroll could bring it out (search review 2026-10-09, 841x673). */
-body.mid-overlay.side-open:is(.composing,.searching,.pin-room) #left{padding-right:var(--side-w,330px)}
-@media (pointer:coarse){body.mid-overlay.side-open:is(.composing,.searching,.pin-room) #left{--doc-end:calc(var(--side-w,330px) + var(--space-2) + var(--hit) - var(--space-1));padding-right:var(--doc-end)}}   /* clear of the 8px bar's 44px touch hit */
+body.mid-overlay.side-open:not(.split-open):is(.composing,.searching,.pin-room) #left{padding-right:var(--side-w,330px)}
+@media (pointer:coarse){body.mid-overlay.side-open:not(.split-open):is(.composing,.searching,.pin-room) #left{--doc-end:calc(var(--panel-end) + var(--hit) - var(--space-1));padding-right:var(--doc-end)}}   /* clear of the 8px bar's 44px touch hit */
 /* With no note being written nothing keeps the page out of that hit: the page lies under the overlay, and the hit's 36px band left
    of the bar, down its whole height, took the PDF there (a long press or a [선택] tap grabbed the handle, issue #127). The hit is
    then the 44px square on the bar's grab mark (::before, its middle), so the rest of the band picks and scrolls the PDF. */

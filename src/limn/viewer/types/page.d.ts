@@ -188,6 +188,7 @@ interface PageElements {
   'revision-acts': HTMLDivElement;
   'revision-body': HTMLDivElement;
   'revision-commits': HTMLElement;
+  'revision-commits-toggle': HTMLButtonElement;
   'revision-controls': HTMLDivElement;
   'revision-diff': HTMLPreElement;
   'revision-file': HTMLSelectElement;

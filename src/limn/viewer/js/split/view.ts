@@ -2,7 +2,7 @@
 // The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
 // wide enough (standsSideBySide), else under it, its share of the area set by the grip. Its head is the document
 // chooser, the page indicator and [−][+] of a PDF document, [짝 자리로] beside the main document's linked translation
-// partner, [⇄] the swap and [×] the close.
+// partner and [×] the close. The divider holds the grip and [⇄] the swap.
 import { DOC, DOCS, rendersInBrowser } from '../app/state.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { $, findElement, findMaybe, focusedElement } from '../platform/dom.ts';

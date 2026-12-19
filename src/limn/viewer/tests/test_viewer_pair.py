@@ -1008,7 +1008,7 @@ class PairSide(PairDocsBase):
               icon = b.querySelector(':scope>.ic');
               return {h: r.height, edges: [r.top, r.bottom], icon: [icon.getBoundingClientRect().width,
                 icon.getBoundingClientRect().height], icon_off: c(icon) - c(b.querySelector(':scope>.lbl')),
-                head_off: c(b) - c(document.querySelector('#split-swap'))};}"""
+                head_off: c(b) - c(document.querySelector('#split-close'))};}"""
         )
         self.assertEqual(ink["h"], 24)
         self.assertTrue(all(edge == round(edge) for edge in ink["edges"]), ink)
@@ -1200,7 +1200,7 @@ class PairSide(PairDocsBase):
                     self.assertFalse(state["words"], "[−][+] went while the button kept its words")
                 if not state["words"]:
                     widths = page.evaluate(
-                        "['#split-pair', '#split-swap'].map(s => document.querySelector(s).getBoundingClientRect().width)"
+                        "['#split-pair', '#split-close'].map(s => document.querySelector(s).getBoundingClientRect().width)"
                     )
                     self.assertEqual(widths[0], widths[1], widths)
 

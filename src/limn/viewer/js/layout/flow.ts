@@ -248,10 +248,10 @@ function draftOpen() {
   return !$('#composer').hidden || !!EDITOR.current || !!REPLY || !!REPICK;
 }
 // Draws the panel state (docs/handbook/viewer.md §패널 폭과 시트 높이): the body classes (with the phone sheet's
-// composing lift, the phone only), both [핀 N] toggles - the tool bar's and, for a collapsed wide panel, the nav bar's
+// composing lift, the phone only), both [핀 N] toggles - the tool bar's and the nav bar's
 // - with the open count and the draft dot, the handle's ARIA and the back-gesture layer. Their name says what they
 // show: the nav bar's icon and pill '패널 펴기 · 열린 핀 11 · 검토 대기 1', every compact bar's chip half '핀 11 · 패널
-// 펴기' (+ ' · 작성 중' for a draft). No arrow: the open state is the panel itself and aria-expanded. Also the build
+// 펴기' (+ ' · 작성 중' for a draft). Also the build
 // error chip, which shows while the panel holding the error is collapsed (syncBuildErrChip). Idempotent and cheap:
 // drawPins() calls it on every redraw. The panel keeps its open layout while it slides out.
 function applySide() {
@@ -281,11 +281,11 @@ function applySide() {
       (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.setAttribute('aria-label', toggle.id === 'btn-side' && LAYOUT !== LAYOUT_MODE.WIDE ? sheet : label);
+    toggle.setAttribute('aria-label', LAYOUT !== LAYOUT_MODE.WIDE ? sheet : label);
     findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
-  $('#nav-side').hidden = !(LAYOUT === LAYOUT_MODE.WIDE && !open);
+  $('#nav-side').hidden = LAYOUT === LAYOUT_MODE.WIDE ? open : BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;
   gripAria();
   frameHost().updateReviewCount();
   syncBackLayer(closeTopLayer);
@@ -366,14 +366,14 @@ function focusSideToggle() {
   if (hidden) (LAYOUT === LAYOUT_MODE.WIDE ? $('#nav-side') : $('#btn-side')).focus({ preventScroll: true });
 }
 // [핀 N], Ctrl/⌘+\ and the handle's Enter: collapse with the slide, or open. Collapsing moves a focus out of the hidden
-// panel; opening from the nav bar's [핀 N] (which hides as the panel opens) moves the focus to the handle beside the
+// panel; opening from the wide nav bar's [핀 N] (which hides as the panel opens) moves the focus to the handle beside the
 // panel.
 function toggleSide() {
   const open = !SIDE_OPEN,
     focused = document.activeElement;
   setSide(open, true, true);
   if (!open) focusSideToggle();
-  else if (focused === $('#nav-side')) $('#grip').focus({ preventScroll: true });
+  else if (LAYOUT === LAYOUT_MODE.WIDE && focused === $('#nav-side')) $('#grip').focus({ preventScroll: true });
 }
 // The first drag-collapse on a wide screen says once how to bring the panel back (it leaves only a 6px rail behind).
 function coachSideCollapsed() {

@@ -4,26 +4,34 @@
 // press. The pane itself scrolls as any scroller does - a wheel, a finger, its keys once it has the focus - and
 // nothing on it picks or pins.
 import { $ } from '../platform/dom.ts';
+import { hideTip } from '../platform/tooltip.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { SPLIT } from './state.ts';
 import { SPLIT_SHARE } from './rules.ts';
 import { chooseSideDoc, setShare, sideResized, sideScrolled } from './flow.ts';
 
-// The share a grip at clientX/clientY gives the side pane: the part of the document area after the grip.
-function shareAt(event: PointerEvent) {
-  const center = $('#pdf-center').getBoundingClientRect(),
-    side = $('#split').getBoundingClientRect();
-  return SPLIT.orient === SPLIT_ORIENT.ROW
-    ? (side.right - event.clientX) / (side.right - center.left)
-    : (side.bottom - event.clientY) / (side.bottom - center.top);
+// Keep the initial pointer offset, including presses on the extended hit area. Only the two panes share
+// the available distance, so the divider's own thickness never contributes to a drag.
+function startGripDrag(event: PointerEvent) {
+  const row = SPLIT.orient === SPLIT_ORIENT.ROW,
+    size = row ? 'width' : 'height',
+    axis = row ? 'clientX' : 'clientY',
+    distance = $('#pdf-center').getBoundingClientRect()[size] + $('#split').getBoundingClientRect()[size],
+    start = event[axis],
+    share = SPLIT.share;
+  return {
+    pointer: event.pointerId,
+    shareAt: (move: PointerEvent) => share - (move[axis] - start) / distance,
+  };
 }
 function listenToSplitGrip() {
   const grip = $('#split-grip');
-  let dragging: number | null = null;
+  let dragging: ReturnType<typeof startGripDrag> | null = null;
   grip.addEventListener('pointerdown', (event: PointerEvent) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (dragging || (event.pointerType === 'mouse' && event.button !== 0)) return;
     event.preventDefault();
-    dragging = event.pointerId;
+    hideTip();
+    dragging = startGripDrag(event);
     try {
       grip.setPointerCapture(event.pointerId);
     } catch (_) {}
@@ -31,10 +39,12 @@ function listenToSplitGrip() {
     document.body.classList.add('resizing');
   });
   grip.addEventListener('pointermove', (event: PointerEvent) => {
-    if (dragging === event.pointerId) setShare(shareAt(event), false);
+    if (dragging?.pointer !== event.pointerId) return;
+    hideTip();
+    setShare(dragging.shareAt(event), false);
   });
   const end = (event: PointerEvent) => {
-    if (dragging !== event.pointerId) return;
+    if (dragging?.pointer !== event.pointerId) return;
     dragging = null;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');

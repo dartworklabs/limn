@@ -187,7 +187,7 @@ function closeSplit() {
   if (!SPLIT.open) return;
   keepCurrentSideSpot();
   stopSideParse();
-  const focusInside = $('#split').contains(document.activeElement),
+  const focusInside = document.activeElement?.closest('#split, .split-divider'),
     anchor = topAnchor();
   setSplitOpen(false);
   nextSplitVisit();

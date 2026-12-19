@@ -465,8 +465,8 @@ async function loadRevisions() {
   drawRange();
 }
 // ------------------------------------------------ Comparing two commits (docs/handbook/viewer.md §변경 보기)
-// The quick range [마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만] (#revision-range) and the commit list that stays on
-// screen (#revision-commits). The rules below are pure functions of the loaded rows (newest first); showRange() shows
+// The quick range [마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만] (#revision-range) and the collapsible commit list
+// (#revision-commits). The rules below are pure functions of the loaded rows (newest first); showRange() shows
 // their request. What is painted and counted comes from the server's range answer (commit_ids, commits): a range
 // follows ancestry, which the list's positions do not show (a merged line, a base on another line, a pull that merged
 // older commits).
@@ -594,17 +594,24 @@ function rowWhen(row: RevisionRow) {
     ? time.slice(5, 10) + ' ' + time.slice(11, 16)
     : String(row.date || '');
 }
-// The commit list (#revision-commits): a row per loaded commit with its subject, author, time and short hash; a merged
-// line's rows indented under their merge (sideRows). The commits the shown comparison covers (paintedIds - the
-// server's, never the rows' positions) ride the rail, the first and last of them bold, its old side (left out) a hollow
-// dot; the commits the server counts since the last-seen one are marked new, with a line above the last-seen row saying
-// where reading stopped. The phone shows REVISION_PHONE_ROWS rows until [더 보기]; [더 보기] then reads the next page
-// while the server has more.
+/** Keep the comparison and its selection intact. On a phone the list reopens above the scrolled comparison. */
+function toggleRevisionCommits() {
+  const list = $('#revision-commits');
+  list.hidden = !list.hidden;
+  $('#revision-commits-toggle').setAttribute('aria-expanded', String(!list.hidden));
+  if (!list.hidden) $('#revision-body').scrollTop = 0;
+}
+
+/** Redraw loaded history and keep its disclosure state through range changes and late responses.
+ * The server's comparison determines the painted rows, while the phone limits how many are visible until [더 보기].
+ */
 function renderCommitList() {
   const box = $('#revision-commits'),
     rows = REVISION_VIEW.rows,
     seen = REVISION_VIEW.seen;
-  box.hidden = !rows.length;
+  const toggle = $('#revision-commits-toggle');
+  toggle.hidden = !rows.length;
+  box.hidden = toggle.hidden || toggle.getAttribute('aria-expanded') === 'false';
   if (!rows.length) {
     box.replaceChildren();
     return;
@@ -1333,5 +1340,6 @@ export {
   setViewMode,
   showChange,
   showRevision,
+  toggleRevisionCommits,
   toggleRevisionOther,
 };

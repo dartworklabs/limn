@@ -76,6 +76,7 @@ import {
   showChange,
   loadRevisions,
   showRevision,
+  toggleRevisionCommits,
   toggleRevisionOther,
   renderCommitList,
   COMPARISON_SCOPE,
@@ -893,6 +894,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'mdc-step':
       stepChangeGroup(Number(control.dataset.step) || 0);
+      break;
+    case 'revision-commits':
+      toggleRevisionCommits();
       break;
     case 'revision-row':
       pressRevisionRow(control.dataset.commit);

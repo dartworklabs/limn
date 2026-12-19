@@ -91,11 +91,10 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 #view-switch{--switch-inset:0px;position:relative;isolation:isolate}
 #view-switch::before,#view-switch button[aria-pressed=true]::before{content:'';position:absolute;z-index:-1;pointer-events:none}
 #view-switch::before{inset:var(--space-1) 0 var(--space-1) var(--switch-inset);background:var(--muted);border-radius:var(--radius-lg)}
-#view-switch button[aria-pressed=true]::before{inset:var(--space-2) 2px;border-radius:var(--radius);background:var(--popover);box-shadow:var(--shadow-xs)}
-body.docs-multi #view-switch{--switch-inset:var(--space-3);padding-left:var(--switch-inset)}
-#view-switch{display:inline-flex;align-items:stretch;gap:0;height:100%;flex:none}
+#view-switch button[aria-pressed=true]::before{inset:var(--space-2) var(--space-1);border-radius:var(--radius);background:var(--popover);box-shadow:var(--shadow-xs)}
+#view-switch{padding-left:var(--switch-inset);display:inline-flex;align-items:stretch;gap:0;height:100%;flex:none}
 #view-switch button{position:relative;isolation:isolate;border:0;border-radius:var(--radius);background:transparent;color:var(--muted-foreground);
-  padding:0 calc(var(--space-3) / 2);white-space:nowrap;font-size:var(--text-sm)}
+  padding:0 var(--space-3);white-space:nowrap;font-size:var(--text-sm)}
 #view-switch button[aria-pressed=true]{color:var(--foreground);font-weight:600}
 @media (hover:hover){#view-switch button:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground)}}
 #outline{display:block;flex:none;width:var(--outline-width);min-width:var(--outline-width);overflow:auto;padding:0 var(--space-2) var(--space-3);

@@ -61,14 +61,7 @@
     },
     {
       "file": "responsive.css",
-      "selector": "body.mid-overlay.side-open #revision-view",
-      "property": "padding-right",
-      "value": "330px",
-      "reason": "The fallback of the panel width JS measures (--side-w) before its first measurement."
-    },
-    {
-      "file": "responsive.css",
-      "selector": "body.mid-overlay.side-open:is(.composing,.searching) #left",
+      "selector": "body.mid-overlay.side-open:not(.split-open):is(.composing,.searching,.pin-room) #left",
       "property": "padding-right",
       "value": "330px",
       "reason": "The fallback of the panel width JS measures (--side-w) before its first measurement."

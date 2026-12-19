@@ -1490,6 +1490,22 @@ class PhoneSheet(ViewerBase):
 
     SH = "(()=>{const r=document.querySelector('#right').getBoundingClientRect();return {top:r.top,h:r.height,open:SIDE_OPEN};})()"
 
+    def test_one_tap_on_the_down_chevron_collapses_the_sheet(self):
+        for device in (PHONE, phone(320, 720), phone(673, 841)):
+            with self.subTest(device=device):
+                page = self.view(device)
+                top = page.locator("#nav-side")
+                toggle = page.locator("#btn-side")
+                (top if device["viewport"]["width"] >= 600 else toggle).tap()
+                arrow = toggle.locator(".ic-chevron-down")
+                self.assertTrue(arrow.is_visible())
+                self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
+                self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
+                self.tap(self.cdp(page), *self.center(page, "#btn-side .ic-chevron-down"))
+                page.wait_for_function("!SIDE_OPEN")
+                self.assertFalse(arrow.is_visible())
+                self.assertEqual(top.get_attribute("aria-expanded"), "false")
+
     def test_dragging_the_tool_bar_moves_the_sheet_and_swallows_the_button_click(self):
         """A vertical move over 8px on a tool-bar button is a sheet drag; that button does not fire."""
         page = self.view(PHONE)
@@ -2244,8 +2260,8 @@ class PhoneTouchSizes(ViewerBase):
     def test_the_card_row_sits_one_step_under_metadata_and_its_icons_match(self):
         """Actions follow the note's readable metadata by 8px, leaving its touch padding intact.
 
-        The three icons share neutral fills and size; delete stays red and one spacing step
-        further from edit, while unclaim uses an open lock.
+        The three icons share neutral fills and size; delete stays red, and all gaps match.
+        Unclaim uses an open lock.
         """
         page = self.view(PHONE)
         card = self.open_card(page)
@@ -2278,7 +2294,7 @@ class PhoneTouchSizes(ViewerBase):
         self.assertNotIn(got["fills"][0], ("rgba(0, 0, 0, 0)", "transparent"))
         self.assertEqual(len(set(got["sizes"])), 1, got["sizes"])
         self.assertNotEqual(got["glyphs"][0], got["glyphs"][1])
-        self.assertEqual(got["apart"][0] - got["apart"][1], 8)
+        self.assertEqual(got["apart"], [12, 12])
         self.assertTrue(got["lock"])
 
     def test_a_tap_anywhere_on_a_collapsed_card_opens_it(self):
@@ -6235,7 +6251,7 @@ SHORT_ROW = """() => {const q = s => document.querySelector(s), R = e => e.getBo
   const items = els.map(e => {const s = e.querySelector(':scope>svg');
     return {k: e.id || (links.includes(e) ? 'link' + links.indexOf(e) : e.className.split(' ')[0]), box: place(e),
       fill: !/^(rgba\\(0, 0, 0, 0\\)|transparent)$/.test(getComputedStyle(e).backgroundColor),
-      icon: s ? box(R(s)) : null, stroke: s ? s.getAttribute('stroke-width') : null};}).sort((a, b) => a.box[0] - b.box[0]);
+      icon: vis(s) ? box(R(s)) : null, stroke: s ? s.getAttribute('stroke-width') : null};}).sort((a, b) => a.box[0] - b.box[0]);
   return {stripe: R(q('#brand-stripe')).bottom, line: N.bottom - parseFloat(getComputedStyle(nav).borderBottomWidth), heights: [N.height, B.height],
     seam: B.left - N.right, edge: px('var(--edge)'), ink: px('var(--ink)'), vw: innerWidth, items};}"""
 
@@ -6268,14 +6284,16 @@ class ShortRow(ViewerBase):
         self.assertEqual(fonts_ready(page), "loaded")
         g = page.evaluate(SHORT_ROW)
         top, line = g["stripe"], g["line"]
-        clip = [
-            dict(
-                k=i["k"],
-                fill=i["fill"],
-                box=[i["box"][0], max(i["box"][1], top + 0.5), i["box"][2], min(i["box"][3], line - 3)],
-            )
-            for i in g["items"]
-        ]
+        clip = []
+        for item in g["items"]:
+            left, y, right, bottom = item["box"]
+            # Read the words inside the segmented surface, clear of the selected button's shadow.
+            if item["k"].startswith("view-"):
+                clip.append(dict(k=item["k"], fill=True, box=[left, top + 6, right, line - 6]))
+            else:
+                clip.append(
+                    dict(k=item["k"], fill=item["fill"], box=[left, max(y, top + 0.5), right, min(bottom, line - 3)])
+                )
         clip += [dict(k="icon:" + i["k"], fill=False, ix=0, box=i["icon"]) for i in g["items"] if i["icon"]]
         shot = page.screenshot(clip={"x": 0, "y": 0, "width": g["vw"], "height": line + 2})
         g["inkOf"] = page.evaluate(ROW_INK, [base64.b64encode(shot).decode(), device["device_scale_factor"], clip])
@@ -6327,8 +6345,8 @@ class ShortRow(ViewerBase):
 
     def test_its_neighbours_are_8px_apart_and_its_ends_are_on_the_edge_and_ink_lines(self):
         """844x390 at DPR 3 and 908x411 at 2.625, with one document and with two: neighbouring controls are 8px apart - but
-        the free space before the page count, the view switch's separator after the document links (8px each side of its 1px
-        line; one document has no links and no line, and the switch's 8px inset made 16) and the chip's halves (they meet);
+        the free space before the page count, the view switch's extra 8px inset after document links, and the two
+        segmented pairs (view modes and pin counts), whose buttons meet;
         the chip's fill ends on the edge line, 16px from the screen's right; the outline toggle's box starts on it at the
         left, its glyph's ink on the ink line (28px) - at 28.5, as the panel-left glyph's ink starts 1.5px into its box and
         icons are drawn at whole pixels; the nav bar and the tool bar meet with no seam (the PDF showed through 0.5px between
@@ -6341,7 +6359,7 @@ class ShortRow(ViewerBase):
                     gaps = {b["k"]: round(b["box"][0] - a["box"][2], 2) for a, b in zip(items, items[1:], strict=False)}
                     self.assertGreater(gaps.pop("nav-page"), 8)
                     self.assertEqual(("link1" in gaps), two, gaps)
-                    want = {"view-manuscript": 17 if two else 8, "btn-rv": 0}
+                    want = {"view-manuscript": 16 if two else 8, "view-revisions": 0, "btn-rv": 0}
                     self.assertEqual(gaps, {k: want.get(k, 8) for k in gaps}, gaps)
                     self.assertEqual((g["edge"], g["ink"]), (16, 28))
                     self.assertEqual(round(g["vw"] - items[-1]["box"][2], 2), g["edge"])

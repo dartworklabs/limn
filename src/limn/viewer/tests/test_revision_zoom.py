@@ -129,14 +129,57 @@ class RevisionZoom(BrowserBase):
         page.wait_for_selector('.revision-page[data-state="ready"] canvas')
         self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "100%")
 
-    def test_resize_and_scroll_edges(self):
-        """Fit follows available width and enlarged pages expose both edges."""
-        page = self.comparison(viewport={"width": 1400, "height": 850})
+    def test_commit_toggle_refits_the_comparison_without_resetting_zoom(self):
+        """Hiding history lends its column to the PDF and reopening it keeps the selected commit and zoom."""
+        page = self.comparison()
+        page.click("#revision-zoom-in")
         width = page.locator(".revision-page").first.bounding_box()["width"]
-        page.set_viewport_size({"width": 1200, "height": 850})
+        toggle = page.get_by_role("button", name="커밋 목록", exact=True)
+        self.assertTrue(toggle.is_visible())
+        toggle.click()
+        self.assertFalse(page.is_visible("#revision-commits"))
+        self.assertEqual(toggle.get_attribute("aria-expanded"), "false")
+        page.wait_for_function("w => document.querySelector('.revision-page').clientWidth > w + 1", arg=width)
+        toggle.press("Enter")
+        self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
+        self.assertTrue(page.is_visible("#revision-commits [data-commit='%s'][aria-pressed=true]" % self.commits[-1]))
+        page.wait_for_function("w => Math.abs(document.querySelector('.revision-page').clientWidth-w)<1", arg=width)
+        self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "120%")
+
+    def test_history_above_comparison_when_pins_leave_little_room(self):
+        """The open pin panel leaves room for both the history and the comparison at the reported mouse width."""
+        page = self.comparison(viewport={"width": 877, "height": 901}, device_scale_factor=2)
+        page.click("#btn-side")
+        page.wait_for_selector("body.side-open #right")
+        history = page.locator("#revision-commits").bounding_box()
+        pane = page.locator("#revision-pane").bounding_box()
+        self.assertLessEqual(history["y"] + history["height"], pane["y"] + 1)
+        self.assertGreater(pane["width"], 450)
+        self.assertLessEqual(pane["x"] + pane["width"], page.locator("#right").bounding_box()["x"] + 1)
+        page.get_by_role("button", name="커밋 목록", exact=True).click()
+        self.assertGreater(page.locator("#revision-pane").bounding_box()["height"], pane["height"])
+
+    def test_phone_commit_toggle_restores_the_list_above_the_comparison(self):
+        """At a small phone width both format buttons fit beside the toggle and history reopens in view."""
+        page = self.comparison(viewport={"width": 320, "height": 712}, lang="en", has_touch=True, is_mobile=True)
+        toggle = page.get_by_role("button", name="Commits", exact=True)
+        self.assertEqual(toggle.bounding_box()["y"], page.locator("#revision-source-tab").bounding_box()["y"])
+        toggle.tap()
+        self.assertFalse(page.is_visible("#revision-commits"))
+        page.tap("#revision-source-tab")
+        self.assertFalse(page.is_visible("#revision-commits"))
+        toggle.tap()
+        self.assertTrue(page.is_visible("#revision-commits"))
+        self.assertLess(page.locator("#revision-commits").bounding_box()["y"], 712)
+
+    def test_resize_and_scroll_edges(self):
+        """Fit follows width within the two-column layout and enlarged pages expose both edges."""
+        page = self.comparison(viewport={"width": 1600, "height": 850})
+        width = page.locator(".revision-page").first.bounding_box()["width"]
+        page.set_viewport_size({"width": 1400, "height": 850})
         page.wait_for_function("document.querySelector('.revision-page').clientWidth < %s" % width)
         page.click("#revision-zoom-in")
-        page.set_viewport_size({"width": 1300, "height": 850})
+        page.set_viewport_size({"width": 1500, "height": 850})
         self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "120%")
         page.evaluate("revisionZoomTo(5)")
         page.wait_for_selector('.revision-page[data-state="ready"] canvas')

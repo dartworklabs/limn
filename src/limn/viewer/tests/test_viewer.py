@@ -2134,7 +2134,7 @@ class FrontendSemanticAudit(unittest.TestCase):
         # [변경 보기] phone/fold QA (2026-09-25): on a fold (the overlay panel, body.mid-overlay), the pin panel floats on top,
         # hiding the right half of the diff and the [원고로] button — only the change view yields space
         # equal to the panel width. Commit picking / build-warning expand are 44px on touch.
-        self.assertIn("body.mid-overlay.side-open #revision-view{padding-right:var(--side-w,330px)}", self.css)
+        self.assertIn("body.mid-overlay.side-open #revision-view{padding-right:var(--panel-end)}", self.css)
         self.assertIn("#revision-file-row select{min-height:var(--control-h-touch)}", self.css)
         self.assertIn("#revision-warning summary{line-height:var(--control-h-touch)}", self.css)
         # if the pin's range line isn't in the diff and only nearby lines changed, don't say "the highlighted line is the pin's range" (there is no highlighted line).
@@ -2244,7 +2244,7 @@ class FrontendColourRoles(unittest.TestCase):
 
     def test_the_grab_bars_reach_3_to_1_on_their_surface_in_both_themes(self):
         """The phone and tablet sheet handle and the mid panel handle, over --sidebar, light and dark."""
-        for sel in ("body.lay-narrow #sheet-grip::before", "body.lay-mid #grip::before"):
+        for sel in ("body.lay-narrow #sheet-grip::before", "body:is(.lay-mid,.lay-wide) #grip::before"):
             for theme in ("light", "dark"):
                 with self.subTest(handle=sel, theme=theme):
                     t = theme_tokens(theme)
