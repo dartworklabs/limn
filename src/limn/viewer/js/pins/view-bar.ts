@@ -28,12 +28,8 @@ function holdSelectWidth() {
   label.textContent = text;
   button.style.setProperty('--sel-w', Math.ceil(width) + 'px');
 }
-// The phone and tablet sheet bar's right cell steps down until [핀 N | 검토 M] and [⬚] fit it (English, three-digit
-// counts, a folded cover): first [⬚ 선택] drops its label for the 36px icon the phone has (#bar1.bar-sel-icon) - the
-// chip never shrinks for it; then the chip's halves pad one 4px step less and the cell's gap is 4px (#bar1.bar-snug);
-// then the words '핀' and '검토' give way to a dot each - green for the open pins, purple for those awaiting review
-// (#bar1.bar-tight) - so a count never stands alone. Measured each time a count or the band changes, after [⬚ 선택] has
-// its width (holdSelectWidth, every band); decoration only - nothing moves.
+// Fit the sheet's right cell without moving the pin or its badge. Drop the selection label first,
+// then reduce review padding, then replace its label with a dot. Keep the centre hit clear.
 function fitBarWords() {
   const bar = $('#bar1');
   bar.classList.remove('bar-sel-icon', 'bar-snug', 'bar-tight');

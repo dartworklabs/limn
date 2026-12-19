@@ -4257,7 +4257,7 @@ function applyLayout() {
   return true;
 }
 // Keep Tab in visual order. The sheet puts navigation and tools on the left, then the centred
-// grabber, then selection and the pin/review pair. The mid row starts with selection and also
+// grabber, then selection and the pin/review pair. The mid row starts with page navigation and selection and also
 // ends on the pin pair. Restore focus after moving controls between their containers.
 function placeBarTools() {
   const bar = $('#bar1'),
@@ -4266,7 +4266,7 @@ function placeBarTools() {
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
     search = $('#doc-search'),
-    had = !!focused && (bar.contains(focused) || search.contains(focused));
+    had = !!focused && (bar.contains(focused) || search.contains(focused) || focused === $('#nav-page'));
   // Keep keyboard order and visual order together as the controls move between headers.
   if (LAYOUT === LAYOUT_MODE.WIDE) {
     const strip = $('#section-strip');
@@ -4276,13 +4276,18 @@ function placeBarTools() {
     if (search.parentElement !== $('#doc-nav')) $('#btn-split').before(search);
   }
   const pages = $('#nav-page');
-  if (BAND === LAYOUT_BAND.TABLET_SHEET) {
+  const bottomPage = LAYOUT === LAYOUT_MODE.MID && BAND !== LAYOUT_BAND.SHORT;
+  if (bottomPage) {
+    if (pages.parentElement !== bar) bar.prepend(pages);
+  } else if (BAND === LAYOUT_BAND.TABLET_SHEET) {
     if (pages.parentElement !== toolsGroup) toolsGroup.prepend(pages);
   } else if (pages.parentElement !== $('#doc-nav')) {
     $('#split-open').after(pages);
   }
   if (LAYOUT === LAYOUT_MODE.MID) {
-    if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
+    if (bottomPage) {
+      if (pages.nextElementSibling !== selectButton) pages.after(selectButton);
+    } else if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
       bar.append(toolsGroup, pinGroup);
   } else if (LAYOUT === LAYOUT_MODE.NARROW) {
@@ -4337,7 +4342,7 @@ function applySide() {
     toggle.setAttribute('aria-label', label);
     const count = findElement(toggle, '.side-n', HTMLElement);
     count.textContent = String(pinCount);
-    count.hidden = toggle === $('#nav-side') && !pinCount;
+    count.hidden = !pinCount;
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
   $('#nav-side').hidden = BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;
@@ -14937,7 +14942,7 @@ function dropOutlinePick() {
   updateSectionStrip();
 }
 // The section strip under the nav bar (the section at the reading line and 'page / pages') and the outline's
-// highlight; mid has no strip, so the same page count also goes to the nav bar's right end (#nav-page) and the phone's
+// highlight; mid has no strip, so the same page count also goes to the compact toolbar (#nav-page) and the phone's
 // position button (drawPos). Both page counts open the page list (openPageList).
 function updateSectionStrip() {
   // The Markdown surface's strip and position button.
@@ -15188,7 +15193,7 @@ function setOutlineSelected(value) {
 }
 
 // ------------------------------------------------ The page list (docs/handbook/viewer.md §조작 한눈에, §쪽 목록)
-// Going to a page without typing. The page count above the page (wide: #section-page) or at the nav bar's end (mid,
+// Going to a page without typing. The page count above the page (wide: #section-page) or on the compact toolbar (mid,
 // short and the tablet sheet: #nav-page) opens a popover (#page-pop): a page field on top and one row per page below
 // it, each with the sections that start on that page. The phone's navigation sheet carries the same rows under its page
 // field (#ns-pages). Choosing a row goes there at once - there is no confirm step.
@@ -30456,12 +30461,8 @@ function holdSelectWidth() {
   label.textContent = text;
   button.style.setProperty('--sel-w', Math.ceil(width) + 'px');
 }
-// The phone and tablet sheet bar's right cell steps down until [핀 N | 검토 M] and [⬚] fit it (English, three-digit
-// counts, a folded cover): first [⬚ 선택] drops its label for the 36px icon the phone has (#bar1.bar-sel-icon) - the
-// chip never shrinks for it; then the chip's halves pad one 4px step less and the cell's gap is 4px (#bar1.bar-snug);
-// then the words '핀' and '검토' give way to a dot each - green for the open pins, purple for those awaiting review
-// (#bar1.bar-tight) - so a count never stands alone. Measured each time a count or the band changes, after [⬚ 선택] has
-// its width (holdSelectWidth, every band); decoration only - nothing moves.
+// Fit the sheet's right cell without moving the pin or its badge. Drop the selection label first,
+// then reduce review padding, then replace its label with a dot. Keep the centre hit clear.
 function fitBarWords() {
   const bar = $('#bar1');
   bar.classList.remove('bar-sel-icon', 'bar-snug', 'bar-tight');

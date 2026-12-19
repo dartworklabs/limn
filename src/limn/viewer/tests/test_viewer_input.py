@@ -3121,7 +3121,7 @@ class SegmentedControl(ViewerBase):
         settle(page)
         self.assertEqual(page.evaluate(MISSES_44, "#nav-sheet .seg button"), [])
 
-    def test_only_the_selected_segment_has_a_fill_in_both_themes(self):
+    def test_modes_share_a_track_and_only_the_selected_segment_is_filled(self):
         for dark in (False, True):
             with self.subTest(dark=dark):
                 page = self.view(phone(411, 908), dark=dark)
@@ -3129,11 +3129,16 @@ class SegmentedControl(ViewerBase):
                 settle(page)
                 segments = page.evaluate(SEGMENTS, "#more")
                 self.assertTrue(segments)
+                track, active, rest = page.evaluate("""() => ['#view-switch','#view-manuscript','#view-revisions']
+                    .map(s => getComputedStyle(document.querySelector(s),'::before').backgroundColor)""")
+                self.assertEqual(track, segments[0]["track"])
+                self.assertEqual(active, segments[0]["selected"])
+                self.assertEqual(rest, "rgba(0, 0, 0, 0)")
                 for s in segments:
                     self.assertEqual(s["shadow"], "none", s)
-                    self.assertIn(s["track"], ("rgba(0, 0, 0, 0)", "transparent"), s)
+                    self.assertNotIn(s["track"], ("rgba(0, 0, 0, 0)", "transparent"), s)
                     self.assertNotEqual(s["selected"], s["track"], s)
-                    self.assertEqual(set(s["others"]), {s["track"]}, s)
+                    self.assertEqual(set(s["others"]), {"rgba(0, 0, 0, 0)"}, s)
 
 
 # The open [더보기]'s foot, for an ink measure: the clip round the foot (CSS px) and, inside it, the boxes of the wordmark,
@@ -3536,14 +3541,8 @@ class BarChip(ViewerBase):
                     self.assertTrue(all(abs(o) <= 0.5 for o in got["off"]), got["off"])
                     self.assertEqual(got["words"], ["닫기", "검토 1"])
 
-    def test_each_half_always_says_what_it_counts_and_nothing_spills(self):
-        """344, 360, 411 and 430 wide, Korean and English, the fixture's counts and the fullest (123 | 12): each half shows
-        its word or its dot - never a bare count (English at 411 read '3 | 1') - every control stays inside its cell and
-        answers 44px. The cell steps down only as far as it must: Korean keeps its words from 360 (snug on the 344 cover),
-        English keeps them at 411 (snug) and 430 (as is: the bundled Pretendard's figures are proportional) and takes the
-        dots at 360 and 344; a dot is green for the pins, purple for the review, centred on its count."""
-        want = {(344, "ko"): "bar-snug", (360, "ko"): "", (411, "ko"): "", (430, "ko"): "", (344, "en"): "bar-tight",
-                (360, "en"): "bar-tight", (411, "en"): "bar-snug", (430, "en"): ""}  # fmt: skip
+    def test_pin_badge_and_review_label_fit_in_both_languages(self):
+        """The pin keeps its icon at every count. The review label may step down to a purple dot."""
         for w, h in ((344, 882), (360, 800), (411, 908), (430, 932)):
             for lang in ("ko", "en"):
                 page = self.view(phone(w, h, 3), lang=lang)
@@ -3553,14 +3552,9 @@ class BarChip(ViewerBase):
                             page.evaluate(FULL_BAR)
                             settle(page)
                         got = page.evaluate(BAR_IDS)
-                        if not full:
-                            self.assertIn(
-                                got["step"],
-                                want[(w, lang)] if isinstance(want[(w, lang)], tuple) else (want[(w, lang)],),
-                            )
-                        self.assertEqual(
-                            got["ids"], [["word"], ["word"]] if got["step"] != "bar-tight" else [["dot"], ["dot"]]
-                        )
+                        self.assertTrue(page.is_visible("#btn-side .ic-pin"))
+                        self.assertTrue(page.is_visible("#btn-side .side-n"))
+                        self.assertEqual(got["ids"], [["dot"]] if got["step"] == "bar-tight" else [["word"]])
                         if got["step"] == "bar-tight":
                             self.assertEqual(got["dots"], got["want"])
                             self.assertTrue(all(abs(o) <= 0.5 for o in got["off"]), got["off"])
@@ -3634,10 +3628,10 @@ HALF_HITS = """() => {const q = s => document.querySelector(s);
 BAR_IDS = """() => {const q = s => document.querySelector(s), vis = e => !!e && e.getClientRects().length > 0, b = q('#bar1');
   const cy = e => {const r = e.getBoundingClientRect(); return r.top + r.height / 2;};
   const colour = v => {const i = document.createElement('i'); i.style.color = v; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c;};
-  const halves = ['#btn-side', '#btn-rv'].map(q).filter(vis);
+  const halves = [q('#btn-rv')].filter(vis);
   return {step: ['bar-tight', 'bar-snug'].find(c => b.classList.contains(c)) || '',
     ids: halves.map(h => [['.side-l', 'word'], ['.side-d', 'dot']].filter(([s]) => vis(h.querySelector(s))).map(([, n]) => n)),
-    dots: halves.map(h => getComputedStyle(h.querySelector('.side-d')).backgroundColor), want: [colour('var(--status-open)'), colour('var(--status-review)')],
+    dots: halves.map(h => getComputedStyle(h.querySelector('.side-d')).backgroundColor), want: [colour('var(--status-review)')],
     off: halves.map(h => Math.round((cy(h.querySelector('.side-d')) - cy(h.querySelector('b'))) * 100) / 100)};}"""
 
 
@@ -3692,14 +3686,14 @@ TAB_LANDSCAPE = {"viewport": {"width": 1024, "height": 768}, "is_mobile": True, 
 
 class MidChrome(ViewerBase):
     """The mid layout's fixed chrome (input diagnosis P4): nav bar 48 + section strip 38 + action row 61 = 147px. The strip
-    repeated the nav bar's 원고 tab and goes; its page count moves to the nav bar's right end; the action row is drawn at 40px."""
+    repeated the nav bar's 원고 tab and goes; its page count moves to the bottom left; the action row is drawn at 40px."""
 
     def test_the_section_strip_goes_and_the_action_row_is_at_most_52px(self):
-        """1024x768: no section strip, the page count in the nav bar, an action row of 52px or less whose buttons answer 44px."""
+        """1024x768: no section strip, the page count in the action row, an action row of 52px or less whose buttons answer 44px."""
         page = self.view(TAB_LANDSCAPE)
         self.assertTrue(page.evaluate("document.body.classList.contains('lay-mid')"))
         self.assertFalse(page.is_visible("#section-strip"))
-        self.assertTrue(page.is_visible("#nav-page"))
+        self.assertTrue(page.is_visible("#bar1 > #nav-page"))
         self.assertRegex(page.inner_text("#nav-page"), r"^1 / 2쪽$")
         self.assertLessEqual(round(page.locator("#bar1").bounding_box()["height"]), 52)
         self.assertEqual(page.evaluate(MISSES_44, "#bar1 button"), [])
@@ -5142,35 +5136,31 @@ class BarAndSheets(ViewerBase):
                     self.assertEqual(bar["spill"], [])
 
     def test_the_phone_bar_draws_no_border_and_its_select_is_an_icon(self):
-        """411 and 360: three bordered boxes and two ghosts were mixed (UX audit P3). Now no bar button draws a border (the
-        split chip's seam is a shadow), [⬚] shows no word (its name is aria-label), the pins half says 핀 (words first, the
-        owner's pick), the collapsed sheet is its 1px edge and 12 + 28 + 12px under the PDF, and every bar control still
-        answers a 44px box."""
+        """The two actions use borderless icons with a full touch target."""
         for device in (BAR_PHONES[0], BAR_PHONES[1]):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.view(device, init=NO_PNG_CHIP)
                 bar = page.evaluate(BAR)
                 self.assertEqual(bar["borders"], [])
                 self.assertEqual(bar["select"], "")
-                self.assertTrue(bar["sideWord"])
+                self.assertFalse(bar["sideWord"])
+                self.assertTrue(page.is_visible("#btn-side .ic-pin"))
                 self.assertAlmostEqual(bar["chrome"], 53, delta=1)
                 self.assertEqual(page.get_attribute("#btn-select", "aria-label"), "선택")
                 self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
 
-    def test_the_width_budget_pads_8px_under_400_and_keeps_8px_after_the_select(self):
-        """The chip's halves pad 12px from 400px and 8px under it, then one 4px step less when the cell is snug (344, Korean);
-        the pin cell's gap stays 8px at every width - [⬚]'s 44px hit reaches 8px into it - and under 360px only the tools
-        cell's gap is 4px (UX spec §V4 폭 예산). BarChip checks the steps."""
-        for device, pad, right in (
-            (BAR_PHONES[0], "12px", "8px"),
-            (BAR_PHONES[2], "8px", "8px"),
-            (BAR_PHONES[1], "8px", "8px"),
-            (BAR_PHONES[4], "4px", "4px"),
+    def test_the_pin_button_keeps_a_fixed_width_and_the_select_hit_clear(self):
+        """Only the reading tools use a smaller gap on the cover display."""
+        for device, right in (
+            (BAR_PHONES[0], "8px"),
+            (BAR_PHONES[2], "8px"),
+            (BAR_PHONES[1], "8px"),
+            (BAR_PHONES[4], "4px"),
         ):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.view(device)
                 bar = page.evaluate(BAR)
-                self.assertEqual((bar["pad"], bar["gap"]), (pad, "8px"))
+                self.assertEqual((bar["pad"], bar["gap"]), ("0px", "8px"))
                 self.assertEqual(
                     page.evaluate("getComputedStyle(document.querySelector('#bar1 .bar-r')).columnGap"), right
                 )
@@ -6512,6 +6502,10 @@ class MetaWithoutCommit(ViewerBase):
 # checks on purpose.
 
 
+# Measure the glyph alone. The intentionally off-centre badge has its own geometry check.
+ICON_INK = ".pin-face .side-n { visibility: hidden }"
+
+
 # The compact tool row's spacing as drawn: the row's box - inside its borders and above the bottom safe area; the sheet's row
 # ends at the bar, whose safe area is the sheet's own padding under it - the space between it and the controls' fills, the
 # safe area, what is under the bar, and the box of each control drawn: the chip's halves, [⬚], [⋯] and the status line's icon,
@@ -6553,6 +6547,7 @@ class CompactRowCentre(ViewerBase):
             page.evaluate("setSide(%s)" % ("true" if open_ else "false"))
         settle(page)
         self.assertEqual(fonts_ready(page), "loaded")
+        add_test_style(page, ICON_INK)
         g = page.evaluate(ROW_BOXES)
         y0 = max(0, min([g["top"]] + [i["box"][1] for i in g["items"]]) - 4)
         y1 = max([g["bottom"]] + [i["box"][3] for i in g["items"]]) + 4
@@ -6580,7 +6575,7 @@ class CompactRowCentre(ViewerBase):
                 for dark in (False, True):
                     with self.subTest(w=w, dpr=dpr, dark=dark):
                         g = self.row(phone(w, h, dpr), dark=dark)
-                        self.assert_centred(g, {"pins", "review", "select", "more", "icon", "text", "action"})
+                        self.assert_centred(g, {"pins", "review", "select", "more", "page", "icon", "text", "action"})
                         self.assertEqual((round(g["above"], 2), round(g["below"], 2)), (4, 4), g)
 
     def test_the_tablet_sheets_row_has_12px_above_and_below_open_or_collapsed(self):
@@ -6600,7 +6595,7 @@ class CompactRowCentre(ViewerBase):
         the area is added under them, inside the bar; the collapsed tablet sheet (884x1104) keeps 12 and 12 and the area is
         the sheet's, under the bar. The ink stays centred."""
         g = self.row(phone(1180, 820, 2), safe=20)
-        self.assert_centred(g, {"pins", "review", "select", "more", "icon", "text", "action"})
+        self.assert_centred(g, {"pins", "review", "select", "more", "page", "icon", "text", "action"})
         self.assertEqual((g["safe"], round(g["above"], 2), round(g["below"], 2), g["under"]), (20, 4, 4, 0), g)
         g = self.row(phone(884, 1104, 2), safe=20, open_=False)
         self.assert_centred(g, {"pins", "review", "select", "more", "page"})
@@ -6658,6 +6653,7 @@ class ShortRow(ViewerBase):
             )
         settle(page)
         self.assertEqual(fonts_ready(page), "loaded")
+        add_test_style(page, ICON_INK)
         g = page.evaluate(SHORT_ROW)
         top, line = g["stripe"], g["line"]
         clip = []
@@ -6691,7 +6687,7 @@ class ShortRow(ViewerBase):
                     g = self.row(device, dark=dark)
                     self.assertEqual([round(h, 2) for h in g["heights"]], [48, 48], g)
                     fills = [i for i in g["items"] if i["fill"]]
-                    expected = {"btn-sm", "btn-side"} if g["vw"] >= 900 else {"btn-sm"}
+                    expected = {"btn-sm"}
                     self.assertEqual({i["k"] for i in fills}, expected, g)
                     self.assertTrue(all(i["box"][1] >= g["stripe"] and i["box"][3] <= g["line"] for i in fills), fills)
                     off = {i["k"]: round((i["box"][1] + i["box"][3]) / 2 - g["mid"], 2) for i in g["items"]}
@@ -6824,19 +6820,39 @@ class DesktopMoreMenu(ViewerBase):
                         )
 
     def test_pin_count_does_not_change_toolbar_spacing(self):
-        for device in (MOUSE_WIDE, FOLD):
+        """The badge straddles the corner of the same square in both toolbars."""
+        for device, targets in ((MOUSE_WIDE, 1), (FOLD, 2), (phone(673, 841), 2), (PHONE, 1)):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.view(device)
-                button = page.locator("#nav-side")
-                for label in ("1", "20", "425"):
-                    before = button.bounding_box()
-                    badge = button.locator(".side-n")
-                    badge.evaluate("(e,label)=>e.textContent=label", label)
-                    self.assertEqual(button.bounding_box(), before)
-                    rect = badge.bounding_box()
-                    self.assertGreaterEqual(rect["x"], before["x"])
-                    self.assertLessEqual(rect["x"] + rect["width"], before["x"] + before["width"])
-                    self.assertLessEqual(rect["y"] + rect["height"], before["y"] + before["height"] / 2 + 1)
+                toggles = page.locator("#btn-side:visible, #nav-side:visible").all()
+                self.assertEqual(len(toggles), targets)
+                settings = page.locator("#btn-settings").bounding_box()
+                if device is MOUSE_WIDE:
+                    nav = page.locator("#nav-side").bounding_box()
+                    self.assertEqual(settings["width"], 32)
+                    self.assertAlmostEqual(settings["x"] - nav["x"] - nav["width"], 4)
+                for button in toggles:
+                    target = button.bounding_box()
+                    face = button.locator(".pin-face")
+                    before = face.bounding_box()
+                    self.assertEqual((before["width"], before["height"]), (28, 28))
+                    icon = face.locator(".ic-pin").bounding_box()
+                    for axis, size in (("x", "width"), ("y", "height")):
+                        self.assertAlmostEqual(icon[axis] + icon[size] / 2, before[axis] + 14, delta=0.5)
+                    for label in ("1", "20", "425"):
+                        badge = face.locator(".side-n")
+                        badge.evaluate("(e,label)=>e.textContent=label", label)
+                        self.assertEqual(face.bounding_box(), before)
+                        self.assertEqual(button.bounding_box(), target)
+                        self.assertEqual(page.locator("#btn-settings").bounding_box(), settings)
+                        rect = badge.bounding_box()
+                        corner = before["x"] + before["width"]
+                        self.assertLess(rect["x"], corner)
+                        self.assertGreater(rect["x"] + rect["width"], corner)
+                        self.assertLess(rect["y"], before["y"])
+                        self.assertLess(rect["y"] + rect["height"], before["y"] + 14)
+                        self.assertGreaterEqual(rect["y"], 0)
+                        self.assertLessEqual(rect["x"] + rect["width"], page.viewport_size["width"])
 
     def test_view_opens_at_its_own_button_and_switching_sections_keeps_the_launcher(self):
         page = self.view(DESK)
@@ -7352,6 +7368,7 @@ class SymmetryAudit(ViewerBase):
         if open_:
             page.evaluate(open_)
             settle(page)
+        add_test_style(page, ICON_INK)
         g = page.evaluate(SYMMETRY)
         if dpr and g["boxes"]:
             self.assertEqual(fonts_ready(page), "loaded")
@@ -7409,11 +7426,8 @@ class SymmetryAudit(ViewerBase):
                     self.assertLessEqual(abs(g["out"]["headCap"][0] - g["out"]["headCap"][1]), 0.5, g["out"])
                     self.assertLessEqual(abs(g["ink"]["title"]["mid"] - g["ink"]["close"]["mid"]), 0.75, g["ink"])
 
-    def test_the_chip_halves_pad_alike_and_centre_their_labels(self):
-        """411x908 (the sheet) and 1180x820 (mid), light and dark: each half pads 12px either side and its words' and count's
-        boxes stand as far from either side within 0.5px, and the label's ink - in the bundled Pretendard, whose side
-        bearings it was tuned against - is centred in the half within 0.5px too (a tabular '1' left the review half's 1px
-        off)."""
+    def test_the_pin_icon_and_review_label_are_centred_in_their_buttons(self):
+        """The icon and review text are centred independently of the corner badge."""
         for device, dpr in ((phone(411, 908), 2.625), (phone(1180, 820, 2), 2)):
             for dark in (False, True):
                 with self.subTest(w=device["viewport"]["width"], dark=dark):
@@ -7594,9 +7608,9 @@ class HangulInkInClippingBoxes(ViewerBase):
         stale = "원고가 PDF보다 새롭습니다"
         note = "lineNote('핀 #2 에 답글이 달렸습니다',NOTICE_KIND.INFO,null,{life:NOTICE_LIFE.STICKY})"
         for device, lang, sels, status_host, words, opener in (
-            (phone(411, 908), "ko", ["#bar1", "#doc-nav"], "#status-dock", {"본문", "핀", "검토", stale}, None),
+            (phone(411, 908), "ko", ["#bar1", "#doc-nav"], "#status-dock", {"본문", "검토", stale}, None),
             (phone(411, 908), "en", ["#bar1", "#doc-nav"], "#status-dock", {"본문"}, None),
-            (phone(820, 1180, 2), "ko", ["#bar1", "#doc-nav"], "#status-dock", {"핀", "검토", "선택", stale}, None),
+            (phone(820, 1180, 2), "ko", ["#bar1", "#doc-nav"], "#status-dock", {"검토", "선택", stale}, None),
             (phone(908, 411), "ko", ["#bar1"], "#doc-nav", {"원고 수정됨"}, None),
             (MOUSE_WIDE, "ko", ["#bar1", "#doc-nav"], "#status-wide", {"논문", "핀 #2 에 답글이 달렸습니다"}, note),
         ):
@@ -7815,7 +7829,8 @@ class SelectModeBar(ViewerBase):
                         on = (page.evaluate(BAR_IDS), page.evaluate(chip))
                         self.assertEqual((off[0]["step"], off[1]), (on[0]["step"], on[1]))
                         self.assertNotEqual(on[0]["step"], "bar-tight", on)
-                        self.assertEqual(on[0]["ids"], [["word"], ["word"]], on)
+                        self.assertEqual(on[0]["ids"], [["word"]], on)
+                        self.assertTrue(page.is_visible("#btn-side .ic-pin"))
                         if w >= 600:
                             self.assertEqual(on[0]["step"], "", on)
 

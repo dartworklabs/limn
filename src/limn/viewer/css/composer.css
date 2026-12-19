@@ -57,11 +57,12 @@ body.lay-wide #composer:has(~#list[hidden]){flex:1;min-height:0;max-height:none;
 .loc{font-family:var(--font-mono);color:var(--primary);font-size:var(--text-base);cursor:copy;overflow-wrap:anywhere}
 .dim{color:var(--muted-foreground);font-size:var(--text-sm)}
 .row{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
-/* Only the chosen segment has a fill. The 4px inset keeps each touch target at 44px
+/* A single track groups the choices. The 4px inset keeps each touch target at 44px
    on a 36px track (responsive.css). Only the range ladder scrolls horizontally. */
 .seg{position:relative;display:flex;flex-wrap:nowrap;overflow-x:auto;gap:2px;margin:var(--space-2) 0;padding:var(--space-1);border:0;
   border-radius:var(--radius-lg);scrollbar-width:none;overscroll-behavior-x:contain}
 .seg:not(.lad){overflow:visible}
+.seg:not(.lad),.lad-t{background:var(--accent)}
 .seg.lad{padding:0;border-radius:0}
 .lad-t{display:flex;flex:1 0 auto;min-width:100%;gap:2px;padding:var(--space-1);border-radius:var(--radius-lg)}
 .seg::-webkit-scrollbar{display:none}
@@ -72,7 +73,7 @@ body.lay-wide #composer:has(~#list[hidden]){flex:1;min-height:0;max-height:none;
    round 26.8px thumbs, a second segmented control beside the touch one. */
 .seg button{flex:1 0 auto;height:var(--control-h);border-radius:var(--radius);font-size:var(--text-sm);padding:0 var(--space-3);
   white-space:nowrap;color:var(--muted-foreground)}
-.seg button.on{background:var(--active-surface);color:var(--primary);font-weight:600}
+.seg button.on{background:var(--popover);color:var(--primary);font-weight:600}
 .seg button .k{font-weight:400;color:var(--muted-foreground)}
 .seg button .k.wn{color:var(--warning)}
 .wn{color:var(--warning)}

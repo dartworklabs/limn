@@ -1,5 +1,5 @@
 // ------------------------------------------------ The page list (docs/handbook/viewer.md §조작 한눈에, §쪽 목록)
-// Going to a page without typing. The page count above the page (wide: #section-page) or at the nav bar's end (mid,
+// Going to a page without typing. The page count above the page (wide: #section-page) or on the compact toolbar (mid,
 // short and the tablet sheet: #nav-page) opens a popover (#page-pop): a page field on top and one row per page below
 // it, each with the sections that start on that page. The phone's navigation sheet carries the same rows under its page
 // field (#ns-pages). Choosing a row goes there at once - there is no confirm step.

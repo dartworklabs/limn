@@ -67,21 +67,21 @@ PHONES = {k: v for k, v in VIEWPORTS.items() if k.startswith(("phone", "fold out
 # A 1100px mouse window with the outline and the pin panel open: the desktop's most crowded bar.
 CROWDED = {"viewport": {"width": 1100, "height": 800}, "device_scale_factor": 1}
 # The current tab has a chevron. Reserve room for split, search, pins and settings;
-# the tablet sheet keeps its page chooser on the bottom bar.
+# both tablet orientations keep the page chooser on the bottom bar.
 # The active tab stays in the row whether it is the first or last document.
 SHOWN_FIRST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "db"],
     "tablet 768x1024": ["ms", "rr"],
-    "tablet 1024x768": ["ms", "rr", "sp", "cl"],
+    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl"],
     "fold inner 673x841": ["ms"],
-    "fold inner 841x673": ["ms", "rr"],
+    "fold inner 841x673": ["ms", "rr", "sp"],
 }
 SHOWN_LAST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "dv"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "dv"],
     "tablet 768x1024": ["ms", "dv"],
-    "tablet 1024x768": ["ms", "rr", "sp", "dv"],
+    "tablet 1024x768": ["ms", "rr", "sp", "cl", "dv"],
     "fold inner 673x841": ["dv"],
-    "fold inner 841x673": ["ms", "dv"],
+    "fold inner 841x673": ["ms", "rr", "dv"],
 }
 
 # The row as drawn: the keys of the links shown, the button's N (0 when it is not drawn), the links hidden, whether the row
@@ -263,7 +263,7 @@ class WholeLinks(ManyDocsBase):
         page.keyboard.press("Alt+Digit9")
         page.wait_for_function("DOC==='r1'")
         settle(page)
-        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "hl", "ga", "r1"])
+        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "hl", "ga", "da", "r1"])
 
     def test_the_paper_name_stays_whole_while_links_fold(self):
         """On the desktop and in the crowded 1100px window the instance's name is drawn whole while links are folded:

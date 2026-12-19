@@ -221,7 +221,7 @@ function applyLayout() {
   return true;
 }
 // Keep Tab in visual order. The sheet puts navigation and tools on the left, then the centred
-// grabber, then selection and the pin/review pair. The mid row starts with selection and also
+// grabber, then selection and the pin/review pair. The mid row starts with page navigation and selection and also
 // ends on the pin pair. Restore focus after moving controls between their containers.
 function placeBarTools() {
   const bar = $('#bar1'),
@@ -230,7 +230,7 @@ function placeBarTools() {
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
     search = $('#doc-search'),
-    had = !!focused && (bar.contains(focused) || search.contains(focused));
+    had = !!focused && (bar.contains(focused) || search.contains(focused) || focused === $('#nav-page'));
   // Keep keyboard order and visual order together as the controls move between headers.
   if (LAYOUT === LAYOUT_MODE.WIDE) {
     const strip = $('#section-strip');
@@ -240,13 +240,18 @@ function placeBarTools() {
     if (search.parentElement !== $('#doc-nav')) $('#btn-split').before(search);
   }
   const pages = $('#nav-page');
-  if (BAND === LAYOUT_BAND.TABLET_SHEET) {
+  const bottomPage = LAYOUT === LAYOUT_MODE.MID && BAND !== LAYOUT_BAND.SHORT;
+  if (bottomPage) {
+    if (pages.parentElement !== bar) bar.prepend(pages);
+  } else if (BAND === LAYOUT_BAND.TABLET_SHEET) {
     if (pages.parentElement !== toolsGroup) toolsGroup.prepend(pages);
   } else if (pages.parentElement !== $('#doc-nav')) {
     $('#split-open').after(pages);
   }
   if (LAYOUT === LAYOUT_MODE.MID) {
-    if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
+    if (bottomPage) {
+      if (pages.nextElementSibling !== selectButton) pages.after(selectButton);
+    } else if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
       bar.append(toolsGroup, pinGroup);
   } else if (LAYOUT === LAYOUT_MODE.NARROW) {
@@ -301,7 +306,7 @@ function applySide() {
     toggle.setAttribute('aria-label', label);
     const count = findElement(toggle, '.side-n', HTMLElement);
     count.textContent = String(pinCount);
-    count.hidden = toggle === $('#nav-side') && !pinCount;
+    count.hidden = !pinCount;
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
   $('#nav-side').hidden = BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;

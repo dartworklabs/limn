@@ -86,15 +86,17 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 @media (hover:hover){#doc-links #doc-more:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 #doc-select-wrap label{color:var(--muted-foreground);font-size:var(--text-sm)}
 #doc-select{max-width:230px;min-width:120px;background:var(--sidebar);border:0;font-weight:600;padding:var(--space-1) var(--space-5) var(--space-1) 2px}
-/* Keep the full target height around the selected mode. */
-#view-switch{--switch-inset:0px;position:relative;isolation:isolate}
-#view-switch button[aria-pressed=true]::before{content:'';position:absolute;z-index:-1;pointer-events:none}
-#view-switch button[aria-pressed=true]::before{inset:var(--space-1) 0;border-radius:var(--radius);background:var(--active-surface)}
-#view-switch{padding-left:var(--switch-inset);display:inline-flex;align-items:stretch;gap:0;height:100%;flex:none}
+/* One track for mutually exclusive modes. The whole height remains clickable. */
+#view-switch{--switch-inset:0px;--switch-end:0px;position:relative;isolation:isolate;display:inline-flex;align-items:stretch;
+  padding-inline:var(--switch-inset) var(--switch-end);height:100%;flex:none}
+#view-switch::before,#view-switch button::before{content:'';position:absolute;z-index:-1;pointer-events:none}
+#view-switch::before{inset:var(--space-1) var(--switch-end) var(--space-1) var(--switch-inset);border-radius:var(--radius-lg);background:var(--accent)}
 #view-switch button{position:relative;isolation:isolate;border:0;border-radius:var(--radius);background:transparent;color:var(--muted-foreground);
   padding:0 var(--space-3);white-space:nowrap;font-size:var(--text-sm)}
+#view-switch button::before{inset:calc(var(--space-1) + 2px) 2px;border-radius:var(--radius)}
+#view-switch button[aria-pressed=true]::before{background:var(--popover)}
 #view-switch button[aria-pressed=true]{color:var(--primary);font-weight:600}
-@media (hover:hover){#view-switch button[aria-pressed=false]:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
+@media (hover:hover){#view-switch button[aria-pressed=false]:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground);background:transparent}}
 #outline{display:block;flex:none;width:var(--outline-width);min-width:var(--outline-width);overflow:auto;padding:0 var(--space-2) var(--space-3);
   background:var(--sidebar);font-size:var(--text-sm)}
 /* The close tab stays at the edge while the outline scrolls. An overlay has no resize
@@ -182,8 +184,7 @@ body.outline-collapsed #outline-grip,body.band-phone #outline,body.lay-narrow #o
 #section-current{color:var(--foreground);font-weight:600;line-height:var(--line-label);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body.revision-open #section-strip{display:none}
 body.lay-narrow #section-strip,body.lay-mid #section-strip{display:none}   /* mid: it repeated the nav bar's 원고 tab (38px, diagnosis P4); its page count is #nav-page */
-/* The page count at the nav bar's right end (tablet sheet, mid, short) is a button: it opens the page list (overlays.css) - the
-   way to a page where [더보기] has no page field. */
+/* The page trigger belongs with reading tools except in the single-row landscape layout. */
 #nav-page{display:none;flex:none;margin-left:auto;padding:0 var(--space-1);background:transparent;border:0;font-size:var(--text-sm);
   color:var(--muted-foreground);white-space:nowrap;font-variant-numeric:tabular-nums}
 body.lay-mid #nav-page,body.band-tablet-sheet #nav-page{display:inline-flex}

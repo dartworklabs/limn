@@ -2007,13 +2007,13 @@ class FrontendNoNestedOutlines(unittest.TestCase):
                         bad.append("%s { %s:%s }" % (part, k, v))
         self.assertEqual(bad, [])
 
-    def test_card_actions_inherit_button_variants_and_segments_use_the_active_surface(self):
+    def test_card_actions_inherit_button_variants_and_segments_use_a_flat_track(self):
         rules = dict(css_rules())
         for selector, declarations in rules.items():
             if ".pin " in selector and ".acts" in selector:
                 self.assertTrue({"background", "box-shadow"}.isdisjoint(dict(declarations)), selector)
         selected = dict(rules[".seg button.on"])
-        self.assertEqual(selected["background"], "var(--active-surface)")
+        self.assertEqual(selected["background"], "var(--popover)")
         self.assertNotIn("box-shadow", selected)
 
     def test_settings_uses_secondary_zoom_controls_and_plain_menu_rows(self):

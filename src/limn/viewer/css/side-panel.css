@@ -34,26 +34,21 @@ body.lay-wide:not(.side-open) #bar2:not(:has(.badge:not([hidden]))){display:none
 @keyframes side-in{from{margin-right:calc(-1 * var(--side-w,348px))}}
 body.lay-wide.side-closing #right{animation:side-out .18s ease-in forwards}
 body.lay-wide.side-opening #right{animation:side-in .18s ease-out}
-/* The panel has a stable name. The count is separate from the action, even while expanded. */
-#nav-side{flex:none;margin-left:auto;min-width:var(--hit);min-height:0;height:var(--control-h);gap:var(--space-1);padding:0 var(--space-2);
-  border:0;background:transparent;white-space:nowrap}
-body.compact #nav-side{margin-left:0}
-#nav-side{position:relative;overflow:visible}
-#nav-side .nav-pin-label{display:none}
-#nav-side:has(.side-n:not([hidden])) .ic-pin{transform:translate(-6px,2px)}
-#nav-side .side-n{position:absolute;right:0;bottom:50%;min-width:16px;padding:0 2px;
-  background:var(--primary);color:var(--primary-foreground);border-radius:var(--radius-lg);line-height:16px;font-size:var(--text-xs);pointer-events:none}
-body.lay-wide #nav-side:has(.rv-n:not([hidden])) .side-n{left:var(--space-4);right:auto}
-body.lay-wide #nav-side>.rv-n{margin-left:var(--space-5)}
-body.compact #nav-side>.rv-n,#nav-side>.ic-x{display:none}
-#nav-side[aria-expanded=true],body.compact #bar1 #btn-side[aria-expanded=true]{background:var(--active-surface);color:var(--primary)}
-@media (hover:hover){#nav-side:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
-.side-n{font-weight:600;font-variant-numeric:tabular-nums}
-body:is(.lay-mid:not(.band-short),.lay-narrow:not(.side-open)) #bar1 #btn-side:has(+ #btn-rv[hidden]) .side-n{
-  display:inline-flex;align-items:center;justify-content:center;min-width:var(--space-5);height:var(--space-5);padding-inline:var(--space-1);
-  font-size:var(--text-sm);line-height:1;}
-/* A draft the collapsed panel is holding (draftOpen): a dot on [핀 N] - the note is only hidden, not gone. */
-.c-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--primary)}
+/* Keep the badge out of flow. The square around the pin stays centred inside either hit target. */
+#nav-side{flex:none;margin-left:auto;min-height:0;height:var(--control-h-md);gap:var(--space-2);padding:0;
+  border:0;background:transparent;white-space:nowrap;position:relative;overflow:visible}
+body.compact #nav-side{margin-left:0;min-width:var(--hit)}
+body.compact #nav-side>.rv-n{display:none}
+.pin-face{display:inline-grid;place-items:center;position:relative;flex:none;width:var(--control-h);height:var(--control-h);border-radius:var(--radius)}
+.pin-face .side-n{position:absolute;top:0;right:0;transform:translate(28%,-32%);min-width:14px;padding:0 2px;
+  background:var(--primary);color:var(--primary-foreground);border-radius:var(--radius-lg);line-height:14px;font-size:var(--text-xs);
+  font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}
+[aria-expanded=true]>.pin-face{background:var(--active-surface);color:var(--primary)}
+@media (hover:hover){
+  #nav-side:where(:not(:disabled,[aria-disabled="true"])):hover,body.compact #bar1 #btn-side:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent}
+  [aria-expanded=false]:where(:not(:disabled,[aria-disabled="true"])):hover>.pin-face{background:var(--accent)}
+}
+.c-dot{position:absolute;bottom:0;left:0;width:7px;height:7px;border-radius:50%;background:var(--primary)}
 #sheet-grip{display:none}
 #right{width:348px;min-width:280px;max-width:80vw;border-left:1px solid var(--border-seam);background:var(--sidebar);
   display:flex;flex-direction:column;flex:none;min-height:0;touch-action:pan-y pinch-zoom}   /* horizontal drags stay pointer events (the overlay's swipe); pinch keeps the browser's zoom */
@@ -69,15 +64,15 @@ body:is(.lay-mid:not(.band-short),.lay-narrow:not(.side-open)) #bar1 #btn-side:h
    is long, and on the text line it would leave the box line. */
 /* The tab row spans the workspace. Reading tools follow their document below it. */
 body.lay-wide{--header-h:calc(var(--doc-nav-h) + env(safe-area-inset-top))}
-body.lay-wide #doc-nav{width:100vw;height:var(--header-h);padding-top:max(env(safe-area-inset-top),var(--space-1));
+body.lay-wide #doc-nav{width:100vw;gap:var(--space-1);height:var(--header-h);padding-top:max(env(safe-area-inset-top),var(--space-1));
   padding-left:max(var(--space-4),env(safe-area-inset-left));padding-right:max(var(--space-4),env(safe-area-inset-right))}
 body.lay-wide #grip,body.lay-wide.side-open #right{margin-top:calc(var(--header-h) + 1px)}
 body.lay-wide #bar1{flex:none;flex-wrap:nowrap;padding:0;border:0;align-self:stretch}
 body.lay-wide #bar1 .sp{flex:none;width:var(--space-1)}
 body.lay-wide:is(.md-surface,.no-rebuild,.role-viewer) #bar1 .sp{display:none}
-body.lay-wide #view-switch{margin-left:auto;padding-right:var(--space-3)}
+body.lay-wide #view-switch{margin-left:auto;--switch-end:var(--space-3)}
 body.lay-wide #view-switch::after{content:"";position:absolute;right:0;top:25%;height:50%;width:1px;background:var(--border-seam)}
-body.lay-wide #doc-nav :is(#btn-settings,#split-open,#nav-side){min-width:var(--ctl-touch);height:var(--control-h-md)}
+body.lay-wide #doc-nav :is(#btn-settings,#split-open,#nav-side){min-width:var(--control-h-md);height:var(--control-h-md)}
 body.lay-wide #section-page{margin-left:0}
 body.lay-wide #bar1{margin-left:auto}
 #section-strip{container:section / inline-size;position:relative}

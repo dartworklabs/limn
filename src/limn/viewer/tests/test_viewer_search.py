@@ -3294,8 +3294,8 @@ class SearchBarGeometry(SearchBase):
             previous = g[key]
         self.assertAlmostEqual(g["settings"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
 
-    def test_the_search_comes_after_the_view_switch_and_before_the_page_count(self):
-        """The tablet sheet owns its page count. Wider bars put page navigation or tools after search."""
+    def test_the_search_keeps_the_workspace_actions_together(self):
+        """The page button stays on the bottom toolbar on both tablet orientations."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
                 page, g = self.bar(dev)
@@ -3303,11 +3303,9 @@ class SearchBarGeometry(SearchBase):
                 self.assertEqual(g["search"]["w"], 240)
                 if dev == DESKTOP:
                     self.assert_search_tail(g, "bar1")
-                elif page.is_visible("body.band-tablet-sheet"):
+                else:
                     self.assertTrue(page.is_visible("#bar1 #nav-page"))
                     self.assert_search_tail(g)
-                else:
-                    self.assert_search_tail(g, "nav-page")
 
     def test_a_collapsed_wide_panel_keeps_its_toggle_beside_settings(self):
         """The tools, pin toggle and settings keep their positions after the desktop panel folds."""

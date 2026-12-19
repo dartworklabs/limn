@@ -111,7 +111,7 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
 #more .more-foot [data-act=help] .ic{transform:translateY(var(--help-chev,0px))}   /* on [도움말]'s ink centre (footInk) */
 @media (hover:hover){#more .seg button:not(.on):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 @media (pointer:coarse){
-  body.compact #nav-side{padding-inline:var(--space-1)}
+
   :root{--doc-nav-h:48px;--text-xs:12px}   /* no touch text below 12px: badges, counts, avatar initials and page numbers were 11px (diagnosis P7) */
   :root{--pin-badge-size:26px;--mark-hit:var(--hit)}
   button.tch{display:inline-flex}
@@ -275,29 +275,25 @@ body.lay-mid:not(.side-open) .pv{padding-right:var(--hit)}
 body.compact #main{min-width:0}
 body.compact #right{overflow-y:auto;overscroll-behavior:contain;min-width:0;max-width:none}
 body.compact #right>*{flex:none}
-/* Compact bars (docs/handbook/viewer.md §모바일 레이아웃): one row of same-height items, 8px apart. No bar button draws a border -
-   [📍 N 👁 M] is a tonal fill (--accent while the sheet or panel is open), a pressed [⬚] the primary fill, the rest ghosts - and
-   names are 14px at 400 with counts at 600 in tabular figures. Bordered boxes and ghosts were mixed, so the two ends of the bar sat
-   8 and 22px in (UX audit P3). */
+/* A single compact row. Touch targets extend into the padding around the visible controls. */
 body.compact #bar1{flex-wrap:nowrap;gap:var(--space-2);padding:var(--space-2) var(--space-3);position:sticky;top:0;z-index:3;background:var(--sidebar)}
 body.compact #bar1 .sp{display:none}
 body.compact #bar1 button{flex:1 1 auto;min-width:0;padding:0 var(--space-2);overflow:hidden;text-overflow:ellipsis;font-size:var(--text-lg);font-weight:400;
   border:0;background:transparent;color:var(--foreground)}
 @media (hover:hover){body.compact #bar1 button:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
-/* The pin panel and pending reviews share one flat control when both are present. */
+/* Pending reviews have a separate action alongside the fixed pin toggle. */
 body.compact #bar1 #btn-side .rv-n{display:none}
-body.compact #btn-side>.c-dot{position:absolute;top:var(--space-1);right:var(--space-1)}
 body.compact #bar1 .side-l{display:block}
 body.compact #bar1 #btn-rv:not([hidden]){display:inline-flex}
 body.compact #bar1 :is(#btn-side,#btn-rv,#btn-select){background:transparent;color:var(--foreground);border-radius:var(--radius)}
-body.compact #bar1 :is(#btn-select[aria-pressed=true],#btn-side[aria-expanded=true]){background:var(--active-surface);color:var(--primary)}
-body.compact #bar1 #btn-side{position:relative}
-body.compact #bar1 :is(#btn-side,#btn-rv){gap:var(--space-1);padding:0 var(--space-3);min-width:var(--hit);justify-content:center}
-body.compact #bar1 #btn-rv{margin-left:calc(-1 * var(--space-2))}
+body.compact #bar1 #btn-select[aria-pressed=true]{background:var(--active-surface);color:var(--primary)}
+body.compact #bar1 #btn-side{position:relative;overflow:visible;padding:0}
+body.compact #bar1 :is(#btn-side,#btn-rv){gap:var(--space-1);min-width:var(--hit);justify-content:center}
+body.compact #bar1 #btn-rv{padding:0 var(--space-3);margin-left:calc(-1 * var(--space-2))}
 body.compact #bar1 #btn-side:focus-visible{z-index:1}
 body.compact #bar1 #btn-rv,body.compact #bar1 #btn-rv .side-l{color:var(--status-review)}
-body.compact #bar1 :is(.side-n,.rv-c){font-weight:600}   /* proportional figures: a tabular '1' left the half's label 1px off its centre */
-body.compact #bar1 :is(.side-n,.side-l,.rv-c,#btn-select .lbl,#view-zoom,#nav-page span,#btn-pos b,#btn-pos .nm){text-box:trim-both cap alphabetic}
+body.compact #bar1 .rv-c{font-weight:600}   /* proportional figures: a tabular '1' left the half's label 1px off its centre */
+body.compact #bar1 :is(.side-l,.rv-c,#btn-select .lbl,#view-zoom,#nav-page span,#btn-pos b,#btn-pos .nm){text-box:trim-both cap alphabetic}
 body.compact #bar1 .ic{width:18px;height:18px}
 /* min-width:0 above (body.compact #bar1 button) is more specific (includes an id) than @media(pointer:coarse)'s
    button{min-width:44px} (line 3647), so it won for narrow screens (lay-mid), and that's why [선택] used to shrink all the way to 40px (observed).
@@ -519,21 +515,10 @@ body.lay-narrow #sec-open>.sec-head{border-top:1px solid var(--border)}   /* the
    cross-resolution pass found 12 over 4 and 12 over 8 read low and asked for equal space above and below;
    one 8px gap (the chip's halves meet); 18px icons; counts, words and the page figures trimmed to their cap height
    (text-box), so the row centres every icon on the numbers' cap-height centre; each control answers 44px round its centre. */
-.side-l,#btn-rv,#btn-side>.nav-pin-label,#btn-side>.ic-pin,#btn-side>.ic-x,#btn-side .side-close{display:none}
-/* Reserve a panel icon and a name when space allows. The joined phone control keeps its short labels. */
-body.lay-mid #bar1 #btn-side:has(+ #btn-rv[hidden]){padding-inline:var(--space-2)}
-body.lay-mid:not(.band-short) #bar1 #btn-side:has(+ #btn-rv[hidden])>.side-l,
-body.lay-narrow #bar1 #btn-side:has(+ #btn-rv[hidden])>.side-l{display:none}
-body.lay-mid:not(.band-short) #bar1 #btn-side:has(+ #btn-rv[hidden])>:is(.nav-pin-label,.ic-pin),
-body.lay-narrow:not(.side-open) #bar1:not(.bar-snug) #btn-side:has(+ #btn-rv[hidden])>.nav-pin-label,
-body.lay-narrow:not(.side-open) #bar1 #btn-side:has(+ #btn-rv[hidden])>.ic-pin{display:block}
-body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden]){padding-inline:var(--space-1)}
-body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])>.side-l{display:none}
-body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])[aria-expanded=false]>.ic-pin,
-body.band-short #bar1 #btn-side:has(+ #btn-rv[hidden])[aria-expanded=true]>.ic-x,
+.side-l,#btn-rv,#btn-side>.ic-x,#btn-side .side-close{display:none}
+/* The sheet has a dedicated dismiss action when it covers the document. */
+body.lay-narrow.side-open #bar1 #btn-side .pin-face{display:none}
 body.lay-narrow.side-open #bar1 #btn-side>.ic-x{display:block;width:16px;height:16px}
-/* The open sheet shows counts in its section heads. The pin toggle becomes its close action. */
-body.lay-narrow.side-open #bar1 #btn-side :is(.side-l,.side-n,.side-d){display:none}
 body.lay-narrow.side-open #bar1 #btn-side .side-close{display:block;text-box:trim-both cap alphabetic}
 body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-close{display:none}
 body.lay-narrow #bar1{padding-top:var(--space-3);padding-bottom:var(--space-3);--tb-h:var(--control-h)}   /* open or collapsed: 12 above the row, 12 under it (plus the bottom safe area when collapsed) */
@@ -556,18 +541,13 @@ body.lay-narrow #bar1 #btn-pos .ic{width:16px;height:16px;color:var(--muted-fore
      rounds a transformed box out to whole pixels; the pins half answered 43px on CI's fonts). */
   body.lay-narrow #bar1 :is(#btn-side,#btn-rv)::after{left:0;right:0;width:auto}
   body.lay-narrow #bar1 :is(#btn-side:has(+ #btn-rv[hidden]),#btn-rv)::after{right:calc(-1 * var(--space-1))}}
-/* The width budget: under 400px the chip's halves pad 8px. When the right cell still overflows (English, three-digit counts, a
-   folded cover) it steps down (fitBarWords): the halves pad one 4px step less (.bar-snug), then the words give way to a dot
-   each, green for the open pins and purple for awaiting review (.bar-tight), so a count never stands alone. The gap after
-   [⬚] stays 8px: its 44px hit reaches into it. Decoration only - the row's layout never changes by width. */
-@media (max-width:399.98px){body.lay-narrow #bar1 :is(#btn-side,#btn-rv){padding:0 var(--space-2)}}
-body.lay-narrow #bar1.bar-snug :is(#btn-side,#btn-rv){padding:0 var(--space-2)}
-@media (max-width:399.98px){body.lay-narrow #bar1.bar-snug :is(#btn-side,#btn-rv){padding:0 var(--space-1)}}
-.side-d{display:none}
-body.lay-narrow #bar1.bar-tight .side-l{display:none}
-body.lay-narrow #bar1.bar-tight .side-d{display:block;flex:none;width:8px;height:8px;border-radius:50%;background:var(--status-open)}   /* centred on the trimmed count */
-body.lay-narrow #bar1.bar-tight #btn-rv .side-d{background:var(--status-review)}
-body.lay-narrow #bar1.bar-tight :is(#btn-side,#btn-rv){gap:2px}   /* dot to count: a three-digit count still fits the 344px cover */
+/* Only the review label needs to contract. The pin keeps its badge in every width band. */
+@media (max-width:399.98px){body.lay-narrow #bar1 #btn-rv{padding:0 var(--space-2)}}
+body.lay-narrow #bar1.bar-snug #btn-rv{padding:0 var(--space-2)}
+@media (max-width:399.98px){body.lay-narrow #bar1.bar-snug #btn-rv{padding:0 var(--space-1)}}
+.side-d,body.lay-narrow #bar1.bar-tight .side-l{display:none}
+body.lay-narrow #bar1.bar-tight #btn-rv .side-d{display:block;flex:none;width:8px;height:8px;border-radius:50%;background:var(--status-review)}
+body.lay-narrow #bar1.bar-tight #btn-rv{gap:2px}
 /* ---- Spread-out folded layout / tablet (mid): the document nav bar on top, the action row on the bottom - both fixed to the full screen
    width, with the panel spread between them (docs/handbook/viewer.md §펼친 화면 레이아웃). It used to have the tool bar follow the panel, so [핀]
    jumped to the top-right when expanded and the bottom-right when collapsed (observed 842x758, y 56->693), and the document-side panel
@@ -596,6 +576,7 @@ body.lay-mid #bar1{position:fixed;left:0;right:0;top:auto;bottom:var(--kb,0px);z
    The markup is the narrow sheet's, so CSS order draws this row, and placeBarTools (layout/flow.ts) moves the markup into the same
    order while the band is mid or short, so Tab follows it (#418). */
 body.lay-mid #bar1 button{flex:none;min-width:var(--tb-h);padding:0 var(--space-3);overflow:visible}
+body.lay-mid #bar1 #btn-side{padding:0}
 body.lay-mid #bar1 #btn-more{flex:0 0 var(--tb-h);width:var(--tb-h);padding:0}
 @media (pointer:coarse){body.lay-mid #bar1 #btn-more{flex-basis:var(--hit);width:var(--hit)}}   /* a ghost icon: drawn at its hit width, so nothing hangs outside it */
 body.lay-mid #bar1 .sp{display:block;flex:1 1 0;order:2;align-self:stretch}
@@ -879,7 +860,7 @@ body.lay-narrow.side-open.pin-room:not(.composing) #right{max-height:64dvh}
 body.lay-narrow.side-open.pin-room #left{padding-bottom:max(60vh,calc(var(--sheet-h,0px) + var(--hit) + var(--space-6)))}
 
 /* Commands share one dialog. Only the active group's controls participate in focus or layout. */
-#more-groups{display:flex;gap:var(--space-1);padding-bottom:var(--space-2)}
+#more-groups{background:var(--accent);border-radius:var(--radius-lg);display:flex;gap:var(--space-1);padding:var(--space-1);margin-bottom:0}
 #more-groups button{flex:1;min-height:var(--hit);padding-inline:var(--space-1)}
 #more:not([data-group=view]) [data-tools=view],
 #more:not([data-group=document]) [data-tools=document],
@@ -887,10 +868,11 @@ body.lay-narrow.side-open.pin-room #left{padding-bottom:max(60vh,calc(var(--shee
 #more:not([data-group=pins]) [data-tools=pins],
 #more:is([data-group=document],[data-group=pins]) .more-view,
 #more:not([data-group=document]) .more-info{display:none}
-#more-groups [aria-pressed=true],#doc-nav :is(#btn-settings,#nav-toc-toggle)[aria-expanded=true],
+#more-groups [aria-pressed=true]{color:var(--primary);background:var(--popover)}
+#doc-nav :is(#btn-settings,#nav-toc-toggle)[aria-expanded=true],
 :is(#btn-split,#split-open,#m-split)[aria-pressed=true],body.compact #bar1 #btn-more[aria-expanded=true]{
   background:var(--active-surface);color:var(--primary)}
-@media (hover:hover){body.compact #bar1 :is(#btn-side,#btn-rv,#btn-select):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
+@media (hover:hover){body.compact #bar1 :is(#btn-rv,#btn-select):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 #doc-links [aria-current=page] .ic-chevron-down{flex:none;width:12px}
 #btn-settings{flex:none;border-width:0}
 @media (pointer:coarse){#btn-settings{min-width:var(--hit)}}
@@ -903,10 +885,10 @@ body.band-phone:not(.search-open) #doc-nav #search-box{display:none}
   body.band-phone #doc-nav{gap:0;padding-inline:var(--space-1)}
   body.band-phone #view-switch button{padding-inline:var(--space-1)}
 }
-body.band-tablet-sheet #bar1 #nav-page{margin:0;padding-inline:var(--space-2)}
+body.lay-mid #bar1 #nav-page,body.band-tablet-sheet #bar1 #nav-page{margin:0;padding-inline:var(--space-2)}
 body.band-tablet-sheet #bar1 :is(#nav-page,#view-zoom){font-size:var(--text-lg);font-weight:600}
-body.band-tablet-sheet #nav-side{margin-left:auto}
-body.band-tablet-sheet #doc-search:not([hidden])~#nav-side{margin-left:0}
+body:is(.lay-mid,.band-tablet-sheet) #nav-side{margin-left:auto}
+body:is(.lay-mid,.band-tablet-sheet) #doc-search:not([hidden])~#nav-side{margin-left:0}
 body.band-phone #phone-doc{flex:1;min-width:var(--hit);padding-inline:var(--space-1);justify-content:flex-start}
 #phone-doc span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #phone-doc .ic{flex:none;width:14px}
@@ -934,6 +916,10 @@ body.band-phone{--sheet-gap:calc(var(--hit) + max(4px,env(safe-area-inset-top)))
     padding-inline:var(--space-2);background:var(--popover);border-radius:var(--radius);box-shadow:var(--shadow-sm)}
 }
 
+/* On touch the icon boxes already include their spacing. */
+body:is(.lay-mid:not(.band-short),.band-tablet-sheet) #doc-nav{gap:var(--space-1)}
+body:is(.lay-mid:not(.band-short),.band-tablet-sheet) #view-switch{--switch-end:var(--space-2)}
+body.compact #bar1 #btn-side .ic-pin,#nav-side .ic-pin{width:16px;height:16px}
 /* The desktop document row also runs on large touch displays. */
 @media (pointer:coarse){
   body.lay-wide{--strip-h:48px}
