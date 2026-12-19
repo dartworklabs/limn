@@ -326,6 +326,15 @@ class RevisionJobs:
         self.active: dict[str, RunningComparison] = {}
         self.slots = threading.BoundedSemaphore(slots)
 
+    def busy(self) -> bool:
+        """Report a pending comparison or a contended jobs registry without delaying the accepting loop."""
+        if not self.lock.acquire(blocking=False):
+            return True
+        try:
+            return bool(self.active)
+        finally:
+            self.lock.release()
+
 
 class WindowCache:
     """History windows already read, keyed by (repository, pathspec) and valid for the HEAD they were read at - a

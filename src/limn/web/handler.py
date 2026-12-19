@@ -63,6 +63,7 @@ class Server(ThreadingHTTPServer):
     """The IPv4 listener: daemon request threads, a burst-sized backlog and no reverse DNS during binding."""
 
     daemon_threads = True
+    report_activity: Callable[[], None] | None = None
     request_queue_size = 128  # so dozens of concurrent requests don't stall a second at a time on SYN retransmits
 
     def server_bind(self) -> None:
@@ -74,6 +75,11 @@ class Server(ThreadingHTTPServer):
         TCPServer.server_bind(self)
         host, self.server_port = self.server_address[:2]
         self.server_name = str(host)
+
+    def service_actions(self) -> None:
+        """Use the accepting loop's existing poll to publish activity even when the listener is idle."""
+        if self.report_activity is not None:
+            self.report_activity()
 
 
 class Server6(Server):
@@ -298,16 +304,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(e.code, page.encode("utf-8"), "text/html; charset=utf-8", csp=page_csp.page_policy(page))
         self._json(e.body, e.code)
 
-    def _run(self, fn: Callable[[], None]) -> None:
+    def _run(self, fn: Callable[[ExitStack], None]) -> None:
         """Runs one request handler and turns its refusal into the response: HTTPError as is (the answers raise it for
         every refused outcome), a dropped connection silently, anything else as a 500 with the traceback on stderr and
         the body internal_error_body chooses for this request's admitted principal - none until _guard admits one,
         so a failure while identifying gets the fixed sentence, and a keep-alive connection's earlier request never
-        lends its principal. A browser opening / gets an HTML page instead of JSON."""
+        lends its principal. A browser opening / gets an HTML page instead of JSON. An admitted request's
+        activity ends after sending even a refusal or failure, before waiting for the next request."""
         self._admitted = None
+        work = ExitStack()
         try:
             with reading() if self.command in ("GET", "HEAD") else nullcontext():
-                fn()
+                fn(work)
         except HTTPError as err:
             self._refuse(err)
         except (TimeoutError, BrokenPipeError, ConnectionResetError):
@@ -320,6 +328,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(internal_error_body(self._admitted, e), 500)
             except OSError:
                 self.close_connection = True
+        finally:
+            work.close()
 
     def do_GET(self) -> None:
         """Keep the entire GET read-only, including body reading and admission before computation."""
@@ -327,18 +337,18 @@ class Handler(BaseHTTPRequestHandler):
             self._run(self._get)
 
     def do_POST(self) -> None:
-        """BaseHTTPRequestHandler's entry for POST."""
+        """Keep the request active through any recording prompted by a successful POST."""
 
-        def dispatch() -> None:
+        def dispatch(work: ExitStack) -> None:
             """Record a person only after a successful route actually changed something."""
             with observing_changes() as changes:
-                self._post()
+                self._post(work)
                 if changes.changed:
                     self._record(dict(self.principal.actor))
 
         self._run(dispatch)
 
-    def _get(self) -> None:
+    def _get(self, work: ExitStack) -> None:
         """Read and admit a GET, answer it, then send the answer.
 
         The request's document is selected first (a key looked up among the run's documents). Two bounds then apply,
@@ -353,11 +363,14 @@ class Handler(BaseHTTPRequestHandler):
           computed read takes it after its READ_SLOTS slot, so requests queued for computation hold no answer slot
           and cannot keep the viewer's own files waiting.
 
-        A refusal raised by a route is sent after both are released (_run); its body is a short JSON object."""
+        A refusal raised by a route is sent after both are released (_run); its body is a short JSON object.
+        Only the version probe leaves the admitted reader's activity clock untouched."""
         actor = self._guard()
         u = urlparse(self.path)
         path, q = u.path, accepted(request_input.query_values(u.query))
         self.app.guards.check_read(path, self.principal)
+        if path != "/api/version":
+            work.enter_context(self.app.activity.request())
         # A document-scoped path takes ?doc=<key> (the first document if absent) and is handled for that document (§Multiple documents).
         D = self._request_doc(accepted(parse.parse_doc_choice(q)))
         request = GetRequest(
@@ -411,13 +424,14 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(415, "본문은 Content-Type: application/json 으로 보내세요.", reason="bad_content_type")
         return accepted(request_input.json_object(raw))
 
-    def _post(self) -> None:
-        """A POST: the guard, the role check (before any state change), the body/query, scoped authority, then the route (the caller records real changes) -
+    def _post(self, work: ExitStack) -> None:
+        """A POST: the guard, the role check before counting activity, the body/query, scoped authority, then the route (the caller records real changes) -
         for the request's document when the route acts on one."""
         actor = self._guard()
         u = urlparse(self.path)
         path = u.path
         self.app.guards.check_role(self.principal, path)  # the one place roles are enforced, before any state change
+        work.enter_context(self.app.activity.request())
         d = self._body()
         q = accepted(request_input.query_values(u.query))
         registered = next((route for route in self.app.routes.bundle.post_documents if route.path == path), None)

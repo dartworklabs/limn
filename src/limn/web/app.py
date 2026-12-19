@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeAlias
 
+from limn.runtime.activity import RequestActivity
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc, DocNotFound
 from limn.security import access
@@ -41,7 +42,7 @@ class RouteRegistry:
 
 @dataclass(frozen=True)
 class WebApplication:
-    """A listener's guards, target selection, dispatch and human-change recording collaborators."""
+    """A listener's guards, target selection, dispatch, human-change recorder and in-memory request activity."""
 
     settings: Callable[[], RunConfig]
     guards: RequestGuards
@@ -53,3 +54,4 @@ class WebApplication:
     # The fixed policy headers of the paths that registered them (RouteBundle.policies), read only to send a response -
     # apart from routes, which only dispatch reads, so a refusal can be seen to reach no route.
     policies: Mapping[str, PathPolicy]
+    activity: RequestActivity

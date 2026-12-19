@@ -102,10 +102,10 @@ class Binding(Base):
         self.assertEqual(not_callable, [])
 
     def test_handler_has_no_capability_service_locator(self):
-        """The HTTP application exposes only its concrete request-boundary collaborators."""
+        """The HTTP application exposes only its concrete request-boundary collaborators, including the activity clock."""
         self.assertEqual(
             set(app_members()),
-            {"settings", "guards", "selector", "routes", "recorder", "messages", "header_text", "policies"},
+            {"settings", "guards", "selector", "routes", "recorder", "messages", "header_text", "policies", "activity"},
         )
         self.assertFalse(hasattr(ps.Handler.app, "build_requests"))
         rebound = ps.new_runtime(ServedViewer("<p>rebound</p>", "", {}))

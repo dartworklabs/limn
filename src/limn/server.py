@@ -73,6 +73,7 @@ from limn.revisions import (
     assemble_revisions,
 )
 from limn.runtime import documents as runtime_documents, startup
+from limn.runtime.activity import RequestActivity, StatusReporter
 from limn.runtime.args import doc_build_values, pair_values, serve_parser
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
@@ -265,7 +266,7 @@ def timestamp() -> str:
 
 
 def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAssembly:
-    """Wire the capabilities to their collaborators without reading or writing application files."""
+    """Wire the capabilities and a fresh request clock for this run without reading or writing application files."""
     environment = RunEnvironment(config, runtime)
 
     def settings() -> RunConfig:
@@ -453,6 +454,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         lambda: resources().viewer.messages,
         hdr_text,
         routes.policies,
+        RequestActivity(),
     )
     return ServerAssembly(environment, pins, builds, collaboration, documents_subsystem, revisions, sync, security, web)
 
@@ -553,7 +555,8 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
     """Every startup step, in order, until one refuses: the access options (limn.runtime.startup.access_options: main() stops
     before any build, so a misconfigured unit fails fast), the --port probe, the run settings and documents,
     the capability assembly with its resources and served viewer, the store and builds, the summary, then the
-    listening server. A refusal or failure after creating the application stops any watch threads it began."""
+    listening server. Only a run with a systemd notification address publishes activity from that listener.
+    A refusal or failure after creating the application stops any watch threads it began."""
     access_opts = startup.access_options(a)
     if isinstance(access_opts, StartupRefused):
         return access_opts
@@ -588,6 +591,14 @@ def start(a: argparse.Namespace) -> StartedServer | StartupRefused:
         if isinstance(result, StartupRefused):
             app.environment.RT.stop()
             return result
+        if address := os.environ.get("NOTIFY_SOCKET"):
+            result.report_activity = StatusReporter(
+                address,
+                app.web.activity,
+                lambda: (
+                    any(doc.lock.locked() for doc in app.environment.docs) or app.environment.RT.revision_jobs.busy()
+                ),
+            )
         return StartedServer(result, app.web, app.environment.RT)
     except BaseException:
         app.environment.RT.stop()
