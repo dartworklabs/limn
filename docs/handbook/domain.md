@@ -106,8 +106,8 @@ Limn이 다루는 대상은 핀 하나다. 사람이 PDF에서 영역을 고르�
 
 ### 전이에 딸린 규칙
 
-- **열린 핀을 claim하거나 닫을 때 버전을 대조할 수 있다.** 선택 `base_rev`를 보내면 현재 `rev`와 같은 경우에만 변경한다. 충돌하면 최신 핀을 돌려준다. [ADR-0072](../adr/0072-pin-workflow-guards.md)
-- **다시 열 때도 버전을 대조할 수 있다.** `/reopen`의 선택 `base_rev`가 현재 `rev`와 다르면 다시 열거나 스레드·알림 기록을 추가하지 않고 최신 핀을 돌려준다. [ADR-0073](../adr/0073-reopen-guards-completed-pin.md)
+- **열린 핀을 claim하거나 닫을 때 버전을 대조할 수 있다.** 선택 `base_rev`를 보내면 현재 `rev`와 같은 경우에만 변경한다. 충돌하면 최신 핀을 돌려준다. [ADR-0073](../adr/0073-pin-workflow-guards.md)
+- **다시 열 때도 버전을 대조할 수 있다.** `/reopen`의 선택 `base_rev`가 현재 `rev`와 다르면 다시 열거나 스레드·알림 기록을 추가하지 않고 최신 핀을 돌려준다. [ADR-0074](../adr/0074-reopen-guards-completed-pin.md)
 - **다시 닫아도 바뀌지 않는다.** 이미 닫힌 핀을 또 닫으면 `done_at`·`closed_by`·`rev`·`close_reply`·`close_ref`·`changes`가 모두 첫 닫기의 값으로 남는다. 두 번째 요청의 `reply`·`ref`·`changes`는 버려진다. 검토 대기 핀을 에이전트가 다시 닫아도 그대로다. 두 번째 닫기가 덮어쓰면 처음 닫은 사람이 지워지기 때문이다. 이때의 응답은 [api.md](api.md) §핀 만들기와 상태 바꾸기의 `close` 행에 있다.
 - **닫는 사유를 고치려면 다시 열고 닫는다.** `reopen`이 옛 `close_reply`/`close_ref`/`changes`를 지우므로 다음 닫기가 새 사유를 채운다. 사유의 형식과 길이 제한은 [api.md](api.md) §닫을 때 사유 남기기에 있다.
 - **다시 열기는 검토 흔적을 지운다.** `review`·`confirmed_by`·`confirmed_at`·`close_reply`·`close_ref`·`changes`를 지우고 `reopened_at`·`reopened_by`를 남긴다. 닫혀 있던 핀이면 스레드에 `ev: reopen` 한 줄을 더한다. `pins.md`의 번호 칸에는 `다시 열림`이 붙는다.

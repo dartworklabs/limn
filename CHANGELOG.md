@@ -17,9 +17,18 @@
   if the entry point and source fingerprint still match the successful build.
 - Reusing a view-only PDF document key for a different file withholds the previous file's PDF and
   pages, even if rendering the replacement fails and Limn restarts again.
-- **Agent API (ADR-0072).** Confirmation accepts an optional `close_id`. Claim and close accept an optional `base_rev` to reject stale requests. A close that attempts a figure refresh can report whether the local figure is current, pending or unknown.
-- **Agent API (ADR-0073).** Reopen accepts an optional `base_rev` and returns the latest pin on a revision conflict.
+- **Agent API (ADR-0073).** Confirmation accepts an optional `close_id`. Claim and close accept an optional `base_rev` to reject stale requests. A close that attempts a figure refresh can report whether the local figure is current, pending or unknown.
+- **Agent API (ADR-0074).** Reopen accepts an optional `base_rev` and returns the latest pin on a revision conflict.
 - The agent guide explains how to check a lost close or reply response, count actionable pins within scope and verify a Typst rebuild or figure publication separately from pin review.
+
+## 0.4.81 — 2026-12-19
+
+- Linux automatic updates now check the running version on the exact local connection, even when a
+  reverse proxy shares the port number. Each check gets permission to read the version once. It
+  needs no agent token. If any instance fails the check, the installation stays in place.
+  The agent API and pin format are unchanged.
+- On accounts affected by shared ports, run `limn update --ref v0.4.81` once and refresh the schedule
+  with `limn auto-update enable` after all managed instances restart.
 
 ## 0.4.80 — 2026-12-19
 

@@ -283,6 +283,8 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 | `GET` | `/api/docs` | 문서 목록 `{docs:[{key,name,kind:"tex"\|"typst"\|"pdf"\|"figure"\|"markdown"\|"text",view_only,path,main,stale_build,src_mtime,building,build:{state,phase},build_seq,last_state,pages_build,n_pages,pair?,n_open,verdicts?,verdicts_error?}], default, multi, other_open}`. 핀은 읽기만 한다(sync 쓰기 없음). `other_open` 은 지금 설정에 없는 문서 키의 열린 핀 수다. `view_only` 는 그 문서의 핀이 쪽·영역뿐인가, 곧 줄 핀을 받지 못하는가를 나타내는 문서의 능력이다. 보기 전용 PDF에서만 `true` 이고, 그림 문서(§그림 요소 지도 (`limn-figure-map/1`))는 줄 핀을 받으므로 `false` 다. 그림 문서의 pick 이 줄을 주지 못해 돌려주는 영역 답의 `view_only: true` 는 그 답이 영역뿐이고 코드 줄이 없다는 뜻이며, 문서의 능력이 아니다(§그림 문서의 pick·핀). `path` 는 `--manuscript` 기준 메인 파일 경로이고 `main` 은 그 파일 이름이다. 그림 문서에서는 둘 다 지도 파일(`.limnmap.json`)을 가리킨다. `path` 는 서버가 기동할 때 링크를 풀어 정한 값이다. `pins.md` 머리말의 문서 경로와 보기 전용 PDF의 pick 응답 `pdf` 도 같은 값을 쓴다. 기동 뒤 그 파일이나 위 폴더를 다른 곳을 가리키는 링크로 바꿔도 재시작할 때까지 바뀌지 않는다. 항목 끝의 `verdicts`(`{page, choices:[{key,label,confirm}]}`)나 `verdicts_error`(`unreadable`·`too_large`·`invalid`)는 그 문서 옆에 판정 낱말 파일이 있을 때만 붙는다(§판정 낱말 파일 (`limn-verdicts/1`)). 번역 짝에 든 문서의 항목에만 `n_open` 앞에 `pair` 가 붙는다(§문서 항목의 `pair`). 짝을 선언하지 않은 인스턴스의 항목은 그대로다 |
 | `GET` | `/api/people` | @태그 후보 `{people:[{login,name,pic?,last_seen?,role}], me}` — §@태그·사람·이벤트. `role` 과 `me.role` 은 §인증. 쓰기 없음 |
 
+**관리용 `X-Limn-Readiness` 헤더.** 관리 서버에 직접 연결한 로컬 업데이트 관리자의 `GET /api/version`에만 허용한다. 양 끝과 Host가 IPv4 루프백이고 쿼리·전달 헤더·다른 인증 자료가 없어야 한다. 인스턴스·PID·포트·메서드·경로에 묶인 일회성 증명을 10초 동안 검사한다. 세션이나 문서 권한은 생기지 않는다. 일반 요청의 인증과 버전 응답은 그대로다.
+
 ### 접근 관리 (소유자 전용)
 
 소유자는 이 경로 다섯으로 이 인스턴스에 들어올 사람을 보고 바꾼다. 다섯 모두 `owner` 역할만 부를 수 있다. 읽기 하나는 `OWNER_READS` 에 들어 있어 다른 역할·토큰·루프백 에이전트에게 `403 owner_only` 이고(§역할), POST 넷은 작업 표 `MEMBER_OPERATIONS` 에 등재돼 있어 작업 이름을 얻고(등재가 없으면 어떤 경로든 `404 not_found` 다) `OWNER_POSTS` 에 들어 있어 역할이 모자라면 `403 owner_only` 다. **POST 넷에서 역할이 `viewer` 인 사람만은 `403 viewer_only` 다** — 모든 변경을 막는 `viewer` 검사가 소유자 검사보다 먼저 돌기 때문이다. 멤버를 바꾸는 POST **셋**(`/api/members/add`·`/role`·`/remove`)은 관리 모드를 요구하고, 관리 모드가 아닌 인스턴스에서는 `409 not_managed` 다. 그 판정은 `people.json` 트랜잭션 **안에서** 플래그를 읽어 내리므로, 앞단 검사를 지나온 뒤 동시에 일어난 전환으로 플래그를 잃은 요청도 쓰이지 않고 거절된다. **전환(`/api/access/managed`)은 그 요구를 받지 않는다** — 관리 모드를 켜는 동작이 그 상태를 요구하면 아무도 켤 수 없기 때문이다. 이 다섯 가운데 관리 모드가 아닌 인스턴스에서 받는 쓰기는 전환 하나다(소유자 전용 쓰기 전부가 아니다 — `POST /api/clear` 와 `/api/pins/{id}/purge` 도 소유자 전용이고 관리 모드와 무관하게 돈다).
@@ -777,7 +779,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/close \
 ```
 
 - **에이전트는 무엇을 고쳤는지와 커밋을 남긴다.** `reply` 에는 고친 내용(≤500자), `ref` 에는 참조(≤80자)를 적는다. 서버에는 둘 다 선택이다. 나중에 공저자가 닫힌 핀을 볼 때 원고를 다시 뒤지지 않고도 왜 닫혔는지 알 수 있다.
-- **`base_rev`로 작업 기준을 확인한다.** 선택 정수이며 형식 검사는 `/edit`와 같다(`null` 등 잘못된 값은 `400 not_integer`). 보냈으면 열린 핀을 닫는 트랜잭션에서 지금 `rev`와 대조한다. 다르면 `409 {"error":"conflict","reason":"conflict","pin":<최신>}`로 답하고 핀과 알림을 바꾸지 않는다. 핀이 이미 닫혔으면 기존 응답을 돌려준다. 옛 서버는 이 선택 필드를 무시할 수 있으므로 에이전트는 쓰기 전에도 핀, 스레드, 담당·claim을 다시 읽는다. [ADR-0072](../adr/0072-pin-workflow-guards.md)
+- **`base_rev`로 작업 기준을 확인한다.** 선택 정수이며 형식 검사는 `/edit`와 같다(`null` 등 잘못된 값은 `400 not_integer`). 보냈으면 열린 핀을 닫는 트랜잭션에서 지금 `rev`와 대조한다. 다르면 `409 {"error":"conflict","reason":"conflict","pin":<최신>}`로 답하고 핀과 알림을 바꾸지 않는다. 핀이 이미 닫혔으면 기존 응답을 돌려준다. 옛 서버는 이 선택 필드를 무시할 수 있으므로 에이전트는 쓰기 전에도 핀, 스레드, 담당·claim을 다시 읽는다. [ADR-0073](../adr/0073-pin-workflow-guards.md)
 - **에이전트 규칙.** 에이전트는 닫을 때 늘 `changes` 를 보내고 `ref` 에 `PR #번호 (커밋 해시)` 를 적는다. 해시는 그 수정이 들어간 커밋이다. 원고 저장소가 PR을 스쿼시 머지하고 에이전트가 머지 뒤에 닫으면 `main` 의 머지 커밋이고, `changes` 의 번호도 그 커밋이 만든 판(머지된 `main`) 기준이다. 뷰어는 `ref` 의 해시로 커밋을 찾고, 그 커밋 안에서 `changes` 로 핀의 hunk를 고른다. 핀마다 커밋을 나누면 커밋이 곧 핀이라 더 좋지만 필수는 아니다. 서버가 강제하지는 않는다.
 - **`changes`(0.3+, 서버에는 선택).** `[{file, lo, hi}]` 는 `ref` 의 커밋에서 **이 핀 때문에** 바꾼 줄 범위다. 줄 번호는 그 커밋 뒤(새 쪽) 기준이고, `file` 은 `pins.md` 위치 칸처럼 `--manuscript` 기준 상대 경로이거나 그 안의 절대 경로다. 목록이고 50개(`CLOSE_CHANGES_MAX`) 이하, 항목마다 `file`·`lo`·`hi` 세 필드만, `lo`·`hi` 는 `1 ≤ lo ≤ hi ≤ 1,000,000` 인 정수(불리언 아님), `file` 은 비어 있지 않고 1,024자 이하이며 NUL이 없고 풀어 쓴 경로가 원고 트리 안(원고 폴더 안이고 점으로 시작하는 이름 아래도, 원고 안에 둔 상태 폴더 아래도 아닌 곳, §요청 형식과 경계)이어야 한다. 어기면 `400` 이고 아무것도 바뀌지 않는다. 빈 목록은 없는 것과 같다. 첫 닫기에만 절대 경로로 풀어 `changes` 에 저장하고(그 닫기의 `done_at` 을 `changes_at` 에 함께), 다시 열기가 지운다. `GET /api/pins`·`/api/pins/{id}` 에 그대로 나오고 `pins.md` 에는 싣지 않는다.
 - 본문이 없거나 비어 있으면(빈 문자열·공백만) 사유 없이 닫는다. 본문 없는 `curl -X POST …/close` 도 통과한다.
@@ -793,7 +795,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/close \
 
   응답과 작성자의 알림(`review_requested`)은 갱신을 기다리는 만큼 늦어질 수 있다. 기다리는 동안 핀 잠금은 잡지 않는다. 그림 가져오기가 끝나지 않아 이전 판이 제공되는 동안에도 핀은 닫힐 수 있다. `--git-pull`이 꺼져 있으면 당기지 않는다. 세 조건 가운데 하나라도 빠진 닫기는 이 갱신을 하지 않는다.
 
-- **그림 발행 상태.** 갱신 경로를 거친 그림 핀의 성공 응답에는 `publication`이 붙을 수 있다. `current`는 현재 로컬 PDF와 지도 쌍이 제공 중, `pending`은 쌍이 불일치하거나 아직 제공 전, `unknown`은 오류나 시간 초과 등으로 확인할 수 없다는 뜻이다. 새로 닫은 요청의 응답에만 싣고 핀에 저장하지 않는다. 원격 `ref`의 산출물임을 증명하지 않는다. 이전 정상 발행본은 새 결과를 가져오기 전까지 남는다. [ADR-0072](../adr/0072-pin-workflow-guards.md)
+- **그림 발행 상태.** 갱신 경로를 거친 그림 핀의 성공 응답에는 `publication`이 붙을 수 있다. `current`는 현재 로컬 PDF와 지도 쌍이 제공 중, `pending`은 쌍이 불일치하거나 아직 제공 전, `unknown`은 오류나 시간 초과 등으로 확인할 수 없다는 뜻이다. 새로 닫은 요청의 응답에만 싣고 핀에 저장하지 않는다. 원격 `ref`의 산출물임을 증명하지 않는다. 이전 정상 발행본은 새 결과를 가져오기 전까지 남는다. [ADR-0073](../adr/0073-pin-workflow-guards.md)
 
 > **주의**
 >
@@ -857,10 +859,10 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 
 > **핵심**
 >
-> 뷰어는 검토 카드나 변경 보기에 결과를 표시할 때의 `done_at`과 스레드의 닫기 번호를 기억해 보낸다. 스레드 번호는 같은 초에 다시 닫은 결과도 구별한다. `rev`는 원고 줄 맞춤에도 오르므로 확인 기준으로 쓰지 않는다. 닫기 번호가 없는 옛 기록은 `done_at`만 보낼 수 있다. 두 필드를 생략한 요청은 현재 닫기를 확인하고, 옛 서버는 `close_id`를 무시할 수 있다. `409 conflict` 뒤에는 최신 결과를 열어 다시 검토한다. [ADR-0072](../adr/0072-pin-workflow-guards.md)
+> 뷰어는 검토 카드나 변경 보기에 결과를 표시할 때의 `done_at`과 스레드의 닫기 번호를 기억해 보낸다. 스레드 번호는 같은 초에 다시 닫은 결과도 구별한다. `rev`는 원고 줄 맞춤에도 오르므로 확인 기준으로 쓰지 않는다. 닫기 번호가 없는 옛 기록은 `done_at`만 보낼 수 있다. 두 필드를 생략한 요청은 현재 닫기를 확인하고, 옛 서버는 `close_id`를 무시할 수 있다. `409 conflict` 뒤에는 최신 결과를 열어 다시 검토한다. [ADR-0073](../adr/0073-pin-workflow-guards.md)
 
 - 검토 대기도 `done:true` 라서 `GET /api/pins`(열린 핀만)에 나오지 않고 `claim` 은 `409 done` 이다. `review` 가 없는 `done:true` 는 완료다([domain.md](domain.md) §전이에 딸린 규칙).
-- **`/reopen`의 선택 `base_rev`.** 형식은 `/claim`과 같은 JSON 정수다. `null` 등 정수가 아닌 값은 `400 not_integer`다. 서버는 트랜잭션 안에서 재열기를 적용하기 전에 현재 `rev`와 대조한다. 다르면 `409 {"error":"conflict","reason":"conflict","pin":<최신>}`로 답하고 재열기나 스레드·알림 기록을 추가하지 않는다. `rev`가 오른 줄 위치 변경도 충돌할 수 있다. 값을 생략하면 기존 동작을 따르고, 옛 서버는 이 필드를 무시할 수 있다. [ADR-0073](../adr/0073-reopen-guards-completed-pin.md)
+- **`/reopen`의 선택 `base_rev`.** 형식은 `/claim`과 같은 JSON 정수다. `null` 등 정수가 아닌 값은 `400 not_integer`다. 서버는 트랜잭션 안에서 재열기를 적용하기 전에 현재 `rev`와 대조한다. 다르면 `409 {"error":"conflict","reason":"conflict","pin":<최신>}`로 답하고 재열기나 스레드·알림 기록을 추가하지 않는다. `rev`가 오른 줄 위치 변경도 충돌할 수 있다. 값을 생략하면 기존 동작을 따르고, 옛 서버는 이 필드를 무시할 수 있다. [ADR-0074](../adr/0074-reopen-guards-completed-pin.md)
 - 응답과 `GET /api/pins` 항목에는 계산 필드 `state`(`open`|`review`|`done`)가 붙는다. 저장하지 않는다. `/api/meta` 는 `n_open`·`n_review`·`n_done` 을 싣는다. `n_done` 은 완료만 센다.
 
 ## @태그·사람·이벤트

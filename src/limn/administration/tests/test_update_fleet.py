@@ -14,6 +14,7 @@ from hypothesis import given, strategies as st
 from limn.administration import update_fleet_service
 from limn.administration.update_fleet_service import FleetDeferred, idle_fleet, restart_fleet
 from limn.administration.update_signal_parse import Busy, Idle, InvalidSignal, Recent, StaleSignal, parse_signal
+from limn.platform.readiness import start_readiness
 
 SYSTEMCTL = """#!/bin/sh
 set -eu
@@ -52,6 +53,7 @@ def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             monkeypatch.delenv(key)
     monkeypatch.setattr(update_fleet_service, "activity_seconds", lambda: NOW)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setenv("LIMN_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("LIMN_USER_UNIT_DIR", str(tmp_path))
@@ -157,7 +159,7 @@ def test_restart_checks_activity_again(account: Path) -> None:
     """Activity arriving during installation prevents a normal restart."""
     unit(account, "paper", signal=f"limn-v1 1.0.0 101 {NOW} 0 1")
     with pytest.raises(RuntimeError, match="busy"):
-        restart_fleet(["paper"], "1.1.0")
+        restart_fleet(["paper"], "1.1.0", binary=account / "limn")
     assert not (account / "restarts").exists()
 
 
@@ -167,7 +169,7 @@ def test_recovery_retries_all_targets_after_failure(account: Path) -> None:
     unit(account, "b", state="inactive", pid=0, signal="")
     unit(account, "other", state="inactive", pid=0, signal="")
     with pytest.raises(RuntimeError, match="a"):
-        restart_fleet(["a", "b"], "1.0.0", recovery=True)
+        restart_fleet(["a", "b"], "1.0.0", binary=account / "limn", recovery=True)
     assert (account / "restarts").read_text().splitlines() == ["restart a", "restart b"]
 
 
@@ -195,7 +197,7 @@ def test_cannot_certify_a_skipped_or_wrong_restart(account: Path, problem: str, 
         version="1.0.0" if problem == "version" else "1.1.0",
     )
     with pytest.raises(RuntimeError, match=message):
-        restart_fleet(["paper"], "1.1.0")
+        restart_fleet(["paper"], "1.1.0", binary=account / "limn")
     if problem in ("stopped", "changed-fleet"):
         assert not (account / "restarts").exists()
 
@@ -210,34 +212,55 @@ def test_refresh_preserves_handwritten_unit(account: Path) -> None:
     template.unlink()
     subprocess.run(["limn", "_auto-refresh-unit"], timeout=5, check=True)
     assert template.read_text().startswith("# limn:generated")
+    assert "Environment=LIMN_READINESS_INSTANCE=%i" in template.read_text().splitlines()
 
 
 @pytest.mark.parametrize("name", ["serve", "paper.service", "a/b", "*", "one\ntwo", "--all"])
 def test_recovery_targets_only_configured_instance_names(account: Path, name: str) -> None:
     """Corrupt journal identifiers never reach systemctl as patterns, paths or options."""
     with pytest.raises(RuntimeError, match="instance name"):
-        restart_fleet([name], "1.0.0", recovery=True)
+        restart_fleet([name], "1.0.0", binary=account / "limn", recovery=True)
     assert not (account / "restarts").exists()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux systemd readiness checks use /proc")
 @pytest.mark.parametrize(
-    ("response", "same_process"), [(200, True), (401, True), (302, True), (500, True), (200, False)]
+    ("response", "same_process", "body"),
+    [
+        (200, True, b'{"name":"limn","version":"1.1.0"}'),
+        (401, True, b""),
+        (302, True, b""),
+        (500, True, b""),
+        (200, False, b""),
+        (200, True, b'{"name":"limn","version":"1.0.0"}'),
+        (200, True, b'{"name":"other","version":"1.1.0"}'),
+        (200, True, b'{"name":"limn","version":"1.1.0","version":"1.1.0"}'),
+        (200, True, b"malformed"),
+        (200, True, b'{"name":"limn","version":"1.1.0"}' + b" " * 512),
+    ],
 )
-def test_restart_certifies_loopback_http(account: Path, response: int, same_process: bool) -> None:
-    """The actual new process must accept the token and respond with exactly HTTP 200."""
-    requests: list[tuple[str, str | None]] = []
+def test_restart_certifies_loopback_http(account: Path, response: int, same_process: bool, body: bytes) -> None:
+    """Only the replacement's version endpoint may receive a proof, even when another address shares its port."""
+    requests: list[tuple[str, bool, str | None]] = []
 
     class Probe(BaseHTTPRequestHandler):
         """Record the local HTTP effect without logging credentials."""
 
         def do_GET(self) -> None:
-            """Respond once, retaining only the request path and test credential for the assertion."""
-            requests.append((self.path, self.headers.get("Authorization")))
+            """Verify the one-use proof in the process that accepted the connection."""
+            requests.append(
+                (
+                    self.path,
+                    readiness.verify(self.headers.get("X-Limn-Readiness", "")),
+                    self.headers.get("Authorization"),
+                )
+            )
             self.send_response_only(response)
             self.end_headers()
+            self.wfile.write(body)
 
-    with HTTPServer(("127.0.0.1", 0), Probe) as server:
+    with HTTPServer(("127.0.0.1", 0), Probe) as server, HTTPServer(("127.0.0.2", server.server_port), Probe):
+        readiness = start_readiness("paper", server.server_port)
         unit(account, "paper", pid=1 if os.getpid() != 1 else 2)
         pid = os.getpid() if same_process else 4294967295
         unit(account, "paper", after=True, pid=pid, signal=f"limn-v1 1.1.0 {pid} {NOW} {NOW} 0")
@@ -248,16 +271,32 @@ def test_restart_certifies_loopback_http(account: Path, response: int, same_proc
         thread = Thread(target=server.serve_forever, args=(0.02,))
         thread.start()
         try:
-            if response == 200 and same_process:
-                restart_fleet(["paper"], "1.1.0")
+            if response == 200 and same_process and body == b'{"name":"limn","version":"1.1.0"}':
+                restart_fleet(["paper"], "1.1.0", binary=account / "limn")
             else:
                 with pytest.raises(RuntimeError) as failure:
-                    restart_fleet(["paper"], "1.1.0")
+                    restart_fleet(["paper"], "1.1.0", binary=account / "limn")
                 assert "limn_test" not in str(failure.value)
                 if response == 401:
                     assert "HTTP 401" in str(failure.value)
         finally:
             server.shutdown()
             thread.join(3)
-    assert requests == ([("/api/meta?light=1", "Bearer limn_test")] if same_process else [])
+            readiness.close()
+    assert requests == ([("/api/version", True, None)] if same_process else [])
     assert (account / "restarts").read_text() == "try-restart paper\n"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux systemd readiness checks use /proc")
+def test_unaccepted_connection_never_reads_or_sends_proof() -> None:
+    """Owning a listening socket is insufficient until the server has accepted this connection."""
+
+    def forbidden(*_args: object) -> str:
+        pytest.fail("read the readiness key before confirming the accepted socket")
+
+    with HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server:
+        assert update_fleet_service.probe_main("paper", os.getpid(), server.server_port, "1.0.0", forbidden) == 1
+        server.socket.settimeout(1)
+        with server.socket.accept()[0] as peer:
+            peer.settimeout(1)
+            assert peer.recv(1) == b""

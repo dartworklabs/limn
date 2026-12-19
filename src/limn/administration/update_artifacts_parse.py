@@ -45,6 +45,14 @@ def _metadata(raw: bytes) -> dict[str, object]:
     return value
 
 
+def matches_version(raw: bytes, expected: str) -> bool:
+    """Only an unambiguous Limn version response can certify a running server."""
+    try:
+        return _metadata(raw) == {"name": "limn", "version": expected}
+    except RuntimeError:
+        return False
+
+
 def stable_key(version: str) -> tuple[int, ...]:
     """Allow only canonical versions in package names, Git refs and numeric comparisons."""
     try:

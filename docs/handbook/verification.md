@@ -262,6 +262,8 @@ pytest는 `tests`와 `src/limn`을 수집하고 `tests/support`에서 공용 도
 
 계정 자동 업데이트는 `pytest src/limn/administration/tests/test_*update*.py src/limn/runtime/tests/test_activity.py src/limn/web/tests/test_admitted_http.py`로 검사한다. 예약 멱등성, 계정 격리, 사용 신호와 교체 직전 재검사, 출처 및 버전, 로컬 HTTP 200, 부분 실패 복구와 중단 뒤 독립 실행을 확인한다. 실제 교체와 복구는 임시 설치·유닛에서만 시험한다. 운영 인스턴스에는 고장을 주입하지 않는다.
 
+공유 포트 준비 검사는 `pytest src/limn/platform/tests/test_readiness.py src/limn/web/tests/test_readiness_http.py src/limn/administration/tests/test_update_fleet.py`로 확인한다. 관리 프로세스를 다시 띄우면 이전 증명이 무효여야 한다. 다른 소유자·PID·경로·전달 요청·만료·재사용은 거부하며, 현재 버전을 확인하지 못하면 설치와 재시작 모두 시작하지 않는다.
+
 ## 3. 설치 스모크
 
 | 항목 | 내용 |

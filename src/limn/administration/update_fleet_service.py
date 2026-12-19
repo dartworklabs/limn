@@ -10,8 +10,10 @@ from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
+from .update_artifacts_parse import matches_version
 from .update_signal_parse import Busy, Idle, InvalidSignal, Recent, StaleSignal, parse_signal
 
+_MAX_VERSION_BYTES = 512
 _FIELDS = ("Id", "LoadState", "ActiveState", "SubState", "MainPID", "StatusText", "FragmentPath")
 
 
@@ -102,7 +104,7 @@ def _managed(name: str, fragment: str) -> None:
 
 
 def _running(name: str, props: dict[str, str]) -> int:
-    """Require a running main process and recheck the unit before using the account's credentials."""
+    """Require a running main process and recheck the unit before probing its version."""
     pid = int(props["MainPID"])
     if props["ActiveState"] != "active" or props["SubState"] != "running" or not pid:
         raise RuntimeError(f"{name}: unit failed or is not running")
@@ -145,11 +147,11 @@ def idle_fleet(version: str) -> dict[str, int]:
     return _snapshot(version)
 
 
-def _ready(name: str, pid: int) -> bool:
+def _ready(name: str, pid: int, version: str, binary: Path) -> bool:
     """Ask the installed manager to authenticate locally, discarding all output including diagnostics."""
     try:
         result = subprocess.run(
-            ["limn", "_auto-ready", name, str(pid)],
+            [binary, "_auto-ready", name, str(pid), version],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -163,7 +165,14 @@ def _ready(name: str, pid: int) -> bool:
     return result.returncode == 0
 
 
-def _certify(name: str, version: str, previous_pid: int) -> None:
+def preflight_fleet(fleet: dict[str, int], version: str, *, binary: Path) -> None:
+    """Require a working readiness check for every potential rollback target before installing."""
+    for name, pid in fleet.items():
+        if not _ready(name, pid, version, binary):
+            raise RuntimeError(f"{name}: cannot confirm local readiness for {version}")
+
+
+def _certify(name: str, version: str, previous_pid: int, binary: Path) -> None:
     """Wait for the new PID's first heartbeat and HTTP 200, then ensure that same process survived."""
     wait = os.environ.get("LIMN_WAIT", "240")
     deadline = time.monotonic() + (int(wait) if re.fullmatch("[1-9][0-9]{0,3}", wait) else 240)
@@ -177,7 +186,7 @@ def _certify(name: str, version: str, previous_pid: int) -> None:
             case Idle(running) | Recent(running) | Busy(running):
                 if running != version:
                     raise RuntimeError(f"{name}: wrong version after restart")
-                if _ready(name, pid):
+                if _ready(name, pid, version, binary):
                     if _running(name, _show(name)) != pid:
                         raise RuntimeError(f"{name}: process changed during readiness check")
                     return
@@ -188,7 +197,7 @@ def _certify(name: str, version: str, previous_pid: int) -> None:
         time.sleep(1)
 
 
-def restart_fleet(names: list[str], version: str, *, recovery: bool = False) -> None:
+def restart_fleet(names: list[str], version: str, *, binary: Path, recovery: bool = False) -> None:
     """Restart only recorded targets. Recovery also attempts failed targets and reports all failures together."""
     targets = {_unit(name): name for name in names}
     if len(targets) != len(names):
@@ -205,7 +214,7 @@ def restart_fleet(names: list[str], version: str, *, recovery: bool = False) -> 
             elif _idle_pid(name, props, None) != before[name]:
                 raise RuntimeError(f"{name}: process changed during installation")
             _systemctl("restart" if recovery else "try-restart", unit, timeout=120)
-            _certify(name, version, int(props["MainPID"]))
+            _certify(name, version, int(props["MainPID"]), binary)
         except RuntimeError as error:
             if not recovery:
                 raise RuntimeError(f"restart of {name} failed: {error}") from None
@@ -215,7 +224,7 @@ def restart_fleet(names: list[str], version: str, *, recovery: bool = False) -> 
 
 
 def _peer_is_main(pid: int, port: int, client_port: int) -> bool:
-    """Match this accepted IPv4 connection to a socket held by MainPID before sending a bearer token."""
+    """Match this accepted IPv4 connection to a socket held by MainPID before requesting a proof."""
     server, client = f"0100007F:{port:04X}", f"0100007F:{client_port:04X}"
     with Path("/proc/net/tcp").open(encoding="ascii") as table:
         for row in table:
@@ -240,7 +249,7 @@ def _client_port(get_address: Callable[[], object]) -> int:
             return 0
 
 
-def probe_main(pid: int, port: int, token: str) -> int:
+def probe_main(name: str, pid: int, port: int, version: str, proof_for: Callable[[str, int, int], str]) -> int:
     """Return a shell exit code for the manager's local check, with no redirects or proxy configuration."""
     try:
         with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
@@ -255,11 +264,18 @@ def probe_main(pid: int, port: int, token: str) -> int:
                 if time.monotonic() >= deadline:
                     return 1
                 time.sleep(0.025)  # /proc exposes the accepted socket only after accept() has completed.
-            headers = {"Authorization": f"Bearer {token}"} if token else {}
-            connection.request("GET", "/api/meta?light=1", headers=headers)
+            headers = {"X-Limn-Readiness": proof_for(name, pid, port)}
+            connection.request("GET", "/api/version", headers=headers)
             with connection.getresponse() as response:
                 if response.status == 401:
                     return 3
-                return 0 if response.status == 200 else 1
-    except (OSError, http.client.HTTPException):
+                if response.status != 200:
+                    return 1
+                if response.length is not None and response.length > _MAX_VERSION_BYTES:
+                    return 1
+                body = response.read(_MAX_VERSION_BYTES + 1)
+                if response.length or len(body) > _MAX_VERSION_BYTES:
+                    return 1
+                return 0 if matches_version(body, version) else 1
+    except (OSError, ValueError, http.client.HTTPException):
         return 1
