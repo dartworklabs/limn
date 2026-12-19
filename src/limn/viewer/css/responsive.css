@@ -20,9 +20,9 @@ body.selmode .pg{touch-action:none}
    bar takes only its own. The live region (#sel-sr) stays drawn, so it is read as the mode turns on.
    The bar is 44px on the 4px grid: 4px round the icon's 36px tile and the 36px [끝내기] - equal inner margins - with the
    words' cap height and [끝내기] on its centre line. */
-body{--sel-area:0px}
-body.band-phone{--sel-area:max(4px,env(safe-area-inset-top))}
-#sel-mode{position:absolute;inset:var(--sel-area) 0 0 0;z-index:6;pointer-events:none}
+body{--phone-top-inset:0px}
+body.band-phone{--phone-top-inset:max(var(--space-1),env(safe-area-inset-top))}
+#sel-mode{position:absolute;inset:var(--phone-top-inset) 0 0 0;z-index:6;pointer-events:none}
 body.revision-open #sel-mode{display:none}
 body.lay-wide #sel-mode{top:var(--strip-h)}
 body.lay-narrow #sel-mode{bottom:var(--sheet-h,0px)}
@@ -43,7 +43,7 @@ body.selmode #sel-bar{display:flex}
 #sel-bar button .lbl{text-box:trim-both cap alphabetic}
 #sel-bar button::after{content:'';position:absolute;left:50%;top:50%;width:max(100%,var(--hit));height:var(--hit);transform:translate(-50%,-50%)}   /* 44px, inside the bar's 4px */
 #sel-bar button:focus-visible{outline-color:var(--primary-foreground)}   /* the ring's --primary would vanish on the bar */
-body.selmode:not(.revision-open) #left{padding-top:calc(var(--sel-area) + var(--space-2) + var(--sel-bar-h,var(--hit)) + var(--space-3))}
+body.selmode:not(.revision-open) #left{padding-top:calc(var(--phone-top-inset) + var(--space-2) + var(--sel-bar-h,var(--hit)) + var(--space-3))}
 /* [더보기] (compact only, docs/handbook/viewer.md §모바일 레이아웃) is a bottom sheet like the navigation sheet. Under a sticky grab
    band and head - the instance colour's dot and the name, and [닫기]; no Limn icon, which read as the label's decoration (UX audit
    P4.1) - the meta in two lines that break only between pieces, never cut (P4.2); the view group (zoom with its figure, sheet height
@@ -901,7 +901,7 @@ body #bar1 :is(#btn-select,#btn-actual)[aria-pressed=true],body #bar1 #btn-more[
 #doc-links [aria-current=page] .ic-chevron-down{flex:none;width:12px}
 #btn-settings{flex:none;border-width:0}
 @media (pointer:coarse){#btn-settings{min-width:var(--hit)}}
-body.band-phone #doc-nav{display:flex;height:calc(var(--hit) + max(4px,env(safe-area-inset-top)));padding:max(4px,env(safe-area-inset-top)) var(--space-2) 0}
+body.band-phone #doc-nav{display:flex;height:var(--sheet-gap);padding:var(--phone-top-inset) var(--space-2) 0}
 body.band-phone #doc-nav>:is(#phone-doc,#view-switch,#btn-settings),
 body.band-phone:not(.revision-open) #doc-nav #btn-split{display:inline-flex}
 body.band-phone:not(.search-open) #doc-nav #search-open{display:inline-flex;height:var(--hit)}
@@ -932,7 +932,7 @@ body.band-phone #doc-nav :is(#btn-split,#btn-settings){height:var(--hit)}
 body.band-phone #bar1 #btn-pos .nm{display:none}
 body.band-phone #bar1 #btn-pos b{overflow:hidden;text-overflow:ellipsis;padding-block:var(--space-1)}
 body.band-phone #bar1 #btn-pos{min-width:var(--hit)}
-body.band-phone{--sheet-gap:calc(var(--hit) + max(4px,env(safe-area-inset-top)))}
+body.band-phone{--sheet-gap:calc(var(--hit) + var(--phone-top-inset))}
 /* On a shallow landscape screen the document and annotation bars share a row.
    Prefer the named document and the full hit areas over a second View entry. */
 @media (max-width:820px){
