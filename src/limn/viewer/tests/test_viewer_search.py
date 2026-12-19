@@ -3390,10 +3390,12 @@ class SearchBarGeometry(SearchBase):
         style = page.evaluate(
             "(()=>{const h=getComputedStyle(document.querySelector('#search-hint')),r=getComputedStyle(document.documentElement),"
             "p=document.createElement('i'); p.style.color='var(--muted-foreground)'; document.body.append(p); const c=getComputedStyle(p).color; p.remove();"
-            "return [h.fontSize,getComputedStyle(document.querySelector('#search-q')).fontSize,h.color,c,r.getPropertyValue('--text-xs').trim()];})()"
+            "return [h.fontSize,getComputedStyle(document.querySelector('#search-q')).fontSize,h.color,c,r.getPropertyValue('--text-xs').trim(),"
+            "getComputedStyle(document.querySelector('#view-revisions .lbl')).fontSize];})()"
         )
         self.assertEqual(style[0], style[4])
-        self.assertEqual(style[0], style[1])
+        self.assertEqual(style[1], style[5])
+        self.assertLess(float(style[0][:-2]), float(style[1][:-2]))
         self.assertEqual(style[2], style[3])
         self.assertAlmostEqual(hint_inner_inset(page), 8, delta=0.01)
         self.assertAlmostEqual(g["hint"]["m"], g["box"]["m"], delta=0.5)

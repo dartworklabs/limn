@@ -11,8 +11,8 @@
 body.band-short:not(.search-open) #doc-search{margin-left:0}
 body:not(.search-open,.band-phone) #doc-search{--search-h:var(--control-h-sm)}
 body:not(.search-open) #search-field{gap:var(--space-1)}
-body:not(.search-open) :is(#search-q,#search-probe,#search-ref-own){font-size:var(--text-xs)}
 @media (pointer:coarse){
+  body:not(.search-open) :is(#search-q,#search-probe,#search-ref-own){font-size:var(--text-sm)}
   body:not(.search-open,.band-phone) #doc-search{--search-h:var(--control-h)}
 }
 #search-open{display:none;color:var(--muted-foreground)}
