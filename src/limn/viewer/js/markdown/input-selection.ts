@@ -34,13 +34,19 @@ function pickSelection(tapTarget: EventTarget | null) {
     let first = Math.min(startLines.lo, endLines.lo),
       last = Math.max(startLines.hi, endLines.hi);
     while (last > first && !String(MARKDOWN_VIEW.lines[last - 1] || '').trim()) last--;
-    // A document that drew math reads its quote through rangeText, where each drawn formula gives back its source TeX;
-    // one that drew none reads the selection's own text (ADR-0036 D4).
+    // Selection.toString() can include a non-selectable badge between blocks. Read those ranges through
+    // rangeText, which removes badge layers and restores the source of any drawn formula (ADR-0036 D4).
+    const ancestor = range.commonAncestorContainer;
+    const crossesBadge =
+      ancestor instanceof Element &&
+      Array.from(ancestor.querySelectorAll('.md-badges')).some((badge) => range.intersectsNode(badge));
     pickLines(
       { lo: first, hi: last },
       blockAt(range.startContainer),
       blockAt(range.endContainer),
-      range === selected && !MARKDOWN_VIEW.tex ? selection.toString() : rangeText(widenToFormulas(range)),
+      range === selected && !MARKDOWN_VIEW.tex && !crossesBadge
+        ? selection.toString()
+        : rangeText(widenToFormulas(range)),
       false,
     );
     return true;
