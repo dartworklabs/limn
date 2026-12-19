@@ -56,6 +56,12 @@ Click or tap a paragraph. The steps below show a phone, but you can follow along
 
 Saving shows **Undo** beside the new mark for a few seconds, in case you pinned the wrong spot.
 
+### Review figures and diagrams
+
+Click a figure to pin its paragraph. Use the magnifier to inspect it. In **Changes**, open a commit marked **Figure update** to compare versions even if the filename stayed the same. In a narrow pane, switch between **Previous** and **After**. Limn reads images committed to Git and referenced by a relative path on one line, such as `![Caption](fig/chart.png)`.
+
+Flowcharts and sequence diagrams in `mermaid` fences appear in the document. Click a diagram to pin the entire block or choose **Source** and drag across a phrase to pin it. Unsupported diagrams stay readable as code.
+
 ## Review and discuss
 
 A pin records your request. You, a co-author or an agent then edits the source file, and the pin moves through these states.

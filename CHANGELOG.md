@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compare committed Markdown figures across revisions, including changes that keep the same filename and Markdown text.
+  Zoom in and switch versions without losing your place. Read Mermaid flowcharts and sequence diagrams offline,
+  and pin the diagram or select a passage in its source.
+
 - Highlight the words you select in Markdown, including across formatting and line breaks. Pin numbers
   follow the text as it wraps. Expand the quote to see the source lines. Saved pins show those lines
   when the quote alone cannot identify the passage.

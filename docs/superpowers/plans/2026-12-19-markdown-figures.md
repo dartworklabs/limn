@@ -31,22 +31,22 @@
 
 ## 1. Git 그림 읽기 (서버 커밋)
 
-- [ ] Step 1: src/limn/revisions/tests/에 같은 경로의 서로 다른 Git 그림과 권한·경로·크기 거절을 재현한다. 새 경로가 없는 상태에서 실패를 확인한다.
-- [ ] Step 2: src/limn/revisions/와 src/limn/documents/assets.py의 검사로 이력 창과 각 판의 참조를 묶는다. pytest로 그림만 바뀐 커밋과 원문 이력의 분리를 확인한다.
+- [x] Step 1: src/limn/revisions/tests/에 같은 경로의 서로 다른 Git 그림과 권한·경로·크기 거절을 재현한다. 새 경로가 없는 상태에서 실패를 확인한다.
+- [x] Step 2: src/limn/revisions/와 src/limn/documents/assets.py의 검사로 이력 창과 각 판의 참조를 묶는다. pytest로 그림만 바뀐 커밋과 원문 이력의 분리를 확인한다.
 
 공통 계약은 images=1을 붙인 revisions, revision-source, revision-diff다. revisions의 그림만 바뀐 행은 images_only=true를 더한다. revision-source의 각 side에 images 배열을 추가한다. 항목은 {ref: 양의 정수, line: 1부터 세는 원문 줄, path: 원고 트리 기준 상대 경로, oid: Git blob ID 또는 null, status: "ok" 또는 사유}다. 읽기는 /api/revision-asset?doc=…&commit=…[&base=…]&side=old|new&ref=… 이다. Git 파일 누락 등은 현재 그림으로 바꾸지 않는다.
 
 ## 2. 그림 변경 표시 (뷰어 커밋)
 
-- [ ] Step 1: src/limn/viewer/tests/test_viewer_md_compare.py와 별도 통합 시험에서 같은 경로와 다른 바이트를 확인한다.
-- [ ] Step 2: src/limn/viewer/js/revisions/ 및 markdown/에서 판과 참조를 연결한다. 브라우저에서 이전·이후 확대, 좁은 칸, 바뀐 곳 이동을 확인한다.
+- [x] Step 1: src/limn/viewer/tests/test_viewer_md_compare.py와 별도 통합 시험에서 같은 경로와 다른 바이트를 확인한다.
+- [x] Step 2: src/limn/viewer/js/revisions/ 및 markdown/에서 판과 참조를 연결한다. 브라우저에서 이전·이후 확대, 좁은 칸, 바뀐 곳 이동을 확인한다.
 
 ## 3. Mermaid (번들 및 화면 커밋)
 
-- [ ] Step 1: src/limn/vendor/에 필요한 두 유형만 담고 렌더러 출처와 한도를 검증한다. 전용 워커 진입점은 /vendor/mermaid/worker.mjs, 요청은 {code:string}, 응답은 {svg:string} 또는 {error:string}이다. 워커는 한 작업만 처리한다. 한글 흐름도와 시퀀스를 확인한다.
-- [ ] Step 2: src/limn/viewer/js/markdown/에서 출력 검사와 도형 재구성, 원문 전환, 줄 핀, 비교 및 제한 시 원문 복원을 구현한다. pytest와 실제 브라우저로 저장·이동·격리를 확인한다.
+- [x] Step 1: src/limn/vendor/에 필요한 두 유형만 담고 렌더러 출처와 한도를 검증한다. 전용 워커 진입점은 /vendor/mermaid/worker.mjs, 요청은 {code:string}, 응답은 {svg:string} 또는 {error:string}이다. 워커는 한 작업만 처리한다. 한글 흐름도와 시퀀스를 확인한다.
+- [x] Step 2: src/limn/viewer/js/markdown/에서 출력 검사와 도형 재구성, 원문 전환, 줄 핀, 비교 및 제한 시 원문 복원을 구현한다. pytest와 실제 브라우저로 저장·이동·격리를 확인한다.
 
 ## 4. 통합과 기록 (문서 커밋)
 
-- [ ] Step 1: npm run build:check, npm run typecheck, npm test, 관련 pytest와 경계 검사로 통합을 검증하고 네 기기군의 화면을 비교한다.
-- [ ] Step 2: docs/adr/ 및 docs/handbook/에 결정과 계약을 동기화하고 문서 검사를 통과한다.
+- [x] Step 1: npm run build:check, npm run typecheck, npm test, 관련 pytest와 경계 검사로 통합을 검증하고 네 기기군의 화면을 비교한다.
+- [x] Step 2: docs/adr/ 및 docs/handbook/에 결정과 계약을 동기화하고 문서 검사를 통과한다.
