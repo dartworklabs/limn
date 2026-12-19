@@ -94,6 +94,10 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
       <div class="sec-head"><button class="sec-tg" id="review-toggle" data-act="sec-toggle" data-sec="review" aria-expanded="true" aria-controls="review-pins" data-tip="에이전트가 닫고 사람의 확인을 기다리는 핀을 접고 폅니다">{{ic:chevron-down}}<span class="sec-name" id="review-h">검토 대기 <span class="badge badge-secondary sec-n">0</span></span></button><span class="sp"></span><button class="btn-sm tg" id="review-pick" data-act="review-pick" aria-pressed="false" hidden data-tip="결과를 줄로 모아 읽고, 고른 핀을 함께 확인합니다">골라서 확인</button><div class="rv-bar" id="rv-bar" hidden></div></div>
       <div id="review-pins"></div>
     </section>
+    <section class="lsec" id="sec-lag" aria-labelledby="lag-h" hidden>
+      <div class="sec-head"><button class="sec-tg" id="lag-toggle" data-act="lag-toggle" aria-expanded="true" aria-controls="lag-body" aria-describedby="lag-say" data-tip="번역보다 원문이 나중에 바뀐 문단을 접고 폅니다">{{ic:chevron-down}}<span class="sec-name" id="lag-h">원문이 앞선 문단 <span class="badge badge-secondary sec-n">0</span></span></button><span class="dim" id="lag-say" hidden></span></div>
+      <div id="lag-body"><div id="lag-rows"></div><button class="btn-sm" id="lag-more" data-act="lag-more" hidden>더 읽기</button></div>
+    </section>
     <section class="lsec arc" id="sec-done" aria-labelledby="done-h" hidden>
       <div class="sec-head"><button class="sec-tg" id="done-toggle" data-act="sec-toggle" data-sec="done" aria-expanded="false" aria-controls="done-list" data-tip="완료한 핀을 펼치고 접습니다. 에이전트가 닫고 확인까지 끝난 핀도 여기에 있습니다">{{ic:chevron-right}}<span class="sec-name" id="done-h">완료 <span class="badge badge-secondary sec-n">0</span></span></button><span class="sp"></span><button class="btn-sm tg" id="done-read" data-act="done-read" aria-pressed="false" hidden data-tip="완료한 핀의 요청과 에이전트의 설명, 바뀐 줄을 줄로 모아 읽습니다">결과로 읽기</button></div>
       <div id="done-list" class="arc-list" hidden></div>

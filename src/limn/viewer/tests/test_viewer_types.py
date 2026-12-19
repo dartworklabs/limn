@@ -11,9 +11,12 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_types.py
 """
 
 import json
+import os
 import re
 import shutil
+import subprocess
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -23,15 +26,18 @@ from limn.builds.artifacts import BuildOkWithErrors
 from limn.documents import http as documents_http, source as document_source
 from limn.pins import model
 from limn.pins.location import mapping, range as ranges
+from limn.pins.pairing import model as pair_model
+from limn.pins.pairing.place_answer import lag_row_wire, place_answer, place_wire
 from limn.platform import files
 from limn.platform.git import run_git
 from limn.platform.tailnet import TailnetDirectory, TailnetUser, unavailable
 from limn.revisions import core as revisions_core, execution as revision_execution
-from limn.runtime.documents import Doc
+from limn.runtime.documents import Doc, PairDecl
 from limn.sync import rules as sync_rules
 
 import helpers_figure
-from helpers import MINI_PDF, TEX, VIEWER, ps
+import helpers_pairs
+from helpers import MINI_PDF, TEX, VIEWER, blank_png, ps, set_config
 from helpers_access import ALICE, BOB, AccessBase, join_revision_workers
 
 API_TYPES = VIEWER / "types" / "api.d.ts"
@@ -45,6 +51,11 @@ JSON_TYPES = {str: "string", int: "number", float: "number", bool: "boolean"}
 PIN_FROM_HANDLER = {
     "suggest": "a LaTeX line pin's suggested edit {base, text} (docs/handbook/api.md §제안 수정 (`suggest`))",
     "suggest_state": "whether that suggestion still fits its lines, computed on every read",
+}
+# Pin fields the recorded flows never show (no flow declares a translation pair) that DeclaredPairAnswers takes from the
+# real handler's answers instead, each with what it is.
+PIN_FROM_PAIR = {
+    "pair": "a line pin's place in the other document of its linked pair (spec §5), computed on read",
 }
 # The server tables a declared but unrecorded field may come from, per interface.
 SERVER_FIELDS = {
@@ -145,7 +156,7 @@ class DeclaredPinShapes(unittest.TestCase):
         for name, seen in (("Pin", seen_pin), ("ThreadEntry", seen_entry)):
             with self.subTest(interface=name):
                 unseen = set(self.shapes[name]) - seen
-                handler = set(PIN_FROM_HANDLER) if name == "Pin" else set()
+                handler = set(PIN_FROM_HANDLER) | set(PIN_FROM_PAIR) if name == "Pin" else set()
                 self.assertEqual(sorted(unseen - SERVER_FIELDS[name] - handler), [])
 
     def test_the_check_catches_each_kind_of_drift(self):
@@ -250,7 +261,8 @@ class DeclaredViewShapes(AccessBase):
     """api.d.ts declares the document, build and people answers as the real handler gives them.
 
     Three states: one document with an open pin (and the overlaps a new range over it reports) and no build; three documents (a LaTeX file, one in a folder, a
-    view-only PDF - the first with usable verdict words, the second with an unusable word file) with page images and two
+    view-only PDF - the first with usable verdict words, the second with an unusable word file, the two declared a
+    translation pair, so their entries carry pair) with page images and two
     people who opened the viewer, then a figure document beside them whose map titles its pages and says one takes no
     verdict; one document after a build with LaTeX errors. The watch's states come from limn.sync.rules itself, since a test run has no remote to pull."""
 
@@ -302,6 +314,7 @@ class DeclaredViewShapes(AccessBase):
         )
         ps.APP.set_docs(docs)
         self.addCleanup(ps.APP.set_docs, None)
+        set_config(pairs=(PairDecl("ms", "rr"),))
         for D in docs:
             pages = D.dir / "pages-20260101000000"
             pages.mkdir(parents=True, exist_ok=True)
@@ -749,13 +762,233 @@ class DeclaredEndpointAnswers(AccessBase):
 
     def test_every_endpoint_answer_is_held_to_a_handler(self):
         """Each type ApiAnswers and ApiRefusals name is one this module checks against what the server answers: the pins
-        through the recorded flows (DeclaredPinShapes, DeclaredPicks), the views through DeclaredViewShapes, the rest
-        through these flows."""
+        through the recorded flows (DeclaredPinShapes, DeclaredPicks), the views through DeclaredViewShapes, the
+        translation pair's answers through DeclaredPairAnswers, the rest through these flows."""
         text = API_TYPES.read_text(encoding="utf-8")
         named = set().union(
             *(type_names(t) for m in ("ApiAnswers", "ApiRefusals") for t in endpoint_map(text, m).values())
         )
         self.run_flows()
-        held = {name for name, _ in self.seen} | {"Pin", "PickAnswer"} | set(VIEWS)
+        held = {name for name, _ in self.seen} | {"Pin", "PickAnswer"} | set(VIEWS) | PAIR_ANSWERS
         self.assertEqual(sorted(named - held), [])
         self.assertGreater(len(endpoint_map(text, "ApiAnswers")), 25)
+
+
+# The answers of the translation pair's three endpoints, which DeclaredPairAnswers holds to the real handler.
+PAIR_ANSWERS = {"PairAnswer", "PairPlaceAnswer", "PairFacts"}
+# The interfaces DeclaredPairAnswers holds to the answers of its flows and of the pair's own wire producers.
+PAIR_VIEWS = ["PairFacts", "PairChanger", "PairRange", "PairLine", "PinPair", "PairSide", "PairPlaceAnswer"]
+PAIR_VIEWS += ["LagSide", "LagSince", "LagRow", "PairBlockCounts", "PairAnswer"]
+PAIR_BUILD = "pages-20261218093000"  # the build of ms on screen in DeclaredPairAnswers
+
+
+def pair_located(doc: Doc, point: pair_model.PointRequest) -> pair_model.LocateResult:
+    """The stand-in for where a point traces to (the run's pair_locate): line 3 of kr/main.tex."""
+    return pair_model.Located(pair_model.FileRel("kr/main.tex"), pair_model.LineNo(3), pair_model.LineNo(3))
+
+
+def pair_printed(doc: Doc, span: pair_model.Span, *lines: object) -> pair_model.PrintResult:
+    """The stand-in for where a pair's lines print (the run's pair_printed): page 1 of PAIR_BUILD, its top at lo/100."""
+    y = span.lo / 100
+    piece = pair_model.Piece(pair_model.PageNo(1), 0.1, y, 0.8, 0.01 * (span.hi - span.lo + 1))
+    return pair_model.Printed(pair_model.PageNo(1), y, pair_model.BuildName(PAIR_BUILD), (piece,))
+
+
+def pair_not_printed(doc: Doc, span: pair_model.Span, *lines: object) -> pair_model.PrintResult:
+    """The stand-in for lines the build on screen does not print."""
+    return pair_model.NotPrinted("not_in_build")
+
+
+def produced_pair_shapes() -> list[tuple[str, object]]:
+    """The pair's wire shapes no flow of a small manuscript reaches, as its own producers write them
+    (limn.pins.pairing.place_answer): a side cut at eight ranges (more), an empty side after a line (after) and one at
+    the head of a document (before), a place read only to a document's file limit (partial), a pin's place of each, and
+    a lag row."""
+    line = pair_model.LineNo(1)
+    spans = tuple(pair_model.Span(pair_model.FileRel("kr/p%d.tex" % k), line, line) for k in range(1, 9))
+    head = pair_model.Edge(pair_model.FileRel("en/main.tex"), pair_model.LineNo(3))
+    cut = pair_model.Place("section", "limit", spans, more=True)
+    empty = pair_model.Place("group", "between", (), before=head)
+    gap = pair_model.Place("group", "between", (), after=pair_model.Edge(head.file, pair_model.LineNo(5)))
+    piece = pair_model.Piece(pair_model.PageNo(1), 0.1, 0.1, 0.8, 0.02)
+    printed = pair_model.Printed(pair_model.PageNo(1), 0.1, pair_model.BuildName(PAIR_BUILD), (piece,))
+    found = pair_model.PlaceFound(
+        pair_model.DocKey("en"), True, pair_model.Where(cut, printed), pair_model.Where(empty, printed)
+    )
+    after = pair_model.PlaceFound(
+        pair_model.DocKey("en"), False, pair_model.Where(cut, printed), pair_model.Where(gap, printed)
+    )
+    row = pair_model.LagRow("unsure", "section", cut, empty, "Gamma", None)
+    return [
+        ("PairPlaceAnswer", place_answer(found)),
+        ("PairPlaceAnswer", place_answer(after)),
+        ("PinPair", {"doc": "en", **place_wire(cut)}),
+        ("PinPair", {"doc": "en", **place_wire(empty)}),
+        ("PinPair", {"doc": "en", **place_wire(gap)}),
+        ("LagRow", lag_row_wire(row)),
+    ]
+
+
+class DeclaredPairAnswers(AccessBase):
+    """api.d.ts declares the translation pair's answers as the real handler gives them: the document entries' pair
+    (GET /api/docs, the light meta), GET /api/pair, GET /api/pair-place (a point and a line request, a side the build
+    does not print, a pair switched off), POST /api/pair-link and the refusals the viewer expects of it, and a line
+    pin's pair.
+
+    ms=en (tests/support/helpers_pairs.py) in a Git repository: both committed, then a source paragraph changed and
+    another removed in a second commit, so the lag list has a changed row with its base commit and a row whose source
+    side is empty. ms has a build of one page on screen. Where a point traces to and where lines print are the run's
+    adapters over a real build; they are stubbed here (as src/limn/pins/pairing/tests/test_place_http.py does), so the
+    answers are the handler's own shapes around them."""
+
+    def setUp(self):
+        """The pair, its repository with its two commits and the lag list computed, a page of ms's build, Alice an
+        owner and Bob a viewer."""
+        super().setUp()
+        if not shutil.which("git"):
+            self.skipTest("git not available")
+        self.shapes = interfaces(API_TYPES.read_text(encoding="utf-8"))
+        self.seen: list[tuple[str, object]] = []
+        self.kr, self.en = helpers_pairs.serve_pair(self)
+        pages = ps.APP.docs[0].dir / PAIR_BUILD
+        pages.mkdir(parents=True, exist_ok=True)
+        (pages / "page-1.png").write_bytes(blank_png(100, 140))
+        self.git("init", "-q", "-b", "main")
+        self.commit()
+        text = self.kr.read_text(encoding="utf-8").replace("ref 42.", "ref 42, once more.")
+        self.kr.write_text(text.replace("가나다 라마바 사아자.\n\n", ""), encoding="utf-8")
+        self.commit("kr/main.tex")
+        ps.APP.assembly.pins.commands.pairs.refresh()
+        self.set_people(
+            [
+                {"login": ALICE["Tailscale-User-Login"], "name": "Alice Kim", "role": "owner"},
+                {"login": BOB["Tailscale-User-Login"], "name": "Bob Park", "role": "viewer"},
+            ]
+        )
+        self.stub("pair_locate", pair_located)
+        self.stub("pair_printed", pair_printed)
+
+    def git(self, *args: str) -> None:
+        """Plain git in the manuscript root, with fixed names and dates."""
+        env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com"}
+        env.update(GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com")
+        env.update(GIT_AUTHOR_DATE="2026-12-11T09:30:12+09:00", GIT_COMMITTER_DATE="2026-12-11T09:30:12+09:00")
+        subprocess.run(["git", *args], cwd=self.src, env=env, check=True, capture_output=True)
+
+    def commit(self, *names: str) -> None:
+        """Commit the named files below the root (both main files when none is named)."""
+        for name in names or ("kr/main.tex", "en/main.tex"):
+            self.git("add", "--", name)
+        self.git("commit", "-qm", "edit")
+
+    def stub(self, name: str, fake: Callable[..., object]) -> None:
+        """Stand in for the run's adapter name (pair_locate, pair_printed) until the test ends."""
+        patch = mock.patch.object(ps.APP.assembly.pins.commands, name, side_effect=fake)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def answer(self, interface, method, path, body=None, status=200, headers=None):
+        """Call path (as headers' identity, else the loopback agent) and keep its body as an instance of interface; the
+        call must answer status."""
+        code, data = self.call(method, path, body, headers)
+        self.assertEqual(code, status, (method, path, data))
+        self.seen.append((interface, data))
+        return data
+
+    def run_flows(self) -> None:
+        """Every pair answer of the flows (see the class docstring), then the producers' rare shapes."""
+        self.answer("DocsAnswer", "GET", "/api/docs")
+        self.answer("Meta", "GET", "/api/meta?doc=en&light=1")
+        lags = self.answer("PairAnswer", "GET", "/api/pair?doc=ms")
+        self.assertEqual([row["why"] for row in lags["lag"]], ["changed", "source_removed"], lags)
+        self.answer("PairAnswer", "GET", "/api/pair?doc=en&limit=1")
+        point = "/api/pair-place?doc=ms&page=1&x=0.4&y=0.3&pdf_build=" + PAIR_BUILD
+        lines = "/api/pair-place?doc=ms&file=kr/main.tex&lo=3&hi=3"
+        self.answer("PairPlaceAnswer", "GET", point)
+        self.answer("PairPlaceAnswer", "GET", lines)
+        pin = self.answer("PinSaved", "POST", "/api/pin?doc=ms", {"file": str(self.kr), "lo": 3, "hi": 3, "page": 1})
+        self.answer("Pin[]", "GET", "/api/pins?doc=ms")
+        self.answer("PinAnswer", "GET", "/api/pins/%d?doc=ms" % pin["id"])
+        with mock.patch.object(ps.APP.assembly.pins.commands, "pair_printed", side_effect=pair_not_printed):
+            self.answer("PairPlaceAnswer", "GET", lines)
+        off, on = {"doc": "ms", "linked": False}, {"doc": "ms", "linked": True}
+        self.answer("PairFacts", "POST", "/api/pair-link?doc=ms", off, 200, ALICE)
+        self.answer("PairPlaceAnswer", "GET", point)
+        self.answer("DocsAnswer", "GET", "/api/docs")
+        self.answer("ErrorBody", "POST", "/api/pair-link?doc=ms", on, 403, BOB)
+        ps.APP.C.pairs_file.unlink()
+        ps.APP.C.pairs_file.mkdir()  # a folder in its place: the link file cannot be opened
+        self.answer("ErrorBody", "POST", "/api/pair-link?doc=ms", on, 503, ALICE)
+        self.answer("DocsAnswer", "GET", "/api/docs")
+        self.seen += produced_pair_shapes()
+
+    def pair_entries(self) -> list[dict]:
+        """The pair of every document entry the flows answered."""
+        out = []
+        for name, body in self.seen:
+            if name in ("DocsAnswer", "Meta") and isinstance(body, dict):
+                out += [entry["pair"] for entry in body.get("docs") or [] if "pair" in entry]
+        return out
+
+    def test_every_answered_field_is_declared_with_its_type(self):
+        """No answer of the flows, and no shape the pair's producers write, has an undeclared field or a value of
+        another JSON type than declared."""
+        self.run_flows()
+        found = [
+            m
+            for i, (name, body) in enumerate(self.seen)
+            for m in mismatches(body, name, self.shapes, "%d %s" % (i, name))
+        ]
+        self.assertEqual(found, [])
+
+    def test_doc_entry_pair_keys_match_the_handler(self):
+        """The document entries' pair, over the flows' states (linked from the start, switched off by Alice, the link
+        file unreadable), shows exactly the keys PairFacts declares; Alice's switch is recorded by her name."""
+        self.run_flows()
+        entries = self.pair_entries()
+        self.assertTrue(entries)
+        self.assertEqual(set().union(*(set(e) for e in entries)), set(self.shapes["PairFacts"]))
+        self.assertEqual({e.get("link_error") for e in entries}, {None, "unreadable"})
+        self.assertIn({"login": ALICE["Tailscale-User-Login"], "name": "Alice Kim"}, [e.get("by") for e in entries])
+
+    def test_declared_fields_are_answered_or_explained(self):
+        """Each field of the pair's interfaces (PAIR_VIEWS) is a key of some answer or produced shape of its
+        interface, and the document entries and pins show their pair."""
+        self.run_flows()
+        seen: dict[str, set[str]] = {}
+
+        def collect(value, type_text):
+            """Record the keys value shows for each declared interface it is (or holds) an instance of."""
+            for alt in type_text.split(" | "):
+                alt = alt[:-2] if alt.endswith("[]") else alt
+                if alt in self.shapes:
+                    for item in value if isinstance(value, list) else [value]:
+                        if isinstance(item, dict) and not mismatches(item, alt, self.shapes, ""):
+                            seen.setdefault(alt, set()).update(item)
+                            for k, v in item.items():
+                                if k in self.shapes[alt]:
+                                    collect(v, self.shapes[alt][k])
+
+        for name, body in self.seen:
+            collect(body, name)
+        missing = sorted("%s.%s" % (n, f) for n in PAIR_VIEWS for f in self.shapes[n] if f not in seen.get(n, set()))
+        self.assertEqual(missing, [])
+        self.assertIn("pair", seen["DocEntry"])
+        self.assertTrue(set(PIN_FROM_PAIR) <= seen["Pin"], seen["Pin"])
+
+    def test_pair_endpoints_are_exercised(self):
+        """The three pair endpoints ApiAnswers declares answer the types PAIR_ANSWERS names, POST /api/pair-link's
+        expected refusals are each an ErrorBody, and the flows answered every one of those types."""
+        text = API_TYPES.read_text(encoding="utf-8")
+        answers, refusals = endpoint_map(text, "ApiAnswers"), endpoint_map(text, "ApiRefusals")
+        pair = {e: t for e, t in answers.items() if e.split(" ")[1].startswith("/api/pair")}
+        named = {
+            "GET /api/pair": "PairAnswer",
+            "GET /api/pair-place": "PairPlaceAnswer",
+            "POST /api/pair-link": "PairFacts",
+        }
+        self.assertEqual(pair, named)
+        self.assertEqual(set(pair.values()), PAIR_ANSWERS)
+        self.assertEqual(refusals["POST /api/pair-link"], "{ 403: ErrorBody; 500: ErrorBody; 503: ErrorBody }")
+        self.run_flows()
+        self.assertTrue(PAIR_ANSWERS | {"ErrorBody"} <= {name for name, _ in self.seen})

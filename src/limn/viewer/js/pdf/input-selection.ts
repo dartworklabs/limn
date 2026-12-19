@@ -657,6 +657,7 @@ function selectionRoom(): { top: number; bottom: number } {
   };
 }
 export {
+  boxOnFrac,
   cancelDrag,
   cancelLongPress,
   clearSelectionParts,

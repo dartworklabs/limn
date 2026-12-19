@@ -119,7 +119,10 @@ def extract_js_fn(name: str) -> str:
 
 # Stand-ins for the hooks of the viewer's update messages (js/documents/flow-updates.ts; platform/notices.ts groupNote and the gathering) for a node
 # harness that pulls a function calling them: a group says its view at once through the harness's own lineNote, the gathering
-# and the update checks do nothing. var and function declarations, so a harness may take it more than once.
+# and the update checks do nothing, nor does the translation pair's redraw (js/documents/flow-pair.ts refreshPair, which the
+# light poll calls as the connection is lost and back) or its lag list's retry (flow-pair-lag.ts retryLag); the pair's stale-pins
+# mark (state-pair.ts PAIR_PINS_STALE, markPairPins) is a plain flag. var and function declarations, so a harness may take it
+# more than once.
 # platform/api.ts's waits, for a node harness that pulls a function passing one to a stubbed api() (the light poll, pick()).
 JS_API_WAIT = "var API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000},API_OUT=false;\n"
 
@@ -129,7 +132,8 @@ JS_UPDATE_STUBS = (
 var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null;
 function digestBegin(){} function digestSoon(){} function awayTitle(){return '';} function checkVersion(){}
 function drawStatus(){} function versionDue(){return false;} function expectUpdate(){} function countPinMove(){return false;} function noteNewPins(){}
-function checkDocUpdate(){} function compareRedrawnSource(){} function tintChangedLines(){} function seenStore(){return {};} function visitedBefore(){return false;} function checkDocsSeen(){}
+var PAIR_PINS_STALE=false; function markPairPins(stale){PAIR_PINS_STALE=stale;} function retryLag(){}
+function refreshPair(){} function checkDocUpdate(){} function compareRedrawnSource(){} function tintChangedLines(){} function seenStore(){return {};} function visitedBefore(){return false;} function checkDocsSeen(){}
 function groupNote(group,data,view){const v=view(data); return lineNote(v.msg,v.kind,v.act,v.o);} function newsWithout(){return ()=>null;}
 """
 )

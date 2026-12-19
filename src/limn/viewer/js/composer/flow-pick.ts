@@ -32,7 +32,7 @@ import { $ } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { overlapsFor } from '../app/rules-pins.ts';
 import { isMarkdownDoc, isRegion } from '../documents/state.ts';
-import { offlineNow } from '../documents/flow-polling.ts';
+import { offlineNow } from '../documents/flow-connection.ts';
 import { useLevel } from '../documents/rules.ts';
 import { composerPins, composerQueue, composerVerdict } from './state-seams.ts';
 import type { PickDrag } from './state-seams.ts';

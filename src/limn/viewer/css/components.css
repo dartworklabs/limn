@@ -83,6 +83,8 @@ button.badge{cursor:pointer;padding:0 var(--space-2);border-radius:var(--radius-
    the variants, which set a pointer of their own at the same specificity (.badge). */
 button:disabled{cursor:not-allowed}
 button[aria-disabled="true"]{cursor:progress}
+button.pair-switch[aria-disabled="true"]{cursor:not-allowed}   /* the pair switch the viewer role or a lost connection cannot press waits for nothing */
+body.role-viewer button.pair-switch[aria-disabled="true"]{opacity:.65}   /* the viewer role's is off for good, so it dims as a disabled button does; a lost connection's keeps its look, as held controls do */
 @media (hover:hover){button.badge:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);border-color:var(--border-strong)}}
 .card{background:var(--card);color:var(--card-foreground);border:1px solid var(--border);border-radius:var(--radius-lg)}
 input,textarea{background:var(--field);color:var(--foreground);border:1px solid var(--input);border-radius:var(--radius);padding:var(--space-2);

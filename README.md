@@ -175,6 +175,11 @@ after the translation last changed there, decided from the order of the commits 
 bring them up to date: it edits the translation, never the source. The list holds candidates, so a
 paragraph that is not on it may still say something different.
 
+In the browser, a switch beside the two documents turns the link on or off. While it is on, switching to
+the other document's tab lands on the paragraph you were reading, a pin card's link button shows the
+pin's place in the other language, the pin list gains a section of the paragraphs whose source is ahead,
+and side by side opens the other document next to the one you read.
+
 ## Share a manuscript
 
 Co-authors open the review in their own browsers. They can leave pins, reply, @mention someone,

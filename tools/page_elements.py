@@ -131,6 +131,7 @@ LIVE_ELEMENTS: Mapping[str, str] = {
     "revision-more": "HTMLButtonElement",  # the changes view's [more commits] (revisions/flow.ts)
     "rv-all": "HTMLInputElement",  # the review pick's tick-all box (pins/flow-review-pick.ts)
     "rv-go": "HTMLButtonElement",  # the review pick's confirm button (pins/flow-review-pick.ts)
+    "split-pair": "HTMLButtonElement",  # the side pane head's [짝 자리로] beside a linked partner (split/view.ts)
 }
 
 # An id a `#id` selector names as written (CSS identifiers without escapes, as the viewer writes them).

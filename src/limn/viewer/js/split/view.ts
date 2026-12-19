@@ -1,12 +1,16 @@
 // ------------------------------------------------ Side by side: the pane and its head
 // The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
 // wide enough (standsSideBySide), else under it, its share of the area set by the grip. Its head is the document
-// chooser, the page indicator and [−][+] of a PDF document, [⇄] the swap and [×] the close.
-import { DOCS, rendersInBrowser } from '../app/state.ts';
+// chooser, the page indicator and [−][+] of a PDF document, [짝 자리로] beside the main document's linked translation
+// partner, [⇄] the swap and [×] the close.
+import { DOC, DOCS, rendersInBrowser } from '../app/state.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
-import { $, findMaybe } from '../platform/dom.ts';
-import { translateTemplate } from '../platform/i18n.ts';
+import { $, findElement, findMaybe, focusedElement } from '../platform/dom.ts';
+import { html, lucideIcon, setHtml } from '../platform/markup.ts';
+import { translate, translateTemplate } from '../platform/i18n.ts';
 import { docInfo } from '../documents/state.ts';
+import { linkedPartner } from '../documents/rules-pair.ts';
+import { offlineNow } from '../documents/flow-connection.ts';
 import { SPLIT, setSplitOrient } from './state.ts';
 import { SPLIT_SHARE, standsSideBySide } from './rules.ts';
 
@@ -28,8 +32,42 @@ function drawnFromSource(doc: string | null) {
   const entry = docInfo(doc);
   return !!entry && rendersInBrowser(entry.kind);
 }
+// Whether [짝 자리로] stands: the pane shows the main document's linked translation partner - a linked pair names each
+// other, so either way round - and that document is pages, not drawn from its source.
+function sidePairShown() {
+  return !!SPLIT.doc && linkedPartner(docInfo(DOC)) === SPLIT.doc && !drawnFromSource(SPLIT.doc);
+}
+// [짝 자리로] (#split-pair, split/flow-pair.ts moveSideToPair) in the head, after the page indicator and [−][+]: made
+// while it stands (sidePairShown), taken away otherwise - its focus going to the chooser -, and while the tab has lost
+// the connection (offlineNow) it cannot be pressed (aria-disabled). Its words are its name too, kept in aria-label for
+// the head that shows only its icon (fitSplitHead). Returns whether it came or went, so the head is fitted again.
+function drawSplitPair() {
+  const head = $('#split-head');
+  let button = findMaybe(head, '#split-pair', HTMLElement);
+  if (!sidePairShown()) {
+    if (!button) return false;
+    if (focusedElement() === button) $('#split-doc').focus({ preventScroll: true });
+    button.remove();
+    return true;
+  }
+  const made = !button;
+  if (!button) {
+    const holder = document.createElement('div'),
+      name = translate('짝 자리로');
+    setHtml(
+      holder,
+      html`<button id="split-pair" class="btn-ghost btn-sm hit" data-act="split-pair" aria-label="${name}" data-tip="${translate('주 칸에서 읽던 문단의 짝 자리로 옆 칸만 옮깁니다')}">${lucideIcon('link')}<span class="lbl">${name}</span></button>`,
+    );
+    button = findElement(holder, 'button', HTMLElement);
+    head.insertBefore(button, findElement(head, ':scope>.sp', HTMLElement));
+  }
+  if (offlineNow()) {
+    if (button.getAttribute('aria-disabled') !== 'true') button.setAttribute('aria-disabled', 'true');
+  } else if (button.hasAttribute('aria-disabled')) button.removeAttribute('aria-disabled');
+  return made;
+}
 // The head: the chooser lists the instance's documents with the pane's chosen; the page indicator and the zoom are a
-// PDF document's.
+// PDF document's, [짝 자리로] the main document's linked partner's.
 function drawSplitHead() {
   const chooser = $('#split-doc'),
     shown = SPLIT.doc || '';
@@ -52,23 +90,46 @@ function drawSplitHead() {
   $('#split-page').hidden = !pages;
   $('#split-zoom-out').hidden = !pages;
   $('#split-zoom-in').hidden = !pages;
+  drawSplitPair();
   const entry = docInfo(SPLIT.doc);
   $('#split-body').setAttribute('aria-label', entry ? translateTemplate('옆 칸: {name}', { name: entry.name }) : '');
   fitSplitHead();
 }
-// [−][+] give way first (class tight) when the chooser cannot show its document's whole name beside the head's other
-// controls and their room would widen it. Where giving way would not widen it (the chooser already stands at its widest,
-// its max-width), [−][+] stay, and a longer name ends where the chooser does.
+// [짝 자리로] as its icon alone (data-fit="icon", its words hidden; an icon button's square, .btn-icon) or with its words.
+function pairIconOnly(pair: HTMLElement, iconOnly: boolean) {
+  if (iconOnly) pair.dataset.fit = 'icon';
+  else pair.removeAttribute('data-fit');
+  pair.classList.toggle('btn-icon', iconOnly);
+}
+// The head gives way when the chooser cannot show its document's whole name beside the head's other controls, a step at
+// a time and in this order: [짝 자리로] shows only its icon (pairIconOnly; its name stays in aria-label), then [−][+] go
+// (class tight). Steps are taken until the name shows whole. When every step leaves it short, the last steps are given
+// back as long as the chooser stays as wide without them: where giving way does not widen it (the chooser already
+// stands at its widest, its max-width) the controls stay, and a longer name ends where the chooser does.
 function fitSplitHead() {
   const head = $('#split-head'),
-    chooser = $('#split-doc');
-  head.classList.remove('tight');
+    chooser = $('#split-doc'),
+    pair = findMaybe(head, '#split-pair', HTMLElement),
+    steps: ((taken: boolean) => void)[] = [];
+  if (pair) steps.push((taken) => pairIconOnly(pair, taken));
+  steps.push((taken) => head.classList.toggle('tight', taken));
+  for (const step of steps) step(false);
   if (!head.getClientRects().length) return;
   const need = nameWidth(chooser),
-    room = chooser.getBoundingClientRect().width;
-  if (room >= need - 0.5) return;
-  head.classList.add('tight');
-  if (chooser.getBoundingClientRect().width <= room + 0.5) head.classList.remove('tight');
+    width = () => chooser.getBoundingClientRect().width;
+  if (width() >= need - 0.5) return;
+  for (const step of steps) {
+    step(true);
+    if (width() >= need - 0.5) return;
+  }
+  const widest = width();
+  for (let i = steps.length - 1; i >= 0; i--) {
+    steps[i](false);
+    if (width() < widest - 0.5) {
+      steps[i](true);
+      return;
+    }
+  }
 }
 // The width the engine gives a chooser holding only the shown document's name, in the chooser's font, padding and
 // border: the width that shows the whole name with the chooser's arrow. The arrow's room is the engine's own (a phone's
@@ -144,4 +205,4 @@ function applyOrientation() {
   return orient;
 }
 
-export { applyOrientation, drawSplitHead, drawnFromSource, fitSplitHead, offerSplit, showSplit };
+export { applyOrientation, drawSplitHead, drawSplitPair, drawnFromSource, fitSplitHead, offerSplit, showSplit };

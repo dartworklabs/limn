@@ -33,6 +33,7 @@ import {
   setComposeIntent,
   setEditAssignee,
   setEditRequestKind,
+  findAnyPin,
 } from './app/state.ts';
 import { switchLang, i18nStart, translate } from './platform/i18n.ts';
 import { accessAction, loadAccess } from './access/flow.ts';
@@ -80,7 +81,6 @@ import {
   COMPARISON_SCOPE,
 } from './revisions/flow.ts';
 import {
-  cycleDoc,
   openNavigationSheet,
   switchDoc,
   loadViews,
@@ -278,11 +278,14 @@ import { NOTICE_HOST, NOTICE_KIND } from './platform/tables.ts';
 import { $, $$, eventElement, findClosest, focusedElement } from './platform/dom.ts';
 import { offeredWords, shownWords, roveSegment } from './platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from './app/rules-tables.ts';
-import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn } from './documents/state.ts';
+import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn, pdoc } from './documents/state.ts';
 import { useLevel } from './documents/rules.ts';
+import { cycleDoc, pressLagRow, pressPairSwitch, showPairPlace, switchDocByTab } from './documents/flow-pair.ts';
+import { loadLag, toggleLag } from './documents/flow-pair-lag.ts';
 import { setHtml } from './platform/markup.ts';
 import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
+import { flashPairBoxes, pairReadingDepth, pairReadingPoint, placeAtDepth } from './pdf/view-pair-place.ts';
 import {
   setChangesView,
   setDocumentNavigation,
@@ -292,12 +295,14 @@ import {
   setOfflineQueue,
   setPageNavigation,
   setPageSurface,
+  setPairPlaces,
   setPinNotifications,
   setSplitPane,
   setVerdictHold,
 } from './documents/state-seams.ts';
 import {
   bootSplit,
+  followMainPane,
   followSideHash,
   refreshSide,
   shownSideDoc,
@@ -307,6 +312,7 @@ import {
   zoomSide,
 } from './split/flow.ts';
 import { listenToSplit } from './split/input.ts';
+import { moveSideToPair } from './split/flow-pair.ts';
 import { setLineMarks, setLinePick, setTextSurface } from './markdown/state-seams.ts';
 import { buildTextView, textLevels } from './text/view.ts';
 import { setPageChanges, setPageMarkdown, setPageMarks, setPageSelection, setPageVerdicts } from './pdf/state-seams.ts';
@@ -363,6 +369,12 @@ setPageSurface({
   openVector: openVectorDocument,
   releaseVector: releaseAllVectorPages,
 });
+setPairPlaces({
+  readingPoint: pairReadingPoint,
+  readingDepth: pairReadingDepth,
+  placeAt: placeAtDepth,
+  flashBoxes: flashPairBoxes,
+});
 setPageNavigation({
   leaveSearch: searchLeave,
   fitSearch: searchFit,
@@ -412,8 +424,14 @@ setDocumentNavigation({
   open: async (doc) => {
     await switchDoc(doc);
   },
+  openTab: switchDocByTab,
 });
-setSplitPane({ docsNoted: refreshSide, sideDoc: shownSideDoc, addressChanged: followSideHash });
+setSplitPane({
+  docsNoted: refreshSide,
+  docsDrawn: followMainPane,
+  sideDoc: shownSideDoc,
+  addressChanged: followSideHash,
+});
 setOfflineQueue({ queued: () => OFF.n, held: () => OFF.held, flush: offlineFlush });
 // The frame's seams: the features that act on the steps of a relayout, in the order those steps' calls ran (the pin
 // list first, then the pages, the Markdown surface, the composer), and the parts of the frame features draw.
@@ -595,6 +613,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'split-zoom':
       zoomSide(Number(control.dataset.step) || 0);
+      break;
+    case 'split-pair':
+      if (control.getAttribute('aria-disabled') !== 'true') void moveSideToPair();
       break;
     case 'selmode':
       setSelectMode(!SELMODE);
@@ -783,12 +804,13 @@ document.addEventListener('click', (event) => {
       if (id !== null) openEdit(id);
       break;
     case 'doc': {
-      // inMenu is read before switchDoc(): for a cached document switchDoc finishes synchronously through drawDocTabs,
-      // which redraws the open #nav-sheet (drawDocsMenu) and detaches the control from the DOM. control.closest() after
-      // switchDoc would return null, leaving the sheet open and blocking the next tap on a tab.
+      // A user tab switch (documents/flow-pair.ts switchDocByTab). inMenu is read before it: for a cached document the
+      // switch finishes synchronously through drawDocTabs, which redraws the open #nav-sheet (drawDocsMenu) and
+      // detaches the control from the DOM. control.closest() after the switch would return null, leaving the sheet
+      // open and blocking the next tap on a tab.
       const inMenu = !!control.closest('#nav-sheet');
       if (control.closest('#doc-pop')) closeDocMenu(true);
-      switchDoc(control.dataset.doc);
+      switchDocByTab(control.dataset.doc);
       if (inMenu) $('#nav-sheet').close();
       break;
     }
@@ -798,6 +820,26 @@ document.addEventListener('click', (event) => {
     case 'doc-more':
       toggleDocMenu();
       break; // [+N]: the documents popover (documents/view-tabs.ts)
+    case 'pair-link':
+      if (control.getAttribute('aria-disabled') !== 'true' && DOC) void pressPairSwitch(DOC);
+      break; // the translation pair's link switch (documents/flow-pair.ts)
+    case 'lag-toggle':
+      toggleLag();
+      break; // the lag section's head (documents/flow-pair-lag.ts)
+    case 'lag-go':
+    case 'lag-pair':
+      if (control.getAttribute('aria-disabled') !== 'true')
+        pressLagRow(control.dataset.act, Number(control.dataset.row));
+      break; // a lag row's source side, or its translation side (documents/flow-pair.ts)
+    case 'lag-more':
+      if (control.getAttribute('aria-disabled') !== 'true') void loadLag(false);
+      break; // the lag list's next page (documents/flow-pair-lag.ts)
+    case 'pair-place': {
+      const pin = findAnyPin(id);
+      if (pin && pin.pair && pin.file && pin.lo != null && pin.hi != null)
+        void showPairPlace(pdoc(pin), { file: pin.file, lo: pin.lo, hi: pin.hi }, pin.pair.doc, control);
+      break;
+    } // a card's [짝 자리 보기], aria-disabled while offline, which showPairPlace refuses (documents/flow-pair.ts)
     case 'nav-sheet':
       openNavigationSheet();
       break;
@@ -1064,7 +1106,7 @@ document.addEventListener('click', (event) => {
   }
 });
 $('#doc-select').addEventListener('change', (event: Event) => {
-  if (event.target instanceof HTMLSelectElement) switchDoc(event.target.value);
+  if (event.target instanceof HTMLSelectElement) switchDocByTab(event.target.value);
 });
 $('#revision-file').addEventListener('change', renderRevisionFile);
 // A segmented control is a radio group (docs/handbook/viewer.md §디자인 토큰과 컴포넌트): the whole group is one Tab
@@ -1175,7 +1217,7 @@ document.addEventListener('keydown', (event) => {
         event.preventDefault();
         closePageList(false);
         closeDocMenu($('#doc-pop').contains(target));
-        switchDoc(entry.key);
+        switchDocByTab(entry.key);
       }
       return;
     }
@@ -1366,6 +1408,7 @@ async function boot() {
   const pinsLoaded = await loadPins();
   restoreView(view);
   drawDocTabs();
+  void loadLag(true); // the translation pair's lag section (documents/flow-pair-lag.ts)
   updateSectionStrip();
   bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)

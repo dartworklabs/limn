@@ -60,7 +60,7 @@ body.compact .pin .acts{display:flex;align-items:center;gap:var(--space-3)}
 body.compact .pin .acts .b-view{display:none}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .ic{display:inline-block}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .lbl{display:none}
-body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim){flex:none;padding:0;width:var(--control-h)}
+body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim,.b-pair){flex:none;padding:0;width:var(--control-h)}
 /* The three icons share one neutral fill and size; only the delete glyph is red, and [삭제] keeps one more spacing step from [수정]
    so a thumb meant for edit does not land on delete. */
 body.compact .pin .acts .b-drop{background:var(--secondary);margin-right:var(--space-2)}
