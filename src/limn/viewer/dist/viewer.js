@@ -3555,7 +3555,7 @@ let API_OUT = false;
 /** The body of endpoint's refusal with status Refused. */
 /** The pin number an endpoint whose path names one ({id}) is called with; null, which a card action may hold, goes out
  * as 'null' and names no pin. */
-/** What api() answers for endpoint: its status and body - the endpoint's answer, or an expected refusal's body. */
+/** Mark stored answers so callers can display an offline copy without treating it as confirmation of a write. */
 // The URL a request to endpoint goes to: the endpoint's path, with id in place of {id}, then the query as the caller
 // built it ('?a=1&doc=ms', or '' for none).
 function endpointUrl(endpoint, id, query) {
@@ -3585,6 +3585,7 @@ function isApiError(error) {
 function isExpected(status, expect) {
   return expect.includes(status);
 }
+/** Return the server's answer or an explicitly marked stored copy. Unexpected failures follow the request options. */
 async function api(
   endpoint,
   given,
@@ -3608,7 +3609,7 @@ async function api(
     if (kept) {
       requestFallback().staleSaid(kept.at);
       sourceOk(options.source);
-      return { status: kept.status, data: kept.data };
+      return { status: kept.status, data: kept.data, cached: true };
     }
   }
   const wait = options.wait || (read ? API_WAIT.READ : 0);
@@ -3664,6 +3665,7 @@ async function api(
 // (offlineMayServe: this visit's first reads, or a connection known to be gone): a tab opened again with no network is
 // drawn from it instead of staying empty. Writes, every other read, and a read that fails while the viewer is
 // connected fail.
+/** Mark a stored answer after network failure just as for an offline read that skipped the network. */
 async function apiUnanswered(
   endpoint,
   url,
@@ -3675,7 +3677,7 @@ async function apiUnanswered(
   if (kept) {
     requestFallback().staleSaid(kept.at);
     sourceOk(options.source);
-    return { status: kept.status, data: kept.data };
+    return { status: kept.status, data: kept.data, cached: true };
   }
   if (!options.silent && !options.quietUnreached) apiFailed(options, translate('서버에 닿지 않습니다'), true);
   throw error;
@@ -30074,7 +30076,8 @@ async function loadPeople() {
 // A refresh that started earlier must not replace one already applied from a newer request. A failed request claims no
 // snapshot.
 let PINS_LOAD_SEQ = 0,
-  PINS_APPLIED_SEQ = 0;
+  PINS_APPLIED_SEQ = 0,
+  PINS_SERVER_SEQ = 0;
 // Applies an accepted snapshot: announces transitions on the status line, keeps active editors honest (an edit or reply
 // whose pin left says so there too, with a dot on [핀 N]), then redraws the current document.
 /**
@@ -30137,46 +30140,45 @@ function applyPinLists(rows, dropped, lists) {
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
 // stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
+/** Apply both lists together and record whether the server answered both. Offline copies remain displayable. */
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
-  let rows;
+  let active;
   try {
-    rows = (
-      await api('GET /api/pins', {
-        query: '?all=1',
-        what: '핀 읽기',
-        where: NOTICE_HOST.LIST,
-        retry: () => {
-          loadPins();
-        },
-      })
-    ).data;
+    active = await api('GET /api/pins', {
+      query: '?all=1',
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
   } catch (error) {
     return false;
   }
   if (seq < PINS_APPLIED_SEQ) return false;
-  let dropped = [];
+  let trash;
   // Said, not silent: this read failing stops the whole snapshot from being applied, and a refresh that stops
   // without a word looks like a list that simply did not change (docs/handbook/viewer.md §알림 자리).
   try {
-    dropped =
-      (
-        await api('GET /api/pins/dropped', {
-          what: '삭제한 핀',
-          where: NOTICE_HOST.LIST,
-          retry: () => {
-            loadPins();
-          },
-        })
-      ).data.dropped || [];
+    trash = await api('GET /api/pins/dropped', {
+      what: '삭제한 핀',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
   } catch (error) {
     return false;
   }
   if (seq < PINS_APPLIED_SEQ) return false;
   loadPeople();
+  const rows = active.data,
+    dropped = trash.data.dropped || [];
   // All-document lists drive notices; only the current document's open and done pins drive its marks and rows.
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
+  if (!active.cached && !trash.cached) PINS_SERVER_SEQ = seq;
   applyPinLists(rows, dropped, derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING));
   return true;
 }
@@ -30189,6 +30191,16 @@ async function loadPinsNow() {
   const since = PINS_LOAD_SEQ;
   await loadPins();
   return PINS_APPLIED_SEQ > since;
+}
+
+/** Only an applied snapshot with two network answers can confirm a write or withdrawal. */
+function serverPinsCurrent() {
+  return PINS_SERVER_SEQ > 0 && PINS_SERVER_SEQ === PINS_APPLIED_SEQ;
+}
+
+/** A later applied read can supply the proof, provided neither half of its snapshot is a stored copy. */
+async function loadServerPins() {
+  return (await loadPinsNow()) && serverPinsCurrent();
 }
 // [검토 M], the review chip and a review message's [보기]: the review section, opened and scrolled to; its dot goes
 // (seen).
@@ -40596,7 +40608,7 @@ function watchLineChips(line) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
-/** Retire a retry when a newer verdict appears. Losing an older verdict cannot account for a pending write. */
+/** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
     focused = focusedElement();
@@ -40627,7 +40639,7 @@ function drawPageVerdicts() {
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
         press.build !== (META.pages_build || '') ||
-        (map.get(page)?.[0]?.id ?? 0) > press.previousId
+        (serverPinsCurrent() && (map.get(page)?.[0]?.id ?? 0) > press.previousId)
       )
         PAGE_SAVE_KEYS.delete(page);
     }
@@ -41445,7 +41457,7 @@ function verdictPress(button, how) {
 //   Pressing a word never makes a second pin of the word that is current. Right after it was taken back the same word
 //   waits CANCEL_HOLD_MS (TAKEN_BACK_HOLD): a double press takes back one verdict and does not save it again.
 // - Any other word saves (savePageVerdict), a confirm word on its second press.
-/** Bind a queued press to the person, visit, build, verdict and Trash they saw before the next list refresh. */
+/** Bind a queued press to its visit. Only server rows can establish which prior verdict or withdrawal it saw. */
 function pressPageVerdict(choice, page, how) {
   if (!META) return;
   const key = choice.key,
@@ -41470,8 +41482,8 @@ function pressPageVerdict(choice, page, how) {
       visit: captureVisit(),
       login: META.me.login,
       build: META.pages_build || '',
-      visibleId: currentVerdictOn(DOC, page)?.id ?? 0,
-      dropped: DROPPED,
+      visibleId: serverPinsCurrent() ? (currentVerdictOn(DOC, page)?.id ?? 0) : 0,
+      dropped: serverPinsCurrent() ? DROPPED : [],
     });
     drawPageVerdicts();
     return;
@@ -41587,7 +41599,7 @@ function pageSaveContext(page) {
   };
 }
 
-/** A repeat may supersede the visible verdict only while both it and the earlier save are confirmed live. */
+/** A queued choice lacks a confirmed id when the list after the first save could not be verified. */
 
 // Saves word key as a verdict about page `page`'s whole target: a pick of the whole page on the build it was pressed
 // on, the body pageVerdictBody makes of it, with no note, saved as a fix request for the agent. The composer's
@@ -41601,14 +41613,14 @@ function pageSaveContext(page) {
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
 // page's verdict by then. No save opens the reason popover: the line offers [이유 추가], and 'Enter 이유 쓰기' while
 // the keys act on it.
-/** Verify replays before offering undo or moving a reason. Recheck a queued choice after picking its target. */
+/** Use server snapshots for replays and queued choices. Report an unverified choice separately from the first save. */
 async function savePageVerdict(
   page,
   key,
   byKeyboard,
   givenContext,
   queuedRetry,
-  droppedAtPress = DROPPED,
+  droppedAtPress = serverPinsCurrent() ? DROPPED : [],
   supersede,
 ) {
   const context = givenContext || pageSaveContext(page);
@@ -41619,19 +41631,6 @@ async function savePageVerdict(
     sameLogin = () => META?.me.login === context.login,
     here = () => sameLogin() && DOC === context.doc,
     sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
-  /** Use an applied snapshot only. A split live and Trash read cannot confirm either verdict. */
-  const canSupersede = ({ savedId, visibleId }) => {
-    const current = currentVerdictOn(context.doc, page);
-    return (
-      sameScope() &&
-      composerQueue().keyed() &&
-      current?.id === visibleId &&
-      verdictOf(current) !== key &&
-      !!findAnyPin(savedId) &&
-      !!findAnyPin(visibleId) &&
-      !DROPPED.some((pin) => pin.id === savedId || pin.id === visibleId)
-    );
-  };
   const fail = (text) => {
     if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
   };
@@ -41648,8 +41647,27 @@ async function savePageVerdict(
     );
     fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
   };
+  /** Reject an inconclusive read visibly. A split live and Trash read cannot confirm either verdict. */
+  const canSupersede = ({ confirmedId, visibleId }, applied = true) => {
+    if (!sameScope()) return false;
+    if (!confirmedId || !applied || !serverPinsCurrent()) {
+      failed(translate('서버에 닿지 않습니다'));
+      return false;
+    }
+    for (const id of [confirmedId, visibleId]) {
+      const dropped = DROPPED.some((pin) => pin.id === id);
+      if (dropped || !findAnyPin(id)) {
+        failed(
+          dropped ? translateTemplate('핀 #{id} 삭제됨', { id }) : translateTemplate('핀 #{id} 이 없습니다', { id }),
+        );
+        return false;
+      }
+    }
+    const current = currentVerdictOn(context.doc, page);
+    return composerQueue().keyed() && current?.id === visibleId && verdictOf(current) !== key;
+  };
+  let confirmedId = null;
   let saved = false,
-    listed = false,
     got = 0;
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
@@ -41691,6 +41709,7 @@ async function savePageVerdict(
   if (queuedRetry) rememberKey();
   if (onUndo) refocusLineWord(page, key);
   try {
+    if (supersede?.confirmedId && !canSupersede(supersede)) return;
     const answer = (
       await api('POST /api/pick', {
         body: {
@@ -41764,8 +41783,8 @@ async function savePageVerdict(
       }
       if (!sameLogin()) return null;
       if (!data.replay) return data;
-      // Both the retry and the lookup can name a deleted pin. A failed or overtaken read proves nothing.
-      const loaded = await loadPins();
+      // Both the retry and the lookup can name a deleted pin. Only the latest applied server answers count.
+      const loaded = (await loadServerPins()) && serverPinsCurrent();
       if (!sameLogin()) return null;
       const { id } = data,
         dropped = DROPPED.some((pin) => pin.id === id),
@@ -41784,7 +41803,7 @@ async function savePageVerdict(
       return null;
     };
     // The pick can outlast either verdict. Keep the old key for any further repeats until the new write actually starts.
-    if (supersede && (!canSupersede(supersede) || !(await loadPins()) || !canSupersede(supersede))) return;
+    if (supersede && (!canSupersede(supersede) || !canSupersede(supersede, await loadServerPins()))) return;
     const result = await write(supersede ? undefined : retry);
     if (!result || !sameLogin()) return;
     const { id } = result;
@@ -41808,7 +41827,7 @@ async function savePageVerdict(
     );
     // the reason popover: a draft on this line moves to the new verdict
     if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
-    listed = !!result.replay || (await loadPins());
+    if (result.replay || (await loadServerPins())) confirmedId = id;
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
@@ -41856,7 +41875,9 @@ async function savePageVerdict(
         const samePress = next.key === key && next.visit.seq === visit.seq && next.build === context.build;
         // A failed refresh leaves stale rows. Never use them to turn a repeat into a new write.
         const choice =
-          samePress && attempt && listed && next.visibleId > got ? { savedId: got, visibleId: next.visibleId } : null;
+          samePress && attempt && saved && next.visibleId > got && !next.dropped.some((pin) => pin.id === got)
+            ? { confirmedId, visibleId: next.visibleId }
+            : undefined;
         if (!samePress || (composerQueue().keyed() && (attempt || !saved))) {
           const fresh = here() && !samePress ? pageSaveContext(page) : null;
           if (next.how === 'key') KEY_SAVE_OUT.add(slot);
@@ -41867,7 +41888,7 @@ async function savePageVerdict(
             fresh || context,
             samePress ? attempt : undefined,
             next.dropped,
-            choice && canSupersede(choice) ? choice : undefined,
+            choice,
           );
         }
       }

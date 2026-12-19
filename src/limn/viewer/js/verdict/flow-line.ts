@@ -4,6 +4,7 @@ import { META, PINS, REVIEW_ALL, DONE, COARSE_POINTER_QUERY, currentVisit } from
 import { pageVerdictsOn } from '../documents/state.ts';
 import { glideInto, arrivalWatch, scrollTopFor } from '../layout/flow-scroll.ts';
 import { figureTop, arrivePage } from '../pdf/view-page-jump.ts';
+import { serverPinsCurrent } from '../pins/flow-list.ts';
 import { findMaybe, focusedElement, findClosest, $$, findAll, searchToPage, $, typingNow } from '../platform/dom.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { setHtml } from '../platform/markup.ts';
@@ -132,7 +133,7 @@ function watchLineChips(line: HTMLElement) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
-/** Retire a retry when a newer verdict appears. Losing an older verdict cannot account for a pending write. */
+/** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
     focused = focusedElement();
@@ -163,7 +164,7 @@ function drawPageVerdicts() {
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
         press.build !== (META.pages_build || '') ||
-        (map.get(page)?.[0]?.id ?? 0) > press.previousId
+        (serverPinsCurrent() && (map.get(page)?.[0]?.id ?? 0) > press.previousId)
       )
         PAGE_SAVE_KEYS.delete(page);
     }

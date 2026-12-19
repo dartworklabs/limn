@@ -106,10 +106,11 @@ type RefusalBody<Endpoint extends ApiEndpoint, Refused> = Endpoint extends keyof
 type PathNumber<Endpoint extends ApiEndpoint> = Endpoint extends `${string}{id}${string}`
   ? { id: number | null }
   : { id?: undefined };
-/** What api() answers for endpoint: its status and body - the endpoint's answer, or an expected refusal's body. */
+/** Mark stored answers so callers can display an offline copy without treating it as confirmation of a write. */
 interface ApiAnswer<Endpoint extends ApiEndpoint, Refused> {
   status: number;
   data: ApiAnswers[Endpoint] | RefusalBody<Endpoint, Refused>;
+  cached?: true;
 }
 // The URL a request to endpoint goes to: the endpoint's path, with id in place of {id}, then the query as the caller
 // built it ('?a=1&doc=ms', or '' for none).
@@ -140,6 +141,7 @@ function isApiError(error: unknown): error is ApiError {
 function isExpected(status: number, expect: readonly number[]) {
   return expect.includes(status);
 }
+/** Return the server's answer or an explicitly marked stored copy. Unexpected failures follow the request options. */
 async function api<Endpoint extends ApiEndpoint, Refused extends RefusalStatus<Endpoint> = never>(
   endpoint: Endpoint,
   given: RequestOptions<Refused> & PathNumber<Endpoint>,
@@ -163,7 +165,7 @@ async function api<Endpoint extends ApiEndpoint, Refused extends RefusalStatus<E
     if (kept) {
       requestFallback().staleSaid(kept.at);
       sourceOk(options.source);
-      return { status: kept.status, data: kept.data };
+      return { status: kept.status, data: kept.data, cached: true };
     }
   }
   const wait = options.wait || (read ? API_WAIT.READ : 0);
@@ -219,6 +221,7 @@ async function api<Endpoint extends ApiEndpoint, Refused extends RefusalStatus<E
 // (offlineMayServe: this visit's first reads, or a connection known to be gone): a tab opened again with no network is
 // drawn from it instead of staying empty. Writes, every other read, and a read that fails while the viewer is
 // connected fail.
+/** Mark a stored answer after network failure just as for an offline read that skipped the network. */
 async function apiUnanswered<Endpoint extends ApiEndpoint>(
   endpoint: Endpoint,
   url: string,
@@ -230,7 +233,7 @@ async function apiUnanswered<Endpoint extends ApiEndpoint>(
   if (kept) {
     requestFallback().staleSaid(kept.at);
     sourceOk(options.source);
-    return { status: kept.status, data: kept.data };
+    return { status: kept.status, data: kept.data, cached: true };
   }
   if (!options.silent && !options.quietUnreached) apiFailed(options, translate('서버에 닿지 않습니다'), true);
   throw error;

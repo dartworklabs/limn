@@ -7349,12 +7349,101 @@ class PageVerdictRetry(VerdictBase):
         """The Trash response that would have shown the newer hold withdrawn was lost."""
         self.check_queued_accept_after_failed_read("**/api/pins/dropped")
 
-    def check_queued_accept_during_pick(self, *, drop_hold):
-        """A withdrawal seen during the queued pick invalidates the choice to supersede the hold."""
+    def hold_queued_pick(self):
+        """Let the first save refresh both lists before pausing the queued choice at its pick."""
         page, first, reply, accepted, held = self.queue_accept_over_hold()
         self.held_pick = []
         first.fulfill(**reply)
         (pick,) = self._take_held(page, "held_pick", "no pick on queued choice", 10000)
+        return page, pick, accepted, held
+
+    def check_poll_overtaking_queued_accept(self, *, after_pick):
+        """A newer light poll confirming the same two verdicts still lets the queued accept supersede the hold once."""
+        if after_pick:
+            page, pick, accepted, held = self.hold_queued_pick()
+            self.held_list = []
+            self.forward(pick)
+        else:
+            page, first, reply, accepted, held = self.queue_accept_over_hold()
+            self.held_list = []
+            first.fulfill(**reply)
+        (read,) = self.take_held_list(page)
+        rows = self.answer(read.request)
+        with page.expect_request("**/api/pins/dropped"):
+            page.evaluate("pollLight()")
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(held))
+        read.fulfill(**rows)
+        settle(page)
+        pins = self.pins()
+        self.assertEqual(len(pins), 3)
+        (fresh,) = pins.keys() - {accepted, held}
+        self.assertEqual(pins[fresh]["verdict"], "채택")
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
+
+    def test_poll_overtaking_the_first_save_refresh_keeps_the_queued_accept(self):
+        """The poll confirms both verdicts while the original save waits for its list."""
+        self.check_poll_overtaking_queued_accept(after_pick=False)
+
+    def test_poll_overtaking_the_last_check_keeps_the_queued_accept(self):
+        """The poll confirms both verdicts while the queued choice waits for its final list."""
+        self.check_poll_overtaking_queued_accept(after_pick=True)
+
+    def check_offline_queued_accept(self, *, drop_hold, stale_trash=False):
+        """Neither cached list may authorize an accept after one of the two verdicts was withdrawn elsewhere."""
+        page, pick, accepted, held = self.hold_queued_pick()
+        page.route("**/api/meta?light=1*", lambda route: route.abort(), times=2)
+        page.evaluate("async () => { await pollLight(); await pollLight(); }")
+        self.assertFalse(page.locator("#conn-lost").evaluate("el => el.hidden"))
+        if stale_trash:
+            # Only the later Trash read can reveal a withdrawal between the two reads.
+            self.held_list = []
+            self.forward(pick)
+            (read,) = self.take_held_list(page)
+            rows = self.answer(read.request)
+        dropped, remaining = (held, accepted) if drop_hold else (accepted, held)
+        self.assertEqual(self.call("POST", f"/api/pins/{dropped}/drop", {})[0], 200)
+        path = "**/api/pins/dropped" if stale_trash else "**/api/pins?all=1"
+        page.route(path, lambda route: route.abort(), times=1)
+        if stale_trash:
+            read.fulfill(**rows)
+        else:
+            self.forward(pick)
+        settle(page)
+        self.assertEqual(list(self.pins()), [remaining])
+
+    def test_offline_queued_accept_cannot_recreate_a_withdrawn_accept(self):
+        """The cached active list still contains the withdrawn first accept."""
+        self.check_offline_queued_accept(drop_hold=False)
+
+    def test_offline_queued_accept_cannot_duplicate_the_current_accept(self):
+        """The cached active list still shows the withdrawn hold as current."""
+        self.check_offline_queued_accept(drop_hold=True)
+
+    def test_offline_queued_accept_cannot_trust_cached_trash(self):
+        """The cached Trash list predates the withdrawal of the newer hold."""
+        self.check_offline_queued_accept(drop_hold=True, stale_trash=True)
+
+    def check_failed_final_read(self, path):
+        """If the queued accept cannot be verified, say that saving failed both on the page and in the status line."""
+        page, pick, accepted, held = self.hold_queued_pick()
+        page.route(path, lambda route: route.abort(), times=1)
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(set(self.pins()), {accepted, held})
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
+
+    def test_failed_final_read_of_active_verdicts_reports_the_unsaved_accept(self):
+        """A lost active list blocks the queued accept and explains why."""
+        self.check_failed_final_read("**/api/pins?all=1")
+
+    def test_failed_final_read_of_trash_reports_the_unsaved_accept(self):
+        """A lost Trash list blocks the queued accept and explains why."""
+        self.check_failed_final_read("**/api/pins/dropped")
+
+    def check_queued_accept_during_pick(self, *, drop_hold):
+        """A withdrawal seen during the queued pick invalidates the choice to supersede the hold."""
+        page, pick, accepted, held = self.hold_queued_pick()
         dropped, remaining = (held, accepted) if drop_hold else (accepted, held)
         self.assertEqual(self.call("POST", f"/api/pins/{dropped}/drop", {})[0], 200)
         self.assertTrue(page.evaluate("loadPins()"))

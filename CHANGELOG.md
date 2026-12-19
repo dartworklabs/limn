@@ -18,11 +18,12 @@
   If a newer, different verdict was already visible at the press, Limn can make one new save after
   checking the refreshed pin list and Trash to confirm the earlier pin is live. Just before writing,
   after resolving the page location, the viewer must still see both pins outside Trash and the same
-  newer verdict as current. A failed list read or discovery that either pin was deleted before the
-  write blocks the new save.
+  newer verdict as current. If this final check fails, the page and status line report a save failure.
   A rejected retry, such as a rate limit, keeps the key for the same memo or verdict.
-- When a page verdict retry returns an existing pin, Limn checks the refreshed pin list before
-  showing success, **Undo**, or a prompt to enter a reason. If the list cannot confirm the pin
+- When a page verdict retry returns an existing pin, Limn checks the pin list and Trash before
+  showing success, **Undo**, or a prompt to enter a reason. A newer successful server refresh can
+  supply that check. Cached lists still appear offline. Both lists must come from the server to
+  confirm a save or allow a new one. If the lists cannot confirm the pin
   or Limn first sees its deletion after the press, the save reports a failure. This includes
   deletions first seen after a queued press. A later press can save a new verdict once the same
   pin is already known to be in Trash and a fresh check confirms it. If that new save needs a

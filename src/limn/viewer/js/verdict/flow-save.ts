@@ -8,7 +8,7 @@ import { savePin } from '../composer/flow-save.ts';
 import { refreshDoc } from '../documents/flow-rebuild.ts';
 import { docVerdicts, viewerBlocked, isRegion, verdictLabel } from '../documents/state.ts';
 import { figureFields } from '../pdf/view-figure.ts';
-import { loadPins } from '../pins/flow-list.ts';
+import { loadServerPins, serverPinsCurrent } from '../pins/flow-list.ts';
 import { API_WAIT, api, isRefusal, isApiError } from '../platform/api.ts';
 import { focusedElement, findMaybe } from '../platform/dom.ts';
 import { translateTemplate, translate, errText } from '../platform/i18n.ts';
@@ -83,7 +83,7 @@ function verdictPress(button: HTMLElement, how?: string) {
 //   Pressing a word never makes a second pin of the word that is current. Right after it was taken back the same word
 //   waits CANCEL_HOLD_MS (TAKEN_BACK_HOLD): a double press takes back one verdict and does not save it again.
 // - Any other word saves (savePageVerdict), a confirm word on its second press.
-/** Bind a queued press to the person, visit, build, verdict and Trash they saw before the next list refresh. */
+/** Bind a queued press to its visit. Only server rows can establish which prior verdict or withdrawal it saw. */
 function pressPageVerdict(choice: VerdictChoice, page: number, how?: string) {
   if (!META) return;
   const key = choice.key,
@@ -108,8 +108,8 @@ function pressPageVerdict(choice: VerdictChoice, page: number, how?: string) {
       visit: captureVisit(),
       login: META.me.login,
       build: META.pages_build || '',
-      visibleId: currentVerdictOn(DOC, page)?.id ?? 0,
-      dropped: DROPPED,
+      visibleId: serverPinsCurrent() ? (currentVerdictOn(DOC, page)?.id ?? 0) : 0,
+      dropped: serverPinsCurrent() ? DROPPED : [],
     });
     drawPageVerdicts();
     return;
@@ -234,9 +234,9 @@ function pageSaveContext(page: number): {
   };
 }
 
-/** A repeat may supersede the visible verdict only while both it and the earlier save are confirmed live. */
+/** A queued choice lacks a confirmed id when the list after the first save could not be verified. */
 interface QueuedChoice {
-  readonly savedId: number;
+  readonly confirmedId: number | null;
   readonly visibleId: number;
 }
 
@@ -252,14 +252,14 @@ interface QueuedChoice {
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
 // page's verdict by then. No save opens the reason popover: the line offers [이유 추가], and 'Enter 이유 쓰기' while
 // the keys act on it.
-/** Verify replays before offering undo or moving a reason. Recheck a queued choice after picking its target. */
+/** Use server snapshots for replays and queued choices. Report an unverified choice separately from the first save. */
 async function savePageVerdict(
   page: number,
   key: string,
   byKeyboard?: boolean,
   givenContext?: ReturnType<typeof pageSaveContext>,
   queuedRetry?: PageSaveKey,
-  droppedAtPress: readonly Pin[] = DROPPED,
+  droppedAtPress: readonly Pin[] = serverPinsCurrent() ? DROPPED : [],
   supersede?: QueuedChoice,
 ) {
   const context = givenContext || pageSaveContext(page);
@@ -270,19 +270,6 @@ async function savePageVerdict(
     sameLogin = () => META?.me.login === context.login,
     here = () => sameLogin() && DOC === context.doc,
     sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
-  /** Use an applied snapshot only. A split live and Trash read cannot confirm either verdict. */
-  const canSupersede = ({ savedId, visibleId }: QueuedChoice) => {
-    const current = currentVerdictOn(context.doc, page);
-    return (
-      sameScope() &&
-      composerQueue().keyed() &&
-      current?.id === visibleId &&
-      verdictOf(current) !== key &&
-      !!findAnyPin(savedId) &&
-      !!findAnyPin(visibleId) &&
-      !DROPPED.some((pin) => pin.id === savedId || pin.id === visibleId)
-    );
-  };
   const fail = (text: string) => {
     if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
   };
@@ -299,8 +286,27 @@ async function savePageVerdict(
     );
     fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
   };
+  /** Reject an inconclusive read visibly. A split live and Trash read cannot confirm either verdict. */
+  const canSupersede = ({ confirmedId, visibleId }: QueuedChoice, applied = true) => {
+    if (!sameScope()) return false;
+    if (!confirmedId || !applied || !serverPinsCurrent()) {
+      failed(translate('서버에 닿지 않습니다'));
+      return false;
+    }
+    for (const id of [confirmedId, visibleId]) {
+      const dropped = DROPPED.some((pin) => pin.id === id);
+      if (dropped || !findAnyPin(id)) {
+        failed(
+          dropped ? translateTemplate('핀 #{id} 삭제됨', { id }) : translateTemplate('핀 #{id} 이 없습니다', { id }),
+        );
+        return false;
+      }
+    }
+    const current = currentVerdictOn(context.doc, page);
+    return composerQueue().keyed() && current?.id === visibleId && verdictOf(current) !== key;
+  };
+  let confirmedId: number | null = null;
   let saved = false,
-    listed = false,
     got = 0;
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
@@ -342,6 +348,7 @@ async function savePageVerdict(
   if (queuedRetry) rememberKey();
   if (onUndo) refocusLineWord(page, key);
   try {
+    if (supersede?.confirmedId && !canSupersede(supersede)) return;
     const answer = (
       await api('POST /api/pick', {
         body: {
@@ -415,8 +422,8 @@ async function savePageVerdict(
       }
       if (!sameLogin()) return null;
       if (!data.replay) return data;
-      // Both the retry and the lookup can name a deleted pin. A failed or overtaken read proves nothing.
-      const loaded = await loadPins();
+      // Both the retry and the lookup can name a deleted pin. Only the latest applied server answers count.
+      const loaded = (await loadServerPins()) && serverPinsCurrent();
       if (!sameLogin()) return null;
       const { id } = data,
         dropped = DROPPED.some((pin) => pin.id === id),
@@ -435,7 +442,7 @@ async function savePageVerdict(
       return null;
     };
     // The pick can outlast either verdict. Keep the old key for any further repeats until the new write actually starts.
-    if (supersede && (!canSupersede(supersede) || !(await loadPins()) || !canSupersede(supersede))) return;
+    if (supersede && (!canSupersede(supersede) || !canSupersede(supersede, await loadServerPins()))) return;
     const result = await write(supersede ? undefined : retry);
     if (!result || !sameLogin()) return;
     const { id } = result;
@@ -459,7 +466,7 @@ async function savePageVerdict(
     );
     // the reason popover: a draft on this line moves to the new verdict
     if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
-    listed = !!result.replay || (await loadPins());
+    if (result.replay || (await loadServerPins())) confirmedId = id;
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
@@ -507,7 +514,9 @@ async function savePageVerdict(
         const samePress = next.key === key && next.visit.seq === visit.seq && next.build === context.build;
         // A failed refresh leaves stale rows. Never use them to turn a repeat into a new write.
         const choice =
-          samePress && attempt && listed && next.visibleId > got ? { savedId: got, visibleId: next.visibleId } : null;
+          samePress && attempt && saved && next.visibleId > got && !next.dropped.some((pin) => pin.id === got)
+            ? { confirmedId, visibleId: next.visibleId }
+            : undefined;
         if (!samePress || (composerQueue().keyed() && (attempt || !saved))) {
           const fresh = here() && !samePress ? pageSaveContext(page) : null;
           if (next.how === 'key') KEY_SAVE_OUT.add(slot);
@@ -518,7 +527,7 @@ async function savePageVerdict(
             fresh || context,
             samePress ? attempt : undefined,
             next.dropped,
-            choice && canSupersede(choice) ? choice : undefined,
+            choice,
           );
         }
       }

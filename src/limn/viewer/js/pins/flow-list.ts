@@ -140,7 +140,8 @@ async function loadPeople() {
 // A refresh that started earlier must not replace one already applied from a newer request. A failed request claims no
 // snapshot.
 let PINS_LOAD_SEQ = 0,
-  PINS_APPLIED_SEQ = 0;
+  PINS_APPLIED_SEQ = 0,
+  PINS_SERVER_SEQ = 0;
 // Applies an accepted snapshot: announces transitions on the status line, keeps active editors honest (an edit or reply
 // whose pin left says so there too, with a dot on [핀 N]), then redraws the current document.
 /**
@@ -203,46 +204,45 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
 // stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
+/** Apply both lists together and record whether the server answered both. Offline copies remain displayable. */
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
-  let rows;
+  let active;
   try {
-    rows = (
-      await api('GET /api/pins', {
-        query: '?all=1',
-        what: '핀 읽기',
-        where: NOTICE_HOST.LIST,
-        retry: () => {
-          loadPins();
-        },
-      })
-    ).data;
+    active = await api('GET /api/pins', {
+      query: '?all=1',
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
   } catch (error) {
     return false;
   }
   if (seq < PINS_APPLIED_SEQ) return false;
-  let dropped: Pin[] = [];
+  let trash;
   // Said, not silent: this read failing stops the whole snapshot from being applied, and a refresh that stops
   // without a word looks like a list that simply did not change (docs/handbook/viewer.md §알림 자리).
   try {
-    dropped =
-      (
-        await api('GET /api/pins/dropped', {
-          what: '삭제한 핀',
-          where: NOTICE_HOST.LIST,
-          retry: () => {
-            loadPins();
-          },
-        })
-      ).data.dropped || [];
+    trash = await api('GET /api/pins/dropped', {
+      what: '삭제한 핀',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
   } catch (error) {
     return false;
   }
   if (seq < PINS_APPLIED_SEQ) return false;
   loadPeople();
+  const rows = active.data,
+    dropped = trash.data.dropped || [];
   // All-document lists drive notices; only the current document's open and done pins drive its marks and rows.
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
+  if (!active.cached && !trash.cached) PINS_SERVER_SEQ = seq;
   applyPinLists(rows, dropped, derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING));
   return true;
 }
@@ -255,6 +255,16 @@ async function loadPinsNow(): Promise<boolean> {
   const since = PINS_LOAD_SEQ;
   await loadPins();
   return PINS_APPLIED_SEQ > since;
+}
+
+/** Only an applied snapshot with two network answers can confirm a write or withdrawal. */
+function serverPinsCurrent(): boolean {
+  return PINS_SERVER_SEQ > 0 && PINS_SERVER_SEQ === PINS_APPLIED_SEQ;
+}
+
+/** A later applied read can supply the proof, provided neither half of its snapshot is a stored copy. */
+async function loadServerPins(): Promise<boolean> {
+  return (await loadPinsNow()) && serverPinsCurrent();
 }
 // [검토 M], the review chip and a review message's [보기]: the review section, opened and scrolled to; its dot goes
 // (seen).
@@ -876,6 +886,8 @@ export {
   jumpToCard,
   loadPins,
   loadPinsNow,
+  loadServerPins,
+  serverPinsCurrent,
   marks,
   revealCard,
   setListOrder,
