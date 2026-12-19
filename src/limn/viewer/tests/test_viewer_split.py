@@ -20,7 +20,7 @@ from limn.administration import serve_documents as startup_documents
 
 import helpers_figure
 from helpers import minimal_pdf, ps
-from helpers_browser import VIEWPORTS, BrowserBase, booted, settle, watch_idle
+from helpers_browser import VIEWPORTS, BrowserBase, Finger, booted, settle, watch_idle
 
 BUILD = helpers_figure.BUILD1
 DOCS = ["ms=본문:main.tex", "rv=리뷰어:reviewer.pdf", "nt=노트:note.md", "tx=코드:check.py"]
@@ -463,7 +463,7 @@ class Swap(SplitBase):
     """[⇄] trades the two documents, each at the spot the other pane had; a switch that fails leaves both, a document
     chosen while the switch is under way stays."""
 
-    def test_swap_is_next_to_the_grip_and_preserves_the_split(self):
+    def test_swap_is_centered_on_the_grip_and_preserves_the_split(self):
         """The swap target straddles the divider in either orientation and leaves its position alone."""
         for device, axis in ((DESKTOP, "x"), (PHONE, "y")):
             with self.subTest(axis=axis):
@@ -472,11 +472,14 @@ class Swap(SplitBase):
                 grip, swap = box(page, "#split-grip"), box(page, "#split-swap")
                 for coord, size in (("x", "width"), ("y", "height")):
                     offset = abs(swap[coord] + swap[size] / 2 - grip[coord] - grip[size] / 2)
-                    if coord == axis:
-                        self.assertLessEqual(offset, 0.5)
-                    else:
-                        self.assertGreaterEqual(offset, swap[size] / 2 + 16)
-                        self.assertLessEqual(offset, 60)
+                    self.assertLessEqual(offset, 0.5)
+                # Both visible handles flanking the button must belong to the separator.
+                for delta in (-36, 36):
+                    x = grip["x"] + grip["width"] / 2 + (delta if axis == "y" else 0)
+                    y = grip["y"] + grip["height"] / 2 + (delta if axis == "x" else 0)
+                    self.assertEqual(
+                        page.evaluate("([x,y]) => document.elementFromPoint(x,y).id", [x, y]), "split-grip"
+                    )
                 if device == PHONE:
                     self.assertLessEqual(swap["y"] + swap["height"], box(page, "#split-head")["y"])
                     page.tap("#split-swap")
@@ -485,6 +488,30 @@ class Swap(SplitBase):
                 page.wait_for_function("DOC==='nt' && SPLIT.doc==='ms'")
                 settle(page)
                 self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "40")
+
+    def test_dragging_from_the_center_resizes_without_swapping(self):
+        """A drag from the button resizes the panes, and the next tap or click still swaps them."""
+        for device, coord, dx, dy in ((DESKTOP, "x", 60, 0), (PHONE, "y", 0, 60)):
+            with self.subTest(axis=coord):
+                page = self.view(device=device)
+                self.open_split(page, "nt")
+                swap = box(page, "#split-swap")
+                x, y = swap["x"] + swap["width"] / 2, swap["y"] + swap["height"] / 2
+                if device == PHONE:
+                    Finger(page.context.new_cdp_session(page)).down(x, y).glide(x + dx, y + dy).up()
+                else:
+                    page.mouse.move(x, y)
+                    page.mouse.down()
+                    page.mouse.move(x + dx, y + dy, steps=5)
+                    page.mouse.up()
+                settle(page)
+                self.assertAlmostEqual(box(page, "#split-swap")[coord], swap[coord] + 60, delta=1)
+                self.assertEqual(self.state(page)["main"], "ms")
+                if device == PHONE:
+                    page.tap("#split-swap")
+                else:
+                    page.click("#split-swap")
+                page.wait_for_function("DOC==='nt' && SPLIT.doc==='ms'")
 
     def test_drag_highlights_the_grip_and_dismisses_its_tooltip(self):
         """Feedback stays on the divider while it moves, with no tooltip left at the point of the press."""
@@ -495,7 +522,7 @@ class Swap(SplitBase):
         idle = grip.evaluate(color)
         before = box(page, "#split-grip")
         # A press near the left edge of the extended hit area keeps its offset as the grip moves.
-        x, y = before["x"] - 6, before["y"] + before["height"] / 2
+        x, y = before["x"] - 6, before["y"] + before["height"] / 2 - 36
         page.mouse.move(x, y)
         page.wait_for_selector("#tip:visible")
         page.mouse.down()
@@ -763,7 +790,7 @@ class Keyboard(SplitBase):
             self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), now, key)
         center, side = box(page, "#pdf-center"), box(page, "#split")
         self.assertAlmostEqual(side["width"] / (center["width"] + side["width"]), 0.25, delta=0.02)
-        page.dblclick("#split-grip")
+        page.dblclick("#split-grip", position={"x": 3, "y": box(page, "#split-grip")["height"] / 2 + 36})
         settle(page)
         self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "50")
 
@@ -799,7 +826,7 @@ class Bands(SplitBase):
             "a press on the side pane went to the main one",
         )
         # A finger's 44px on the grip, centred on the bar across the whole width (.hit, responsive.css).
-        for fx, dy in ((0.25, -18), (0.5, 0), (0.75, 18)):
+        for fx, dy in ((0.25, -18), (0.75, 18)):
             at = [grip["x"] + grip["width"] * fx, grip["y"] + grip["height"] / 2 + dy]
             self.assertEqual(page.evaluate("([x, y]) => document.elementFromPoint(x, y).id", at), "split-grip", at)
         # The room at each pane's end stays: the last line or page scrolls up past the pane's middle.

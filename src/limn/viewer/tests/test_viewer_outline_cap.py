@@ -457,6 +457,7 @@ class LongOutline(OutlineBase):
         self.load(phone, grouped_tree(CAP + 40, 2))
         phone.click("#btn-pos")
         phone.wait_for_function("document.querySelector('#nav-sheet').open")
+        phone.click("#ns-outline-toggle")
         phone.fill("#ns-outline-search", "S3.4")
         self.assertTrue(phone.evaluate(LISTS)["#ns-outline-items"]["note"].startswith("생략한 목차 항목 40개는"))
 
@@ -514,6 +515,7 @@ class LongOutline(OutlineBase):
             )
         page.click("#btn-pos")
         page.wait_for_function("document.querySelector('#nav-sheet').open")
+        page.click("#ns-outline-toggle")
         self.assertTrue(page.is_visible("#ns-outline"))
 
     def test_picking_an_entry_and_opening_the_sheet_move_the_mark_without_drawing_the_lists_again(self):
@@ -529,6 +531,7 @@ class LongOutline(OutlineBase):
         self.assertEqual(page.evaluate(marks), [[1500], [1500]])
         page.click("#btn-pos")
         page.wait_for_function("document.querySelector('#nav-sheet').open")
+        page.click("#ns-outline-toggle")
         self.assertEqual(page.evaluate(marks), [[1500], [1500]])
         kept = page.evaluate(
             "[...document.querySelectorAll('#outline-items button, #ns-outline-items button')].every((b, i) => b.dataset.kept === String(i))"
@@ -1274,9 +1277,10 @@ class OutlineFollow(OutlineBase):
         self.assertAlmostEqual(got["over"], 48, delta=1, msg=got)
 
     def open_sheet(self, phone):
-        """Tap [본문 3/25 ▾] and read the open sheet (SHEET_ROWS)."""
+        """Tap [본문 3/25 ▾], expand the outline and read the open sheet (SHEET_ROWS)."""
         phone.tap("#btn-pos")
         phone.wait_for_function("document.querySelector('#nav-sheet').open")
+        phone.click("#ns-outline-toggle")
         settle(phone)
         return phone.evaluate(SHEET_ROWS)
 
@@ -1284,7 +1288,7 @@ class OutlineFollow(OutlineBase):
         """390x844, three documents of two pages: the sheet's top part - the head and its search row, the documents, the view,
         the page field and its list - keeps its place, and the outline's own list turns to the current section, whole near its
         middle (#335: the sheet scrolled the top part 1,000px and more away under the head and left a row cut under the
-        filter). No row is cut at any edge; the pages do not move and the focus is the sheet's (SheetFocus)."""
+        filter). No row is cut at any edge; the pages do not move and focus stays on the outline toggle."""
         phone = self.long(**PHONE)
         pages = self.read_to(phone, 2)
         got = self.open_sheet(phone)
@@ -1293,7 +1297,9 @@ class OutlineFollow(OutlineBase):
         self.assertGreater(got["list"], 0, got)
         self.assertLessEqual(got["middle"], got["rowH"], got)
         self.assertEqual(
-            (phone.evaluate("document.querySelector('#left').scrollTop"), got["focus"]), (pages, "nav-sheet"), got
+            (phone.evaluate("document.querySelector('#left').scrollTop"), got["focus"]),
+            (pages, "ns-outline-toggle"),
+            got,
         )
 
     def test_no_row_of_the_phones_sheet_is_cut(self):
@@ -1314,7 +1320,7 @@ class OutlineFollow(OutlineBase):
                     self.assertEqual(got["cut"], [], got)
                     self.assertTrue(got["current"], got)
                     self.assertIn(got["doc"], ("whole", "under") if name == "320x720" else ("whole",), got)
-                    self.assertEqual(got["focus"], "nav-sheet", got)
+                    self.assertEqual(got["focus"], "ns-outline-toggle", got)
 
     def test_a_filter_in_the_sheet_leaves_no_result_cut(self):
         """390x844: the sheet's filter draws its list again with taller rows (a group's line over a name found under two
@@ -1344,7 +1350,7 @@ class OutlineFollow(OutlineBase):
                 phone.wait_for_timeout(200)
                 settle(phone)
                 got = phone.evaluate(SHEET_ROWS)
-                self.assertEqual((got["cut"], got["focus"]), ([], "nav-sheet"), got)
+                self.assertEqual((got["cut"], got["focus"]), ([], "ns-outline-toggle"), got)
                 self.assertIn(got["doc"], ("whole", "under") if stepped else ("whole",), got)
                 self.assertTrue(got["current"] or got["index"] is None, got)
                 self.assertEqual(got["sheet"] > 0, stepped, got)
@@ -1358,7 +1364,7 @@ class OutlineFollow(OutlineBase):
         self.load(phone, grouped_tree(LONG, 2))
         phone.evaluate("() => {updateSectionStrip = () => {}; OUTLINE_SELECTED = 70; markOutline();}")
         got = self.open_sheet(phone)
-        self.assertEqual((got["cut"], got["doc"], got["focus"]), ([], "whole", "nav-sheet"), got)
+        self.assertEqual((got["cut"], got["doc"], got["focus"]), ([], "whole", "ns-outline-toggle"), got)
         self.assertGreater(got["sheet"], 0, got)
         self.assertTrue(got["current"], got)
 
@@ -1455,6 +1461,7 @@ class OutlineFilter(OutlineBase):
                 if device is PHONE:
                     page.click("#btn-pos")
                     page.wait_for_function("document.querySelector('#nav-sheet').open")
+                    page.click("#ns-outline-toggle")
                 elif not page.is_visible(field):  # the foldable's outline is an overlay
                     page.click("#nav-toc-toggle")
                     page.wait_for_selector(field, state="visible")
@@ -1486,6 +1493,7 @@ class OutlineFilter(OutlineBase):
         page = self.figures(**PHONE)
         page.click("#btn-pos")
         page.wait_for_function("document.querySelector('#nav-sheet').open")
+        page.click("#ns-outline-toggle")
         page.fill("#ns-outline-search", "PL64")
         self.assertEqual(
             [r["text"] for r in page.evaluate(ROWS_OF, "#ns-outline-items")],
@@ -1552,6 +1560,7 @@ class OutlineFilter(OutlineBase):
         sheet = self.figures(**PHONE)
         sheet.click("#btn-pos")
         sheet.wait_for_function("document.querySelector('#nav-sheet').open")
+        sheet.click("#ns-outline-toggle")
         sheet.focus("#ns-outline-search")
         sheet.keyboard.press("Enter")
         self.assertTrue(sheet.evaluate("document.querySelector('#nav-sheet').open && OUTLINE_PINNED === null"))
@@ -1614,6 +1623,7 @@ class OutlineFilter(OutlineBase):
         phone = self.figures(**PHONE)
         phone.click("#btn-pos")
         phone.wait_for_function("document.querySelector('#nav-sheet').open")
+        phone.click("#ns-outline-toggle")
         phone.focus("#ns-outline-search")
         sheet = """() => { const f = document.querySelector('#ns-outline-search'), h = document.getElementById(f.getAttribute('aria-describedby'));
           return [h.textContent, getComputedStyle(h).position, document.getElementById('ns-outline-sr').textContent]; }"""
@@ -1664,6 +1674,7 @@ class OutlineFilter(OutlineBase):
         field = "#ns-outline-search"
         page.click("#btn-pos")
         page.wait_for_function("document.querySelector('#nav-sheet').open")
+        page.click("#ns-outline-toggle")
         page.fill(field, "PL6")
         page.focus(field)
         page.keyboard.press("ArrowDown")
@@ -1679,6 +1690,7 @@ class OutlineFilter(OutlineBase):
         self.assertEqual(page.evaluate("OUTLINE_PINNED.index"), 2)
         page.click("#btn-pos")
         page.wait_for_function("document.querySelector('#nav-sheet').open")
+        page.click("#ns-outline-toggle")
         page.focus(field)
         page.keyboard.press("Enter")
         page.wait_for_function("!document.querySelector('#nav-sheet').open")
@@ -1686,7 +1698,7 @@ class OutlineFilter(OutlineBase):
 
     def test_the_overlay_outline_keeps_to_its_keys(self):
         """Where the outline is an overlay (701-900px), Esc from a result goes back to the field and the overlay stays;
-        Esc in the field closes it as before; Enter in the field chooses and the overlay closes."""
+        Esc in the field closes it as before; Enter chooses an entry and leaves the overlay ready for another selection."""
         page = self.figures(viewport={"width": 800, "height": 900})
         page.click("#nav-toc-toggle")
         page.wait_for_function("OUTLINE_MID_OPEN")
@@ -1701,7 +1713,11 @@ class OutlineFilter(OutlineBase):
         page.wait_for_function("OUTLINE_MID_OPEN")
         page.focus("#outline-search")
         page.keyboard.press("Enter")
-        self.assertEqual(page.evaluate("[OUTLINE_PINNED.index, OUTLINE_MID_OPEN]"), [1, False])
+        self.assertEqual(page.evaluate("[OUTLINE_PINNED.index, OUTLINE_MID_OPEN]"), [1, True])
+        page.click("#outline-items [data-index='2']")
+        self.assertEqual(page.evaluate("[OUTLINE_PINNED.index, OUTLINE_MID_OPEN]"), [2, True])
+        page.click("#nav-toc-toggle")
+        self.assertFalse(page.is_visible("#outline"))
 
 
 class FigurePageList(BrowserBase):

@@ -83,6 +83,7 @@ import {
 } from './revisions/flow.ts';
 import {
   openNavigationSheet,
+  toggleSheetOutline,
   switchDoc,
   loadViews,
   applyViewWidth,
@@ -849,6 +850,9 @@ document.addEventListener('click', (event) => {
     case 'nav-sheet-close':
       $('#nav-sheet').close();
       break;
+    case 'ns-outline':
+      toggleSheetOutline();
+      break;
     case 'ns-go':
       goSheetPage();
       break;
@@ -880,7 +884,6 @@ document.addEventListener('click', (event) => {
       toggleOutline();
       break;
     case 'outline-page':
-      if (outlineOverlay() && OUTLINE_MID_OPEN) toggleOutline();
       pickOutline(Number(control.dataset.index));
       break;
     case 'revision':

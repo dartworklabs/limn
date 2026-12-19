@@ -344,6 +344,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     # icons: non-text, 3:1
     "#more .more-grid button > .ic:last-child:not(:first-child)": (ICON, "[더보기] rows' trailing chevron"),
     "#nav-toc-toggle": (ICON, "the outline toggle, an icon button"),
+    "#sel-pop .sp-head button": (ICON, "the selection popover's cancel button"),
     "#search-box button": (ICON, "search's previous, next and close, icon buttons"),
     "#search-field .ic": (ICON, "the search field's magnifier"),
     "#search-open": (ICON, "the folded search field's magnifier button"),
@@ -798,6 +799,7 @@ class ContrastWalk(BrowserBase):
             page.fill("#outline-search", "")
         if page.locator("#btn-pos").is_visible():
             page.click("#btn-pos")
+            page.click("#ns-outline-toggle")
             page.wait_for_selector("#nav-sheet[open] #ns-outline-items button")
             settle(page)
             self.look(page, "navigation sheet", "#nav-sheet")

@@ -4,7 +4,8 @@
 // it. The main pane stays the viewer it is - pins, selection, search, zoom, the changes view, rebuilds - and the swap
 // goes through the main pane's own switch (switchDoc), which keeps a draft and an edit with their document. The
 // address names both documents (#doc=<main>&side=<side>), so a reload opens both again.
-import { DOC, DOCS, LAYOUT, showsSourceLines } from '../app/state.ts';
+import { LAYOUT_MODE } from '../app/rules-tables.ts';
+import { DOC, DOCS, LAYOUT, SIDE_OPEN, showsSourceLines } from '../app/state.ts';
 import { prefs, savePrefs } from '../platform/prefs.ts';
 import { translate } from '../platform/i18n.ts';
 import { isRefusal } from '../platform/api.ts';
@@ -15,7 +16,7 @@ import { hashSide, multiDoc, setSideHash } from '../documents/view-tabs.ts';
 import { forgetView, keepView, keptView, saveView, switchDoc } from '../documents/flow-switch.ts';
 import type { KeptView } from '../documents/flow-switch.ts';
 import { keptSpot } from '../documents/flow-rebuild.ts';
-import { relayout, restoreAnchor, topAnchor } from '../layout/flow.ts';
+import { relayout, restoreAnchor, setSide, topAnchor } from '../layout/flow.ts';
 import { MARKDOWN_VIEW } from '../markdown/state.ts';
 import { readSpot, readingAnchor, restoreReadingAnchor } from '../markdown/view-reading.ts';
 import { readSideMeta, readSideSource } from './api.ts';
@@ -197,13 +198,17 @@ function closeSplit() {
   restoreAnchor(anchor);
   setSideHash(null);
   if (focusInside) {
-    const button = $('#split-open');
-    (button.getClientRects().length ? button : $('#left')).focus({ preventScroll: true });
+    const button = [$('#split-open'), $('#btn-split')].find((entry) => entry.getClientRects().length);
+    (button || $('#left')).focus({ preventScroll: true });
   }
 }
 function toggleSplit() {
   if (SPLIT.open) closeSplit();
-  else openSplit();
+  else {
+    // Otherwise the open sheet can hide the entire second document and its controls.
+    if (LAYOUT === LAYOUT_MODE.NARROW && SIDE_OPEN) setSide(false);
+    openSplit();
+  }
 }
 // The head's chooser picked document doc.
 function chooseSideDoc(doc: string) {

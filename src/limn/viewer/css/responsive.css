@@ -183,6 +183,7 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   .q-hint,.q-hint button{font-size:var(--text-base)}   /* the suggestion button is also 44px (the global button rule); the text is bumped up a step */
   /* [변경 보기] phone/folded-layout QA (2026-09-25): commit selection was 18px, [빌드 경고 보기] was 16px tall */
   #revision-file-row select{min-height:var(--control-h-touch)}
+  .rc-options summary,#revision-range button{min-height:var(--hit)}
   button.rc-row{min-height:var(--row-h-touch);padding:0 var(--space-3) 0 0;font-size:var(--text-base)}
   button.rc-row.side{min-height:var(--row-h)}
   #revision-warning summary{line-height:var(--control-h-touch)}
@@ -281,7 +282,7 @@ body.compact #bar1 .ic{width:18px;height:18px}
    The same selector is re-pinned here, touch-only - since it comes later in source order than the rule above, it wins the specificity tie. */
 @media (pointer:coarse){body.compact #bar1 button{min-width:var(--hit)}}
 /* The phone and tablet-sheet bar is a three-column grid (docs/handbook/viewer.md §모바일 레이아웃): [📍 N 👁 M] [⬚] | the grabber |
-   [본문 ▾] [⋯] - [⋯] alone on the tablet sheet, whose nav bar has the documents. The outer columns are equal, so the grabber's
+   [본문 ▾] [나란히 보기] [⋯] - [⋯] alone on the tablet sheet, whose nav bar has the documents. The outer columns are equal, so the grabber's
    centre is the bar's, the screen's, whatever the language, counts or document; as a flex item centred in the space left between
    unequal groups it sat 31-89px right of it (UX audit P2). Outside the sheet the two groups are display:contents, so the mid and
    wide bars keep their flex order. [⬚] is its icon, named by aria-label. */
@@ -299,7 +300,7 @@ body.lay-narrow #bar1 button{flex:none}
 body.band-phone #btn-select .lbl,body.lay-narrow #bar1.bar-sel-icon #btn-select .lbl{display:none}
 body.compact:not(.band-phone) #bar1:not(.bar-sel-icon) #btn-select{min-width:var(--sel-w,var(--hit));justify-content:center}
 /* [본문 3/25 ▾] (#btn-pos, the phone only): the document's name is the one item that shrinks (an ellipsis, the whole name in
-   aria-label); the pages and the chevron keep their width. */
+   aria-label). With a split button, long counters give up their chevron or total first. */
 #btn-pos{display:none;align-items:center;gap:var(--space-1)}
 body.band-phone #btn-pos{display:inline-flex}
 body.lay-narrow #bar1 #btn-pos{flex:0 1 auto;min-width:0}
@@ -314,9 +315,25 @@ body.lay-narrow #bar1 #btn-pos{flex:0 1 auto;min-width:0}
    only - the layout never changes by width here. */
 @media (max-width:359.98px){body.lay-narrow #bar1 .bar-r{gap:var(--space-1)}body.lay-narrow #bar1 button:not(.btn-icon){padding:0 var(--space-1)}}
 body.compact #bar1 #btn-more{flex:0 0 var(--hit);padding:0}   /* utility = ghost (the same convention as notification/theme/help on desktop) */
-/* The phone and tablet bar's right end: [⋯]'s ink ends on the ink line (--ink), as R2 asks of a ghost at a row's end - centred in
-   its 44px box it ended 4px further in (28 on a phone), across from [📍]'s fill on the edge line. */
-body.lay-narrow #bar1 #btn-more{justify-content:flex-end;padding-right:calc(var(--ink) - var(--edge) - var(--ic-bearing))}
+/* Centre the two utility icons in equal touch targets. The page label can give up its
+   document name first, and on the smallest covers its chevron, before the targets shrink. */
+body.lay-narrow #bar1 #btn-more{justify-content:center}
+#btn-split{display:none}
+body.band-phone:not(.revision-open) #bar1 #btn-split{display:inline-flex;justify-content:center;flex:0 0 var(--hit);padding:0}
+body.band-phone #bar1 #btn-split[aria-pressed=true]{background:var(--accent);color:var(--primary)}
+body.band-phone:not(.revision-open) #bar1 .bar-r:has(#btn-split:not([hidden])){gap:0}
+body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{min-width:var(--hit);padding-inline:var(--space-1)}
+@media (max-width:359.98px){
+  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos{padding-inline:0}
+  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos .ic{display:none}
+}
+@media (max-width:479.98px){
+  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos:is([data-long-position=true],:has(.ddot:not([hidden]))) .ic{display:none}
+  body.band-phone.docs-multi:not(.revision-open) #bar1 #btn-pos .ddot{position:absolute;top:0;right:0}
+}
+@media (max-width:399.98px){
+  body.band-phone.docs-multi:not(.revision-open) #btn-pos b{max-width:100%;overflow:hidden;text-overflow:ellipsis;padding-block:var(--space-1)}
+}
 /* The composer is part of the sheet or panel, on its background (it was --card: a grey box in the white sheet, in the tablet's
    640px column a box of its own); the line under it parts it from the list. Its [⧉] is a ghost at the row's end (R2, btn-ghost on
    every band), drawn at 36px with a 44px hit on touch - it was a 44px bordered box beside the location line. */
@@ -464,11 +481,12 @@ body.lay-narrow #sec-open>.sec-head{border-top:1px solid var(--border)}   /* the
    cross-resolution pass found 12 over 4 and 12 over 8 read low and asked for equal space above and below;
    one 8px gap (the chip's halves meet); 18px icons; counts, words and the page figures trimmed to their cap height
    (text-box), so the row centres every icon on the numbers' cap-height centre; each control answers 44px round its centre. */
-.side-l,#btn-rv,#btn-side>.ic-chevron-down{display:none}
-/* The whole pin chip collapses the sheet, including when the count is abbreviated. */
-body.lay-narrow.side-open #btn-side>.ic-chevron-down{display:block;width:16px;height:16px}
-body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-d{display:none}
-body.lay-narrow.side-open #bar1.bar-tight #btn-side>.ic-chevron-down{width:var(--space-3)}
+.side-l,#btn-rv,#btn-side>.ic-x,#btn-side .side-close{display:none}
+/* The open sheet already shows counts in its section heads. Its first action closes it. */
+body.lay-narrow.side-open #bar1 #btn-side :is(.side-l,.side-n,.side-d){display:none}
+body.lay-narrow.side-open #bar1 #btn-side>.ic-x{display:block;width:16px;height:16px}
+body.lay-narrow.side-open #bar1 #btn-side .side-close{display:block;text-box:trim-both cap alphabetic}
+body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-close{display:none}
 body.lay-narrow #bar1{padding-top:var(--space-3);padding-bottom:var(--space-3);--tb-h:var(--control-h)}   /* open or collapsed: 12 above the row, 12 under it (plus the bottom safe area when collapsed) */
 body.lay-narrow #bar1 #sheet-grip{position:absolute;grid-column:2/3;left:calc(50% - var(--hit) / 2);top:0;height:var(--hit);padding-top:var(--space-1)}   /* its bar in the inset, its 44px box the empty middle column, centred by its offset (no transform: see the hit areas above) */
 body.lay-narrow #bar1 #btn-select{padding:0 var(--space-3)}   /* the tablet sheet's [⬚ 선택] pads like the chip's halves */
@@ -482,7 +500,7 @@ body.lay-narrow #bar1 #btn-pos .ic{width:16px;height:16px;color:var(--muted-fore
    332px only the bar's edges give, to 4px: the cell is 134px at 320. The gap, the icon, the grid and the grabber's 44px stay,
    and nothing changes rows - the decoration a width query may carry (docs/handbook/viewer.md §모바일 레이아웃, issue #418). */
 @media (max-width:331.98px){body.lay-narrow #bar1{padding-left:var(--space-1);padding-right:var(--space-1)}}
-@media (pointer:coarse){body.lay-narrow #bar1 :is(#btn-side,#btn-rv,#btn-select,#btn-pos,#btn-more)::after{top:calc(50% - var(--hit) / 2);height:var(--hit)}
+@media (pointer:coarse){body.lay-narrow #bar1 :is(#btn-side,#btn-rv,#btn-select,#btn-pos,#btn-split,#btn-more)::after{top:calc(50% - var(--hit) / 2);height:var(--hit)}
   body.lay-narrow #bar1 #btn-select::after{left:auto;right:0}   /* the 36px chip's hit reaches left into the gap, never into the grabber's column */
   /* The chip's halves are each at least 44px wide (min-width) and meet: each answers its own box, set by its edges - a
      centring translateX of half a fractional width put the review half's hit box a pixel into the pins half (hit testing
@@ -755,6 +773,9 @@ body:not(.compact) :is(#help,#trash,#more) .ns-grab{display:none}
 #ns-page #ns-page-n{color:var(--muted-foreground);white-space:nowrap}
 #nav-sheet .ns-oh{display:flex;align-items:center;gap:var(--space-2);margin-bottom:var(--space-1)}
 #nav-sheet .ns-oh .ns-h{margin:0;flex:none}
+#nav-sheet #ns-outline-h:has([aria-expanded=false]){flex-grow:1}
+#ns-outline-toggle{width:100%;justify-content:space-between;min-height:var(--hit);padding-inline:var(--space-2)}
+#ns-outline-toggle[aria-expanded=true] .ic{transform:rotate(180deg)}
 #ns-outline-search{flex:1;min-width:0;background:var(--field)}
 /* The sheet's outline is the outline's rows (frame.css: one set of columns, one baseline), at the sheet's sizes. */
 #ns-outline-items{column-gap:var(--space-2)}

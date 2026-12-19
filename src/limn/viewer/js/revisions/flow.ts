@@ -479,13 +479,13 @@ async function loadRevisions() {
   drawRange();
 }
 // ------------------------------------------------ Comparing two commits (docs/handbook/viewer.md §변경 보기)
-// The quick range [마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만] (#revision-range) and the collapsible commit list
+// The quick range [커밋 하나 | 여러 커밋 | 마지막으로 본 뒤 N] (#revision-range) and the collapsible commit list
 // (#revision-commits). The rules below are pure functions of the loaded rows (newest first); showRange() shows
 // their request. What is painted and counted comes from the server's range answer (commit_ids, commits): a range
 // follows ancestry, which the list's positions do not show (a merged line, a base on another line, a pull that merged
 // older commits).
 
-// The range after a row press (id): in [이 커밋만] that commit alone; otherwise that commit to the newest - except
+// The range after a row press (id): in [커밋 하나] that commit alone; otherwise that commit to the newest - except
 // that, right after such a press, a newer row ends the range there, and the start pressed again is that commit alone.
 // Pure.
 function rangePress(rows: { id: string }[], range: RevRange, id: string): RevRange {
@@ -498,8 +498,8 @@ function rangePress(rows: { id: string }[], range: RevRange, id: string): RevRan
     return { mode: RANGE_MODE.FROM, start: range.start, end: id, endSet: true };
   return { mode: RANGE_MODE.FROM, start: id, end: newest, endSet: false };
 }
-// The range after a segment press: [마지막으로 본 뒤] the last-seen commit to the newest; [이 커밋부터] the commit in
-// focus to the newest; [이 커밋만] the commit in focus alone (the newest after [마지막으로 본 뒤]). Pure.
+// The range after a segment press: [마지막으로 본 뒤] the last-seen commit to the newest; [여러 커밋] the commit in
+// focus to the newest; [커밋 하나] the commit in focus alone (the newest after [마지막으로 본 뒤]). Pure.
 function rangeMode(rows: { id: string }[], range: RevRange, mode: string, seen: RevSeen | null): RevRange {
   const newest = rows.length ? rows[0].id : range.end;
   if (mode === RANGE_MODE.LAST) return { mode, start: newest, end: newest, endSet: false };
@@ -507,7 +507,7 @@ function rangeMode(rows: { id: string }[], range: RevRange, mode: string, seen: 
   return { mode, start: focus, end: mode === RANGE_MODE.FROM ? newest : focus, endSet: false };
 }
 // What a range asks the server: {commit, base}, base '' for one commit against its first parent. [마지막으로 본 뒤]
-// compares the last-seen commit with the newest; [이 커밋부터] the start's first parent with the end - a start that is
+// compares the last-seen commit with the newest; [여러 커밋] the start's first parent with the end - a start that is
 // the end, or a root commit (no parent), is that commit alone - or, for the range an update message opened, its base
 // (the last seen commit, range.base) with the end. Pure.
 function rangeRequest(
@@ -598,6 +598,11 @@ function drawRange() {
       count.textContent =
         seenState === SEEN_STATE.OK ? String(REVISION_VIEW.seenN) : seenState === SEEN_STATE.PENDING ? '…' : '';
   }
+  const selected = findMaybe(document, '#revision-range [aria-checked=true]', HTMLButtonElement);
+  if (selected) {
+    findElement($('#revision-commits'), '.rc-current', HTMLElement).textContent = selected.textContent;
+    findElement($('#revision-note'), 'span', HTMLElement).textContent = translate(selected.dataset.tip || '');
+  }
   roveSegment($('#revision-range')); // the group's one Tab stop is the range now chosen (platform/segments.ts)
   renderCommitList();
 }
@@ -621,13 +626,14 @@ function toggleRevisionCommits() {
  */
 function renderCommitList() {
   const box = $('#revision-commits'),
+    list = findElement(box, '.rc-list', HTMLElement),
     rows = REVISION_VIEW.rows,
     seen = REVISION_VIEW.seen;
   const toggle = $('#revision-commits-toggle');
   toggle.hidden = !rows.length;
   box.hidden = toggle.hidden || toggle.getAttribute('aria-expanded') === 'false';
   if (!rows.length) {
-    box.replaceChildren();
+    list.replaceChildren();
     return;
   }
   const focused = document.activeElement,
@@ -668,13 +674,9 @@ ${fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
       : REVISION_VIEW.more
         ? translate('이전 커밋 더 보기')
         : '';
-  const hint =
-    REVISION_VIEW.range.mode === RANGE_MODE.ONE
-      ? '최신이 위 · 누르면 그 커밋 하나'
-      : '최신이 위 · 누르면 그 커밋부터 지금까지';
   setHtml(
-    box,
-    html`<div class="rc-head">${translate(hint)}</div><div class="rc-list">${items}</div>\
+    list,
+    html`${items}\
 ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-more">${lucideIcon('chevron-down')}<span>${more}</span></button>` : ''}`,
   );
   for (const element of findAll(document, '#revision-commits [data-i]', HTMLElement))
@@ -797,9 +799,6 @@ async function showRevision(id: string, format?: string, base?: string) {
   beginRevisionComparison(id, base);
   clearRevisionPdf();
   clearRenderedCompare();
-  $('#revision-note').textContent = REVISION_VIEW.base
-    ? '두 커밋 사이의 누적 변경 · 이 문서의 Git 이력 · 미커밋 수정 제외'
-    : '선택 커밋의 첫 부모와 비교 · 이 문서의 Git 이력 · 미커밋 수정 제외';
   setRevisionPinScope(null);
   COMPARISON_SCOPE.whole = COMPARISON_SCOPE.partial = COMPARISON_SCOPE.fallback = false;
   drawRevisionOther(null);

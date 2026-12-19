@@ -71,11 +71,25 @@ function openNavigationSheet() {
   pageField.placeholder = String(pageNavigation().outlinePage() || 1);
   $('#ns-page-n').textContent = translateTemplate('/ {n}쪽', { n: pageCount });
   pageNavigation().drawSheetPages();
+  setSheetOutline(false);
   showSheet(sheet);
   pageNavigation().revealPageRow($('#ns-pages'));
   pageNavigation().tipCutTitles($('#ns-pages'));
   revealSheetOutline(sheet);
 }
+// Opening the sheet is for a quick document or page jump. Only expand the outline on request.
+function setSheetOutline(open: boolean) {
+  const toggle = $('#ns-outline-toggle');
+  toggle.setAttribute('aria-expanded', String(open));
+  findElement(toggle, 'span', HTMLSpanElement).textContent = translate(open ? '목차 접기' : '목차 펼치기');
+  $('#ns-outline-items').hidden = $('#ns-outline-search').hidden = !open;
+}
+function toggleSheetOutline() {
+  setSheetOutline(!!$('#ns-outline-items').hidden);
+  revealSheetOutline($('#nav-sheet'));
+  $('#ns-outline-toggle').focus({ preventScroll: true });
+}
+
 // The outline's current section in the open sheet (docs/handbook/viewer.md §모바일 레이아웃): the sheet's outline is
 // fitted around its current row (fitNavigationSheet). Nothing but the sheet and its list scroll, and the focus stays on
 // the sheet.
@@ -86,7 +100,8 @@ function revealSheetOutline(sheet: HTMLDialogElement) {
 }
 /** @returns the rows of the sheet's outline (the unread entries' note is not one) */
 function sheetOutlineRows(): HTMLElement[] {
-  return findAll($('#ns-outline-items'), ':scope>button', HTMLElement);
+  const list = $('#ns-outline-items');
+  return list.hidden ? [] : findAll(list, ':scope>button', HTMLElement);
 }
 // the open sheet's height as last fitted to the screen: a filter's fewer results keep it, so the top does not move
 let NAVIGATION_SHEET_HEIGHT = 0;
@@ -246,7 +261,7 @@ for (const target of [window.visualViewport, window])
       if (sheet.open)
         requestAnimationFrame(() => {
           if (!sheet.open) return;
-          if (!$('#ns-outline-search').value.trim()) {
+          if ($('#ns-outline-search').hidden || !$('#ns-outline-search').value.trim()) {
             revealSheetOutline(sheet);
             return;
           }
@@ -639,6 +654,7 @@ export {
   loadViews,
   refitFilteredSheet,
   openNavigationSheet,
+  toggleSheetOutline,
   restoreView,
   saveView,
   switchDoc,

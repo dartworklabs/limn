@@ -3,7 +3,9 @@
    <section>, so the previous header gets pushed out once the next section arrives. --stick-top is the height of the tool bar (#bar1) stuck at the
    top in compact mode (measured by JS). The toggle button carries chevron - name - count - (collapsed only) 'new N'; tools follow it. A closed pin is a flat row, not a card. */
 .lsec{position:relative}
-.lsec+.lsec{margin-top:var(--space-3)}
+/* Only an expanded section needs space between its content and the next divider. */
+.lsec:has(>.sec-head .sec-tg[aria-expanded=true]):has(~.lsec:not([hidden])){margin-bottom:var(--space-3)}
+#list .sec-head:has(.sec-tg[aria-expanded=false]){margin-bottom:0;padding-block:var(--space-2)}
 .sec-head{position:sticky;top:var(--stick-top,0px);z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2);
   background:var(--sidebar);margin:0 calc(-1 * var(--space-3)) var(--space-1);padding:var(--space-1) var(--space-3);border-top:1px solid var(--border);scroll-margin-top:var(--stick-top,0px)}
 #sec-open>.sec-head{border-top:0}

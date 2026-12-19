@@ -299,7 +299,7 @@ class RevisionZoom(BrowserBase):
         """Safari-style gesture events stay local; fields keep native shortcuts."""
         page = self.comparison()
         page.evaluate(
-            "(f=>{f.id='t-field';document.getElementById('revision-head').appendChild(f);f.focus();})(document.createElement('input'))"
+            "(f=>{f.id='t-field';document.getElementById('revision-controls').appendChild(f);f.focus();})(document.createElement('input'))"
         )
         page.keyboard.press("Control+Equal")
         self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "100%")

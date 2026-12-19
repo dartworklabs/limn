@@ -1490,20 +1490,23 @@ class PhoneSheet(ViewerBase):
 
     SH = "(()=>{const r=document.querySelector('#right').getBoundingClientRect();return {top:r.top,h:r.height,open:SIDE_OPEN};})()"
 
-    def test_one_tap_on_the_down_chevron_collapses_the_sheet(self):
+    def test_one_tap_on_the_close_button_collapses_the_sheet(self):
         for device in (PHONE, phone(320, 720), phone(673, 841)):
             with self.subTest(device=device):
                 page = self.view(device)
                 top = page.locator("#nav-side")
                 toggle = page.locator("#btn-side")
                 (top if device["viewport"]["width"] >= 600 else toggle).tap()
-                arrow = toggle.locator(".ic-chevron-down")
-                self.assertTrue(arrow.is_visible())
+                close = toggle.locator(".ic-x")
+                self.assertTrue(close.is_visible())
+                self.assertIn("닫기", toggle.get_attribute("aria-label"))
+                if device["viewport"]["width"] > 320:
+                    self.assertIn("닫기", toggle.inner_text())
                 self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
                 self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
-                self.tap(self.cdp(page), *self.center(page, "#btn-side .ic-chevron-down"))
+                self.tap(self.cdp(page), *self.center(page, "#btn-side .ic-x"))
                 page.wait_for_function("!SIDE_OPEN")
-                self.assertFalse(arrow.is_visible())
+                self.assertFalse(close.is_visible())
                 self.assertEqual(top.get_attribute("aria-expanded"), "false")
 
     def test_dragging_the_tool_bar_moves_the_sheet_and_swallows_the_button_click(self):
@@ -3294,7 +3297,7 @@ CHIP_ROW = """() => {const q = s => document.querySelector(s), R = e => e.getBou
   const top = Math.min(...I.map(b => b.top)), bottom = Math.max(...I.map(b => b.bottom)), gaps = [];
   for (const cell of bar.querySelectorAll(':scope>.bar-l,:scope>.bar-r')) {const k = [...cell.children].filter(vis).map(R);
     for (let i = 1; i < k.length; i++) gaps.push(r2(k[i].left - k[i - 1].right));}
-  const n = cy(q('#side-n')), pos = vis(q('#btn-pos'));
+  const n = cy(vis(q('#side-n')) ? q('#side-n') : q('#btn-side .ic-x')), pos = vis(q('#btn-pos'));
   return {insetTop: r2(top - B.top), insetBottom: r2(B.bottom - bottom), height: r2(bottom - top), grabber: [r2(gTop - B.top), r2(top - gTop - 4)],
     centre: r2(g.left + g.width / 2 - (B.left + B.width / 2)), gaps, edges: [r2(I[0].left - B.left), r2(B.right - I[I.length - 1].right)],
     off: [r2(cy(q('#btn-select svg')) - n), r2(cy(q('#btn-rv .rv-c')) - n)].concat(pos ? [r2(cy(q('#btn-pos svg')) - n), r2(cy(q('#btn-pos b')) - n)] : []),
@@ -3338,7 +3341,7 @@ class BarChip(ViewerBase):
         """411x908 (phone, edges 12) and 768x1024 (tablet sheet, 16), light and dark: the controls are 28px high, 12px under
         the sheet's edge and 12px above the row's end (4px before the cross-resolution pass); the grabber 4px from the edge and 4px from the controls, on the centre
         within 1px; gaps 8px (the chip's halves meet); the select icon, the review count and (the phone's) chevron and page
-        figures within 0.5px of the open count's cap-height centre; the words '핀 3' and '검토 1'."""
+        figures within 0.5px of the open count's cap-height centre; the words '닫기' and '검토 1'."""
         for (w, h), edge in (((411, 908), 12), ((768, 1024), 16)):
             for dark in (False, True):
                 with self.subTest(w=w, dark=dark):
@@ -3354,7 +3357,7 @@ class BarChip(ViewerBase):
                     self.assertEqual(set(got["gaps"][1:]), {8})
                     self.assertEqual(got["edges"], [edge, edge])
                     self.assertTrue(all(abs(o) <= 0.5 for o in got["off"]), got["off"])
-                    self.assertEqual(got["words"], ["핀 3", "검토 1"])
+                    self.assertEqual(got["words"], ["닫기", "검토 1"])
 
     def test_each_half_always_says_what_it_counts_and_nothing_spills(self):
         """344, 360, 411 and 430 wide, Korean and English, the fixture's counts and the fullest (123 | 12): each half shows
@@ -4756,16 +4759,6 @@ STATUS_LINE = """() => {const q = s => document.querySelector(s), B = e => {cons
     bar: bar ? {role: bar.getAttribute('role'), now: bar.getAttribute('aria-valuenow')} : null};}"""
 # The status line's progress bar has the value %s (aria-valuenow); false while it has none or there is no bar.
 BAR_NOW = "document.querySelector('#status .st-bar')?.getAttribute('aria-valuenow')==='%s'"
-# The bar's optical ends: [📍]'s gaps from its fill to the pin's ink and from the pill (else the count) to the fill's end,
-# and the room right of [⋯]'s ink to the bar's column edge. Ink = the shapes' boxes widened by half the stroke.
-OPTICAL = """() => {const q = s => document.querySelector(s), b = q('#btn-side').getBoundingClientRect();
-  const ink = svg => {const sc = svg.getBoundingClientRect().width / 24, half = (parseFloat(getComputedStyle(svg).strokeWidth) || 2) * sc / 2;
-    const rs = [...svg.querySelectorAll('path,circle,line,rect,polyline')].map(e => e.getBoundingClientRect());
-    return {l: Math.min(...rs.map(r => r.left)) - half, r: Math.max(...rs.map(r => r.right)) + half};};
-  const pill = q('#btn-side .rv-n'), t = document.createRange(); t.selectNodeContents(q('#side-n'));
-  const end = pill && !pill.hidden ? pill.getBoundingClientRect().right : t.getBoundingClientRect().right;
-  const pin = ink(q('#btn-side .pin-ic svg')), more = ink(q('#btn-more svg'));
-  return {gapL: pin.l - b.left, gapR: b.right - end, moreInk: q('#bar1').getBoundingClientRect().right - more.r};}"""
 # The notification switch made switchable and off: its track's contrast against the [더보기] sheet (WCAG ratio).
 SWITCH_OFF = """() => {const b = document.getElementById('m-notify'); b.disabled = false; b.setAttribute('aria-checked', 'false');
   const rgb = e => getComputedStyle(e).backgroundColor.match(/[\\d.]+/g).slice(0, 3).map(Number);
@@ -4846,6 +4839,7 @@ class OutlineRows(ViewerBase):
                 )
                 if selector == "#ns-outline-items":
                     page.click("#btn-pos")
+                    page.click("#ns-outline-toggle")
                     page.wait_for_function("document.querySelector('#nav-sheet').open")
                 settle(page)
                 got = page.evaluate(
@@ -5235,15 +5229,69 @@ class BarAndSheets(ViewerBase):
         self.assertGreaterEqual(gap, 4)
         self.assertLessEqual(gap, 6)
 
-    def test_the_bars_right_end_is_optically_even(self):
-        """[⋯]'s ink ends on the ink line (--ink: 24px from a phone's edge, 28 from the tablet column's), within R2's 2px, as
-        the left end's chip starts on the edge line. (The pin glyph's side-bearing correction is gone with the glyph: the
-        sheet bar is words first, and BarChip measures its centres.)"""
-        for device, ink in ((BAR_PHONES[0], 24), (BAR_PHONES[1], 24), (BAR_TABLETS[1], 28)):
+    def test_more_icon_is_centred_inside_its_hit_area(self):
+        for device in (BAR_PHONES[0], BAR_PHONES[1], BAR_TABLETS[1]):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.view(device, init=NO_PNG_CHIP)
-                got = page.evaluate(OPTICAL)
-                self.assertAlmostEqual(got["moreInk"], ink, delta=2, msg=got)
+                button, icon = (page.locator(s).bounding_box() for s in ("#btn-more", "#btn-more svg"))
+                self.assertAlmostEqual(button["x"] + button["width"] / 2, icon["x"] + icon["width"] / 2, delta=0.5)
+
+    def test_the_phone_offers_split_beside_the_page_and_more_buttons(self):
+        for width in (320, 344, 390, 430):
+            with self.subTest(width=width):
+                page = self.docs_view(phone(width, 840))
+                self.assertEqual(page.evaluate(BAR)["right"], ["btn-pos", "btn-split", "btn-more"])
+                self.assertEqual(page.evaluate(BAR)["spill"], [])
+                self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
+                page.tap("#btn-side")
+                page.wait_for_selector("body.side-open")
+                page.tap("#btn-split")
+                page.wait_for_selector("body:not(.side-open) #split")
+                self.assertLess(
+                    page.locator("#split-head").bounding_box()["y"], page.locator("#right").bounding_box()["y"]
+                )
+                self.assertEqual(page.get_attribute("#btn-split", "aria-pressed"), "true")
+                page.tap("#split-close")
+                self.assertEqual(page.get_attribute("#btn-split", "aria-pressed"), "false")
+                self.assertEqual(page.evaluate("document.activeElement.id"), "btn-split")
+
+    def test_the_split_button_leaves_room_for_the_current_page_on_a_phone(self):
+        for width in (320, 400):
+            with self.subTest(width=width):
+                page = self.docs_view(phone(width, 840))
+                # Exercise the counter without asking the fixture to build a thousand PDF pages.
+                got = page.evaluate("""() => {
+                    const pages = META.pages, label = document.querySelector('#btn-pos-p');
+                    try {
+                        META.pages = Array(1234).fill(pages[0]);
+                        updateSectionStrip();
+                        return [label.innerText, label.scrollWidth <= label.clientWidth,
+                            document.querySelector('#btn-pos').getAttribute('aria-label')];
+                    } finally {
+                        META.pages = pages;
+                        updateSectionStrip();
+                    }
+                }""")
+                self.assertEqual(got[:2], ["1" if width < 400 else "1/1234", True])
+                self.assertIn("1234", got[2])
+
+    def test_a_folded_pin_heading_centres_its_button_between_dividers(self):
+        for device in (MOUSE_MID, BAR_PHONES[0]):
+            with self.subTest(width=device["viewport"]["width"]):
+                page = self.view(device)
+                if not page.is_visible("#open-toggle"):
+                    page.click("#btn-side")
+                # Review cards also use the ordering row between the two section headings.
+                page.click("#review-toggle")
+                page.click("#open-toggle")
+                self.assertFalse(page.is_visible("#list-order"))
+                head, button, following = (
+                    page.locator(s).first.bounding_box()
+                    for s in ("#sec-open .sec-head", "#open-toggle", "#sec-open ~ .lsec:visible .sec-head")
+                )
+                self.assertAlmostEqual(
+                    button["y"] - head["y"], following["y"] - button["y"] - button["height"], delta=1
+                )
 
     def test_the_notification_switch_shows_when_off_and_names_its_reason(self):
         """The switch's off track reaches 3:1 against the sheet where it can be switched (review of PR D: 1.48:1 light,
@@ -5282,10 +5330,33 @@ class BarAndSheets(ViewerBase):
                 self.assertEqual((got["focus"], got["current"]), ("nav-sheet", "ms"))
                 self.assertEqual(page.evaluate(MISSES_44, "#nav-sheet button,#nav-sheet input"), [])
 
+    def test_the_sheet_opens_short_and_expands_its_outline_only_on_request(self):
+        page = self.docs_view(BAR_PHONES[0])
+        self.open_nav(page)
+        toggle = page.locator("#ns-outline-toggle")
+        sheet = page.locator("#nav-sheet")
+        short = sheet.bounding_box()["height"]
+        self.assertEqual(toggle.get_attribute("aria-expanded"), "false")
+        self.assertFalse(page.is_visible("#ns-outline-search"))
+        self.assertFalse(page.is_visible("#ns-outline-items"))
+        self.assertTrue(page.is_visible("#ns-pages"))
+        toggle.press("Enter")
+        self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
+        self.assertTrue(page.is_visible("#ns-outline-search"))
+        self.assertTrue(page.is_visible("#ns-outline-items"))
+        self.assertGreater(sheet.bounding_box()["height"], short)
+        toggle.click()
+        self.assertAlmostEqual(sheet.bounding_box()["height"], short, delta=1)
+        toggle.click()
+        page.click("#nav-sheet [data-act=nav-sheet-close]")
+        self.open_nav(page)
+        self.assertEqual(toggle.get_attribute("aria-expanded"), "false")
+        self.assertAlmostEqual(sheet.bounding_box()["height"], short, delta=1)
+
     def test_the_current_section_shows_in_the_outlines_own_list_and_no_row_is_cut(self):
         """A 30-entry outline: the sheet opens at its top, its documents, view and page field in place, and the outline's own
         list shows its current section whole - from its first rows when that is among them, turned to it when it is deep. No
-        row is cut at the head, the outline's filter, the list's foot or the sheet's bottom, and the focus stays on the sheet."""
+        row is cut at the head, the outline's filter, the list's foot or the sheet's bottom, and focus stays on the outline toggle."""
         for selected in (2, 25):
             with self.subTest(selected=selected):
                 page = self.docs_view(BAR_PHONES[0])
@@ -5296,9 +5367,10 @@ class BarAndSheets(ViewerBase):
                     selected,
                 )  # an outline longer than the sheet, its current section fixed (the reading line would move it)
                 self.open_nav(page)
+                page.click("#ns-outline-toggle")
                 got = page.evaluate(SHEET_ROWS)
                 self.assertEqual(
-                    (got["cut"], got["doc"], got["sheet"], got["focus"]), ([], "whole", 0, "nav-sheet"), got
+                    (got["cut"], got["doc"], got["sheet"], got["focus"]), ([], "whole", 0, "ns-outline-toggle"), got
                 )
                 self.assertTrue(got["current"], got)
                 if selected == 2:
@@ -5326,6 +5398,7 @@ class BarAndSheets(ViewerBase):
         page.press("#ns-page-in", "Enter")
         page.wait_for_function(closed + "&&topAnchor().page===2")
         self.open_nav(page)
+        page.click("#ns-outline-toggle")
         page.click("#ns-outline-items [data-index='0']")
         page.wait_for_function(closed + "&&OUTLINE_SELECTED===0&&topAnchor().page===1")
         self.open_nav(page)

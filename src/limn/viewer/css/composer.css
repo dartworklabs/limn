@@ -110,7 +110,7 @@ button.xp-row{cursor:pointer;min-width:0;justify-content:stretch}
 @media (hover:hover){button.xp-row:where(:not(:disabled,[aria-disabled="true"])):hover .xp-chip.add{background:color-mix(in srgb,var(--primary) 24%,transparent)}}
 /* The note popover by the selection box (#sel-pop, composer/view-selection-popover.ts, docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모'): a
    floating note surface, 320px wide, three rows on one left and one right edge at its 12px padding - the
-   location and [Esc], the note field (two lines), [자세히 →] ... [저장]. [자세히]'s ghost padding is pulled out so its text
+   location and a cancel button, the note field (two lines), [자세히 →] ... [저장]. [자세히]'s ghost padding is pulled out so its text
    stands on that edge with the location's; each row centres its text. Placed by JS in the PDF area's free part. */
 #sel-pop{position:fixed;z-index:15;left:0;top:0;width:320px;padding:var(--space-2) var(--space-3) var(--space-3);background:var(--note-paper);
   color:var(--popover-foreground);border:0;border-radius:var(--radius-lg);box-shadow:var(--shadow-note);font-size:var(--text-base)}
@@ -125,7 +125,7 @@ body.compact #composer .c-loc-row::before{left:calc(-1 * var(--edge))}
 #sel-pop[hidden]{display:none}
 #sel-pop .sp-head{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-sm);line-height:16px}
 #sel-pop .sp-loc{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);color:var(--primary)}
-#sel-pop kbd{flex:none;color:var(--muted-foreground);line-height:16px}
+#sel-pop .sp-head button{flex:none;width:var(--control-h-sm);height:var(--control-h-sm);padding:0;color:var(--muted-foreground)}
 #sel-pop textarea{display:block;width:100%;min-height:0;margin:var(--space-1) 0 var(--space-2);resize:none}
 #sel-pop .sp-acts{display:flex;align-items:center;gap:var(--space-2)}
 #sel-pop .sp-acts .sp{flex:1}

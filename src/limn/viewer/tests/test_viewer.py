@@ -847,7 +847,7 @@ class FrontendMobileStructure(unittest.TestCase):
                 "body.lay-narrow #sheet-grip",
                 "body.lay-narrow #bar1",
                 "body.md-surface #left",
-                "body.split-open #split-grip:not([hidden])",
+                "body.split-open:not(.revision-open) .split-divider",
             ],
         )
         self.assertIn("body.md-surface #left{touch-action:pan-x pan-y pinch-zoom}", css_nc)

@@ -7,14 +7,15 @@
    never a coloured band on one edge. */
 #split,.split-divider{display:none}
 body.split-open:not(.revision-open) #split:not([hidden]){display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--background)}
-/* The swap and the separator are siblings: pressing one cannot start the other's gesture. Keep the centre free for
-   dragging and double-clicking, with the swap a touch target away along the same axis. */
-body.split-open:not(.revision-open) .split-divider{display:block;position:relative;z-index:6;flex:none}
-body.split-open #split-grip:not([hidden]){position:absolute;inset:0;touch-action:none}
+/* Centre swap between two identical drag handles. The same separator owns both handles, and a drag
+   that begins on the button can cross onto it without the browser taking over to scroll. */
+body.split-open:not(.revision-open) .split-divider{display:block;position:relative;z-index:6;flex:none;touch-action:none}
+body.split-open #split-grip:not([hidden]){position:absolute;inset:0}
 #split-grip{background:var(--border);cursor:col-resize;-webkit-tap-highlight-color:transparent}
 #split-grip::before{content:'';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:var(--space-1);
-  height:var(--control-h-md);border-radius:var(--radius-sm);background:var(--grabber)}
-#split-swap{position:absolute;left:50%;top:calc(50% + var(--hit));transform:translate(-50%,-50%);background:var(--popover);box-shadow:var(--shadow-xs)}
+  height:var(--control-h-sm);border-radius:var(--radius-sm);color:var(--grabber);
+  box-shadow:0 calc(-1 * var(--control-h-lg)) currentColor,0 var(--control-h-lg) currentColor}
+#split-swap{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--popover);box-shadow:var(--shadow-xs)}
 @media (hover:hover){#split-swap:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 @media (pointer:coarse){#split-swap{min-width:0;min-height:0;width:var(--control-h-md);height:var(--control-h-md)}}
 /* A mouse's reach: 9px past each side of the bar. Touch has the .hit utility's centred 44px box (responsive.css), which
@@ -22,7 +23,9 @@ body.split-open #split-grip:not([hidden]){position:absolute;inset:0;touch-action
 @media not all and (pointer:coarse){#split-grip::after{content:'';position:absolute;inset:0 -9px}
   body.split-stack #split-grip::after{inset:-9px 0}}
 #split-grip.on,#split-grip:focus-visible{background:var(--border-strong)}
-#split-grip.on::before,#split-grip:focus-visible::before{background:var(--primary)}
+#split-grip.on + #split-swap{cursor:col-resize}
+body.split-stack #split-grip.on + #split-swap{cursor:row-resize}
+#split-grip.on::before,#split-grip:focus-visible::before{color:var(--primary)}
 @media (hover:hover){#split-grip:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--border-strong)}}
 body.split-row:not(.revision-open) #pdf-center{flex:var(--split-main,.5) 1 0}
 body.split-row #left{min-width:0}
@@ -38,8 +41,7 @@ body.split-stack #pdf-center{grid-column:3;grid-row:1}
 body.split-stack .split-divider{grid-column:3;grid-row:2;height:var(--control-h-md)}
 @media (pointer:coarse){body.split-stack .split-divider{height:var(--hit)}}
 body.split-stack #split-grip{height:6px;margin:auto 0;cursor:row-resize}
-body.split-stack #split-grip::before{width:var(--control-h-md);height:var(--space-1)}
-body.split-stack #split-swap{left:calc(50% + var(--hit));top:50%}
+body.split-stack #split-grip::before{transform:translate(-50%,-50%) rotate(90deg)}
 body.split-stack #split-swap .ic{transform:rotate(90deg)}
 body.split-stack #split{grid-column:3;grid-row:3}
 /* The head: the document chooser, the page and the zoom of a PDF document, and the close - on the strip's height and

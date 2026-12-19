@@ -309,6 +309,20 @@ class ReadingPosition(unittest.TestCase):
         )
         self.assertEqual(got, {"log": [["positionLabel", "main", 12, 3, True, True]], "md": "12/3", "pdf": "7/3"})
 
+    def test_a_long_counter_beside_split_keeps_the_current_page_and_names_the_total(self):
+        got = run(
+            self.POSITION,
+            extract_js_fn("posLabel"),
+            extract_js_fn("drawPos"),
+            """MD=false; window.innerWidth=344; META.pages=Array(1234); drawPos();
+            const short=$('#btn-pos-p').textContent, name=$('#btn-pos')['aria-label'];
+            window.innerWidth=500; drawPos();
+            console.log(JSON.stringify([short,name,$('#btn-pos-p').textContent]));""",
+        )
+        self.assertEqual(got[0], "7")
+        self.assertIn("1234", got[1])
+        self.assertEqual(got[2], "7/1234")
+
     def test_a_kept_view_reads_the_drawn_documents_anchor_and_its_return_sets_the_line(self):
         """saveView asks for the anchor only while this document is the one drawn; restoreView writes the line to
         come back to."""
@@ -345,6 +359,7 @@ class Navigation(unittest.TestCase):
             const ELS={}; function $(sel){return ELS[sel]||(ELS[sel]={id:sel,open:false,value:'x',placeholder:''});}
             function hideTip(){LOG.push(['hideTip']);} function drawDocsMenu(){LOG.push(['drawDocsMenu']);}
             function drawNavigationView(){LOG.push(['drawNavigationView']);} function showSheet(){LOG.push(['showSheet']);}
+            function setSheetOutline(open){LOG.push(['setSheetOutline',open]);}
             function revealSheetOutline(){LOG.push(['revealSheetOutline']);}
             """,
             extract_js_fn("openNavigationSheet"),
@@ -359,6 +374,7 @@ class Navigation(unittest.TestCase):
                     ["drawNavigationView"],
                     ["markOutline"],
                     ["drawSheetPages"],
+                    ["setSheetOutline", False],
                     ["showSheet"],
                     ["revealPageRow", "#ns-pages"],
                     ["tipCutTitles", "#ns-pages"],

@@ -46,10 +46,10 @@ GEOMETRY = """() => {const r = e => {if (!e || !e.getClientRects().length) retur
 # The popover's inner edges and the vertical centres of its text, for the 0.5px alignment check.
 ALIGN = """() => {const p = document.querySelector('#sel-pop'), b = e => e.getBoundingClientRect();
   const ink = e => {const g = document.createRange(); g.selectNodeContents(e); return g.getBoundingClientRect();};
-  const loc = p.querySelector('.sp-loc'), kbd = p.querySelector('kbd'), f = p.querySelector('textarea');
+  const loc = p.querySelector('.sp-loc'), close = p.querySelector('[data-act=cancel]'), f = p.querySelector('textarea');
   const more = p.querySelector('[data-act=pop-more]'), save = p.querySelector('[data-act=pop-save]');
   const label = e => ink(e.querySelector('.lbl') || e);
-  return {pop: b(p), loc: ink(loc), kbd: b(kbd), kbdText: ink(kbd), field: b(f), more: b(more), moreText: label(more),
+  return {pop: b(p), loc: ink(loc), close: b(close), icon: b(close.querySelector('svg')), field: b(f), more: b(more), moreText: label(more),
     save: b(save), saveText: label(save), pad: parseFloat(getComputedStyle(p).paddingLeft)};}"""
 
 
@@ -311,6 +311,16 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         self.assertEqual((g["focus"], g["note"]), ("note", "자세히 볼 메모"))
         self.assertFalse(page.evaluate(NO_SELECTION))
 
+    def test_close_button_cancels_the_selection_and_can_restore_the_note(self):
+        page = self.open(0, **DESK)
+        self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
+        page.fill("#sel-pop textarea", "Keep this draft")
+        page.locator("#sel-pop").get_by_role("button", name="선택 취소").click()
+        page.wait_for_function(NO_SELECTION, timeout=5000)
+        self.assertFalse(page.is_visible("#sel-pop"))
+        page.locator("#status").get_by_role("button", name="되돌리기").click(timeout=3500)
+        page.wait_for_function("COMPOSE.current && document.querySelector('#note').value==='Keep this draft'")
+
     def test_esc_cancels_and_a_press_on_the_popover_is_inside_the_box(self):
         """A press on the popover's padding is no click-off (the selection stays); Esc in its field cancels the selection
         as everywhere, with the note's undo."""
@@ -398,7 +408,7 @@ class SelectionPopover(PopoverDrag, BrowserBase):
 
     def test_its_edges_and_text_centres_line_up_within_half_a_pixel(self):
         """Light and dark, Korean: the location's ink, the field's box and [자세히]'s ink share the left edge at the padding;
-        [저장], the field and Esc share the right edge; each row's text centres agree; the hits are 24px or more."""
+        [저장], the field and cancel share the right edge; each row's text centres agree; the hits are 24px or more."""
         for theme in ("light", "dark"):
             with self.subTest(theme=theme):
                 page = self.open(0, **DESK)
@@ -415,16 +425,16 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                 ):
                     self.assertAlmostEqual(x, left, delta=0.5, msg=what)
                 for what, x in (
-                    ("kbd", a["kbd"]["right"]),
+                    ("close", a["close"]["right"]),
                     ("field", a["field"]["right"]),
                     ("save", a["save"]["right"]),
                 ):
                     self.assertAlmostEqual(x, right, delta=0.5, msg=what)
                 c = lambda r: r["top"] + r["height"] / 2  # noqa: E731
-                self.assertAlmostEqual(c(a["loc"]), c(a["kbdText"]), delta=0.5)
+                self.assertAlmostEqual(c(a["loc"]), c(a["icon"]), delta=0.5)
                 self.assertAlmostEqual(c(a["moreText"]), c(a["saveText"]), delta=0.5)
                 self.assertAlmostEqual(c(a["more"]), c(a["save"]), delta=0.5)
-                for what in ("more", "save"):
+                for what in ("more", "save", "close"):
                     self.assertGreaterEqual(a[what]["height"], 24, what)
 
     def test_in_english_its_words_are_english(self):
@@ -432,10 +442,11 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         page = self.open(0, lang="en", **DESK)
         self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
         texts = page.evaluate(
-            "[...document.querySelectorAll('#sel-pop [data-act]')].map(b=>b.textContent.trim())"
+            "[...document.querySelectorAll('#sel-pop .sp-acts [data-act]')].map(b=>b.textContent.trim())"
             ".concat([document.querySelector('#sel-pop textarea').placeholder])"
         )
         self.assertEqual(texts[:2], ["Details", "Save"])
+        self.assertEqual(page.get_attribute("#sel-pop [data-act=cancel]", "aria-label"), "Cancel selection")
         self.assertNotRegex(" ".join(texts), "[가-힣]")
 
 

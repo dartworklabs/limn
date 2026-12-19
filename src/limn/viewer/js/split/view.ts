@@ -20,11 +20,13 @@ function showSplit(open: boolean) {
   $('#split-grip').hidden = !open;
   document.body.classList.toggle('split-open', open);
   if (!open) document.body.classList.remove('split-row', 'split-stack');
-  for (const button of [$('#split-open'), $('#m-split')]) button.setAttribute('aria-pressed', String(open));
+  for (const button of [$('#split-open'), $('#btn-split'), $('#m-split')])
+    button.setAttribute('aria-pressed', String(open));
 }
 // [나란히 보기] is offered with two documents or more.
 function offerSplit(offered: boolean) {
   $('#split-open').hidden = !offered;
+  $('#btn-split').hidden = !offered;
   $('#m-split').hidden = !offered;
 }
 // Whether document doc is drawn from its source (Markdown, text) rather than shown as pages.

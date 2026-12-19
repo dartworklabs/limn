@@ -20,15 +20,12 @@ body.lay-narrow.rev-thumb #revision-source,body.lay-narrow.rev-thumb #revision-p
 #revision-acts button{min-height:var(--hit);padding-left:var(--space-4);padding-right:var(--space-4)}
 #revision-diff .rd-pin{background:color-mix(in srgb,var(--status-review) 12%,var(--sidebar))}
 body.lay-narrow #revision-head{padding:var(--space-2) var(--space-3)}
-body.lay-narrow #revision-head h2{display:none}
 body.lay-narrow #revision-view{height:100%}
 body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #revision-overlay,body.lay-narrow #revision-rendered{padding-bottom:84px}   /* the folded sheet's tool bar covers the bottom */
 #revision-inner{container:revision / inline-size;height:100%;display:flex;flex-direction:column;min-height:0}
-#revision-head{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-4);background:var(--sidebar);border-bottom:1px solid var(--border-seam)}
-#revision-head h2{font-size:var(--text-sm);margin:0;white-space:nowrap}
-#revision-list{min-width:0;flex:1}
-#revision-list select{width:100%;max-width:470px;min-width:0;background:var(--sidebar);font-size:var(--text-sm)}
-#revision-note{color:var(--muted-foreground);font-size:var(--text-xs);line-height:round(1.55em,1px);padding:var(--space-1) var(--space-4);background:var(--sidebar)}
+#revision-head{padding:var(--space-2) var(--space-4);background:var(--sidebar);border-bottom:1px solid var(--border-seam)}
+#revision-head:has(#revision-list[hidden]),#revision-view[data-format=overlay] #revision-head{display:none}
+#revision-note{color:var(--muted-foreground);font-size:var(--text-xs);line-height:round(1.55em,1px);padding:var(--space-2) var(--space-3)}
 #revision-file-row{display:flex;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2);padding:var(--space-2) var(--space-3) 0;font-size:var(--text-sm)}
 #revision-file-row select{max-width:min(100%,500px);background:var(--sidebar)}
 /* The source diff's lines - and a card's suggested edit's (.sg-diff, suggest.css) in the same look, always wrapped. */
@@ -65,10 +62,7 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 .revision-page canvas{display:block;width:100%;height:100%}
 /* A figure document's overlay (docs/handbook/viewer.md §변경 보기): per page one box holding the current build's image and the
    previous build's from its top left, each at its own size (set by revisions/flow.ts), and [이전 | 지금] (#revision-side, the one
-   segmented control) showing one of the two. The commit list and its note speak of the source diff, so they step aside here;
-   on the narrow sheet the then empty header goes too. */
-#revision-view[data-format=overlay] #revision-list,#revision-view[data-format=overlay] #revision-note{display:none}
-body.lay-narrow #revision-view[data-format=overlay] #revision-head{display:none}
+   segmented control) showing one of the two. The commit list and its note speak of the source diff, so they step aside here. */
 #revision-side.seg{margin:0}
 #revision-overlay{flex:1;min-height:0;overflow:auto;background:var(--background);padding:var(--space-3)}
 /* Each overlay box is its page's share (--ov-share, of the widest page) of the widest page's width: that is the view's width,
@@ -82,16 +76,23 @@ body.lay-narrow #revision-view[data-format=overlay] #revision-head{display:none}
   padding:1px var(--space-2);border-radius:var(--radius-sm);box-shadow:var(--shadow-sm);line-height:1.5}
 #revision-zoom{display:flex;align-items:center;gap:var(--space-1);margin-left:auto}
 #revision-zoom-value{min-width:4ch;text-align:center;font-size:var(--text-sm);font-variant-numeric:tabular-nums;text-box:trim-both cap alphabetic}   /* the figure on its buttons' centre, as [더보기]'s */
-/* Comparing two commits (issue #188, docs/handbook/viewer.md §변경 보기): the quick range (#revision-range, the one segmented
-   control) in the header, and the commit list (#revision-commits) beside the changes - a 304px column on a wide screen, above
+/* Comparing two commits (issue #188, docs/handbook/viewer.md §변경 보기): the quick range (#revision-range) opens
+   inside the commit list (#revision-commits) beside the changes - a 304px column on a wide screen, above
    them on the phone (responsive.css). Each row is a commit on one rail, newest first: the range's rows ride a primary rail, its
    ends bold, a merge's dot ringed, the base (left out of the range) a hollow primary dot, the commits after the last-seen one
    tagged new below the line that says where reading stopped. The overlay of a figure document compares builds, not commits:
    the picker steps aside there. */
-#revision-range.seg{margin:0;flex:0 1 480px;min-width:0}
-#revision-range button{flex:1 1 auto;min-width:0}
-#revision-range button .k{margin-left:var(--space-1)}
-#revision-range button .lbl{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rc-options{flex:none;border-bottom:1px solid var(--border)}
+.rc-options summary{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-lg);padding:0 var(--space-3);
+  cursor:pointer;font-size:var(--text-sm);color:var(--muted-foreground);list-style:none}
+.rc-options summary::-webkit-details-marker{display:none}
+.rc-options summary:focus-visible{outline-offset:-2px}
+.rc-options[open] summary .ic{transform:rotate(180deg)}
+.rc-current{margin-left:auto;font-weight:600;color:var(--foreground)}
+#revision-range.seg{margin:0 var(--space-2);flex-direction:column;min-width:0}
+#revision-range button{height:auto;min-height:var(--control-h);justify-content:flex-start;white-space:normal;text-align:left}
+#revision-range button .k{margin-left:auto}
+@media (hover:hover){.rc-options summary:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--accent-foreground)}}
 #revision-view[data-format=overlay] :is(#revision-range,#revision-commits,#revision-commits-toggle){display:none}
 /* Reserve the longer action's width so the format buttons stay put when the label changes. */
 #revision-commits-toggle .labels{display:grid}
@@ -103,7 +104,6 @@ body.lay-narrow #revision-view[data-format=overlay] #revision-head{display:none}
 #revision-pane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 #revision-commits{flex:none;width:304px;display:flex;flex-direction:column;min-height:0;overflow:auto;background:var(--sidebar);
   border-right:1px solid var(--border)}
-.rc-head{padding:var(--space-2) var(--space-3);font-size:var(--text-xs);line-height:round(1.55em,1px);color:var(--muted-foreground);border-bottom:1px solid var(--border)}
 .rc-list{display:flex;flex-direction:column}
 button.rc-row{position:relative;display:flex;align-items:stretch;justify-content:flex-start;gap:var(--space-2);width:100%;min-height:var(--row-h);
   padding:0 var(--space-3) 0 0;border:0;border-radius:0;background:transparent;color:var(--foreground);text-align:left;font-weight:400}
@@ -140,15 +140,10 @@ button.rc-row{position:relative;display:flex;align-items:stretch;justify-content
 /* A docked outline or pin panel can leave less room than the window suggests. Keep a useful comparison column
    by moving history above it when a 304px list and a 400px comparison no longer fit side by side. */
 @container revision (width < 704px){
-  #revision-head h2{display:none}
-  #revision-range.seg{flex:1 1 auto}
   #revision-body{flex-direction:column}
   #revision-commits{width:auto;max-height:35%;border-right:0;border-bottom:1px solid var(--border)}
-  #revision-view[data-format=overlay] #revision-head{display:none}
 }
 @container revision (width < 480px){
-  #revision-range button{padding-inline:var(--space-1)}
-  #revision-range button:not([data-range=last]){flex-shrink:0}
   #revision-controls{padding-inline:var(--space-2)}
 }
 @container revision (width < 384px){
@@ -157,12 +152,10 @@ button.rc-row{position:relative;display:flex;align-items:stretch;justify-content
 @container revision (width < 340px){
   #revision-commits-toggle .ic{display:none}
 }
-/* The phone and tablet sheet: the quick range spans the header, the list sits above the changes (REVISION_PHONE_ROWS rows until
+/* The phone and tablet sheet: the list sits above the changes (REVISION_PHONE_ROWS rows until
    [더 보기]) and scrolls with the source diff in one box; the comparison PDF keeps its own scroll box, a view tall, below it. */
-body.lay-narrow #revision-range.seg{flex:1 1 auto}
 body.lay-narrow #revision-body{flex-direction:column;overflow-y:auto}
 body.lay-narrow #revision-commits{width:auto;max-height:none;overflow:visible;border-right:0;border-bottom:1px solid var(--border)}
-body.lay-narrow .rc-head{display:none}
 body.lay-narrow #revision-pane{flex:none;height:100%}
 body.lay-narrow #revision-view[data-format=source] #revision-pane{height:auto}
 body.lay-narrow #revision-view[data-format=source] #revision-source{flex:none;overflow:visible}

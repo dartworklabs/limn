@@ -275,6 +275,7 @@ function applySide() {
       (reviewCount ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
       (dot ? ' · ' + translate('작성 중') : ''),
     sheet =
+      (open && LAYOUT === LAYOUT_MODE.NARROW ? translate('닫기') + ' · ' : '') +
       translateTemplate('핀 {n}', { n: pinCount }) +
       ' · ' +
       translate(open ? '패널 접기' : '패널 펴기') +

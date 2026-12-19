@@ -1,5 +1,5 @@
 """The changes view's commit picker (issue #188, variant C, docs/handbook/viewer.md §변경 보기): the quick range
-[마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만], the commit list that stays on screen, a row press, the last-seen commit kept
+[커밋 하나 | 여러 커밋 | 마지막으로 본 뒤 N], the commit list that stays on screen, a row press, the last-seen commit kept
 in this browser, and the desktop and phone layouts - against real Git history, with the comparison build faked.
 
 The pure rules (rangePress, rangeRequest, rangeMode, seenCount) run under node from the served source; the rest drives
@@ -171,7 +171,9 @@ class PickerBase(BrowserBase):
         return page
 
     def segment(self, page, mode: str):
-        """The quick-range segment for mode."""
+        """Open the comparison settings before using their radio buttons."""
+        if not page.is_visible("#revision-range"):
+            page.click("#revision-commits summary")
         return page.locator("#revision-range [data-range=%s]" % mode)
 
 
@@ -201,7 +203,7 @@ class RangePicker(PickerBase):
         self.fake_builds()
 
     def test_without_a_record_the_newest_commit_opens_alone(self):
-        """No last-seen record: [마지막으로 본 뒤] is hidden, [이 커밋만] is on and the newest commit opens alone (its
+        """No last-seen record: [마지막으로 본 뒤] is hidden, [커밋 하나] is on and the newest commit opens alone (its
         comparison PDF first, as before); the list shows every loaded commit with author and short hash."""
         page = self.changes(self.open(0))
         self.assertFalse(self.segment(page, "last").is_visible())
@@ -224,6 +226,7 @@ class RangePicker(PickerBase):
         page.on("request", lambda r: urls.append(r.url))
         self.changes(page)
         page.wait_for_function("REVISION_VIEW.seenState==='ok'", timeout=15000)
+        self.assertIn("마지막으로 본 뒤 3", page.inner_text("#revision-commits summary"))
         last = self.segment(page, "last")
         self.assertEqual(last.get_attribute("aria-checked"), "true")
         self.assertIn("3", last.inner_text())
@@ -244,7 +247,7 @@ class RangePicker(PickerBase):
 
     def test_a_row_press_ranges_from_it_to_now_and_this_commit_only_narrows(self):
         """From [마지막으로 본 뒤], pressing c2 compares c2's parent to the newest; pressing c5 then ends the range at c5;
-        [이 커밋만] shows c2 alone; [변경 PDF] then builds that commit's comparison. A range paints its rows when the server's
+        [커밋 하나] shows c2 alone; [변경 PDF] then builds that commit's comparison. A range paints its rows when the server's
         answer names them (paintedIds), so each count waits for REVISION_VIEW.rangeIds, not only for the request to be set."""
         page = self.changes(self.open(0, init=self.seen_script(self.commits[4])))
         page.locator("#revision-commits .rc-row[data-commit='%s']" % self.commits[2]).click()
@@ -428,7 +431,7 @@ class RangePicker(PickerBase):
 
     def test_desktop_lays_the_list_beside_the_changes(self):
         """At 1440x900 the list is a 304px column left of the changes, rows at least 48px, the quick range in the
-        header, and nothing overflows the view sideways."""
+        history, and nothing overflows the view sideways."""
         page = self.changes(self.open(0, **DESKTOP))
         aside = page.locator("#revision-commits").bounding_box()
         pane = page.locator("#revision-pane").bounding_box()
@@ -439,10 +442,22 @@ class RangePicker(PickerBase):
             "#revision-commits .rc-row", "rs=>rs.map(r=>r.getBoundingClientRect().height)"
         )
         self.assertGreaterEqual(min(heights), 48)
-        head = page.locator("#revision-head").bounding_box()
+        self.assertFalse(page.is_visible("#revision-head"))
+        self.assertFalse(page.is_visible("#revision-note"))
+        self.assertFalse(page.is_visible("#revision-range"))
+        disclosure = page.locator("#revision-commits summary")
+        self.assertIn("커밋 하나", disclosure.inner_text())
+        disclosure.press("Enter")
+        self.assertTrue(page.is_visible("#revision-note"))
         rng = page.locator("#revision-range").bounding_box()
-        self.assertGreaterEqual(rng["y"], head["y"])
-        self.assertLessEqual(rng["y"] + rng["height"], head["y"] + head["height"] + 1)
+        self.assertGreaterEqual(rng["x"], aside["x"])
+        self.assertLessEqual(rng["x"] + rng["width"], aside["x"] + aside["width"])
+        self.segment(page, "one").press("ArrowDown")
+        self.assertIn("여러 커밋", disclosure.inner_text())
+        self.assertEqual(self.segment(page, "from").get_attribute("aria-checked"), "true")
+        disclosure.press("Space")
+        self.assertFalse(page.is_visible("#revision-range"))
+        self.assertEqual(page.locator("#revision-pane").bounding_box()["y"], pane["y"])
         self.assertTrue(page.evaluate("(v=>v.scrollWidth<=v.clientWidth)(document.getElementById('revision-view'))"))
 
     def test_phone_shows_five_rows_above_the_changes_and_more_on_request(self):
@@ -458,9 +473,12 @@ class RangePicker(PickerBase):
         aside = page.locator("#revision-commits").bounding_box()
         pane = page.locator("#revision-pane").bounding_box()
         self.assertLessEqual(aside["y"] + aside["height"], pane["y"] + 1)
+        summary = page.locator("#revision-commits summary")
+        self.assertGreaterEqual(summary.bounding_box()["height"], 44)
+        summary.tap()
         hits = page.eval_on_selector_all(
             "#revision-range button",
-            "bs=>bs.filter(b=>b.offsetParent).map(b=>parseFloat(getComputedStyle(b,'::after').height))",
+            "bs=>bs.filter(b=>b.offsetParent).map(b=>b.getBoundingClientRect().height)",
         )
         self.assertTrue(hits and min(hits) >= 44, hits)
         rng = page.locator("#revision-range").bounding_box()
@@ -520,7 +538,7 @@ class MergedPicker(PickerBase):
         return set(self.dated("2026-09-21T08:00:00+09:00", "rev-list", "%s..%s" % (base, head), "--", ".").split())
 
     def test_a_side_row_paints_every_commit_its_range_compares(self):
-        """[이 커밋부터] on S1 compares S1's parent (root) with the newest: all of trunk and the side line are painted,
+        """[여러 커밋] on S1 compares S1's parent (root) with the newest: all of trunk and the side line are painted,
         though S1 sits mid-list."""
         page = self.changes(self.open(0))
         self.segment(page, "from").click()
@@ -531,7 +549,7 @@ class MergedPicker(PickerBase):
         self.assertEqual(self.painted(page), self.compared(self.sha["root"], self.sha["B7"]))
 
     def test_the_first_commit_paints_only_itself(self):
-        """[이 커밋부터] on the root commit opens that commit alone, and only it is painted."""
+        """[여러 커밋] on the root commit opens that commit alone, and only it is painted."""
         page = self.changes(self.open(0))
         self.segment(page, "from").click()
         page.locator("#revision-commits .rc-row[data-commit='%s']" % self.sha["root"]).click()

@@ -173,6 +173,7 @@ class SheetMoveFlows:
         got = self.sheet_move(page, N_PAGES)
         self.assertLessEqual(abs(got["off"]), 2, got)
         self.sheet(page)
+        page.click("#ns-outline-toggle")
         page.locator("#ns-outline-search").click()
         page.keyboard.type("PL88")
         page.wait_for_function(SHEET_ROWS, arg=1)

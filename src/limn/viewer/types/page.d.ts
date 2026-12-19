@@ -26,6 +26,7 @@ interface PageElements {
   'btn-save': HTMLButtonElement;
   'btn-select': HTMLButtonElement;
   'btn-side': HTMLButtonElement;
+  'btn-split': HTMLButtonElement;
   'btn-zoom-in': HTMLButtonElement;
   'btn-zoom-out': HTMLButtonElement;
   'build-chip': HTMLSpanElement;
@@ -153,6 +154,7 @@ interface PageElements {
   'ns-outline-items': HTMLDivElement;
   'ns-outline-search': HTMLInputElement;
   'ns-outline-sr': HTMLSpanElement;
+  'ns-outline-toggle': HTMLButtonElement;
   'ns-page': HTMLDivElement;
   'ns-page-in': HTMLInputElement;
   'ns-page-n': HTMLSpanElement;

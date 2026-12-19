@@ -57,7 +57,6 @@
   --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:20px;--space-6:24px;
   --list-end:32px;   /* the room under the pin list's last card, so it scrolls clear of the panel's bottom edge */
   --edge:var(--space-4);
-  --ic-bearing:2.67px;   /* a 16px Lucide glyph's ink starts 4/24 in (2px stroke): the optical corrections at a row's ends */
   --grabber:color-mix(in srgb,var(--foreground) 50%,transparent);
   --control-h-sm:24px;--control-h:28px;--control-h-md:32px;--control-h-lg:36px;--control-h-touch:44px;--hit:44px;--ctl-touch-sm:36px;--ctl-touch:40px;
   /* --control-h-md: a mouse target that floats over the page (the page verdict line's words and links) - pressed on the move, over the plot */

@@ -4326,6 +4326,7 @@ function applySide() {
       (reviewCount ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
       (dot ? ' · ' + translate('작성 중') : ''),
     sheet =
+      (open && LAYOUT === LAYOUT_MODE.NARROW ? translate('닫기') + ' · ' : '') +
       translateTemplate('핀 {n}', { n: pinCount }) +
       ' · ' +
       translate(open ? '패널 접기' : '패널 펴기') +
@@ -7358,7 +7359,13 @@ function drawPos() {
   const nameSpan = $('#btn-pos-n');
   nameSpan.textContent = label.name;
   nameSpan.hidden = !label.name;
-  $('#btn-pos-p').textContent = label.pages;
+  // Beside the phone's split and more buttons, keep the current page or line intact.
+  // The sheet and accessible name still give the total when the counter is too long.
+  const compact = multiDoc() && !isRevisions && window.innerWidth < 480;
+  const omitTotal = compact && label.pages.length > (window.innerWidth < 400 ? 5 : 7);
+  const position = omitTotal ? label.pages.split('/')[0] : label.pages;
+  $('#btn-pos-p').textContent = position;
+  button.dataset.longPosition = String(position.length > 3);
   button.setAttribute('aria-label', label.label);
   button.dataset.tip = translate('문서·보기·쪽·목차로 갑니다');
   $('#btn-pos-dot').hidden = !DOCS.some((other) => other.key !== DOC && (other.stale_build || other.building));
@@ -10514,11 +10521,25 @@ function openNavigationSheet() {
   pageField.placeholder = String(pageNavigation().outlinePage() || 1);
   $('#ns-page-n').textContent = translateTemplate('/ {n}쪽', { n: pageCount });
   pageNavigation().drawSheetPages();
+  setSheetOutline(false);
   showSheet(sheet);
   pageNavigation().revealPageRow($('#ns-pages'));
   pageNavigation().tipCutTitles($('#ns-pages'));
   revealSheetOutline(sheet);
 }
+// Opening the sheet is for a quick document or page jump. Only expand the outline on request.
+function setSheetOutline(open) {
+  const toggle = $('#ns-outline-toggle');
+  toggle.setAttribute('aria-expanded', String(open));
+  findElement(toggle, 'span', HTMLSpanElement).textContent = translate(open ? '목차 접기' : '목차 펼치기');
+  $('#ns-outline-items').hidden = $('#ns-outline-search').hidden = !open;
+}
+function toggleSheetOutline() {
+  setSheetOutline(!!$('#ns-outline-items').hidden);
+  revealSheetOutline($('#nav-sheet'));
+  $('#ns-outline-toggle').focus({ preventScroll: true });
+}
+
 // The outline's current section in the open sheet (docs/handbook/viewer.md §모바일 레이아웃): the sheet's outline is
 // fitted around its current row (fitNavigationSheet). Nothing but the sheet and its list scroll, and the focus stays on
 // the sheet.
@@ -10529,7 +10550,8 @@ function revealSheetOutline(sheet) {
 }
 /** @returns the rows of the sheet's outline (the unread entries' note is not one) */
 function sheetOutlineRows() {
-  return findAll($('#ns-outline-items'), ':scope>button', HTMLElement);
+  const list = $('#ns-outline-items');
+  return list.hidden ? [] : findAll(list, ':scope>button', HTMLElement);
 }
 // the open sheet's height as last fitted to the screen: a filter's fewer results keep it, so the top does not move
 let NAVIGATION_SHEET_HEIGHT = 0;
@@ -10689,7 +10711,7 @@ for (const target of [window.visualViewport, window])
       if (sheet.open)
         requestAnimationFrame(() => {
           if (!sheet.open) return;
-          if (!$('#ns-outline-search').value.trim()) {
+          if ($('#ns-outline-search').hidden || !$('#ns-outline-search').value.trim()) {
             revealSheetOutline(sheet);
             return;
           }
@@ -21265,13 +21287,13 @@ async function loadRevisions() {
   drawRange();
 }
 // ------------------------------------------------ Comparing two commits (docs/handbook/viewer.md §변경 보기)
-// The quick range [마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만] (#revision-range) and the collapsible commit list
+// The quick range [커밋 하나 | 여러 커밋 | 마지막으로 본 뒤 N] (#revision-range) and the collapsible commit list
 // (#revision-commits). The rules below are pure functions of the loaded rows (newest first); showRange() shows
 // their request. What is painted and counted comes from the server's range answer (commit_ids, commits): a range
 // follows ancestry, which the list's positions do not show (a merged line, a base on another line, a pull that merged
 // older commits).
 
-// The range after a row press (id): in [이 커밋만] that commit alone; otherwise that commit to the newest - except
+// The range after a row press (id): in [커밋 하나] that commit alone; otherwise that commit to the newest - except
 // that, right after such a press, a newer row ends the range there, and the start pressed again is that commit alone.
 // Pure.
 function rangePress(rows, range, id) {
@@ -21284,8 +21306,8 @@ function rangePress(rows, range, id) {
     return { mode: RANGE_MODE.FROM, start: range.start, end: id, endSet: true };
   return { mode: RANGE_MODE.FROM, start: id, end: newest, endSet: false };
 }
-// The range after a segment press: [마지막으로 본 뒤] the last-seen commit to the newest; [이 커밋부터] the commit in
-// focus to the newest; [이 커밋만] the commit in focus alone (the newest after [마지막으로 본 뒤]). Pure.
+// The range after a segment press: [마지막으로 본 뒤] the last-seen commit to the newest; [여러 커밋] the commit in
+// focus to the newest; [커밋 하나] the commit in focus alone (the newest after [마지막으로 본 뒤]). Pure.
 function rangeMode(rows, range, mode, seen) {
   const newest = rows.length ? rows[0].id : range.end;
   if (mode === RANGE_MODE.LAST) return { mode, start: newest, end: newest, endSet: false };
@@ -21293,7 +21315,7 @@ function rangeMode(rows, range, mode, seen) {
   return { mode, start: focus, end: mode === RANGE_MODE.FROM ? newest : focus, endSet: false };
 }
 // What a range asks the server: {commit, base}, base '' for one commit against its first parent. [마지막으로 본 뒤]
-// compares the last-seen commit with the newest; [이 커밋부터] the start's first parent with the end - a start that is
+// compares the last-seen commit with the newest; [여러 커밋] the start's first parent with the end - a start that is
 // the end, or a root commit (no parent), is that commit alone - or, for the range an update message opened, its base
 // (the last seen commit, range.base) with the end. Pure.
 function rangeRequest(
@@ -21384,6 +21406,11 @@ function drawRange() {
       count.textContent =
         seenState === SEEN_STATE.OK ? String(REVISION_VIEW.seenN) : seenState === SEEN_STATE.PENDING ? '…' : '';
   }
+  const selected = findMaybe(document, '#revision-range [aria-checked=true]', HTMLButtonElement);
+  if (selected) {
+    findElement($('#revision-commits'), '.rc-current', HTMLElement).textContent = selected.textContent;
+    findElement($('#revision-note'), 'span', HTMLElement).textContent = translate(selected.dataset.tip || '');
+  }
   roveSegment($('#revision-range')); // the group's one Tab stop is the range now chosen (platform/segments.ts)
   renderCommitList();
 }
@@ -21407,13 +21434,14 @@ function toggleRevisionCommits() {
  */
 function renderCommitList() {
   const box = $('#revision-commits'),
+    list = findElement(box, '.rc-list', HTMLElement),
     rows = REVISION_VIEW.rows,
     seen = REVISION_VIEW.seen;
   const toggle = $('#revision-commits-toggle');
   toggle.hidden = !rows.length;
   box.hidden = toggle.hidden || toggle.getAttribute('aria-expanded') === 'false';
   if (!rows.length) {
-    box.replaceChildren();
+    list.replaceChildren();
     return;
   }
   const focused = document.activeElement,
@@ -21454,13 +21482,9 @@ ${fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
       : REVISION_VIEW.more
         ? translate('이전 커밋 더 보기')
         : '';
-  const hint =
-    REVISION_VIEW.range.mode === RANGE_MODE.ONE
-      ? '최신이 위 · 누르면 그 커밋 하나'
-      : '최신이 위 · 누르면 그 커밋부터 지금까지';
   setHtml(
-    box,
-    html`<div class="rc-head">${translate(hint)}</div><div class="rc-list">${items}</div>\
+    list,
+    html`${items}\
 ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-more">${lucideIcon('chevron-down')}<span>${more}</span></button>` : ''}`,
   );
   for (const element of findAll(document, '#revision-commits [data-i]', HTMLElement))
@@ -21583,9 +21607,6 @@ async function showRevision(id, format, base) {
   beginRevisionComparison(id, base);
   clearRevisionPdf();
   clearRenderedCompare();
-  $('#revision-note').textContent = REVISION_VIEW.base
-    ? '두 커밋 사이의 누적 변경 · 이 문서의 Git 이력 · 미커밋 수정 제외'
-    : '선택 커밋의 첫 부모와 비교 · 이 문서의 Git 이력 · 미커밋 수정 제외';
   setRevisionPinScope(null);
   COMPARISON_SCOPE.whole = COMPARISON_SCOPE.partial = COMPARISON_SCOPE.fallback = false;
   drawRevisionOther(null);
@@ -42363,11 +42384,13 @@ function showSplit(open) {
   $('#split-grip').hidden = !open;
   document.body.classList.toggle('split-open', open);
   if (!open) document.body.classList.remove('split-row', 'split-stack');
-  for (const button of [$('#split-open'), $('#m-split')]) button.setAttribute('aria-pressed', String(open));
+  for (const button of [$('#split-open'), $('#btn-split'), $('#m-split')])
+    button.setAttribute('aria-pressed', String(open));
 }
 // [나란히 보기] is offered with two documents or more.
 function offerSplit(offered) {
   $('#split-open').hidden = !offered;
+  $('#btn-split').hidden = !offered;
   $('#m-split').hidden = !offered;
 }
 // Whether document doc is drawn from its source (Markdown, text) rather than shown as pages.
@@ -43153,13 +43176,17 @@ function closeSplit() {
   restoreAnchor(anchor);
   setSideHash(null);
   if (focusInside) {
-    const button = $('#split-open');
-    (button.getClientRects().length ? button : $('#left')).focus({ preventScroll: true });
+    const button = [$('#split-open'), $('#btn-split')].find((entry) => entry.getClientRects().length);
+    (button || $('#left')).focus({ preventScroll: true });
   }
 }
 function toggleSplit() {
   if (SPLIT.open) closeSplit();
-  else openSplit();
+  else {
+    // Otherwise the open sheet can hide the entire second document and its controls.
+    if (LAYOUT === LAYOUT_MODE.NARROW && SIDE_OPEN) setSide(false);
+    openSplit();
+  }
 }
 // The head's chooser picked document doc.
 function chooseSideDoc(doc) {
@@ -43339,7 +43366,7 @@ function bootSplit() {
 
 // Keep the initial pointer offset, including presses on the extended hit area. Only the two panes share
 // the available distance, so the divider's own thickness never contributes to a drag.
-function startGripDrag(event) {
+function startGripDrag(event, pending) {
   const row = SPLIT.orient === SPLIT_ORIENT.ROW,
     size = row ? 'width' : 'height',
     axis = row ? 'clientX' : 'clientY',
@@ -43348,37 +43375,64 @@ function startGripDrag(event) {
     share = SPLIT.share;
   return {
     pointer: event.pointerId,
+    pending,
+    crossedThreshold: (move) => Math.abs(move[axis] - start) >= 8,
     shareAt: (move) => share - (move[axis] - start) / distance,
   };
 }
 function listenToSplitGrip() {
-  const grip = $('#split-grip');
-  let dragging = null;
-  grip.addEventListener('pointerdown', (event) => {
-    if (dragging || (event.pointerType === 'mouse' && event.button !== 0)) return;
-    event.preventDefault();
+  const grip = $('#split-grip'),
+    swap = $('#split-swap');
+  let dragging = null,
+    suppressSwap = false;
+  const activate = () => {
     hideTip();
-    dragging = startGripDrag(event);
-    try {
-      grip.setPointerCapture(event.pointerId);
-    } catch (_) {}
+    endPress();
     grip.classList.add('on');
     document.body.classList.add('resizing');
-  });
-  grip.addEventListener('pointermove', (event) => {
+  };
+  const move = (event) => {
     if (dragging?.pointer !== event.pointerId) return;
+    if (dragging.pending) {
+      if (!dragging.crossedThreshold(event)) return;
+      dragging.pending = false;
+      suppressSwap = true;
+      activate();
+    }
     hideTip();
     setShare(dragging.shareAt(event), false);
-  });
+  };
   const end = (event) => {
     if (dragging?.pointer !== event.pointerId) return;
+    const pending = dragging.pending;
     dragging = null;
+    if (pending) return;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
     setShare(SPLIT.share, true);
   };
-  grip.addEventListener('pointerup', end);
-  grip.addEventListener('pointercancel', end);
+  const controls = [grip, swap];
+  for (const control of controls) {
+    control.addEventListener('pointerdown', (event) => {
+      if (dragging || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+      suppressSwap = false;
+      dragging = startGripDrag(event, control === swap);
+      if (!dragging.pending) {
+        event.preventDefault();
+        activate();
+      }
+      try {
+        control.setPointerCapture(event.pointerId);
+      } catch (_) {}
+    });
+    control.addEventListener('pointermove', move);
+    control.addEventListener('pointerup', end);
+    control.addEventListener('pointercancel', end);
+  }
+  // Capture can deliver a click to the button after a drag. Keyboard clicks have no pointer sequence.
+  swap.addEventListener('click', (event) => {
+    if (suppressSwap && event.detail) event.stopPropagation();
+  });
   grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
   grip.addEventListener('keydown', (event) => {
     const row = SPLIT.orient === SPLIT_ORIENT.ROW,
@@ -44028,6 +44082,9 @@ document.addEventListener('click', (event) => {
     case 'nav-sheet-close':
       $('#nav-sheet').close();
       break;
+    case 'ns-outline':
+      toggleSheetOutline();
+      break;
     case 'ns-go':
       goSheetPage();
       break;
@@ -44059,7 +44116,6 @@ document.addEventListener('click', (event) => {
       toggleOutline();
       break;
     case 'outline-page':
-      if (outlineOverlay() && OUTLINE_MID_OPEN) toggleOutline();
       pickOutline(Number(control.dataset.index));
       break;
     case 'revision':

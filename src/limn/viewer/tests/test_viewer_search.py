@@ -2596,8 +2596,8 @@ class SearchPhoneSheetRow(FiveDocsBase):
     """The phone's one touch entry to the search - the navigation sheet's row - is on screen whenever the sheet opens."""
 
     def rows(self, dev, pages):
-        """Open the navigation sheet at each of `pages` on dev and read the search row (SHEET_ROW), then scroll the
-        sheet to its end and read it again; the sheet is closed between pages."""
+        """Open the navigation sheet at each of `pages` on dev and read the search row (SHEET_ROW), then expand the
+        outline, scroll the sheet to its end and read it again; the sheet is closed between pages."""
         page = self.view(dev)
         out = {}
         for n in pages:
@@ -2607,6 +2607,7 @@ class SearchPhoneSheetRow(FiveDocsBase):
             page.wait_for_selector("#nav-sheet[open]")
             settle(page)
             opened = page.evaluate(SHEET_ROW)
+            page.tap("#ns-outline-toggle")
             page.evaluate("document.querySelector('#nav-sheet').scrollTop=1e6")
             settle(page)
             out[n] = (opened, page.evaluate(SHEET_ROW))
@@ -2652,13 +2653,14 @@ class SearchPhoneSheetRow(FiveDocsBase):
         settle(page)
         page.tap("#btn-pos")
         page.wait_for_selector("#nav-sheet[open]")
+        page.click("#ns-outline-toggle")
         settle(page)
         got = page.evaluate(SHEET_ROWS)
         head = page.evaluate(
             """() => {const d = document.querySelector('#nav-sheet'), R = s => d.querySelector(s).getBoundingClientRect(), head = R('.ns-head'), row = R('#ns-search');
               return {rowInHead: row.top >= head.top - 0.5 && row.bottom <= head.bottom + 0.5, section: d.querySelector('#ns-outline-items .ol-active').textContent};}"""
         )
-        self.assertEqual((got["cut"], got["doc"], got["focus"]), ([], "whole", "nav-sheet"), got)
+        self.assertEqual((got["cut"], got["doc"], got["focus"]), ([], "whole", "ns-outline-toggle"), got)
         self.assertTrue(got["current"], got)
         self.assertTrue(head["rowInHead"], head)
         self.assertIn("Section 12", head["section"])
@@ -2674,6 +2676,7 @@ class SearchPhoneSheetStill(FiveDocsBase):
         settle(page)
         page.tap("#btn-pos")
         page.wait_for_selector("#nav-sheet[open]")
+        page.click("#ns-outline-toggle")
         settle(page)
         return page.evaluate(SHEET_ROWS)
 
@@ -2721,6 +2724,7 @@ class SearchPhoneSheetStill(FiveDocsBase):
                 page.wait_for_function("!document.querySelector('#nav-sheet').open")
                 page.tap("#btn-pos")
                 page.wait_for_selector("#nav-sheet[open]")
+                page.click("#ns-outline-toggle")
                 settle(page)
                 self.still(page, "reopened", page.evaluate(SHEET_ROWS))
                 page.set_viewport_size({"width": w, "height": h})
@@ -2976,13 +2980,16 @@ class SearchInk(SearchBase):
         )
         shot = page.screenshot(clip={"x": 0, "y": 0, "width": g["nav"]["w"], "height": g["nav"]["b"] + 2})
         band = g["band"]
+        # Sample the same vertical strip for field and labels. The active tab's lower shadow
+        # otherwise registers as a row of Hangul ink at fractional device scale factors.
+        top, bottom = g["box"]["t"] + 2, g["box"]["b"] - 2
         boxes = [
-            [g["q"]["l"], g["box"]["t"] + 2, min(g["q"]["r"], g["q"]["l"] + shown + 1), g["box"]["b"] - 2],
-            [g["viewLbl"]["l"], band["t"] + 1, g["viewLbl"]["r"], band["b"] - 4],
-            [g["otherLbl"]["l"], band["t"] + 1, g["otherLbl"]["r"], band["b"] - 4],
+            [g["q"]["l"], top, min(g["q"]["r"], g["q"]["l"] + shown + 1), bottom],
+            [g["viewLbl"]["l"], top, g["viewLbl"]["r"], bottom],
+            [g["otherLbl"]["l"], top, g["otherLbl"]["r"], bottom],
         ]
         if g["hint"]:
-            boxes.append([g["hint"]["l"], g["box"]["t"] + 2, g["hint"]["r"], g["box"]["b"] - 2])
+            boxes.append([g["hint"]["l"], top, g["hint"]["r"], bottom])
         mids = page.evaluate(INK_MID, [base64.b64encode(shot).decode(), dpr, boxes])
         centre = (band["t"] + band["b"]) / 2
         field, tab, other = (m - centre for m in mids[:3])
@@ -3514,6 +3521,16 @@ class OutlinePickScroll(SearchBase):
         page.wait_for_function("document.querySelector('#section-page-t').textContent==='%d / 4쪽'" % n)
         page.wait_for_function(SCROLL_STILL)
         settle(page)
+
+    def test_the_mouse_overlay_stays_open_for_successive_section_jumps(self):
+        page = self.view({"viewport": {"width": 1070, "height": 900}})
+        page.click("#nav-toc-toggle")
+        for index in (2, 0):
+            self.pick(page, index)
+            self.assertTrue(page.is_visible("#outline"))
+            self.assertEqual(page.get_attribute("#nav-toc-toggle", "aria-expanded"), "true")
+        page.click("#nav-toc-toggle")
+        self.assertFalse(page.is_visible("#outline"))
 
     def test_a_heading_inside_its_page_lands_just_under_the_top(self):
         """Picked in a jumbled order from page 4: each heading with a place on its page stands 0-16px under the top of
