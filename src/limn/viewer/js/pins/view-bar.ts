@@ -28,7 +28,7 @@ function holdSelectWidth() {
   label.textContent = text;
   button.style.setProperty('--sel-w', Math.ceil(width) + 'px');
 }
-// The phone and tablet sheet bar's left cell steps down until [핀 N | 검토 M] and [⬚] fit it (English, three-digit
+// The phone and tablet sheet bar's right cell steps down until [핀 N | 검토 M] and [⬚] fit it (English, three-digit
 // counts, a folded cover): first [⬚ 선택] drops its label for the 36px icon the phone has (#bar1.bar-sel-icon) - the
 // chip never shrinks for it; then the chip's halves pad one 4px step less and the cell's gap is 4px (#bar1.bar-snug);
 // then the words '핀' and '검토' give way to a dot each - green for the open pins, purple for those awaiting review
@@ -39,14 +39,11 @@ function fitBarWords() {
   bar.classList.remove('bar-sel-icon', 'bar-snug', 'bar-tight');
   holdSelectWidth();
   if (LAYOUT !== LAYOUT_MODE.NARROW) return;
-  const leftCell = findElement(bar, '.bar-l', HTMLElement);
+  const pinCell = findElement(bar, '.bar-l', HTMLElement);
   const over = () => {
-    // the last control's edge, not scrollWidth: the hits overflow too
-    const shown = [...leftCell.children].filter((child) => child.getClientRects().length);
-    return (
-      shown.length > 0 &&
-      shown[shown.length - 1].getBoundingClientRect().right > leftCell.getBoundingClientRect().right + 0.05
-    );
+    // the first control's edge, not scrollWidth: the hits overflow too
+    const shown = [...pinCell.children].filter((child) => child.getClientRects().length);
+    return shown.length > 0 && shown[0].getBoundingClientRect().left < pinCell.getBoundingClientRect().left - 0.05;
   }; // past the cell, [⬚]'s hit reaches the grabber's column
   for (const step of ['bar-sel-icon', 'bar-snug', 'bar-tight']) {
     if (!over()) return;

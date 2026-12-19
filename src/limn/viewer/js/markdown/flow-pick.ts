@@ -13,6 +13,7 @@ import {
   PINS,
   setSnipOpen,
   LAYOUT,
+  SIDE_OPEN,
 } from '../app/state.ts';
 import { isRegion, isTextDoc } from '../documents/state.ts';
 import { MARKDOWN_VIEW } from './state.ts';
@@ -23,7 +24,7 @@ import { MARKDOWN_QUOTE_LIMIT, chosenPassage, rememberPassage } from './view-pas
 import { linePick } from './state-seams.ts';
 import { endTopic } from '../platform/notices.ts';
 import { NOTICE_TOPIC } from '../platform/tables.ts';
-import { setSide, applySide } from '../layout/flow.ts';
+import { applySide, showComposerPanel } from '../layout/flow.ts';
 import { overlapsFor } from '../app/rules-pins.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { revealBox } from '../pdf/input-selection.ts';
@@ -115,17 +116,24 @@ function pickLines(
   linePick().setBusy(false);
   $('#c-err').hidden = true;
   $('#c-body').hidden = false;
-  setSide(true);
-  applySide();
+  const quick = LAYOUT === LAYOUT_MODE.NARROW && !SIDE_OPEN;
+  if (quick) applySide();
+  else showComposerPanel();
   setComposeDismissedOverlap(null);
   selection.overlaps = overlapsFor(selection, PINS);
   setSnipOpen(false);
   linePick().renderComposer();
   linePick().renderVerdictRow();
+  const leaf = findMaybe(document, '#md .md-sel', HTMLElement);
+  if (quick && leaf) {
+    linePick().openPopover(leaf);
+    return;
+  }
+  if (quick) showComposerPanel();
   $('#composer').scrollTop = 0;
   if (LAYOUT !== LAYOUT_MODE.WIDE) $('#right').scrollTop = 0;
   // the chosen lines out from under the sheet (compact), as a PDF box is
-  revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement));
+  revealBox(chosenPassage() || leaf);
   if (LAST_POINTER === 'mouse') $('#note').focus({ preventScroll: true });
 }
 

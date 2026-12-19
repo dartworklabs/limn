@@ -24,8 +24,9 @@ import {
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate } from '../platform/i18n.ts';
 import { SWALLOW_CLICK, setSwallowClick } from '../platform/tooltip.ts';
-import { dragPage } from './view-quote.ts';
-import { passageChoices } from './view-passage.ts';
+import { dragPage, initialChoice, selectMode } from './view-quote.ts';
+import type { DragChoice, Stroke } from './view-quote.ts';
+import { passageSeed, passageTextAt } from './view-passage.ts';
 import { fitScale, zoomTo } from './view-pages.ts';
 import { $, eventElement } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
@@ -52,6 +53,7 @@ let DRAG: {
     badge?: boolean;
     move?: BadgeMove | null;
     began?: boolean;
+    lastText?: Stroke;
   } | null = null,
   LONG_PRESS: { id: number; pg: HTMLElement; cx: number; cy: number; t: ReturnType<typeof setTimeout> } | null = null;
 const clampUnit = (value: number) => Math.min(1, Math.max(0, value));
@@ -333,6 +335,7 @@ $('#doc').addEventListener('pointerdown', (event: PointerEvent) => {
   if (!(pageElement instanceof HTMLElement)) return;
   if (mouse && event.button !== 0) return;
   if (mouse || SELMODE) {
+    if (!REPICK && !move) dragPage(Number(pageElement.dataset.page));
     const [startX, startY] = fracAt(pageElement, event.clientX, event.clientY);
     DRAG = {
       pg: pageElement,
@@ -371,7 +374,45 @@ $('#doc').addEventListener('pointerdown', (event: PointerEvent) => {
     }, LONGPRESS_MS),
   };
 });
+// Resolve a cold text layer once, using the latest pointer position when it arrives.
+let hover: { host: HTMLElement; x: number; y: number } | null = null;
+function hoverCursor(event: PointerEvent) {
+  const host = eventElement(event)?.closest('.pg');
+  if (hover && (REPICK || hover.host !== host)) hover.host.classList.remove('text-hit');
+  if (!(host instanceof HTMLElement) || REPICK || !$('#doc').contains(host)) {
+    hover = null;
+    return;
+  }
+  const read = dragPage(Number(host.dataset.page));
+  const [x, y] = fracAt(host, event.clientX, event.clientY);
+  const entered = host !== hover?.host;
+  hover = { host, x, y };
+  host.classList.toggle('text-hit', !!read?.page && passageTextAt(read.page, x, y));
+  if (entered && read && !read.page)
+    void read.ready.then((page) => {
+      if (page && !DRAG && !REPICK && hover?.host === host && read === dragPage(Number(host.dataset.page)))
+        host.classList.toggle('text-hit', passageTextAt(page, hover.x, hover.y));
+    });
+}
+// Keep the last readable endpoint across gutters, other cells and page margins.
+// The raw pointer is still needed for the tools and an explicit area choice.
+function strokeAt(drag: NonNullable<typeof DRAG>, x: number, y: number) {
+  const number = Number(drag.pg.dataset.page);
+  const page = !REPICK && dragPage(number)?.page;
+  if (!page) return;
+  const { sx: startX, sy: startY } = drag;
+  if (!drag.lastText) {
+    const seed = passageSeed(page, startX, startY);
+    if (seed) drag.lastText = { frac: seed, downhill: true };
+  }
+  const frac = dragRect(number, startX, startY, x, y);
+  const downhill = (x - startX) * (y - startY) >= 0;
+  const choice = initialChoice(page, frac, downhill, drag.lastText);
+  if (choice.text && !choice.held) drag.lastText = { frac, downhill };
+  return choice;
+}
 window.addEventListener('pointermove', (event) => {
+  if (!DRAG && event.pointerType === 'mouse') hoverCursor(event);
   if (
     LONG_PRESS &&
     event.pointerId === LONG_PRESS.id &&
@@ -400,9 +441,8 @@ window.addEventListener('pointermove', (event) => {
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
   const { box, sx: startX, sy: startY } = DRAG;
-  const page = !REPICK && dragPage(Number(DRAG.pg.dataset.page))?.page;
-  const frac = [Math.min(startX, x), Math.min(startY, y), Math.abs(x - startX), Math.abs(y - startY)];
-  const text = page && passageChoices(page, frac, (x - startX) * (y - startY) >= 0).text;
+  const text = strokeAt(DRAG, x, y)?.text;
+  if (DRAG.mouse) DRAG.pg.classList.toggle('text-hit', !!text);
   box.classList.toggle('reading', !!text);
   if (text) {
     box.replaceChildren(
@@ -482,9 +522,11 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
+  const choice = strokeAt(drag, x, y);
+  if (drag.mouse) hoverCursor(event);
   drag.box.classList.remove('reading');
   // Too small for a box: a click.
-  if (!finishRect(drag.pg, drag.box, drag.sx, drag.sy, x, y) && off && off.mouse) clickOffNow(off.box);
+  if (!finishRect(drag.pg, drag.box, drag.sx, drag.sy, x, y, false, choice) && off && off.mouse) clickOffNow(off.box);
 });
 window.addEventListener('pointercancel', (event) => {
   if (PRESS_OFF && PRESS_OFF.id === event.pointerId) PRESS_OFF = null;
@@ -526,7 +568,11 @@ function pressOutsideSelection(event: PointerEvent) {
   if (!target || !selectionOpen()) return false;
   // A press on the Markdown surface picks (markdown/view.ts), never cancels.
   if (isMarkdownDoc() && target.closest('#md')) return false;
-  if (target.closest('.mark [data-act=mark-jump],button,a,input,textarea,select,[data-act],[role=button],#sel-pop'))
+  if (
+    target.closest(
+      '.mark [data-act=mark-jump],button,a,input,textarea,select,[data-act],[role=button],#sel-pop,#pick-tools',
+    )
+  )
     return false;
   const pdfArea = $('#left');
   if (target === pdfArea && (event.offsetX >= pdfArea.clientWidth || event.offsetY >= pdfArea.clientHeight))
@@ -613,6 +659,47 @@ function quickBox(x: number, y: number, figure: boolean) {
     halfHeight = figure ? QUICK_FIGURE_HALF : QUICK_HALF_HEIGHT;
   return [clampUnit(x - halfWidth), clampUnit(y - halfHeight), clampUnit(x + halfWidth), clampUnit(y + halfHeight)];
 }
+// A pending pick belongs to its box. A late reply cannot act on a newer gesture.
+interface ReleasedDrag {
+  pg: HTMLElement;
+  x: number;
+  y: number;
+  region: MarkPiece;
+  choice?: DragChoice;
+}
+const releases = new WeakMap<HTMLElement, ReleasedDrag>();
+function releasedDrag(box: HTMLElement | null) {
+  return box ? releases.get(box) : undefined;
+}
+function paintRelease(box: HTMLElement, drag: ReleasedDrag) {
+  const { choice, region } = drag;
+  const passage = choice && choice.mode !== 'area' && choice[choice.mode];
+  box.classList.toggle('quoted', !!passage);
+  snapSelectionBox(
+    box,
+    passage ? passage.pieces.map((frac) => ({ page: region.page, frac })) : [],
+    region,
+    'compose',
+    !!passage,
+  );
+}
+function changePendingMode(box: HTMLElement, mode: string | undefined) {
+  const drag = releasedDrag(box);
+  if (!drag?.choice || !selectMode(drag.choice, mode)) return false;
+  paintRelease(box, drag);
+  return true;
+}
+// A horizontal or vertical stroke needs the same nonempty rectangle during the drag and on release.
+function dragRect(page: number, startX: number, startY: number, x: number, y: number) {
+  const width = Math.abs(x - startX),
+    height = Math.abs(y - startY);
+  const pageInfo = knownMeta().pages[page - 1];
+  const span = width || Math.min(1, 1 / pageInfo.pt_w);
+  const depth = height || Math.min(1, 1 / pageInfo.pt_h);
+  const left = width ? Math.min(startX, x) : Math.max(0, Math.min(1 - span, x - span / 2));
+  const top = height ? Math.min(startY, y) : Math.max(0, Math.min(1 - depth, y - depth / 2));
+  return [left, top, span, depth];
+}
 // Turns a drawn rectangle into a selection and asks the server for its lines. Returns false, drawing nothing and
 // removing the box, when the rectangle is smaller than a drag (under 0.4% of the page in both directions) - a click,
 // not a selection.
@@ -624,6 +711,7 @@ function finishRect(
   x: number,
   y: number,
   quick = false,
+  choice?: DragChoice,
 ) {
   const width = Math.abs(x - startX),
     height = Math.abs(y - startY);
@@ -631,15 +719,15 @@ function finishRect(
     box.remove();
     return false;
   }
-  // Even a perfectly horizontal stroke needs a nonempty page rectangle for a region pin.
   const page = Number(pageElement.dataset.page),
     meta = knownMeta(),
     pageInfo = meta.pages[page - 1],
     repick = !!REPICK;
-  const span = width || Math.min(1, 1 / pageInfo.pt_w);
-  const depth = height || Math.min(1, 1 / pageInfo.pt_h);
-  const left = width ? Math.min(startX, x) : Math.max(0, Math.min(1 - span, x - span / 2));
-  const top = height ? Math.min(startY, y) : Math.max(0, Math.min(1 - depth, y - depth / 2));
+  const area = dragRect(page, startX, startY, x, y);
+  // Locate the source under the ink even when the pointer was released far outside the text.
+  const frac = choice?.held?.text.frac ?? area;
+  const [left, top, span, depth] = frac;
+  const downhill = repick || quick ? undefined : (x - startX) * (y - startY) >= 0;
   drawBox(box, left, top, left + span, top + depth);
   box.classList.add('pending');
   if (REPICK) {
@@ -651,6 +739,17 @@ function finishRect(
     if (COMPOSE.box) COMPOSE.box.remove();
     setComposeBox(box);
     pendingBadge(box, '새 핀');
+    if (downhill !== undefined) {
+      const drag = {
+        pg: pageElement,
+        x,
+        y,
+        region: { page, frac: area },
+        choice,
+      };
+      releases.set(box, drag);
+      paintRelease(box, drag);
+    }
   }
   pageSelection().pick(
     {
@@ -659,11 +758,11 @@ function finishRect(
       y0: top * pageInfo.pt_h,
       x1: (left + span) * pageInfo.pt_w,
       y1: (top + depth) * pageInfo.pt_h,
-      frac: [left, top, span, depth],
+      frac,
       pdf_build: meta.pages_build || undefined,
       doc: DOC || undefined,
     },
-    repick || quick ? undefined : (x - startX) * (y - startY) >= 0,
+    choice?.held?.text.downhill ?? downhill,
   );
   // A mouse drag's note popover (composer/view-selection-popover.ts); pick() has opened the composer.
   if (!repick) pageSelection().openPopover(box);
@@ -713,5 +812,7 @@ export {
   revealBox,
   selectionParts,
   selectionRoom,
+  releasedDrag,
+  changePendingMode,
   snapSelectionBox,
 };

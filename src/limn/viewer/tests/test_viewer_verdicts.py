@@ -9391,9 +9391,7 @@ class TouchDetails(VerdictBase):
         add_test_style(page, "#doc.pv-measure .pv[data-page='1']{padding-bottom:400px}")
         page.context.new_cdp_session(page).send("Emulation.setPageScaleFactor", {"pageScaleFactor": 2})
         settle(page)
-        page.evaluate(
-            "()=>document.querySelector('#btn-side').scrollIntoView({block:'end',inline:'start'})"
-        )  # a pan down
+        page.evaluate("()=>document.querySelector('#bar1').scrollIntoView({block:'end',inline:'start'})")  # a pan down
         settle(page)
         before = page.evaluate(VVIEW)
         self.assertEqual(before["s"], 2)

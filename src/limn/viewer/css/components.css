@@ -109,6 +109,7 @@ input.n{width:58px;text-align:center}
 :root[data-input=pointer] .ck>input:focus-visible{outline:none}   /* a box is not a text field: its ring answers the keyboard only */
 .sp{flex:1}
 .pg{position:relative;margin:0 auto var(--space-4);box-shadow:var(--shadow-page);user-select:none;cursor:crosshair}   /* a mouse drags a box here */
+.pg.text-hit{cursor:text}
 :root[data-theme=light] .pg{border:1px solid var(--border)}
 .pg img{width:100%;height:100%;display:block}
 /* Vector rendering (docs/handbook/viewer.md §벡터 렌더링): the page canvas (.vb) fills the page box completely, and when zoom
@@ -167,6 +168,8 @@ body.marks-off .mark>.nt-chip{visibility:visible}   /* an undo keeps its place, 
 .mark.quoted.est{border-bottom-style:dashed}
 .mark.quoted.rv{--quote-color:var(--status-review)}
 .sel.quoted{--quote-color:var(--primary)}
+/* A badge on a partial line covers the preceding word or the next line. */
+.sel.quoted i{display:none}
 .mark.rv button.mark-jump{background:var(--status-review);color:var(--status-review-foreground)}
 .mark.flash{animation:flash .6s ease-in-out 3}
 @keyframes flash{50%{box-shadow:0 0 0 5px var(--primary)}}

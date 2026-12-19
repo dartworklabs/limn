@@ -699,6 +699,17 @@ class Security(MarkdownBase):
 class Picking(MarkdownBase):
     """Picks, the ladder and the saved pin."""
 
+    def test_a_line_pick_borrows_only_the_composer_when_the_pin_list_is_closed(self):
+        page = self.open_md()
+        page.click("#nav-side")
+        settle(page)
+        self.pick_line(page, 4)
+        self.assertTrue(page.locator("#note").is_visible())
+        self.assertTrue(page.locator("#list").is_hidden())
+        self.save(page)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertTrue(page.locator("#list").is_hidden())
+
     def test_a_click_picks_the_block_with_the_three_rungs_and_saves_no_page(self):
         """A click on a paragraph's line: the composer offers the line, the paragraph (default) and the heading's section; the
         saved pin is that block's lines, kind md:paragraph, scope block, and carries no page, frac or pdf_build; pins.md writes
@@ -1765,8 +1776,7 @@ class Phone(MarkdownBase):
         self.assertEqual(page.evaluate("[COMPOSE.current.lo,COMPOSE.current.hi]"), [3, 5])
 
     def test_the_chosen_lines_come_out_from_under_the_sheet(self):
-        """A tap on a block near the screen's bottom opens the sheet over it: the column scrolls so the chosen lines stand
-        above the sheet, as a PDF selection box does (revealBox)."""
+        """A tap opens a quick note. Only Details lifts the sheet and reveals the chosen lines."""
         page = self.open_md(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
         quote = fixture_line("인용 첫")
         page.evaluate(
@@ -1775,7 +1785,13 @@ class Phone(MarkdownBase):
         )
         self.line_el(page, quote).tap()
         page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo===%d" % quote, timeout=5000)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertTrue(page.is_visible("#sel-pop"))
+        page.fill("#sel-pop textarea", "Check this quote")
+        page.tap("[data-act=pop-more]")
         settle(page)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        self.assertEqual(page.input_value("#note"), "Check this quote")
         got = page.evaluate(
             "[document.querySelector('#md .md-sel').getBoundingClientRect().bottom,"
             "document.getElementById('right').getBoundingClientRect().top]"
@@ -1922,8 +1938,12 @@ class ReadingSpot(MarkdownBase):
         for size in ({"width": 841, "height": 673}, {"width": 673, "height": 841}):
             with self.subTest(size=size):
                 page.set_viewport_size(size)
+                band = "mid-overlay" if size["width"] > size["height"] else "tablet-sheet"
+                page.wait_for_function("band => BAND === band", arg=band, timeout=5000)
                 settle(page)
                 self.assertTrue(page.evaluate(SEEN))
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+                self.assertTrue(page.is_visible("#sel-pop"))
 
     def test_a_chosen_line_low_on_screen_is_brought_back_when_the_column_narrows(self):
         """A line clicked near the bottom of a 1440px window, then the window narrowed to 760px (the panel laid over the

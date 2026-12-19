@@ -11,7 +11,7 @@ import {
 } from '../app/state.ts';
 import { openStoredDraft, rememberRestoredDraft, syncDraft, saveDraftSoon } from './flow-draft.ts';
 import { lineNote } from '../platform/notices.ts';
-import { applySide, setSide } from '../layout/flow.ts';
+import { showComposerPanel } from '../layout/flow.ts';
 import { drawBox, newBox, pendingBadge, revealBox } from '../pdf/input-selection.ts';
 import { relevelForLineView } from '../markdown/flow-pick.ts';
 import { restoreDrag } from '../pdf/view-quote.ts';
@@ -356,8 +356,7 @@ function restoreDraft() {
       });
     }
     rememberRestoredDraft(key, raw, keptPick);
-    setSide(true);
-    applySide();
+    showComposerPanel();
     if (LAYOUT !== LAYOUT_MODE.WIDE) revealBox(COMPOSE.box);
     if (isMarkdownDoc()) relevelForLineView();
   } // the Markdown surface's line view takes the kept lines as lines

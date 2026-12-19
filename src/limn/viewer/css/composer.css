@@ -3,7 +3,11 @@
 .pick-modes:not([hidden]){display:flex;align-items:center;gap:var(--space-1)}
 .pick-modes button{padding-inline:var(--space-2);white-space:nowrap;color:var(--muted-foreground)}
 .pick-modes button[aria-pressed=true]{color:var(--primary);background:var(--secondary);font-weight:600}
-#sel-pop .pick-modes{margin-top:var(--space-1)}
+#pick-tools{position:fixed;z-index:16;padding:var(--space-1);background:var(--popover);border-radius:var(--radius-lg);box-shadow:var(--shadow-note)}
+#pick-tools button{width:var(--control-h-md);height:var(--control-h-md);padding:0;color:var(--popover-foreground)}
+#pick-tools button[aria-pressed=true]{color:var(--primary-foreground);background:var(--primary)}
+@media (pointer:coarse){#pick-tools button{width:var(--control-h-touch);height:var(--control-h-touch)}}
+@media (forced-colors:active){#pick-tools,#pick-tools button[aria-pressed=true]{outline:1px solid CanvasText}}
 .c-loc-row{display:flex;align-items:center;gap:var(--space-2)}
 .c-loc-main{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
 .c-loc-main .loc{font-weight:600}
@@ -48,6 +52,8 @@ button.tg[aria-pressed=true]{border-color:var(--border-strong)}
 /* The action row is fixed to the bottom of the panel (visible while scrolling the list, or with the virtual keyboard up). It hides along with the composer panel closing. */
 #c-actions{flex:none;display:grid;grid-template-columns:1fr 2fr;gap:var(--space-2);padding:var(--space-2) var(--space-3);border-top:1px solid var(--border);background:var(--sidebar);z-index:3}
 #composer[hidden]~#c-actions{display:none}
+/* A note without a pin list takes the available space, keeping Save at its usual edge. */
+body.lay-wide #composer:has(~#list[hidden]){flex:1;min-height:0;max-height:none;border-bottom:0}
 #c-actions button{min-height:var(--control-h-lg);font-size:var(--text-base)}
 #composer:not([hidden])~#list #empty{display:none}   /* the first-screen guidance paragraph is hidden while selecting */
 .loc{font-family:var(--font-mono);color:var(--primary);font-size:var(--text-base);cursor:copy;overflow-wrap:anywhere}
@@ -127,6 +133,8 @@ body.compact #composer .c-loc-row::before{left:calc(-1 * var(--edge))}
 #sel-pop .sp-note:focus-visible{border-color:var(--ring);outline-offset:-1px}
 @media (forced-colors:active){#sel-pop{outline:1px solid CanvasText}}
 #sel-pop[hidden]{display:none}
+body.lay-narrow #sel-pop{max-width:calc(100vw - 2 * var(--space-2));max-height:calc(var(--vvh,100dvh) - 2 * var(--space-2));overflow:auto}
+body.lay-narrow #sel-pop textarea{font-size:var(--text-xl)}
 #sel-pop .sp-head{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-sm);line-height:16px}
 #sel-pop .sp-loc{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);color:var(--primary)}
 #sel-pop .sp-head button{flex:none;width:var(--control-h-sm);height:var(--control-h-sm);padding:0;color:var(--muted-foreground)}

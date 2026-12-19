@@ -6,19 +6,20 @@
 // composer's @-list by the field; a pick's tag is kept on the composer's note (composer/input-mentions.ts mentionModel).
 // [자세히 →] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
 // click off the box cancel the selection as they do without it; a press on the popover is a press inside the box
-// (pressOutsideSelection). Touch and the phone keep the composer alone (it is a sheet).
-import { KIND_NEW, LAYOUT, REPICK, COMPOSE } from '../app/state.ts';
+// (pressOutsideSelection). A closed phone or tablet sheet stays folded until Details.
+import { KIND_NEW, LAYOUT, REPICK, COMPOSE, SIDE_OPEN } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
-import { applySide, setSide } from '../layout/flow.ts';
+import { applySide, setSide, showComposerPanel } from '../layout/flow.ts';
 import { saveDraftSoon } from './flow-draft.ts';
 import { MENTION, mentionClose, mentionEdited, mentionPlace, renderAssignNew } from './input-mentions.ts';
 import { $, findElement } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { lineRange } from '../app/rules-pins.ts';
-import { isRegion } from '../documents/state.ts';
+import { isMarkdownDoc, isRegion } from '../documents/state.ts';
 import { LAST_POINTER } from '../platform/tooltip.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
-import { selectionParts } from '../pdf/input-selection.ts';
+import { revealBox, selectionParts, releasedDrag } from '../pdf/input-selection.ts';
+import { chosenPassage } from '../markdown/view-passages.ts';
 import { autoGrow } from './view-text.ts';
 import { syncQuestionHint } from './view-note-hints.ts';
 const SELECTION_POPOVER = $('#sel-pop'),
@@ -84,17 +85,16 @@ function popPlace(
     shown: box.bottom > area.top && box.top < area.bottom,
   };
 }
-// Whether this selection gets the popover: a mouse drag outside the phone layout, not a re-place.
+// Pick the surface once. A keyboard resize or a change of pointer must not take an active note away.
 function wantsSelectionPopover() {
-  return LAYOUT !== LAYOUT_MODE.NARROW && LAST_POINTER === 'mouse' && !REPICK;
+  return !REPICK && (LAYOUT === LAYOUT_MODE.NARROW ? !SIDE_OPEN : LAST_POINTER === 'mouse');
 }
-// Opens the popover for the box a mouse drag just drew (finishRect): the field takes the composer's note and the focus.
 function openSelectionPopover(box: HTMLElement) {
   if (!wantsSelectionPopover()) return;
   SELECTION_POPOVER_BOX = box;
   SELECTION_POPOVER_FIELD.value = $('#note').value;
   drawSelectionPopover();
-  if (!SELECTION_POPOVER.hidden) SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
+  if (!SELECTION_POPOVER.hidden && LAST_POINTER === 'mouse') SELECTION_POPOVER_FIELD.focus({ preventScroll: true });
 }
 function closeSelectionPopover() {
   SELECTION_POPOVER_BOX = null;
@@ -105,17 +105,16 @@ function isSelectionPopoverOpen() {
   return !SELECTION_POPOVER.hidden;
 }
 // Draws the popover from the selection: the location (or '찾는 중' while the pick runs), the note's placeholder, its
-// place. It closes when its box is not the selection's, the composer is closed, the pick failed or the layout is the
-// phone's.
+// place. It closes when its box is not the selection's, the composer is closed, the pick failed or the document changed.
 function drawSelectionPopover() {
   const selection = COMPOSE.current;
   if (
     !SELECTION_POPOVER_BOX ||
-    COMPOSE.box !== SELECTION_POPOVER_BOX ||
+    (!isMarkdownDoc() && COMPOSE.box !== SELECTION_POPOVER_BOX) ||
     !document.contains(SELECTION_POPOVER_BOX) ||
     $('#composer').hidden ||
     (!selection && !COMPOSE.picking) ||
-    !wantsSelectionPopover()
+    REPICK
   ) {
     closeSelectionPopover();
     return;
@@ -130,19 +129,81 @@ function drawSelectionPopover() {
   SELECTION_POPOVER.hidden = false;
   placeSelectionPopover();
 }
+// Keep the mode switch at the release point across zoom, scroll and panel reflow.
+// The note reserves this strip even while the lookup is still in flight.
+function placePickTools() {
+  const tools = $('#pick-tools');
+  if (tools.hidden) return null;
+  const drag = releasedDrag(COMPOSE.box);
+  if (!drag || !drag.pg.isConnected || !COMPOSE.box?.isConnected) {
+    tools.hidden = true;
+    return null;
+  }
+  const page = drag.pg.getBoundingClientRect(),
+    area = popoverFreeArea();
+  const x = page.left + drag.x * page.width,
+    y = page.top + drag.y * page.height;
+  const width = tools.offsetWidth,
+    height = tools.offsetHeight,
+    gap = SELECTION_POPOVER_GAP;
+  const visible =
+    x >= area.left &&
+    x <= area.right &&
+    y >= area.top &&
+    y <= area.bottom &&
+    area.right - area.left >= width &&
+    area.bottom - area.top >= height;
+  tools.style.visibility = visible ? '' : 'hidden';
+  if (!visible) return null;
+  const pieces = [COMPOSE.box, ...selectionParts('compose')];
+  const span = shownSpan(
+    pieces.map((piece) => piece.getBoundingClientRect()),
+    area,
+  );
+  const above = Math.min(span?.top ?? y, y) - height - gap;
+  const below = Math.max(span?.bottom ?? y, y) + gap;
+  const fitsAbove = above >= area.top,
+    fitsBelow = below + height <= area.bottom;
+  let left = x - width / 2,
+    top = drag.y === drag.region.frac[1] ? y - height - gap : y + gap;
+  if (fitsAbove && (!fitsBelow || drag.y === drag.region.frac[1])) top = above;
+  else if (fitsBelow) top = below;
+  else if (span && span.right + gap + width <= area.right) {
+    left = span.right + gap;
+    top = y - height / 2;
+  } else if (span && span.left - gap - width >= area.left) {
+    left = span.left - gap - width;
+    top = y - height / 2;
+  } else if (top + height > area.bottom) top = y - height - gap;
+  const inset = Math.min(gap, (area.right - area.left - width) / 2);
+  tools.style.left = Math.round(Math.max(area.left + inset, Math.min(area.right - inset - width, left))) + 'px';
+  tools.style.top = Math.round(Math.max(area.top, Math.min(area.bottom - height, top))) + 'px';
+  return tools.getBoundingClientRect();
+}
 // Puts the popover in the free area by the pieces of its selection in view - its box and the boxes beside it for the
 // range's other pieces (shownSpan, popPlace); hidden while no piece is in the area, scrolled out of it either way -
 // up, down or, zoomed in, to the side. An @-list open on its field goes with it, and closes while it is hidden.
 function placeSelectionPopover() {
+  const tools = placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
-  if (!wantsSelectionPopover()) {
+  if (LAYOUT === LAYOUT_MODE.NARROW && SIDE_OPEN) {
     closeSelectionPopover();
     return;
   }
-  const area = popoverFreeArea(),
-    box = SELECTION_POPOVER_BOX.getBoundingClientRect(),
+  const area = popoverFreeArea();
+  const viewport = window.visualViewport;
+  if (viewport && LAYOUT === LAYOUT_MODE.NARROW) {
+    area.top = Math.max(area.top, viewport.offsetTop);
+    area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
+  }
+  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
+  const box = anchor.getBoundingClientRect(),
     parts = Array.from(selectionParts('compose'), (part) => part.getBoundingClientRect()),
     span = shownSpan([box, ...parts], area);
+  if (span && tools) {
+    span.top = Math.min(span.top, tools.top);
+    span.bottom = Math.max(span.bottom, tools.bottom);
+  }
   const place = popPlace(
     span || box,
     area,
@@ -150,7 +211,17 @@ function placeSelectionPopover() {
     SELECTION_POPOVER.offsetHeight,
     SELECTION_POPOVER_GAP,
   );
-  const shown = span !== null;
+  // A tall selection can fill the viewport. Keep the controls clickable even
+  // when the note has to stand over part of the selection.
+  const noteHeight = SELECTION_POPOVER.offsetHeight;
+  if (tools && place.top < tools.bottom && place.top + noteHeight > tools.top) {
+    const above = tools.top - noteHeight - SELECTION_POPOVER_GAP;
+    if (above >= area.top) place.top = Math.round(above);
+    else if (tools.bottom + noteHeight + SELECTION_POPOVER_GAP <= area.bottom)
+      place.top = Math.round(tools.bottom + SELECTION_POPOVER_GAP);
+  }
+  // On a phone the folded sheet offers no second field when the keyboard scrolls the selection away.
+  const shown = span !== null || LAYOUT === LAYOUT_MODE.NARROW;
   SELECTION_POPOVER.style.left = place.left + 'px';
   SELECTION_POPOVER.style.top = place.top + 'px';
   SELECTION_POPOVER.dataset.side = place.side;
@@ -182,12 +253,23 @@ SELECTION_POPOVER_FIELD.addEventListener('focus', () => {
 // [자세히 →]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
 // selection.
 function handPopoverToComposer() {
+  const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
   closeSelectionPopover();
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    showComposerPanel();
+    revealBox(anchor);
+    if (LAST_POINTER === 'mouse') $('#note').focus();
+    return;
+  }
   setSide(true);
   applySide();
   $('#note').focus();
 }
-new ResizeObserver(placeSelectionPopover).observe($('#doc')); // a zoom moves the box with its page
+window.visualViewport?.addEventListener('resize', placeSelectionPopover);
+window.visualViewport?.addEventListener('scroll', placeSelectionPopover);
+const selectionSize = new ResizeObserver(placeSelectionPopover);
+selectionSize.observe($('#doc'));
+selectionSize.observe($('#right'));
 
 export {
   SELECTION_POPOVER,
@@ -196,6 +278,7 @@ export {
   closeSelectionPopover,
   drawSelectionPopover,
   openSelectionPopover,
+  wantsSelectionPopover,
   placeSelectionPopover,
   handPopoverToComposer,
   isSelectionPopoverOpen,

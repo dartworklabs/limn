@@ -1191,6 +1191,22 @@ class OutlineFollow(OutlineBase):
                 seam = panel["x"] + panel["width"]
                 self.assertAlmostEqual(before["x"] + before["width"] / 2, seam, delta=3)
                 if device == DESKTOP:
+                    pin_handle = page.locator("#grip svg")
+                    right = pin_handle.bounding_box()
+                    self.assertEqual(before["y"] + before["height"] / 2, right["y"] + right["height"] / 2)
+                    style = "e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderWidth,s.color]}"
+                    thumb = button.locator("svg")
+                    paint = """e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderWidth,
+                        s.boxShadow,s.strokeWidth,s.borderRadius,s.width,s.height,s.borderColor,s.borderStyle]}"""
+                    self.assertEqual(thumb.evaluate(paint), pin_handle.evaluate(paint))
+                    self.assertEqual(thumb.evaluate(paint)[1:3], ["1px", "none"])
+                    self.assertEqual(thumb.evaluate(paint)[-2:], ["rgb(162, 158, 153)", "solid"])
+                    self.assertEqual(thumb.evaluate(paint)[0], "rgb(255, 255, 255)")
+                    self.assertEqual((right["width"], right["height"]), (20, 28))
+                    self.assertEqual(button.evaluate(style)[:2], ["rgba(0, 0, 0, 0)", "0px"])
+                    self.assertEqual(
+                        page.locator("#outline-grip").evaluate(style), page.locator("#grip").evaluate(style)
+                    )
                     button.press("Enter")
                 else:
                     lower = panel["y"] + panel["height"] * 0.75
