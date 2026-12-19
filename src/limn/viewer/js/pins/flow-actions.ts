@@ -5,6 +5,7 @@ import {
   DOC,
   DONE_ALL,
   DROPPED,
+  META,
   OPEN_ALL,
   PINS,
   REVIEW_ALL,
@@ -17,7 +18,7 @@ import {
 } from '../app/state.ts';
 import { restoreDroppedPin } from './flow-restore.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
-import { api, isApiError, isRefusal } from '../platform/api.ts';
+import { API_WAIT, api, isApiError, isRefusal } from '../platform/api.ts';
 import {
   NOTICE_ACT_WAIT,
   NOTICE_LATE_SRC,
@@ -35,26 +36,53 @@ import {
 import { showChange } from '../revisions/flow.ts';
 import { drawStatus } from '../documents/view-status.ts';
 import { drawTrash } from './view-cards.ts';
-import { PINS_APPLIED_SEQ, drawPins, loadPins, marks } from './flow-list.ts';
+import { PINS_APPLIED_SEQ, drawPins, loadPins, loadPinsNow, marks } from './flow-list.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
 import { $, searchToPage } from '../platform/dom.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
-import { pinState } from '../app/rules-pins.ts';
+import { confirmFields, pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { pdoc } from '../documents/state.ts';
 import { CONFIRMING, CONFIRMING_PIN, PURGING, markMine } from './state.ts';
-async function closePin(id: number) {
+/** The card revision and actor of the first press, shared by all its retries. */
+interface CloseAttempt {
+  readonly baseRev: number;
+  readonly login: string | undefined;
+}
+/** Keep the revision an undo may target. A no-op 200 can also report another writer's close. */
+function closeRevision(id: number, pin: Pin | null, attempt: CloseAttempt): number | undefined {
+  if (pin?.id !== id || pin.rev !== attempt.baseRev + 1 || pinState(pin) === PIN_STATE.OPEN) return undefined;
+  const by = pin.closed_by?.login;
+  return !by || !attempt.login || by === attempt.login ? pin.rev : undefined;
+}
+/** Report a stale close or undo only once the replacement list has actually arrived. */
+async function closeConflict() {
+  if (await loadPinsNow())
+    bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
+}
+/** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
+async function closePin(id: number, original?: CloseAttempt) {
   const cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = OPEN_ALL.find((pin) => pin.id === id) || null;
+  if (!record && !original) {
+    await loadPins();
+    return;
+  }
+  const attempt = original || { baseRev: record?.rev ?? 0, login: META?.me?.login };
   try {
-    const { data } = await api('POST /api/pins/{id}/close', {
+    const { status, data } = await api('POST /api/pins/{id}/close', {
       id,
+      body: { base_rev: attempt.baseRev },
       what: '완료',
       where: NOTICE_HOST.LIST,
-      retry: () => closePin(id),
+      expect: [409],
+      retry: () => closePin(id, attempt),
     });
+    if (status === 409 || isRefusal(data)) return closeConflict();
     if (!data.ok) {
       bannerNote(NOTICE_HOST.LIST, translateTemplate('완료 실패 — 핀 #{id} 이 없습니다', { id }), NOTICE_KIND.ERR);
     } else {
+      const revision = closeRevision(id, data.pin, attempt);
+      if (revision === undefined) return closeConflict();
       markMine(id);
       undoNote(
         NOTICE_PLACE.ROW,
@@ -64,7 +92,7 @@ async function closePin(id: number) {
             : '핀 #{id} 완료',
           { id },
         ),
-        { label: '되돌리기', wait: true, fn: () => reopenPin(id) },
+        { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
         { pin: id, sec: 'open', prev: cardBefore, rec: record },
       );
     }
@@ -99,29 +127,50 @@ function confirmConflict(id: number, pin: Pin | null | undefined) {
 // view's guide line call this one function. Like a reply it is a deferred send: the card leaves the review section at
 // once (CONFIRMING, pins/state.ts, keeps it out of every pin snapshot meanwhile, derivePinLists), a row in its place offers [되돌리기]
 // for NOTICE_MS and the request goes when that row does; the undo puts the card back with nothing sent. The request
-// names the close the card showed (done_at), so a pin reopened and closed again in between answers 409 'conflict'
+// names the close the card showed (done_at and close_id), so a pin reopened and closed again answers 409 'conflict'
 // instead of confirming a result nobody looked at; a 409 'open' means it was reopened and is still open
 // (docs/handbook/api.md §검토 대기). Both are banners on top of the review section (confirmConflict).
-function confirmPin(id: number) {
+/** Confirm only the close shown in the guide or on the card, checking again after the undo window. */
+function confirmPin(id: number, guide?: ReviewClose) {
   if (CONFIRMING.has(id)) return;
   const at = REVIEW_ALL.findIndex((listed) => listed.id === id),
     pin = at < 0 ? null : REVIEW_ALL[at];
+  if (!pin) return;
+  const shown = guide || reviewClose(pin);
+  const body = confirmFields(shown);
+  if (!body) {
+    bannerNote(
+      NOTICE_HOST.REVIEW,
+      translateTemplate('핀 #{id} 확인 실패 — 닫기 기록을 식별할 수 없습니다', { id }),
+      NOTICE_KIND.WARN,
+    );
+    return;
+  }
+  if (!sameReviewClose(shown, pin)) {
+    confirmConflict(id, pin);
+    return;
+  }
   const cardBefore = drawnBefore($('#review-pins'), '.pin.card', id);
   CONFIRMING.add(id);
-  if (pin) CONFIRMING_PIN.set(id, pin);
+  CONFIRMING_PIN.set(id, pin);
   setReviewAll(REVIEW_ALL.filter((listed) => listed.id !== id));
   drawPins();
   marks();
   const pendingConfirm = deferred(
     async () => {
       try {
+        const fresh = CONFIRMING_PIN.get(id);
+        if (fresh && !sameReviewClose(shown, fresh)) {
+          confirmConflict(id, fresh);
+          return;
+        }
         const { data } = await api('POST /api/pins/{id}/confirm', {
           id,
           what: '확인',
           where: NOTICE_HOST.REVIEW,
           expect: [409],
           keepalive: true,
-          body: pin && pin.done_at ? { done_at: pin.done_at } : {},
+          body,
         });
         if (isRefusal(data) && data.error === PIN_STATE.OPEN)
           bannerNote(
@@ -137,10 +186,12 @@ function confirmPin(id: number) {
             NOTICE_KIND.ERR,
           );
         else markMine(id);
-      } catch (error) {}
-      CONFIRMING.delete(id);
-      CONFIRMING_PIN.delete(id);
-      await loadPins();
+      } catch (error) {
+      } finally {
+        CONFIRMING.delete(id);
+        CONFIRMING_PIN.delete(id);
+        await loadPins();
+      }
     },
     // The undo puts the pin back as the latest list has it (CONFIRMING_PIN, which applyPinLists keeps or drops): still
     // awaiting review, it goes back where it was; gone from that list it is not brought back - the order stays as the
@@ -152,11 +203,7 @@ function confirmPin(id: number) {
       if (now && !REVIEW_ALL.some((listed) => listed.id === id)) {
         const index = Math.min(at, REVIEW_ALL.length);
         setReviewAll([...REVIEW_ALL.slice(0, index), now, ...REVIEW_ALL.slice(index)]);
-      } else if (
-        pin &&
-        !now &&
-        ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === id))
-      )
+      } else if (!now && ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === id)))
         lineNote(translateTemplate('핀 #{id} 은 그사이 다른 곳에서 지워졌습니다', { id }), NOTICE_KIND.WARN);
       drawPins();
       marks();
@@ -169,12 +216,43 @@ function confirmPin(id: number) {
     rec: pin,
   });
 }
-// Undo of [완료] (its row's [되돌리기]). The viewer has no [다시 열기] button: a reply reopens by the server rule.
-// Silent: the card comes back. Resolves with whether the pin was reopened (the row waits for it, noticeAct).
-async function reopenPin(id: number): Promise<boolean> {
+/** Preflight the row's close for older servers and bind the write to that same revision in case the pin changes. */
+async function reopenPin(id: number, revision: number): Promise<boolean> {
   let ok = false;
   try {
-    await api('POST /api/pins/{id}/reopen', { id, what: '다시 열기', where: NOTICE_HOST.LIST });
+    const { data } = await api('GET /api/pins/{id}', {
+      id,
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      wait: API_WAIT.READ,
+    });
+    const current = data?.pin;
+    if (
+      current?.id !== id ||
+      current.rev !== revision ||
+      pinState(current) === PIN_STATE.OPEN ||
+      (findAnyPin(id)?.rev ?? 0) > revision
+    ) {
+      await closeConflict();
+      return false;
+    }
+    const { status, data: reopened } = await api('POST /api/pins/{id}/reopen', {
+      id,
+      body: { base_rev: revision },
+      what: '다시 열기',
+      where: NOTICE_HOST.LIST,
+      expect: [409],
+    });
+    if (
+      status === 409 ||
+      isRefusal(reopened) ||
+      !reopened?.ok ||
+      reopened.pin?.id !== id ||
+      pinState(reopened.pin) !== PIN_STATE.OPEN
+    ) {
+      await closeConflict();
+      return false;
+    }
     ok = true;
     markMine(id);
     quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));

@@ -7197,6 +7197,754 @@ class ReviewRound(VerdictBase):
         )
 
 
+class PageVerdictRetry(VerdictBase):
+    """A page press stays one write until the list catches up or the person makes a different choice."""
+
+    def lose_answers(self, page):
+        """Let the real handler save and look up the verdict, then lose both answers before the next poll."""
+        page.evaluate(NO_POLL)
+        before = set(self.pins())
+
+        def lose(route):
+            """Hide only the response, including for a replay-only lookup."""
+            self.forward(_Swallowed(route))
+            route.abort()
+
+        page.route("**/api/pin", lose, times=2)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        pins = self.pins()
+        (saved,) = pins.keys() - before
+        self.assertEqual(pins[saved]["verdict"], "채택")
+        return saved
+
+    def unanswered_change(self):
+        """The page still shows the older hold after an accept reaches the server but neither answer arrives."""
+        older = verdict_as(self, ALICE, 1, "보류")
+        page = self.on("fig", n_open=1)
+        saved = self.lose_answers(page)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], older)
+        return page, older, saved
+
+    def check_replacement_retry(self, *, lose_write):
+        """Seeing the old hold disappear during the replay must not make the replacement lose its own retry key."""
+        page, older, saved = self.unanswered_change()
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], older)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % older, {})[0], 200)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (replay,) = self.take_held(page)
+        self.held = []
+        self.forward(replay)
+        (replacement,) = self.take_held(page)
+        key = replacement.request.post_data_json["idem"]
+        self.assertNotEqual(key, replay.request.post_data_json["idem"])
+        if lose_write:
+            self.forward(_Swallowed(replacement))
+            self.held = []
+            replacement.abort()
+            (lookup,) = self.take_held(page)
+            self.forward(_Swallowed(lookup))
+            lookup.abort()
+        else:
+            page.route("**/api/pins?all=1", lambda route: route.abort(), times=1)
+            self.forward(replacement)
+        settle(page)
+        (fresh,) = self.pins()
+        self.assertIsNone(page.evaluate(LINE, 1)["cancel"])
+        with page.expect_request("**/api/pin") as retry:
+            word.click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [fresh])
+        self.assertEqual(retry.value.post_data_json["idem"], key)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
+
+    def test_retry_recovers_the_replacement_after_losing_both_answers(self):
+        """A lost replacement save and lookup still belong to the same accept after both older pins disappear."""
+        self.check_replacement_retry(lose_write=True)
+
+    def test_retry_recovers_the_replacement_after_a_failed_list_read(self):
+        """An acknowledged replacement whose list failed must not be written twice."""
+        self.check_replacement_retry(lose_write=False)
+
+    def test_losing_the_older_verdict_does_not_duplicate_a_late_accept(self):
+        """A refresh that sees the old hold withdrawn before the accept reaches the server cannot retire its key."""
+        older = verdict_as(self, ALICE, 1, "보류")
+        page = self.on("fig", n_open=1)
+        page.evaluate(NO_POLL)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (write,) = self.take_held(page)
+        late = _Late(write)
+        page.route("**/api/pin", lambda route: route.abort(), times=1)
+        write.abort()
+        settle(page)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], older)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % older, {})[0], 200)
+        self.reload(page)
+        self.assertIsNone(page.evaluate(LINE, 1)["pin"])
+        self.forward(late)
+        (saved,) = self.pins()
+        word.click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_accept_queued_after_seeing_a_newer_hold_supersedes_it_once(self):
+        """A press after seeing Bob's newer hold is a new choice even while the earlier accept's replay is out."""
+        page, older, saved = self.unanswered_change()
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (retry,) = self.take_held(page)
+        reply = self.answer(retry.request)
+        newer = verdict_as(self, BOB, 1, "보류")
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertIn(f"판정 #{newer} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        word.click()
+        retry.fulfill(**reply)
+        settle(page)
+        pins = self.pins()
+        self.assertEqual(len(pins), 4)
+        (fresh,) = pins.keys() - {older, saved, newer}
+        self.assertEqual(pins[fresh]["verdict"], "채택")
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
+
+    def queue_accept_over_hold(self, *, withdraw_first=False):
+        """Keep the first accept's response in flight while a newer hold appears and the user presses accept again."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (first,) = self.take_held(page)
+        reply = self.answer(first.request)
+        accepted = json.loads(reply["body"])["id"]
+        held = verdict_as(self, ALICE, 1, "보류")
+        if withdraw_first:
+            self.assertEqual(self.call("POST", f"/api/pins/{accepted}/drop", {})[0], 200)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertIn(f"판정 #{held} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        word.click()
+        return page, first, reply, accepted, held
+
+    def check_queued_accept_after_known_withdrawal(self, *, restore):
+        """The newer hold is still current when the first accept answers, even if that accept has been restored."""
+        page, first, reply, accepted, held = self.queue_accept_over_hold(withdraw_first=True)
+        if restore:
+            self.assertEqual(self.call("POST", f"/api/pins/{accepted}/restore", {})[0], 200)
+        first.fulfill(**reply)
+        settle(page)
+        pins = self.pins()
+        prior = {accepted, held} if restore else {held}
+        self.assertEqual(len(pins), len(prior) + 1)
+        (fresh,) = pins.keys() - prior
+        self.assertEqual(pins[fresh]["verdict"], "채택")
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
+
+    def test_queued_accept_supersedes_the_hold_after_restore(self):
+        """Restoring the earlier accept beneath the visible hold does not satisfy the queued choice."""
+        self.check_queued_accept_after_known_withdrawal(restore=True)
+
+    def test_queued_accept_supersedes_the_hold_while_the_first_accept_stays_in_trash(self):
+        """The earlier accept was already in Trash at the second press and remains there."""
+        self.check_queued_accept_after_known_withdrawal(restore=False)
+
+    def check_queued_accept_after_failed_read(self, path):
+        """A failed refresh cannot confirm that the newer hold still needs superseding."""
+        page, first, reply, accepted, held = self.queue_accept_over_hold()
+        self.assertEqual(self.call("POST", f"/api/pins/{held}/drop", {})[0], 200)
+        page.route(path, lambda route: route.abort(), times=1)
+        with page.expect_request(path):
+            first.fulfill(**reply)
+        settle(page)
+        self.assertEqual(list(self.pins()), [accepted])
+
+    def test_queued_accept_after_a_failed_live_read_does_not_duplicate_the_current_accept(self):
+        """The active list that would have shown the earlier accept as current was lost."""
+        self.check_queued_accept_after_failed_read("**/api/pins?all=1")
+
+    def test_queued_accept_after_a_failed_trash_read_does_not_duplicate_the_current_accept(self):
+        """The Trash response that would have shown the newer hold withdrawn was lost."""
+        self.check_queued_accept_after_failed_read("**/api/pins/dropped")
+
+    def hold_queued_pick(self, *, withdraw_first=False, restore_first=False, lose_refresh=False):
+        """Pause the queued choice at its pick after the first save tries to refresh both lists."""
+        page, first, reply, accepted, held = self.queue_accept_over_hold(withdraw_first=withdraw_first)
+        if restore_first:
+            self.assertEqual(self.call("POST", f"/api/pins/{accepted}/restore", {})[0], 200)
+        if lose_refresh:
+            page.route("**/api/pins/dropped", lambda route: route.abort(), times=1)
+        self.held_pick = []
+        first.fulfill(**reply)
+        (pick,) = self._take_held(page, "held_pick", "no pick on queued choice", 10000)
+        return page, pick, accepted, held
+
+    def check_repeat_over_stale_hold(self, *, withdraw_hold):
+        """An extra press on the same visible hold cannot bypass the queued choice's check after a known withdrawal."""
+        page, pick, _, held = self.hold_queued_pick(withdraw_first=True)
+        if withdraw_hold:
+            self.assertEqual(self.call("POST", f"/api/pins/{held}/drop", {})[0], 200)
+            expected = {}
+        else:
+            newer = verdict_as(self, ALICE, 1, "삭제")
+            expected = {held: "보류", newer: "삭제"}
+        self.assertIn(f"판정 #{held} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        page.locator(WORD % (1, "채택")).click()
+        self.forward(pick)
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, expected)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
+
+    def test_repeat_over_stale_hold_cannot_supersede_an_unseen_verdict(self):
+        """The user repeated accept before seeing the third verdict that replaced the hold."""
+        self.check_repeat_over_stale_hold(withdraw_hold=False)
+
+    def test_repeat_over_stale_hold_cannot_recreate_a_withdrawn_verdict(self):
+        """Both verdicts have been withdrawn, but the user has seen only the first withdrawal."""
+        self.check_repeat_over_stale_hold(withdraw_hold=True)
+
+    def repeat_after_newer_verdict(self, *, restore_first, lose_refresh=False):
+        """Press accept again after the poll shows delete over the hold, before the previous pick returns."""
+        page, pick, accepted, held = self.hold_queued_pick(
+            withdraw_first=True, restore_first=restore_first, lose_refresh=lose_refresh
+        )
+        newer = verdict_as(self, ALICE, 1, "삭제")
+        page.evaluate("pollLight()")
+        self.assertIn(f"판정 #{newer} 삭제", page.inner_text('#doc .pv[data-page="1"]'))
+        page.locator(WORD % (1, "채택")).click()
+        expected = {held: "보류", newer: "삭제"}
+        if restore_first:
+            expected[accepted] = "채택"
+        return page, pick, expected
+
+    def check_repeat_over_newer_verdict(self, *, restore_first, lose_refresh=False):
+        """The last accept targets the visible delete even if the first accept returned beneath the hold."""
+        page, pick, expected = self.repeat_after_newer_verdict(restore_first=restore_first, lose_refresh=lose_refresh)
+        self.forward(pick)
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, {**expected, 4: "채택"})
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], 4)
+
+    def test_repeat_after_seeing_a_new_verdict_supersedes_it_once_despite_restore(self):
+        """The first accept was already restored when the first save refreshed the list."""
+        self.check_repeat_over_newer_verdict(restore_first=True)
+
+    def test_repeat_after_lost_refresh_supersedes_a_newly_seen_verdict(self):
+        """The poll confirms the newer delete while the first accept remains in Trash."""
+        self.check_repeat_over_newer_verdict(restore_first=False, lose_refresh=True)
+
+    def test_repeat_after_lost_refresh_supersedes_a_newly_seen_verdict_despite_restore(self):
+        """The poll confirms both the newer delete and the restoration missed by the first refresh."""
+        self.check_repeat_over_newer_verdict(restore_first=True, lose_refresh=True)
+
+    def repeat_after_empty_line(self, *, lose_refresh=False):
+        """Press accept again after the poll shows both verdicts gone, while the previous pick is still pending."""
+        page, pick, _, held = self.hold_queued_pick(withdraw_first=True, lose_refresh=lose_refresh)
+        self.assertEqual(self.call("POST", f"/api/pins/{held}/drop", {})[0], 200)
+        page.evaluate("pollLight()")
+        self.assertIn("판정 없음", page.inner_text('#doc .pv[data-page="1"]'))
+        page.locator(WORD % (1, "채택")).click()
+        return page, pick
+
+    def check_repeat_over_empty_line(self, *, lose_refresh):
+        """An empty line confirmed by the poll lets the user choose accept again."""
+        page, pick = self.repeat_after_empty_line(lose_refresh=lose_refresh)
+        self.forward(pick)
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, {3: "채택"})
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], 3)
+
+    def test_repeat_after_seeing_an_empty_line_saves_once(self):
+        """Both withdrawals are visible before the last press."""
+        self.check_repeat_over_empty_line(lose_refresh=False)
+
+    def test_repeat_after_lost_refresh_saves_once_on_a_newly_empty_line(self):
+        """A later poll confirms both withdrawals before the last press despite the failed refresh."""
+        self.check_repeat_over_empty_line(lose_refresh=True)
+
+    def test_repeat_after_seeing_an_empty_line_cannot_replace_an_unseen_verdict(self):
+        """The user saw no verdict at the last press, then another window chose delete."""
+        page, pick = self.repeat_after_empty_line()
+        newer = verdict_as(self, ALICE, 1, "삭제")
+        self.forward(pick)
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, {newer: "삭제"})
+        self.assertIn(f"판정 #{newer} 삭제", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
+
+    def test_repeat_after_an_unconfirmed_empty_line_cannot_save(self):
+        """Reconnecting after a press on a cached empty line cannot turn it into a confirmed choice."""
+        page, pick, _, held = self.hold_queued_pick(withdraw_first=True)
+        self.assertEqual(self.call("POST", f"/api/pins/{held}/drop", {})[0], 200)
+        self.assertTrue(page.evaluate("loadPins()"))
+        page.route("**/api/meta?light=1*", lambda route: route.abort(), times=2)
+        page.evaluate("async () => { await pollLight(); await pollLight(); }")
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertIn("읽어 둔 화면", page.inner_text("body"))
+        self.assertIn("판정 없음", page.inner_text('#doc .pv[data-page="1"]'))
+        page.locator(WORD % (1, "채택")).click()
+        page.evaluate("pollLight()")
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(self.pins(), {})
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+
+    def check_refused_conditional_repeat(self, page, pick, expected, unseen):
+        """A repeat while the conditional write is pending cannot blindly replace a later verdict on a 429."""
+        self.held = []
+        self.forward(pick)
+        (write,) = self.take_held(page)
+        page.locator(WORD % (1, "채택")).click()
+        newer = verdict_as(self, ALICE, 1, unseen)
+        write.fulfill(status=429, json={"error": "Too many requests"})
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, {**expected, newer: unseen})
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+
+    def test_refused_conditional_repeat_over_hold_keeps_an_unseen_delete(self):
+        """The user saw the same hold at both presses, then a different verdict arrived."""
+        page, pick, _, held = self.hold_queued_pick(withdraw_first=True)
+        self.check_refused_conditional_repeat(page, pick, {held: "보류"}, "삭제")
+
+    def test_refused_conditional_repeat_over_empty_line_keeps_an_unseen_delete(self):
+        """A repeat on an empty line cannot replace the next verdict after a refusal."""
+        page, pick = self.repeat_after_empty_line()
+        self.check_refused_conditional_repeat(page, pick, {}, "삭제")
+
+    def test_refused_conditional_repeat_after_restore_keeps_an_unseen_hold(self):
+        """The latest visible verdict was delete, with the first accept restored beneath it."""
+        page, pick, expected = self.repeat_after_newer_verdict(restore_first=True)
+        self.check_refused_conditional_repeat(page, pick, expected, "보류")
+
+    def test_queued_accept_cannot_replace_an_accept_restored_then_withdrawn(self):
+        """A second withdrawal during the pick wins even though Trash shows the same pin at both ends."""
+        page, pick, accepted, held = self.hold_queued_pick(withdraw_first=True)
+        for action in ("restore", "drop"):
+            self.assertEqual(self.call("POST", f"/api/pins/{accepted}/{action}", {})[0], 200)
+            page.evaluate("pollLight()")
+            self.assertIn(f"판정 #{held} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        self.forward(pick)
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, {held: "보류"})
+        self.assertIn(f"판정 #{held} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
+
+    def check_poll_overtaking_queued_accept(self, *, after_pick):
+        """A newer light poll confirming the same two verdicts still lets the queued accept supersede the hold once."""
+        if after_pick:
+            page, pick, accepted, held = self.hold_queued_pick()
+            self.held_list = []
+            self.forward(pick)
+        else:
+            page, first, reply, accepted, held = self.queue_accept_over_hold()
+            self.held_list = []
+            first.fulfill(**reply)
+        (read,) = self.take_held_list(page)
+        rows = self.answer(read.request)
+        with page.expect_request("**/api/pins/dropped"):
+            page.evaluate("pollLight()")
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(held))
+        read.fulfill(**rows)
+        settle(page)
+        pins = self.pins()
+        self.assertEqual(len(pins), 3)
+        (fresh,) = pins.keys() - {accepted, held}
+        self.assertEqual(pins[fresh]["verdict"], "채택")
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
+
+    def test_poll_overtaking_the_first_save_refresh_keeps_the_queued_accept(self):
+        """The poll confirms both verdicts while the original save waits for its list."""
+        self.check_poll_overtaking_queued_accept(after_pick=False)
+
+    def test_poll_overtaking_the_last_check_keeps_the_queued_accept(self):
+        """The poll confirms both verdicts while the queued choice waits for its final list."""
+        self.check_poll_overtaking_queued_accept(after_pick=True)
+
+    def check_offline_queued_accept(self, *, drop_hold, stale_trash=False):
+        """Neither cached list may authorize an accept after one of the two verdicts was withdrawn elsewhere."""
+        page, pick, accepted, held = self.hold_queued_pick()
+        page.route("**/api/meta?light=1*", lambda route: route.abort(), times=2)
+        page.evaluate("async () => { await pollLight(); await pollLight(); }")
+        self.assertFalse(page.locator("#conn-lost").evaluate("el => el.hidden"))
+        if stale_trash:
+            # Only the later Trash read can reveal a withdrawal between the two reads.
+            self.held_list = []
+            self.forward(pick)
+            (read,) = self.take_held_list(page)
+            rows = self.answer(read.request)
+        dropped, remaining = (held, accepted) if drop_hold else (accepted, held)
+        self.assertEqual(self.call("POST", f"/api/pins/{dropped}/drop", {})[0], 200)
+        path = "**/api/pins/dropped" if stale_trash else "**/api/pins?all=1"
+        page.route(path, lambda route: route.abort(), times=1)
+        if stale_trash:
+            read.fulfill(**rows)
+        else:
+            self.forward(pick)
+        settle(page)
+        self.assertEqual(list(self.pins()), [remaining])
+
+    def test_offline_queued_accept_cannot_recreate_a_withdrawn_accept(self):
+        """The cached active list still contains the withdrawn first accept."""
+        self.check_offline_queued_accept(drop_hold=False)
+
+    def test_offline_queued_accept_cannot_duplicate_the_current_accept(self):
+        """The cached active list still shows the withdrawn hold as current."""
+        self.check_offline_queued_accept(drop_hold=True)
+
+    def test_offline_queued_accept_cannot_trust_cached_trash(self):
+        """The cached Trash list predates the withdrawal of the newer hold."""
+        self.check_offline_queued_accept(drop_hold=True, stale_trash=True)
+
+    def check_failed_final_read(self, path):
+        """If the queued accept cannot be verified, say that saving failed both on the page and in the status line."""
+        page, pick, accepted, held = self.hold_queued_pick()
+        page.route(path, lambda route: route.abort(), times=1)
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(set(self.pins()), {accepted, held})
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
+
+    def test_failed_final_read_of_active_verdicts_reports_the_unsaved_accept(self):
+        """A lost active list blocks the queued accept and explains why."""
+        self.check_failed_final_read("**/api/pins?all=1")
+
+    def test_failed_final_read_of_trash_reports_the_unsaved_accept(self):
+        """A lost Trash list blocks the queued accept and explains why."""
+        self.check_failed_final_read("**/api/pins/dropped")
+
+    def test_changed_current_verdict_during_pick_reports_the_unsaved_accept(self):
+        """Another window superseded the hold during the pick. Keep its verdict and explain why the accept failed."""
+        page, pick, accepted, held = self.hold_queued_pick()
+        newer = verdict_as(self, ALICE, 1, "삭제")
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(set(self.pins()), {accepted, held, newer})
+        line = page.inner_text('#doc .pv[data-page="1"]')
+        self.assertIn(f"판정 #{newer} 삭제", line)
+        self.assertIn("판정 저장 실패", line)
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
+
+    def check_queued_accept_during_pick(self, *, drop_hold):
+        """A withdrawal seen during the queued pick invalidates the choice to supersede the hold."""
+        page, pick, accepted, held = self.hold_queued_pick()
+        dropped, remaining = (held, accepted) if drop_hold else (accepted, held)
+        self.assertEqual(self.call("POST", f"/api/pins/{dropped}/drop", {})[0], 200)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(remaining))
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(list(self.pins()), [remaining])
+
+    def test_queued_accept_cannot_duplicate_an_accept_restored_to_current_during_pick(self):
+        """The hold disappeared during the pick, leaving the earlier accept current."""
+        self.check_queued_accept_during_pick(drop_hold=True)
+
+    def test_queued_accept_cannot_recreate_an_accept_withdrawn_during_pick(self):
+        """The earlier accept disappeared during the pick even though the line still shows the same hold."""
+        self.check_queued_accept_during_pick(drop_hold=False)
+
+    def test_a_queued_repeat_cannot_replace_two_verdicts_deleted_between_reads(self):
+        """A repeat queued while both pins were live cannot save again or claim success after both reach Trash."""
+        page, older, saved = self.unanswered_change()
+        word = page.locator(WORD % (1, "채택"))
+        self.held_list = []
+        word.click()
+        (rows,) = self.take_held_list(page)
+        old = self.answer(rows.request)
+        self.assertEqual({p["id"] for p in json.loads(old["body"])}, {older, saved})
+        word.click()
+        for pid in (older, saved):
+            self.assertEqual(self.call("POST", "/api/pins/%d/drop" % pid, {})[0], 200)
+        rows.fulfill(**old)
+        settle(page)
+        self.assertEqual(list(self.pins()), [])
+        self.check_unconfirmed(page)
+
+    def test_retry_before_refresh_recovers_the_original_verdict(self):
+        """A repeat after losing both answers recovers the first pin and offers to withdraw that pin."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_rate_limited_retry_keeps_the_original_verdict(self):
+        """A 429 on a retry says nothing about the missing first answer. The next press recovers that verdict."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (retry,) = self.take_held(page)
+        retry.fulfill(status=429, json={"error": "Too many requests"})
+        settle(page)
+        self.assertIsNone(page.evaluate(LINE, 1)["pin"])
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        word.click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def check_no_save_notice(self, page):
+        """An unverified replay must claim neither a save nor an undo, on the page or the status line."""
+        notices = " ".join(page.locator("#status, .nt-chip").all_text_contents())
+        self.assertNotIn("저장됨", notices)
+        self.assertNotIn("되돌리기", notices)
+
+    def check_unconfirmed(self, page):
+        """A retry that found no live verdict leaves the word unpressed and reports the failure on its line."""
+        self.check_no_save_notice(page)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIsNone(page.evaluate(LINE, 1)["cancel"])
+
+    def check_withdrawn_replay(self, page, saved):
+        """A newly discovered deletion wins. Only another press after seeing Trash can save a new verdict."""
+        settle(page)
+        self.assertEqual(list(self.pins()), [])
+        _, trash = self.call("GET", "/api/pins/dropped")
+        self.assertEqual([p["id"] for p in trash["dropped"]], [saved])
+        self.check_unconfirmed(page)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        (fresh,) = self.pins().values()
+        self.assertNotEqual(fresh["id"], saved)
+        self.assertEqual(fresh["verdict"], "채택")
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh["id"])
+
+    def test_retry_after_a_rate_limit_discovers_a_deletion_without_offering_undo(self):
+        """A replay after a 429 still names the first pin even if another tab deleted it before the retry."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        word = page.locator(WORD % (1, "채택"))
+        page.route("**/api/pin", lambda route: route.fulfill(status=429, json={"error": "Too many requests"}), times=1)
+        word.click()
+        settle(page)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        word.click()
+        self.check_withdrawn_replay(page, saved)
+
+    def test_a_deletion_before_the_lookup_answer_wins_over_a_lost_write(self):
+        """Even the automatic replay-only lookup can answer after the saved pin went to Trash."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        self.held = []
+        page.locator(WORD % (1, "채택")).click()
+        (write,) = self.take_held(page)
+        self.forward(_Swallowed(write))
+        (saved,) = self.pins()
+        self.held = []
+        write.abort()
+        (lookup,) = self.take_held(page)
+        reply = self.answer(lookup.request)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        lookup.fulfill(**reply)
+        self.check_withdrawn_replay(page, saved)
+
+    def test_a_repeat_queued_before_discovering_a_deletion_cannot_recreate_the_verdict(self):
+        """The queued press belongs to the retry, even if Trash is known by the time it runs."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (retry,) = self.take_held(page)
+        reply = self.answer(retry.request)
+        word.click()
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        retry.fulfill(**reply)
+        self.check_withdrawn_replay(page, saved)
+
+    def hold_retry_after_deletion(self, page):
+        """Show Trash before the retry, then hold the server's replay while another change intervenes."""
+        saved = self.lose_answers(page)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.held = []
+        page.locator(WORD % (1, "채택")).click()
+        (retry,) = self.take_held(page)
+        return saved, retry, self.answer(retry.request)
+
+    def test_a_restored_pin_is_not_duplicated_by_a_retry_that_saw_trash(self):
+        """A restore before the replay arrives makes the original pin live again, despite Trash at press time."""
+        page = self.on("fig")
+        saved, retry, reply = self.hold_retry_after_deletion(page)
+        self.assertEqual(self.call("POST", "/api/pins/%d/restore" % saved, {})[0], 200)
+        retry.fulfill(**reply)
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_retry_after_restore_and_new_withdrawal_cannot_recreate_the_verdict(self):
+        """The retry saw the first withdrawal. A later withdrawal of the same pin wins over the replay."""
+        page = self.on("fig")
+        saved, retry, reply = self.hold_retry_after_deletion(page)
+        for action in ("restore", "drop"):
+            self.assertEqual(self.call("POST", f"/api/pins/{saved}/{action}", {})[0], 200)
+        retry.fulfill(**reply)
+        self.check_withdrawn_replay(page, saved)
+
+    def test_a_failed_trash_read_keeps_the_retry_until_the_pin_is_verified(self):
+        """The live rows alone cannot confirm a replay. A later press must still find that same pin."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        page.route("**/api/pins/dropped", lambda route: route.abort(), times=1)
+        word = page.locator(WORD % (1, "채택"))
+        word.click()
+        settle(page)
+        self.check_unconfirmed(page)
+        word.click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_a_retry_that_saw_trash_cannot_save_as_the_next_person(self):
+        """An old replay arriving after a change of login must not write a fresh verdict for the new user."""
+        page = self.on("fig")
+        _, retry, reply = self.hold_retry_after_deletion(page)
+        self.WHO = BOB
+        page.evaluate("refreshDoc()")
+        self.assertEqual(page.evaluate("META.me.login"), BOB["Tailscale-User-Login"])
+        retry.fulfill(**reply)
+        settle(page)
+        self.assertEqual(list(self.pins()), [])
+        self.check_no_save_notice(page)
+
+    def delete_after_live_rows(self, page):
+        """Hold the real live rows from before the deletion so the subsequent Trash read will disagree."""
+        saved = self.lose_answers(page)
+        self.held_list = []
+        page.locator(WORD % (1, "채택")).click()
+        (rows,) = self.take_held_list(page)
+        old = self.answer(rows.request)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        return saved, rows, old
+
+    def test_trash_read_after_the_live_rows_rules_out_an_undo_for_a_deleted_verdict(self):
+        """A deletion between the two reads puts the pin in both answers. The later Trash entry wins."""
+        page = self.on("fig")
+        saved, rows, old = self.delete_after_live_rows(page)
+        rows.fulfill(**old)
+        self.check_withdrawn_replay(page, saved)
+
+    def test_a_superseded_list_cannot_confirm_a_replay_or_forget_its_key(self):
+        """A stale live list overtaken by a deletion grants no undo. A retry after restore finds the original."""
+        page = self.on("fig")
+        saved, rows, old = self.delete_after_live_rows(page)
+        self.assertTrue(page.evaluate("loadPins()"))
+        rows.fulfill(**old)
+        settle(page)
+        self.check_unconfirmed(page)
+        self.assertEqual(self.call("POST", "/api/pins/%d/restore" % saved, {})[0], 200)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_repeat_queued_during_a_refused_retry_recovers_the_original_verdict(self):
+        """A repeat queued before a retry is refused still belongs to the first, unanswered save."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (retry,) = self.take_held(page)
+        word.click()
+        retry.fulfill(status=403, json={"error": "Forbidden"})
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_list_catching_up_during_the_retry_does_not_issue_a_new_key(self):
+        """A list refresh while the retry picks its figure cannot turn that retry into another new verdict."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        self.held_pick = []
+        page.locator(WORD % (1, "채택")).click()
+        (pick,) = self._take_held(page, "held_pick", "no pick on retry", 10000)
+        page.evaluate("loadPins()")
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(saved))
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+
+    def test_retry_after_a_failed_list_read_recovers_the_saved_verdict(self):
+        """Even an acknowledged save can leave its word unpressed if the following list read fails."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        page.route("**/api/pins?all=1", lambda route: route.abort(), times=1)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        (saved,) = self.pins()
+        self.assertIsNone(page.evaluate(LINE, 1)["pin"])
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_changed_word_supersedes_the_uncertain_verdict(self):
+        """A different choice before the list refreshes saves a new verdict and makes it current."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        page.locator(WORD % (1, "보류")).click()
+        settle(page)
+        pins = self.pins()
+        current = page.evaluate(LINE, 1)["cancel"]
+        self.assertEqual({number: pin["verdict"] for number, pin in pins.items()}, {saved: "채택", current: "보류"})
+        self.assertNotEqual(current, saved)
+
+    def test_withdrawn_verdict_is_not_replayed_after_refresh(self):
+        """Once the line has shown the saved pin, withdrawing it and choosing again creates a fresh pin."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        self.reload(page)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        self.reload(page)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        (fresh,) = self.pins().values()
+        self.assertNotEqual(fresh["id"], saved)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh["id"])
+
+    def test_verdict_already_in_trash_at_the_first_refresh_can_be_saved_again(self):
+        """The line never saw the original pin. Its replay identifies a withdrawn pin, so save a new one."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        self.reload(page)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertEqual(len(self.pins()), 1)
+        self.assertNotIn(saved, self.pins())
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], next(iter(self.pins())))
+
+    def test_repeat_queued_before_a_document_switch_keeps_its_original_key(self):
+        """A second press in the original visit remains a retry if both answers are lost after switching."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        self.held = []
+        page.locator(WORD % (1, "채택")).click()
+        (first,) = self.take_held(page)
+        page.locator(WORD % (1, "채택")).click()
+        page.evaluate('switchDoc("rv")')
+        page.wait_for_function("DOC==='rv'&&META&&META.doc==='rv'")
+        self.forward(_Swallowed(first))
+        page.route("**/api/pin", lambda route: route.abort(), times=1)
+        first.abort()
+        settle(page)
+        self.assertEqual([(p["doc"], p["verdict"]) for p in self.pins().values()], [("fig", "채택")])
+
+
 class RcFixes(VerdictBase):
     """The 0.4.34 RC's test round, the line's logic and reasons: keys and Enter (each item's number in its name's docstring),
     focus that stays on its page, a jump still gliding, queued presses across documents, a verdict taken back while its
@@ -7529,8 +8277,25 @@ class RcFixes(VerdictBase):
         self.assertNotIn("#%d" % a, page.evaluate("document.querySelector('#status .st-sr').textContent"))
         self.assertIn("#%d" % b, page.evaluate("document.querySelector('#sr-news').textContent"))
 
+    def test_a_lost_page_verdict_does_not_take_credit_for_another_identical_press(self):
+        """An independent write on this page belongs to someone else's press, even under the same login."""
+        page = self.on("fig")
+
+        def lose_press(route):
+            """Write the same verdict under an independent request key and drop the viewer's press."""
+            body = {**route.request.post_data_json, "idem": "another-press-12345"}
+            self.assertEqual(self.call("POST", "/api/pin", body)[0], 200)
+            route.abort()
+
+        page.route("**/api/pin", lose_press, times=1)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertEqual(page.locator(".nt-chip").count(), 0)
+        self.assertEqual([p["verdict"] for p in self.pins().values()], ["채택"])
+
     def test_15_a_verdict_whose_answer_was_lost_is_a_save_not_a_failure(self):
-        """(15) The page line's verdict written but its answer lost: the list is read, the verdict is there - no
+        """(15) The page line's verdict written but its answer lost: the key identifies the verdict - no
         '판정 저장 실패', one pin, its save chip - so a second press is not needed and makes no duplicate."""
         page = self.on("fig")
         self.swallow.add("pin")

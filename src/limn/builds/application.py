@@ -31,6 +31,7 @@ from limn.builds.contracts import (
     RevisionBuildQueries,
 )
 from limn.builds.engine import Checkout
+from limn.builds.figure import LocalPublication
 from limn.builds.queries import BuildQueries, no_marks
 from limn.builds.service import BuildRequests
 from limn.runtime.config import RunConfig
@@ -100,11 +101,9 @@ class BuildCommands:
         watch_sources). It only reads."""
         self._requests.watch_sources(stop)
 
-    def refresh_now(self, doc: Doc, wait: float) -> bool:
-        """Bring a watched document's pages up to date, waiting at most `wait` seconds (BuildRequests.
-        refresh_watched_now): True when an import or redraw started here finished in time; False when there was
-        nothing to do or a build of the document is still running."""
-        return self._requests.refresh_watched_now(doc, wait)
+    def refresh_now(self, doc: Doc, wait: float) -> LocalPublication | None:
+        """Refresh within the close's remaining budget and report local publication for figures only."""
+        return self._requests.refresh_for_close(doc, wait)
 
 
 @dataclass(frozen=True)

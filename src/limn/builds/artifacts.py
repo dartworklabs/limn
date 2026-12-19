@@ -124,6 +124,10 @@ class BuildDoc(BuildStateHolder, Protocol):
         """Name of the PDF copy inside the page directory."""
 
     @property
+    def withheld_pages(self) -> tuple[str, Path] | None:
+        """A previous registration's folder name and the empty page path to show in its place, if any."""
+
+    @property
     def uses_typst(self) -> bool:
         """Whether this document has a Typst input set and frame geometry."""
         ...
@@ -220,10 +224,19 @@ def valid_build_name(v: object) -> TypeGuard[str]:
 
 
 def cur_pages(D: BuildDoc) -> Path:
-    """The page-image directory to show right now. Pointed to by the pages.cur pointer.
+    """The page directory to show, empty until a publication withheld at startup has been replaced.
 
-    If the pointer is absent or unusable, use the legacy layout (<state>/pages/).
-    Per-document (D.dir - the state folder root for a single document)."""
+    Nothing on disk is changed. A new pointer makes the new pages current in the same atomic swap as usual."""
+    pages = published_pages(D)
+    if D.withheld_pages is not None and pages.name == D.withheld_pages[0]:
+        return D.withheld_pages[1]
+    return pages
+
+
+def published_pages(D: BuildDoc) -> Path:
+    """The last folder published under this key, including a previous registration for retention purposes.
+
+    If the pointer is absent or unusable, use the legacy layout (<state>/pages/)."""
     base = D.dir
     try:
         name = (base / "pages.cur").read_text(encoding="utf-8").strip()
@@ -692,9 +705,11 @@ def cur_pdf(D: BuildDoc, pdir: Path | None = None) -> Path:
     its own main file (a view-only PDF before its first render).
 
     Why matching matters: even if a build fails, the screen still shows the old PDF - if pick read the
-    newly broken PDF instead, it would point at a different spot than what's visible."""
-    f = (pdir or cur_pages(D)) / D.pdf_name
-    if f.exists():
+    newly broken PDF instead, it would point at a different spot than what's visible.
+    A replacement awaiting its first publication must not fall back to the old build copy."""
+    folder = pdir or cur_pages(D)
+    f = folder / D.pdf_name
+    if (D.withheld_pages is not None and folder == D.withheld_pages[1]) or f.exists():
         return f
     if not D.builds_from_source:  # nothing compiles it: its own file until pages are rendered
         return D.main
@@ -1399,11 +1414,14 @@ def scan_sources(
     return out
 
 
-def fingerprint_of(scan: Mapping[str, ScannedSource]) -> str:
+def fingerprint_of(scan: Mapping[str, ScannedSource], *, typst: BuildDoc | None = None) -> str:
     """Manuscript fingerprint - a hash of (relative path, content digest) in the order scan lists them. mtime is not
     included: a file whose content is unchanged but timestamp changed (e.g. via git checkout) should not change the
-    layout."""
+    layout. Typst records the main alongside all included files, with no separate recipe. Bind its fingerprint to
+    the registered root and entry point so a former include cannot stand in for the main on restart."""
     h = hashlib.sha256()
+    if typst is not None:
+        h.update(b"\0typst\0" + os.fsencode(typst.src) + b"\0" + os.fsencode(typst.main) + b"\0")
     for rel, f in scan.items():
         h.update(rel.encode("utf-8", "surrogateescape") + b"\0" + f.digest)
     return h.hexdigest()[:32]
@@ -1411,7 +1429,7 @@ def fingerprint_of(scan: Mapping[str, ScannedSource]) -> str:
 
 def source_fingerprint(D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset()) -> str:
     """Manuscript fingerprint over the files iter_sources yields (same arguments): fingerprint_of their scan."""
-    return fingerprint_of(scan_sources(D, root, state_dir, reads))
+    return fingerprint_of(scan_sources(D, root, state_dir, reads), typst=D if D.uses_typst else None)
 
 
 def without_apart(D: BuildDoc, scan: Mapping[str, ScannedSource], reads: frozenset[str]) -> dict[str, ScannedSource]:

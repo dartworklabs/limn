@@ -6,6 +6,8 @@ from typing import Any, Protocol, TypeAlias
 from limn.pins.claims import input as claim_input
 from limn.pins.claims.rules import ClaimClosedPin, ClaimedByOther, NotClaimed
 from limn.pins.claims.service import PinClaims
+from limn.pins.guard_http import base_revision
+from limn.pins.guard_rules import StaleRevision
 from limn.pins.model import DonePin, OpenPin, PinNotFound, Record, ReviewPin
 from limn.platform.values import wire_value
 from limn.security.access import PostAuthority
@@ -27,9 +29,10 @@ class ClaimsApp(Protocol):
 
 
 def claim(app: ClaimsApp, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
-    """Parse, decide, and answer POST /api/pins/{id}/claim after shared guards."""
+    """Check the durations and optional revision before requesting a claim or extension."""
     ttl, eta = accepted(claim_input.parse_claim_body(body))
-    return claim_answer(app.pin_claims.claim_pin(pid, actor, ttl, eta), ttl, eta, app.public)
+    result = app.pin_claims.claim_pin(pid, actor, ttl, eta, base_rev=base_revision(body))
+    return claim_answer(result, ttl, eta, app.public)
 
 
 def unclaim(app: ClaimsApp, pid: int, actor: PostAuthority) -> Body:
@@ -38,14 +41,19 @@ def unclaim(app: ClaimsApp, pid: int, actor: PostAuthority) -> Body:
 
 
 def claim_answer(
-    result: OpenPin | ClaimClosedPin | ClaimedByOther | PinNotFound, ttl: int, eta: int | None, show: Show
+    result: OpenPin | StaleRevision | ClaimClosedPin | ClaimedByOther | PinNotFound,
+    ttl: int,
+    eta: int | None,
+    show: Show,
 ) -> Body:
-    """POST /api/pins/{id}/claim: the pin and the ttl/eta actually applied (clamped values), or a 409."""
+    """Return the applied durations on success or a 409, showing the current public pin for a stale revision."""
     match result:
         case OpenPin(record=record):
             out: Body = {"ok": True, "pin": show(record), "ttl_min_applied": ttl}
         case PinNotFound():
             out = {"ok": False, "pin": None, "ttl_min_applied": ttl}
+        case StaleRevision(pin=pin):
+            raise HTTPError(409, "conflict", pin=show(pin.record), reason="conflict")
         case ClaimClosedPin(pin=ReviewPin(record=record) | DonePin(record=record)):
             raise HTTPError(409, "done", pin=show(record), reason="done")
         case ClaimedByOther(claimed_by=holder, claim_until=until, eta_ts=eta_ts):

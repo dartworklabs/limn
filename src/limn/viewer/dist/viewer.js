@@ -640,6 +640,7 @@ function setZoomed(value) {
   ZOOMED = value;
   return value;
 }
+/** The active selection owns pending actions. Unanswered saves retain one key for the identical draft only. */
 // The active selection owns its PDF box, in-flight pick/save, and overlap choice for one composer visit. intent: a
 // counter every change to what the composer asks bumps (setComposeIntent) - a new, cleared or restored selection (pick,
 // cancelSelection, restoreSelection, restoreDraft), its rung or lines (the 'level' press, applyRange), the kind
@@ -655,6 +656,7 @@ const COMPOSE = {
   dismissedOverlap: null,
   intent: 0,
   retryVerdict: null,
+  retrySave: null,
 };
 // The active edit card and its save request share a lifetime; a dirty card may remain visible across document switches.
 const EDITOR = { current: null, saving: false };
@@ -684,6 +686,10 @@ function setComposeIntent(value) {
 function setComposeRetryVerdict(value) {
   COMPOSE.retryVerdict = value;
 }
+/** Keep an unresolved attempt only in this tab, outside the persisted draft and queue. */
+function setComposeRetrySave(value) {
+  COMPOSE.retrySave = value;
+}
 // Sets the overlapping pins of selection (the composer's current one, COMPOSE.current).
 function setSelectionOverlaps(selection, overlaps) {
   selection.overlaps = overlaps;
@@ -711,7 +717,7 @@ function setRepickCandidate(repick, candidate) {
 function setRepickBox(repick, box) {
   repick.box = box;
 }
-// The largest pin number the lists hold: a verdict whose answer was lost is looked for above it (findLandedVerdict).
+// A queued attempt cannot correspond to a pin that was already listed when it started (offlineLanded).
 function topPinId() {
   return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).reduce((highest, pin) => Math.max(highest, pin.id), 0);
 }
@@ -3549,7 +3555,7 @@ let API_OUT = false;
 /** The body of endpoint's refusal with status Refused. */
 /** The pin number an endpoint whose path names one ({id}) is called with; null, which a card action may hold, goes out
  * as 'null' and names no pin. */
-/** What api() answers for endpoint: its status and body - the endpoint's answer, or an expected refusal's body. */
+/** Mark stored answers so callers can display an offline copy without treating it as confirmation of a write. */
 // The URL a request to endpoint goes to: the endpoint's path, with id in place of {id}, then the query as the caller
 // built it ('?a=1&doc=ms', or '' for none).
 function endpointUrl(endpoint, id, query) {
@@ -3579,6 +3585,7 @@ function isApiError(error) {
 function isExpected(status, expect) {
   return expect.includes(status);
 }
+/** Return the server's answer or an explicitly marked stored copy. Unexpected failures follow the request options. */
 async function api(
   endpoint,
   given,
@@ -3602,7 +3609,7 @@ async function api(
     if (kept) {
       requestFallback().staleSaid(kept.at);
       sourceOk(options.source);
-      return { status: kept.status, data: kept.data };
+      return { status: kept.status, data: kept.data, cached: true };
     }
   }
   const wait = options.wait || (read ? API_WAIT.READ : 0);
@@ -3658,6 +3665,7 @@ async function api(
 // (offlineMayServe: this visit's first reads, or a connection known to be gone): a tab opened again with no network is
 // drawn from it instead of staying empty. Writes, every other read, and a read that fails while the viewer is
 // connected fail.
+/** Mark a stored answer after network failure just as for an offline read that skipped the network. */
 async function apiUnanswered(
   endpoint,
   url,
@@ -3669,7 +3677,7 @@ async function apiUnanswered(
   if (kept) {
     requestFallback().staleSaid(kept.at);
     sourceOk(options.source);
-    return { status: kept.status, data: kept.data };
+    return { status: kept.status, data: kept.data, cached: true };
   }
   if (!options.silent && !options.quietUnreached) apiFailed(options, translate('서버에 닿지 않습니다'), true);
   throw error;
@@ -7573,8 +7581,12 @@ function chooseSingleRevision(id) {
   REVISION_VIEW.range = { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
 }
 
-/** Remember the pin and its reference, preserving the return document on subsequent pin comparisons. */
-function openRevisionTarget(fromManuscript, back, target) {
+/** Keep the close behind this diff and preserve the return document on subsequent pin comparisons. */
+function openRevisionTarget(
+  fromManuscript,
+  back,
+  target,
+) {
   if (fromManuscript) REVISION_VIEW.back = back;
   REVISION_VIEW.target = target;
   const match = /\b[0-9a-f]{7,40}\b/.exec(target.ref);
@@ -7853,6 +7865,33 @@ function commitShown(head) {
 // A pin's state: its `state`, else what its done and review flags say.
 function pinState(pin) {
   return (pin && pin.state) || (pin && pin.done ? (pin.review ? PIN_STATE.REVIEW : PIN_STATE.DONE) : PIN_STATE.OPEN);
+}
+/** The close a person saw, independent of later list replacements, replies or edits to the pin. */
+/** Close times have second precision. The last close entry distinguishes even repeated closes with the same ref. */
+function reviewClose(pin) {
+  const thread = Array.isArray(pin.thread) ? pin.thread : [];
+  let event;
+  for (let index = thread.length - 1; index >= 0; index--) {
+    if (thread[index]?.ev === 'close') {
+      const id = thread[index].id;
+      if (Number.isSafeInteger(id) && id > 0) event = id;
+      break;
+    }
+  }
+  const at = typeof pin.done_at === 'string' && pin.done_at.trim() ? pin.done_at : '';
+  return { id: pin.id, at, event, ref: pin.close_ref || '' };
+}
+/** Keep both available identifiers for the server's check under lock. Never send an unguarded confirmation. */
+function confirmFields(shown) {
+  if (!shown.at && !shown.event) return null;
+  return { done_at: shown.at || undefined, close_id: shown.event };
+}
+/** Compare only the close, so unrelated thread activity cannot invalidate a review. */
+function sameReviewClose(shown, pin) {
+  const current = reviewClose(pin);
+  return (
+    shown.id === current.id && shown.at === current.at && shown.event === current.event && shown.ref === current.ref
+  );
 }
 // A pin's verdict key, or null: a stored value counts only when it is key-shaped, as the server reads it
 // (pins/verdict.py verdict_of: 1-16 letters, digits, '-' or '_'). Pure.
@@ -23800,11 +23839,12 @@ function returnToManuscript() {
   setViewMode(VIEW_MODE.MANUSCRIPT);
   if (back && back !== DOC && docInfo(back)) switchDoc(back);
 }
-// Opens a pin's changes view, only for the document visit that started the switch to its document.
+/** Open the diff for the selected close, even if another list arrives while switching to the pin's document. */
 async function showChange(id) {
   const pin = findAnyPin(id);
   if (!pin) return;
-  const docKey = pdoc(pin),
+  const shown = reviewClose(pin),
+    docKey = pdoc(pin),
     back = DOC,
     fromManuscript = !document.body.classList.contains('revision-open');
   if (docKey !== DOC && docInfo(docKey)) {
@@ -23825,7 +23865,8 @@ async function showChange(id) {
     lo: pin.lo,
     hi: pin.hi,
     page: pinPlace(pin).page,
-    ref: pin.close_ref || '',
+    ref: shown.ref,
+    shown,
     region: isRegion(pin),
     past: pastPlace(pin),
   });
@@ -25310,8 +25351,7 @@ function composerVerdict() {
   return COMPOSER_VERDICT;
 }
 
-// The pin list a save changes (pins/flow-list.ts, pins/flow-actions.ts): read again after a save, an append or a move,
-// and a saved pin taken back by its [되돌리기].
+/** Refresh the displayed pin lists, verify replays against the server and undo a saved pin. */
 let COMPOSER_PINS = null;
 // Registers the pin list a save changes; js/main.ts calls it once.
 function setComposerPins(pins) {
@@ -25326,7 +25366,7 @@ function composerPins() {
 /** A drag on the pages, in PDF points, as /api/pick takes it. */
 
 // The queue a pin is kept in while cut off (offline/flow.ts): a selection made without the server, a save kept for
-// later, and the key a plain save goes with.
+// later, and the key a save goes with.
 let COMPOSER_QUEUE = null;
 // Registers the queue; js/main.ts calls it once.
 function setComposerQueue(queue) {
@@ -27645,11 +27685,13 @@ function setKind(kind) {
 // Drops the current selection and its box (clearNote also empties the note, kind and assignee). No undo here -
 // discardSelection() is the user's Esc/[취소], which offers one. A sheet's height is drawn again (applySheet): the
 // tablet sheet's composing lift ends with the composer, also when an open edit card keeps the sheet open.
+/** End this draft's selection and any unresolved save attached to it. Optionally clear the note as well. */
 function cancelSelection(clearNote) {
   if (REPICK) cancelRepick();
   closeSelectionPopover();
   markChosenLines(null);
   setComposeCurrent(null);
+  setComposeRetrySave(null);
   setComposeIntent(COMPOSE.intent + 1);
   setPickseq(PICKSEQ + 1);
   setComposePicking(false);
@@ -29435,10 +29477,10 @@ function drawOrderControl(any) {
 
 // The review section's result rows and their selected revisions.
 
-// The ticked rows while the review section picks: pin id -> the done_at its row showed when it was ticked ('' for a
-// close with none). null while the section shows cards.
+// A tick keeps the close the person saw. A later list cannot retarget it, even within the same second.
 let REVIEW_PICK = null;
 const REVIEW_EDITS = new Map();
+/** Changing pick sessions invalidates the checks of grouped edits. */
 function setReviewPick(value) {
   REVIEW_EDITS.clear();
   REVIEW_PICK = value;
@@ -29489,10 +29531,7 @@ function reviewCandidates(list) {
   return [...groups]
     .filter(([, pins]) => pins.length > 1)
     .map(([key, pins]) => {
-      const stamp = JSON.stringify([
-        key,
-        pins.map((pin) => [pin.id, pin.done_at]).sort(([left], [right]) => Number(left) - Number(right)),
-      ]);
+      const stamp = JSON.stringify([key, pins.map(reviewClose).sort((left, right) => left.id - right.id)]);
       return { pins, stamp, edit: REVIEW_EDITS.has(stamp) ? REVIEW_EDITS.get(stamp) : null };
     });
 }
@@ -30649,6 +30688,8 @@ async function loadPeople() {
 // snapshot.
 let PINS_LOAD_SEQ = 0,
   PINS_APPLIED_SEQ = 0;
+// Capture membership before the review filter and optimistic actions can hide a live pin.
+let SERVER_ACTIVE_PIN_IDS = null;
 // Applies an accepted snapshot: announces transitions on the status line, keeps active editors honest (an edit or reply
 // whose pin left says so there too, with a dot on [핀 N]), then redraws the current document.
 /**
@@ -30669,7 +30710,7 @@ function applyPinLists(rows, dropped, lists) {
   // A pin whose [확인] waits for its undo stays in the verdict order (verdictOrder) as this snapshot has it - still
   // awaiting review - and leaves it once the snapshot does not have it so (deleted from another window, reopened,
   // confirmed elsewhere).
-  CONFIRMING_PIN.forEach((_, id) => {
+  CONFIRMING.forEach((id) => {
     const fresh = rows.find((row) => row.id === id);
     if (fresh && pinState(fresh) === PIN_STATE.REVIEW) CONFIRMING_PIN.set(id, fresh);
     else CONFIRMING_PIN.delete(id);
@@ -30711,47 +30752,45 @@ function applyPinLists(rows, dropped, lists) {
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
 // stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
+/** Prepare both lists before advancing the sequence. A lost body leaves the last applied pair intact. */
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
-  let rows;
+  // A replay needs the identity of every pin. A response with no readable body cannot establish absence.
+  const identified = (pin) => Number.isSafeInteger(pin?.id);
+  let rows, dropped;
+  let lists, serverIds;
   try {
-    rows = (
-      await api('GET /api/pins', {
-        query: '?all=1',
-        what: '핀 읽기',
-        where: NOTICE_HOST.LIST,
-        retry: () => {
-          loadPins();
-        },
-      })
-    ).data;
+    const active = await api('GET /api/pins', {
+      query: '?all=1',
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
+    rows = active.data;
+    if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
+    // A transport failure on either read stops the refresh and belongs on the list banner.
+    const trash = await api('GET /api/pins/dropped', {
+      what: '삭제한 핀',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
+    dropped = trash.data?.dropped;
+    if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
+    serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
+    lists = derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
     return false;
   }
-  if (seq < PINS_APPLIED_SEQ) return false;
-  let dropped = [];
-  // Said, not silent: this read failing stops the whole snapshot from being applied, and a refresh that stops
-  // without a word looks like a list that simply did not change (docs/handbook/viewer.md §알림 자리).
-  try {
-    dropped =
-      (
-        await api('GET /api/pins/dropped', {
-          what: '삭제한 핀',
-          where: NOTICE_HOST.LIST,
-          retry: () => {
-            loadPins();
-          },
-        })
-      ).data.dropped || [];
-  } catch (error) {
-    return false;
-  }
-  if (seq < PINS_APPLIED_SEQ) return false;
   loadPeople();
   // All-document lists drive notices; only the current document's open and done pins drive its marks and rows.
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
-  applyPinLists(rows, dropped, derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING));
+  SERVER_ACTIVE_PIN_IDS = serverIds;
+  applyPinLists(rows, dropped, lists);
   return true;
 }
 // Reads the list again for a caller that goes on to act on it as it stands (a pin link opening its card). Resolves true
@@ -30763,6 +30802,21 @@ async function loadPinsNow() {
   const since = PINS_LOAD_SEQ;
   await loadPins();
   return PINS_APPLIED_SEQ > since;
+}
+
+/** Only an applied snapshot with two network answers can confirm a write or withdrawal. */
+function serverPinsCurrent() {
+  return SERVER_ACTIVE_PIN_IDS !== null;
+}
+
+/** Active ids as received, including hidden rows. A cached half or no applied pair leaves no server evidence. */
+function serverActivePinIds() {
+  return SERVER_ACTIVE_PIN_IDS;
+}
+
+/** A later applied read can supply the proof, provided neither half of its snapshot is a stored copy. */
+async function loadServerPins() {
+  return (await loadPinsNow()) && serverPinsCurrent();
 }
 // [검토 M], the review chip and a review message's [보기]: the review section, opened and scrolled to; its dot goes
 // (seen).
@@ -31373,19 +31427,42 @@ function placeReadingMark(mark, onlyIfCovered = false) {
 // [완료] on an open card. Done (or sent to review, for a screen without identity): a row in the card's place with
 // [되돌리기] (reopenPin) for NOTICE_MS - other presses never end it (docs/handbook/viewer.md §알림 자리). A refusal: a
 // banner on top of the panel.
-async function closePin(id) {
+/** The card revision and actor of the first press, shared by all its retries. */
+/** Keep the revision an undo may target. A no-op 200 can also report another writer's close. */
+function closeRevision(id, pin, attempt) {
+  if (pin?.id !== id || pin.rev !== attempt.baseRev + 1 || pinState(pin) === PIN_STATE.OPEN) return undefined;
+  const by = pin.closed_by?.login;
+  return !by || !attempt.login || by === attempt.login ? pin.rev : undefined;
+}
+/** Report a stale close or undo only once the replacement list has actually arrived. */
+async function closeConflict() {
+  if (await loadPinsNow())
+    bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
+}
+/** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
+async function closePin(id, original) {
   const cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = OPEN_ALL.find((pin) => pin.id === id) || null;
+  if (!record && !original) {
+    await loadPins();
+    return;
+  }
+  const attempt = original || { baseRev: record?.rev ?? 0, login: META?.me?.login };
   try {
-    const { data } = await api('POST /api/pins/{id}/close', {
+    const { status, data } = await api('POST /api/pins/{id}/close', {
       id,
+      body: { base_rev: attempt.baseRev },
       what: '완료',
       where: NOTICE_HOST.LIST,
-      retry: () => closePin(id),
+      expect: [409],
+      retry: () => closePin(id, attempt),
     });
+    if (status === 409 || isRefusal(data)) return closeConflict();
     if (!data.ok) {
       bannerNote(NOTICE_HOST.LIST, translateTemplate('완료 실패 — 핀 #{id} 이 없습니다', { id }), NOTICE_KIND.ERR);
     } else {
+      const revision = closeRevision(id, data.pin, attempt);
+      if (revision === undefined) return closeConflict();
       markMine(id);
       undoNote(
         NOTICE_PLACE.ROW,
@@ -31395,7 +31472,7 @@ async function closePin(id) {
             : '핀 #{id} 완료',
           { id },
         ),
-        { label: '되돌리기', wait: true, fn: () => reopenPin(id) },
+        { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
         { pin: id, sec: 'open', prev: cardBefore, rec: record },
       );
     }
@@ -31430,29 +31507,50 @@ function confirmConflict(id, pin) {
 // view's guide line call this one function. Like a reply it is a deferred send: the card leaves the review section at
 // once (CONFIRMING, pins/state.ts, keeps it out of every pin snapshot meanwhile, derivePinLists), a row in its place offers [되돌리기]
 // for NOTICE_MS and the request goes when that row does; the undo puts the card back with nothing sent. The request
-// names the close the card showed (done_at), so a pin reopened and closed again in between answers 409 'conflict'
+// names the close the card showed (done_at and close_id), so a pin reopened and closed again answers 409 'conflict'
 // instead of confirming a result nobody looked at; a 409 'open' means it was reopened and is still open
 // (docs/handbook/api.md §검토 대기). Both are banners on top of the review section (confirmConflict).
-function confirmPin(id) {
+/** Confirm only the close shown in the guide or on the card, checking again after the undo window. */
+function confirmPin(id, guide) {
   if (CONFIRMING.has(id)) return;
   const at = REVIEW_ALL.findIndex((listed) => listed.id === id),
     pin = at < 0 ? null : REVIEW_ALL[at];
+  if (!pin) return;
+  const shown = guide || reviewClose(pin);
+  const body = confirmFields(shown);
+  if (!body) {
+    bannerNote(
+      NOTICE_HOST.REVIEW,
+      translateTemplate('핀 #{id} 확인 실패 — 닫기 기록을 식별할 수 없습니다', { id }),
+      NOTICE_KIND.WARN,
+    );
+    return;
+  }
+  if (!sameReviewClose(shown, pin)) {
+    confirmConflict(id, pin);
+    return;
+  }
   const cardBefore = drawnBefore($('#review-pins'), '.pin.card', id);
   CONFIRMING.add(id);
-  if (pin) CONFIRMING_PIN.set(id, pin);
+  CONFIRMING_PIN.set(id, pin);
   setReviewAll(REVIEW_ALL.filter((listed) => listed.id !== id));
   drawPins();
   marks();
   const pendingConfirm = deferred(
     async () => {
       try {
+        const fresh = CONFIRMING_PIN.get(id);
+        if (fresh && !sameReviewClose(shown, fresh)) {
+          confirmConflict(id, fresh);
+          return;
+        }
         const { data } = await api('POST /api/pins/{id}/confirm', {
           id,
           what: '확인',
           where: NOTICE_HOST.REVIEW,
           expect: [409],
           keepalive: true,
-          body: pin && pin.done_at ? { done_at: pin.done_at } : {},
+          body,
         });
         if (isRefusal(data) && data.error === PIN_STATE.OPEN)
           bannerNote(
@@ -31468,10 +31566,12 @@ function confirmPin(id) {
             NOTICE_KIND.ERR,
           );
         else markMine(id);
-      } catch (error) {}
-      CONFIRMING.delete(id);
-      CONFIRMING_PIN.delete(id);
-      await loadPins();
+      } catch (error) {
+      } finally {
+        CONFIRMING.delete(id);
+        CONFIRMING_PIN.delete(id);
+        await loadPins();
+      }
     },
     // The undo puts the pin back as the latest list has it (CONFIRMING_PIN, which applyPinLists keeps or drops): still
     // awaiting review, it goes back where it was; gone from that list it is not brought back - the order stays as the
@@ -31483,11 +31583,7 @@ function confirmPin(id) {
       if (now && !REVIEW_ALL.some((listed) => listed.id === id)) {
         const index = Math.min(at, REVIEW_ALL.length);
         setReviewAll([...REVIEW_ALL.slice(0, index), now, ...REVIEW_ALL.slice(index)]);
-      } else if (
-        pin &&
-        !now &&
-        ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === id))
-      )
+      } else if (!now && ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === id)))
         lineNote(translateTemplate('핀 #{id} 은 그사이 다른 곳에서 지워졌습니다', { id }), NOTICE_KIND.WARN);
       drawPins();
       marks();
@@ -31500,12 +31596,43 @@ function confirmPin(id) {
     rec: pin,
   });
 }
-// Undo of [완료] (its row's [되돌리기]). The viewer has no [다시 열기] button: a reply reopens by the server rule.
-// Silent: the card comes back. Resolves with whether the pin was reopened (the row waits for it, noticeAct).
-async function reopenPin(id) {
+/** Preflight the row's close for older servers and bind the write to that same revision in case the pin changes. */
+async function reopenPin(id, revision) {
   let ok = false;
   try {
-    await api('POST /api/pins/{id}/reopen', { id, what: '다시 열기', where: NOTICE_HOST.LIST });
+    const { data } = await api('GET /api/pins/{id}', {
+      id,
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      wait: API_WAIT.READ,
+    });
+    const current = data?.pin;
+    if (
+      current?.id !== id ||
+      current.rev !== revision ||
+      pinState(current) === PIN_STATE.OPEN ||
+      (findAnyPin(id)?.rev ?? 0) > revision
+    ) {
+      await closeConflict();
+      return false;
+    }
+    const { status, data: reopened } = await api('POST /api/pins/{id}/reopen', {
+      id,
+      body: { base_rev: revision },
+      what: '다시 열기',
+      where: NOTICE_HOST.LIST,
+      expect: [409],
+    });
+    if (
+      status === 409 ||
+      isRefusal(reopened) ||
+      !reopened?.ok ||
+      reopened.pin?.id !== id ||
+      pinState(reopened.pin) !== PIN_STATE.OPEN
+    ) {
+      await closeConflict();
+      return false;
+    }
     ok = true;
     markMine(id);
     quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));
@@ -32907,6 +33034,36 @@ const COLUMN_OBSERVER = window.ResizeObserver
 listenToMarkdownNavigation();
 listenToMarkdownSelection();
 
+/** Read the result of a pin write or look up a missing answer without creating another pin. */
+
+/** A successful write must identify a real pin before it can clear a draft or supply an undo target. */
+function savedPin(data) {
+  return !!data && !isRefusal(data) && Number.isSafeInteger(data.id) && data.id > 0;
+}
+
+/** A replay proves the write, idem_unknown permits another attempt, and any other answer is inconclusive. */
+async function lookupPinSave(
+  idem,
+  doc,
+  wait,
+) {
+  try {
+    const { status, data } = await api('POST /api/pin', {
+      body: { idem, replay_only: true, doc: doc || undefined },
+      what: '핀 저장',
+      intent: 'replay',
+      silent: true,
+      expect: [409],
+      wait,
+    });
+    if (status === 200 && savedPin(data) && data.replay === true) return data;
+    if (status === 409 && isRefusal(data) && data.reason === 'idem_unknown') return data;
+  } catch {
+    // The write might still have arrived. Preserve the original failure and any queued attempt.
+  }
+  return null;
+}
+
 // Append a note to an existing pin; a late response must leave any newer selection on screen. Its undo is a chip on
 // that pin's mark ('덧붙임 [되돌리기]', docs/handbook/viewer.md §알림 자리), and a failure a banner over the composer's
 // save row. A focus the closed composer took goes to that pin's mark (focusPlace).
@@ -33008,16 +33165,7 @@ async function undoAppend(id, note, revision) {
 // current text against it and the failure's banner offers [지금 원문으로 맞추기]. With verdict (a word of the
 // document's, the composer's verdict row - which calls it only with a found selection: its buttons are off while the
 // pick runs) the pin is a verdict pin: a fix request with no suggestion; its undo withdraws it and does not bring the
-// composer back (verdictUndo, D10). Whether a stored pin stands where the selection was saved: on the same page - or,
-// for a selection with no page (a Markdown document's lines, ADR-0025 D2), on the same lines of the same file with no
-// page either. Pure.
-function samePlace(
-  pin,
-  selection,
-) {
-  if (typeof selection.page === 'number') return pin.page === selection.page;
-  return pin.page == null && pin.file === selection.file && pin.lo === selection.lo && pin.hi === selection.hi;
-}
+// composer back (verdictUndo, D10).
 /** Save the submitted selection once, preserving any later edits as a draft and offering undo for the created pin. */
 async function savePin(verdict) {
   if (COMPOSE.saving) return;
@@ -33079,7 +33227,8 @@ async function savePin(verdict) {
     }; // view-only: page/region only
   // a figure pick: its element as el, the element's box as frac, its kind
   figureFields(body, selection.elSel, isRegion(selection) ? null : figureRung(selection));
-  body.doc = selection.doc || DOC || undefined;
+  const doc = selection.doc || DOC || undefined;
+  body.doc = doc;
   // The kind and the assignee are assignOutcome's answer for the note as it is at this moment - the answer the preview
   // line and the assignee row draw - never a value an earlier drawing left behind: a restored pick whose person cannot
   // be looked up yet is not sent. A pin created by the viewer always records an assignee (otherwise a legacy pin's
@@ -33089,6 +33238,58 @@ async function savePin(verdict) {
   body.assignee = out.assignee;
   const hints = mentionHints($('#note'));
   if (hints.length) body.mentions = hints;
+  const suggestion =
+    isRegion(selection) || verdict
+      ? null
+      : suggestForSave(SUGGEST_DRAFT, suggestOff(selection, META ? META.kind : undefined));
+  if (suggestion) body.suggest = suggestion;
+  const plain = !verdict && !suggestion;
+  if (verdict) {
+    body.verdict = verdict;
+    body.kind_req = REQUEST_KIND.FIX;
+    // On a figure document the verdict is the figure's, whatever element the selection names (verdict/flow-line.ts
+    // figureVerdictBody).
+    const figureBody = composerVerdict().figureBody(selection);
+    if (figureBody)
+      body = Object.assign(
+        figureBody,
+        { note, doc: body.doc, kind_req: REQUEST_KIND.FIX, assignee: body.assignee },
+        hints.length ? { mentions: hints } : {},
+        { verdict },
+      );
+  }
+  const fields = composeFields(),
+    draft = savedDraftSnapshot();
+  // The same location in a later selection or the same text sent by another person is a new request.
+  const login = META?.me?.login,
+    request = JSON.stringify([visit, intent, login, fields, body]),
+    previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
+  // Only an unambiguous server deletion at the press can authorize a replacement. A restore advances the revision.
+  const droppedAtPress = new Map(),
+    activeAtPress = previous && DROPPED.length ? composerPins().serverActivePinIds() : null;
+  if (activeAtPress) {
+    for (const pin of DROPPED)
+      if (pin.rev !== undefined && !activeAtPress.has(pin.id)) droppedAtPress.set(pin.id, pin.rev);
+    for (const list of [OPEN_ALL, REVIEW_ALL, DONE_ALL]) for (const pin of list) droppedAtPress.delete(pin.id);
+  }
+  /** A different visit, person or selection cannot inherit a pending key or authorize another write. */
+  const ownsRequest = () =>
+    META?.me?.login === login && COMPOSE.intent === intent && composeOwns(selection, box, visit, fields);
+  /** Release only the submitted draft. A later draft keeps its selection, text and focus even on a delayed save. */
+  const finishDraft = () => {
+    if (composeOwns(selection, box, visit, fields)) {
+      setComposeBox(null);
+      cancelSelection(true);
+      if (box) box.remove();
+    } else if (restoredDraftOwns(draft)) {
+      cancelSelection(true);
+    } else {
+      clearSavedDraft(draft);
+      return false;
+    }
+    syncDraft();
+    return true;
+  };
   // Cut off, or a selection whose lines were never found (offlinePick): the pin goes into this browser's queue and is
   // written when the connection is back (offline/flow.ts §Sending the queue). The composer closes as a save does, so
   // the next pin can be drawn straight away. A verdict is not kept this way - it is a word of the document's that only
@@ -33113,7 +33314,7 @@ async function savePin(verdict) {
     }
     // A suggested edit is checked against the source when it is written, and the source may not be the one it was
     // written against by then. It is not kept either: the note alone can be, with the switch off.
-    if (!isRegion(selection) && suggestForSave(SUGGEST_DRAFT, suggestOff(selection, META ? META.kind : undefined))) {
+    if (suggestion) {
       done();
       bannerNote(
         NOTICE_HOST.COMPOSER,
@@ -33126,140 +33327,101 @@ async function savePin(verdict) {
     }
     let kept = false;
     try {
-      kept = await composerQueue().save(selection, note, out, hints);
+      kept = await composerQueue().save(
+        selection,
+        note,
+        out,
+        hints,
+        previous ? { idem: previous.idem, top: previous.top } : undefined,
+      );
     } finally {
       done();
     }
-    if (kept) {
-      setComposeBox(null);
-      cancelSelection(true);
-      if (box) box.remove();
-      syncDraft();
-      focusClosed();
-    }
+    if (kept && finishDraft()) focusClosed();
     return;
   }
-  const suggestion =
-    isRegion(selection) || verdict
-      ? null
-      : suggestForSave(SUGGEST_DRAFT, suggestOff(selection, META ? META.kind : undefined));
-  if (suggestion) body.suggest = suggestion;
-  // A plain pin - no verdict, no suggested edit - is one the queue can keep. It goes with a key where the server knows
-  // a write by its key, so that a save left without an answer can be kept and asked about by that key later instead
-  // of failing here (below).
-  const plain = !verdict && !suggestion,
-    idem = plain && composerQueue().keyed() ? composerQueue().key() : undefined;
-  if (idem !== undefined) body.idem = idem;
-  if (verdict) {
-    body.verdict = verdict;
-    body.kind_req = REQUEST_KIND.FIX;
-    // On a figure document the verdict is the figure's, whatever element the selection names (verdict/flow-line.ts
-    // figureVerdictBody).
-    const figureBody = composerVerdict().figureBody(selection);
-    if (figureBody)
-      body = Object.assign(
-        figureBody,
-        { note, doc: body.doc, kind_req: REQUEST_KIND.FIX, assignee: body.assignee },
-        hints.length ? { mentions: hints } : {},
-        { verdict },
-      );
-  }
-  const snapshot = selectionSnapshot(),
-    fields = composeFields(); // [되돌리기] takes the pin back and hands this selection and note back for another try
-  const draft = savedDraftSnapshot();
+  const snapshot = selectionSnapshot();
   const question = out.kind === REQUEST_KIND.QUESTION;
-  const top = topPinId(); // a save whose answer is lost is looked for above it before it is called a failure
-  try {
+  /** A refusal of this attempt cannot settle an earlier uncertain write. Only a known deletion permits a fresh key. */
+  const write = async (attempt) => {
+    setComposeRetrySave(attempt);
+    const idem = composerQueue().keyed() ? attempt?.idem || composerQueue().key() : undefined,
+      top = attempt?.top ?? topPinId();
     let status = 0,
       data = null;
     const ask = {
-      body,
+      body: { ...body, idem },
       what: verdict ? '판정 저장' : '핀 저장',
       where: NOTICE_HOST.COMPOSER,
       save: true,
       expect: suggestion ? ([409]) : [],
       wait: API_WAIT.SAVE,
-      quietUnreached: plain,
+      quietUnreached: true,
     };
     try {
       ({ status, data } = await api('POST /api/pin', ask));
+      if (status !== 409 && !savedPin(data)) throw new Error('POST /api/pin answered no pin');
     } catch (error) {
-      if (isApiError(error) && error.status) throw error;
-      // No answer: the pin may be on the server - this person's, on this document and place, this note and verdict,
-      // newer than any before the press. Then it is a save (its failure banner goes below), not a failure whose [다시
-      // 저장] would make it twice.
-      await composerPins().load();
-      const got = OPEN_ALL.find(
-        (pin) =>
-          pin.id > top &&
-          isMe(pin.author) &&
-          pdoc(pin) === (body.doc || DEFAULT_DOC) &&
-          samePlace(pin, selection) &&
-          String(pin.note || '') === note &&
-          (verdictOf(pin) || '') === (verdict || ''),
-      );
-      if (!got) {
-        // Not there, or the list could not be read either. A save that waited out its time (ended at API_WAIT.SAVE,
-        // an AbortError) met a server that does not answer: the connection went before the poll could say so. A
-        // plain pin is then kept in the queue as one whose write was tried - with the key it went with and the pins
-        // that stood before it - so the send asks whether it arrived before writing it (offline/flow.ts §Sending the
-        // queue), and the composer closes as a save does. A save the network refuses at once is a failure,
-        // said above the save row with [다시 저장]; so is a pin the queue will not take.
-        if (
-          plain &&
-          error instanceof Error &&
-          error.name === 'AbortError' &&
-          (await composerQueue().save(selection, note, out, hints, { idem, top }))
-        ) {
+      if (isApiError(error) && error.status && error.status < 500) throw error;
+      // A timeout already waited out the connection. Let the queue ask by the original key on reconnect.
+      const queue = plain && error instanceof Error && error.name === 'AbortError';
+      const got = !queue && idem && composerQueue().keyed() ? await lookupPinSave(idem, doc, API_WAIT.READ) : null;
+      if (!got || isRefusal(got)) {
+        if (idem && ownsRequest()) setComposeRetrySave({ request, idem, top });
+        if (queue && (await composerQueue().save(selection, note, out, hints, { idem, top }))) {
           const failed = BANNERS.get(NOTICE_HOST.COMPOSER);
           if (failed && failed.save) endNotice(failed, false);
-          const cleared = composeOwns(selection, box, visit, fields),
-            restored = restoredDraftOwns(draft);
-          if (cleared) {
-            setComposeBox(null);
-            cancelSelection(true);
-            if (box) box.remove();
-            syncDraft();
-          } else if (restored) {
-            cancelSelection(true);
-            syncDraft();
-          } else clearSavedDraft(draft);
-          if (cleared || restored) focusClosed();
-          return;
+          if (finishDraft()) focusClosed();
+          return null;
         }
-        if (plain && !BANNERS.get(NOTICE_HOST.COMPOSER))
+        if (!BANNERS.get(NOTICE_HOST.COMPOSER)?.save)
           // the queue said why it would not take it, if it did
           apiFailed({ ...ask, source: 'POST /api/pin' }, translate('서버에 닿지 않습니다'), true);
         throw error;
       }
       status = 200;
-      data = { id: got.id };
+      data = got;
       sourceOk('POST /api/pin');
     }
     // the expected 409 (a suggested edit's lines changed meanwhile) is a refusal's body (isRefusal); a pin saved is not
     if (status === 409 || isRefusal(data)) {
       suggestSaveRefused(selection, isRefusal(data) ? data : null);
-      return;
+      return null;
     }
-    // a 2xx whose body was no JSON names no pin: the save ends as one that failed, unsaid (below)
-    if (!data) throw new Error('POST /api/pin answered no pin');
+    if (!data.replay) return data;
+    // Both the raw server pair and the local lists must agree. A pending confirmation or drop can hide a live row.
+    const { id } = data,
+      active = (await composerPins().loadServerPins()) ? composerPins().serverActivePinIds() : null,
+      serverLive = active?.has(id),
+      dropped = DROPPED.find((pin) => pin.id === id),
+      live = findAnyPin(id);
+    if (serverLive && live && !dropped) return data;
+    if (!ownsRequest()) return null;
+    if (active && !serverLive && !live && dropped && attempt && composerQueue().keyed()) {
+      const revision = droppedAtPress.get(id);
+      if (revision !== undefined && revision === dropped.rev) return write(null);
+    }
+    if (idem) setComposeRetrySave({ request, idem, top });
+    const why = !active
+      ? translate('서버에 닿지 않습니다')
+      : serverLive || live
+        ? translateTemplate('{name}{p} 바뀌었습니다', { name: translate('핀 목록'), p: '이' })
+        : dropped
+          ? translateTemplate('핀 #{id} 삭제됨', { id })
+          : translateTemplate('핀 #{id} 이 없습니다', { id });
+    apiFailed({ ...ask, source: 'POST /api/pin' }, why, false);
+    return null;
+  };
+  let data = null;
+  try {
+    data = await write(previous);
+    if (!data) return;
+    setComposeRetrySave(null);
     const id = data.id,
       failed = BANNERS.get(NOTICE_HOST.COMPOSER);
     if (failed && failed.save) endNotice(failed, false); // this save went through: its earlier failure is over
-    const cleared = composeOwns(selection, box, visit, fields),
-      restored = restoredDraftOwns(draft);
-    if (cleared) {
-      setComposeBox(null);
-      cancelSelection(true);
-      if (box) box.remove();
-      syncDraft();
-    } // a saved pin leaves no draft
-    else if (restored) {
-      cancelSelection(true);
-      syncDraft();
-    } else clearSavedDraft(draft);
-    // a composer opened while the pins reload keeps the focus (focusPlace)
-    const after = cleared || restored ? focusClosed() : null;
+    const closed = finishDraft(),
+      after = closed ? focusClosed() : null;
     if (SECTION_SEEN.open) SECTION_SEEN.open.add(id); // my own new pin is never 'new' on a collapsed header
     const undo = verdict
       ? composerVerdict().undo(id)
@@ -33272,7 +33434,7 @@ async function savePin(verdict) {
           const away = run ? run.away() : !!mine && mine.away();
           if (
             ok &&
-            (cleared || restored) &&
+            closed &&
             DOC === visit.doc &&
             !COMPOSE.current &&
             !COMPOSE.box &&
@@ -33309,15 +33471,15 @@ async function savePin(verdict) {
           { label: '되돌리기', wait: true, fn: undo },
           { pin: id, pending: true, label: translate('저장됨') },
         );
-    await composerPins().load();
+    if (!data.replay) await composerPins().load();
     settleChip(chip);
     if (after) focusPlace(selection, id, after); // a focus the closed composer took goes to the new pin's mark
   } catch (error) {
-    if (verdict) {
+  } finally {
+    if (verdict && !data) {
       if (COMPOSE.intent === intent) setComposeRetryVerdict({ key: verdict, sel: selection, gen: intent });
       else composerVerdict().dropped();
     }
-  } finally {
     // [다시 저장] saves this verdict again, or the banner says it was dropped
     setComposeSaving(false);
     syncComposeSaveButtons();
@@ -35759,13 +35921,11 @@ function fracSame(first, second) {
   return true;
 }
 // The pin this record already is on the server, or 0: mine, on its document, at the same place, with the same note.
-// A send whose answer was lost is found here instead of written twice - the judgment savePin makes for its own lost
-// answer. A line answer stands on its lines; a region answer stands on its page AND its box, because two region pins
-// on one page are told apart by nothing else, and a page-only judgment would delete a second pin that was never
-// written.
+// Only the queue on a server without keyed writes uses this fallback. A line answer stands on its lines; a region
+// answer stands on its page AND its box. A page alone cannot tell two region pins apart.
 // A pin this queue has already written - in this send or any earlier one (offWrote) - is not offered again: two
 // deliberate pins may be alike in every field this reads, and only one of them is that pin. Nor is a pin that was
-// already there when this record was attempted (rec.top, as findLandedVerdict reads its own lost answer): whatever that
+// already there when this record was attempted (rec.top): whatever that
 // pin is, it is not the write this record made afterwards.
 function offlineLanded(rec, place, claimed) {
   // A figure pin's box is its element's (offlineBody).
@@ -35787,6 +35947,7 @@ function offlineLanded(rec, place, claimed) {
 // Sends the queue, oldest first: each record's own coordinates and build go to pick, its answer to the pin. A record is
 // dropped only once its pin is on the server. One whose place cannot be found again (the build is gone, or the drag no
 // longer reads as text) is kept and marked, so the count never hides it and the next send tries again.
+/** Flush oldest first. Advance an attempted keyed write only on an explicit replay or an explicit miss. */
 async function offlineFlush() {
   // The flag is taken before anything is awaited. Reconnecting fires several triggers within the same tick (the
   // 'online' event, the light poll's recovery, boot, the status line's [지금 반영]); a flag set after the first await
@@ -35832,33 +35993,23 @@ async function offlineFlush() {
       // nothing whichever way it is answered (api.md POST /api/pin, replay_only).
       const keyed = OFF.idem && !!rec.idem;
       if (keyed && rec.sent) {
-        try {
-          const answer = await api('POST /api/pin', {
-            body: { idem: rec.idem, replay_only: true, doc: rec.doc || undefined },
-            what: '핀 저장',
-            silent: true,
-            expect: [409],
-            wait: API_WAIT.SEND,
-          });
-          if (answer.status === 200 && answer.data && !isRefusal(answer.data) && typeof answer.data.id === 'number') {
-            claimed.add(answer.data.id);
-            await offWroteAdd(answer.data.id);
-            saved.push(answer.data.id);
-            await offDel(rec.id);
-            continue;
-          }
-          // The server knows no pin by this key: the attempt never arrived, so its mark comes off. A record then held
-          // for its place is one [다시 찍기] may take back - offline/view.ts refuses a record that may be on the
-          // server.
-          if (answer.status === 409 && (await offHas(rec.id))) {
-            rec.sent = false;
-            await offPut(rec);
-          }
-        } catch (error) {
-          // No answer to the question either: the record waits, unplaced and unheld.
+        const answer = await lookupPinSave(rec.idem, rec.doc, API_WAIT.SEND);
+        if (!answer) {
+          // A missing or inconclusive answer proves neither a write nor a miss. Leave the attempt intact.
           failed++;
           continue;
         }
+        if (!isRefusal(answer)) {
+          claimed.add(answer.id);
+          await offWroteAdd(answer.id);
+          saved.push(answer.id);
+          await offDel(rec.id);
+          continue;
+        }
+        // Only an explicit idem_unknown allows another placement and a fresh send.
+        if (!(await offHas(rec.id))) continue;
+        rec.sent = false;
+        await offPut(rec);
       }
       // Every record is placed afresh. A drag is asked of pick, on the build it was drawn on; the lines of a Markdown
       // or text document are looked for in its source as it reads now. The lines a pick once answered are never
@@ -35939,11 +36090,13 @@ async function offlineFlush() {
             silent: true,
             wait: API_WAIT.SEND,
           });
-          if (data && typeof data.id === 'number') {
-            claimed.add(data.id);
-            await offWroteAdd(data.id);
+          if (!savedPin(data)) {
+            failed++;
+            continue;
           }
-          saved.push(data && data.id);
+          claimed.add(data.id);
+          await offWroteAdd(data.id);
+          saved.push(data.id);
           await offDel(rec.id);
         } catch (error) {
           const refused = isApiError(error) ? error : null,
@@ -35992,11 +36145,13 @@ async function offlineFlush() {
           silent: true,
           wait: API_WAIT.SEND,
         });
-        if (data && typeof data.id === 'number') {
-          claimed.add(data.id);
-          await offWroteAdd(data.id);
+        if (!savedPin(data)) {
+          failed++;
+          continue;
         }
-        saved.push(data && data.id);
+        claimed.add(data.id);
+        await offWroteAdd(data.id);
+        saved.push(data.id);
         await offDel(rec.id);
       } catch (error) {
         const refused = isApiError(error) ? error : null;
@@ -36371,6 +36526,11 @@ function pageLineSlot(page, doc) {
 // the page lines whose verdict is being saved (pageLineSlot), with the word it saves
 const SAVING_LINES = new Map();
 
+/** Only a verdict newer than those already seen before this write can retire its key on a later list read. */
+
+/** Keep a write retryable until a newer verdict appears on the line, even if the write itself answered. */
+const PAGE_SAVE_KEYS = new Map();
+
 // The lines whose save out was a digit key's (pageLineSlot): Enter on any control of that line then means the reason,
 // one intent with the key (openReasonOnEnter). On the word the focus rests on it pressed that word: a second verdict,
 // over the one being saved.
@@ -36382,8 +36542,8 @@ function setReadingLinePages(readingPage, keyedPage) {
   KEYED_PAGE = keyedPage;
 }
 
-// The press made on a line while its save was out, by line (pageLineSlot) - the last one: applied when that save is
-// done (pressPageVerdict).
+/** A server list can show a verdict or an empty line (0). A stored list cannot establish either (null). */
+
 const NEXT_PRESS = new Map();
 
 // A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press
@@ -36623,8 +36783,9 @@ let VERDICT_ORDER_CACHE = { lists: [], by: new Map() };
 // sameLines says is about the same lines). The page verdict line (pageVerdictPins) and a card's '이전 판정' marker
 // (verdictSuperseder) both read this one order, so they never disagree. Built once per change of the lists (an index,
 // not a scan per card).
+/** Exclude pins deleted between the live read and the later Trash read, even if the earlier rows still name them. */
 function verdictOrder(doc) {
-  const lists = [OPEN_ALL, REVIEW_ALL, DONE_ALL, CONFIRMING_PIN.size, META && META.kind, DOCS];
+  const lists = [OPEN_ALL, REVIEW_ALL, DONE_ALL, DROPPED, CONFIRMING_PIN.size, META && META.kind, DOCS];
   if (
     VERDICT_ORDER_CACHE.lists.length !== lists.length ||
     VERDICT_ORDER_CACHE.lists.some((x, index) => x !== lists[index])
@@ -36634,7 +36795,7 @@ function verdictOrder(doc) {
   if (hit) return hit;
   const kind = docKindOf(doc),
     groups = new Map(),
-    seen = new Set();
+    seen = new Set(DROPPED.map((pin) => pin.id));
   for (const pin of OPEN_ALL.concat(REVIEW_ALL, DONE_ALL, [...CONFIRMING_PIN.values()])) {
     if (seen.has(pin.id) || pdoc(pin) !== doc || !verdictOf(pin)) continue;
     seen.add(pin.id);
@@ -41084,8 +41245,7 @@ function watchLineChips(line) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
-// Draws the page verdict line under every page after the pages, the pin lists or the build change. Without page
-// verdicts every line goes and the marks draw every pin.
+/** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
     focused = focusedElement();
@@ -41098,6 +41258,7 @@ function drawPageVerdicts() {
   // A document with no page lines has no reason field either: a session left from the one before (or from this one
   // before its words went) closes here, its text saved - syncReasonSession, after this, is never reached for it.
   if (!verdicts || !META) {
+    PAGE_SAVE_KEYS.clear();
     if (REASON_SESSION) leaveReason();
     $$('#doc .pv,#doc .pv-sum').forEach((element) => element.remove());
     removePanel();
@@ -41110,6 +41271,15 @@ function drawPageVerdicts() {
   try {
     syncReasonSession();
     const map = pageVerdictPins();
+    for (const [page, press] of PAGE_SAVE_KEYS) {
+      if (
+        !currentVisit(press.visit) ||
+        press.login !== META.me.login ||
+        press.build !== (META.pages_build || '') ||
+        (serverPinsCurrent() && (map.get(page)?.[0]?.id ?? 0) > press.previousId)
+      )
+        PAGE_SAVE_KEYS.delete(page);
+    }
     const readingPage = heldReadingPage();
     setReadingLinePages(readingPage, keyedPageFor(readingPage));
     // Beside the pages: one panel for the reading page, and every page's verdicts are its - none draws a page-size
@@ -41924,7 +42094,9 @@ function verdictPress(button, how) {
 //   Pressing a word never makes a second pin of the word that is current. Right after it was taken back the same word
 //   waits CANCEL_HOLD_MS (TAKEN_BACK_HOLD): a double press takes back one verdict and does not save it again.
 // - Any other word saves (savePageVerdict), a confirm word on its second press.
+/** Bind a queued press to its visit. Only server rows can establish which prior verdict or withdrawal it saw. */
 function pressPageVerdict(choice, page, how) {
+  if (!META) return;
   const key = choice.key,
     where = VERDICT_PLACE.PAGE,
     armed = isArmedHere(key, where, page) && !!ARMED_VERDICT && armStillHolds(ARMED_VERDICT);
@@ -41941,7 +42113,15 @@ function pressPageVerdict(choice, page, how) {
     }
     disarmVerdict(false);
     hideTip();
-    NEXT_PRESS.set(pageLineSlot(page), { key, how: how || '' });
+    NEXT_PRESS.set(pageLineSlot(page), {
+      key,
+      how: how || '',
+      visit: captureVisit(),
+      login: META.me.login,
+      build: META.pages_build || '',
+      visibleId: serverPinsCurrent() ? (currentVerdictOn(DOC, page)?.id ?? 0) : null,
+      dropped: serverPinsCurrent() ? DROPPED : [],
+    });
     drawPageVerdicts();
     return;
   }
@@ -42040,11 +42220,13 @@ function pageVerdictBody(answer, kind) {
 // target's name, with the visit it was made in. A save runs on these - not on the document on screen when it runs - so
 // a press made before switching documents is saved, and one queued meanwhile is too (pressPageVerdict,
 // savePageVerdict). null when the page is not there.
+/** Capture the signed-in person and page at press time so later visits cannot inherit that press's key. */
 function pageSaveContext(page) {
   const facts = META && META.pages[page - 1];
   if (!META || !facts) return null;
   return {
     doc: DOC,
+    login: META.me.login,
     kind: META.kind,
     build: META.pages_build || '',
     w: facts.pt_w,
@@ -42054,30 +42236,7 @@ function pageSaveContext(page) {
   };
 }
 
-// A verdict pin this person saved with word key about page `page` of document doc since pin number top - a save whose
-// answer was lost may have landed: it is read again before the press is called a failure, or pressed again (a
-// duplicate).
-function findLandedVerdict(
-  doc,
-  page,
-  key,
-  top,
-  kind,
-) {
-  return (
-    OPEN_ALL.find(
-      (pin) =>
-        pin.id > top &&
-        pdoc(pin) === (doc || DEFAULT_DOC) &&
-        verdictOf(pin) === key &&
-        isMe(pin.author) &&
-        (() => {
-          const target = pageTargetOf(pin, kind);
-          return !!target && target.page === page;
-        })(),
-    ) || null
-  );
-}
+/** Verify the first save and the verdict the press would replace. On an empty line the latter must be in Trash. */
 
 // Saves word key as a verdict about page `page`'s whole target: a pick of the whole page on the build it was pressed
 // on, the body pageVerdictBody makes of it, with no note, saved as a fix request for the agent. The composer's
@@ -42085,26 +42244,30 @@ function findLandedVerdict(
 // newest, D4 and D5); pressing the current word takes it back instead (pressPageVerdict). It runs on its press's
 // context (pageSaveContext): leaving the document while it runs does not drop it - it completes, and its undo is
 // offered on the status line. Saved: '#42 저장됨 [되돌리기]' on the line for NOTICE_MS. An answer lost on the network -
-// or a 5xx, which a server may send after writing - is checked against the list before anything is said
-// (findLandedVerdict): a verdict that landed is a save, not a failure a second press would duplicate. A refusal or a
+// or a 5xx, which a server may send after writing - is checked by its key before anything is said. A refusal or a
 // failure is said on the status line, result first ('판정 저장 실패 · <까닭> — <대상>'), and under the pressed line.
 // While it is out the line says what it saves ('보류 저장 중…') and presses wait in NEXT_PRESS; the last of them is
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
 // page's verdict by then. No save opens the reason popover: the line offers [이유 추가], and 'Enter 이유 쓰기' while
 // the keys act on it.
-/** @param [byKeyboard] - pressed from the keyboard: the focus goes to the line's way to the reason */
+/** Use server snapshots for replays and queued choices. Report an unverified choice separately from the first save. */
 async function savePageVerdict(
   page,
   key,
   byKeyboard,
   givenContext,
+  queuedRetry,
+  droppedAtPress = serverPinsCurrent() ? DROPPED : [],
+  supersede,
 ) {
   const context = givenContext || pageSaveContext(page);
   if (!context) return;
   const slot = pageLineSlot(page, context.doc);
   if (SAVING_LINES.has(slot)) return;
   const visit = context.visit,
-    here = () => DOC === context.doc;
+    sameLogin = () => META?.me.login === context.login,
+    here = () => sameLogin() && DOC === context.doc,
+    sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
   const fail = (text) => {
     if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
   };
@@ -42121,7 +42284,50 @@ async function savePageVerdict(
     );
     fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
   };
+  const samePress = (next) =>
+    next.key === key && next.visit.seq === visit.seq && next.login === context.login && next.build === context.build;
+  // A restore advances the revision. A later withdrawal under the same id is a different action.
+  const sameWithdrawal = (dropped) =>
+    droppedAtPress.some((pin) => pin.id === dropped.id && pin.rev === dropped.rev);
+  /** A press on a changed server line replaces the pending choice and gets its own pick and final check. */
+  const replacement = (next) => {
+    if (!supersede || !next || !samePress(next) || next.visibleId === null) return;
+    if (next.visibleId === (supersede.empty ? 0 : supersede.targetId)) return;
+    // The write was acknowledged even if its refresh failed. This press saw a later server list.
+    return {
+      savedId: supersede.savedId,
+      hasServerList: true,
+      targetId: next.visibleId || supersede.targetId,
+      empty: !next.visibleId,
+    };
+  };
+  /** Reject an inconclusive read visibly. A split live and Trash read cannot confirm either verdict. */
+  const canSupersede = ({ savedId, hasServerList, targetId, empty }, applied = true) => {
+    if (!sameScope() || replacement(NEXT_PRESS.get(slot))) return false;
+    if (!hasServerList || !applied || !serverPinsCurrent() || !composerQueue().keyed()) {
+      failed(translate('서버에 닿지 않습니다'));
+      return false;
+    }
+    for (const id of [savedId, targetId]) {
+      const dropped = DROPPED.find((pin) => pin.id === id),
+        live = findAnyPin(id);
+      if (dropped && !live && (id === savedId || empty) && sameWithdrawal(dropped)) continue;
+      if (dropped || !live) {
+        failed(
+          dropped ? translateTemplate('핀 #{id} 삭제됨', { id }) : translateTemplate('핀 #{id} 이 없습니다', { id }),
+        );
+        return false;
+      }
+    }
+    const current = currentVerdictOn(context.doc, page);
+    if ((current?.id ?? 0) !== (empty ? 0 : targetId) || verdictOf(current) === key) {
+      failed(translateTemplate('{name}{p} 바뀌었습니다', { name: translate('판정'), p: '이' }));
+      return false;
+    }
+    return true;
+  };
   let saved = false,
+    hasServerList = false,
     got = 0;
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
@@ -42141,8 +42347,7 @@ async function savePageVerdict(
   };
   document.addEventListener('focusin', moved);
   const before = currentVerdictOn(context.doc, page),
-    previousId = before ? before.id : 0,
-    top = topPinId(); // the verdict a save replaces: a draft kept for it moves on
+    previousId = before ? before.id : 0; // the verdict a save replaces: a draft kept for it moves on
   // A new verdict on the line ends the line's offer of a take-back's [되돌리기] (the status line keeps its own): the
   // line is about the new verdict, and while the offer lasts its [이유 추가] steps out (components.css), so the focus a
   // key save hands it would go nowhere.
@@ -42152,8 +42357,19 @@ async function savePageVerdict(
   LINE_UNDO_OFFERS.delete(slot);
   SAVING_LINES.set(slot, key);
   drawPageVerdicts();
+  // Bind the retry before picking. A list read during the pick may show this very verdict and retire its key.
+  const pending = currentVisit(visit) ? PAGE_SAVE_KEYS.get(page) : undefined,
+    retry = queuedRetry ?? (pending?.key === key ? pending : undefined);
+  let attempt = retry;
+  if (pending && !retry) PAGE_SAVE_KEYS.delete(page);
+  /** A queued repeat can outlive the list entry for its write. Keep its original baseline across retries. */
+  const rememberKey = () => {
+    if (attempt && sameScope()) PAGE_SAVE_KEYS.set(page, attempt);
+  };
+  if (queuedRetry) rememberKey();
   if (onUndo) refocusLineWord(page, key);
   try {
+    if (supersede?.hasServerList && !canSupersede(supersede)) return;
     const answer = (
       await api('POST /api/pick', {
         body: {
@@ -42170,6 +42386,7 @@ async function savePageVerdict(
         silent: true,
       })
     ).data;
+    if (!sameLogin()) return;
     if (isRefusal(answer)) {
       failed(errText(answer));
       if (answer.pdf_build_gone && here()) refreshDoc().catch(() => {});
@@ -42190,18 +42407,66 @@ async function savePageVerdict(
       assignee: ASSIGNEE_AGENT,
       verdict: key,
     });
-    let id = 0;
-    try {
-      id = (await api('POST /api/pin', { body, what: '판정 저장', silent: true })).data.id;
-    } catch (error) {
-      const x = isApiError(error) ? error : null;
-      // no answer, or a 5xx (it may have been written first): the list says whether it landed
-      if (x && x.status && x.status < 500) throw error;
-      await loadPins();
-      const got = findLandedVerdict(context.doc, page, key, top, context.kind);
-      if (!got) throw error;
-      id = got.id;
-    }
+    /** A refusal rules out this attempt only. Only a confirmed, previously visible deletion permits one fresh key. */
+    const write = async (reuse, replacedId = 0) => {
+      if (reuse && !composerQueue().keyed()) return null;
+      const idem = composerQueue().keyed() ? reuse?.idem || composerQueue().key() : undefined;
+      if (!reuse && idem) {
+        // Picking or verifying a replay may have changed the line. A restore of any known verdict is still older.
+        attempt = {
+          visit,
+          login: context.login,
+          build: context.build,
+          previousId: Math.max(previousId, replacedId, currentVerdictOn(context.doc, page)?.id ?? 0),
+          key,
+          idem,
+        };
+        rememberKey();
+      }
+      let data;
+      try {
+        const sent = await api('POST /api/pin', { body: { ...body, idem }, what: '판정 저장', silent: true });
+        if (!savedPin(sent.data)) throw new Error('POST /api/pin answered no pin');
+        data = sent.data;
+      } catch (error) {
+        if (!sameLogin()) return null;
+        if (isApiError(error) && error.status && error.status < 500) {
+          if (!reuse) {
+            if (currentVisit(visit)) PAGE_SAVE_KEYS.delete(page);
+            attempt = undefined;
+          }
+          throw error;
+        }
+        const result = idem && composerQueue().keyed() ? await lookupPinSave(idem, context.doc, API_WAIT.READ) : null;
+        if (!result || isRefusal(result)) throw error;
+        data = result;
+      }
+      if (!sameLogin()) return null;
+      if (!data.replay) return data;
+      // Both the retry and the lookup can name a deleted pin. Only the latest applied server answers count.
+      const loaded = (await loadServerPins()) && serverPinsCurrent();
+      if (!sameLogin()) return null;
+      const { id } = data,
+        dropped = DROPPED.find((pin) => pin.id === id),
+        live = findAnyPin(id);
+      if (loaded && live && !dropped) return data;
+      if (loaded && !live && dropped && reuse && composerQueue().keyed() && sameWithdrawal(dropped))
+        return write(undefined, id);
+      rememberKey();
+      failed(
+        !loaded
+          ? translate('서버에 닿지 않습니다')
+          : dropped
+            ? translateTemplate('핀 #{id} 삭제됨', { id })
+            : translateTemplate('핀 #{id} 이 없습니다', { id }),
+      );
+      return null;
+    };
+    // The pick can outlast either verdict. Keep the old key for any further repeats until the new write actually starts.
+    if (supersede && (!canSupersede(supersede) || !canSupersede(supersede, await loadServerPins()))) return;
+    const result = await write(supersede ? undefined : retry, supersede?.targetId);
+    if (!result || !sameLogin()) return;
+    const { id } = result;
     saved = true;
     got = id;
     sourceOk('page-verdict');
@@ -42222,12 +42487,13 @@ async function savePageVerdict(
     );
     // the reason popover: a draft on this line moves to the new verdict
     if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
-    await loadPins();
+    hasServerList = !!result.replay || (await loadServerPins());
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
     const x = isApiError(error) ? error : null;
-    if (!saved) failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
+    if (!saved && sameLogin())
+      failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
     document.removeEventListener('focusin', moved);
     SAVING_LINES.delete(slot);
@@ -42245,7 +42511,7 @@ async function savePageVerdict(
     // one moved away from meanwhile: written on this verdict wherever the person is now
     settleDetachedReason(slot, saved ? got : 0, key);
     drawPageVerdicts();
-    if (currentVisit(visit) && byKeyboard && !away) {
+    if (sameLogin() && currentVisit(visit) && byKeyboard && !away) {
       const reasonOpen = findMaybe(
         document,
         '#doc .pv[data-page="' + page + '"] [data-act="pv-reason-open"]',
@@ -42262,12 +42528,32 @@ async function savePageVerdict(
     }
     const next = NEXT_PRESS.get(slot);
     NEXT_PRESS.delete(slot);
-    if (next) {
+    if (next && next.login === context.login && sameLogin()) {
       const cur = currentVerdictOn(context.doc, page); // the last press made meanwhile, on the document it was made on
       if (!(cur && verdictOf(cur) === next.key)) {
-        const fresh = here() ? pageSaveContext(page) : null;
-        if (next.how === 'key') KEY_SAVE_OUT.add(slot);
-        savePageVerdict(page, next.key, !!next.how, fresh || context);
+        // The last write may have replaced a replay. Carry its key even if the refreshed line retired it.
+        const repeat = samePress(next),
+          unwrittenChoice = supersede && (!attempt || attempt === queuedRetry);
+        // Before dispatch or after a refusal, repeats share the choice's result. Only a changed, verified line
+        // justifies a new choice. An ambiguous response keeps its own key for replay.
+        const choice = unwrittenChoice
+          ? replacement(next)
+          : repeat && attempt && saved && next.visibleId !== null && next.visibleId > got
+            ? { savedId: got, hasServerList, targetId: next.visibleId }
+            : undefined;
+        if (!repeat || ((!unwrittenChoice || choice) && composerQueue().keyed() && (attempt || !saved))) {
+          const fresh = here() && !repeat ? pageSaveContext(page) : null;
+          if (next.how === 'key') KEY_SAVE_OUT.add(slot);
+          savePageVerdict(
+            page,
+            next.key,
+            !!next.how,
+            fresh || context,
+            repeat ? attempt : undefined,
+            next.dropped,
+            choice,
+          );
+        }
       }
     }
     settleFailedCancelDraft(slot);
@@ -43226,13 +43512,14 @@ function setDoneReading(on) {
 // The review section's [골라서 확인] (#review-pick) turns its cards into result rows: a box with #N and the place, the
 // badges, what was asked, what the agent said (its explanation, reference and changed lines) and [변경 보기]. A person
 // ticks the rows whose result they have read and confirms them together with [N건 확인] in the section head's second
-// line (#rv-bar). Each confirm is the one-pin route with the done_at the row showed when it was ticked, so a pin closed
+// line (#rv-bar). Each confirm is the one-pin route with the close the row showed when it was ticked, so a pin closed
 // again since is refused (409 conflict) instead of confirmed (ADR-0013). docs/handbook/viewer.md §스레드와 검토 has the
 // rules.
 
 // A pick checks the visible candidates once, serially. Opening a large inbox must not fan out into
 // one request per pin. Beyond the recent window or this read budget, keep the individual actions.
 const REVIEW_CHECK_LIMIT = 12;
+/** Check shared patches only for this active picking session and the exact closes in it. */
 async function checkReviewGroups(pick, list) {
   const history = new Map();
   const candidates = reviewCandidates(list).slice(0, REVIEW_CHECK_LIMIT);
@@ -43305,8 +43592,7 @@ function goToReviewCard(id) {
   if (confirmButton) confirmButton.focus({ preventScroll: true });
 }
 
-// A box was ticked or cleared: a row's records the done_at its row shows now (ADR-0035 D3); [모두 고르기] ticks every
-// row with a result the section lists, or clears them.
+/** Tick the close currently shown for each new choice, keeping any earlier choices (ADR-0035 D3). */
 function tickResultBox(box) {
   if (!REVIEW_PICK) return;
   const list = listReviewShown();
@@ -43321,7 +43607,7 @@ function tickResultBox(box) {
   } else rows = list.filter((pin) => pin.id === Number(box.dataset.pick) && showsResult(pin));
   for (const pin of rows) {
     if (!box.checked) REVIEW_PICK.delete(pin.id);
-    else if (!REVIEW_PICK.has(pin.id)) REVIEW_PICK.set(pin.id, String(pin.done_at || ''));
+    else if (!REVIEW_PICK.has(pin.id)) REVIEW_PICK.set(pin.id, reviewClose(pin));
   }
   drawPins();
 }
@@ -43336,17 +43622,17 @@ function listReviewShown() {
 // top for NOTICE_MS - the section is brought to the top of the list so it shows - and gets the focus. When it goes (or
 // the page is hidden) every confirm is sent at once (sendConfirms); its [되돌리기] sends nothing and puts the pins back
 // (undoConfirms).
+/** Submit the original choices together after one undo window, keeping the latest list for undo. */
 function confirmTicked() {
   if (!REVIEW_PICK) return;
   const items = [...REVIEW_PICK]
-    .map(([id, at]) => {
+    .map(([id, shown]) => {
       const pin = REVIEW_ALL.find((reviewed) => reviewed.id === id);
-      return pin && !CONFIRMING.has(id) ? { pin, at } : null;
+      return pin && !CONFIRMING.has(id) ? { pin, shown } : null;
     })
     .filter((item) => !!item);
   if (!items.length) return;
-  const where = new Map(items.map((item) => [item.pin.id, REVIEW_ALL.indexOf(item.pin)])),
-    ticks = new Map(items.map((item) => [item.pin.id, item.at]));
+  const where = new Map(items.map((item) => [item.pin.id, REVIEW_ALL.indexOf(item.pin)]));
   for (const { pin } of items) {
     CONFIRMING.add(pin.id);
     CONFIRMING_PIN.set(pin.id, pin);
@@ -43359,7 +43645,7 @@ function confirmTicked() {
     () => {
       sendConfirms(items);
     },
-    () => undoConfirms(items, where, ticks),
+    () => undoConfirms(items, where),
   );
   const note = deferredNote(
     pendingConfirm,
@@ -43382,15 +43668,18 @@ function confirmTicked() {
 // section picks - also a new pick started meanwhile - their ticks join the ticks it has, and the focus goes to [N건
 // 확인]; otherwise they come back as cards and the focus goes to [골라서 확인]. A pin gone from that list meanwhile is
 // not brought back; one deleted elsewhere is said so.
-function undoConfirms(items, where, ticks) {
+/** Restore the current rows in list order but keep the exact close each tick was made against. */
+function undoConfirms(items, where) {
   const back = [],
     lost = [];
-  for (const { pin } of items) {
+  for (const { pin, shown } of items) {
     const now = CONFIRMING_PIN.get(pin.id);
     CONFIRMING.delete(pin.id);
     CONFIRMING_PIN.delete(pin.id);
-    if (now && !REVIEW_ALL.some((listed) => listed.id === pin.id)) back.push(now);
-    else if (!now && ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === pin.id)))
+    if (now && !REVIEW_ALL.some((listed) => listed.id === pin.id)) {
+      back.push(now);
+      REVIEW_PICK?.set(pin.id, shown);
+    } else if (!now && ![OPEN_ALL, REVIEW_ALL, DONE_ALL].some((list) => list.some((listed) => listed.id === pin.id)))
       lost.push(pin.id);
   }
   back.sort((left, right) => (where.get(left.id) || 0) - (where.get(right.id) || 0));
@@ -43398,7 +43687,6 @@ function undoConfirms(items, where, ticks) {
     const index = Math.min(where.get(pin.id) || 0, REVIEW_ALL.length);
     setReviewAll([...REVIEW_ALL.slice(0, index), pin, ...REVIEW_ALL.slice(index)]);
   }
-  if (REVIEW_PICK) for (const pin of back) REVIEW_PICK.set(pin.id, ticks.get(pin.id) || '');
   drawPins();
   marks();
   // the undo row that had the focus is gone
@@ -43457,12 +43745,25 @@ function confirmOutcome(
 // some milliseconds. Without it one request the network holds would keep every pin of the send out of the list and the
 // banner unsaid.
 const CONFIRM_SEND_MS = 15000;
-// Sends the confirm of one pin with the done_at its row showed when ticked (keepalive, so a page being closed sends it)
+/** A row can change after selection. Undo needs its latest contents, while sending needs the original close. */
+// Sends the confirm of one pin with the close its row showed when ticked (keepalive, so a page being closed sends it)
 // and lets the pin go back to the lists as soon as it is answered, whatever the others do: off CONFIRMING, the next
 // list read shows it where the server has it. No answer within CONFIRM_SEND_MS ends the request as unreached - a retry
-// of one that did reach the server answers as already done, with the same done_at. Resolves with its outcome
+// of one that did reach the server answers as already done, for the same close. Resolves with its outcome
 // (confirmOutcome).
-function sendOneConfirm(pin, at) {
+/** Reject a known replacement locally and send the original identifiers to guard against a later race. */
+function sendOneConfirm({ pin, shown }) {
+  const fresh = CONFIRMING_PIN.get(pin.id),
+    body = confirmFields(shown);
+  if (!body || (fresh && !sameReviewClose(shown, fresh))) {
+    CONFIRMING.delete(pin.id);
+    CONFIRMING_PIN.delete(pin.id);
+    return Promise.resolve(
+      body
+        ? { out: CONFIRM_OUTCOME.CLOSED_AGAIN }
+        : { out: CONFIRM_OUTCOME.REFUSED, why: translate('닫기 기록을 식별할 수 없습니다') },
+    );
+  }
   const stop = new AbortController(),
     bound = setTimeout(() => stop.abort(), CONFIRM_SEND_MS);
   return api('POST /api/pins/{id}/confirm', {
@@ -43471,7 +43772,7 @@ function sendOneConfirm(pin, at) {
     expect: [409],
     keepalive: true,
     signal: stop.signal,
-    body: at ? { done_at: at } : {},
+    body,
   })
     .then(
       (answer) => confirmOutcome(answer),
@@ -43489,8 +43790,9 @@ function sendOneConfirm(pin, at) {
 // sends them all) and, once each is answered or given up, says what came of them: all done is said quietly; anything
 // refused is one banner on top of the review section that names each pin with why (confirmsBanner). The list is read
 // again alongside, not before: a read the network holds would keep the banner and its [다시 시도] unsaid.
+/** Start every request before yielding and offer retry only for choices without an answer. */
 async function sendConfirms(items) {
-  const outs = await Promise.all(items.map(({ pin, at }) => sendOneConfirm(pin, at)));
+  const outs = await Promise.all(items.map(sendOneConfirm));
   loadPins();
   const said = confirmsBanner(items.map((item, index) => ({ id: item.pin.id, ...outs[index] })));
   if (!said) {
@@ -43547,17 +43849,18 @@ function confirmsBanner(outcomes) {
   };
 }
 
-// [다시 시도]: the pins that did not reach the server, sent again at once with the same done_at - no second undo. A pin
+// [다시 시도]: the pins that did not reach the server, sent again at once for the same close - no second undo. A pin
 // being sent again, or one the lists read since show done or open, is left out; one the lists have not shown again yet
-// (their read still out) is sent, and the server answers by the done_at as it would have. Resolves once they are
+// (their read still out) is sent, and the server checks the original close identifiers. Resolves once they are
 // answered and said, so the banner's button stays busy until then (noticeAct).
+/** Retry the same closes, taking current list entries only to detect replacements. */
 function retryConfirms(items) {
   const moved = (id) => [DONE_ALL, OPEN_ALL].some((list) => list.some((pin) => pin.id === id));
   const still = items.filter((item) => !CONFIRMING.has(item.pin.id) && !moved(item.pin.id));
   if (!still.length) return Promise.resolve();
   for (const { pin } of still) {
     CONFIRMING.add(pin.id);
-    CONFIRMING_PIN.set(pin.id, pin);
+    CONFIRMING_PIN.set(pin.id, REVIEW_ALL.find((listed) => listed.id === pin.id) || pin);
     if (REVIEW_PICK) REVIEW_PICK.delete(pin.id);
   }
   setReviewAll(REVIEW_ALL.filter((pin) => !CONFIRMING.has(pin.id)));
@@ -45925,7 +46228,7 @@ setComposerVerdict({
   undo: verdictUndo,
   dropped: verdictDropped,
 });
-setComposerPins({ load: loadPins, drop: dropPin });
+setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
 setPinFields({ snipEdit: editSnip, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({
@@ -46498,7 +46801,9 @@ document.addEventListener('click', (event) => {
     case 'confirm': {
       if (id == null) break;
       const inGuide = !!control.closest('#revision-pin,#revision-acts'); // before confirmPin redraws the guide line
-      confirmPin(id);
+      if (inGuide) {
+        if (REVISION_VIEW.target) confirmPin(id, REVISION_VIEW.target.shown);
+      } else confirmPin(id);
       if (inGuide) returnToManuscript();
       break;
     } // the review ends where it is read: back to the manuscript

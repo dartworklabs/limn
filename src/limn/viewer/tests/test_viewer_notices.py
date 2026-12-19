@@ -20,9 +20,9 @@ from limn.pins.listing.projection import pin_state
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import add_pin, edit_stored, extract_js_fn, find_record, js_i18n, ps, run_node, trash_records
-from helpers_access import ALICE, actor
+from helpers_access import ALICE, BOB_ACTOR, actor
 from helpers_authority import post_authority
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, settle, until
 from helpers_notices import COUNT_CONFIRMS, SCREENS, SEEN, WATCH_TOASTS, node_or_skip
 
 A = actor(ALICE)
@@ -325,6 +325,94 @@ class NoticeFlows(BrowserBase):
                 self.assertEqual(page.locator(".nt-chip").count(), 0)
                 self.no_toast(page)
 
+    def test_a_failed_save_keeps_its_draft_when_another_pin_on_the_page_has_the_same_note(self):
+        """A concurrent pin by this author with the same text is never offered for undo."""
+        page = self.view("desktop")
+        self.compose(page, "Check wording")
+        other = []
+
+        def fail_save(route):
+            """Let another request save a similar pin before the original fails."""
+            other.append(self.pin(12, "Check wording"))
+            route.abort()
+
+        page.route("**/api/pin", fail_save, times=1)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertTrue(page.inner_text("#btn-save").startswith("다시 저장"))
+        self.assertEqual(page.locator(".mark .nt-chip").count(), 0)
+        self.assertEqual(self.state(other[0]), "open")
+
+    def test_retry_after_both_answers_were_lost_reuses_only_an_unchanged_request(self):
+        """Losing the write and lookup replies cannot duplicate a retry or discard an edited request."""
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                self.tearDown()
+                self.setUp()
+                page = self.view("desktop")
+                self.compose(page, "Check wording")
+                page.evaluate("clearInterval(LIGHT_TIMER)")
+
+                def lose_answer(route):
+                    """Deliver both the write and its lookup without returning either answer to the viewer."""
+                    self.answer(route.request)
+                    route.abort()
+
+                page.route("**/api/pin", lose_answer, times=2)
+                page.click("#btn-save")
+                page.wait_for_selector("#c-actions .nt-banner.nk-err")
+                self.assertEqual(len(ps.APP.snapshot_pins()), 1)
+                if changed:
+                    page.fill("#note", "Check figures")
+                page.click("#btn-save")
+                page.wait_for_selector(".mark .nt-chip")
+                rows = [pin.record for pin in ps.APP.snapshot_pins()]
+                self.assertEqual(
+                    [r["note"] for r in rows], ["Check wording", "Check figures"] if changed else ["Check wording"]
+                )
+                self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(rows[-1]["id"]))
+
+    def test_an_empty_save_answer_recovers_the_write_without_erasing_a_later_edit(self):
+        """Even when only a response head arrives, the key recovers the saved pin while newer text stays a draft."""
+        page = self.view("desktop")
+        self.compose(page, "Check wording")
+        pending = []
+        page.route("**/api/pin", lambda route: pending.append(route), times=1)
+        with page.expect_request("**/api/pin"):
+            page.click("#btn-save")
+        page.fill("#note", "Check wording and figures")
+        route = pending[0]
+        saved = json.loads(self.answer(route.request)["body"])["id"]
+        route.fulfill(status=200, body="")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual(page.input_value("#note"), "Check wording and figures")
+        self.assertEqual(page.locator('.mark[data-pin="%d"] .nt-chip' % saved).count(), 1)
+
+    def test_a_lost_answer_offers_undo_only_for_the_pin_the_request_created(self):
+        """The original write landed. A concurrent look-alike stays open when the user undoes that write."""
+        page = self.view("desktop")
+        self.compose(page, "Check wording")
+        created = []
+
+        def lose_answer(route):
+            """Let another write finish, then deliver the save and lose its response."""
+            created.append(self.pin(12, "Check wording"))
+            created.append(json.loads(self.answer(route.request)["body"])["id"])
+            route.abort()
+
+        page.route("**/api/pin", lose_answer, times=1)
+        page.click("#btn-save")
+        page.wait_for_selector(".mark .nt-chip")
+        other, saved = created
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
+        page.click(".mark .nt-chip [data-act=notice-act]")
+        settle(page)
+        self.assertEqual(self.state(other), "open")
+        self.assertIn(saved, [r["id"] for r in trash_records()])
+        self.assertEqual(page.input_value("#note"), "Check wording")
+
     def test_a_failed_save_says_so_above_the_save_row_and_the_button_saves_again(self):
         """The server cannot be reached: an alert banner right above the save row ('핀 저장 실패 · 서버에 닿지 않습니다'),
         the note kept, [핀 저장] reading [다시 저장]. Once the server answers, [다시 저장] saves, the banner goes and the
@@ -358,6 +446,201 @@ class NoticeFlows(BrowserBase):
                 self.assertEqual(page.locator(".nt-banner").count(), 0)
                 self.assertTrue(page.inner_text("#btn-save").startswith("핀 저장"))
                 self.no_toast(page)
+
+    def hold_successful_close(self, page, button, url):
+        """Apply the close once and return its intercepted route for the caller to abort after competing writes."""
+        held = []
+        page.route(url, lambda route: held.append(route), times=1)
+        page.click(button)
+        # Playwright can emit the request before it dispatches the route. Pump events until the route itself arrives.
+        until(page, lambda: page.evaluate("true") and held)
+        self.assertEqual(self.answer(held[0].request)["status"], 200)
+        return held[0]
+
+    def test_close_and_retry_keep_the_revision_seen_before_another_person_claimed_the_pin(self):
+        """An unseen claim blocks the first close. A claim on a reopened pin also blocks a lost close's retry."""
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                self.tearDown()
+                self.setUp()
+                self.check_stale_close(retry)
+
+    def check_stale_close(self, retry):
+        """For the retry, let the first close land and the new claim reach the card before pressing [다시 시도]."""
+        pid = self.pin(6, "Check wording")
+        store = ps.APP.pin_claims.context().store
+        if retry:
+            ps.APP.pin_claims.claim_pin(pid, post_authority(store, A, "claim", pid), 30)
+        page = self.view("desktop", n_open=1)
+        page.evaluate("clearInterval(LIGHT_TIMER); OPEN_CARDS.add(%d); drawPins()" % pid)
+        rev = page.evaluate("OPEN_ALL[0].rev")
+        close = '#pins .pin[data-id="%d"] [data-act=close]' % pid
+        url = "**/api/pins/%d/close" % pid
+        if retry:
+            held = self.hold_successful_close(page, close, url)
+            self.assertEqual(self.state(pid), "done")
+            ps.APP.pin_lifecycle.reopen_pin(pid, post_authority(store, BOB_ACTOR, "reopen", pid))
+        ps.APP.pin_claims.claim_pin(pid, post_authority(store, BOB_ACTOR, "claim", pid), 30)
+        claimed = find_record(ps.APP.snapshot_pins(), pid)
+        self.assertEqual(claimed["claimed_by"]["login"], BOB_ACTOR["login"])
+        if retry:
+            held.abort()
+            page.wait_for_function("rev => OPEN_ALL[0]?.rev === rev", arg=claimed["rev"])
+        with page.expect_response(url) as answer:
+            page.click('.nt-banner [data-act=notice-act]:has-text("다시 시도")' if retry else close)
+        settle(page)
+        self.assertEqual(self.state(pid), "open")
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), pid), claimed)
+        self.assertEqual(answer.value.status, 409)
+        self.assertEqual(answer.value.request.post_data_json, {"base_rev": rev})
+        if retry:
+            self.assertEqual(held.request.post_data_json, {"base_rev": rev})
+        self.assertEqual(page.evaluate("OPEN_ALL[0].rev"), claimed["rev"])
+        self.assertTrue(page.is_visible("#pins .pin.claimed"))
+        self.assertIn("최신 값을 불러왔습니다", page.inner_text(".nt-banner"))
+        self.assertEqual(page.locator("#pins .nt-row, .nt-banner [data-act=notice-act]").count(), 0)
+
+    def test_already_closed_answers_only_offer_undo_for_the_original_close(self):
+        """A 200 can describe the original close, someone else's close, or a later close by the same account."""
+        for case in ("original", "other login", "reclosed by agent", "reclosed by me"):
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                self.check_already_closed(case)
+
+    def check_already_closed(self, case):
+        """Let the server return a real no-op 200 to a stale card or to a retry after a lost response."""
+        pid = self.pin(6, "Check wording")
+        store = ps.APP.pin_lifecycle.context().store
+        page = self.view("desktop", n_open=1)
+        page.evaluate("clearInterval(LIGHT_TIMER); OPEN_CARDS.add(%d); drawPins()" % pid)
+        rev = page.evaluate("OPEN_ALL[0].rev")
+        button = '#pins .pin[data-id="%d"] [data-act=close]' % pid
+        url = "**/api/pins/%d/close" % pid
+        if case == "other login":
+            ps.APP.pin_lifecycle.close_pin(pid, post_authority(store, BOB_ACTOR, "close", pid), CloseRequest())
+        else:
+            held = self.hold_successful_close(page, button, url)
+            if case != "original":
+                ps.APP.pin_lifecycle.reopen_pin(pid, post_authority(store, A, "reopen", pid))
+                ps.APP.pin_claims.claim_pin(pid, post_authority(store, BOB_ACTOR, "claim", pid), 30)
+            held.abort()
+            button = '.nt-banner [data-act=notice-act]:has-text("다시 시도")'
+            page.wait_for_selector(button)
+            if case == "original":
+                page.wait_for_function("DONE_ALL.length===1")
+            else:
+                page.wait_for_function("OPEN_ALL[0]?.claimed_by")
+                if case == "reclosed by me":
+                    ps.APP.pin_lifecycle.close_pin(pid, post_authority(store, A, "close", pid), CloseRequest())
+                else:
+                    self.agent_close(pid)
+        before = find_record(ps.APP.snapshot_pins(), pid)
+        with page.expect_response(url) as answer:
+            page.click(button)
+        settle(page)
+        self.assertEqual(answer.value.status, 200)
+        self.assertEqual(answer.value.request.post_data_json, {"base_rev": rev})
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), pid), before)
+        undo = page.locator('.nt-row [data-act=notice-act]:has-text("되돌리기")')
+        if case == "original":
+            self.assertEqual(undo.count(), 1)
+            undo.click()
+            settle(page)
+            self.assertEqual(self.state(pid), "open")
+        else:
+            self.assertEqual(undo.count(), 0)
+            self.assertIn("최신 값을 불러왔습니다", page.inner_text(".nt-banner"))
+            self.assertEqual(page.evaluate("(REVIEW_ALL[0] || DONE_ALL[0]).rev"), before["rev"])
+
+    def test_undo_reopens_only_the_close_that_created_the_row(self):
+        """An undo survives a list refresh and a lost close response, but cannot undo a later close."""
+        for case in ("unchanged", "reclosed", "retried and refreshed", "read failed"):
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                self.check_close_undo(case)
+
+    def check_close_undo(self, case):
+        """Keep the undo row on screen while another writer acts, with or without a subsequent list refresh."""
+        pid = self.pin(6, "Check wording")
+        page = self.view("desktop", n_open=1)
+        page.evaluate("clearInterval(LIGHT_TIMER); OPEN_CARDS.add(%d); drawPins()" % pid)
+        button = '#pins .pin[data-id="%d"] [data-act=close]' % pid
+        url = "**/api/pins/%d" % pid
+        if case == "retried and refreshed":
+            self.hold_successful_close(page, button, url + "/close").abort()
+            button = '.nt-banner [data-act=notice-act]:has-text("다시 시도")'
+        with page.expect_response(url + "/close") as answer:
+            page.click(button)
+        settle(page)
+        self.assertEqual(answer.value.status, 200)
+        closed = answer.value.json()["pin"]
+        undo = page.locator('.nt-row [data-act=notice-act]:has-text("되돌리기")')
+        self.assertTrue(undo.is_visible())
+        if case in ("reclosed", "retried and refreshed"):
+            store = ps.APP.pin_lifecycle.context().store
+            ps.APP.pin_lifecycle.reopen_pin(pid, post_authority(store, BOB_ACTOR, "reopen", pid))
+            ps.APP.pin_lifecycle.close_pin(pid, post_authority(store, BOB_ACTOR, "close", pid), CloseRequest())
+            if case == "retried and refreshed":
+                page.evaluate("loadPins()")
+        elif case == "read failed":
+            page.route(url, lambda route: route.abort(), times=1)
+        before = find_record(ps.APP.snapshot_pins(), pid)
+        shown = before["rev"] if case == "retried and refreshed" else closed["rev"]
+        self.assertEqual(page.evaluate("DONE_ALL[0].rev"), shown)
+        requests = []
+        page.on("request", lambda request: requests.append(request))
+        undo.click()
+        settle(page)
+        self.assertEqual(undo.count(), 0)
+        # Servers that ignore base_rev still need the viewer to withhold stale writes.
+        sent = [request.post_data_json for request in requests if request.url.endswith("/reopen")]
+        self.assertEqual(sent, [{"base_rev": closed["rev"]}] if case == "unchanged" else [])
+        if case == "unchanged":
+            self.assertEqual(self.state(pid), "open")
+            self.assertEqual(page.evaluate("OPEN_ALL[0].rev"), closed["rev"] + 1)
+        else:
+            self.assertEqual(find_record(ps.APP.snapshot_pins(), pid), before)
+            self.assertEqual(page.evaluate("DONE_ALL[0].rev"), before["rev"])
+            warning = "서버에 닿지 않습니다" if case == "read failed" else "최신 값을 불러왔습니다"
+            self.assertIn(warning, page.inner_text(".nt-banner"))
+
+    def test_undo_preserves_an_agent_close_between_the_pin_read_and_reopen(self):
+        """A matching preflight cannot authorize undoing a newer result waiting for review."""
+        pid = self.pin(6, "Check wording")
+        page = self.view("desktop", n_open=1)
+        page.evaluate("clearInterval(LIGHT_TIMER); OPEN_CARDS.add(%d); drawPins()" % pid)
+        url = "**/api/pins/%d" % pid
+        with page.expect_response(url + "/close") as closed:
+            page.click('#pins .pin[data-id="%d"] [data-act=close]' % pid)
+        revision = closed.value.json()["pin"]["rev"]
+        self.assertEqual(revision, 1)
+        settle(page)
+
+        held = []
+        page.route(url + "/reopen", lambda route: held.append(route), times=1)
+        with page.expect_response(url) as read:
+            page.click('.nt-row [data-act=notice-act]:has-text("되돌리기")')
+        self.assertEqual(read.value.json()["pin"]["rev"], revision)
+        until(page, lambda: page.evaluate("true") and held)
+        store = ps.APP.pin_lifecycle.context().store
+        ps.APP.pin_lifecycle.reopen_pin(pid, post_authority(store, BOB_ACTOR, "reopen", pid))
+        self.agent_close(pid)
+        reviewed = find_record(ps.APP.snapshot_pins(), pid)
+        self.assertEqual(reviewed["rev"], 3)
+        with page.expect_response(url + "/reopen") as answer:
+            self.forward(held[0])
+        settle(page)
+
+        self.assertEqual(answer.value.request.post_data_json, {"base_rev": revision})
+        self.assertEqual(answer.value.status, 409)
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), pid), reviewed)
+        self.assertEqual(self.state(pid), "review")
+        self.assertEqual(page.evaluate("REVIEW_ALL[0].rev"), reviewed["rev"])
+        self.assertIn("최신 값을 불러왔습니다", page.inner_text(".nt-banner.nk-warn"))
+        self.assertNotIn("완료를 되돌렸습니다", page.text_content("#sr-news"))
+        self.assertEqual(page.locator(".nt-row [data-act=notice-act]").count(), 0)
 
     def conflict(self, screen, person):
         """Alice's [확인] on an agent-closed pin, then - while its undo is up - the pin closed again by the agent or by a

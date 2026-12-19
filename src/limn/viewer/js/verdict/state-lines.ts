@@ -1,3 +1,4 @@
+import type { Visit } from '../app/state.ts';
 import { DOC } from '../app/state.ts';
 
 let KEYED_PAGE = 0; // the page whose line the keys 1-5 act on (keyedPageFor), 0 for none
@@ -13,6 +14,19 @@ function pageLineSlot(page: number, doc?: string | null) {
 // the page lines whose verdict is being saved (pageLineSlot), with the word it saves
 const SAVING_LINES: Map<string, string> = new Map();
 
+/** Only a verdict newer than those already seen before this write can retire its key on a later list read. */
+interface PageSaveKey {
+  readonly visit: Visit;
+  readonly login: string;
+  readonly build: string;
+  readonly previousId: number;
+  readonly key: string;
+  readonly idem: string;
+}
+
+/** Keep a write retryable until a newer verdict appears on the line, even if the write itself answered. */
+const PAGE_SAVE_KEYS = new Map<number, PageSaveKey>();
+
 // The lines whose save out was a digit key's (pageLineSlot): Enter on any control of that line then means the reason,
 // one intent with the key (openReasonOnEnter). On the word the focus rests on it pressed that word: a second verdict,
 // over the one being saved.
@@ -24,9 +38,18 @@ function setReadingLinePages(readingPage: number, keyedPage: number) {
   KEYED_PAGE = keyedPage;
 }
 
-// The press made on a line while its save was out, by line (pageLineSlot) - the last one: applied when that save is
-// done (pressPageVerdict).
-const NEXT_PRESS: Map<string, { key: string; how: string }> = new Map();
+/** A server list can show a verdict or an empty line (0). A stored list cannot establish either (null). */
+interface PagePress {
+  readonly key: string;
+  readonly how: string;
+  readonly visit: Visit;
+  readonly login: string;
+  readonly build: string;
+  readonly visibleId: number | null;
+  readonly dropped: readonly Pin[];
+}
+
+const NEXT_PRESS = new Map<string, PagePress>();
 
 // A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press
 // takes back one).
@@ -50,6 +73,8 @@ const CANCEL_OUT: Map<string, number> = new Map();
 const LINE_UNDO_OFFERS: Map<string, { id: number; n: number }> = new Map();
 
 export {
+  type PagePress,
+  type PageSaveKey,
   CANCEL_HOLD,
   CANCEL_OUT,
   KEYED_PAGE,
@@ -57,6 +82,7 @@ export {
   LINE_SAVE_ERROR,
   LINE_UNDO_OFFERS,
   NEXT_PRESS,
+  PAGE_SAVE_KEYS,
   READING_LINE_PAGE,
   SAVING_LINES,
   TAKEN_BACK_HOLD,

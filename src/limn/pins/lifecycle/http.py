@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Protocol, TypeAlias
 
+from limn.pins.guard_http import base_revision
+from limn.pins.guard_rules import StaleRevision
 from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import (
     AgentCannotConfirm,
@@ -14,7 +16,7 @@ from limn.pins.lifecycle.rules import (
     ThreadFull,
     last_entry,
 )
-from limn.pins.lifecycle.service import PinLifecycle
+from limn.pins.lifecycle.service import FreshClose, PinLifecycle
 from limn.pins.model import DonePin, OpenPin, PinNotFound, Record, ReviewPin
 from limn.runtime.config import RunConfig
 from limn.security.access import PostAuthority
@@ -69,35 +71,46 @@ def close(
     body: dict[str, Any],
     review_on_close: Callable[[bool | None], bool | None],
 ) -> Body:
-    """Parse, decide, and answer POST /api/pins/{id}/close after shared guards."""
+    """Report publication only for a close this request committed after refreshing a figure."""
     request = accepted(lifecycle_input.parse_close(body, app.C.src, app.C.state))
     review = review_on_close(request.review)
-    return state_answer(
-        app.pin_lifecycle.close_pin(pid, actor, replace(request, review=review)), app.public, app.pin_state
-    )
+    request = replace(request, review=review, base_rev=base_revision(body))
+    result = app.pin_lifecycle.close_with_publication(pid, actor, request)
+    match result:
+        case FreshClose(pin=pin, publication=publication):
+            answer = state_answer(pin, app.public, app.pin_state)
+            if publication is not None:
+                answer["publication"] = publication
+            return answer
+        case AlreadyClosed() | StaleRevision() | PinNotFound():
+            return state_answer(result, app.public, app.pin_state)
 
 
 def reopen(app: LifecycleApp, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
-    """Parse, decide, and answer POST /api/pins/{id}/reopen after shared guards."""
+    """Reopen at the optional observed revision or return the current public pin on conflict."""
     reason, hints = accepted(lifecycle_input.parse_reopen(body))
-    return state_answer(app.pin_lifecycle.reopen_pin(pid, actor, reason, hints), app.public, app.pin_state)
+    result = app.pin_lifecycle.reopen_pin(pid, actor, reason, hints, base_rev=base_revision(body))
+    return state_answer(result, app.public, app.pin_state)
 
 
 def confirm(app: LifecycleApp, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
-    """Parse, decide, and answer POST /api/pins/{id}/confirm after shared guards."""
+    """Bind approval to the supplied timestamp and close entry id, independently optional."""
     shown = accepted(lifecycle_input.parse_confirm(body))
-    return confirm_answer(app.pin_lifecycle.confirm_pin(pid, actor, shown), app.public)
+    close_id = accepted(lifecycle_input.parse_close_id(body))
+    return confirm_answer(app.pin_lifecycle.confirm_pin(pid, actor, shown, close_id), app.public)
 
 
 def state_answer(
-    result: OpenPin | ReviewPin | DonePin | AlreadyClosed | PinNotFound, show: Show, state_of: StateOf
+    result: OpenPin | ReviewPin | DonePin | AlreadyClosed | StaleRevision | PinNotFound, show: Show, state_of: StateOf
 ) -> Body:
-    """POST /api/pins/{id}/close and /reopen: the pin as it stands now and its state, or ok:false."""
+    """Return the pin and state for close and reopen, ok:false for a miss, or 409 with the latest pin if stale."""
     match result:
         case OpenPin(record=record) | ReviewPin(record=record) | DonePin(record=record):
             return {"ok": True, "pin": show(record), "state": state_of(record)}
         case AlreadyClosed(pin=ReviewPin(record=record) | DonePin(record=record)):
             return {"ok": True, "pin": show(record), "state": state_of(record)}
+        case StaleRevision(pin=pin):
+            raise HTTPError(409, "conflict", pin=show(pin.record), reason="conflict")
         case PinNotFound():
             return {"ok": False, "pin": None, "state": None}
 

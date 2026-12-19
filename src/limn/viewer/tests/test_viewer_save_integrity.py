@@ -1,8 +1,298 @@
 """Save, edit, and append preserve later input and concurrent notes in the real viewer."""
 
-from helpers import add_pin, find_record, ps
+from helpers import add_pin, find_record, ps, trash_records
 from helpers_access import ALICE, BOB, CAROL, actor
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, clock_now, clock_still, settle, until
+
+
+class ComposerRetry(BrowserBase):
+    """A retry identifies the original write even after lost replies, refused requests and deletion in another tab."""
+
+    def lose_answer(self, route):
+        """Let the real handler process a write or its keyed lookup without delivering the response."""
+        self.answer(route.request)
+        route.abort()
+
+    def open_note(self, clock=None):
+        """Prepare a draft with polling controlled by the test so only the intended read can lose its answer."""
+        page = self.open(0, clock=clock)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.open_composer(page)
+        page.fill("#note", "Check wording")
+        return page
+
+    def uncertain_save(self, *, lose_list=False, clock=None):
+        """Commit a note but lose its response and either the keyed reply or the following Trash read."""
+        page = self.open_note(clock)
+        if lose_list:
+            page.route("**/api/pins/dropped", lambda route: route.abort(), times=1)
+        page.route("**/api/pin", self.lose_answer, times=1 if lose_list else 2)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertTrue(page.inner_text("#btn-save").startswith("다시 저장"))
+        (saved,) = ps.APP.snapshot_pins()
+        return page, saved.core.id
+
+    def drop_elsewhere(self, page, saved):
+        """Send a competing delete through the server without updating the composer's visible pin list."""
+        page.evaluate("id=>api('POST /api/pins/{id}/drop',{id,body:{}})", saved)
+        self.assertEqual([row["id"] for row in trash_records()], [saved])
+
+    def test_refused_retry_does_not_forget_the_uncertain_write(self):
+        """A rate limit on a retry says nothing about the first write. The next retry must recover that pin."""
+        page, saved = self.uncertain_save()
+        page.route("**/api/pin", lambda route: route.fulfill(status=429), times=1)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
+
+    def test_unverified_replay_keeps_the_draft_until_a_retry_confirms_the_live_pin(self):
+        """A replay identifies the pin but cannot show whether it is still live when the Trash read fails."""
+        page, saved = self.uncertain_save(lose_list=True)
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.locator(".nt-chip").count(), 0)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
+        self.assertFalse(page.is_visible("#composer"))
+
+    def truncate_active_list(self, page):
+        """Deliver only the opening bracket of the next HTTP 200 list response."""
+        page.route(
+            "**/api/pins?all=1",
+            lambda route: route.fulfill(status=200, content_type="application/json", body="["),
+            times=1,
+        )
+
+    def test_truncated_list_after_lost_write_reply_keeps_the_retry_on_the_same_pin(self):
+        """If verification of the automatic lookup fails, an explicit retry must recover the original write."""
+        page = self.open_note()
+        page.route("**/api/pin", self.lose_answer, times=1)
+        self.truncate_active_list(page)
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        (saved,) = ps.APP.snapshot_pins()
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertEqual(page.locator(".nt-chip").count(), 0)
+        retry = page.inner_text("#btn-save")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved.core.id])
+        self.assertTrue(retry.startswith("다시 저장"))
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved.core.id))
+        self.assertFalse(page.is_visible("#composer"))
+
+    def check_truncated_poll(self, *, restored):
+        """A newer unreadable poll must not make a pre-withdrawal list count as verification of a pending retry."""
+        page, saved = self.uncertain_save()
+        if restored:
+            self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        route, active = self.hold_retry(page, "**/api/pins?all=1")
+        if restored:
+            page.evaluate("id=>api('POST /api/pins/{id}/restore',{id,body:{}})", saved)
+        self.drop_elsewhere(page, saved)
+        self.truncate_active_list(page)
+        with page.expect_response("**/api/pins?all=1"):
+            error = page.evaluate("pollLight().catch(error=>String(error))")
+        route.fulfill(**active)
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [])
+        self.assertEqual([row["id"] for row in trash_records()], [saved])
+        self.check_draft_kept(page)
+        self.assertIsNone(error)
+
+    def test_truncated_poll_cannot_confirm_a_withdrawn_pin(self):
+        """The old active list still contains the pin that was just withdrawn."""
+        self.check_truncated_poll(restored=False)
+
+    def test_truncated_poll_cannot_authorize_a_save_after_another_withdrawal(self):
+        """The old Trash entry predates a restore and a second deletion."""
+        self.check_truncated_poll(restored=True)
+
+    def check_fresh_save(self, page, saved):
+        """One explicit press after seeing the deletion creates one new pin with undo and leaves the old one in Trash."""
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.record["note"] for pin in ps.APP.snapshot_pins()], ["Check wording"])
+        (fresh,) = ps.APP.snapshot_pins()
+        self.assertNotEqual(fresh.core.id, saved)
+        self.assertEqual([row["id"] for row in trash_records()], [saved])
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(fresh.core.id))
+        self.assertFalse(page.is_visible("#composer"))
+
+    def test_retry_after_observing_the_deletion_creates_a_fresh_pin(self):
+        """A new press after the original entered Trash must leave one active pin. Only that pin gets undo."""
+        page, saved = self.uncertain_save()
+        self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.check_fresh_save(page, saved)
+
+    def hold_retry(self, page, path="**/api/pin"):
+        """Hold a real replay or list answer from the retry while the server or connection changes."""
+        pending = []
+        page.route(path, lambda route: pending.append(route), times=1)
+        page.click("#btn-save")
+        until(page, lambda: page.evaluate("true") and pending)
+        (route,) = pending
+        return route, self.answer(route.request)
+
+    def lose_list(self, page, path):
+        """Let the browser detect a disconnect and fail the routed read so the viewer uses its own stored copy."""
+        page.context.set_offline(True)
+        page.wait_for_function("!navigator.onLine")
+        page.route(path, lambda route: route.abort(), times=1)
+
+    def check_draft_kept(self, page):
+        """An unverified retry leaves the submitted text editable without a saved-pin undo."""
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertTrue(page.is_visible("#composer"))
+        self.assertEqual(page.input_value("#note"), "Check wording")
+        self.assertTrue(page.inner_text("#btn-save").startswith("다시 저장"))
+        self.assertEqual(page.locator(".nt-chip").count(), 0)
+
+    def test_deletion_during_retry_keeps_the_draft_without_recreating_the_pin(self):
+        """A deletion after the press wins over its delayed replay. The user can submit the draft again."""
+        page, saved = self.uncertain_save()
+        route, reply = self.hold_retry(page)
+        self.drop_elsewhere(page, saved)
+        route.fulfill(**reply)
+        self.check_draft_kept(page)
+        self.assertFalse(ps.APP.snapshot_pins())
+        self.check_fresh_save(page, saved)
+
+    def test_retry_cannot_recreate_a_pin_restored_and_dropped_again_during_replay(self):
+        """A second deletion has the same pin number but was not the one visible at the press."""
+        page, saved = self.uncertain_save()
+        self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        first = trash_records()[0]["rev"]
+        route, reply = self.hold_retry(page)
+        page.evaluate("id=>api('POST /api/pins/{id}/restore',{id,body:{}})", saved)
+        self.drop_elsewhere(page, saved)
+        self.assertGreater(trash_records()[0]["rev"], first)
+        route.fulfill(**reply)
+        self.check_draft_kept(page)
+        self.assertFalse(ps.APP.snapshot_pins())
+        self.check_fresh_save(page, saved)
+
+    def split_lists(self, page, saved):
+        """Withdraw the pin between the active and Trash reads so the viewer receives it in both lists."""
+        route, active = self.hold_retry(page, "**/api/pins?all=1")
+        self.drop_elsewhere(page, saved)
+        route.fulfill(**active)
+        self.check_draft_kept(page)
+        self.assertFalse(ps.APP.snapshot_pins())
+
+    def check_split_retry(self, page, saved):
+        """A split view cannot authorize a replacement, even when a local action has hidden the active card."""
+        page.click("#btn-save")
+        until(page, "!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [])
+        self.assertEqual([row["id"] for row in trash_records()], [saved])
+        self.check_draft_kept(page)
+
+    def test_retry_with_the_same_pin_in_both_server_lists_cannot_recreate_it(self):
+        """A withdrawal between the two reads leaves a split view. The next press must resolve it before saving."""
+        page, saved = self.uncertain_save()
+        self.split_lists(page, saved)
+        self.check_split_retry(page, saved)
+        self.check_fresh_save(page, saved)
+
+    def test_pending_confirm_cannot_turn_split_lists_into_a_confirmed_deletion(self):
+        """The review card gives way to its own undo row. A retry must keep the draft without a saved-pin chip."""
+        page, saved = self.uncertain_save(clock=clock_now())
+        page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{reply:'Completed',review:true}})", saved)
+        self.split_lists(page, saved)
+        page.evaluate("setSide(true); toggleSection('review', true)")
+        settle(page)
+        clock_still(page)
+        page.click('#review-pins [data-act="confirm"]')
+        self.assertTrue(page.is_visible("#review-pins .nt-row"))
+        self.check_split_retry(page, saved)
+
+    def test_pending_drop_cannot_turn_split_lists_into_a_confirmed_deletion(self):
+        """The open card disappears before the deletion request returns. A retry must still resolve the split."""
+        page, saved = self.uncertain_save()
+        self.split_lists(page, saved)
+        page.evaluate("setSide(true); toggleSection('open', true)")
+        settle(page)
+        pending = []
+        page.route(f"**/api/pins/{saved}/drop", lambda route: pending.append(route), times=1)
+        page.click('#pins [data-act="drop"]')
+        until(page, lambda: page.evaluate("true") and pending)
+        (drop,) = pending
+        try:
+            self.assertFalse(page.is_visible(f'#pins .pin[data-id="{saved}"]'))
+            self.check_split_retry(page, saved)
+        finally:
+            self.forward(drop)
+
+    def test_lookup_cannot_confirm_a_withdrawn_pin_from_cached_trash(self):
+        """The server's active list predates the withdrawal and the stored Trash list cannot reveal it."""
+        page, saved = self.uncertain_save()
+        page.route("**/api/pin", self.lose_answer, times=1)
+        route, active = self.hold_retry(page, "**/api/pins?all=1")
+        self.drop_elsewhere(page, saved)
+        self.lose_list(page, "**/api/pins/dropped")
+        route.fulfill(**active)
+        self.check_draft_kept(page)
+        self.assertIn("읽어 둔 화면", page.inner_text("body"))
+        self.assertFalse(ps.APP.snapshot_pins())
+
+    def test_retry_cannot_confirm_a_withdrawn_pin_from_cached_active_rows(self):
+        """Both cached lists still show the pin as live when verification loses the connection."""
+        page, saved = self.uncertain_save()
+        self.assertTrue(page.evaluate("loadPins()"))
+        route, reply = self.hold_retry(page)
+        self.drop_elsewhere(page, saved)
+        self.lose_list(page, "**/api/pins?all=1")
+        route.fulfill(**reply)
+        self.check_draft_kept(page)
+        self.assertIn("읽어 둔 화면", page.inner_text("body"))
+        self.assertFalse(ps.APP.snapshot_pins())
+
+    def test_cached_deletion_at_press_cannot_authorize_a_fresh_save_after_reconnect(self):
+        """The network returns before the press, but the last Trash list still came from storage."""
+        page, saved = self.uncertain_save()
+        self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.lose_list(page, "**/api/pins/dropped")
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertIn("읽어 둔 화면", page.inner_text("body"))
+        page.context.set_offline(False)
+        page.wait_for_function("navigator.onLine")
+        page.click("#btn-save")
+        self.check_draft_kept(page)
+        self.assertFalse(ps.APP.snapshot_pins())
+        self.check_fresh_save(page, saved)
+
+    def test_cached_deletion_during_replay_cannot_duplicate_a_restored_pin(self):
+        """The user saw a deletion, but a cache hit during verification hides a subsequent restore."""
+        page, saved = self.uncertain_save()
+        self.drop_elsewhere(page, saved)
+        self.assertTrue(page.evaluate("loadPins()"))
+        route, reply = self.hold_retry(page)
+        page.evaluate("id=>api('POST /api/pins/{id}/restore',{id,body:{}})", saved)
+        self.lose_list(page, "**/api/pins?all=1")
+        route.fulfill(**reply)
+        self.check_draft_kept(page)
+        self.assertIn("읽어 둔 화면", page.inner_text("body"))
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        page.context.set_offline(False)
+        page.wait_for_function("navigator.onLine")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
 
 
 class SaveIntegrity(BrowserBase):

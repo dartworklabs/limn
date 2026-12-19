@@ -1,5 +1,64 @@
 # Changelog
 
+## Unreleased
+
+- Review confirmation follows the close shown when you opened the result, even if the pin was closed again in the same second.
+- Retrying **Done** after a lost response uses the pin revision you originally saw. The viewer refreshes
+  a reopened or reassigned pin and leaves it open. It offers no **Undo** for a close that someone else completed.
+  Clicking **Undo** checks the original close and sends its revision to the server. If the pin changes
+  before the server can reopen it, the viewer refreshes the pin list and reports the conflict.
+- When a pin save loses its response, Limn uses the original save key to identify the pin, even
+  when other pins have the same note. It closes the draft and offers **Undo** only when the
+  active pin list and Trash from the server confirm the pin is active. Cached lists cannot confirm
+  the save. **Save again** can create a new pin once if the original was already known from the
+  server to be in Trash at the press and a fresh check finds the same ID and revision only in Trash.
+  If the pin was restored and withdrawn again in the meantime, the draft stays open without
+  **Undo**. Saving a new pin requires another press.
+- During the same document visit, retrying the same verdict on the same page and build reuses
+  the save attempt’s key if both the save response and lookup are lost or the following pin list
+  fails to confirm the save. This includes a repeat press queued while that attempt was pending.
+  If a newer, different verdict was already visible at the press, Limn can make one new save after
+  checking the refreshed pin list and Trash to confirm the earlier pin is live. Just before writing,
+  after resolving the page location, the viewer must still see both pins outside Trash and the same
+  newer verdict as current. This includes an earlier pin seen in Trash at the press and restored
+  beneath the newer verdict. If the final check fails, discovers a deletion unknown at the press,
+  or finds that a third verdict took over during the location check, Limn skips the new save and
+  reports the failure on the page and status line.
+  A rejected retry, such as a rate limit, keeps the key for the same memo or verdict.
+  If a conditional verdict save is rate-limited, a queued press of the same word on unchanged or
+  unverified state shares that failure and sends no second write. The same word pressed after the
+  viewer shows a different server-confirmed verdict or confirms none remains gets its own checks.
+- If a queued **Accept** is still locating the page and the viewer shows a server-confirmed
+  change to the current verdict or that no verdict remains, pressing **Accept** again can save
+  once if the latest choice is still valid on recheck. A failed read cannot authorize a new save.
+  A fresh server view before the new press lets Limn check that choice independently.
+  Pressing again with the same or unverified state keeps the existing checks in force, including
+  for a withdrawal or a new verdict first observed after the press.
+- When a page verdict retry returns an existing pin, Limn checks the pin list and Trash before
+  showing success, **Undo**, or a prompt to enter a reason. A newer successful server refresh can
+  supply that check. Cached lists still appear offline. Both lists must come from the server to
+  confirm a save or allow a new one. If the lists cannot confirm the pin
+  or Limn first sees its deletion after the press, the save reports a failure. This includes
+  deletions first seen after a queued press. A later press can save a new verdict if the same pin
+  was already known to be in Trash at the press and a fresh check finds it only there at the same
+  revision. Restoring and withdrawing the same pin again advances its revision and counts as a new
+  withdrawal. If that save needs a retry, Limn reuses its new key even if the verdict previously
+  shown on the page was also deleted.
+- When a document key is reused for a different manuscript path, startup rejects an old PDF when build evidence identifies the previous source.
+  For Typst, this includes choosing a previously included file as the new main file. On upgrade, existing
+  Typst documents rebuild once even with `--no-build`. Pins from the previous PDFs may show estimated positions.
+- With `--no-build`, restart keeps the last successful Typst PDF and page map after a failed rebuild
+  if the entry point and source fingerprint still match the successful build.
+- Reusing a view-only PDF document key for a different file withholds the previous file's PDF and
+  pages, even if rendering the replacement fails and Limn restarts again.
+- Reusing a figure document key for a different source withholds the old PDF and map on restart.
+  Limn keeps the last successful pair when it can verify that the pair belongs to the current
+  registration. For older builds without that record, the current PDF and map must match the
+  published pair.
+- **Agent API (ADR-0073).** Confirmation accepts an optional `close_id`. Claim and close accept an optional `base_rev` to reject stale requests. A close that attempts a figure refresh can report whether the local figure is current, pending or unknown.
+- **Agent API (ADR-0074).** Reopen accepts an optional `base_rev` and returns the latest pin on a revision conflict.
+- The agent guide explains how to check a lost close or reply response, count actionable pins within scope and verify a Typst rebuild or figure publication separately from pin review.
+
 ## 0.4.83 — 2026-12-20
 
 - Hover over a linked citation, figure, table or equation in a LaTeX or Typst PDF to see its

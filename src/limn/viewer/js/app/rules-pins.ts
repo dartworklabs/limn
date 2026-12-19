@@ -5,6 +5,39 @@ import { PIN_STATE, RANGE_REL } from './rules-tables.ts';
 function pinState(pin: Pin) {
   return (pin && pin.state) || (pin && pin.done ? (pin.review ? PIN_STATE.REVIEW : PIN_STATE.DONE) : PIN_STATE.OPEN);
 }
+/** The close a person saw, independent of later list replacements, replies or edits to the pin. */
+interface ReviewClose {
+  readonly id: number;
+  readonly at: string;
+  readonly event: number | undefined;
+  readonly ref: string;
+}
+/** Close times have second precision. The last close entry distinguishes even repeated closes with the same ref. */
+function reviewClose(pin: Pin): ReviewClose {
+  const thread = Array.isArray(pin.thread) ? pin.thread : [];
+  let event;
+  for (let index = thread.length - 1; index >= 0; index--) {
+    if (thread[index]?.ev === 'close') {
+      const id = thread[index].id;
+      if (Number.isSafeInteger(id) && id > 0) event = id;
+      break;
+    }
+  }
+  const at = typeof pin.done_at === 'string' && pin.done_at.trim() ? pin.done_at : '';
+  return { id: pin.id, at, event, ref: pin.close_ref || '' };
+}
+/** Keep both available identifiers for the server's check under lock. Never send an unguarded confirmation. */
+function confirmFields(shown: ReviewClose) {
+  if (!shown.at && !shown.event) return null;
+  return { done_at: shown.at || undefined, close_id: shown.event };
+}
+/** Compare only the close, so unrelated thread activity cannot invalidate a review. */
+function sameReviewClose(shown: ReviewClose, pin: Pin): boolean {
+  const current = reviewClose(pin);
+  return (
+    shown.id === current.id && shown.at === current.at && shown.event === current.event && shown.ref === current.ref
+  );
+}
 // A pin's verdict key, or null: a stored value counts only when it is key-shaped, as the server reads it
 // (pins/verdict.py verdict_of: 1-16 letters, digits, '-' or '_'). Pure.
 function verdictOf(pin: Pin | null | undefined): string | null {
@@ -50,4 +83,5 @@ function overlapsFor(selection: ComposerSelection, pins: Pin[] | null | undefine
   return out;
 }
 
-export { pinState, verdictOf, markMovable, lineRange, overlapsFor };
+export { pinState, reviewClose, sameReviewClose, confirmFields, verdictOf, markMovable, lineRange, overlapsFor };
+export type { ReviewClose };

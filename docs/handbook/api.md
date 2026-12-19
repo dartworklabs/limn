@@ -60,7 +60,7 @@ HTTP 전송 입장을 통과한 API 오류 응답은 `{"error": "<한국어 메�
 | 원문 | `413`·`422` | `source_too_large`(본문에 `bytes`·`limit`)·`source_not_utf8`·`source_unreadable` — `GET /api/source`. `GET /api/revision-source` 는 같은 이름과 `not_a_file` 을 거절이 아니라 `200` 답의 한 쪽 `reason` 으로 준다(§변경 보기와 비교 PDF) |
 | 그림 | `400`·`413`·`415`·`422` | `bad_asset_path`·`asset_too_large`(본문에 `bytes`·`limit`)·`asset_too_many_pixels`(본문에 `width`·`height`·`limit`)·`asset_not_image`·`asset_unreadable` — `GET /api/asset` |
 | 핀 | `404`·`409` | `pin_not_found`·`not_in_trash`·`pin_exists`, `409` 코드 `done`·`conflict`·`open`·`full`·`claimed`, 제안 수정의 원문 대조 `suggest_base_changed`(`409`, 본문에 `current`), 키만으로 묻기의 `idem_unknown`(`409`, §멱등 키 (`idem`)) |
-| 핀 입력 | `400` | `not_integer`·`not_number`·`too_small`·`bad_note`·`note_too_long`·`bad_note_append`·`note_append_empty`·`note_append_too_long`·`bad_reply`·`reply_too_long`·`bad_ref`·`ref_too_long`·`bad_changes`·`too_many_changes`·`change_outside_manuscript`·`bad_pin`·`bad_assignee`·`unknown_assignee`·`bad_kind_req`·`bad_kind`·`bad_via`·`bad_scope`·`bad_el`·`bad_suggest`·`suggest_unsupported`·`suggest_too_long`·`suggest_noop`·`bad_idem`·`verdict_unsupported`·`verdict_unknown`(본문에 `choices`)·`verdict_conflict`·`verdict_page_target`·`verdict_fixed`·`bad_quote`·`bad_loc`·`bad_mentions`·`bad_event_cursor`·`bad_reopen`·`bad_review`·`text_required`·`bad_text`·`text_too_long`·`text_empty`·`base_rev_required`·`bad_done_at`·`nothing_to_change`·`unknown_fields`·`confirm_required` |
+| 핀 입력 | `400` | `not_integer`·`not_number`·`too_small`·`bad_note`·`note_too_long`·`bad_note_append`·`note_append_empty`·`note_append_too_long`·`bad_reply`·`reply_too_long`·`bad_ref`·`ref_too_long`·`bad_changes`·`too_many_changes`·`change_outside_manuscript`·`bad_pin`·`bad_assignee`·`unknown_assignee`·`bad_kind_req`·`bad_kind`·`bad_via`·`bad_scope`·`bad_el`·`bad_suggest`·`suggest_unsupported`·`suggest_too_long`·`suggest_noop`·`bad_idem`·`verdict_unsupported`·`verdict_unknown`(본문에 `choices`)·`verdict_conflict`·`verdict_page_target`·`verdict_fixed`·`bad_quote`·`bad_loc`·`bad_mentions`·`bad_event_cursor`·`bad_reopen`·`bad_review`·`text_required`·`bad_text`·`text_too_long`·`text_empty`·`base_rev_required`·`bad_done_at`·`bad_close_id`·`nothing_to_change`·`unknown_fields`·`confirm_required` |
 | 위치 | `400` | `bad_file`·`file_outside_manuscript`·`file_not_found`·`range_outside_file`·`pin_outside_manuscript`·`bad_page`·`page_out_of_range`·`bad_frac`·`frac_outside_page`·`bad_pdf_build`·`bad_holder`(`POST /api/hold` 의 `holder`) |
 | pick(`200`) | `200` | `pdf_build_gone`·`generated_file`·`synctex_outside`·`source_unreadable`·`no_source_here` |
 | 번역 짝 | `400`·`404`·`500`·`503` | `no_pair`(그 문서가 짝에 들지 않음)·`bad_pair_request`(짝 자리의 점 요청과 줄 요청을 섞었거나 어느 쪽도 다 채우지 않음)·`file_not_in_doc`(그 문서가 읽는 파일이 아님)·`bad_linked`·`bad_offset`·`pins_md_not_written`(`500`, 연결 값은 바뀌었고 `pins.md` 를 못 씀)·`pair_state_unreadable`(`503`, `pairs.json` 을 열 수 없음) — §번역 짝 문서. `GET /api/pair` 의 `limit` 은 변경 보기의 `bad_limit` 을 함께 쓴다 |
@@ -422,14 +422,14 @@ Markdown 문서도 `/api/revision-diff` 가 그 파일의 diff를 주고, `&pin=
 | `POST` | `/api/pick` | 드래그 좌표를 원문 위치로 되짚는다. `score` 는 0~1 이고, 잴 낱말이 없으면(그림 위, 모두 흔한 낱말) `null` 이다. `levels` 의 단계마다 자기 범위의 `score` 가 있고, 답의 `score` 는 기본 단계의 값이다. 입력은 `page`, `x0`, `y0`, `x1`, `y1` 이다. 선택 `frac` 은 쪽 대비 비율 숫자 4개 목록 `[x, y, w, h]` 이고, 다른 모양이면 `400`. 선택 `pdf_build` 는 드래그할 때 화면의 빌드 id이며, 그 빌드의 PDF로 되짚는다. 그 빌드가 이미 지워졌으면 `200 {error, pdf_build_gone:true}`, 모양이 틀리면 `400`. 답의 줄 번호(`lo`·`hi`·`raw_lo`·`raw_hi`·`levels`)는 어느 빌드로 되짚었든 **지금 원문**의 줄이다. 그 빌드 뒤에 원고가 고쳐졌으면 서버가 SyncTeX의 범위를 지금 원문으로 옮기고, 드래그한 글이 원문에서 사라졌으면 `200 {error, reason:"no_source_here"}` 이거나 글자 경로의 답(`via:"text"`)이다. `warn` 의 낡은 PDF 문장은 옮긴 범위가 그대로 서 있지 않을 때만 붙는다([domain.md](domain.md) §낡은 PDF와 원고의 어긋남). 응답은 `{file, name, lo, hi, raw_lo, raw_hi, kind, via, score, warn, snippet, frac, levels, default_level, n_lines, quote, overlaps, pdf_build}`. `quote` 는 선택 영역 글자를 공백 정규화해 160자까지 자른 것이다(넘으면 159자 + `…`, 보기 전용 PDF 의 영역 글자와 같은 길이). 뷰어가 이 글자를 한 줄로 보이고 툴팁과 펼침에 전부 보이므로 그 줄의 가장 넓은 폭보다 길게 둔다([viewer.md](viewer.md) §패널 정리). `overlaps` 는 같은 파일의 열린 핀과의 겹침이다(§겹친 핀과 덧붙이기). 입력 오류는 `400`, 되짚기 실패는 `200 {error}`. `levels` 의 기본 단계 하나에는 그 범위가 PDF에서 차지하는 영역 `boxes` 가 붙는다(§줄 핀의 상자 (`boxes`)). `levels`·`via`·`score` 의 뜻은 [domain.md](domain.md) §범위 사다리와 §역변환이 두 경로인 이유. 그림 문서의 답은 §그림 문서의 pick·핀 |
 | `POST` | `/api/pin` | 새 핀 추가 → `{id}`. 같은 멱등 키(`idem`)를 가진 핀이 이미 있으면 아무것도 쓰지 않고 `{id, replay:true}` 다(§멱등 키 (`idem`)). 저장 필드 화이트리스트는 `file, name, page, lo, hi, raw_lo, raw_hi, kind, via, score, fill, rival, frac, note, scope, quote, pdf_build, el, suggest, verdict`. `el` 은 그림 문서에서만 저장한다(§그림 문서의 pick·핀). `suggest` 는 LaTeX·Markdown·텍스트 문서의 줄 핀만 받고, 저장하기 전에 원문과 대조한다(§제안 수정 (`suggest`)). `verdict` 는 그 문서가 선언한 판정 낱말 하나이고, 사람만 보낸다(§판정 핀 (`verdict`)). 선택으로 `kind_req`(§스레드 (답글)), `mentions`(힌트), `assignee`(담당, §@태그·사람·이벤트)를 받는다. `pdf_build` 를 안 보내면(에이전트 `curl`) 지금 빌드로 찍는다. Markdown·텍스트 문서는 `page`·`frac`·`pdf_build` 를 저장하지 않는다(§Markdown 문서의 핀, §텍스트 문서의 핀). 선택 `idem` 은 다시 보내도 핀이 하나만 생기게 하는 멱등 키다. 형식이 틀리면 다른 필드보다 먼저 `400 bad_idem` 이다. `{idem, replay_only: true}` 는 아무것도 만들지 않고 그 키의 핀이 있는지만 답한다(`200 {id, replay:true}` 또는 `409 idem_unknown`, §멱등 키 (`idem`)) |
 | `POST` | `/api/pins/{id}/edit` | 제자리 수정 — §핀 수정 (`/api/pins/{id}/edit`) |
-| `POST` | `/api/pins/{id}/close` | 핀 한 건을 닫는다(`done: true`, `closed_by`). 에이전트가 닫으면 검토 대기(`review: true`), 사람이 닫으면 완료다 — §검토 대기. 선택 본문 `{"reply", "ref", "changes", "review"}` — §닫을 때 사유 남기기. 레코드는 남는다. `<state_dir>/pins.md` 에서는 열린 표에서 빠지고 머리줄 건수로만 남는다(§pins.md 형식). 응답은 `{ok, pin, state}`. 그 id가 없으면 `200 {"ok": false, "pin": null}` 이다(reopen도 같다). **이미 닫힌 핀을 다시 닫으면 `{ok: true, pin}` 을 그대로 돌려주고 아무 필드도 바꾸지 않는다.** `rev` 도 그대로다(규칙은 [domain.md](domain.md) §전이에 딸린 규칙) |
-| `POST` | `/api/pins/{id}/reopen` | 닫은 핀을 되돌린다(`reopened_by`). `close_reply`·`close_ref`·`changes`·`review`·`confirmed_*` 가 있었으면 지운다. 다시 닫을 때 새로 남기기 위해서다. 선택 본문 `{"reason"}` 은 스레드에 남는다 → `{ok, pin, state}`. 뷰어에는 [다시 열기] 버튼이 없고 사람의 답글이 규칙으로 다시 연다(§스레드 (답글)). 이 경로는 에이전트와 뷰어의 [완료] 되돌리기가 쓴다 |
-| `POST` | `/api/pins/{id}/confirm` | 검토 대기 → 완료. 사람만 누를 수 있다. 에이전트 역할(토큰 포함)이면 `403` 이다. 선택 본문 `{"done_at"}` 은 사람이 본 닫기다. 지금 닫기가 아니면 `409 conflict` 이다 → `{ok, pin, state}` — §검토 대기, §인증 |
+| `POST` | `/api/pins/{id}/close` | 핀 한 건을 닫는다(`done: true`, `closed_by`). 에이전트가 닫으면 검토 대기(`review: true`), 사람이 닫으면 완료다 — §검토 대기. 선택 본문 `{"reply", "ref", "changes", "review", "base_rev"}` — §닫을 때 사유 남기기. 레코드는 남는다. `<state_dir>/pins.md` 에서는 열린 표에서 빠지고 머리줄 건수로만 남는다(§pins.md 형식). 응답은 `{ok, pin, state, publication?}`. 그 id가 없으면 `200 {"ok": false, "pin": null}` 이다(reopen도 같다). **이미 닫힌 핀을 다시 닫으면 `{ok: true, pin}` 을 그대로 돌려주고 아무 필드도 바꾸지 않는다.** `rev` 도 그대로다(규칙은 [domain.md](domain.md) §전이에 딸린 규칙) |
+| `POST` | `/api/pins/{id}/reopen` | 닫은 핀을 되돌린다(`reopened_by`). `close_reply`·`close_ref`·`changes`·`review`·`confirmed_*` 가 있었으면 지운다. 다시 닫을 때 새로 남기기 위해서다. 선택 본문 `{"reason", "base_rev"}`을 받는다. `reason`은 스레드에 남고 `base_rev`가 달라졌으면 `409 conflict`로 답한다(§검토 대기). 성공 응답은 `{ok, pin, state}`다. 뷰어에는 [다시 열기] 버튼이 없고 사람의 답글이 규칙으로 다시 연다(§스레드 (답글)). 이 경로는 에이전트와 뷰어의 [완료] 되돌리기가 쓴다 |
+| `POST` | `/api/pins/{id}/confirm` | 검토 대기 → 완료. 사람만 누를 수 있다. 에이전트 역할(토큰 포함)이면 `403` 이다. 선택 본문의 `done_at`과 `close_id`는 사람이 본 닫기를 가리킨다. 지금 닫기가 아니면 `409 conflict` 이다 → `{ok, pin, state}` — §검토 대기, §인증 |
 | `POST` | `/api/pins/{id}/reply` | 답글 `{"text", "mentions"?, "reopen"?}` → `{ok, pin, msg, state, reopened}`. 닫힌 핀에 사람이 단 답글은 규칙에 따라 핀을 다시 열 수 있다 — §스레드 (답글) |
 | `POST` | `/api/pins/{id}/drop` | 핀을 목록에서 빼 휴지통(`pins.dropped.jsonl`)으로 옮긴다(`dropped_by`) → `{ok}`. 없는 id면 `200 {"ok": false}`. 작성자가 아닌 쪽이 지우면 작성자에게 `dropped` 이벤트가 간다(§이벤트). 같은 쓰기에서 30일이 지난 휴지통 항목을 뺀다. 에이전트가 판정 핀을 지우려 하면 `403 verdict_human` 이고 아무것도 쓰지 않는다(§판정 핀의 삭제와 되살리기) |
 | `POST` | `/api/pins/{id}/restore` | 삭제한 핀을 같은 id로 되살린다. 서버를 다시 띄운 뒤에도 된다(`restored_by`). 응답은 `200 {ok, pin}`, 휴지통에 없으면(30일이 지난 항목 포함) `404`, 같은 id가 이미 있으면 `409`, 에이전트가 판정 핀을 되살리려 하면 `403 verdict_human` |
 | `POST` | `/api/pins/{id}/purge` | 휴지통의 핀을 영구 삭제한다(0.2.2+). **`owner` 역할만**(그 밖은 `403`). 휴지통에 없으면(열린·닫힌 핀 포함) `404` → `{ok, purged: <id>}`. `purged` 감사 이벤트와 서버 로그, `audit.jsonl` 한 줄(§감사 기록 (`audit.jsonl`))을 남긴다. 번호는 다시 쓰이지 않는다 — §휴지통 |
-| `POST` | `/api/pins/{id}/claim` | 처리 중 표시를 걸거나, 같은 신원이면 연장한다 — §처리 중 표시 (claim). 선택 본문 `{"eta_min": 1..240, "ttl_min": 1..120}`. 정수가 아니거나 1보다 작으면 `400`, 상한을 넘으면 상한으로 깎는다. 응답은 `{ok, pin, ttl_min_applied, eta_min_applied?}`. 다른 신원이 유효한 claim을 쥐고 있으면 `409 {"error":"claimed","claimed_by":{...},"claim_until":...,"eta_ts":...}`. 닫힌 핀이면 `409 {"error":"done","pin":...}`. 없는 id면 `200 {"ok": false}` |
+| `POST` | `/api/pins/{id}/claim` | 처리 중 표시를 걸거나, 같은 신원이면 연장한다 — §처리 중 표시 (claim). 선택 본문 `{"eta_min": 1..240, "ttl_min": 1..120, "base_rev": <rev>}`. 시간 값이 정수가 아니거나 1보다 작으면 `400`, 상한을 넘으면 상한으로 깎는다. 응답은 `{ok, pin, ttl_min_applied, eta_min_applied?}`. 다른 신원이 유효한 claim을 쥐고 있으면 `409 {"error":"claimed","claimed_by":{...},"claim_until":...,"eta_ts":...}`. 닫힌 핀이면 `409 {"error":"done","pin":...}`. 없는 id면 `200 {"ok": false}` |
 | `POST` | `/api/pins/{id}/unclaim` | 처리 중 표시를 지운다. claim을 건 신원과 무관하다. claim은 잠금이 아니라 표시이기 때문이다 → `{ok, pin}`. 없는 id면 `200 {"ok": false}`. `viewer` 역할은 다른 변경처럼 `403` 이다 |
 | `POST` | `/api/clear` | 전체를 아카이브하고 비우는 일괄 리셋이다. **`owner` 역할만** 부를 수 있고(0.2.1+, 그 밖은 `403`), 본문 `{"confirm": "clear all pins"}` 가 있어야 한다(없거나 다르면 `400`). 아카이브 이름은 `pins_<timestamp>.jsonl.bak` 이고, 같은 초에 또 비우면 `pins_<timestamp>-1.jsonl.bak` … 로 이어진다. id 발급 번호는 이어진다. 응답은 `{"ok": true, "cleared": <지운 핀 수>, "archive": "<보관본 이름>"}` 이고, 누가 했는지 `cleared` 이벤트와 서버 로그에 남고, 잘리지 않는 `audit.jsonl` 에도 남는다(§감사 기록 (`audit.jsonl`)). 뷰어는 이 경로를 쓰지 않는다. **에이전트는 쓰지 않는다** |
 
@@ -445,7 +445,7 @@ Markdown 문서도 `/api/revision-diff` 가 그 파일의 diff를 주고, `&pin=
 - **키만으로 묻기.** 본문이 `{idem, replay_only: true}` 이면 서버는 아무것도 만들지 않고 그 키의 핀이 있는지만 답한다. 있으면 `200 {id, replay: true}`, 없으면 `409 {error, reason:"idem_unknown"}` 이다. 본문의 다른 필드는 읽지 않는다. 뷰어는 이미 한 번 보낸 레코드를, 자리를 다시 찾기 전에 이것으로 묻는다. 첫 전송이 핀을 만들고 답만 잃었는데 그사이 자리가 사라졌을 수 있기 때문이다(붙잡은 빌드의 만료, 그 줄의 수정). 키가 없거나 형식이 틀리면 `400 bad_idem` 이다 — 키 없이 묻는 것은 뜻이 없어 `null` 도 거절한다. `replay_only` 는 정확히 `true` 일 때만 묻는 요청이고, 그 밖의 값은 무시되어 평범한 핀 추가다. 권한은 핀 추가와 같다(`viewer` 는 `403`).
 - **사라지는 키.** 휴지통에서 영구 삭제(`/purge`)한 핀, 30일이 지나 되살릴 수 없는 휴지통 항목, `/api/clear` 가 아카이브한 핀은 키를 갖지 않는다. 그 뒤 같은 키는 새 핀을 만든다.
 - **보이지 않는다.** `idem` 은 저장 전용이다. `pins.md`, `GET /api/pins` 의 행, `GET /api/pins/{id}`, 휴지통 목록, 변경 요청의 응답 `pin` 어디에도 싣지 않는다.
-- **능력 표시.** `GET /api/meta`(라이트 포함)의 `pin_idem: true` 가 이 규칙을 지키는 서버라는 표시다. 이 필드가 없는 옛 서버는 `idem` 을 모르는 본문 필드로 버리고 늘 새 핀을 만든다. 그래서 뷰어는 `pin_idem` 이 참일 때만 키에 기대고, 아니면 자기의 찾기 규칙을 쓴다.
+- **능력 표시.** `GET /api/meta`(라이트 포함)의 `pin_idem: true` 가 이 규칙을 지키는 서버라는 표시다. 이 필드가 없는 옛 서버는 `idem` 을 모르는 본문 필드로 버리고 늘 새 핀을 만든다. 뷰어는 응답을 잃었을 때 원래 키로 조회해 확인된 핀만 저장과 되돌리기에 연결한다. 키를 지원하지 않거나 조회로 확인하지 못한 경우 초안을 보존하거나 기존 오프라인 전송 대기에 둔다.
 - 키 없는 요청(에이전트의 `curl`, 옛 뷰어)은 이 규칙과 무관하게 전과 같다. 같은 본문을 두 번 보내면 핀이 둘이다.
 
 ### 번역 짝
@@ -779,6 +779,7 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/close \
 ```
 
 - **에이전트는 무엇을 고쳤는지와 커밋을 남긴다.** `reply` 에는 고친 내용(≤500자), `ref` 에는 참조(≤80자)를 적는다. 서버에는 둘 다 선택이다. 나중에 공저자가 닫힌 핀을 볼 때 원고를 다시 뒤지지 않고도 왜 닫혔는지 알 수 있다.
+- **`base_rev`로 작업 기준을 확인한다.** 선택 정수이며 형식 검사는 `/edit`와 같다(`null` 등 잘못된 값은 `400 not_integer`). 보냈으면 열린 핀을 닫는 트랜잭션에서 지금 `rev`와 대조한다. 다르면 `409 {"error":"conflict","reason":"conflict","pin":<최신>}`로 답하고 핀과 알림을 바꾸지 않는다. 핀이 이미 닫혔으면 기존 응답을 돌려준다. 옛 서버는 이 선택 필드를 무시할 수 있으므로 에이전트는 쓰기 전에도 핀, 스레드, 담당·claim을 다시 읽는다. [ADR-0073](../adr/0073-pin-workflow-guards.md)
 - **에이전트 규칙.** 에이전트는 닫을 때 늘 `changes` 를 보내고 `ref` 에 `PR #번호 (커밋 해시)` 를 적는다. 해시는 그 수정이 들어간 커밋이다. 원고 저장소가 PR을 스쿼시 머지하고 에이전트가 머지 뒤에 닫으면 `main` 의 머지 커밋이고, `changes` 의 번호도 그 커밋이 만든 판(머지된 `main`) 기준이다. 뷰어는 `ref` 의 해시로 커밋을 찾고, 그 커밋 안에서 `changes` 로 핀의 hunk를 고른다. 핀마다 커밋을 나누면 커밋이 곧 핀이라 더 좋지만 필수는 아니다. 서버가 강제하지는 않는다.
 - **`changes`(0.3+, 서버에는 선택).** `[{file, lo, hi}]` 는 `ref` 의 커밋에서 **이 핀 때문에** 바꾼 줄 범위다. 줄 번호는 그 커밋 뒤(새 쪽) 기준이고, `file` 은 `pins.md` 위치 칸처럼 `--manuscript` 기준 상대 경로이거나 그 안의 절대 경로다. 목록이고 50개(`CLOSE_CHANGES_MAX`) 이하, 항목마다 `file`·`lo`·`hi` 세 필드만, `lo`·`hi` 는 `1 ≤ lo ≤ hi ≤ 1,000,000` 인 정수(불리언 아님), `file` 은 비어 있지 않고 1,024자 이하이며 NUL이 없고 풀어 쓴 경로가 원고 트리 안(원고 폴더 안이고 점으로 시작하는 이름 아래도, 원고 안에 둔 상태 폴더 아래도 아닌 곳, §요청 형식과 경계)이어야 한다. 어기면 `400` 이고 아무것도 바뀌지 않는다. 빈 목록은 없는 것과 같다. 첫 닫기에만 절대 경로로 풀어 `changes` 에 저장하고(그 닫기의 `done_at` 을 `changes_at` 에 함께), 다시 열기가 지운다. `GET /api/pins`·`/api/pins/{id}` 에 그대로 나오고 `pins.md` 에는 싣지 않는다.
 - 본문이 없거나 비어 있으면(빈 문자열·공백만) 사유 없이 닫는다. 본문 없는 `curl -X POST …/close` 도 통과한다.
@@ -792,11 +793,13 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/close \
   - 모두 합쳐 30초(`REFRESH_BUDGET_S`) 안에서만 기다린다. 빌드 명령이 있는 그림 문서는 여기에 `--build-timeout` 을 더한다. 에이전트는 `curl` 을 시간 제한 없이 부르고, 에이전트의 셸은 명령을 120초에 끊을 수 있기 때문이다. git 호출마다 남은 시간만 준다. 시간이 다 되면 그 자리에서 닫기를 쓰고 알린다. 하던 가져오기는 그대로 끝나고, 못 한 것은 감시가 뒤에 들여온다.
   - 당기기나 가져오기가 예외로 실패해도(디스크가 가득 찬 경우 등) 닫기는 막히지 않는다. 오류를 서버 로그(stderr)에 한 번 남기고 닫기를 쓰고 알린다.
 
-  그래서 작성자에게 가는 알림(`review_requested`)과 닫힌 핀이 보일 때 화면은 대개 이미 머지된 그림이다. 그동안 핀 잠금은 잡지 않는다. 닫기 응답은 이 시간만큼 늦어질 수 있다. 시간이 다 돼 응답을 못 받은 에이전트가 같은 닫기를 다시 보내도 안전하다. 이미 닫힌 핀이라 같은 핀과 `200` 을 돌려주고 알림을 다시 보내지 않는다(아래 주의). `--git-pull` 이 꺼져 있으면 당기지 않는다. 체크아웃은 인스턴스가 당길 때만 움직인다. 세 조건 가운데 하나라도 빠진 닫기(검토 대기로 가지 않는 닫기, `ref` 없는 닫기, LaTeX 문서의 핀)는 바로 닫는다. 응답과 필드는 그대로다.
+  응답과 작성자의 알림(`review_requested`)은 갱신을 기다리는 만큼 늦어질 수 있다. 기다리는 동안 핀 잠금은 잡지 않는다. 그림 가져오기가 끝나지 않아 이전 판이 제공되는 동안에도 핀은 닫힐 수 있다. `--git-pull`이 꺼져 있으면 당기지 않는다. 세 조건 가운데 하나라도 빠진 닫기는 이 갱신을 하지 않는다.
+
+- **그림 발행 상태.** 갱신 경로를 거친 그림 핀의 성공 응답에는 `publication`이 붙을 수 있다. `current`는 현재 로컬 PDF와 지도 쌍이 제공 중, `pending`은 쌍이 불일치하거나 아직 제공 전, `unknown`은 오류나 시간 초과 등으로 확인할 수 없다는 뜻이다. 새로 닫은 요청의 응답에만 싣고 핀에 저장하지 않는다. 원격 `ref`의 산출물임을 증명하지 않는다. 이전 정상 발행본은 새 결과를 가져오기 전까지 남는다. [ADR-0073](../adr/0073-pin-workflow-guards.md)
 
 > **주의**
 >
-> 이미 닫힌 핀을 다시 닫으면 아무것도 바꾸지 않고, 두 번째 호출의 `reply`·`ref`·`changes` 는 버려진다. 사유를 새로 남기려면 `/reopen` 으로 한 번 연 뒤 다시 `/close` 한다. `reopen` 이 옛 `close_reply`·`close_ref`·`changes` 를 지우므로 다음 닫기가 새 사유로 채운다. 규칙과 이유는 [domain.md](domain.md) §전이에 딸린 규칙에 있다.
+> 핀이 계속 닫혀 있는 동안 다시 닫으면 아무것도 바꾸지 않고 두 번째 호출의 `reply`·`ref`·`changes`는 버려진다. 그사이 핀이 다시 열리면 버전 없는 재전송으로 새 작업을 닫을 수 있다. 응답을 잃었으면 `GET /api/pins/{id}`에서 이전 스레드에 없던 닫기 기록과 현재 상태를 먼저 확인한다. 다시 보낼 때는 원래 요청이 반영 없이 끝났고 메모·스레드·담당·claim이 그대로인지 확인한다. 다시 연 뒤 새 사유로 닫는 규칙은 [domain.md](domain.md) §전이에 딸린 규칙에 있다.
 
 ## 스레드 (답글)
 
@@ -811,7 +814,7 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 - 메시지 모양은 `{id, by:{login,name,pic?}, at, text, mentions?, ev?, ref?}` 다. `id` 는 핀 안에서 1부터 오른다.
 - 상태 전환도 스레드에 한 줄씩 남는다. `ev` 가 `close` 면 글은 닫기 사유이고 `ref` 가 붙는다. `reopen` 이면 글은 다시 연 이유다. 그 밖에 `confirm`, `assign`(§@태그·사람·이벤트)이 있다.
 - 닫기 사유는 `close_reply`·`close_ref` 에도 그대로 적힌다. 스레드를 읽지 않는 클라이언트도 사유를 보게 하려는 것이다.
-- 질문 핀은 답글을 단 뒤 따로 닫는다.
+- 질문 핀은 답글을 단 뒤 따로 닫는다. 답글 응답을 잃으면 `GET /api/pins/{id}`에서 전송 전 스레드와 대조해 보낸 쪽과 본문이 같은 새 항목이 있는지 확인한다. 이미 반영됐거나 적용 여부가 모호하면 다시 보내지 않는다.
 
 ### 답글이 핀을 다시 여는 규칙 (0.2.2)
 
@@ -848,6 +851,7 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 | `POST /confirm` | `viewer` 역할 | `403`(§인증의 역할 검사) |
 | `POST /confirm` | 사람 신원으로 완료 / 열림 / 없음 | 멱등 `{ok:true}` / `409 {"error":"open"}` / `200 {"ok":false}` |
 | `POST /confirm` 본문 `{"done_at": "<보여준 닫기의 done_at>"}` | 검토 대기·완료이고 그 값이 지금 닫기의 `done_at` 과 다름 | `409 {"error":"conflict","reason":"conflict","pin":<최신>}`. 아무것도 바꾸지 않는다. 같으면 본문이 없을 때와 같다. 문자열이 아니거나 비었거나 64자를 넘으면 `400 bad_done_at` |
+| `POST /confirm` 본문 `{"close_id": <표시한 닫기 번호>}` | 검토 대기·완료이고 최신 `ev:close` 스레드 항목이 없거나 `id`가 다름 | `409 {"error":"conflict","reason":"conflict","pin":<최신>}`이고 아무것도 바뀌지 않는다. 양의 JSON 정수(예: `1`)가 아니면 `400 bad_close_id`다. `done_at`도 보냈으면 둘 다 맞아야 한다 |
 | `POST /reopen` | 닫힌 핀(검토 대기·완료) | 열림. `review`·`confirmed_*`·`close_reply`·`close_ref` 를 지우고 스레드에 `ev:reopen` 을 남긴다. 선택 `{"reason"}`(≤1000자)이 그 글이다 |
 | `POST /reply` | 닫힌 핀에 사람이, 사람을 @태그하지 않은 답글 | `POST /reopen` 과 같다. 답글이 그 글이다(§답글이 핀을 다시 여는 규칙 (0.2.2)) |
 
@@ -855,9 +859,10 @@ curl -s -X POST <base>/api/pins/12/reply -H 'Content-Type: application/json' -d 
 
 > **핵심**
 >
-> 확인은 사람이 **본** 닫기에만 묶인다. 사람이 카드를 보는 사이 에이전트가 핀을 다시 열고 다른 결과로 다시 닫으면, 본 적 없는 결과가 확인되면 안 되기 때문이다. 그래서 뷰어는 [확인]을 그린 카드의 `done_at` 을 함께 보내고, 다르면 `409 conflict` 를 받는다. 그 응답의 `pin` 이 아직 검토 대기면 "다시 닫혔습니다"를 알린 뒤 새 결과를 검토 대기에 다시 보인다. 그사이 사람이 바로 완료로 닫아 검토 대기가 아니면 누를 [확인]이 없으므로, 이미 완료로 닫혀 확인할 것이 없다고 알린다. `rev` 가 아니라 `done_at` 에 묶는 것은 `rev` 가 원고 줄 맞춤에도 올라 결과가 같아도 확인을 막기 때문이다. `done_at` 은 초 단위라 같은 초 안에 다시 열고 다시 닫은 닫기는 구별하지 못한다. 본문 없는 요청은 지금 닫기를 확인한다([ADR-0013](../adr/0013-confirm-binds-shown-close.md)).
+> 뷰어는 검토 카드나 변경 보기에 결과를 표시할 때의 `done_at`과 스레드의 닫기 번호를 기억해 보낸다. 스레드 번호는 같은 초에 다시 닫은 결과도 구별한다. `rev`는 원고 줄 맞춤에도 오르므로 확인 기준으로 쓰지 않는다. 닫기 번호가 없는 옛 기록은 `done_at`만 보낼 수 있다. 두 필드를 생략한 요청은 현재 닫기를 확인하고, 옛 서버는 `close_id`를 무시할 수 있다. `409 conflict` 뒤에는 최신 결과를 열어 다시 검토한다. [ADR-0073](../adr/0073-pin-workflow-guards.md)
 
 - 검토 대기도 `done:true` 라서 `GET /api/pins`(열린 핀만)에 나오지 않고 `claim` 은 `409 done` 이다. `review` 가 없는 `done:true` 는 완료다([domain.md](domain.md) §전이에 딸린 규칙).
+- **`/reopen`의 선택 `base_rev`.** 형식은 `/claim`과 같은 JSON 정수다. `null` 등 정수가 아닌 값은 `400 not_integer`다. 서버는 트랜잭션 안에서 재열기를 적용하기 전에 현재 `rev`와 대조한다. 다르면 `409 {"error":"conflict","reason":"conflict","pin":<최신>}`로 답하고 재열기나 스레드·알림 기록을 추가하지 않는다. `rev`가 오른 줄 위치 변경도 충돌할 수 있다. 값을 생략하면 기존 동작을 따르고, 옛 서버는 이 필드를 무시할 수 있다. [ADR-0074](../adr/0074-reopen-guards-completed-pin.md)
 - 응답과 `GET /api/pins` 항목에는 계산 필드 `state`(`open`|`review`|`done`)가 붙는다. 저장하지 않는다. `/api/meta` 는 `n_open`·`n_review`·`n_done` 을 싣는다. `n_done` 은 완료만 센다.
 
 ## @태그·사람·이벤트
@@ -1001,19 +1006,20 @@ curl -s -X POST http://127.0.0.1:<port>/api/pins/3/claim -H 'Content-Type: appli
 curl -s -X POST http://127.0.0.1:<port>/api/pins/3/unclaim
 ```
 
-### 본문 두 칸
+### claim 요청 본문
 
 | 칸 | 범위 | 뜻 |
 | --- | --- | --- |
 | `eta_min` | 1..240 | **처리 예상 시간(견적)**. 레코드에 `eta_ts = 지금 + eta_min×60`(epoch 초)으로 저장한다. 견적 기준은 [SKILL.ko.md](../../skill/SKILL.ko.md) §핀 처리 4단계 |
+| `base_rev` | 정수 | 선택. claim을 바꾸는 트랜잭션이 현재 `rev`와 대조한다. 다르면 기존 상태와 claim을 판정하기 전에 `409 {"error":"conflict","reason":"conflict","pin":<최신>}`로 답한다. 형식 검사는 `/edit`와 같다 |
 | `ttl_min` | 1..120 | **잠금 자동 해제**까지의 시간(안전장치). 생략하면 `eta_min` 이 있을 때 `min(120, max(30, eta_min×2))`, 없으면 120. 상한 120은 멈춘 에이전트가 한나절 동안 핀을 쥐지 않게 하려는 것이다 |
 
-두 칸 모두 선택이다. 정수가 아니거나 1보다 작으면 `400` 이고 아무것도 바뀌지 않는다. **상한을 넘는 값은 거부하지 않고 상한으로 깎는다.** 예를 들어 `ttl_min` 480은 120, `eta_min` 300은 240이 된다. 큰 값으로 잡던 에이전트가 같은 값으로 연장하다 `400` 을 받아 작업이 깨지지 않게 하려는 것이다. 응답의 `ttl_min_applied`(늘)와 `eta_min_applied`(`eta_min` 을 보냈을 때)가 실제로 적용한 값이다.
+세 칸 모두 선택이다. 시간 값이 정수가 아니거나 1보다 작으면 `400` 이고 아무것도 바뀌지 않는다. **상한을 넘는 값은 거부하지 않고 상한으로 깎는다.** 예를 들어 `ttl_min` 480은 120, `eta_min` 300은 240이 된다. 큰 값으로 잡던 에이전트가 같은 값으로 연장하다 `400` 을 받아 작업이 깨지지 않게 하려는 것이다. 응답의 `ttl_min_applied`(늘)와 `eta_min_applied`(`eta_min` 을 보냈을 때)가 실제로 적용한 값이다.
 
 ### 신원·연장·충돌
 
 - 신원은 §인증과 같은 방식으로 정한다. 토큰이면 `agent:<토큰 이름>`, 헤더로 온 사람이면 그 사람, 헤더 없는 루프백 요청이면 `로컬/에이전트` 다. 토큰 이름이 다르면 다른 신원이라서, 두 에이전트에게 토큰을 따로 주면 서로의 claim이 `409` 로 갈린다.
-- **같은 신원이 다시 걸면 연장**이다. `claim_until` 을 지금부터 다시 잰다. `eta_min` 을 주면 `eta_ts` 도 지금부터 새 견적으로 바꾸고, 안 주면 앞 견적을 둔다. 시작 시각(`claimed_at`·`claim_ts`)은 그대로이고 `rev` 가 1 오른다.
+- **같은 신원이 다시 걸면 연장**이다. 같은 토큰을 쓰는 세션끼리는 구별하지 않으므로, 세션마다 맡을 핀을 나누거나 토큰 이름을 다르게 쓴다. 에이전트는 스스로 잡은 claim만 연장한다. `claim_until` 을 지금부터 다시 잰다. `eta_min` 을 주면 `eta_ts` 도 지금부터 새 견적으로 바꾸고, 안 주면 앞 견적을 둔다. 시작 시각(`claimed_at`·`claim_ts`)은 그대로이고 `rev` 가 1 오른다.
 - **다른 신원이 유효한(만료 안 된) claim을 쥐고 있으면 `409`** 다. 본문은 `{"error":"claimed","claimed_by":{...},"claim_until":...,"eta_ts":...}` 다.
 - 새로 잡으면 옛 `eta_ts` 는 지운다. 만료된 남의 claim을 새로 잡는 경우도 같다.
 - 닫힌 핀에 claim을 걸면 `409 {"error":"done","pin":...}`. 없는 id는 다른 경로처럼 `200 {"ok": false}` 다.

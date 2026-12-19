@@ -1,9 +1,10 @@
 // Draw page verdict lines and track the line that follows the reading page.
 import { VERDICT_PLACE } from '../app/rules-tables.ts';
-import { META, PINS, REVIEW_ALL, DONE, COARSE_POINTER_QUERY } from '../app/state.ts';
+import { META, PINS, REVIEW_ALL, DONE, COARSE_POINTER_QUERY, currentVisit } from '../app/state.ts';
 import { pageVerdictsOn } from '../documents/state.ts';
 import { glideInto, arrivalWatch, scrollTopFor } from '../layout/flow-scroll.ts';
 import { figureTop, arrivePage } from '../pdf/view-page-jump.ts';
+import { serverPinsCurrent } from '../pins/flow-list.ts';
 import { findMaybe, focusedElement, findClosest, $$, findAll, searchToPage, $, typingNow } from '../platform/dom.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { setHtml } from '../platform/markup.ts';
@@ -11,7 +12,7 @@ import { hideTip } from '../platform/tooltip.ts';
 import { leaveReason, syncReasonSession, leaveReasonOffPage, refocusAfterLines } from './flow-reason.ts';
 import { ARMED_VERDICT, armStillHolds, disarmVerdict, refocusVerdictButton } from './flow-words.ts';
 import { syncTypingFold } from './input-typing-fold.ts';
-import { READING_LINE_PAGE, setReadingLinePages, KEYED_PAGE } from './state-lines.ts';
+import { READING_LINE_PAGE, setReadingLinePages, KEYED_PAGE, PAGE_SAVE_KEYS } from './state-lines.ts';
 import { isReasonOpenOn, REASON_SESSION, setReasonSeen, setKeyGuard } from './state-reason.ts';
 import { FAR_OBSERVER, FAR_HEIGHT, watchFarLines } from './view-far-lines.ts';
 import { isHeldLow, reachesNextPage, leanFloatingLine, placePopover, placePopoverRoom } from './view-floating-line.ts';
@@ -132,8 +133,7 @@ function watchLineChips(line: HTMLElement) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
-// Draws the page verdict line under every page after the pages, the pin lists or the build change. Without page
-// verdicts every line goes and the marks draw every pin.
+/** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
     focused = focusedElement();
@@ -146,6 +146,7 @@ function drawPageVerdicts() {
   // A document with no page lines has no reason field either: a session left from the one before (or from this one
   // before its words went) closes here, its text saved - syncReasonSession, after this, is never reached for it.
   if (!verdicts || !META) {
+    PAGE_SAVE_KEYS.clear();
     if (REASON_SESSION) leaveReason();
     $$('#doc .pv,#doc .pv-sum').forEach((element) => element.remove());
     removePanel();
@@ -158,6 +159,15 @@ function drawPageVerdicts() {
   try {
     syncReasonSession();
     const map = pageVerdictPins();
+    for (const [page, press] of PAGE_SAVE_KEYS) {
+      if (
+        !currentVisit(press.visit) ||
+        press.login !== META.me.login ||
+        press.build !== (META.pages_build || '') ||
+        (serverPinsCurrent() && (map.get(page)?.[0]?.id ?? 0) > press.previousId)
+      )
+        PAGE_SAVE_KEYS.delete(page);
+    }
     const readingPage = heldReadingPage();
     setReadingLinePages(readingPage, keyedPageFor(readingPage));
     // Beside the pages: one panel for the reading page, and every page's verdicts are its - none draws a page-size

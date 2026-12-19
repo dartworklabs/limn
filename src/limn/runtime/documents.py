@@ -388,6 +388,9 @@ class Doc:
         self.mcache_watched: float = float("-inf")
         self.mcache_measuring: threading.Lock = threading.Lock()
         self.input_sets = InputSetCache()
+        # Set only at startup if this key's last publication belongs to another registration.
+        # Keep the old folder for history, but show an empty one until pages.cur advances.
+        self.withheld_pages: tuple[str, Path] | None = None
         registered = (paths.src, paths.main) if legacy else (src, main)
         self._registered = (_resolved_once(registered[0]), _resolved_once(registered[1]))
         manuscript = _resolved_once(paths.src)

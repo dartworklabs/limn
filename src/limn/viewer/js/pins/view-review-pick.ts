@@ -11,15 +11,15 @@ import { suggestBadge } from '../composer/flow-suggest.ts';
 import { docChip, fmtText, isQuestion, locText, messageBody } from './view-card-parts.ts';
 import type { Html } from '../platform/markup.ts';
 import { $, findElement, focusedElement, findClosest } from '../platform/dom.ts';
-import { verdictOf, lineRange } from '../app/rules-pins.ts';
+import { verdictOf, lineRange, reviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { pinVerdicts } from './state-seams.ts';
 import { orderPins } from './view-list-sections.ts';
 
-// The ticked rows while the review section picks: pin id -> the done_at its row showed when it was ticked ('' for a
-// close with none). null while the section shows cards.
-let REVIEW_PICK: Map<number, string> | null = null;
+// A tick keeps the close the person saw. A later list cannot retarget it, even within the same second.
+let REVIEW_PICK: Map<number, ReviewClose> | null = null;
 const REVIEW_EDITS = new Map<string, ReviewEdit | null | undefined>();
-function setReviewPick(value: Map<number, string> | null) {
+/** Changing pick sessions invalidates the checks of grouped edits. */
+function setReviewPick(value: Map<number, ReviewClose> | null) {
   REVIEW_EDITS.clear();
   REVIEW_PICK = value;
 }
@@ -69,10 +69,7 @@ function reviewCandidates(list: Pin[]) {
   return [...groups]
     .filter(([, pins]) => pins.length > 1)
     .map(([key, pins]) => {
-      const stamp = JSON.stringify([
-        key,
-        pins.map((pin) => [pin.id, pin.done_at]).sort(([left], [right]) => Number(left) - Number(right)),
-      ]);
+      const stamp = JSON.stringify([key, pins.map(reviewClose).sort((left, right) => left.id - right.id)]);
       return { pins, stamp, edit: REVIEW_EDITS.has(stamp) ? REVIEW_EDITS.get(stamp) : null };
     });
 }

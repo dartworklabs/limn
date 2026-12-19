@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from limn.pins.lifecycle.rules import CloseRequest
+from limn.pins.lifecycle.rules import CloseId, CloseRequest, is_close_id
 from limn.platform.files import tree_part
 from limn.platform.values import is_int
 from limn.web.errors import InputRejected
@@ -47,8 +47,8 @@ def parse_thread_text(v: object, what: str = "text", required: bool = True) -> s
 def parse_confirm(d: Json) -> str | None | InputRejected:
     """The confirm body's optional done_at: the close the person saw (docs/handbook/api.md §검토 대기).
 
-    Absent or null is None - confirm whatever close the pin holds, as before the field existed. Otherwise it must be a
-    non-blank string no longer than DONE_AT_MAX; it is compared with the pin's done_at as is, never parsed as a time.
+    Absent or null skips the timestamp check. Otherwise it must be a non-blank string no longer than DONE_AT_MAX.
+    It is compared as sent, independently of the optional thread entry id.
     """
     v = d.get("done_at")
     if v is None:
@@ -58,6 +58,16 @@ def parse_confirm(d: Json) -> str | None | InputRejected:
             "done_at 은 확인하려는 닫기의 done_at 문자열이어야 합니다(%d자 이하)." % DONE_AT_MAX, "bad_done_at"
         )
     return v
+
+
+def parse_close_id(body: Mapping[str, object]) -> CloseId | None | InputRejected:
+    """Only omission skips the close entry check. A supplied id must be a positive JSON integer."""
+    if "close_id" not in body:
+        return None
+    value = body["close_id"]
+    if not is_close_id(value):
+        return InputRejected("close_id 는 확인하려는 닫기의 양의 정수 번호여야 합니다.", "bad_close_id")
+    return value
 
 
 def parse_review_flag(d: Json) -> bool | None | InputRejected:
@@ -148,9 +158,8 @@ def parse_close_changes(v: object, root: Path, state: Path) -> tuple[CloseChange
 def parse_close(d: Json, root: Path, state: Path) -> CloseRequest | InputRejected:
     """A POST /api/pins/{id}/close body, in the order the server has always checked it: reply and ref
     (parse_close_body), changes against the manuscript tree root and outside the state folder (parse_close_changes),
-    review (parse_review_flag),
-    then mentions. A close tags nobody, so its `mentions` is dropped - but a malformed one has always been refused with
-    400 bad_mentions, and still is. Any other field is ignored. The result carries each change in its stored form."""
+    review (parse_review_flag), then mentions. A close tags nobody, so its `mentions` is dropped after checking
+    the shape for 400 bad_mentions. The handler adds the revision precondition shared with claims."""
     body = parse_close_body(d)
     if isinstance(body, InputRejected):
         return body
@@ -175,8 +184,8 @@ class ReopenBody(NamedTuple):
 
 def parse_reopen(d: Json) -> ReopenBody | InputRejected:
     """A POST /api/pins/{id}/reopen body, in the order the server has always checked it: the optional reason
-    (parse_thread_text, recorded in the thread when the pin was closed), then mentions. Any other field - a close's
-    reply or review sent to reopen, say - is ignored."""
+    (parse_thread_text, recorded in the thread when the pin was closed), then mentions. The handler checks the
+    optional revision separately. Other fields, such as a close's reply or review, are ignored."""
     reason = parse_thread_text(d.get("reason"), "reason", required=False)
     if isinstance(reason, InputRejected):
         return reason

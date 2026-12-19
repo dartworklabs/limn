@@ -15,6 +15,7 @@ from pathlib import Path
 
 from limn.builds import artifacts as build, engine
 from limn.builds.artifacts import PagesNotRendered
+from limn.builds.values import BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import Base, needs_tex, ps, req, set_config, split_resp
@@ -246,6 +247,34 @@ class RenderSnapshot(Base):
         replace_pdf(self.source, coloured_pdf(1, b"0 0 1"))
         self.assertTrue(ps.APP.build_requests.refresh_watched_now(self.doc, 15))
         self.assertFalse(engine.pdf_changed(self.doc))
+
+    @needs_tex("pdfinfo", "pdftoppm")
+    def test_failed_pdf_remap_stays_empty_across_restart_until_the_watched_file_recovers(self):
+        """A settled failure under a reused key must neither expose the previous PDF nor loop on the broken file."""
+        requests = ps.APP.build_requests
+        first = requests.init_doc(self.doc, no_build=True, wait=True)
+        self.assertIsInstance(first, BuildOk)
+        other = self.src / "other" / self.source.name
+        other.parent.mkdir()
+        other.write_bytes(b"not a PDF")
+        for attempt in (BuildFailed, BuildSkipped):
+            doc = Doc("rv", "Review", "pdf", other.parent, other, paths=self.doc.paths)
+            ps.APP.set_docs([doc])
+            with self.subTest(attempt=attempt):
+                self.assertIsInstance(requests.init_doc(doc, no_build=True, wait=True), attempt)
+                self.assertEqual(self.get("/pdf?doc=rv")[0], 404)
+                self.assertEqual(json.loads(self.get("/api/meta?doc=rv")[2])["pages"], [])
+                self.assertEqual(self.get("/pdf?doc=rv&build=" + first.build)[2], self.source.read_bytes())
+                self.assertFalse(requests.refresh_watched_now(doc, 15))
+        recovered = coloured_pdf(1, b"0 0 1")
+        replace_pdf(other, recovered)
+        self.assertTrue(requests.refresh_watched_now(doc, 15))
+        self.assertEqual(self.get("/pdf?doc=rv")[2], recovered)
+        self.assertFalse(requests.refresh_watched_now(doc, 15))
+        restarted = Doc("rv", "Review", "pdf", other.parent, other, paths=self.doc.paths)
+        ps.APP.set_docs([restarted])
+        self.assertIsInstance(requests.init_doc(restarted, no_build=True, wait=True), BuildSkipped)
+        self.assertEqual(self.get("/pdf?doc=rv")[2], recovered)
 
     @needs_tex("pdfinfo", "pdftoppm")
     def test_companion_copy_failure_retains_previous_publication_and_cleans_staging(self):

@@ -32,6 +32,7 @@ PURE_IMPORTS = {
     "limn.pins.verdict",  # a stored verdict and a pin's whole-page target; pure, and itself checked below
     "limn.pins.pages",  # what a write keeps of a line pin's page fields (ADR-0025 D2); pure, and itself checked below
     "limn.pins.idem",  # a new pin's idempotency key and its lookup; pure, and itself checked below
+    "limn.pins.guard_rules",  # a pin revision check shared by claim and close; checked below
     "limn.pins.model",
     "limn.pins.thread",
     "limn.pins.location.position",
@@ -90,6 +91,7 @@ class Purity(unittest.TestCase):
                     "record.py",
                     "thread.py",
                     "revision.py",
+                    "guard_rules.py",
                     "retention.py",
                     "mentions.py",
                     "location/position.py",

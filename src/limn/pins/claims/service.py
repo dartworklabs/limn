@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from limn.pins.claims.rules import ClaimClosedPin, ClaimedByOther, ClaimRequest, NotClaimed, claim, unclaim
 from limn.pins.context import PinContext, load_pin, typed_actor
+from limn.pins.guard_rules import BaseRevision, StaleRevision
 from limn.pins.location.position import epoch
 from limn.pins.model import DonePin, OpenPin, Pin, PinNotFound, ReviewPin
 from limn.pins.pages import keep_pages
@@ -18,9 +19,14 @@ class PinClaims:
     context: Callable[[], PinContext]
 
     def claim_pin(
-        self, pid: int, actor: PostAuthority, ttl_min: int, eta_min: int | None = None
-    ) -> OpenPin | ClaimClosedPin | ClaimedByOther | PinNotFound:
-        """Place or extend the in-progress marker under the pin lock; written only when the claim is placed.
+        self,
+        pid: int,
+        actor: PostAuthority,
+        ttl_min: int,
+        eta_min: int | None = None,
+        base_rev: BaseRevision | None = None,
+    ) -> OpenPin | StaleRevision | ClaimClosedPin | ClaimedByOther | PinNotFound:
+        """Place or extend the marker under the pin lock only if the optional base_rev still matches after resync.
 
         The rule is limn.pins.claims.rules.claim(): a closed pin or another identity's live claim is refused (409 over HTTP),
         the same identity extends. The context supplies epoch time for expiry and a separate display timestamp
@@ -30,8 +36,8 @@ class PinClaims:
         ctx = self.context()
         require_authority(actor, ctx.authority_scope, "claim", pid)
 
-        def fn(pins: list[Pin]) -> tuple[OpenPin | ClaimClosedPin | ClaimedByOther | PinNotFound, bool]:
-            """The transact() step: claim pin pid for actor; written only when the claim is placed."""
+        def fn(pins: list[Pin]) -> tuple[OpenPin | StaleRevision | ClaimClosedPin | ClaimedByOther | PinNotFound, bool]:
+            """Claim the resynced pin for actor, leaving its current marker intact on conflict."""
             found = load_pin(pins, pid)
             if isinstance(found, PinNotFound):
                 return found, False
@@ -42,7 +48,7 @@ class PinClaims:
                 typed_actor(actor),
                 ctx.epoch(),
                 ctx.now(),
-                ClaimRequest(ttl_min, eta_min),
+                ClaimRequest(ttl_min, eta_min, base_rev),
                 epoch(held.at) if held is not None else None,
             )
             if isinstance(result, OpenPin):

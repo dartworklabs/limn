@@ -19,6 +19,7 @@ import {
   setComposeDismissedOverlap,
   setComposeIntent,
   setComposePicking,
+  setComposeRetrySave,
 } from '../app/state.ts';
 import { dragChoice, changeDragMode } from '../pdf/view-quote.ts';
 import { renderOverlapBanner, recomputeOverlap } from './view-overlap.ts';
@@ -320,11 +321,13 @@ function setKind(kind: string | undefined) {
 // Drops the current selection and its box (clearNote also empties the note, kind and assignee). No undo here -
 // discardSelection() is the user's Esc/[취소], which offers one. A sheet's height is drawn again (applySheet): the
 // tablet sheet's composing lift ends with the composer, also when an open edit card keeps the sheet open.
+/** End this draft's selection and any unresolved save attached to it. Optionally clear the note as well. */
 function cancelSelection(clearNote: boolean) {
   if (REPICK) cancelRepick();
   closeSelectionPopover();
   markChosenLines(null);
   setComposeCurrent(null);
+  setComposeRetrySave(null);
   setComposeIntent(COMPOSE.intent + 1);
   setPickseq(PICKSEQ + 1);
   setComposePicking(false);

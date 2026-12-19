@@ -35,11 +35,14 @@ function composerVerdict(): ComposerVerdict {
   return COMPOSER_VERDICT;
 }
 
-// The pin list a save changes (pins/flow-list.ts, pins/flow-actions.ts): read again after a save, an append or a move,
-// and a saved pin taken back by its [되돌리기].
+/** Refresh the displayed pin lists, verify replays against the server and undo a saved pin. */
 interface ComposerPins {
   /** Reads the pin lists again and draws them; whether this read's answer was the one drawn. */
   load(): Promise<boolean>;
+  /** Refresh both lists. A later read may overtake this one, but neither list may come from the offline cache. */
+  loadServerPins(): Promise<boolean>;
+  /** Active ids before local list changes, or null unless the current pins and Trash both came from the server. */
+  serverActivePinIds(): ReadonlySet<number> | null;
   /** Takes a pin this person just saved back (undoSave), with what [다시 시도] runs. */
   drop(id: number | null, undoSave: boolean, again?: () => unknown): Promise<boolean>;
 }
@@ -67,7 +70,7 @@ interface PickDrag {
 }
 
 // The queue a pin is kept in while cut off (offline/flow.ts): a selection made without the server, a save kept for
-// later, and the key a plain save goes with.
+// later, and the key a save goes with.
 interface ComposerQueue {
   /** Opens the composer on a selection the server could not be reached for. */
   pick(drag: PickDrag): Promise<void>;
@@ -79,7 +82,7 @@ interface ComposerQueue {
     mentions: string[],
     tried?: { idem?: string; top: number },
   ): Promise<boolean>;
-  /** Whether the server knows a write by its key, so a plain save goes with one. */
+  /** Whether the server knows a write by its key, so a save goes with one. */
   keyed(): boolean;
   /** A new key for a write. */
   key(): string;

@@ -592,9 +592,9 @@ interface ErrorBody {
   reason: string;
 }
 
-// A 409 on one pin that carries the pin as stored (POST /api/pins/{id}/edit and /confirm): reason conflict (someone
-// changed it), done or open (its state forbids the change; detail says why), or suggest_base_changed for an edit whose
-// suggested edit no longer fits its lines (current: what they read now).
+// A 409 on one pin that carries the pin as stored (POST /api/pins/{id}/edit, /close, /reopen or /confirm): conflict
+// (someone changed it), done or open (its state forbids the change; detail says why), or suggest_base_changed for an
+// edit whose suggested edit no longer fits its lines (current: what they read now).
 interface PinConflict {
   error: string;
   reason: string;
@@ -1007,6 +1007,8 @@ interface ApiRefusals {
   'GET /api/snippet': { 400: ErrorBody };
   'POST /api/pin': { 409: SaveConflict };
   'POST /api/pins/{id}/edit': { 409: PinConflict };
+  'POST /api/pins/{id}/close': { 409: PinConflict };
+  'POST /api/pins/{id}/reopen': { 409: PinConflict };
   'POST /api/pins/{id}/confirm': { 409: PinConflict };
   'POST /api/members/add': { 400: ErrorBody; 409: ErrorBody };
   'POST /api/members/role': { 400: ErrorBody; 409: ErrorBody };

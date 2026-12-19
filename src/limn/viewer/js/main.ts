@@ -261,6 +261,8 @@ import {
   visitPin,
   openCardPreview,
   loadPins,
+  loadServerPins,
+  serverActivePinIds,
   setListOrder,
   toggleSection,
   marks,
@@ -495,7 +497,7 @@ setComposerVerdict({
   undo: verdictUndo,
   dropped: verdictDropped,
 });
-setComposerPins({ load: loadPins, drop: dropPin });
+setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
 setPinFields({ snipEdit: editSnip, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({
@@ -1068,7 +1070,9 @@ document.addEventListener('click', (event) => {
     case 'confirm': {
       if (id == null) break;
       const inGuide = !!control.closest('#revision-pin,#revision-acts'); // before confirmPin redraws the guide line
-      confirmPin(id);
+      if (inGuide) {
+        if (REVISION_VIEW.target) confirmPin(id, REVISION_VIEW.target.shown);
+      } else confirmPin(id);
       if (inGuide) returnToManuscript();
       break;
     } // the review ends where it is read: back to the manuscript

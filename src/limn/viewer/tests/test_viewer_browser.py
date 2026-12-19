@@ -1631,6 +1631,81 @@ class ReviewInChanges(RevisionPins):
         done_at is to the second - and a confirm naming the shown close answers 409 conflict."""
         edit_stored(lambda rows: [r.update(done_at="2020-01-01 00:00:00") for r in rows if r["id"] == pid])
 
+    def test_a_refresh_cannot_confirm_a_newer_commit_from_the_old_diff(self):
+        """Refreshing the list leaves the old diff on screen. Its confirm asks to review the new result instead."""
+        for screen in REVIEW_SCREENS:
+            with self.subTest(screen=screen):
+                self.tearDown()
+                self.setUp()
+                self.check_replaced_result(screen)
+
+    def check_replaced_result(self, screen):
+        """The warning on the review panel or folded sheet must open the new result on this device."""
+        self.shown_close_long_ago(self.p1)
+        page = self.open_at(screen, self.p1)
+        self.assertEqual(page.evaluate("REVISION_VIEW.sourceCommit"), self.fix)
+        store = ps.APP.pin_lifecycle.context().store
+        ps.APP.pin_lifecycle.reopen_pin(self.p1, post_authority(store, dict(LOCAL_ACTOR), "reopen", self.p1))
+        ps.APP.pin_lifecycle.close_pin(
+            self.p1, post_authority(store, dict(LOCAL_ACTOR), "close", self.p1), CloseRequest(ref=self.solo[:8])
+        )
+        page.evaluate("loadPins()")
+        self.assertEqual(page.evaluate("REVISION_VIEW.sourceCommit"), self.fix)
+        page.click(self.acts_host(screen) + " [data-act=confirm]")
+        settle(page)
+        self.assertTrue(self.reviewing(page, self.p1))
+        warning = page.locator("#sec-review .nt-banner:visible, #status:visible").filter(has_text="다시 닫혔습니다")
+        self.assertTrue(warning.is_visible())
+        self.assertEqual(page.evaluate("CONFIRMS"), [])
+        warning.locator("[data-act=notice-act]:visible").click(timeout=4000)
+        page.wait_for_function("id => REVISION_VIEW.sourceCommit === id", arg=self.solo)
+        self.assertIn(self.solo[:8], page.text_content("#revision-pin"))
+
+    def test_a_guide_without_a_close_time_or_event_cannot_confirm_an_arbitrary_result(self):
+        """A legacy record with neither identifier must never produce an unguarded confirmation."""
+        edit_stored(lambda rows: [r.update(done_at="", thread=[]) for r in rows if r["id"] == self.p1])
+        page = self.open_at("desktop", self.p1)
+        page.click("#revision-pin [data-act=confirm]")
+        settle(page)
+        self.assertTrue(self.reviewing(page, self.p1))
+        self.assertIn("닫기 기록", page.inner_text("#sec-review .nt-banner"))
+        self.assertEqual(page.evaluate("CONFIRMS"), [])
+
+    def test_a_new_close_in_the_same_second_while_undo_is_available_is_not_confirmed(self):
+        """Even the same reference and timestamp can belong to a different close in the thread."""
+        page = self.open_at("desktop", self.p1)
+        at = find_record(ps.APP.snapshot_pins(), self.p1)["done_at"]
+        page.click("#revision-pin [data-act=confirm]")
+        store = ps.APP.pin_lifecycle.context().store
+        ps.APP.pin_lifecycle.reopen_pin(self.p1, post_authority(store, dict(LOCAL_ACTOR), "reopen", self.p1))
+        ps.APP.pin_lifecycle.close_pin(
+            self.p1, post_authority(store, dict(LOCAL_ACTOR), "close", self.p1), CloseRequest(ref=self.fix[:8])
+        )
+        edit_stored(lambda rows: [r.update(done_at=at) for r in rows if r["id"] == self.p1])
+        page.evaluate("loadPins()")
+        page.click(":is(.nt,#status):has-text('%s') [data-act=notice-x]" % TXT["ko"]["undo"])
+        settle(page)
+        self.assertEqual(self.state(self.p1), "review")
+        self.assertIn("다시 닫혔습니다", page.inner_text("#sec-review .nt-banner"))
+
+    def test_the_guide_names_the_close_even_before_the_list_has_refreshed(self):
+        """A same-second replacement between the last poll and the POST is rejected by the server."""
+        page = self.open_at("desktop", self.p1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        old = find_record(ps.APP.snapshot_pins(), self.p1)
+        store = ps.APP.pin_lifecycle.context().store
+        ps.APP.pin_lifecycle.reopen_pin(self.p1, post_authority(store, dict(LOCAL_ACTOR), "reopen", self.p1))
+        ps.APP.pin_lifecycle.close_pin(
+            self.p1, post_authority(store, dict(LOCAL_ACTOR), "close", self.p1), CloseRequest(ref=self.fix[:8])
+        )
+        edit_stored(lambda rows: [r.update(done_at=old["done_at"]) for r in rows if r["id"] == self.p1])
+        page.click("#revision-pin [data-act=confirm]")
+        with page.expect_request("**/api/pins/*/confirm") as sent:
+            page.click(":is(.nt,#status):has-text('%s') [data-act=notice-x]" % TXT["ko"]["undo"])
+        self.assertEqual(sent.value.post_data_json, {"done_at": old["done_at"], "close_id": old["thread"][-1]["id"]})
+        settle(page)
+        self.assertEqual(self.state(self.p1), "review")
+
     def test_open_and_done_pins_have_no_confirm(self):
         """The guide line of an open pin and of a done pin keeps [원고로] and has no [확인], on both screens."""
         opened = add_pin({"file": str(self.main), "lo": 18, "hi": 18, "page": 1, "note": "still open"}, A).record["id"]

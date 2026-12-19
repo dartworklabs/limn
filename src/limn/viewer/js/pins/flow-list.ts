@@ -141,6 +141,8 @@ async function loadPeople() {
 // snapshot.
 let PINS_LOAD_SEQ = 0,
   PINS_APPLIED_SEQ = 0;
+// Capture membership before the review filter and optimistic actions can hide a live pin.
+let SERVER_ACTIVE_PIN_IDS: ReadonlySet<number> | null = null;
 // Applies an accepted snapshot: announces transitions on the status line, keeps active editors honest (an edit or reply
 // whose pin left says so there too, with a dot on [핀 N]), then redraws the current document.
 /**
@@ -161,7 +163,7 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
   // A pin whose [확인] waits for its undo stays in the verdict order (verdictOrder) as this snapshot has it - still
   // awaiting review - and leaves it once the snapshot does not have it so (deleted from another window, reopened,
   // confirmed elsewhere).
-  CONFIRMING_PIN.forEach((_, id) => {
+  CONFIRMING.forEach((id) => {
     const fresh = rows.find((row) => row.id === id);
     if (fresh && pinState(fresh) === PIN_STATE.REVIEW) CONFIRMING_PIN.set(id, fresh);
     else CONFIRMING_PIN.delete(id);
@@ -203,47 +205,45 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
 // stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
+/** Prepare both lists before advancing the sequence. A lost body leaves the last applied pair intact. */
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
-  let rows;
+  // A replay needs the identity of every pin. A response with no readable body cannot establish absence.
+  const identified = (pin: Pin) => Number.isSafeInteger(pin?.id);
+  let rows: Pin[], dropped: Pin[];
+  let lists, serverIds;
   try {
-    rows = (
-      await api('GET /api/pins', {
-        query: '?all=1',
-        what: '핀 읽기',
-        where: NOTICE_HOST.LIST,
-        retry: () => {
-          loadPins();
-        },
-      })
-    ).data;
+    const active = await api('GET /api/pins', {
+      query: '?all=1',
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
+    rows = active.data;
+    if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
+    // A transport failure on either read stops the refresh and belongs on the list banner.
+    const trash = await api('GET /api/pins/dropped', {
+      what: '삭제한 핀',
+      where: NOTICE_HOST.LIST,
+      retry: () => {
+        loadPins();
+      },
+    });
+    dropped = trash.data?.dropped;
+    if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
+    serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
+    lists = derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
     return false;
   }
-  if (seq < PINS_APPLIED_SEQ) return false;
-  let dropped: Pin[] = [];
-  // Said, not silent: this read failing stops the whole snapshot from being applied, and a refresh that stops
-  // without a word looks like a list that simply did not change (docs/handbook/viewer.md §알림 자리).
-  try {
-    dropped =
-      (
-        await api('GET /api/pins/dropped', {
-          what: '삭제한 핀',
-          where: NOTICE_HOST.LIST,
-          retry: () => {
-            loadPins();
-          },
-        })
-      ).data.dropped || [];
-  } catch (error) {
-    return false;
-  }
-  if (seq < PINS_APPLIED_SEQ) return false;
   loadPeople();
   // All-document lists drive notices; only the current document's open and done pins drive its marks and rows.
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
-  applyPinLists(rows, dropped, derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING));
+  SERVER_ACTIVE_PIN_IDS = serverIds;
+  applyPinLists(rows, dropped, lists);
   return true;
 }
 // Reads the list again for a caller that goes on to act on it as it stands (a pin link opening its card). Resolves true
@@ -255,6 +255,21 @@ async function loadPinsNow(): Promise<boolean> {
   const since = PINS_LOAD_SEQ;
   await loadPins();
   return PINS_APPLIED_SEQ > since;
+}
+
+/** Only an applied snapshot with two network answers can confirm a write or withdrawal. */
+function serverPinsCurrent(): boolean {
+  return SERVER_ACTIVE_PIN_IDS !== null;
+}
+
+/** Active ids as received, including hidden rows. A cached half or no applied pair leaves no server evidence. */
+function serverActivePinIds(): ReadonlySet<number> | null {
+  return SERVER_ACTIVE_PIN_IDS;
+}
+
+/** A later applied read can supply the proof, provided neither half of its snapshot is a stored copy. */
+async function loadServerPins(): Promise<boolean> {
+  return (await loadPinsNow()) && serverPinsCurrent();
 }
 // [검토 M], the review chip and a review message's [보기]: the review section, opened and scrolled to; its dot goes
 // (seen).
@@ -876,6 +891,9 @@ export {
   jumpToCard,
   loadPins,
   loadPinsNow,
+  loadServerPins,
+  serverActivePinIds,
+  serverPinsCurrent,
   marks,
   revealCard,
   setListOrder,

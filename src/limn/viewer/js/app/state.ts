@@ -498,6 +498,7 @@ function setZoomed<Value extends typeof ZOOMED>(value: Value): Value {
   ZOOMED = value;
   return value;
 }
+/** The active selection owns pending actions. Unanswered saves retain one key for the identical draft only. */
 interface ComposeState {
   current: ComposerSelection | null;
   box: HTMLElement | null;
@@ -507,6 +508,7 @@ interface ComposeState {
   dismissedOverlap: string | null;
   intent: number;
   retryVerdict: { key: string; sel: ComposerSelection; gen: number } | null;
+  retrySave: { request: string; idem: string; top: number } | null;
 }
 // The active selection owns its PDF box, in-flight pick/save, and overlap choice for one composer visit. intent: a
 // counter every change to what the composer asks bumps (setComposeIntent) - a new, cleared or restored selection (pick,
@@ -523,6 +525,7 @@ const COMPOSE: ComposeState = {
   dismissedOverlap: null,
   intent: 0,
   retryVerdict: null,
+  retrySave: null,
 };
 interface EditorState {
   current: EditCard | null;
@@ -556,6 +559,10 @@ function setComposeIntent(value: number) {
 function setComposeRetryVerdict(value: typeof COMPOSE.retryVerdict) {
   COMPOSE.retryVerdict = value;
 }
+/** Keep an unresolved attempt only in this tab, outside the persisted draft and queue. */
+function setComposeRetrySave(value: typeof COMPOSE.retrySave) {
+  COMPOSE.retrySave = value;
+}
 // Sets the overlapping pins of selection (the composer's current one, COMPOSE.current).
 function setSelectionOverlaps(selection: ComposerSelection, overlaps: ComposerSelection['overlaps']) {
   selection.overlaps = overlaps;
@@ -583,7 +590,7 @@ function setRepickCandidate(repick: Repick, candidate: Repick['cand']) {
 function setRepickBox(repick: Repick, box: Repick['box']) {
   repick.box = box;
 }
-// The largest pin number the lists hold: a verdict whose answer was lost is looked for above it (findLandedVerdict).
+// A queued attempt cannot correspond to a pin that was already listed when it started (offlineLanded).
 function topPinId() {
   return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).reduce((highest, pin) => Math.max(highest, pin.id), 0);
 }
@@ -608,6 +615,7 @@ export {
   setComposeDismissedOverlap,
   setComposeIntent,
   setComposeRetryVerdict,
+  setComposeRetrySave,
   setSelectionOverlaps,
   setEditorCurrent,
   setEditorSaving,

@@ -114,6 +114,8 @@ FUNCTIONS = (
     "offWroteKeep",
     "linesWhere",
     "offlinePlaceLines",
+    "savedPin",
+    "lookupPinSave",
     "offlineFlush",
 )
 

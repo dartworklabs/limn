@@ -58,6 +58,7 @@ class WarmDoc:
     watches_files: bool = False
     apart: ApartPaths = NO_APART
     input_sets: InputSetCache = field(default_factory=InputSetCache)
+    withheld_pages: tuple[str, Path] | None = None
 
     @property
     def build(self) -> Path:
