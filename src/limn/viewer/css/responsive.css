@@ -9,7 +9,7 @@
 .pin .sum{display:none}
 .hint .t-touch{display:none}
 .pg{-webkit-touch-callout:none}
-#btn-select[aria-pressed=true]{background:var(--active-surface);color:var(--primary);border-color:transparent;font-weight:600}
+#btn-select[aria-pressed=true]{font-weight:600}
 body.selmode .pg{touch-action:none}
 /* The select mode (docs/handbook/viewer.md §모바일 레이아웃 선택 모드). While it is on (body.selmode), the PDF area (#sel-mode, laid
    over #left in #pdf-center) draws a thin accent frame and, 8px under its top, the mode bar: the dashed square, '선택 중 · 끌면
@@ -185,7 +185,10 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
   .q-hint,.q-hint button{font-size:var(--text-base)}   /* the suggestion button is also 44px (the global button rule); the text is bumped up a step */
   /* [변경 보기] phone/folded-layout QA (2026-09-25): commit selection was 18px, [빌드 경고 보기] was 16px tall */
   #revision-file-row select{min-height:var(--control-h-touch)}
-  #revision-range button,.revision-summary{min-height:var(--hit)}
+  #revision-controls,#revision-range{padding-block:0;min-height:calc(var(--hit) + 1px)}
+  #revision-range button,.revision-summary{min-height:var(--hit);padding-block:0}
+  #revision-controls>#revision-commits-toggle{padding-block:0;min-height:var(--control-h);height:var(--control-h);position:relative}
+  #revision-controls>#revision-commits-toggle::after{content:'';position:absolute;inset-inline:0;top:50%;height:var(--hit);transform:translateY(-50%)}
   button.rc-row{min-height:var(--row-h-touch);padding:0 var(--space-3) 0 0;font-size:var(--text-base)}
   button.rc-row.side{min-height:var(--row-h)}
   #revision-info{min-width:var(--hit)}
@@ -287,7 +290,6 @@ body.compact #bar1 #btn-side .rv-n{display:none}
 body.compact #bar1 .side-l{display:block}
 body.compact #bar1 #btn-rv:not([hidden]){display:inline-flex}
 body.compact #bar1 :is(#btn-side,#btn-rv,#btn-select){background:transparent;color:var(--foreground);border-radius:var(--radius)}
-body.compact #bar1 #btn-select[aria-pressed=true]{background:var(--active-surface);color:var(--primary)}
 body.compact #bar1 #btn-side{position:relative;overflow:visible;padding:0}
 body.compact #bar1 :is(#btn-side,#btn-rv){gap:var(--space-1);min-width:var(--tool-width);justify-content:center}
 body.compact #bar1 #btn-rv{padding:0 var(--space-2)}
@@ -523,7 +525,7 @@ body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-close{display:none}
 body.lay-narrow #bar1{padding-top:var(--space-3);padding-bottom:var(--space-3);--tb-h:var(--control-h)}   /* open or collapsed: 12 above the row, 12 under it (plus the bottom safe area when collapsed) */
 body.lay-narrow #bar1 #sheet-grip{position:absolute;grid-column:2/3;left:calc(50% - var(--hit) / 2);top:0;height:var(--hit);padding-top:var(--space-1)}   /* its bar in the inset, its 44px box the empty middle column, centred by its offset (no transform: see the hit areas above) */
 body.lay-narrow #bar1 #btn-select{padding:0 var(--space-1)}
-body.band-phone #bar1 #btn-select,body.lay-narrow #bar1.bar-sel-icon #btn-select{width:var(--tool-width);min-width:var(--tool-width);padding:0;justify-content:center}
+body.band-phone #bar1 #btn-select,body.lay-narrow #bar1.bar-sel-icon #btn-select{--face-width:var(--tool-face);width:var(--tool-width);min-width:var(--tool-width);padding:0;justify-content:center}
 body.lay-narrow #bar1 #btn-pos{gap:var(--space-1);padding:0 var(--space-2)}
 body.lay-narrow #bar1 #btn-pos .ic{width:16px;height:16px;color:var(--muted-foreground)}
 /* Three 44px targets must fit beside the centred grabber. Below 332px only the outer padding gives way. */
@@ -852,19 +854,50 @@ body.lay-narrow.side-open.pin-room:not(.composing) #right{max-height:64dvh}
 body.lay-narrow.side-open.pin-room #left{padding-bottom:max(60vh,calc(var(--sheet-h,0px) + var(--hit) + var(--space-6)))}
 
 /* Commands share one dialog. Only the active group's controls participate in focus or layout. */
-#more-groups{background:var(--accent);border-radius:var(--radius-lg);display:flex;gap:var(--space-1);padding:var(--space-1);margin-bottom:0}
-#more-groups button{flex:1;min-height:var(--hit);padding-inline:var(--space-1)}
+#more-groups{margin:var(--space-1) 0}
+#more-groups button{flex:1;padding-inline:var(--space-1)}
 #more:not([data-group=view]) [data-tools=view],
 #more:not([data-group=document]) [data-tools=document],
 #more:not([data-group=settings]) [data-tools=settings],
 #more:not([data-group=pins]) [data-tools=pins],
 #more:is([data-group=document],[data-group=pins]) .more-view,
 #more:not([data-group=document]) .more-info{display:none}
-#more-groups [aria-pressed=true]{color:var(--primary);background:var(--popover)}
-#doc-nav :is(#btn-settings,#nav-toc-toggle)[aria-expanded=true],
-:is(#btn-split,#split-open,#m-split)[aria-pressed=true],body.compact #bar1 #btn-more[aria-expanded=true]{
-  background:var(--active-surface);color:var(--primary)}
-@media (hover:hover){body.compact #bar1 :is(#btn-rv,#btn-select):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
+/* The numeric launcher opens just the zoom row, anchored to the scale without a dimmed sheet. */
+#more:not([data-zoom-only]) [data-act=more-close] .ic{display:none}
+body #more[data-zoom-only]{position:fixed;inset:var(--zoom-top) auto var(--zoom-bottom) clamp(var(--space-2),var(--zoom-left),100% - var(--zoom-width) - var(--space-2));margin:0;
+  padding:0 var(--space-1);--zoom-width:min(304px,calc(100vw - var(--space-4)));width:var(--zoom-width);border-radius:var(--radius-lg)}
+#more[data-zoom-only]::backdrop{background:transparent}
+#more[data-zoom-only][open]{display:flex;align-items:center}
+#more[data-zoom-only] :is(.ns-grab,#more-label,.more-head .sp,.more-head .lbl,#more-groups,#m-zoom-l,.more-grid,.more-foot){display:none}
+#more[data-zoom-only] .more-top{order:1;position:static}
+body #more[data-zoom-only] .more-head>button{width:var(--hit);padding:0}
+#more[data-zoom-only] .more-view{display:block;flex:1;min-width:0;padding:0;border:0}
+#more[data-zoom-only] .m-c{gap:var(--space-1)}
+#more[data-zoom-only] #m-actual{padding-inline:var(--space-2)}
+#more[data-zoom-only] #m-zoom{min-width:4ch}
+:is(#doc-nav,#bar1,#more,#revision-controls,.seg) button{-webkit-tap-highlight-color:transparent}
+#m-split[aria-pressed=true]{background:var(--active-surface);color:var(--primary)}
+/* The button owns the hit area and focus ring. Only the centred face changes colour.
+   The pin uses a real element of the same size to anchor its count; ::after extends touch targets. */
+#doc-nav>.btn-icon,#doc-nav #search-open,#bar1 :is(#btn-more,#btn-select,#btn-actual,#btn-rebuild,.btn-icon){
+  position:relative;isolation:isolate;background:transparent;border-width:0}
+#doc-nav>.btn-icon::before,#doc-nav #search-open::before,#bar1 :is(#btn-more,#btn-select,#btn-actual,#btn-rebuild,.btn-icon)::before{
+  content:'';position:absolute;pointer-events:none;z-index:-1;inset:0;margin:auto;
+  width:var(--face-width,var(--tool-face));height:var(--tool-face);border-radius:var(--radius);background:var(--face-fill,transparent)}
+#bar1 :is(#btn-actual,#btn-select),body.lay-narrow:not(.md-surface,.revision-open) #btn-more{--face-width:100%}
+@media (hover:hover){
+  :is(#doc-nav,#bar1) button:where(:not(:disabled,[aria-disabled="true"])):hover{--face-fill:var(--accent)}
+  body.compact #bar1 #btn-select:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent}
+  body.compact #bar1 #btn-rv:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}
+}
+@media not all and (hover:hover){
+  :is(#doc-nav,#bar1) :is(.btn-icon,#btn-select,#btn-actual,#btn-rebuild,#nav-side,#btn-side):active:not(:disabled,[aria-disabled="true"]){
+    box-shadow:none;--face-fill:var(--accent)}
+  :is(#nav-side,#btn-side):active[aria-expanded=false]:not(:disabled,[aria-disabled="true"])>.pin-face{background:var(--accent)}
+}
+#doc-nav>.btn-icon:is([aria-expanded=true],[aria-pressed=true]),
+body #bar1 :is(#btn-select,#btn-actual)[aria-pressed=true],body #bar1 #btn-more[aria-expanded=true]:not([aria-labelledby]){
+  --face-fill:var(--active-surface);color:var(--primary)}
 #doc-links [aria-current=page] .ic-chevron-down{flex:none;width:12px}
 #btn-settings{flex:none;border-width:0}
 @media (pointer:coarse){#btn-settings{min-width:var(--hit)}}
@@ -903,7 +936,7 @@ body.band-phone{--sheet-gap:calc(var(--hit) + max(4px,env(safe-area-inset-top)))
 /* On a shallow landscape screen the document and annotation bars share a row.
    Prefer the named document and the full hit areas over a second View entry. */
 @media (max-width:820px){
-  body.band-short #bar1 #btn-select{min-width:var(--hit);width:var(--hit);padding:0}
+  body.band-short #bar1 #btn-select{--face-width:var(--tool-face);min-width:var(--hit);width:var(--hit);padding:0}
   body.band-short #btn-select .lbl{display:none}
 }
 @media (max-width:725px){
@@ -922,7 +955,7 @@ body.band-phone{--sheet-gap:calc(var(--hit) + max(4px,env(safe-area-inset-top)))
   #doc-links{margin-inline:0}
   @container section (max-width:560px){
     #section-current,#bar1 #btn-select .lbl{display:none}
-    body.lay-wide #bar1 #btn-select{width:var(--hit);padding:0}
+    body.lay-wide #bar1 #btn-select{--face-width:var(--tool-face);width:var(--hit);padding:0}
   }
   @container section (max-width:500px){
     body.lay-wide #bar1 :is(#btn-zoom-in,#btn-zoom-out){display:none}

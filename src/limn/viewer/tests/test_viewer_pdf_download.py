@@ -69,7 +69,7 @@ class PdfDownloadRow(BrowserBase):
 
     def open_more(self, page, device):
         """[⋯] pressed (tapped on the phone) and the menu or sheet open."""
-        button = page.locator("#btn-more")
+        button = page.locator("#btn-settings")
         button.tap() if device == "phone" else button.click()
         page.wait_for_selector("#more[open]")
         page.click('#more-groups [data-group="document"]')

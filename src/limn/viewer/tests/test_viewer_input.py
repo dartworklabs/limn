@@ -5534,6 +5534,50 @@ class BarAndSheets(ViewerBase):
                         self.assertEqual([icon["width"] for icon in icons], [20 if touch else 16] * 2)
                         self.assertAlmostEqual(icons[1]["x"] - icons[0]["x"], 44 if touch else 32, delta=0.5)
 
+    def test_the_scale_opens_only_the_zoom_row(self):
+        for width in (320, 390, 673, 768):
+            with self.subTest(width=width):
+                page = self.docs_view(phone(width, 900))
+                page.tap("#btn-more")
+                self.assertTrue(page.is_visible("#more[open][data-zoom-only] #m-zoom"))
+                self.assertFalse(page.is_visible("#more-groups, #more .more-grid, #more-foot"))
+                self.assertEqual(page.locator("#more button:visible").count(), 5)
+                box = page.locator("#more").bounding_box()
+                self.assertLessEqual(box["height"], 48)
+                self.assertLessEqual(box["x"] + box["width"], width)
+                self.assertGreaterEqual(box["x"], 0)
+                self.assertLessEqual(box["y"] + box["height"], page.locator("#btn-more").bounding_box()["y"])
+                before = page.inner_text("#m-zoom")
+                page.tap("#more [data-act=zoom-in]")
+                self.assertNotEqual(page.inner_text("#m-zoom"), before)
+                page.tap("#more [data-act=fit]")
+                page.tap("#more [data-act=more-close]")
+                page.tap("#btn-settings")
+                self.assertTrue(page.is_visible("#more-groups"))
+                self.assertEqual(page.locator("#more-groups").bounding_box()["height"], 36)
+                page.tap("#more-groups [data-group=view]")
+                self.assertTrue(page.is_visible("#m-marks"))
+
+    def test_selected_icon_faces_match_the_pin_face_across_layouts(self):
+        for device in (phone(390, 844), phone(673, 841), FOLD, phone(1024, 768), MOUSE_WIDE):
+            with self.subTest(device=device):
+                page = self.docs_view(device)
+                split = page.locator("#btn-split:visible,#split-open:visible").first
+                split.click()
+                settle(page)
+                if page.is_visible("#nav-side"):
+                    page.evaluate("setSide(true,true,false)")
+                settle(page)
+                face = split.evaluate("""e => {
+                  const box = getComputedStyle(e, '::before');
+                  const pin = getComputedStyle(document.querySelector('.pin-face'));
+                  return [box.width, box.height, pin.width, pin.height, box.borderRadius === pin.borderRadius,
+                     getComputedStyle(e).backgroundColor, box.backgroundColor];
+                }""")
+                self.assertEqual(face[:5], ["28px"] * 4 + [True])
+                self.assertEqual(face[5], "rgba(0, 0, 0, 0)")
+                self.assertNotEqual(face[5], face[6])
+
     def test_a_phone_never_shows_half_a_document_name(self):
         page = self.docs_view(phone(449, 901))
         page.evaluate("docInfo(DOC).name='측정 방법과 현장 관측 기록'; drawPos()")
@@ -5768,8 +5812,8 @@ class BarAndSheets(ViewerBase):
     def more_view(self, device, group="settings", **kw):
         """Open a specific group through the launcher and visible group buttons."""
         page = self.view(device, init=NO_PNG_CHIP, **kw)
-        page.tap("#btn-more" if group == "view" else "#btn-settings")
-        if group in ("document", "pins"):
+        page.tap("#btn-settings")
+        if group != "settings":
             page.tap(f"#more-groups [data-group={group}]")
         self.assertEqual(page.get_attribute("#more", "data-group"), group)
         settle(page)
@@ -7724,7 +7768,7 @@ SEL_STATE = """() => {const q = s => document.querySelector(s), vis = e => !!e &
     const c = getComputedStyle(i).backgroundColor; i.remove(); return c;};
   const b = q('#btn-select'), bar = q('#sel-bar'), sr = q('#sel-sr'), t = q('#sel-bar-t'), end = q('#sel-end'), area = q('#sel-mode');
   return {on: SELMODE, pressed: b.getAttribute('aria-pressed'), label: b.innerText.trim(), button: box(b),
-    fill: getComputedStyle(b).backgroundColor, ink: getComputedStyle(b).color, primary: colour('var(--primary)'), active: colour('var(--active-surface)'),
+    fill: getComputedStyle(b,'::before').backgroundColor, ink: getComputedStyle(b).color, primary: colour('var(--primary)'), active: colour('var(--active-surface)'),
     bar: box(bar), text: vis(bar) && t ? t.textContent : null, done: vis(bar) && end ? end.innerText.trim() : null,
     said: sr ? sr.textContent : null, role: sr ? sr.getAttribute('role') : null,
     frame: area ? getComputedStyle(area).boxShadow : null, area: box(area), page: box(q('#p1')), top: q('#left').scrollTop};}"""

@@ -386,7 +386,7 @@ class ViewerFlows(BrowserBase):
         if device == "desktop":
             page.click("#trash-link")
         else:
-            page.click("#btn-more")
+            page.click("#btn-settings")
             page.click('#more-groups [data-group="pins"]')
             page.click("#m-trash")
         page.wait_for_selector("#trash[open]")

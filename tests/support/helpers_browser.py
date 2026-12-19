@@ -127,7 +127,7 @@ MISSES_24 = """sel => [...document.querySelectorAll(sel)].filter(e => {const r =
 # radius and shadow, and the fills of the track and its buttons.
 SEGMENTS = """root => [...document.querySelectorAll(root + ' .seg')].filter(s => s.getClientRects().length).map(s => {
   const t = s.querySelector(':scope>.lad-t') || s, T = t.getBoundingClientRect(), bs = [...t.querySelectorAll(':scope>button')];
-  const on = t.querySelector(':scope>button.on') || bs[0], O = on.getBoundingClientRect(), cs = getComputedStyle(on);
+  const on = t.querySelector(':scope>button:is(.on,[aria-pressed=true])') || bs[0], O = on.getBoundingClientRect(), cs = getComputedStyle(on);
   const r1 = v => Math.round(v * 10) / 10;
   return {id: s.id || s.className, h: r1(T.height), top: r1(O.top - T.top), bottom: r1(T.bottom - O.bottom),
     left: r1(bs[0].getBoundingClientRect().left - T.left), right: r1(T.right - bs[bs.length - 1].getBoundingClientRect().right),

@@ -454,7 +454,9 @@ class FrameSeams(unittest.TestCase):
             s[0]
             for s in self.run_frame(
                 ["openMore"],
-                "let menuLauncher; class HTMLButtonElement {} ELS['#more']={open:false,dataset:{}}; openMore();",
+                "let menuLauncher; const viewLauncher=ANY; class HTMLButtonElement {} "
+                "ELS['#more']={open:false,dataset:{},setAttribute:ANY,toggleAttribute:ANY,hasAttribute:()=>false};"
+                "openMore();",
             )
         ]
         self.assertEqual(got[:3], ["hideTip", "drawZoom", "placeMore"])

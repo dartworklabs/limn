@@ -426,7 +426,8 @@ class RangePicker(PickerBase):
         pane = page.locator("#revision-pane").bounding_box()
         self.assertLessEqual(aside["y"] + aside["height"], pane["y"] + 1)
         summary = page.locator("#revision-range")
-        self.assertGreaterEqual(summary.bounding_box()["height"], 44)
+        self.assertEqual(summary.bounding_box()["height"], 45)
+        self.assertEqual(page.locator("#revision-controls .revision-formats").bounding_box()["height"], 36)
         self.segment(page, "from").tap()
         hits = page.eval_on_selector_all(
             "#revision-range button",

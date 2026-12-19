@@ -122,7 +122,6 @@ body.outline-collapsed #outline-items,body.outline-collapsed #outline-search,bod
 .outline-head{display:flex;align-items:center;min-height:32px;gap:var(--space-2);margin-top:var(--space-3);padding:0 var(--space-2) var(--space-2)}
 #outline .outline-title{font-weight:600}
 #nav-toc-toggle{display:inline-flex;flex:none;align-self:center;padding:0;color:var(--muted-foreground)}
-#nav-toc-toggle[aria-expanded=true]{background:var(--accent);color:var(--foreground)}
 /* The filter and its hint stay at the top of the panel however far the list has scrolled: the panel follows the current section, so
    the list is rarely at its top, and a filter scrolled away is out of reach. A band of the panel's own colour, so that rows pass under
    it and not behind the field's corners; its space above the field comes out of the head's, so at rest nothing moves. The panel sets

@@ -283,7 +283,8 @@ class MarksHide(BrowserBase):
         """On a phone [보기 도구]'s [핀 표시] switch is on; pressed, the menu stays open, the marks are off and the switch off;
         pressed again they are back."""
         page = self.view(**PHONE)
-        page.tap("#btn-more")
+        page.tap("#btn-settings")
+        page.tap("#more-groups [data-group=view]")
         page.wait_for_selector("#more[open][data-group=view]", timeout=5000)
         self.assertEqual(
             page.evaluate(

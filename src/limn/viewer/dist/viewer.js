@@ -4875,10 +4875,27 @@ function showSheet(dialog) {
 // One dialog keeps the same controls, keyboard handlers and return path for each entry point.
 // Switching groups must not change the launcher that receives focus on dismissal.
 let menuLauncher;
+// The same toolbar slot shows either the PDF scale or the View icon. Follow the visible
+// label even when switching documents or folding the device without changing the URL.
+const viewLauncher = $('#btn-more');
+function syncViewLauncher() {
+  const scale = !!$('#view-zoom').getClientRects().length;
+  const label = translate(scale ? '배율' : '보기 도구');
+  if (scale) viewLauncher.setAttribute('aria-labelledby', 'm-zoom-l view-zoom');
+  else viewLauncher.removeAttribute('aria-labelledby');
+  viewLauncher.setAttribute('aria-label', label);
+  viewLauncher.dataset.tip = label;
+  if ($('#more').hasAttribute('data-zoom-only') && $('#more').open && !scale) $('#more').close();
+}
+if (window.ResizeObserver) new ResizeObserver(syncViewLauncher).observe($('#view-zoom'));
 function openMore(group = 'settings', launcher) {
   const sheet = $('#more');
   if (!sheet.open) {
     menuLauncher = launcher ?? menuLauncher ?? $('#btn-settings');
+    const scale = launcher === viewLauncher && !!$('#view-zoom').getClientRects().length;
+    sheet.toggleAttribute('data-zoom-only', scale);
+    sheet.setAttribute('aria-label', translate(scale ? '배율' : '도구 및 설정'));
+    sheet.setAttribute('aria-describedby', scale ? 'm-zoom' : 'more-label');
     hideTip();
     frameHost().drawZoom();
     menuLauncher.setAttribute('aria-expanded', 'true');
@@ -4889,7 +4906,7 @@ function openMore(group = 'settings', launcher) {
   placeMore();
   if (!sheet.open) showSheet(sheet);
   sheet.scrollTop = 0;
-  footInk();
+  if (!sheet.hasAttribute('data-zoom-only')) footInk();
 }
 $('#more').addEventListener('close', () => {
   if (!$('#more').open) menuLauncher?.setAttribute('aria-expanded', 'false');
@@ -4897,10 +4914,20 @@ $('#more').addEventListener('close', () => {
 // The document tab can be near the left edge. Keep the full menu on screen.
 function placeMore() {
   const button = menuLauncher;
-  if (LAYOUT !== LAYOUT_MODE.WIDE || !button?.getClientRects().length) return;
+  if (!button?.getClientRects().length) return;
   const rect = button.getBoundingClientRect(),
     menu = $('#more'),
     width = document.documentElement.clientWidth;
+  if (menu.hasAttribute('data-zoom-only')) {
+    const bar = $('#bar1').getBoundingClientRect();
+    // A fully raised pin sheet can leave no space above its toolbar.
+    const below = bar.top < 56;
+    menu.style.setProperty('--zoom-top', below ? bar.bottom + 4 + 'px' : 'auto');
+    menu.style.setProperty('--zoom-bottom', below ? 'auto' : window.innerHeight - bar.top + 4 + 'px');
+    menu.style.setProperty('--zoom-left', rect.left + 'px');
+    return;
+  }
+  if (LAYOUT !== LAYOUT_MODE.WIDE) return;
   menu.style.setProperty('--more-top', rect.bottom + 4 + 'px');
   menu.style.setProperty('--more-right', Math.max(8, Math.min(width - rect.right, width - 368)) + 'px');
 }
@@ -7315,7 +7342,12 @@ document.addEventListener(
   },
   true,
 );
-window.addEventListener('resize', placeDocMenu);
+// Fit before the first resized paint. While the menu is open, keep its anchor until
+// the observer measures the new layout, otherwise a transient fit can dismiss it.
+window.addEventListener('resize', () => {
+  if ($('#doc-pop').hidden) docFitSoon();
+  else placeDocMenu();
+});
 
 // Draws the navigation sheet's document rows: the name and path are user text (translate="no"), the badges UI; above
 // them the translation pair's link switch while the document on screen is in a pair (drawSheetSwitch). One document
@@ -18528,7 +18560,7 @@ function figureButton(label, action, icon) {
 
 function figureSwitch(active, change) {
   const group = document.createElement('span');
-  group.className = 'md-versions';
+  group.className = 'md-versions seg';
   const buttons = [translate('이전'), translate('이후')].map((label, at) => {
     const button = figureButton(label, () => {
       buttons.forEach((item, index) => item.setAttribute('aria-pressed', String(index === at)));
@@ -19377,7 +19409,12 @@ function showDiagram(pre, code, body) {
   const diagram = figureButton(translate('그림'), () => change(true)),
     source = figureButton(translate('원문'), () => change(false));
   source.classList.add('md-source');
-  tools.append(label, diagram, source);
+  const modes = document.createElement('span');
+  modes.className = 'seg';
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', 'Mermaid');
+  modes.append(diagram, source);
+  tools.append(label, modes);
   const enlarge = body.querySelector(':scope > .md-diagram > .md-enlarge');
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
   pre.prepend(tools);

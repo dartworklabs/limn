@@ -66,6 +66,22 @@ class Diagrams(MarkdownBase):
         self.assertTrue(block.evaluate("e=>e.scrollHeight<=e.clientHeight+1 && e.scrollWidth<=e.clientWidth+1"))
         self.assertTrue(block.locator(".md-enlarge").is_visible())
 
+    def test_diagram_switch_keeps_its_position_and_zoom_is_a_separate_action(self):
+        page = self.open_md(viewport={"width": 673, "height": 841}, is_mobile=True, has_touch=True)
+        tools = page.locator("#md .md-diagram-tools").first
+        modes = tools.locator(".seg")
+        zoom = tools.locator(":scope > .md-enlarge")
+        self.assertEqual(modes.bounding_box()["height"], 36)
+        self.assertEqual(zoom.bounding_box()["height"], 28)
+        self.assertEqual(modes.locator("button").count(), 2)
+        x = modes.bounding_box()["x"]
+        modes.locator(".md-source").tap()
+        self.assertTrue(zoom.is_hidden())
+        self.assertEqual(modes.bounding_box()["x"], x)
+        self.assertEqual(modes.locator("[aria-pressed=true]").count(), 1)
+        modes.locator("button").first.tap()
+        self.assertTrue(zoom.is_visible())
+
     def test_diagram_block_and_source_pin(self):
         page = self.open_md()
         page.set_default_timeout(8000)

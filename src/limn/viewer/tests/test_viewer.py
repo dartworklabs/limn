@@ -2012,7 +2012,7 @@ class FrontendNoNestedOutlines(unittest.TestCase):
         for selector, declarations in rules.items():
             if ".pin " in selector and ".acts" in selector:
                 self.assertTrue({"background", "box-shadow"}.isdisjoint(dict(declarations)), selector)
-        selected = dict(rules[".seg button.on"])
+        selected = dict(rules[".seg button.on,.seg button[aria-pressed=true]"])
         self.assertEqual(selected["background"], "var(--popover)")
         self.assertNotIn("box-shadow", selected)
 
@@ -2415,8 +2415,8 @@ class FrontendHoverForMouse(unittest.TestCase):
     def test_a_touch_press_gets_a_brief_token_wash_instead(self):
         """With hover answering a mouse only, a touch screen still sees a press: while a control is pressed (:active) an
         inset wash of the text colour covers its surface, from tokens, under the no-hover query only - so nothing stays
-        after the finger lifts and a mouse keeps its hover look. The only other :active rule paints nothing: it makes a
-        card's suggestion diff a node that answers taps on touch, so the browser's touch adjustment leaves a tap on it
+        after the finger lifts and a mouse keeps its hover look. Toolbar feedback stays inside the icon face. A separate
+        rule makes a card's suggestion diff a node that answers taps, so the browser's touch adjustment leaves a tap on it
         there (docs/handbook/viewer.md §모바일 레이아웃). A control that cannot be pressed, disabled or aria-disabled, is not
         washed (§뜻과 모양)."""
         css = HTML[HTML.index("<style>") + len("<style>") : HTML.index("</style>")]
@@ -2426,7 +2426,10 @@ class FrontendHoverForMouse(unittest.TestCase):
             css,
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 2)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 4)
+        self.assertIn("box-shadow:none;--face-fill:var(--accent)", rules)
+        self.assertIn('button:active:not(:disabled,[aria-disabled="true"])', rules)
+        self.assertIn(':active[aria-expanded=false]:not(:disabled,[aria-disabled="true"])>.pin-face', rules)
         self.assertIn(".pin .sg-diff:active{cursor:text}", rules)
 
     def test_no_hover_rule_answers_a_control_that_cannot_be_pressed(self):

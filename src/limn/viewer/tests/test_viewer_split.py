@@ -113,7 +113,8 @@ class SplitBase(BrowserBase):
         if page.is_visible("#split-open"):
             page.click("#split-open")
         else:
-            page.click("#btn-more")
+            page.click("#btn-settings")
+            page.click("#more-groups [data-group=view]")
             page.click("#m-split")
         self.wait_drawn(page)
         if doc:
@@ -783,7 +784,8 @@ class Address(SplitBase):
 
     def test_a_menu_closing_by_history_keeps_the_side(self):
         page = self.view(device=PHONE, init=NO_CLOSE_WATCHER)
-        page.click("#btn-more")
+        page.click("#btn-settings")
+        page.click("#more-groups [data-group=view]")
         page.wait_for_function("BACK && BACK.kind==='history'")
         page.click("#m-split")
         self.wait_drawn(page)
@@ -832,7 +834,8 @@ class Bands(SplitBase):
                 self.assertFalse(page.is_visible("#split"))
                 selector = "#btn-split svg" if width == 449 else "#split-open svg"
                 if not page.is_visible(selector):
-                    page.click("#btn-more")
+                    page.click("#btn-settings")
+                    page.click("#more-groups [data-group=view]")
                     selector = "#m-split svg"
                 self.assertTrue(page.is_visible(selector))
                 expected = "matrix(0, 1, -1, 0, 0, 0)" if stacked else "none"

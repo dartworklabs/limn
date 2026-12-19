@@ -78,7 +78,7 @@ class RevisionZoom(BrowserBase):
         page.wait_for_selector('.revision-page[data-state="ready"] canvas')
         return page
 
-    def test_format_selection_and_open_panels_share_a_flat_active_state(self):
+    def test_format_selection_has_a_track_distinct_from_open_panels(self):
         """The chosen format and open details stay distinct from idle toolbar actions."""
         page = self.comparison()
 
@@ -98,7 +98,11 @@ class RevisionZoom(BrowserBase):
         page.click("#revision-info")
         page.mouse.move(0, 0)
         settle(page)
-        self.assertEqual(appearance("#revision-info"), selected)
+        panel = appearance("#revision-info")
+        self.assertEqual(panel[0], selected[0])
+        self.assertNotIn(panel[1], (selected[1], idle[1]))
+        self.assertEqual(panel[2], "none")
+        self.assertNotIn(appearance(".revision-formats")[1], (selected[1], idle[1]))
         page.click("#revision-source-tab")
         page.mouse.move(0, 0)
         settle(page)

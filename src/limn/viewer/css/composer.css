@@ -1,10 +1,9 @@
 /* ---------------- Composer panel (docs/handbook/viewer.md §패널 정리): an 8px grid, uniform heights, only [핀 저장] gets the accent color (--acc).
    The location line (file/line + page + match badge + copy) -> note -> kind -> overlap -> the range block (caption, ladder, excerpt) -> a fixed action row at the bottom. */
-.pick-modes:not([hidden]){display:flex;align-items:center;gap:var(--space-1)}
+.pick-modes.seg:not([hidden]){display:flex;align-items:center;margin:0}
 .pick-modes button{padding-inline:var(--space-2);white-space:nowrap;color:var(--muted-foreground)}
-#pick-tools{position:fixed;z-index:16;padding:var(--space-1);background:var(--popover);border-radius:var(--radius-lg);box-shadow:var(--shadow-note)}
-#pick-tools button{width:var(--control-h-md);height:var(--control-h-md);padding:0;color:var(--popover-foreground)}
-.pick-modes button[aria-pressed=true],#pick-tools button[aria-pressed=true]{color:var(--primary);background:var(--active-surface);font-weight:600}
+#pick-tools.seg{position:fixed;z-index:16;padding:var(--space-1);background:var(--accent);border-radius:var(--radius-lg);box-shadow:var(--shadow-note)}
+#pick-tools button{width:var(--control-h-md);height:var(--control-h-md);padding:0}
 @media (pointer:coarse){#pick-tools button{width:var(--control-h-touch);height:var(--control-h-touch)}}
 @media (forced-colors:active){#pick-tools,#pick-tools button[aria-pressed=true]{outline:1px solid CanvasText}}
 .c-loc-row{display:flex;align-items:center;gap:var(--space-2)}
@@ -73,7 +72,7 @@ body.lay-wide #composer:has(~#list[hidden]){flex:1;min-height:0;max-height:none;
    round 26.8px thumbs, a second segmented control beside the touch one. */
 .seg button{flex:1 0 auto;height:var(--control-h);border-radius:var(--radius);font-size:var(--text-sm);padding:0 var(--space-3);
   white-space:nowrap;color:var(--muted-foreground)}
-.seg button.on{background:var(--popover);color:var(--primary);font-weight:600}
+.seg button.on,.seg button[aria-pressed=true]{background:var(--popover);color:var(--primary);font-weight:600}
 .seg button .k{font-weight:400;color:var(--muted-foreground)}
 .seg button .k.wn{color:var(--warning)}
 .wn{color:var(--warning)}

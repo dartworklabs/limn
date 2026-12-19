@@ -23,7 +23,7 @@ function figureButton(label: string, action: () => void, icon?: string) {
 
 function figureSwitch(active: number, change: (at: number) => void) {
   const group = document.createElement('span');
-  group.className = 'md-versions';
+  group.className = 'md-versions seg';
   const buttons = [translate('이전'), translate('이후')].map((label, at) => {
     const button = figureButton(label, () => {
       buttons.forEach((item, index) => item.setAttribute('aria-pressed', String(index === at)));

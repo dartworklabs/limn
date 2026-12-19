@@ -88,7 +88,12 @@ function showDiagram(pre: HTMLElement, code: HTMLElement, body: HTMLElement) {
   const diagram = figureButton(translate('그림'), () => change(true)),
     source = figureButton(translate('원문'), () => change(false));
   source.classList.add('md-source');
-  tools.append(label, diagram, source);
+  const modes = document.createElement('span');
+  modes.className = 'seg';
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', 'Mermaid');
+  modes.append(diagram, source);
+  tools.append(label, modes);
   const enlarge = body.querySelector(':scope > .md-diagram > .md-enlarge');
   if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
   pre.prepend(tools);

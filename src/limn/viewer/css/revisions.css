@@ -50,8 +50,10 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 .sg-diff .rd-del,#revision-other .rd-del,#revision-diff .rd-del{background:color-mix(in srgb,var(--destructive) 8%,var(--sidebar));
   color:color-mix(in srgb,var(--destructive) 75%,var(--foreground))}
 #revision-controls{display:flex;align-items:center;gap:var(--space-1);flex-wrap:wrap;padding:var(--space-1) var(--space-4);background:var(--sidebar);border-bottom:1px solid var(--border-seam)}
-#revision-controls :is([aria-pressed=true],[aria-expanded=true]),
+#revision-controls>[aria-pressed=true],#revision-controls [aria-expanded=true],
 #revision-range button[aria-pressed=true],#revision-other-toggle[aria-expanded=true]{background-color:var(--active-surface);color:var(--primary)}
+#revision-controls .revision-formats{margin:0;flex:none}
+#revision-controls .revision-formats button{padding-block:0}
 #revision-status{font-size:var(--text-xs);line-height:round(1.55em,1px);color:var(--muted-foreground);padding:var(--space-1) var(--space-4);background:var(--sidebar)}
 #revision-warning{font-size:var(--text-xs);color:var(--warning);padding:0 var(--space-4);background:var(--sidebar)}
 #revision-warning summary{cursor:pointer}
@@ -87,7 +89,7 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 /* The comparison action uses the selected row as the first snapshot. Keep cancellation
    and the endpoint hint in reach while older pages of history scroll underneath. */
 #revision-range{position:sticky;top:0;z-index:1;flex:none;display:flex;align-items:center;flex-wrap:wrap;
-  gap:var(--space-1);padding:var(--space-2);background:var(--sidebar);border-bottom:1px solid var(--border)}
+  gap:var(--space-1);padding:var(--space-1) var(--space-2);background:var(--sidebar);border-bottom:1px solid var(--border)}
 #revision-range button{flex:1 1 auto;min-width:0;max-width:100%;height:auto;min-height:var(--control-h);
   padding-inline:var(--space-2);font-size:var(--text-sm);white-space:normal}
 #revision-range [data-range=from][aria-pressed=true] .ic{display:none}
@@ -165,7 +167,7 @@ button.rc-row{position:relative;display:flex;align-items:stretch;justify-content
   #revision-controls{padding-inline:var(--space-2);gap:var(--space-1)}
   #revision-controls [data-act=revision-format] .full,#revision-commits-toggle .labels{display:none}
   #revision-controls .short{display:block}
-  #revision-controls>button{padding-inline:var(--space-2);white-space:nowrap}
+  #revision-controls>button,#revision-controls .revision-formats button{padding-inline:var(--space-2);white-space:nowrap}
   #revision-controls #revision-commits-toggle{padding:0;width:var(--control-h);height:var(--control-h)}
 }
 @container revision (width < 704px){
@@ -187,10 +189,14 @@ button.rc-row{position:relative;display:flex;align-items:stretch;justify-content
   #revision-controls .revision-summary{padding:0}
   #revision-controls{padding-inline:var(--space-1)}
   /* Keep adjacent active fills separate without narrowing the touch targets. */
-  #revision-controls>button{padding-inline:var(--space-1);background-clip:padding-box}
+  #revision-controls>button,#revision-controls .revision-formats button{padding-inline:var(--space-1);background-clip:padding-box}
 }
 @container revision (width < 404px){
   #revision-controls:has(#revision-whole:not([hidden])) #revision-zoom-value{position:absolute;width:1px;min-width:0;overflow:hidden;clip-path:inset(50%)}
+}
+/* At 320px seven 44px targets and the format track leave two pixels for the outer edges. */
+@container revision (width < 328px){
+  #revision-controls{padding-inline:0}
 }
 @container revision (width < 360px){
   #revision-info.has-warnings span,#revision-zoom-value{position:absolute;width:1px;min-width:0;overflow:hidden;clip-path:inset(50%)}

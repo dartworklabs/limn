@@ -635,7 +635,12 @@ document.addEventListener(
   },
   true,
 );
-window.addEventListener('resize', placeDocMenu);
+// Fit before the first resized paint. While the menu is open, keep its anchor until
+// the observer measures the new layout, otherwise a transient fit can dismiss it.
+window.addEventListener('resize', () => {
+  if ($('#doc-pop').hidden) docFitSoon();
+  else placeDocMenu();
+});
 
 // Draws the navigation sheet's document rows: the name and path are user text (translate="no"), the badges UI; above
 // them the translation pair's link switch while the document on screen is in a pair (drawSheetSwitch). One document
