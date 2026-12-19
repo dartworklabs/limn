@@ -779,7 +779,7 @@ document.addEventListener('click', (event) => {
       renderComposer();
       break;
     case 'pick-mode':
-      choosePickMode(control.dataset.mode);
+      choosePickMode(control.dataset.pickMode);
       break;
     case 'quote':
       toggleQuote(control);

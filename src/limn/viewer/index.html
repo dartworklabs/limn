@@ -62,9 +62,9 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
         <button class="btn-ghost btn-icon hit" id="c-copy" data-act="copy-cur" aria-label="위치 복사" data-tip="'파일 L시작-L끝'을 복사합니다. 채팅창에 붙이면 에이전트가 바로 그 줄을 엽니다">{{ic:copy}}</button>
       </div>
       <div class="pick-modes" role="group" aria-label="선택 방식" hidden>
-        <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-mode="text" aria-pressed="false">글자</button>
-        <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-mode="area" aria-pressed="false">영역</button>
-        <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-mode="inside" aria-pressed="false">영역 안 글자</button>
+        <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-pick-mode="text" aria-pressed="false">글자</button>
+        <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-pick-mode="area" aria-pressed="false">영역</button>
+        <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-pick-mode="inside" aria-pressed="false">영역 안 글자</button>
       </div>
       <div id="c-quote" class="quote hit" role="button" tabindex="0" data-act="quote" aria-expanded="false" translate="no" hidden></div>
       <div id="c-warn" class="warnline" hidden></div>
@@ -116,9 +116,9 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
 <div id="sel-pop" role="dialog" aria-label="메모" hidden>
   <div class="sp-head"><span class="sp-loc" translate="no"></span><button class="btn-icon btn-ghost btn-sm" aria-label="선택 취소" data-act="cancel" data-tip="이 선택을 버립니다 (Esc)">{{ic:x}}</button></div>
   <div class="pick-modes" role="group" aria-label="선택 방식" hidden>
-    <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-mode="text" aria-pressed="false">글자</button>
-    <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-mode="area" aria-pressed="false">영역</button>
-    <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-mode="inside" aria-pressed="false">영역 안 글자</button>
+    <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-pick-mode="text" aria-pressed="false">글자</button>
+    <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-pick-mode="area" aria-pressed="false">영역</button>
+    <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-pick-mode="inside" aria-pressed="false">영역 안 글자</button>
   </div>
   <textarea class="sp-note" rows="2" aria-label="메모"></textarea>
   <div class="sp-acts"><button class="btn-ghost btn-sm" data-act="pop-more" data-tip="오른쪽 작성 패널에서 종류·범위·겹침까지 고릅니다"><span class="lbl">자세히</span>{{ic:arrow-right}}</button><span class="sp"></span><button class="btn-default btn-sm" data-act="pop-save" data-tip="메모와 위치를 핀으로 저장해 pins.md에 올립니다. 에이전트는 이 파일을 읽고 작업합니다 (⌘ Enter / Ctrl+Enter)"><span class="lbl">저장</span></button></div>

@@ -26806,7 +26806,7 @@ function drawPickModes(selection) {
     group.hidden = !choice || (!choice.text && !choice.inside);
     if (!choice || group.hidden) continue;
     for (const button of findAll(group, 'button', HTMLButtonElement)) {
-      const mode = button.dataset.mode;
+      const mode = button.dataset.pickMode;
       button.hidden =
         (mode === 'text' && !choice.text) ||
         (mode === 'inside' && (!choice.inside || choice.inside.quote === choice.text?.quote));
@@ -42541,10 +42541,12 @@ function watchVerdictLayout() {
     viewport.addEventListener('scroll', stickSoon);
   }
   new MutationObserver(stickSoon).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-  if (typeof ResizeObserver !== 'undefined') {
-    const panel = document.getElementById('right');
-    if (panel) new ResizeObserver(stickSoon).observe(panel);
-  }
+  // An overlay slides across the page without resizing. Refit when it reaches its final position.
+  const panel = $('#right');
+  panel.addEventListener('animationend', (event) => {
+    if (event.target === panel) stickSoon();
+  });
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(stickSoon).observe(panel);
   $('#left').addEventListener(
     'scroll',
     () => {
@@ -45588,7 +45590,7 @@ document.addEventListener('click', (event) => {
       renderComposer();
       break;
     case 'pick-mode':
-      choosePickMode(control.dataset.mode);
+      choosePickMode(control.dataset.pickMode);
       break;
     case 'quote':
       toggleQuote(control);

@@ -505,10 +505,12 @@ function watchVerdictLayout() {
     viewport.addEventListener('scroll', stickSoon);
   }
   new MutationObserver(stickSoon).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-  if (typeof ResizeObserver !== 'undefined') {
-    const panel = document.getElementById('right');
-    if (panel) new ResizeObserver(stickSoon).observe(panel);
-  }
+  // An overlay slides across the page without resizing. Refit when it reaches its final position.
+  const panel = $('#right');
+  panel.addEventListener('animationend', (event) => {
+    if (event.target === panel) stickSoon();
+  });
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(stickSoon).observe(panel);
   $('#left').addEventListener(
     'scroll',
     () => {

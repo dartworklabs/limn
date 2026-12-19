@@ -91,7 +91,7 @@ function drawPickModes(selection: ComposerSelection | null) {
     group.hidden = !choice || (!choice.text && !choice.inside);
     if (!choice || group.hidden) continue;
     for (const button of findAll(group, 'button', HTMLButtonElement)) {
-      const mode = button.dataset.mode;
+      const mode = button.dataset.pickMode;
       button.hidden =
         (mode === 'text' && !choice.text) ||
         (mode === 'inside' && (!choice.inside || choice.inside.quote === choice.text?.quote));
