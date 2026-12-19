@@ -11,11 +11,12 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_pair.py
 
 import json
 import statistics
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from limn.pins.pairing.http import PAIR_STATE_UNREADABLE, PINS_MD_NOT_WRITTEN
 
-from helpers import add_pin, ps
+from helpers import add_pin, blank_png, ps
 from helpers_access import ALICE, actor
 from helpers_browser import VIEWPORTS, BrowserBase, settle, until
 from helpers_pair import (
@@ -33,6 +34,8 @@ from helpers_pair import (
 
 # Every request whose path is a pair path.
 PAIR_PATH = "/api/pair"
+# A control's opacity as drawn.
+OPACITY = "b => getComputedStyle(b).opacity"
 # The link switch wherever it stands, and where it stands in the nav bar's document row, the documents popover and the
 # navigation sheet's documents.
 SWITCH = "[data-act=pair-link]"
@@ -249,6 +252,7 @@ class PairSwitch(PairDocsBase):
         settle(page)
         self.assertEqual(self.link_posts(), [])
         self.assertEqual(self.state(page)["pressed"], "true")
+        self.assertEqual(page.eval_on_selector(ROW_SWITCH, OPACITY), "0.65")  # off for good: dimmed as disabled is
 
     def test_offline_cannot_press(self):
         """Two light polls without an answer (the connection lost): the switch cannot be pressed and a click sends
@@ -260,6 +264,7 @@ class PairSwitch(PairDocsBase):
         page.evaluate("pollLight()")
         until(page, "offlineNow()")
         self.assertEqual(self.state(page)["disabled"], "true")
+        self.assertEqual(page.eval_on_selector(ROW_SWITCH, OPACITY), "1")  # held for a while: its look stays
         page.click(ROW_SWITCH, force=True)
         settle(page)
         self.assertEqual(self.link_posts(), [])
@@ -552,6 +557,9 @@ EN_LINK = "#doc-links>[data-doc=en]"
 PLACE_GLOB = "**/api/pair-place*"
 # Where a fraction y down page 1 stands under the PDF pane's top (px); the pane's scroll; how many flash boxes stand.
 STANDS = """(y) => {const box = document.getElementById('p1').getBoundingClientRect();
+  return box.top + y * box.height - document.querySelector('#left').getBoundingClientRect().top;}"""
+# Where a fraction y down page n stands under the PDF pane's top (px), for [n, y].
+STANDS_ON = """([n, y]) => {const box = document.getElementById('p' + n).getBoundingClientRect();
   return box.top + y * box.height - document.querySelector('#left').getBoundingClientRect().top;}"""
 SCROLL = "document.querySelector('#left').scrollTop"
 FLASHING = "document.querySelectorAll('.sel.flash[data-pair-flash]').length"
@@ -1253,6 +1261,20 @@ class PairSwitchLanding(PairDocsBase):
         self.assertEqual(len(requests), 1, requests)
         query = parse_qs(urlparse(requests[0]).query)
         self.assertEqual((query["doc"], query["page"], query["pdf_build"]), (["ms"], ["1"], [BUILD]))
+
+    def test_a_float_carried_to_a_later_page_lands_on_its_box(self):
+        """A float the build carried to en's page 2: the answer's page and y stay at page 1's top (where its first
+        line's record is, spec §4) and its one box is on page 2. The arrival stands that box's top - not page 1's top -
+        at the leaving block's height, and flashes it."""
+        (Path(ps.APP.docs[1].dir) / BUILD / "page-2.png").write_bytes(blank_png(1275, 1650))
+        self.place = place_answer("ms", self.pair["ms"])
+        self.place["to"].update(page=1, y=0.0, boxes=[{"page": 2, "frac": [0.1, 0.3, 0.8, 0.2]}])
+        page = self.view()
+        self.cached(page)
+        depth = self.pair_depth(page)
+        page.click(EN_LINK)
+        until(page, "%s > 0" % FLASHING)
+        until(page, lambda: abs(page.evaluate(STANDS_ON, [2, 0.3]) - depth) <= 2)
 
     def test_an_answer_after_250ms_is_dropped(self):
         """The answer held 400ms: en stays at its remembered spot, with no flash."""

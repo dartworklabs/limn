@@ -6345,16 +6345,28 @@ function landingHolds(asked, now, answer, elapsedMs) {
 function stayHolds(asked, now, answer, elapsedMs) {
   return visitHolds(asked, now, elapsedMs) && (answer.level === 'none' || !!(answer.to && answer.to.place_error));
 }
+// Where a side's place stands on its pages: its page and y - where its first line prints (spec §4) -, unless none of
+// its boxes is on that page: a float the build carried to a later page leaves its first line's record behind, so the
+// place is its first box's page and top. A box on the page keeps the first line's place, as a range running into the
+// next column can hold a box above it. null for a side with no page. Pure.
+function placeOnPage(side) {
+  if (!side || typeof side.page !== 'number' || typeof side.y !== 'number') return null;
+  const boxes = side.boxes || [],
+    page = side.page;
+  if (!boxes.length || boxes.some((box) => box.page === page)) return { page, y: side.y };
+  return { page: boxes[0].page, y: boxes[0].frac[1] };
+}
 // How far under the PDF pane's top an arriving place stands (px): as far from the reading point's depth as the leaving
-// block's first line (from) stood from the point, when from was measured on the point's page and on the build the point
-// was read on (build); else at the point's own depth. Pure.
+// block's place (from, placeOnPage) stood from the point, when from was measured on the point's page and on the build
+// the point was read on (build); else at the point's own depth. Pure.
 function arrivalDepth(
   point,
   build,
   from,
 ) {
-  if (!from || from.page !== point.page || from.pdf_build !== build || typeof from.y !== 'number') return point.depth;
-  return point.depth + (from.y - point.y) * point.pageHeight;
+  const place = placeOnPage(from);
+  if (!from || !place || place.page !== point.page || from.pdf_build !== build) return point.depth;
+  return point.depth + (place.y - point.y) * point.pageHeight;
 }
 // The note an arrival shows for answer: why no place was given, why the arriving side has no page, or that the place is
 // a whole group or section; null for a block. Pure.
@@ -6377,13 +6389,13 @@ function departureNote(answer, build) {
     return translate(DEPARTURE_ERROR_NOTE.not_in_build);
   return null;
 }
-// Where a list row's own side (from) lands on build `build`, the build on screen: its page, its y and the boxes its
-// range takes, when it was measured on that build; null when it has no page there. Pure.
+// Where a list row's own side (from) lands on build `build`, the build on screen: its page and y (placeOnPage) and the
+// boxes its range takes, when it was measured on that build; null when it has no page there. Pure.
 function departurePlace(answer, build) {
   const from = answer.from;
   if (!from || from.place_error || from.pdf_build !== build) return null;
-  if (typeof from.page !== 'number' || typeof from.y !== 'number') return null;
-  return { page: from.page, y: from.y, boxes: from.boxes || [] };
+  const place = placeOnPage(from);
+  return place ? { page: place.page, y: place.y, boxes: from.boxes || [] } : null;
 }
 // The line range a side of a lag row is asked by (GET /api/pair-place): its first range, or - for a side with none -
 // the one line it stands after, else before; null for a side with neither. Pure.
@@ -22091,15 +22103,16 @@ function rememberedPlace(ask) {
   if (!memo || memo.key !== ask.key || memo.doc !== ask.leaving) return null;
   return !shown || !to || to.pdf_build === shown.pages_build ? memo.answer : null;
 }
-// Brings the arrival to answer's place when the answer may still move the view (landingHolds): at once when it lands
-// at the arrival's own draw (instant), else in a glide, with the flash on the place's boxes. An answer that gives no
+// Brings the arrival to answer's place (placeOnPage) when the answer may still move the view (landingHolds): at once
+// when it lands at the arrival's own draw (instant), else in a glide, with the flash on the place's boxes. An answer that gives no
 // place, or none on a page, keeps the view while its visit holds (stayHolds). Either says its note (arrivalNote) on the
 // status line; an answer that does neither is dropped unsaid.
 function arriveAt(ask, answer, elapsedMs, asked, instant) {
   const now = visitNow(),
-    to = answer.to;
-  if (landingHolds(asked, now, answer, elapsedMs) && to && typeof to.page === 'number' && typeof to.y === 'number') {
-    pairPlaces().placeAt(to.page, to.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
+    to = answer.to,
+    place = placeOnPage(to);
+  if (landingHolds(asked, now, answer, elapsedMs) && to && place) {
+    pairPlaces().placeAt(place.page, place.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
     pairPlaces().flashBoxes(to.boxes || []);
   } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
   sayArrival(answer);
@@ -22233,21 +22246,14 @@ function pressLagRow(act, index) {
 // The [짝 자리 보기] requests out, by the pin's document and lines: a press on a pin whose request is out sends nothing
 // and waits for that answer, even from a button the list drew again meanwhile.
 const PIN_PLACES_OUT = new Map();
-// Shows answer's place in the document on screen: it stands depth px under the PDF pane's top - at once when the
+// Shows answer's place (placeOnPage) in the document on screen: it stands depth px under the PDF pane's top - at once when the
 // arrival's own draw shows it (instant), else in a glide - and its boxes flash, when the answer gives a place on a page
 // of the build on screen. Its note says why there is none, or that the place is a whole group or section (sayArrival).
 function landPinPlace(answer, depth, instant) {
-  const to = answer.to;
-  if (
-    answer.level !== 'none' &&
-    to &&
-    !to.place_error &&
-    typeof to.page === 'number' &&
-    typeof to.y === 'number' &&
-    META &&
-    to.pdf_build === META.pages_build
-  ) {
-    pairPlaces().placeAt(to.page, to.y, depth, instant);
+  const to = answer.to,
+    place = placeOnPage(to);
+  if (answer.level !== 'none' && to && !to.place_error && place && META && to.pdf_build === META.pages_build) {
+    pairPlaces().placeAt(place.page, place.y, depth, instant);
     pairPlaces().flashBoxes(to.boxes || []);
   }
   sayArrival(answer);
@@ -43156,14 +43162,14 @@ function placeSidePair(page, y, boxes) {
   return true;
 }
 // [짝 자리로]: asks where the main pane's reading point stands in its linked partner (askPlaceAtPoint, on the build the
-// main pane shows) and moves the side pane there. Nothing is asked unless the side pane shows that partner's pages, the
-// connection holds (offlineNow), no press waits and a page of a build stands under the reading point. The answer is put
-// only while the visits it was asked in hold - the side pane's (its document and visit: another document chosen, the
-// pane closed and a redraw for a new build each start a new one) and the main pane's (its document and switch count) -,
-// the link is still on, and it gives a place on a page (not level none, no to.place_error) measured on the build the
-// side pane shows. An answer that gives no place, or none on a page, leaves the side pane where it is and says why
-// (arrivalNote) while those visits hold, as a group or section place says it came to the start once it is put; any
-// other answer is dropped unsaid, as is a request that fails.
+// main pane shows) and moves the side pane to that place (placeOnPage). Nothing is asked unless the side pane shows
+// that partner's pages, the connection holds (offlineNow), no press waits and a page of a build stands under the
+// reading point. The answer is put only while the visits it was asked in hold - the side pane's (its document and
+// visit: another document chosen, the pane closed and a redraw for a new build each start a new one) and the main
+// pane's (its document and switch count) -, the link is still on, and it gives a place on a page (not level none, no
+// to.place_error) measured on the build the side pane shows. An answer that gives no place, or none on a page, leaves
+// the side pane where it is and says why (arrivalNote) while those visits hold, as a group or section place says it
+// came to the start once it is put; any other answer is dropped unsaid, as is a request that fails.
 async function moveSideToPair() {
   const side = SPLIT.doc;
   if (SIDE_PAIR_ASKING || !SPLIT.open || !side || !META || offlineNow()) return;
@@ -43185,7 +43191,8 @@ async function moveSideToPair() {
     markSidePairBusy(false);
   }
   if (!SPLIT.open || SPLIT.doc !== side || SPLIT.visit !== visit || DOC !== main || SWITCHSEQ !== switchCount) return;
-  const to = answer.to;
+  const to = answer.to,
+    place = placeOnPage(to);
   if (
     linkedPartner(docInfo(DOC)) === side &&
     answer.level !== 'none' &&
@@ -43193,10 +43200,9 @@ async function moveSideToPair() {
     !to.place_error &&
     SPLIT.meta &&
     to.pdf_build === SPLIT.meta.pages_build &&
-    typeof to.page === 'number' &&
-    typeof to.y === 'number'
+    place
   ) {
-    if (!placeSidePair(to.page, to.y, to.boxes || [])) return;
+    if (!placeSidePair(place.page, place.y, to.boxes || [])) return;
   } else if (answer.level !== 'none' && !(to && to.place_error)) return;
   const note = arrivalNote(answer);
   if (note)

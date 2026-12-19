@@ -108,6 +108,27 @@ def test_stay_holds_for_an_answer_with_no_place_inside_its_visit():
     assert holds(ASKED, ASKED, BLOCK, 10, "stayHolds") is False
 
 
+# A float the build carried to page 2: its first line's record stays on page 1 (where spec §4 measures page and y),
+# every box of it is on page 2.
+FLOAT = {**SIDE, "page": 2, "y": 0.0, "boxes": [{"page": 3, "frac": [0.1, 0.3, 0.8, 0.2]}]}
+
+
+def test_place_on_page_is_the_first_line_unless_no_box_is_on_its_page():
+    """page and y as the side gives them - with no box, or with a box on that page, even one above the first line (a
+    range running into the next column) -; the first box's page and top when no box is on that page (a float carried
+    to a later page); none for a side with no page."""
+    above = {**SIDE, "boxes": [{"page": 3, "frac": [0.55, 0.08, 0.4, 0.1]}, {"page": 3, "frac": [0.1, 0.42, 0.4, 0.5]}]}
+    sides = [SIDE, above, FLOAT, {"ranges": SIDE["ranges"], "place_error": "not_in_build"}, None]
+    expr = "[%s]" % ",".join("placeOnPage(%s)" % ("undefined" if side is None else json.dumps(side)) for side in sides)
+    assert node(["placeOnPage"], expr) == [
+        {"page": 3, "y": 0.42},
+        {"page": 3, "y": 0.42},
+        {"page": 3, "y": 0.3},
+        None,
+        None,
+    ]
+
+
 def test_arrival_depth_keeps_the_leaving_block_s_height():
     """The arriving place stands as far from the reading point's depth as the leaving block's first line stood from the
     point - when that line was measured on the point's page and build; otherwise, or with no page for it, at the point's
@@ -124,7 +145,15 @@ def test_arrival_depth_keeps_the_leaving_block_s_height():
         "arrivalDepth(%s,'pages',%s)" % (json.dumps(point), "undefined" if side is None else json.dumps(side))
         for side in sides
     )
-    assert node(["arrivalDepth"], expr) == [pytest.approx(176), 256, 256, 256, 256]
+    assert node(["placeOnPage", "arrivalDepth"], expr) == [pytest.approx(176), 256, 256, 256, 256]
+
+
+def test_arrival_depth_from_a_float_is_its_box_s_height():
+    """A leaving float carried to the point's page stands where its first box does: 0.3 down page 3 from the point at
+    0.5 of a 1000px page is 200px above the point's depth."""
+    point = {"page": 3, "y": 0.5, "depth": 256, "pageHeight": 1000}
+    expr = "arrivalDepth(%s,'pages',%s)" % (json.dumps(point), json.dumps(FLOAT))
+    assert node(["placeOnPage", "arrivalDepth"], expr) == pytest.approx(56)
 
 
 def test_arrival_note_per_level_and_reason():
@@ -189,8 +218,8 @@ def test_departure_note_on_the_build_on_screen_and_for_no_place():
 
 
 def test_departure_place_only_on_the_build_on_screen():
-    """The page, y and boxes of from when it was measured on the build on screen; none for another build, a place error,
-    a side with no page or no from."""
+    """The page, y and boxes of from when it was measured on the build on screen - a float's first box's page and top
+    when no box is on its page -; none for another build, a place error, a side with no page or no from."""
     cases = [
         (BLOCK, "pages"),
         ({**BLOCK, "from": {k: v for k, v in SIDE.items() if k != "boxes"}}, "pages"),
@@ -201,14 +230,16 @@ def test_departure_place_only_on_the_build_on_screen():
     ]
     boxed = {**BLOCK, "from": {**SIDE, "boxes": [{"page": 3, "frac": [0.1, 0.42, 0.8, 0.03]}]}}
     cases[0] = (boxed, "pages")
+    cases.append(({**BLOCK, "from": FLOAT}, "pages"))
     expr = "[%s]" % ",".join("departurePlace(%s,%s)" % (json.dumps(a), json.dumps(b)) for a, b in cases)
-    assert node(["departurePlace"], expr) == [
+    assert node(["placeOnPage", "departurePlace"], expr) == [
         {"page": 3, "y": 0.42, "boxes": [{"page": 3, "frac": [0.1, 0.42, 0.8, 0.03]}]},
         {"page": 3, "y": 0.42, "boxes": []},
         None,
         None,
         None,
         None,
+        {"page": 3, "y": 0.3, "boxes": FLOAT["boxes"]},
     ]
 
 

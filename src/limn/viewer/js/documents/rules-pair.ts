@@ -108,16 +108,28 @@ function landingHolds(asked: AskedPlace, now: AskedPlace, answer: PairPlaceAnswe
 function stayHolds(asked: AskedPlace, now: AskedPlace, answer: PairPlaceAnswer, elapsedMs: number) {
   return visitHolds(asked, now, elapsedMs) && (answer.level === 'none' || !!(answer.to && answer.to.place_error));
 }
+// Where a side's place stands on its pages: its page and y - where its first line prints (spec §4) -, unless none of
+// its boxes is on that page: a float the build carried to a later page leaves its first line's record behind, so the
+// place is its first box's page and top. A box on the page keeps the first line's place, as a range running into the
+// next column can hold a box above it. null for a side with no page. Pure.
+function placeOnPage(side: PairSide | undefined) {
+  if (!side || typeof side.page !== 'number' || typeof side.y !== 'number') return null;
+  const boxes = side.boxes || [],
+    page = side.page;
+  if (!boxes.length || boxes.some((box) => box.page === page)) return { page, y: side.y };
+  return { page: boxes[0].page, y: boxes[0].frac[1] };
+}
 // How far under the PDF pane's top an arriving place stands (px): as far from the reading point's depth as the leaving
-// block's first line (from) stood from the point, when from was measured on the point's page and on the build the point
-// was read on (build); else at the point's own depth. Pure.
+// block's place (from, placeOnPage) stood from the point, when from was measured on the point's page and on the build
+// the point was read on (build); else at the point's own depth. Pure.
 function arrivalDepth(
   point: { page: number; y: number; depth: number; pageHeight: number },
   build: string,
   from: PairSide | undefined,
 ) {
-  if (!from || from.page !== point.page || from.pdf_build !== build || typeof from.y !== 'number') return point.depth;
-  return point.depth + (from.y - point.y) * point.pageHeight;
+  const place = placeOnPage(from);
+  if (!from || !place || place.page !== point.page || from.pdf_build !== build) return point.depth;
+  return point.depth + (place.y - point.y) * point.pageHeight;
 }
 // The note an arrival shows for answer: why no place was given, why the arriving side has no page, or that the place is
 // a whole group or section; null for a block. Pure.
@@ -140,13 +152,13 @@ function departureNote(answer: PairPlaceAnswer, build?: string) {
     return translate(DEPARTURE_ERROR_NOTE.not_in_build);
   return null;
 }
-// Where a list row's own side (from) lands on build `build`, the build on screen: its page, its y and the boxes its
-// range takes, when it was measured on that build; null when it has no page there. Pure.
+// Where a list row's own side (from) lands on build `build`, the build on screen: its page and y (placeOnPage) and the
+// boxes its range takes, when it was measured on that build; null when it has no page there. Pure.
 function departurePlace(answer: PairPlaceAnswer, build: string) {
   const from = answer.from;
   if (!from || from.place_error || from.pdf_build !== build) return null;
-  if (typeof from.page !== 'number' || typeof from.y !== 'number') return null;
-  return { page: from.page, y: from.y, boxes: from.boxes || [] };
+  const place = placeOnPage(from);
+  return place ? { page: place.page, y: place.y, boxes: from.boxes || [] } : null;
 }
 // The line range a side of a lag row is asked by (GET /api/pair-place): its first range, or - for a side with none -
 // the one line it stands after, else before; null for a side with neither. Pure.
@@ -244,6 +256,7 @@ export {
   visitHolds,
   landingHolds,
   stayHolds,
+  placeOnPage,
   arrivalDepth,
   arrivalNote,
   departureNote,

@@ -26,6 +26,7 @@ import {
   landingHolds,
   linkedPartner,
   pairRoles,
+  placeOnPage,
   pointKey,
   sideRange,
   stayHolds,
@@ -102,15 +103,16 @@ function rememberedPlace(ask: PlaceAsk) {
   if (!memo || memo.key !== ask.key || memo.doc !== ask.leaving) return null;
   return !shown || !to || to.pdf_build === shown.pages_build ? memo.answer : null;
 }
-// Brings the arrival to answer's place when the answer may still move the view (landingHolds): at once when it lands
-// at the arrival's own draw (instant), else in a glide, with the flash on the place's boxes. An answer that gives no
+// Brings the arrival to answer's place (placeOnPage) when the answer may still move the view (landingHolds): at once
+// when it lands at the arrival's own draw (instant), else in a glide, with the flash on the place's boxes. An answer that gives no
 // place, or none on a page, keeps the view while its visit holds (stayHolds). Either says its note (arrivalNote) on the
 // status line; an answer that does neither is dropped unsaid.
 function arriveAt(ask: PlaceAsk, answer: PairPlaceAnswer, elapsedMs: number, asked: AskedPlace, instant: boolean) {
   const now = visitNow(),
-    to = answer.to;
-  if (landingHolds(asked, now, answer, elapsedMs) && to && typeof to.page === 'number' && typeof to.y === 'number') {
-    pairPlaces().placeAt(to.page, to.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
+    to = answer.to,
+    place = placeOnPage(to);
+  if (landingHolds(asked, now, answer, elapsedMs) && to && place) {
+    pairPlaces().placeAt(place.page, place.y, arrivalDepth(ask.point, ask.build, answer.from), instant);
     pairPlaces().flashBoxes(to.boxes || []);
   } else if (!stayHolds(asked, now, answer, elapsedMs)) return;
   sayArrival(answer);
@@ -244,21 +246,14 @@ function pressLagRow(act: string | undefined, index: number) {
 // The [짝 자리 보기] requests out, by the pin's document and lines: a press on a pin whose request is out sends nothing
 // and waits for that answer, even from a button the list drew again meanwhile.
 const PIN_PLACES_OUT = new Map<string, Promise<PairPlaceAnswer>>();
-// Shows answer's place in the document on screen: it stands depth px under the PDF pane's top - at once when the
+// Shows answer's place (placeOnPage) in the document on screen: it stands depth px under the PDF pane's top - at once when the
 // arrival's own draw shows it (instant), else in a glide - and its boxes flash, when the answer gives a place on a page
 // of the build on screen. Its note says why there is none, or that the place is a whole group or section (sayArrival).
 function landPinPlace(answer: PairPlaceAnswer, depth: number, instant: boolean) {
-  const to = answer.to;
-  if (
-    answer.level !== 'none' &&
-    to &&
-    !to.place_error &&
-    typeof to.page === 'number' &&
-    typeof to.y === 'number' &&
-    META &&
-    to.pdf_build === META.pages_build
-  ) {
-    pairPlaces().placeAt(to.page, to.y, depth, instant);
+  const to = answer.to,
+    place = placeOnPage(to);
+  if (answer.level !== 'none' && to && !to.place_error && place && META && to.pdf_build === META.pages_build) {
+    pairPlaces().placeAt(place.page, place.y, depth, instant);
     pairPlaces().flashBoxes(to.boxes || []);
   }
   sayArrival(answer);
