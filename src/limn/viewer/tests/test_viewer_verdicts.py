@@ -7315,6 +7315,62 @@ class PageVerdictRetry(VerdictBase):
         self.assertEqual(pins[fresh]["verdict"], "채택")
         self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
 
+    def queue_accept_over_hold(self):
+        """Keep the first accept's response in flight while a newer hold appears and the user presses accept again."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (first,) = self.take_held(page)
+        reply = self.answer(first.request)
+        accepted = json.loads(reply["body"])["id"]
+        held = verdict_as(self, ALICE, 1, "보류")
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertIn(f"판정 #{held} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        word.click()
+        return page, first, reply, accepted, held
+
+    def check_queued_accept_after_failed_read(self, path):
+        """A failed refresh cannot confirm that the newer hold still needs superseding."""
+        page, first, reply, accepted, held = self.queue_accept_over_hold()
+        self.assertEqual(self.call("POST", f"/api/pins/{held}/drop", {})[0], 200)
+        page.route(path, lambda route: route.abort(), times=1)
+        with page.expect_request(path):
+            first.fulfill(**reply)
+        settle(page)
+        self.assertEqual(list(self.pins()), [accepted])
+
+    def test_queued_accept_after_a_failed_live_read_does_not_duplicate_the_current_accept(self):
+        """The active list that would have shown the earlier accept as current was lost."""
+        self.check_queued_accept_after_failed_read("**/api/pins?all=1")
+
+    def test_queued_accept_after_a_failed_trash_read_does_not_duplicate_the_current_accept(self):
+        """The Trash response that would have shown the newer hold withdrawn was lost."""
+        self.check_queued_accept_after_failed_read("**/api/pins/dropped")
+
+    def check_queued_accept_during_pick(self, *, drop_hold):
+        """A withdrawal seen during the queued pick invalidates the choice to supersede the hold."""
+        page, first, reply, accepted, held = self.queue_accept_over_hold()
+        self.held_pick = []
+        first.fulfill(**reply)
+        (pick,) = self._take_held(page, "held_pick", "no pick on queued choice", 10000)
+        dropped, remaining = (held, accepted) if drop_hold else (accepted, held)
+        self.assertEqual(self.call("POST", f"/api/pins/{dropped}/drop", {})[0], 200)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(remaining))
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(list(self.pins()), [remaining])
+
+    def test_queued_accept_cannot_duplicate_an_accept_restored_to_current_during_pick(self):
+        """The hold disappeared during the pick, leaving the earlier accept current."""
+        self.check_queued_accept_during_pick(drop_hold=True)
+
+    def test_queued_accept_cannot_recreate_an_accept_withdrawn_during_pick(self):
+        """The earlier accept disappeared during the pick even though the line still shows the same hold."""
+        self.check_queued_accept_during_pick(drop_hold=False)
+
     def test_a_queued_repeat_cannot_replace_two_verdicts_deleted_between_reads(self):
         """A repeat queued while both pins were live cannot save again or claim success after both reach Trash."""
         page, older, saved = self.unanswered_change()

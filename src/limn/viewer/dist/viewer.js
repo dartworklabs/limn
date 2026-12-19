@@ -41587,6 +41587,8 @@ function pageSaveContext(page) {
   };
 }
 
+/** A repeat may supersede the visible verdict only while both it and the earlier save are confirmed live. */
+
 // Saves word key as a verdict about page `page`'s whole target: a pick of the whole page on the build it was pressed
 // on, the body pageVerdictBody makes of it, with no note, saved as a fix request for the agent. The composer's
 // selection and draft stay as they are. The word becomes the page's current verdict - a new pin (the agent runs the
@@ -41599,7 +41601,7 @@ function pageSaveContext(page) {
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
 // page's verdict by then. No save opens the reason popover: the line offers [이유 추가], and 'Enter 이유 쓰기' while
 // the keys act on it.
-/** Verify replays before offering undo or moving a reason. A queued press can supersede a visibly newer verdict. */
+/** Verify replays before offering undo or moving a reason. Recheck a queued choice after picking its target. */
 async function savePageVerdict(
   page,
   key,
@@ -41607,6 +41609,7 @@ async function savePageVerdict(
   givenContext,
   queuedRetry,
   droppedAtPress = DROPPED,
+  supersede,
 ) {
   const context = givenContext || pageSaveContext(page);
   if (!context) return;
@@ -41614,7 +41617,21 @@ async function savePageVerdict(
   if (SAVING_LINES.has(slot)) return;
   const visit = context.visit,
     sameLogin = () => META?.me.login === context.login,
-    here = () => sameLogin() && DOC === context.doc;
+    here = () => sameLogin() && DOC === context.doc,
+    sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
+  /** Use an applied snapshot only. A split live and Trash read cannot confirm either verdict. */
+  const canSupersede = ({ savedId, visibleId }) => {
+    const current = currentVerdictOn(context.doc, page);
+    return (
+      sameScope() &&
+      composerQueue().keyed() &&
+      current?.id === visibleId &&
+      verdictOf(current) !== key &&
+      !!findAnyPin(savedId) &&
+      !!findAnyPin(visibleId) &&
+      !DROPPED.some((pin) => pin.id === savedId || pin.id === visibleId)
+    );
+  };
   const fail = (text) => {
     if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
   };
@@ -41632,6 +41649,7 @@ async function savePageVerdict(
     fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
   };
   let saved = false,
+    listed = false,
     got = 0;
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
@@ -41668,8 +41686,7 @@ async function savePageVerdict(
   if (pending && !retry) PAGE_SAVE_KEYS.delete(page);
   /** A queued repeat can outlive the list entry for its write. Keep its original baseline across retries. */
   const rememberKey = () => {
-    if (attempt && currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || ''))
-      PAGE_SAVE_KEYS.set(page, attempt);
+    if (attempt && sameScope()) PAGE_SAVE_KEYS.set(page, attempt);
   };
   if (queuedRetry) rememberKey();
   if (onUndo) refocusLineWord(page, key);
@@ -41713,6 +41730,7 @@ async function savePageVerdict(
     });
     /** A refusal rules out this attempt only. Only a confirmed, previously visible deletion permits one fresh key. */
     const write = async (reuse, replacedId = 0) => {
+      if (reuse && !composerQueue().keyed()) return null;
       const idem = composerQueue().keyed() ? reuse?.idem || composerQueue().key() : undefined;
       if (!reuse && idem) {
         // Picking or verifying a replay may have changed the line. A restore of any known verdict is still older.
@@ -41765,7 +41783,9 @@ async function savePageVerdict(
       );
       return null;
     };
-    const result = await write(retry);
+    // The pick can outlast either verdict. Keep the old key for any further repeats until the new write actually starts.
+    if (supersede && (!canSupersede(supersede) || !(await loadPins()) || !canSupersede(supersede))) return;
+    const result = await write(supersede ? undefined : retry);
     if (!result || !sameLogin()) return;
     const { id } = result;
     saved = true;
@@ -41788,7 +41808,7 @@ async function savePageVerdict(
     );
     // the reason popover: a draft on this line moves to the new verdict
     if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
-    if (!result.replay) await loadPins();
+    listed = !!result.replay || (await loadPins());
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
@@ -41834,24 +41854,22 @@ async function savePageVerdict(
       if (!(cur && verdictOf(cur) === next.key)) {
         // The last write may have replaced a replay. Carry its key even if the refreshed line retired it.
         const samePress = next.key === key && next.visit.seq === visit.seq && next.build === context.build;
-        // A repeat can answer a newer choice only if it saw that very verdict and our own save is still live.
-        const answersNewer =
-          saved &&
-          cur &&
-          cur.id === next.visibleId &&
-          cur.id > got &&
-          findAnyPin(got) &&
-          !DROPPED.some((pin) => pin.id === got);
-        const fresh = here() && !samePress ? pageSaveContext(page) : null;
-        if (next.how === 'key') KEY_SAVE_OUT.add(slot);
-        savePageVerdict(
-          page,
-          next.key,
-          !!next.how,
-          fresh || context,
-          samePress && !answersNewer ? attempt : undefined,
-          next.dropped,
-        );
+        // A failed refresh leaves stale rows. Never use them to turn a repeat into a new write.
+        const choice =
+          samePress && attempt && listed && next.visibleId > got ? { savedId: got, visibleId: next.visibleId } : null;
+        if (!samePress || (composerQueue().keyed() && (attempt || !saved))) {
+          const fresh = here() && !samePress ? pageSaveContext(page) : null;
+          if (next.how === 'key') KEY_SAVE_OUT.add(slot);
+          savePageVerdict(
+            page,
+            next.key,
+            !!next.how,
+            fresh || context,
+            samePress ? attempt : undefined,
+            next.dropped,
+            choice && canSupersede(choice) ? choice : undefined,
+          );
+        }
       }
     }
     settleFailedCancelDraft(slot);
