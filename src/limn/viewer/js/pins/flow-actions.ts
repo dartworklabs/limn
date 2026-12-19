@@ -5,6 +5,7 @@ import {
   DOC,
   DONE_ALL,
   DROPPED,
+  META,
   OPEN_ALL,
   PINS,
   REVIEW_ALL,
@@ -35,23 +36,47 @@ import {
 import { showChange } from '../revisions/flow.ts';
 import { drawStatus } from '../documents/view-status.ts';
 import { drawTrash } from './view-cards.ts';
-import { PINS_APPLIED_SEQ, drawPins, loadPins, marks } from './flow-list.ts';
+import { PINS_APPLIED_SEQ, drawPins, loadPins, loadPinsNow, marks } from './flow-list.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
 import { $, searchToPage } from '../platform/dom.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { confirmFields, pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { pdoc } from '../documents/state.ts';
 import { CONFIRMING, CONFIRMING_PIN, PURGING, markMine } from './state.ts';
-async function closePin(id: number) {
+/** The card revision and actor of the first press, shared by all its retries. */
+interface CloseAttempt {
+  readonly baseRev: number;
+  readonly login: string | undefined;
+}
+/** An already closed pin also answers 200. A different revision or known closer rules out our own close. */
+function matchesClose(pin: Pin | null, attempt: CloseAttempt): boolean {
+  if (pin?.rev !== attempt.baseRev + 1) return false;
+  const by = pin.closed_by?.login;
+  return !by || !attempt.login || by === attempt.login;
+}
+/** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
+async function closePin(id: number, original?: CloseAttempt) {
   const cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = OPEN_ALL.find((pin) => pin.id === id) || null;
+  if (!record && !original) {
+    await loadPins();
+    return;
+  }
+  const attempt = original || { baseRev: record?.rev ?? 0, login: META?.me?.login };
   try {
-    const { data } = await api('POST /api/pins/{id}/close', {
+    const { status, data } = await api('POST /api/pins/{id}/close', {
       id,
+      body: { base_rev: attempt.baseRev },
       what: '완료',
       where: NOTICE_HOST.LIST,
-      retry: () => closePin(id),
+      expect: [409],
+      retry: () => closePin(id, attempt),
     });
+    if (status === 409 || isRefusal(data) || (data.ok && !matchesClose(data.pin, attempt))) {
+      if (await loadPinsNow())
+        bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
+      return;
+    }
     if (!data.ok) {
       bannerNote(NOTICE_HOST.LIST, translateTemplate('완료 실패 — 핀 #{id} 이 없습니다', { id }), NOTICE_KIND.ERR);
     } else {

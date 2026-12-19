@@ -57,7 +57,20 @@ class Typst(Base):
             result = self.builds.build_all(self.doc)
         self.assertIsInstance(result, BuildFailed)
         self.assertIn("cargo install", result.detail)
+        self.assertEqual(result.src_hash, artifacts.doc_fingerprint(self.doc, ps.APP.C.state))
         self.assertFalse((self.src / "paper.pdf").exists())
+
+    def test_same_typst_files_in_different_roots_have_distinct_fingerprints(self):
+        """The input names and file bytes alone cannot tell the two registered trees apart."""
+        hashes = set()
+        for name in ("first", "second"):
+            root = self.src / name
+            root.mkdir()
+            main = root / "paper.typ"
+            main.write_text("Same text.")
+            doc = Doc("paper", "Paper", "typst", root, main, paths=ps.APP.C.paths)
+            hashes.add(artifacts.doc_fingerprint(doc, ps.APP.C.state))
+        self.assertEqual(len(hashes), 2)
 
     def test_timeout_and_protocol_mismatch_keep_the_screen(self):
         """A timed-out helper and a mismatched installation fail without publishing any pages."""
@@ -143,6 +156,38 @@ class Typst(Base):
             self.assertIsInstance(self.builds.init_doc(doc, no_build=True, wait=True), BuildSkipped)
             pdf = artifacts.cur_pages(doc) / doc.pdf_name
             self.assertIn(folder.name, subprocess.check_output(["pdftotext", pdf, "-"], text=True))
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_included_file_becomes_the_main_in_the_same_tree(self):
+        """The PDF name and source files stay the same, but the wrapper must disappear."""
+        first = self.src / "first" / "main.typ"
+        second = self.src / "second" / "main.typ"
+        first.parent.mkdir()
+        second.parent.mkdir()
+        first.write_text('Wrapper\n\n#include "../second/main.typ"\n')
+        second.write_text('#include "../section.typ"\n')
+
+        def start(main):
+            doc = Doc("paper", "Paper", "typst", self.src, main, paths=ps.APP.C.paths)
+            ps.APP.set_docs([doc])
+            result = self.builds.init_doc(doc, no_build=True, wait=True)
+            pdf = artifacts.cur_pages(doc) / doc.pdf_name
+            return result, subprocess.check_output(["pdftotext", pdf, "-"], text=True)
+
+        original, text = start(first)
+        self.assertIsInstance(original, BuildOk)
+        self.assertIn("Wrapper", text)
+        self.assertIn("First paragraph.", text)
+        self.assertIsInstance(start(first)[0], BuildSkipped)
+        replacement, text = start(second)
+        self.assertNotIn("Wrapper", text)
+        self.assertIn("First paragraph.", text)
+        self.assertIsInstance(replacement, BuildOk)
+        self.assertNotEqual(original.src_hash, replacement.src_hash)
+        self.assertIsInstance(start(second)[0], BuildSkipped)
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),

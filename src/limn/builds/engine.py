@@ -688,8 +688,8 @@ def _stored_recipe(folder: Path) -> object:
 
 def _matches_registration(doc: Manuscript, pages: Path, state: Path) -> bool:
     """Can startup reuse this publication for the registered source? Check the saved copy's recipe so an edit to
-    the checkout alone does not invalidate --no-build. For an older recipe or Typst, which only know paths inside
-    the copy, require the entry file and the source fingerprint of the successful publication to agree."""
+    the checkout alone does not invalidate --no-build. For an older recipe or Typst, also require the last
+    successful publication's fingerprint. Only the fingerprint identifies the entry point among Typst inputs."""
     main = doc.main_rel.as_posix()
     if doc.uses_typst:
         if main not in build.build_reads(doc, pages.name):
@@ -1387,7 +1387,7 @@ def compile_typst(
             except (OSError, ValueError) as exc:
                 return BuildFailed("typst", str(exc), None, [], round(time.monotonic() - start, 1), pulled, None, None)
         when = max((f.mtime for f in scan.values()), default=0.0)
-        src_hash = build.fingerprint_of(scan)
+        src_hash = build.fingerprint_of(scan, typst=doc)
         tail = ""
         build.state_update(doc, phase="typst")
         try:
@@ -1407,7 +1407,7 @@ def compile_typst(
         except (OSError, ValueError, OverflowError, RecursionError) as exc:
             return BuildFailed("typst", str(exc), tail, [], round(time.monotonic() - start, 1), pulled, when, src_hash)
         kept = build.without_apart(doc, scan, reads)
-        src_hash = build.fingerprint_of(kept)
+        src_hash = build.fingerprint_of(kept, typst=doc)
         when = max((f.mtime for f in kept.values()), default=0.0)
         new = render_pages(doc, out / "document.pdf", [], cfg.dpi, notes=notes, remember_geometry=cfg.remember_geometry)
         elapsed = round(time.monotonic() - start, 1)

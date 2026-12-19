@@ -1414,11 +1414,14 @@ def scan_sources(
     return out
 
 
-def fingerprint_of(scan: Mapping[str, ScannedSource]) -> str:
+def fingerprint_of(scan: Mapping[str, ScannedSource], *, typst: BuildDoc | None = None) -> str:
     """Manuscript fingerprint - a hash of (relative path, content digest) in the order scan lists them. mtime is not
     included: a file whose content is unchanged but timestamp changed (e.g. via git checkout) should not change the
-    layout."""
+    layout. Typst records the main alongside all included files, with no separate recipe. Bind its fingerprint to
+    the registered root and entry point so a former include cannot stand in for the main on restart."""
     h = hashlib.sha256()
+    if typst is not None:
+        h.update(b"\0typst\0" + os.fsencode(typst.src) + b"\0" + os.fsencode(typst.main) + b"\0")
     for rel, f in scan.items():
         h.update(rel.encode("utf-8", "surrogateescape") + b"\0" + f.digest)
     return h.hexdigest()[:32]
@@ -1426,7 +1429,7 @@ def fingerprint_of(scan: Mapping[str, ScannedSource]) -> str:
 
 def source_fingerprint(D: BuildDoc, root: Path, state_dir: Path, reads: frozenset[str] = frozenset()) -> str:
     """Manuscript fingerprint over the files iter_sources yields (same arguments): fingerprint_of their scan."""
-    return fingerprint_of(scan_sources(D, root, state_dir, reads))
+    return fingerprint_of(scan_sources(D, root, state_dir, reads), typst=D if D.uses_typst else None)
 
 
 def without_apart(D: BuildDoc, scan: Mapping[str, ScannedSource], reads: frozenset[str]) -> dict[str, ScannedSource]:

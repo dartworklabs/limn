@@ -30799,16 +30799,36 @@ function placeReadingMark(mark, onlyIfCovered = false) {
 // [완료] on an open card. Done (or sent to review, for a screen without identity): a row in the card's place with
 // [되돌리기] (reopenPin) for NOTICE_MS - other presses never end it (docs/handbook/viewer.md §알림 자리). A refusal: a
 // banner on top of the panel.
-async function closePin(id) {
+/** The card revision and actor of the first press, shared by all its retries. */
+/** An already closed pin also answers 200. A different revision or known closer rules out our own close. */
+function matchesClose(pin, attempt) {
+  if (pin?.rev !== attempt.baseRev + 1) return false;
+  const by = pin.closed_by?.login;
+  return !by || !attempt.login || by === attempt.login;
+}
+/** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
+async function closePin(id, original) {
   const cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = OPEN_ALL.find((pin) => pin.id === id) || null;
+  if (!record && !original) {
+    await loadPins();
+    return;
+  }
+  const attempt = original || { baseRev: record?.rev ?? 0, login: META?.me?.login };
   try {
-    const { data } = await api('POST /api/pins/{id}/close', {
+    const { status, data } = await api('POST /api/pins/{id}/close', {
       id,
+      body: { base_rev: attempt.baseRev },
       what: '완료',
       where: NOTICE_HOST.LIST,
-      retry: () => closePin(id),
+      expect: [409],
+      retry: () => closePin(id, attempt),
     });
+    if (status === 409 || isRefusal(data) || (data.ok && !matchesClose(data.pin, attempt))) {
+      if (await loadPinsNow())
+        bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
+      return;
+    }
     if (!data.ok) {
       bannerNote(NOTICE_HOST.LIST, translateTemplate('완료 실패 — 핀 #{id} 이 없습니다', { id }), NOTICE_KIND.ERR);
     } else {
