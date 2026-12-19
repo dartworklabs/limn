@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.79 — 2026-12-19
+
+The viewer now shows translation pairs: switch a pair's link, land on the same paragraph when you change to the
+other document, see a pin's place in its partner, and list the paragraphs whose source moved ahead of the
+translation. No HTTP path, field or `pins.md` line changes.
 
 - **The viewer shows translation pairs (ADR-0067).** On a paired document a link switch (`연결 켜짐`/`연결 꺼짐`,
   who switched it and when in its tip) stands beside the source link, in the documents popover while that link is
