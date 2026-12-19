@@ -1,4 +1,4 @@
-"""Revision preconditions for HTTP claim and close requests."""
+"""Revision preconditions for HTTP claim, close and reopen requests."""
 
 from collections.abc import Mapping
 

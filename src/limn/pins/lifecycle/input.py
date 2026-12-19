@@ -184,8 +184,8 @@ class ReopenBody(NamedTuple):
 
 def parse_reopen(d: Json) -> ReopenBody | InputRejected:
     """A POST /api/pins/{id}/reopen body, in the order the server has always checked it: the optional reason
-    (parse_thread_text, recorded in the thread when the pin was closed), then mentions. Any other field - a close's
-    reply or review sent to reopen, say - is ignored."""
+    (parse_thread_text, recorded in the thread when the pin was closed), then mentions. The handler checks the
+    optional revision separately. Other fields, such as a close's reply or review, are ignored."""
     reason = parse_thread_text(d.get("reason"), "reason", required=False)
     if isinstance(reason, InputRejected):
         return reason

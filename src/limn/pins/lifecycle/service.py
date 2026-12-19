@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Any, TypeAlias
 
 from limn.pins.context import Event, LocalPublication, PinContext, Row, load_pin, typed_actor
-from limn.pins.guard_rules import StaleRevision, revision_conflict
+from limn.pins.guard_rules import BaseRevision, StaleRevision, revision_conflict
 from limn.pins.lifecycle.rules import (
     AgentCannotConfirm,
     AlreadyClosed,
@@ -37,6 +37,7 @@ from limn.pins.pages import keep_pages
 from limn.security.access import PostAuthority, require_authority
 
 UnchangedClose: TypeAlias = AlreadyClosed | StaleRevision | PinNotFound
+ReopenResult: TypeAlias = OpenPin | StaleRevision | PinNotFound
 
 
 @dataclass(frozen=True)
@@ -129,20 +130,31 @@ class PinLifecycle:
         return out
 
     def reopen_pin(
-        self, pid: int, actor: PostAuthority, reason: str | None = None, hints: Iterable[str] | None = None
-    ) -> OpenPin | PinNotFound:
-        """Reopen pin pid under the pin lock; a closed pin records the reason and notifies (see _reopen). rev goes up
-        even for a pin that was already open."""
+        self,
+        pid: int,
+        actor: PostAuthority,
+        reason: str | None = None,
+        hints: Iterable[str] | None = None,
+        base_rev: BaseRevision | None = None,
+    ) -> ReopenResult:
+        """Reopen under the pin lock only if the optional revision still matches after resync.
+
+        A successful reopen bumps the revision even for an open pin. Only a closed pin records the reason
+        and notifies. A stale request returns the current pin without applying either change.
+        """
         ctx = self.context()
         require_authority(actor, ctx.authority_scope, "reopen", pid)
         evs: list[Event | None] = []
 
-        def fn(pins: list[Pin]) -> tuple[OpenPin | PinNotFound, bool]:
-            """The transact() step: reopen pin pid in place (always a write) and queue its notices."""
+        def fn(pins: list[Pin]) -> tuple[ReopenResult, bool]:
+            """Check the resynced pin before reopening it or queuing notices."""
             found = load_pin(pins, pid)
             if isinstance(found, PinNotFound):
                 return found, False
             i, pin = found
+            conflict = revision_conflict(pin, base_rev)
+            if conflict is not None:
+                return conflict, False
             opened = _reopen(ctx, pin, pins, actor, reason, hints, evs)
             pins[i] = opened
             return opened, True

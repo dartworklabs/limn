@@ -5,7 +5,8 @@
 - Review confirmation follows the close shown when you opened the result, even if the pin was closed again in the same second.
 - Retrying **Done** after a lost response uses the pin revision you originally saw. The viewer refreshes
   a reopened or reassigned pin and leaves it open. It offers no **Undo** for a close that someone else completed.
-  Clicking **Undo** fetches the pin and checks that the original close is still current before requesting a reopen.
+  Clicking **Undo** checks the original close and sends its revision to the server. If the pin changes
+  before the server can reopen it, the viewer refreshes the pin list and reports the conflict.
 - When a pin save loses its response, Limn checks the original save key. A matching note on another pin can no longer offer to undo that pin.
 - Retrying the same verdict on the same page and build reuses the original save key if both the save
   response and lookup are lost, or if the pin list fails to show the saved verdict.
@@ -17,6 +18,7 @@
 - Reusing a view-only PDF document key for a different file withholds the previous file's PDF and
   pages, even if rendering the replacement fails and Limn restarts again.
 - **Agent API (ADR-0072).** Confirmation accepts an optional `close_id`. Claim and close accept an optional `base_rev` to reject stale requests. A close that attempts a figure refresh can report whether the local figure is current, pending or unknown.
+- **Agent API (ADR-0073).** Reopen accepts an optional `base_rev` and returns the latest pin on a revision conflict.
 - The agent guide explains how to check a lost close or reply response, count actionable pins within scope and verify a Typst rebuild or figure publication separately from pin review.
 
 ## 0.4.80 — 2026-12-19

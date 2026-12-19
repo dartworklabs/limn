@@ -299,7 +299,7 @@ JSON 키·쿼리 매개변수·단일값 보안 헤더는 각각 한 번만 보�
 | `POST /api/pins/{id}/reply` | 답글 `{"text"}`(≤1000자). 에이전트의 답글은 기본으로 상태를 바꾸지 않는다. 사람이 닫힌 핀에 답글을 달면 규칙에 따라 핀이 다시 열릴 수 있다. 응답에 `reopened`·`state`. 선택 `"reopen": true/false` 가 규칙보다 앞선다 |
 | `GET /api/pins/{id}` | 핀 한 건(스레드 전부) — pins.md 가 스레드를 3건까지만 실을 때. 제안 수정의 `suggest` 와 `suggest_state` 도 여기서 읽는다 |
 | `POST /api/pins/{id}/confirm` | 검토 대기 → 완료(**사람만**). 선택 `done_at`·`close_id`로 검토한 닫기를 지정한다 |
-| `POST /api/pins/{id}/reopen` | 다시 연다(옛 `reply`·`ref`·`changes` 삭제). 선택 `{"reason"}` 은 스레드에 남는다 |
+| `POST /api/pins/{id}/reopen` | 다시 연다(옛 `reply`·`ref`·`changes` 삭제). 선택 `reason`은 스레드에 남는다. 다시 열려는 판의 `rev`를 선택 `base_rev`로 보낸다. `409 conflict`면 응답의 핀을 확인한 뒤 다시 시도한다 |
 | `POST /api/pins/{id}/edit` | 메모·범위 수정(`base_rev` 필수) 또는 `note_append`. `suggest: {base, text}` 는 LaTeX·Typst·Markdown·텍스트 줄 핀에 제안 수정을 넣고 `null` 은 지운다. 판정 핀은 메모 수준만 고친다(그 밖은 `400 verdict_fixed`) |
 | `POST /api/pins/{id}/drop` | 핀을 휴지통으로 뺀다. 30일 동안 `/restore` 로 되살린다(영구 삭제 `/purge` 는 소유자만). 판정 핀은 안 된다: 에이전트는 둘 다 `403 verdict_human` |
 | `POST /api/rebuild?async=1` | LaTeX·Typst 문서의 PDF 재빌드(`kind: "tex"` 또는 `"typst"`. 그림·보기 전용·Markdown·텍스트 문서는 `400`. 빌드 명령이 있는 그림 문서만 그 명령을 돌린다). 진행은 `GET /api/build`. 여러 문서면 둘 다 `&doc=<키>`. 원고가 화면 빌드와 같으면 바로 `ok` 와 `unchanged: true` 로 끝난다. 처음부터 다시 빌드하려면 `&force=1` 을 붙인다(셸 탈출 프로그램만 읽는 파일을 바꿨을 때) |

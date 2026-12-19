@@ -82,16 +82,15 @@ def close(
             if publication is not None:
                 answer["publication"] = publication
             return answer
-        case StaleRevision(pin=pin):
-            raise HTTPError(409, "conflict", pin=app.public(pin.record), reason="conflict")
-        case AlreadyClosed() | PinNotFound():
+        case AlreadyClosed() | StaleRevision() | PinNotFound():
             return state_answer(result, app.public, app.pin_state)
 
 
 def reopen(app: LifecycleApp, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
-    """Parse, decide, and answer POST /api/pins/{id}/reopen after shared guards."""
+    """Reopen at the optional observed revision or return the current public pin on conflict."""
     reason, hints = accepted(lifecycle_input.parse_reopen(body))
-    return state_answer(app.pin_lifecycle.reopen_pin(pid, actor, reason, hints), app.public, app.pin_state)
+    result = app.pin_lifecycle.reopen_pin(pid, actor, reason, hints, base_rev=base_revision(body))
+    return state_answer(result, app.public, app.pin_state)
 
 
 def confirm(app: LifecycleApp, pid: int, actor: PostAuthority, body: dict[str, Any]) -> Body:
@@ -102,14 +101,16 @@ def confirm(app: LifecycleApp, pid: int, actor: PostAuthority, body: dict[str, A
 
 
 def state_answer(
-    result: OpenPin | ReviewPin | DonePin | AlreadyClosed | PinNotFound, show: Show, state_of: StateOf
+    result: OpenPin | ReviewPin | DonePin | AlreadyClosed | StaleRevision | PinNotFound, show: Show, state_of: StateOf
 ) -> Body:
-    """POST /api/pins/{id}/close and /reopen: the pin as it stands now and its state, or ok:false."""
+    """Return the pin and state for close and reopen, ok:false for a miss, or 409 with the latest pin if stale."""
     match result:
         case OpenPin(record=record) | ReviewPin(record=record) | DonePin(record=record):
             return {"ok": True, "pin": show(record), "state": state_of(record)}
         case AlreadyClosed(pin=ReviewPin(record=record) | DonePin(record=record)):
             return {"ok": True, "pin": show(record), "state": state_of(record)}
+        case StaleRevision(pin=pin):
+            raise HTTPError(409, "conflict", pin=show(pin.record), reason="conflict")
         case PinNotFound():
             return {"ok": False, "pin": None, "state": None}
 

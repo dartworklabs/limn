@@ -30968,7 +30968,7 @@ function confirmPin(id, guide) {
     rec: pin,
   });
 }
-/** Check the row's original close against the live pin and any newer list before sending its undo. */
+/** Preflight the row's close for older servers and bind the write to that same revision in case the pin changes. */
 async function reopenPin(id, revision) {
   let ok = false;
   try {
@@ -30988,8 +30988,20 @@ async function reopenPin(id, revision) {
       await closeConflict();
       return false;
     }
-    const answer = await api('POST /api/pins/{id}/reopen', { id, what: '다시 열기', where: NOTICE_HOST.LIST });
-    if (!answer.data?.ok || answer.data.pin?.id !== id || pinState(answer.data.pin) !== PIN_STATE.OPEN) {
+    const { status, data: reopened } = await api('POST /api/pins/{id}/reopen', {
+      id,
+      body: { base_rev: revision },
+      what: '다시 열기',
+      where: NOTICE_HOST.LIST,
+      expect: [409],
+    });
+    if (
+      status === 409 ||
+      isRefusal(reopened) ||
+      !reopened?.ok ||
+      reopened.pin?.id !== id ||
+      pinState(reopened.pin) !== PIN_STATE.OPEN
+    ) {
       await closeConflict();
       return false;
     }

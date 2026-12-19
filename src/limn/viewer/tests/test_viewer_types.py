@@ -606,6 +606,7 @@ class DeclaredEndpointAnswers(AccessBase):
         self.answer("PinStateAnswer", "POST", "/api/pins/%d/close" % pid, {})
         done = self.answer("PinAnswer", "GET", "/api/pins/%d" % pid)["pin"]
         self.answer("PinConflict", "POST", edit, {"lo": 9, "hi": 9, "base_rev": done["rev"]}, 409)  # done
+        self.answer("PinConflict", "POST", "/api/pins/%d/reopen" % pid, {"base_rev": rev}, 409)
         self.answer("PinStateAnswer", "POST", "/api/pins/%d/reopen" % pid, {})
         self.answer("PinStateAnswer", "POST", "/api/pins/%d/close" % pid, {})
         self.answer("PinStateAnswer", "POST", "/api/pins/%d/confirm" % pid, {}, headers=ALICE)

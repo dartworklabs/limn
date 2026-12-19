@@ -1,9 +1,11 @@
-"""Exercise the close and confirmation guards through the HTTP handler and real pin and notice stores."""
+"""Exercise lifecycle guards through the HTTP handler and real pin and notice stores."""
+
+import os
 
 import pytest
 from hypothesis import given, strategies as st
 
-from limn.pins.guard_rules import StaleRevision
+from limn.pins.guard_rules import StaleRevision, revision_conflict
 from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import AlreadyClosed, CloseRequest, PinClosed, ShownCloseChanged, confirm, decide_close
 from limn.pins.model import DonePin, OpenPin, ReviewPin
@@ -97,6 +99,65 @@ class ConfirmCloseId(AccessBase):
             status, body = self.call("POST", path + "/confirm", {"close_id": value}, BOB)
             assert (status, body.get("reason")) == (400, "bad_close_id")
         assert ps.APP.C.pins_jsonl.read_bytes() == before
+
+
+@given(st.one_of(st.booleans(), st.floats(), st.text()))
+def test_revision_guard_rejects_noninteger_inputs_from_direct_callers(value):
+    """A direct caller cannot authorize a reopen with True or a float equal to revision one."""
+    with pytest.raises(ValueError, match="base_rev"):
+        revision_conflict(DonePin.from_record({"done": True, "rev": 1}), value)
+
+
+class ReopenRevision(AccessBase):
+    """Undo applies to the observed revision even when another writer has restored the same state."""
+
+    def test_replaying_undo_cannot_reopen_a_later_close(self):
+        """The first undo succeeds once. A replay after another close preserves its thread and notifications."""
+        path = f"/api/pins/{self.pin_id(ALICE)}"
+        first = self.call("POST", path + "/close", {"reply": "first"}, BOB)[1]["pin"]
+        undo = {"base_rev": float(first["rev"]), "reason": "redo"}
+        status, opened = self.call("POST", path + "/reopen", undo, BOB)
+        assert (status, opened["state"], opened["pin"]["rev"]) == (200, "open", first["rev"] + 1)
+        assert opened["pin"]["thread"][-1]["text"] == "redo"
+        for action, payload, actor, state in (
+            ("close", {"reply": "second"}, None, "review"),
+            ("confirm", {}, ALICE, "done"),
+        ):
+            status, latest = self.call("POST", path + "/" + action, payload, actor)
+            assert (status, latest["state"]) == (200, state)
+            before = ps.APP.C.pins_jsonl.read_bytes(), ps.APP.notices.read()[0]
+            assert [event["type"] for event in before[1]].count("reopened") == 1
+            status, body = self.call("POST", path + "/reopen", undo, BOB)
+            assert status == 409
+            assert body == {"error": "conflict", "reason": "conflict", "pin": latest["pin"]}
+            assert (ps.APP.C.pins_jsonl.read_bytes(), ps.APP.notices.read()[0]) == before
+
+    def test_reopen_checks_even_an_open_pin_after_resync(self):
+        """A line move commits before the guard. The stale reopen cannot add another revision or a thread entry."""
+        pid = self.pin_id(ALICE)
+        later = self.main.stat().st_mtime + 5
+        self.main.write_text("% inserted\n" + self.main.read_text(encoding="utf-8"), encoding="utf-8")
+        os.utime(self.main, (later, later))
+        status, body = self.call("POST", f"/api/pins/{pid}/reopen", {"base_rev": 0}, BOB)
+        assert status == 409
+        assert body["reason"] == body["error"] == "conflict"
+        assert (body["pin"]["lo"], body["pin"]["rev"]) == (5, 1)
+        stored = self.pin(pid)
+        assert (stored["lo"], stored["rev"]) == (5, 1)
+        assert "reopened_at" not in stored and not stored.get("thread")
+        assert not ps.APP.notices.read()[0]
+
+    def test_bad_revision_is_not_an_unguarded_reopen(self):
+        """A malformed revision leaves the result untouched. A request without a body remains valid."""
+        path = f"/api/pins/{self.pin_id(ALICE)}"
+        closed = self.call("POST", path + "/close", headers=BOB)[1]["pin"]
+        before = ps.APP.C.pins_jsonl.read_bytes(), ps.APP.notices.read()[0]
+        for value in (None, True, False, 1.5, "1", [], 10**400):
+            status, body = self.call("POST", path + "/reopen", {"base_rev": value}, BOB)
+            assert (status, body.get("reason")) == (400, "not_integer")
+        assert (ps.APP.C.pins_jsonl.read_bytes(), ps.APP.notices.read()[0]) == before
+        status, opened = self.call("POST", path + "/reopen", headers=BOB)
+        assert (status, opened["state"], opened["pin"]["rev"]) == (200, "open", closed["rev"] + 1)
 
 
 class CloseRevision(AccessBase):
