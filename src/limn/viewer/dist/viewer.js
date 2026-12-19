@@ -35892,8 +35892,7 @@ function setReadingLinePages(readingPage, keyedPage) {
   KEYED_PAGE = keyedPage;
 }
 
-// The press made on a line while its save was out, by line (pageLineSlot) - the last one: applied when that save is
-// done (pressPageVerdict).
+/** Keep the last press and its Trash snapshot. A deletion first seen while the press waits cannot authorize a new pin. */
 const NEXT_PRESS = new Map();
 
 // A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press
@@ -36133,8 +36132,9 @@ let VERDICT_ORDER_CACHE = { lists: [], by: new Map() };
 // sameLines says is about the same lines). The page verdict line (pageVerdictPins) and a card's '이전 판정' marker
 // (verdictSuperseder) both read this one order, so they never disagree. Built once per change of the lists (an index,
 // not a scan per card).
+/** Exclude pins deleted between the live read and the later Trash read, even if the earlier rows still name them. */
 function verdictOrder(doc) {
-  const lists = [OPEN_ALL, REVIEW_ALL, DONE_ALL, CONFIRMING_PIN.size, META && META.kind, DOCS];
+  const lists = [OPEN_ALL, REVIEW_ALL, DONE_ALL, DROPPED, CONFIRMING_PIN.size, META && META.kind, DOCS];
   if (
     VERDICT_ORDER_CACHE.lists.length !== lists.length ||
     VERDICT_ORDER_CACHE.lists.some((x, index) => x !== lists[index])
@@ -36144,7 +36144,7 @@ function verdictOrder(doc) {
   if (hit) return hit;
   const kind = docKindOf(doc),
     groups = new Map(),
-    seen = new Set();
+    seen = new Set(DROPPED.map((pin) => pin.id));
   for (const pin of OPEN_ALL.concat(REVIEW_ALL, DONE_ALL, [...CONFIRMING_PIN.values()])) {
     if (seen.has(pin.id) || pdoc(pin) !== doc || !verdictOf(pin)) continue;
     seen.add(pin.id);
@@ -41443,8 +41443,9 @@ function verdictPress(button, how) {
 //   Pressing a word never makes a second pin of the word that is current. Right after it was taken back the same word
 //   waits CANCEL_HOLD_MS (TAKEN_BACK_HOLD): a double press takes back one verdict and does not save it again.
 // - Any other word saves (savePageVerdict), a confirm word on its second press.
-/** Bind a queued press to the visit it came from so an in-flight retry survives a document switch. */
+/** Bind a queued press to the person, visit and Trash they saw, even if the earlier save refreshes the list. */
 function pressPageVerdict(choice, page, how) {
+  if (!META) return;
   const key = choice.key,
     where = VERDICT_PLACE.PAGE,
     armed = isArmedHere(key, where, page) && !!ARMED_VERDICT && armStillHolds(ARMED_VERDICT);
@@ -41461,7 +41462,13 @@ function pressPageVerdict(choice, page, how) {
     }
     disarmVerdict(false);
     hideTip();
-    NEXT_PRESS.set(pageLineSlot(page), { key, how: how || '', visit: captureVisit() });
+    NEXT_PRESS.set(pageLineSlot(page), {
+      key,
+      how: how || '',
+      visit: captureVisit(),
+      login: META.me.login,
+      dropped: DROPPED,
+    });
     drawPageVerdicts();
     return;
   }
@@ -41588,20 +41595,22 @@ function pageSaveContext(page) {
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
 // page's verdict by then. No save opens the reason popover: the line offers [이유 추가], and 'Enter 이유 쓰기' while
 // the keys act on it.
-/** Reuse a matching press's key until the line catches up. Only a verified write may hand focus to its reason. */
+/** Reuse a matching press's key until the line catches up. Verify replays before offering undo or moving a reason. */
 async function savePageVerdict(
   page,
   key,
   byKeyboard,
   givenContext,
   queuedRetry,
+  droppedAtPress = DROPPED,
 ) {
   const context = givenContext || pageSaveContext(page);
   if (!context) return;
   const slot = pageLineSlot(page, context.doc);
   if (SAVING_LINES.has(slot)) return;
   const visit = context.visit,
-    here = () => DOC === context.doc;
+    sameLogin = () => META?.me.login === context.login,
+    here = () => sameLogin() && DOC === context.doc;
   const fail = (text) => {
     if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
   };
@@ -41650,8 +41659,7 @@ async function savePageVerdict(
   drawPageVerdicts();
   // Bind the retry before picking. A list read during the pick may show this very verdict and retire its key.
   const pending = currentVisit(visit) ? PAGE_SAVE_KEYS.get(page) : undefined,
-    retry = pending?.key === key ? pending.idem : queuedRetry,
-    droppedAtPress = DROPPED;
+    retry = pending?.key === key ? pending.idem : queuedRetry;
   let idem = retry;
   if (pending && !retry) PAGE_SAVE_KEYS.delete(page);
   if (onUndo) refocusLineWord(page, key);
@@ -41672,6 +41680,7 @@ async function savePageVerdict(
         silent: true,
       })
     ).data;
+    if (!sameLogin()) return;
     if (isRefusal(answer)) {
       failed(errText(answer));
       if (answer.pdf_build_gone && here()) refreshDoc().catch(() => {});
@@ -41692,18 +41701,22 @@ async function savePageVerdict(
       assignee: ASSIGNEE_AGENT,
       verdict: key,
     });
-    // A lost reply and a lost replay lookup leave the word unpressed. So does a failed list read after success.
-    // Keep only the key in this visit, never a verdict in the offline queue.
-    /** A refusal rules out this attempt only. An earlier write with the same key may already have landed. */
+    /** Keep this visit's key while the press is uncertain, even if a list briefly showed the pin during the pick. */
+    const rememberKey = () => {
+      if (idem && currentVisit(visit))
+        PAGE_SAVE_KEYS.set(page, { visit, login: context.login, build: context.build, previousId, key, idem });
+    };
+    /** A refusal rules out this attempt only. Only a confirmed, previously visible deletion permits one fresh key. */
     const write = async (reuse) => {
       idem = composerQueue().keyed() ? reuse || composerQueue().key() : undefined;
-      if (idem && !reuse && currentVisit(visit))
-        PAGE_SAVE_KEYS.set(page, { visit, login: context.login, build: context.build, previousId, key, idem });
+      if (!reuse) rememberKey();
+      let data;
       try {
-        const { data } = await api('POST /api/pin', { body: { ...body, idem }, what: '판정 저장', silent: true });
-        if (!savedPin(data)) throw new Error('POST /api/pin answered no pin');
-        return data;
+        const sent = await api('POST /api/pin', { body: { ...body, idem }, what: '판정 저장', silent: true });
+        if (!savedPin(sent.data)) throw new Error('POST /api/pin answered no pin');
+        data = sent.data;
       } catch (error) {
+        if (!sameLogin()) return null;
         if (isApiError(error) && error.status && error.status < 500) {
           if (!reuse) {
             if (currentVisit(visit)) PAGE_SAVE_KEYS.delete(page);
@@ -41713,12 +41726,32 @@ async function savePageVerdict(
         }
         const result = idem && composerQueue().keyed() ? await lookupPinSave(idem, context.doc, API_WAIT.READ) : null;
         if (!result || isRefusal(result)) throw error;
-        return result;
+        data = result;
       }
+      if (!sameLogin()) return null;
+      if (!data.replay) return data;
+      // Both the retry and the lookup can name a deleted pin. A failed or overtaken read proves nothing.
+      const loaded = await loadPins();
+      if (!sameLogin()) return null;
+      const { id } = data,
+        dropped = DROPPED.some((pin) => pin.id === id),
+        live = findAnyPin(id);
+      if (loaded && live && !dropped) return data;
+      if (loaded && !live && dropped && reuse && composerQueue().keyed() && droppedAtPress.some((pin) => pin.id === id))
+        return write();
+      rememberKey();
+      failed(
+        !loaded
+          ? translate('서버에 닿지 않습니다')
+          : dropped
+            ? translateTemplate('핀 #{id} 삭제됨', { id })
+            : translateTemplate('핀 #{id} 이 없습니다', { id }),
+      );
+      return null;
     };
-    // A replay can name a pin already in Trash before this click. Only that exact id proves this is a new press.
-    const first = await write(retry);
-    const { id } = first.replay && droppedAtPress.some((pin) => pin.id === first.id) ? await write() : first;
+    const result = await write(retry);
+    if (!result || !sameLogin()) return;
+    const { id } = result;
     saved = true;
     got = id;
     sourceOk('page-verdict');
@@ -41739,12 +41772,13 @@ async function savePageVerdict(
     );
     // the reason popover: a draft on this line moves to the new verdict
     if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
-    await loadPins();
+    if (!result.replay) await loadPins();
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
     const x = isApiError(error) ? error : null;
-    if (!saved) failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
+    if (!saved && sameLogin())
+      failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
     document.removeEventListener('focusin', moved);
     SAVING_LINES.delete(slot);
@@ -41762,7 +41796,7 @@ async function savePageVerdict(
     // one moved away from meanwhile: written on this verdict wherever the person is now
     settleDetachedReason(slot, saved ? got : 0, key);
     drawPageVerdicts();
-    if (currentVisit(visit) && byKeyboard && !away) {
+    if (sameLogin() && currentVisit(visit) && byKeyboard && !away) {
       const reasonOpen = findMaybe(
         document,
         '#doc .pv[data-page="' + page + '"] [data-act="pv-reason-open"]',
@@ -41779,13 +41813,13 @@ async function savePageVerdict(
     }
     const next = NEXT_PRESS.get(slot);
     NEXT_PRESS.delete(slot);
-    if (next) {
+    if (next && next.login === context.login && sameLogin()) {
       const cur = currentVerdictOn(context.doc, page); // the last press made meanwhile, on the document it was made on
       if (!(cur && verdictOf(cur) === next.key)) {
         const samePress = next.key === key && next.visit.seq === visit.seq && !currentVisit(visit);
         const fresh = here() && !samePress ? pageSaveContext(page) : null;
         if (next.how === 'key') KEY_SAVE_OUT.add(slot);
-        savePageVerdict(page, next.key, !!next.how, fresh || context, samePress ? idem : undefined);
+        savePageVerdict(page, next.key, !!next.how, fresh || context, samePress ? idem : undefined, next.dropped);
       }
     }
     settleFailedCancelDraft(slot);

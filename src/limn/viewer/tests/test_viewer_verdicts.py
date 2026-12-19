@@ -7243,6 +7243,153 @@ class PageVerdictRetry(VerdictBase):
         self.assertEqual(list(self.pins()), [saved])
         self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
 
+    def check_no_save_notice(self, page):
+        """An unverified replay must claim neither a save nor an undo, on the page or the status line."""
+        notices = " ".join(page.locator("#status, .nt-chip").all_text_contents())
+        self.assertNotIn("저장됨", notices)
+        self.assertNotIn("되돌리기", notices)
+
+    def check_unconfirmed(self, page):
+        """A retry that found no live verdict leaves the word unpressed and reports the failure on its line."""
+        self.check_no_save_notice(page)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIsNone(page.evaluate(LINE, 1)["cancel"])
+
+    def check_withdrawn_replay(self, page, saved):
+        """A newly discovered deletion wins. Only another press after seeing Trash can save a new verdict."""
+        settle(page)
+        self.assertEqual(list(self.pins()), [])
+        _, trash = self.call("GET", "/api/pins/dropped")
+        self.assertEqual([p["id"] for p in trash["dropped"]], [saved])
+        self.check_unconfirmed(page)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        (fresh,) = self.pins().values()
+        self.assertNotEqual(fresh["id"], saved)
+        self.assertEqual(fresh["verdict"], "채택")
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh["id"])
+
+    def test_retry_after_a_rate_limit_discovers_a_deletion_without_offering_undo(self):
+        """A replay after a 429 still names the first pin even if another tab deleted it before the retry."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        word = page.locator(WORD % (1, "채택"))
+        page.route("**/api/pin", lambda route: route.fulfill(status=429, json={"error": "Too many requests"}), times=1)
+        word.click()
+        settle(page)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        word.click()
+        self.check_withdrawn_replay(page, saved)
+
+    def test_a_deletion_before_the_lookup_answer_wins_over_a_lost_write(self):
+        """Even the automatic replay-only lookup can answer after the saved pin went to Trash."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        self.held = []
+        page.locator(WORD % (1, "채택")).click()
+        (write,) = self.take_held(page)
+        self.forward(_Swallowed(write))
+        (saved,) = self.pins()
+        self.held = []
+        write.abort()
+        (lookup,) = self.take_held(page)
+        reply = self.answer(lookup.request)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        lookup.fulfill(**reply)
+        self.check_withdrawn_replay(page, saved)
+
+    def test_a_repeat_queued_before_discovering_a_deletion_cannot_recreate_the_verdict(self):
+        """The queued press belongs to the retry, even if Trash is known by the time it runs."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        word = page.locator(WORD % (1, "채택"))
+        self.held = []
+        word.click()
+        (retry,) = self.take_held(page)
+        reply = self.answer(retry.request)
+        word.click()
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        retry.fulfill(**reply)
+        self.check_withdrawn_replay(page, saved)
+
+    def hold_retry_after_deletion(self, page):
+        """Show Trash before the retry, then hold the server's replay while another change intervenes."""
+        saved = self.lose_answers(page)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        self.assertTrue(page.evaluate("loadPins()"))
+        self.held = []
+        page.locator(WORD % (1, "채택")).click()
+        (retry,) = self.take_held(page)
+        return saved, retry, self.answer(retry.request)
+
+    def test_a_restored_pin_is_not_duplicated_by_a_retry_that_saw_trash(self):
+        """A restore before the replay arrives makes the original pin live again, despite Trash at press time."""
+        page = self.on("fig")
+        saved, retry, reply = self.hold_retry_after_deletion(page)
+        self.assertEqual(self.call("POST", "/api/pins/%d/restore" % saved, {})[0], 200)
+        retry.fulfill(**reply)
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_a_failed_trash_read_keeps_the_retry_until_the_pin_is_verified(self):
+        """The live rows alone cannot confirm a replay. A later press must still find that same pin."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        page.route("**/api/pins/dropped", lambda route: route.abort(), times=1)
+        word = page.locator(WORD % (1, "채택"))
+        word.click()
+        settle(page)
+        self.check_unconfirmed(page)
+        word.click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_a_retry_that_saw_trash_cannot_save_as_the_next_person(self):
+        """An old replay arriving after a change of login must not write a fresh verdict for the new user."""
+        page = self.on("fig")
+        _, retry, reply = self.hold_retry_after_deletion(page)
+        self.WHO = BOB
+        page.evaluate("refreshDoc()")
+        self.assertEqual(page.evaluate("META.me.login"), BOB["Tailscale-User-Login"])
+        retry.fulfill(**reply)
+        settle(page)
+        self.assertEqual(list(self.pins()), [])
+        self.check_no_save_notice(page)
+
+    def delete_after_live_rows(self, page):
+        """Hold the real live rows from before the deletion so the subsequent Trash read will disagree."""
+        saved = self.lose_answers(page)
+        self.held_list = []
+        page.locator(WORD % (1, "채택")).click()
+        (rows,) = self.take_held_list(page)
+        old = self.answer(rows.request)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        return saved, rows, old
+
+    def test_trash_read_after_the_live_rows_rules_out_an_undo_for_a_deleted_verdict(self):
+        """A deletion between the two reads puts the pin in both answers. The later Trash entry wins."""
+        page = self.on("fig")
+        saved, rows, old = self.delete_after_live_rows(page)
+        rows.fulfill(**old)
+        self.check_withdrawn_replay(page, saved)
+
+    def test_a_superseded_list_cannot_confirm_a_replay_or_forget_its_key(self):
+        """A stale live list overtaken by a deletion grants no undo. A retry after restore finds the original."""
+        page = self.on("fig")
+        saved, rows, old = self.delete_after_live_rows(page)
+        self.assertTrue(page.evaluate("loadPins()"))
+        rows.fulfill(**old)
+        settle(page)
+        self.check_unconfirmed(page)
+        self.assertEqual(self.call("POST", "/api/pins/%d/restore" % saved, {})[0], 200)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
     def test_repeat_queued_during_a_refused_retry_recovers_the_original_verdict(self):
         """A repeat queued before a retry is refused still belongs to the first, unanswered save."""
         page = self.on("fig")

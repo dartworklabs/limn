@@ -15,6 +15,10 @@
 - Retrying the same verdict on the same page and build reuses the original save key if both the save
   response and lookup are lost, or if the pin list fails to show the saved verdict. A rejected retry,
   such as a rate limit, keeps the original key for the same memo or verdict.
+- When a page verdict retry returns an existing pin, Limn checks the refreshed pin list before
+  showing success, **Undo**, or a prompt to enter a reason. If the list cannot confirm the pin
+  or another tab deleted it during the retry, the save reports a failure. A later press can save
+  a new verdict once the same pin is already known to be in Trash and a fresh list confirms it.
 - When a document key is reused for a different manuscript path, startup rejects an old PDF when build evidence identifies the previous source.
   For Typst, this includes choosing a previously included file as the new main file. On upgrade, existing
   Typst documents rebuild once even with `--no-build`. Pins from the previous PDFs may show estimated positions.

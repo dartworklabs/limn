@@ -10,6 +10,7 @@ import {
   OPEN_ALL,
   REVIEW_ALL,
   DONE_ALL,
+  DROPPED,
   DOCS,
   DEFAULT_DOC,
 } from '../app/state.ts';
@@ -175,8 +176,9 @@ let VERDICT_ORDER_CACHE: { lists: unknown[]; by: Map<string, VerdictOrder> } = {
 // sameLines says is about the same lines). The page verdict line (pageVerdictPins) and a card's '이전 판정' marker
 // (verdictSuperseder) both read this one order, so they never disagree. Built once per change of the lists (an index,
 // not a scan per card).
+/** Exclude pins deleted between the live read and the later Trash read, even if the earlier rows still name them. */
 function verdictOrder(doc: string): VerdictOrder {
-  const lists = [OPEN_ALL, REVIEW_ALL, DONE_ALL, CONFIRMING_PIN.size, META && META.kind, DOCS];
+  const lists = [OPEN_ALL, REVIEW_ALL, DONE_ALL, DROPPED, CONFIRMING_PIN.size, META && META.kind, DOCS];
   if (
     VERDICT_ORDER_CACHE.lists.length !== lists.length ||
     VERDICT_ORDER_CACHE.lists.some((x, index) => x !== lists[index])
@@ -186,7 +188,7 @@ function verdictOrder(doc: string): VerdictOrder {
   if (hit) return hit;
   const kind = docKindOf(doc),
     groups: Map<string, { t: VerdictTarget; all: { p: Pin; t: VerdictTarget }[] }> = new Map(),
-    seen = new Set<number>();
+    seen = new Set(DROPPED.map((pin) => pin.id));
   for (const pin of OPEN_ALL.concat(REVIEW_ALL, DONE_ALL, [...CONFIRMING_PIN.values()])) {
     if (seen.has(pin.id) || pdoc(pin) !== doc || !verdictOf(pin)) continue;
     seen.add(pin.id);
