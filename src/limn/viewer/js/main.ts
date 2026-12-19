@@ -262,7 +262,7 @@ import {
   openCardPreview,
   loadPins,
   loadServerPins,
-  serverPinsCurrent,
+  serverActivePinIds,
   setListOrder,
   toggleSection,
   marks,
@@ -497,7 +497,7 @@ setComposerVerdict({
   undo: verdictUndo,
   dropped: verdictDropped,
 });
-setComposerPins({ load: loadPins, loadServerPins, serverPinsCurrent, drop: dropPin });
+setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
 setPinFields({ snipEdit: editSnip, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({

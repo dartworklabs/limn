@@ -30687,8 +30687,9 @@ async function loadPeople() {
 // A refresh that started earlier must not replace one already applied from a newer request. A failed request claims no
 // snapshot.
 let PINS_LOAD_SEQ = 0,
-  PINS_APPLIED_SEQ = 0,
-  PINS_SERVER_SEQ = 0;
+  PINS_APPLIED_SEQ = 0;
+// Capture membership before the review filter and optimistic actions can hide a live pin.
+let SERVER_ACTIVE_PIN_IDS = null;
 // Applies an accepted snapshot: announces transitions on the status line, keeps active editors honest (an edit or reply
 // whose pin left says so there too, with a dot on [핀 N]), then redraws the current document.
 /**
@@ -30751,7 +30752,7 @@ function applyPinLists(rows, dropped, lists) {
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
 // stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
-/** Apply both lists together and record whether the server answered both. Offline copies remain displayable. */
+/** Apply both lists together. Retain active ids for verification only when both answers came from the server. */
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
   let active;
@@ -30790,7 +30791,7 @@ async function loadPins() {
   // All-document lists drive notices; only the current document's open and done pins drive its marks and rows.
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
-  if (!active.cached && !trash.cached) PINS_SERVER_SEQ = seq;
+  SERVER_ACTIVE_PIN_IDS = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
   applyPinLists(rows, dropped, derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING));
   return true;
 }
@@ -30807,7 +30808,12 @@ async function loadPinsNow() {
 
 /** Only an applied snapshot with two network answers can confirm a write or withdrawal. */
 function serverPinsCurrent() {
-  return PINS_SERVER_SEQ > 0 && PINS_SERVER_SEQ === PINS_APPLIED_SEQ;
+  return SERVER_ACTIVE_PIN_IDS !== null;
+}
+
+/** Active ids as received, including hidden rows. A cached half or no applied pair leaves no server evidence. */
+function serverActivePinIds() {
+  return SERVER_ACTIVE_PIN_IDS;
 }
 
 /** A later applied read can supply the proof, provided neither half of its snapshot is a stored copy. */
@@ -33261,9 +33267,11 @@ async function savePin(verdict) {
     request = JSON.stringify([visit, intent, login, fields, body]),
     previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
   // Only an unambiguous server deletion at the press can authorize a replacement. A restore advances the revision.
-  const droppedAtPress = new Map();
-  if (previous && composerPins().serverPinsCurrent() && DROPPED.length) {
-    for (const pin of DROPPED) if (pin.rev !== undefined) droppedAtPress.set(pin.id, pin.rev);
+  const droppedAtPress = new Map(),
+    activeAtPress = previous && DROPPED.length ? composerPins().serverActivePinIds() : null;
+  if (activeAtPress) {
+    for (const pin of DROPPED)
+      if (pin.rev !== undefined && !activeAtPress.has(pin.id)) droppedAtPress.set(pin.id, pin.rev);
     for (const list of [OPEN_ALL, REVIEW_ALL, DONE_ALL]) for (const pin of list) droppedAtPress.delete(pin.id);
   }
   /** A different visit, person or selection cannot inherit a pending key or authorize another write. */
@@ -33383,21 +33391,22 @@ async function savePin(verdict) {
       return null;
     }
     if (!data.replay) return data;
-    // Replays include Trash. A cached or split snapshot can neither confirm the save nor authorize another write.
+    // Both the raw server pair and the local lists must agree. A pending confirmation or drop can hide a live row.
     const { id } = data,
-      loaded = (await composerPins().loadServerPins()) && composerPins().serverPinsCurrent(),
+      active = (await composerPins().loadServerPins()) ? composerPins().serverActivePinIds() : null,
+      serverLive = active?.has(id),
       dropped = DROPPED.find((pin) => pin.id === id),
       live = findAnyPin(id);
-    if (loaded && live && !dropped) return data;
+    if (serverLive && live && !dropped) return data;
     if (!ownsRequest()) return null;
-    if (loaded && !live && dropped && attempt && composerQueue().keyed()) {
+    if (active && !serverLive && !live && dropped && attempt && composerQueue().keyed()) {
       const revision = droppedAtPress.get(id);
       if (revision !== undefined && revision === dropped.rev) return write(null);
     }
     if (idem) setComposeRetrySave({ request, idem, top });
-    const why = !loaded
+    const why = !active
       ? translate('서버에 닿지 않습니다')
-      : live && dropped
+      : serverLive || live
         ? translateTemplate('{name}{p} 바뀌었습니다', { name: translate('핀 목록'), p: '이' })
         : dropped
           ? translateTemplate('핀 #{id} 삭제됨', { id })
@@ -46221,7 +46230,7 @@ setComposerVerdict({
   undo: verdictUndo,
   dropped: verdictDropped,
 });
-setComposerPins({ load: loadPins, loadServerPins, serverPinsCurrent, drop: dropPin });
+setComposerPins({ load: loadPins, loadServerPins, serverActivePinIds, drop: dropPin });
 setComposerQueue({ pick: offlinePick, save: offlineQueueSave, keyed: () => OFF.idem, key: offlineKey });
 setPinFields({ snipEdit: editSnip, drawReplyOutcome: renderReplyOutcome });
 setPinVerdicts({

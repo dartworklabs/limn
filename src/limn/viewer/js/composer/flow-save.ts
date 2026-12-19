@@ -254,9 +254,11 @@ async function savePin(verdict?: string) {
     request = JSON.stringify([visit, intent, login, fields, body]),
     previous = COMPOSE.retrySave?.request === request ? COMPOSE.retrySave : null;
   // Only an unambiguous server deletion at the press can authorize a replacement. A restore advances the revision.
-  const droppedAtPress = new Map<number, number>();
-  if (previous && composerPins().serverPinsCurrent() && DROPPED.length) {
-    for (const pin of DROPPED) if (pin.rev !== undefined) droppedAtPress.set(pin.id, pin.rev);
+  const droppedAtPress = new Map<number, number>(),
+    activeAtPress = previous && DROPPED.length ? composerPins().serverActivePinIds() : null;
+  if (activeAtPress) {
+    for (const pin of DROPPED)
+      if (pin.rev !== undefined && !activeAtPress.has(pin.id)) droppedAtPress.set(pin.id, pin.rev);
     for (const list of [OPEN_ALL, REVIEW_ALL, DONE_ALL]) for (const pin of list) droppedAtPress.delete(pin.id);
   }
   /** A different visit, person or selection cannot inherit a pending key or authorize another write. */
@@ -376,21 +378,22 @@ async function savePin(verdict?: string) {
       return null;
     }
     if (!data.replay) return data;
-    // Replays include Trash. A cached or split snapshot can neither confirm the save nor authorize another write.
+    // Both the raw server pair and the local lists must agree. A pending confirmation or drop can hide a live row.
     const { id } = data,
-      loaded = (await composerPins().loadServerPins()) && composerPins().serverPinsCurrent(),
+      active = (await composerPins().loadServerPins()) ? composerPins().serverActivePinIds() : null,
+      serverLive = active?.has(id),
       dropped = DROPPED.find((pin) => pin.id === id),
       live = findAnyPin(id);
-    if (loaded && live && !dropped) return data;
+    if (serverLive && live && !dropped) return data;
     if (!ownsRequest()) return null;
-    if (loaded && !live && dropped && attempt && composerQueue().keyed()) {
+    if (active && !serverLive && !live && dropped && attempt && composerQueue().keyed()) {
       const revision = droppedAtPress.get(id);
       if (revision !== undefined && revision === dropped.rev) return write(null);
     }
     if (idem) setComposeRetrySave({ request, idem, top });
-    const why = !loaded
+    const why = !active
       ? translate('서버에 닿지 않습니다')
-      : live && dropped
+      : serverLive || live
         ? translateTemplate('{name}{p} 바뀌었습니다', { name: translate('핀 목록'), p: '이' })
         : dropped
           ? translateTemplate('핀 #{id} 삭제됨', { id })

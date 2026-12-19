@@ -2,7 +2,7 @@
 
 from helpers import add_pin, find_record, ps, trash_records
 from helpers_access import ALICE, BOB, CAROL, actor
-from helpers_browser import BrowserBase, settle, until
+from helpers_browser import BrowserBase, clock_now, clock_still, settle, until
 
 
 class ComposerRetry(BrowserBase):
@@ -13,9 +13,9 @@ class ComposerRetry(BrowserBase):
         self.answer(route.request)
         route.abort()
 
-    def uncertain_save(self, *, lose_list=False):
+    def uncertain_save(self, *, lose_list=False, clock=None):
         """Commit a note but lose its response and either the keyed reply or the following Trash read."""
-        page = self.open(0)
+        page = self.open(0, clock=clock)
         page.evaluate("clearInterval(LIGHT_TIMER)")
         self.open_composer(page)
         page.fill("#note", "Check wording")
@@ -125,18 +125,57 @@ class ComposerRetry(BrowserBase):
         self.assertFalse(ps.APP.snapshot_pins())
         self.check_fresh_save(page, saved)
 
-    def test_retry_with_the_same_pin_in_both_server_lists_cannot_recreate_it(self):
-        """A withdrawal between the two reads leaves a split view. The next press must resolve it before saving."""
-        page, saved = self.uncertain_save()
+    def split_lists(self, page, saved):
+        """Withdraw the pin between the active and Trash reads so the viewer receives it in both lists."""
         route, active = self.hold_retry(page, "**/api/pins?all=1")
         self.drop_elsewhere(page, saved)
         route.fulfill(**active)
         self.check_draft_kept(page)
         self.assertFalse(ps.APP.snapshot_pins())
+
+    def check_split_retry(self, page, saved):
+        """A split view cannot authorize a replacement, even when a local action has hidden the active card."""
         page.click("#btn-save")
+        until(page, "!COMPOSE.saving")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [])
+        self.assertEqual([row["id"] for row in trash_records()], [saved])
         self.check_draft_kept(page)
-        self.assertFalse(ps.APP.snapshot_pins())
+
+    def test_retry_with_the_same_pin_in_both_server_lists_cannot_recreate_it(self):
+        """A withdrawal between the two reads leaves a split view. The next press must resolve it before saving."""
+        page, saved = self.uncertain_save()
+        self.split_lists(page, saved)
+        self.check_split_retry(page, saved)
         self.check_fresh_save(page, saved)
+
+    def test_pending_confirm_cannot_turn_split_lists_into_a_confirmed_deletion(self):
+        """The review card gives way to its own undo row. A retry must keep the draft without a saved-pin chip."""
+        page, saved = self.uncertain_save(clock=clock_now())
+        page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{reply:'Completed',review:true}})", saved)
+        self.split_lists(page, saved)
+        page.evaluate("setSide(true); toggleSection('review', true)")
+        settle(page)
+        clock_still(page)
+        page.click('#review-pins [data-act="confirm"]')
+        self.assertTrue(page.is_visible("#review-pins .nt-row"))
+        self.check_split_retry(page, saved)
+
+    def test_pending_drop_cannot_turn_split_lists_into_a_confirmed_deletion(self):
+        """The open card disappears before the deletion request returns. A retry must still resolve the split."""
+        page, saved = self.uncertain_save()
+        self.split_lists(page, saved)
+        page.evaluate("setSide(true); toggleSection('open', true)")
+        settle(page)
+        pending = []
+        page.route(f"**/api/pins/{saved}/drop", lambda route: pending.append(route), times=1)
+        page.click('#pins [data-act="drop"]')
+        until(page, lambda: page.evaluate("true") and pending)
+        (drop,) = pending
+        try:
+            self.assertFalse(page.is_visible(f'#pins .pin[data-id="{saved}"]'))
+            self.check_split_retry(page, saved)
+        finally:
+            self.forward(drop)
 
     def test_lookup_cannot_confirm_a_withdrawn_pin_from_cached_trash(self):
         """The server's active list predates the withdrawal and the stored Trash list cannot reveal it."""

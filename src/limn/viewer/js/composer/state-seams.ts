@@ -41,8 +41,8 @@ interface ComposerPins {
   load(): Promise<boolean>;
   /** Refresh both lists. A later read may overtake this one, but neither list may come from the offline cache. */
   loadServerPins(): Promise<boolean>;
-  /** Whether the currently displayed pins and Trash both came from the server. */
-  serverPinsCurrent(): boolean;
+  /** Active ids before local list changes, or null unless the current pins and Trash both came from the server. */
+  serverActivePinIds(): ReadonlySet<number> | null;
   /** Takes a pin this person just saved back (undoSave), with what [다시 시도] runs. */
   drop(id: number | null, undoSave: boolean, again?: () => unknown): Promise<boolean>;
 }

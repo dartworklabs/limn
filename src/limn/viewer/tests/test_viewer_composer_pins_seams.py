@@ -35,9 +35,9 @@ function figureShort(page,root){LOG.push(['figureShort',page,root]); return 'sho
 function verdictUndo(id){LOG.push(['undo',id]); return async()=>true;}
 function verdictDropped(){LOG.push(['dropped']);}
 function loadPins(){LOG.push(['load']); return Promise.resolve(true);}
-let SERVER_CURRENT=true;
+let SERVER_IDS=new Set();
 function loadServerPins(){return Promise.resolve(true);}
-function serverPinsCurrent(){return SERVER_CURRENT;}
+function serverActivePinIds(){return SERVER_IDS;}
 function dropPin(id,undoSave,again){LOG.push(['drop',id,undoSave,typeof again]); return Promise.resolve(true);}
 let KEYED=false;
 OFF.idem=false;
@@ -174,35 +174,57 @@ class ComposerSave(unittest.TestCase):
         got = run_save(
             "OFF.idem=true; OPEN_ALL=[{id:8}]; ANSWER=Promise.resolve({status:200,data:{id:8,replay:true}});",
             """
-            SERVER_CURRENT=false;
+            SERVER_IDS=null;
             await savePin();
             const waiting=[!!COMPOSE.current, COMPOSE.retrySave?.idem, !!UNDO];
-            SERVER_CURRENT=true;
+            SERVER_IDS=new Set([8]);
             await savePin();
             console.log(JSON.stringify([waiting, !!COMPOSE.current, BODY.idem, !!UNDO]));
             """,
         )
         self.assertEqual(got, [[True, "k1", False], False, "k1", True])
 
-    def test_replay_cannot_replace_a_pin_shown_in_both_lists_at_either_check(self):
-        """A split live and Trash snapshot at the press or during verification cannot authorize another write."""
+    def test_replay_cannot_replace_a_trashed_pin_still_active_at_either_check(self):
+        """A live id in the response or the local lists prevents replacement even while a local action hides it."""
         for split_at in ("press", "verification"):
-            with self.subTest(split_at=split_at):
-                got = run_save(
-                    "OFF.idem=true; DROPPED=[{id:8,rev:0}]; ANSWER=Promise.resolve({status:200,data:{id:8,replay:true}});",
-                    """
-                    await savePin();
-                    const splitAtPress=%s;
-                    OPEN_ALL=splitAtPress ? [{id:8}] : [];
-                    const retry=savePin();
-                    OPEN_ALL=splitAtPress ? [] : [{id:8}];
-                    ANSWER=Promise.resolve({status:200,data:{id:9}});
-                    await retry;
-                    console.log(JSON.stringify([!!COMPOSE.current, COMPOSE.retrySave?.idem, !!UNDO]));
-                    """
-                    % json.dumps(split_at == "press"),
-                )
-                self.assertEqual(got, [True, "k1", False])
+            for active_in in ("server", "display", "both"):
+                with self.subTest(split_at=split_at, active_in=active_in):
+                    got = run_save(
+                        "OFF.idem=true; DROPPED=[{id:8,rev:0}]; ANSWER=Promise.resolve({status:200,data:{id:8,replay:true}});",
+                        """
+                        await savePin();
+                        const [splitAtPress,activeIn]=%s;
+                        const showSplit=split=>{
+                          SERVER_IDS=new Set(split && activeIn!=='display' ? [8] : []);
+                          OPEN_ALL=split && activeIn!=='server' ? [{id:8}] : [];
+                        };
+                        showSplit(splitAtPress);
+                        const retry=savePin();
+                        showSplit(!splitAtPress);
+                        ANSWER=Promise.resolve({status:200,data:{id:9}});
+                        await retry;
+                        console.log(JSON.stringify([!!COMPOSE.current, COMPOSE.retrySave?.idem, !!UNDO]));
+                        """
+                        % json.dumps([split_at == "press", active_in]),
+                    )
+                    self.assertEqual(got, [True, "k1", False])
+
+    def test_replay_needs_a_live_pin_on_the_server_and_in_the_display_before_undo(self):
+        """Neither a local-only pin nor one hidden for an outstanding action can support completing a replay."""
+        got = run_save(
+            "OFF.idem=true; ANSWER=Promise.resolve({status:200,data:{id:8,replay:true}});",
+            """
+            const states=[];
+            for(const [server,visible] of [[false,true],[true,false],[true,true]]){
+              SERVER_IDS=new Set(server ? [8] : []);
+              OPEN_ALL=visible ? [{id:8}] : [];
+              await savePin();
+              states.push([!!COMPOSE.current, COMPOSE.retrySave?.idem, !!UNDO]);
+            }
+            console.log(JSON.stringify(states));
+            """,
+        )
+        self.assertEqual(got, [[True, "k1", False], [True, "k1", False], [False, None, True]])
 
     def test_a_save_cut_off_goes_into_the_queue(self):
         """Cut off, the pin is kept in the queue with its selection, note, kind and hints; no request goes out."""
