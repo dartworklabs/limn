@@ -3,7 +3,7 @@ import type { MarkdownToken } from './flow-parse.ts';
 import type { RenderContext } from './state.ts';
 import { countedElement, isPlainText, drawText, tokenAttribute, isPauseDue } from './view-elements.ts';
 import { drawLink } from './view-links.ts';
-import { inlineTexRun, drawTexBox, inlineTexBody } from './view-math.ts';
+import { deferFormula, inlineTexRun, drawTexBox, inlineTexBody } from './view-math.ts';
 import { drawImage } from './view-images.ts';
 
 // ---------------- Rendered text -> source lines
@@ -61,6 +61,7 @@ function* drawInline(
   // The pieces of a drawn formula still to pass over: its head drew all of them at once (inlineTexRun), so they add
   // nothing here.
   let skip = 0;
+  let deferredTails: HTMLElement[] | undefined;
   for (let i = 0; i < children.length; i++) {
     const child = children[i],
       top = stack[stack.length - 1];
@@ -139,6 +140,10 @@ function* drawInline(
         }
         const element = countedElement('code', context);
         element.className = 'md-math';
+        if (context.historical) {
+          if (child.info === 'tail') deferredTails?.push(element);
+          else deferredTails = deferFormula(element, run.src, inlineTexBody(child, run.src));
+        }
         top.appendChild(element);
         yield* drawText(element, child.content, work, context);
         break;

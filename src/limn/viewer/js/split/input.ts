@@ -4,44 +4,81 @@
 // press. The pane itself scrolls as any scroller does - a wheel, a finger, its keys once it has the focus - and
 // nothing on it picks or pins.
 import { $ } from '../platform/dom.ts';
+import { endPress, hideTip } from '../platform/tooltip.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { SPLIT } from './state.ts';
 import { SPLIT_SHARE } from './rules.ts';
-import { chooseSideDoc, setShare, sideResized, sideScrolled } from './flow.ts';
+import { chooseSideDoc, setShare, sideResized, sideScrolled, standSplitPanes } from './flow.ts';
 
-// The share a grip at clientX/clientY gives the side pane: the part of the document area after the grip.
-function shareAt(event: PointerEvent) {
-  const center = $('#pdf-center').getBoundingClientRect(),
-    side = $('#split').getBoundingClientRect();
-  return SPLIT.orient === SPLIT_ORIENT.ROW
-    ? (side.right - event.clientX) / (side.right - center.left)
-    : (side.bottom - event.clientY) / (side.bottom - center.top);
+// Keep the initial pointer offset, including presses on the extended hit area. Only the two panes share
+// the available distance, so the divider's own thickness never contributes to a drag.
+function startGripDrag(event: PointerEvent, pending: boolean) {
+  const row = SPLIT.orient === SPLIT_ORIENT.ROW,
+    size = row ? 'width' : 'height',
+    axis = row ? 'clientX' : 'clientY',
+    distance = $('#pdf-center').getBoundingClientRect()[size] + $('#split').getBoundingClientRect()[size],
+    start = event[axis],
+    share = SPLIT.share;
+  return {
+    pointer: event.pointerId,
+    pending,
+    crossedThreshold: (move: PointerEvent) => Math.abs(move[axis] - start) >= 8,
+    shareAt: (move: PointerEvent) => share - (move[axis] - start) / distance,
+  };
 }
 function listenToSplitGrip() {
-  const grip = $('#split-grip');
-  let dragging: number | null = null;
-  grip.addEventListener('pointerdown', (event: PointerEvent) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    event.preventDefault();
-    dragging = event.pointerId;
-    try {
-      grip.setPointerCapture(event.pointerId);
-    } catch (_) {}
+  const grip = $('#split-grip'),
+    swap = $('#split-swap');
+  let dragging: ReturnType<typeof startGripDrag> | null = null,
+    suppressSwap = false;
+  const activate = () => {
+    hideTip();
+    endPress();
     grip.classList.add('on');
     document.body.classList.add('resizing');
-  });
-  grip.addEventListener('pointermove', (event: PointerEvent) => {
-    if (dragging === event.pointerId) setShare(shareAt(event), false);
-  });
+  };
+  const move = (event: PointerEvent) => {
+    if (dragging?.pointer !== event.pointerId) return;
+    if (dragging.pending) {
+      if (!dragging.crossedThreshold(event)) return;
+      dragging.pending = false;
+      suppressSwap = true;
+      activate();
+    }
+    hideTip();
+    setShare(dragging.shareAt(event), false);
+  };
   const end = (event: PointerEvent) => {
-    if (dragging !== event.pointerId) return;
+    if (dragging?.pointer !== event.pointerId) return;
+    const pending = dragging.pending;
     dragging = null;
+    if (pending) return;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
     setShare(SPLIT.share, true);
   };
-  grip.addEventListener('pointerup', end);
-  grip.addEventListener('pointercancel', end);
+  const controls: HTMLElement[] = [grip, swap];
+  for (const control of controls) {
+    control.addEventListener('pointerdown', (event: PointerEvent) => {
+      if (dragging || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+      suppressSwap = false;
+      dragging = startGripDrag(event, control === swap);
+      if (!dragging.pending) {
+        event.preventDefault();
+        activate();
+      }
+      try {
+        control.setPointerCapture(event.pointerId);
+      } catch (_) {}
+    });
+    control.addEventListener('pointermove', move);
+    control.addEventListener('pointerup', end);
+    control.addEventListener('pointercancel', end);
+  }
+  // Capture can deliver a click to the button after a drag. Keyboard clicks have no pointer sequence.
+  swap.addEventListener('click', (event) => {
+    if (suppressSwap && event.detail) event.stopPropagation();
+  });
   grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
   grip.addEventListener('keydown', (event: KeyboardEvent) => {
     const row = SPLIT.orient === SPLIT_ORIENT.ROW,
@@ -77,6 +114,13 @@ function listenToSplit() {
     },
     { passive: true },
   );
+  // A floating pin panel reveals its grip without resizing the document. A docked one
+  // changes the available width. Both affect the direction shown before the split opens.
+  const launch = new ResizeObserver(() => {
+    if (!SPLIT.open) standSplitPanes();
+  });
+  launch.observe($('#grip'));
+  launch.observe($('#pdf-center'));
   let width = 0;
   new ResizeObserver(() => {
     const now = $('#split-body').clientWidth;

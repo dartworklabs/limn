@@ -10,7 +10,7 @@ import { isMarkdownDoc, docInfo } from '../documents/state.ts';
 import { topAnchor } from '../layout/flow.ts';
 import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
 import { pageChanges, pageMarkdown } from './state-seams.ts';
-import { goPage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop, readingDepth } from './view-page-jump.ts';
+import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop, readingDepth } from './view-page-jump.ts';
 // One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
 // Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
 type OutlineEntry = {
@@ -580,14 +580,14 @@ function pickOutline(index: number) {
   pageChanges().setMode('manuscript');
   const top = outlinePickTop(entry);
   if (top === null) {
-    goPage(entry.page);
+    arrivePage(entry.page);
     return;
   }
   glideTo(top);
   arrivalWatch(() => outlinePickTop(entry));
 }
 // Where a pick scrolls the pages to, as #left's scrollTop: a heading with a place on its page (an XYZ destination below
-// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - goPage's arrival (arrivePage: the
+// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - the default arrival (arrivePage: the
 // page's top, or a figure page's figure) - for an entry that names a whole page (frac 0) and for every entry of a
 // figure document, whose pages are its figures.
 function outlinePickTop(entry: OutlineEntry) {

@@ -19,7 +19,7 @@ Limn은 LaTeX·Typst 원고와 벡터 그래픽을 PDF로 띄우고 Markdown 문
 - Typst 원고는 [전용 컴파일러](build-sync.md#typst-빌드)로 PDF와 위치 지도를 함께 만든다.
 - LaTeX 원고: `latexmk` 또는 `pdflatex`/`xelatex`/`lualatex` 기반 빌드. SyncTeX(`.synctex.gz`)가 나오는 환경.
 - 벡터 그래픽: 그림 저장소가 그림을 PDF(그림 한 장이 한 쪽)로 렌더하고 요소 지도(`.limnmap.json`)를 함께 낸 그림. Limn은 렌더하지 않고 두 파일을 가져온다([build-sync.md](build-sync.md) §그림 문서). 인스턴스 소유자가 빌드 명령을 정한 그림 문서는 그 명령을 돌린 뒤 가져온다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). 지도 형식은 [api.md](api.md) §그림 요소 지도 (`limn-figure-map/1`)에 있다.
-- Markdown 문서: `.md` 파일 하나. 빌드도 변환도 없이 뷰어가 원문을 그리고(CommonMark와 GFM의 표·취소선, 문서 맨 앞의 YAML 머리 정보는 원문 줄 그대로, TeX 수식은 번들한 KaTeX로), 핀은 그 파일의 줄을 가리킨다([viewer.md](viewer.md) §Markdown 화면). 원문은 1 MiB까지 그린다.
+- Markdown 문서: `.md` 파일 하나. 빌드도 변환도 없이 뷰어가 원문을 그리고(CommonMark와 GFM의 표·취소선, 문서 맨 앞의 YAML 머리 정보는 원문 줄 그대로, TeX 수식은 KaTeX로, 흐름도와 시퀀스 다이어그램은 Mermaid로), 핀은 그 파일의 줄을 가리킨다([viewer.md](viewer.md) §Markdown 화면). 원문은 1 MiB까지 그린다.
 - 텍스트 문서: 닫힌 확장자 목록(`.txt`·`.py`·`.json`·`.yaml`·`.bib` 등 48개, [instances.md](instances.md) §여러 문서 (`DOCS=`))에 드는 파일 하나. 파싱도 구문 강조도 없이 뷰어가 원문 줄을 그대로 고정폭으로 보이고, 핀은 그 파일의 줄을 가리킨다([viewer.md](viewer.md) §텍스트 화면). 원문은 1 MiB까지 그린다.
 - 네트워크: 로컬 루프백(`127.0.0.1`), 사설망(`tailscale serve`), 인증 리버스 프록시 뒤.
 - 브라우저: 최신 데스크톱 브라우저 (Chromium, Firefox, Safari).

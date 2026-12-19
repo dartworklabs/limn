@@ -7,9 +7,11 @@
 // code block, display math, the front matter, a rule, a raw HTML placeholder): a block the other side has as it is, one
 // changed in place (its words marked), one added, one taken out, one moved. One column: the new side, with the
 // taken-out blocks put back where they were. Nothing here picks, pins or follows an in-document link: the view reads.
-// Images are the manuscript tree's files of now (GET /api/asset, as the Markdown surface draws them) on both sides -
-// the old side's own image files are not read; a line above the compare says so whenever a side has one. A character
-// that would hide or reorder text stays in its box (drawText) on both sides, and a changed one is a changed word.
+// Image loading is deferred until Git references have been bound to a side and the column has been laid out.
+import { drawComparedFormulas, fitWideFormulas } from '../markdown/view-math.ts';
+import { preparePictures } from '../markdown/view-figures.ts';
+import { prepareDiagrams, pairDiagrams } from '../markdown/view-diagrams.ts';
+import { bindPictures, loadPictures, pairPictures } from './view-pictures.ts';
 import { LAYOUT, scrollMotion } from '../app/state.ts';
 import { html, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml, markHiddenPlain } from '../platform/hidden-chars.ts';
@@ -18,7 +20,7 @@ import { api, isApiError } from '../platform/api.ts';
 import { limitText, formatMebibytes, waitLine, markedCharactersText } from '../markdown/view-source.ts';
 import { buildApart, newApartParser, parseApart, stopApartParse } from '../markdown/flow-apart.ts';
 import type { ApartParser } from '../markdown/flow-apart.ts';
-import { $, findAll } from '../platform/dom.ts';
+import { $, findAll, findElement } from '../platform/dom.ts';
 import { DIFF_FORMAT, LAYOUT_MODE, MARKDOWN_LIMIT, SCOPE_MODE, SCOPE_SOURCE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, isTextDoc, withDocQuery } from '../documents/state.ts';
 import { REVISION_VIEW, setTargetGuideLine, revisionKey, revisionCurrent, revisionPinFor } from './state.ts';
@@ -38,7 +40,11 @@ interface RenderedCompareState {
   ro: ResizeObserver | null;
   root: HTMLElement | null;
   line: string;
-  said: { r: RevisionSources; c: { ins: number; del: number; mod: number; move: number } | null } | null;
+  said: {
+    incomplete: boolean;
+    r: RevisionSources;
+    c: { ins: number; del: number; mod: number; move: number } | null;
+  } | null;
 }
 const RENDERED_COMPARE: RenderedCompareState = {
   seq: 0,
@@ -83,6 +89,7 @@ type CompareUnit = {
   key: string;
   text: string;
   pics: string;
+  blobs?: string;
   shape: string;
   box: string;
   grp: unknown[];
@@ -156,6 +163,10 @@ function compareUnits(root: HTMLElement): CompareUnit[] {
     const groupBoxes = boxElements(unit, root),
       linkTargets = unitReferences(unit, 'a,[data-anchor],.md-rel', reopened),
       pics = unitReferences(unit, '.md-pic,.md-img'),
+      blobs = [...unit.querySelectorAll('[data-blob]')]
+        .filter((element) => isOwnPart(unit, element))
+        .map((element) => element.getAttribute('data-blob'))
+        .join(','),
       box = boxKinds(groupBoxes),
       alts = [...unit.querySelectorAll('img')]
         .filter((image) => isOwnPart(unit, image))
@@ -166,7 +177,8 @@ function compareUnits(root: HTMLElement): CompareUnit[] {
     out.push({
       el: unit,
       tag,
-      key: [tag, box, shape, pics, linkTargets].join('\u0001'),
+      key: [tag, box, shape, pics, linkTargets, blobs].join('\u0001'),
+      blobs,
       text,
       pics,
       shape,
@@ -305,6 +317,7 @@ function changeReason(oldUnit: CompareUnit, newUnit: CompareUnit, how?: string[]
 // (the marked words say what). Pure.
 function ownChangeReason(oldUnit: CompareUnit, newUnit: CompareUnit) {
   if (oldUnit.text !== newUnit.text) return '';
+  if (oldUnit.blobs !== newUnit.blobs) return translate('그림 변경');
   if (oldUnit.alts !== newUnit.alts) return translate('그림 대체 글이 바뀜');
   if (oldUnit.tag === 'PRE' && oldUnit.shape !== newUnit.shape)
     return shapeLanguage(oldUnit.shape) !== shapeLanguage(newUnit.shape)
@@ -1031,8 +1044,10 @@ function layColumn(
       );
       if (operation.t === 'to') block.dataset.mdcFrom = String(oldUnits[operation.a].lo);
       if (operation.t === 'mod') {
+        pairDiagrams(oldUnits[operation.a].el, block);
         markChangedWords(oldUnits[operation.a].el, block, budget);
         markChangedLinks(oldUnits[operation.a].el, block);
+        pairPictures(oldUnits[operation.a].el, block);
       }
       previous = block;
       return;
@@ -1165,7 +1180,9 @@ function drawCompareNavigator() {
   const count = RENDERED_COMPARE.stops.length,
     box = $('#revision-nav');
   box.hidden = REVISION_VIEW.format !== DIFF_FORMAT.RENDERED || !count;
-  $('#mdc-at').textContent = !count
+  const position = $('#mdc-at');
+  position.dataset.compact = RENDERED_COMPARE.at < 0 ? String(count) : RENDERED_COMPARE.at + 1 + '/' + count;
+  findElement(position, 'span', HTMLElement).textContent = !count
     ? ''
     : RENDERED_COMPARE.at < 0
       ? translateTemplate('바뀐 곳 {n}곳', { n: count })
@@ -1253,6 +1270,7 @@ function compareSideDraw() {
     className: 'md mdc-doc',
     linkTip: translate('비교 화면에서는 문서 안 링크를 따라가지 않습니다'),
     tex: false,
+    historical: true,
   };
 }
 // Parses and draws one side's lines (null: the file is not on that side - an empty document), as the document view
@@ -1290,18 +1308,22 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
   }
   // the guide line says what this compare finds, once it has (ringPinBlocks)
   if (REVISION_VIEW.target) setTargetGuideLine(REVISION_VIEW.target, '');
-  pane.replaceChildren(waitLine(translate('두 판을 읽는 중입니다.')));
+  pane.replaceChildren(waitLine(translate('두 버전을 읽는 중입니다.')));
   drawCompareNavigator();
   const pinTarget = revisionPinFor(id);
   let answer,
     scope: ComparePinScope | null = null;
+  const query = '?commit=' + encodeURIComponent(id) + (base ? '&base=' + encodeURIComponent(base) : '');
   try {
-    const query = '?commit=' + encodeURIComponent(id) + (base ? '&base=' + encodeURIComponent(base) : '');
     const [sides, pinDiff] = await Promise.all([
-      api('GET /api/revision-source', { query: withDocQuery(query, docKey), what: '두 판 읽기', silent: true }),
+      api('GET /api/revision-source', {
+        query: withDocQuery(query + '&images=1', docKey),
+        what: '두 버전 읽기',
+        silent: true,
+      }),
       pinTarget
         ? api('GET /api/revision-diff', {
-            query: withDocQuery('?commit=' + encodeURIComponent(id) + '&pin=' + pinTarget.id, docKey),
+            query: withDocQuery('?commit=' + encodeURIComponent(id) + '&images=1&pin=' + pinTarget.id, docKey),
             what: '변경 내용 읽기',
             silent: true,
           }).catch(() => null)
@@ -1315,8 +1337,8 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
       pane.replaceChildren(
         compareNotice(
           why
-            ? translateTemplate('두 판을 읽지 못했습니다: {error}', { error: why })
-            : translate('두 판을 읽지 못했습니다.'),
+            ? translateTemplate('두 버전을 읽지 못했습니다: {error}', { error: why })
+            : translate('두 버전을 읽지 못했습니다.'),
         ),
       );
     }
@@ -1325,8 +1347,8 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
   if (!live()) return;
   const bad = (
     [
-      [answer.old, translate('옛 판')],
-      [answer.new, translate('새 판')],
+      [answer.old, translate('기존 버전')],
+      [answer.new, translate('새 버전')],
     ] as const
   ).find(([side]) => side && !Array.isArray(side.lines));
   if (bad) {
@@ -1334,7 +1356,7 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     sayCompareStatus(answer, null);
     return;
   }
-  pane.replaceChildren(waitLine(translate('두 판을 그려 견주는 중입니다.')));
+  pane.replaceChildren(waitLine(translate('두 버전을 그려 견주는 중입니다.')));
   const oldSide = await drawSide(answer.old ? answer.old.lines : null, live);
   if (!live()) return;
   const newSide = oldSide.root ? await drawSide(answer.new ? answer.new.lines : null, live) : { root: null, why: '' };
@@ -1350,6 +1372,9 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     sayCompareStatus(answer, null);
     return;
   }
+  const imageQuery = withDocQuery(query, docKey);
+  const missingOld = bindPictures(oldSide.root, answer.old, answer.new, imageQuery, 'old');
+  const missingNew = bindPictures(newSide.root, answer.new, answer.old, imageQuery, 'new');
   const budget = newCompareBudget(),
     oldUnits = compareUnits(oldSide.root),
     newUnits = compareUnits(newSide.root),
@@ -1361,9 +1386,11 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     else if (operation.t === 'mod') counts.mod++;
     else if (operation.t === 'to') counts.move++;
   }
-  // read before the layout moves the old side's blocks
-  const pics = !!(oldSide.root.querySelector('.md-pic') || newSide.root.querySelector('.md-pic'));
   const view = layColumn(oldSide.root, newSide.root, oldUnits, newUnits, ops, budget);
+  await drawComparedFormulas(view, live);
+  if (!live()) return;
+  loadPictures(view);
+  preparePictures(view);
   RENDERED_COMPARE.root = view;
   const head = document.createElement('div');
   head.className = 'mdc-legend';
@@ -1374,14 +1401,8 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
   );
   const frame = document.createElement('div');
   frame.className = 'mdc-frame';
-  // read and seen: the old side's images are not its own (ADR-0031 D8) - a plain line, never the hidden legend's
-  if (pics)
-    frame.appendChild(
-      compareInfoLine(
-        translate('그림은 두 판 모두 지금 원고 트리의 파일입니다 — 옛 판의 그림 파일은 읽지 않습니다.'),
-        false,
-      ),
-    );
+  if (missingOld || missingNew)
+    frame.appendChild(compareInfoLine(translate('일부 그림을 확인할 수 없어 대체 글로 표시합니다.'), false));
   // the characters drawn in their boxes in the column (the new side and the blocks and words put back): the document
   // view's notice
   const boxes = view.querySelectorAll('.cc').length;
@@ -1400,14 +1421,16 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     frame.appendChild(compareInfoLine(translate('이 커밋에서 파일을 지웠습니다 — 모든 블록이 뺀 블록입니다.')));
   frame.append(head, view);
   pane.replaceChildren(frame);
+  fitWideFormulas(view);
+  prepareDiagrams(view);
   RENDERED_COMPARE.stops = changeGroups(view);
   const at = ringPinBlocks(pinTarget, scope, newUnits, answer.new);
-  sayCompareStatus(answer, counts);
-  if (!RENDERED_COMPARE.stops.length)
+  sayCompareStatus(answer, counts, missingOld || missingNew);
+  if (!RENDERED_COMPARE.stops.length && !missingOld && !missingNew)
     frame.insertBefore(
       compareInfoLine(
         translate(
-          '두 판의 그린 문서가 같습니다 — 줄 끝·공백·HTML 주석처럼 그리지 않는 곳만 바뀌었습니다. 정확한 변경은 [소스 diff]에 있습니다.',
+          '두 버전의 그린 문서가 같습니다 — 줄 끝·공백·HTML 주석처럼 그리지 않는 곳만 바뀌었습니다. 정확한 변경은 [소스 diff]에 있습니다.',
         ),
       ),
       head,
@@ -1417,7 +1440,12 @@ async function showRenderedCompare(id: string, base: string, seq: number, docKey
     layGutterChips();
     RENDERED_COMPARE.ro = window.ResizeObserver
       ? new ResizeObserver(() => {
-          if (live()) requestAnimationFrame(layGutterChips);
+          if (live())
+            requestAnimationFrame(() => {
+              if (!live()) return;
+              fitWideFormulas(view);
+              layGutterChips();
+            });
         })
       : null;
     if (RENDERED_COMPARE.ro) RENDERED_COMPARE.ro.observe(view);
@@ -1444,8 +1472,9 @@ function compareInfoLine(text: string, status?: boolean) {
 function sayCompareStatus(
   answer: RevisionSources,
   counts: { ins: number; del: number; mod: number; move: number } | null,
+  incomplete = false,
 ) {
-  RENDERED_COMPARE.said = { r: answer, c: counts };
+  RENDERED_COMPARE.said = { r: answer, c: counts, incomplete };
   const ends =
       (answer.base ? String(answer.base).slice(0, 8) : translate('없음')) + ' → ' + String(answer.id || '').slice(0, 8),
     rangeCounts = REVISION_VIEW.base ? REVISION_VIEW.rangeN : null;
@@ -1471,7 +1500,9 @@ function sayCompareStatus(
             del: counts.del,
             move: counts.move,
           })
-        : translate('바뀐 블록 없음'));
+        : incomplete
+          ? translate('일부 그림 비교 불가')
+          : translate('바뀐 블록 없음'));
   }
   RENDERED_COMPARE.line = line;
   if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED) $('#revision-status').textContent = line;
@@ -1479,7 +1510,7 @@ function sayCompareStatus(
 // The range's source diff has answered (loadRevisionSource): the compare's status line says its commits and files too.
 function restateCompareStatus() {
   if (RENDERED_COMPARE.said && RENDERED_COMPARE.key === revisionKey())
-    sayCompareStatus(RENDERED_COMPARE.said.r, RENDERED_COMPARE.said.c);
+    sayCompareStatus(RENDERED_COMPARE.said.r, RENDERED_COMPARE.said.c, RENDERED_COMPARE.said.incomplete);
 }
 // The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks on the new side - those whose lines meet
 // the pin's own changes (the server's hunks of the pin, scope) or else its lines - ringed in the review colour, the
@@ -1530,7 +1561,7 @@ function ringPinBlocks(
           : '')
       : meets.length
         ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 보라 테두리로 표시했습니다')
-        : translate('새 판에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
+        : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
   const first = shown[0];
   if (!first) return -1;

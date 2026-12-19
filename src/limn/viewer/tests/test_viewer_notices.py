@@ -262,6 +262,27 @@ class NoticeFlows(BrowserBase):
                 settle(page)
                 self.no_toast(page)
 
+    def test_dismiss_or_wait_out_a_hovered_save_chip_without_removing_the_pin(self):
+        """A saved mark survives both explicit dismissal and the bounded hover window."""
+        for close in (True, False):
+            with self.subTest(close=close):
+                page = self.view("desktop")
+                self.compose(page, "검토해 주세요")
+                page.click("#btn-save")
+                chip = page.locator(".mark .nt-chip")
+                chip.wait_for()
+                pid = page.locator(".mark:has(.nt-chip)").get_attribute("data-pin")
+                if close:
+                    chip.locator(".nt-x").click()
+                else:
+                    chip.hover()
+                    page.evaluate(
+                        "()=>NOTICES.forEach(n=>{if(n.place==='chip'){n.at=Date.now()-NOTICE_MS-4100; n.hover=true; armNotice(n);}})"
+                    )
+                chip.wait_for(state="detached", timeout=2000)
+                self.assertTrue(page.is_visible(f'.mark[data-pin="{pid}"]'))
+                page.close()
+
     def test_a_save_offers_its_undo_on_the_new_mark_even_with_the_sheet_folded(self):
         """Saved: a chip '저장됨 [되돌리기]' on the new pin's mark, nothing in the list; on the phone the sheet folds after the
         save and the chip is on screen above it, pressable. It is read out whole, its text and button centred, its

@@ -1,12 +1,12 @@
 {
   "name": "limn-viewer-dev",
   "private": true,
-  "description": "Development tools for the Limn viewer: the build of its one script from its ES modules (tools/build_viewer.mjs) and its checks - tsc, ESLint and the module boundary check. The built script is committed; installing or serving Limn needs none of this.",
+  "description": "Development tools for the Limn viewer: the builds of its script (tools/build_viewer.mjs) and its Mermaid worker (tools/build_mermaid.mjs) and its checks - tsc, ESLint and the module boundary check. The built files are committed; installing or serving Limn needs none of this.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "build": "node tools/build_viewer.mjs",
-    "build:check": "node tools/build_viewer.mjs --check",
+    "build": "node tools/build_viewer.mjs && node tools/build_mermaid.mjs",
+    "build:check": "node tools/build_viewer.mjs --check && node tools/build_mermaid.mjs --check",
     "typecheck": "node node_modules/typescript-7/bin/tsc -p .",
     "lint": "eslint --max-warnings 0 src/limn/viewer/js",
     "boundaries": "node tools/check_viewer_boundaries.mjs",
@@ -15,6 +15,12 @@
     "format:check": "prettier --check ."
   },
   "devDependencies": {
+    "@mermaid-js/core": "13.0.0",
+    "@mermaid-js/diagram-flowchart": "13.0.0",
+    "@mermaid-js/diagram-sequence": "13.0.0",
+    "@mermaid-js/mermaid-base": "13.0.0",
+    "@mermaid-js/shared": "13.0.0",
+    "esbuild": "0.28.2",
     "eslint": "10.15.0",
     "globals": "17.13.0",
     "prettier": "3.10.1",

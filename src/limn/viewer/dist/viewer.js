@@ -1385,7 +1385,7 @@ function segmentFocusAt(group) {
 // Three groups draw their words again: the assignee row on every pick and every change of the note
 // (composer/input-mentions.ts assigneeRowHtml), the range ladder with every range (composer/view-levels.ts drawLadder - a
 // pick that leaves the excerpt short of lines draws it again once more when they come back, composer/view-excerpt.ts
-// excerptFetch) and [더보기]'s size on every pick and relayout (layout/flow-panel-size.ts renderSizeSegment). The word
+// excerptFetch). The word
 // with the focus goes with the old words, and the focus would land on the body: an arrow's walk would end there, as
 // would Enter or Space on the chosen word, and the next Tab would begin again from the page's start. So each draw notes
 // where the focus was (segmentFocusAt) and gives it back to the word now at `index` - the last when there are fewer -
@@ -1573,7 +1573,17 @@ function i18nStart() {
     attributeFilter: I18N_ATTRS,
   });
 }
-// [더보기]'s language segment: saves lang (ko or en) as this device's choice and reloads in it - the tab's draft is
+// Only a language switch should reopen the menu. Consume this tab-local hint
+// once, so an ordinary reload or a link to another document stays on the page.
+function takeLanguageMenu() {
+  try {
+    const saved = sessionStorage.getItem('limnLanguageMenu');
+    sessionStorage.removeItem('limnLanguageMenu');
+    if (saved !== null && Number.isFinite(Number(saved))) return Number(saved);
+  } catch (error) {}
+  return null;
+}
+// The language segment saves lang (ko or en) as this device's choice and reloads in it - the tab's draft is
 // kept (sessionStorage). The language on screen does nothing; nothing asks first. A ?lang= would beat the saved choice,
 // so the reload drops it and keeps the hash (document and place). Without one the address is unchanged, and replacing
 // an address that has a hash with itself only jumps to that hash inside the page, loading nothing - so that case
@@ -1582,6 +1592,7 @@ function switchLang(lang) {
   if ((lang !== UI_LANG.KO && lang !== UI_LANG.EN) || lang === LANG) return;
   try {
     localStorage.setItem('limnLang', lang);
+    if ($('#more').open) sessionStorage.setItem('limnLanguageMenu', String($('#more').scrollTop));
   } catch (error) {}
   const address = new URL(window.location.href);
   address.searchParams.delete('lang');
@@ -1918,8 +1929,8 @@ function noticeComposer() {
 const NOTICE_MS = 6000;
 // a hold (a mouse on it, the '+N' list open) stretches a window by at most this: a send always goes
 const NOTICE_HOLD_MAX = 30000;
-// ...and a page verdict line's save chip by at most this, so a mouse resting by the words does not keep it up for 30s
-const VERDICT_CHIP_HOLD_MAX = 4000;
+// A pointer near the text must not leave a save chip covering the page for half a minute.
+const CHIP_HOLD_MAX = 4000;
 const LINE_MAX = 5; // the status line keeps five messages besides its undos (lineCap); its '+N' lists the rest
 const NOTICES = new Map();
 const LINE = []; // the status line's messages, newest first
@@ -2279,12 +2290,8 @@ function armNotice(notice) {
   notice.timer = undefined;
   notice.held = false;
   if (notice.busy) return;
-  const line =
-    notice.place === NOTICE_PLACE.CHIP &&
-    !!notice.el &&
-    !!notice.el.parentElement &&
-    notice.el.parentElement.classList.contains('pv');
-  const left = notice.at + NOTICE_MS + (line ? VERDICT_CHIP_HOLD_MAX : NOTICE_HOLD_MAX) - Date.now();
+  const cap = notice.place === NOTICE_PLACE.CHIP ? CHIP_HOLD_MAX : NOTICE_HOLD_MAX;
+  const left = notice.at + NOTICE_MS + cap - Date.now();
   notice.held = noticeHeld(notice);
   notice.timer = setTimeout(
     () => {
@@ -3109,10 +3116,10 @@ document.addEventListener(
 
 // One message's element, made once and kept on n.el (a redraw moves it, so a focus inside survives and an alert is not
 // read out again): status icon, title and description (already in the UI language, so translate="no"), its action, and
-// [x] - none on a chip, which goes by itself. ERR and WARN banners are alerts. A TIMER message holds while a mouse is
+// [x] except on a verdict line's compact chip. ERR and WARN banners are alerts. A TIMER message holds while a mouse is
 // on it - from a real movement over it (realMove), not from being drawn under a resting pointer - until the pointer
 // leaves (armNotice).
-function noticeElement(notice, className) {
+function noticeElement(notice, className, closable = true) {
   if (notice.el) return notice.el;
   const element = document.createElement('div');
   element.className = 'nt ' + className + ' nk-' + notice.kind;
@@ -3124,7 +3131,7 @@ function noticeElement(notice, className) {
     description = chip ? '' : notice.desc;
   setHtml(
     element,
-    html`<span class="nt-ic">${noticeIcon(notice.kind)}</span><span class="nt-t" translate="no"><span class="nt-ti">${title}</span>${description ? html`<span class="nt-d">${description}</span>` : ''}</span><span class="nt-acts">${noticeButtons(notice, !chip)}</span>`,
+    html`<span class="nt-ic">${noticeIcon(notice.kind)}</span><span class="nt-t" translate="no"><span class="nt-ti">${title}</span>${description ? html`<span class="nt-d">${description}</span>` : ''}</span><span class="nt-acts">${noticeButtons(notice, closable)}</span>`,
   );
   if (chip)
     for (const eventType of ['pointerdown', 'mousedown'])
@@ -3272,7 +3279,7 @@ function drawChips() {
       return;
     }
     const focused = noticeFocus(),
-      element = noticeElement(notice, 'nt-chip');
+      element = noticeElement(notice, 'nt-chip', anchor.classList.contains('mark'));
     if (element.parentNode !== anchor) anchor.appendChild(element);
     element.style.left = '';
     element.style.right = '';
@@ -3799,7 +3806,7 @@ function gripAria() {
     grip.setAttribute('aria-valuemin', '0');
     grip.setAttribute('aria-label', translate('패널 폭') + ' · ' + translate('접힘'));
     grip.dataset.tip = translate(
-      '끌어서 핀 패널을 폅니다. 두 번 클릭(터치는 탭)하거나 Enter 를 누르면 전에 쓰던 폭으로 폅니다',
+      '누르거나 Enter를 누르면 전에 쓰던 폭으로 핀 목록을 폅니다. 끌어서 폭을 정할 수도 있습니다',
     );
     return;
   }
@@ -3861,13 +3868,10 @@ function clampSide(width, bounds) {
   return Math.round(Math.min(bounds.max, Math.max(bounds.min, width)));
 }
 // Cycles through preset steps: the next step wider than the current width, wrapping to the narrowest if already at the
-// widest. presetIndex is the step within +-4px (or -1 if none matches).
+// widest.
 function nextPreset(presets, width) {
   const wider = presets.find((preset) => preset > width + 4);
   return wider === undefined ? presets[0] : wider;
-}
-function presetIndex(presets, width) {
-  return presets.findIndex((preset) => Math.abs(preset - width) <= 4);
 }
 // Where a handle drag lands (docs/handbook/viewer.md §패널 폭과 시트 높이). requestedWidth = the width the pointer asks
 // for: the drag-start width plus how far it moved left, unclamped (a drag from the collapsed rail starts at 0).
@@ -3906,7 +3910,7 @@ function currentSideWidth() {
   return Math.round($('#right').getBoundingClientRect().width);
 }
 // The width the panel has in this layout, open or folded: the layout's saved width (sideKey), else its default, inside
-// its bounds. applySideWidth draws it; renderSizeSegment checks it.
+// its bounds. applySideWidth draws it.
 function sideWidthFor(bounds) {
   const saved = prefs()[sideKey()];
   return clampSide(typeof saved === 'number' ? saved : bounds.def, bounds);
@@ -3943,6 +3947,7 @@ let SHEET_KEPT = false;
 // Marks that the user set the sheet height while composing: the lift stops and their height applies. Outside composing
 // it does nothing.
 function keepSheet() {
+  document.body.classList.remove('pin-room');
   if ($('#composer').hidden) return;
   SHEET_KEPT = true;
   document.body.classList.remove('sheet-up');
@@ -3956,7 +3961,9 @@ function sheetFraction() {
 // Draws the sheet height: the band's own (sheetFraction), or on the tablet sheet its composing lift (tabletLift). Never
 // saved.
 function applySheet() {
-  document.documentElement.style.setProperty('--sheet-f', String(tabletLift()));
+  const fraction = tabletLift();
+  document.documentElement.style.setProperty('--sheet-f', String(fraction));
+  $('#sheet-grip').setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
 }
 // The tablet sheet's height for need (the fraction of the screen the composer down to its note or open editor and the
 // save row take): its own height if they fit, else just what they need, at most SHEET_TAB_LIFT_MAX; a higher chosen
@@ -3981,36 +3988,6 @@ function tabletLift() {
     last = open ? editor : verdictRow.getClientRects().length ? verdictRow : $('#note'),
     bottom = last.getBoundingClientRect().bottom - panel.getBoundingClientRect().top + panel.scrollTop;
   return sheetLift(fraction, (bottom + 8 + $('#c-actions').offsetHeight) / window.innerHeight);
-}
-// The '패널 폭' (wide/mid) / '시트 높이' (narrow) segment control inside [⋯], the size now chosen checked. The width
-// checked is the one the layout gives the panel (sideWidthFor), not one measured or last shown: a folded panel measures
-// 0 wide (the tablet's [더보기], its panel folded at first, would check no width at all), and a layout change draws
-// this row (applyLayout) before the panel takes the new layout's width (applySideWidth), so a measured width is the old
-// layout's - a step checked that the panel does not open at, and Home on the row choosing nothing.
-function renderSizeSegment() {
-  const box = $('#m-size');
-  if (!box) return;
-  const narrow = LAYOUT === LAYOUT_MODE.NARROW,
-    at = segmentFocusAt(box);
-  $('#m-size-l').textContent = narrow ? '시트 높이' : '패널 폭';
-  box.setAttribute('aria-label', narrow ? '시트 높이' : '패널 폭');
-  let names, checkedIndex;
-  if (narrow) {
-    names = ['낮게', '보통', '높게'];
-    const fraction = sheetFraction();
-    checkedIndex = SHEET_FRACTIONS.findIndex((stop) => Math.abs(stop - fraction) <= 0.02);
-  } else {
-    names = ['좁게', '보통', '넓게'];
-    const bounds = sideBounds(LAYOUT, window.innerWidth);
-    checkedIndex = presetIndex(bounds.presets, sideWidthFor(bounds));
-  }
-  setHtml(
-    box,
-    html`${names.map((name, index) => html`<button class="${index === checkedIndex ? 'on' : ''}" role="radio" aria-checked="${index === checkedIndex}" data-act="size-preset" data-i="${index}">${name}</button>`)}`,
-  );
-  // One Tab stop, the size chosen (else the first: a dragged width has none), and the focus kept (main.ts).
-  roveSegment(box);
-  keepSegmentFocus(box, at);
 }
 // Sets SHEET_KEPT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
 function setSheetKept(value) {
@@ -4246,6 +4223,8 @@ function applyLayout() {
           : !overlay
         : sheetToSheet && wasOpen,
   );
+  // Turning a foldable during a pin walk keeps the active list beside the manuscript or below it.
+  if (wasOpen && body.classList.contains('pin-room')) setSideOpen(true);
   // An in-progress note, edit or reply is never left hidden in a collapsed panel.
   if (!REPICK && (COMPOSE.current || EDITOR.current || REPLY || !$('#composer').hidden)) setSideOpen(true);
   if (band !== LAYOUT_BAND.PHONE && $('#nav-sheet').open) $('#nav-sheet').close();
@@ -4254,11 +4233,10 @@ function applyLayout() {
   stickTop();
   frameHost().placeStatus();
   if ($('#more').open) {
-    renderSizeSegment();
     placeMore();
   }
   frameHost().drawChangesView();
-  // From the sheet straight to wide the bar shows only once applySide has drawn the panel: the focus goes back now.
+  // A band change may reveal the focused control only after the panel and status line have settled.
   if (keep && document.activeElement !== keep) keep.focus({ preventScroll: true });
   return true;
 }
@@ -4275,6 +4253,10 @@ function placeBarTools() {
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
     had = !!focused && bar.contains(focused);
+  // Keep one set of actions and listeners. On desktop they belong to the document even with the pin list closed.
+  if (LAYOUT === LAYOUT_MODE.WIDE) {
+    if (bar.parentElement !== $('#doc-nav')) $('#nav-side').before(bar);
+  } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== leftGroup || leftGroup.previousElementSibling !== rightGroup)
@@ -4296,10 +4278,10 @@ function draftOpen() {
   return !$('#composer').hidden || !!EDITOR.current || !!REPLY || !!REPICK;
 }
 // Draws the panel state (docs/handbook/viewer.md §패널 폭과 시트 높이): the body classes (with the phone sheet's
-// composing lift, the phone only), both [핀 N] toggles - the tool bar's and, for a collapsed wide panel, the nav bar's
+// composing lift, the phone only), both [핀 N] toggles - the tool bar's and the nav bar's
 // - with the open count and the draft dot, the handle's ARIA and the back-gesture layer. Their name says what they
 // show: the nav bar's icon and pill '패널 펴기 · 열린 핀 11 · 검토 대기 1', every compact bar's chip half '핀 11 · 패널
-// 펴기' (+ ' · 작성 중' for a draft). No arrow: the open state is the panel itself and aria-expanded. Also the build
+// 펴기' (+ ' · 작성 중' for a draft). Also the build
 // error chip, which shows while the panel holding the error is collapsed (syncBuildErrChip). Idempotent and cheap:
 // drawPins() calls it on every redraw. The panel keeps its open layout while it slides out.
 function applySide() {
@@ -4314,26 +4296,23 @@ function applySide() {
   if (!composing) setSheetKept(false);
   // The phone sheet's composing lift; the tablet sheet's is tabletLift (layout/flow-panel-size.ts).
   body.classList.toggle('sheet-up', composing && !SHEET_KEPT && BAND === LAYOUT_BAND.PHONE);
-  // The toggles' names: the review count only where its pill sits inside them (the wide nav bar); every compact bar's
-  // [핀 N] names what it shows first and leaves the count to its own half [검토 M].
+  // Name the panel before its count so a collapse never sounds like closing several pins.
   const label =
-      translate(open ? '패널 접기' : '패널 펴기') +
-      ' · ' +
-      translateTemplate('열린 핀 {n}', { n: pinCount }) +
-      (reviewCount ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
-      (dot ? ' · ' + translate('작성 중') : ''),
-    sheet =
-      translateTemplate('핀 {n}', { n: pinCount }) +
-      ' · ' +
-      translate(open ? '패널 접기' : '패널 펴기') +
-      (dot ? ' · ' + translate('작성 중') : '');
+    (open && LAYOUT === LAYOUT_MODE.NARROW ? translate('닫기') + ' · ' : '') +
+    translate('핀 목록') +
+    ' · ' +
+    translate(open ? '패널 접기' : '패널 펴기') +
+    ' · ' +
+    translateTemplate('열린 핀 {n}', { n: pinCount }) +
+    (reviewCount && LAYOUT === LAYOUT_MODE.WIDE ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
+    (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.setAttribute('aria-label', toggle.id === 'btn-side' && LAYOUT !== LAYOUT_MODE.WIDE ? sheet : label);
+    toggle.setAttribute('aria-label', label);
     findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
-  $('#nav-side').hidden = !(LAYOUT === LAYOUT_MODE.WIDE && !open);
+  $('#nav-side').hidden = BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;
   gripAria();
   frameHost().updateReviewCount();
   syncBackLayer(closeTopLayer);
@@ -4357,6 +4336,7 @@ function setSide(open, remember, slide) {
   if (remember && LAYOUT === LAYOUT_MODE.MID) savePrefs({ midClosed: !open });
   if (remember && LAYOUT === LAYOUT_MODE.WIDE) savePrefs({ sideClosed: !open });
   if (SIDE_OPEN === open) return;
+  if (!open) document.body.classList.remove('pin-room');
   setSideOpen(open);
   const cut = !!SIDE_SLIDE && SIDE_SLIDE.kind === 'closing';
   endSideSlide();
@@ -4412,15 +4392,11 @@ function focusSideToggle() {
       !(LAYOUT !== LAYOUT_MODE.WIDE && $('#bar1').contains(focused)));
   if (hidden) (LAYOUT === LAYOUT_MODE.WIDE ? $('#nav-side') : $('#btn-side')).focus({ preventScroll: true });
 }
-// [핀 N], Ctrl/⌘+\ and the handle's Enter: collapse with the slide, or open. Collapsing moves a focus out of the hidden
-// panel; opening from the nav bar's [핀 N] (which hides as the panel opens) moves the focus to the handle beside the
-// panel.
+// A persistent toggle keeps keyboard focus. A collapsing panel only releases focus from controls it hides.
 function toggleSide() {
-  const open = !SIDE_OPEN,
-    focused = document.activeElement;
+  const open = !SIDE_OPEN;
   setSide(open, true, true);
   if (!open) focusSideToggle();
-  else if (focused === $('#nav-side')) $('#grip').focus({ preventScroll: true });
 }
 // The first drag-collapse on a wide screen says once how to bring the panel back (it leaves only a 6px rail behind).
 function coachSideCollapsed() {
@@ -4845,7 +4821,7 @@ function showSheet(dialog) {
   dialog.showModal();
   dialog.focus({ preventScroll: true });
 }
-// Opens [더보기] with its view group drawn for now: the sheet-height or panel-width segment and the zoom figure, and
+// Opens [더보기] with its view group drawn for now: the zoom figure, and
 // its foot on one ink line (footInk); on the wide desktop it is a menu under [⋯] (placeMore), which says it is open
 // (aria-expanded).
 function openMore() {
@@ -4853,7 +4829,6 @@ function openMore() {
   if (sheet.open) return;
   hideTip();
   frameHost().drawZoom();
-  renderSizeSegment();
   placeMore();
   showSheet(sheet);
   footInk();
@@ -5077,6 +5052,19 @@ function watchFrameSize() {
   });
 }
 
+// A pin and its list share the screen. Fit beside the overlay before measuring the target.
+// The sheet's observer normally reports its height one frame later, after the first scroll.
+function makePinRoom() {
+  if (!SIDE_OPEN) return;
+  const body = document.body;
+  if (!body.classList.contains('pin-room')) {
+    body.classList.add('pin-room');
+    if (MID_OVERLAY) relayout();
+  }
+  if (LAYOUT === LAYOUT_MODE.NARROW)
+    document.documentElement.style.setProperty('--sheet-h', $('#right').offsetHeight + 'px');
+}
+
 // ------------------------------------------------ Access management: the screen's own state
 // The owner's access screen draws from the last answer of GET /api/access; nothing else is kept between draws except
 // what the owner has chosen and not sent yet.
@@ -5235,6 +5223,9 @@ function dialogFrame() {
   return html`<div class="ns-head">
       <span class="ns-grab" aria-hidden="true"></span>
       <div class="row">
+        <button class="btn-ghost more-back" aria-label="${translate('메뉴로 돌아가기')}" hidden>
+          ${lucideIcon('chevron-left')}<span>${translate('메뉴')}</span>
+        </button>
         <h2 id="access-h">${translate('접근 관리')}</h2>
         <span class="sp"></span>
         <button class="btn-sm" data-act="access-close" data-tip="${translate('접근 관리 닫기 (Esc)')}">
@@ -6909,8 +6900,8 @@ function docFit() {
       } // its margin is the bar's one flexible gap
       if (control.id === 'paper-identity' || control.id === 'status') used += whole(control);
       else used += control.getBoundingClientRect().width;
-      if (!control.matches('#nav-page,#nav-side')) used += pixels(style.marginLeft) + pixels(style.marginRight);
-    } // those two stand after the flexible gap
+      if (!control.matches('#nav-page,#nav-side,#bar1')) used += pixels(style.marginLeft) + pixels(style.marginRight);
+    } // these controls can follow or own the flexible gap
     const room =
       bar.clientWidth -
       pixels(barStyle.paddingLeft) -
@@ -7056,6 +7047,7 @@ function docFitSoon() {
 if (window.ResizeObserver) {
   const observer = new ResizeObserver(docFitSoon);
   observer.observe($('#doc-nav'));
+  observer.observe($('#bar1'));
   observer.observe($('#status'));
   for (const control of $$('#doc-nav>*')) if (control.id !== 'doc-links') observer.observe(control);
 }
@@ -7340,11 +7332,20 @@ function drawPos() {
         );
   const nameSpan = $('#btn-pos-n');
   nameSpan.textContent = label.name;
-  nameSpan.hidden = !label.name;
-  $('#btn-pos-p').textContent = label.pages;
+  // Beside the phone's split and more buttons, keep the current page or line intact.
+  // The sheet and accessible name still give the total when the counter is too long.
+  const compact = multiDoc() && !isRevisions && window.innerWidth < 480;
+  const omitTotal = compact && label.pages.length > (window.innerWidth < 400 ? 5 : 7);
+  const position = omitTotal ? label.pages.split('/')[0] : label.pages;
+  $('#btn-pos-p').textContent = position;
+  button.dataset.longPosition = String(position.length > 3);
   button.setAttribute('aria-label', label.label);
   button.dataset.tip = translate('문서·보기·쪽·목차로 갑니다');
   $('#btn-pos-dot').hidden = !DOCS.some((other) => other.key !== DOC && (other.stale_build || other.building));
+  // A partial title can describe a different document. Keep the full title in
+  // the accessible name, and show only the location if the title cannot fit.
+  nameSpan.hidden = !label.name;
+  if (label.name && nameSpan.scrollWidth > nameSpan.clientWidth) nameSpan.hidden = true;
 }
 
 // REVISION_VIEW: one changes-view visit owns the selected commit, source text and request sequence (seq). overlay is a
@@ -7365,6 +7366,7 @@ function drawPos() {
 // history is open, its base, rows, their document and whether more are listed, the range and what was seen of it, the
 // range's commits, base, summary line and counts, whether the list is open, and the range the list is to paint.
 const REVISION_VIEW = {
+  requested: false,
   seq: 0,
   files: [],
   whole: '',
@@ -7381,8 +7383,10 @@ const REVISION_VIEW = {
   history: false,
   base: '',
   rows: [],
+  imagesLimited: false,
   rowsDoc: '',
   more: false,
+  picking: false,
   range: { mode: RANGE_MODE.ONE, start: '', end: '', endSet: false },
   seen: null,
   seenState: SEEN_STATE.NONE,
@@ -7470,7 +7474,14 @@ function beginRevisionComparison(id, base) {
 }
 
 /** Replace the history page, retaining the expanded list on a repeat visit. */
-function setRevisionRows(rows, docKey, more, again) {
+function setRevisionRows(
+  rows,
+  docKey,
+  more,
+  again,
+  imagesLimited = false,
+) {
+  REVISION_VIEW.imagesLimited = imagesLimited;
   REVISION_VIEW.rows = rows;
   REVISION_VIEW.rowsDoc = docKey || '';
   REVISION_VIEW.more = more;
@@ -7532,6 +7543,7 @@ function advanceRevisionVisit() {
 
 /** Choose a single commit against its parent. */
 function chooseSingleRevision(id) {
+  REVISION_VIEW.picking = false;
   REVISION_VIEW.range = { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
 }
 
@@ -7549,6 +7561,18 @@ function keepRevisionSource(whole, files) {
   REVISION_VIEW.files = files;
 }
 
+/** A tab can temporarily show the manuscript for layout or because it cannot compare this document. */
+function rememberRevisionMode(revisions, leaving) {
+  if (leaving !== 'tab') {
+    REVISION_VIEW.requested = revisions;
+    return;
+  }
+  // The next document has its own commits, pin return path and update messages.
+  REVISION_VIEW.commit = '';
+  REVISION_VIEW.back = null;
+  REVISION_VIEW.want = null;
+}
+
 /** Forget the pin when returning to the manuscript. */
 function clearRevisionTarget() {
   REVISION_VIEW.target = null;
@@ -7556,7 +7580,8 @@ function clearRevisionTarget() {
 
 /** Invalidate the history list so the next visit reloads its document. */
 function forgetRevisionRows() {
-  REVISION_VIEW.rowsDoc = '';
+  // A relayout can redraw the list before the next document's history arrives.
+  setRevisionRows([], null, false, false);
 }
 
 /** Show all loaded history rows on a narrow screen. */
@@ -7589,8 +7614,14 @@ function setRevisionHistoryAvailable(value) {
   REVISION_VIEW.history = value;
 }
 
+/** The first click arms a comparison without replacing the displayed revision. */
+function pickRevisionPartner(picking) {
+  REVISION_VIEW.picking = picking;
+}
+
 /** Keep the range chosen in the revision picker. */
 function chooseRevisionRange(value) {
+  REVISION_VIEW.picking = false;
   REVISION_VIEW.range = value;
 }
 
@@ -7842,103 +7873,6 @@ function overlapsFor(selection, pins) {
   return out;
 }
 
-// The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
-// shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
-function drawPinGuide(message) {
-  const target = REVISION_VIEW.target,
-    box = $('#revision-pin');
-  if (!target) {
-    box.hidden = true;
-    return;
-  }
-  const via =
-    tableEntry(
-      {
-        sha: translateTemplate('참조의 커밋 {tok}', { tok: target.tokOf || '' }),
-        pr: translate('참조의 PR'),
-        lines: translate('이 줄을 바꾼 가장 최근 커밋'),
-        latest: translate('참조로 커밋을 찾지 못해 가장 최근 커밋'),
-      },
-      target.via,
-    ) || '';
-  const where = target.region
-    ? translateTemplate('쪽 {page} 영역', { page: target.page })
-    : target.name + ' ' + lineRange(target.lo, target.hi);
-  const pinScope =
-    REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.scope && REVISION_VIEW.scope.mode === SCOPE_MODE.PIN
-      ? REVISION_VIEW.scope
-      : null;
-  const scopeText = pinScope
-    ? translateTemplate('이 핀의 변경 {n}곳만 보입니다', { n: pinScope.hunks }) +
-      ' (' +
-      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') +
-      ') · '
-    : '';
-  let text = message
-    ? translate(message)
-    : REVISION_VIEW.format === DIFF_FORMAT.RENDERED
-      ? target.mdcMsg || translate('두 판을 그려 견주는 중입니다.')
-      : REVISION_VIEW.format === DIFF_FORMAT.OVERLAY
-        ? translateTemplate('직전 빌드와 지금 빌드의 {page}쪽을 겹쳐 보입니다 — [이전]·[지금]으로 바꿔 보세요', {
-            page: target.page,
-          }) + (REVISION_VIEW.history ? ' · ' + translate('고친 줄은 [소스 diff]') : '')
-        : scopeText +
-          (REVISION_VIEW.format === DIFF_FORMAT.PDF
-            ? translateTemplate(
-                '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
-                { page: target.page },
-              )
-            : translate(
-                target.hit === false
-                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
-                  : target.near
-                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
-                    : '강조한 줄이 핀 범위입니다',
-              ));
-  const pin = findAnyPin(target.id),
-    access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
-  setHtml(
-    box,
-    html`<span><b>${translateTemplate('핀 #{id}', { id: target.id })}</b> · ${where}${target.ref ? ' · ' + translateTemplate('참조 {ref}', { ref: target.ref }) : ''}${via ? ' · ' + via : ''}</span><span class="rp-msg">${text}${access ? html` <span class="review-access">${access}</span>` : ''}</span>`,
-  );
-  box.dataset.id = String(target.id);
-  box.hidden = false;
-  drawPinGuideActions();
-}
-// The guide line's buttons (docs/handbook/viewer.md §변경 보기): [원고로] and, for a pin awaiting review that this
-// person may confirm (a person with write access, not a view-only region pin), the card's [확인] - the same
-// data-act="confirm" and confirmPin(), soft for the author as on the card. On the phone and tablet sheet they sit in
-// the thumb row (#revision-acts) right above the status line and the tool bar; in the other bands at the guide line's
-// right. Redrawn on a band change and whenever the pin lists change.
-function drawPinGuideActions() {
-  const target = REVISION_VIEW.target,
-    row = $('#revision-acts'),
-    narrow = LAYOUT === LAYOUT_MODE.NARROW;
-  $$('.rp-acts').forEach((element) => element.remove());
-  if (!target || $('#revision-pin').hidden) {
-    row.hidden = true;
-    document.body.classList.remove('rev-thumb');
-    return;
-  }
-  const pin = findAnyPin(target.id),
-    confirm = !!pin && pinState(pin) === PIN_STATE.REVIEW && !target.region && canConfirmReview();
-  const backDoc = REVISION_VIEW.back && REVISION_VIEW.back !== DOC ? docInfo(REVISION_VIEW.back) : null,
-    back = backDoc ? backDoc.name : null,
-    actionBox = document.createElement('span');
-  actionBox.className = 'rp-acts';
-  const confirmButton = confirm
-    ? html`<button class="btn-sm b-confirm ${isMe(pin.author) ? 'btn-soft' : 'btn-secondary'}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>`
-    : '';
-  setHtml(
-    actionBox,
-    html`<button class="btn-sm" data-act="rev-back" data-tip="${back ? translateTemplate('{name} 원고 보기로 돌아갑니다', { name: back }) : translate('원고 보기로 돌아갑니다')}">${back ? translateTemplate('{name}(으)로', { name: back }) : translate('원고로')}</button>${confirmButton}`,
-  );
-  (narrow ? row : $('#revision-pin')).appendChild(actionBox);
-  row.dataset.id = String(target.id);
-  row.hidden = !narrow;
-  document.body.classList.toggle('rev-thumb', narrow);
-}
-
 // ------------------------------------------------ Characters that hide or reorder text
 // (ADR-0029 D5, docs/superpowers/specs/2026-11-05-text-documents.md §결정 5) A bidirectional control can make a line
 // read in another order than its source, and a zero-width, filler or control character can make two texts look the same
@@ -8176,6 +8110,115 @@ function markHiddenHtml(input) {
   }
   out.push(text.slice(at));
   return html`${out}`;
+}
+
+// The guide line (#revision-pin) for the pin the view was opened for: which commit it shows and why, what the format
+// shown can say of the pin's lines (message, when given, in their place), and the review access this person lacks.
+function drawPinGuide(message) {
+  const target = REVISION_VIEW.target,
+    box = $('#revision-pin');
+  if (!target) {
+    box.hidden = true;
+    return;
+  }
+  const via =
+    tableEntry(
+      {
+        sha: translateTemplate('참조의 커밋 {tok}', { tok: target.tokOf || '' }),
+        pr: translate('참조의 PR'),
+        lines: translate('이 줄을 바꾼 가장 최근 커밋'),
+        latest: translate('참조로 커밋을 찾지 못해 가장 최근 커밋'),
+      },
+      target.via,
+    ) || '';
+  const where = target.region
+    ? translateTemplate('쪽 {page} 영역', { page: target.page })
+    : target.name + ' ' + lineRange(target.lo, target.hi);
+  const pinScope =
+    REVISION_VIEW.format === DIFF_FORMAT.SOURCE && REVISION_VIEW.scope && REVISION_VIEW.scope.mode === SCOPE_MODE.PIN
+      ? REVISION_VIEW.scope
+      : null;
+  const scopeText = pinScope
+    ? translateTemplate('이 핀의 변경 {n}곳만 보입니다', { n: pinScope.hunks }) +
+      ' (' +
+      translate(pinScope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') +
+      ')'
+    : '';
+  let text = message
+    ? translate(message)
+    : REVISION_VIEW.format === DIFF_FORMAT.RENDERED
+      ? target.mdcMsg || translate('두 버전을 그려 견주는 중입니다.')
+      : REVISION_VIEW.format === DIFF_FORMAT.OVERLAY
+        ? translateTemplate('직전 빌드와 지금 빌드의 {page}쪽을 겹쳐 보입니다 — [이전]·[지금]으로 바꿔 보세요', {
+            page: target.page,
+          }) + (REVISION_VIEW.history ? ' · ' + translate('고친 줄은 [소스 diff]') : '')
+        : (scopeText ? scopeText + ' · ' : '') +
+          (REVISION_VIEW.format === DIFF_FORMAT.PDF
+            ? translateTemplate(
+                '비교 PDF에는 줄 대응이 없어 원고 {page}쪽 근처로만 옮겼습니다(삭제 문장이 끼어 쪽이 밀릴 수 있음). 정확한 줄은 [소스 diff]',
+                { page: target.page },
+              )
+            : translate(
+                target.hit === false
+                  ? '이 커밋의 diff에서 핀 범위를 찾지 못했습니다 — 가장 가까운 줄을 보입니다'
+                  : target.near
+                    ? '핀 범위 줄 자체는 바뀌지 않았고 바로 곁(±5줄)이 바뀌었습니다 — 가장 가까운 줄을 보입니다'
+                    : '강조한 줄이 핀 범위입니다',
+              ));
+  const pin = findAnyPin(target.id),
+    access = pin && pinState(pin) === PIN_STATE.REVIEW && !canConfirmReview() ? confirmAccessText() : '';
+  const source = REVISION_VIEW.format === DIFF_FORMAT.SOURCE;
+  if (!message && source && target.past) {
+    text = scopeText || translate('이전 핀 위치가 달라져 커밋의 변경 내용을 보여 줍니다.');
+  }
+  const request = source && pin && pinState(pin) === PIN_STATE.REVIEW ? String(pin.note || pin.quote || '').trim() : '';
+  const label = translateTemplate('핀 #{id}', { id: target.id });
+  const location = html`${where}${target.ref ? ' · ' + translateTemplate('참조 {ref}', { ref: target.ref }) : ''}${via ? ' · ' + via : ''}`;
+  // Keep the reason for a fallback visible. For a known commit, its reference and location can sit inside the request.
+  const compact = request && pinScope && (target.via === 'sha' || target.via === 'pr');
+  const original = request
+    ? html`<details class="rp-request"><summary><b>${compact ? label + ' · ' : ''}${translate('원래 요청')}</b><span translate="no">${markHiddenHtml(request)}</span></summary><div><span translate="no">${markHiddenHtml(request)}</span>${compact ? html`<div class="muted">${location}</div>` : ''}</div></details>`
+    : '';
+  setHtml(
+    box,
+    html`${original}${compact ? '' : html`<span><b>${label}</b> · ${location}</span>`}<span class="rp-msg">${text}${access ? html` <span class="review-access">${access}</span>` : ''}</span>`,
+  );
+  box.dataset.id = String(target.id);
+  box.hidden = false;
+  drawPinGuideActions();
+}
+// The guide line's buttons (docs/handbook/viewer.md §변경 보기): [원고로] and, for a pin awaiting review that this
+// person may confirm (a person with write access, not a view-only region pin), the card's [확인] - the same
+// data-act="confirm" and confirmPin(), soft for the author as on the card. On the phone and tablet sheet they sit in
+// the thumb row (#revision-acts) right above the status line and the tool bar; in the other bands at the guide line's
+// right. Redrawn on a band change and whenever the pin lists change.
+function drawPinGuideActions() {
+  const target = REVISION_VIEW.target,
+    row = $('#revision-acts'),
+    narrow = LAYOUT === LAYOUT_MODE.NARROW;
+  $$('.rp-acts').forEach((element) => element.remove());
+  if (!target || $('#revision-pin').hidden) {
+    row.hidden = true;
+    document.body.classList.remove('rev-thumb');
+    return;
+  }
+  const pin = findAnyPin(target.id),
+    confirm = !!pin && pinState(pin) === PIN_STATE.REVIEW && !target.region && canConfirmReview();
+  const backDoc = REVISION_VIEW.back && REVISION_VIEW.back !== DOC ? docInfo(REVISION_VIEW.back) : null,
+    back = backDoc ? backDoc.name : null,
+    actionBox = document.createElement('span');
+  actionBox.className = 'rp-acts';
+  const confirmButton = confirm
+    ? html`<button class="btn-sm b-confirm ${isMe(pin.author) ? 'btn-soft' : 'btn-secondary'}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>`
+    : '';
+  setHtml(
+    actionBox,
+    html`<button class="btn-sm" data-act="rev-back" data-tip="${back ? translateTemplate('{name} 원고 보기로 돌아갑니다', { name: back }) : translate('원고 보기로 돌아갑니다')}">${back ? translateTemplate('{name}(으)로', { name: back }) : translate('원고로')}</button>${confirmButton}`,
+  );
+  (narrow ? row : $('#revision-pin')).appendChild(actionBox);
+  row.dataset.id = String(target.id);
+  row.hidden = !narrow;
+  document.body.classList.toggle('rev-thumb', narrow);
 }
 
 function buildChipText(build) {
@@ -9892,6 +9935,8 @@ async function pollBuildOnce() {
   } catch (error) {
     return;
   }
+  // Reloading during the body read can leave this poll without a result in WebKit.
+  if (!build) return;
   // showDoc queries again after a switch, including a return to this key
   if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
   const chip = $('#build-chip');
@@ -10483,11 +10528,25 @@ function openNavigationSheet() {
   pageField.placeholder = String(pageNavigation().outlinePage() || 1);
   $('#ns-page-n').textContent = translateTemplate('/ {n}쪽', { n: pageCount });
   pageNavigation().drawSheetPages();
+  setSheetOutline(false);
   showSheet(sheet);
   pageNavigation().revealPageRow($('#ns-pages'));
   pageNavigation().tipCutTitles($('#ns-pages'));
   revealSheetOutline(sheet);
 }
+// Opening the sheet is for a quick document or page jump. Only expand the outline on request.
+function setSheetOutline(open) {
+  const toggle = $('#ns-outline-toggle');
+  toggle.setAttribute('aria-expanded', String(open));
+  findElement(toggle, 'span', HTMLSpanElement).textContent = translate(open ? '목차 접기' : '목차 펼치기');
+  $('#ns-outline-items').hidden = $('#ns-outline-search').hidden = !open;
+}
+function toggleSheetOutline() {
+  setSheetOutline(!!$('#ns-outline-items').hidden);
+  revealSheetOutline($('#nav-sheet'));
+  $('#ns-outline-toggle').focus({ preventScroll: true });
+}
+
 // The outline's current section in the open sheet (docs/handbook/viewer.md §모바일 레이아웃): the sheet's outline is
 // fitted around its current row (fitNavigationSheet). Nothing but the sheet and its list scroll, and the focus stays on
 // the sheet.
@@ -10498,7 +10557,8 @@ function revealSheetOutline(sheet) {
 }
 /** @returns the rows of the sheet's outline (the unread entries' note is not one) */
 function sheetOutlineRows() {
-  return findAll($('#ns-outline-items'), ':scope>button', HTMLElement);
+  const list = $('#ns-outline-items');
+  return list.hidden ? [] : findAll(list, ':scope>button', HTMLElement);
 }
 // the open sheet's height as last fitted to the screen: a filter's fewer results keep it, so the top does not move
 let NAVIGATION_SHEET_HEIGHT = 0;
@@ -10658,7 +10718,7 @@ for (const target of [window.visualViewport, window])
       if (sheet.open)
         requestAnimationFrame(() => {
           if (!sheet.open) return;
-          if (!$('#ns-outline-search').value.trim()) {
+          if ($('#ns-outline-search').hidden || !$('#ns-outline-search').value.trim()) {
             revealSheetOutline(sheet);
             return;
           }
@@ -10862,15 +10922,20 @@ function restoreView(view) {
 // translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
 // Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
 // the person has moved on from since).
-async function switchDoc(doc, arrive) {
+async function switchDoc(
+  doc,
+  { keepMode = false, arrive } = {},
+) {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
   pageNavigation().leaveSearch(); // the search belongs to the document left (pdf/flow.ts)
   const active = document.activeElement,
     inPages = !!active && !!active.closest && !!active.closest('#left');
-  if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
-  saveView();
+  if (!keepMode) {
+    if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
+    saveView();
+  }
   documentWork().parkDraft();
   documentWork().cancelRepick();
   if (COMPOSE.current || !$('#composer').hidden) documentWork().cancelSelection(false);
@@ -10886,7 +10951,7 @@ async function switchDoc(doc, arrive) {
           what: '문서 열기',
           where: NOTICE_HOST.LINE,
           retry: () => {
-            switchDoc(doc);
+            switchDoc(doc, { keepMode });
           },
         })
       ).data;
@@ -10902,6 +10967,12 @@ async function switchDoc(doc, arrive) {
       return false;
     }
   }
+  // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
+  // measurable to save and restore their reading positions. Restore the mode in the same frame.
+  if (keepMode) {
+    if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT, 'tab');
+    saveView();
+  }
   setDoc(doc);
   setMeta(meta);
   META_BY.set(doc, meta);
@@ -10909,7 +10980,9 @@ async function switchDoc(doc, arrive) {
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  if (arrive && seq === SWITCHSEQ) arrive();
+  if (keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST)
+    changesView().setMode(VIEW_MODE.REVISIONS);
+  else if (arrive && seq === SWITCHSEQ) arrive();
   documentWork().openDraft();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
@@ -10990,7 +11063,7 @@ window.addEventListener('hashchange', followHash);
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
-  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc);
+  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.
@@ -11084,24 +11157,6 @@ function setVectorOpenedAt(time) {
   VECTOR_PDF.tDoc = time;
 }
 
-// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
-// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
-// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
-function popoverFreeArea() {
-  const leftPane = $('#left'),
-    paneRect = leftPane.getBoundingClientRect(),
-    frameRect = $('#sel-mode').getBoundingClientRect(),
-    bar = $('#sel-bar');
-  const area = {
-    left: Math.max(paneRect.left, frameRect.left),
-    top: Math.max(paneRect.top, frameRect.top),
-    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
-    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
-  };
-  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
-  return area;
-}
-
 // ------------------------------------------------ What the page surface asks the features above it
 // pdf draws a document's pages, sizes them, takes a selection on them and goes to a page; the pins' marks on them, the
 // verdict's page lines and reason field, the composer that takes a selection, the Markdown surface a document drawn in
@@ -11177,13 +11232,46 @@ function pageChanges() {
   return PAGE_CHANGES;
 }
 
+// Whether box is a page box [x, y, w, h] of four finite numbers - the shape of a pin's frac and an element's frac.
+function isFrac(box) {
+  return (
+    Array.isArray(box) &&
+    box.length === 4 &&
+    box.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
+  );
+}
+// Whether a piece of a mark can be drawn: an entry with a page of the build (1-based) and a box on it. The entry itself
+// is read as it came - a row of a server's answer this page does not share a version with can be anything, and one that
+// is not an object must leave the rest of the answer drawn.
+function isPiece(piece) {
+  return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
+}
+
+// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
+// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
+// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
+function popoverFreeArea() {
+  const leftPane = $('#left'),
+    paneRect = leftPane.getBoundingClientRect(),
+    frameRect = $('#sel-mode').getBoundingClientRect(),
+    bar = $('#sel-bar');
+  const area = {
+    left: Math.max(paneRect.left, frameRect.left),
+    top: Math.max(paneRect.top, frameRect.top),
+    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
+    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
+  };
+  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
+  return area;
+}
+
 // ------------------------------------------------ In-document text search (docs/handbook/viewer.md §본문 검색)
 // The pages are canvases, so the browser's own find has nothing to find in them: the nav bar's field (#doc-search)
 // searches the text of the PDF on screen instead. The text comes from PDF.js (a page's getTextContent), read page by
 // page only once a query asks for it, after any page that is being drawn, and kept for as long as that document object
 // is open (one per build). A hit lies within one page and may run over its line ends; its boxes - one for each line it
 // lies on - are drawn over the page from the text items' geometry, in page fractions like a mark. No text layer is
-// added - a drag on the page stays a region selection (pdf/flow-open.ts).
+// added. Drag selection uses the same line and glyph measurements (pdf/view-passage.ts).
 // - Matching: searchFold() on both sides (case, Unicode composition and width, runs of spaces, curly quotes and
 //   dashes), then searchPattern(): a line break is a space or nothing, and a hyphen that ends a line may be left out.
 // - Where the field is: in the nav bar when there is room (inline), folded to a magnifier when there is not (icon), and
@@ -11992,6 +12080,25 @@ async function pageText(
     viewport = page.getViewport({ scale: 1 });
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
+// Read-only measurement shared by quote recovery and interactive search.
+async function readTextPage(doc, number, bounded = false) {
+  const { items, styles, vp: viewport } = await pageText(doc, number);
+  // Dragging can happen on every page, including plots made of thousands of labels.
+  // Bound the work before grouping columns. Explicit full-text search stays exhaustive.
+  if (bounded && (items.length > 8192 || items.reduce((count, item) => count + item.str.length, 0) > 65536))
+    throw new RangeError('Too many text items to select');
+  const lines = searchLines(items);
+  if (bounded && lines.length > 512) throw new RangeError('Too many lines to select');
+  return {
+    items,
+    styles,
+    vt: viewport.transform,
+    w: viewport.width,
+    h: viewport.height,
+    lines,
+    flow: searchFlow(lines),
+  };
+}
 // Reads the text of the searched document's unread pages, from the reference page on and then round to the pages
 // before it, one page at a time and never while a page is being drawn; each page read adds its hits. Stops when the
 // query is cleared or another document is searched. A page whose text cannot be read is left unread and not tried again
@@ -12016,17 +12123,7 @@ async function searchRead() {
         if (SEARCH.doc !== doc || !SEARCH.q) return;
       }
       try {
-        const { items, styles, vp: viewport } = await pageText(doc, pageNumber),
-          lines = searchLines(items);
-        pages[pageNumber - 1] = {
-          items,
-          styles,
-          vt: viewport.transform,
-          w: viewport.width,
-          h: viewport.height,
-          lines,
-          flow: searchFlow(lines),
-        };
+        pages[pageNumber - 1] = await readTextPage(doc, pageNumber);
       } catch (error) {
         if (VECTOR_PDF.doc !== doc) return;
         if (SEARCH.doc === doc) SEARCH.failed.add(pageNumber);
@@ -12504,6 +12601,7 @@ $('#search-hint').textContent = IS_MAC ? '⌘F' : 'Ctrl F';
 if (window.ResizeObserver) {
   const fitObserver = new ResizeObserver(() => requestAnimationFrame(searchFit));
   fitObserver.observe($('#doc-nav'));
+  fitObserver.observe($('#bar1'));
   fitObserver.observe($('#search-box'));
   for (const child of $('#doc-nav').children) if (child.id !== 'doc-search') fitObserver.observe(child);
   // The short band moves the status line into the bar (documents/view-status.ts); a new message changes its width.
@@ -12532,6 +12630,401 @@ function watchSearchDismissal() {
     },
     true,
   );
+}
+
+// Selection and search share the PDF text runs, character measurements and column boundaries.
+// Keep the original spelling: a folded unit is only a way to look up its printed cluster.
+
+const passagePages = new WeakMap();
+
+// Stay bounded on diagrams, outlined lettering and malformed text layers. A page or line the
+// pointer cannot measure cheaply remains selectable as an area.
+function passageLines(page) {
+  const cached = passagePages.get(page);
+  if (cached) return cached;
+  const lines = page.lines.map((line, index) => {
+    if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
+    // Binary search requires left-to-right advances on the displayed page.
+    let previous = -Infinity;
+    for (const part of line.parts) {
+      const item = page.items[part.i];
+      if (!item.str.trim()) continue;
+      if ('dir' in item && item.dir !== 'ltr') return null;
+      const matrix = item.transform;
+      const along = page.vt[0] * matrix[0] + page.vt[2] * matrix[1];
+      const across = page.vt[1] * matrix[0] + page.vt[3] * matrix[1];
+      const start = page.vt[0] * matrix[4] + page.vt[2] * matrix[5];
+      if (!(along > 0) || Math.abs(across) > along * 0.001 || start < previous) return null;
+      previous = start;
+    }
+    const units = [];
+    for (let i = 0; i < line.t.length; i++) {
+      if (line.at[i] !== line.at[i - 1] && line.t[i] !== ' ') units.push(i);
+    }
+    if (!units.length) return null;
+    const bounds = searchPieceBox(page, [index, units[0], units[units.length - 1] + 1]);
+    if (!bounds.every(Number.isFinite) || bounds[2] <= 0 || bounds[3] <= 0) return null;
+    const raw = line.parts.map((part) => page.items[part.i].str).join('');
+    const measured = new Map();
+    function glyph(position) {
+      let box = measured.get(position);
+      if (!box) {
+        box = searchPieceBox(page, [index, units[position], units[position] + 1]);
+        measured.set(position, box);
+      }
+      return box;
+    }
+    return { index, raw, units, bounds, glyph };
+  });
+  passagePages.set(page, lines);
+  return lines;
+}
+
+// The first printed cluster whose centre is at or beyond the requested horizontal position.
+function clusterAt(line, x, after = false) {
+  let low = 0,
+    high = line.units.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const box = line.glyph(middle);
+    const centre = box[0] + box[2] / 2;
+    if (after ? centre <= x : centre < x) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+// Reject the gap between columns. A slight allowance at a letter's edge accounts for the
+// difference between the PDF's advances and the canvas font used to measure partial text runs.
+function passagePoint(lines, x, y, aspect) {
+  let best = Infinity,
+    hit = null;
+  for (const line of lines) {
+    if (!line) continue;
+    const [left, top, width, height] = line.bounds;
+    const slack = height / 8;
+    if (x < left - slack / aspect || x > left + width + slack / aspect || y < top - slack || y > top + height + slack)
+      continue;
+    const next = clusterAt(line, x);
+    for (const position of [next - 1, next]) {
+      if (position < 0 || position >= line.units.length) continue;
+      const [start, upper, span, depth] = line.glyph(position);
+      const across = Math.abs(x - start - span / 2),
+        down = Math.abs(y - upper - depth / 2);
+      if (span <= 0 || depth <= 0 || across > span / 2 + slack / aspect || down > depth / 2 + slack) continue;
+      // A wide letter still owns its edges even if the centre of a narrow neighbour is closer.
+      const distance = Math.hypot(across * aspect, down) + (across > span / 2 || down > depth / 2 ? 1 : 0);
+      if (distance < best) {
+        best = distance;
+        hit = { index: line.index, position };
+      }
+    }
+  }
+  return hit;
+}
+
+function passageFrom(page, runs) {
+  if (!runs.length) return null;
+  const pieces = [],
+    text = [];
+  for (const { line, first, last } of runs) {
+    const from = line.units[first],
+      to = line.units[last] + 1;
+    const offsets = page.lines[line.index].at;
+    let end = to;
+    while (end < offsets.length - 1 && offsets[end] === offsets[to - 1]) end++;
+    text.push(line.raw.slice(offsets[from], offsets[end]));
+    const piece =
+      first === 0 && last === line.units.length - 1
+        ? line.bounds.slice()
+        : searchPieceBox(page, [line.index, from, to]);
+    if (!piece.every(Number.isFinite) || piece[2] <= 0 || piece[3] <= 0) return null;
+    pieces.push(piece);
+  }
+  return { quote: text.join(' ').replace(/\s+/g, ' ').trim(), pieces };
+}
+
+function passageChoices(page, frac, downhill) {
+  if (page.items.length > 8192 || page.lines.length > 512 || page.flow.t.length > 65536)
+    return { text: null, inside: null };
+  const [left, top, width, height] = frac,
+    right = left + width,
+    bottom = top + height;
+  const lines = passageLines(page);
+  const start = passagePoint(lines, downhill ? left : right, top, page.w / page.h);
+  const end = passagePoint(lines, downhill ? right : left, bottom, page.w / page.h);
+  const stream = [],
+    inside = [];
+  if (start && end && start.index <= end.index) {
+    for (let i = start.index; i <= end.index; i++) {
+      const line = lines[i];
+      // Adjacent rows in the PDF stream can belong to non-overlapping columns.
+      const previous = stream[stream.length - 1]?.line.bounds;
+      if (
+        !line ||
+        (previous &&
+          (page.flow.t[page.flow.rows[i].at - 1] === SEARCH_BREAK.HARD ||
+            previous[0] + previous[2] <= line.bounds[0] ||
+            line.bounds[0] + line.bounds[2] <= previous[0]))
+      ) {
+        stream.length = 0;
+        break;
+      }
+      const from = i === start.index ? start.position : 0;
+      const to = i === end.index ? end.position : line.units.length - 1;
+      stream.push({ line, first: Math.min(from, to), last: Math.max(from, to) });
+    }
+  }
+  for (const line of lines) {
+    if (!line) continue;
+    const [x, y, span, depth] = line.bounds;
+    if (x > right || x + span < left || y > bottom || y + depth < top) continue;
+    const first = clusterAt(line, left),
+      last = clusterAt(line, right, true) - 1;
+    if (first > last) continue;
+    if (page.lines[line.index].parts.length === 1 && (y + depth / 2 < top || y + depth / 2 > bottom)) continue;
+    if (page.lines[line.index].parts.length === 1 || (y >= top && y + depth <= bottom)) {
+      inside.push({ line, first, last });
+      continue;
+    }
+    // Only the edges of a rectangle can cut through a line. Mixed font sizes may put some
+    // centres outside it even when their neighbours are inside.
+    let begin = first;
+    for (let i = first; i <= last; i++) {
+      const box = line.glyph(i),
+        centre = box[1] + box[3] / 2;
+      if (centre >= top && centre <= bottom) continue;
+      if (i > begin) inside.push({ line, first: begin, last: i - 1 });
+      begin = i + 1;
+    }
+    if (begin <= last) inside.push({ line, first: begin, last });
+  }
+  return { text: passageFrom(page, stream), inside: passageFrom(page, inside) };
+}
+
+// A drag is the reader's selection. The source range remains the editor's context.
+// A different build can only recover that selection inside a verified current range.
+
+
+function isTextSelection(selection) {
+  return (
+    !!selection.via &&
+    typeof selection.quote === 'string' &&
+    !!selection.quote.trim() &&
+    !selection.el &&
+    typeof selection.lo === 'number' &&
+    typeof selection.hi === 'number' &&
+    (selection.scope === 'para' || selection.scope === 'raw' || (!selection.scope && selection.kind === 'paragraph'))
+  );
+}
+
+// A pick can resolve to a neighbouring line. A drag outside every current box
+// must not replace that evidence with a confident-looking underline.
+function quoteDrag(selection, boxes, build) {
+  const { page, frac } = selection;
+  if (
+    !isTextSelection(selection) ||
+    !build ||
+    selection.pdf_build !== build ||
+    !page ||
+    !isFrac(frac) ||
+    frac[2] <= 0 ||
+    frac[3] <= 0
+  )
+    return null;
+  const [x, y, spanWidth, spanHeight] = frac;
+  if (
+    boxes.length &&
+    !boxes.some((piece) => {
+      const [left, top, width, height] = piece.frac;
+      return (
+        piece.page === page && x < left + width && x + spanWidth > left && y < top + height && y + spanHeight > top
+      );
+    })
+  )
+    return null;
+  return { page, frac };
+}
+
+// Keep successful reads, failures and work already in flight scoped to their
+// PDF.js document. The search field and its current hit are never changed.
+const quotePages = new WeakMap();
+
+function dragPage(number) {
+  const doc = VECTOR_PDF.doc;
+  if (!doc || !META?.pages_build || VECTOR_PDF.build !== META.pages_build || isFigureKind(META.kind)) return null;
+  let cache = quotePages.get(doc);
+  if (!cache) quotePages.set(doc, (cache = new Map()));
+  const existing = cache.get(number);
+  if (existing) return existing;
+  const read = {
+    redraw: false,
+    ready: readTextPage(doc, number, true).then(
+      (page) => {
+        read.page = page;
+        if (read.redraw && VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
+        return page;
+      },
+      () => null,
+    ),
+  };
+  cache.set(number, read);
+  return read;
+}
+// A tab draft can arrive before the PDF worker has opened the document. Restore on
+// that page's first draw, without polling or holding onto a discarded page.
+const waitingDrafts = new WeakMap();
+function restoreDrag(host, selection, downhill, after) {
+  const resume = () => {
+    void prepareDrag(selection, downhill, true).then(() => {
+      if (dragChoice(selection)) after();
+    });
+  };
+  if (host.classList.contains('drawn')) resume();
+  else {
+    waitingDrafts.set(host, resume);
+    host.dataset.quotePending = '1';
+  }
+}
+function readMarkedPage(number) {
+  const host = document.getElementById('p' + number);
+  if (host) {
+    waitingDrafts.get(host)?.();
+    waitingDrafts.delete(host);
+  }
+  const read = dragPage(number);
+  if (read) read.redraw = true;
+}
+
+const choices = new WeakMap();
+
+// Match the server's PDF_QUOTE_MAX, counting Unicode code points.
+function passageQuote(passage) {
+  const points = Array.from(passage.quote);
+  return points.length > 160 ? points.slice(0, 159).join('') + '…' : passage.quote;
+}
+function dragChoice(selection) {
+  return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
+}
+function changeDragMode(selection, mode) {
+  const choice = dragChoice(selection);
+  if (!choice || (mode !== 'area' && mode !== 'text' && mode !== 'inside')) return false;
+  const passage = mode === 'area' ? null : choice[mode];
+  if (mode !== 'area' && !passage) return false;
+  choice.mode = mode;
+  selection.quote = passage ? passageQuote(passage) : '';
+  if (selection.kind === 'region') selection.n_chars = passage ? Array.from(passage.quote).length : 0;
+  return true;
+}
+
+async function prepareDrag(selection, downhill, restore = false) {
+  if (selection.el || selection.offline || !isFrac(selection.frac) || selection.pdf_build !== META?.pages_build) return;
+  const read = dragPage(selection.page);
+  if (!read) return;
+  // A PDF text layer is optional. An unresponsive worker must never hold up a note.
+  const page =
+    read.page ||
+    (await (restore
+      ? read.ready
+      : Promise.race([read.ready, new Promise((resolve) => setTimeout(() => resolve(null), 300))])));
+  if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
+  const { text, inside } = passageChoices(page, selection.frac, downhill);
+  let mode = text && !selection.default_level?.startsWith('env') ? 'text' : 'area';
+  if (restore) {
+    if (!selection.quote) mode = 'area';
+    else if (text && passageQuote(text) === selection.quote) mode = 'text';
+    else if (inside && passageQuote(inside) === selection.quote) mode = 'inside';
+    else return;
+  }
+  choices.set(selection, { mode, text, inside });
+  selection.downhill = downhill;
+  if (!restore) changeDragMode(selection, mode);
+}
+function dragPieces(selection) {
+  const choice = dragChoice(selection);
+  if (!choice || !selection.page || !selection.frac) return null;
+  const pieces = choice.mode === 'area' ? [selection.frac] : choice[choice.mode]?.pieces;
+  return pieces?.map((frac) => ({ page: selection.page, frac })) || null;
+}
+
+// A saved rectangle has no direction. Recover its line boxes only when every
+// matching interpretation agrees, including when a long quote has been clipped.
+const replayed = new WeakMap();
+function replayPassage(pin, page, frac, quote) {
+  const key = frac.join(',') + ':' + quote;
+  const previous = replayed.get(pin);
+  if (previous?.page === page && previous.key === key) return previous.passage;
+  const forward = passageChoices(page, frac, true);
+  const backward = passageChoices(page, frac, false);
+  let passage = null;
+  for (const candidate of [forward.text, backward.text, forward.inside]) {
+    if (!candidate || passageQuote(candidate) !== quote) continue;
+    if (passage && JSON.stringify(passage.pieces) !== JSON.stringify(candidate.pieces)) {
+      passage = null;
+      break;
+    }
+    passage = candidate;
+  }
+  replayed.set(pin, { page, key, passage });
+  return passage;
+}
+function measuredPage(number) {
+  const doc = VECTOR_PDF.doc;
+  const page = doc && VECTOR_PDF.build === META?.pages_build && quotePages.get(doc)?.get(number)?.page;
+  if (page) return page;
+  const host = document.getElementById('p' + number);
+  if (host?.classList.contains('drawn')) readMarkedPage(number);
+  else if (host) host.dataset.quotePending = '1';
+  return null;
+}
+
+// Require a single occurrence on the measured page. Never follow even a unique
+// occurrence outside the pin's current line boxes or across unrelated columns.
+function matchedQuote(page, quote, boxes) {
+  const text = searchFold(quote).t.trim();
+  if (!text) return null;
+  const matches = searchFind(page.flow, searchPattern(text));
+  if (matches.length !== 1) return null;
+  const pieces = [];
+  for (const run of matches[0]) {
+    const frac = searchPieceBox(page, run);
+    const [x, y, spanWidth, spanHeight] = frac;
+    if (
+      !isFrac(frac) ||
+      spanWidth <= 0 ||
+      spanHeight <= 0 ||
+      !boxes.some(
+        ({ frac: [left, top, width, height] }) =>
+          x >= left && x + spanWidth <= left + width && y + spanHeight / 2 >= top && y + spanHeight / 2 <= top + height,
+      )
+    )
+      return null;
+    pieces.push({ page: boxes[0].page, frac });
+  }
+  return pieces.length ? pieces : null;
+}
+
+function pinQuotePieces(pin) {
+  if (!META || isFigureKind(META.kind) || pin.stale || pin.el) return null;
+  const boxes = Array.isArray(pin.boxes) ? pin.boxes.filter(isPiece) : [];
+  const region = pin.kind === 'region';
+  if (!pin.est && pin.pdf_build && pin.pdf_build === META.pages_build && pin.page && isFrac(pin.frac)) {
+    const placement = { page: pin.page, frac: pin.frac };
+    if (pin.quote === '' && (region || pin.scope === 'para' || pin.scope === 'raw' || pin.scope?.startsWith('env')))
+      return [placement];
+    if (pin.quote && (region || isTextSelection(pin) || pin.scope?.startsWith('env'))) {
+      const page = measuredPage(pin.page);
+      const passage = page && replayPassage(pin, page, pin.frac, pin.quote);
+      if (passage) return passage.pieces.map((frac) => ({ page: pin.page, frac }));
+    }
+    const drag = quoteDrag(pin, boxes, META.pages_build);
+    if (drag) return [drag];
+  }
+  if (!buildsFromSource(META.kind) || !isTextSelection(pin)) return null;
+  const number = boxes[0]?.page;
+  if (!number || !boxes.every((piece) => piece.page === number)) return null;
+  const page = measuredPage(number);
+  return page ? matchedQuote(page, pin.quote || '', boxes) : null;
 }
 
 // ------------------------------------------ Vector rendering: drawing the pages (docs/handbook/viewer.md §벡터 렌더링)
@@ -12857,6 +13350,10 @@ async function runDrawJob(job) {
     canvas.className = 'vb';
     pageElement.prepend(canvas);
     pageElement.classList.add('drawn');
+    if (pageElement.dataset.quotePending) {
+      delete pageElement.dataset.quotePending;
+      readMarkedPage(pageNumber);
+    }
     if (VECTOR_PDF.tFirst === null) setVectorFirstDrawn(performance.now());
   } else if (region) {
     // A detail job always measures its region above.
@@ -12928,7 +13425,7 @@ function readingDepth(pane) {
   return pane ? Math.min(160, pane.clientHeight / 4) : 0;
 }
 
-// Arriving at a page - from the outline, a page field or the page list (goPage) and from a card's [보기] (jumpPin,
+// Arriving at a page - from the outline, a page field or the page list and from a card's [보기] (jumpPin,
 // jumpToPageLine): a figure page, one whose map names its figure body (meta figure_top), at its figure (figureTop); any
 // other page at its top.
 // The same arrival again while the pages rest on that figure goes to the page's top, and once more to the figure
@@ -12977,10 +13474,6 @@ function figureTop(pageNumber) {
     pageFacts.figure_top,
     Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
   );
-}
-// Goes to the page typed in the tool bar's [쪽 이동] field, or to the page given.
-function goPage(entry) {
-  arrivePage(parseInt(entry === undefined ? $('#jump').value : String(entry), 10));
 }
 // The page a typed entry goes to in a document of pageCount pages: a whole number clamped to 1..pageCount; null for an
 // empty or non-number entry, which goes nowhere. Pure.
@@ -13356,9 +13849,6 @@ $('#left').addEventListener(
 new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
-$('#jump').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !imeKey(event)) goPage();
-});
 // The navigation sheet's page field (Enter or [이동]): goes to the clamped page and closes the sheet; nothing typed
 // does nothing.
 function goSheetPage() {
@@ -13366,7 +13856,7 @@ function goSheetPage() {
   if (page === null) return;
   $('#nav-sheet').close();
   if (document.body.classList.contains('revision-open')) pageChanges().setMode(VIEW_MODE.MANUSCRIPT);
-  goPage(page);
+  arrivePage(page);
 }
 $('#ns-page-in').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !imeKey(event)) {
@@ -13928,14 +14418,14 @@ function pickOutline(index) {
   pageChanges().setMode('manuscript');
   const top = outlinePickTop(entry);
   if (top === null) {
-    goPage(entry.page);
+    arrivePage(entry.page);
     return;
   }
   glideTo(top);
   arrivalWatch(() => outlinePickTop(entry));
 }
 // Where a pick scrolls the pages to, as #left's scrollTop: a heading with a place on its page (an XYZ destination below
-// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - goPage's arrival (arrivePage: the
+// the page's top) OUTLINE_PICK_GAP under the free PDF area's top (spotTop); null - the default arrival (arrivePage: the
 // page's top, or a figure page's figure) - for an entry that names a whole page (frac 0) and for every entry of a
 // figure document, whose pages are its figures.
 function outlinePickTop(entry) {
@@ -14419,7 +14909,7 @@ function togglePageList(from) {
 function goListedPage(page) {
   closePageList(true);
   if (document.body.classList.contains('revision-open')) pageChanges().setMode(VIEW_MODE.MANUSCRIPT);
-  goPage(page);
+  arrivePage(page);
 }
 // The phone's navigation sheet: its page rows under the page field, scrolled to the current page (openNavigationSheet).
 function drawSheetPages() {
@@ -14728,6 +15218,7 @@ async function openVectorDocument() {
 // PDF.js resources held by the current comparison.
 const COMPARISON_PDF = {
   doc: null,
+  summary: '',
   loading: null,
   observer: null,
   tasks: new Set(),
@@ -14752,6 +15243,7 @@ function releaseComparisonPdf() {
     COMPARISON_PDF.loading = null;
   }
   COMPARISON_PDF.doc = null;
+  COMPARISON_PDF.summary = '';
 }
 
 /** Keep the active PDF.js request so a change of visit can destroy it. */
@@ -14759,7 +15251,8 @@ function setComparisonLoading(loading) {
   COMPARISON_PDF.loading = loading;
 }
 /** Keep the PDF associated with the completed request until the view releases it. */
-function setComparisonDocument(pdf) {
+function setComparisonDocument(pdf, summary) {
+  COMPARISON_PDF.summary = summary;
   COMPARISON_PDF.doc = pdf;
 }
 
@@ -14779,7 +15272,6 @@ function setSideWidth(width) {
   showSideWidth(width, bounds);
   savePrefs({ [sideKey()]: width });
   relayout();
-  renderSizeSegment();
 }
 // The handle's double click and Space: the next preset width.
 function cycleSideWidth() {
@@ -14795,7 +15287,6 @@ function setSheetFraction(fraction) {
   savePrefs({ [sheetPref().key]: Math.round(fraction * 10000) / 10000 });
   applySheet();
   if (!SIDE_OPEN) setSide(true);
-  renderSizeSegment();
 }
 // The next height stop above the one shown (the composing lift counts as shown); wraps to the lowest.
 function cycleSheet() {
@@ -14805,14 +15296,6 @@ function cycleSheet() {
     nextIndex = SHEET_FRACTIONS.findIndex((stop) => stop > shown + 0.02);
   setSheetFraction(SHEET_FRACTIONS[nextIndex < 0 ? 0 : nextIndex]);
 }
-// Applies the size row's preset at index: a sheet height on narrow, else a panel width.
-function sizePreset(index) {
-  if (LAYOUT === LAYOUT_MODE.NARROW) {
-    setSheetFraction(SHEET_FRACTIONS[index]);
-    return;
-  }
-  setSideWidth(sideBounds(LAYOUT, window.innerWidth).presets[index]);
-}
 
 // Panel width handle - mouse, touch and pen all share one Pointer Events path. The handle has touch-action:none, so
 // dragging it never fights browser scrolling, and setPointerCapture keeps tracking it even outside the handle. While
@@ -14821,8 +15304,8 @@ function sizePreset(index) {
 // previews a collapse (the panel's contents at 40%, a w-resize cursor) that a release carries out; a draft blocks that
 // zone (not-allowed cursor, release = minimum).
 // A collapsed wide panel leaves the handle as a 6px rail at the right edge: dragging it left past half the minimum
-// opens the panel at the minimum and then follows; a double-click (a tap on touch) opens it at the saved width. A tap
-// on an open handle (double-click with a mouse) cycles the presets. Keys follow gripKey() (WAI-ARIA window splitter).
+// opens the panel at the minimum and then follows; one click or tap opens it at the saved width. A tap
+// or click on an open handle closes it. Keys follow gripKey() (WAI-ARIA window splitter).
 const LONGPRESS_MS = 450;
 
 (function () {
@@ -14847,7 +15330,10 @@ const LONGPRESS_MS = 450;
     if (LAYOUT === LAYOUT_MODE.NARROW || (event.pointerType === 'mouse' && event.button !== 0)) return;
     event.preventDefault();
     hideTip();
+    // Pressing the departing handle settles it. Only a press on the collapsed rail should reopen it.
+    const closing = document.body.classList.contains('side-closing');
     finishSideSlide();
+    if (closing) return;
     drag = {
       id: event.pointerId,
       x: event.clientX,
@@ -14875,7 +15361,7 @@ const LONGPRESS_MS = 450;
     showSideWidth(snap.w, bounds);
     cue(snap.zone, drag.rail);
   });
-  // The release: a cancel restores the state before the drag; a tap opens the rail or cycles the presets; a rail drag
+  // The release: a cancel restores the state before the drag; a tap opens the rail or closes the panel; a rail drag
   // opens past half the minimum; an open drag collapses in the collapse zone and otherwise saves the width (the minimum
   // in the min and blocked zones).
   const end = (event) => {
@@ -14893,11 +15379,11 @@ const LONGPRESS_MS = 450;
       return;
     }
     if (!released.moved) {
-      if (released.mouse || Date.now() < SWALLOW_CLICK) return;
+      if (Date.now() < SWALLOW_CLICK) return;
       if (released.rail) setSide(true, true, true);
-      else cycleSideWidth();
+      else toggleSide();
       // The tap moved the panel: the click that follows would land on whatever is under the finger now.
-      setSwallowClick(Date.now() + 400);
+      if (!released.mouse) setSwallowClick(Date.now() + 400);
       return;
     }
     if (released.rail) {
@@ -14921,10 +15407,6 @@ const LONGPRESS_MS = 450;
   };
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
-  grip.addEventListener('dblclick', () => {
-    if (SIDE_OPEN) cycleSideWidth();
-    else setSide(true, true, true);
-  });
   grip.addEventListener('keydown', (event) => {
     if (LAYOUT === LAYOUT_MODE.NARROW) return;
     const action = gripKey(event.key, currentSideWidth(), sideBounds(LAYOUT, window.innerWidth), !SIDE_OPEN);
@@ -15452,7 +15934,7 @@ function markHitSides() {
 }
 
 // ------------------------------------------------ Drag selection (mouse/touch/pen - one Pointer Events path)
-// Mouse: press and drag draws a rectangle. Touch/pen: a drag draws a rectangle only in selection mode
+// Mouse: a drag follows text or draws an area. Touch/pen: the same gesture works only in selection mode
 // (SELMODE), and a tap does quick selection; outside selection mode, scroll/pinch zoom work as usual and a
 // long-press does quick selection. Only pages get touch-action:none in selection mode (a one-finger drag is
 // handled by this code, two fingers by the app zoom - §PDF 영역 전용 확대).
@@ -15538,6 +16020,7 @@ function snapSelectionBox(
   pieces,
   dragged,
   owner,
+  quoted = false,
 ) {
   if (!box) return;
   clearSelectionParts(owner);
@@ -15546,7 +16029,9 @@ function snapSelectionBox(
     const pageElement = document.getElementById('p' + piece.page);
     if (!pageElement) continue;
     if (!drew) boxOnPage(box, pageElement);
-    boxOnFrac(drew ? newSelectionPart(pageElement, owner) : box, piece.frac);
+    const part = drew ? newSelectionPart(pageElement, owner) : box;
+    if (drew && quoted) part.classList.add('quoted');
+    boxOnFrac(part, piece.frac);
     drew = true;
   }
   if (drew) {
@@ -15806,7 +16291,24 @@ window.addEventListener('pointermove', (event) => {
     return;
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
-  drawBox(DRAG.box, DRAG.sx, DRAG.sy, x, y);
+  const { box, sx: startX, sy: startY } = DRAG;
+  const page = !REPICK && dragPage(Number(DRAG.pg.dataset.page))?.page;
+  const frac = [Math.min(startX, x), Math.min(startY, y), Math.abs(x - startX), Math.abs(y - startY)];
+  const text = page && passageChoices(page, frac, (x - startX) * (y - startY) >= 0).text;
+  box.classList.toggle('reading', !!text);
+  if (text) {
+    box.replaceChildren(
+      ...text.pieces.map((piece) => {
+        const part = document.createElement('span');
+        part.className = 'sel quoted';
+        boxOnFrac(part, piece);
+        return part;
+      }),
+    );
+  } else {
+    if (box.firstChild) box.replaceChildren();
+    drawBox(box, startX, startY, x, y);
+  }
 });
 window.addEventListener('pointerup', (event) => {
   const off = PRESS_OFF && PRESS_OFF.id === event.pointerId ? PRESS_OFF : null;
@@ -15872,6 +16374,7 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
+  drag.box.classList.remove('reading');
   // Too small for a box: a click.
   if (!finishRect(drag.pg, drag.box, drag.sx, drag.sy, x, y) && off && off.mouse) clickOffNow(off.box);
 });
@@ -15990,7 +16493,7 @@ function doubleTapZoom(x, y) {
 function quickPick(pageElement, clientX, clientY) {
   const [x, y] = fracAt(pageElement, clientX, clientY),
     quickFrac = quickBox(x, y, isFigureKind(META ? META.kind : undefined));
-  finishRect(pageElement, newBox(pageElement), quickFrac[0], quickFrac[1], quickFrac[2], quickFrac[3]);
+  finishRect(pageElement, newBox(pageElement), quickFrac[0], quickFrac[1], quickFrac[2], quickFrac[3], true);
 }
 // The box a quick selection sends around the point (x, y), as page fractions [x0, y0, x1, y1]: about one text line on a
 // manuscript page (page width +-7%, height +-0.6%); on a figure a small box of +-0.4% of the page width by +-0.4% of
@@ -16005,14 +16508,31 @@ function quickBox(x, y, figure) {
 // Turns a drawn rectangle into a selection and asks the server for its lines. Returns false, drawing nothing and
 // removing the box, when the rectangle is smaller than a drag (under 0.4% of the page in both directions) - a click,
 // not a selection.
-function finishRect(pageElement, box, startX, startY, x, y) {
+function finishRect(
+  pageElement,
+  box,
+  startX,
+  startY,
+  x,
+  y,
+  quick = false,
+) {
   const width = Math.abs(x - startX),
     height = Math.abs(y - startY);
   if (width < 0.004 && height < 0.004) {
     box.remove();
     return false;
   }
-  drawBox(box, startX, startY, x, y);
+  // Even a perfectly horizontal stroke needs a nonempty page rectangle for a region pin.
+  const page = Number(pageElement.dataset.page),
+    meta = knownMeta(),
+    pageInfo = meta.pages[page - 1],
+    repick = !!REPICK;
+  const span = width || Math.min(1, 1 / pageInfo.pt_w);
+  const depth = height || Math.min(1, 1 / pageInfo.pt_h);
+  const left = width ? Math.min(startX, x) : Math.max(0, Math.min(1 - span, x - span / 2));
+  const top = height ? Math.min(startY, y) : Math.max(0, Math.min(1 - depth, y - depth / 2));
+  drawBox(box, left, top, left + span, top + depth);
   box.classList.add('pending');
   if (REPICK) {
     if (REPICK.box) REPICK.box.remove();
@@ -16024,20 +16544,19 @@ function finishRect(pageElement, box, startX, startY, x, y) {
     setComposeBox(box);
     pendingBadge(box, '새 핀');
   }
-  const page = Number(pageElement.dataset.page),
-    meta = knownMeta(),
-    pageInfo = meta.pages[page - 1],
-    repick = !!REPICK;
-  pageSelection().pick({
-    page,
-    x0: Math.min(startX, x) * pageInfo.pt_w,
-    y0: Math.min(startY, y) * pageInfo.pt_h,
-    x1: Math.max(startX, x) * pageInfo.pt_w,
-    y1: Math.max(startY, y) * pageInfo.pt_h,
-    frac: [Math.min(startX, x), Math.min(startY, y), width, height],
-    pdf_build: meta.pages_build || undefined,
-    doc: DOC || undefined,
-  });
+  pageSelection().pick(
+    {
+      page,
+      x0: left * pageInfo.pt_w,
+      y0: top * pageInfo.pt_h,
+      x1: (left + span) * pageInfo.pt_w,
+      y1: (top + depth) * pageInfo.pt_h,
+      frac: [left, top, span, depth],
+      pdf_build: meta.pages_build || undefined,
+      doc: DOC || undefined,
+    },
+    repick || quick ? undefined : (x - startX) * (y - startY) >= 0,
+  );
   // A mouse drag's note popover (composer/view-selection-popover.ts); pick() has opened the composer.
   if (!repick) pageSelection().openPopover(box);
   return true;
@@ -16047,7 +16566,12 @@ function finishRect(pageElement, box, startX, startY, x, y) {
 // into the PDF area, or 8px under the select mode's bar while it shows, so the box never stays under the bar
 // (selectionRoom).
 function revealBox(box, wide) {
-  if (!box || (LAYOUT === LAYOUT_MODE.WIDE && !wide) || !document.contains(box)) return;
+  if (
+    !box ||
+    (LAYOUT === LAYOUT_MODE.WIDE && !wide) ||
+    !document.contains(box instanceof Range ? box.commonAncestorContainer : box)
+  )
+    return;
   const pdfArea = $('#left'),
     boxRect = box.getBoundingClientRect(),
     { top, bottom } = selectionRoom();
@@ -16489,6 +17013,7 @@ async function paintRevisionPdf() {
       } catch (error) {
         if (generation === REVISION_ZOOM.gen && item.canvas === canvas) {
           item.el.dataset.state = 'error';
+          $('#revision-info').hidden = true;
           $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
         }
       } finally {
@@ -16497,8 +17022,10 @@ async function paintRevisionPdf() {
       }
     }
   } catch (error) {
-    if (generation === REVISION_ZOOM.gen && revisionPdfActive())
+    if (generation === REVISION_ZOOM.gen && revisionPdfActive()) {
+      $('#revision-info').hidden = true;
       $('#revision-status').textContent = '일부 비교 PDF 쪽을 그리지 못했습니다. 소스 diff를 확인할 수 있습니다.';
+    }
   } finally {
     if (REVISION_ZOOM.busy === generation) {
       REVISION_ZOOM.busy = 0;
@@ -16653,15 +17180,6 @@ function useLevel(owner, key) {
 // element (levels[].el with id, path root first, label, part, impl and its box `frac` on the pick's page). The composer
 // shows that element without another request (docs/handbook/viewer.md §패널 정리): the pending box snaps to it - the
 // mark the pin will get - and the location line names its path. The selection keeps the element it shows as elSel.
-
-// Whether box is a page box [x, y, w, h] of four finite numbers - the shape of a pin's frac and an element's frac.
-function isFrac(box) {
-  return (
-    Array.isArray(box) &&
-    box.length === 4 &&
-    box.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
-  );
-}
 // A person's name for an element: its label, else its part, else its id - the rule the pick answer's rung labels
 // follow.
 function elementName(element) {
@@ -16812,12 +17330,6 @@ function hasMark(pin) {
 // caller draws nothing for it.
 function pinPlace(pin) {
   return hasMark(pin) ? { page: pin.mark_page, frac: pin.mark } : { page: pin.page, frac: pin.frac };
-}
-// Whether a piece of a mark can be drawn: an entry with a page of the build (1-based) and a box on it. The entry itself
-// is read as it came - a row of a server's answer this page does not share a version with can be anything, and one that
-// is not an object must leave the rest of the answer drawn.
-function isPiece(piece) {
-  return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
 }
 // The pieces a pin's mark is drawn as (docs/adr/0049-pin-marks-follow-the-range.md): for a LaTeX line pin the boxes the
 // server computed - where that pin's own lines print on the build on screen - in the order it answers them, page by page
@@ -17129,6 +17641,1314 @@ function mapLines(element, token, kind, context) {
   element.dataset.lo = String(lines.lo);
   element.dataset.hi = String(lines.hi);
   element.dataset.kind = kind;
+}
+
+/** Load KaTeX and render formulas within the document budget while retaining their source TeX. */
+
+// ---------------- The TeX renderer (ADR-0036, docs/handbook/viewer.md §수식)
+const KATEX_VERSION = '__KATEX_VERSION__';
+// TEX_RENDERER: the vendored KaTeX module once the page has it (lib) and how far the one load got (state) - 'none'
+// before it is asked for, 'ready' with both the module and its stylesheet in, 'off' when either did not come. 'off' is
+// final: the math of every document then stays as its source characters (ADR-0036 D2), and nothing is asked for twice.
+const TEX_RENDERER = { state: 'none', lib: null };
+// The closing delimiter of each opening one the worker's math rules read (MD_MATH in md-parse.mjs).
+const TEX_CLOSE = { $: '$', $$: '$$', '\\(': '\\)', '\\[': '\\]' };
+// Whether the worker's tokens hold any math at all - whether this document needs the renderer. A document without math
+// (and a PDF or text document) asks for nothing.
+function hasMath(tokens) {
+  for (const token of tokens) {
+    if (token.type === 'math_block') return true;
+    for (const child of token.children || []) if (child.type === 'math_inline') return true;
+  }
+  return false;
+}
+// The renderer, or null when it is not to be had. One attempt per page: the module from this origin (the page imports
+// it, never the parse worker - that one returns tokens and touches no DOM, architecture.md 불변식 9) and its
+// stylesheet, both with the bundle's version, so a cached copy never needs revalidating. Unstyled KaTeX markup is
+// unreadable, so a stylesheet that does not arrive counts as no renderer.
+async function loadTexRenderer() {
+  if (TEX_RENDERER.state !== 'none') return TEX_RENDERER.lib;
+  TEX_RENDERER.state = 'off';
+  let katexModule = null;
+  try {
+    katexModule = await import('/vendor/katex/katex.mjs?v=' + KATEX_VERSION);
+  } catch (error) {
+    return null;
+  }
+  const lib = texLibraryOf(katexModule);
+  if (!lib) return null;
+  if (!(await loadTexStyle())) return null;
+  TEX_RENDERER.lib = lib;
+  TEX_RENDERER.state = 'ready';
+  return lib;
+}
+// Whether a value is the KaTeX library the viewer draws with (types/katex.d.ts): an object with a render function. Pure.
+function isKatexLibrary(value) {
+  return isRecord(value) && typeof value.render === 'function';
+}
+// The KaTeX library in what the import loaded: its default export, else the module itself - whichever is there - when
+// it is the library (isKatexLibrary); null for anything else, which is no renderer. Pure.
+function texLibraryOf(loaded) {
+  const library = isRecord(loaded) && loaded.default ? loaded.default : loaded;
+  return isKatexLibrary(library) ? library : null;
+}
+// The stylesheet, added once; true once the browser has it. A link element pointing at this origin - never an inline
+// style element and never a style attribute, which the page policy admits neither of (viewer.md §페이지 정책).
+function loadTexStyle() {
+  return new Promise((resolve) => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/vendor/katex/katex.css?v=' + KATEX_VERSION;
+    link.onload = () => resolve(true);
+    link.onerror = () => {
+      link.remove();
+      resolve(false);
+    };
+    document.head.appendChild(link);
+  });
+}
+// The TeX of an inline formula, without its delimiters, or null when what is given is no formula. source is the text to
+// read: a token's own for a formula that fits one source line (the worker marks it info 'whole'), and the pieces put
+// back together for one it cut at a line end (info 'head' on the first piece, inlineTexRun). A 'tail' piece is no TeX
+// on its own and is never read alone - its head draws the whole formula and passes it over (drawInline). Pure.
+function inlineTexBody(piece, source) {
+  const open = String(piece.markup || ''),
+    close = TEX_CLOSE[open] || '';
+  const text = source === undefined ? String(piece.content || '') : source;
+  if ((piece.info !== 'whole' && piece.info !== 'head') || !close || text.length < open.length + close.length + 1)
+    return null;
+  if (!text.startsWith(open) || !text.endsWith(close)) return null;
+  return text.slice(open.length, text.length - close.length);
+}
+// One formula's source as written, starting at child `at` of an inline token: that piece, and - when the worker cut the
+// formula at a line end ('head') - every piece after it, joined by the line ends it was cut at. last is the index of
+// the formula's final piece, so the caller knows which children the one formula covers (at itself when nothing was
+// cut). Pure.
+function inlineTexRun(children, at) {
+  const parts = [String(children[at].content || '')];
+  let next = at + 1;
+  while (
+    children[at].info === 'head' &&
+    next + 1 < children.length &&
+    children[next].type === 'softbreak' &&
+    children[next + 1].type === 'math_inline' &&
+    children[next + 1].info === 'tail'
+  ) {
+    parts.push(String(children[next + 1].content || ''));
+    next += 2;
+  }
+  return { src: parts.join('\n'), last: next - 1 };
+}
+// The TeX of a display math block, without its delimiters, or null when its lines do not open and close one. Pure.
+function blockTexBody(lines) {
+  const text = lines.join('\n').replace(/\n+$/, '');
+  const open = text.startsWith('$$') ? '$$' : text.startsWith('\\[') ? '\\[' : '',
+    close = open ? TEX_CLOSE[open] : '';
+  if (!open || !text.endsWith(close) || text.length < open.length + close.length + 1) return null;
+  return text.slice(open.length, text.length - close.length);
+}
+// A <tag class=className> with the TeX of source drawn into it (tex: source without its delimiters) and source on
+// data-tex, or null when it is not drawn - then the caller shows source as characters (ADR-0036 D2). Not drawn when:
+// there is no renderer; the context does not draw math (context.tex null - the rendered compare keeps the source
+// characters, ADR-0036 D3); the TeX is not whole (tex null); the TeX is longer than MARKDOWN_LIMITS.tex characters -
+// KaTeX lays a formula out in one call that cannot pause or be stopped, and past that length its time grows much faster
+// than the formula, which would hold the page still as no other part of the build may (ADR-0039); source holds a
+// character that hides or reorders text (ANY_HIDDEN, ADR-0029 D5) - drawn glyphs could show neither it nor its box, so
+// such a formula stays as its characters, each in its box; or KaTeX refuses it (throwOnError, so a refusal never draws
+// its own red markup and the style attribute that would carry its colour). The element is built outside countedElement
+// and counted
+// - with everything KaTeX put in it - only once it is used, so a refusal leaves the count where it was (ADR-0036 D6).
+// trust false leaves \href, \url and \includegraphics as characters, so no link or image of KaTeX's own gets past the
+// viewer's allowlists; strict false draws a Korean word in math mode instead of refusing it.
+function drawTexBox(
+  tag,
+  className,
+  source,
+  tex,
+  display,
+  context,
+) {
+  const library = TEX_RENDERER.lib;
+  if (
+    context.tex === null ||
+    TEX_RENDERER.state !== 'ready' ||
+    !library ||
+    tex === null ||
+    !tex.trim() ||
+    tex.length > MARKDOWN_LIMITS.tex ||
+    ANY_HIDDEN.test(source)
+  )
+    return null;
+  const box = document.createElement(tag);
+  try {
+    library.render(tex, box, { displayMode: display, throwOnError: true, strict: false, trust: false });
+  } catch (error) {
+    return null;
+  }
+  box.className = className;
+  box.dataset.tex = source;
+  context.els += 1 + box.querySelectorAll('*').length;
+  context.tex++;
+  if (context.els > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
+  return box;
+}
+// A drawn formula cannot be broken over lines: KaTeX lays it out as one inline-block. One wider than the column reaches
+// past the screen's edge, where the page's own rule (`body` does not scroll sideways) puts it out of reach - characters
+// the reader cannot get to, which is the one thing drawing must not cost. So after a build and after the column changes
+// width, the drawn inline formulas are measured and only those too wide are told to scroll inside themselves, as a
+// display block already does. The others are left alone: a box that scrolls sits on its bottom edge instead of the
+// sentence's baseline, which would lift every formula off its line. The measuring is batched - every class off, then
+// every width read, then the classes on - so the whole document costs two layouts, not two per formula. The width read
+// is the drawn formula's own (.katex, an inline-block), which does not change when the box around it starts scrolling:
+// the pass settles at once.
+function fitWideFormulas(column = $('#md')) {
+  if (!column || (column.id === 'md' && !MARKDOWN_VIEW.tex)) return;
+  const boxes = findAll(column, 'code.md-math.md-tex,code.md-math>.md-formula-result', HTMLElement);
+  if (!boxes.length) return;
+  for (const box of boxes) box.classList.remove('md-tex-wide');
+  const wide = boxes.filter((box) => {
+    const block = box.closest('p,li,td,th,blockquote') || column,
+      style = getComputedStyle(block);
+    // where the block's own text goes, not the column's padding box
+    const room = block.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
+    return room > 0 && (box.querySelector('.katex') || box).getBoundingClientRect().width > room + 0.5;
+  });
+  for (const box of wide) box.classList.add('md-tex-wide');
+}
+// Display math (the worker's math_block token, mdMathBlock in md-parse.mjs; ADR-0032, ADR-0036): the block's lines
+// (data-lo..hi, kind math - a block of its own, md:math) either drawn by KaTeX in one box (drawTexBox, with the source
+// TeX on data-tex so a pin's quote is still the TeX, rangeText) or, when it is not drawn, its TeX as written in a code
+// box with each line, its delimiters included, one span (data-line), as a code block's. Drawn, the block is the
+// smallest thing that can be chosen in it - none of its lines can be chosen alone (ADR-0036 D3). The lines are the
+// token's (indentation and quote markers left out).
+function* drawMathBlock(
+  token,
+  top,
+  work,
+  context,
+) {
+  const first = token.map ? token.map[0] + 1 : 0,
+    lines = String(token.content || '').split('\n');
+  const box = drawTexBox(
+    'div',
+    'md-math-block md-tex',
+    String(token.content || ''),
+    blockTexBody(lines),
+    true,
+    context,
+  );
+  if (box) {
+    mapLines(box, token, 'math', context);
+    top.appendChild(box);
+    return;
+  }
+  const pre = countedElement('pre', context),
+    code = countedElement('code', context);
+  pre.className = 'md-math-block';
+  if (context.historical) deferFormula(pre, lines.join('\n'), blockTexBody(lines));
+  mapLines(pre, token, 'math', context);
+  pre.appendChild(code);
+  top.appendChild(pre);
+  for (let i = 0; i < lines.length; i++) {
+    const span = countedElement('span', context),
+      text = lines[i];
+    span.className = 'ln';
+    if (first) span.dataset.line = String(first + i);
+    if (isPlainText(text, context)) span.textContent = text + '\n';
+    else {
+      yield* drawText(span, text, work, context);
+      span.appendChild(document.createTextNode('\n'));
+    } // hidden characters in their boxes, as a code line's
+    code.appendChild(span);
+    if (isPauseDue(work)) yield;
+  }
+}
+
+// Compare TeX as source. Keep the parser's delimiters and line pieces apart from the
+// comparison markup, so an inserted deletion never becomes part of a formula.
+const deferredFormulas = new WeakMap();
+function deferFormula(box, source, tex) {
+  const tails = [];
+  deferredFormulas.set(box, { source, tex, tails });
+  return tails;
+}
+
+async function drawComparedFormulas(column, live) {
+  const boxes = findAll(column, 'code.md-math,pre.md-math-block', HTMLElement);
+  if (!boxes.length || !(await loadTexRenderer()) || !live()) return;
+  const context = newRenderContext([]);
+  context.tex = 0;
+  context.els = column.querySelectorAll('*').length;
+  let started = performance.now();
+  for (const box of boxes) {
+    const formula = deferredFormulas.get(box);
+    if (!formula) continue;
+    if (performance.now() - started > 12) {
+      await yieldToBrowser();
+      if (!live()) return;
+      started = performance.now();
+    }
+    const display = box.tagName === 'PRE';
+    let drawn;
+    try {
+      drawn = drawTexBox('span', 'md-tex', formula.source, formula.tex, display, context);
+    } catch (error) {
+      if (error === OVER_ELEMENT_LIMIT) return;
+      throw error;
+    }
+    if (!drawn) continue;
+    // Keep changed source lines readable alongside the result, including deletions.
+    if ([box, ...formula.tails].some((piece) => piece.querySelector('.mdc-w'))) {
+      drawn.classList.add('md-formula-result');
+      box.prepend(drawn);
+    } else {
+      box.replaceChildren(...drawn.childNodes);
+      box.classList.add('md-tex');
+      box.dataset.tex = formula.source;
+      for (const tail of formula.tails) tail.remove();
+    }
+  }
+}
+
+/** Inspect an image or diagram without changing the document scroll, zoom or pin selection. */
+
+function figureButton(label, action, icon) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn-sm btn-ghost';
+  if (icon) {
+    button.classList.add('btn-icon');
+    button.setAttribute('aria-label', label);
+    button.dataset.tip = label;
+    setHtml(button, html`${lucideIcon(icon)}`);
+  } else button.textContent = label;
+  button.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    action();
+  });
+  return button;
+}
+
+function figureSwitch(active, change) {
+  const group = document.createElement('span');
+  group.className = 'md-versions';
+  const buttons = [translate('이전'), translate('이후')].map((label, at) => {
+    const button = figureButton(label, () => {
+      buttons.forEach((item, index) => item.setAttribute('aria-pressed', String(index === at)));
+      change(at);
+    });
+    button.classList.add(at ? 'md-after' : 'md-before');
+    button.setAttribute('aria-pressed', String(active === at));
+    group.append(button);
+    return button;
+  });
+  return group;
+}
+
+// A pair occupies one change in the navigator. Its own width determines whether both sides fit.
+function pairFigures(before, after) {
+  const pair = document.createElement('span');
+  pair.className = 'md-pair';
+  pair.dataset.side = '1';
+  after.replaceWith(pair);
+  pair.append(
+    figureSwitch(1, (at) => {
+      pair.dataset.side = String(at);
+    }),
+  );
+  for (const [index, figure] of [before, after].entries()) {
+    const side = document.createElement('span');
+    side.className = 'md-version';
+    const label = document.createElement('span');
+    label.className = 'md-caption';
+    label.textContent = translate(index ? '이후' : '이전');
+    side.append(label, figure);
+    pair.append(side);
+  }
+}
+
+const copies = new WeakMap();
+
+function enlargeButton(host, copy) {
+  copies.set(host, copy);
+  const button = figureButton(
+    translate('그림 확대'),
+    () => {
+      const pair = host.closest('.md-pair');
+      const versions = pair
+        ? findAll(pair, '.md-version > *', HTMLElement).filter((element) => copies.has(element))
+        : [host];
+      inspectFigures(versions, versions.indexOf(host));
+    },
+    'search',
+  );
+  button.classList.add('md-enlarge');
+  return button;
+}
+
+function preparePictures(root) {
+  for (const box of findAll(root, '.md-pic', HTMLElement)) {
+    const image = box.querySelector('img');
+    if (!image || box.closest('a') || copies.has(box)) continue;
+    // Keep the pin target of a small inline thumbnail unobstructed.
+    const size = () => box.classList.toggle('md-thumbnail', image.naturalWidth < 96);
+    if (image.complete) size();
+    else image.addEventListener('load', size, { once: true });
+    box.append(
+      enlargeButton(box, () => {
+        const copy = new Image();
+        copy.alt = image.alt;
+        copy.src = image.src;
+        return copy;
+      }),
+    );
+  }
+}
+
+function inspectFigures(versions, at) {
+  const dialog = document.createElement('dialog'),
+    tools = document.createElement('div'),
+    viewport = document.createElement('div'),
+    stage = document.createElement('div'),
+    ratio = document.createElement('output');
+  dialog.className = 'md-inspect';
+  dialog.setAttribute('aria-label', translate('그림 확대'));
+  tools.className = 'md-inspect-tools';
+  viewport.className = 'md-inspect-view';
+  viewport.tabIndex = 0;
+  stage.className = 'md-inspect-stage';
+  viewport.append(stage);
+  function show(index) {
+    const graphic = copies.get(versions[index])?.();
+    if (graphic) stage.replaceChildren(graphic);
+    else stage.textContent = translate('그림을 불러오지 못했습니다.');
+  }
+  let zoom = 1;
+  function scale(by) {
+    const x = (viewport.scrollLeft + viewport.clientWidth / 2) / stage.offsetWidth,
+      y = (viewport.scrollTop + viewport.clientHeight / 2) / stage.offsetHeight;
+    zoom = Math.min(5, Math.max(1, zoom + by));
+    ratio.textContent = zoom * 100 + '%';
+    stage.style.width = stage.style.height = ratio.textContent;
+    viewport.scrollLeft = stage.offsetWidth * x - viewport.clientWidth / 2;
+    viewport.scrollTop = stage.offsetHeight * y - viewport.clientHeight / 2;
+    minus.disabled = zoom === 1;
+    plus.disabled = zoom === 5;
+  }
+  const minus = figureButton(translate('축소'), () => scale(-0.5), 'minus'),
+    plus = figureButton(translate('확대'), () => scale(0.5), 'plus'),
+    close = figureButton(translate('닫기'), () => dialog.close(), 'x');
+  if (versions.length === 2) tools.append(figureSwitch(at, show));
+  tools.append(minus, ratio, plus, close);
+  dialog.append(tools, viewport);
+  // Keep document shortcuts out of the modal. The browser handles Escape and focus return.
+  dialog.addEventListener('keydown', (event) => event.stopPropagation());
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  document.body.append(dialog);
+  show(at);
+  dialog.showModal();
+  scale(0);
+  close.focus({ preventScroll: true });
+}
+
+/** Rebuild the worker's static Mermaid drawing in a fresh SVG tree. */
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const MAX_ELEMENTS = 4096;
+const MAX_COORDINATE = 32768;
+
+// Both diagram types draw arrowheads as ordinary paths, circles or polygons. They need no identifiers,
+// references, stylesheets or filters. The worker resolves the theme to literal colours.
+const SHAPES = new Set(['g', 'rect', 'line', 'circle', 'ellipse', 'polygon', 'polyline', 'path', 'text']);
+const TEXT_ELEMENTS = new Set(['text', 'tspan', 'title', 'desc']);
+
+function coordinate(value) {
+  return /^-?\d{1,5}(?:\.\d{1,6})?$/.test(value) && Math.abs(Number(value)) <= MAX_COORDINATE;
+}
+
+// The worker emits absolute commands, one per segment. Bound the work of parsing and painting each path.
+function validPath(value) {
+  if (!value.startsWith('M') || value.length > 16384) return false;
+  for (const segment of value.split(/(?=[MLHVQCAZ])/)) {
+    if (segment === 'Z') continue;
+    const command = segment[0];
+    const values = segment
+      .slice(1)
+      .trim()
+      .split(/, *| +/);
+    const count = { M: 2, L: 2, H: 1, V: 1, Q: 4, C: 6, A: 7 }[command];
+    if (values.length !== count || !values.every(coordinate)) return false;
+    if (command === 'A') {
+      if (Number(values[0]) < 0 || Number(values[1]) < 0) return false;
+      if (!/^[01]$/.test(values[3]) || !/^[01]$/.test(values[4])) return false;
+    }
+  }
+  return true;
+}
+
+// Unknown attributes have no representation in the viewer. Malformed geometry or paint rejects the drawing.
+function drawingAttribute(name, value) {
+  switch (name) {
+    case 'fill':
+    case 'stroke':
+      return value === 'none' || /^#[\da-f]{6}$/i.test(value);
+    case 'stroke-width':
+      return coordinate(value) && Number(value) >= 0 && Number(value) <= 8;
+    case 'stroke-linecap':
+      return /^(butt|round|square)$/.test(value);
+    case 'stroke-dasharray':
+      return /^\d{1,2}(?:, ?\d{1,2})?$/.test(value);
+    case 'text-anchor':
+      return /^(start|middle|end)$/.test(value);
+    case 'font-size':
+      return /^(12|14)$/.test(value);
+    case 'font-weight':
+      return value === 'bold';
+    case 'font-style':
+      return value === 'italic';
+    case 'transform': {
+      const translation = /^translate\(([^,]+),([^)]+)\)$/.exec(value);
+      return !!translation && coordinate(translation[1]) && coordinate(translation[2]);
+    }
+    case 'd':
+      return validPath(value);
+    case 'points': {
+      if (value.length > 16384) return false;
+      const values = value.split(/, *| +/);
+      return values.length >= 4 && values.length % 2 === 0 && values.every(coordinate);
+    }
+    default:
+      if (/^(x[12]?|y[12]?|cx|cy)$/.test(name)) return coordinate(value);
+      if (/^(r|rx|ry|width|height)$/.test(name)) return coordinate(value) && Number(value) >= 0;
+      return null;
+  }
+}
+
+function allowedChild(parent, name) {
+  if (parent === 'svg' && (name === 'title' || name === 'desc')) return true;
+  if (parent === 'text') return name === 'tspan';
+  return (parent === 'svg' || parent === 'g') && SHAPES.has(name);
+}
+
+// Geometry comes from the worker. Only the viewer chooses the ink and paper colours.
+// Leave open paths unfilled and solid arrowheads the same colour as their shafts.
+function drawingPaint(name, key, value, attributes) {
+  if ((key !== 'fill' && key !== 'stroke') || value === 'none') return value;
+  if (attributes.get('class') === 'arrowhead') return 'var(--foreground)';
+  const node = name === 'rect' || (attributes.has('stroke') && attributes.get('stroke') !== 'none' && name !== 'line');
+  if (!node) return 'var(--foreground)';
+  if (attributes.get('class') === 'actor')
+    return key === 'fill' ? 'color-mix(in srgb, var(--primary) 6%, var(--card))' : 'var(--primary)';
+  return key === 'fill' ? 'var(--secondary)' : 'var(--border-strong)';
+}
+
+function drawingRoot(attributes) {
+  if (attributes.get('xmlns') !== SVG_NAMESPACE) return null;
+  const bounds = attributes.get('viewBox')?.trim().split(/\s+/);
+  if (!bounds || bounds.length !== 4 || !bounds.every(coordinate) || Number(bounds[2]) < 1 || Number(bounds[3]) < 1)
+    return null;
+  const drawing = document.createElementNS(SVG_NAMESPACE, 'svg');
+  drawing.setAttribute('viewBox', bounds.join(' '));
+  drawing.setAttribute('width', bounds[2]);
+  drawing.setAttribute('font-family', 'Pretendard Variable, sans-serif');
+  drawing.setAttribute('font-size', '14');
+  drawing.setAttribute('fill', 'var(--foreground)');
+  drawing.setAttribute('role', 'img');
+  return drawing;
+}
+
+function drawingShape(name, attributes) {
+  if (attributes.has('xmlns')) return null;
+  if (name === 'path' && !attributes.has('d')) return null;
+  if ((name === 'polygon' || name === 'polyline') && !attributes.has('points')) return null;
+  const shape = document.createElementNS(SVG_NAMESPACE, name);
+  for (const [key, value] of attributes) {
+    const allowed = drawingAttribute(key, value);
+    if (allowed === false) return null;
+    if (allowed) shape.setAttribute(key, drawingPaint(name, key, value, attributes));
+  }
+  if (name === 'text' && attributes.get('xml:space') === 'preserve')
+    shape.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
+  return shape;
+}
+
+const ENTITIES = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+]);
+
+function appendLabel(parent, text) {
+  if (!TEXT_ELEMENTS.has(parent.localName)) return !text.trim();
+  if (/&(?!(?:amp|lt|gt|quot|apos);)/.test(text)) return false;
+  const label = text.replace(/&(\w+);/g, (entity, name) => ENTITIES.get(name) ?? entity);
+  parent.append(document.createTextNode(label));
+  return true;
+}
+
+/** Read only the worker's tags and double-quoted attributes. Even a detached XML parser in
+ * WebKit can trigger page policy reports for inline styles and its own malformed-input error page. */
+function diagramSvg(raw) {
+  if (raw.length > 1024 * 1024) return null;
+  // A sticky match reads a closing tag, an opening or empty tag, or plain text without skipping any input.
+  const token = /<\/([a-z]+)>|<([a-z]+)((?: [\w:-]+="[^"<>]*")*) *(\/?)>|([^<]+)/y;
+  const stack = [];
+  let drawing = null;
+  let elements = 0;
+  let characters = 0;
+  while (token.lastIndex < raw.length) {
+    const match = token.exec(raw);
+    if (!match) return null;
+    const [, closing, name, fields, empty, text] = match;
+    const parent = stack.at(-1);
+    if (text) {
+      characters += text.length;
+      if (characters > 65536 || !parent || !appendLabel(parent, text)) return null;
+    } else if (closing) {
+      if (stack.pop()?.localName !== closing) return null;
+    } else {
+      if (++elements > MAX_ELEMENTS || stack.length >= 32) return null;
+      const attributes = new Map();
+      for (const [, key, value] of fields.matchAll(/ ([\w:-]+)="([^"]*)"/g)) {
+        if (attributes.has(key) || attributes.size >= 32) return null;
+        attributes.set(key, value);
+      }
+      if (!parent) {
+        if (drawing || name !== 'svg' || empty) return null;
+        drawing = drawingRoot(attributes);
+        if (!drawing) return null;
+        stack.push(drawing);
+      } else {
+        if (!allowedChild(parent.localName, name)) return null;
+        const shape = drawingShape(name, attributes);
+        if (!shape) return null;
+        parent.append(shape);
+        if (!empty) stack.push(shape);
+      }
+    }
+  }
+  if (stack.length || !drawing?.querySelector('rect,line,circle,ellipse,polygon,polyline,path,text')) return null;
+  const description =
+    drawing.querySelector('title')?.textContent ||
+    Array.from(drawing.querySelectorAll('text'), (element) => element.textContent).join(' · ');
+  drawing.setAttribute('aria-label', description || 'Mermaid');
+  return drawing;
+}
+
+/** Paint quoted Markdown without splitting DOM text nodes, links or the browser's active selection. */
+
+const MARKDOWN_QUOTE_LIMIT = 160;
+const selected = new WeakMap();
+
+function rememberPassage(pick, range) {
+  selected.set(pick, range.cloneRange());
+}
+
+function canHighlight() {
+  return typeof Highlight === 'function' && typeof CSS !== 'undefined' && !!CSS.highlights;
+}
+
+function paintPassages(name, ranges, priority = 0) {
+  if (!canHighlight()) return;
+  if (!ranges.length) {
+    CSS.highlights.delete(name);
+    return;
+  }
+  const ink = new Highlight();
+  for (const range of ranges) ink.add(range);
+  ink.priority = priority;
+  CSS.highlights.set(name, ink);
+}
+
+function chosenPassage() {
+  if (!canHighlight()) return null;
+  const range = CSS.highlights.get('limn-md-choice')?.values().next().value;
+  return range instanceof Range && !range.collapsed ? range : null;
+}
+
+// Relate runs of visible non-space characters to their original UTF-16 DOM offsets.
+// A soft break, a table cell boundary and collapsed source whitespace each count
+// as one space. Treat a formula as its source TeX, never as individual rendered glyphs.
+
+function findPassage(leaves, quote) {
+  // The stored quote stops at 160 characters. It may be only a prefix.
+  if (quote.length >= MARKDOWN_QUOTE_LIMIT) return null;
+  // Avoid building a word index for an entire file on each resize of a large raw pin.
+  const scope = new Set(leaves);
+  const roots = leaves.filter((leaf) => {
+    const parent = leaf.parentElement?.closest('[data-line],[data-lo]');
+    return !parent || !scope.has(parent);
+  });
+  let budget = 64 * 1024;
+  for (const root of roots) {
+    budget -= root.textContent?.length || 0;
+    if (budget < 0) return null;
+  }
+  const runs = [];
+  let text = '',
+    space = false;
+  function visit(node) {
+    if (node instanceof Text) {
+      let end = 0;
+      for (const part of node.data.matchAll(/\S+/gu)) {
+        if ((space || part.index > end) && text) text += ' ';
+        const start = text.length;
+        text += part[0];
+        runs.push({ node, offset: part.index, start, end: text.length });
+        end = part.index + part[0].length;
+        space = false;
+      }
+      if (end < node.length) space = true;
+    } else if (node instanceof Element) {
+      if (node.matches('.md-diagram-tools,.md-diagram-error,.md-enlarge')) return;
+      if (node.matches('[data-tex],.cc')) {
+        if (space && text) text += ' ';
+        const start = text.length;
+        text += (node.getAttribute('data-tex') ?? node.textContent ?? '').replace(/\s+/gu, ' ');
+        runs.push({ node, offset: 0, start, end: text.length });
+        space = false;
+        return;
+      }
+      if (node.matches('[data-diagram-source],.md-pic,.md-badges,button,[hidden],.sr-only')) {
+        text += '\u0000';
+        return;
+      }
+      if (node.matches('br,td,th')) space = true;
+      for (const child of node.childNodes) visit(child);
+    }
+  }
+  for (const leaf of roots) {
+    space = true;
+    visit(leaf);
+  }
+  const start = text.indexOf(quote);
+  if (start < 0 || text.indexOf(quote, start + 1) >= 0) return null;
+  const end = start + quote.length;
+  const first = runs.find((run) => run.start <= start && start < run.end);
+  const last = runs.find((run) => run.start < end && end <= run.end);
+  if (!first || !last) return null;
+  const range = document.createRange();
+  if (first.node instanceof Text) range.setStart(first.node, first.offset + start - first.start);
+  else if (start === first.start) range.setStartBefore(first.node);
+  else return null;
+  if (last.node instanceof Text) range.setEnd(last.node, last.offset + end - last.start);
+  else if (end === last.end) range.setEndAfter(last.node);
+  else return null;
+  if (range.collapsed) return null;
+  return range;
+}
+
+function quotedPassage(leaves, quote, pick) {
+  if (!quote || !leaves.length || !canHighlight() || isTextDoc()) return null;
+  // A live drag knows exactly which occurrence the reader chose, even when the
+  // same words appear twice. After a redraw only a unique match is safe.
+  const live = pick && selected.get(pick);
+  if (live && !live.collapsed && live.commonAncestorContainer.isConnected && live.intersectsNode(leaves[0]))
+    return live;
+  return findPassage(leaves, quote);
+}
+
+/** Track the reading anchor through scrolling, heading jumps, redraws and reflow. */
+
+let HEADING_JUMP = null;
+// The elements that carry lines, in document order (line spans and blocks). Their tops never decrease in that order - a
+// block precedes what it holds and stands no lower - so the one at a height is found by halving (lineElementAt), never
+// by measuring them all.
+function lineElements() {
+  const column = $('#md');
+  return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
+}
+// The last of elements whose top is at or above y (viewport px), or null before the first. O(log n) measures.
+function lineElementAt(elements, y) {
+  let low = 0,
+    high = elements.length - 1,
+    at = -1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (elements[middle].getBoundingClientRect().top <= y) {
+      at = middle;
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  return at < 0 ? null : elements[at];
+}
+// The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
+// that top.
+function readingAnchor() {
+  const pane = $('#left');
+  if (!$('#md') || !MARKDOWN_VIEW.lines.length) return null;
+  const top = pane.getBoundingClientRect().top,
+    element = lineElementAt(lineElements(), top);
+  return element
+    ? {
+        line: +(element.dataset.line || element.dataset.lo || 0),
+        off: top - element.getBoundingClientRect().top,
+        top: pane.scrollTop,
+      }
+    : null;
+}
+function restoreReadingAnchor(anchor) {
+  const pane = $('#left');
+  if (!anchor) {
+    return;
+  }
+  const element = lineLeaves(anchor.line, anchor.line)[0];
+  if (!element) {
+    pane.scrollTop = anchor.top;
+    return;
+  }
+  pane.scrollTop += element.getBoundingClientRect().top + anchor.off - pane.getBoundingClientRect().top;
+}
+// ---------------- The reading spot across a reflow (docs/handbook/viewer.md §그리기)
+// The column reflows the moment its width changes - a rotation, the panel collapsing beside it, a window resized, the
+// outline opening - and the scroll offset alone then stands on other lines (the top line moves by tens of lines). So
+// the spot is read while the width stands - on each scroll's frame and after each draw (readSpot) - and put back once
+// the width has moved (keepReadingSpot): from relayout, and from the column's ResizeObserver, which runs after the
+// layout and before the paint. A scroll the reflow itself makes (an offset cut back to the new height) reads only after
+// the spot is back. Reads the spot now: the line element at the document area's top (lineElementAt) and how far down it
+// the top is (frac, 0-1, and past: the px below the element's end when the top falls in the room after it - the rest of
+// a line's leading, a block's margin, which no reflow changes; el null at the very top), the column's width and the
+// pane's scroll offset (top), and whether the chosen lines (.md-sel) are on screen. A read at a width that is not the
+// spot's is left for keepReadingSpot - the reflow moved what it would read - unless force (a new draw: nothing to
+// keep). While the column is not laid out (hidden under the changes view, or 0 wide) nothing is read: the spot read
+// before stays - a redraw there too (showDocumentNode) - for keepReadingSpot to put back once the column is shown
+// again. A spot a hidden redraw left to be put back (again) is not read over before that, even at its width: the scroll
+// the column's showing makes is not the person's.
+function readSpot(force) {
+  const column = $('#md'),
+    pane = $('#left');
+  if (!isMarkdownDoc() || !column || MARKDOWN_VIEW.shown !== DOC) {
+    setReadingSpot(null);
+    return;
+  }
+  const spot = MARKDOWN_VIEW.spot,
+    width = column.getBoundingClientRect().width;
+  if (!isColumnLaidOut(width)) return;
+  if (!force && spot && spot.doc === DOC && (spot.w !== width || spot.again)) return;
+  const top = pane.getBoundingClientRect().top,
+    element = pane.scrollTop > 0 ? lineElementAt(lineElements(), top) : null,
+    rect = element && element.getBoundingClientRect(),
+    into = rect ? top - rect.top : 0;
+  setReadingSpot({
+    doc: DOC,
+    w: width,
+    top: pane.scrollTop,
+    el: element,
+    line: element ? +(element.dataset.line || element.dataset.lo || 0) : 0,
+    key: element ? (element.dataset.line ? 'line' : 'lo') : '',
+    frac: rect && rect.height ? Math.min(1, Math.max(0, into / rect.height)) : 0,
+    past: rect ? Math.max(0, into - rect.height) : 0,
+    off: null,
+    sel: isChosenSeen(),
+    again: false,
+  });
+}
+// The element that stands for the spot's line now: its element if still drawn, else the one a redraw drew for that line
+// - the same kind (a line span, a block starting there), else the first that carries the line (lineLeaves), else - the
+// line is gone, the source got shorter - the nearest line kept before it (nearestLineElement). null: the very top.
+function spotElement(spot) {
+  if (spot.el && spot.el.isConnected) return spot.el;
+  if (!spot.line) return null;
+  const column = $('#md'),
+    attribute = spot.key === 'lo' ? 'data-lo' : 'data-line',
+    element = column ? findMaybe(column, '[' + attribute + '="' + spot.line + '"]', HTMLElement) : null;
+  return element || lineLeaves(spot.line, spot.line)[0] || nearestLineElement(spot.line);
+}
+// The last line element that starts at or before line (lineElements are in document order, their first lines never
+// going back), or null when none does.
+function nearestLineElement(line) {
+  const elements = lineElements();
+  let at = -1;
+  for (let i = 0; i < elements.length; i++) {
+    if (+(elements[i].dataset.line || elements[i].dataset.lo || 0) > line) break;
+    at = i;
+  }
+  return at < 0 ? null : elements[at];
+}
+// Whether element carries line: a line span of it, or a block whose lines first..last hold it.
+function carriesLine(element, line) {
+  if (element.dataset.line) return +element.dataset.line === line;
+  const first = +(element.dataset.lo || 0),
+    last = +(element.dataset.hi || element.dataset.lo || 0);
+  return first <= line && line <= last;
+}
+// Puts the spot back after the column's width moved: the same point of the same line element at the area's top (as far
+// into it, as far past its end; the very top stays the top), then - when the chosen lines were on screen - those lines
+// back into view (revealBox, every layout), and reads the spot at the new width. Nothing moves while the width is the
+// spot's - unless the document was drawn again while the column was hidden (again: the scroll offset then stands on
+// other lines even at the same width) - nor while the column is not laid out (isColumnLaidOut): the spot waits for the
+// column's next width. A write is held under half a pixel. During a jump to a heading (HEADING_JUMP) the spot is
+// only a point the scroll passes: the jump is aimed again at its heading instead (goOnToHeading).
+function keepReadingSpot() {
+  const spot = MARKDOWN_VIEW.spot,
+    column = $('#md'),
+    pane = $('#left');
+  if (!spot || spot.doc !== DOC || !column || !isMarkdownDoc() || MARKDOWN_VIEW.shown !== DOC) return;
+  const width = column.getBoundingClientRect().width;
+  if ((width === spot.w && !spot.again) || !isColumnLaidOut(width)) return;
+  if (goOnToHeading()) {
+    readSpot(true);
+    return;
+  } // a jump in flight goes on to its heading's new place: the spot is a point it passes
+  const element = spotElement(spot);
+  if (!element) {
+    if (pane.scrollTop > 0) pane.scrollTop = 0;
+  } else {
+    const rect = element.getBoundingClientRect(),
+      into =
+        !spot.line || carriesLine(element, spot.line)
+          ? spot.off !== null
+            ? spot.off
+            : spot.frac * rect.height + spot.past
+          : 0; // a nearer line kept: its top
+    const drift = rect.top + into - pane.getBoundingClientRect().top;
+    if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
+  }
+  if (spot.sel) revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement), true);
+  readSpot(true);
+}
+// Something above the reading spot changed its height while the width stood - an image that got its size or gave way to
+// its alt text (onImageLoad, onImageError): the spot is put back as after a reflow (keepReadingSpot), one model for
+// both. While the column is hidden (under the changes view) nothing can be measured: the spot waits, marked again, for
+// the column to be shown. The spot put back is the one refreshMovedSpot made sure of just before the change.
+function putSpotBack() {
+  const spot = MARKDOWN_VIEW.spot;
+  if (!spot || spot.doc !== DOC) return;
+  spot.again = true;
+  keepReadingSpot();
+}
+// Just before the page changes the column's layout (an image's new size, onImageLoad, onImageError): when the pane
+// stands elsewhere than where the spot was read (top, to 1px), something has moved the pane since - a scroll whose
+// frame has not come (the pane's scroll listener reads on the frame, and on a renderer too busy to paint an image's
+// load comes first), the browser's find, a focus or another script, the browser's scroll anchoring after another change
+// - and the spot is read where the pane stands, so putSpotBack does not undo that move. The image's own change comes
+// after this check (an image's box changes nowhere but in those handlers, sizeImage), but a reflow at the same width
+// may have come before it - a web font swapped in, a run of HTML blocks opened or closed - and one that shortened the
+// document may have moved the offset itself: the browser cuts an offset the pane can no longer scroll to back to its
+// new end. That one cut, and no other offset, is not taken for a move: the offset read before beyond what the pane can
+// scroll now (its end, scrollHeight - clientHeight) and the pane standing at that end, to 1px. The spot read before is
+// then kept for putSpotBack to put back across the reflow, as after a width's (keepReadingSpot); a move to the end made
+// before the same frame - End, or a scroll the cut then ate - goes back with it. Any other offset is a move, the cut's
+// too once a move took the pane from that end (Home after a font's reflow), whatever reflowed the column: told by the
+// offset and the scroll range alone, the check asks nothing of the page's other changes - whether they read the spot
+// again after them. An image's own change reads it after (putSpotBack, or afterImageChange during a heading jump), so
+// the next image's check starts from the layout this one left, and an End after a failed image shortened the document
+// is not taken for a cut. Not while the width moved (a reflow is keepReadingSpot's), nor while a redraw or a load under
+// the hidden column waits (again), nor while the column is not laid out (a hidden pane's offset reads 0).
+function refreshMovedSpot() {
+  const spot = MARKDOWN_VIEW.spot,
+    column = $('#md'),
+    pane = $('#left');
+  if (!spot || spot.doc !== DOC || spot.again || !column || !isMarkdownDoc() || MARKDOWN_VIEW.shown !== DOC) return;
+  const width = column.getBoundingClientRect().width;
+  if (width !== spot.w || !isColumnLaidOut(width)) return;
+  const end = pane.scrollHeight - pane.clientHeight;
+  if (spot.top > end && pane.scrollTop >= end - 1) return; // cut back to a shorter end
+  if (Math.abs(pane.scrollTop - spot.top) >= 1) readSpot(true);
+}
+// Whether the document column is laid out at width (#md's): shown (#left has boxes - not under the changes view) and
+// wider than 0.
+function isColumnLaidOut(width) {
+  return width > 0 && isColumnShown();
+}
+function isColumnShown() {
+  return $('#left').getClientRects().length > 0;
+}
+// Whether any of the chosen lines (.md-sel) stands in the part of the document area they can be seen in
+// (selectionRoom).
+function isChosenSeen() {
+  const chosen = chosenPassage() || document.querySelector('#md .md-sel');
+  if (!chosen) return false;
+  const rect = chosen.getBoundingClientRect(),
+    room = selectionRoom();
+  return rect.bottom > room.top && rect.top < room.bottom - 8;
+}
+// The elements that stand for lines first..last: each line span in range, and each block in range that has no line
+// spans of its own and no smaller block in range (a rule, an HTML block) - the smallest things on screen that carry
+// those lines. A table cell's line stands for its row: the row is what is tinted, so a pinned row reads as one band.
+function lineLeaves(first, last) {
+  const column = $('#md');
+  if (!column) return [];
+  const lines = findAll(column, '[data-line]', HTMLElement).filter((element) => {
+    const line = +(element.dataset.line || 0);
+    return line >= first && line <= last;
+  });
+  const blocks = findAll(column, '[data-lo]', HTMLElement).filter((element) => {
+    const block = element,
+      start = +(block.dataset.lo || 0),
+      end = +(block.dataset.hi || 0);
+    return start <= last && end >= first && !block.querySelector('[data-line],[data-lo]');
+  });
+  const out = new Set();
+  for (const element of [...lines, ...blocks]) {
+    const row = findClosest(element, 'tr[data-lo]', HTMLElement);
+    out.add(row && column.contains(row) ? row : element);
+  }
+  return [...out];
+}
+// Goes to heading index: the pane scrolls (smoothly unless reduced motion is asked for) until the heading stands 8px
+// under its top. The jump is kept in flight (HEADING_JUMP) until it lands there (endLandedJump) or the person
+// scrolls: an image that gets its size on the way - a lazy one the scroll passes - moves the heading, and the jump goes
+// on to its new place (goOnToHeading).
+function goToHeading(index) {
+  const heading = MARKDOWN_VIEW.heads[index];
+  if (!heading) return;
+  setOutlineSelected(index);
+  markOutline();
+  HEADING_JUMP = { el: heading.el, doc: DOC };
+  goOnToHeading();
+  endLandedJump();
+}
+// The scroll top that puts element 8px under the pane's top, within what the pane can scroll.
+function headingScrollTop(element) {
+  const pane = $('#left'),
+    top = pane.scrollTop + element.getBoundingClientRect().top - pane.getBoundingClientRect().top - 8;
+  return Math.max(0, Math.min(top, pane.scrollHeight - pane.clientHeight));
+}
+// Scrolls on to the destination of the jump in flight, measured again; false when there is none (or its heading is
+// gone).
+function goOnToHeading() {
+  const jump = HEADING_JUMP;
+  if (!jump) return false;
+  if (jump.doc !== DOC || !jump.el.isConnected) {
+    HEADING_JUMP = null;
+    return false;
+  }
+  endJumpForScroll();
+  $('#left').scrollTo({ top: headingScrollTop(jump.el), behavior: scrollMotion() });
+  return true;
+}
+// The jump in flight has landed when the pane stands at its destination: it ends, and that is the reading spot.
+function endLandedJump() {
+  const jump = HEADING_JUMP;
+  if (!jump) return;
+  if (jump.doc !== DOC || !jump.el.isConnected) {
+    HEADING_JUMP = null;
+    return;
+  }
+  if (Math.abs($('#left').scrollTop - headingScrollTop(jump.el)) <= 1) {
+    HEADING_JUMP = null;
+    readSpot(true);
+  }
+}
+// The person scrolls (a wheel, a touch, a press on the pane or its scroll bar, a key): a jump in flight ends where it
+// is - its smooth scroll too, running or only asked for, so what the person's input does next starts from here. The
+// pane's offset is written a pixel off and back, in one task (nothing is drawn between) - down at the very top, up
+// elsewhere, so the first write moves at either end (Home's place, End's): a write of the offset it already has does
+// not end the scroll in Firefox, whose compositor (APZ) runs it - once that scroll has moved the pane, such a write
+// sends the compositor nothing, and the scroll would go on to the heading with the key's or the wheel's own step added.
+// A write that moves the offset ends it there, in every engine.
+function stopHeadingJump() {
+  if (!HEADING_JUMP) return;
+  HEADING_JUMP = null;
+  const pane = $('#left'),
+    top = pane.scrollTop;
+  pane.scrollTo({ top: top > 0 ? top - 1 : top + 1, behavior: 'instant' });
+  pane.scrollTo({ top: top, behavior: 'instant' });
+}
+
+// ------------------------------------------------ What the Markdown surface asks the features above it
+// markdown draws a document from its source, offers its lines and takes a pick of them; a text document's own view and
+// ladder, the composer and the verdict row a line pick fills, and the pins' marks on the lines are the features above
+// (text, composer, verdict, pins). markdown may not import them (docs/handbook/viewer.md §모듈 경계), so each need is a
+// seam here: an interface for what markdown asks, a registration function and an accessor. js/main.ts registers every
+// seam once, at its top level before boot() runs (no code that runs while the script loads reaches one), and markdown
+// calls the registered function at the point, with the arguments and in the order it called the feature function
+// directly. An accessor called before its registration throws, naming the seam.
+
+// A text document (text/view.ts), drawn with this surface's line machinery: its view and its ladder.
+let TEXT_SURFACE = null;
+// Registers the text surface; js/main.ts calls it once.
+function setTextSurface(surface) {
+  TEXT_SURFACE = surface;
+}
+// The registered text surface; throws before setTextSurface() has run.
+function textSurface() {
+  if (!TEXT_SURFACE) throw new Error('setTextSurface() has not run: the Markdown surface cannot draw a text document');
+  return TEXT_SURFACE;
+}
+
+// What a pick of lines fills (composer/flow-pick.ts, composer/flow-repick.ts, verdict/flow-line.ts): the re-placing
+// banner's comparison, the composer's busy state and its drawing, and the verdict row.
+let LINE_PICK = null;
+// Registers what a pick of lines fills; js/main.ts calls it once.
+function setLinePick(pick) {
+  LINE_PICK = pick;
+}
+// The registered composer and verdict row; throws before setLinePick() has run.
+function linePick() {
+  if (!LINE_PICK) throw new Error('setLinePick() has not run: a pick of lines has no composer');
+  return LINE_PICK;
+}
+
+// The pins' marks on the drawn document's lines (pins/flow-list.ts).
+let LINE_MARKS = null;
+// Registers the pins' marks; js/main.ts calls it once.
+function setLineMarks(marks) {
+  LINE_MARKS = marks;
+}
+// The registered marks; throws before setLineMarks() has run.
+function lineMarks() {
+  if (!LINE_MARKS) throw new Error('setLineMarks() has not run: the drawn document has no pin marks to draw');
+  return LINE_MARKS;
+}
+
+/** Draw visible Mermaid fences one at a time. Source lines remain the authority for picks and diffs. */
+
+const compared = new WeakMap();
+const sourceViews = new WeakMap();
+const fence = 'pre[data-lang="mermaid" i]';
+
+// Save the two literal programs before the comparator inserts its word-level markup.
+function pairDiagrams(before, after) {
+  if (before.matches(fence) && after.matches(fence)) {
+    const old = before.querySelector('code')?.textContent || '';
+    const current = after.querySelector('code')?.textContent || '';
+    compared.set(after, old === current ? [current] : [old, current]);
+  }
+}
+
+const SOURCE_BYTES = 16 * 1024;
+function renderDiagram(code) {
+  if (code.length > SOURCE_BYTES || new TextEncoder().encode(code).length > SOURCE_BYTES)
+    return Promise.resolve({ error: 'limit' });
+  return new Promise((resolve) => {
+    let worker;
+    try {
+      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module' });
+    } catch {
+      resolve({ error: 'unavailable' });
+      return;
+    }
+    const done = (reply) => {
+      clearTimeout(timer);
+      worker.terminate();
+      resolve(reply);
+    };
+    const timer = setTimeout(() => done({ error: 'timeout' }), 2000);
+    worker.onerror = (event) => {
+      event.preventDefault();
+      done({ error: 'unavailable' });
+    };
+    worker.onmessage = ({ data }) => {
+      if (typeof data?.svg === 'string') done({ svg: data.svg });
+      else if (data?.error === 'limit' || data?.error === 'invalid') done({ error: data.error });
+      else done({ error: 'unsupported' });
+    };
+    worker.postMessage({ code });
+  });
+}
+
+function diagramPanel(svg) {
+  const graphic = diagramSvg(svg);
+  if (!graphic) return null;
+  const panel = document.createElement('span');
+  panel.className = 'md-diagram';
+  panel.append(
+    graphic,
+    enlargeButton(panel, () => diagramSvg(svg)),
+  );
+  return panel;
+}
+
+function renderFailure(pre, reason = 'unsupported') {
+  const message = document.createElement('span');
+  message.className = 'md-diagram-error';
+  message.textContent = translate(
+    {
+      limit: '다이어그램이 크기 한도를 넘어 원문을 표시합니다.',
+      timeout: '그리는 시간이 길어져 원문을 표시합니다.',
+      unavailable: 'Mermaid를 불러올 수 없어 원문을 표시합니다.',
+      invalid: 'Mermaid 문법을 확인해 주세요.',
+      unsupported: '지원하지 않는 다이어그램이라 원문을 표시합니다.',
+    }[reason],
+  );
+  pre.prepend(message);
+}
+
+// Detach, rather than copy, the source while the figure is visible. Its original line nodes and
+// comparison marks come back intact, and no hidden lines enter the reading-position search.
+function showDiagram(pre, code, body) {
+  const tools = document.createElement('span'),
+    label = document.createElement('span');
+  tools.className = 'md-diagram-tools';
+  label.textContent = 'Mermaid';
+  const diagram = figureButton(translate('그림'), () => change(true)),
+    source = figureButton(translate('원문'), () => change(false));
+  source.classList.add('md-source');
+  tools.append(label, diagram, source);
+  const enlarge = body.querySelector(':scope > .md-diagram > .md-enlarge');
+  if (enlarge instanceof HTMLButtonElement) tools.append(enlarge);
+  pre.prepend(tools);
+  const program = code.textContent || '';
+  function change(drawn) {
+    const here = !!pre.closest('#md');
+    if (here) refreshMovedSpot();
+    if (enlarge instanceof HTMLButtonElement) enlarge.hidden = !drawn;
+    diagram.setAttribute('aria-pressed', String(drawn));
+    source.setAttribute('aria-pressed', String(!drawn));
+    if (drawn) {
+      pre.dataset.diagramSource = program;
+      code.replaceWith(body);
+    } else {
+      delete pre.dataset.diagramSource;
+      body.replaceWith(code);
+    }
+    if (here) {
+      lineMarks().draw();
+      putSpotBack();
+    }
+  }
+  sourceViews.set(pre, () => change(false));
+  change(!pre.hasAttribute('data-prefer-source') && !pre.querySelector('.md-sel'));
+}
+
+// A jump to a line within a program must reveal that line even while its worker is starting.
+function revealDiagramSource(root, low, high) {
+  for (const pre of findAll(root, fence, HTMLElement)) {
+    const start = Number(pre.dataset.lo),
+      end = Number(pre.dataset.hi);
+    if (low > end || high < start || (low <= start && high >= end)) continue;
+    pre.dataset.preferSource = 'true';
+    sourceViews.get(pre)?.();
+  }
+}
+
+async function drawDiagram(pre) {
+  const code = pre.querySelector('code');
+  if (!code) return;
+  const programs = compared.get(pre) || [code.textContent || ''];
+  const body = document.createElement('span');
+  body.className = 'md-diagram-body';
+  if (code.querySelector('.cc')) return renderFailure(pre);
+  for (const program of programs) {
+    if (!pre.isConnected) return;
+    const reply = await renderDiagram(program);
+    if (!pre.isConnected) return;
+    if ('error' in reply) return renderFailure(pre, reply.error);
+    const panel = diagramPanel(reply.svg);
+    if (!panel) return renderFailure(pre);
+    body.append(panel);
+  }
+  const [before, after] = findAll(body, '.md-diagram', HTMLElement);
+  if (after) pairFigures(before, after);
+  showDiagram(pre, code, body);
+}
+
+let drawing = false;
+const waiting = new Set();
+async function drawVisible() {
+  if (drawing) return;
+  drawing = true;
+  try {
+    for (const pre of waiting) {
+      waiting.delete(pre);
+      if (pre.isConnected) {
+        try {
+          await drawDiagram(pre);
+        } catch {
+          if (pre.isConnected) renderFailure(pre);
+        }
+      }
+    }
+  } finally {
+    drawing = false;
+  }
+}
+
+// Each surface owns at most one set of off-screen fences. Disconnect the old observer
+// even when the next document has no diagrams.
+const observers = new Map();
+function prepareDiagrams(root) {
+  const surface = root.closest('#split') ? 'split' : root.closest('#revision-rendered') ? 'compare' : 'main';
+  observers.get(surface)?.disconnect();
+  observers.delete(surface);
+  const blocks = findAll(root, fence, HTMLElement);
+  if (!blocks.length) return;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        const pre = entry.target;
+        if (!(pre instanceof HTMLElement) || !entry.isIntersecting) continue;
+        observer.unobserve(pre);
+        waiting.add(pre);
+      }
+      void drawVisible();
+    },
+    { rootMargin: '250px' },
+  );
+  observers.set(surface, observer);
+  for (const pre of blocks) observer.observe(pre);
+}
+
+/** Bind each rendered reference to the authorized Git side before matching blocks. */
+
+function bindPictures(
+  root,
+  side,
+  opposite,
+  query,
+  phase,
+) {
+  // Only use content keys where the other side also proves the path. Unsupported markup
+  // (for example an alt text rewrapped over two lines) says nothing about a byte change.
+  const known = new Set(opposite?.images?.filter((ref) => ref.status !== 'asset_unreadable').map((ref) => ref.path));
+  let missing = !!side?.images_limited;
+  for (const box of findAll(root, '.md-pic', HTMLElement)) {
+    const image = box.querySelector('img');
+    if (!image) continue;
+    const line = Number(
+      box.closest('[data-line]')?.getAttribute('data-line') || box.closest('[data-lo]')?.getAttribute('data-lo'),
+    );
+    const item = side?.images?.find((ref) => ref.line === line && ref.path === box.dataset.path);
+    if (item && known.has(item.path) && item.status !== 'asset_unreadable') box.dataset.blob = item.oid || item.status;
+    if (item?.status === 'ok' && item.oid && Number.isSafeInteger(item.ref)) {
+      image.dataset.revisionSrc = '/api/revision-asset' + query + '&side=' + phase + '&ref=' + item.ref;
+    } else {
+      missing = true;
+      box.dataset.reason =
+        item?.status === 'file_not_found'
+          ? translate('이 버전에는 그림 파일이 없습니다.')
+          : item?.status === 'asset_too_large'
+            ? translate('그림이 8 MiB를 넘습니다.')
+            : translate('이 버전의 그림을 확인할 수 없습니다.');
+    }
+  }
+  return missing;
+}
+
+// Only the pictures retained by the comparison require bytes. Never ask the working tree as a fallback.
+function loadPictures(root) {
+  for (const box of findAll(root, '.md-pic', HTMLElement)) {
+    const image = box.querySelector('img');
+    if (!image) continue;
+    if (image.dataset.revisionSrc) image.src = image.dataset.revisionSrc;
+    else {
+      box.className = 'md-img';
+      box.dataset.tip = box.dataset.reason || '';
+      box.textContent = translate('그림') + ': ' + markHiddenPlain(image.alt || box.dataset.path || '');
+    }
+  }
+}
+function pairPictures(before, after) {
+  const pictures = (block) =>
+    findAll(block, '.md-pic', HTMLElement).filter((box) => box.closest('p,li,tr,h1,h2,h3,h4,h5,h6') === block);
+  const old = pictures(before);
+  pictures(after).forEach((box, index) => {
+    const was = old[index];
+    if (
+      was?.dataset.blob &&
+      box.dataset.blob &&
+      was.dataset.path === box.dataset.path &&
+      was.dataset.blob !== box.dataset.blob
+    )
+      pairFigures(was, box);
+  });
 }
 
 /** Draw numbered source lines and explain drawing limits for Markdown and text documents. */
@@ -17688,526 +19508,6 @@ function drawLink(href, context) {
   return inert;
 }
 
-/** Load KaTeX and render formulas within the document budget while retaining their source TeX. */
-
-// ---------------- The TeX renderer (ADR-0036, docs/handbook/viewer.md §수식)
-const KATEX_VERSION = '__KATEX_VERSION__';
-// TEX_RENDERER: the vendored KaTeX module once the page has it (lib) and how far the one load got (state) - 'none'
-// before it is asked for, 'ready' with both the module and its stylesheet in, 'off' when either did not come. 'off' is
-// final: the math of every document then stays as its source characters (ADR-0036 D2), and nothing is asked for twice.
-const TEX_RENDERER = { state: 'none', lib: null };
-// The closing delimiter of each opening one the worker's math rules read (MD_MATH in md-parse.mjs).
-const TEX_CLOSE = { $: '$', $$: '$$', '\\(': '\\)', '\\[': '\\]' };
-// Whether the worker's tokens hold any math at all - whether this document needs the renderer. A document without math
-// (and a PDF or text document) asks for nothing.
-function hasMath(tokens) {
-  for (const token of tokens) {
-    if (token.type === 'math_block') return true;
-    for (const child of token.children || []) if (child.type === 'math_inline') return true;
-  }
-  return false;
-}
-// The renderer, or null when it is not to be had. One attempt per page: the module from this origin (the page imports
-// it, never the parse worker - that one returns tokens and touches no DOM, architecture.md 불변식 9) and its
-// stylesheet, both with the bundle's version, so a cached copy never needs revalidating. Unstyled KaTeX markup is
-// unreadable, so a stylesheet that does not arrive counts as no renderer.
-async function loadTexRenderer() {
-  if (TEX_RENDERER.state !== 'none') return TEX_RENDERER.lib;
-  TEX_RENDERER.state = 'off';
-  let katexModule = null;
-  try {
-    katexModule = await import('/vendor/katex/katex.mjs?v=' + KATEX_VERSION);
-  } catch (error) {
-    return null;
-  }
-  const lib = texLibraryOf(katexModule);
-  if (!lib) return null;
-  if (!(await loadTexStyle())) return null;
-  TEX_RENDERER.lib = lib;
-  TEX_RENDERER.state = 'ready';
-  return lib;
-}
-// Whether a value is the KaTeX library the viewer draws with (types/katex.d.ts): an object with a render function. Pure.
-function isKatexLibrary(value) {
-  return isRecord(value) && typeof value.render === 'function';
-}
-// The KaTeX library in what the import loaded: its default export, else the module itself - whichever is there - when
-// it is the library (isKatexLibrary); null for anything else, which is no renderer. Pure.
-function texLibraryOf(loaded) {
-  const library = isRecord(loaded) && loaded.default ? loaded.default : loaded;
-  return isKatexLibrary(library) ? library : null;
-}
-// The stylesheet, added once; true once the browser has it. A link element pointing at this origin - never an inline
-// style element and never a style attribute, which the page policy admits neither of (viewer.md §페이지 정책).
-function loadTexStyle() {
-  return new Promise((resolve) => {
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = '/vendor/katex/katex.css?v=' + KATEX_VERSION;
-    link.onload = () => resolve(true);
-    link.onerror = () => {
-      link.remove();
-      resolve(false);
-    };
-    document.head.appendChild(link);
-  });
-}
-// The TeX of an inline formula, without its delimiters, or null when what is given is no formula. source is the text to
-// read: a token's own for a formula that fits one source line (the worker marks it info 'whole'), and the pieces put
-// back together for one it cut at a line end (info 'head' on the first piece, inlineTexRun). A 'tail' piece is no TeX
-// on its own and is never read alone - its head draws the whole formula and passes it over (drawInline). Pure.
-function inlineTexBody(piece, source) {
-  const open = String(piece.markup || ''),
-    close = TEX_CLOSE[open] || '';
-  const text = source === undefined ? String(piece.content || '') : source;
-  if ((piece.info !== 'whole' && piece.info !== 'head') || !close || text.length < open.length + close.length + 1)
-    return null;
-  if (!text.startsWith(open) || !text.endsWith(close)) return null;
-  return text.slice(open.length, text.length - close.length);
-}
-// One formula's source as written, starting at child `at` of an inline token: that piece, and - when the worker cut the
-// formula at a line end ('head') - every piece after it, joined by the line ends it was cut at. last is the index of
-// the formula's final piece, so the caller knows which children the one formula covers (at itself when nothing was
-// cut). Pure.
-function inlineTexRun(children, at) {
-  const parts = [String(children[at].content || '')];
-  let next = at + 1;
-  while (
-    children[at].info === 'head' &&
-    next + 1 < children.length &&
-    children[next].type === 'softbreak' &&
-    children[next + 1].type === 'math_inline' &&
-    children[next + 1].info === 'tail'
-  ) {
-    parts.push(String(children[next + 1].content || ''));
-    next += 2;
-  }
-  return { src: parts.join('\n'), last: next - 1 };
-}
-// The TeX of a display math block, without its delimiters, or null when its lines do not open and close one. Pure.
-function blockTexBody(lines) {
-  const text = lines.join('\n').replace(/\n+$/, '');
-  const open = text.startsWith('$$') ? '$$' : text.startsWith('\\[') ? '\\[' : '',
-    close = open ? TEX_CLOSE[open] : '';
-  if (!open || !text.endsWith(close) || text.length < open.length + close.length + 1) return null;
-  return text.slice(open.length, text.length - close.length);
-}
-// A <tag class=className> with the TeX of source drawn into it (tex: source without its delimiters) and source on
-// data-tex, or null when it is not drawn - then the caller shows source as characters (ADR-0036 D2). Not drawn when:
-// there is no renderer; the context does not draw math (context.tex null - the rendered compare keeps the source
-// characters, ADR-0036 D3); the TeX is not whole (tex null); the TeX is longer than MARKDOWN_LIMITS.tex characters -
-// KaTeX lays a formula out in one call that cannot pause or be stopped, and past that length its time grows much faster
-// than the formula, which would hold the page still as no other part of the build may (ADR-0039); source holds a
-// character that hides or reorders text (ANY_HIDDEN, ADR-0029 D5) - drawn glyphs could show neither it nor its box, so
-// such a formula stays as its characters, each in its box; or KaTeX refuses it (throwOnError, so a refusal never draws
-// its own red markup and the style attribute that would carry its colour). The element is built outside countedElement
-// and counted
-// - with everything KaTeX put in it - only once it is used, so a refusal leaves the count where it was (ADR-0036 D6).
-// trust false leaves \href, \url and \includegraphics as characters, so no link or image of KaTeX's own gets past the
-// viewer's allowlists; strict false draws a Korean word in math mode instead of refusing it.
-function drawTexBox(
-  tag,
-  className,
-  source,
-  tex,
-  display,
-  context,
-) {
-  const library = TEX_RENDERER.lib;
-  if (
-    context.tex === null ||
-    TEX_RENDERER.state !== 'ready' ||
-    !library ||
-    tex === null ||
-    !tex.trim() ||
-    tex.length > MARKDOWN_LIMITS.tex ||
-    ANY_HIDDEN.test(source)
-  )
-    return null;
-  const box = document.createElement(tag);
-  try {
-    library.render(tex, box, { displayMode: display, throwOnError: true, strict: false, trust: false });
-  } catch (error) {
-    return null;
-  }
-  box.className = className;
-  box.dataset.tex = source;
-  context.els += 1 + box.querySelectorAll('*').length;
-  context.tex++;
-  if (context.els > MARKDOWN_LIMITS.elements) throw OVER_ELEMENT_LIMIT;
-  return box;
-}
-// A drawn formula cannot be broken over lines: KaTeX lays it out as one inline-block. One wider than the column reaches
-// past the screen's edge, where the page's own rule (`body` does not scroll sideways) puts it out of reach - characters
-// the reader cannot get to, which is the one thing drawing must not cost. So after a build and after the column changes
-// width, the drawn inline formulas are measured and only those too wide are told to scroll inside themselves, as a
-// display block already does. The others are left alone: a box that scrolls sits on its bottom edge instead of the
-// sentence's baseline, which would lift every formula off its line. The measuring is batched - every class off, then
-// every width read, then the classes on - so the whole document costs two layouts, not two per formula. The width read
-// is the drawn formula's own (.katex, an inline-block), which does not change when the box around it starts scrolling:
-// the pass settles at once.
-function fitWideFormulas() {
-  const column = $('#md');
-  if (!column || !MARKDOWN_VIEW.tex) return;
-  const boxes = findAll(column, 'code.md-math.md-tex', HTMLElement);
-  if (!boxes.length) return;
-  for (const box of boxes) box.classList.remove('md-tex-wide');
-  const wide = boxes.filter((box) => {
-    const block = box.closest('p,li,td,th,blockquote') || column,
-      style = getComputedStyle(block);
-    // where the block's own text goes, not the column's padding box
-    const room = block.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
-    return room > 0 && (box.querySelector('.katex') || box).getBoundingClientRect().width > room + 0.5;
-  });
-  for (const box of wide) box.classList.add('md-tex-wide');
-}
-// Display math (the worker's math_block token, mdMathBlock in md-parse.mjs; ADR-0032, ADR-0036): the block's lines
-// (data-lo..hi, kind math - a block of its own, md:math) either drawn by KaTeX in one box (drawTexBox, with the source
-// TeX on data-tex so a pin's quote is still the TeX, rangeText) or, when it is not drawn, its TeX as written in a code
-// box with each line, its delimiters included, one span (data-line), as a code block's. Drawn, the block is the
-// smallest thing that can be chosen in it - none of its lines can be chosen alone (ADR-0036 D3). The lines are the
-// token's (indentation and quote markers left out).
-function* drawMathBlock(
-  token,
-  top,
-  work,
-  context,
-) {
-  const first = token.map ? token.map[0] + 1 : 0,
-    lines = String(token.content || '').split('\n');
-  const box = drawTexBox(
-    'div',
-    'md-math-block md-tex',
-    String(token.content || ''),
-    blockTexBody(lines),
-    true,
-    context,
-  );
-  if (box) {
-    mapLines(box, token, 'math', context);
-    top.appendChild(box);
-    return;
-  }
-  const pre = countedElement('pre', context),
-    code = countedElement('code', context);
-  pre.className = 'md-math-block';
-  mapLines(pre, token, 'math', context);
-  pre.appendChild(code);
-  top.appendChild(pre);
-  for (let i = 0; i < lines.length; i++) {
-    const span = countedElement('span', context),
-      text = lines[i];
-    span.className = 'ln';
-    if (first) span.dataset.line = String(first + i);
-    if (isPlainText(text, context)) span.textContent = text + '\n';
-    else {
-      yield* drawText(span, text, work, context);
-      span.appendChild(document.createTextNode('\n'));
-    } // hidden characters in their boxes, as a code line's
-    code.appendChild(span);
-    if (isPauseDue(work)) yield;
-  }
-}
-
-/** Track the reading anchor through scrolling, heading jumps, redraws and reflow. */
-
-let HEADING_JUMP = null;
-// The elements that carry lines, in document order (line spans and blocks). Their tops never decrease in that order - a
-// block precedes what it holds and stands no lower - so the one at a height is found by halving (lineElementAt), never
-// by measuring them all.
-function lineElements() {
-  const column = $('#md');
-  return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
-}
-// The last of elements whose top is at or above y (viewport px), or null before the first. O(log n) measures.
-function lineElementAt(elements, y) {
-  let low = 0,
-    high = elements.length - 1,
-    at = -1;
-  while (low <= high) {
-    const middle = (low + high) >> 1;
-    if (elements[middle].getBoundingClientRect().top <= y) {
-      at = middle;
-      low = middle + 1;
-    } else high = middle - 1;
-  }
-  return at < 0 ? null : elements[at];
-}
-// The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
-// that top.
-function readingAnchor() {
-  const pane = $('#left');
-  if (!$('#md') || !MARKDOWN_VIEW.lines.length) return null;
-  const top = pane.getBoundingClientRect().top,
-    element = lineElementAt(lineElements(), top);
-  return element
-    ? {
-        line: +(element.dataset.line || element.dataset.lo || 0),
-        off: top - element.getBoundingClientRect().top,
-        top: pane.scrollTop,
-      }
-    : null;
-}
-function restoreReadingAnchor(anchor) {
-  const pane = $('#left');
-  if (!anchor) {
-    return;
-  }
-  const element = lineLeaves(anchor.line, anchor.line)[0];
-  if (!element) {
-    pane.scrollTop = anchor.top;
-    return;
-  }
-  pane.scrollTop += element.getBoundingClientRect().top + anchor.off - pane.getBoundingClientRect().top;
-}
-// ---------------- The reading spot across a reflow (docs/handbook/viewer.md §그리기)
-// The column reflows the moment its width changes - a rotation, the panel collapsing beside it, a window resized, the
-// outline opening - and the scroll offset alone then stands on other lines (the top line moves by tens of lines). So
-// the spot is read while the width stands - on each scroll's frame and after each draw (readSpot) - and put back once
-// the width has moved (keepReadingSpot): from relayout, and from the column's ResizeObserver, which runs after the
-// layout and before the paint. A scroll the reflow itself makes (an offset cut back to the new height) reads only after
-// the spot is back. Reads the spot now: the line element at the document area's top (lineElementAt) and how far down it
-// the top is (frac, 0-1, and past: the px below the element's end when the top falls in the room after it - the rest of
-// a line's leading, a block's margin, which no reflow changes; el null at the very top), the column's width and the
-// pane's scroll offset (top), and whether the chosen lines (.md-sel) are on screen. A read at a width that is not the
-// spot's is left for keepReadingSpot - the reflow moved what it would read - unless force (a new draw: nothing to
-// keep). While the column is not laid out (hidden under the changes view, or 0 wide) nothing is read: the spot read
-// before stays - a redraw there too (showDocumentNode) - for keepReadingSpot to put back once the column is shown
-// again. A spot a hidden redraw left to be put back (again) is not read over before that, even at its width: the scroll
-// the column's showing makes is not the person's.
-function readSpot(force) {
-  const column = $('#md'),
-    pane = $('#left');
-  if (!isMarkdownDoc() || !column || MARKDOWN_VIEW.shown !== DOC) {
-    setReadingSpot(null);
-    return;
-  }
-  const spot = MARKDOWN_VIEW.spot,
-    width = column.getBoundingClientRect().width;
-  if (!isColumnLaidOut(width)) return;
-  if (!force && spot && spot.doc === DOC && (spot.w !== width || spot.again)) return;
-  const top = pane.getBoundingClientRect().top,
-    element = pane.scrollTop > 0 ? lineElementAt(lineElements(), top) : null,
-    rect = element && element.getBoundingClientRect(),
-    into = rect ? top - rect.top : 0;
-  setReadingSpot({
-    doc: DOC,
-    w: width,
-    top: pane.scrollTop,
-    el: element,
-    line: element ? +(element.dataset.line || element.dataset.lo || 0) : 0,
-    key: element ? (element.dataset.line ? 'line' : 'lo') : '',
-    frac: rect && rect.height ? Math.min(1, Math.max(0, into / rect.height)) : 0,
-    past: rect ? Math.max(0, into - rect.height) : 0,
-    off: null,
-    sel: isChosenSeen(),
-    again: false,
-  });
-}
-// The element that stands for the spot's line now: its element if still drawn, else the one a redraw drew for that line
-// - the same kind (a line span, a block starting there), else the first that carries the line (lineLeaves), else - the
-// line is gone, the source got shorter - the nearest line kept before it (nearestLineElement). null: the very top.
-function spotElement(spot) {
-  if (spot.el && spot.el.isConnected) return spot.el;
-  if (!spot.line) return null;
-  const column = $('#md'),
-    attribute = spot.key === 'lo' ? 'data-lo' : 'data-line',
-    element = column ? findMaybe(column, '[' + attribute + '="' + spot.line + '"]', HTMLElement) : null;
-  return element || lineLeaves(spot.line, spot.line)[0] || nearestLineElement(spot.line);
-}
-// The last line element that starts at or before line (lineElements are in document order, their first lines never
-// going back), or null when none does.
-function nearestLineElement(line) {
-  const elements = lineElements();
-  let at = -1;
-  for (let i = 0; i < elements.length; i++) {
-    if (+(elements[i].dataset.line || elements[i].dataset.lo || 0) > line) break;
-    at = i;
-  }
-  return at < 0 ? null : elements[at];
-}
-// Whether element carries line: a line span of it, or a block whose lines first..last hold it.
-function carriesLine(element, line) {
-  if (element.dataset.line) return +element.dataset.line === line;
-  const first = +(element.dataset.lo || 0),
-    last = +(element.dataset.hi || element.dataset.lo || 0);
-  return first <= line && line <= last;
-}
-// Puts the spot back after the column's width moved: the same point of the same line element at the area's top (as far
-// into it, as far past its end; the very top stays the top), then - when the chosen lines were on screen - those lines
-// back into view (revealBox, every layout), and reads the spot at the new width. Nothing moves while the width is the
-// spot's - unless the document was drawn again while the column was hidden (again: the scroll offset then stands on
-// other lines even at the same width) - nor while the column is not laid out (isColumnLaidOut): the spot waits for the
-// column's next width. A write is held under half a pixel. During a jump to a heading (HEADING_JUMP) the spot is
-// only a point the scroll passes: the jump is aimed again at its heading instead (goOnToHeading).
-function keepReadingSpot() {
-  const spot = MARKDOWN_VIEW.spot,
-    column = $('#md'),
-    pane = $('#left');
-  if (!spot || spot.doc !== DOC || !column || !isMarkdownDoc() || MARKDOWN_VIEW.shown !== DOC) return;
-  const width = column.getBoundingClientRect().width;
-  if ((width === spot.w && !spot.again) || !isColumnLaidOut(width)) return;
-  if (goOnToHeading()) {
-    readSpot(true);
-    return;
-  } // a jump in flight goes on to its heading's new place: the spot is a point it passes
-  const element = spotElement(spot);
-  if (!element) {
-    if (pane.scrollTop > 0) pane.scrollTop = 0;
-  } else {
-    const rect = element.getBoundingClientRect(),
-      into =
-        !spot.line || carriesLine(element, spot.line)
-          ? spot.off !== null
-            ? spot.off
-            : spot.frac * rect.height + spot.past
-          : 0; // a nearer line kept: its top
-    const drift = rect.top + into - pane.getBoundingClientRect().top;
-    if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
-  }
-  if (spot.sel) revealBox(findMaybe(document, '#md .md-sel', HTMLElement), true);
-  readSpot(true);
-}
-// Something above the reading spot changed its height while the width stood - an image that got its size or gave way to
-// its alt text (onImageLoad, onImageError): the spot is put back as after a reflow (keepReadingSpot), one model for
-// both. While the column is hidden (under the changes view) nothing can be measured: the spot waits, marked again, for
-// the column to be shown. The spot put back is the one refreshMovedSpot made sure of just before the change.
-function putSpotBack() {
-  const spot = MARKDOWN_VIEW.spot;
-  if (!spot || spot.doc !== DOC) return;
-  spot.again = true;
-  keepReadingSpot();
-}
-// Just before the page changes the column's layout (an image's new size, onImageLoad, onImageError): when the pane
-// stands elsewhere than where the spot was read (top, to 1px), something has moved the pane since - a scroll whose
-// frame has not come (the pane's scroll listener reads on the frame, and on a renderer too busy to paint an image's
-// load comes first), the browser's find, a focus or another script, the browser's scroll anchoring after another change
-// - and the spot is read where the pane stands, so putSpotBack does not undo that move. The image's own change comes
-// after this check (an image's box changes nowhere but in those handlers, sizeImage), but a reflow at the same width
-// may have come before it - a web font swapped in, a run of HTML blocks opened or closed - and one that shortened the
-// document may have moved the offset itself: the browser cuts an offset the pane can no longer scroll to back to its
-// new end. That one cut, and no other offset, is not taken for a move: the offset read before beyond what the pane can
-// scroll now (its end, scrollHeight - clientHeight) and the pane standing at that end, to 1px. The spot read before is
-// then kept for putSpotBack to put back across the reflow, as after a width's (keepReadingSpot); a move to the end made
-// before the same frame - End, or a scroll the cut then ate - goes back with it. Any other offset is a move, the cut's
-// too once a move took the pane from that end (Home after a font's reflow), whatever reflowed the column: told by the
-// offset and the scroll range alone, the check asks nothing of the page's other changes - whether they read the spot
-// again after them. An image's own change reads it after (putSpotBack, or afterImageChange during a heading jump), so
-// the next image's check starts from the layout this one left, and an End after a failed image shortened the document
-// is not taken for a cut. Not while the width moved (a reflow is keepReadingSpot's), nor while a redraw or a load under
-// the hidden column waits (again), nor while the column is not laid out (a hidden pane's offset reads 0).
-function refreshMovedSpot() {
-  const spot = MARKDOWN_VIEW.spot,
-    column = $('#md'),
-    pane = $('#left');
-  if (!spot || spot.doc !== DOC || spot.again || !column || !isMarkdownDoc() || MARKDOWN_VIEW.shown !== DOC) return;
-  const width = column.getBoundingClientRect().width;
-  if (width !== spot.w || !isColumnLaidOut(width)) return;
-  const end = pane.scrollHeight - pane.clientHeight;
-  if (spot.top > end && pane.scrollTop >= end - 1) return; // cut back to a shorter end
-  if (Math.abs(pane.scrollTop - spot.top) >= 1) readSpot(true);
-}
-// Whether the document column is laid out at width (#md's): shown (#left has boxes - not under the changes view) and
-// wider than 0.
-function isColumnLaidOut(width) {
-  return width > 0 && isColumnShown();
-}
-function isColumnShown() {
-  return $('#left').getClientRects().length > 0;
-}
-// Whether any of the chosen lines (.md-sel) stands in the part of the document area they can be seen in
-// (selectionRoom).
-function isChosenSeen() {
-  const chosen = document.querySelector('#md .md-sel');
-  if (!chosen) return false;
-  const rect = chosen.getBoundingClientRect(),
-    room = selectionRoom();
-  return rect.bottom > room.top && rect.top < room.bottom - 8;
-}
-// The elements that stand for lines first..last: each line span in range, and each block in range that has no line
-// spans of its own and no smaller block in range (a rule, an HTML block) - the smallest things on screen that carry
-// those lines. A table cell's line stands for its row: the row is what is tinted, so a pinned row reads as one band.
-function lineLeaves(first, last) {
-  const column = $('#md');
-  if (!column) return [];
-  const lines = findAll(column, '[data-line]', HTMLElement).filter((element) => {
-    const line = +(element.dataset.line || 0);
-    return line >= first && line <= last;
-  });
-  const blocks = findAll(column, '[data-lo]', HTMLElement).filter((element) => {
-    const block = element,
-      start = +(block.dataset.lo || 0),
-      end = +(block.dataset.hi || 0);
-    return start <= last && end >= first && !block.querySelector('[data-line],[data-lo]');
-  });
-  const out = new Set();
-  for (const element of [...lines, ...blocks]) {
-    const row = findClosest(element, 'tr[data-lo]', HTMLElement);
-    out.add(row && column.contains(row) ? row : element);
-  }
-  return [...out];
-}
-// Goes to heading index: the pane scrolls (smoothly unless reduced motion is asked for) until the heading stands 8px
-// under its top. The jump is kept in flight (HEADING_JUMP) until it lands there (endLandedJump) or the person
-// scrolls: an image that gets its size on the way - a lazy one the scroll passes - moves the heading, and the jump goes
-// on to its new place (goOnToHeading).
-function goToHeading(index) {
-  const heading = MARKDOWN_VIEW.heads[index];
-  if (!heading) return;
-  setOutlineSelected(index);
-  markOutline();
-  HEADING_JUMP = { el: heading.el, doc: DOC };
-  goOnToHeading();
-  endLandedJump();
-}
-// The scroll top that puts element 8px under the pane's top, within what the pane can scroll.
-function headingScrollTop(element) {
-  const pane = $('#left'),
-    top = pane.scrollTop + element.getBoundingClientRect().top - pane.getBoundingClientRect().top - 8;
-  return Math.max(0, Math.min(top, pane.scrollHeight - pane.clientHeight));
-}
-// Scrolls on to the destination of the jump in flight, measured again; false when there is none (or its heading is
-// gone).
-function goOnToHeading() {
-  const jump = HEADING_JUMP;
-  if (!jump) return false;
-  if (jump.doc !== DOC || !jump.el.isConnected) {
-    HEADING_JUMP = null;
-    return false;
-  }
-  endJumpForScroll();
-  $('#left').scrollTo({ top: headingScrollTop(jump.el), behavior: scrollMotion() });
-  return true;
-}
-// The jump in flight has landed when the pane stands at its destination: it ends, and that is the reading spot.
-function endLandedJump() {
-  const jump = HEADING_JUMP;
-  if (!jump) return;
-  if (jump.doc !== DOC || !jump.el.isConnected) {
-    HEADING_JUMP = null;
-    return;
-  }
-  if (Math.abs($('#left').scrollTop - headingScrollTop(jump.el)) <= 1) {
-    HEADING_JUMP = null;
-    readSpot(true);
-  }
-}
-// The person scrolls (a wheel, a touch, a press on the pane or its scroll bar, a key): a jump in flight ends where it
-// is - its smooth scroll too, running or only asked for, so what the person's input does next starts from here. The
-// pane's offset is written a pixel off and back, in one task (nothing is drawn between) - down at the very top, up
-// elsewhere, so the first write moves at either end (Home's place, End's): a write of the offset it already has does
-// not end the scroll in Firefox, whose compositor (APZ) runs it - once that scroll has moved the pane, such a write
-// sends the compositor nothing, and the scroll would go on to the heading with the key's or the wheel's own step added.
-// A write that moves the offset ends it there, in every engine.
-function stopHeadingJump() {
-  if (!HEADING_JUMP) return;
-  HEADING_JUMP = null;
-  const pane = $('#left'),
-    top = pane.scrollTop;
-  pane.scrollTo({ top: top > 0 ? top - 1 : top + 1, behavior: 'instant' });
-  pane.scrollTo({ top: top, behavior: 'instant' });
-}
-
 /** Poll displayed tree images for changed ETags and update their versioned URLs. */
 
 // ---------------- A tree image changed on disk (docs/handbook/viewer.md §그림)
@@ -18378,14 +19678,14 @@ function* drawImage(
     img.loading = 'lazy';
     img.decoding = 'async';
     img.draggable = false;
-    const known = IMAGE_SIZES.get(place.path);
+    const known = !context.historical && IMAGE_SIZES.get(place.path);
     if (known) {
       sizeImage(img, known.w, known.h);
       box.classList.add('md-pic-ok');
     }
     img.addEventListener('load', onImageLoad);
     img.addEventListener('error', onImageError);
-    img.src = imageUrl(context.treeDoc || DOC, place.path);
+    if (!context.historical) img.src = imageUrl(context.treeDoc || DOC, place.path);
     box.appendChild(img);
     return box;
   }
@@ -18419,6 +19719,11 @@ function onImageLoad(event) {
   if (!(img instanceof HTMLImageElement)) return;
   const box = img.parentElement;
   if (!box) return;
+  if (img.dataset.revisionSrc) {
+    sizeImage(img, img.naturalWidth, img.naturalHeight);
+    box.classList.add('md-pic-ok');
+    return;
+  }
   void noteShownTag(img.getAttribute('src') || '');
   const width = img.naturalWidth,
     height = img.naturalHeight,
@@ -18481,7 +19786,7 @@ function onImageError(event) {
   const plainPath = markHiddenPlain(path);
   fallback.dataset.tip = translateTemplate('그림을 불러오지 못했습니다 · {src}', { src: plainPath });
   fallback.dataset.tipUrl = plainPath;
-  const here = isMarkdownDoc() && !box.closest('#split'); // the side pane keeps no spot of the main pane's
+  const here = isMarkdownDoc() && !!box.closest('#md'); // the side pane keeps no spot of the main pane's
   if (here) refreshMovedSpot(); // the spot where the pane stands, before the alt text takes the box's place
   box.replaceWith(fallback);
   if (here) afterImageChange();
@@ -18539,6 +19844,7 @@ function* drawInline(
   // The pieces of a drawn formula still to pass over: its head drew all of them at once (inlineTexRun), so they add
   // nothing here.
   let skip = 0;
+  let deferredTails;
   for (let i = 0; i < children.length; i++) {
     const child = children[i],
       top = stack[stack.length - 1];
@@ -18617,6 +19923,10 @@ function* drawInline(
         }
         const element = countedElement('code', context);
         element.className = 'md-math';
+        if (context.historical) {
+          if (child.info === 'tail') deferredTails?.push(element);
+          else deferredTails = deferFormula(element, run.src, inlineTexBody(child, run.src));
+        }
         top.appendChild(element);
         yield* drawText(element, child.content, work, context);
         break;
@@ -18655,25 +19965,45 @@ function shownChoice() {
   const level = levelOf(candidate, candidate.default_level) || candidate;
   return { file: candidate.file, lo: level.lo, hi: level.hi, kind: candidate.kind };
 }
-// The chosen lines drawn on the document: their line spans and blocks get .md-sel (null clears), and the reading spot
-// learns whether they are on screen (keepReadingSpot brings them back after a reflow only then).
+// Keep the source elements for reading-position tracking. A precise text range replaces their full-line tint.
 function markChosenLines(
   chosen,
 ) {
-  $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel'));
+  $$('#md .md-sel').forEach((element) => element.classList.remove('md-sel', 'md-exact'));
   const low = chosen && chosen.lo,
     high = chosen && chosen.hi;
-  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high)
-    lineLeaves(low, high).forEach((element) => element.classList.add('md-sel'));
+  let passage = null;
+  if (chosen && isMarkdownDoc() && chosen.file === MARKDOWN_VIEW.file && !isRegion(chosen) && low && high) {
+    const leaves = lineLeaves(low, high);
+    const pick = COMPOSE.current;
+    if (
+      chosen === pick &&
+      pick &&
+      pick.page === undefined &&
+      pick.scope === 'raw' &&
+      pick.default_level === 'raw' &&
+      !lineMarks().quoteOpen()
+    )
+      passage = quotedPassage(leaves, pick.quote, pick);
+    for (const leaf of leaves) {
+      leaf.classList.add('md-sel');
+      if (passage) leaf.classList.add('md-exact');
+    }
+  }
+  paintPassages('limn-md-choice', passage ? [passage] : [], 2);
   if (MARKDOWN_VIEW.spot && MARKDOWN_VIEW.spot.doc === DOC && isColumnShown()) setSpotSelectionVisible(isChosenSeen());
 } // hidden, nothing is on screen: what was stays
 // ---------------- Pins on the document
-// The marks of the pins on screen (marks()' branch): each pin's lines get .md-pin (review .rv, lost .st), and the first
-// of them a number badge in the left gutter that jumps to the card (data-act mark-jump, as on a PDF page). The badges
+// Mark a unique passage or fall back to the source lines (.md-pin, .rv for review, .st when lost). Each pin has
+// a gutter badge that jumps to the card (data-act mark-jump, as on a PDF page). The badges
 // are drawn in line order, each layer just before the block of #md its line is in: Tab and a screen reader meet a badge
 // where its line is - appended at the column's end they would come after the last link, in pin order (#1 L3, #2 L55, #4
 // L9). The badge's name and description (its tip: '#1 · L3-L5 · <note>') are what marks the pinned lines for them,
 // colour aside.
+function pinPassage(pin, leaves) {
+  if (pin.stale || pin.scope !== 'raw' || lineMarks().quoteOpen(pdoc(pin) + ':' + pin.id)) return null;
+  return quotedPassage(leaves, pin.quote);
+}
 function drawPinMarks() {
   const column = $('#md');
   if (!column) return;
@@ -18685,6 +20015,8 @@ function drawPinMarks() {
         !isRegion(pin) && typeof pin.lo === 'number' && typeof pin.hi === 'number',
     )
     .sort((left, right) => left.lo - right.lo || left.id - right.id);
+  const open = [],
+    review = [];
   const rows = new Map(),
     top = column.getBoundingClientRect().top;
   for (const pin of pins) {
@@ -18692,14 +20024,17 @@ function drawPinMarks() {
     if (!leaves.length) continue;
     const inReview = pinState(pin) === PIN_STATE.REVIEW,
       lost = !!pin.stale;
-    leaves.forEach((element) => {
-      element.classList.add('md-pin');
-      if (inReview) element.classList.add('rv');
-      if (lost) element.classList.add('st');
-    });
+    const passage = pinPassage(pin, leaves);
+    if (passage) (inReview ? review : open).push(passage);
+    else
+      leaves.forEach((element) => {
+        element.classList.add('md-pin');
+        if (inReview) element.classList.add('rv');
+        if (lost) element.classList.add('st');
+      });
     // The badge stands in the column's left gutter at the height of the pin's first line (a layer of #md, never inside
     // a paragraph, list or table, so it moves no text). Pins whose first lines share a height stack down.
-    const y = Math.round(leaves[0].getBoundingClientRect().top - top);
+    const y = Math.round((passage || leaves[0]).getBoundingClientRect().top - top);
     let box = rows.get(y);
     if (!box) {
       box = document.createElement('span');
@@ -18730,6 +20065,8 @@ function drawPinMarks() {
       (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)'));
     box.appendChild(badge);
   }
+  paintPassages('limn-md-open', open);
+  paintPassages('limn-md-review', review, 1);
 }
 // The child of column (#md) that holds element (null: element is not inside it) - where a badge layer goes in the
 // document's order, a child of #md still, so it stands in the gutter and no block's text (a quote, a tap's block) takes
@@ -18747,31 +20084,40 @@ function topBlockOf(column, element) {
     child = child.parentElement;
   return child;
 }
-// Scrolls pin id's first line to the reading depth and flashes its lines (jumpPin's branch, showLines). A jump asked
+// Scrolls to the pin's passage or first line and flashes it (jumpPin's branch, showLines). A jump asked
 // before this document is on screen - [보기] on a pin of another document: switchDoc settles before the source is read
 // and drawn - waits for the draw (showDocumentNode) of this visit; another switch drops it.
 function jumpToPinLines(id) {
-  if (MARKDOWN_VIEW.shown !== DOC || !$('#md')) {
+  const column = $('#md');
+  if (MARKDOWN_VIEW.shown !== DOC || !column) {
     PENDING_PIN_JUMP = { id, doc: DOC, seq: SWITCHSEQ };
     return;
   }
   const pin = PINS.find((candidate) => candidate.id === id) || REVIEW_ALL.find((candidate) => candidate.id === id);
   if (!pin || typeof pin.lo !== 'number' || typeof pin.hi !== 'number') return;
+  revealDiagramSource(column, pin.lo, pin.hi);
   const leaves = lineLeaves(pin.lo, pin.hi);
-  if (leaves.length) showLines(leaves);
+  if (leaves.length) showLines(leaves, pinPassage(pin, leaves));
 }
 // Scrolls the first of the line elements to the reading depth (30% down the document area) and flashes them - a pin's
 // [보기] (jumpToPinLines) and [바뀐 곳] (goToNextChange, documents/flow-updates.ts) - and reads the reading spot where
 // that put the pane: the page's own jump is over at once, so its place is the spot before the scroll's frame reads it
 // (as a heading jump's once it lands, endLandedJump). A width that changes before that frame puts back the jump's place
 // (keepReadingSpot), not the one read before it.
-function showLines(elements) {
+function showLines(elements, passage) {
   const pane = $('#left'),
-    paneRect = pane.getBoundingClientRect(),
-    rect = elements[0].getBoundingClientRect();
+    area = popoverFreeArea(),
+    rect = (passage || elements[0]).getBoundingClientRect();
   endJumpForScroll();
-  pane.scrollTop += rect.top - (paneRect.top + paneRect.height * 0.3);
+  pane.scrollTop += rect.top - (area.top + (area.bottom - area.top) * 0.3);
   readSpot(true);
+  if (passage) {
+    paintPassages('limn-md-jump', [passage], 3);
+    setTimeout(() => {
+      if (CSS.highlights.get('limn-md-jump')?.has(passage)) CSS.highlights.delete('limn-md-jump');
+    }, 1200);
+    return;
+  }
   elements.forEach((element) => {
     element.classList.remove('md-flash');
     void element.offsetWidth;
@@ -18881,7 +20227,7 @@ function showMarkdownHint() {
   setHtml(
     help,
     html`<span class="t-mouse">${translate('글을')} <b>${translate('끌어')}</b> ${translate('고르면 그 줄을,')} <b>${translate('블록을 누르면')}</b> ${translate('그 블록을 고르고')}</span><span class="t-touch"><b>${translate('블록을 누르면')}</b> ${translate('그 블록을,')} <b>${translate('길게 눌러')}</b> ${translate('글을 고르면 그 줄을 고르고')}</span> ${translate('그 자리의')} <b>${translate('원문 줄 번호')}</b>${translate('가 핀의 위치가 됩니다.')}<br>
-    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [더보기]에 있습니다.')}</span>`,
+    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [메뉴]에 있습니다.')}</span>`,
   );
 }
 // The empty list's help (#empty) for a text document: a line is picked by a press, lines by a drag.
@@ -18891,7 +20237,7 @@ function showTextHint() {
   setHtml(
     help,
     html`<span class="t-mouse"><b>${translate('줄을 누르면')}</b> ${translate('그 줄을,')} ${translate('글을')} <b>${translate('끌어')}</b> ${translate('고르면 그 줄들을 고르고')}</span><span class="t-touch"><b>${translate('줄을 누르면')}</b> ${translate('그 줄을,')} <b>${translate('길게 눌러')}</b> ${translate('글을 고르면 그 줄들을 고르고')}</span> ${translate('그 자리의')} <b>${translate('원문 줄 번호')}</b>${translate('가 핀의 위치가 됩니다.')}<br>
-    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [더보기]에 있습니다.')}</span>`,
+    ${translate('메모를 달아 핀으로 저장하면, 에이전트가 pins.md 한 장만 읽고 작업합니다.')}<br><span class="t-mouse"><kbd>?</kbd> ${translate('를 누르면 도움말.')}</span><span class="t-touch">${translate('도움말은 [메뉴]에 있습니다.')}</span>`,
   );
 }
 
@@ -19277,7 +20623,7 @@ function stopApartParse(parser, answer) {
 }
 // How a root is drawn apart: its class, the tip an in-document link gets instead of being followed (already in the
 // screen's language), the document whose tree its images are read from (treeDoc; the document on screen without one),
-// and whether its formulas are drawn (tex; the rendered compare keeps their source characters, ADR-0036 D3).
+// and whether its formulas are drawn (tex; compare defers typesetting until after the source diff).
 // tokens (of the source lines lines) drawn into a root of their own (ApartDraw), with a yield to the browser whenever
 // renderTokens pauses (every MARKDOWN_LIMITS.chunk units of work, as the document view builds) and live() asked after
 // each: null past MARKDOWN_LIMITS.elements, or once live() is false (a newer draw). Ids go (a heading's: the surface
@@ -19291,6 +20637,7 @@ async function buildApart(
 ) {
   const root = document.createElement('div'),
     context = newRenderContext(lines);
+  if (draw.historical) context.historical = true;
   if (draw.treeDoc) context.treeDoc = draw.treeDoc;
   if (draw.tex) context.tex = 0;
   root.className = draw.className;
@@ -19361,9 +20708,7 @@ function touchesPin(files, target, slack) {
 // code block, display math, the front matter, a rule, a raw HTML placeholder): a block the other side has as it is, one
 // changed in place (its words marked), one added, one taken out, one moved. One column: the new side, with the
 // taken-out blocks put back where they were. Nothing here picks, pins or follows an in-document link: the view reads.
-// Images are the manuscript tree's files of now (GET /api/asset, as the Markdown surface draws them) on both sides -
-// the old side's own image files are not read; a line above the compare says so whenever a side has one. A character
-// that would hide or reorder text stays in its box (drawText) on both sides, and a changed one is a changed word.
+// Image loading is deferred until Git references have been bound to a side and the column has been laid out.
 // RENDERED_COMPARE: the compare on screen (key: revisionKey() it was drawn for), its parser (markdown/flow-apart.ts), the change
 // groups in order (stops, each the blocks of one change) and the one the navigator is at, the drawn column (root) and
 // the observer that lays its gutter chips out again when its width changes (ro), the status line it said (line) and
@@ -19466,6 +20811,10 @@ function compareUnits(root) {
     const groupBoxes = boxElements(unit, root),
       linkTargets = unitReferences(unit, 'a,[data-anchor],.md-rel', reopened),
       pics = unitReferences(unit, '.md-pic,.md-img'),
+      blobs = [...unit.querySelectorAll('[data-blob]')]
+        .filter((element) => isOwnPart(unit, element))
+        .map((element) => element.getAttribute('data-blob'))
+        .join(','),
       box = boxKinds(groupBoxes),
       alts = [...unit.querySelectorAll('img')]
         .filter((image) => isOwnPart(unit, image))
@@ -19476,7 +20825,8 @@ function compareUnits(root) {
     out.push({
       el: unit,
       tag,
-      key: [tag, box, shape, pics, linkTargets].join('\u0001'),
+      key: [tag, box, shape, pics, linkTargets, blobs].join('\u0001'),
+      blobs,
       text,
       pics,
       shape,
@@ -19615,6 +20965,7 @@ function changeReason(oldUnit, newUnit, how) {
 // (the marked words say what). Pure.
 function ownChangeReason(oldUnit, newUnit) {
   if (oldUnit.text !== newUnit.text) return '';
+  if (oldUnit.blobs !== newUnit.blobs) return translate('그림 변경');
   if (oldUnit.alts !== newUnit.alts) return translate('그림 대체 글이 바뀜');
   if (oldUnit.tag === 'PRE' && oldUnit.shape !== newUnit.shape)
     return shapeLanguage(oldUnit.shape) !== shapeLanguage(newUnit.shape)
@@ -20330,8 +21681,10 @@ function layColumn(
       );
       if (operation.t === 'to') block.dataset.mdcFrom = String(oldUnits[operation.a].lo);
       if (operation.t === 'mod') {
+        pairDiagrams(oldUnits[operation.a].el, block);
         markChangedWords(oldUnits[operation.a].el, block, budget);
         markChangedLinks(oldUnits[operation.a].el, block);
+        pairPictures(oldUnits[operation.a].el, block);
       }
       previous = block;
       return;
@@ -20464,7 +21817,9 @@ function drawCompareNavigator() {
   const count = RENDERED_COMPARE.stops.length,
     box = $('#revision-nav');
   box.hidden = REVISION_VIEW.format !== DIFF_FORMAT.RENDERED || !count;
-  $('#mdc-at').textContent = !count
+  const position = $('#mdc-at');
+  position.dataset.compact = RENDERED_COMPARE.at < 0 ? String(count) : RENDERED_COMPARE.at + 1 + '/' + count;
+  findElement(position, 'span', HTMLElement).textContent = !count
     ? ''
     : RENDERED_COMPARE.at < 0
       ? translateTemplate('바뀐 곳 {n}곳', { n: count })
@@ -20548,6 +21903,7 @@ function compareSideDraw() {
     className: 'md mdc-doc',
     linkTip: translate('비교 화면에서는 문서 안 링크를 따라가지 않습니다'),
     tex: false,
+    historical: true,
   };
 }
 // Parses and draws one side's lines (null: the file is not on that side - an empty document), as the document view
@@ -20585,18 +21941,22 @@ async function showRenderedCompare(id, base, seq, docKey) {
   }
   // the guide line says what this compare finds, once it has (ringPinBlocks)
   if (REVISION_VIEW.target) setTargetGuideLine(REVISION_VIEW.target, '');
-  pane.replaceChildren(waitLine(translate('두 판을 읽는 중입니다.')));
+  pane.replaceChildren(waitLine(translate('두 버전을 읽는 중입니다.')));
   drawCompareNavigator();
   const pinTarget = revisionPinFor(id);
   let answer,
     scope = null;
+  const query = '?commit=' + encodeURIComponent(id) + (base ? '&base=' + encodeURIComponent(base) : '');
   try {
-    const query = '?commit=' + encodeURIComponent(id) + (base ? '&base=' + encodeURIComponent(base) : '');
     const [sides, pinDiff] = await Promise.all([
-      api('GET /api/revision-source', { query: withDocQuery(query, docKey), what: '두 판 읽기', silent: true }),
+      api('GET /api/revision-source', {
+        query: withDocQuery(query + '&images=1', docKey),
+        what: '두 버전 읽기',
+        silent: true,
+      }),
       pinTarget
         ? api('GET /api/revision-diff', {
-            query: withDocQuery('?commit=' + encodeURIComponent(id) + '&pin=' + pinTarget.id, docKey),
+            query: withDocQuery('?commit=' + encodeURIComponent(id) + '&images=1&pin=' + pinTarget.id, docKey),
             what: '변경 내용 읽기',
             silent: true,
           }).catch(() => null)
@@ -20610,8 +21970,8 @@ async function showRenderedCompare(id, base, seq, docKey) {
       pane.replaceChildren(
         compareNotice(
           why
-            ? translateTemplate('두 판을 읽지 못했습니다: {error}', { error: why })
-            : translate('두 판을 읽지 못했습니다.'),
+            ? translateTemplate('두 버전을 읽지 못했습니다: {error}', { error: why })
+            : translate('두 버전을 읽지 못했습니다.'),
         ),
       );
     }
@@ -20620,8 +21980,8 @@ async function showRenderedCompare(id, base, seq, docKey) {
   if (!live()) return;
   const bad = (
     [
-      [answer.old, translate('옛 판')],
-      [answer.new, translate('새 판')],
+      [answer.old, translate('기존 버전')],
+      [answer.new, translate('새 버전')],
     ]
   ).find(([side]) => side && !Array.isArray(side.lines));
   if (bad) {
@@ -20629,7 +21989,7 @@ async function showRenderedCompare(id, base, seq, docKey) {
     sayCompareStatus(answer, null);
     return;
   }
-  pane.replaceChildren(waitLine(translate('두 판을 그려 견주는 중입니다.')));
+  pane.replaceChildren(waitLine(translate('두 버전을 그려 견주는 중입니다.')));
   const oldSide = await drawSide(answer.old ? answer.old.lines : null, live);
   if (!live()) return;
   const newSide = oldSide.root ? await drawSide(answer.new ? answer.new.lines : null, live) : { root: null, why: '' };
@@ -20645,6 +22005,9 @@ async function showRenderedCompare(id, base, seq, docKey) {
     sayCompareStatus(answer, null);
     return;
   }
+  const imageQuery = withDocQuery(query, docKey);
+  const missingOld = bindPictures(oldSide.root, answer.old, answer.new, imageQuery, 'old');
+  const missingNew = bindPictures(newSide.root, answer.new, answer.old, imageQuery, 'new');
   const budget = newCompareBudget(),
     oldUnits = compareUnits(oldSide.root),
     newUnits = compareUnits(newSide.root),
@@ -20656,9 +22019,11 @@ async function showRenderedCompare(id, base, seq, docKey) {
     else if (operation.t === 'mod') counts.mod++;
     else if (operation.t === 'to') counts.move++;
   }
-  // read before the layout moves the old side's blocks
-  const pics = !!(oldSide.root.querySelector('.md-pic') || newSide.root.querySelector('.md-pic'));
   const view = layColumn(oldSide.root, newSide.root, oldUnits, newUnits, ops, budget);
+  await drawComparedFormulas(view, live);
+  if (!live()) return;
+  loadPictures(view);
+  preparePictures(view);
   RENDERED_COMPARE.root = view;
   const head = document.createElement('div');
   head.className = 'mdc-legend';
@@ -20669,14 +22034,8 @@ async function showRenderedCompare(id, base, seq, docKey) {
   );
   const frame = document.createElement('div');
   frame.className = 'mdc-frame';
-  // read and seen: the old side's images are not its own (ADR-0031 D8) - a plain line, never the hidden legend's
-  if (pics)
-    frame.appendChild(
-      compareInfoLine(
-        translate('그림은 두 판 모두 지금 원고 트리의 파일입니다 — 옛 판의 그림 파일은 읽지 않습니다.'),
-        false,
-      ),
-    );
+  if (missingOld || missingNew)
+    frame.appendChild(compareInfoLine(translate('일부 그림을 확인할 수 없어 대체 글로 표시합니다.'), false));
   // the characters drawn in their boxes in the column (the new side and the blocks and words put back): the document
   // view's notice
   const boxes = view.querySelectorAll('.cc').length;
@@ -20695,14 +22054,16 @@ async function showRenderedCompare(id, base, seq, docKey) {
     frame.appendChild(compareInfoLine(translate('이 커밋에서 파일을 지웠습니다 — 모든 블록이 뺀 블록입니다.')));
   frame.append(head, view);
   pane.replaceChildren(frame);
+  fitWideFormulas(view);
+  prepareDiagrams(view);
   RENDERED_COMPARE.stops = changeGroups(view);
   const at = ringPinBlocks(pinTarget, scope, newUnits, answer.new);
-  sayCompareStatus(answer, counts);
-  if (!RENDERED_COMPARE.stops.length)
+  sayCompareStatus(answer, counts, missingOld || missingNew);
+  if (!RENDERED_COMPARE.stops.length && !missingOld && !missingNew)
     frame.insertBefore(
       compareInfoLine(
         translate(
-          '두 판의 그린 문서가 같습니다 — 줄 끝·공백·HTML 주석처럼 그리지 않는 곳만 바뀌었습니다. 정확한 변경은 [소스 diff]에 있습니다.',
+          '두 버전의 그린 문서가 같습니다 — 줄 끝·공백·HTML 주석처럼 그리지 않는 곳만 바뀌었습니다. 정확한 변경은 [소스 diff]에 있습니다.',
         ),
       ),
       head,
@@ -20712,7 +22073,12 @@ async function showRenderedCompare(id, base, seq, docKey) {
     layGutterChips();
     RENDERED_COMPARE.ro = window.ResizeObserver
       ? new ResizeObserver(() => {
-          if (live()) requestAnimationFrame(layGutterChips);
+          if (live())
+            requestAnimationFrame(() => {
+              if (!live()) return;
+              fitWideFormulas(view);
+              layGutterChips();
+            });
         })
       : null;
     if (RENDERED_COMPARE.ro) RENDERED_COMPARE.ro.observe(view);
@@ -20739,8 +22105,9 @@ function compareInfoLine(text, status) {
 function sayCompareStatus(
   answer,
   counts,
+  incomplete = false,
 ) {
-  RENDERED_COMPARE.said = { r: answer, c: counts };
+  RENDERED_COMPARE.said = { r: answer, c: counts, incomplete };
   const ends =
       (answer.base ? String(answer.base).slice(0, 8) : translate('없음')) + ' → ' + String(answer.id || '').slice(0, 8),
     rangeCounts = REVISION_VIEW.base ? REVISION_VIEW.rangeN : null;
@@ -20766,7 +22133,9 @@ function sayCompareStatus(
             del: counts.del,
             move: counts.move,
           })
-        : translate('바뀐 블록 없음'));
+        : incomplete
+          ? translate('일부 그림 비교 불가')
+          : translate('바뀐 블록 없음'));
   }
   RENDERED_COMPARE.line = line;
   if (REVISION_VIEW.format === DIFF_FORMAT.RENDERED) $('#revision-status').textContent = line;
@@ -20774,7 +22143,7 @@ function sayCompareStatus(
 // The range's source diff has answered (loadRevisionSource): the compare's status line says its commits and files too.
 function restateCompareStatus() {
   if (RENDERED_COMPARE.said && RENDERED_COMPARE.key === revisionKey())
-    sayCompareStatus(RENDERED_COMPARE.said.r, RENDERED_COMPARE.said.c);
+    sayCompareStatus(RENDERED_COMPARE.said.r, RENDERED_COMPARE.said.c, RENDERED_COMPARE.said.incomplete);
 }
 // The pin the view was opened for ([변경 보기], then [그린 비교]): its blocks on the new side - those whose lines meet
 // the pin's own changes (the server's hunks of the pin, scope) or else its lines - ringed in the review colour, the
@@ -20825,7 +22194,7 @@ function ringPinBlocks(
           : '')
       : meets.length
         ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 보라 테두리로 표시했습니다')
-        : translate('새 판에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
+        : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
   const first = shown[0];
   if (!first) return -1;
@@ -20965,6 +22334,7 @@ function setRevisionWhole(on) {
 }
 // Releases the comparison's rendering and PDF.js resources on a new visit or a change of scope.
 function clearRevisionPdf() {
+  $('#revision-info').hidden = true;
   disposeRevisionZoom();
   releaseComparisonPdf();
   $('#revision-pdf').replaceChildren();
@@ -20981,6 +22351,10 @@ function revisionFormatFor(asked, figure, source, drawn) {
 // Shows REVISION_VIEW.format: the pressed tab, the pane, [이전 | 지금] with the overlay, and the overlay's status line
 // on a figure document (its source diff has none). Loads nothing.
 function drawRevisionFormat() {
+  const summary = findElement($('#revision-controls'), '.revision-summary', HTMLButtonElement);
+  summary.setAttribute('aria-expanded', 'false');
+  summary.setAttribute('aria-label', translate('비교 정보'));
+  summary.dataset.tip = translate('비교 정보');
   $('#revision-pdf-tab').setAttribute('aria-pressed', String(REVISION_VIEW.format === DIFF_FORMAT.PDF));
   $('#revision-overlay-tab').setAttribute('aria-pressed', String(REVISION_VIEW.format === DIFF_FORMAT.OVERLAY));
   $('#revision-source-tab').setAttribute('aria-pressed', String(REVISION_VIEW.format === DIFF_FORMAT.SOURCE));
@@ -20991,6 +22365,8 @@ function drawRevisionFormat() {
   $('#revision-pdf').hidden = REVISION_VIEW.format !== DIFF_FORMAT.PDF;
   $('#revision-source').hidden = REVISION_VIEW.format !== DIFF_FORMAT.SOURCE;
   $('#revision-overlay').hidden = $('#revision-side').hidden = REVISION_VIEW.format !== DIFF_FORMAT.OVERLAY;
+  if (COMPARISON_PDF.summary && !$('#revision-info').hidden)
+    $('#revision-status').textContent = REVISION_VIEW.format === DIFF_FORMAT.PDF ? COMPARISON_PDF.summary : '';
   if (REVISION_VIEW.overlay)
     $('#revision-status').textContent =
       REVISION_VIEW.format === DIFF_FORMAT.OVERLAY ? overlayStatus(REVISION_VIEW.overlay) : '';
@@ -21034,8 +22410,9 @@ function setRevisionFormat(format) {
 // button ([변경사항 ▾] in the changes view) follow; leaving the changes view forgets the pin it was opened for and
 // redraws the pages. The mark badges' press areas are measured again as the pages show (markHitSides: marks drawn
 // meanwhile had no boxes).
-function setViewMode(mode) {
+function setViewMode(mode, leaving) {
   const revisions = mode === VIEW_MODE.REVISIONS;
+  rememberRevisionMode(revisions, leaving);
   if (!revisions && document.body.classList.contains('revision-open')) leaveRevisions();
   // the pages are still drawn: keep the spot the way back returns to
   if (revisions && !document.body.classList.contains('revision-open')) keepSpot();
@@ -21063,6 +22440,10 @@ function setViewMode(mode) {
   drawPos();
   searchOffer(); // the changes view has no search
 }
+function revisionQuery(query, doc) {
+  return withDocQuery(query + (isDrawnFromMarkdown() ? '&images=1' : ''), doc);
+}
+
 // Reads the document's recent commits into the changes view. Without history (not Git, a view-only PDF, no recent
 // commit, or more history files than the server names one by one: reason too_many_files) the one reason line stays and
 // the unusable [변경 PDF] [소스 diff] and the comparison note are hidden; a pin's guide line stays. A figure document's
@@ -21076,6 +22457,18 @@ async function loadRevisions() {
     target = REVISION_VIEW.target,
     again = !target && REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0;
   clearRevisionPdf();
+  if (!again) {
+    // A slow or failed history read must not leave the previous document's actions on screen.
+    delete $('#revision-view').dataset.format;
+    $('#revision-range').hidden = true;
+    $('#revision-controls').hidden = true;
+    $('#revision-commits').hidden = true;
+    $('#revision-note').hidden = true;
+    $('#revision-warning').hidden = true;
+    $('#revision-status').textContent = '';
+    $('#revision-file-row').hidden = true;
+    drawRevisionOther(null);
+  }
   list.hidden = false;
   list.textContent = '최근 변경사항을 읽는 중입니다.';
   out.textContent = '';
@@ -21086,7 +22479,7 @@ async function loadRevisions() {
   try {
     data = (
       await api('GET /api/revisions', {
-        query: withDocQuery('?limit=' + REVISION_PAGE, docKey),
+        query: revisionQuery('?limit=' + REVISION_PAGE, docKey),
         what: '변경사항 읽기',
         silent: true,
       })
@@ -21098,7 +22491,7 @@ async function loadRevisions() {
   if (seq !== REVISION_VIEW.seq || docKey !== DOC) return;
   const rows = data.available ? data.revisions : [],
     kept = REVISION_VIEW.range;
-  setRevisionRows(rows, docKey, !!data.more, again);
+  setRevisionRows(rows, docKey, !!data.more, again, !!data.images_limited);
   if (!again || !REVISION_VIEW.seen || REVISION_VIEW.seenState !== SEEN_STATE.OK)
     openSeen(seenRecordOf(docKey || ''), rows);
   setRevisionHistoryAvailable(!!data.available && rows.length > 0);
@@ -21198,7 +22591,7 @@ async function loadRevisions() {
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING && !isFigure) {
-    showRange(rangeMode(rows, REVISION_VIEW.range, RANGE_MODE.LAST, REVISION_VIEW.seen));
+    showRange(rangeMode(rows, REVISION_VIEW.range, RANGE_MODE.LAST));
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING) resolveSeen(docKey || '', rows[0].id);
@@ -21208,49 +22601,24 @@ async function loadRevisions() {
   drawRange();
 }
 // ------------------------------------------------ Comparing two commits (docs/handbook/viewer.md §변경 보기)
-// The quick range [마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만] (#revision-range) and the commit list that stays on
-// screen (#revision-commits). The rules below are pure functions of the loaded rows (newest first); showRange() shows
-// their request. What is painted and counted comes from the server's range answer (commit_ids, commits): a range
-// follows ancestry, which the list's positions do not show (a merged line, a base on another line, a pull that merged
-// older commits).
+// A row opens one change. Only an explicit comparison supplies an anchor. Rows are newest
+// first in Git topology order, so either selection order gives the same two snapshots.
+function rangePress(rows, anchor, id) {
+  const first = rows.findIndex((row) => row.id === anchor);
+  const second = rows.findIndex((row) => row.id === id);
+  if (first < 0 || second < 0 || first === second) return { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
+  const base = first > second ? anchor : id;
+  return { mode: RANGE_MODE.FROM, start: base, base, end: first > second ? id : anchor, endSet: true };
+}
 
-// The range after a row press (id): in [이 커밋만] that commit alone; otherwise that commit to the newest - except
-// that, right after such a press, a newer row ends the range there, and the start pressed again is that commit alone.
-// Pure.
-function rangePress(rows, range, id) {
-  const at = (commit) => rows.findIndex((row) => row.id === commit),
-    newest = rows.length ? rows[0].id : id;
-  if (range.mode === RANGE_MODE.ONE) return { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
-  if (range.mode === RANGE_MODE.FROM && id === range.start)
-    return { mode: RANGE_MODE.FROM, start: id, end: id, endSet: true };
-  if (range.mode === RANGE_MODE.FROM && !range.endSet && at(id) >= 0 && at(id) < at(range.start))
-    return { mode: RANGE_MODE.FROM, start: range.start, end: id, endSet: true };
-  return { mode: RANGE_MODE.FROM, start: id, end: newest, endSet: false };
+// End a comparison at its newer commit or return to the last-seen comparison.
+function rangeMode(rows, range, mode) {
+  const focus = mode === RANGE_MODE.LAST ? rows[0].id : range.end;
+  return { mode, start: focus, end: focus, endSet: false };
 }
-// The range after a segment press: [마지막으로 본 뒤] the last-seen commit to the newest; [이 커밋부터] the commit in
-// focus to the newest; [이 커밋만] the commit in focus alone (the newest after [마지막으로 본 뒤]). Pure.
-function rangeMode(rows, range, mode, seen) {
-  const newest = rows.length ? rows[0].id : range.end;
-  if (mode === RANGE_MODE.LAST) return { mode, start: newest, end: newest, endSet: false };
-  const focus = range.mode === RANGE_MODE.LAST && mode === RANGE_MODE.ONE ? range.end : range.start;
-  return { mode, start: focus, end: mode === RANGE_MODE.FROM ? newest : focus, endSet: false };
-}
-// What a range asks the server: {commit, base}, base '' for one commit against its first parent. [마지막으로 본 뒤]
-// compares the last-seen commit with the newest; [이 커밋부터] the start's first parent with the end - a start that is
-// the end, or a root commit (no parent), is that commit alone - or, for the range an update message opened, its base
-// (the last seen commit, range.base) with the end. Pure.
-function rangeRequest(
-  rows,
-  range,
-  seen,
-) {
-  if (range.mode === RANGE_MODE.LAST && seen) return { commit: range.end, base: seen.id };
-  if (range.mode === RANGE_MODE.FROM && range.base) return { commit: range.end, base: range.base };
-  if (range.mode !== RANGE_MODE.FROM || range.start === range.end) return { commit: range.start, base: '' };
-  const start = rows.find((row) => row.id === range.start);
-  return start && start.parents.length
-    ? { commit: range.end, base: start.parents[0] }
-    : { commit: range.start, base: '' };
+
+function rangeRequest(range, seen) {
+  return { commit: range.end, base: range.mode === RANGE_MODE.LAST && seen ? seen.id : range.base || '' };
 }
 // The commits the list paints for a request: one commit itself; a range the commits the server's answer names (ids, its
 // commit_ids), none while that answer is unknown. Pure.
@@ -21275,7 +22643,7 @@ function sideRows(rows) {
 // the tab shown, for a range too: its rendered compare builds nothing (revisions/view-rendered-compare.ts).
 function showRange(range, format) {
   chooseRevisionRange(range);
-  const request = rangeRequest(REVISION_VIEW.rows, range, REVISION_VIEW.seen);
+  const request = rangeRequest(range, REVISION_VIEW.seen);
   const drawn = isDrawnFromMarkdown()
     ? REVISION_VIEW.format === DIFF_FORMAT.SOURCE
       ? DIFF_FORMAT.SOURCE
@@ -21288,47 +22656,57 @@ function showRange(range, format) {
   );
   drawRange();
 }
-// A row of the list pressed (rangePress) and a quick-range segment pressed (rangeMode).
 function pressRevisionRow(id) {
-  if (id) showRange(rangePress(REVISION_VIEW.rows, REVISION_VIEW.range, id));
-}
-function setRevisionRange(mode) {
-  if (mode === undefined || !REVISION_VIEW.rows.length || mode === REVISION_VIEW.range.mode) return;
-  showRange(rangeMode(REVISION_VIEW.rows, REVISION_VIEW.range, mode, REVISION_VIEW.seen));
-}
-// Draws the quick range: the pressed segment, and [마지막으로 본 뒤 N] - hidden without a record of this document in
-// this browser; N is the server's count ('…' while it is asked); not pressable when nothing is new (N = 0) or the
-// record could not be read; a record the history no longer has says so (SEEN_STATE.GONE). Then the list.
-function drawRange() {
-  const rows = REVISION_VIEW.rows,
-    range = REVISION_VIEW.range,
-    seenState = REVISION_VIEW.seenState;
-  $('#revision-range').hidden = !rows.length;
-  for (const button of findAll(document, '#revision-range [role=radio]', HTMLButtonElement)) {
-    const on = button.dataset.range === range.mode;
-    button.setAttribute('aria-checked', String(on));
-    button.classList.toggle('on', on);
-    if (button.dataset.range !== RANGE_MODE.LAST) continue;
-    const label = button.querySelector('.lbl'),
-      count = button.querySelector('.k');
-    button.hidden = seenState === SEEN_STATE.NONE;
-    button.disabled =
-      (seenState !== SEEN_STATE.OK && seenState !== SEEN_STATE.PENDING) ||
-      (seenState === SEEN_STATE.OK && REVISION_VIEW.seenN === 0);
-    if (label)
-      label.textContent = translate(
-        seenState === SEEN_STATE.GONE
-          ? '기록한 커밋을 찾을 수 없음'
-          : seenState === SEEN_STATE.OLD
-            ? '기록한 커밋이 최근 500개보다 오래됨'
-            : '마지막으로 본 뒤',
-      );
-    if (count)
-      count.textContent =
-        seenState === SEEN_STATE.OK ? String(REVISION_VIEW.seenN) : seenState === SEEN_STATE.PENDING ? '…' : '';
+  if (!id) return;
+  if (REVISION_VIEW.picking && id === REVISION_VIEW.commit) {
+    pickRevisionPartner(false);
+    drawRange();
+    return;
   }
-  roveSegment($('#revision-range')); // the group's one Tab stop is the range now chosen (platform/segments.ts)
+  showRange(rangePress(REVISION_VIEW.rows, REVISION_VIEW.picking ? REVISION_VIEW.commit : '', id));
+}
+
+function setRevisionRange(mode) {
+  if (!mode || !REVISION_VIEW.rows.length) return;
+  if (mode === RANGE_MODE.FROM) {
+    pickRevisionPartner(!REVISION_VIEW.picking);
+    drawRange();
+    return;
+  }
+  if (mode !== REVISION_VIEW.range.mode) showRange(rangeMode(REVISION_VIEW.rows, REVISION_VIEW.range, mode));
+}
+
+function drawRange() {
+  const { rows, picking, base, range, seenState, seenN: seenCount } = REVISION_VIEW;
+  const group = $('#revision-range');
+  const compare = findElement(group, '[data-range=from]', HTMLButtonElement);
+  const done = findElement(group, '[data-range=one]', HTMLButtonElement);
+  const last = findElement(group, '[data-range=last]', HTMLButtonElement);
+  const note = $('#revision-note');
+  const leaving = document.activeElement === done && !base;
+  group.hidden = !rows.length || (!base && rows.length === 1 && !REVISION_VIEW.more && seenState === SEEN_STATE.NONE);
+  compare.hidden = !!base || (rows.length < 2 && !REVISION_VIEW.more);
+  compare.setAttribute('aria-pressed', String(picking));
+  findElement(compare, 'span', HTMLElement).textContent = translate(picking ? '취소' : '다른 커밋과 비교');
+  done.hidden = !base;
+  note.hidden = !picking && range.mode !== RANGE_MODE.FROM;
+  note.textContent = picking ? translate('비교할 커밋을 고르세요') : translate('커밋 두 개 비교 중');
+  last.hidden = picking || seenState === SEEN_STATE.NONE || range.mode === RANGE_MODE.FROM;
+  last.setAttribute('aria-pressed', String(range.mode === RANGE_MODE.LAST));
+  last.disabled =
+    (seenState !== SEEN_STATE.OK && seenState !== SEEN_STATE.PENDING) ||
+    (seenState === SEEN_STATE.OK && seenCount === 0);
+  findElement(last, '.lbl', HTMLElement).textContent = translate(
+    seenState === SEEN_STATE.GONE
+      ? '기록한 커밋을 찾을 수 없음'
+      : seenState === SEEN_STATE.OLD
+        ? '기록한 커밋이 최근 500개보다 오래됨'
+        : '마지막으로 본 뒤',
+  );
+  findElement(last, '.k', HTMLElement).textContent =
+    seenState === SEEN_STATE.OK ? String(seenCount) : seenState === SEEN_STATE.PENDING ? '…' : '';
   renderCommitList();
+  if (leaving) compare.focus();
 }
 // A commit's time as the list shows it: MM-DD HH:MM of its ISO commit time (the committer's own clock), else its date.
 function rowWhen(row) {
@@ -21337,19 +22715,34 @@ function rowWhen(row) {
     ? time.slice(5, 10) + ' ' + time.slice(11, 16)
     : String(row.date || '');
 }
-// The commit list (#revision-commits): a row per loaded commit with its subject, author, time and short hash; a merged
-// line's rows indented under their merge (sideRows). The commits the shown comparison covers (paintedIds - the
-// server's, never the rows' positions) ride the rail, the first and last of them bold, its old side (left out) a hollow
-// dot; the commits the server counts since the last-seen one are marked new, with a line above the last-seen row saying
-// where reading stopped. The phone shows REVISION_PHONE_ROWS rows until [더 보기]; [더 보기] then reads the next page
-// while the server has more.
+/** Keep the comparison and its selection intact. On a phone the list reopens above the scrolled comparison. */
+function toggleRevisionCommits() {
+  if (REVISION_VIEW.picking) {
+    pickRevisionPartner(false);
+    drawRange();
+  }
+  const list = $('#revision-commits');
+  list.hidden = !list.hidden;
+  const toggle = $('#revision-commits-toggle');
+  toggle.setAttribute('aria-expanded', String(!list.hidden));
+  toggle.dataset.tip = translate(list.hidden ? '커밋 목록 펼치기' : '커밋 목록 접기');
+  toggle.setAttribute('aria-label', toggle.dataset.tip);
+  if (!list.hidden) $('#revision-body').scrollTop = 0;
+}
+
+/** Redraw loaded history and keep its disclosure state through range changes and late responses.
+ * The server's comparison determines the painted rows, while the phone limits how many are visible until [더 보기].
+ */
 function renderCommitList() {
   const box = $('#revision-commits'),
+    list = findElement(box, '.rc-list', HTMLElement),
     rows = REVISION_VIEW.rows,
     seen = REVISION_VIEW.seen;
-  box.hidden = !rows.length;
+  const toggle = $('#revision-commits-toggle');
+  toggle.hidden = !rows.length;
+  box.hidden = toggle.hidden || toggle.getAttribute('aria-expanded') === 'false';
   if (!rows.length) {
-    box.replaceChildren();
+    list.replaceChildren();
     return;
   }
   const focused = document.activeElement,
@@ -21367,6 +22760,14 @@ function renderCommitList() {
     LAYOUT === LAYOUT_MODE.NARROW && !REVISION_VIEW.listOpen ? Math.min(REVISION_PHONE_ROWS, rows.length) : rows.length;
   const items = rows.map((row, index) => {
     const classes = ['rc-row'];
+    const endpoint =
+      REVISION_VIEW.picking && row.id === REVISION_VIEW.commit
+        ? translate('선택한 버전')
+        : REVISION_VIEW.base && row.id === REVISION_VIEW.commit
+          ? translate('이후 버전')
+          : REVISION_VIEW.base && row.id === REVISION_VIEW.base
+            ? translate('이전 버전')
+            : '';
     if (inside.has(row.id)) classes.push('in');
     if (ends.has(row.id)) classes.push('end');
     if (row.parents.length > 1) classes.push('merge');
@@ -21381,8 +22782,8 @@ function renderCommitList() {
         : '';
     return html`${line}<button class="${classes.join(' ')}" data-act="revision-row" data-commit="${row.id}" data-i="${index}" aria-pressed="${inside.has(row.id)}">\
 <span class="rc-rail" aria-hidden="true"><span class="rc-dot"></span></span><span class="rc-txt"><span class="rc-t" translate="no">${row.subject}</span>\
-<span class="rc-m"><span translate="no">${row.author || ''}</span> · ${rowWhen(row)} · <span class="rc-code" translate="no">${row.id.slice(0, 7)}</span></span></span>\
-${fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
+<span class="rc-m">${row.images_only ? html`<strong>${translate('그림 변경')}</strong> · ` : ''}<span translate="no">${row.author || ''}</span> · ${rowWhen(row)} · <span class="rc-code" translate="no">${row.id.slice(0, 7)}</span></span></span>\
+${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
   });
   const more =
     cut < rows.length
@@ -21390,13 +22791,9 @@ ${fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
       : REVISION_VIEW.more
         ? translate('이전 커밋 더 보기')
         : '';
-  const hint =
-    REVISION_VIEW.range.mode === RANGE_MODE.ONE
-      ? '최신이 위 · 누르면 그 커밋 하나'
-      : '최신이 위 · 누르면 그 커밋부터 지금까지';
   setHtml(
-    box,
-    html`<div class="rc-head">${translate(hint)}</div><div class="rc-list">${items}</div>\
+    list,
+    html`${REVISION_VIEW.imagesLimited ? html`<div class="rc-m">${translate('그림 이력 일부를 확인하지 못했습니다.')}</div>` : ''}${items}\
 ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-more">${lucideIcon('chevron-down')}<span>${more}</span></button>` : ''}`,
   );
   for (const element of findAll(document, '#revision-commits [data-i]', HTMLElement))
@@ -21427,7 +22824,7 @@ async function moreRows(docKey, limit) {
   try {
     data = (
       await api('GET /api/revisions', {
-        query: withDocQuery('?before=' + encodeURIComponent(last) + '&limit=' + limit, docKey),
+        query: revisionQuery('?before=' + encodeURIComponent(last) + '&limit=' + limit, docKey),
         what: '변경사항 읽기',
         silent: true,
       })
@@ -21471,7 +22868,7 @@ async function resolveSeen(docKey, newest) {
   try {
     const answer = (
       await api('GET /api/revision-diff', {
-        query: withDocQuery('?commit=' + encodeURIComponent(newest) + '&base=' + encodeURIComponent(seen.id), docKey),
+        query: revisionQuery('?commit=' + encodeURIComponent(newest) + '&base=' + encodeURIComponent(seen.id), docKey),
         what: '변경사항 읽기',
         silent: true,
       })
@@ -21519,9 +22916,6 @@ async function showRevision(id, format, base) {
   beginRevisionComparison(id, base);
   clearRevisionPdf();
   clearRenderedCompare();
-  $('#revision-note').textContent = REVISION_VIEW.base
-    ? '두 커밋 사이의 누적 변경 · 이 문서의 Git 이력 · 미커밋 수정 제외'
-    : '선택 커밋의 첫 부모와 비교 · 이 문서의 Git 이력 · 미커밋 수정 제외';
   setRevisionPinScope(null);
   COMPARISON_SCOPE.whole = COMPARISON_SCOPE.partial = COMPARISON_SCOPE.fallback = false;
   drawRevisionOther(null);
@@ -21679,7 +23073,7 @@ async function loadRevisionSource(id, seq, docKey) {
   try {
     const answer = (
       await api('GET /api/revision-diff', {
-        query: withDocQuery('?commit=' + encodeURIComponent(id) + query, docKey),
+        query: revisionQuery('?commit=' + encodeURIComponent(id) + query, docKey),
         what: '변경 내용 읽기',
         silent: true,
       })
@@ -21817,7 +23211,7 @@ async function pickRevisionFor(
       try {
         const answer = (
           await api('GET /api/revision-diff', {
-            query: withDocQuery('?commit=' + encodeURIComponent(row.id), docKey),
+            query: revisionQuery('?commit=' + encodeURIComponent(row.id), docKey),
             what: '변경 내용 읽기',
             silent: true,
           })
@@ -21830,6 +23224,15 @@ async function pickRevisionFor(
 }
 // A target without lines (a region pin's) marks none and neither hits nor comes near.
 function highlightPinLines(target) {
+  if (target.past) {
+    // A stale line number can fall on unrelated context. Only a pin-specific patch identifies its changed rows.
+    drawPinGuide();
+    if (REVISION_VIEW.scope?.mode === SCOPE_MODE.PIN) {
+      const change = $('#revision-diff').querySelector('.rd-del, .rd-add');
+      if (change) requestAnimationFrame(() => change.scrollIntoView({ block: 'center' }));
+    }
+    return;
+  }
   const { lo: firstLine, hi: lastLine } = target;
   if (firstLine == null || lastLine == null) {
     target.hit = false;
@@ -21906,6 +23309,7 @@ async function showChange(id) {
     page: pinPlace(pin).page,
     ref: pin.close_ref || '',
     region: isRegion(pin),
+    past: pastPlace(pin),
   });
   if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   if (document.body.classList.contains('revision-open')) loadRevisions();
@@ -22022,7 +23426,6 @@ async function loadRevisionPdf(id, seq, docKey) {
       } catch (error) {}
       return;
     }
-    setComparisonDocument(pdf);
     const lead =
       pin && status.scope === SCOPE_MODE.PIN
         ? translateTemplate('핀 #{id}의 변경만', { id: pin }) + ' · '
@@ -22030,7 +23433,7 @@ async function loadRevisionPdf(id, seq, docKey) {
           ? translate('이 핀의 변경만으로는 비교 PDF를 만들지 못해 커밋 전체를 비교합니다') + ' · '
           : '';
     const sides = { base: String(status.base || '').slice(0, 8), head: id.slice(0, 8), n: pdf.numPages };
-    statusBox.textContent =
+    const summary =
       lead +
       (base
         ? translateTemplate('기준 {base} → {head} · {n}쪽 · 읽기 전용 · 빨강 삭제 / 파랑 추가', sides) +
@@ -22038,6 +23441,17 @@ async function loadRevisionPdf(id, seq, docKey) {
             ? ' · ' + translateTemplate('공통 조상 {mb}부터 비교', { mb: String(status.merge_base).slice(0, 8) })
             : '')
         : translateTemplate('첫 부모 {base} → {head} · {n}쪽 · 읽기 전용 · 빨강 삭제 / 파랑 추가', sides));
+    setComparisonDocument(pdf, summary);
+    const info = $('#revision-info');
+    info.hidden = false;
+    info.setAttribute('aria-expanded', String(COMPARISON_SCOPE.fallback));
+    info.classList.toggle('has-warnings', warnings.length > 0);
+    findElement(info, 'span', HTMLElement).textContent = warnings.length ? String(warnings.length) : '';
+    info.dataset.tip = warnings.length
+      ? translateTemplate('빌드 경고 {n}건 보기', { n: warnings.length })
+      : translate('비교 정보');
+    info.setAttribute('aria-label', info.dataset.tip);
+    statusBox.textContent = REVISION_VIEW.format === DIFF_FORMAT.PDF ? summary : REVISION_VIEW.rangeLine;
     await mountRevisionPdf(pdf, seq, docKey, id);
   } catch (error) {
     if (revisionCurrent(seq, docKey, id)) {
@@ -22087,6 +23501,7 @@ function visitNow() {
 // What a switch to document doc asks the pair place with: null unless doc is the linked partner of the document on
 // screen, the connection is up and a page of a build stands under the reading point.
 function placeAsk(doc) {
+  if (document.body.classList.contains('revision-open')) return null;
   const leaving = DOC,
     entry = docInfo(leaving),
     facts = entry ? entry.pair : undefined;
@@ -22153,7 +23568,7 @@ function sayArrival(answer) {
 async function switchDocByTab(doc) {
   const ask = placeAsk(doc);
   if (!ask) {
-    await switchDoc(doc);
+    await switchDoc(doc, { keepMode: true });
     return;
   }
   const memo = rememberedPlace(ask);
@@ -22162,9 +23577,12 @@ async function switchDocByTab(doc) {
   // The touches counted when the switch started: input while an uncached document's meta is read counts too.
   const remembered = came !== null,
     touches = PAIR_TOUCHES,
-    switching = switchDoc(ask.arriving, () => {
-      asked = { ...visitNow(), touches };
-      if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
+    switching = switchDoc(ask.arriving, {
+      keepMode: true,
+      arrive: () => {
+        asked = { ...visitNow(), touches };
+        if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
+      },
     });
   if (!remembered) {
     const started = performance.now();
@@ -22246,7 +23664,7 @@ async function goToSide(doc, side) {
   if (doc === DOC) {
     showManuscript();
     land(false);
-  } else await switchDoc(doc, () => land(true));
+  } else await switchDoc(doc, { arrive: () => land(true) });
 }
 // A press on row `index` of the lag list: its source side (act 'lag-go') or its translation side ('lag-pair'), each on
 // its own document of the pair on screen (goToSide). Nothing is asked while the connection is lost or when the row is
@@ -22318,11 +23736,11 @@ async function showPairPlace(doc, range, partner, button = null) {
     const point = pairPlaces().readingPoint() || pressPoint;
     landPinPlace(answer, point ? point.depth : 0, instant);
   };
-  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false); // the list's sheet would cover the place
+  makePinRoom();
   if (partner === DOC) {
     showManuscript();
     land(false);
-  } else await switchDoc(partner, () => land(true));
+  } else await switchDoc(partner, { arrive: () => land(true) });
 }
 
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
@@ -22965,15 +24383,34 @@ function answeredElsewhere(owner, shown) {
 // sent until the pages move, because a request cannot bring this page's meta forward and would be answered exactly as
 // before (RANGE_ELSEWHERE). This draw happens on every redraw of the panel, so without that the panel would send a
 // request on each of them for as long as the meta took to catch up.
-function followRange(selection, box, after) {
-  if (!box || isFigureKind(META ? META.kind : undefined) || !onLines(selection)) return;
+function followRange(selection, box, after, context = false) {
+  if (!box || isFigureKind(META ? META.kind : undefined)) return;
+  if (
+    !context &&
+    selection === COMPOSE.current &&
+    (selection.kind === 'region' || selection.scope === selection.default_level)
+  ) {
+    const highlights = dragPieces(selection);
+    if (highlights) {
+      box.classList.toggle('quoted', !!selection.quote);
+      snapSelectionBox(box, highlights, draggedPlace(selection), 'compose', !!selection.quote);
+      return;
+    }
+  }
+  if (!onLines(selection)) return;
   const shown = shownBuild(),
     pieces = rangeBoxes(selection, shown);
   if (!pieces) {
     if (!answeredElsewhere(selection, shown)) refetchSnip(selection, after);
     return;
   }
-  snapSelectionBox(box, pieces, draggedPlace(selection), rangeRole(selection) === 'repick' ? 'repick' : 'compose');
+  const owner = rangeRole(selection) === 'repick' ? 'repick' : 'compose';
+  const focus =
+    owner === 'compose' && pieces.length && !context && selection.scope === selection.default_level
+      ? quoteDrag(selection, pieces, shown)
+      : null;
+  box.classList.toggle('quoted', !!focus);
+  snapSelectionBox(box, focus ? [focus] : pieces, draggedPlace(selection), owner);
 }
 // Where the drag that began the selection was made - its page and its rectangle as it was sent - which a range with no
 // pieces puts the box back on; null when the answer carries neither.
@@ -25352,6 +26789,7 @@ function composeFields() {
       kind: selection.kind,
       env: selection.env,
       elSel: selection.elSel,
+      quote: selection.quote,
     },
     sg: { on: SUGGEST_DRAFT.on, text: SUGGEST_DRAFT.text, base: SUGGEST_DRAFT.base },
   });
@@ -25362,7 +26800,29 @@ function composeFields() {
 function composeOwns(selection, box, visit, fields) {
   return currentVisit(visit) && COMPOSE.current === selection && COMPOSE.box === box && composeFields() === fields;
 }
+function drawPickModes(selection) {
+  const choice = selection && dragChoice(selection);
+  for (const group of findAll(document, '.pick-modes', HTMLElement)) {
+    group.hidden = !choice || (!choice.text && !choice.inside);
+    if (!choice || group.hidden) continue;
+    for (const button of findAll(group, 'button', HTMLButtonElement)) {
+      const mode = button.dataset.pickMode;
+      button.hidden =
+        (mode === 'text' && !choice.text) ||
+        (mode === 'inside' && (!choice.inside || choice.inside.quote === choice.text?.quote));
+      button.setAttribute('aria-pressed', String(choice.mode === mode));
+    }
+  }
+}
+function choosePickMode(mode) {
+  const selection = COMPOSE.current;
+  if (!selection || COMPOSE.saving || !changeDragMode(selection, mode)) return;
+  QUOTE_OPEN_SELECTION = null;
+  setComposeIntent(COMPOSE.intent + 1);
+  renderComposer();
+}
 function setBusy(on) {
+  if (on) drawPickModes(null);
   $('#c-spin').hidden = !on;
   $('#c-body').classList.toggle('busy', on);
 }
@@ -25418,9 +26878,11 @@ function renderRegionComposer(selection) {
 function renderComposer() {
   const selection = COMPOSE.current;
   if (!selection) return;
+  drawPickModes(selection);
   saveDraftSoon();
   syncComposeSaveButtons();
   if (isRegion(selection)) {
+    if (dragChoice(selection)) followRange(selection, COMPOSE.box, renderComposer);
     renderRegionComposer(selection);
     return;
   }
@@ -25430,7 +26892,7 @@ function renderComposer() {
   $('#c-loc').dataset.copy = copy;
   // The box over the lines being chosen, before renderElement: on a figure document the element's own box is what the
   // pin will carry, and that draw is the one that stands.
-  followRange(selection, COMPOSE.box, renderComposer);
+  followRange(selection, COMPOSE.box, renderComposer, QUOTE_OPEN_SELECTION === selection);
   renderElement(selection, COMPOSE.box);
   const pageTag = $('#c-page'),
     pageText = typeof selection.page === 'number' ? translateTemplate('{page}쪽', { page: selection.page }) : '',
@@ -25490,13 +26952,16 @@ function shownQuote(
   if (!pickOrPin || isRegion(pickOrPin) || isFigureKind(docKind)) return '';
   return String(pickOrPin.quote || '').trim();
 }
-// The quote line's inside: the icon, a name for screen readers and the text. The line is the manuscript's text and is
+// The quote line's inside: the opening mark, a name for screen readers and the text. The line is the manuscript's text and is
 // drawn translate="no", so the name is put in the screen's language here (translate); it says where the text was chosen
 // - in the PDF, or in a document drawn in the browser (drawnInBrowser: Markdown or text), which has none. A character
 // in the text that would hide or reorder it is in its box (markHiddenHtml), and its tooltip names it (markHiddenPlain).
 // CSS cuts the text to one line until it is opened.
 function quoteInner(quote, drawnInBrowser) {
-  return html`<span class="q-ic" aria-hidden="true">${lucideIcon('text-quote')}</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
+  return html`<span class="q-ic" aria-hidden="true">“</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
+}
+function quoteOpen(key) {
+  return key === undefined ? !!COMPOSE.current && QUOTE_OPEN_SELECTION === COMPOSE.current : QUOTE_OPEN.has(key);
 }
 // Opens or folds a quote line (the composer's #c-quote or a card's .quote) where it is, without redrawing, so the focus
 // stays on it. Open, the whole text is on screen and the tooltip that repeated it goes; folded, it comes back. The
@@ -25509,8 +26974,14 @@ function toggleQuote(line) {
   hideTip();
   if (open) delete line.dataset.tip;
   else line.dataset.tip = text ? markHiddenPlain(text.textContent || '') : '';
-  if (line.id === 'c-quote') QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
-  else {
+  if (line.id === 'c-quote') {
+    QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
+    if (isMarkdownDoc()) markChosenLines(shownChoice());
+    else if (COMPOSE.current) {
+      followRange(COMPOSE.current, COMPOSE.box, renderComposer, open);
+      drawSelectionPopover();
+    }
+  } else {
     const key = line.dataset.key || '';
     if (open) QUOTE_OPEN.add(key);
     else QUOTE_OPEN.delete(key);
@@ -26312,7 +27783,7 @@ function card(pin) {
   // the element, whose mark and path have not moved. A moved or lost element, and a pin with no element (no el_sync),
   // show it.
   else {
-    const moved = /^moved ([+-]\d+)$/.exec(pin.sync || '');
+    const moved = /^moved ([+-][1-9]\d*)$/.exec(pin.sync || '');
     if (moved && pin.el_sync !== ELEMENT_SYNC.OK)
       tags.push(
         html`<span class="badge" data-tip="${translateTemplate(
@@ -26435,14 +27906,24 @@ function card(pin) {
       inReview ? '검토 대기' : lost ? '위치 잃음' : claimed ? '처리 중' : reopened ? '다시 열림' : '열림',
       pressable,
     );
-  // compact's head link (CSS shows it in place of #N, the line range and N쪽): one 44px target that does what
+  // compact's head link (CSS shows it in place of the number, the line range and N쪽): one 44px target that does what
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
+  // When the manuscript has moved on, offer the referenced change in place of an unreliable page link.
   const at = pinPlace(pin).page,
-    page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '';
+    past = pastPlace(pin),
+    compare = past && inReview && pinHasComparison(pin) && hasRef(pin.close_ref),
+    action = compare ? 'change' : 'view',
+    page = compare
+      ? translate('변경 보기')
+      : !past && typeof at === 'number' && !isMarkdownPin(pin)
+        ? translateTemplate('{page}쪽', { page: at })
+        : '',
+    viewTip = past ? translate('카드 펼치기') : TIP_TEXT.view;
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}"><span class="lbl">#${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
+  const pinNumber = html`<span class="pin-id">No. ${pin.id}</span>`;
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -26473,9 +27954,12 @@ function card(pin) {
     body,
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
-  const head = html`<div class="row head">${dot}${go}<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.n}">#${pin.id}</span>${docChip(pin)}\
+  const number = compare
+    ? html`<span class="n go" role="button" tabindex="0" data-act="change" data-tip="${TIP_TEXT.change}">${pinNumber}</span>`
+    : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
+  const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
-${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="클릭하면 그 쪽으로 이동">${page}</span>` : ''}\
+${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
 ${sum}<div class="tags">${tags}</div>`;
@@ -26631,7 +28115,7 @@ function doneCard(pin) {
     : '';
   const oldMarker = pinVerdicts().oldMarker(pin),
     targetTag = pinVerdicts().target(pin),
-    numberTag = html`${lucideIcon('check')}<span class="n" data-tip="완료한 핀 번호">#${pin.id}</span>`;
+    numberTag = html`${lucideIcon('check')}<span class="n" data-tip="완료한 핀 번호">No. ${pin.id}</span>`;
   const where = html`${docChip(pin)}${!oldMarker ? html`${pinVerdicts().badge(pin)}${targetTag}` : ''}${arcLoc(pin)}${ref}${relSpan(pin.done_at, 'arc-t', translateTemplate('닫은 사람 {name} · 닫은 시각', { name: who(pin.closed_by) || translate('기록 전') }))}`;
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
@@ -26673,7 +28157,7 @@ function droppedCard(pin) {
     ? html`<button class="btn-sm arc-b btn-destructive b-purge" data-act="purge" data-tip="${TIP_TEXT.purge}">영구 삭제</button>`
     : '';
   return html`<div class="arc-row dropped" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
-<div class="arc-l1">${lucideIcon('trash-2')}<span class="n" data-tip="삭제한 핀 번호">#${pin.id}</span>${docChip(pin)}${arcLoc(pin)}\
+<div class="arc-l1">${lucideIcon('trash-2')}<span class="n" data-tip="삭제한 핀 번호">No. ${pin.id}</span>${docChip(pin)}${arcLoc(pin)}\
 ${relSpan(pin.dropped_at, 'arc-t', translateTemplate('삭제한 사람 {name} · 삭제한 시각', { name: by }))}\
 <span class="arc-sep" aria-hidden="true">·</span><span class="arc-t trash-by">${translateTemplate('{name} 삭제', { name: by })}</span>${daysLeftTag}<span class="sp"></span>\
 </div><div class="arc-l2">${line}</div><span class="arc-acts">${restore}${purge}</span></div>`;
@@ -26840,6 +28324,300 @@ async function restoreDroppedPin(
   if (settled) settled();
   await reload();
   return ok;
+}
+
+// ------------------------------------------------ The pin list's scroll
+// What the list keeps of its scroll across a redraw (the row at its top, the section it is in), and the cards far from
+// its view, which the browser skips until they come near.
+// Cards far from the list's view are left for the browser to skip (.lazy: content-visibility:auto, list.css): it does
+// not lay them out or paint them until they come near the view. Their markup stays whole and current all the while - a
+// card coming back is drawn from what it holds then - and a focus, a find or a selection reaching into one draws it at
+// once; a script's measure inside one lays it out for the answer, but the innerText of what is skipped is empty. What
+// it saves: each page PDF.js draws for the first time adds its embedded fonts to document.fonts, and every font added
+// makes the browser lay out all the text in the page again - every card in the open panel with it, so the first wheel
+// scroll through a figure document of many pages stalls on those layouts. Only a card more than a view's height above
+// or below the list's view is skipped (lazyWatch): skipping contains a card (paint containment), which draws its parts
+// on whole pixels and clips what reaches past its edge (a focus ring, a 44px touch target's hit area), so a card in
+// view, or scrolled to, is never held and draws as it is. A card being edited or holding the reply box is never
+// skipped: containment would hold the fixed action row (compact) inside the card. A skipped card stands at the height
+// it had when it went (--card-h, from the observer's own measure: no extra layout). With a guessed height instead the
+// list would move under a person scrolled down it at every draw, by the guess's error over every card above, and a jump
+// to a card (a mark's badge, [검토 M]) would aim by guesses. The height goes stale when the list's width or its font
+// changes, so then every card is drawn again and sorted anew (lazyAgain), as at each draw - which makes new cards, all
+// drawn once. A height that goes stale otherwise (a card changed in place while skipped) comes right as the card comes
+// near: the browser's scroll anchoring keeps the view where it stands as it grows or shrinks. A draw makes new
+// elements, which that anchoring cannot hold, so a row in the view before it (listKeep) is put back where it stood: its
+// cards may stand at other heights than the ones they replace.
+let LAZY_IO = null,
+  LAZY_ROOT = null,
+  LAZY_WIDTH = 0,
+  LAZY_HEIGHT = -1;
+// After a draw: the first row kept (listKeep) that is still drawn in the section it was in is put back where it stood -
+// a row whose pin a poll moved to another section (검토 대기, 완료) or deleted gives way to the next, and with none
+// left nothing is put back: followed into its new section, the view would jump past every card still open. Then every
+// new card is sorted.
+function lazyCards(keep) {
+  const scroller = listScroller();
+  for (const kept of keep) {
+    const row = findMaybe(document, kept.sel, HTMLElement);
+    if (!row || !row.getClientRects().length || listSection(row) !== kept.sec) continue;
+    const moved = row.getBoundingClientRect().top - kept.top;
+    if (Math.abs(moved) >= 0.5) scroller.scrollTop += moved;
+    break;
+  }
+  const list = $('#list');
+  LAZY_WIDTH = list.getClientRects().length ? list.clientWidth : 0;
+  lazyWatch();
+}
+// Has every card sorted from its first report, by an observer whose margin is the scroller's height now, in px above
+// and below its view (a percentage would be of the root's width): it is made again when that height or the scroller
+// changes.
+function lazyWatch() {
+  if (!window.IntersectionObserver) return;
+  const scroller = listScroller(),
+    height = scroller.clientHeight;
+  if (LAZY_IO) LAZY_IO.disconnect();
+  if (!LAZY_IO || LAZY_ROOT !== scroller || LAZY_HEIGHT !== height) {
+    LAZY_ROOT = scroller;
+    LAZY_HEIGHT = height;
+    LAZY_IO = new IntersectionObserver(lazySort, { root: scroller, rootMargin: height + 'px 0px' });
+  }
+  for (const card of $$('#list .pin.card')) LAZY_IO.observe(card);
+}
+// The observer's reports: a card that came within a view's height of the list's view is drawn as it is; one that went
+// further is skipped at the height it has now - not a card that is not laid out (the panel folded: no height to stand
+// at), being edited or holding the reply box.
+function lazySort(entries) {
+  for (const entry of entries) {
+    const card = entry.target;
+    // LAZY_IO observes the list's cards (lazyWatch), all HTML.
+    if (!(card instanceof HTMLElement)) continue;
+    if (entry.isIntersecting) {
+      card.classList.remove('lazy');
+      continue;
+    }
+    if (
+      card.classList.contains('lazy') ||
+      !entry.boundingClientRect.height ||
+      card.classList.contains('editing') ||
+      card.querySelector('.reply-box')
+    )
+      continue;
+    const style = getComputedStyle(card); // the content box: what contain-intrinsic-size sets
+    card.style.setProperty(
+      '--card-h',
+      entry.boundingClientRect.height -
+        parseFloat(style.paddingTop) -
+        parseFloat(style.paddingBottom) -
+        parseFloat(style.borderTopWidth) -
+        parseFloat(style.borderBottomWidth) +
+        'px',
+    );
+    card.classList.add('lazy');
+  }
+}
+// Every card drawn once more and sorted anew, a row in the view kept in place: the skipped cards' heights are stale. So
+// they are when the list's width changes or it is shown (a card not laid out was not skipped), and when a font the list
+// is set in comes in (a slice of the bundled Pretendard for letters not drawn before): their heights were read in the
+// fallback face. The fonts PDF.js adds are not the list's, and fire no loadingdone besides.
+function lazyAgain() {
+  const keep = listKeep();
+  $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));
+  lazyCards(keep);
+}
+// The box the list scrolls in: the list itself, or in compact the panel (#right), which holds the tool bar above it.
+function listScroller() {
+  return document.body.classList.contains('compact') ? $('#right') : $('#list');
+}
+// The cards and archive rows in the list's view, top first, each with its section and its top: the rows lazyCards may
+// put back. None while the list is at its top (the browser does not anchor there either: what a draw adds above it
+// shows) or is not laid out.
+function listKeep() {
+  const scroller = listScroller(),
+    out = [];
+  if (!scroller.scrollTop || !scroller.getClientRects().length) return out;
+  const viewRect = scroller.getBoundingClientRect();
+  for (const row of findAll(
+    document,
+    '#list .pin[data-id],#list .arc-row[data-id],#list .rv-row[data-id]',
+    HTMLElement,
+  )) {
+    if (!row.getClientRects().length) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= viewRect.top) continue;
+    if (rect.top >= viewRect.bottom) break;
+    out.push({
+      sel:
+        '#list ' +
+        (row.classList.contains('arc-row') ? '.arc-row' : row.classList.contains('rv-row') ? '.rv-row' : '.pin') +
+        '[data-id="' +
+        CSS.escape(row.dataset.id || '') +
+        '"]',
+      sec: listSection(row),
+      top: rect.top,
+    });
+  }
+  return out;
+}
+// The section a row is drawn in: open (#pins), awaiting review (#review-pins) or done (#done-list).
+function listSection(row) {
+  const section = row.closest('#pins,#review-pins,#done-list');
+  return section ? section.id : '';
+}
+
+// One cursor for the visible card list and the manuscript. The section's DOM order already reflects
+// the user's sort, document scope and mention filter. Keep the buttons mounted across card redraws.
+
+let readingPin = null;
+
+function syncReadingMark() {
+  for (const mark of findAll(document, '#doc .reading-mark', HTMLElement)) mark.classList.remove('reading-mark');
+  if (readingPin === null) return;
+  for (const mark of findAll(
+    document,
+    '#doc .mark[data-pin="' + readingPin + '"],#md .md-badge[data-id="' + readingPin + '"]',
+    HTMLElement,
+  ))
+    mark.classList.add('reading-mark');
+}
+
+function syncPinWalk(id = readingPin) {
+  if (id === null) return;
+  const row = findMaybe(document, '#list .pin.card[data-id="' + id + '"]', HTMLElement);
+  const section = row?.closest('.lsec');
+  const head = section?.querySelector('.sec-head');
+  const prior = document.querySelector('#list .pin[aria-current]');
+  if (prior !== row) prior?.removeAttribute('aria-current');
+  readingPin = row ? id : null;
+  syncReadingMark();
+  let walk = findMaybe(document, '.pin-walk', HTMLElement);
+  if (!row || !section || !head || section.hasAttribute('hidden') || row.closest('[hidden]')) {
+    walk?.remove();
+    return;
+  }
+  row.setAttribute('aria-current', 'true');
+  const rows = findAll(section, '.pin.card[data-id]', HTMLElement);
+  const index = rows.indexOf(row);
+  if (rows.length < 2 || index < 0) {
+    walk?.remove();
+    return;
+  }
+  if (!walk) {
+    walk = document.createElement('span');
+    walk.className = 'pin-walk';
+    setHtml(
+      walk,
+      html`<button class="btn-ghost hit" data-act="view" aria-label="이전 핀" data-tip="이전 핀">${lucideIcon('chevron-left')}</button><span role="status"></span><button class="btn-ghost hit" data-act="view" aria-label="다음 핀" data-tip="다음 핀">${lucideIcon('chevron-right')}</button>`,
+    );
+  }
+  // The pressed [All documents] control beside the heading already states the scope.
+  const name = head.querySelector('#list-h')?.firstChild;
+  if (name && name.nodeType === Node.TEXT_NODE && name.textContent?.trim() === translate('모든 문서의 열린 핀'))
+    name.textContent = translate('열린 핀') + ' ';
+  if (walk.parentElement !== head) head.querySelector('.sp')?.before(walk);
+  const count = walk.querySelector('span[role=status]');
+  if (count) {
+    const text = index + 1 + ' / ' + rows.length;
+    if (count.textContent !== text) count.textContent = text;
+    count.setAttribute(
+      'aria-label',
+      translateTemplate('핀 {id}, {n}개 중 {position}번째', { id, n: rows.length, position: index + 1 }),
+    );
+  }
+  findAll(walk, 'button', HTMLButtonElement).forEach((button, direction) => {
+    const next = rows[index + (direction ? 1 : -1)]?.dataset.id;
+    if (next) button.dataset.id = next;
+    else delete button.dataset.id;
+    button.setAttribute('aria-disabled', String(!next));
+  });
+}
+
+// Only scroll the list. A sticky toolbar and section heading obscure the top of its scrollport.
+// If the thread is taller than the room, lead with its number and the first comment.
+function revealListRow(row) {
+  const list = listScroller(),
+    bounds = list.getBoundingClientRect(),
+    rect = row.getBoundingClientRect();
+  const head = row.closest('.lsec')?.querySelector('.sec-head');
+  const top =
+    bounds.top +
+    (parseFloat(getComputedStyle(list).getPropertyValue('--stick-top')) || 0) +
+    (head?.getBoundingClientRect().height || 0) +
+    4;
+  const bottom = bounds.top + list.clientHeight - 4;
+  if (rect.top < top || rect.bottom > bottom)
+    list.scrollTop += rect.top - top - Math.max(0, (bottom - top - rect.height) / 3);
+}
+
+// A candidate names one recorded edit. Only a verified, complete replacement gets a group checkbox.
+
+/** A new close, another file, even one extra range or a different document requires a fresh comparison. */
+function reviewCandidateKey(pin, doc) {
+  const change = pin.changes?.[0];
+  if (
+    !change ||
+    pin.changes?.length !== 1 ||
+    !pin.done_at ||
+    pin.changes_at !== pin.done_at ||
+    !change.file ||
+    !Number.isSafeInteger(change.lo) ||
+    !Number.isSafeInteger(change.hi) ||
+    change.lo < 1 ||
+    change.hi < change.lo ||
+    typeof pin.close_ref !== 'string' ||
+    !pin.close_ref.trim()
+  )
+    return null;
+  return JSON.stringify([doc, pin.close_ref, change.file, change.lo, change.hi]);
+}
+
+/** Read only the one recorded block the server attributed to this pin. A whole-commit answer is usable
+ * only if this one block accounts for the entire commit. The new-side line numbers must agree exactly. */
+function recordedReviewEdit(answer, commit, pin) {
+  const scope = answer.scope,
+    change = pin.changes?.[0];
+  if (
+    !change ||
+    answer.id !== commit ||
+    !scope ||
+    scope.pin !== pin.id ||
+    scope.source !== 'changes' ||
+    scope.hunks !== 1 ||
+    (scope.mode !== 'pin' && !(scope.mode === 'commit' && scope.other === 0))
+  )
+    return null;
+  const patch = scope.mode === 'pin' ? scope : answer;
+  if (patch.truncated || !patch.diff) return null;
+  const lines = patch.diff.split('\n');
+  const index = lines.findIndex((line) => line.startsWith('@@ '));
+  const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(lines[index] || '');
+  const path = /^\+\+\+ b\/(.+)$/.exec(lines[index - 1] || '')?.[1];
+  if (!header || !path || !(change.file === path || change.file.endsWith('/' + path))) return null;
+  let start = Number(header[1]);
+  let trailing = false;
+  const before = [],
+    after = [];
+  for (const line of lines.slice(index + 1)) {
+    if (line.startsWith(' ')) {
+      if (!before.length && !after.length) start++;
+      else trailing = true;
+    } else if (trailing && line) return null;
+    else if (line.startsWith('-')) before.push(line.slice(1));
+    else if (line.startsWith('+')) after.push(line.slice(1));
+    else if (line) return null;
+  }
+  if (!before.length || !after.length || start !== change.lo || start + after.length - 1 !== change.hi) return null;
+  const oldText = before.join('\n'),
+    newText = after.join('\n');
+  if (!oldText.trim() || !newText.trim() || oldText === newText) return null;
+  // Flag numeric and polarity language conservatively. Never infer that a replacement is correct.
+  const sensitive =
+    /\p{N}|[<>=±−]|\b(?:no|not|never|none|without|higher|lower|increase\w*|decrease\w*)\b|n['’]t\b|않|없|못|아니|아닌|높|낮|증가|감소|(?:^|\s)안\s/iu;
+  return {
+    before: oldText,
+    after: newText,
+    separate: before.length > after.length || sensitive.test(oldText) || sensitive.test(newText),
+  };
 }
 
 // ------------------------------------------------ The pin list's sections (docs/handbook/viewer.md §목록 구획)
@@ -27045,7 +28823,9 @@ function drawOrderControl(any) {
 // The ticked rows while the review section picks: pin id -> the done_at its row showed when it was ticked ('' for a
 // close with none). null while the section shows cards.
 let REVIEW_PICK = null;
+const REVIEW_EDITS = new Map();
 function setReviewPick(value) {
+  REVIEW_EDITS.clear();
   REVIEW_PICK = value;
 }
 
@@ -27080,13 +28860,65 @@ function canPickReviews(list) {
   return canConfirmReview() && list.length >= 2 && list.some(showsResult);
 }
 
+/** A matching close reference alone is insufficient. Tie answers to the exact set of listed close
+ * versions, so a replacement close, a document switch or a filter change can never inherit a check. */
+function reviewCandidates(list) {
+  const groups = new Map();
+  for (const pin of list) {
+    const key = pinHasComparison(pin) && reviewCandidateKey(pin, pdoc(pin));
+    if (!key) continue;
+    const group = groups.get(key);
+    if (group) group.push(pin);
+    else groups.set(key, [pin]);
+  }
+  return [...groups]
+    .filter(([, pins]) => pins.length > 1)
+    .map(([key, pins]) => {
+      const stamp = JSON.stringify([
+        key,
+        pins.map((pin) => [pin.id, pin.done_at]).sort(([left], [right]) => Number(left) - Number(right)),
+      ]);
+      return { pins, stamp, edit: REVIEW_EDITS.has(stamp) ? REVIEW_EDITS.get(stamp) : null };
+    });
+}
+
+/** Keep pending checks, uncertain matches and sensitive edits out of bulk actions. */
+function bulkReviews(list) {
+  const separate = new Set(
+    reviewCandidates(list).flatMap((group) => (!group.edit || group.edit.separate ? group.pins : [])),
+  );
+  return list.filter((pin) => showsResult(pin) && !separate.has(pin));
+}
+
+/** Paint one verified replacement and keep each original request and individual checkbox below it. */
+function reviewRows(list) {
+  const groups = reviewCandidates(list),
+    members = new Set(groups.flatMap((group) => group.pins));
+  const firsts = new Map(groups.map((group) => [group.pins[0], group]));
+  return list.map((pin) => {
+    if (!members.has(pin)) return resultRow(pin);
+    const group = firsts.get(pin);
+    if (!group) return null;
+    const { pins, edit } = group,
+      count = pins.filter((item) => REVIEW_PICK?.has(item.id)).length;
+    const id = 'rv-edit-' + pin.id;
+    const heading =
+      edit && !edit.separate
+        ? html`<label class="rv-all"><span class="ck"><input type="checkbox" data-review-group="${pin.id}" id="rv-group-${pin.id}" aria-describedby="${id}"${count === pins.length ? ' checked' : ''}${count && count < pins.length ? ' data-mixed="true"' : ''}>${lucideIcon('check')}${lucideIcon('minus')}</span><span class="lbl">${translateTemplate('같은 변경 {n}건 고르기', { n: pins.length })}</span></label>`
+        : html`<span class="rv-separate">${edit === undefined ? translate('수정 내용 확인 중') : edit ? translate('수치·표현 검토 · 개별 선택') : translate('같은 변경인지 불확실 · 개별 선택')}</span>`;
+    return html`<div class="rv-group"><div class="rv-shared">${heading}
+    ${edit ? html`<div id="${id}" class="rv-patch" translate="no"><div class="rv-old">− ${markHiddenHtml(edit.before)}</div><div class="rv-new">+ ${markHiddenHtml(edit.after)}</div></div>` : ''}</div>
+    ${pins.map((item) => resultRow(item, false, true))}</div>`;
+  });
+}
+
 // One result row of a pin: the review section's while it picks, or (read) the done section's while it reads. A picking
 // row's box is named by its first line (#N · place · page) and described by its explanation; a reading row has a check
 // where the box stands and its whole request. The explanation folds at six lines as a thread post does (messageBody,
 // [더 보기]); the reference and the changed lines are a line under it, each kept whole. A reading row shows them even when
 // the close said nothing else. A picking row with no result has its box disabled and offers [카드에서 확인] on its first
 // line, beside [변경 보기].
-function resultRow(pin, read = false) {
+function resultRow(pin, read = false, grouped = false) {
   const ok = showsResult(pin),
     on = !!REVIEW_PICK && REVIEW_PICK.has(pin.id),
     first = String(pin.note || '')
@@ -27123,11 +28955,11 @@ ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, in
     : html`<label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\
 ${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
   const note = String(pin.note || '').trim(),
-    request = read && note ? fmtText(note, pin.mentions) : ask;
+    request = (read || grouped) && note ? fmtText(note, pin.mentions) : ask;
   return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
 <div class="rv-l1">${lead}${card}${pinHasComparison(pin) ? html`<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button>` : ''}</div>\
 <div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
-<span class="rv-k">${translate('요청')}</span><span class="rv-ask${read ? ' rv-whole' : ''}" translate="no">${request}</span>\
+<span class="rv-k">${translate('요청')}</span><span class="rv-ask${read || grouped ? ' rv-whole' : ''}" translate="no">${request}</span>\
 <span class="rv-k">${translate('설명')}</span><div class="rv-ans"${read ? '' : html` id="rv-a-${pin.id}"`}>${said}</div></div></div>`;
 }
 
@@ -27141,16 +28973,17 @@ function drawPickBar(list) {
     bar.replaceChildren();
     return;
   }
-  const can = list.filter(showsResult),
-    tickedCount = can.filter((pin) => !!REVIEW_PICK && REVIEW_PICK.has(pin.id)).length,
-    all = tickedCount > 0 && tickedCount === can.length;
+  const can = bulkReviews(list),
+    tickedCount = list.filter((pin) => !!REVIEW_PICK && REVIEW_PICK.has(pin.id)).length,
+    picked = can.filter((pin) => REVIEW_PICK?.has(pin.id)).length,
+    all = picked > 0 && picked === can.length;
   setHtml(
     bar,
-    html`<label class="rv-all"><span class="ck"><input type="checkbox" id="rv-all"${all ? ' checked' : ''}>${lucideIcon('check')}${lucideIcon('minus')}</span>\
-<span class="lbl">${translateTemplate('모두 고르기 ({n})', { n: can.length })}</span></label><span class="sp"></span>\
+    html`<label class="rv-all"><span class="ck"><input type="checkbox" id="rv-all"${all ? ' checked' : ''}${can.length ? '' : ' disabled'}>${lucideIcon('check')}${lucideIcon('minus')}</span>\
+<span class="lbl">${can.length === list.filter(showsResult).length ? translateTemplate('모두 고르기 ({n})', { n: can.length }) : translateTemplate('일괄 선택 ({n})', { n: can.length })}</span></label><span class="sp"></span>\
 <button type="button" class="btn-sm btn-soft rv-go" id="rv-go" data-act="rv-go"${tickedCount ? '' : ' disabled'} data-tip="${translate('고른 핀을 확인해 완료로 옮깁니다. 6초 안에 되돌릴 수 있습니다')}">${tickedCount ? translateTemplate('{n}건 확인', { n: tickedCount }) : translate('확인')}</button>`,
   );
-  findElement(document, '#rv-all', HTMLInputElement).indeterminate = tickedCount > 0 && !all;
+  findElement(document, '#rv-all', HTMLInputElement).indeterminate = picked > 0 && !all;
 }
 
 // What has the focus in the section of result rows scope (#sec-review or #sec-done), as a redraw can find it again: a
@@ -27160,6 +28993,7 @@ function drawPickBar(list) {
 function findRowFocus(scope) {
   const focused = focusedElement();
   if (!focused || !scope.contains(focused)) return null;
+  if (focused.matches('input[data-review-group]')) return { sel: '#' + CSS.escape(focused.id), i: 0 };
   const row = findClosest(focused, '.rv-row[data-id]', HTMLElement),
     at = row ? '#' + CSS.escape(scope.id) + ' .rv-row[data-id="' + row.dataset.id + '"] ' : '';
   if (row && focused.matches('input[data-pick]')) return { sel: at + 'input[data-pick]', i: 0 };
@@ -27193,7 +29027,7 @@ function drawReviewPick(list) {
   const can = canPickReviews(list),
     keep = REVIEW_PICK ? findRowFocus($('#sec-review')) : null;
   if (REVIEW_PICK && (!can || !SECTION_OPEN.review)) {
-    REVIEW_PICK = null;
+    setReviewPick(null);
     if (keep) $('#review-toggle').focus({ preventScroll: true });
   } // the cards drawn next hold no focus
   if (REVIEW_PICK) {
@@ -27210,7 +29044,11 @@ function drawReviewPick(list) {
   setHtml(pickButton, html`${REVIEW_PICK ? lucideIcon('check') : ''}${translate('골라서 확인')}`);
   $('#sec-review').classList.toggle('rv-picking', !!REVIEW_PICK);
   drawPickBar(list);
-  if (REVIEW_PICK) setHtml($('#review-pins'), html`${orderPins(list, ORDER).map((pin) => resultRow(pin))}`);
+  if (REVIEW_PICK) {
+    setHtml($('#review-pins'), html`${reviewRows(orderPins(list, ORDER))}`);
+    for (const box of $('#review-pins').querySelectorAll('input[data-mixed]'))
+      if (box instanceof HTMLInputElement) box.indeterminate = true;
+  }
   restoreRowFocus(keep, [$('#review-pick'), $('#review-toggle')]);
   return !!REVIEW_PICK;
 }
@@ -27256,7 +29094,7 @@ function drawDoneRead(list, open) {
 // taken off:
 // - H, pressed and let go, turns them off, and on again; held, it flips them only for as long as it is down
 //   (MARKS_HOLD_MS).
-// - [더보기]'s switch [핀 표시] does the same on a touch screen; it closes the sheet so the page shows.
+// - [더보기]'s switch [핀 표시] does the same on a touch screen; the menu stays open for further adjustments.
 // While they are off the status line says so and offers [다시 보이기]. A card's [보기], which goes to a pin's mark,
 // brings them back. A save's or an append's undo chip sits on its mark and stays on show there, the marks still off
 // (components.css). Off is this page's state only (never stored): a reload shows every mark. Only the marks go. The
@@ -27705,8 +29543,8 @@ function notePinChanges(
         gone.push(pin);
         return;
       } // a re-render lost a figure pin's element
-      const move = /^moved ([+-]\d+)$/.exec(pin.sync || ''),
-        earlierMove = /^moved ([+-]\d+)$/.exec(was.sync || '');
+      const move = /^moved ([+-][1-9]\d*)$/.exec(pin.sync || ''),
+        earlierMove = /^moved ([+-][1-9]\d*)$/.exec(was.sync || '');
       if (move && pin.el_sync !== ELEMENT_SYNC.OK && (!earlierMove || earlierMove[1] !== move[1]))
         moved.push({ id: pin.id, delta: move[1], p: pin });
     });
@@ -27984,145 +29822,6 @@ function updateReviewCount() {
     (multiDoc() && here !== count ? ' ' + translateTemplate('(이 문서 {n})', { n: here }) : '');
 }
 
-// ------------------------------------------------ The pin list's scroll
-// What the list keeps of its scroll across a redraw (the row at its top, the section it is in), and the cards far from
-// its view, which the browser skips until they come near.
-// Cards far from the list's view are left for the browser to skip (.lazy: content-visibility:auto, list.css): it does
-// not lay them out or paint them until they come near the view. Their markup stays whole and current all the while - a
-// card coming back is drawn from what it holds then - and a focus, a find or a selection reaching into one draws it at
-// once; a script's measure inside one lays it out for the answer, but the innerText of what is skipped is empty. What
-// it saves: each page PDF.js draws for the first time adds its embedded fonts to document.fonts, and every font added
-// makes the browser lay out all the text in the page again - every card in the open panel with it, so the first wheel
-// scroll through a figure document of many pages stalls on those layouts. Only a card more than a view's height above
-// or below the list's view is skipped (lazyWatch): skipping contains a card (paint containment), which draws its parts
-// on whole pixels and clips what reaches past its edge (a focus ring, a 44px touch target's hit area), so a card in
-// view, or scrolled to, is never held and draws as it is. A card being edited or holding the reply box is never
-// skipped: containment would hold the fixed action row (compact) inside the card. A skipped card stands at the height
-// it had when it went (--card-h, from the observer's own measure: no extra layout). With a guessed height instead the
-// list would move under a person scrolled down it at every draw, by the guess's error over every card above, and a jump
-// to a card (a mark's badge, [검토 M]) would aim by guesses. The height goes stale when the list's width or its font
-// changes, so then every card is drawn again and sorted anew (lazyAgain), as at each draw - which makes new cards, all
-// drawn once. A height that goes stale otherwise (a card changed in place while skipped) comes right as the card comes
-// near: the browser's scroll anchoring keeps the view where it stands as it grows or shrinks. A draw makes new
-// elements, which that anchoring cannot hold, so a row in the view before it (listKeep) is put back where it stood: its
-// cards may stand at other heights than the ones they replace.
-let LAZY_IO = null,
-  LAZY_ROOT = null,
-  LAZY_WIDTH = 0,
-  LAZY_HEIGHT = -1;
-// After a draw: the first row kept (listKeep) that is still drawn in the section it was in is put back where it stood -
-// a row whose pin a poll moved to another section (검토 대기, 완료) or deleted gives way to the next, and with none
-// left nothing is put back: followed into its new section, the view would jump past every card still open. Then every
-// new card is sorted.
-function lazyCards(keep) {
-  const scroller = listScroller();
-  for (const kept of keep) {
-    const row = findMaybe(document, kept.sel, HTMLElement);
-    if (!row || !row.getClientRects().length || listSection(row) !== kept.sec) continue;
-    const moved = row.getBoundingClientRect().top - kept.top;
-    if (Math.abs(moved) >= 0.5) scroller.scrollTop += moved;
-    break;
-  }
-  const list = $('#list');
-  LAZY_WIDTH = list.getClientRects().length ? list.clientWidth : 0;
-  lazyWatch();
-}
-// Has every card sorted from its first report, by an observer whose margin is the scroller's height now, in px above
-// and below its view (a percentage would be of the root's width): it is made again when that height or the scroller
-// changes.
-function lazyWatch() {
-  if (!window.IntersectionObserver) return;
-  const scroller = listScroller(),
-    height = scroller.clientHeight;
-  if (LAZY_IO) LAZY_IO.disconnect();
-  if (!LAZY_IO || LAZY_ROOT !== scroller || LAZY_HEIGHT !== height) {
-    LAZY_ROOT = scroller;
-    LAZY_HEIGHT = height;
-    LAZY_IO = new IntersectionObserver(lazySort, { root: scroller, rootMargin: height + 'px 0px' });
-  }
-  for (const card of $$('#list .pin.card')) LAZY_IO.observe(card);
-}
-// The observer's reports: a card that came within a view's height of the list's view is drawn as it is; one that went
-// further is skipped at the height it has now - not a card that is not laid out (the panel folded: no height to stand
-// at), being edited or holding the reply box.
-function lazySort(entries) {
-  for (const entry of entries) {
-    const card = entry.target;
-    // LAZY_IO observes the list's cards (lazyWatch), all HTML.
-    if (!(card instanceof HTMLElement)) continue;
-    if (entry.isIntersecting) {
-      card.classList.remove('lazy');
-      continue;
-    }
-    if (
-      card.classList.contains('lazy') ||
-      !entry.boundingClientRect.height ||
-      card.classList.contains('editing') ||
-      card.querySelector('.reply-box')
-    )
-      continue;
-    const style = getComputedStyle(card); // the content box: what contain-intrinsic-size sets
-    card.style.setProperty(
-      '--card-h',
-      entry.boundingClientRect.height -
-        parseFloat(style.paddingTop) -
-        parseFloat(style.paddingBottom) -
-        parseFloat(style.borderTopWidth) -
-        parseFloat(style.borderBottomWidth) +
-        'px',
-    );
-    card.classList.add('lazy');
-  }
-}
-// Every card drawn once more and sorted anew, a row in the view kept in place: the skipped cards' heights are stale. So
-// they are when the list's width changes or it is shown (a card not laid out was not skipped), and when a font the list
-// is set in comes in (a slice of the bundled Pretendard for letters not drawn before): their heights were read in the
-// fallback face. The fonts PDF.js adds are not the list's, and fire no loadingdone besides.
-function lazyAgain() {
-  const keep = listKeep();
-  $$('#list .pin.card.lazy').forEach((card) => card.classList.remove('lazy'));
-  lazyCards(keep);
-}
-// The box the list scrolls in: the list itself, or in compact the panel (#right), which holds the tool bar above it.
-function listScroller() {
-  return document.body.classList.contains('compact') ? $('#right') : $('#list');
-}
-// The cards and archive rows in the list's view, top first, each with its section and its top: the rows lazyCards may
-// put back. None while the list is at its top (the browser does not anchor there either: what a draw adds above it
-// shows) or is not laid out.
-function listKeep() {
-  const scroller = listScroller(),
-    out = [];
-  if (!scroller.scrollTop || !scroller.getClientRects().length) return out;
-  const viewRect = scroller.getBoundingClientRect();
-  for (const row of findAll(
-    document,
-    '#list .pin[data-id],#list .arc-row[data-id],#list .rv-row[data-id]',
-    HTMLElement,
-  )) {
-    if (!row.getClientRects().length) continue;
-    const rect = row.getBoundingClientRect();
-    if (rect.bottom <= viewRect.top) continue;
-    if (rect.top >= viewRect.bottom) break;
-    out.push({
-      sel:
-        '#list ' +
-        (row.classList.contains('arc-row') ? '.arc-row' : row.classList.contains('rv-row') ? '.rv-row' : '.pin') +
-        '[data-id="' +
-        CSS.escape(row.dataset.id || '') +
-        '"]',
-      sec: listSection(row),
-      top: rect.top,
-    });
-  }
-  return out;
-}
-// The section a row is drawn in: open (#pins), awaiting review (#review-pins) or done (#done-list).
-function listSection(row) {
-  const section = row.closest('#pins,#review-pins,#done-list');
-  return section ? section.id : '';
-}
-
 // ------------------------------------------------ Marks a badge or card covers
 // A pin's mark on the page sits under its badge, the open composer or the panel: where the badge stands (markBadgeSides),
 // which marks something covers, and bringing a covered mark into view; the mark Tab stops among them.
@@ -28132,6 +29831,7 @@ function listSection(row) {
 // again.
 function markBadgeSides() {
   pageNoSides();
+  syncReadingMark();
   const rooms = new Map();
   findAll(document, '.mark', HTMLElement).forEach((mark) => {
     const page = mark.parentElement;
@@ -28594,7 +30294,9 @@ function drawPins() {
   }
   drawOffers(keptNoticeFocus);
   drawBanners();
+  syncPinWalk();
   lazyCards(keep);
+  keepPinAcrossBands();
   cardFocusBack(cardFocus);
   if (REVISION_VIEW.target) drawPinGuideActions();
 }
@@ -28685,7 +30387,11 @@ function marks() {
     // The pieces come page by page and then down each page, and the pages stand in that order on screen: the first one
     // drawn is this pin's first .mark in the document. That is the piece the number badge goes on - one badge for the
     // pin - and the one every lookup of its mark finds: its undo chip (drawChips), [보기] (jumpPin) and its tooltip.
-    const places = pinPieces(pin).flatMap((piece) => {
+    const focus =
+      typeof pin.quote === 'string' && (pin.via || pin.kind === 'region') && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id)
+        ? pinQuotePieces(pin)
+        : null;
+    const places = (focus || pinPieces(pin)).flatMap((piece) => {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
     });
@@ -28706,6 +30412,7 @@ function marks() {
       const mark = document.createElement('div');
       mark.className =
         'mark' +
+        (focus && pin.quote ? ' quoted' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
@@ -28744,21 +30451,35 @@ function openSectionFor(id) {
   savePrefs({ sec: SECTION_OPEN });
   return true;
 }
-// A mark badge's card: opens its section and the panel (a collapsed one too); compact also expands the card.
-function revealCard(id) {
-  if (openSectionFor(id)) drawPins();
-  setSide(true);
-  if (LAYOUT === LAYOUT_MODE.WIDE) return;
-  if (!OPEN_CARDS.has(id) && (PINS.some((pin) => pin.id === id) || REVIEW_ALL.some((pin) => pin.id === id))) {
-    OPEN_CARDS.add(id);
-    drawPins();
+// A walk opens one compact card at a time. Preserve cards expanded separately, edits and replies.
+let openedForReading = null;
+function revealCard(id, following = false) {
+  const pin = findAnyPin(id);
+  let redraw = openSectionFor(id);
+  if (MENTION_ONLY && pin && !mentionsMe(pin)) {
+    setMentionOnly(false);
+    redraw = true;
   }
+  setSide(true);
+  if (LAYOUT !== LAYOUT_MODE.WIDE && pin && pinState(pin) !== PIN_STATE.DONE) {
+    if (following && openedForReading !== id) {
+      const previous = openedForReading;
+      openedForReading = OPEN_CARDS.has(id) ? null : id;
+      if (previous !== null && previous !== EDITOR.current?.id && previous !== REPLY?.id)
+        redraw = OPEN_CARDS.delete(previous) || redraw;
+    }
+    if (!OPEN_CARDS.has(id)) {
+      OPEN_CARDS.add(id);
+      redraw = true;
+    }
+  }
+  if (redraw) drawPins();
 }
 function jumpToCard(id) {
   if (openSectionFor(id)) drawPins();
   const cardElement = findMaybe(document, '.pin[data-id="' + id + '"],.rv-row[data-id="' + id + '"]', HTMLElement);
   if (!cardElement) return; // a result row while the review section picks
-  cardElement.scrollIntoView({ behavior: scrollMotion(), block: 'nearest' });
+  revealListRow(cardElement);
   $$('.pin.cur').forEach((other) => {
     if (other !== cardElement) other.classList.remove('cur');
   });
@@ -28794,7 +30515,7 @@ function gotoPinRef(id, focus) {
       HTMLElement,
     );
     if (!row) return;
-    row.scrollIntoView({ behavior: scrollMotion(), block: 'nearest' });
+    revealListRow(row);
     row.classList.remove('flash');
     void row.offsetWidth;
     row.classList.add('flash');
@@ -28833,8 +30554,8 @@ function focusCard(id) {
   if (target) target.focus({ preventScroll: true });
 } // a result row (pins/view-review-pick.ts): its box, or its first link when the box is off
 // Scrolls the mark of pin id into view and flashes it (switching to the pin's document first) - its first piece, where
-// its badge stands, when the mark is drawn as several; a pin whose mark is not drawn scrolls to the page the mark would
-// be on.
+// its badge stands, when the mark is drawn as several. A page is a fallback only when it still describes the pin;
+// a mark withheld because the PDF changed must not send the reader to an old page number.
 function jumpPin(id) {
   if (viaDoc(id, jumpPin)) return;
   const pin = PINS.find((x) => x.id === id) || REVIEW_ALL.find((x) => x.id === id && pdoc(x) === DOC);
@@ -28853,23 +30574,17 @@ function jumpPin(id) {
   if (document.body.classList.contains('revision-open')) setViewMode(VIEW_MODE.MANUSCRIPT);
   if (pinVerdicts().jumpToLine(id)) return; // a pin its page verdict line shows: the line
   marksShow(); // the way to a mark shows the marks (pins/input-hide-marks.ts)
-  // collapsed first so the sheet doesn't cover the page, then measured
-  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   if (isMarkdownDoc()) {
     jumpToPinLines(id);
     return;
   } // its first line on the Markdown surface
   const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
   if (mark) {
-    const pane = $('#left'),
-      paneRect = pane.getBoundingClientRect(),
-      markRect = mark.getBoundingClientRect();
-    endJumpForScroll();
-    pane.scrollTop += markRect.top - (paneRect.top + paneRect.height * 0.3);
+    placeReadingMark(mark);
     mark.classList.remove('flash');
     void mark.offsetWidth;
     mark.classList.add('flash');
-  } else {
+  } else if (!pastPlace(pin)) {
     arrivePage(pinPlace(pin).page); // the page's top, or a figure page's figure
   }
 }
@@ -28942,6 +30657,105 @@ function watchPinPlacement() {
     },
     true,
   );
+}
+
+// Tapping the note preview on the current manuscript reads it in context. Expanding a different
+// document's card, or opening a card while writing, never takes the reader away from their place.
+function openCardPreview(id) {
+  const pin = findAnyPin(id);
+  if (
+    pin &&
+    pdoc(pin) === DOC &&
+    !pastPlace(pin) &&
+    !COMPOSE.current &&
+    !EDITOR.current &&
+    !REPLY &&
+    !document.body.classList.contains('revision-open')
+  ) {
+    visitPin(id);
+    return;
+  }
+  OPEN_CARDS.add(id);
+  drawPins();
+}
+
+// A fold can put the same paragraph under a newly opened sheet. Follow the pin through the
+// refit only if the reader has not since scrolled away, or visited another document or pin.
+let pinAtRest = null;
+function keepPinAcrossBands() {
+  const spot = pinAtRest;
+  if (!spot || spot.band === BAND) return;
+  const pane = $('#left');
+  if (spot.visit !== SWITCHSEQ || pane.scrollTop !== spot.top || pane.scrollLeft !== spot.left) {
+    pinAtRest = null;
+    return;
+  }
+  requestAnimationFrame(() => {
+    if (spot !== pinAtRest || spot.visit !== SWITCHSEQ || !document.body.classList.contains('pin-room')) return;
+    const mark = findMaybe(document, '.mark.reading-mark[data-pin="' + spot.id + '"]', HTMLElement);
+    if (!mark || !mark.getClientRects().length || COMPOSE.current || EDITOR.current || REPLY) return;
+    makePinRoom();
+    placeReadingMark(mark, true);
+    const row = findMaybe(document, '.pin[aria-current=true][data-id="' + spot.id + '"]', HTMLElement);
+    if (row) revealListRow(row);
+  });
+}
+
+// A badge and a card link select the same pair. Keep the card in place if already visible.
+// A switch may need a network read, so only its own arrival may move the manuscript.
+function visitPin(id, fromMark = false) {
+  const pin = findAnyPin(id);
+  if (!pin) return;
+  const doc = pdoc(pin);
+  if (doc && DOC && doc !== DOC && docInfo(doc)) {
+    void switchDoc(doc, { arrive: () => visitPin(id) });
+    return;
+  }
+  pinAtRest = null;
+  revealCard(id, true);
+  makePinRoom();
+  syncPinWalk(id);
+  jumpToCard(id);
+  if (fromMark && !isMarkdownDoc()) {
+    const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
+    if (mark) placeReadingMark(mark, true);
+    return;
+  }
+  jumpPin(id);
+}
+
+// Aim within the uncovered part of the manuscript. On a zoomed page bring the badge along;
+// a mark larger than that space starts at its leading edge, with the number still visible.
+function placeReadingMark(mark, onlyIfCovered = false) {
+  const pane = $('#left'),
+    area = popoverFreeArea(),
+    rect = mark.getBoundingClientRect();
+  const badge = mark.querySelector('.mark-jump')?.getBoundingClientRect() || rect;
+  const x = Math.min(rect.left, badge.left),
+    y = Math.min(rect.top, badge.top),
+    right = Math.max(rect.right, badge.right),
+    bottom = Math.max(rect.bottom, badge.bottom);
+  const edge = 8,
+    room = area.bottom - area.top;
+  const aside =
+    x < area.left || right > area.right
+      ? x - area.left - edge - Math.max(0, (area.right - area.left - 2 * edge - (right - x)) / 2)
+      : 0;
+  const by =
+    onlyIfCovered && y >= area.top && bottom <= area.bottom
+      ? 0
+      : y - area.top - Math.max(edge, Math.min(room * 0.3, room - (bottom - y) - edge));
+  if (by || aside) {
+    endJumpForScroll();
+    pane.scrollBy({ top: by, left: aside, behavior: 'instant' });
+  }
+  pinAtRest = {
+    band: BAND,
+    visit: SWITCHSEQ,
+    id: Number(mark.dataset.pin),
+    top: pane.scrollTop,
+    left: pane.scrollLeft,
+  };
 }
 
 // [완료] on an open card. Done (or sent to review, for a screen without identity): a row in the card's place with
@@ -29782,52 +31596,6 @@ function finishPendingHeading() {
   }
 }
 
-// ------------------------------------------------ What the Markdown surface asks the features above it
-// markdown draws a document from its source, offers its lines and takes a pick of them; a text document's own view and
-// ladder, the composer and the verdict row a line pick fills, and the pins' marks on the lines are the features above
-// (text, composer, verdict, pins). markdown may not import them (docs/handbook/viewer.md §모듈 경계), so each need is a
-// seam here: an interface for what markdown asks, a registration function and an accessor. js/main.ts registers every
-// seam once, at its top level before boot() runs (no code that runs while the script loads reaches one), and markdown
-// calls the registered function at the point, with the arguments and in the order it called the feature function
-// directly. An accessor called before its registration throws, naming the seam.
-
-// A text document (text/view.ts), drawn with this surface's line machinery: its view and its ladder.
-let TEXT_SURFACE = null;
-// Registers the text surface; js/main.ts calls it once.
-function setTextSurface(surface) {
-  TEXT_SURFACE = surface;
-}
-// The registered text surface; throws before setTextSurface() has run.
-function textSurface() {
-  if (!TEXT_SURFACE) throw new Error('setTextSurface() has not run: the Markdown surface cannot draw a text document');
-  return TEXT_SURFACE;
-}
-
-// What a pick of lines fills (composer/flow-pick.ts, composer/flow-repick.ts, verdict/flow-line.ts): the re-placing
-// banner's comparison, the composer's busy state and its drawing, and the verdict row.
-let LINE_PICK = null;
-// Registers what a pick of lines fills; js/main.ts calls it once.
-function setLinePick(pick) {
-  LINE_PICK = pick;
-}
-// The registered composer and verdict row; throws before setLinePick() has run.
-function linePick() {
-  if (!LINE_PICK) throw new Error('setLinePick() has not run: a pick of lines has no composer');
-  return LINE_PICK;
-}
-
-// The pins' marks on the drawn document's lines (pins/flow-list.ts).
-let LINE_MARKS = null;
-// Registers the pins' marks; js/main.ts calls it once.
-function setLineMarks(marks) {
-  LINE_MARKS = marks;
-}
-// The registered marks; throws before setLineMarks() has run.
-function lineMarks() {
-  if (!LINE_MARKS) throw new Error('setLineMarks() has not run: the drawn document has no pin marks to draw');
-  return LINE_MARKS;
-}
-
 /** Resolve source ranges into the line, block and section choices offered for a pin. */
 
 // ---------------- Picking: selection -> lines, and the ladder
@@ -30037,12 +31805,13 @@ function pickLines(
   endBlock,
   quote,
   tapped,
+  passage,
 ) {
   const levels = markdownLevels(range, startBlock, endBlock, tapped),
     quoted = String(quote || '')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 160);
+      .slice(0, MARKDOWN_QUOTE_LIMIT);
   const head = tapped && MARKDOWN_VIEW.heads.some((heading) => heading.lo === range.lo && heading.lo === range.hi);
   const defaultLevel =
     // a tap on a text document picks its line
@@ -30065,6 +31834,7 @@ function pickLines(
     quote: quoted,
     overlaps: [],
   };
+  if (passage) rememberPassage(selection, passage);
   if (REPICK) {
     setRepickCandidate(REPICK, selection);
     linePick().compare();
@@ -30092,7 +31862,7 @@ function pickLines(
   $('#composer').scrollTop = 0;
   if (LAYOUT !== LAYOUT_MODE.WIDE) $('#right').scrollTop = 0;
   // the chosen lines out from under the sheet (compact), as a PDF box is
-  revealBox(findMaybe(document, '#md .md-sel', HTMLElement));
+  revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement));
   if (LAST_POINTER === 'mouse') $('#note').focus({ preventScroll: true });
 }
 
@@ -30124,14 +31894,25 @@ function pickSelection(tapTarget) {
     let first = Math.min(startLines.lo, endLines.lo),
       last = Math.max(startLines.hi, endLines.hi);
     while (last > first && !String(MARKDOWN_VIEW.lines[last - 1] || '').trim()) last--;
-    // A document that drew math reads its quote through rangeText, where each drawn formula gives back its source TeX;
-    // one that drew none reads the selection's own text (ADR-0036 D4).
+    // Selection.toString() can include a non-selectable badge between blocks. Read those ranges through
+    // rangeText, which removes badge layers and restores the source of any drawn formula (ADR-0036 D4).
+    const ancestor = range.commonAncestorContainer;
+    const crossesBadge =
+      ancestor instanceof Element &&
+      Array.from(ancestor.querySelectorAll('.md-badges')).some((badge) => range.intersectsNode(badge));
+    const passage = widenToFormulas(range);
     pickLines(
       { lo: first, hi: last },
       blockAt(range.startContainer),
       blockAt(range.endContainer),
-      range === selected && !MARKDOWN_VIEW.tex ? selection.toString() : rangeText(widenToFormulas(range)),
+      range === selected &&
+        !MARKDOWN_VIEW.tex &&
+        !crossesBadge &&
+        !column.querySelector('.md-diagram-tools,.md-diagram-error')
+        ? selection.toString()
+        : rangeText(passage),
       false,
+      passage,
     );
     return true;
   }
@@ -30200,7 +31981,12 @@ function rangeText(range) {
   box.setAttribute('aria-hidden', 'true');
   copy.className = 'md';
   copy.append(range.cloneContents());
-  copy.querySelectorAll('.md-badges').forEach((element) => element.remove());
+  copy
+    .querySelectorAll('[data-diagram-source]')
+    .forEach((element) => (element.textContent = element.getAttribute('data-diagram-source')));
+  copy
+    .querySelectorAll('.md-badges,.md-diagram-tools,.md-diagram-error,.md-enlarge')
+    .forEach((element) => element.remove());
   const tex = [];
   copy.querySelectorAll('[data-tex]').forEach((element) => {
     tex.push(element.getAttribute('data-tex') || '');
@@ -30244,6 +32030,7 @@ function widenToFormulas(range) {
 // The text an element shows, as rangeText reads a range: a tap's quote. A drawn formula tapped whole is its source TeX
 // - selectNodeContents would leave the element itself, which carries data-tex, outside the range.
 function elementText(element) {
+  if (element instanceof HTMLElement && element.dataset.diagramSource) return element.dataset.diagramSource;
   const tex = element instanceof HTMLElement ? element.dataset.tex : undefined;
   if (tex !== undefined) return tex;
   const range = document.createRange();
@@ -30466,6 +32253,8 @@ function showDocumentNode(node) {
     want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
     anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   $('#doc').replaceChildren(node);
+  preparePictures(node);
+  prepareDiagrams(node);
   setShownDocument(DOC);
   fitWideFormulas();
   restoreReadingAnchor(anchor);
@@ -30971,7 +32760,7 @@ function suggestSaveRefused(selection, data) {
 // Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
 // new selection opens a collapsed panel; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
 // The first-visit hint on how to pick goes (endTopic): it has been done.
-async function pick(region) {
+async function pick(region, downhill) {
   const seq = setPickseq(PICKSEQ + 1),
     repick = REPICK;
   endTopic(NOTICE_TOPIC.PICK); // the first-visit hint on how to pick has been done
@@ -31051,6 +32840,10 @@ async function pick(region) {
     return;
   }
   if (seq !== PICKSEQ) return;
+  if (downhill !== undefined && !repick && !isRefusal(answer)) {
+    await prepareDrag(answer, downhill);
+    if (seq !== PICKSEQ) return;
+  }
   setBusy(false);
   if (!repick) setComposePicking(false);
   if (isRefusal(answer)) {
@@ -31329,6 +33122,7 @@ function isPagePick(value) {
     absentOr(value.view_only, (only) => typeof only === 'boolean') &&
     absentOr(value.pdf, isString) &&
     absentOr(value.n_chars, isNumber) &&
+    absentOr(value.downhill, (downhill) => typeof downhill === 'boolean') &&
     absentOr(value.offline, (offline) => typeof offline === 'boolean') &&
     absentNullOr(value.rect, isPointBox) &&
     hasComposerChoice(value)
@@ -31441,6 +33235,11 @@ function restoreDraft() {
     $('#c-body').hidden = false;
     $('#composer').hidden = false;
     renderComposer();
+    if (page && keptPick.page && typeof keptPick.downhill === 'boolean') {
+      restoreDrag(page, keptPick, keptPick.downhill, () => {
+        if (keptPick === COMPOSE.current) renderComposer();
+      });
+    }
     rememberRestoredDraft(key, raw, keptPick);
     setSide(true);
     applySide();
@@ -38750,7 +40549,6 @@ function jumpToPageLine(id) {
   const pin = PINS.find((x) => x.id === id) || REVIEW_ALL.find((x) => x.id === id) || DONE.find((x) => x.id === id);
   const target = pin && pageTargetOf(pin, META ? META.kind : undefined);
   if (!target) return false;
-  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   const flash = (element) => {
     element.classList.remove('flash');
     void element.offsetWidth;
@@ -40743,10 +42541,12 @@ function watchVerdictLayout() {
     viewport.addEventListener('scroll', stickSoon);
   }
   new MutationObserver(stickSoon).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-  if (typeof ResizeObserver !== 'undefined') {
-    const panel = document.getElementById('right');
-    if (panel) new ResizeObserver(stickSoon).observe(panel);
-  }
+  // An overlay slides across the page without resizing. Refit when it reaches its final position.
+  const panel = $('#right');
+  panel.addEventListener('animationend', (event) => {
+    if (event.target === panel) stickSoon();
+  });
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(stickSoon).observe(panel);
   $('#left').addEventListener(
     'scroll',
     () => {
@@ -40810,6 +42610,54 @@ function setDoneReading(on) {
 // again since is refused (409 conflict) instead of confirmed (ADR-0013). docs/handbook/viewer.md §스레드와 검토 has the
 // rules.
 
+// A pick checks the visible candidates once, serially. Opening a large inbox must not fan out into
+// one request per pin. Beyond the recent window or this read budget, keep the individual actions.
+const REVIEW_CHECK_LIMIT = 12;
+async function checkReviewGroups(pick, list) {
+  const history = new Map();
+  const candidates = reviewCandidates(list).slice(0, REVIEW_CHECK_LIMIT);
+  for (const { stamp } of candidates) REVIEW_EDITS.set(stamp, undefined);
+  let reads = 0;
+  for (const { stamp, pins } of candidates) {
+    const pin = pins[0],
+      doc = pdoc(pin);
+    let edit = null;
+    try {
+      if (!history.has(doc) && reads < REVIEW_CHECK_LIMIT) {
+        history.set(doc, []);
+        reads++;
+        const result = await api('GET /api/revisions', {
+          query: withDocQuery('?limit=50', doc),
+          silent: true,
+          wait: 5000,
+        });
+        if (pick !== REVIEW_PICK) return;
+        history.set(doc, result.data.revisions || []);
+      }
+      const rows = history.get(doc) || [];
+      const match = matchRevision(pin.close_ref, rows, REVISION_RECENT);
+      if (
+        match?.via === 'sha' &&
+        reads < REVIEW_CHECK_LIMIT &&
+        rows.filter((row) => matchRevision(pin.close_ref, [row], 1)).length === 1
+      ) {
+        reads++;
+        const answer = await api('GET /api/revision-diff', {
+          query: withDocQuery('?commit=' + encodeURIComponent(match.id) + '&pin=' + pin.id, doc),
+          silent: true,
+          wait: 5000,
+        });
+        edit = recordedReviewEdit(answer.data, match.id, pin);
+      }
+    } catch {
+      // History may be unavailable. The user can still read each response and open its full changes.
+    }
+    if (pick !== REVIEW_PICK) return;
+    REVIEW_EDITS.set(stamp, edit);
+    drawPins();
+  }
+}
+
 // Starts (on) or ends picking. Starting opens a collapsed section (and keeps it open, as [검토 M] does), brings the
 // section to the top of the list and gives the focus to [모두 고르기]; ending gives it back to [골라서 확인].
 function setReviewPicking(on) {
@@ -40818,10 +42666,11 @@ function setReviewPicking(on) {
     setSectionOpen('review', true);
     savePrefs({ sec: SECTION_OPEN });
   }
+  if (on && REVIEW_PICK) checkReviewGroups(REVIEW_PICK, listReviewShown());
   drawPins();
   // the section, not its head: a stuck head is where it is shown already and would not scroll
   if (on) $('#sec-review').scrollIntoView({ block: 'start' });
-  const target = on ? $('#rv-all') : $('#review-pick');
+  const target = on && !$('#rv-all')?.disabled ? $('#rv-all') : $('#review-pick');
   if (target && target.getClientRects().length) target.focus({ preventScroll: true });
 }
 
@@ -40841,16 +42690,18 @@ function goToReviewCard(id) {
 function tickResultBox(box) {
   if (!REVIEW_PICK) return;
   const list = listReviewShown();
-  if (box.id === 'rv-all') {
-    setReviewPick(
-      new Map(box.checked ? list.filter(showsResult).map((pin) => [pin.id, String(pin.done_at || '')]) : []),
+  let rows;
+  if (box.id === 'rv-all') rows = bulkReviews(list);
+  else if (box.dataset.reviewGroup) {
+    const group = reviewCandidates(list).find(({ pins }) =>
+      pins.some((pin) => pin.id === Number(box.dataset.reviewGroup)),
     );
-  } else {
-    const id = Number(box.dataset.pick),
-      pin = list.find((listed) => listed.id === id);
-    if (!pin) return;
-    if (box.checked) REVIEW_PICK.set(id, String(pin.done_at || ''));
-    else REVIEW_PICK.delete(id);
+    if (!group?.edit || group.edit.separate) return;
+    rows = group.pins;
+  } else rows = list.filter((pin) => pin.id === Number(box.dataset.pick) && showsResult(pin));
+  for (const pin of rows) {
+    if (!box.checked) REVIEW_PICK.delete(pin.id);
+    else if (!REVIEW_PICK.has(pin.id)) REVIEW_PICK.set(pin.id, String(pin.done_at || ''));
   }
   drawPins();
 }
@@ -42089,7 +43940,7 @@ function asSideSpot(value) {
 // The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
 // wide enough (standsSideBySide), else under it, its share of the area set by the grip. Its head is the document
 // chooser, the page indicator and [−][+] of a PDF document, [짝 자리로] beside the main document's linked translation
-// partner, [⇄] the swap and [×] the close.
+// partner and [×] the close. The divider holds the grip and [⇄] the swap.
 
 // Shows or hides the pane and its grip; the nav bar's button and [더보기]'s row say whether it is open.
 function showSplit(open) {
@@ -42097,11 +43948,13 @@ function showSplit(open) {
   $('#split-grip').hidden = !open;
   document.body.classList.toggle('split-open', open);
   if (!open) document.body.classList.remove('split-row', 'split-stack');
-  for (const button of [$('#split-open'), $('#m-split')]) button.setAttribute('aria-pressed', String(open));
+  for (const button of [$('#split-open'), $('#btn-split'), $('#m-split')])
+    button.setAttribute('aria-pressed', String(open));
 }
 // [나란히 보기] is offered with two documents or more.
 function offerSplit(offered) {
   $('#split-open').hidden = !offered;
+  $('#btn-split').hidden = !offered;
   $('#m-split').hidden = !offered;
 }
 // Whether document doc is drawn from its source (Markdown, text) rather than shown as pages.
@@ -42257,7 +44110,11 @@ function areaWidth() {
     if (position === 'absolute' || position === 'fixed') continue;
     left = Math.max(left, element.getBoundingClientRect().right);
   }
-  return area.right - left;
+  // On opening, the overlay will reserve space for the panel and its grip (responsive.css).
+  const covered = document.body.matches('.mid-overlay.side-open:not(.split-open)')
+    ? $('#right').offsetWidth + $('#grip').offsetWidth
+    : 0;
+  return area.right - left - covered;
 }
 // Stands the two panes as the area's width allows and gives each its share: side by side the widths, one under the
 // other the heights (--split-main and --split-side as flex grows, --split-main-fr and --split-side-fr as grid rows,
@@ -42267,6 +44124,10 @@ function applyOrientation() {
     body = document.body,
     area = $('#pdf-body'),
     share = SPLIT.share;
+  // The launch buttons show the separator's direction even before the pane opens.
+  const grip = $('#split-grip');
+  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
+  if (!SPLIT.open) return orient;
   setSplitOrient(orient);
   body.classList.toggle('split-row', orient === SPLIT_ORIENT.ROW);
   body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
@@ -42274,8 +44135,6 @@ function applyOrientation() {
   area.style.setProperty('--split-side', String(share));
   area.style.setProperty('--split-main-fr', 1 - share + 'fr');
   area.style.setProperty('--split-side-fr', share + 'fr');
-  const grip = $('#split-grip');
-  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));
@@ -42802,6 +44661,8 @@ async function drawSideDoc(doc, visit, at) {
       if (!root || !live()) return;
       const spot = at();
       body.replaceChildren(root);
+      preparePictures(root);
+      prepareDiagrams(root);
       SIDE_DRAWN = sideStamp(doc, true, answer.src_mtime);
       placeLineSpot(spot && typeof spot.line === 'number' ? spot : null);
     } else {
@@ -42877,7 +44738,7 @@ function closeSplit() {
   if (!SPLIT.open) return;
   keepCurrentSideSpot();
   stopSideParse();
-  const focusInside = $('#split').contains(document.activeElement),
+  const focusInside = document.activeElement?.closest('#split, .split-divider'),
     anchor = topAnchor();
   setSplitOpen(false);
   nextSplitVisit();
@@ -42887,13 +44748,17 @@ function closeSplit() {
   restoreAnchor(anchor);
   setSideHash(null);
   if (focusInside) {
-    const button = $('#split-open');
-    (button.getClientRects().length ? button : $('#left')).focus({ preventScroll: true });
+    const button = [$('#split-open'), $('#btn-split')].find((entry) => entry.getClientRects().length);
+    (button || $('#left')).focus({ preventScroll: true });
   }
 }
 function toggleSplit() {
   if (SPLIT.open) closeSplit();
-  else openSplit();
+  else {
+    // Otherwise the open sheet can hide the entire second document and its controls.
+    if (LAYOUT === LAYOUT_MODE.NARROW && SIDE_OPEN) setSide(false);
+    openSplit();
+  }
 }
 // The head's chooser picked document doc.
 function chooseSideDoc(doc) {
@@ -43014,7 +44879,7 @@ function shownSideDoc() {
 // A relayout of the frame (layout/flow.ts relayout, its areaShared step: before the main pane fits its pages to what is
 // left): the panes stand as the new width allows.
 function standSplitPanes() {
-  if (SPLIT.open) applyOrientation();
+  if (multiDoc()) applyOrientation();
 }
 // The pane's width or height changed: a PDF document's pages fit again; a document drawn from its source, which
 // reflowed already, goes back to the line it was at.
@@ -43060,6 +44925,7 @@ function bootSplit() {
   loadSideSpots();
   setSplitShare(splitShare(prefs().splitShare));
   offerSplit(multiDoc());
+  standSplitPanes();
   const side = hashSide();
   if (side && docInfo(side) && multiDoc()) openSplit(side);
   else if (side) setSideHash(null);
@@ -43071,39 +44937,75 @@ function bootSplit() {
 // press. The pane itself scrolls as any scroller does - a wheel, a finger, its keys once it has the focus - and
 // nothing on it picks or pins.
 
-// The share a grip at clientX/clientY gives the side pane: the part of the document area after the grip.
-function shareAt(event) {
-  const center = $('#pdf-center').getBoundingClientRect(),
-    side = $('#split').getBoundingClientRect();
-  return SPLIT.orient === SPLIT_ORIENT.ROW
-    ? (side.right - event.clientX) / (side.right - center.left)
-    : (side.bottom - event.clientY) / (side.bottom - center.top);
+// Keep the initial pointer offset, including presses on the extended hit area. Only the two panes share
+// the available distance, so the divider's own thickness never contributes to a drag.
+function startGripDrag(event, pending) {
+  const row = SPLIT.orient === SPLIT_ORIENT.ROW,
+    size = row ? 'width' : 'height',
+    axis = row ? 'clientX' : 'clientY',
+    distance = $('#pdf-center').getBoundingClientRect()[size] + $('#split').getBoundingClientRect()[size],
+    start = event[axis],
+    share = SPLIT.share;
+  return {
+    pointer: event.pointerId,
+    pending,
+    crossedThreshold: (move) => Math.abs(move[axis] - start) >= 8,
+    shareAt: (move) => share - (move[axis] - start) / distance,
+  };
 }
 function listenToSplitGrip() {
-  const grip = $('#split-grip');
-  let dragging = null;
-  grip.addEventListener('pointerdown', (event) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    event.preventDefault();
-    dragging = event.pointerId;
-    try {
-      grip.setPointerCapture(event.pointerId);
-    } catch (_) {}
+  const grip = $('#split-grip'),
+    swap = $('#split-swap');
+  let dragging = null,
+    suppressSwap = false;
+  const activate = () => {
+    hideTip();
+    endPress();
     grip.classList.add('on');
     document.body.classList.add('resizing');
-  });
-  grip.addEventListener('pointermove', (event) => {
-    if (dragging === event.pointerId) setShare(shareAt(event), false);
-  });
+  };
+  const move = (event) => {
+    if (dragging?.pointer !== event.pointerId) return;
+    if (dragging.pending) {
+      if (!dragging.crossedThreshold(event)) return;
+      dragging.pending = false;
+      suppressSwap = true;
+      activate();
+    }
+    hideTip();
+    setShare(dragging.shareAt(event), false);
+  };
   const end = (event) => {
-    if (dragging !== event.pointerId) return;
+    if (dragging?.pointer !== event.pointerId) return;
+    const pending = dragging.pending;
     dragging = null;
+    if (pending) return;
     grip.classList.remove('on');
     document.body.classList.remove('resizing');
     setShare(SPLIT.share, true);
   };
-  grip.addEventListener('pointerup', end);
-  grip.addEventListener('pointercancel', end);
+  const controls = [grip, swap];
+  for (const control of controls) {
+    control.addEventListener('pointerdown', (event) => {
+      if (dragging || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+      suppressSwap = false;
+      dragging = startGripDrag(event, control === swap);
+      if (!dragging.pending) {
+        event.preventDefault();
+        activate();
+      }
+      try {
+        control.setPointerCapture(event.pointerId);
+      } catch (_) {}
+    });
+    control.addEventListener('pointermove', move);
+    control.addEventListener('pointerup', end);
+    control.addEventListener('pointercancel', end);
+  }
+  // Capture can deliver a click to the button after a drag. Keyboard clicks have no pointer sequence.
+  swap.addEventListener('click', (event) => {
+    if (suppressSwap && event.detail) event.stopPropagation();
+  });
   grip.addEventListener('dblclick', () => setShare(SPLIT_SHARE.start, true));
   grip.addEventListener('keydown', (event) => {
     const row = SPLIT.orient === SPLIT_ORIENT.ROW,
@@ -43139,6 +45041,13 @@ function listenToSplit() {
     },
     { passive: true },
   );
+  // A floating pin panel reveals its grip without resizing the document. A docked one
+  // changes the available width. Both affect the direction shown before the split opens.
+  const launch = new ResizeObserver(() => {
+    if (!SPLIT.open) standSplitPanes();
+  });
+  launch.observe($('#grip'));
+  launch.observe($('#pdf-center'));
   let width = 0;
   new ResizeObserver(() => {
     const now = $('#split-body').clientWidth;
@@ -43384,7 +45293,7 @@ setPageChanges({ setMode: setViewMode });
 // The seams the Markdown surface calls the features above it through (markdown/state-seams.ts).
 setTextSurface({ build: buildTextView, levels: textLevels });
 setLinePick({ compare: bannerCompare, setBusy, renderComposer, renderVerdictRow });
-setLineMarks({ draw: marks });
+setLineMarks({ draw: marks, quoteOpen });
 // The composer's seams (composer/state-seams.ts) and the pin list's (pins/state-seams.ts): the verdict row and the
 // verdict a save carries, the pin list a save changes, the queue a save goes into while cut off, the edit card and the
 // reply that share the composer's text tools, and what a verdict adds to the pin list.
@@ -43444,6 +45353,33 @@ setInterval(tickRel, 60000);
 window.addEventListener('pagehide', saveView);
 window.addEventListener('pagehide', syncDraft);
 
+// A child opened from the menu can return to the same entry. A direct shortcut
+// has no parent menu. Explicit close always dismisses the whole interaction.
+function prepareMenuReturn(dialog, opener) {
+  const back = findElement(dialog, '.more-back', HTMLButtonElement);
+  const scroll = $('#more').scrollTop;
+  back.hidden = false;
+  const resume = () => {
+    dialog.close();
+    openMore();
+    $('#more').scrollTop = scroll;
+    // Access refreshes its member count by rebuilding the menu entry.
+    const entry = opener.isConnected ? opener : document.getElementById(opener.id);
+    entry?.focus({ preventScroll: true });
+  };
+  back.onclick = resume;
+  dialog.addEventListener('cancel', resume);
+  dialog.addEventListener(
+    'close',
+    () => {
+      back.hidden = true;
+      back.onclick = null;
+      dialog.removeEventListener('cancel', resume);
+    },
+    { once: true },
+  );
+}
+
 let HELP_BACK = null;
 // Opens help with its head on one ink line (headInk); closing it gives the focus back to what had it.
 function openHelp() {
@@ -43455,7 +45391,7 @@ function openHelp() {
   headInk();
 }
 $('#help').addEventListener('close', () => {
-  if (HELP_BACK && HELP_BACK.focus) HELP_BACK.focus();
+  if (HELP_BACK && !$('#more').open) HELP_BACK.focus();
   HELP_BACK = null;
 });
 
@@ -43480,8 +45416,7 @@ function openTappedCard(target) {
     target.closest('[data-copy],button,input,textarea')
   )
     return;
-  OPEN_CARDS.add(Number(card.dataset.id));
-  drawPins();
+  openCardPreview(Number(card.dataset.id));
 }
 document.addEventListener('click', (event) => {
   const target = eventElement(event);
@@ -43500,6 +45435,9 @@ document.addEventListener('click', (event) => {
     id = host ? Number(host.dataset.id) : null,
     inEdit = !!control.closest('.edit');
   const fromMore = !!control.closest('#more');
+  if (fromMore && control.dataset.act === 'trash-open') prepareMenuReturn($('#trash'), control);
+  if (fromMore && control.dataset.act === 'help') prepareMenuReturn($('#help'), control);
+  if (fromMore && control.dataset.act === 'access-open') prepareMenuReturn($('#access'), control);
   if (fromMore && (control.dataset.close || control.dataset.act === 'help')) $('#more').close();
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
@@ -43534,11 +45472,12 @@ document.addEventListener('click', (event) => {
     case 'more-close':
       $('#more').close();
       break;
-    case 'size-preset':
-      sizePreset(Number(control.dataset.i));
-      break;
     case 'card-toggle':
       if (id == null) break;
+      if (control.classList.contains('sum') && !OPEN_CARDS.has(id)) {
+        openCardPreview(id);
+        break;
+      }
       if (OPEN_CARDS.has(id)) OPEN_CARDS.delete(id);
       else OPEN_CARDS.add(id);
       drawPins();
@@ -43650,9 +45589,13 @@ document.addEventListener('click', (event) => {
       setSnipOpen(!SNIP_OPEN);
       renderComposer();
       break;
+    case 'pick-mode':
+      choosePickMode(control.dataset.pickMode);
+      break;
     case 'quote':
       toggleQuote(control);
-      break; // the dragged PDF text's line: open in full, or fold back to one line
+      if (control.id !== 'c-quote') marks();
+      break; // Show the source context or return to the quoted passage.
     case 'sg-toggle':
     case 'sg-reload':
     case 'sg-rebase':
@@ -43702,7 +45645,7 @@ document.addEventListener('click', (event) => {
       break;
     } // ...or drop an end line
     case 'view':
-      if (id !== null) jumpPin(id);
+      if (id !== null) visitPin(id);
       break;
     case 'edit':
       if (id !== null) openEdit(id);
@@ -43750,6 +45693,9 @@ document.addEventListener('click', (event) => {
     case 'nav-sheet-close':
       $('#nav-sheet').close();
       break;
+    case 'ns-outline':
+      toggleSheetOutline();
+      break;
     case 'ns-go':
       goSheetPage();
       break;
@@ -43781,7 +45727,6 @@ document.addEventListener('click', (event) => {
       toggleOutline();
       break;
     case 'outline-page':
-      if (outlineOverlay() && OUTLINE_MID_OPEN) toggleOutline();
       pickOutline(Number(control.dataset.index));
       break;
     case 'revision':
@@ -43795,6 +45740,20 @@ document.addEventListener('click', (event) => {
       break;
     case 'mdc-step':
       stepChangeGroup(Number(control.dataset.step) || 0);
+      break;
+    case 'revision-summary': {
+      const expanded = control.getAttribute('aria-expanded') !== 'true';
+      control.setAttribute('aria-expanded', String(expanded));
+      control.dataset.tip = translate(expanded ? '비교 정보 닫기' : '비교 정보');
+      control.setAttribute('aria-label', control.dataset.tip);
+      break;
+    }
+    case 'revision-info':
+      control.setAttribute('aria-expanded', String(control.getAttribute('aria-expanded') !== 'true'));
+      $('#revision-warning').open = true;
+      break;
+    case 'revision-commits':
+      toggleRevisionCommits();
       break;
     case 'revision-row':
       pressRevisionRow(control.dataset.commit);
@@ -43864,8 +45823,7 @@ document.addEventListener('click', (event) => {
       setRevisionWhole(!COMPARISON_SCOPE.whole);
       break;
     case 'mark-jump':
-      revealCard(id);
-      jumpToCard(id);
+      if (id !== null) visitPin(id, true);
       break;
     case 'close':
       if (id !== null) closePin(id);
@@ -44200,6 +46158,11 @@ document.addEventListener('keydown', (event) => {
       closeDocMenu(true);
       return;
     } // so does the documents popover
+    if (!$('#revision-commits').hidden && REVISION_VIEW.picking && $('#revision-commits').contains(target)) {
+      event.preventDefault();
+      setRevisionRange('from');
+      return;
+    }
     if (!TIP.hidden) {
       hideTip();
       if (!inField) {
@@ -44316,6 +46279,12 @@ async function boot() {
   updateSectionStrip();
   bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)
+  const menuScroll = takeLanguageMenu();
+  if (menuScroll !== null) {
+    openMore();
+    $('#more').scrollTop = menuScroll;
+    findElement($('#m-lang'), '[aria-checked=true]', HTMLButtonElement).focus({ preventScroll: true });
+  }
   if (isMarkdownDoc())
     coach(
       COARSE_POINTER_QUERY.matches ? 'touch' : 'mouse',

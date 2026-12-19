@@ -18,9 +18,10 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeAlias, final
 
 from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git
+from limn.revisions.image_service import ImageRead, ImageReads, MissingImage
 from limn.revisions.needs import PinChange, PinProjection, PinQuery
 from limn.revisions.scope import (
     REVISION_DIFF_MAX as scope_REVISION_DIFF_MAX,
@@ -337,7 +338,7 @@ class WindowCache:
         self._lock = threading.Lock()
         self.keep = keep
 
-    def rows(self, repo: Path, paths: Sequence[str]) -> list[Json]:
+    def rows(self, repo: Path, paths: Sequence[str], images: ImageReads | None = None) -> list[Json]:
         """The window of paths in repo (_log_rows of REVISION_HISTORY_MAX commits) at the current HEAD: read again only
         when HEAD moved or the window is not held. No rows when git cannot tell HEAD or list the history (not stored)."""
         rc, out, _ = git(["rev-parse", "--verify", "-q", "HEAD"], repo)
@@ -345,19 +346,81 @@ class WindowCache:
         if rc != 0 or not REVISION_ID_RE.fullmatch(head):
             return []
         key = (str(repo), *paths)
+        if images is not None:
+            key += ("images", str(images.doc.registered_manuscript), str(images.doc.paths.state))
         with self._lock:
             hit = self._rows.get(key)
         if hit is not None and hit[0] == head:
             return hit[1]
-        rows = _log_rows(repo, paths, REVISION_HISTORY_MAX)
+        rows = _log_rows(repo, paths, REVISION_HISTORY_MAX, head)
         if rows is None:
             return []
+        if images is not None:
+            rows = _with_pictures(rows, images.recent(repo, head, _LOG_FORMAT))
+            if images.limited:
+                return rows
         with self._lock:
             self._rows.pop(key, None)
             if len(self._rows) >= self.keep:
                 self._rows.pop(next(iter(self._rows)))
             self._rows[key] = (head, rows)
         return rows
+
+
+def _read_image_git(args: Sequence[str], repo: Path, timeout: float, limit: int) -> bytes | None:
+    """The bounded revision reader, returning only successful local Git output."""
+    match git_exec(args, repo, timeout, limit):
+        case (code, data, _):
+            return data if code == 0 else None
+        case StepFailed():
+            return None
+
+
+def _row_id(row: Mapping[str, object]) -> str:
+    """Read the commit id already checked by parse_log_row."""
+    return str(row["id"])
+
+
+@final
+class ImageWindow:
+    """An opt-in view of the shared history cache, with request-local limits for Git pictures."""
+
+    def __init__(self, cache: WindowCache, doc: Doc) -> None:
+        """Use only the Markdown history file and keep the text and image cache keys distinct."""
+        self.cache = cache
+        self.images = ImageReads(doc, _read_image_git, REVISION_SOURCE_MAX)
+        self.listed: list[Json] = []
+
+    def rows(self, repo: Path, paths: Sequence[str]) -> list[Json]:
+        """Remember the current window for range counts without issuing another discovery scan."""
+        self.listed = self.cache.rows(repo, paths, self.images)
+        return self.listed
+
+    def range_ids(self, repo: Path, span: str, ids: list[str]) -> tuple[list[str], int]:
+        """Add just the authorized image-only ids in the range, keeping diff paths source-only."""
+        pictures = {_row_id(row) for row in self.listed if row.get("images_only")}
+        if not pictures:
+            return ids, 0
+        pictures.intersection_update(self.images.span(repo, span))
+        selected = pictures.union(ids)
+        ordered = [_row_id(row) for row in self.listed if row["id"] in selected]
+        return (ordered + [sha for sha in ids if sha not in ordered])[:REVISION_HISTORY_MAX], len(pictures)
+
+
+def _with_pictures(source: list[Json], recent: Sequence[tuple[str, bool]]) -> list[Json]:
+    """Insert proved picture changes in Git topology order and preserve all older source history."""
+    remaining = {_row_id(row): row for row in source}
+    rows: list[Json] = []
+    for header, referenced in recent:
+        candidate = parse_log_row(header)
+        if candidate is None:
+            continue
+        original = remaining.pop(_row_id(candidate), None)
+        if original is not None:
+            rows.append(original)
+        elif referenced:
+            rows.append({**candidate, "images_only": True})
+    return [*rows, *remaining.values()]
 
 
 def no_history_apart(_doc: Doc) -> tuple[Path, ...]:
@@ -640,11 +703,13 @@ def parse_log_row(line: str) -> Json | None:
     }
 
 
-def _log_rows(repo: Path, paths: Sequence[str], count: int) -> list[Json] | None:
+def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | None:
     """The count most recent commits of the pathspec paths in repo as history rows (parse_log_row), in ancestry order
     (--topo-order: newest first, no parent before its children, a merged line's commits together below its merge), or
     None when git fails. One `git log` call; rows that do not parse are left out."""
-    rc, out, _ = git(["-C", str(repo), "log", "-%d" % count, "--topo-order", _LOG_FORMAT, "--"] + list(paths), repo)
+    rc, out, _ = git(
+        ["-C", str(repo), "log", "-%d" % count, "--topo-order", _LOG_FORMAT, head, "--"] + list(paths), repo
+    )
     if rc != 0:
         return None
     return [row for row in map(parse_log_row, out.splitlines()) if row is not None]
@@ -653,7 +718,7 @@ def _log_rows(repo: Path, paths: Sequence[str], count: int) -> list[Json] | None
 def revision_window(
     D: RevisionDoc,
     files: Sequence[Path] | None = None,
-    windows: WindowCache | None = None,
+    windows: WindowCache | ImageWindow | None = None,
     apart: Sequence[Path] = (),
 ) -> tuple[Path, list[str], list[Json]] | NoHistory:
     """The document's history window - the one list every revision path reads: its repository, pathspec
@@ -690,7 +755,7 @@ def revision_history(
     D: RevisionDoc,
     files: Sequence[Path] | None = None,
     page: HistoryPage | None = None,
-    windows: WindowCache | None = None,
+    windows: WindowCache | ImageWindow | None = None,
     apart: Sequence[Path] = (),
 ) -> Json | CommitNotRecent:
     """GET /api/revisions: the document's manuscript commits from its history window (revision_window, ancestry order),
@@ -776,7 +841,7 @@ def range_ends(
     commit: str,
     base: str,
     files: Sequence[Path] | None = None,
-    windows: WindowCache | None = None,
+    windows: WindowCache | ImageWindow | None = None,
     apart: Sequence[Path] = (),
 ) -> tuple[Path, list[str], RangeEnds] | NoHistory | CommitNotRecent | DiffFailed | RangeRefusal:
     """The repository, pathspec and resolved ends of document D's range base..commit: commit must be in the history
@@ -874,6 +939,7 @@ def revision_diff(
     files: Sequence[Path] | None = None,
     base: str | None = None,
     apart: Sequence[Path] = (),
+    image_window: ImageWindow | None = None,
 ) -> Json | DiffRefusal | RangeRefusal:
     """GET /api/revision-diff: the selected commit's unified diff against its first parent (a merge too, as in the
     comparison PDF; a root commit against nothing) (commit is a full SHA-1, checked by the request parser). With pin
@@ -883,8 +949,8 @@ def revision_diff(
     figure or Markdown document's history files, which scope both the list and the diff (revision_scope); None for a
     LaTeX document, whose list and diff leave out apart (revision_scope)."""
     if base is not None:
-        return range_diff(D, commit, base, files, ctx.windows, apart)
-    window = revision_window(D, files, ctx.windows, apart)
+        return range_diff(D, commit, base, files, image_window or ctx.windows, apart)
+    window = revision_window(D, files, image_window or ctx.windows, apart)
     if isinstance(window, NoHistory):
         return window
     repo, paths, rows = window
@@ -928,7 +994,7 @@ def range_diff(
     commit: str,
     base: str,
     files: Sequence[Path] | None = None,
-    windows: WindowCache | None = None,
+    windows: WindowCache | ImageWindow | None = None,
     apart: Sequence[Path] = (),
 ) -> Json | DiffRefusal | RangeRefusal:
     """GET /api/revision-diff with base: the cumulative diff of the manuscript from the range's old side to commit
@@ -978,12 +1044,19 @@ def range_diff(
         return DiffUnavailable()
     if isinstance(stat, StepFailed) or stat[0] != 0:
         return DiffUnavailable()
+    match windows:
+        case WindowCache() | None:
+            extra = 0
+        case ImageWindow():
+            ids, extra = windows.range_ids(repo, span, ids)
+            if windows.images.limited:
+                tail["images_limited"] = True
     return {
         "id": commit,
         "diff": read[0].decode("utf-8", errors="replace"),
         "truncated": read[1],
         **tail,
-        "commits": int(count.strip()),
+        "commits": int(count.strip()) + extra,
         "commit_ids": ids,
         "files": parse_numstat(stat[1]),
     }
@@ -998,14 +1071,13 @@ REVISION_SOURCE_MAX = 1_048_576
 _SIDE_MODES = ("100644", "100755")  # a regular file; a symlink (120000) or a submodule (160000) has no lines
 
 
-def _side_lines(repo: Path, sha: str, rel: str) -> Json | None:
-    """The document's file rel (repository-relative) as it is at commit sha, numbered as GET /api/source numbers the
-    current source - its UTF-8 text split with str.splitlines() - as {lines}; None when the file is not in that commit.
+def _side_text(repo: Path, sha: str, rel: str) -> str | Json | None:
+    """The document's file rel (repository-relative) as it is at commit sha, as UTF-8 text; None when the file is not in that commit.
     A side that cannot be drawn is {reason, ...} instead of lines, named as the API names its refusals: source_too_large (with bytes and limit, never read past
     the size git reports), source_not_utf8, not_a_file (a symlink or a submodule at that path), source_unreadable (git
     could not read it - in a partial clone, a blob that is not here; HTTP reads never fetch it, limn.platform.git).
 
-    Two bounded git reads: `ls-tree` names the entry (its mode, type and object; the one entry whose name is exactly
+    Three bounded git reads: `ls-tree` names the entry (its mode, type and object; the one entry whose name is exactly
     rel), `cat-file -s` its size, then `cat-file blob` at most REVISION_SOURCE_MAX bytes of it. rel goes to ls-tree as
     the history names it, a ':(literal)' pathspec - bare, a name such as ':plan.md' or ':(glob)*.md' would read as
     pathspec magic - and still only the entry of exactly that name is taken (a folder of that name is listed as its
@@ -1033,11 +1105,26 @@ def _side_lines(repo: Path, sha: str, rel: str) -> Json | None:
     if isinstance(ran, StepFailed) or ran[0] != 0:
         return {"reason": "source_unreadable"}
     try:
-        text = ran[1].decode("utf-8")
+        return ran[1].decode("utf-8")
     except UnicodeDecodeError:
         return {"reason": "source_not_utf8"}
-    starts = git_line_starts(text)
-    return {"lines": text.splitlines(), **({"git_line_starts": starts} if starts else {})}
+
+
+def _side_lines(repo: Path, sha: str, rel: str, windows: WindowCache | ImageWindow | None) -> Json | None:
+    """Number a Git side like the current document and optionally describe its own references."""
+    result = _side_text(repo, sha, rel)
+    match result:
+        case dict() | None:
+            return result
+        case str() as text:
+            starts = git_line_starts(text)
+            side: Json = {"lines": text.splitlines(), **({"git_line_starts": starts} if starts else {})}
+            match windows:
+                case WindowCache() | None:
+                    pass
+                case ImageWindow():
+                    side.update(windows.images.metadata(repo, sha, text))
+            return side
 
 
 def git_line_starts(text: str) -> list[list[int]]:
@@ -1069,8 +1156,76 @@ def _literal_path(paths: Sequence[str]) -> str | None:
     return named[0] if len(named) == 1 and named[0] not in ("", ".") else None
 
 
+class SourcePair(NamedTuple):
+    """The registered source path and the two authorized commits, after range resolution."""
+
+    repo: Path
+    rel: str
+    old: str | None
+    tail: Json
+
+
+def _source_pair(
+    D: RevisionDoc, commit: str, base: str | None, files: Sequence[Path], windows: WindowCache | ImageWindow | None
+) -> SourcePair | NoHistory | CommitNotRecent | DiffFailed | RangeRefusal:
+    """Authorize both source and asset reads with exactly the same document, window and merge-base rules."""
+    if base is not None:
+        found = range_ends(D, commit, base, files, windows)
+        if not isinstance(found, tuple):
+            return found
+        repo, paths, ends = found
+        old: str | None = ends.old
+        tail: Json = {"merge_base": ends.merge_base} if ends.merge_base is not None else {}
+    else:
+        window = revision_window(D, files, windows)
+        if isinstance(window, NoHistory):
+            return window
+        repo, paths, rows = window
+        if commit not in {row["id"] for row in rows}:
+            return CommitNotRecent()
+        old, tail = revision_first_parent(repo, commit), {}
+    # Both sides are read at the very path the history window lists the commits of: the document's file as it was
+    # registered (_files_scope, registered_file), one literal pathspec. Nothing is resolved again here, so a folder that
+    # is now a symlink - to a dot-named folder, another folder or another repository - never names another file.
+    rel = _literal_path(paths)
+    if rel is None:
+        return NoHistory()
+    return SourcePair(repo, rel, old, tail)
+
+
+def revision_asset(
+    doc: Doc, commit: str, base: str | None, files: Sequence[Path], windows: ImageWindow, side: str, ref: int
+) -> ImageRead | NoHistory | CommitNotRecent | DiffFailed | RangeRefusal:
+    """Re-establish the selected side and ordinal before reading any historical picture bytes."""
+    pair = _source_pair(doc, commit, base, files, windows)
+    match pair:
+        case (
+            NoHistory()
+            | CommitNotRecent()
+            | DiffFailed()
+            | BaseAfterHead()
+            | NoMergeBase()
+            | EmptyRange()
+            | BaseTooOld()
+        ):
+            return pair
+        case SourcePair(repo, rel, old, _):
+            sha = old if side == "old" else commit
+            if sha is None:
+                return MissingImage()
+            match _side_text(repo, sha, rel):
+                case str() as text:
+                    return windows.images.asset(repo, sha, text, ref)
+                case dict() | None:
+                    return MissingImage()
+
+
 def revision_sources(
-    D: RevisionDoc, commit: str, base: str | None, files: Sequence[Path], windows: WindowCache | None = None
+    D: RevisionDoc,
+    commit: str,
+    base: str | None,
+    files: Sequence[Path],
+    windows: WindowCache | ImageWindow | None = None,
 ) -> Json | NoHistory | CommitNotRecent | DiffFailed | RangeRefusal:
     """GET /api/revision-source: a browser-drawn document's own file (files: its one history file) on the two sides the
     source diff compares - the commit's first parent (no side for a root commit) and the commit, or with base the range's
@@ -1081,34 +1236,27 @@ def revision_sources(
     for a root commit), path the file's repository-relative path as it was registered (the history window's own),
     old/new the sides (None: the file is not there - added or deleted by the commit, or a folder on its path is a
     symlink in that commit). An empty range (base == commit) has the same side twice. Reads only."""
-    window = revision_window(D, files, windows)
-    if isinstance(window, NoHistory):
-        return window
-    repo, paths, rows = window
-    if base is not None:
-        found = range_ends(D, commit, base, files, windows)
-        if not isinstance(found, tuple):
-            return found
-        old: str | None = found[2].old
-        tail: Json = {"merge_base": found[2].merge_base} if found[2].merge_base is not None else {}
-    elif commit not in {row["id"] for row in rows}:
-        return CommitNotRecent()
-    else:
-        old, tail = revision_first_parent(repo, commit), {}
-    # Both sides are read at the very path the history window lists the commits of: the document's file as it was
-    # registered (_files_scope, registered_file), one literal pathspec. Nothing is resolved again here, so a folder that
-    # is now a symlink - to a dot-named folder, another folder or another repository - never names another file.
-    rel = _literal_path(paths)
-    if rel is None:
-        return NoHistory()
-    return {
-        "id": commit,
-        "base": old,
-        **tail,
-        "path": rel,
-        "old": None if old is None else _side_lines(repo, old, rel),
-        "new": _side_lines(repo, commit, rel),
-    }
+    pair = _source_pair(D, commit, base, files, windows)
+    match pair:
+        case (
+            NoHistory()
+            | CommitNotRecent()
+            | DiffFailed()
+            | BaseAfterHead()
+            | NoMergeBase()
+            | EmptyRange()
+            | BaseTooOld()
+        ):
+            return pair
+        case SourcePair(repo, rel, old, tail):
+            return {
+                "id": commit,
+                "base": old,
+                **tail,
+                "path": rel,
+                "old": None if old is None else _side_lines(repo, old, rel, windows),
+                "new": _side_lines(repo, commit, rel, windows),
+            }
 
 
 def matching_pin_changes(pin: PinProjection, head: str, revisions: Sequence[Record]) -> Sequence[PinChange]:

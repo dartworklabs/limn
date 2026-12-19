@@ -26,6 +26,7 @@ interface PageElements {
   'btn-save': HTMLButtonElement;
   'btn-select': HTMLButtonElement;
   'btn-side': HTMLButtonElement;
+  'btn-split': HTMLButtonElement;
   'btn-zoom-in': HTMLButtonElement;
   'btn-zoom-out': HTMLButtonElement;
   'build-chip': HTMLSpanElement;
@@ -86,7 +87,6 @@ interface PageElements {
   'help-guide': HTMLAnchorElement;
   'help-h': HTMLHeadingElement;
   'help-pins-md': HTMLElement;
-  'jump': HTMLInputElement;
   'lag-body': HTMLDivElement;
   'lag-h': HTMLSpanElement;
   'lag-more': HTMLButtonElement;
@@ -107,8 +107,6 @@ interface PageElements {
   'm-offline': HTMLButtonElement;
   'm-offline-n': HTMLSpanElement;
   'm-rebuild': HTMLButtonElement;
-  'm-size': HTMLDivElement;
-  'm-size-l': HTMLSpanElement;
   'm-split': HTMLButtonElement;
   'm-theme': HTMLDivElement;
   'm-theme-now': HTMLElement;
@@ -153,6 +151,7 @@ interface PageElements {
   'ns-outline-items': HTMLDivElement;
   'ns-outline-search': HTMLInputElement;
   'ns-outline-sr': HTMLSpanElement;
+  'ns-outline-toggle': HTMLButtonElement;
   'ns-page': HTMLDivElement;
   'ns-page-in': HTMLInputElement;
   'ns-page-n': HTMLSpanElement;
@@ -188,12 +187,14 @@ interface PageElements {
   'revision-acts': HTMLDivElement;
   'revision-body': HTMLDivElement;
   'revision-commits': HTMLElement;
+  'revision-commits-toggle': HTMLButtonElement;
   'revision-controls': HTMLDivElement;
   'revision-diff': HTMLPreElement;
   'revision-file': HTMLSelectElement;
   'revision-file-row': HTMLDivElement;
   'revision-fit': HTMLButtonElement;
   'revision-head': HTMLDivElement;
+  'revision-info': HTMLButtonElement;
   'revision-inner': HTMLDivElement;
   'revision-list': HTMLDivElement;
   'revision-nav': HTMLDivElement;

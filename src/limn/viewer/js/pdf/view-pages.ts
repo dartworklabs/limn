@@ -22,7 +22,7 @@ import { isMarkdownDoc, withDocQuery } from '../documents/state.ts';
 import { restoreAnchor, topAnchor } from '../layout/flow.ts';
 import { ARRIVAL, arrivalSoon, arrivalLetGo } from '../layout/flow-scroll.ts';
 import { pageChanges, pageMarkdown, pageMarks, pageVerdicts } from './state-seams.ts';
-import { clampPage, goPage } from './view-page-jump.ts';
+import { clampPage, arrivePage } from './view-page-jump.ts';
 
 // The URL of a page's image in the build on screen: /pages/<META.pages_build>/<name>, which the server caches for a
 // year because a build's images never change (docs/handbook/api.md). Without a build name, /pages/<name>?v=<built_at>.
@@ -389,9 +389,6 @@ $('#left').addEventListener(
 new ResizeObserver(() => {
   if (ARRIVAL) arrivalSoon();
 }).observe($('#doc'));
-$('#jump').addEventListener('keydown', (event: KeyboardEvent) => {
-  if (event.key === 'Enter' && !imeKey(event)) goPage();
-});
 // The navigation sheet's page field (Enter or [이동]): goes to the clamped page and closes the sheet; nothing typed
 // does nothing.
 function goSheetPage() {
@@ -399,7 +396,7 @@ function goSheetPage() {
   if (page === null) return;
   $('#nav-sheet').close();
   if (document.body.classList.contains('revision-open')) pageChanges().setMode(VIEW_MODE.MANUSCRIPT);
-  goPage(page);
+  arrivePage(page);
 }
 $('#ns-page-in').addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.key === 'Enter' && !imeKey(event)) {

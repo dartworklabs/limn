@@ -6,8 +6,8 @@
 // refreshPair when a document's pair_rev moves (the link switched, the alignment or the lag list changed) and when the
 // connection is lost or back, the browser's network events call it, and so does the answer to a press of the link
 // switch (pressPairSwitch).
-import { DOC, DOCS, LAYOUT, META, META_BY, NAVGEN, OPEN_ALL, REVIEW_ALL, SWITCHSEQ } from '../app/state.ts';
-import { LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
+import { DOC, DOCS, META, META_BY, NAVGEN, OPEN_ALL, REVIEW_ALL, SWITCHSEQ } from '../app/state.ts';
+import { VIEW_MODE } from '../app/rules-tables.ts';
 import { errText, translate, translateTemplate } from '../platform/i18n.ts';
 import { isRefusal } from '../platform/api.ts';
 import { $ } from '../platform/dom.ts';
@@ -36,7 +36,7 @@ import { offlineNow } from './flow-connection.ts';
 import { switchDoc } from './flow-switch.ts';
 import { loadLag } from './flow-pair-lag.ts';
 import { drawDocTabs, multiDoc } from './view-tabs.ts';
-import { setSide } from '../layout/flow.ts';
+import { makePinRoom } from '../layout/flow.ts';
 
 // The source an arrival's note is said under: the next arrival's note takes its place.
 const PAIR_ARRIVAL_SOURCE = 'pair-arrival';
@@ -68,6 +68,7 @@ function visitNow(): AskedPlace {
 // What a switch to document doc asks the pair place with: null unless doc is the linked partner of the document on
 // screen, the connection is up and a page of a build stands under the reading point.
 function placeAsk(doc: string | undefined): PlaceAsk | null {
+  if (document.body.classList.contains('revision-open')) return null;
   const leaving = DOC,
     entry = docInfo(leaving),
     facts = entry ? entry.pair : undefined;
@@ -134,7 +135,7 @@ function sayArrival(answer: PairPlaceAnswer) {
 async function switchDocByTab(doc: string | undefined): Promise<void> {
   const ask = placeAsk(doc);
   if (!ask) {
-    await switchDoc(doc);
+    await switchDoc(doc, { keepMode: true });
     return;
   }
   const memo = rememberedPlace(ask);
@@ -143,9 +144,12 @@ async function switchDocByTab(doc: string | undefined): Promise<void> {
   // The touches counted when the switch started: input while an uncached document's meta is read counts too.
   const remembered = came !== null,
     touches = PAIR_TOUCHES,
-    switching = switchDoc(ask.arriving, () => {
-      asked = { ...visitNow(), touches };
-      if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
+    switching = switchDoc(ask.arriving, {
+      keepMode: true,
+      arrive: () => {
+        asked = { ...visitNow(), touches };
+        if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
+      },
     });
   if (!remembered) {
     const started = performance.now();
@@ -227,7 +231,7 @@ async function goToSide(doc: string, side: LagSide) {
   if (doc === DOC) {
     showManuscript();
     land(false);
-  } else await switchDoc(doc, () => land(true));
+  } else await switchDoc(doc, { arrive: () => land(true) });
 }
 // A press on row `index` of the lag list: its source side (act 'lag-go') or its translation side ('lag-pair'), each on
 // its own document of the pair on screen (goToSide). Nothing is asked while the connection is lost or when the row is
@@ -299,11 +303,11 @@ async function showPairPlace(doc: string, range: PairRange, partner: string, but
     const point = pairPlaces().readingPoint() || pressPoint;
     landPinPlace(answer, point ? point.depth : 0, instant);
   };
-  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false); // the list's sheet would cover the place
+  makePinRoom();
   if (partner === DOC) {
     showManuscript();
     land(false);
-  } else await switchDoc(partner, () => land(true));
+  } else await switchDoc(partner, { arrive: () => land(true) });
 }
 
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the

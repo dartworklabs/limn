@@ -15,6 +15,7 @@ import {
   setComposePicking,
   setRepickCandidate,
 } from '../app/state.ts';
+import { prepareDrag } from '../pdf/view-quote.ts';
 import { setBusy, renderComposer } from './flow-selection.ts';
 import { html } from '../platform/markup.ts';
 import { errText } from '../platform/i18n.ts';
@@ -41,7 +42,7 @@ import { banner, bannerCompare, bannerRepick } from './flow-repick-banner.ts';
 // Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
 // new selection opens a collapsed panel; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
 // The first-visit hint on how to pick goes (endTopic): it has been done.
-async function pick(region: PickDrag) {
+async function pick(region: PickDrag, downhill?: boolean) {
   const seq = setPickseq(PICKSEQ + 1),
     repick = REPICK;
   endTopic(NOTICE_TOPIC.PICK); // the first-visit hint on how to pick has been done
@@ -121,6 +122,10 @@ async function pick(region: PickDrag) {
     return;
   }
   if (seq !== PICKSEQ) return;
+  if (downhill !== undefined && !repick && !isRefusal(answer)) {
+    await prepareDrag(answer, downhill);
+    if (seq !== PICKSEQ) return;
+  }
   setBusy(false);
   if (!repick) setComposePicking(false);
   if (isRefusal(answer)) {

@@ -487,9 +487,13 @@ RAIL_PIXELS = """async ([b64, scale, x, y0, y1]) => {const im = await createImag
 RAIL_NODES = """c => {const box = e => {const r = e.getBoundingClientRect(); return {top: r.top, bottom: r.bottom, left: r.left, right: r.right};};
   const nodes = [...c.querySelectorAll('.cmt>.av,.msg>.av,.msg>.ev-dot')].map(box);
   const probe = document.createElement('div'); probe.style.background = 'var(--border)'; c.append(probe);
-  const line = getComputedStyle(probe).backgroundColor; probe.style.background = 'var(--card)'; const card = getComputedStyle(probe).backgroundColor; probe.remove();
+  const line = getComputedStyle(probe).backgroundColor; probe.remove();
+  // The active card uses color-mix. Resolve its computed color into the same sRGB bytes as the screenshot.
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.fillStyle = getComputedStyle(c).backgroundColor; ctx.fillRect(0, 0, 1, 1);
+  const face = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
   const rgb = s => s.match(/[\\d.]+/g).slice(0, 3).map(Number), reply = c.querySelector('.reply-box');
-  return {nodes, card: box(c), line: rgb(line), face: rgb(card), reply: reply && box(reply), last: box([...c.querySelectorAll('.tl .thread>.msg')].pop())};}"""
+  return {nodes, card: box(c), line: rgb(line), face, reply: reply && box(reply), last: box([...c.querySelectorAll('.tl .thread>.msg')].pop())};}"""
 
 
 class TimelineRail(TimelineFixture):
@@ -967,7 +971,12 @@ class OrderControl(TimelineFixture):
         page = self.show(12)
         page.evaluate("listScroller().scrollTop = 20")
         before = page.locator("#list-order").bounding_box()["y"]
-        self.press(page, "위치순")
+        # The sticky heading covers the radio's centre at this scroll offset. Press the visible part without
+        # Playwright scrolling the list to expose the centre before pointerdown.
+        button = page.get_by_role("radio", name="위치순", exact=True)
+        rect = button.bounding_box()
+        page.mouse.click(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] - 4)
+        self.assertEqual(button.get_attribute("aria-checked"), "true")
         self.assertAlmostEqual(page.locator("#list-order").bounding_box()["y"], before, delta=0.5)
 
     def test_it_fits_at_the_four_sizes_in_either_language_with_touch_targets_of_44px(self):

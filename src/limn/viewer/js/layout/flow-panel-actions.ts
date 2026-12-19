@@ -4,7 +4,6 @@ import {
   clampSide,
   nextPreset,
   sideBounds,
-  renderSizeSegment,
   showOutlineWidth,
   currentSideWidth,
   SHEET_MIN_FRACTION,
@@ -36,7 +35,6 @@ function setSideWidth(width: number) {
   showSideWidth(width, bounds);
   savePrefs({ [sideKey()]: width });
   relayout();
-  renderSizeSegment();
 }
 // The handle's double click and Space: the next preset width.
 function cycleSideWidth() {
@@ -52,7 +50,6 @@ function setSheetFraction(fraction: number) {
   savePrefs({ [sheetPref().key]: Math.round(fraction * 10000) / 10000 });
   applySheet();
   if (!SIDE_OPEN) setSide(true);
-  renderSizeSegment();
 }
 // The next height stop above the one shown (the composing lift counts as shown); wraps to the lowest.
 function cycleSheet() {
@@ -62,12 +59,4 @@ function cycleSheet() {
     nextIndex = SHEET_FRACTIONS.findIndex((stop) => stop > shown + 0.02);
   setSheetFraction(SHEET_FRACTIONS[nextIndex < 0 ? 0 : nextIndex]);
 }
-// Applies the size row's preset at index: a sheet height on narrow, else a panel width.
-function sizePreset(index: number) {
-  if (LAYOUT === LAYOUT_MODE.NARROW) {
-    setSheetFraction(SHEET_FRACTIONS[index]);
-    return;
-  }
-  setSideWidth(sideBounds(LAYOUT, window.innerWidth).presets[index]);
-}
-export { setOutlineWidth, setSideWidth, cycleSideWidth, setSheetFraction, cycleSheet, sizePreset };
+export { setOutlineWidth, setSideWidth, cycleSideWidth, setSheetFraction, cycleSheet };

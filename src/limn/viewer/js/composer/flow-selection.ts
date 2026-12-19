@@ -21,8 +21,9 @@ import {
   setComposeIntent,
   setComposePicking,
 } from '../app/state.ts';
+import { dragChoice, changeDragMode } from '../pdf/view-quote.ts';
 import { renderOverlapBanner, recomputeOverlap } from './view-overlap.ts';
-import { html, lucideIcon, setHtml } from '../platform/markup.ts';
+import { html, setHtml } from '../platform/markup.ts';
 import { markHiddenHtml, markHiddenPlain } from '../platform/hidden-chars.ts';
 import { translateTemplate, translate, warnText } from '../platform/i18n.ts';
 import { lineNote } from '../platform/notices.ts';
@@ -73,6 +74,7 @@ function composeFields() {
       kind: selection.kind,
       env: selection.env,
       elSel: selection.elSel,
+      quote: selection.quote,
     },
     sg: { on: SUGGEST_DRAFT.on, text: SUGGEST_DRAFT.text, base: SUGGEST_DRAFT.base },
   });
@@ -83,7 +85,29 @@ function composeFields() {
 function composeOwns(selection: ComposerSelection | null, box: HTMLElement | null, visit: Visit, fields: string) {
   return currentVisit(visit) && COMPOSE.current === selection && COMPOSE.box === box && composeFields() === fields;
 }
+function drawPickModes(selection: ComposerSelection | null) {
+  const choice = selection && dragChoice(selection);
+  for (const group of findAll(document, '.pick-modes', HTMLElement)) {
+    group.hidden = !choice || (!choice.text && !choice.inside);
+    if (!choice || group.hidden) continue;
+    for (const button of findAll(group, 'button', HTMLButtonElement)) {
+      const mode = button.dataset.pickMode;
+      button.hidden =
+        (mode === 'text' && !choice.text) ||
+        (mode === 'inside' && (!choice.inside || choice.inside.quote === choice.text?.quote));
+      button.setAttribute('aria-pressed', String(choice.mode === mode));
+    }
+  }
+}
+function choosePickMode(mode: string | undefined) {
+  const selection = COMPOSE.current;
+  if (!selection || COMPOSE.saving || !changeDragMode(selection, mode)) return;
+  QUOTE_OPEN_SELECTION = null;
+  setComposeIntent(COMPOSE.intent + 1);
+  renderComposer();
+}
 function setBusy(on: boolean) {
+  if (on) drawPickModes(null);
   $('#c-spin').hidden = !on;
   $('#c-body').classList.toggle('busy', on);
 }
@@ -139,9 +163,11 @@ function renderRegionComposer(selection: ComposerSelection) {
 function renderComposer() {
   const selection = COMPOSE.current;
   if (!selection) return;
+  drawPickModes(selection);
   saveDraftSoon();
   syncComposeSaveButtons();
   if (isRegion(selection)) {
+    if (dragChoice(selection)) followRange(selection, COMPOSE.box, renderComposer);
     renderRegionComposer(selection);
     return;
   }
@@ -151,7 +177,7 @@ function renderComposer() {
   $('#c-loc').dataset.copy = copy;
   // The box over the lines being chosen, before renderElement: on a figure document the element's own box is what the
   // pin will carry, and that draw is the one that stands.
-  followRange(selection, COMPOSE.box, renderComposer);
+  followRange(selection, COMPOSE.box, renderComposer, QUOTE_OPEN_SELECTION === selection);
   renderElement(selection, COMPOSE.box);
   const pageTag = $('#c-page'),
     pageText = typeof selection.page === 'number' ? translateTemplate('{page}쪽', { page: selection.page }) : '',
@@ -211,13 +237,16 @@ function shownQuote(
   if (!pickOrPin || isRegion(pickOrPin) || isFigureKind(docKind)) return '';
   return String(pickOrPin.quote || '').trim();
 }
-// The quote line's inside: the icon, a name for screen readers and the text. The line is the manuscript's text and is
+// The quote line's inside: the opening mark, a name for screen readers and the text. The line is the manuscript's text and is
 // drawn translate="no", so the name is put in the screen's language here (translate); it says where the text was chosen
 // - in the PDF, or in a document drawn in the browser (drawnInBrowser: Markdown or text), which has none. A character
 // in the text that would hide or reorder it is in its box (markHiddenHtml), and its tooltip names it (markHiddenPlain).
 // CSS cuts the text to one line until it is opened.
 function quoteInner(quote: string, drawnInBrowser: boolean): Html {
-  return html`<span class="q-ic" aria-hidden="true">${lucideIcon('text-quote')}</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
+  return html`<span class="q-ic" aria-hidden="true">“</span><span class="sr-only">${translate(drawnInBrowser ? '문서에서 고른 글자' : 'PDF에서 고른 글자')}: </span><span class="q-t">${markHiddenHtml(quote)}</span>`;
+}
+function quoteOpen(key?: string) {
+  return key === undefined ? !!COMPOSE.current && QUOTE_OPEN_SELECTION === COMPOSE.current : QUOTE_OPEN.has(key);
 }
 // Opens or folds a quote line (the composer's #c-quote or a card's .quote) where it is, without redrawing, so the focus
 // stays on it. Open, the whole text is on screen and the tooltip that repeated it goes; folded, it comes back. The
@@ -230,8 +259,14 @@ function toggleQuote(line: HTMLElement) {
   hideTip();
   if (open) delete line.dataset.tip;
   else line.dataset.tip = text ? markHiddenPlain(text.textContent || '') : '';
-  if (line.id === 'c-quote') QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
-  else {
+  if (line.id === 'c-quote') {
+    QUOTE_OPEN_SELECTION = open ? COMPOSE.current : null;
+    if (isMarkdownDoc()) markChosenLines(shownChoice());
+    else if (COMPOSE.current) {
+      followRange(COMPOSE.current, COMPOSE.box, renderComposer, open);
+      drawSelectionPopover();
+    }
+  } else {
     const key = line.dataset.key || '';
     if (open) QUOTE_OPEN.add(key);
     else QUOTE_OPEN.delete(key);
@@ -434,9 +469,11 @@ export {
   composeFields,
   composeOwns,
   setBusy,
+  choosePickMode,
   renderComposer,
   quoteInner,
   toggleQuote,
+  quoteOpen,
   shownQuote,
   setKind,
   cancelSelection,

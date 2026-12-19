@@ -1,6 +1,6 @@
 """A far jump through a long document in bundled Firefox and WebKit (docs/handbook/viewer.md §판정 핀; issue #343).
 
-A jump to a page (goPage: the page field, the phone's position sheet, the outline, a card's [보기]) glides there smoothly. On
+A jump to a page (arrivePage: the page field, the phone's position sheet, the outline, a card's [보기]) glides there smoothly. On
 the way the page lines are drawn again as each page passes under the reading line, and WebKit ended the smooth scroll at the
 scroll anchoring adjustment that came with it: on a phone a jump from page 1 to page 105 rested at page 4 of this generated
 document (page 89 of a real 105-page figure document). Chromium and Firefox arrive either way. The fixture is a figure document
@@ -79,9 +79,9 @@ class JumpBase(BrowserBase):
         return page
 
     def jump(self, page, n):
-        """goPage(n) and a digit in the same task, while the glide has just begun; then the rest. What stood at the end."""
+        """arrivePage(n) and a digit in the same task, while the glide has just begun; then the rest. What stood at the end."""
         page.evaluate(
-            """n => {searchToPage(); goPage(n); document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '1', bubbles: true}));}""",
+            """n => {searchToPage(); arrivePage(n); document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '1', bubbles: true}));}""",
             n,
         )
         page.evaluate(RESTED)
@@ -107,7 +107,7 @@ class JumpFlows:
         # A jump a script's scroll stops short of its place (as a document switch or a rebuild does) lets the hold go once the
         # pages are still: anchoring comes back.
         page.evaluate(
-            "()=>{goPage(30); requestAnimationFrame(()=>requestAnimationFrame(()=>{const L=document.querySelector('#left'); L.scrollTop=L.scrollTop+1;}));}"
+            "()=>{arrivePage(30); requestAnimationFrame(()=>requestAnimationFrame(()=>{const L=document.querySelector('#left'); L.scrollTop=L.scrollTop+1;}));}"
         )
         page.evaluate(RESTED)
         page.wait_for_function(
@@ -173,6 +173,7 @@ class SheetMoveFlows:
         got = self.sheet_move(page, N_PAGES)
         self.assertLessEqual(abs(got["off"]), 2, got)
         self.sheet(page)
+        page.click("#ns-outline-toggle")
         page.locator("#ns-outline-search").click()
         page.keyboard.type("PL88")
         page.wait_for_function(SHEET_ROWS, arg=1)

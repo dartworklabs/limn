@@ -14,7 +14,7 @@ import { VIEW_MODE } from '../app/rules-tables.ts';
 import { verdictOf } from '../app/rules-pins.ts';
 import { docInfo, verdictLabel, pageVerdictsOn } from '../documents/state.ts';
 import { pageChanges, pageVerdicts } from './state-seams.ts';
-import { clampPage, goPage } from './view-page-jump.ts';
+import { clampPage, arrivePage } from './view-page-jump.ts';
 
 // The names a row shows for each of pageTotal pages, index 0 for page 1: the top-level headings that start on the page
 // joined with ' · ' ('1 Introduction · 2 Related work'), else the one the page continues ('… 2 Related work'); ''
@@ -204,7 +204,7 @@ function togglePageList(from: HTMLElement) {
 function goListedPage(page: number) {
   closePageList(true);
   if (document.body.classList.contains('revision-open')) pageChanges().setMode(VIEW_MODE.MANUSCRIPT);
-  goPage(page);
+  arrivePage(page);
 }
 // The phone's navigation sheet: its page rows under the page field, scrolled to the current page (openNavigationSheet).
 function drawSheetPages() {

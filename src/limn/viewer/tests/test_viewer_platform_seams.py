@@ -361,7 +361,7 @@ const COMPOSE={current:{}}, EDITOR={current:null}, REVISION_VIEW={target:null,ro
 for (const name of ['topAnchor','applySideWidth','applyOutlineState','restoreAnchor','hideTip','stickTop',
   'keepFieldInView','drawPins','autoFitWidth','keepReadingSpot','renderComposer','updateSectionStrip','fitBarWords',
   'gripAria','syncBackLayer','closeTopLayer','updateReviewCount','syncBuildErrChip','placeStatus','drawPinGuideActions',
-  'renderCommitList','stickSoon','drawZoom','renderSizeSegment','placeMore','showSheet','footInk','setHash',
+  'renderCommitList','stickSoon','drawZoom','placeMore','showSheet','footInk','setHash',
   'endSideSlide','setSheetKept','refit','standSplitPanes']) globalThis[name]=rec(name);
 function applyLayout(){LOG.push(['applyLayout']); return CHANGED;}
 function draftOpen(){return false;} function translate(t){return t;} function translateTemplate(t){return t;}
@@ -439,19 +439,19 @@ class FrameSeams(unittest.TestCase):
         names = ["placeBarTools", "applySide", "setBand", "setLayout", "setMidOverlay", "setOutlineMidOpen",
                  "setZoomed", "setSideOpen", "setBandIn"]  # fmt: skip
         got = self.run_frame(["applyLayout"], "".join(f"var {n}=rec('{n}');" for n in names) + body)
-        tail = [s[0] for s in got][-9:]
+        tail = [s[0] for s in got][-8:]
         self.assertEqual(
             tail,
             [
-                "placeBarTools", "applySide", "stickTop", "placeStatus", "renderSizeSegment", "placeMore",
+                "placeBarTools", "applySide", "stickTop", "placeStatus", "placeMore",
                 "drawPinGuideActions", "renderCommitList", "result",
             ],
         )  # fmt: skip
 
     def test_more_draws_the_zoom_after_the_tooltip_goes(self):
-        """openMore(): the tooltip goes, the zoom is drawn, then the size segment and the sheet's place."""
+        """openMore(): the tooltip goes, the zoom is drawn, then the menu is positioned."""
         got = [s[0] for s in self.run_frame(["openMore"], "ELS['#more']={open:false}; openMore();")]
-        self.assertEqual(got[:4], ["hideTip", "drawZoom", "renderSizeSegment", "placeMore"])
+        self.assertEqual(got[:3], ["hideTip", "drawZoom", "placeMore"])
 
     def test_the_changes_view_draws_only_what_it_shows(self):
         """The frame's drawChangesView keeps the two guards of the calls it stands for: the pin guide when the changes

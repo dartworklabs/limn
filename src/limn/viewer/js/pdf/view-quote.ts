@@ -1,0 +1,257 @@
+// A drag is the reader's selection. The source range remains the editor's context.
+// A different build can only recover that selection inside a verified current range.
+import { META, buildsFromSource, isFigureKind } from '../app/state.ts';
+import { VECTOR_PDF } from './state-vector.ts';
+import { pageMarks } from './state-seams.ts';
+import { isFrac, isPiece } from './rules-geometry.ts';
+import { readTextPage, searchFind, searchFold, searchPattern, searchPieceBox } from './flow.ts';
+import { passageChoices, type Passage } from './view-passage.ts';
+import type { SearchPage } from './flow.ts';
+
+type TextSelection = Pick<Pin, 'lo' | 'hi' | 'kind' | 'via' | 'quote' | 'frac' | 'pdf_build' | 'el'> & {
+  page?: number;
+  scope?: string | null;
+};
+
+function isTextSelection(selection: TextSelection) {
+  return (
+    !!selection.via &&
+    typeof selection.quote === 'string' &&
+    !!selection.quote.trim() &&
+    !selection.el &&
+    typeof selection.lo === 'number' &&
+    typeof selection.hi === 'number' &&
+    (selection.scope === 'para' || selection.scope === 'raw' || (!selection.scope && selection.kind === 'paragraph'))
+  );
+}
+
+// A pick can resolve to a neighbouring line. A drag outside every current box
+// must not replace that evidence with a confident-looking underline.
+function quoteDrag(selection: TextSelection, boxes: MarkPiece[], build: string): MarkPiece | null {
+  const { page, frac } = selection;
+  if (
+    !isTextSelection(selection) ||
+    !build ||
+    selection.pdf_build !== build ||
+    !page ||
+    !isFrac(frac) ||
+    frac[2] <= 0 ||
+    frac[3] <= 0
+  )
+    return null;
+  const [x, y, spanWidth, spanHeight] = frac;
+  if (
+    boxes.length &&
+    !boxes.some((piece) => {
+      const [left, top, width, height] = piece.frac;
+      return (
+        piece.page === page && x < left + width && x + spanWidth > left && y < top + height && y + spanHeight > top
+      );
+    })
+  )
+    return null;
+  return { page, frac };
+}
+
+// Keep successful reads, failures and work already in flight scoped to their
+// PDF.js document. The search field and its current hit are never changed.
+interface PageRead {
+  page?: SearchPage;
+  ready: Promise<SearchPage | null>;
+  redraw: boolean;
+}
+const quotePages = new WeakMap<PdfDocument, Map<number, PageRead>>();
+
+function dragPage(number: number): PageRead | null {
+  const doc = VECTOR_PDF.doc;
+  if (!doc || !META?.pages_build || VECTOR_PDF.build !== META.pages_build || isFigureKind(META.kind)) return null;
+  let cache = quotePages.get(doc);
+  if (!cache) quotePages.set(doc, (cache = new Map<number, PageRead>()));
+  const existing = cache.get(number);
+  if (existing) return existing;
+  const read: PageRead = {
+    redraw: false,
+    ready: readTextPage(doc, number, true).then(
+      (page) => {
+        read.page = page;
+        if (read.redraw && VECTOR_PDF.doc === doc && VECTOR_PDF.build === META?.pages_build) pageMarks().draw();
+        return page;
+      },
+      () => null,
+    ),
+  };
+  cache.set(number, read);
+  return read;
+}
+// A tab draft can arrive before the PDF worker has opened the document. Restore on
+// that page's first draw, without polling or holding onto a discarded page.
+const waitingDrafts = new WeakMap<HTMLElement, () => void>();
+function restoreDrag(host: HTMLElement, selection: PagePick, downhill: boolean, after: () => void) {
+  const resume = () => {
+    void prepareDrag(selection, downhill, true).then(() => {
+      if (dragChoice(selection)) after();
+    });
+  };
+  if (host.classList.contains('drawn')) resume();
+  else {
+    waitingDrafts.set(host, resume);
+    host.dataset.quotePending = '1';
+  }
+}
+function readMarkedPage(number: number) {
+  const host = document.getElementById('p' + number);
+  if (host) {
+    waitingDrafts.get(host)?.();
+    waitingDrafts.delete(host);
+  }
+  const read = dragPage(number);
+  if (read) read.redraw = true;
+}
+
+type DragMode = 'text' | 'area' | 'inside';
+interface DragChoice {
+  mode: DragMode;
+  text: Passage | null;
+  inside: Passage | null;
+}
+const choices = new WeakMap<ComposerSelection, DragChoice>();
+
+// Match the server's PDF_QUOTE_MAX, counting Unicode code points.
+function passageQuote(passage: Passage) {
+  const points = Array.from(passage.quote);
+  return points.length > 160 ? points.slice(0, 159).join('') + '…' : passage.quote;
+}
+function dragChoice(selection: ComposerSelection) {
+  return selection.pdf_build && selection.pdf_build === META?.pages_build ? choices.get(selection) : undefined;
+}
+function changeDragMode(selection: ComposerSelection, mode: string | undefined) {
+  const choice = dragChoice(selection);
+  if (!choice || (mode !== 'area' && mode !== 'text' && mode !== 'inside')) return false;
+  const passage = mode === 'area' ? null : choice[mode];
+  if (mode !== 'area' && !passage) return false;
+  choice.mode = mode;
+  selection.quote = passage ? passageQuote(passage) : '';
+  if (selection.kind === 'region') selection.n_chars = passage ? Array.from(passage.quote).length : 0;
+  return true;
+}
+
+async function prepareDrag(selection: PagePick, downhill: boolean, restore = false) {
+  if (selection.el || selection.offline || !isFrac(selection.frac) || selection.pdf_build !== META?.pages_build) return;
+  const read = dragPage(selection.page);
+  if (!read) return;
+  // A PDF text layer is optional. An unresponsive worker must never hold up a note.
+  const page =
+    read.page ||
+    (await (restore
+      ? read.ready
+      : Promise.race([read.ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 300))])));
+  if (!page || selection.pdf_build !== META?.pages_build || dragPage(selection.page) !== read) return;
+  const { text, inside } = passageChoices(page, selection.frac, downhill);
+  let mode: DragMode = text && !selection.default_level?.startsWith('env') ? 'text' : 'area';
+  if (restore) {
+    if (!selection.quote) mode = 'area';
+    else if (text && passageQuote(text) === selection.quote) mode = 'text';
+    else if (inside && passageQuote(inside) === selection.quote) mode = 'inside';
+    else return;
+  }
+  choices.set(selection, { mode, text, inside });
+  selection.downhill = downhill;
+  if (!restore) changeDragMode(selection, mode);
+}
+function dragPieces(selection: ComposerSelection): MarkPiece[] | null {
+  const choice = dragChoice(selection);
+  if (!choice || !selection.page || !selection.frac) return null;
+  const pieces = choice.mode === 'area' ? [selection.frac] : choice[choice.mode]?.pieces;
+  return pieces?.map((frac) => ({ page: selection.page, frac })) || null;
+}
+
+// A saved rectangle has no direction. Recover its line boxes only when every
+// matching interpretation agrees, including when a long quote has been clipped.
+const replayed = new WeakMap<Pin, { page: SearchPage; key: string; passage: Passage | null }>();
+function replayPassage(pin: Pin, page: SearchPage, frac: number[], quote: string) {
+  const key = frac.join(',') + ':' + quote;
+  const previous = replayed.get(pin);
+  if (previous?.page === page && previous.key === key) return previous.passage;
+  const forward = passageChoices(page, frac, true);
+  const backward = passageChoices(page, frac, false);
+  let passage: Passage | null = null;
+  for (const candidate of [forward.text, backward.text, forward.inside]) {
+    if (!candidate || passageQuote(candidate) !== quote) continue;
+    if (passage && JSON.stringify(passage.pieces) !== JSON.stringify(candidate.pieces)) {
+      passage = null;
+      break;
+    }
+    passage = candidate;
+  }
+  replayed.set(pin, { page, key, passage });
+  return passage;
+}
+function measuredPage(number: number) {
+  const doc = VECTOR_PDF.doc;
+  const page = doc && VECTOR_PDF.build === META?.pages_build && quotePages.get(doc)?.get(number)?.page;
+  if (page) return page;
+  const host = document.getElementById('p' + number);
+  if (host?.classList.contains('drawn')) readMarkedPage(number);
+  else if (host) host.dataset.quotePending = '1';
+  return null;
+}
+
+// Require a single occurrence on the measured page. Never follow even a unique
+// occurrence outside the pin's current line boxes or across unrelated columns.
+function matchedQuote(page: SearchPage, quote: string, boxes: MarkPiece[]): MarkPiece[] | null {
+  const text = searchFold(quote).t.trim();
+  if (!text) return null;
+  const matches = searchFind(page.flow, searchPattern(text));
+  if (matches.length !== 1) return null;
+  const pieces: MarkPiece[] = [];
+  for (const run of matches[0]) {
+    const frac = searchPieceBox(page, run);
+    const [x, y, spanWidth, spanHeight] = frac;
+    if (
+      !isFrac(frac) ||
+      spanWidth <= 0 ||
+      spanHeight <= 0 ||
+      !boxes.some(
+        ({ frac: [left, top, width, height] }) =>
+          x >= left && x + spanWidth <= left + width && y + spanHeight / 2 >= top && y + spanHeight / 2 <= top + height,
+      )
+    )
+      return null;
+    pieces.push({ page: boxes[0].page, frac });
+  }
+  return pieces.length ? pieces : null;
+}
+
+function pinQuotePieces(pin: Pin): MarkPiece[] | null {
+  if (!META || isFigureKind(META.kind) || pin.stale || pin.el) return null;
+  const boxes = Array.isArray(pin.boxes) ? pin.boxes.filter(isPiece) : [];
+  const region = pin.kind === 'region';
+  if (!pin.est && pin.pdf_build && pin.pdf_build === META.pages_build && pin.page && isFrac(pin.frac)) {
+    const placement = { page: pin.page, frac: pin.frac };
+    if (pin.quote === '' && (region || pin.scope === 'para' || pin.scope === 'raw' || pin.scope?.startsWith('env')))
+      return [placement];
+    if (pin.quote && (region || isTextSelection(pin) || pin.scope?.startsWith('env'))) {
+      const page = measuredPage(pin.page);
+      const passage = page && replayPassage(pin, page, pin.frac, pin.quote);
+      if (passage) return passage.pieces.map((frac) => ({ page: pin.page, frac }));
+    }
+    const drag = quoteDrag(pin, boxes, META.pages_build);
+    if (drag) return [drag];
+  }
+  if (!buildsFromSource(META.kind) || !isTextSelection(pin)) return null;
+  const number = boxes[0]?.page;
+  if (!number || !boxes.every((piece) => piece.page === number)) return null;
+  const page = measuredPage(number);
+  return page ? matchedQuote(page, pin.quote || '', boxes) : null;
+}
+export {
+  restoreDrag,
+  quoteDrag,
+  pinQuotePieces,
+  readMarkedPage,
+  dragPage,
+  prepareDrag,
+  dragChoice,
+  dragPieces,
+  changeDragMode,
+};

@@ -665,6 +665,15 @@ class DeclaredEndpointAnswers(AccessBase):
             join_revision_workers(self)
             self.answer("RevisionBuildStatus", "GET", "/api/revision-build?doc=ms&%s&pin=%d" % (commit, self.pin))
 
+        # Both the source and image-only history report partial coverage above 64 distinct paths.
+        self.md.write_text("".join(f"![plot](plot-{i}.png)\n" for i in range(65)), encoding="utf-8")
+        (self.src / "plot-0.png").write_bytes(PAGE_PNG)
+        figures = self.commit("Reference more than 64 figures")
+        self.answer("RevisionSources", "GET", f"/api/revision-source?doc=nt&images=1&commit={figures}")
+        (self.src / "plot-64.png").write_bytes(PAGE_PNG)
+        self.commit("Add the figure past the limit")
+        self.answer("RevisionsAnswer", "GET", "/api/revisions?doc=nt&images=1")
+
     def access_flows(self):
         """The owner's access screen: the read of an unmanaged and of a managed instance (with and without a tailnet
         list), the four writes, and the refusals the viewer expects of them."""
@@ -755,7 +764,7 @@ class DeclaredEndpointAnswers(AccessBase):
         for name, body in self.seen:
             collect(body, name)
         names = {name for name, _ in self.seen} | {"OutlineLabelRow", "RevisionPinScope", "RevisionCommitScope"}
-        names |= {"RangeFile", "RevisionSide"}
+        names |= {"RangeFile", "RevisionSide", "RevisionImage"}
         missing = sorted("%s.%s" % (n, f) for n in names for f in self.shapes[n] if f not in seen.get(n, set()))
         self.assertEqual([m for m in missing if m not in ENDPOINT_UNSEEN], [])
         self.assertEqual(sorted(set(ENDPOINT_UNSEEN) - set(missing)), [])

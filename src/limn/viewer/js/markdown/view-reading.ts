@@ -3,6 +3,7 @@ import { $, findAll, findMaybe, findClosest } from '../platform/dom.ts';
 import { setReadingSpot, MARKDOWN_VIEW } from './state.ts';
 import { isMarkdownDoc } from '../documents/state.ts';
 import { DOC, scrollMotion } from '../app/state.ts';
+import { chosenPassage } from './view-passages.ts';
 import { revealBox, selectionRoom } from '../pdf/input-selection.ts';
 import { setOutlineSelected, markOutline } from '../pdf/view-outline.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
@@ -161,7 +162,7 @@ function keepReadingSpot() {
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
-  if (spot.sel) revealBox(findMaybe(document, '#md .md-sel', HTMLElement), true);
+  if (spot.sel) revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement), true);
   readSpot(true);
 }
 // Something above the reading spot changed its height while the width stood - an image that got its size or gave way to
@@ -214,7 +215,7 @@ function isColumnShown() {
 // Whether any of the chosen lines (.md-sel) stands in the part of the document area they can be seen in
 // (selectionRoom).
 function isChosenSeen() {
-  const chosen = document.querySelector('#md .md-sel');
+  const chosen = chosenPassage() || document.querySelector('#md .md-sel');
   if (!chosen) return false;
   const rect = chosen.getBoundingClientRect(),
     room = selectionRoom();

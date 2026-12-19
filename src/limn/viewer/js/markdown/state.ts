@@ -74,6 +74,7 @@ type RenderContext = {
   heads: DrawnHeading[];
   tex: number | null;
   treeDoc?: string;
+  historical?: boolean;
 };
 // A fresh render context for lines: nothing built, its first text the file's first, its math kept as characters.
 function newRenderContext(lines: string[]): RenderContext {

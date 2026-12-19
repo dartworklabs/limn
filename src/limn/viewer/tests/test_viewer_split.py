@@ -20,7 +20,7 @@ from limn.administration import serve_documents as startup_documents
 
 import helpers_figure
 from helpers import minimal_pdf, ps
-from helpers_browser import VIEWPORTS, BrowserBase, booted, settle, watch_idle
+from helpers_browser import VIEWPORTS, BrowserBase, Finger, booted, settle, watch_idle
 
 BUILD = helpers_figure.BUILD1
 DOCS = ["ms=본문:main.tex", "rv=리뷰어:reviewer.pdf", "nt=노트:note.md", "tx=코드:check.py"]
@@ -42,7 +42,7 @@ ENGLISH_PARTS = """() => {
   const out = [], said = el => {
     for (const name of ['aria-label', 'data-tip', 'title']) if (el.getAttribute(name)) out.push(el.getAttribute(name));
   };
-  for (const s of ['#split-open', '#m-split', '#split-grip', '#split', '#split-head']) said(document.querySelector(s));
+  for (const s of ['#split-open', '#m-split', '#split-grip', '#split-swap', '#split', '#split-head']) said(document.querySelector(s));
   for (const el of document.querySelectorAll('#split-head *:not(option)')) said(el);
   out.push(document.querySelector('#m-split').textContent);
   return out;
@@ -174,6 +174,94 @@ class SplitBase(BrowserBase):
         self.note.write_text(NOTE.replace("# 서론", "# " + heading), encoding="utf-8")
         later = time.time() + 5
         os.utime(self.note, (later, later))
+
+
+class DocumentViewMode(SplitBase):
+    """A tab changes the document while keeping the viewer's mode."""
+
+    def test_tabs_keep_changes_and_each_manuscripts_reading_position(self):
+        page = self.view()
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        page.click("#view-revisions")
+        page.wait_for_selector("#revision-view")
+        held = self.hold(page, "/api/meta", "rv")
+        page.click("#doc-links [data-doc=rv]")
+        self.wait_held(page, held)
+        self.assertTrue(page.is_visible("#revision-view"))
+        self.release(held)
+        page.wait_for_function("DOC==='rv'")
+        self.assertEqual(page.get_attribute("#view-revisions", "aria-pressed"), "true")
+        page.wait_for_selector("#revision-list:has-text('Git')")
+        self.assertFalse(page.is_visible("#revision-commits"))
+        page.click("#doc-links [data-doc=ms]")
+        page.wait_for_function("DOC==='ms'")
+        self.assertTrue(page.is_visible("#revision-view"))
+        page.click("#view-manuscript")
+        settle(page)
+        self.assertEqual(page.evaluate("topAnchor().page"), 2)
+        page.click("#doc-links [data-doc=rv]")
+        page.wait_for_function("DOC==='rv'")
+        self.assertTrue(page.is_visible("#left"))
+
+    def test_resizing_during_a_slow_history_read_cannot_reopen_the_previous_list(self):
+        page = self.view()
+        row = {"id": "a" * 40, "parents": [], "subject": "Manuscript only"}
+        self.hold(
+            page, "/api/revisions", "ms", lambda route: route.fulfill(json={"available": True, "revisions": [row]})
+        )
+        page.click("#view-revisions")
+        page.wait_for_selector("#revision-commits .rc-row")
+        held = self.hold(page, "/api/revisions", "rv")
+        page.click("#doc-links [data-doc=rv]")
+        self.wait_held(page, held)
+        page.set_viewport_size({"width": 790, "height": 900})
+        page.wait_for_selector("body.lay-mid")
+        self.assertFalse(page.is_visible("#revision-commits"))
+        self.assertFalse(page.is_visible("#revision-controls"))
+        self.release(held)
+        page.wait_for_selector("#revision-list:has-text('Git')")
+
+    def test_a_failed_tab_switch_leaves_the_current_comparison_open(self):
+        page = self.view()
+        page.click("#view-revisions")
+        held = self.hold(page, "/api/meta", "rv")
+        page.click("#doc-links [data-doc=rv]")
+        self.wait_held(page, held)
+        for route in held["routes"]:
+            route.abort()
+        page.wait_for_function("SWITCH_TO===null")
+        self.assertEqual(self.state(page)["main"], "ms")
+        self.assertTrue(page.is_visible("#revision-view"))
+
+    def test_a_tab_without_a_changes_mode_temporarily_shows_its_manuscript(self):
+        page = self.view()
+        # Give the reviewer's PDF the same view capabilities as a Typst build.
+        meta = page.evaluate("async () => (await fetch('/api/meta?doc=rv')).json()")
+        meta["kind"] = "typst"
+        self.hold(page, "/api/meta", "rv", lambda route: route.fulfill(json=meta))
+        page.click("#view-revisions")
+        page.click("#doc-links [data-doc=rv]")
+        page.wait_for_function("DOC==='rv'")
+        self.assertTrue(page.is_visible("#left"))
+        self.assertFalse(page.is_visible("#view-revisions"))
+        page.click("#doc-links [data-doc=ms]")
+        page.wait_for_function("DOC==='ms'")
+        self.assertTrue(page.is_visible("#revision-view"))
+
+    def test_phone_navigation_keeps_changes_until_the_user_selects_manuscript(self):
+        page = self.view(device=PHONE)
+        page.tap("#btn-pos")
+        page.tap("#ns-view [data-mode=revisions]")
+        page.wait_for_selector("#revision-view")
+        page.tap("#btn-pos")
+        page.tap("#ns-docs-list [data-doc=rv]")
+        page.wait_for_function("DOC==='rv'")
+        self.assertTrue(page.is_visible("#revision-view"))
+        page.tap("#btn-pos")
+        self.assertEqual(page.get_attribute("#ns-view [data-mode=revisions]", "aria-checked"), "true")
+        page.tap("#ns-view [data-mode=manuscript]")
+        page.wait_for_selector("#left")
 
 
 class OpenAndClose(SplitBase):
@@ -375,6 +463,92 @@ class Swap(SplitBase):
     """[⇄] trades the two documents, each at the spot the other pane had; a switch that fails leaves both, a document
     chosen while the switch is under way stays."""
 
+    def test_swap_is_centered_on_the_grip_and_preserves_the_split(self):
+        """The swap target straddles the divider in either orientation and leaves its position alone."""
+        for device, axis in ((DESKTOP, "x"), (PHONE, "y")):
+            with self.subTest(axis=axis):
+                page = self.view(device=device, prefs={"splitShare": 0.4})
+                self.open_split(page, "nt")
+                grip, swap = box(page, "#split-grip"), box(page, "#split-swap")
+                icon = page.locator("#split-open svg" if axis == "x" else "#btn-split svg")
+                self.assertTrue(icon.is_visible())
+                self.assertEqual(
+                    icon.evaluate("e=>getComputedStyle(e).transform"),
+                    "none" if axis == "x" else "matrix(0, 1, -1, 0, 0, 0)",
+                )
+                for coord, size in (("x", "width"), ("y", "height")):
+                    offset = abs(swap[coord] + swap[size] / 2 - grip[coord] - grip[size] / 2)
+                    self.assertLessEqual(offset, 0.5)
+                # The separator remains draggable on both sides, without decoration flanking the button.
+                self.assertEqual(
+                    page.locator("#split-grip").evaluate("e=>getComputedStyle(e,'::before').content"), "none"
+                )
+                for delta in (-36, 36):
+                    x = grip["x"] + grip["width"] / 2 + (delta if axis == "y" else 0)
+                    y = grip["y"] + grip["height"] / 2 + (delta if axis == "x" else 0)
+                    self.assertEqual(
+                        page.evaluate("([x,y]) => document.elementFromPoint(x,y).id", [x, y]), "split-grip"
+                    )
+                if device == PHONE:
+                    self.assertLessEqual(swap["y"] + swap["height"], box(page, "#split-head")["y"])
+                    page.tap("#split-swap")
+                else:
+                    page.click("#split-swap")
+                page.wait_for_function("DOC==='nt' && SPLIT.doc==='ms'")
+                settle(page)
+                self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "40")
+
+    def test_dragging_from_the_center_resizes_without_swapping(self):
+        """A drag from the button resizes the panes, and the next tap or click still swaps them."""
+        for device, coord, dx, dy in ((DESKTOP, "x", 60, 0), (PHONE, "y", 0, 60)):
+            with self.subTest(axis=coord):
+                page = self.view(device=device)
+                self.open_split(page, "nt")
+                swap = box(page, "#split-swap")
+                x, y = swap["x"] + swap["width"] / 2, swap["y"] + swap["height"] / 2
+                if device == PHONE:
+                    Finger(page.context.new_cdp_session(page)).down(x, y).glide(x + dx, y + dy).up()
+                else:
+                    page.mouse.move(x, y)
+                    page.mouse.down()
+                    page.mouse.move(x + dx, y + dy, steps=5)
+                    page.mouse.up()
+                settle(page)
+                self.assertAlmostEqual(box(page, "#split-swap")[coord], swap[coord] + 60, delta=1)
+                self.assertEqual(self.state(page)["main"], "ms")
+                if device == PHONE:
+                    page.tap("#split-swap")
+                else:
+                    page.click("#split-swap")
+                page.wait_for_function("DOC==='nt' && SPLIT.doc==='ms'")
+
+    def test_drag_highlights_the_swap_control_and_dismisses_its_tooltip(self):
+        """Feedback stays on the divider while it moves, with no tooltip left at the point of the press."""
+        page = self.view()
+        self.open_split(page, "rv")
+        grip = page.locator("#split-grip")
+        color = "e => getComputedStyle(e).backgroundColor"
+        idle = grip.evaluate(color)
+        swap = page.locator("#split-swap")
+        swap_color = swap.evaluate(color)
+        before = box(page, "#split-grip")
+        # A press near the left edge of the extended hit area keeps its offset as the grip moves.
+        x, y = before["x"] - 6, before["y"] + before["height"] / 2 - 36
+        page.mouse.move(x, y)
+        page.wait_for_selector("#tip:visible")
+        self.assertEqual(grip.evaluate(color), idle)
+        page.mouse.down()
+        self.assertFalse(page.is_visible("#tip"))
+        self.assertEqual(grip.evaluate(color), idle)
+        page.wait_for_function(
+            "idle => getComputedStyle(document.querySelector('#split-swap')).backgroundColor !== idle", arg=swap_color
+        )
+        page.mouse.move(x + 60, y)
+        page.mouse.up()
+        settle(page)
+        self.assertAlmostEqual(box(page, "#split-grip")["x"], before["x"] + 60, delta=1)
+        self.assertEqual(self.state(page)["main"], "ms")
+
     def test_the_panes_trade_documents_and_spots(self):
         page = self.view()
         page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
@@ -461,13 +635,20 @@ class Swap(SplitBase):
         kept = page.evaluate("new Map(JSON.parse(sessionStorage.getItem('pinDocView') || '[]')).get('rv')")
         self.assertEqual(kept["page"], 2, "the swap put back rv's older view over the one kept since")
 
-    def test_the_main_pane_hidden_by_the_changes_view_gives_its_kept_page(self):
+    def test_the_changes_view_hides_the_split_and_returns_both_documents(self):
+        """Changes use the full document area. Returning restores both panes and the manuscript's reading spot."""
         page = self.view()
         page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
         settle(page)
         self.open_split(page, "rv")
         page.click("#view-revisions")
         page.wait_for_function("document.body.classList.contains('revision-open')")
+        for selector in ("#split", "#split-grip", "#split-swap"):
+            self.assertFalse(page.is_visible(selector), selector)
+        page.click("#view-manuscript")
+        self.wait_drawn(page)
+        self.assertEqual(self.state(page)["hash"], "#doc=ms&side=rv")
+        self.assertTrue(page.is_visible("#split-grip"))
         page.click("#split-swap")
         page.wait_for_function("DOC==='rv' && SPLIT.doc==='ms' && !!document.querySelector('#split-body .sp-pg')")
         settle(page)
@@ -624,7 +805,7 @@ class Keyboard(SplitBase):
             self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), now, key)
         center, side = box(page, "#pdf-center"), box(page, "#split")
         self.assertAlmostEqual(side["width"] / (center["width"] + side["width"]), 0.25, delta=0.02)
-        page.dblclick("#split-grip")
+        page.dblclick("#split-grip", position={"x": 3, "y": box(page, "#split-grip")["height"] / 2 + 36})
         settle(page)
         self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "50")
 
@@ -636,6 +817,37 @@ class Keyboard(SplitBase):
 
 class Bands(SplitBase):
     """The panes stand side by side on a wide area and one under the other on a narrow one."""
+
+    def test_closed_launch_buttons_predict_the_orientation_after_resizing(self):
+        page = self.view(device=PHONE, prefs={"midClosed": True})
+        for width, stacked in ((449, True), (1024, False), (673, True), (877, False)):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 901})
+                orientation = "horizontal" if stacked else "vertical"
+                page.wait_for_function(
+                    "expected => document.querySelector('#split-grip').getAttribute('aria-orientation') === expected",
+                    arg=orientation,
+                    timeout=3500,
+                )
+                self.assertFalse(page.is_visible("#split"))
+                selector = "#btn-split svg" if width == 449 else "#split-open svg"
+                if not page.is_visible(selector):
+                    page.click("#btn-more")
+                    selector = "#m-split svg"
+                self.assertTrue(page.is_visible(selector))
+                expected = "matrix(0, 1, -1, 0, 0, 0)" if stacked else "none"
+                self.assertEqual(page.locator(selector).evaluate("i => getComputedStyle(i).transform"), expected)
+                if page.is_visible("#more"):
+                    page.keyboard.press("Escape")
+
+    def test_overlay_is_counted_before_both_panes_are_visible(self):
+        page = self.view(device={"viewport": {"width": 877, "height": 901}})
+        self.assertEqual(page.get_attribute("#split-grip", "aria-orientation"), "vertical")
+        page.click("#nav-side")
+        settle(page)
+        self.assertEqual(page.get_attribute("#split-grip", "aria-orientation"), "horizontal")
+        self.open_split(page)
+        self.assertEqual(self.state(page)["orient"], "stack")
 
     def test_a_phone_stands_the_panes_one_under_the_other(self):
         page = self.view(device=VIEWPORTS["phone 390x844"])
@@ -660,7 +872,7 @@ class Bands(SplitBase):
             "a press on the side pane went to the main one",
         )
         # A finger's 44px on the grip, centred on the bar across the whole width (.hit, responsive.css).
-        for fx, dy in ((0.25, -18), (0.5, 0), (0.75, 18)):
+        for fx, dy in ((0.25, -18), (0.75, 18)):
             at = [grip["x"] + grip["width"] * fx, grip["y"] + grip["height"] / 2 + dy]
             self.assertEqual(page.evaluate("([x, y]) => document.elementFromPoint(x, y).id", at), "split-grip", at)
         # The room at each pane's end stays: the last line or page scrolls up past the pane's middle.
@@ -676,6 +888,28 @@ class Bands(SplitBase):
                 )
                 self.assertLess(end, 0.5)
 
+    def test_opening_pins_keeps_both_documents_and_their_controls_reachable(self):
+        page = self.view(device={"viewport": {"width": 877, "height": 901}, "device_scale_factor": 2})
+        self.open_split(page, "rv")
+        self.assertEqual(self.state(page)["orient"], "row")
+        page.click("#nav-side")
+        page.wait_for_function("document.body.classList.contains('split-stack')")
+        settle(page)
+        for selector in ("#left", "#split", "#split-swap", "#split-close"):
+            rect = box(page, selector)
+            self.assertLessEqual(rect["x"] + rect["width"], box(page, "#grip")["x"] + 1, selector)
+        page.click("#view-revisions")
+        page.wait_for_selector("#revision-view")
+        self.assertFalse(page.is_visible("#split"))
+        self.assertAlmostEqual(box(page, "#revision-inner")["width"], box(page, "#grip")["x"], delta=1)
+        page.click("#view-manuscript")
+        page.wait_for_selector("#split-swap")
+        self.assertEqual(self.state(page)["doc"], "rv")
+        self.assertTrue(page.is_visible("#right"))
+        self.assertEqual(page.get_attribute("#nav-side", "aria-expanded"), "true")
+        page.click("#nav-side")
+        page.wait_for_function("document.body.classList.contains('split-row')")
+
     def test_a_wide_tablet_stands_them_side_by_side(self):
         page = self.view(device=VIEWPORTS["tablet 1024x768"], prefs={"midClosed": True})
         self.open_split(page)
@@ -685,6 +919,10 @@ class Bands(SplitBase):
         page = self.view(device=VIEWPORTS["tablet 1024x768"])
         self.open_split(page)
         self.assertEqual(self.state(page)["orient"], "stack", "1024 less the pin panel leaves the area under 720px")
+        # The panel grip's 44px touch area used to take the close button in the stacked header.
+        page.tap("#split-close", timeout=3000)
+        self.assertFalse(page.is_visible("#split"))
+        self.assertEqual(page.get_attribute("#nav-side", "aria-expanded"), "true")
 
     def test_a_narrow_foldable_stands_them_one_under_the_other(self):
         page = self.view(device=VIEWPORTS["fold inner 673x841"])

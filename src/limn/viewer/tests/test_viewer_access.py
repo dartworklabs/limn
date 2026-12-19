@@ -544,7 +544,7 @@ class AccessRefusals(AccessScreenBase):
         self.assertEqual(self.count(page, self.row(VIEWER["login"])), 1)
         self.write_people([OWNER, EDITOR, SECOND_OWNER])  # carol gone, frank arrived, as `limn member` would leave it
         page.keyboard.press("Escape")
-        page.click("#btn-more")
+        page.wait_for_selector("#more[open]")
         page.click("#m-access")
         page.wait_for_selector(self.row(SECOND_OWNER["login"]))
         self.assertEqual(self.count(page, self.row(VIEWER["login"])), 0)
@@ -560,7 +560,7 @@ class AccessRefusals(AccessScreenBase):
         page.keyboard.press("Escape")
         self.write_people([OWNER, EDITOR, VIEWER, NEW_EDITOR])  # another door adds a member while this one is shut
         page.evaluate("window.__holdAccess = true")
-        page.click("#btn-more")
+        page.wait_for_selector("#more[open]")
         page.click("#m-access")
         page.click('[data-act="access-manage"]')
         page.uncheck('input[data-acc-check="%s"]' % EDITOR["login"])
@@ -580,7 +580,7 @@ class AccessRefusals(AccessScreenBase):
         page.uncheck('input[data-acc-check="%s"]' % EDITOR["login"])
         page.keyboard.press("Escape")
         self.write_people([OWNER, EDITOR, VIEWER, NEW_EDITOR])  # so the reopen's read is visible when it lands
-        page.click("#btn-more")
+        page.wait_for_selector("#more[open]")
         page.click("#m-access")
         page.click('[data-act="access-manage"]')
         page.wait_for_selector('input[data-acc-check="%s"]' % NEW_EDITOR["login"])
@@ -601,7 +601,7 @@ class AccessRefusals(AccessScreenBase):
         page.check(box)  # a decision of the owner's own now, not the default
         page.keyboard.press("Escape")
         self.write_people([OWNER, EDITOR, dict(VIEWER, role="editor")])  # the other door promotes them
-        page.click("#btn-more")
+        page.wait_for_selector("#more[open]")
         page.click("#m-access")
         page.click('[data-act="access-manage"]')
         page.wait_for_selector('label.acc-check:has(%s) .acc-seen:text-is("편집")' % box)
@@ -622,10 +622,10 @@ class AccessRefusals(AccessScreenBase):
         page.keyboard.press("Escape")
         self.write_people([OWNER, EDITOR, VIEWER, NEW_EDITOR])
         page.evaluate("window.__holdAccess = true")
-        page.click("#btn-more")
+        page.wait_for_selector("#more[open]")
         page.click("#m-access")  # the first read, held
         page.keyboard.press("Escape")
-        page.click("#btn-more")
+        page.wait_for_selector("#more[open]")
         page.click("#m-access")  # the second read, held, sent before the first has an answer
         page.click('[data-act="access-manage"]')
         page.evaluate("window.__heldAccess.shift()()")  # the first answer: the new member arrives, checked
@@ -650,7 +650,7 @@ class AccessRefusals(AccessScreenBase):
         self.assertNotIn(EDITOR["login"], [x["login"] for x in stored])
         self.fail_reads = False
         page.keyboard.press("Escape")
-        page.click("#btn-more")
+        page.wait_for_selector("#more[open]")
         page.click("#m-access")
         page.wait_for_selector("#access-body .acc-sec")
         self.assertEqual(self.count(page, self.row(EDITOR["login"])), 0)
@@ -679,6 +679,14 @@ class AccessRefusals(AccessScreenBase):
 
 class AccessDialog(AccessScreenBase):
     """The dialog's own behaviour: Escape, a click outside, Tab."""
+
+    def test_back_returns_to_the_refreshed_menu_entry(self):
+        page = self.open_screen()
+        page.click("#access .more-back")
+        page.wait_for_selector("#more[open] #m-access:focus")
+        page.click("#m-access")
+        page.click('[data-act="access-close"]')
+        self.assertFalse(page.is_visible("#more"))
 
     def test_escape_and_backdrop_close_the_panel(self):
         """Esc closes it on the desktop; a click on the backdrop closes it on the desktop and on a phone's sheet."""

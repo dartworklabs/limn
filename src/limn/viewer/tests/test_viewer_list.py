@@ -352,6 +352,7 @@ class PinListLoading(unittest.TestCase):
                 js_esc(),
                 js_markup(),
                 JS_OFFLINE_STUBS,
+                extract_js_fn("takeLanguageMenu"),
                 extract_js_fn("boot"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"),
@@ -418,6 +419,7 @@ class PinListLoading(unittest.TestCase):
                 js_esc(),
                 js_markup(),
                 JS_OFFLINE_STUBS,
+                extract_js_fn("takeLanguageMenu"),
                 extract_js_fn("boot"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"),

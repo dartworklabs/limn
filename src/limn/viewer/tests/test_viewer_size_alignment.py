@@ -209,6 +209,8 @@ class OutlineColumns(SizeAlignmentBase):
             page.wait_for_function(
                 "document.querySelector('#nav-sheet').open||!document.body.classList.contains('outline-collapsed')"
             )
+        if sel == "#ns-outline-items":
+            page.click("#ns-outline-toggle")
         laid_out(page)
         self.assertEqual(fonts_ready(page), "loaded")  # the outline's own characters have their slices
         rows: list[dict] = page.evaluate(OUTLINE_ROWS, sel)

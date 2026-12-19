@@ -6,12 +6,21 @@
 // again since is refused (409 conflict) instead of confirmed (ADR-0013). docs/handbook/viewer.md §스레드와 검토 has the
 // rules.
 import { DONE_ALL, MENTION_ONLY, OPEN_ALL, OPEN_CARDS, REVIEW_ALL, setReviewAll } from '../app/state.ts';
-import { setReviewPick, REVIEW_PICK, showsResult } from './view-review-pick.ts';
+import {
+  setReviewPick,
+  REVIEW_PICK,
+  REVIEW_EDITS,
+  reviewCandidates,
+  bulkReviews,
+  showsResult,
+} from './view-review-pick.ts';
 import { errText, translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 import { SECTION_OPEN, savePrefs, setSectionOpen } from '../platform/prefs.ts';
 import { api, isApiError, isRefusal } from '../platform/api.ts';
 import { bannerNote, deferred, deferredNote, lineNote, quietNote } from '../platform/notices.ts';
-import { showChange } from '../revisions/flow.ts';
+import { recordedReviewEdit } from './rules-review-groups.ts';
+import { pdoc, withDocQuery } from '../documents/state.ts';
+import { matchRevision, REVISION_RECENT, showChange } from '../revisions/flow.ts';
 import { mentionsMe } from './view-card-parts.ts';
 import { drawPins, jumpToCard, loadPins, marks } from './flow-list.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
@@ -21,6 +30,54 @@ import { pinState } from '../app/rules-pins.ts';
 import { CONFIRMING, CONFIRMING_PIN, markMine } from './state.ts';
 import { listReview } from './view-list-sections.ts';
 
+// A pick checks the visible candidates once, serially. Opening a large inbox must not fan out into
+// one request per pin. Beyond the recent window or this read budget, keep the individual actions.
+const REVIEW_CHECK_LIMIT = 12;
+async function checkReviewGroups(pick: Map<number, string>, list: Pin[]) {
+  const history = new Map<string, RevisionRow[]>();
+  const candidates = reviewCandidates(list).slice(0, REVIEW_CHECK_LIMIT);
+  for (const { stamp } of candidates) REVIEW_EDITS.set(stamp, undefined);
+  let reads = 0;
+  for (const { stamp, pins } of candidates) {
+    const pin = pins[0],
+      doc = pdoc(pin);
+    let edit = null;
+    try {
+      if (!history.has(doc) && reads < REVIEW_CHECK_LIMIT) {
+        history.set(doc, []);
+        reads++;
+        const result = await api('GET /api/revisions', {
+          query: withDocQuery('?limit=50', doc),
+          silent: true,
+          wait: 5000,
+        });
+        if (pick !== REVIEW_PICK) return;
+        history.set(doc, result.data.revisions || []);
+      }
+      const rows = history.get(doc) || [];
+      const match = matchRevision(pin.close_ref, rows, REVISION_RECENT);
+      if (
+        match?.via === 'sha' &&
+        reads < REVIEW_CHECK_LIMIT &&
+        rows.filter((row) => matchRevision(pin.close_ref, [row], 1)).length === 1
+      ) {
+        reads++;
+        const answer = await api('GET /api/revision-diff', {
+          query: withDocQuery('?commit=' + encodeURIComponent(match.id) + '&pin=' + pin.id, doc),
+          silent: true,
+          wait: 5000,
+        });
+        edit = recordedReviewEdit(answer.data, match.id, pin);
+      }
+    } catch {
+      // History may be unavailable. The user can still read each response and open its full changes.
+    }
+    if (pick !== REVIEW_PICK) return;
+    REVIEW_EDITS.set(stamp, edit);
+    drawPins();
+  }
+}
+
 // Starts (on) or ends picking. Starting opens a collapsed section (and keeps it open, as [검토 M] does), brings the
 // section to the top of the list and gives the focus to [모두 고르기]; ending gives it back to [골라서 확인].
 function setReviewPicking(on: boolean) {
@@ -29,10 +86,11 @@ function setReviewPicking(on: boolean) {
     setSectionOpen('review', true);
     savePrefs({ sec: SECTION_OPEN });
   }
+  if (on && REVIEW_PICK) checkReviewGroups(REVIEW_PICK, listReviewShown());
   drawPins();
   // the section, not its head: a stuck head is where it is shown already and would not scroll
   if (on) $('#sec-review').scrollIntoView({ block: 'start' });
-  const target = on ? $('#rv-all') : $('#review-pick');
+  const target = on && !$('#rv-all')?.disabled ? $('#rv-all') : $('#review-pick');
   if (target && target.getClientRects().length) target.focus({ preventScroll: true });
 }
 
@@ -52,16 +110,18 @@ function goToReviewCard(id: number) {
 function tickResultBox(box: HTMLInputElement) {
   if (!REVIEW_PICK) return;
   const list = listReviewShown();
-  if (box.id === 'rv-all') {
-    setReviewPick(
-      new Map(box.checked ? list.filter(showsResult).map((pin) => [pin.id, String(pin.done_at || '')]) : []),
+  let rows: Pin[];
+  if (box.id === 'rv-all') rows = bulkReviews(list);
+  else if (box.dataset.reviewGroup) {
+    const group = reviewCandidates(list).find(({ pins }) =>
+      pins.some((pin) => pin.id === Number(box.dataset.reviewGroup)),
     );
-  } else {
-    const id = Number(box.dataset.pick),
-      pin = list.find((listed) => listed.id === id);
-    if (!pin) return;
-    if (box.checked) REVIEW_PICK.set(id, String(pin.done_at || ''));
-    else REVIEW_PICK.delete(id);
+    if (!group?.edit || group.edit.separate) return;
+    rows = group.pins;
+  } else rows = list.filter((pin) => pin.id === Number(box.dataset.pick) && showsResult(pin));
+  for (const pin of rows) {
+    if (!box.checked) REVIEW_PICK.delete(pin.id);
+    else if (!REVIEW_PICK.has(pin.id)) REVIEW_PICK.set(pin.id, String(pin.done_at || ''));
   }
   drawPins();
 }

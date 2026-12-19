@@ -62,6 +62,7 @@ interface ComposerChoice {
 // offline: no lines, and its box in PDF points is kept so the same coordinates can be sent to pick once the
 // connection is back).
 interface PagePick extends PickAnswer, ComposerChoice {
+  downhill?: boolean; // The diagonal used for this drag, kept in the tab draft only.
   offline?: boolean;
   rect?: { x0: number; y0: number; x1: number; y1: number } | null;
 }
@@ -216,6 +217,7 @@ interface RevTarget {
   page: number;
   ref: string;
   region: boolean;
+  past?: boolean;
   commit?: string;
   via?: string;
   hit?: boolean;
@@ -226,7 +228,7 @@ interface RevTarget {
 
 // The changes view's quick range (revisions/flow.ts REVISION_VIEW.range, issue #188): mode is a RANGE_MODE value, start and end the
 // commits it spans (start the older; equal for one commit), endSet whether the end was chosen (pressed after the start, or
-// named by an update message), base the commit an update message's range is compared from (its last seen commit).
+// named by an update message), base the earlier selected snapshot or the update message's last seen commit.
 interface RevRange {
   mode: string;
   start: string;

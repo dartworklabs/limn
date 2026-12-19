@@ -15,12 +15,18 @@ button.badge-review{font-weight:600}
 .rv-n .ic{width:12px;height:12px}   /* the eye says what the purple count is (docs/handbook/viewer.md §토큰, UX audit P10) */
 .pin.st{border-color:var(--warning)}
 .pin.editing{border-color:var(--primary)}
-.pin.cur{box-shadow:0 0 0 2px var(--primary)}
+.pin.card:not(.st,.editing){border-color:transparent;box-shadow:var(--shadow-xs)}
+/* A quiet wash identifies the current card without changing its dimensions or status dot. */
+.pin.card:is(.cur,.editing,[aria-current=true]),.lsec:not(:has(.pin[aria-current])) .pin.card.open{
+  background:color-mix(in srgb,var(--primary) 6%,var(--note-paper))}
+/* Keep warning text legible on tinted cards and during the stronger focus flash. */
+.pin .badge-warning{background:color-mix(in srgb,var(--status-warning) 14%,var(--card))}
 .pin.flash{animation:pinflash 1.2s ease-in-out 1}
-@keyframes pinflash{0%,100%{box-shadow:0 0 0 2px var(--primary)}50%{box-shadow:0 0 0 5px var(--primary)}}
-.pin .n{color:var(--card-foreground);font-weight:700}
+@keyframes pinflash{50%{background:color-mix(in srgb,var(--primary) 12%,var(--note-paper))}}
+.pin .n,.arc-row .n{white-space:nowrap;font-variant-numeric:tabular-nums}
+.pin .n{color:var(--card-foreground);font-weight:600}
 .pin .n.go{cursor:pointer;color:var(--primary);border-radius:var(--radius);padding:0 var(--space-1);margin:0 calc(-1 * var(--space-1))}
-/* One unified link style (QA 2026-09-24): the card header's #number/line-range/N페이지 and a #12 inside a post are all "a reference
+/* One unified link style (QA 2026-09-24): the card header's number/line-range/N페이지 and a #12 inside a post are all "a reference
    that navigates or copies on click" - there used to be three distinct looks: bold dotted underline, blue, gray dotted underline. Now one:
    primary-color text, no underline at rest, solid underline on hover/focus. Gray text is non-clickable information (author/timestamp).
    Same inside a faded archive row - the row's text is faded and only the clickable words are in the primary color. */
@@ -33,7 +39,7 @@ button.badge-review{font-weight:600}
 .pin .head{flex-wrap:wrap;gap:var(--space-1) var(--space-2);min-height:var(--control-h)}
 .pin .head .loc{white-space:nowrap}
 .pin .head .pg-link{white-space:nowrap;flex:none}
-/* With a mouse the head's #N, line range and N쪽 are trimmed to their cap height (text-box), so the row centres one cap
+/* With a mouse the head's number, line range and N쪽 are trimmed to their cap height (text-box), so the row centres one cap
    height on the dot in any font (docs/handbook/viewer.md §글자 가운데): as line boxes the monospace range stood 1.9px over it
    and #N 0.8px. Each keeps a step over and under its trimmed line: a link's focus ring then clears its glyphs and holds its
    underline (round a box of the cap height alone the ring touched the digits). */
@@ -49,23 +55,21 @@ button.badge-review{font-weight:600}
 @media (pointer:coarse){.pin .quote{margin-block:var(--space-2)} .pin .tags:empty+.quote{margin-top:var(--space-4)}}
 .pin .acts{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:var(--space-2);margin-top:var(--space-2)}
 .pin .acts button{min-width:0;padding-left:var(--space-1);padding-right:var(--space-1)}
-/* The card's head link and its row of actions (docs/handbook/viewer.md §패널 정리 핀 카드). wide: the head's #N, line range and N쪽 and the
-   named grid [보기] [수정] [답글] [삭제] [완료]. compact: '#N · L… · N쪽' is one link (= [보기]), and the row is [삭제] [수정] [풀기] as
+/* The card's head link and its row of actions (docs/handbook/viewer.md §패널 정리 핀 카드). wide: the head's number, line range and N쪽 and the
+   named grid [보기] [수정] [답글] [삭제] [완료]. compact: 'No. N · L… · N쪽' is one link (= [보기]), and the row is [삭제] [수정] [풀기] as
    icons ...... [답글] [완료] - six equal buttons were 40px wide in a 279px tablet panel (diagnosis P4). */
 .pin .go-all{display:none}
 .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .ic{display:none}
 body.compact .pin .go-all{display:inline-flex;align-items:center;white-space:nowrap;color:var(--primary);font-weight:600;cursor:pointer;border-radius:var(--radius)}
 body.compact .pin .head>:is(.n.go,.loc,.pg-link){display:none}
-body.compact .pin .acts{display:flex;align-items:center;gap:var(--space-3)}
+body.compact .pin .acts{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-1)}
 body.compact .pin .acts .b-view{display:none}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .ic{display:inline-block}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim) .lbl{display:none}
 body.compact .pin .acts :is(.b-edit,.b-drop,.b-unclaim,.b-pair){flex:none;padding:0;width:var(--control-h)}
-/* The three icons share one neutral fill and size; only the delete glyph is red, and [삭제] keeps one more spacing step from [수정]
-   so a thumb meant for edit does not land on delete. */
-body.compact .pin .acts .b-drop{background:var(--secondary);margin-right:var(--space-2)}
+/* Keep the same gap between all actions. Only the delete glyph is red. */
+body.compact .pin .acts .b-drop{background:var(--secondary)}
 @media (hover:hover){body.compact .pin .acts .b-drop:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--destructive) 12%,var(--secondary))}}
-body.compact .pin .acts .b-reply{margin-left:auto}   /* the row's order is the markup's (cardActs), so Tab follows what is seen */
 body.compact .pin .acts button:not(.btn-icon){padding-left:var(--space-3);padding-right:var(--space-3)}
 button.b-close{font-weight:600}
 /* Buttons inside a card are borderless and filled (secondary) - so six bordered buttons never line up inside an already-bordered card.

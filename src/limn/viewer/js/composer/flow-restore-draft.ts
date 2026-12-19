@@ -14,6 +14,7 @@ import { lineNote } from '../platform/notices.ts';
 import { applySide, setSide } from '../layout/flow.ts';
 import { drawBox, newBox, pendingBadge, revealBox } from '../pdf/input-selection.ts';
 import { relevelForLineView } from '../markdown/flow-pick.ts';
+import { restoreDrag } from '../pdf/view-quote.ts';
 import { cancelSelection, discardSelection, renderComposer, setKind } from './flow-selection.ts';
 import { recomputeOverlap } from './view-overlap.ts';
 import { ASSIGN_NEW, setAssignNewValue, setAssignNewTouched } from './state-assignee.ts';
@@ -236,6 +237,7 @@ function isPagePick(value: unknown): value is PagePick {
     absentOr(value.view_only, (only) => typeof only === 'boolean') &&
     absentOr(value.pdf, isString) &&
     absentOr(value.n_chars, isNumber) &&
+    absentOr(value.downhill, (downhill) => typeof downhill === 'boolean') &&
     absentOr(value.offline, (offline) => typeof offline === 'boolean') &&
     absentNullOr(value.rect, isPointBox) &&
     hasComposerChoice(value)
@@ -348,6 +350,11 @@ function restoreDraft() {
     $('#c-body').hidden = false;
     $('#composer').hidden = false;
     renderComposer();
+    if (page && keptPick.page && typeof keptPick.downhill === 'boolean') {
+      restoreDrag(page, keptPick, keptPick.downhill, () => {
+        if (keptPick === COMPOSE.current) renderComposer();
+      });
+    }
     rememberRestoredDraft(key, raw, keptPick);
     setSide(true);
     applySide();

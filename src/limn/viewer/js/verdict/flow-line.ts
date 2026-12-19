@@ -1,9 +1,8 @@
 // Draw page verdict lines and track the line that follows the reading page.
-import { VERDICT_PLACE, LAYOUT_MODE } from '../app/rules-tables.ts';
-import { META, PINS, REVIEW_ALL, DONE, LAYOUT, COARSE_POINTER_QUERY } from '../app/state.ts';
+import { VERDICT_PLACE } from '../app/rules-tables.ts';
+import { META, PINS, REVIEW_ALL, DONE, COARSE_POINTER_QUERY } from '../app/state.ts';
 import { pageVerdictsOn } from '../documents/state.ts';
 import { glideInto, arrivalWatch, scrollTopFor } from '../layout/flow-scroll.ts';
-import { setSide } from '../layout/flow.ts';
 import { figureTop, arrivePage } from '../pdf/view-page-jump.ts';
 import { findMaybe, focusedElement, findClosest, $$, findAll, searchToPage, $, typingNow } from '../platform/dom.ts';
 import { translateTemplate } from '../platform/i18n.ts';
@@ -218,7 +217,6 @@ function jumpToPageLine(id: number) {
   const pin = PINS.find((x) => x.id === id) || REVIEW_ALL.find((x) => x.id === id) || DONE.find((x) => x.id === id);
   const target = pin && pageTargetOf(pin, META ? META.kind : undefined);
   if (!target) return false;
-  if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   const flash = (element: HTMLElement) => {
     element.classList.remove('flash');
     void element.offsetWidth;

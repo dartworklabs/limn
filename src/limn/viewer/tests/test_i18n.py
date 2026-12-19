@@ -226,7 +226,9 @@ class MessageTable(unittest.TestCase):
         for s in (
             "PDF 재빌드",
             "도움말",
-            "더보기",
+            "메뉴",
+            "도구 및 설정",
+            "메뉴로 돌아가기",
             "선택",
             "닫힌 핀",
             "— 사용법",
@@ -311,7 +313,7 @@ class BrowserLanguage(ChromiumTestCase):
         page = self.open("?lang=en", "ko-KR")
         self.assertEqual(page.evaluate("document.documentElement.lang"), "en")
         self.assertEqual(page.text_content("#btn-rebuild .lbl").strip(), UI_EN["PDF 재빌드"])
-        self.assertEqual(page.get_attribute("#btn-more", "aria-label"), UI_EN["더보기"])
+        self.assertEqual(page.get_attribute("#btn-more", "aria-label"), UI_EN["메뉴"])
         # the language segment checks the current language (it showed the other one's name, UX audit P4.4)
         self.assertEqual(page.text_content("#m-lang [aria-checked=true]").strip(), "English")
         page.evaluate("lineNote('저장을 되돌렸습니다',NOTICE_KIND.OK)")
@@ -899,7 +901,7 @@ class EnglishChrome(ChromiumTestCase):
         ):
             self.assertIn(s, text)
         self.assertRegex(page.title(), r"^Limn · Demo · 본문 · 열린 6 · 검토 2$")
-        self.assertEqual(page.get_attribute("#jump", "placeholder"), "쪽 이동")
+        self.assertEqual(page.text_content('#page-pop label[for="page-pop-in"]'), "쪽 이동")
 
     def test_toolbar_fits_one_row_in_both_languages(self):
         for lang in ("ko", "en"):
@@ -913,15 +915,17 @@ class EnglishChrome(ChromiumTestCase):
                     ".filter(e=>e.getClientRects().length&&!e.classList.contains('sp'))"
                     ".map(e=>Math.round(e.getBoundingClientRect().top))"
                 )
-                self.assertGreaterEqual(
-                    len(tops), 6
-                )  # [PDF 재빌드] [쪽 이동] [−] [+] [↔] [⋯] (the bell, theme and [?] went to [⋯])
+                self.assertEqual(len(tops), 6)  # Rebuild, zoom out/in, actual size, fit and menu.
                 self.assertEqual(len(set(tops)), 1, tops)
                 self.assertFalse(
                     page.evaluate(
                         "[...document.querySelectorAll('#bar1 button')].some(b=>b.scrollWidth>b.clientWidth+1)"
                     )
                 )
-                self.assertGreaterEqual(
-                    page.evaluate("document.querySelector('#jump').getBoundingClientRect().width"), 40
+                self.assertEqual(page.locator("#bar1 input").count(), 0)
+                icon = page.locator("#btn-rebuild .ic-refresh-cw")
+                self.assertTrue(icon.is_visible())
+                self.assertTrue(page.locator("#btn-rebuild .lbl").is_visible())
+                self.assertNotEqual(
+                    page.locator("#btn-rebuild").evaluate("e=>getComputedStyle(e).borderColor"), "rgba(0, 0, 0, 0)"
                 )

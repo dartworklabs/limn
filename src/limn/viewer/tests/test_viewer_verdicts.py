@@ -257,10 +257,10 @@ class NoticeFocus(VerdictBase):
         """The focus on something else stays there: the window takes nothing from a person who has moved on."""
         page = self.on("fig")
         act = self.chip(page)
-        page.locator("#jump").focus()
+        page.locator("#section-page").focus()
         page.evaluate(self.END)
         page.wait_for_function("s => !document.querySelector(s)", arg=act)
-        self.assertEqual(page.evaluate(self.WHERE), "jump")
+        self.assertEqual(page.evaluate(self.WHERE), "section-page")
 
     def test_the_end_of_a_window_without_page_lines_leaves_the_focus_on_the_pages(self):
         """On a document with no page lines ("ms") the focus goes to the PDF's scroller, where the keys scroll."""
@@ -3240,11 +3240,12 @@ class Keys(VerdictBase):
         page = self.on("fig")
         page.evaluate("setScale(POINT_PX*1.5,false); ZOOMED=true")
         self.reading(page, 2)
-        page.focus("#jump")
+        page.click("#section-page")
         page.keyboard.press("1")
         settle(page)
-        self.assertEqual(page.input_value("#jump"), "1")
-        page.evaluate("document.querySelector('#jump').value=''; document.activeElement.blur(); openHelp()")
+        self.assertEqual(page.input_value("#page-pop-in"), "1")
+        page.keyboard.press("Escape")
+        page.evaluate("openHelp()")
         settle(page)
         page.keyboard.press("1")
         settle(page)
@@ -8163,7 +8164,7 @@ class RcRound4(VerdictBase):
         the glide where it was: an outline jump from page 4 to 40 stopped on page 5)."""
         page = self.on("fig", **self.PHONE)
         self.tall(page)
-        page.evaluate("goPage(2)")
+        page.evaluate("arrivePage(2)")
         page.wait_for_function(
             "()=>{const L=document.querySelector('#left'),t=L.scrollTop; if(window.__t===t){window.__n=(window.__n||0)+1;} else {window.__n=0; window.__t=t;} return window.__n>=10;}",
             polling=50,

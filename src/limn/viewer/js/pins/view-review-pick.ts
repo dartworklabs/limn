@@ -1,6 +1,8 @@
 // The review section's result rows and their selected revisions.
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
+import { markHiddenHtml } from '../platform/hidden-chars.ts';
+import { reviewCandidateKey, type ReviewEdit } from './rules-review-groups.ts';
 import { ORDER, SECTION_OPEN } from '../platform/prefs.ts';
 import { canConfirmReview } from '../documents/view-meta.ts';
 import { pinPlace } from '../pdf/view-figure.ts';
@@ -16,7 +18,9 @@ import { orderPins } from './view-list-sections.ts';
 // The ticked rows while the review section picks: pin id -> the done_at its row showed when it was ticked ('' for a
 // close with none). null while the section shows cards.
 let REVIEW_PICK: Map<number, string> | null = null;
+const REVIEW_EDITS = new Map<string, ReviewEdit | null | undefined>();
 function setReviewPick(value: Map<number, string> | null) {
+  REVIEW_EDITS.clear();
   REVIEW_PICK = value;
 }
 
@@ -51,13 +55,65 @@ function canPickReviews(list: Pin[]): boolean {
   return canConfirmReview() && list.length >= 2 && list.some(showsResult);
 }
 
+/** A matching close reference alone is insufficient. Tie answers to the exact set of listed close
+ * versions, so a replacement close, a document switch or a filter change can never inherit a check. */
+function reviewCandidates(list: Pin[]) {
+  const groups = new Map<string, Pin[]>();
+  for (const pin of list) {
+    const key = pinHasComparison(pin) && reviewCandidateKey(pin, pdoc(pin));
+    if (!key) continue;
+    const group = groups.get(key);
+    if (group) group.push(pin);
+    else groups.set(key, [pin]);
+  }
+  return [...groups]
+    .filter(([, pins]) => pins.length > 1)
+    .map(([key, pins]) => {
+      const stamp = JSON.stringify([
+        key,
+        pins.map((pin) => [pin.id, pin.done_at]).sort(([left], [right]) => Number(left) - Number(right)),
+      ]);
+      return { pins, stamp, edit: REVIEW_EDITS.has(stamp) ? REVIEW_EDITS.get(stamp) : null };
+    });
+}
+
+/** Keep pending checks, uncertain matches and sensitive edits out of bulk actions. */
+function bulkReviews(list: Pin[]) {
+  const separate = new Set(
+    reviewCandidates(list).flatMap((group) => (!group.edit || group.edit.separate ? group.pins : [])),
+  );
+  return list.filter((pin) => showsResult(pin) && !separate.has(pin));
+}
+
+/** Paint one verified replacement and keep each original request and individual checkbox below it. */
+function reviewRows(list: Pin[]) {
+  const groups = reviewCandidates(list),
+    members = new Set(groups.flatMap((group) => group.pins));
+  const firsts = new Map(groups.map((group) => [group.pins[0], group]));
+  return list.map((pin) => {
+    if (!members.has(pin)) return resultRow(pin);
+    const group = firsts.get(pin);
+    if (!group) return null;
+    const { pins, edit } = group,
+      count = pins.filter((item) => REVIEW_PICK?.has(item.id)).length;
+    const id = 'rv-edit-' + pin.id;
+    const heading =
+      edit && !edit.separate
+        ? html`<label class="rv-all"><span class="ck"><input type="checkbox" data-review-group="${pin.id}" id="rv-group-${pin.id}" aria-describedby="${id}"${count === pins.length ? ' checked' : ''}${count && count < pins.length ? ' data-mixed="true"' : ''}>${lucideIcon('check')}${lucideIcon('minus')}</span><span class="lbl">${translateTemplate('같은 변경 {n}건 고르기', { n: pins.length })}</span></label>`
+        : html`<span class="rv-separate">${edit === undefined ? translate('수정 내용 확인 중') : edit ? translate('수치·표현 검토 · 개별 선택') : translate('같은 변경인지 불확실 · 개별 선택')}</span>`;
+    return html`<div class="rv-group"><div class="rv-shared">${heading}
+    ${edit ? html`<div id="${id}" class="rv-patch" translate="no"><div class="rv-old">− ${markHiddenHtml(edit.before)}</div><div class="rv-new">+ ${markHiddenHtml(edit.after)}</div></div>` : ''}</div>
+    ${pins.map((item) => resultRow(item, false, true))}</div>`;
+  });
+}
+
 // One result row of a pin: the review section's while it picks, or (read) the done section's while it reads. A picking
 // row's box is named by its first line (#N · place · page) and described by its explanation; a reading row has a check
 // where the box stands and its whole request. The explanation folds at six lines as a thread post does (messageBody,
 // [더 보기]); the reference and the changed lines are a line under it, each kept whole. A reading row shows them even when
 // the close said nothing else. A picking row with no result has its box disabled and offers [카드에서 확인] on its first
 // line, beside [변경 보기].
-function resultRow(pin: Pin, read = false): Html {
+function resultRow(pin: Pin, read = false, grouped = false): Html {
   const ok = showsResult(pin),
     on = !!REVIEW_PICK && REVIEW_PICK.has(pin.id),
     first = String(pin.note || '')
@@ -94,11 +150,11 @@ ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, in
     : html`<label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\
 ${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
   const note = String(pin.note || '').trim(),
-    request = read && note ? fmtText(note, pin.mentions) : ask;
+    request = (read || grouped) && note ? fmtText(note, pin.mentions) : ask;
   return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
 <div class="rv-l1">${lead}${card}${pinHasComparison(pin) ? html`<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button>` : ''}</div>\
 <div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
-<span class="rv-k">${translate('요청')}</span><span class="rv-ask${read ? ' rv-whole' : ''}" translate="no">${request}</span>\
+<span class="rv-k">${translate('요청')}</span><span class="rv-ask${read || grouped ? ' rv-whole' : ''}" translate="no">${request}</span>\
 <span class="rv-k">${translate('설명')}</span><div class="rv-ans"${read ? '' : html` id="rv-a-${pin.id}"`}>${said}</div></div></div>`;
 }
 
@@ -112,16 +168,17 @@ function drawPickBar(list: Pin[]) {
     bar.replaceChildren();
     return;
   }
-  const can = list.filter(showsResult),
-    tickedCount = can.filter((pin) => !!REVIEW_PICK && REVIEW_PICK.has(pin.id)).length,
-    all = tickedCount > 0 && tickedCount === can.length;
+  const can = bulkReviews(list),
+    tickedCount = list.filter((pin) => !!REVIEW_PICK && REVIEW_PICK.has(pin.id)).length,
+    picked = can.filter((pin) => REVIEW_PICK?.has(pin.id)).length,
+    all = picked > 0 && picked === can.length;
   setHtml(
     bar,
-    html`<label class="rv-all"><span class="ck"><input type="checkbox" id="rv-all"${all ? ' checked' : ''}>${lucideIcon('check')}${lucideIcon('minus')}</span>\
-<span class="lbl">${translateTemplate('모두 고르기 ({n})', { n: can.length })}</span></label><span class="sp"></span>\
+    html`<label class="rv-all"><span class="ck"><input type="checkbox" id="rv-all"${all ? ' checked' : ''}${can.length ? '' : ' disabled'}>${lucideIcon('check')}${lucideIcon('minus')}</span>\
+<span class="lbl">${can.length === list.filter(showsResult).length ? translateTemplate('모두 고르기 ({n})', { n: can.length }) : translateTemplate('일괄 선택 ({n})', { n: can.length })}</span></label><span class="sp"></span>\
 <button type="button" class="btn-sm btn-soft rv-go" id="rv-go" data-act="rv-go"${tickedCount ? '' : ' disabled'} data-tip="${translate('고른 핀을 확인해 완료로 옮깁니다. 6초 안에 되돌릴 수 있습니다')}">${tickedCount ? translateTemplate('{n}건 확인', { n: tickedCount }) : translate('확인')}</button>`,
   );
-  findElement(document, '#rv-all', HTMLInputElement).indeterminate = tickedCount > 0 && !all;
+  findElement(document, '#rv-all', HTMLInputElement).indeterminate = picked > 0 && !all;
 }
 
 // What has the focus in the section of result rows scope (#sec-review or #sec-done), as a redraw can find it again: a
@@ -131,6 +188,7 @@ function drawPickBar(list: Pin[]) {
 function findRowFocus(scope: HTMLElement): { sel: string; i: number } | null {
   const focused = focusedElement();
   if (!focused || !scope.contains(focused)) return null;
+  if (focused.matches('input[data-review-group]')) return { sel: '#' + CSS.escape(focused.id), i: 0 };
   const row = findClosest(focused, '.rv-row[data-id]', HTMLElement),
     at = row ? '#' + CSS.escape(scope.id) + ' .rv-row[data-id="' + row.dataset.id + '"] ' : '';
   if (row && focused.matches('input[data-pick]')) return { sel: at + 'input[data-pick]', i: 0 };
@@ -164,7 +222,7 @@ function drawReviewPick(list: Pin[]): boolean {
   const can = canPickReviews(list),
     keep = REVIEW_PICK ? findRowFocus($('#sec-review')) : null;
   if (REVIEW_PICK && (!can || !SECTION_OPEN.review)) {
-    REVIEW_PICK = null;
+    setReviewPick(null);
     if (keep) $('#review-toggle').focus({ preventScroll: true });
   } // the cards drawn next hold no focus
   if (REVIEW_PICK) {
@@ -181,9 +239,24 @@ function drawReviewPick(list: Pin[]): boolean {
   setHtml(pickButton, html`${REVIEW_PICK ? lucideIcon('check') : ''}${translate('골라서 확인')}`);
   $('#sec-review').classList.toggle('rv-picking', !!REVIEW_PICK);
   drawPickBar(list);
-  if (REVIEW_PICK) setHtml($('#review-pins'), html`${orderPins(list, ORDER).map((pin) => resultRow(pin))}`);
+  if (REVIEW_PICK) {
+    setHtml($('#review-pins'), html`${reviewRows(orderPins(list, ORDER))}`);
+    for (const box of $('#review-pins').querySelectorAll('input[data-mixed]'))
+      if (box instanceof HTMLInputElement) box.indeterminate = true;
+  }
   restoreRowFocus(keep, [$('#review-pick'), $('#review-toggle')]);
   return !!REVIEW_PICK;
 }
 
-export { REVIEW_PICK, drawReviewPick, findRowFocus, restoreRowFocus, resultRow, showsResult, setReviewPick };
+export {
+  REVIEW_EDITS,
+  reviewCandidates,
+  bulkReviews,
+  REVIEW_PICK,
+  drawReviewPick,
+  findRowFocus,
+  restoreRowFocus,
+  resultRow,
+  showsResult,
+  setReviewPick,
+};

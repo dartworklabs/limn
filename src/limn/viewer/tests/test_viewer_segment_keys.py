@@ -4,9 +4,7 @@ The whole group is one Tab stop - the chosen word - and Tab leaves it at once; i
 previous or next word and choose it (wrapping at the ends), Home and End go to its first and last word, and a word that is
 disabled is passed over. Each group kind is walked: one in the page's markup ([더보기]'s theme), one the composer shows
 later (its kind row), the assignee row that draws its words again on every pick - the focus must stay on the word in the
-same place - and the edit card's rows, drawn when it opens. So are the three that were rows of toggle buttons until #438:
-the list's order [최신순 | 위치순 | 번호순], which sorts the list again in place, [더보기]'s panel width (the phone's sheet
-height), drawn again on every pick, and the range ladder of the composer and the edit card, drawn again with the range.
+same place - and the edit card's rows, drawn when it opens. The list order and the range ladders also keep their keyboard focus.
 Chromium and Firefox, since focus moves and Tab order are the browser's.
 """
 
@@ -42,7 +40,6 @@ FOCUS = """() => {const a = document.activeElement, g = a && a.closest && a.clos
 # The open pins' cards top to bottom, by pin id.
 ROWS = "[...document.querySelectorAll('#pins .pin[data-id]')].map(e => Number(e.dataset.id))"
 # The pin panel's width as drawn, in whole pixels.
-SIDE_W = "Math.round(document.querySelector('#right').getBoundingClientRect().width)"
 # A manuscript whose line 5 has three rungs: the line, its paragraph (lines 4-6) and the abstract round it (lines 3-9).
 LADDER_TEX = (
     "\\documentclass{article}\n\\begin{document}\n\\begin{abstract}\nLine 4 first.\nLine 5 second.\nLine 6 third.\n\n"
@@ -209,10 +206,8 @@ class SegmentKeys(BrowserBase):
             page.keyboard.press("Enter")
         page.wait_for_function(booted(0), timeout=20000)
         self.assertEqual(page.evaluate("LANG"), "en")
-        page.locator("#btn-more").click()
-        page.wait_for_selector("#more[open]")
+        page.wait_for_selector("#more[open] #m-lang [aria-checked=true]:focus")
         settle(page)
-        page.focus("#m-lang [aria-checked=true]")
         page.keyboard.press("ArrowLeft")
         self.assertEqual(page.evaluate("LANG"), "en")
         with page.expect_navigation():
@@ -397,100 +392,23 @@ class SegmentKeys(BrowserBase):
         self.assertEqual(page.evaluate(ROWS), rows["id"])
         self.assert_one_stop_each(page)
 
-    def test_the_panel_width_is_one_stop_and_the_arrows_choose_and_draw_it(self):
-        """[더보기]'s [좁게 | 보통 | 넓게] at 1440x900, 보통 chosen: → chooses 넓게 and the panel widens to that preset, →
-        wraps to 좁게, Home on it presses nothing, End, ←, ↑ and ↓ walk on - each pick draws the words again, and the focus
-        is on the new word in the same place."""
-        page = self.open(0, viewport={"width": 1440, "height": 900})
-        page.locator("#btn-more").click()
-        page.wait_for_selector("#more[open]")
-        settle(page)
-        self.assert_one_stop_each(page)
-        presets = page.evaluate("sideBounds(LAYOUT, innerWidth).presets")
-        self.assertEqual(page.evaluate(SIDE_W), presets[1])
-        page.focus("#m-size [aria-checked=true]")
-        first = page.evaluate_handle("document.activeElement")
-
-        def drawn(i):
-            self.assertEqual(page.evaluate(SIDE_W), presets[int(i)])
-
-        steps = [("ArrowRight", "2"), ("ArrowRight", "0"), ("Home", "0"), ("End", "2"), ("ArrowLeft", "1")]
-        steps += [("ArrowUp", "0"), ("ArrowDown", "1")]
-        self.assertEqual(self.walk(page, "m-size", steps, drawn), 6)
-        self.assertFalse(page.evaluate("e => document.contains(e)", first))  # the words were drawn again
-        self.assertLess(presets[0], presets[1])
-        self.assertLess(presets[1], presets[2])
-        self.assert_one_stop_each(page)
-        self.tab_leaves(page, "m-size")
-
-    def test_the_phones_sheet_height_is_walked_the_same(self):
-        """On a phone the control is [낮게 | 보통 | 높게] for the sheet: → from 보통 chooses 높게 and the sheet stands at
-        the full height, ← back to 보통, Home 낮게 - the focus on the new word each time."""
-        page = self.open(0, viewport={"width": 390, "height": 844})
-        page.locator("#btn-more").click()
-        page.wait_for_selector("#more[open]")
-        settle(page)
-        self.assert_one_stop_each(page)
-        page.focus("#m-size [aria-checked=true]")
-        heights = {"0": 0.45, "1": 0.64, "2": 1}
-
-        def drawn(i):
-            self.assertEqual(page.evaluate("sheetFraction()"), heights[i])
-            self.assertEqual(
-                page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--sheet-f')"),
-                str(heights[i]),
-            )
-
-        self.walk(page, "m-size", [("ArrowRight", "2"), ("ArrowLeft", "1"), ("Home", "0")], drawn)
-        self.assertEqual(page.inner_text("#m-size-l"), "시트 높이")
-
-    def test_the_tablets_folded_panel_checks_the_width_it_opens_at(self):
-        """At 768x1024 the panel starts folded, and a folded panel measures 0 wide: [더보기] still checks 보통, the width it
-        opens at, and → checks 넓게 - the panel opened is that wide."""
-        page = self.open(0, viewport={"width": 768, "height": 1024})
-        self.assertFalse(page.evaluate("SIDE_OPEN"))
-        page.locator("#btn-more").click()
-        page.wait_for_selector("#more[open]")
-        settle(page)
-        self.assert_one_stop_each(page)
-        presets = page.evaluate("sideBounds(LAYOUT, innerWidth).presets")
-        page.focus("#m-size [aria-checked=true]")
-        self.assertEqual(page.evaluate(FOCUS), {"group": "m-size", "at": "1", "checked": True})
-        self.assertEqual(self.key(page, "ArrowRight"), {"group": "m-size", "at": "2", "checked": True})
-        self.assert_one_stop_each(page)
-        page.keyboard.press("Escape")
-        page.evaluate("setSide(true)")
-        settle(page)
-        self.assertEqual(page.evaluate(SIDE_W), presets[2])
-
-    def test_a_change_of_layout_checks_the_width_the_panel_has_in_the_new_one(self):
-        """[좁게] chosen at 1440x900 with [더보기] open, then the window changes: at 768x1024 the panel folds and opens at
-        the tablet's default, at 1000x800 it stays open beside the document at that default - 보통 both times. The row is
-        drawn as the layout changes, before the panel takes its new width, and checked the old layout's 좁게 (folded: the
-        last width shown; open: the width measured), where Home chose nothing. Home now chooses 좁게, and the panel is
-        that wide."""
-        for viewport, folded in (({"width": 768, "height": 1024}, True), ({"width": 1000, "height": 800}, False)):
-            with self.subTest(viewport=viewport):
-                page = self.open(0, viewport={"width": 1440, "height": 900})
-                page.locator("#btn-more").click()
-                page.wait_for_selector("#more[open]")
-                settle(page)
-                page.click('#m-size [data-i="0"]')
-                settle(page)
-                self.assertEqual(page.evaluate(SIDE_W), page.evaluate("sideBounds(LAYOUT, innerWidth).presets[0]"))
-                page.set_viewport_size(viewport)
-                settle(page)
-                presets = page.evaluate("sideBounds(LAYOUT, innerWidth).presets")
-                self.assertEqual(page.evaluate("[SIDE_OPEN, LAYOUT, $('#more').open]"), [not folded, "mid", True])
-                page.evaluate(CLICKS)
-                page.focus("#m-size [aria-checked=true]")
-                self.assertEqual(page.evaluate(FOCUS), {"group": "m-size", "at": "1", "checked": True})
-                self.assertEqual(self.key(page, "Home"), {"group": "m-size", "at": "0", "checked": True})
-                self.assertEqual(page.evaluate("SEG_CLICKS"), 1)
-                page.keyboard.press("Escape")
+    def test_panel_size_is_controlled_directly_at_the_separator(self):
+        for width, grip in ((1440, "#grip"), (768, "#grip"), (390, "#sheet-grip")):
+            with self.subTest(width=width):
+                page = self.open(0, viewport={"width": width, "height": 900})
                 page.evaluate("setSide(true)")
                 settle(page)
-                self.assertEqual(page.evaluate(SIDE_W), presets[0])
+                page.locator("#btn-more").click()
+                self.assertEqual(page.locator("#m-size").count(), 0)
+                self.assert_one_stop_each(page)
+                page.keyboard.press("Escape")
+                handle = page.locator(grip)
+                handle.focus()
+                before = handle.get_attribute("aria-valuenow")
+                handle.press("Space")
+                settle(page)
+                self.assertNotEqual(handle.get_attribute("aria-valuenow"), before)
+                self.assertTrue(handle.evaluate("e=>document.activeElement===e"))
 
     def open_ladder(self, page):
         """Open the composer on line 5 of LADDER_TEX, its paragraph chosen, and put the focus on the ladder's chosen rung."""
@@ -528,7 +446,7 @@ class SegmentKeys(BrowserBase):
 
     def test_enter_space_and_a_click_on_a_word_drawn_again_keep_the_focus_in_its_group(self):
         """A press that draws its group again does not drop the focus on the body: Space and Enter on the ladder's chosen
-        rung, a click on another rung, and Space on [더보기]'s chosen width each leave the focus on the word in that place."""
+        rung and a click on another rung each leave the focus on the word in that place."""
         self.main.write_text(LADDER_TEX, encoding="utf-8")
         page = self.open(0, viewport={"width": 1440, "height": 900})
         self.open_ladder(page)
@@ -538,12 +456,6 @@ class SegmentKeys(BrowserBase):
         page.click("#c-levels [data-level=raw]")
         settle(page)
         self.assertEqual(page.evaluate(FOCUS), {"group": "c-levels", "at": "raw", "checked": True})
-        page.keyboard.press("Escape")
-        page.locator("#btn-more").click()
-        page.wait_for_selector("#more[open]")
-        settle(page)
-        page.focus("#m-size [aria-checked=true]")
-        self.assertEqual(self.key(page, " "), {"group": "m-size", "at": "1", "checked": True})
 
     def test_the_edit_cards_ladder_is_one_stop_and_the_arrows_choose_its_range(self):
         """A stored pin on line 5 of LADDER_TEX, opened for editing: its ladder [지금 범위 | 문단 | abstract] holds one stop,
@@ -647,8 +559,7 @@ class SegmentKeys(BrowserBase):
                 self.tab_leaves(page, group)
 
     def test_a_disabled_word_is_passed_over_in_the_order_the_width_and_the_ladder(self):
-        """With the middle word disabled, → from the first passes over it: 최신순 to 번호순, and - the width's 넓게 and the
-        ladder's abstract disabled - → from 보통 wraps to 좁게 and from 문단 to the line."""
+        """With the middle word disabled, → from the first passes over it: 최신순 to 번호순 and 문단 to the line."""
         self.main.write_text(LADDER_TEX, encoding="utf-8")
         self.three_pins()
         page = self.open(3, viewport={"width": 1440, "height": 900})
@@ -659,9 +570,6 @@ class SegmentKeys(BrowserBase):
         page.locator("#btn-more").click()
         page.wait_for_selector("#more[open]")
         settle(page)
-        page.evaluate("document.querySelector('#m-size [data-i=\"2\"]').disabled = true")
-        page.focus("#m-size [aria-checked=true]")
-        self.assertEqual(self.key(page, "ArrowRight")["at"], "0")
         page.keyboard.press("Escape")
         self.open_ladder(page)
         page.evaluate("document.querySelector('#c-levels [data-level=env]').disabled = true")

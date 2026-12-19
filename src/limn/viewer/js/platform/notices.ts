@@ -109,8 +109,8 @@ function noticeComposer(): NoticeComposer {
 const NOTICE_MS = 6000;
 // a hold (a mouse on it, the '+N' list open) stretches a window by at most this: a send always goes
 const NOTICE_HOLD_MAX = 30000;
-// ...and a page verdict line's save chip by at most this, so a mouse resting by the words does not keep it up for 30s
-const VERDICT_CHIP_HOLD_MAX = 4000;
+// A pointer near the text must not leave a save chip covering the page for half a minute.
+const CHIP_HOLD_MAX = 4000;
 const LINE_MAX = 5; // the status line keeps five messages besides its undos (lineCap); its '+N' lists the rest
 const NOTICES: Map<number, Notice> = new Map();
 const LINE: Notice[] = []; // the status line's messages, newest first
@@ -470,12 +470,8 @@ function armNotice(notice: Notice) {
   notice.timer = undefined;
   notice.held = false;
   if (notice.busy) return;
-  const line =
-    notice.place === NOTICE_PLACE.CHIP &&
-    !!notice.el &&
-    !!notice.el.parentElement &&
-    notice.el.parentElement.classList.contains('pv');
-  const left = notice.at + NOTICE_MS + (line ? VERDICT_CHIP_HOLD_MAX : NOTICE_HOLD_MAX) - Date.now();
+  const cap = notice.place === NOTICE_PLACE.CHIP ? CHIP_HOLD_MAX : NOTICE_HOLD_MAX;
+  const left = notice.at + NOTICE_MS + cap - Date.now();
   notice.held = noticeHeld(notice);
   notice.timer = setTimeout(
     () => {
@@ -1326,10 +1322,10 @@ document.addEventListener(
 
 // One message's element, made once and kept on n.el (a redraw moves it, so a focus inside survives and an alert is not
 // read out again): status icon, title and description (already in the UI language, so translate="no"), its action, and
-// [x] - none on a chip, which goes by itself. ERR and WARN banners are alerts. A TIMER message holds while a mouse is
+// [x] except on a verdict line's compact chip. ERR and WARN banners are alerts. A TIMER message holds while a mouse is
 // on it - from a real movement over it (realMove), not from being drawn under a resting pointer - until the pointer
 // leaves (armNotice).
-function noticeElement(notice: Notice, className: string): HTMLElement {
+function noticeElement(notice: Notice, className: string, closable = true): HTMLElement {
   if (notice.el) return notice.el;
   const element = document.createElement('div');
   element.className = 'nt ' + className + ' nk-' + notice.kind;
@@ -1341,7 +1337,7 @@ function noticeElement(notice: Notice, className: string): HTMLElement {
     description = chip ? '' : notice.desc;
   setHtml(
     element,
-    html`<span class="nt-ic">${noticeIcon(notice.kind)}</span><span class="nt-t" translate="no"><span class="nt-ti">${title}</span>${description ? html`<span class="nt-d">${description}</span>` : ''}</span><span class="nt-acts">${noticeButtons(notice, !chip)}</span>`,
+    html`<span class="nt-ic">${noticeIcon(notice.kind)}</span><span class="nt-t" translate="no"><span class="nt-ti">${title}</span>${description ? html`<span class="nt-d">${description}</span>` : ''}</span><span class="nt-acts">${noticeButtons(notice, closable)}</span>`,
   );
   if (chip)
     for (const eventType of ['pointerdown', 'mousedown'])
@@ -1489,7 +1485,7 @@ function drawChips() {
       return;
     }
     const focused = noticeFocus(),
-      element = noticeElement(notice, 'nt-chip');
+      element = noticeElement(notice, 'nt-chip', anchor.classList.contains('mark'));
     if (element.parentNode !== anchor) anchor.appendChild(element);
     element.style.left = '';
     element.style.right = '';

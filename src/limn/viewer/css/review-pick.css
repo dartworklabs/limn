@@ -59,3 +59,14 @@ body.lay-narrow .rv-bar{margin-top:var(--space-2)}
 .ck.rv-done{color:var(--status-closed)}
 .ck.rv-done>.ic{visibility:visible;width:14px;height:14px;color:inherit}
 .rv-ask.rv-whole{overflow:visible;white-space:pre-wrap;overflow-wrap:anywhere}
+/* The shared replacement precedes the requests it answers. Keep the original wording visible on a narrow sheet. */
+.rv-group{padding-block:var(--space-2)}
+.rv-group+.rv-row,.rv-row+.rv-group,.rv-group+.rv-group{border-top:1px solid var(--border)}
+body.lay-wide .rv-shared{padding-left:var(--space-3)}
+body.compact .rv-shared{padding-left:calc(var(--ink) - var(--edge))}
+.rv-shared .rv-all{font-weight:600}
+.rv-separate{font-size:var(--text-sm);font-weight:600}
+.rv-patch{margin-top:var(--space-1);font-size:var(--text-sm);white-space:pre-wrap;overflow-wrap:anywhere}
+.rv-patch>div{padding:var(--space-1) var(--space-2)}
+.rv-old{background:color-mix(in srgb,var(--destructive) 8%,var(--sidebar))}
+.rv-new{background:color-mix(in srgb,var(--success) 9%,var(--sidebar))}

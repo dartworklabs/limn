@@ -78,6 +78,41 @@ class RevisionZoom(BrowserBase):
         page.wait_for_selector('.revision-page[data-state="ready"] canvas')
         return page
 
+    def test_ready_comparison_info_shares_the_toolbar_and_follows_the_pdf(self):
+        """Warnings stay available without pushing the PDF down, even in a narrow desktop pane or phone."""
+        status = self.caches[self.commits[-1]] / "status.json"
+        status.write_text(json.dumps({"state": "ready", "warnings": ["Warning A", "Warning B"]}), encoding="utf-8")
+        for width in (800, 390, 320):
+            with self.subTest(width=width):
+                page = self.comparison(
+                    viewport={"width": width, "height": 900}, has_touch=width < 800, is_mobile=width < 800
+                )
+                if width == 800 and not page.is_visible("#open-toggle"):
+                    page.click("#btn-side")
+                info = page.locator("#revision-info")
+                self.assertEqual(info.text_content().strip(), "2")
+                self.assertFalse(page.is_visible("#revision-warning"))
+                toolbar = page.locator("#revision-controls").bounding_box()
+                for selector in ("#revision-commits-toggle", "#revision-source-tab", "#revision-fit", "#revision-info"):
+                    box = page.locator(selector).bounding_box()
+                    self.assertAlmostEqual(box["y"] + box["height"] / 2, toolbar["y"] + toolbar["height"] / 2, delta=1)
+                    self.assertLessEqual(box["x"] + box["width"], toolbar["x"] + toolbar["width"])
+                self.assertAlmostEqual(
+                    page.locator("#revision-body").bounding_box()["y"], toolbar["y"] + toolbar["height"], delta=1
+                )
+                info.click()
+                self.assertIn("읽기 전용", page.inner_text("#revision-status"))
+                self.assertTrue(page.is_visible("#revision-warning pre"))
+                self.assertIn("Warning B", page.inner_text("#revision-warning pre"))
+                info.click()
+                self.assertFalse(page.is_visible("#revision-warning"))
+                page.click("#revision-source-tab")
+                self.assertFalse(info.is_visible())
+                page.click("#revision-pdf-tab")
+                self.assertEqual(info.get_attribute("aria-expanded"), "false")
+                self.assertTrue(info.is_visible())
+                page.close()
+
     def test_buttons_fit_bounds_and_no_refetch(self):
         """Zoom stays bounded, rerenders and leaves manuscript settings alone."""
         page = self.comparison()
@@ -129,14 +164,62 @@ class RevisionZoom(BrowserBase):
         page.wait_for_selector('.revision-page[data-state="ready"] canvas')
         self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "100%")
 
-    def test_resize_and_scroll_edges(self):
-        """Fit follows available width and enlarged pages expose both edges."""
-        page = self.comparison(viewport={"width": 1400, "height": 850})
+    def test_commit_toggle_refits_the_comparison_without_resetting_zoom(self):
+        """Hiding history lends its column to the PDF and reopening it keeps the selected commit and zoom."""
+        page = self.comparison()
+        page.click("#revision-zoom-in")
         width = page.locator(".revision-page").first.bounding_box()["width"]
-        page.set_viewport_size({"width": 1200, "height": 850})
+        toggle = page.locator("#revision-commits-toggle")
+        self.assertEqual(toggle.inner_text(), "커밋 목록 접기")
+        pdf_x = page.locator("#revision-pdf-tab").bounding_box()["x"]
+        toggle.click()
+        self.assertFalse(page.is_visible("#revision-commits"))
+        self.assertEqual(toggle.get_attribute("aria-expanded"), "false")
+        self.assertEqual(toggle.inner_text(), "커밋 목록 펼치기")
+        self.assertEqual(page.locator("#revision-pdf-tab").bounding_box()["x"], pdf_x)
+        page.wait_for_function("w => document.querySelector('.revision-page').clientWidth > w + 1", arg=width)
+        toggle.press("Enter")
+        self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
+        self.assertTrue(page.is_visible("#revision-commits [data-commit='%s'][aria-pressed=true]" % self.commits[-1]))
+        page.wait_for_function("w => Math.abs(document.querySelector('.revision-page').clientWidth-w)<1", arg=width)
+        self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "120%")
+
+    def test_history_above_comparison_when_pins_leave_little_room(self):
+        """The open pin panel leaves room for both the history and the comparison at the reported mouse width."""
+        page = self.comparison(viewport={"width": 877, "height": 901}, device_scale_factor=2)
+        page.click("#btn-side")
+        page.wait_for_selector("body.side-open #right")
+        history = page.locator("#revision-commits").bounding_box()
+        pane = page.locator("#revision-pane").bounding_box()
+        self.assertLessEqual(history["y"] + history["height"], pane["y"] + 1)
+        self.assertGreater(pane["width"], 450)
+        self.assertLessEqual(pane["x"] + pane["width"], page.locator("#right").bounding_box()["x"] + 1)
+        page.get_by_role("button", name="커밋 목록 접기", exact=True).click()
+        self.assertGreater(page.locator("#revision-pane").bounding_box()["height"], pane["height"])
+
+    def test_phone_commit_toggle_restores_the_list_above_the_comparison(self):
+        """At a small phone width both format buttons fit beside the toggle and history reopens in view."""
+        page = self.comparison(viewport={"width": 320, "height": 712}, lang="en", has_touch=True, is_mobile=True)
+        toggle = page.get_by_role("button", name="Hide commits", exact=True)
+        self.assertEqual(toggle.bounding_box()["y"], page.locator("#revision-source-tab").bounding_box()["y"])
+        toggle.tap()
+        self.assertFalse(page.is_visible("#revision-commits"))
+        page.tap("#revision-source-tab")
+        toggle = page.get_by_role("button", name="Show commits", exact=True)
+        self.assertEqual(toggle.bounding_box()["y"], page.locator("#revision-source-tab").bounding_box()["y"])
+        self.assertFalse(page.is_visible("#revision-commits"))
+        toggle.tap()
+        self.assertTrue(page.is_visible("#revision-commits"))
+        self.assertLess(page.locator("#revision-commits").bounding_box()["y"], 712)
+
+    def test_resize_and_scroll_edges(self):
+        """Fit follows width within the two-column layout and enlarged pages expose both edges."""
+        page = self.comparison(viewport={"width": 1600, "height": 850})
+        width = page.locator(".revision-page").first.bounding_box()["width"]
+        page.set_viewport_size({"width": 1400, "height": 850})
         page.wait_for_function("document.querySelector('.revision-page').clientWidth < %s" % width)
         page.click("#revision-zoom-in")
-        page.set_viewport_size({"width": 1300, "height": 850})
+        page.set_viewport_size({"width": 1500, "height": 850})
         self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "120%")
         page.evaluate("revisionZoomTo(5)")
         page.wait_for_selector('.revision-page[data-state="ready"] canvas')
@@ -251,7 +334,7 @@ class RevisionZoom(BrowserBase):
         """Safari-style gesture events stay local; fields keep native shortcuts."""
         page = self.comparison()
         page.evaluate(
-            "(f=>{f.id='t-field';document.getElementById('revision-head').appendChild(f);f.focus();})(document.createElement('input'))"
+            "(f=>{f.id='t-field';document.getElementById('revision-controls').appendChild(f);f.focus();})(document.createElement('input'))"
         )
         page.keyboard.press("Control+Equal")
         self.assertEqual(page.locator("#revision-zoom-value").inner_text(), "100%")

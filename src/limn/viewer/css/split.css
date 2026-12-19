@@ -1,34 +1,50 @@
 /* ---------------- Side by side (split/*.ts, docs/handbook/viewer.md §나란히 보기): a second document beside the main pane, read only.
-   The pane and its grip are siblings of #pdf-center in #pdf-body; no element wraps the two panes, so a screen without the
+   The pane and its divider are siblings of #pdf-center in #pdf-body; no element wraps the two panes, so a screen without the
    pane keeps its boxes as they are. Side by side (body.split-row) #pdf-body stays a row and the two panes take their shares
    as flex grows (--split-main, --split-side, set by split/view.ts); one under the other (body.split-stack) #pdf-body is a
    grid: the outline and its grip down the left over every row, the main pane above, the grip, the side pane below, the
    shares as the rows' fractions (--split-main-fr, --split-side-fr). The panes are told apart by a rule between them,
    never a coloured band on one edge. */
-#split,#split-grip{display:none}
-body.split-open #split:not([hidden]){display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--background)}
-body.split-open #split-grip:not([hidden]){display:block;position:relative;z-index:6;flex:none;touch-action:none;background:var(--border);cursor:col-resize}
+#split,.split-divider{display:none}
+body.split-open:not(.revision-open) #split:not([hidden]){display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--background)}
+/* The whole divider resizes. Its central button also swaps the documents on a tap. */
+body.split-open:not(.revision-open) .split-divider{display:block;position:relative;z-index:6;flex:none;touch-action:none}
+body.split-open #split-grip:not([hidden]){position:absolute;inset:0}
+#split-grip{background:var(--border);cursor:col-resize;-webkit-tap-highlight-color:transparent}
+#split-swap{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--popover);box-shadow:var(--shadow-xs)}
+@media (hover:hover){#split-swap:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
+@media (pointer:coarse){#split-swap{min-width:0;min-height:0;width:var(--control-h-md);height:var(--control-h-md)}}
 /* A mouse's reach: 9px past each side of the bar. Touch has the .hit utility's centred 44px box (responsive.css), which
    these insets must not move. */
 @media not all and (pointer:coarse){#split-grip::after{content:'';position:absolute;inset:0 -9px}
   body.split-stack #split-grip::after{inset:-9px 0}}
-#split-grip.on,#split-grip:focus-visible{background:var(--border-strong)}
-@media (hover:hover){#split-grip:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--border-strong)}}
-body.split-row #pdf-center{flex:var(--split-main,.5) 1 0}
+#split-grip.on + #split-swap{cursor:col-resize}
+body.split-stack #split-grip.on + #split-swap{cursor:row-resize}
+#split-grip.on + #split-swap,#split-grip:focus-visible + #split-swap{color:var(--primary);background:var(--accent)}
+body.split-row:not(.revision-open) #pdf-center{flex:var(--split-main,.5) 1 0}
+body.split-row #left{min-width:0}
 body.split-row #split{flex:var(--split-side,.5) 1 0}
-body.split-row #split-grip{width:6px}
-body.split-stack #pdf-body{display:grid;grid-template-columns:auto auto minmax(0,1fr);
+body.split-row .split-divider{width:6px}
+body.split-stack:not(.revision-open) #pdf-body{display:grid;grid-template-columns:auto auto minmax(0,1fr);
   grid-template-rows:minmax(0,var(--split-main-fr,1fr)) auto minmax(0,var(--split-side-fr,1fr))}
 body.split-stack #outline,body.split-stack #outline-grip{grid-row:1 / -1}
 body.split-stack #outline{grid-column:1}
 body.split-stack #outline-grip{grid-column:2}
 body.split-stack #pdf-center{grid-column:3;grid-row:1}
-body.split-stack #split-grip{grid-column:3;grid-row:2;height:6px;cursor:row-resize}
+/* Leave the stacked header's chooser and zoom buttons clear of the swap target. */
+body.split-stack .split-divider{grid-column:3;grid-row:2;height:var(--control-h-md)}
+@media (pointer:coarse){body.split-stack .split-divider{height:var(--hit)}}
+body.split-stack #split-grip{height:6px;margin:auto 0;cursor:row-resize}
+body:has(#split-grip[aria-orientation=horizontal]) :is(#split-swap,#split-open,#btn-split,#m-split) .ic{transform:rotate(90deg)}
 body.split-stack #split{grid-column:3;grid-row:3}
-/* The head: the document chooser, the page and the zoom of a PDF document, the swap and the close - on the strip's height and
+/* The head: the document chooser, the page and the zoom of a PDF document, and the close - on the strip's height and
    ground, so the two panes' heads stand on one line side by side. */
 #split-head{display:flex;align-items:center;gap:var(--space-1);flex:none;height:var(--strip-h);padding:1px var(--space-2) 0;background:var(--sidebar);
   border-bottom:1px solid var(--border-seam);font-size:var(--text-sm);color:var(--muted-foreground)}
+/* A touch on close belongs to the header even where the pin handle extends into the pane. */
+@media (pointer:coarse){
+  body:is(.lay-wide,.lay-mid.side-open) #split-head{padding-right:var(--hit)}
+}
 #split-head .sp{flex:1}
 #split-doc{min-width:0;max-width:min(260px,50%);background:var(--sidebar);border:0;font-weight:600;color:var(--foreground);padding:var(--space-1) var(--space-5) var(--space-1) 2px}
 #split-page{min-width:5ch;text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -44,8 +60,8 @@ body.split-stack #split{grid-column:3;grid-row:3}
    a scroller's box is never shorter than its padding, so 60vh of it outgrew a short pane one under the other and lay over
    the pane above. One under the other the main pane takes the same spacer for its end padding. */
 #split-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:var(--space-4) var(--space-4) 0}
-#split-body::after,body.split-open.split-stack #left::after{content:'';display:block;height:60vh}
-body.split-open.split-stack #left{padding-bottom:0}
+#split-body::after,body.split-open.split-stack:not(.revision-open) #left::after{content:'';display:block;height:60vh}
+body.split-open.split-stack:not(.revision-open) #left{padding-bottom:0}
 #split-body:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
 /* A PDF document's pages, each its own paper width at the pane's scale (split/view-pages.ts), as the main pane draws them; a
    page box holds the pair place's flash boxes (.sel.flash, split/flow-pair.ts) at fractions of itself. */

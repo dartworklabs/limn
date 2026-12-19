@@ -671,6 +671,24 @@ class PairCard(PairDocsBase):
         self.lands(page, SIDES["en"]["y"])
         self.assertEqual(self.place_requests(), [self.asked_lines(page, pin_id)])
 
+    def test_walking_all_documents_keeps_the_list_and_lands_on_the_selected_pin(self):
+        """The all-documents list is a stable route across manuscripts, even when the second switch is cached."""
+        first, second = self.pin("ms"), self.pin("en")
+        page = self.view(dev={"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True})
+        page.locator("#btn-side").tap()
+        page.locator("#all-docs").tap()
+        page.locator(f'.pin[data-id="{second}"] .go-all').tap()
+        for doc, current, other in (("en", second, first), ("ms", first, second), ("en", second, None)):
+            page.wait_for_function("doc=>DOC===doc", arg=doc)
+            settle(page)
+            self.assertTrue(page.evaluate("SIDE_OPEN && SHOW_ALL"))
+            self.assertEqual(page.locator('.pin.card[aria-current="true"]').get_attribute("data-id"), str(current))
+            self.assertEqual(
+                page.locator(".pin-walk [role=status]").inner_text(), "1 / 2" if current == second else "2 / 2"
+            )
+            if other is not None:
+                page.locator(f'.pin-walk button[data-id="{other}"]').tap()
+
     def test_a_card_of_the_partner_on_screen_places_without_a_switch(self):
         """The list of every document shows en's pin on ms: its press stays on ms - no switch - and brings ms's
         paragraph to the reading depth, flashing it."""
@@ -990,7 +1008,7 @@ class PairSide(PairDocsBase):
               icon = b.querySelector(':scope>.ic');
               return {h: r.height, edges: [r.top, r.bottom], icon: [icon.getBoundingClientRect().width,
                 icon.getBoundingClientRect().height], icon_off: c(icon) - c(b.querySelector(':scope>.lbl')),
-                head_off: c(b) - c(document.querySelector('#split-swap'))};}"""
+                head_off: c(b) - c(document.querySelector('#split-close'))};}"""
         )
         self.assertEqual(ink["h"], 24)
         self.assertTrue(all(edge == round(edge) for edge in ink["edges"]), ink)
@@ -1182,7 +1200,7 @@ class PairSide(PairDocsBase):
                     self.assertFalse(state["words"], "[−][+] went while the button kept its words")
                 if not state["words"]:
                     widths = page.evaluate(
-                        "['#split-pair', '#split-swap'].map(s => document.querySelector(s).getBoundingClientRect().width)"
+                        "['#split-pair', '#split-close'].map(s => document.querySelector(s).getBoundingClientRect().width)"
                     )
                     self.assertEqual(widths[0], widths[1], widths)
 

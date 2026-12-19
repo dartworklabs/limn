@@ -24,7 +24,7 @@ function gripAria() {
     grip.setAttribute('aria-valuemin', '0');
     grip.setAttribute('aria-label', translate('패널 폭') + ' · ' + translate('접힘'));
     grip.dataset.tip = translate(
-      '끌어서 핀 패널을 폅니다. 두 번 클릭(터치는 탭)하거나 Enter 를 누르면 전에 쓰던 폭으로 폅니다',
+      '누르거나 Enter를 누르면 전에 쓰던 폭으로 핀 목록을 폅니다. 끌어서 폭을 정할 수도 있습니다',
     );
     return;
   }

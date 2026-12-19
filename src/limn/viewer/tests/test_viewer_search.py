@@ -840,7 +840,7 @@ BAR = """() => {const q = s => document.querySelector(s), vis = e => !!e && e.ge
   for (const [k, s] of [['box', '#search-box'], ['search', '#doc-search'], ['open', '#search-open'], ['icon', '#search-field .ic'],
       ['q', '#search-q'], ['hint', '#search-hint'], ['count', '#search-count'], ['prev', '#search-prev'], ['next', '#search-next'],
       ['close', '#search-close'], ['toc', '#nav-toc-toggle'], ['tocIcon', '#nav-toc-toggle .ic'], ['links', '#doc-links'],
-      ['view', '#view-switch'], ['viewLbl', '#view-manuscript .lbl'], ['otherLbl', '#view-revisions .lbl'], ['page', '#nav-page'], ['side', '#nav-side']])
+      ['view', '#view-switch'], ['viewLbl', '#view-manuscript .lbl'], ['otherLbl', '#view-revisions .lbl'], ['page', '#nav-page'], ['tools', '#bar1'], ['side', '#nav-side']])
     out[k] = vis(q(s)) ? R(q(s)) : null;
   out.mode = q('#doc-search').dataset.mode; out.linksCut = q('#doc-links').scrollWidth - q('#doc-links').clientWidth;
   return out;}"""
@@ -1039,6 +1039,101 @@ class SearchBase(BrowserBase):
 
 class SearchFinds(SearchBase):
     """What a query finds in the three-page fixture and how its hits are shown and stepped through."""
+
+    def test_passage_switch_and_saved_lines(self):
+        """Dragging back across a line break follows reading order. A mode change preserves the source and note."""
+        paragraph = [(72, 652, [("F1", "A quiet dawn; the first")]), (72, 637, [("F1", "reading comes later.")])]
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf([paragraph, *PAGES[1:]]))
+        page = self.view()
+        page.set_default_timeout(5000)
+        box = page.locator("#p1").bounding_box()
+        start, end = (152, 134), (108, 153)
+        self.PICK = {"frac": [108 / 612, 134 / 792, 44 / 612, 19 / 792]}
+        for first, last in [(start, end), (end, start)]:
+            for index, (x, y) in enumerate((first, last)):
+                page.mouse.move(box["x"] + box["width"] * x / 612, box["y"] + box["height"] * y / 792, steps=6)
+                if index == 0:
+                    page.mouse.down()
+            page.mouse.up()
+            group = page.locator("#sel-pop .pick-modes")
+            group.wait_for()
+            self.assertEqual(group.locator("[aria-pressed=true]").inner_text(), "글자")
+            original = page.locator("#c-quote .q-t").text_content()
+            self.assertIn("first read", original)
+            self.assertEqual(page.locator("#p1 .sel.pending.quoted").count(), 2)
+            if first == start:
+                page.keyboard.press("Escape")
+                group.wait_for(state="hidden")
+        page.locator("#sel-pop textarea").fill("Check these words")
+        location = page.locator("#c-loc").inner_text()
+        group.locator('[data-pick-mode="area"]').click()
+        self.assertTrue(page.locator("#c-quote").is_hidden())
+        self.assertEqual(page.locator("#p1 .sel.pending").count(), 1)
+        group.locator('[data-pick-mode="inside"]').click()
+        self.assertNotEqual(page.locator("#c-quote .q-t").text_content(), original)
+        group.locator('[data-pick-mode="text"]').click()
+        self.assertEqual(page.locator("#c-quote .q-t").text_content(), original)
+        self.assertEqual(page.locator("#c-loc").inner_text(), location)
+        self.assertEqual(page.locator("#note").input_value(), "Check these words")
+        page.locator('[data-act="pop-save"]').click()
+        page.locator(".mark.quoted").first.wait_for()
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('#p1 .mark.quoted').length === 2", timeout=5000)
+        self.assertEqual(page.locator(".mark.quoted button.mark-jump").count(), 1)
+        self.assertEqual(page.locator(".pin .q-t").first.text_content(), original)
+
+    def test_rectangle_draft_and_saved_area(self):
+        """A drag starting in whitespace stays rectangular. Its clipped text can be revisited after a reload."""
+        page = self.view()
+        page.set_default_timeout(5000)
+        box = page.locator("#p1").bounding_box()
+        self.PICK = {"frac": [60 / 612, 75 / 792, 75 / 612, 48 / 792]}
+        page.mouse.move(box["x"] + box["width"] * 60 / 612, box["y"] + box["height"] * 75 / 792)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * 135 / 612, box["y"] + box["height"] * 123 / 792, steps=6)
+        page.mouse.up()
+        group = page.locator("#composer .pick-modes")
+        group.wait_for()
+        self.assertEqual(group.locator("[aria-pressed=true]").inner_text(), "영역")
+        self.assertTrue(group.locator('[data-pick-mode="text"]').is_hidden())
+        page.locator("#note").fill("Check this column")
+        group.locator('[data-pick-mode="inside"]').click()
+        quote = page.locator("#c-quote .q-t").text_content()
+        self.assertIn("Shore", quote)
+        self.assertIn("The tide", quote)
+        self.assertNotIn("notes", quote)
+        page.reload()
+        group.locator('[data-pick-mode="inside"][aria-pressed=true]').wait_for()
+        self.assertEqual(page.locator("#c-quote .q-t").text_content(), quote)
+        self.assertEqual(page.locator("#note").input_value(), "Check this column")
+        self.assertEqual(page.locator(".sel.pending.quoted").count(), 2)
+        group.locator('[data-pick-mode="area"]').click()
+        page.locator("#btn-save").click()
+        page.locator("#p1 .mark").first.wait_for()
+        page.reload()
+        page.locator("#p1 .mark").first.wait_for()
+        self.assertEqual(page.locator("#p1 .mark").count(), 1)
+        self.assertEqual(page.locator("#p1 .mark.quoted").count(), 0)
+        self.assertEqual(page.locator(".pin .q-t").count(), 0)
+
+    def test_rebuilt_pin_needs_one_match_inside_its_current_boxes(self):
+        """The new page contains one matching heading, a repeated word and a unique phrase outside these lines.
+        No old rectangle is reused, and a quote read must not change the search results."""
+        page = self.view()
+        page.evaluate("""() => {
+          for (const [i,quote] of ['station notes','tide','a quiet dawn'].entries()) {
+            PINS.push({id:101+i,via:'synctex',kind:'paragraph',scope:'para',page:1,lo:5,hi:5,quote,
+              est:true,pdf_build:'older',frac:[0.5,0.75,0.1,0.05],boxes:[{page:1,frac:[0.1,0.08,0.75,0.08]}]});
+          }
+          marks();
+        }""")
+        match = page.locator('.mark.quoted[data-pin="101"]')
+        match.wait_for(state="attached", timeout=5000)
+        self.assertLess(match.evaluate("e=>parseFloat(e.style.width)"), 20)
+        self.assertEqual(page.locator(".mark.quoted").count(), 1)
+        self.assertEqual(page.locator(".mark.est").count(), 3)
+        self.search(page, "tide")
+        self.assertEqual(self.count(page), "1/7")
 
     def test_latin_hits_are_counted_across_pages_whatever_their_case(self):
         """'tide' is on page 1 three times, page 2 once and page 3 three times - 'Tide' and 'TIDE' included: 1/7, the
@@ -1274,7 +1369,7 @@ class SearchKeys(SearchBase):
         platform = page.evaluate("navigator.platform")
         self.assertEqual("Mac" in platform, sys.platform == "darwin", platform)
         self.watch_keys(page)
-        page.focus("#jump")
+        page.focus("#btn-fit")
         search_shortcut(page)
         self.assertEqual(self.focus_id(page), "search-q")
         self.assertEqual(page.evaluate("window.__kd.filter(k=>k[0]==='f')"), [["f", True]])
@@ -1284,14 +1379,14 @@ class SearchKeys(SearchBase):
         self.assertEqual(self.count(page), "1/7")
         page.keyboard.press("Escape")
         settle(page)
-        self.assertEqual((self.focus_id(page), page.input_value("#search-q")), ("jump", ""))
+        self.assertEqual((self.focus_id(page), page.input_value("#search-q")), ("btn-fit", ""))
 
     def test_ctrl_f_focuses_the_field_and_a_second_one_is_the_browsers(self):
         """Outside Apple platforms Ctrl+F from another control focuses the field and is not the browser's; pressed
         again in the field it is left to the browser's own find. The hint names the key."""
         page = self.view(init="Object.defineProperty(navigator,'platform',{get:()=>'Linux x86_64'});")
         self.watch_keys(page)
-        page.focus("#jump")
+        page.focus("#btn-fit")
         page.keyboard.press("Control+f")
         self.assertEqual(self.focus_id(page), "search-q")
         page.keyboard.press("Control+f")
@@ -1317,9 +1412,9 @@ class SearchKeys(SearchBase):
         send = "([key,code])=>{const e=new KeyboardEvent('keydown',{key,code,ctrlKey:true,bubbles:true,cancelable:true}); document.activeElement.dispatchEvent(e); return e.defaultPrevented;}"
         for key, code, taken in (("u", "KeyF", False), ("f", "KeyY", True), ("ㄹ", "KeyF", True)):
             with self.subTest(key=key, code=code):
-                page.focus("#jump")
+                page.focus("#btn-fit")
                 self.assertEqual(page.evaluate(send, [key, code]), taken)
-                self.assertEqual(self.focus_id(page), "search-q" if taken else "jump")
+                self.assertEqual(self.focus_id(page), "search-q" if taken else "btn-fit")
 
     def test_under_an_open_dialog_the_shortcut_is_the_browsers(self):
         """With the help open, the native find shortcut is not taken and the focus stays in the dialog."""
@@ -1335,7 +1430,7 @@ class SearchKeys(SearchBase):
         """Esc in the field empties it, removes every hit box and the count, and returns the focus to the control
         that had it."""
         page = self.view()
-        page.focus("#jump")
+        page.focus("#btn-fit")
         search_shortcut(page)
         page.keyboard.type("tide")
         page.wait_for_function(COUNTED)
@@ -1345,14 +1440,14 @@ class SearchKeys(SearchBase):
         self.assertEqual(page.input_value("#search-q"), "")
         self.assertEqual(self.hits(page), [])
         self.assertEqual((self.count(page), self.said(page)), ("", ""))
-        self.assertEqual(self.focus_id(page), "jump")
+        self.assertEqual(self.focus_id(page), "btn-fit")
         self.assertFalse(page.is_visible("#search-close"))
 
     def test_esc_returns_to_what_had_the_focus_before_this_visit_to_the_field(self):
         """Find from the page field, type a query, then focus the outline's search and invoke the native shortcut
         again: Esc returns to the outline's field rather than the first visit's page field."""
         page = self.view()
-        page.focus("#jump")
+        page.focus("#btn-fit")
         search_shortcut(page)
         page.keyboard.type("tide")
         page.wait_for_function(COUNTED)
@@ -1390,7 +1485,7 @@ class SearchKeys(SearchBase):
     def test_the_close_button_does_what_esc_does(self):
         """[검색 닫기] empties the field, removes the hits and returns the focus."""
         page = self.view()
-        page.focus("#jump")
+        page.focus("#btn-fit")
         search_shortcut(page)
         page.keyboard.type("tide")
         page.wait_for_function(COUNTED)
@@ -1398,7 +1493,7 @@ class SearchKeys(SearchBase):
         settle(page)
         self.assertEqual(page.input_value("#search-q"), "")
         self.assertEqual(self.hits(page), [])
-        self.assertEqual(self.focus_id(page), "jump")
+        self.assertEqual(self.focus_id(page), "btn-fit")
 
     def test_typing_in_the_field_runs_no_viewer_shortcut(self):
         """'?' typed in the field is a character, not help; Ctrl+= and Ctrl+\\ there neither zoom the page nor fold
@@ -1644,13 +1739,13 @@ class SearchShortcutFocus(SearchBase):
         style), the native find shortcut is not intercepted - the browser's find - and the search does not open."""
         page = self.view()
         add_test_style(page, "#doc-nav{display:none!important}")
-        page.focus("#jump")
+        page.focus("#section-page")
         page.evaluate("window.__kd=[]; addEventListener('keydown',e=>window.__kd.push([e.key,e.defaultPrevented]))")
         search_shortcut(page)
         self.assertEqual(page.evaluate("window.__kd.filter(k=>k[0]==='f')"), [["f", False]])
         self.assertEqual(
             page.evaluate("[document.body.classList.contains('search-open'),document.activeElement.id]"),
-            [False, "jump"],
+            [False, "section-page"],
         )
 
 
@@ -1997,7 +2092,7 @@ class SearchAcrossDocuments(FiveDocsBase):
         own count stands - 1/4 - when the manuscript's late page arrives, and stays."""
         page = self.view()
         page.evaluate(TEXT_GATE)
-        page.click("#search-q")
+        self.disclose(page)
         page.keyboard.type("tide")
         page.wait_for_function("window.__text.held.has(1)")
         self.link(page, "Response letter")
@@ -2054,12 +2149,12 @@ class SearchCrowdedBar(FiveDocsBase):
     nothing of them is left on screen."""
 
     def test_the_field_shrinks_to_its_minimum_then_folds_to_the_magnifier(self):
-        """A mouse window narrowed from 1440 to 710px: the field is its full 240px, then the room that is left, never
+        """A mouse window narrowed from 1560 to 710px: the field is its full 240px, then the room that is left, never
         under 200px, then the magnifier alone - and at every width the view switch ends before the search begins, the
         document links are not cut short while the field shows, and the bar does not spill."""
-        page = self.view(device(1440, 800, touch=False))
+        page = self.view(device(1560, 800, touch=False))
         seen = []
-        for width in range(1440, 700, -10):
+        for width in range(1560, 700, -10):
             page.set_viewport_size({"width": width, "height": 800})
             page.wait_for_function(
                 "innerWidth===%d&&document.body.classList.contains('%s')"
@@ -2090,6 +2185,13 @@ class SearchCrowdedBar(FiveDocsBase):
         gaps = [(round(b[0] - a[1], 2), a[2] or b[2]) for a, b in zip(things, things[1:], strict=False)]
         before = [k["r"] for k in g["kids"] if k["shows"] and k["r"] <= g["box"][0] + 0.01]
         return gaps, (round(g["box"][0] - max(before), 2) if before else None)
+
+    def check_compact_links(self, page):
+        """The 760px bar keeps pins and the current document beside two links and the remaining two in [+2]."""
+        self.assertTrue(page.is_visible("#doc-links [aria-current=page]"))
+        self.assertTrue(page.is_visible("#nav-side"))
+        self.assertEqual(page.locator("#doc-links [data-doc]:visible").count(), 3)
+        self.assertEqual(page.locator("#doc-more .lbl").inner_text(), "+2")
 
     def open_folded(self, name):
         """The viewer on the crowded viewport `name` with the folded field opened by its magnifier and 'tide' typed.
@@ -2201,7 +2303,7 @@ class SearchCrowdedBar(FiveDocsBase):
         self.assertEqual(back[0], "nav-toc-toggle")
 
     def test_closing_the_opened_field_brings_the_neighbours_back(self):
-        """Esc folds the field to its magnifier with the focus on it, and every link and both tabs are drawn again,
+        """Esc folds the field to its magnifier with the focus on it, and the links, overflow button and both tabs are drawn again,
         each exactly where it stood before the field opened."""
         page = self.view(CROWDED["mouse 760x800"])
         where = "[...document.querySelectorAll('#doc-nav>*,#doc-links button,#view-switch button')].filter(e=>e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect(); return [e.id||e.textContent,r.left,r.top,r.width,r.height];})"
@@ -2213,7 +2315,7 @@ class SearchCrowdedBar(FiveDocsBase):
         g = page.evaluate(BAR)
         self.assertEqual((g["mode"], g["box"]), ("icon", None))
         self.assertTrue(g["links"] and g["view"])
-        self.assertEqual(page.locator("#doc-links button:visible").count(), 5)
+        self.check_compact_links(page)
         self.assertEqual(page.evaluate(where), rest)
 
     def test_what_stays_beside_the_opened_field_keeps_the_bars_gap(self):
@@ -2251,8 +2353,8 @@ class SearchCrowdedBar(FiveDocsBase):
 
     def test_switching_documents_with_the_focus_elsewhere_closes_the_search_in_the_same_frame(self):
         """In the 760px mouse window, with a query and the focus taken off the field, Ctrl+PgDn opens the next document:
-        in the first frame after it the field is closed and empty and every document link - the new current one too -
-        is drawn again."""
+        in the first frame after it the field is closed and empty and the document row, including its overflow menu and
+        the newly current document, is drawn again."""
         page = self.open_folded("mouse 760x800")
         page.evaluate("document.activeElement.blur()")
         settle(page)
@@ -2266,7 +2368,7 @@ class SearchCrowdedBar(FiveDocsBase):
         page.wait_for_function(
             "document.querySelector('#doc-links [aria-current=page]').textContent.includes('Response letter')"
         )
-        self.assertEqual(page.locator("#doc-links button:visible").count(), 5)
+        self.check_compact_links(page)
 
     def test_closing_the_field_draws_the_neighbours_in_the_same_frame(self):
         """Esc on the open field over the crowded bar: in the first frame after it every neighbour the field had taken
@@ -2283,7 +2385,7 @@ class SearchCrowdedBar(FiveDocsBase):
     def test_a_new_build_folds_an_open_field_that_has_no_focus(self):
         """In the 760px mouse window the field is open over the bar with a query and the focus is taken off it; a new
         build of the manuscript arrives (refreshDoc, as the build poll calls it): the query goes and the field folds to
-        its magnifier, every document link drawn again - it is not left open, empty, over the bar."""
+        its magnifier, with the links and overflow button visible again."""
         page = self.open_folded("mouse 760x800")
         page.evaluate("document.activeElement.blur()")
         settle(page)
@@ -2293,7 +2395,7 @@ class SearchCrowdedBar(FiveDocsBase):
         settle(page)
         g = page.evaluate(BAR)
         self.assertEqual((g["mode"], g["box"], page.input_value("#search-q")), ("icon", None, ""))
-        self.assertEqual(page.locator("#doc-links button:visible").count(), 5)
+        self.check_compact_links(page)
 
     def test_esc_on_the_closed_search_is_the_viewers(self):
         """In the 760px mouse window the field is closed with Esc (the focus back on the magnifier) and the pin panel
@@ -2589,8 +2691,8 @@ class SearchPhoneSheetRow(FiveDocsBase):
     """The phone's one touch entry to the search - the navigation sheet's row - is on screen whenever the sheet opens."""
 
     def rows(self, dev, pages):
-        """Open the navigation sheet at each of `pages` on dev and read the search row (SHEET_ROW), then scroll the
-        sheet to its end and read it again; the sheet is closed between pages."""
+        """Open the navigation sheet at each of `pages` on dev and read the search row (SHEET_ROW), then expand the
+        outline, scroll the sheet to its end and read it again; the sheet is closed between pages."""
         page = self.view(dev)
         out = {}
         for n in pages:
@@ -2600,6 +2702,7 @@ class SearchPhoneSheetRow(FiveDocsBase):
             page.wait_for_selector("#nav-sheet[open]")
             settle(page)
             opened = page.evaluate(SHEET_ROW)
+            page.tap("#ns-outline-toggle")
             page.evaluate("document.querySelector('#nav-sheet').scrollTop=1e6")
             settle(page)
             out[n] = (opened, page.evaluate(SHEET_ROW))
@@ -2645,13 +2748,14 @@ class SearchPhoneSheetRow(FiveDocsBase):
         settle(page)
         page.tap("#btn-pos")
         page.wait_for_selector("#nav-sheet[open]")
+        page.click("#ns-outline-toggle")
         settle(page)
         got = page.evaluate(SHEET_ROWS)
         head = page.evaluate(
             """() => {const d = document.querySelector('#nav-sheet'), R = s => d.querySelector(s).getBoundingClientRect(), head = R('.ns-head'), row = R('#ns-search');
               return {rowInHead: row.top >= head.top - 0.5 && row.bottom <= head.bottom + 0.5, section: d.querySelector('#ns-outline-items .ol-active').textContent};}"""
         )
-        self.assertEqual((got["cut"], got["doc"], got["focus"]), ([], "whole", "nav-sheet"), got)
+        self.assertEqual((got["cut"], got["doc"], got["focus"]), ([], "whole", "ns-outline-toggle"), got)
         self.assertTrue(got["current"], got)
         self.assertTrue(head["rowInHead"], head)
         self.assertIn("Section 12", head["section"])
@@ -2667,6 +2771,7 @@ class SearchPhoneSheetStill(FiveDocsBase):
         settle(page)
         page.tap("#btn-pos")
         page.wait_for_selector("#nav-sheet[open]")
+        page.click("#ns-outline-toggle")
         settle(page)
         return page.evaluate(SHEET_ROWS)
 
@@ -2714,6 +2819,7 @@ class SearchPhoneSheetStill(FiveDocsBase):
                 page.wait_for_function("!document.querySelector('#nav-sheet').open")
                 page.tap("#btn-pos")
                 page.wait_for_selector("#nav-sheet[open]")
+                page.click("#ns-outline-toggle")
                 settle(page)
                 self.still(page, "reopened", page.evaluate(SHEET_ROWS))
                 page.set_viewport_size({"width": w, "height": h})
@@ -2785,34 +2891,31 @@ class SearchBarGeometry(SearchBase):
         return page, page.evaluate(BAR)
 
     def test_the_search_comes_after_the_view_switch_and_before_the_page_count(self):
-        """In every bar the visible controls end ... view switch, search, and then the page count where the band has
-        one; nothing spills out of the bar and the search's right neighbour is one bar gap away - or the search ends
-        on the bar's content edge."""
+        """The search precedes the page count or desktop tools, with one gap before each neighbour."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
                 _, g = self.bar(dev)
                 tail = g["kids"][g["kids"].index("view-switch") :]
-                self.assertEqual(tail, ["view-switch", "doc-search"] + (["nav-page"] if g["page"] else []))
+                self.assertEqual(tail, ["view-switch", "doc-search", "nav-page" if g["page"] else "bar1", "nav-side"])
                 self.assertLessEqual(g["spill"], 0)
                 self.assertEqual(g["mode"], "inline")
                 self.assertEqual(g["search"]["w"], 240)
-                if g["page"]:
-                    self.assertAlmostEqual(g["page"]["l"] - g["search"]["r"], g["gap"], delta=0.01)
-                    self.assertAlmostEqual(g["page"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
-                else:
-                    self.assertAlmostEqual(g["search"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
+                neighbour = g["page"] or g["tools"]
+                self.assertAlmostEqual(neighbour["l"] - g["search"]["r"], g["gap"], delta=0.01)
+                self.assertAlmostEqual(g["side"]["l"] - neighbour["r"], g["gap"], delta=0.01)
+                self.assertAlmostEqual(g["side"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
                 self.assertGreaterEqual(g["search"]["l"] - g["view"]["r"], g["gap"] - 0.01)
 
     def test_a_collapsed_wide_panel_keeps_its_toggle_last(self):
-        """With the desktop panel folded (Ctrl+\\) the bar ends ... search, [핀 N ‹]: the toggle stays at the bar's right
-        end, one gap after the search, on the field's top and bottom."""
+        """The tools and pin toggle keep their positions after the desktop panel folds."""
         page = self.view()
         page.keyboard.press("Control+\\")
         page.wait_for_selector("#nav-side", state="visible")
         settle(page)
         g = page.evaluate(BAR)
-        self.assertEqual(g["kids"][-2:], ["doc-search", "nav-side"])
-        self.assertAlmostEqual(g["side"]["l"] - g["search"]["r"], g["gap"], delta=0.01)
+        self.assertEqual(g["kids"][-3:], ["doc-search", "bar1", "nav-side"])
+        self.assertAlmostEqual(g["tools"]["l"] - g["search"]["r"], g["gap"], delta=0.01)
+        self.assertAlmostEqual(g["side"]["l"] - g["tools"]["r"], g["gap"], delta=0.01)
         self.assertAlmostEqual(g["side"]["r"], g["nav"]["r"] - g["padR"], delta=0.01)
         self.assertEqual((g["box"]["t"], g["box"]["b"]), (g["side"]["t"], g["side"]["b"]))
 
@@ -2968,13 +3071,16 @@ class SearchInk(SearchBase):
         )
         shot = page.screenshot(clip={"x": 0, "y": 0, "width": g["nav"]["w"], "height": g["nav"]["b"] + 2})
         band = g["band"]
+        # Sample the same vertical strip for field and labels. The active tab's lower shadow
+        # otherwise registers as a row of Hangul ink at fractional device scale factors.
+        top, bottom = g["box"]["t"] + 2, g["box"]["b"] - 2
         boxes = [
-            [g["q"]["l"], g["box"]["t"] + 2, min(g["q"]["r"], g["q"]["l"] + shown + 1), g["box"]["b"] - 2],
-            [g["viewLbl"]["l"], band["t"] + 1, g["viewLbl"]["r"], band["b"] - 4],
-            [g["otherLbl"]["l"], band["t"] + 1, g["otherLbl"]["r"], band["b"] - 4],
+            [g["q"]["l"], top, min(g["q"]["r"], g["q"]["l"] + shown + 1), bottom],
+            [g["viewLbl"]["l"], top, g["viewLbl"]["r"], bottom],
+            [g["otherLbl"]["l"], top, g["otherLbl"]["r"], bottom],
         ]
         if g["hint"]:
-            boxes.append([g["hint"]["l"], g["box"]["t"] + 2, g["hint"]["r"], g["box"]["b"] - 2])
+            boxes.append([g["hint"]["l"], top, g["hint"]["r"], bottom])
         mids = page.evaluate(INK_MID, [base64.b64encode(shot).decode(), dpr, boxes])
         centre = (band["t"] + band["b"]) / 2
         field, tab, other = (m - centre for m in mids[:3])
@@ -3506,6 +3612,16 @@ class OutlinePickScroll(SearchBase):
         page.wait_for_function("document.querySelector('#section-page-t').textContent==='%d / 4쪽'" % n)
         page.wait_for_function(SCROLL_STILL)
         settle(page)
+
+    def test_the_mouse_overlay_stays_open_for_successive_section_jumps(self):
+        page = self.view({"viewport": {"width": 1070, "height": 900}})
+        page.click("#nav-toc-toggle")
+        for index in (2, 0):
+            self.pick(page, index)
+            self.assertTrue(page.is_visible("#outline"))
+            self.assertEqual(page.get_attribute("#nav-toc-toggle", "aria-expanded"), "true")
+        page.click("#nav-toc-toggle")
+        self.assertFalse(page.is_visible("#outline"))
 
     def test_a_heading_inside_its_page_lands_just_under_the_top(self):
         """Picked in a jumbled order from page 4: each heading with a place on its page stands 0-16px under the top of

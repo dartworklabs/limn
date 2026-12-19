@@ -325,6 +325,10 @@ class FrontendLogic(unittest.TestCase):
               nextState={state:'fail',seq:6,errors:[]};
               const e=pollBuild(); resolveApi(); await e;
               out.skip={said:said.slice(), panels:panels.slice()};
+              // Reloading during the body read can end the poll without a build.
+              nextState=null;
+              const interrupted=pollBuild(); resolveApi(); await interrupted;
+              out.interrupted={said:said.slice(), panels:panels.slice(), pending:!!BUILD.inflight};
               console.log(JSON.stringify(out));
             })();
             """,
@@ -337,6 +341,7 @@ class FrontendLogic(unittest.TestCase):
         self.assertEqual(out["burst"], {"calls": 1, "said": [], "refreshes": 1, "updates": 1})
         self.assertEqual(out["again"], {"calls": 2, "said": [], "refreshes": 1, "updates": 1})
         self.assertEqual(out["hidden"], 2)
+        self.assertEqual(out["interrupted"], {"said": [], "panels": ["fail"], "pending": False})
         self.assertEqual(out["skip"], {"said": [], "panels": ["fail"]})  # the failure's place is its panel
 
     def test_rel_badge_matches_python_smallest_inside_rule(self):
@@ -382,7 +387,7 @@ class FrontendLogic(unittest.TestCase):
             const el=makeEl();
             const document={querySelector:()=>el, querySelectorAll:()=>[]};
             const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
-            function scrollMotion(){return 'auto';} function openSectionFor(){return false;}
+            function revealListRow(){} function openSectionFor(){return false;}
             """,
                 extract_js_fn("findMaybe"),
                 extract_js_fn("jumpToCard"),
@@ -810,7 +815,7 @@ class FrontendMobileStructure(unittest.TestCase):
             self.assertRegex(tag, r'class="sec( btn-[a-z]+)*"')
             more = HTML[HTML.index('<dialog id="more"') : HTML.index('<dialog id="help"')]
             self.assertIn('data-act="%s"' % act, more)
-        self.assertRegex(HTML, r'<input class="n sec" id="jump"')
+        self.assertNotIn('id="jump"', HTML)
         self.assertIn("body.compact .sec{display:none}", HTML)
         for act in ("side", "selmode", "more", "more-close", "card-toggle"):
             self.assertIn("case '%s':" % act, HTML)
@@ -847,7 +852,7 @@ class FrontendMobileStructure(unittest.TestCase):
                 "body.lay-narrow #sheet-grip",
                 "body.lay-narrow #bar1",
                 "body.md-surface #left",
-                "body.split-open #split-grip:not([hidden])",
+                "body.split-open:not(.revision-open) .split-divider",
             ],
         )
         self.assertIn("body.md-surface #left{touch-action:pan-x pan-y pinch-zoom}", css_nc)
@@ -1442,16 +1447,13 @@ class FrontendPanelWidthLogic(unittest.TestCase):
             [
                 extract_js_fn("clampSide"),
                 extract_js_fn("nextPreset"),
-                extract_js_fn("presetIndex"),
                 r"""
             const b={min:300,max:528},P=[300,334,440];
             console.log(JSON.stringify([[100,300.4,420,999].map(w=>clampSide(w,b)),
-              [300,334,420,440,500,302].map(w=>nextPreset(P,w)), [300,331,338,420,440].map(w=>presetIndex(P,w))]));""",
+              [300,334,420,440,500,302].map(w=>nextPreset(P,w))]));""",
             ]
         )
-        self.assertEqual(
-            json.loads(run_node(js)), [[300, 300, 420, 528], [334, 440, 440, 300, 300, 334], [0, 1, 1, -1, 2]]
-        )
+        self.assertEqual(json.loads(run_node(js)), [[300, 300, 420, 528], [334, 440, 440, 300, 300, 334]])
 
     def test_level_name_is_short_and_disambiguates_nested_same_env(self):
         js = "\n".join(
@@ -1590,9 +1592,9 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         self.assertIn("body.compact:not(.side-open) #right>:not(#bar1):not(#bar2):not(#banner){display:none}", HTML)
         self.assertIn("var(--sheet-f,.64)", HTML)
         more = HTML[HTML.index('<dialog id="more"') : HTML.index('<dialog id="help"')]
-        self.assertIn('id="m-size"', more)
-        self.assertIn(sq("case 'size-preset':sizePreset(Number(control.dataset.i))"), SCRIPT_SQ)
-        self.assertIn(sq("renderSizeSegment(); placeMore(); showSheet(sheet)"), SCRIPT_SQ)
+        self.assertNotIn('id="m-size"', more)
+        self.assertNotIn("size-preset", SCRIPT_SQ)
+        self.assertIn(sq("placeMore(); showSheet(sheet)"), SCRIPT_SQ)
 
     def test_actions_row_is_fixed_at_panel_bottom_outside_composer(self):
         right = HTML[HTML.index('<div id="right">') : HTML.index('<div id="tip"')]
@@ -2134,7 +2136,7 @@ class FrontendSemanticAudit(unittest.TestCase):
         # [변경 보기] phone/fold QA (2026-09-25): on a fold (the overlay panel, body.mid-overlay), the pin panel floats on top,
         # hiding the right half of the diff and the [원고로] button — only the change view yields space
         # equal to the panel width. Commit picking / build-warning expand are 44px on touch.
-        self.assertIn("body.mid-overlay.side-open #revision-view{padding-right:var(--side-w,330px)}", self.css)
+        self.assertIn("body.mid-overlay.side-open #revision-view{padding-right:var(--panel-end)}", self.css)
         self.assertIn("#revision-file-row select{min-height:var(--control-h-touch)}", self.css)
         self.assertIn("#revision-warning summary{line-height:var(--control-h-touch)}", self.css)
         # if the pin's range line isn't in the diff and only nearby lines changed, don't say "the highlighted line is the pin's range" (there is no highlighted line).
@@ -2244,7 +2246,7 @@ class FrontendColourRoles(unittest.TestCase):
 
     def test_the_grab_bars_reach_3_to_1_on_their_surface_in_both_themes(self):
         """The phone and tablet sheet handle and the mid panel handle, over --sidebar, light and dark."""
-        for sel in ("body.lay-narrow #sheet-grip::before", "body.lay-mid #grip::before"):
+        for sel in ("body.lay-narrow #sheet-grip::before", "body:is(.lay-mid,.lay-wide) #grip::before"):
             for theme in ("light", "dark"):
                 with self.subTest(handle=sel, theme=theme):
                     t = theme_tokens(theme)
@@ -2408,7 +2410,7 @@ class FrontendHoverForMouse(unittest.TestCase):
             css,
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-        self.assertEqual(rules.count(":active"), 2)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 2)
         self.assertIn(".pin .sg-diff:active{cursor:text}", rules)
 
     def test_no_hover_rule_answers_a_control_that_cannot_be_pressed(self):
@@ -2475,7 +2477,7 @@ class PinNumberJump(unittest.TestCase):
         self.assertNotIn(".pin .n.go::before", css)
 
     def test_view_action_still_routes_to_jumppin(self):
-        self.assertIn(sq("case 'view':if(id!==null)jumpPin(id);break;"), SCRIPT_SQ)
+        self.assertIn(sq("case 'view':if(id!==null)visitPin(id);break;"), SCRIPT_SQ)
 
     def test_touch_media_query_wins_over_btn_icon_btn_sm_specificity(self):
         """On touch a small icon button (.btn-icon.btn-sm: a card's fold, a message's [x]) is 44px: the touch rule is pinned
@@ -3343,9 +3345,9 @@ class FrontendFigure(unittest.TestCase):
                 JS_UPDATE_STUBS + extract_js_fn("notePinChanges"),
                 r"""
             const at=(id,extra)=>Object.assign({id,sync:'ok'},extra);
-            notePinChanges([at(1),at(2),at(3),at(4),at(5)],
+            notePinChanges([at(1),at(2),at(3),at(4),at(5),at(6)],
               [at(1,{sync:'moved +3',el_sync:'ok'}),at(2,{sync:'moved +3',el_sync:'moved'}),at(3,{sync:'moved -1'}),
-               at(4,{sync:'moved +2',el_sync:'ok'}),at(5,{sync:'ok',el_sync:'ok'})],[],()=>{},restorePin);
+               at(4,{sync:'moved +2',el_sync:'ok'}),at(5,{sync:'ok',el_sync:'ok'}),at(6,{sync:'moved +0'})],[],()=>{},restorePin);
             notePinChanges([at(2,{sync:'moved +3',el_sync:'moved'})],[at(2,{sync:'moved +3',el_sync:'moved'})],[],()=>{},restorePin);
             console.log(JSON.stringify(SAID));""",
             ]
@@ -3359,7 +3361,7 @@ class FrontendFigure(unittest.TestCase):
         link uses pinPlace; a placed mark is not dashed; a lost element marks the card and mark like a lost line; [보기]
         falls back to the mark's page; a figure region card is labelled by what the map found."""
         m = extract_js_fn("marks")
-        self.assertIn(sq("const places=pinPieces(pin).flatMap(piece=>{"), sq(m))
+        self.assertIn(sq("const places=(focus||pinPieces(pin)).flatMap(piece=>{"), sq(m))
         self.assertIn(
             sq("const page=document.getElementById('p'+piece.page);return page?[{page,frac:piece.frac}]:[];"), sq(m)
         )
@@ -3900,7 +3902,7 @@ class FrontendIcons(unittest.TestCase):
         for bid, label in (
             ("btn-zoom-out", "축소"),
             ("btn-zoom-in", "확대"),
-            ("btn-more", "더보기"),
+            ("btn-more", "메뉴"),
             ("c-copy", "위치 복사"),
         ):
             tag = re.search(r'<button[^>]*id="%s"[^>]*>' % bid, HTML).group(0)
@@ -4231,7 +4233,7 @@ class FrontendToolbarOneRow(unittest.TestCase):
         self.assertNotIn("<svg", label)
         self.assertIn('<i class="more-dot" aria-hidden="true"></i><b translate="no">__LABEL__</b>', label)
         out = page_for("Long-DemoPaper1", "#1d4ed8")
-        self.assertIn('<dialog id="more" tabindex="-1" aria-label="더보기 · Long-DemoPaper1">', out)
+        self.assertIn('<dialog id="more" tabindex="-1" aria-label="도구 및 설정" aria-describedby="more-label">', out)
         self.assertIn("#more .more-dot{", css)
         self.assertIn("background:var(--brand)", css[css.index("#more .more-dot{") :][:200])
 
@@ -4247,26 +4249,13 @@ class FrontendToolbarOneRow(unittest.TestCase):
 class FrontendToolbarSize(unittest.TestCase):
     """Whether the toolbar's 쪽 (page) field matches the buttons' height/font size (desktop 28px, touch 44px). Measured live with Playwright."""
 
-    def test_page_field_matches_toolbar_buttons(self):
-        """The tool bar's page field is as tall as its buttons (28px, 44px on touch) and reads as a field; the other ways to a
-        page stay: the navigation sheet's page field and the nav bar's page count, which opens the page list."""
+    def test_page_fields_belong_to_the_page_list_and_navigation_sheet(self):
+        """The desktop toolbar has a single button height. Page entry lives with the page list."""
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
-        self.assertIn("#bar1{flex-wrap:wrap;gap:var(--space-1);padding:var(--space-2);--tb-h:var(--control-h)}", css)
-        self.assertIn("--control-h:28px", css)
-        self.assertIn("--control-h-touch:44px", css)
-        self.assertIn("#bar1>button,#bar1>input{height:var(--tb-h)}", css)
-        # the single-character '쪽' field used to read as a button (QA 2026-09-24) — now left-aligned like a real input, placeholder '쪽 이동'. Height/font size match the buttons.
-        # basis 40px, growing first to 54px: the English toolbar ('Rebuild PDF') still fits one row (FrontendEnglishChrome)
-        self.assertIn(
-            "#bar1 input.n{width:54px;flex:100 1 40px;min-width:40px;max-width:54px;padding:0 var(--space-1);font-size:var(--text-base);",
-            css,
-        )
+        self.assertIn("#bar1>button{height:var(--tb-h)}", css)
         self.assertIn("#bar1 button.btn-icon{padding:0;width:var(--tb-h);min-width:var(--tb-h)}", css)
-        coarse = css[css.index("@media (pointer:coarse){") :]
-        self.assertIn("#bar1{flex-wrap:wrap;--tb-h:var(--control-h-touch)}", coarse)
-        self.assertIn("#bar1 input.n{width:84px;flex:0 0 84px;max-width:none;font-size:var(--text-xl)}", coarse)
-        self.assertRegex(HTML, r'<input class="n sec" id="jump" placeholder="쪽 이동"')
-        # [더보기] has no page field any more: the phone's navigation sheet and the nav bar's page count (its page list) take it (UX spec §V7)
+        self.assertIn("#bar1{flex-wrap:wrap;--tb-h:var(--control-h-touch)}", css)
+        self.assertIn('<input id="page-pop-in" inputmode="numeric"', HTML)
         self.assertRegex(HTML, r'<button id="nav-page" data-act="page-list"')
         self.assertIn('<input id="ns-page-in" inputmode="numeric"', HTML)
 
@@ -4561,7 +4550,8 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                         page.evaluate("coach('touch','길게 누르면 문단을 고릅니다')")
                     self.assertEqual(page.evaluate("SIDE_OPEN"), width > 900)
                     toggle = page.locator("#nav-toc-toggle")
-                    self.assertEqual(page.locator('[data-act="outline"]').count(), 1)
+                    self.assertEqual(page.locator('[data-act="outline"]').count(), 2)
+                    self.assertEqual(page.locator('.outline-close[data-act="outline"]').count(), 1)
                     before = toggle.bounding_box()
                     was = toggle.get_attribute("aria-expanded")  # wide: open with a mouse, collapsed on touch
                     self.assertEqual(was, "true" if page.evaluate("LAYOUT") == "wide" and not touch else "false")
@@ -4718,7 +4708,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
     }"""
 
     def painted_at(self, page, sel, side, drawn_by_border):
-        """The colour Chromium paints on the 1px line along sel's `side`, mid-way along the edge (a screenshot of that pixel):
+        """The colour Chromium paints on the 1px line along sel's `side`, clear of the centre handle (a screenshot of that pixel):
         the border's row inside the box (a layout edge at a fraction of a pixel snaps to the nearest row), the shadow's row outside it - so a line something later in the page paints over
         reads as that something's colour."""
         r = page.evaluate(
@@ -4727,6 +4717,9 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
         )
         left, top, right, bottom = r
         along_x, along_y = left + (right - left) * 0.97, (top + bottom) / 2
+        if (sel, side) in {("#grip", "left"), ("#right", "left"), ("#outline", "right")}:
+            # The collapse handles straddle the seams at their midpoint.
+            along_y = top + (bottom - top) / 4
         inside = {
             "bottom": (along_x, bottom - 1),
             "top": (along_x, top),
@@ -4758,8 +4751,8 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                     ("#doc-nav", "bottom"),
                     ("#outline", "right"),
                     ("#section-strip", "bottom"),
+                    ("#grip", "left"),
                     ("#right", "left"),
-                    ("#bar1", "bottom"),
                     ("#bar2", "bottom"),
                 ),
                 (),

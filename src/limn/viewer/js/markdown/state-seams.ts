@@ -50,6 +50,8 @@ function linePick(): LinePick {
 
 // The pins' marks on the drawn document's lines (pins/flow-list.ts).
 interface LineMarks {
+  /** Whether the card or composer is showing its full source context. */
+  quoteOpen(key?: string): boolean;
   /** Draws the pins' marks on the document. */
   draw(): void;
 }

@@ -88,6 +88,8 @@ async function pollBuildOnce() {
   } catch (error) {
     return;
   }
+  // Reloading during the body read can leave this poll without a result in WebKit.
+  if (!build) return;
   // showDoc queries again after a switch, including a return to this key
   if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
   const chip = $('#build-chip');

@@ -279,8 +279,8 @@ function docFit() {
       } // its margin is the bar's one flexible gap
       if (control.id === 'paper-identity' || control.id === 'status') used += whole(control);
       else used += control.getBoundingClientRect().width;
-      if (!control.matches('#nav-page,#nav-side')) used += pixels(style.marginLeft) + pixels(style.marginRight);
-    } // those two stand after the flexible gap
+      if (!control.matches('#nav-page,#nav-side,#bar1')) used += pixels(style.marginLeft) + pixels(style.marginRight);
+    } // these controls can follow or own the flexible gap
     const room =
       bar.clientWidth -
       pixels(barStyle.paddingLeft) -
@@ -426,6 +426,7 @@ function docFitSoon() {
 if (window.ResizeObserver) {
   const observer = new ResizeObserver(docFitSoon);
   observer.observe($('#doc-nav'));
+  observer.observe($('#bar1'));
   observer.observe($('#status'));
   for (const control of $$('#doc-nav>*')) if (control.id !== 'doc-links') observer.observe(control);
 }
@@ -710,11 +711,20 @@ function drawPos() {
         );
   const nameSpan = $('#btn-pos-n');
   nameSpan.textContent = label.name;
-  nameSpan.hidden = !label.name;
-  $('#btn-pos-p').textContent = label.pages;
+  // Beside the phone's split and more buttons, keep the current page or line intact.
+  // The sheet and accessible name still give the total when the counter is too long.
+  const compact = multiDoc() && !isRevisions && window.innerWidth < 480;
+  const omitTotal = compact && label.pages.length > (window.innerWidth < 400 ? 5 : 7);
+  const position = omitTotal ? label.pages.split('/')[0] : label.pages;
+  $('#btn-pos-p').textContent = position;
+  button.dataset.longPosition = String(position.length > 3);
   button.setAttribute('aria-label', label.label);
   button.dataset.tip = translate('문서·보기·쪽·목차로 갑니다');
   $('#btn-pos-dot').hidden = !DOCS.some((other) => other.key !== DOC && (other.stale_build || other.building));
+  // A partial title can describe a different document. Keep the full title in
+  // the accessible name, and show only the location if the title cannot fit.
+  nameSpan.hidden = !label.name;
+  if (label.name && nameSpan.scrollWidth > nameSpan.clientWidth) nameSpan.hidden = true;
 }
 export {
   closeDocMenu,

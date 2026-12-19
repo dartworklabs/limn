@@ -1,12 +1,14 @@
 // PDF.js resources held by the current comparison.
 interface ComparisonPdfState {
   doc: PdfDocument | null;
+  summary: string;
   loading: PdfLoadingTask | null;
   observer: IntersectionObserver | null;
   tasks: Set<PdfRenderTask>;
 }
 const COMPARISON_PDF: ComparisonPdfState = {
   doc: null,
+  summary: '',
   loading: null,
   observer: null,
   tasks: new Set(),
@@ -31,6 +33,7 @@ function releaseComparisonPdf() {
     COMPARISON_PDF.loading = null;
   }
   COMPARISON_PDF.doc = null;
+  COMPARISON_PDF.summary = '';
 }
 
 /** Keep the active PDF.js request so a change of visit can destroy it. */
@@ -38,7 +41,8 @@ function setComparisonLoading(loading: PdfLoadingTask) {
   COMPARISON_PDF.loading = loading;
 }
 /** Keep the PDF associated with the completed request until the view releases it. */
-function setComparisonDocument(pdf: PdfDocument) {
+function setComparisonDocument(pdf: PdfDocument, summary: string) {
+  COMPARISON_PDF.summary = summary;
   COMPARISON_PDF.doc = pdf;
 }
 

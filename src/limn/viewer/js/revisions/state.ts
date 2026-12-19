@@ -21,6 +21,7 @@ import { DOC } from '../app/state.ts';
 // history is open, its base, rows, their document and whether more are listed, the range and what was seen of it, the
 // range's commits, base, summary line and counts, whether the list is open, and the range the list is to paint.
 interface RevisionViewState {
+  requested: boolean;
   seq: number;
   files: { name: string; text: string }[];
   whole: string;
@@ -37,8 +38,10 @@ interface RevisionViewState {
   history: boolean;
   base: string;
   rows: RevisionRow[];
+  imagesLimited: boolean;
   rowsDoc: string;
   more: boolean;
+  picking: boolean;
   range: RevRange;
   seen: RevSeen | null;
   seenState: string;
@@ -52,6 +55,7 @@ interface RevisionViewState {
   want: { base: string; top: string } | null;
 }
 const REVISION_VIEW: RevisionViewState = {
+  requested: false,
   seq: 0,
   files: [],
   whole: '',
@@ -68,8 +72,10 @@ const REVISION_VIEW: RevisionViewState = {
   history: false,
   base: '',
   rows: [],
+  imagesLimited: false,
   rowsDoc: '',
   more: false,
+  picking: false,
   range: { mode: RANGE_MODE.ONE, start: '', end: '', endSet: false },
   seen: null,
   seenState: SEEN_STATE.NONE,
@@ -157,7 +163,14 @@ function beginRevisionComparison(id: string, base?: string) {
 }
 
 /** Replace the history page, retaining the expanded list on a repeat visit. */
-function setRevisionRows(rows: RevisionRow[], docKey: string | null, more: boolean, again: boolean) {
+function setRevisionRows(
+  rows: RevisionRow[],
+  docKey: string | null,
+  more: boolean,
+  again: boolean,
+  imagesLimited = false,
+) {
+  REVISION_VIEW.imagesLimited = imagesLimited;
   REVISION_VIEW.rows = rows;
   REVISION_VIEW.rowsDoc = docKey || '';
   REVISION_VIEW.more = more;
@@ -219,6 +232,7 @@ function advanceRevisionVisit() {
 
 /** Choose a single commit against its parent. */
 function chooseSingleRevision(id: string) {
+  REVISION_VIEW.picking = false;
   REVISION_VIEW.range = { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
 }
 
@@ -236,6 +250,18 @@ function keepRevisionSource(whole: string, files: RevisionViewState['files']) {
   REVISION_VIEW.files = files;
 }
 
+/** A tab can temporarily show the manuscript for layout or because it cannot compare this document. */
+function rememberRevisionMode(revisions: boolean, leaving?: 'tab') {
+  if (leaving !== 'tab') {
+    REVISION_VIEW.requested = revisions;
+    return;
+  }
+  // The next document has its own commits, pin return path and update messages.
+  REVISION_VIEW.commit = '';
+  REVISION_VIEW.back = null;
+  REVISION_VIEW.want = null;
+}
+
 /** Forget the pin when returning to the manuscript. */
 function clearRevisionTarget() {
   REVISION_VIEW.target = null;
@@ -243,7 +269,8 @@ function clearRevisionTarget() {
 
 /** Invalidate the history list so the next visit reloads its document. */
 function forgetRevisionRows() {
-  REVISION_VIEW.rowsDoc = '';
+  // A relayout can redraw the list before the next document's history arrives.
+  setRevisionRows([], null, false, false);
 }
 
 /** Show all loaded history rows on a narrow screen. */
@@ -276,8 +303,14 @@ function setRevisionHistoryAvailable(value: boolean) {
   REVISION_VIEW.history = value;
 }
 
+/** The first click arms a comparison without replacing the displayed revision. */
+function pickRevisionPartner(picking: boolean) {
+  REVISION_VIEW.picking = picking;
+}
+
 /** Keep the range chosen in the revision picker. */
 function chooseRevisionRange(value: RevRange) {
+  REVISION_VIEW.picking = false;
   REVISION_VIEW.range = value;
 }
 
@@ -308,6 +341,7 @@ export {
   chooseSingleRevision,
   openRevisionTarget,
   keepRevisionSource,
+  rememberRevisionMode,
   clearRevisionTarget,
   forgetRevisionRows,
   expandRevisionRows,
@@ -317,6 +351,7 @@ export {
   setRevisionPdfKey,
   setRevisionHistoryAvailable,
   chooseRevisionRange,
+  pickRevisionPartner,
   setRevisionRangeSummary,
   setRevisionPinScope,
   REVISION_VIEW,

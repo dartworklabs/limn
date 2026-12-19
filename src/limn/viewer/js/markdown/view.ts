@@ -2,6 +2,8 @@
  * The server supplies the numbered source lines. Markdown parsing and drawing can yield or fall back to plain lines.
  * A draw publishes only during the visit that requested it, and waits while an input method owns a field in the column.
  */
+import { preparePictures } from './view-figures.ts';
+import { prepareDiagrams } from './view-diagrams.ts';
 import { listenToMarkdownNavigation } from './input-navigation.ts';
 import { listenToMarkdownSelection } from './input-selection.ts';
 import { imeHeldIn, IME_ON_FREE, DOC } from '../app/state.ts';
@@ -190,6 +192,8 @@ function showDocumentNode(node: HTMLElement) {
     want = prepareMarkdownColumn(DOC, node.dataset.limit || null, shown),
     anchor = shown ? want || (MARKDOWN_VIEW.shown === DOC ? readingAnchor() : null) : null;
   $('#doc').replaceChildren(node);
+  preparePictures(node);
+  prepareDiagrams(node);
   setShownDocument(DOC);
   fitWideFormulas();
   restoreReadingAnchor(anchor);

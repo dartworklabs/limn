@@ -324,7 +324,8 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
                 return placed
         return _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
     geometry = ctx.geometry.read(pdf)
-    sy = source.by_synctex(pdf, page, x0, y0, x1, y1, geometry(page) if geometry is not None else None)
+    turned = source.rendered_turn(geometry, page, request.size)
+    sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned)
 
     src = to_source(D, sy[0]) if sy else D.main
     if src.suffix in (".bbl", ".bib"):
@@ -416,7 +417,7 @@ def synctex_answers(D: Doc, request: Selection, ctx: PickContext) -> bool:
     pdf = ctx.builds.publication(D, request.pdir.name, ctx.state).pdf
     geometry = ctx.geometry.read(pdf)
     x0, y0, x1, y1 = request.box
-    turned = geometry(request.page) if geometry is not None else None
+    turned = source.rendered_turn(geometry, request.page, request.size)
     return source.by_synctex(pdf, request.page, x0, y0, x1, y1, turned) is not None
 
 

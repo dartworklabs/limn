@@ -56,7 +56,7 @@ LONG = [
     "sp=Supplementary information, adaptive mode:sp.pdf",
     *MANY[3:],
 ]
-FEW = [MANY[0], MANY[2], MANY[5], MANY[10]]  # four short names: every bar has room for them
+FEW = [MANY[0], MANY[2], MANY[5], MANY[10]]  # four short names, with room for three on the inner fold
 FIVE = [MANY[0], MANY[2], MANY[5], MANY[7], MANY[10]]  # five short names: the crowded 1300px desktop has room for them
 BUILD = "pages-20260926100000"
 LABEL = "조류 관측 논문 2026"  # the instance's name: wide enough that a squeezed bar would shorten it
@@ -69,20 +69,20 @@ CROWDED = {"viewport": {"width": 1100, "height": 800}, "device_scale_factor": 1}
 # The links each bar shows with the first document current, and with the last one current: what fits of the names at
 # the row's text size (12px; a link is its name, 4px, its page count '1쪽', with 2px each side - 'Response to reviewers'
 # is about 160px, '보충 자료' about 70px), the row's gap (20px on the desktop, 8px on touch) and [+N] (about 48px with a
-# mouse, 56px on touch) in the room the bar leaves the row - on 768x1024 about 466px: four links and [+8] need about 481.
+# mouse, 56px on touch) in the room the bar leaves the row - on 768x1024 about 377px: four links and [+8] need about 481.
 SHOWN_FIRST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl"],
     "tablet 768x1024": ["ms", "rr", "sp"],
     "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "ga"],
     "fold inner 673x841": ["ms", "rr"],
     "fold inner 841x673": ["ms", "rr", "sp", "cl"],
 }
 SHOWN_LAST = {
-    "desktop 1440x900": ["ms", "rr", "sp", "cl", "dv"],
-    "tablet 768x1024": ["ms", "rr", "dv"],
-    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "dv"],
+    "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "dv"],
+    "tablet 768x1024": ["ms", "dv"],
+    "tablet 1024x768": ["ms", "rr", "sp", "cl", "dv"],
     "fold inner 673x841": ["ms", "dv"],
-    "fold inner 841x673": ["ms", "rr", "sp", "dv"],
+    "fold inner 841x673": ["ms", "rr", "dv"],
 }
 
 # The row as drawn: the keys of the links shown, the button's N (0 when it is not drawn), the links hidden, whether the row
@@ -253,14 +253,13 @@ class WholeLinks(ManyDocsBase):
         self.check_row(self.row(self.view(dev, "dv")), SHOWN_LAST["tablet 768x1024"])
 
     def test_switching_to_a_folded_document_shows_it(self):
-        """Choosing a document that was folded (Alt+9 on the desktop) puts it in the last place shown ('1차 심사 답변' is
-        wider than '그래픽 초록', so one link fewer than with the first document current)."""
+        """Choosing a document that was folded (Alt+9 on the desktop) puts it in the last place shown."""
         page = self.view(BARS["desktop 1440x900"], "ms")
         page.locator("#left").focus()
         page.keyboard.press("Alt+Digit9")
         page.wait_for_function("DOC==='r1'")
         settle(page)
-        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "r1"])
+        self.check_row(self.row(page), ["ms", "rr", "sp", "cl", "hl", "r1"])
 
     def test_the_paper_name_stays_whole_while_links_fold(self):
         """On the desktop and in the crowded 1100px window the instance's name is drawn whole while links are folded:
@@ -275,7 +274,7 @@ class WholeLinks(ManyDocsBase):
 
     def test_the_row_refits_as_the_bar_changes(self):
         """The 1440 desktop narrowed to 1100px folds more links, the instance's name still whole; collapsing the pin
-        panel there (Ctrl+\\) gives some back; each time the links shown are whole."""
+        panel there (Ctrl+\\) keeps the same links; each time the links shown are whole."""
         page = self.view(BARS["desktop 1440x900"], "ms")
         wide = self.row(page)["n"]
         page.set_viewport_size({"width": 1100, "height": 900})
@@ -290,21 +289,27 @@ class WholeLinks(ManyDocsBase):
         page.wait_for_function("!SIDE_OPEN")
         settle(page)
         roomy = self.row(page)
-        self.assertLess(roomy["n"], narrow["n"])
+        self.assertEqual(roomy["shown"], narrow["shown"])
         self.assertEqual(roomy["cut"], [])
 
 
 class FewDocs(ManyDocsBase):
-    """Four documents fit every bar: the row is the links alone, as before the button existed."""
+    """The pins toggle stays in reach when the last link folds."""
 
     DOCS = FEW
 
-    def test_four_documents_show_every_link_and_no_button(self):
-        """On every bar the four links are drawn whole and [+N] is not."""
+    def test_four_documents_only_fold_on_the_inner_portrait_display(self):
+        """Only the 673px bar needs [+1] to keep the top pins toggle."""
         for name, dev in BARS.items():
             with self.subTest(viewport=name):
-                r = self.row(self.view(dev, "ms"))
-                self.assertEqual((r["shown"], r["n"], r["cut"], r["scrolls"]), (["ms", "sp", "ga", "ac"], 0, [], False))
+                page = self.view(dev, "ms")
+                r = self.row(page)
+                if name == "fold inner 673x841":
+                    self.assertTrue(page.is_visible("#nav-side"))
+                    self.assertEqual((r["shown"], r["n"]), (["ms", "sp", "ga"], 1))
+                else:
+                    self.assertEqual((r["shown"], r["n"]), (["ms", "sp", "ga", "ac"], 0))
+                self.assertEqual((r["cut"], r["scrolls"]), ([], False))
 
 
 class Phones(ManyDocsBase):
@@ -625,13 +630,15 @@ class WithSearch(ManyDocsBase):
         settle(page)
         self.assertEqual((page.evaluate(where), self.row(page)), (before, row))
 
-    def test_four_documents_leave_the_search_its_field(self):
-        """With four documents on the desktop the search is a field in the bar, not the magnifier."""
+    def test_four_documents_keep_their_names_when_search_folds(self):
+        """The search switches to its icon before any of the four long document names fold."""
         page = self.view(BARS["desktop 1440x900"], "ms")
         page.evaluate("DOCS=DOCS.slice(0,4); drawDocTabs()")
-        settle(page)
-        self.assertEqual(page.evaluate("document.querySelector('#doc-search').dataset.mode"), "inline")
-        self.assertEqual(self.row(page)["n"], 0)
+        for width, mode in ((1440, "icon"), (1560, "inline")):
+            page.set_viewport_size({"width": width, "height": 900})
+            settle(page)
+            self.assertEqual(page.locator("#doc-search").get_attribute("data-mode"), mode)
+            self.assertEqual(self.row(page)["n"], 0)
 
 
 # A focused control's ring as drawn: its outline (style, width, offset), the box the ring's outer edge makes, every box
@@ -776,11 +783,11 @@ LADDER_SHORT = {
 # Twelve documents with two of the longest names, the current one each of them in turn: the Hangul one is about 370px as
 # a link, the Latin one about 260px.
 LADDER_LONG = {
-    ("tablet 768x1024", "rr"): ("tabs", ["rr"]),
-    ("tablet 768x1024", "sp"): ("tabs", ["ms", "sp"]),
+    ("tablet 768x1024", "rr"): ("name", "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본"),
+    ("tablet 768x1024", "sp"): ("tabs", ["sp"]),
     ("fold inner 673x841", "rr"): ("name", "…"),
-    ("fold inner 673x841", "sp"): ("tabs", ["sp"]),
-    ("crowded 1100x800", "rr"): ("name", "…"),
+    ("fold inner 673x841", "sp"): ("name", "Supplementary information, adaptive mode"),
+    ("crowded 1100x800", "rr"): ("name", "심사위원 의견에 대한 상세 답변서와 수정 내역을 정리한 개정 문서 최종본"),
     ("crowded 1100x800", "sp"): ("tabs", ["sp"]),
 }
 

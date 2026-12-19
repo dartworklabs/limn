@@ -427,7 +427,7 @@ class ActualSize(BrowserBase):
         self.assertEqual([round(v) for v in lines], [round(page.evaluate("pdfAreaInnerWidth()"))] * 2)
         # Scrolled to the right end of the zoomed wide page, the jump to the narrow page brings it into view.
         page.evaluate("()=>{const L=document.querySelector('#left');L.scrollLeft=L.scrollWidth;L.scrollTop=0;}")
-        page.evaluate("goPage(2)")
+        page.evaluate("arrivePage(2)")
         page.wait_for_function("""() => {const r = document.getElementById('p2').getBoundingClientRect(),
           l = document.querySelector('#left').getBoundingClientRect(); return r.right > l.left && r.left < l.right && r.top < l.bottom;}""")
 

@@ -14,14 +14,7 @@ import { docInfo, pdoc } from '../documents/state.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 import { popoverFreeArea } from './view-area.ts';
 
-// Whether box is a page box [x, y, w, h] of four finite numbers - the shape of a pin's frac and an element's frac.
-function isFrac(box: unknown): box is number[] {
-  return (
-    Array.isArray(box) &&
-    box.length === 4 &&
-    box.every((coordinate) => typeof coordinate === 'number' && Number.isFinite(coordinate))
-  );
-}
+import { isFrac, isPiece } from './rules-geometry.ts';
 // A person's name for an element: its label, else its part, else its id - the rule the pick answer's rung labels
 // follow.
 function elementName(element: PinElement | null | undefined) {
@@ -172,12 +165,6 @@ function hasMark(pin: Pin): pin is Pin & { mark: number[]; mark_page: number } {
 // caller draws nothing for it.
 function pinPlace(pin: Pin) {
   return hasMark(pin) ? { page: pin.mark_page, frac: pin.mark } : { page: pin.page, frac: pin.frac };
-}
-// Whether a piece of a mark can be drawn: an entry with a page of the build (1-based) and a box on it. The entry itself
-// is read as it came - a row of a server's answer this page does not share a version with can be anything, and one that
-// is not an object must leave the rest of the answer drawn.
-function isPiece(piece: MarkPiece) {
-  return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
 }
 // The pieces a pin's mark is drawn as (docs/adr/0049-pin-marks-follow-the-range.md): for a LaTeX line pin the boxes the
 // server computed - where that pin's own lines print on the build on screen - in the order it answers them, page by page

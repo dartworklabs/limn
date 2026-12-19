@@ -48,9 +48,9 @@ from limn.viewer.mark import FILES as BRAND_FILES, Brand, Icon, brand
 # One entry of the message table: an English string, or plural forms {"one": ..., "other": ...} for a key with {n}.
 Message: TypeAlias = str | dict[str, str]
 # The bundled libraries GET /vendor/<library>/<file> serves: PDF.js (default_pdfjs_dir), the Pretendard font
-# (default_pretendard_dir), markdown-it (default_markdown_it_dir) and KaTeX (default_katex_dir). Lucide's icons are
-# inlined in the page, never served.
-VendorLibrary: TypeAlias = Literal["pdfjs", "pretendard", "markdown-it", "katex"]
+# (default_pretendard_dir), markdown-it (default_markdown_it_dir) and KaTeX (default_katex_dir), plus the Mermaid worker.
+# Lucide's icons are inlined in the page, never served.
+VendorLibrary: TypeAlias = Literal["pdfjs", "pretendard", "markdown-it", "katex", "mermaid"]
 
 
 def default_pdfjs_dir() -> Path:
@@ -62,6 +62,11 @@ def default_markdown_it_dir() -> Path:
     """Return the package's bundled markdown-it directory: the ESM browser build the Markdown parse worker imports
     (vendor/markdown-it/README.md). There is no run setting for another one."""
     return Path(__file__).resolve().parent.parent / "vendor" / "markdown-it"
+
+
+def default_mermaid_dir() -> Path:
+    """Locate the package's standalone diagram worker, with no run-specific override."""
+    return Path(__file__).resolve().parent.parent / "vendor" / "mermaid"
 
 
 def default_katex_dir() -> Path:
@@ -184,7 +189,7 @@ LUCIDE = {
     '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     "download": '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
     "at-sign": '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
-    "ellipsis": '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+    "menu": '<path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/>',
     "external-link": '<path d="M15 3h6v6"/><path d="M10 14 21 3"/>'
     '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
     "info": '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
@@ -212,8 +217,6 @@ LUCIDE = {
     "panel-left": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
     "pencil": '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 '
     '.623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
-    "pin": '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 '
-    '2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
     "plus": '<path d="M5 12h14"/><path d="M12 5v14"/>',
     "refresh-cw": '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'
     '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
@@ -231,7 +234,6 @@ LUCIDE = {
     '<path d="m19 5-1.256 1.256"/><path d="M20 12h2"/>',
     "trash-2": '<path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>'
     '<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
-    "text-quote": '<path d="M17 5H3"/><path d="M21 12H8"/><path d="M21 19H8"/><path d="M3 12v7"/>',
     "triangle-alert": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>'
     '<path d="M12 9v4"/><path d="M12 17h.01"/>',
     "wifi-off": '<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/>'

@@ -150,6 +150,23 @@ def _landscape_body(rows: Sequence[Box], page: int) -> Rect | None:
 PageGeometry: TypeAlias = Callable[[int], TurnedPage | None]
 
 
+def rendered_turn(geometry: PageGeometry | None, page: int, size: tuple[float, float]) -> TurnedPage | None:
+    """Use the displayed image's edges for both the forward and inverse rotation.
+
+    A PDF edge can land between pixels. The viewer and the pin API measure in points derived from
+    whole pixels, so pivoting around the physical MediaBox would shift every reversed axis by the
+    rounding remainder. Keep the cached PDF geometry independent of the rendering resolution.
+    """
+    turn = geometry(page) if geometry is not None else None
+    if turn is None:
+        return None
+    angle = turn.paper.rotation
+    width, height = size
+    if angle in (90, 270):
+        width, height = height, width
+    return TurnedPage(PageFrame(width, height, angle), turn.body)
+
+
 # Page information follows arbitrary PDF metadata. Later, real page records override earlier namesakes.
 _PAGE_ROTATION = re.compile(rb"^Page +([0-9]{1,10}) rot:[ \t]+(-?\d+)[ \t]*\r?$", re.MULTILINE)
 _MEDIA_BOX = re.compile(rb"^Page +([0-9]{1,10}) MediaBox:[ \t]+([^\r\n]+)", re.MULTILINE)
@@ -490,7 +507,7 @@ def boxes_for_range(
     rest = [row for line in asked[1:] for row in occurrences(line)]
     # A page the build has no usable size for is left out: its boxes cannot become fractions of anything.
     sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
-    turned = {p: geometry(p) for p in sizes} if geometry is not None else {}
+    turned = {p: rendered_turn(geometry, p, size) for p, size in sizes.items()} if geometry is not None else {}
 
     has_turn = any(turned.values())
 

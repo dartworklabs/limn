@@ -692,7 +692,8 @@ class FoldedCardFacts(FoldedCardBase):
 # link's box reaches over its ink's top and under its ink's bottom, for the focus ring drawn round the box.
 DESK_HEAD = r"""id => {const c = document.querySelector('#right .pin[data-id="' + id + '"]'), h = c.querySelector('.head'), H = h.getBoundingClientRect();
   const R = e => {const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom];}, mid = e => {const r = e.getBoundingClientRect(); return r.top + r.height / 2;};
-  const span = (e, n) => {const t = e.firstChild, g = document.createRange(); g.setStart(t, 0); g.setEnd(t, n == null ? t.data.length : n); return R(g);};
+  const span = (e, n) => {const g = document.createRange(); g.selectNodeContents(e);
+    if (n != null) g.setEnd(e.firstChild, n); return R(g);};
   const q = s => h.querySelector(s), words = {}, icons = {}, ink = [], rings = {};
   for (const [k, s] of [['n', ':scope > .n.go'], ['loc', ':scope > .loc'], ['pg', ':scope > .pg-link'], ['reply', '.th-n .lbl']]) {
     const e = q(s); if (e && e.getClientRects().length) words[k] = __m.label(e, h);}

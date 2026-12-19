@@ -1334,6 +1334,62 @@ class RevisionPins(BrowserBase):
         page.wait_for_function("document.querySelectorAll('#revision-pdf .revision-page').length>0", timeout=15000)
 
 
+class PastReview(RevisionPins):
+    """A review pin with no trustworthy PDF mark can still be checked against its commit."""
+
+    def route(self, route):
+        request = route.request
+        if urlparse(request.url).path == "/api/pins":
+            answer = self.answer(request)
+            rows = json.loads(answer["body"])
+            for pin in rows:
+                if pin["id"] in (self.p2, self.p3):
+                    pin["est"] = True
+                    pin.pop("boxes", None)
+                    pin["page"] = 2
+                    if pin["id"] == self.p3:
+                        pin["close_ref"] = "-"
+                    else:
+                        pin["note"] = "Check <i>beta</i>"
+            answer["body"] = json.dumps(rows)
+            return route.fulfill(**answer)
+        return super().route(route)
+
+    def review_page(self, device):
+        page = self._page = self.open(0, lang="ko", **DEVICES[device])
+        page.evaluate("setSide(true); SECTION_OPEN.review=true; drawPins()")
+        return page
+
+    def test_open_review_by_number_with_request_and_no_estimated_line_highlight(self):
+        for device in ("desktop", "phone"):
+            with self.subTest(device=device):
+                page = self.review_page(device)
+                card = page.locator(f'#review-pins .pin[data-id="{self.p2}"]')
+                if device == "phone":
+                    card.locator(".sum").click(timeout=3500)
+                    self.assertFalse(page.is_visible("#revision-view"))
+                card.locator(".head .n.go:visible, .head .go-all:visible").click(timeout=3500)
+                page.wait_for_selector("#revision-diff .rd-add", timeout=8000)
+                self.assertIn("blueberries", page.inner_text("#revision-diff"))
+                self.assertNotIn("pears", page.inner_text("#revision-diff"))
+                self.assertEqual(page.locator("#revision-diff .rd-pin").count(), 0)
+                request = page.locator("#revision-pin .rp-request")
+                self.assertIn("Check <i>beta</i>", request.locator("summary").inner_text())
+                self.assertEqual(request.locator("i").count(), 0)
+                request.locator("summary").click(timeout=3500)
+                self.assertTrue(request.locator(":scope > div").is_visible())
+                self.assertIn("main.tex", request.inner_text())
+                page.close()
+
+    def test_number_without_a_reference_does_not_jump_to_the_old_page(self):
+        page = self.review_page("desktop")
+        top = page.evaluate("document.getElementById('left').scrollTop")
+        page.locator(f'#review-pins .pin[data-id="{self.p3}"] .head .n.go').click(timeout=3500)
+        settle(page)
+        self.assertEqual(page.evaluate("document.getElementById('left').scrollTop"), top)
+        self.assertFalse(page.is_visible("#revision-view"))
+
+
 class ScopedViewer(RevisionPins):
     """The viewer's [View changes] for a pin on desktop, fold and phone in Korean and English."""
 

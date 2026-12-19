@@ -168,7 +168,17 @@ function i18nStart() {
     attributeFilter: I18N_ATTRS,
   });
 }
-// [더보기]'s language segment: saves lang (ko or en) as this device's choice and reloads in it - the tab's draft is
+// Only a language switch should reopen the menu. Consume this tab-local hint
+// once, so an ordinary reload or a link to another document stays on the page.
+function takeLanguageMenu() {
+  try {
+    const saved = sessionStorage.getItem('limnLanguageMenu');
+    sessionStorage.removeItem('limnLanguageMenu');
+    if (saved !== null && Number.isFinite(Number(saved))) return Number(saved);
+  } catch (error) {}
+  return null;
+}
+// The language segment saves lang (ko or en) as this device's choice and reloads in it - the tab's draft is
 // kept (sessionStorage). The language on screen does nothing; nothing asks first. A ?lang= would beat the saved choice,
 // so the reload drops it and keeps the hash (document and place). Without one the address is unchanged, and replacing
 // an address that has a hash with itself only jumps to that hash inside the page, loading nothing - so that case
@@ -177,6 +187,7 @@ function switchLang(lang: string | undefined) {
   if ((lang !== UI_LANG.KO && lang !== UI_LANG.EN) || lang === LANG) return;
   try {
     localStorage.setItem('limnLang', lang);
+    if ($('#more').open) sessionStorage.setItem('limnLanguageMenu', String($('#more').scrollTop));
   } catch (error) {}
   const address = new URL(window.location.href);
   address.searchParams.delete('lang');
@@ -272,6 +283,7 @@ export {
   errText,
   i18nStart,
   switchLang,
+  takeLanguageMenu,
   translateTemplate,
   translate,
   translateMessage,

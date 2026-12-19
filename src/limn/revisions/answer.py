@@ -1,7 +1,9 @@
 """Revision route responses and refusals at the feature HTTP boundary."""
 
+import hashlib
 from typing import Any, NoReturn
 
+from limn.platform.images import ASSET_CACHE, ASSET_TYPES, AssetTooLarge, asset_suffix, image_error
 from limn.revisions.core import (
     HISTORY_PATHS_MAX,
     AllSlotsBusy,
@@ -10,6 +12,7 @@ from limn.revisions.core import (
     BuildFailure,
     CommitNotRecent,
     DiffFailed,
+    DiffRefusal,
     DiffUnavailable,
     DocumentBusy,
     EmptyRange,
@@ -26,8 +29,11 @@ from limn.revisions.core import (
     TooManyFiles,
     UnsafeCache,
 )
+from limn.revisions.image_service import Image, ImageRead, MissingImage
 from limn.revisions.scope import PinNotInDoc, ScopeMismatch, ScopeRefusal, ScopeUnreadable, ScopeUnwritable, UnsafePath
+from limn.web.asset import asset_refusal
 from limn.web.errors import HTTPError
+from limn.web.reply import Reply
 
 
 def revision_refused(result: RevisionRefusal) -> NoReturn:
@@ -159,3 +165,25 @@ def scope_http_error(e: ScopeRefusal) -> HTTPError:
     """The HTTP form of a pin-scoping refusal, from SCOPE_REJECTIONS."""
     code, msg, reason = SCOPE_REJECTIONS[type(e)]
     return HTTPError(code, msg, reason=reason)
+
+
+def image_answer(result: ImageRead | DiffRefusal | RangeRefusal) -> Reply:
+    """Use the tree image checks and policy for every authorized historical blob."""
+    match result:
+        case Image(path, data):
+            suffix = asset_suffix(path)
+            if suffix is None:
+                raise HTTPError(400, "그림 경로가 올바르지 않습니다.", reason="bad_asset_path")
+            error = image_error(data, suffix)
+            if error is not None:
+                raise asset_refusal(path, error)
+            tag = '"%s"' % hashlib.blake2b(data, digest_size=12).hexdigest()
+            return Reply(200, data, ASSET_TYPES[suffix], ASSET_CACHE, tag)
+        case AssetTooLarge():
+            raise asset_refusal("", result)
+        case MissingImage():
+            raise HTTPError(404, "해당 판에 그림이 없습니다.", reason="file_not_found")
+        case BaseAfterHead() | NoMergeBase() | EmptyRange() | BaseTooOld():
+            raise range_http_error(result)
+        case NoHistory() | CommitNotRecent() | DiffFailed() | DiffUnavailable() | PinNotInDoc():
+            revision_refused(result)

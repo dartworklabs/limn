@@ -200,8 +200,50 @@ class Compare(CompareBase):
             [(k, t) for k, t, _ in self.marks(page)], [("ins", "LI"), ("mod", "TR"), ("ins", "TR")], self.marks(page)
         )
 
-    def test_a_changed_picture_shows_both_pictures_from_the_tree(self):
-        """The picture's commit takes out the old picture and adds the new one; both load from GET /api/asset only."""
+    def test_picture_only_commit_uses_the_two_blobs_and_keeps_zoom_on_switch(self):
+        """The working tree has a third size. Neither compared image may come from it."""
+        picture = self.src / "figs/v2.png"
+        picture.write_bytes(blank_png(120, 40))
+        replacement = self.commit("replace the picture")
+        picture.write_bytes(blank_png(180, 60))
+        page = self.open_compare()
+        page.set_default_timeout(6000)
+        self.assertEqual(page.evaluate("REVISION_VIEW.commit"), replacement)
+        pair = page.locator("#revision-rendered .md-pair")
+        pair.wait_for()
+        if page.locator("#revision-commits").is_visible():
+            page.locator("#revision-commits-toggle").click()
+        pair.scroll_into_view_if_needed()
+        until(
+            page,
+            "document.querySelectorAll('.md-pair img').length === 2 && "
+            "[...document.querySelectorAll('.md-pair img')].every(i=>i.naturalWidth)",
+            8,
+        )
+        self.assertEqual(pair.locator("img").evaluate_all("imgs=>imgs.map(i=>i.naturalWidth)"), [60, 120])
+        self.assertEqual(page.locator("#revision-rendered [data-mdc=mod]").count(), 1)
+        self.assertEqual(page.locator("#revision-rendered .mdc-info").count(), 0)
+        page.set_viewport_size({"width": 390, "height": 844})
+        pair.locator(".md-before").click()
+        self.assertTrue(pair.locator("img").first.is_visible())
+        self.assertFalse(pair.locator("img").last.is_visible())
+        pair.locator(".md-enlarge").first.click()
+        dialog = page.locator("dialog.md-inspect")
+        dialog.locator("[aria-label='확대']").click()
+        viewport = dialog.locator(".md-inspect-view")
+        viewport.evaluate("v=>{v.scrollLeft=35;v.scrollTop=72}")
+        offset = viewport.evaluate("v=>[v.scrollLeft,v.scrollTop]")
+        self.assertGreater(min(offset), 0)
+        dialog.locator(".md-after").click()
+        self.assertEqual(viewport.evaluate("v=>[v.scrollLeft,v.scrollTop]"), offset)
+        until(page, "document.querySelector('dialog.md-inspect img')?.naturalWidth === 120", 5)
+        self.assertEqual(dialog.locator("output").text_content(), "150%")
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="detached")
+        self.assertTrue(pair.locator("img").first.is_visible())
+
+    def test_a_changed_picture_shows_both_pictures_from_git(self):
+        """The picture's commit takes out the old picture and adds the new one; each comes from its own Git tree."""
         page = self.open_compare()
         self.show(page, self.c[3])
         self.assertEqual([(k, t) for k, t, _ in self.marks(page)], [("del", "P"), ("ins", "P")])
@@ -211,7 +253,12 @@ class Compare(CompareBase):
         srcs = page.evaluate(
             "[...document.querySelectorAll('#revision-rendered img')].map(i=>new URL(i.src).pathname+new URL(i.src).search)"
         )
-        self.assertEqual(srcs, ["/api/asset?doc=nt&path=figs%2Fv1.png", "/api/asset?doc=nt&path=figs%2Fv2.png"])
+        self.assertEqual(len(srcs), 2)
+        for url, side in zip(srcs, ("old", "new"), strict=True):
+            self.assertTrue(url.startswith("/api/revision-asset?"))
+            self.assertIn("side=" + side, url)
+            self.assertIn("commit=" + self.c[3], url)
+            self.assertNotIn("path=", url)
 
     def test_the_navigator_steps_through_the_changes(self):
         """[다음 바뀐 곳] goes to the next change group and rings it; at the last one it cannot be pressed."""
@@ -246,7 +293,7 @@ class RangeDisplay(CompareBase):
     def test_a_range_keeps_the_rendered_compare_and_paints_its_commits(self):
         """Every kind at once; the list paints the range's commits (the source diff's answer read beside the compare) and
         the status line says the range's commits and files with the blocks it changed. Mutation: leave REVISION_VIEW.rangeN out of
-        sayCompareStatus (the two ends only) -> the line has no '커밋 4개', fails."""
+        sayCompareStatus (the two ends only) -> the line has no '커밋 3개', fails."""
         page = self.open_compare()
         page.evaluate("setRevisionRange(RANGE_MODE.FROM)")
         page.locator("#revision-commits .rc-row").nth(3).click()
@@ -254,10 +301,11 @@ class RangeDisplay(CompareBase):
         settle(page)
         kinds = sorted({k for k, _, _ in self.marks(page)})
         self.assertEqual(kinds, ["del", "ins", "mod", "move"])
-        self.assertEqual(page.evaluate("document.querySelectorAll('#revision-commits .rc-row.in').length"), 4)
+        self.assertEqual(page.evaluate("document.querySelectorAll('#revision-commits .rc-row.in').length"), 3)
+        self.assertEqual(page.evaluate("REVISION_VIEW.base"), self.c[-4])
         self.assertEqual(page.evaluate("REVISION_VIEW.format"), "rendered")
         status = page.evaluate("document.getElementById('revision-status').textContent")
-        self.assertIn("커밋 4개 · 파일 1개", status)
+        self.assertIn("커밋 3개 · 파일 1개", status)
         self.assertIn("바뀐 블록", status)
         self.assertEqual(
             page.evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth"), True
@@ -342,6 +390,12 @@ class Layout(CompareBase):
         )
         self.assertLessEqual(widths[0], widths[1], widths)
         self.assertLessEqual(widths[2], widths[3], widths)
+        for width in (320, 344, 390):
+            page.set_viewport_size({"width": width, "height": 800})
+            settle(page)
+            bar = page.locator("#revision-controls")
+            self.assertLessEqual(bar.bounding_box()["height"], 54)
+            self.assertTrue(bar.locator(".revision-summary").is_visible())
 
 
 STRUCT = "# 구조\n\n{warn}\n\n{quote}인용한 문장이다.\n\n{n}. 첫 항목\n{m}. 둘째 항목\n\n![{alt}](figs/v1.png)\n\n끝 문단이다.\n"
@@ -473,7 +527,7 @@ class CodeBody(OneNote):
         self.assertNotIn("바뀐 블록 없음", status)
         self.assertFalse(
             page.evaluate(
-                "document.querySelector('#revision-rendered').textContent.includes('두 판의 그린 문서가 같습니다')"
+                "document.querySelector('#revision-rendered').textContent.includes('두 버전의 그린 문서가 같습니다')"
             )
         )
 
@@ -522,22 +576,69 @@ class PinInTheLastGitLine(OneNote):
         self.assertEqual(self.ringed(self.c[2]), [["mod", "B 문단을 또 고쳤다."]])
 
 
-class ImageNotice(CompareBase):
-    """The note draws an image from the tree: the compare says, where it is read and seen, that both sides' images are the
-    tree's files of now."""
+class MissingFigure(CompareBase):
+    """A later local file cannot fill in for a missing committed figure."""
 
-    def test_the_image_notice_is_in_the_accessibility_tree_and_visible(self):
+    def test_missing_reference_does_not_claim_a_match_or_show_the_working_copy(self):
+        self.md.write_text("# Document\n\n![Chart](figs/absent.png)\n", encoding="utf-8")
+        self.commit("reference an absent chart")
+        (self.src / "figs/absent.png").write_bytes(blank_png(32, 32))
         page = self.open_compare()
-        notice = "그림은 두 판 모두 지금 원고 트리의 파일입니다"
-        self.assertIn(notice, page.locator("#revision-rendered").aria_snapshot())
-        found = page.get_by_text(notice)
-        self.assertTrue(found.is_visible())
-        self.assertFalse(found.evaluate("e=>!!e.closest('[aria-hidden=true]')"))
-        self.assertNotIn(notice, page.evaluate("document.querySelector('#revision-rendered .mdc-legend').textContent"))
+        self.assertEqual(page.locator("#revision-rendered img[alt=Chart]").count(), 0)
+        self.assertIn("Chart", page.locator("#revision-rendered .md-img").last.text_content())
+        self.assertIn("그림", page.locator("#revision-rendered .mdc-info").first.text_content())
 
 
 ZWSP, WJ = "​", "⁠"
 HFM = "---\ntitle: {title}\nauthor: a\n---\n\n# 문서\n\nA{cc}B 문단이다.\n\n$$\nx = {x}\n$$\n\n인라인 {inl} 수식이다.\n\n끝 문단이다.\n"
+
+
+class RenderedEquations(OneNote):
+    """Compare source first, then typeset the surviving formulas."""
+
+    def texts(self):
+        return [
+            r"기온 차이 $\Delta T$ 계산." + "\n\n$$\nx = " + str(x) + "\n$$\n\n" + r"오류 $\badcommand$."
+            for x in (1, 2)
+        ]
+
+    def test_comparison_info_can_open_and_close_without_a_permanent_row(self):
+        page = self.open_compare()
+        status = page.locator("#revision-status")
+        info = page.locator(".revision-summary")
+        self.assertIn("바뀐 블록", status.text_content())
+        self.assertLessEqual(status.bounding_box()["height"], 1)
+        info.click()
+        self.assertGreater(status.bounding_box()["height"], 10)
+        info.click()
+        self.assertLessEqual(status.bounding_box()["height"], 1)
+
+    def test_math_after_comparison(self):
+        page = self.open_compare()
+        view = page.locator("#revision-rendered .mdc-doc")
+        self.assertEqual(view.locator("p .katex").count(), 1)
+        self.assertEqual(view.locator("p[data-mdc]").count(), 0)
+        block = view.locator("pre.md-math-block[data-mdc=mod]")
+        self.assertIn("x=2", block.locator(".katex-html").text_content().replace(" ", ""))
+        self.assertIn("x = 1", block.locator("del.mdc-w").text_content())
+        self.assertIn("x = 2", block.locator("ins.mdc-w").text_content())
+        self.assertIn(r"$\badcommand$", view.text_content())
+
+
+class InlineEquations(OneNote):
+    """A token split across lines remains a single formula."""
+
+    def texts(self):
+        return [f"관측값 $x + {x}$을 구합니다.\n\n두 줄 $a +\nb$ 수식.\n" for x in (1, 2)]
+
+    def test_inline_formula_keeps_its_word_edits(self):
+        view = self.open_compare().locator("#revision-rendered .mdc-doc")
+        self.assertEqual(view.locator(".katex").count(), 2)
+        self.assertEqual(view.locator(".md-formula-result").get_attribute("data-tex"), "$x + 2$")
+        self.assertEqual(view.locator("del.mdc-w").text_content().strip(), "1")
+        self.assertEqual(view.locator("ins.mdc-w").text_content().strip(), "2")
+        self.assertEqual(view.locator("p").last.locator("code").count(), 1)
+        self.assertEqual(view.locator("p").last.locator("code").get_attribute("data-tex"), "$a +\nb$")
 
 
 class HiddenFrontMath(OneNote):
@@ -617,7 +718,7 @@ class SidePastLimit(OneNote):
         note = page.locator("#revision-rendered .mdc-note")
         self.assertEqual(note.get_attribute("role"), "status")
         text = note.text_content()
-        self.assertIn("새 판이", text)
+        self.assertIn("새 버전이", text)
         self.assertIn("한도 1 MiB", text)
         self.assertIn("그려 비교하지 않습니다", page.locator("#revision-rendered").aria_snapshot())
         note.get_by_role("button", name="소스 diff 보기").click()
@@ -719,7 +820,7 @@ class Rewrapped(OneNote):
         fails."""
         page = self.open_compare()
         self.assertEqual(self.marks(page), [])
-        self.assertIn("두 판의 그린 문서가 같습니다", page.locator("#revision-rendered").text_content())
+        self.assertIn("두 버전의 그린 문서가 같습니다", page.locator("#revision-rendered").text_content())
         self.assertIn("바뀐 블록 없음", page.locator("#revision-status").text_content())
 
 
@@ -816,7 +917,7 @@ class RewrappedInsideInline(OneNote):
         a formula's pieces only when nothing lies between (as an emphasis's) -> the formula's paragraph is, fails."""
         page = self.open_compare()
         self.assertEqual(self.marks(page), [])
-        self.assertIn("바뀐 블록 없음", page.locator("#revision-status").text_content())
+        self.assertIn("일부 그림 비교 불가", page.locator("#revision-status").text_content())
 
 
 class TableAlignment(OneNote):
@@ -938,7 +1039,7 @@ class BoxesSplit(OneNote):
         'the same', fails."""
         page = self.open_compare()
         self.assertEqual(self.marks(page), [])
-        self.assertIn("두 판의 그린 문서가 같습니다", page.locator("#revision-rendered").text_content())
+        self.assertIn("두 버전의 그린 문서가 같습니다", page.locator("#revision-rendered").text_content())
         whys = (
             "[...document.querySelectorAll('#revision-rendered [data-mdc]')].map(e=>[e.tagName,e.dataset.mdcWhy||''])"
         )

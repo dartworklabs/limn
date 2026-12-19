@@ -13,6 +13,8 @@ from limn.web.errors import HTTPError
 from limn.web.reply import Reply, json_reply
 from limn.web.routes import GetRequest
 
+MERMAID_WORKER = "/vendor/mermaid/worker.mjs"
+
 
 @dataclass(frozen=True)
 class VendorServing:
@@ -30,6 +32,7 @@ class VendorServing:
 VENDOR: Mapping[VendorLibrary, VendorServing] = {
     "pdfjs": VendorServing({".mjs": "text/javascript; charset=utf-8"}, "public, max-age=86400"),
     "markdown-it": VendorServing({".mjs": "text/javascript; charset=utf-8"}, "public, max-age=86400"),
+    "mermaid": VendorServing({".mjs": "text/javascript; charset=utf-8"}, "no-cache"),
     "katex": VendorServing(
         {".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"},
         "public, max-age=31536000, immutable",
@@ -95,7 +98,7 @@ def _vendor(app: ViewerShellApp, library: VendorLibrary, path: str, name: str) -
 
 def get(request: GetRequest, app: ViewerShellApp) -> Reply | None:
     """Serve the viewer shell, its script, icons, version, service worker, Markdown parse worker, or a bundled PDF.js,
-    markdown-it, KaTeX or Pretendard file (_vendor); None for a path that is not one of them.
+    markdown-it, Mermaid, KaTeX or Pretendard file (_vendor); None for a path that is not one of them.
 
     GET /viewer.js answers the page's script (assemble.viewer_script), revalidated on every load like the page it came in
     before; the page names it with its content key (?v=), so a page kept for offline reading finds the script it was
@@ -128,6 +131,8 @@ def get(request: GetRequest, app: ViewerShellApp) -> Reply | None:
         if not worker:
             raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")
         return Reply(200, worker.encode(), "text/javascript; charset=utf-8", "no-cache")
+    if path == MERMAID_WORKER:
+        return _vendor(app, "mermaid", path, "worker.mjs")
     if path.startswith("/vendor/pdfjs/"):
         return _vendor(app, "pdfjs", path, path[len("/vendor/pdfjs/") :])
     if path.startswith("/vendor/markdown-it/"):

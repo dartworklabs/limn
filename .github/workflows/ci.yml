@@ -328,12 +328,16 @@ jobs:
                    vendor/pretendard/PretendardVariable.subset.0.woff2 administration/systemd/limn@.service administration/instances.sh \
                    administration/instance_update.sh administration/instance_documents.sh \
                    administration/instance_lifecycle.sh administration/instance_inspection.sh \
+                   vendor/mermaid/SHA256SUMS \
                    viewer/index.html viewer/css/tokens.css viewer/dist/viewer.js \
                    viewer/brand/SHA256SUMS viewer/brand/favicon.ico viewer/brand/favicon-16.png viewer/brand/favicon-32.png viewer/brand/apple-touch-icon.png \
                    viewer/brand/limn-wordmark-light-20.svg; do
             find "$python_dir" -path "*limn/$f" | grep -q . || { echo "not packaged: $f"; exit 1; }
             echo "packaged: $f"
           done
+          # The worker and all its license notices must reach the wheel exactly as built.
+          mermaid=$(dirname "$(find "$python_dir" -path "*limn/vendor/mermaid/SHA256SUMS")")
+          (cd "$mermaid" && sha256sum --check --quiet SHA256SUMS)
           # Every Pretendard slice the stylesheet names, byte for byte: SHA256SUMS lists them all, so a slice the wheel
           # dropped fails here instead of drawing its characters in a fallback font.
           fonts=$(dirname "$(find "$python_dir" -path "*limn/vendor/pretendard/SHA256SUMS")")

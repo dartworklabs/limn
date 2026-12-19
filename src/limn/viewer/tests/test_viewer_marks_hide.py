@@ -189,11 +189,11 @@ class MarksHide(BrowserBase):
     def test_h_typed_in_a_field_or_under_a_dialog_is_not_the_marks_key(self):
         """An h typed into the page field is a letter, and H under the help dialog does nothing: the marks stay."""
         page = self.view()
-        page.click("#jump")
+        page.click("#section-page")
         page.keyboard.type("h")
-        self.assertEqual(page.input_value("#jump"), "h")
+        self.assertEqual(page.input_value("#page-pop-in"), "h")
         self.assertEqual(self.shown(page), {self.one: True, self.two: True})
-        page.fill("#jump", "")
+        page.keyboard.press("Escape")
         page.evaluate("document.activeElement.blur()")
         page.evaluate("openHelp()")
         page.wait_for_selector("#help[open]", timeout=5000)
@@ -280,7 +280,7 @@ class MarksHide(BrowserBase):
         )
 
     def test_the_switch_in_more_takes_the_marks_off_on_a_phone(self):
-        """On a phone [더보기]'s [핀 표시] switch is on; pressed, the sheet closes, the marks are off and the switch off;
+        """On a phone [더보기]'s [핀 표시] switch is on; pressed, the menu stays open, the marks are off and the switch off;
         pressed again they are back."""
         page = self.view(**PHONE)
         page.evaluate("openMore()")
@@ -292,13 +292,11 @@ class MarksHide(BrowserBase):
             ["switch", "true", "핀 표시"],
         )
         page.tap("#m-marks")
-        page.wait_for_function("!document.querySelector('#more').open", timeout=5000)
+        self.assertTrue(page.is_visible("#more[open]"))
         settle(page)
         self.assertEqual((self.shown(page), page.evaluate(SWITCH)), ({self.one: False, self.two: False}, "false"))
-        page.evaluate("openMore()")
-        page.wait_for_selector("#more[open]", timeout=5000)
         page.tap("#m-marks")
-        page.wait_for_function("!document.querySelector('#more').open", timeout=5000)
+        self.assertTrue(page.is_visible("#more[open]"))
         settle(page)
         self.assertEqual((self.shown(page), page.evaluate(SWITCH)), ({self.one: True, self.two: True}, "true"))
 

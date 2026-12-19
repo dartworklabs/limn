@@ -35,7 +35,7 @@ import {
   setEditRequestKind,
   findAnyPin,
 } from './app/state.ts';
-import { switchLang, i18nStart, translate } from './platform/i18n.ts';
+import { switchLang, takeLanguageMenu, i18nStart, translate } from './platform/i18n.ts';
 import { accessAction, loadAccess } from './access/flow.ts';
 import { setTheme, applyTheme, savePrefs, prefs } from './platform/prefs.ts';
 import { copyText, setRequestFallback, api } from './platform/api.ts';
@@ -76,12 +76,14 @@ import {
   showChange,
   loadRevisions,
   showRevision,
+  toggleRevisionCommits,
   toggleRevisionOther,
   renderCommitList,
   COMPARISON_SCOPE,
 } from './revisions/flow.ts';
 import {
   openNavigationSheet,
+  toggleSheetOutline,
   switchDoc,
   loadViews,
   applyViewWidth,
@@ -115,7 +117,6 @@ import {
 } from './documents/view-status.ts';
 import { applySideWidth, outlineOverlay } from './layout/flow-panel-size.ts';
 import { arrivalLetGo } from './layout/flow-scroll.ts';
-import { sizePreset } from './layout/flow-panel-actions.ts';
 import {
   actualSize,
   fitToWidth,
@@ -182,6 +183,8 @@ import {
   renderComposer,
   setKind,
   toggleQuote,
+  quoteOpen,
+  choosePickMode,
   cancelSelection,
   setBusy,
 } from './composer/flow-selection.ts';
@@ -255,10 +258,9 @@ import {
   focusCard,
   gotoPinRef,
   gotoReview,
-  jumpPin,
-  jumpToCard,
+  visitPin,
+  openCardPreview,
   loadPins,
-  revealCard,
   setListOrder,
   toggleSection,
   marks,
@@ -275,7 +277,7 @@ import { setPinVerdicts } from './pins/state-seams.ts';
 import { applyRepick, badgeMovePin, repickFromBadge, restartRepick, startRepick } from './composer/flow-repick.ts';
 import { downloadPdf, hideBuildErr, showBuildErr, syncBuildErrChip } from './documents/flow-rebuild.ts';
 import { NOTICE_HOST, NOTICE_KIND } from './platform/tables.ts';
-import { $, $$, eventElement, findClosest, focusedElement } from './platform/dom.ts';
+import { $, $$, eventElement, findClosest, findElement, focusedElement } from './platform/dom.ts';
 import { offeredWords, shownWords, roveSegment } from './platform/segments.ts';
 import { REQUEST_KIND, LAYOUT_MODE } from './app/rules-tables.ts';
 import { isMarkdownDoc, viewerBlocked, withDocQuery, isTextDoc, pageVerdictsOn, pdoc } from './documents/state.ts';
@@ -480,7 +482,7 @@ setPageChanges({ setMode: setViewMode });
 // The seams the Markdown surface calls the features above it through (markdown/state-seams.ts).
 setTextSurface({ build: buildTextView, levels: textLevels });
 setLinePick({ compare: bannerCompare, setBusy, renderComposer, renderVerdictRow });
-setLineMarks({ draw: marks });
+setLineMarks({ draw: marks, quoteOpen });
 // The composer's seams (composer/state-seams.ts) and the pin list's (pins/state-seams.ts): the verdict row and the
 // verdict a save carries, the pin list a save changes, the queue a save goes into while cut off, the edit card and the
 // reply that share the composer's text tools, and what a verdict adds to the pin list.
@@ -540,6 +542,33 @@ setInterval(tickRel, 60000);
 window.addEventListener('pagehide', saveView);
 window.addEventListener('pagehide', syncDraft);
 
+// A child opened from the menu can return to the same entry. A direct shortcut
+// has no parent menu. Explicit close always dismisses the whole interaction.
+function prepareMenuReturn(dialog: HTMLDialogElement, opener: HTMLElement) {
+  const back = findElement(dialog, '.more-back', HTMLButtonElement);
+  const scroll = $('#more').scrollTop;
+  back.hidden = false;
+  const resume = () => {
+    dialog.close();
+    openMore();
+    $('#more').scrollTop = scroll;
+    // Access refreshes its member count by rebuilding the menu entry.
+    const entry = opener.isConnected ? opener : document.getElementById(opener.id);
+    entry?.focus({ preventScroll: true });
+  };
+  back.onclick = resume;
+  dialog.addEventListener('cancel', resume);
+  dialog.addEventListener(
+    'close',
+    () => {
+      back.hidden = true;
+      back.onclick = null;
+      dialog.removeEventListener('cancel', resume);
+    },
+    { once: true },
+  );
+}
+
 let HELP_BACK: HTMLElement | null = null;
 // Opens help with its head on one ink line (headInk); closing it gives the focus back to what had it.
 function openHelp() {
@@ -551,7 +580,7 @@ function openHelp() {
   headInk();
 }
 $('#help').addEventListener('close', () => {
-  if (HELP_BACK && HELP_BACK.focus) HELP_BACK.focus();
+  if (HELP_BACK && !$('#more').open) HELP_BACK.focus();
   HELP_BACK = null;
 });
 
@@ -576,8 +605,7 @@ function openTappedCard(target: Element) {
     target.closest('[data-copy],button,input,textarea')
   )
     return;
-  OPEN_CARDS.add(Number(card.dataset.id));
-  drawPins();
+  openCardPreview(Number(card.dataset.id));
 }
 document.addEventListener('click', (event) => {
   const target = eventElement(event);
@@ -596,6 +624,9 @@ document.addEventListener('click', (event) => {
     id = host ? Number(host.dataset.id) : null,
     inEdit = !!control.closest('.edit');
   const fromMore = !!control.closest('#more');
+  if (fromMore && control.dataset.act === 'trash-open') prepareMenuReturn($('#trash'), control);
+  if (fromMore && control.dataset.act === 'help') prepareMenuReturn($('#help'), control);
+  if (fromMore && control.dataset.act === 'access-open') prepareMenuReturn($('#access'), control);
   if (fromMore && (control.dataset.close || control.dataset.act === 'help')) $('#more').close();
   if (control.closest('#status-list')) $('#status-list').close(); // a row's action folds the status list
   // a destination in the navigation sheet: go there, the sheet closes
@@ -630,11 +661,12 @@ document.addEventListener('click', (event) => {
     case 'more-close':
       $('#more').close();
       break;
-    case 'size-preset':
-      sizePreset(Number(control.dataset.i));
-      break;
     case 'card-toggle':
       if (id == null) break;
+      if (control.classList.contains('sum') && !OPEN_CARDS.has(id)) {
+        openCardPreview(id);
+        break;
+      }
       if (OPEN_CARDS.has(id)) OPEN_CARDS.delete(id);
       else OPEN_CARDS.add(id);
       drawPins();
@@ -746,9 +778,13 @@ document.addEventListener('click', (event) => {
       setSnipOpen(!SNIP_OPEN);
       renderComposer();
       break;
+    case 'pick-mode':
+      choosePickMode(control.dataset.pickMode);
+      break;
     case 'quote':
       toggleQuote(control);
-      break; // the dragged PDF text's line: open in full, or fold back to one line
+      if (control.id !== 'c-quote') marks();
+      break; // Show the source context or return to the quoted passage.
     case 'sg-toggle':
     case 'sg-reload':
     case 'sg-rebase':
@@ -798,7 +834,7 @@ document.addEventListener('click', (event) => {
       break;
     } // ...or drop an end line
     case 'view':
-      if (id !== null) jumpPin(id);
+      if (id !== null) visitPin(id);
       break;
     case 'edit':
       if (id !== null) openEdit(id);
@@ -846,6 +882,9 @@ document.addEventListener('click', (event) => {
     case 'nav-sheet-close':
       $('#nav-sheet').close();
       break;
+    case 'ns-outline':
+      toggleSheetOutline();
+      break;
     case 'ns-go':
       goSheetPage();
       break;
@@ -877,7 +916,6 @@ document.addEventListener('click', (event) => {
       toggleOutline();
       break;
     case 'outline-page':
-      if (outlineOverlay() && OUTLINE_MID_OPEN) toggleOutline();
       pickOutline(Number(control.dataset.index));
       break;
     case 'revision':
@@ -891,6 +929,20 @@ document.addEventListener('click', (event) => {
       break;
     case 'mdc-step':
       stepChangeGroup(Number(control.dataset.step) || 0);
+      break;
+    case 'revision-summary': {
+      const expanded = control.getAttribute('aria-expanded') !== 'true';
+      control.setAttribute('aria-expanded', String(expanded));
+      control.dataset.tip = translate(expanded ? '비교 정보 닫기' : '비교 정보');
+      control.setAttribute('aria-label', control.dataset.tip);
+      break;
+    }
+    case 'revision-info':
+      control.setAttribute('aria-expanded', String(control.getAttribute('aria-expanded') !== 'true'));
+      $('#revision-warning').open = true;
+      break;
+    case 'revision-commits':
+      toggleRevisionCommits();
       break;
     case 'revision-row':
       pressRevisionRow(control.dataset.commit);
@@ -960,8 +1012,7 @@ document.addEventListener('click', (event) => {
       setRevisionWhole(!COMPARISON_SCOPE.whole);
       break;
     case 'mark-jump':
-      revealCard(id);
-      jumpToCard(id);
+      if (id !== null) visitPin(id, true);
       break;
     case 'close':
       if (id !== null) closePin(id);
@@ -1296,6 +1347,11 @@ document.addEventListener('keydown', (event) => {
       closeDocMenu(true);
       return;
     } // so does the documents popover
+    if (!$('#revision-commits').hidden && REVISION_VIEW.picking && $('#revision-commits').contains(target)) {
+      event.preventDefault();
+      setRevisionRange('from');
+      return;
+    }
     if (!TIP.hidden) {
       hideTip();
       if (!inField) {
@@ -1412,6 +1468,12 @@ async function boot() {
   updateSectionStrip();
   bootSplit(); // [나란히 보기], and the side pane the address names (split/flow.ts)
   restoreDraft(); // the page count is there before the first scroll (mid shows it in the nav bar)
+  const menuScroll = takeLanguageMenu();
+  if (menuScroll !== null) {
+    openMore();
+    $('#more').scrollTop = menuScroll;
+    findElement($('#m-lang'), '[aria-checked=true]', HTMLButtonElement).focus({ preventScroll: true });
+  }
   if (isMarkdownDoc())
     coach(
       COARSE_POINTER_QUERY.matches ? 'touch' : 'mouse',

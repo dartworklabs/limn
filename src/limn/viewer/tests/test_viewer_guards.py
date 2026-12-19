@@ -721,7 +721,7 @@ class GuardRules(unittest.TestCase):
             extract_js_fn("setRevisionRange"),
             r"""
             setRevisionRange(undefined);
-            setRevisionRange('from');
+            setRevisionRange('last');
             console.log(JSON.stringify(LOG));
             """,
         )

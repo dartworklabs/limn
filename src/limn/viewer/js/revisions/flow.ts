@@ -22,7 +22,7 @@ import {
   revisionPdfActive,
 } from './input.ts';
 import { setSide } from '../layout/flow.ts';
-import { pinPlace } from '../pdf/view-figure.ts';
+import { pastPlace, pinPlace } from '../pdf/view-figure.ts';
 import {
   RENDERED_COMPARE,
   clearRenderedCompare,
@@ -67,6 +67,7 @@ import {
   chooseSingleRevision,
   openRevisionTarget,
   keepRevisionSource,
+  rememberRevisionMode,
   clearRevisionTarget,
   forgetRevisionRows,
   expandRevisionRows,
@@ -76,10 +77,11 @@ import {
   setRevisionPdfKey,
   setRevisionHistoryAvailable,
   chooseRevisionRange,
+  pickRevisionPartner,
   setRevisionRangeSummary,
   setRevisionPinScope,
 } from './state.ts';
-import { releaseComparisonPdf, setComparisonLoading, setComparisonDocument } from './state-pdf.ts';
+import { COMPARISON_PDF, releaseComparisonPdf, setComparisonLoading, setComparisonDocument } from './state-pdf.ts';
 import { drawPinGuide, drawPinGuideActions } from './view-pin-guide.ts';
 import { pinFileIndex, touchesPin } from './rules-diff.ts';
 // What rangeSummary reads of GET /api/revision-diff with a base: the two ends, the commits and files between them, the
@@ -222,6 +224,7 @@ function setRevisionWhole(on: boolean) {
 }
 // Releases the comparison's rendering and PDF.js resources on a new visit or a change of scope.
 function clearRevisionPdf() {
+  $('#revision-info').hidden = true;
   disposeRevisionZoom();
   releaseComparisonPdf();
   $('#revision-pdf').replaceChildren();
@@ -238,6 +241,10 @@ function revisionFormatFor(asked: string | undefined, figure: boolean, source: b
 // Shows REVISION_VIEW.format: the pressed tab, the pane, [이전 | 지금] with the overlay, and the overlay's status line
 // on a figure document (its source diff has none). Loads nothing.
 function drawRevisionFormat() {
+  const summary = findElement($('#revision-controls'), '.revision-summary', HTMLButtonElement);
+  summary.setAttribute('aria-expanded', 'false');
+  summary.setAttribute('aria-label', translate('비교 정보'));
+  summary.dataset.tip = translate('비교 정보');
   $('#revision-pdf-tab').setAttribute('aria-pressed', String(REVISION_VIEW.format === DIFF_FORMAT.PDF));
   $('#revision-overlay-tab').setAttribute('aria-pressed', String(REVISION_VIEW.format === DIFF_FORMAT.OVERLAY));
   $('#revision-source-tab').setAttribute('aria-pressed', String(REVISION_VIEW.format === DIFF_FORMAT.SOURCE));
@@ -248,6 +255,8 @@ function drawRevisionFormat() {
   $('#revision-pdf').hidden = REVISION_VIEW.format !== DIFF_FORMAT.PDF;
   $('#revision-source').hidden = REVISION_VIEW.format !== DIFF_FORMAT.SOURCE;
   $('#revision-overlay').hidden = $('#revision-side').hidden = REVISION_VIEW.format !== DIFF_FORMAT.OVERLAY;
+  if (COMPARISON_PDF.summary && !$('#revision-info').hidden)
+    $('#revision-status').textContent = REVISION_VIEW.format === DIFF_FORMAT.PDF ? COMPARISON_PDF.summary : '';
   if (REVISION_VIEW.overlay)
     $('#revision-status').textContent =
       REVISION_VIEW.format === DIFF_FORMAT.OVERLAY ? overlayStatus(REVISION_VIEW.overlay) : '';
@@ -291,8 +300,9 @@ function setRevisionFormat(format: string | undefined) {
 // button ([변경사항 ▾] in the changes view) follow; leaving the changes view forgets the pin it was opened for and
 // redraws the pages. The mark badges' press areas are measured again as the pages show (markHitSides: marks drawn
 // meanwhile had no boxes).
-function setViewMode(mode: string | undefined) {
+function setViewMode(mode: string | undefined, leaving?: 'tab') {
   const revisions = mode === VIEW_MODE.REVISIONS;
+  rememberRevisionMode(revisions, leaving);
   if (!revisions && document.body.classList.contains('revision-open')) leaveRevisions();
   // the pages are still drawn: keep the spot the way back returns to
   if (revisions && !document.body.classList.contains('revision-open')) keepSpot();
@@ -320,6 +330,10 @@ function setViewMode(mode: string | undefined) {
   drawPos();
   searchOffer(); // the changes view has no search
 }
+function revisionQuery(query: string, doc: string | null) {
+  return withDocQuery(query + (isDrawnFromMarkdown() ? '&images=1' : ''), doc);
+}
+
 // Reads the document's recent commits into the changes view. Without history (not Git, a view-only PDF, no recent
 // commit, or more history files than the server names one by one: reason too_many_files) the one reason line stays and
 // the unusable [변경 PDF] [소스 diff] and the comparison note are hidden; a pin's guide line stays. A figure document's
@@ -333,6 +347,18 @@ async function loadRevisions() {
     target = REVISION_VIEW.target,
     again = !target && REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0;
   clearRevisionPdf();
+  if (!again) {
+    // A slow or failed history read must not leave the previous document's actions on screen.
+    delete $('#revision-view').dataset.format;
+    $('#revision-range').hidden = true;
+    $('#revision-controls').hidden = true;
+    $('#revision-commits').hidden = true;
+    $('#revision-note').hidden = true;
+    $('#revision-warning').hidden = true;
+    $('#revision-status').textContent = '';
+    $('#revision-file-row').hidden = true;
+    drawRevisionOther(null);
+  }
   list.hidden = false;
   list.textContent = '최근 변경사항을 읽는 중입니다.';
   out.textContent = '';
@@ -343,7 +369,7 @@ async function loadRevisions() {
   try {
     data = (
       await api('GET /api/revisions', {
-        query: withDocQuery('?limit=' + REVISION_PAGE, docKey),
+        query: revisionQuery('?limit=' + REVISION_PAGE, docKey),
         what: '변경사항 읽기',
         silent: true,
       })
@@ -355,7 +381,7 @@ async function loadRevisions() {
   if (seq !== REVISION_VIEW.seq || docKey !== DOC) return;
   const rows: RevisionRow[] = data.available ? data.revisions : [],
     kept = REVISION_VIEW.range;
-  setRevisionRows(rows, docKey, !!data.more, again);
+  setRevisionRows(rows, docKey, !!data.more, again, !!data.images_limited);
   if (!again || !REVISION_VIEW.seen || REVISION_VIEW.seenState !== SEEN_STATE.OK)
     openSeen(seenRecordOf(docKey || ''), rows);
   setRevisionHistoryAvailable(!!data.available && rows.length > 0);
@@ -455,7 +481,7 @@ async function loadRevisions() {
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING && !isFigure) {
-    showRange(rangeMode(rows, REVISION_VIEW.range, RANGE_MODE.LAST, REVISION_VIEW.seen));
+    showRange(rangeMode(rows, REVISION_VIEW.range, RANGE_MODE.LAST));
     return;
   }
   if (REVISION_VIEW.seenState === SEEN_STATE.PENDING) resolveSeen(docKey || '', rows[0].id);
@@ -465,49 +491,24 @@ async function loadRevisions() {
   drawRange();
 }
 // ------------------------------------------------ Comparing two commits (docs/handbook/viewer.md §변경 보기)
-// The quick range [마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만] (#revision-range) and the commit list that stays on
-// screen (#revision-commits). The rules below are pure functions of the loaded rows (newest first); showRange() shows
-// their request. What is painted and counted comes from the server's range answer (commit_ids, commits): a range
-// follows ancestry, which the list's positions do not show (a merged line, a base on another line, a pull that merged
-// older commits).
+// A row opens one change. Only an explicit comparison supplies an anchor. Rows are newest
+// first in Git topology order, so either selection order gives the same two snapshots.
+function rangePress(rows: { id: string }[], anchor: string, id: string): RevRange {
+  const first = rows.findIndex((row) => row.id === anchor);
+  const second = rows.findIndex((row) => row.id === id);
+  if (first < 0 || second < 0 || first === second) return { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
+  const base = first > second ? anchor : id;
+  return { mode: RANGE_MODE.FROM, start: base, base, end: first > second ? id : anchor, endSet: true };
+}
 
-// The range after a row press (id): in [이 커밋만] that commit alone; otherwise that commit to the newest - except
-// that, right after such a press, a newer row ends the range there, and the start pressed again is that commit alone.
-// Pure.
-function rangePress(rows: { id: string }[], range: RevRange, id: string): RevRange {
-  const at = (commit: string) => rows.findIndex((row) => row.id === commit),
-    newest = rows.length ? rows[0].id : id;
-  if (range.mode === RANGE_MODE.ONE) return { mode: RANGE_MODE.ONE, start: id, end: id, endSet: false };
-  if (range.mode === RANGE_MODE.FROM && id === range.start)
-    return { mode: RANGE_MODE.FROM, start: id, end: id, endSet: true };
-  if (range.mode === RANGE_MODE.FROM && !range.endSet && at(id) >= 0 && at(id) < at(range.start))
-    return { mode: RANGE_MODE.FROM, start: range.start, end: id, endSet: true };
-  return { mode: RANGE_MODE.FROM, start: id, end: newest, endSet: false };
+// End a comparison at its newer commit or return to the last-seen comparison.
+function rangeMode(rows: { id: string }[], range: RevRange, mode: string): RevRange {
+  const focus = mode === RANGE_MODE.LAST ? rows[0].id : range.end;
+  return { mode, start: focus, end: focus, endSet: false };
 }
-// The range after a segment press: [마지막으로 본 뒤] the last-seen commit to the newest; [이 커밋부터] the commit in
-// focus to the newest; [이 커밋만] the commit in focus alone (the newest after [마지막으로 본 뒤]). Pure.
-function rangeMode(rows: { id: string }[], range: RevRange, mode: string, seen: RevSeen | null): RevRange {
-  const newest = rows.length ? rows[0].id : range.end;
-  if (mode === RANGE_MODE.LAST) return { mode, start: newest, end: newest, endSet: false };
-  const focus = range.mode === RANGE_MODE.LAST && mode === RANGE_MODE.ONE ? range.end : range.start;
-  return { mode, start: focus, end: mode === RANGE_MODE.FROM ? newest : focus, endSet: false };
-}
-// What a range asks the server: {commit, base}, base '' for one commit against its first parent. [마지막으로 본 뒤]
-// compares the last-seen commit with the newest; [이 커밋부터] the start's first parent with the end - a start that is
-// the end, or a root commit (no parent), is that commit alone - or, for the range an update message opened, its base
-// (the last seen commit, range.base) with the end. Pure.
-function rangeRequest(
-  rows: { id: string; parents: string[] }[],
-  range: RevRange,
-  seen: RevSeen | null,
-): { commit: string; base: string } {
-  if (range.mode === RANGE_MODE.LAST && seen) return { commit: range.end, base: seen.id };
-  if (range.mode === RANGE_MODE.FROM && range.base) return { commit: range.end, base: range.base };
-  if (range.mode !== RANGE_MODE.FROM || range.start === range.end) return { commit: range.start, base: '' };
-  const start = rows.find((row) => row.id === range.start);
-  return start && start.parents.length
-    ? { commit: range.end, base: start.parents[0] }
-    : { commit: range.start, base: '' };
+
+function rangeRequest(range: RevRange, seen: RevSeen | null): { commit: string; base: string } {
+  return { commit: range.end, base: range.mode === RANGE_MODE.LAST && seen ? seen.id : range.base || '' };
 }
 // The commits the list paints for a request: one commit itself; a range the commits the server's answer names (ids, its
 // commit_ids), none while that answer is unknown. Pure.
@@ -532,7 +533,7 @@ function sideRows(rows: { id: string; parents: string[] }[]): Set<string> {
 // the tab shown, for a range too: its rendered compare builds nothing (revisions/view-rendered-compare.ts).
 function showRange(range: RevRange, format?: string) {
   chooseRevisionRange(range);
-  const request = rangeRequest(REVISION_VIEW.rows, range, REVISION_VIEW.seen);
+  const request = rangeRequest(range, REVISION_VIEW.seen);
   const drawn = isDrawnFromMarkdown()
     ? REVISION_VIEW.format === DIFF_FORMAT.SOURCE
       ? DIFF_FORMAT.SOURCE
@@ -545,47 +546,57 @@ function showRange(range: RevRange, format?: string) {
   );
   drawRange();
 }
-// A row of the list pressed (rangePress) and a quick-range segment pressed (rangeMode).
 function pressRevisionRow(id: string | undefined) {
-  if (id) showRange(rangePress(REVISION_VIEW.rows, REVISION_VIEW.range, id));
-}
-function setRevisionRange(mode: string | undefined) {
-  if (mode === undefined || !REVISION_VIEW.rows.length || mode === REVISION_VIEW.range.mode) return;
-  showRange(rangeMode(REVISION_VIEW.rows, REVISION_VIEW.range, mode, REVISION_VIEW.seen));
-}
-// Draws the quick range: the pressed segment, and [마지막으로 본 뒤 N] - hidden without a record of this document in
-// this browser; N is the server's count ('…' while it is asked); not pressable when nothing is new (N = 0) or the
-// record could not be read; a record the history no longer has says so (SEEN_STATE.GONE). Then the list.
-function drawRange() {
-  const rows = REVISION_VIEW.rows,
-    range = REVISION_VIEW.range,
-    seenState = REVISION_VIEW.seenState;
-  $('#revision-range').hidden = !rows.length;
-  for (const button of findAll(document, '#revision-range [role=radio]', HTMLButtonElement)) {
-    const on = button.dataset.range === range.mode;
-    button.setAttribute('aria-checked', String(on));
-    button.classList.toggle('on', on);
-    if (button.dataset.range !== RANGE_MODE.LAST) continue;
-    const label = button.querySelector('.lbl'),
-      count = button.querySelector('.k');
-    button.hidden = seenState === SEEN_STATE.NONE;
-    button.disabled =
-      (seenState !== SEEN_STATE.OK && seenState !== SEEN_STATE.PENDING) ||
-      (seenState === SEEN_STATE.OK && REVISION_VIEW.seenN === 0);
-    if (label)
-      label.textContent = translate(
-        seenState === SEEN_STATE.GONE
-          ? '기록한 커밋을 찾을 수 없음'
-          : seenState === SEEN_STATE.OLD
-            ? '기록한 커밋이 최근 500개보다 오래됨'
-            : '마지막으로 본 뒤',
-      );
-    if (count)
-      count.textContent =
-        seenState === SEEN_STATE.OK ? String(REVISION_VIEW.seenN) : seenState === SEEN_STATE.PENDING ? '…' : '';
+  if (!id) return;
+  if (REVISION_VIEW.picking && id === REVISION_VIEW.commit) {
+    pickRevisionPartner(false);
+    drawRange();
+    return;
   }
-  roveSegment($('#revision-range')); // the group's one Tab stop is the range now chosen (platform/segments.ts)
+  showRange(rangePress(REVISION_VIEW.rows, REVISION_VIEW.picking ? REVISION_VIEW.commit : '', id));
+}
+
+function setRevisionRange(mode: string | undefined) {
+  if (!mode || !REVISION_VIEW.rows.length) return;
+  if (mode === RANGE_MODE.FROM) {
+    pickRevisionPartner(!REVISION_VIEW.picking);
+    drawRange();
+    return;
+  }
+  if (mode !== REVISION_VIEW.range.mode) showRange(rangeMode(REVISION_VIEW.rows, REVISION_VIEW.range, mode));
+}
+
+function drawRange() {
+  const { rows, picking, base, range, seenState, seenN: seenCount } = REVISION_VIEW;
+  const group = $('#revision-range');
+  const compare = findElement(group, '[data-range=from]', HTMLButtonElement);
+  const done = findElement(group, '[data-range=one]', HTMLButtonElement);
+  const last = findElement(group, '[data-range=last]', HTMLButtonElement);
+  const note = $('#revision-note');
+  const leaving = document.activeElement === done && !base;
+  group.hidden = !rows.length || (!base && rows.length === 1 && !REVISION_VIEW.more && seenState === SEEN_STATE.NONE);
+  compare.hidden = !!base || (rows.length < 2 && !REVISION_VIEW.more);
+  compare.setAttribute('aria-pressed', String(picking));
+  findElement(compare, 'span', HTMLElement).textContent = translate(picking ? '취소' : '다른 커밋과 비교');
+  done.hidden = !base;
+  note.hidden = !picking && range.mode !== RANGE_MODE.FROM;
+  note.textContent = picking ? translate('비교할 커밋을 고르세요') : translate('커밋 두 개 비교 중');
+  last.hidden = picking || seenState === SEEN_STATE.NONE || range.mode === RANGE_MODE.FROM;
+  last.setAttribute('aria-pressed', String(range.mode === RANGE_MODE.LAST));
+  last.disabled =
+    (seenState !== SEEN_STATE.OK && seenState !== SEEN_STATE.PENDING) ||
+    (seenState === SEEN_STATE.OK && seenCount === 0);
+  findElement(last, '.lbl', HTMLElement).textContent = translate(
+    seenState === SEEN_STATE.GONE
+      ? '기록한 커밋을 찾을 수 없음'
+      : seenState === SEEN_STATE.OLD
+        ? '기록한 커밋이 최근 500개보다 오래됨'
+        : '마지막으로 본 뒤',
+  );
+  findElement(last, '.k', HTMLElement).textContent =
+    seenState === SEEN_STATE.OK ? String(seenCount) : seenState === SEEN_STATE.PENDING ? '…' : '';
   renderCommitList();
+  if (leaving) compare.focus();
 }
 // A commit's time as the list shows it: MM-DD HH:MM of its ISO commit time (the committer's own clock), else its date.
 function rowWhen(row: RevisionRow) {
@@ -594,19 +605,34 @@ function rowWhen(row: RevisionRow) {
     ? time.slice(5, 10) + ' ' + time.slice(11, 16)
     : String(row.date || '');
 }
-// The commit list (#revision-commits): a row per loaded commit with its subject, author, time and short hash; a merged
-// line's rows indented under their merge (sideRows). The commits the shown comparison covers (paintedIds - the
-// server's, never the rows' positions) ride the rail, the first and last of them bold, its old side (left out) a hollow
-// dot; the commits the server counts since the last-seen one are marked new, with a line above the last-seen row saying
-// where reading stopped. The phone shows REVISION_PHONE_ROWS rows until [더 보기]; [더 보기] then reads the next page
-// while the server has more.
+/** Keep the comparison and its selection intact. On a phone the list reopens above the scrolled comparison. */
+function toggleRevisionCommits() {
+  if (REVISION_VIEW.picking) {
+    pickRevisionPartner(false);
+    drawRange();
+  }
+  const list = $('#revision-commits');
+  list.hidden = !list.hidden;
+  const toggle = $('#revision-commits-toggle');
+  toggle.setAttribute('aria-expanded', String(!list.hidden));
+  toggle.dataset.tip = translate(list.hidden ? '커밋 목록 펼치기' : '커밋 목록 접기');
+  toggle.setAttribute('aria-label', toggle.dataset.tip);
+  if (!list.hidden) $('#revision-body').scrollTop = 0;
+}
+
+/** Redraw loaded history and keep its disclosure state through range changes and late responses.
+ * The server's comparison determines the painted rows, while the phone limits how many are visible until [더 보기].
+ */
 function renderCommitList() {
   const box = $('#revision-commits'),
+    list = findElement(box, '.rc-list', HTMLElement),
     rows = REVISION_VIEW.rows,
     seen = REVISION_VIEW.seen;
-  box.hidden = !rows.length;
+  const toggle = $('#revision-commits-toggle');
+  toggle.hidden = !rows.length;
+  box.hidden = toggle.hidden || toggle.getAttribute('aria-expanded') === 'false';
   if (!rows.length) {
-    box.replaceChildren();
+    list.replaceChildren();
     return;
   }
   const focused = document.activeElement,
@@ -624,6 +650,14 @@ function renderCommitList() {
     LAYOUT === LAYOUT_MODE.NARROW && !REVISION_VIEW.listOpen ? Math.min(REVISION_PHONE_ROWS, rows.length) : rows.length;
   const items = rows.map((row, index) => {
     const classes = ['rc-row'];
+    const endpoint =
+      REVISION_VIEW.picking && row.id === REVISION_VIEW.commit
+        ? translate('선택한 버전')
+        : REVISION_VIEW.base && row.id === REVISION_VIEW.commit
+          ? translate('이후 버전')
+          : REVISION_VIEW.base && row.id === REVISION_VIEW.base
+            ? translate('이전 버전')
+            : '';
     if (inside.has(row.id)) classes.push('in');
     if (ends.has(row.id)) classes.push('end');
     if (row.parents.length > 1) classes.push('merge');
@@ -638,8 +672,8 @@ function renderCommitList() {
         : '';
     return html`${line}<button class="${classes.join(' ')}" data-act="revision-row" data-commit="${row.id}" data-i="${index}" aria-pressed="${inside.has(row.id)}">\
 <span class="rc-rail" aria-hidden="true"><span class="rc-dot"></span></span><span class="rc-txt"><span class="rc-t" translate="no">${row.subject}</span>\
-<span class="rc-m"><span translate="no">${row.author || ''}</span> · ${rowWhen(row)} · <span class="rc-code" translate="no">${row.id.slice(0, 7)}</span></span></span>\
-${fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
+<span class="rc-m">${row.images_only ? html`<strong>${translate('그림 변경')}</strong> · ` : ''}<span translate="no">${row.author || ''}</span> · ${rowWhen(row)} · <span class="rc-code" translate="no">${row.id.slice(0, 7)}</span></span></span>\
+${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
   });
   const more =
     cut < rows.length
@@ -647,13 +681,9 @@ ${fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
       : REVISION_VIEW.more
         ? translate('이전 커밋 더 보기')
         : '';
-  const hint =
-    REVISION_VIEW.range.mode === RANGE_MODE.ONE
-      ? '최신이 위 · 누르면 그 커밋 하나'
-      : '최신이 위 · 누르면 그 커밋부터 지금까지';
   setHtml(
-    box,
-    html`<div class="rc-head">${translate(hint)}</div><div class="rc-list">${items}</div>\
+    list,
+    html`${REVISION_VIEW.imagesLimited ? html`<div class="rc-m">${translate('그림 이력 일부를 확인하지 못했습니다.')}</div>` : ''}${items}\
 ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-more">${lucideIcon('chevron-down')}<span>${more}</span></button>` : ''}`,
   );
   for (const element of findAll(document, '#revision-commits [data-i]', HTMLElement))
@@ -684,7 +714,7 @@ async function moreRows(docKey: string | null, limit: number) {
   try {
     data = (
       await api('GET /api/revisions', {
-        query: withDocQuery('?before=' + encodeURIComponent(last) + '&limit=' + limit, docKey),
+        query: revisionQuery('?before=' + encodeURIComponent(last) + '&limit=' + limit, docKey),
         what: '변경사항 읽기',
         silent: true,
       })
@@ -728,7 +758,7 @@ async function resolveSeen(docKey: string, newest: string) {
   try {
     const answer = (
       await api('GET /api/revision-diff', {
-        query: withDocQuery('?commit=' + encodeURIComponent(newest) + '&base=' + encodeURIComponent(seen.id), docKey),
+        query: revisionQuery('?commit=' + encodeURIComponent(newest) + '&base=' + encodeURIComponent(seen.id), docKey),
         what: '변경사항 읽기',
         silent: true,
       })
@@ -776,9 +806,6 @@ async function showRevision(id: string, format?: string, base?: string) {
   beginRevisionComparison(id, base);
   clearRevisionPdf();
   clearRenderedCompare();
-  $('#revision-note').textContent = REVISION_VIEW.base
-    ? '두 커밋 사이의 누적 변경 · 이 문서의 Git 이력 · 미커밋 수정 제외'
-    : '선택 커밋의 첫 부모와 비교 · 이 문서의 Git 이력 · 미커밋 수정 제외';
   setRevisionPinScope(null);
   COMPARISON_SCOPE.whole = COMPARISON_SCOPE.partial = COMPARISON_SCOPE.fallback = false;
   drawRevisionOther(null);
@@ -942,7 +969,7 @@ async function loadRevisionSource(id: string, seq: number, docKey: string | null
   try {
     const answer = (
       await api('GET /api/revision-diff', {
-        query: withDocQuery('?commit=' + encodeURIComponent(id) + query, docKey),
+        query: revisionQuery('?commit=' + encodeURIComponent(id) + query, docKey),
         what: '변경 내용 읽기',
         silent: true,
       })
@@ -1080,7 +1107,7 @@ async function pickRevisionFor(
       try {
         const answer = (
           await api('GET /api/revision-diff', {
-            query: withDocQuery('?commit=' + encodeURIComponent(row.id), docKey),
+            query: revisionQuery('?commit=' + encodeURIComponent(row.id), docKey),
             what: '변경 내용 읽기',
             silent: true,
           })
@@ -1093,6 +1120,15 @@ async function pickRevisionFor(
 }
 // A target without lines (a region pin's) marks none and neither hits nor comes near.
 function highlightPinLines(target: RevTarget) {
+  if (target.past) {
+    // A stale line number can fall on unrelated context. Only a pin-specific patch identifies its changed rows.
+    drawPinGuide();
+    if (REVISION_VIEW.scope?.mode === SCOPE_MODE.PIN) {
+      const change = $('#revision-diff').querySelector('.rd-del, .rd-add');
+      if (change) requestAnimationFrame(() => change.scrollIntoView({ block: 'center' }));
+    }
+    return;
+  }
   const { lo: firstLine, hi: lastLine } = target;
   if (firstLine == null || lastLine == null) {
     target.hit = false;
@@ -1169,6 +1205,7 @@ async function showChange(id: number) {
     page: pinPlace(pin).page,
     ref: pin.close_ref || '',
     region: isRegion(pin),
+    past: pastPlace(pin),
   });
   if (LAYOUT === LAYOUT_MODE.NARROW) setSide(false);
   if (document.body.classList.contains('revision-open')) loadRevisions();
@@ -1285,7 +1322,6 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
       } catch (error) {}
       return;
     }
-    setComparisonDocument(pdf);
     const lead =
       pin && status.scope === SCOPE_MODE.PIN
         ? translateTemplate('핀 #{id}의 변경만', { id: pin }) + ' · '
@@ -1293,7 +1329,7 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
           ? translate('이 핀의 변경만으로는 비교 PDF를 만들지 못해 커밋 전체를 비교합니다') + ' · '
           : '';
     const sides = { base: String(status.base || '').slice(0, 8), head: id.slice(0, 8), n: pdf.numPages };
-    statusBox.textContent =
+    const summary =
       lead +
       (base
         ? translateTemplate('기준 {base} → {head} · {n}쪽 · 읽기 전용 · 빨강 삭제 / 파랑 추가', sides) +
@@ -1301,6 +1337,17 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
             ? ' · ' + translateTemplate('공통 조상 {mb}부터 비교', { mb: String(status.merge_base).slice(0, 8) })
             : '')
         : translateTemplate('첫 부모 {base} → {head} · {n}쪽 · 읽기 전용 · 빨강 삭제 / 파랑 추가', sides));
+    setComparisonDocument(pdf, summary);
+    const info = $('#revision-info');
+    info.hidden = false;
+    info.setAttribute('aria-expanded', String(COMPARISON_SCOPE.fallback));
+    info.classList.toggle('has-warnings', warnings.length > 0);
+    findElement(info, 'span', HTMLElement).textContent = warnings.length ? String(warnings.length) : '';
+    info.dataset.tip = warnings.length
+      ? translateTemplate('빌드 경고 {n}건 보기', { n: warnings.length })
+      : translate('비교 정보');
+    info.setAttribute('aria-label', info.dataset.tip);
+    statusBox.textContent = REVISION_VIEW.format === DIFF_FORMAT.PDF ? summary : REVISION_VIEW.rangeLine;
     await mountRevisionPdf(pdf, seq, docKey, id);
   } catch (error) {
     if (revisionCurrent(seq, docKey, id)) {
@@ -1319,6 +1366,8 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
 }
 
 export {
+  matchRevision,
+  REVISION_RECENT,
   COMPARISON_SCOPE,
   loadRevisions,
   moreRevisions,
@@ -1333,5 +1382,6 @@ export {
   setViewMode,
   showChange,
   showRevision,
+  toggleRevisionCommits,
   toggleRevisionOther,
 };

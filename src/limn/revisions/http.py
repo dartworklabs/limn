@@ -7,26 +7,27 @@ from limn.revisions.service import RevisionRequests
 from limn.runtime.documents import Doc
 from limn.security.access import PostAuthority
 from limn.web.answers import accepted
-from limn.web.parse import Json, Query
+from limn.web.parse import Json, Query, parse_flag
+from limn.web.reply import Reply
 
 
 def history(requests: RevisionRequests, doc: Doc, query: Query) -> dict[str, Any]:
     """GET /api/revisions for one document, one page of it when ?before= or ?limit= is given."""
     page = accepted(revision_input.parse_history_query(query))
-    return answer.revision_answer(requests.history(doc, page))
+    return answer.revision_answer(requests.history(doc, page, parse_flag(query, "images")))
 
 
 def diff(requests: RevisionRequests, doc: Doc, query: Query) -> dict[str, Any]:
     """GET /api/revision-diff with pin before commit validation, and the range's answer with &base=."""
     commit, pin, base = accepted(revision_input.parse_revision_query(query))
-    return answer.revision_answer(requests.diff(doc, commit, pin, base))
+    return answer.revision_answer(requests.diff(doc, commit, pin, base, parse_flag(query, "images")))
 
 
 def sources(requests: RevisionRequests, doc: Doc, query: Query) -> dict[str, Any]:
     """GET /api/revision-source: a browser-drawn document's file on the two sides of a commit (or of a range with
     &base=), which the viewer draws and compares."""
     commit, _, base = accepted(revision_input.parse_source_query(query))
-    return answer.revision_answer(requests.sources(doc, commit, base))
+    return answer.revision_answer(requests.sources(doc, commit, base, parse_flag(query, "images")))
 
 
 def status(requests: RevisionRequests, doc: Doc, query: Query) -> dict[str, Any]:
@@ -45,3 +46,10 @@ def start(requests: RevisionRequests, doc: Doc, body: Json, authority: PostAutho
     """POST /api/revision-build after its body has passed the common JSON check; a body with base builds the range."""
     commit, pin, base = accepted(revision_input.parse_revision_build(body))
     return answer.revision_start_answer(requests.start(doc, commit, pin, authority=authority, base=base))
+
+
+def asset(requests: RevisionRequests, doc: Doc, query: Query) -> Reply:
+    """Validate an authorized historical blob before the handler compares its private cache tag."""
+    selected = accepted(revision_input.parse_asset_query(query))
+    result = requests.asset(doc, *selected)
+    return answer.image_answer(result)

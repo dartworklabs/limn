@@ -2,7 +2,7 @@
 // The pane stands beside the main pane (#pdf-center) in the document area (#pdf-body): side by side when the area is
 // wide enough (standsSideBySide), else under it, its share of the area set by the grip. Its head is the document
 // chooser, the page indicator and [−][+] of a PDF document, [짝 자리로] beside the main document's linked translation
-// partner, [⇄] the swap and [×] the close.
+// partner and [×] the close. The divider holds the grip and [⇄] the swap.
 import { DOC, DOCS, rendersInBrowser } from '../app/state.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { $, findElement, findMaybe, focusedElement } from '../platform/dom.ts';
@@ -20,11 +20,13 @@ function showSplit(open: boolean) {
   $('#split-grip').hidden = !open;
   document.body.classList.toggle('split-open', open);
   if (!open) document.body.classList.remove('split-row', 'split-stack');
-  for (const button of [$('#split-open'), $('#m-split')]) button.setAttribute('aria-pressed', String(open));
+  for (const button of [$('#split-open'), $('#btn-split'), $('#m-split')])
+    button.setAttribute('aria-pressed', String(open));
 }
 // [나란히 보기] is offered with two documents or more.
 function offerSplit(offered: boolean) {
   $('#split-open').hidden = !offered;
+  $('#btn-split').hidden = !offered;
   $('#m-split').hidden = !offered;
 }
 // Whether document doc is drawn from its source (Markdown, text) rather than shown as pages.
@@ -180,7 +182,11 @@ function areaWidth() {
     if (position === 'absolute' || position === 'fixed') continue;
     left = Math.max(left, element.getBoundingClientRect().right);
   }
-  return area.right - left;
+  // On opening, the overlay will reserve space for the panel and its grip (responsive.css).
+  const covered = document.body.matches('.mid-overlay.side-open:not(.split-open)')
+    ? $('#right').offsetWidth + $('#grip').offsetWidth
+    : 0;
+  return area.right - left - covered;
 }
 // Stands the two panes as the area's width allows and gives each its share: side by side the widths, one under the
 // other the heights (--split-main and --split-side as flex grows, --split-main-fr and --split-side-fr as grid rows,
@@ -190,6 +196,10 @@ function applyOrientation() {
     body = document.body,
     area = $('#pdf-body'),
     share = SPLIT.share;
+  // The launch buttons show the separator's direction even before the pane opens.
+  const grip = $('#split-grip');
+  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
+  if (!SPLIT.open) return orient;
   setSplitOrient(orient);
   body.classList.toggle('split-row', orient === SPLIT_ORIENT.ROW);
   body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
@@ -197,8 +207,6 @@ function applyOrientation() {
   area.style.setProperty('--split-side', String(share));
   area.style.setProperty('--split-main-fr', 1 - share + 'fr');
   area.style.setProperty('--split-side-fr', share + 'fr');
-  const grip = $('#split-grip');
-  grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));

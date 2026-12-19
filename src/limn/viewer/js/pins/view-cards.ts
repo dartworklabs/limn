@@ -80,7 +80,7 @@ function card(pin: Pin) {
   // the element, whose mark and path have not moved. A moved or lost element, and a pin with no element (no el_sync),
   // show it.
   else {
-    const moved = /^moved ([+-]\d+)$/.exec(pin.sync || '');
+    const moved = /^moved ([+-][1-9]\d*)$/.exec(pin.sync || '');
     if (moved && pin.el_sync !== ELEMENT_SYNC.OK)
       tags.push(
         html`<span class="badge" data-tip="${translateTemplate(
@@ -203,14 +203,24 @@ function card(pin: Pin) {
       inReview ? '검토 대기' : lost ? '위치 잃음' : claimed ? '처리 중' : reopened ? '다시 열림' : '열림',
       pressable,
     );
-  // compact's head link (CSS shows it in place of #N, the line range and N쪽): one 44px target that does what
+  // compact's head link (CSS shows it in place of the number, the line range and N쪽): one 44px target that does what
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
+  // When the manuscript has moved on, offer the referenced change in place of an unreliable page link.
   const at = pinPlace(pin).page,
-    page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '';
+    past = pastPlace(pin),
+    compare = past && inReview && pinHasComparison(pin) && hasRef(pin.close_ref),
+    action = compare ? 'change' : 'view',
+    page = compare
+      ? translate('변경 보기')
+      : !past && typeof at === 'number' && !isMarkdownPin(pin)
+        ? translateTemplate('{page}쪽', { page: at })
+        : '',
+    viewTip = past ? translate('카드 펼치기') : TIP_TEXT.view;
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}"><span class="lbl">#${pin.id} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
+  const pinNumber = html`<span class="pin-id">No. ${pin.id}</span>`;
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -241,9 +251,12 @@ function card(pin: Pin) {
     body: Html | string,
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
-  const head = html`<div class="row head">${dot}${go}<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.n}">#${pin.id}</span>${docChip(pin)}\
+  const number = compare
+    ? html`<span class="n go" role="button" tabindex="0" data-act="change" data-tip="${TIP_TEXT.change}">${pinNumber}</span>`
+    : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
+  const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
-${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="클릭하면 그 쪽으로 이동">${page}</span>` : ''}\
+${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
 ${sum}<div class="tags">${tags}</div>`;
@@ -399,7 +412,7 @@ function doneCard(pin: Pin) {
     : '';
   const oldMarker = pinVerdicts().oldMarker(pin),
     targetTag = pinVerdicts().target(pin),
-    numberTag = html`${lucideIcon('check')}<span class="n" data-tip="완료한 핀 번호">#${pin.id}</span>`;
+    numberTag = html`${lucideIcon('check')}<span class="n" data-tip="완료한 핀 번호">No. ${pin.id}</span>`;
   const where = html`${docChip(pin)}${!oldMarker ? html`${pinVerdicts().badge(pin)}${targetTag}` : ''}${arcLoc(pin)}${ref}${relSpan(pin.done_at, 'arc-t', translateTemplate('닫은 사람 {name} · 닫은 시각', { name: who(pin.closed_by) || translate('기록 전') }))}`;
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
@@ -441,7 +454,7 @@ function droppedCard(pin: Pin) {
     ? html`<button class="btn-sm arc-b btn-destructive b-purge" data-act="purge" data-tip="${TIP_TEXT.purge}">영구 삭제</button>`
     : '';
   return html`<div class="arc-row dropped" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
-<div class="arc-l1">${lucideIcon('trash-2')}<span class="n" data-tip="삭제한 핀 번호">#${pin.id}</span>${docChip(pin)}${arcLoc(pin)}\
+<div class="arc-l1">${lucideIcon('trash-2')}<span class="n" data-tip="삭제한 핀 번호">No. ${pin.id}</span>${docChip(pin)}${arcLoc(pin)}\
 ${relSpan(pin.dropped_at, 'arc-t', translateTemplate('삭제한 사람 {name} · 삭제한 시각', { name: by }))}\
 <span class="arc-sep" aria-hidden="true">·</span><span class="arc-t trash-by">${translateTemplate('{name} 삭제', { name: by })}</span>${daysLeftTag}<span class="sp"></span>\
 </div><div class="arc-l2">${line}</div><span class="arc-acts">${restore}${purge}</span></div>`;

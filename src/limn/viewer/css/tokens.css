@@ -2,7 +2,7 @@
 /* ---------------- Design tokens (docs/handbook/viewer.md §디자인 토큰과 컴포넌트). Borrows only shadcn/ui's system (names/roles) - no code.
    Theme colour literals live only in these two blocks (dark :root, light :root[data-theme=light]); the theme-independent
    colours (the brand's --limn-*, the label's --brand-foreground) only in the scale block below. Every rule uses var(--...).
-   A regression test (FrontendDesignTokens) blocks color/radius/font-size literals outside their blocks. Neutral colors are the zinc family. */
+   A regression test (FrontendDesignTokens) blocks color/radius/font-size literals outside their blocks. Light surfaces use near-white paper and warm neutral ink. */
 :root{color-scheme:dark;
   --background:#09090b;--foreground:#fafafa;
   --sidebar:#18181b;--card:#131316;--card-foreground:#fafafa;--popover:#18181b;--popover-foreground:#fafafa;
@@ -11,7 +11,8 @@
      dimmed further by opacity - a third step is the next token down; a neutral badge 7:1 on --muted, as in light (FrontendColourRoles) */
   --secondary:#27272a;--secondary-foreground:#fafafa;--accent:#2e2e33;--accent-foreground:#fafafa;
   --border:#27272a;--border-seam:#3f3f45;--border-strong:#52525b;--input:#3f3f46;--field:#0c0c0e;--code:#0c0c0e;--outline-bg:#3f3f4633;
-  --primary:#6ea8fe;--primary-foreground:#0b1220;--ring:var(--primary);
+  --quote-ink:#ffab98;--note-paper:#222124;--note-shade:#00000070;
+  --primary:#ffab94;--primary-foreground:#27130d;--ring:var(--primary);
   --destructive:#f0787a;--destructive-foreground:#1f0708;
   --success:#4ec9a0;--success-foreground:#06231b;--warning:#e0a458;--warning-foreground:#2a1a04;
   --status-open:var(--success);--status-open-foreground:var(--success-foreground);--status-claimed:#f0b43c;
@@ -23,18 +24,19 @@
   --mark-tile:var(--limn-ink);--mark-stroke:var(--limn-cream);
   --image-plate:#fafafa}   /* behind a Markdown image (md-surface.css): dark ink on a transparent figure stays legible on the dark card */
 :root[data-theme=light]{color-scheme:light;
-  --background:#e4e4e7;--foreground:#09090b;
-  --sidebar:#ffffff;--card:#fafafa;--card-foreground:#09090b;--popover:#ffffff;--popover-foreground:#09090b;
-  --muted:#f4f4f5;--muted-foreground:#52525b;--subtle-foreground:#63636b;   /* zinc-500 read 3.8:1 under a hover's --accent */
-  --secondary:#f4f4f5;--secondary-foreground:#18181b;--accent:#e4e4e7;--accent-foreground:#09090b;
-  --border:#e4e4e7;--border-seam:#bfbfc5;--border-strong:#a1a1aa;--input:#d4d4d8;--field:#ffffff;--code:#f4f4f5;--outline-bg:#ffffff;
-  --primary:#1860cf;--primary-foreground:#ffffff;
+  --background:#f1f1ef;--foreground:#262523;
+  --sidebar:#fcfcfb;--card:#ffffff;--card-foreground:#262523;--popover:#ffffff;--popover-foreground:#262523;
+  --muted:#f1f0ee;--muted-foreground:#504e4b;--subtle-foreground:#625f5c;   /* zinc-500 read 3.8:1 under a hover's --accent */
+  --secondary:#f3f2f0;--secondary-foreground:#292824;--accent:#ebeae7;--accent-foreground:#262523;
+  --border:#e5e4e1;--border-seam:#d2d1ce;--border-strong:#a29e99;--input:#d3d1cd;--field:#ffffff;--code:#f4f4f2;--outline-bg:#ffffff;
+  --quote-ink:#a23929;--note-paper:#fffefd;--note-shade:#32241b26;
+  --primary:#ac3c22;--primary-foreground:#ffffff;
   --destructive:#cf222e;--destructive-foreground:#ffffff;
   --success:#1a7f5a;--success-foreground:#ffffff;--warning:#8a5c00;--warning-foreground:#ffffff;
   --status-claimed:#b86e00;--status-dropped:#71717a;
   --status-review:#6d28d9;--status-review-foreground:#ffffff;
   --tooltip:#18181b;--tooltip-foreground:#fafafa;--tooltip-edge:#18181b;   /* no edge on the light page: the box's own colour */
-  --shadow-color:#00000022;--shadow-page:0 1px 6px var(--shadow-color);
+  --shadow-color:#30261f1c;--shadow-page:0 1px 4px var(--shadow-color),0 5px 18px -6px var(--shadow-color);
   --search-hit:#f2c200;--search-hit-current:#f76707;
   --mark-tile:var(--limn-bone);--mark-stroke:var(--limn-ink);
   --image-plate:transparent}
@@ -43,7 +45,7 @@
    margin on both sides; 16px, 12px on the phone band (body.band-phone, responsive.css). --grabber is the sheet and panel
    handles' bar: half the text colour, 3:1 and more on --sidebar in both themes (--border-strong measured 2.5:1).
    The label color (--brand) is filled in per instance by the server (--accent argument) and stays fixed across theme changes;
-   it paints the top stripe, the label and the current document's and view switch's underlines - never a count badge.
+   it paints the top stripe, the label and the current document's underline - never a count badge.
    The Limn brand colours (--limn-*) are limn-brand.js COLOR's, the same in both themes: 먹 ink, 주 vermilion (the pin
    only), 뼈종이 bone (the icon's light tile), 미색 cream (strokes on ink); --mark-tile/--mark-stroke above pick the icon's
    pair for the theme. */
@@ -55,7 +57,6 @@
   --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:20px;--space-6:24px;
   --list-end:32px;   /* the room under the pin list's last card, so it scrolls clear of the panel's bottom edge */
   --edge:var(--space-4);
-  --ic-bearing:2.67px;   /* a 16px Lucide glyph's ink starts 4/24 in (2px stroke): the optical corrections at a row's ends */
   --grabber:color-mix(in srgb,var(--foreground) 50%,transparent);
   --control-h-sm:24px;--control-h:28px;--control-h-md:32px;--control-h-lg:36px;--control-h-touch:44px;--hit:44px;--ctl-touch-sm:36px;--ctl-touch:40px;
   /* --control-h-md: a mouse target that floats over the page (the page verdict line's words and links) - pressed on the move, over the plot */
@@ -71,6 +72,7 @@
   --pin-badge-size:22px;   /* native mark buttons retain the existing round badge geometry; touch changes this to 26px */
   --mark-hit:24px;   /* a mark badge's press area with a mouse (WCAG 2.5.8); touch changes this to --hit */
   --foot-word:16px;   /* [더보기]'s foot wordmark height (the owner's pick); its x-height reads about 1.7 times the version's */
+  --shadow-note:0 2px 6px var(--shadow-color),0 8px 28px -4px var(--note-shade);
   --shadow-xs:0 1px 2px var(--shadow-color);   /* a segmented control's thumb: 3px of reach, inside the track's 4px inset */
   --shadow-sm:0 1px 4px var(--shadow-color);--shadow:0 4px 16px var(--shadow-color);--shadow-lg:0 6px 24px var(--shadow-color);
   --font-sans:"Pretendard Variable",-apple-system,BlinkMacSystemFont,"Pretendard","Noto Sans KR",sans-serif;

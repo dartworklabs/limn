@@ -19,7 +19,7 @@ function segmentFocusAt(group: Element) {
 // Three groups draw their words again: the assignee row on every pick and every change of the note
 // (composer/input-mentions.ts assigneeRowHtml), the range ladder with every range (composer/view-levels.ts drawLadder - a
 // pick that leaves the excerpt short of lines draws it again once more when they come back, composer/view-excerpt.ts
-// excerptFetch) and [더보기]'s size on every pick and relayout (layout/flow-panel-size.ts renderSizeSegment). The word
+// excerptFetch). The word
 // with the focus goes with the old words, and the focus would land on the body: an arrow's walk would end there, as
 // would Enter or Space on the chosen word, and the next Tab would begin again from the page's start. So each draw notes
 // where the focus was (segmentFocusAt) and gives it back to the word now at `index` - the last when there are fewer -

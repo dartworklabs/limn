@@ -272,7 +272,7 @@ class EveryJump(FigurePages):
     def test_a_document_without_figures_by_its_page_and_by_an_outline_place(self):
         """A view-only PDF: its page 2, and a place on it from an outline entry (pickOutline's own glide), each end there."""
         for name, go, want in (
-            ("page", "goPage(2)", "scrollTopFor(document.getElementById('p2'))"),
+            ("page", "arrivePage(2)", "scrollTopFor(document.getElementById('p2'))"),
             (
                 "place",
                 "OUTLINE_ENTRIES=[{page:2,frac:0.3,title:'x',level:0}]; pickOutline(0)",
@@ -298,7 +298,7 @@ class EveryJump(FigurePages):
         pass right after it keeps the reading page by itself, as it did."""
         page = self.on(dict(SIZES["desktop 1440x900"], reduced_motion="reduce"))
         self.assertEqual(page.evaluate("()=>scrollMotion()"), "auto")
-        page.evaluate("p=>{goPage(6); (0,eval)(p);}", A_PASS)
+        page.evaluate("p=>{arrivePage(6); (0,eval)(p);}", A_PASS)
         self.rest(page)
         self.at_top(page.evaluate(WHERE, 6), 6)
         self.to_top(page)
@@ -313,7 +313,7 @@ class EveryJump(FigurePages):
         itself is in test_viewer_search.py): no input came, and neither the jump nor its settling takes the pages from there."""
         page = self.on(SIZES["desktop 1440x900"])
         page.evaluate(ON_THE_WAY, "endJumpForScroll(); document.querySelector('#left').scrollTop = 300;")
-        page.evaluate("()=>goPage(6)")
+        page.evaluate("()=>arrivePage(6)")
         self.rest(page)
         self.assertEqual(page.evaluate("()=>[ARRIVAL, JUMP_TARGET]"), [None, None])
         self.assertGreater(page.evaluate(WHERE, 6)["page"], 1000)  # a write stops a glide a frame or two late
@@ -323,7 +323,7 @@ class EveryJump(FigurePages):
         stops the glide, but it showed nothing: the settling takes the pages on to their place."""
         page = self.on(SIZES["desktop 1440x900"])
         page.evaluate(ON_THE_WAY, "{const a = topAnchor(); " + A_BLOCK + " restoreAnchor(a);}")
-        page.evaluate("()=>goPage(6)")
+        page.evaluate("()=>arrivePage(6)")
         self.rest(page)
         self.grew(page)
         self.at_top(page.evaluate(WHERE, 6), 6)
@@ -365,7 +365,7 @@ class MotionSetLive(FigurePages):
         the load's setting, fails."""
         pid = self.verdict(6, "보류")
         jumps = {
-            "page field": "goPage(3)",
+            "page field": "arrivePage(3)",
             "outline place": "OUTLINE_ENTRIES=[{page:6,frac:0.3,title:'F6',level:0}]; pickOutline(0)",
             "card view": "jumpPin(%d)" % pid,
         }
@@ -393,14 +393,14 @@ class MotionSetLive(FigurePages):
         no letting go in armGlide when the jump is instant -> the old glide's JUMP_TARGET and IS_GLIDING stay (scrollend checks
         the old destination), isAutoScrolling() is true and the key is refused, fails (found in review)."""
         page = self.on(dict(SIZES["desktop 1440x900"], reduced_motion="no-preference"))
-        page.evaluate("goPage(6)")
+        page.evaluate("arrivePage(6)")
         page.wait_for_function(
             "JUMP_TARGET!==null && document.querySelector('#left').scrollTop>20"
             " && Math.abs(document.querySelector('#left').scrollTop-JUMP_TARGET)>100"
         )
         page.emulate_media(reduced_motion="reduce")
         got = page.evaluate(
-            "()=>{goPage(3); return {jump: JUMP_TARGET, glide: IS_GLIDING, auto: isAutoScrolling(),"
+            "()=>{arrivePage(3); return {jump: JUMP_TARGET, glide: IS_GLIDING, auto: isAutoScrolling(),"
             " off: Math.abs(document.querySelector('#left').scrollTop-figureTop(3))};}"
         )
         self.assertEqual((got["jump"], got["glide"], got["auto"]), (None, False, False), got)
@@ -507,7 +507,13 @@ class FigureArrival(FigurePages):
                 page.keyboard.press(key)  # a new verdict, not the press that takes the current one back
                 page.wait_for_function("n=>OPEN_ALL.length===n+1", arg=had)
                 settle(page)
-                for i, go in enumerate((view, "goPage(4)", "$('#jump').value='4'; goPage()")):
+                for i, go in enumerate(
+                    (
+                        view,
+                        "arrivePage(4)",
+                        "openPageList($('#section-page')); $('#page-pop-in').value='4'; $('#page-pop-in').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))",
+                    )
+                ):
                     self.to_top(page)
                     page.evaluate(JUMP_AS_A_LINE_GROWS, [go, 2 + i % 2])
                     self.rest(page)
@@ -523,7 +529,7 @@ class FigureArrival(FigurePages):
             """() => {const glide = glideTo, L = document.querySelector('#left'); let n = 0;
               glideTo = to => {glide(to); if (++n === 2) {L.scrollTop = L.scrollTop; LAST_SCROLL_AT += 1000;}};}"""
         )
-        page.evaluate(JUMP_AS_A_LINE_GROWS, ["goPage(4)", 2])
+        page.evaluate(JUMP_AS_A_LINE_GROWS, ["arrivePage(4)", 2])
         self.rest(page)
         self.at_figure(page.evaluate(WHERE, 4), 4)
 
@@ -538,7 +544,7 @@ class FigureArrival(FigurePages):
               window.__ends = []; L.addEventListener('scrollend', () => __ends.push(L.scrollTop));
               const pass = () => {if (L.scrollTop < 2000) return; L.removeEventListener('scroll', pass);
                 l.style.width = '200px'; fitPageLines([l]); window.__grew = l.getBoundingClientRect().height;};
-              L.addEventListener('scroll', pass); goPage(4);}"""
+              L.addEventListener('scroll', pass); arrivePage(4);}"""
         )
         self.rest(page)
         where = page.evaluate(WHERE, 4)
@@ -566,7 +572,7 @@ class FigureArrival(FigurePages):
         """The layout above moves as the arrival glides and the person scrolls the pages themselves on the way: once they
         rest the arrival lets go and leaves them where the person put them."""
         page = self.on(SIZES["desktop 1440x900"])
-        page.evaluate(JUMP_AS_A_LINE_GROWS, ["goPage(4)", 2])
+        page.evaluate(JUMP_AS_A_LINE_GROWS, ["arrivePage(4)", 2])
         page.wait_for_function("()=>document.querySelector('#left').scrollTop>1500")
         page.mouse.move(700, 500)
         page.mouse.wheel(0, -400)
@@ -587,7 +593,7 @@ class FigureArrival(FigurePages):
         for name, move in moves.items():
             with self.subTest(move=name):
                 self.to_top(page)
-                page.evaluate(JUMP_AS_A_LINE_GROWS, ["goPage(4)", 2])
+                page.evaluate(JUMP_AS_A_LINE_GROWS, ["arrivePage(4)", 2])
                 move()
                 self.rest(page)
                 if name == "page list 6":  # the move's own jump is what is watched now
@@ -601,7 +607,7 @@ class FigureArrival(FigurePages):
         3's figure - the page the reading line falls on."""
         page = self.on(SIZES["desktop 1440x900"])
         page.evaluate(
-            "()=>{goPage(3); document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'2',bubbles:true}));}"
+            "()=>{arrivePage(3); document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'2',bubbles:true}));}"
         )
         self.rest(page)
         self.assertEqual(self.call("GET", "/api/pins?all=1")[1], [])

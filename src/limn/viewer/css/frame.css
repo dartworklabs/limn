@@ -44,7 +44,7 @@ body.lay-narrow #paper-identity{display:none}
 #doc-select-wrap{display:none;align-items:center;gap:var(--space-2);min-width:0}
 /* Whole links only, never squeezed (docFit): the row's least width is its content's, so below its least step the bar's
    neighbours give way, and it never scrolls sideways. It stays a scroll box (overflow-x:auto, no scrollbar), as it has always
-   been, only for how it is painted: it clips the lower half of the current link's 2px bar, which reaches 1px under it, and
+   been, for how it is painted:
    Chromium draws the text of a scroll box with something to clip in a layer of its own - a clipping box (overflow:clip) drew
    one glyph pixel of the first link 1/255 off in the dark theme. The nav bar's gap before the line after it, its padding after:
    12 and 12.
@@ -57,7 +57,7 @@ body.lay-narrow #paper-identity{display:none}
 body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #doc-links{display:flex}
 #doc-links button:where(:not(.pair-switch)){position:relative;border:0;border-radius:0;background:transparent;color:var(--muted-foreground);padding:0 var(--space-1);font-size:var(--text-sm);white-space:nowrap}
 #doc-links button[aria-current=page]{color:var(--foreground);font-weight:600}
-#doc-links button[aria-current=page]::after{content:'';position:absolute;bottom:-1px;left:2px;right:2px;height:2px;background:var(--brand)}   /* under the words' 2px, as before the box grew */
+#doc-links button[aria-current=page]::after{content:'';position:absolute;bottom:0;left:2px;right:2px;height:2px;background:var(--brand);border-radius:var(--radius-sm) var(--radius-sm) 0 0}
 #doc-links button:focus-visible{color:var(--foreground)}
 /* The row's and the view tabs' rings stand inside the button: the links fill the band and the row clips sideways, so a ring
    outside them was cut by the row and ran past the bar's line. The links' and the tabs' boxes reach 2px past their words, so
@@ -87,14 +87,34 @@ body.docs-multi:not(.lay-narrow) #doc-links,body.docs-multi.band-tablet-sheet #d
 @media (hover:hover){#doc-links #doc-more:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 #doc-select-wrap label{color:var(--muted-foreground);font-size:var(--text-sm)}
 #doc-select{max-width:230px;min-width:120px;background:var(--sidebar);border:0;font-weight:600;padding:var(--space-1) var(--space-5) var(--space-1) 2px}
-#view-switch{padding-left:0}
-body.docs-multi #view-switch{border-left:1px solid var(--border);padding-left:var(--space-3)}
-#view-switch{display:inline-flex;align-items:stretch;gap:var(--space-4);height:100%;flex:none}
-#view-switch button{position:relative;border:0;border-radius:0;background:transparent;color:var(--muted-foreground);padding:0 var(--space-1);margin:0 -2px;font-size:var(--text-sm)}   /* 2px past the words for the inside focus ring; the margins keep every word and gap where it was */
+/* The track stays inside the existing bar. Buttons use their whole height for touch. */
+#view-switch{--switch-inset:0px;position:relative;isolation:isolate}
+#view-switch::before,#view-switch button[aria-pressed=true]::before{content:'';position:absolute;z-index:-1;pointer-events:none}
+#view-switch::before{inset:var(--space-1) 0 var(--space-1) var(--switch-inset);background:var(--muted);border-radius:var(--radius-lg)}
+#view-switch button[aria-pressed=true]::before{inset:var(--space-2) var(--space-1);border-radius:var(--radius);background:var(--popover);box-shadow:var(--shadow-xs)}
+#view-switch{padding-left:var(--switch-inset);display:inline-flex;align-items:stretch;gap:0;height:100%;flex:none}
+#view-switch button{position:relative;isolation:isolate;border:0;border-radius:var(--radius);background:transparent;color:var(--muted-foreground);
+  padding:0 var(--space-3);white-space:nowrap;font-size:var(--text-sm)}
 #view-switch button[aria-pressed=true]{color:var(--foreground);font-weight:600}
-#view-switch button[aria-pressed=true]::after{content:'';position:absolute;bottom:-1px;left:2px;right:2px;height:2px;background:var(--brand)}
+@media (hover:hover){#view-switch button:where(:not(:disabled,[aria-disabled="true"])):hover{color:var(--foreground)}}
 #outline{display:block;flex:none;width:var(--outline-width);min-width:var(--outline-width);overflow:auto;padding:0 var(--space-2) var(--space-3);
   background:var(--sidebar);font-size:var(--text-sm);box-shadow:inset -1px 0 0 var(--border-seam)}   /* the seam against the PDF area, drawn inside so the outline keeps its 240px and its content width */
+/* The close tab stays at the edge while the outline scrolls. An overlay has no resize
+   grip, so the narrow strip along the rest of that edge can dismiss it too. */
+.outline-edge{position:absolute;z-index:7;left:var(--outline-width);top:0;bottom:0;width:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+body.lay-wide .outline-edge{left:calc(var(--outline-width) + var(--rail-w) / 2)}
+/* The strip uses the full-height edge as its containing block. Keep the expanded
+   touch target at the handle itself so it never steals a row or a document tap. */
+#pdf-body .outline-close.hit{position:static}
+#pdf-body .outline-close.hit::after{height:var(--hit)}
+.outline-edge .outline-close{pointer-events:auto;min-width:var(--space-6);width:var(--space-6);height:var(--hit);
+  background:var(--sidebar);border:1px solid var(--border-strong);color:var(--foreground);border-radius:var(--radius-lg)}
+.outline-edge .outline-close .ic{width:100%;height:100%}
+body:is(.lay-mid,.band-tablet-sheet) .outline-edge{z-index:18}
+body:is(.lay-mid,.band-tablet-sheet) .outline-close::before{content:'';position:absolute;left:0;top:0;bottom:0;width:var(--space-2)}
+body.band-tablet-sheet .outline-edge{bottom:var(--sheet-h,0px)}
+@media (hover:hover){.outline-edge .outline-close:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
+body.outline-collapsed .outline-edge,body.band-phone .outline-edge{display:none}
 body.outline-collapsed #outline{display:none}
 body.outline-collapsed #outline-items,body.outline-collapsed #outline-search,body.outline-collapsed .outline-title{display:none}
 /* The panel's space above the head is the head's own margin, not the panel's padding: a sticky box stops short of its scroller's padding
@@ -154,7 +174,7 @@ body.outline-collapsed #outline-items,body.outline-collapsed #outline-search,bod
 @media (hover:hover){#outline-items button:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
 #outline-items button:is(.ol-active,:focus-visible) .ol-page{color:var(--muted-foreground)}   /* the faint page number measured 3.8 contrast on --accent here (QA) */
 @media (hover:hover){#outline-items button:where(:not(:disabled,[aria-disabled="true"])):hover .ol-page{color:var(--muted-foreground)}}
-#outline-grip{position:relative;z-index:6;width:6px;flex:none;cursor:col-resize;touch-action:none;background:var(--border)}
+#outline-grip{position:relative;z-index:6;width:var(--rail-w,6px);flex:none;cursor:col-resize;touch-action:none;background:var(--border)}
 @media not all and (pointer:coarse){#outline-grip::after{content:'';position:absolute;inset:0 -9px}}   /* touch: the .hit utility's 44px (responsive.css) */
 #outline-grip.on,#outline-grip:focus-visible{background:var(--border-strong)}
 @media (hover:hover){#outline-grip:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--border-strong)}}

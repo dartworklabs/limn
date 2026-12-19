@@ -5,6 +5,7 @@ import type { Html } from '../platform/markup.ts';
 import { LANG, translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 import { api } from '../platform/api.ts';
 import { elementName, isFrac, isPiece, rungHasElement, rungTip } from '../pdf/view-figure.ts';
+import { quoteDrag, dragPieces } from '../pdf/view-quote.ts';
 import { snapSelectionBox } from '../pdf/input-selection.ts';
 import { UI_LANG, tableEntry } from '../platform/tables.ts';
 import { segmentFocusAt, keepSegmentFocus, roveSegment } from '../platform/segments.ts';
@@ -370,15 +371,34 @@ function answeredElsewhere(owner: LineOwner, shown: string) {
 // sent until the pages move, because a request cannot bring this page's meta forward and would be answered exactly as
 // before (RANGE_ELSEWHERE). This draw happens on every redraw of the panel, so without that the panel would send a
 // request on each of them for as long as the meta took to catch up.
-function followRange(selection: ComposerSelection, box: HTMLElement | null, after: () => void) {
-  if (!box || isFigureKind(META ? META.kind : undefined) || !onLines(selection)) return;
+function followRange(selection: ComposerSelection, box: HTMLElement | null, after: () => void, context = false) {
+  if (!box || isFigureKind(META ? META.kind : undefined)) return;
+  if (
+    !context &&
+    selection === COMPOSE.current &&
+    (selection.kind === 'region' || selection.scope === selection.default_level)
+  ) {
+    const highlights = dragPieces(selection);
+    if (highlights) {
+      box.classList.toggle('quoted', !!selection.quote);
+      snapSelectionBox(box, highlights, draggedPlace(selection), 'compose', !!selection.quote);
+      return;
+    }
+  }
+  if (!onLines(selection)) return;
   const shown = shownBuild(),
     pieces = rangeBoxes(selection, shown);
   if (!pieces) {
     if (!answeredElsewhere(selection, shown)) refetchSnip(selection, after);
     return;
   }
-  snapSelectionBox(box, pieces, draggedPlace(selection), rangeRole(selection) === 'repick' ? 'repick' : 'compose');
+  const owner = rangeRole(selection) === 'repick' ? 'repick' : 'compose';
+  const focus =
+    owner === 'compose' && pieces.length && !context && selection.scope === selection.default_level
+      ? quoteDrag(selection, pieces, shown)
+      : null;
+  box.classList.toggle('quoted', !!focus);
+  snapSelectionBox(box, focus ? [focus] : pieces, draggedPlace(selection), owner);
 }
 // Where the drag that began the selection was made - its page and its rectangle as it was sent - which a range with no
 // pieces puts the box back on; null when the answer carries neither.

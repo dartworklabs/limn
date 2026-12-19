@@ -23,7 +23,6 @@ body.marks-off .qmark{visibility:hidden}   /* taken off with the saved marks for
    row's - tinted in the warning colour when held. */
 #sec-queue>.sec-head{border-top:0}
 #sec-queue:not([hidden])+#sec-open>.sec-head{border-top:1px solid var(--border)}
-#sec-queue[hidden]+#sec-open{margin-top:0}   /* hidden, it is still the open pins' sibling: .lsec+.lsec would push them down */
 #list:has(#sec-queue:not([hidden])) #empty{display:none}   /* the first-visit hint says there is nothing yet: there is */
 #queue-say{margin:0 0 var(--space-2);color:var(--muted-foreground);font-size:var(--text-sm);line-height:1.5}
 .q-held-n{gap:var(--space-1);padding:0 var(--space-1);border-radius:var(--radius-lg);line-height:18px;font-size:var(--text-xs);font-weight:600;

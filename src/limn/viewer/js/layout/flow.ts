@@ -42,7 +42,6 @@ import {
   SHEET_KEPT,
   applySheet,
   applySideWidth,
-  renderSizeSegment,
   setSheetKept,
   showOutlineWidth,
   outlineOverlay,
@@ -196,6 +195,8 @@ function applyLayout() {
           : !overlay
         : sheetToSheet && wasOpen,
   );
+  // Turning a foldable during a pin walk keeps the active list beside the manuscript or below it.
+  if (wasOpen && body.classList.contains('pin-room')) setSideOpen(true);
   // An in-progress note, edit or reply is never left hidden in a collapsed panel.
   if (!REPICK && (COMPOSE.current || EDITOR.current || REPLY || !$('#composer').hidden)) setSideOpen(true);
   if (band !== LAYOUT_BAND.PHONE && $('#nav-sheet').open) $('#nav-sheet').close();
@@ -204,11 +205,10 @@ function applyLayout() {
   stickTop();
   frameHost().placeStatus();
   if ($('#more').open) {
-    renderSizeSegment();
     placeMore();
   }
   frameHost().drawChangesView();
-  // From the sheet straight to wide the bar shows only once applySide has drawn the panel: the focus goes back now.
+  // A band change may reveal the focused control only after the panel and status line have settled.
   if (keep && document.activeElement !== keep) keep.focus({ preventScroll: true });
   return true;
 }
@@ -225,6 +225,10 @@ function placeBarTools() {
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
     had = !!focused && bar.contains(focused);
+  // Keep one set of actions and listeners. On desktop they belong to the document even with the pin list closed.
+  if (LAYOUT === LAYOUT_MODE.WIDE) {
+    if (bar.parentElement !== $('#doc-nav')) $('#nav-side').before(bar);
+  } else if (bar.parentElement !== $('#right')) $('#right').prepend(bar);
   if (LAYOUT === LAYOUT_MODE.MID) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== leftGroup || leftGroup.previousElementSibling !== rightGroup)
@@ -246,10 +250,10 @@ function draftOpen() {
   return !$('#composer').hidden || !!EDITOR.current || !!REPLY || !!REPICK;
 }
 // Draws the panel state (docs/handbook/viewer.md §패널 폭과 시트 높이): the body classes (with the phone sheet's
-// composing lift, the phone only), both [핀 N] toggles - the tool bar's and, for a collapsed wide panel, the nav bar's
+// composing lift, the phone only), both [핀 N] toggles - the tool bar's and the nav bar's
 // - with the open count and the draft dot, the handle's ARIA and the back-gesture layer. Their name says what they
 // show: the nav bar's icon and pill '패널 펴기 · 열린 핀 11 · 검토 대기 1', every compact bar's chip half '핀 11 · 패널
-// 펴기' (+ ' · 작성 중' for a draft). No arrow: the open state is the panel itself and aria-expanded. Also the build
+// 펴기' (+ ' · 작성 중' for a draft). Also the build
 // error chip, which shows while the panel holding the error is collapsed (syncBuildErrChip). Idempotent and cheap:
 // drawPins() calls it on every redraw. The panel keeps its open layout while it slides out.
 function applySide() {
@@ -264,26 +268,23 @@ function applySide() {
   if (!composing) setSheetKept(false);
   // The phone sheet's composing lift; the tablet sheet's is tabletLift (layout/flow-panel-size.ts).
   body.classList.toggle('sheet-up', composing && !SHEET_KEPT && BAND === LAYOUT_BAND.PHONE);
-  // The toggles' names: the review count only where its pill sits inside them (the wide nav bar); every compact bar's
-  // [핀 N] names what it shows first and leaves the count to its own half [검토 M].
+  // Name the panel before its count so a collapse never sounds like closing several pins.
   const label =
-      translate(open ? '패널 접기' : '패널 펴기') +
-      ' · ' +
-      translateTemplate('열린 핀 {n}', { n: pinCount }) +
-      (reviewCount ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
-      (dot ? ' · ' + translate('작성 중') : ''),
-    sheet =
-      translateTemplate('핀 {n}', { n: pinCount }) +
-      ' · ' +
-      translate(open ? '패널 접기' : '패널 펴기') +
-      (dot ? ' · ' + translate('작성 중') : '');
+    (open && LAYOUT === LAYOUT_MODE.NARROW ? translate('닫기') + ' · ' : '') +
+    translate('핀 목록') +
+    ' · ' +
+    translate(open ? '패널 접기' : '패널 펴기') +
+    ' · ' +
+    translateTemplate('열린 핀 {n}', { n: pinCount }) +
+    (reviewCount && LAYOUT === LAYOUT_MODE.WIDE ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
+    (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.setAttribute('aria-label', toggle.id === 'btn-side' && LAYOUT !== LAYOUT_MODE.WIDE ? sheet : label);
+    toggle.setAttribute('aria-label', label);
     findElement(toggle, '.side-n', HTMLElement).textContent = String(pinCount);
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
-  $('#nav-side').hidden = !(LAYOUT === LAYOUT_MODE.WIDE && !open);
+  $('#nav-side').hidden = BAND === LAYOUT_BAND.PHONE || BAND === LAYOUT_BAND.SHORT;
   gripAria();
   frameHost().updateReviewCount();
   syncBackLayer(closeTopLayer);
@@ -307,6 +308,7 @@ function setSide(open: boolean, remember?: boolean, slide?: boolean) {
   if (remember && LAYOUT === LAYOUT_MODE.MID) savePrefs({ midClosed: !open });
   if (remember && LAYOUT === LAYOUT_MODE.WIDE) savePrefs({ sideClosed: !open });
   if (SIDE_OPEN === open) return;
+  if (!open) document.body.classList.remove('pin-room');
   setSideOpen(open);
   const cut = !!SIDE_SLIDE && SIDE_SLIDE.kind === 'closing';
   endSideSlide();
@@ -362,15 +364,11 @@ function focusSideToggle() {
       !(LAYOUT !== LAYOUT_MODE.WIDE && $('#bar1').contains(focused)));
   if (hidden) (LAYOUT === LAYOUT_MODE.WIDE ? $('#nav-side') : $('#btn-side')).focus({ preventScroll: true });
 }
-// [핀 N], Ctrl/⌘+\ and the handle's Enter: collapse with the slide, or open. Collapsing moves a focus out of the hidden
-// panel; opening from the nav bar's [핀 N] (which hides as the panel opens) moves the focus to the handle beside the
-// panel.
+// A persistent toggle keeps keyboard focus. A collapsing panel only releases focus from controls it hides.
 function toggleSide() {
-  const open = !SIDE_OPEN,
-    focused = document.activeElement;
+  const open = !SIDE_OPEN;
   setSide(open, true, true);
   if (!open) focusSideToggle();
-  else if (focused === $('#nav-side')) $('#grip').focus({ preventScroll: true });
 }
 // The first drag-collapse on a wide screen says once how to bring the panel back (it leaves only a 6px rail behind).
 function coachSideCollapsed() {
@@ -795,7 +793,7 @@ function showSheet(dialog: HTMLDialogElement) {
   dialog.showModal();
   dialog.focus({ preventScroll: true });
 }
-// Opens [더보기] with its view group drawn for now: the sheet-height or panel-width segment and the zoom figure, and
+// Opens [더보기] with its view group drawn for now: the zoom figure, and
 // its foot on one ink line (footInk); on the wide desktop it is a menu under [⋯] (placeMore), which says it is open
 // (aria-expanded).
 function openMore() {
@@ -803,7 +801,6 @@ function openMore() {
   if (sheet.open) return;
   hideTip();
   frameHost().drawZoom();
-  renderSizeSegment();
   placeMore();
   showSheet(sheet);
   footInk();
@@ -1027,7 +1024,21 @@ function watchFrameSize() {
   });
 }
 
+// A pin and its list share the screen. Fit beside the overlay before measuring the target.
+// The sheet's observer normally reports its height one frame later, after the first scroll.
+function makePinRoom() {
+  if (!SIDE_OPEN) return;
+  const body = document.body;
+  if (!body.classList.contains('pin-room')) {
+    body.classList.add('pin-room');
+    if (MID_OVERLAY) relayout();
+  }
+  if (LAYOUT === LAYOUT_MODE.NARROW)
+    document.documentElement.style.setProperty('--sheet-h', $('#right').offsetHeight + 'px');
+}
+
 export {
+  makePinRoom,
   watchFrameSize,
   onRelayout,
   setFrameHost,

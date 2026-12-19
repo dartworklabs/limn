@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Compare committed Markdown figures across revisions, including changes that keep the same filename and Markdown text.
+  Zoom in and switch versions without losing your place. Read Mermaid flowcharts and sequence diagrams offline,
+  and pin the diagram or select a passage in its source.
+
+- Highlight the words you select in Markdown, including across formatting and line breaks. Pin numbers
+  follow the text as it wraps. Expand the quote to see the source lines. Saved pins show those lines
+  when the quote alone cannot identify the passage.
+
+- Drag between letters to highlight a passage across PDF lines in either direction. Switch to the drawn area
+  or just the text inside it without losing the note or changing the source range. The viewer restores the
+  highlight from the saved quote and rectangle on the same build.
+
+- Fix a subpixel offset in rotated PDF selections and pin marks when rendering rounds a page edge to a whole pixel.
+
+- Open text pins follow uniquely identifiable passages across line wraps. The viewer highlights the drag first.
+  Expand its quote to see the full source range. After a rebuild, the viewer can recover a unique quote within
+  current line boxes. It never highlights an old drag on a different build.
+- A review pin with no reliable current page opens its referenced change alongside the original request.
+  In the review picker, requests for the same verified edit can share one before/after comparison and a checkbox.
+  Uncertain or sensitive matches require individual selection. Confirmation remains explicit and undoable.
+
 - **The viewer shows translation pairs (ADR-0067).** On a paired document a link switch (`연결 켜짐`/`연결 꺼짐`,
   who switched it and when in its tip) stands beside the source link, in the documents popover while that link is
   folded, and in the phone's navigation sheet; viewers and a tab that lost the connection cannot press it. While the

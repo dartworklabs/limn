@@ -5,12 +5,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from limn.platform.images import ASSET_POLICY, ASSET_RESOURCE_POLICY
 from limn.revisions.answer import revision_failure_text
 from limn.revisions.core import RevisionContext, RevisionJobs, ScopeCache, WindowCache, no_history_apart
 from limn.revisions.needs import PinQuery
 from limn.revisions.service import RevisionRequests
 from limn.runtime.documents import Doc
-from limn.web.routes import PostDocRoute, RouteBundle
+from limn.web.routes import PathPolicy, PostDocRoute, RouteBundle
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ def assemble_revisions(
         )
     )
     routes = RouteBundle(
+        policies={"/api/revision-asset": PathPolicy(ASSET_POLICY, ASSET_RESOURCE_POLICY)},
         get=(lambda request: get(request.path, request.query, request.doc, requests),),
         post_documents=(
             PostDocRoute(

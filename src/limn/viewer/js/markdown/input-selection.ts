@@ -34,14 +34,25 @@ function pickSelection(tapTarget: EventTarget | null) {
     let first = Math.min(startLines.lo, endLines.lo),
       last = Math.max(startLines.hi, endLines.hi);
     while (last > first && !String(MARKDOWN_VIEW.lines[last - 1] || '').trim()) last--;
-    // A document that drew math reads its quote through rangeText, where each drawn formula gives back its source TeX;
-    // one that drew none reads the selection's own text (ADR-0036 D4).
+    // Selection.toString() can include a non-selectable badge between blocks. Read those ranges through
+    // rangeText, which removes badge layers and restores the source of any drawn formula (ADR-0036 D4).
+    const ancestor = range.commonAncestorContainer;
+    const crossesBadge =
+      ancestor instanceof Element &&
+      Array.from(ancestor.querySelectorAll('.md-badges')).some((badge) => range.intersectsNode(badge));
+    const passage = widenToFormulas(range);
     pickLines(
       { lo: first, hi: last },
       blockAt(range.startContainer),
       blockAt(range.endContainer),
-      range === selected && !MARKDOWN_VIEW.tex ? selection.toString() : rangeText(widenToFormulas(range)),
+      range === selected &&
+        !MARKDOWN_VIEW.tex &&
+        !crossesBadge &&
+        !column.querySelector('.md-diagram-tools,.md-diagram-error')
+        ? selection.toString()
+        : rangeText(passage),
       false,
+      passage,
     );
     return true;
   }
@@ -110,7 +121,12 @@ function rangeText(range: Range) {
   box.setAttribute('aria-hidden', 'true');
   copy.className = 'md';
   copy.append(range.cloneContents());
-  copy.querySelectorAll('.md-badges').forEach((element) => element.remove());
+  copy
+    .querySelectorAll('[data-diagram-source]')
+    .forEach((element) => (element.textContent = element.getAttribute('data-diagram-source')));
+  copy
+    .querySelectorAll('.md-badges,.md-diagram-tools,.md-diagram-error,.md-enlarge')
+    .forEach((element) => element.remove());
   const tex: string[] = [];
   copy.querySelectorAll('[data-tex]').forEach((element) => {
     tex.push(element.getAttribute('data-tex') || '');
@@ -154,6 +170,7 @@ function widenToFormulas(range: Range): Range {
 // The text an element shows, as rangeText reads a range: a tap's quote. A drawn formula tapped whole is its source TeX
 // - selectNodeContents would leave the element itself, which carries data-tex, outside the range.
 function elementText(element: Element) {
+  if (element instanceof HTMLElement && element.dataset.diagramSource) return element.dataset.diagramSource;
   const tex = element instanceof HTMLElement ? element.dataset.tex : undefined;
   if (tex !== undefined) return tex;
   const range = document.createRange();

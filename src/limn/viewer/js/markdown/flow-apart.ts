@@ -75,11 +75,12 @@ function stopApartParse(parser: ApartParser, answer: { ok: false; limit: string 
 }
 // How a root is drawn apart: its class, the tip an in-document link gets instead of being followed (already in the
 // screen's language), the document whose tree its images are read from (treeDoc; the document on screen without one),
-// and whether its formulas are drawn (tex; the rendered compare keeps their source characters, ADR-0036 D3).
+// and whether its formulas are drawn (tex; compare defers typesetting until after the source diff).
 interface ApartDraw {
   className: string;
   linkTip: string;
   treeDoc?: string;
+  historical?: boolean;
   tex: boolean;
 }
 // tokens (of the source lines lines) drawn into a root of their own (ApartDraw), with a yield to the browser whenever
@@ -95,6 +96,7 @@ async function buildApart(
 ): Promise<HTMLElement | null> {
   const root = document.createElement('div'),
     context = newRenderContext(lines);
+  if (draw.historical) context.historical = true;
   if (draw.treeDoc) context.treeDoc = draw.treeDoc;
   if (draw.tex) context.tex = 0;
   root.className = draw.className;

@@ -1,6 +1,5 @@
-"""The changes view's commit picker (issue #188, variant C, docs/handbook/viewer.md §변경 보기): the quick range
-[마지막으로 본 뒤 N | 이 커밋부터 | 이 커밋만], the commit list that stays on screen, a row press, the last-seen commit kept
-in this browser, and the desktop and phone layouts - against real Git history, with the comparison build faked.
+"""Individual commits, two snapshots and the last-seen range in the changes view.
+Exercise desktop and phone layouts against real Git history with the comparison build faked.
 
 The pure rules (rangePress, rangeRequest, rangeMode, seenCount) run under node from the served source; the rest drives
 Chromium.
@@ -52,61 +51,23 @@ class RangeRules(unittest.TestCase):
             self.skipTest("node not available")
         return json.loads(out)
 
-    def test_a_row_press_starts_from_that_commit_and_a_newer_press_ends_it(self):
-        """In 'from' (and 'last') a press is that commit to the newest; a newer row pressed next becomes the end; the
-        start pressed again is that commit alone; in 'one' a press is that commit alone."""
-        last = {"mode": "last", "start": "c4", "end": "c4", "endSet": False}
-        first = self.run_rules("rangePress(ROWS,%s,'c2')" % json.dumps(last))
-        self.assertEqual(first, {"mode": "from", "start": "c2", "end": "c4", "endSet": False})
-        second = self.run_rules("rangePress(ROWS,%s,'c3')" % json.dumps(first))
-        self.assertEqual(second, {"mode": "from", "start": "c2", "end": "c3", "endSet": True})
-        again = self.run_rules("rangePress(ROWS,%s,'c2')" % json.dumps(second))
-        self.assertEqual((again["start"], again["end"]), ("c2", "c2"))
-        older = self.run_rules("rangePress(ROWS,%s,'c1')" % json.dumps(second))
-        self.assertEqual(older, {"mode": "from", "start": "c1", "end": "c4", "endSet": False})
-        one = self.run_rules("rangePress(ROWS,{mode:'one',start:'c4',end:'c4',endSet:false},'c3')")
-        self.assertEqual(one, {"mode": "one", "start": "c3", "end": "c3", "endSet": False})
+    def test_comparison_uses_the_same_two_snapshots_in_either_order(self):
+        for a, b in (("c1", "c3"), ("c3", "c1")):
+            pair = self.run_rules(f"rangePress(ROWS,'{a}','{b}')")
+            self.assertEqual((pair["base"], pair["end"]), ("c1", "c3"))
+            self.assertTrue(pair["endSet"])
+        for anchor in ("", "c2", "missing"):
+            self.assertEqual(self.run_rules(f"rangePress(ROWS,'{anchor}','c2')")["mode"], "one")
 
     def test_the_request_of_each_mode(self):
-        """'one' asks for the commit alone; 'from' for its first parent to the end; 'last' for the last-seen commit
-        to the newest; a root start or a start that is its end is the commit alone."""
+        """A single change uses the parent. A pair compares the actual selected versions."""
         req = self.run_rules(
-            "["
-            "rangeRequest(ROWS,{mode:'one',start:'c3',end:'c3'},null),"
-            "rangeRequest(ROWS,{mode:'from',start:'c3',end:'c4'},null),"
-            "rangeRequest(ROWS,{mode:'last',start:'c3',end:'c4'},{id:'c2'}),"
-            "rangeRequest(ROWS,{mode:'from',start:'c1',end:'c4'},null),"
-            "rangeRequest(ROWS,{mode:'from',start:'c2',end:'c2'},null)"
-            "]"
+            "[rangeRequest({mode:'one',start:'c3',end:'c3'},null),"
+            "rangeRequest({mode:'from',start:'c1',base:'c1',end:'c3'},null),"
+            "rangeRequest({mode:'last',end:'c4'},{id:'c2'})]"
         )
         self.assertEqual(
-            req,
-            [
-                {"commit": "c3", "base": ""},
-                {"commit": "c4", "base": "c2"},
-                {"commit": "c4", "base": "c2"},
-                {"commit": "c1", "base": ""},
-                {"commit": "c2", "base": ""},
-            ],
-        )
-
-    def test_segments_keep_the_commit_in_focus(self):
-        """'from' starts at the commit in focus, 'one' shows it, 'last' compares the last-seen commit with the newest
-        (how many commits that is, the server says - never the list's positions)."""
-        modes = self.run_rules(
-            "["
-            "rangeMode(ROWS,{mode:'one',start:'c2',end:'c2'},'from',null),"
-            "rangeMode(ROWS,{mode:'from',start:'c2',end:'c3'},'one',null),"
-            "rangeMode(ROWS,{mode:'one',start:'c1',end:'c1'},'last',{id:'c2'})"
-            "]"
-        )
-        self.assertEqual(
-            modes,
-            [
-                {"mode": "from", "start": "c2", "end": "c4", "endSet": False},
-                {"mode": "one", "start": "c2", "end": "c2", "endSet": False},
-                {"mode": "last", "start": "c4", "end": "c4", "endSet": False},
-            ],
+            req, [{"commit": "c3", "base": ""}, {"commit": "c3", "base": "c1"}, {"commit": "c4", "base": "c2"}]
         )
 
     def test_the_rows_painted_are_the_servers(self):
@@ -171,7 +132,7 @@ class PickerBase(BrowserBase):
         return page
 
     def segment(self, page, mode: str):
-        """The quick-range segment for mode."""
+        """Direct actions are always available above the list."""
         return page.locator("#revision-range [data-range=%s]" % mode)
 
 
@@ -201,11 +162,11 @@ class RangePicker(PickerBase):
         self.fake_builds()
 
     def test_without_a_record_the_newest_commit_opens_alone(self):
-        """No last-seen record: [마지막으로 본 뒤] is hidden, [이 커밋만] is on and the newest commit opens alone (its
+        """No last-seen record: [마지막으로 본 뒤] is hidden, the compare action is visible and the newest commit opens alone (its
         comparison PDF first, as before); the list shows every loaded commit with author and short hash."""
         page = self.changes(self.open(0))
         self.assertFalse(self.segment(page, "last").is_visible())
-        self.assertEqual(self.segment(page, "one").get_attribute("aria-checked"), "true")
+        self.assertTrue(self.segment(page, "from").is_visible())
         self.assertEqual(
             page.evaluate("[REVISION_VIEW.commit,REVISION_VIEW.base,REVISION_VIEW.format]"),
             [self.commits[-1], "", "pdf"],
@@ -224,8 +185,9 @@ class RangePicker(PickerBase):
         page.on("request", lambda r: urls.append(r.url))
         self.changes(page)
         page.wait_for_function("REVISION_VIEW.seenState==='ok'", timeout=15000)
+        self.assertIn("마지막으로 본 뒤 3", " ".join(page.inner_text("#revision-range").split()))
         last = self.segment(page, "last")
-        self.assertEqual(last.get_attribute("aria-checked"), "true")
+        self.assertEqual(last.get_attribute("aria-pressed"), "true")
         self.assertIn("3", last.inner_text())
         page.wait_for_function("REVISION_VIEW.sourceCommit&&REVISION_VIEW.format==='source'", timeout=15000)
         self.assertEqual(
@@ -242,30 +204,25 @@ class RangePicker(PickerBase):
         self.assertTrue(any("base=" + self.commits[4] in u for u in urls if "/api/revision-diff" in u), urls)
         self.assertFalse(any("/api/revision-build" in u for u in urls), "a range builds its PDF only on [변경 PDF]")
 
-    def test_a_row_press_ranges_from_it_to_now_and_this_commit_only_narrows(self):
-        """From [마지막으로 본 뒤], pressing c2 compares c2's parent to the newest; pressing c5 then ends the range at c5;
-        [이 커밋만] shows c2 alone; [변경 PDF] then builds that commit's comparison. A range paints its rows when the server's
-        answer names them (paintedIds), so each count waits for REVISION_VIEW.rangeIds, not only for the request to be set."""
+    def test_choose_either_endpoint_first_and_return_to_a_single_commit(self):
         page = self.changes(self.open(0, init=self.seen_script(self.commits[4])))
-        page.locator("#revision-commits .rc-row[data-commit='%s']" % self.commits[2]).click()
-        page.wait_for_function(
-            "REVISION_VIEW.base===%s&&REVISION_VIEW.rangeIds" % json.dumps(self.commits[1]), timeout=15000
-        )
-        self.assertEqual(page.evaluate("REVISION_VIEW.commit"), self.commits[-1])
-        self.assertEqual(self.segment(page, "from").get_attribute("aria-checked"), "true")
-        self.assertEqual(page.locator("#revision-commits .rc-row.in").count(), 6)
-        page.locator("#revision-commits .rc-row[data-commit='%s']" % self.commits[5]).click()
-        page.wait_for_function(
-            "REVISION_VIEW.commit===%s&&REVISION_VIEW.rangeIds" % json.dumps(self.commits[5]), timeout=15000
-        )
-        self.assertEqual(page.evaluate("REVISION_VIEW.base"), self.commits[1])
-        self.assertEqual(page.locator("#revision-commits .rc-row.in").count(), 4)
-        self.segment(page, "one").click()
-        page.wait_for_function(
-            "REVISION_VIEW.commit===%s&&REVISION_VIEW.base===''" % json.dumps(self.commits[2]), timeout=15000
-        )
-        page.click("#revision-pdf-tab")
-        page.wait_for_selector('.revision-page[data-state="ready"] canvas', timeout=15000)
+        for first, second in ((2, 5), (5, 2)):
+            page.locator(f'.rc-row[data-commit="{self.commits[first]}"]').click()
+            self.assertEqual(page.evaluate("REVISION_VIEW.base"), "")
+            seq = page.evaluate("REVISION_VIEW.seq")
+            self.segment(page, "from").click()
+            self.assertEqual(page.evaluate("REVISION_VIEW.seq"), seq)
+            self.assertTrue(page.locator("#revision-note").is_visible())
+            page.locator(f'.rc-row[data-commit="{self.commits[second]}"]').click()
+            page.wait_for_function("REVISION_VIEW.rangeIds && REVISION_VIEW.rangeIds.length===3")
+            self.assertEqual(
+                page.evaluate("[REVISION_VIEW.base,REVISION_VIEW.commit]"), [self.commits[2], self.commits[5]]
+            )
+            self.assertEqual(page.locator(".rc-row.in").count(), 3)
+            self.assertEqual(page.locator(".rc-row.base").get_attribute("data-commit"), self.commits[2])
+            self.assertNotIn("+% Change 2", page.inner_text("#revision-diff"))
+            self.segment(page, "one").click()
+            self.assertEqual(page.evaluate("[REVISION_VIEW.commit,REVISION_VIEW.base]"), [self.commits[5], ""])
 
     def test_last_seen_is_kept_for_the_document_in_this_browser(self):
         """Leaving the changes view records the newest commit; back in it, [마지막으로 본 뒤 0] cannot be pressed; after
@@ -288,7 +245,7 @@ class RangePicker(PickerBase):
         page.wait_for_function(
             "REVISION_VIEW.commit===%s&&REVISION_VIEW.seenState==='ok'" % json.dumps(newest), timeout=15000
         )
-        self.assertEqual(self.segment(page, "last").get_attribute("aria-checked"), "true")
+        self.assertEqual(self.segment(page, "last").get_attribute("aria-pressed"), "true")
         self.assertIn("1", self.segment(page, "last").inner_text())
         self.assertEqual(page.evaluate("REVISION_VIEW.base"), self.commits[-1])
 
@@ -428,7 +385,7 @@ class RangePicker(PickerBase):
 
     def test_desktop_lays_the_list_beside_the_changes(self):
         """At 1440x900 the list is a 304px column left of the changes, rows at least 48px, the quick range in the
-        header, and nothing overflows the view sideways."""
+        history, and nothing overflows the view sideways."""
         page = self.changes(self.open(0, **DESKTOP))
         aside = page.locator("#revision-commits").bounding_box()
         pane = page.locator("#revision-pane").bounding_box()
@@ -439,15 +396,25 @@ class RangePicker(PickerBase):
             "#revision-commits .rc-row", "rs=>rs.map(r=>r.getBoundingClientRect().height)"
         )
         self.assertGreaterEqual(min(heights), 48)
-        head = page.locator("#revision-head").bounding_box()
+        self.assertFalse(page.is_visible("#revision-head"))
+        self.assertFalse(page.is_visible("#revision-note"))
+        compare = self.segment(page, "from")
+        compare.press("Enter")
+        self.assertTrue(page.is_visible("#revision-note"))
         rng = page.locator("#revision-range").bounding_box()
-        self.assertGreaterEqual(rng["y"], head["y"])
-        self.assertLessEqual(rng["y"] + rng["height"], head["y"] + head["height"] + 1)
+        self.assertGreaterEqual(rng["x"], aside["x"])
+        self.assertLessEqual(rng["x"] + rng["width"], aside["x"] + aside["width"])
+        compare.press("Escape")
+        self.assertFalse(page.is_visible("#revision-note"))
+        compare.press("Enter")
+        compare.press("Space")
+        self.assertFalse(page.is_visible("#revision-note"))
+        self.assertEqual(page.locator("#revision-pane").bounding_box()["y"], pane["y"])
         self.assertTrue(page.evaluate("(v=>v.scrollWidth<=v.clientWidth)(document.getElementById('revision-view'))"))
 
     def test_phone_shows_five_rows_above_the_changes_and_more_on_request(self):
         """On a phone the list sits above the changes with five 56px rows and [더 보기]; pressing it shows the rest.
-        Each quick-range segment answers a 44px touch and the control fits the width."""
+        Each comparison action answers a 44px touch and the control fits the width."""
         page = self.changes(self.open(0, **PHONE), phone=True)
         rows = page.locator("#revision-commits .rc-row")
         self.assertEqual(sum(rows.nth(i).is_visible() for i in range(rows.count())), 5)
@@ -458,9 +425,12 @@ class RangePicker(PickerBase):
         aside = page.locator("#revision-commits").bounding_box()
         pane = page.locator("#revision-pane").bounding_box()
         self.assertLessEqual(aside["y"] + aside["height"], pane["y"] + 1)
+        summary = page.locator("#revision-range")
+        self.assertGreaterEqual(summary.bounding_box()["height"], 44)
+        self.segment(page, "from").tap()
         hits = page.eval_on_selector_all(
             "#revision-range button",
-            "bs=>bs.filter(b=>b.offsetParent).map(b=>parseFloat(getComputedStyle(b,'::after').height))",
+            "bs=>bs.filter(b=>b.offsetParent).map(b=>b.getBoundingClientRect().height)",
         )
         self.assertTrue(hits and min(hits) >= 44, hits)
         rng = page.locator("#revision-range").bounding_box()
@@ -520,24 +490,23 @@ class MergedPicker(PickerBase):
         return set(self.dated("2026-09-21T08:00:00+09:00", "rev-list", "%s..%s" % (base, head), "--", ".").split())
 
     def test_a_side_row_paints_every_commit_its_range_compares(self):
-        """[이 커밋부터] on S1 compares S1's parent (root) with the newest: all of trunk and the side line are painted,
-        though S1 sits mid-list."""
+        """The server decides which commits a comparison across a merge includes."""
         page = self.changes(self.open(0))
         self.segment(page, "from").click()
         page.locator("#revision-commits .rc-row[data-commit='%s']" % self.sha["S1"]).click()
         page.wait_for_function(
-            "REVISION_VIEW.base===%s&&REVISION_VIEW.rangeIds" % json.dumps(self.sha["root"]), timeout=15000
+            "REVISION_VIEW.base===%s&&REVISION_VIEW.rangeIds" % json.dumps(self.sha["S1"]), timeout=15000
         )
-        self.assertEqual(self.painted(page), self.compared(self.sha["root"], self.sha["B7"]))
+        self.assertEqual(self.painted(page), self.compared(self.sha["S1"], self.sha["B7"]))
 
-    def test_the_first_commit_paints_only_itself(self):
-        """[이 커밋부터] on the root commit opens that commit alone, and only it is painted."""
+    def test_root_is_a_valid_comparison_base_and_can_still_open_alone(self):
         page = self.changes(self.open(0))
+        root = page.locator('.rc-row[data-commit="%s"]' % self.sha["root"])
         self.segment(page, "from").click()
-        page.locator("#revision-commits .rc-row[data-commit='%s']" % self.sha["root"]).click()
-        page.wait_for_function(
-            "REVISION_VIEW.commit===%s&&REVISION_VIEW.base===''" % json.dumps(self.sha["root"]), timeout=15000
-        )
+        root.click()
+        page.wait_for_function("REVISION_VIEW.rangeIds")
+        self.assertEqual(self.painted(page), self.compared(self.sha["root"], self.sha["B7"]))
+        root.click()
         self.assertEqual(self.painted(page), {self.sha["root"]})
 
     def test_since_last_seen_counts_what_a_merge_brought(self):

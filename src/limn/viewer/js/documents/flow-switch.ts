@@ -40,7 +40,7 @@ import { refreshDoc } from './flow-rebuild.ts';
 import { NOTICE_HOST, isRecord } from '../platform/tables.ts';
 import { $, findMaybe, searchToPage, findAll, findElement } from '../platform/dom.ts';
 import { roveSegment } from '../platform/segments.ts';
-import { LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
+import { DOC_KIND, LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery, pdoc } from './state.ts';
 import {
   changesView,
@@ -71,11 +71,25 @@ function openNavigationSheet() {
   pageField.placeholder = String(pageNavigation().outlinePage() || 1);
   $('#ns-page-n').textContent = translateTemplate('/ {n}쪽', { n: pageCount });
   pageNavigation().drawSheetPages();
+  setSheetOutline(false);
   showSheet(sheet);
   pageNavigation().revealPageRow($('#ns-pages'));
   pageNavigation().tipCutTitles($('#ns-pages'));
   revealSheetOutline(sheet);
 }
+// Opening the sheet is for a quick document or page jump. Only expand the outline on request.
+function setSheetOutline(open: boolean) {
+  const toggle = $('#ns-outline-toggle');
+  toggle.setAttribute('aria-expanded', String(open));
+  findElement(toggle, 'span', HTMLSpanElement).textContent = translate(open ? '목차 접기' : '목차 펼치기');
+  $('#ns-outline-items').hidden = $('#ns-outline-search').hidden = !open;
+}
+function toggleSheetOutline() {
+  setSheetOutline(!!$('#ns-outline-items').hidden);
+  revealSheetOutline($('#nav-sheet'));
+  $('#ns-outline-toggle').focus({ preventScroll: true });
+}
+
 // The outline's current section in the open sheet (docs/handbook/viewer.md §모바일 레이아웃): the sheet's outline is
 // fitted around its current row (fitNavigationSheet). Nothing but the sheet and its list scroll, and the focus stays on
 // the sheet.
@@ -86,7 +100,8 @@ function revealSheetOutline(sheet: HTMLDialogElement) {
 }
 /** @returns the rows of the sheet's outline (the unread entries' note is not one) */
 function sheetOutlineRows(): HTMLElement[] {
-  return findAll($('#ns-outline-items'), ':scope>button', HTMLElement);
+  const list = $('#ns-outline-items');
+  return list.hidden ? [] : findAll(list, ':scope>button', HTMLElement);
 }
 // the open sheet's height as last fitted to the screen: a filter's fewer results keep it, so the top does not move
 let NAVIGATION_SHEET_HEIGHT = 0;
@@ -246,7 +261,7 @@ for (const target of [window.visualViewport, window])
       if (sheet.open)
         requestAnimationFrame(() => {
           if (!sheet.open) return;
-          if (!$('#ns-outline-search').value.trim()) {
+          if ($('#ns-outline-search').hidden || !$('#ns-outline-search').value.trim()) {
             revealSheetOutline(sheet);
             return;
           }
@@ -473,15 +488,20 @@ function restoreView(view: KeptView | undefined) {
 // translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
 // Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
 // the person has moved on from since).
-async function switchDoc(doc: string | undefined, arrive?: () => void): Promise<boolean> {
+async function switchDoc(
+  doc: string | undefined,
+  { keepMode = false, arrive }: { keepMode?: boolean; arrive?: () => void } = {},
+): Promise<boolean> {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
   pageNavigation().leaveSearch(); // the search belongs to the document left (pdf/flow.ts)
   const active = document.activeElement,
     inPages = !!active && !!active.closest && !!active.closest('#left');
-  if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
-  saveView();
+  if (!keepMode) {
+    if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
+    saveView();
+  }
   documentWork().parkDraft();
   documentWork().cancelRepick();
   if (COMPOSE.current || !$('#composer').hidden) documentWork().cancelSelection(false);
@@ -497,7 +517,7 @@ async function switchDoc(doc: string | undefined, arrive?: () => void): Promise<
           what: '문서 열기',
           where: NOTICE_HOST.LINE,
           retry: () => {
-            switchDoc(doc);
+            switchDoc(doc, { keepMode });
           },
         })
       ).data;
@@ -513,6 +533,12 @@ async function switchDoc(doc: string | undefined, arrive?: () => void): Promise<
       return false;
     }
   }
+  // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
+  // measurable to save and restore their reading positions. Restore the mode in the same frame.
+  if (keepMode) {
+    if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT, 'tab');
+    saveView();
+  }
   setDoc(doc);
   setMeta(meta);
   META_BY.set(doc, meta);
@@ -520,7 +546,9 @@ async function switchDoc(doc: string | undefined, arrive?: () => void): Promise<
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  if (arrive && seq === SWITCHSEQ) arrive();
+  if (keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST)
+    changesView().setMode(VIEW_MODE.REVISIONS);
+  else if (arrive && seq === SWITCHSEQ) arrive();
   documentWork().openDraft();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
@@ -601,7 +629,7 @@ window.addEventListener('hashchange', followHash);
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
-  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc);
+  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.
@@ -626,6 +654,7 @@ export {
   loadViews,
   refitFilteredSheet,
   openNavigationSheet,
+  toggleSheetOutline,
   restoreView,
   saveView,
   switchDoc,

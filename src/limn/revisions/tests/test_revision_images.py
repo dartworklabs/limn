@@ -1,0 +1,283 @@
+"""Markdown history may name only the pictures referenced by each authorized Git side."""
+
+import json
+import shutil
+from pathlib import Path
+
+from hypothesis import given, strategies as st
+
+from limn.documents.assets import ASSET_MAX_BYTES, ASSET_POLICY
+from limn.platform.git import run_git
+from limn.revisions.image_parse import references
+from limn.runtime.documents import Doc
+
+from helpers import ps, req, split_resp
+from helpers_access import AccessBase, talk_to, token_create, token_revoke
+
+A = b'<svg xmlns="http://www.w3.org/2000/svg"><title>A</title></svg>'
+B = A.replace(b">A<", b">B<")
+SOURCE = "# Notes\n\n![Temperature](../fig/chart.svg)\n"
+
+
+class RevisionImages(AccessBase):
+    """Use a nested document, a sibling image folder, and the actual guarded GET routes."""
+
+    def setUp(self):
+        """Commit a Markdown reference, then change only its target and finally an unrelated picture."""
+        super().setUp()
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        self.md = self.src / "notes/plan.md"
+        self.pic = self.src / "fig/chart.svg"
+        self.md.parent.mkdir()
+        self.pic.parent.mkdir()
+        self.md.write_text(SOURCE, encoding="utf-8")
+        self.pic.write_bytes(A)
+        paths = ps.APP.C.paths
+        ps.APP.set_docs(
+            [
+                Doc("nt", "Notes", "markdown", self.md.parent, self.md, paths=paths),
+                Doc("ms", "Main", "tex", self.src, self.main, paths=paths),
+            ]
+        )
+        self.addCleanup(ps.APP.set_docs, None)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "alice@example.com")
+        self.git("config", "user.name", "Alice")
+        self.first = self.commit("initial")
+        self.pic.write_bytes(B)
+        self.swap = self.commit("chart only")
+        self.other = self.src / "fig/other.svg"
+        self.other.write_bytes(A)
+        self.unrelated = self.commit("another document")
+
+    def git(self, *args):
+        """Run Git in the fixture and fail immediately on setup errors."""
+        result = run_git(args, self.src, 10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def commit(self, subject):
+        """Record all fixture changes and return the full SHA."""
+        self.git("add", "-A")
+        self.git("commit", "-qm", subject)
+        return self.git("rev-parse", "HEAD")
+
+    def read(self, route, commit="", extra=""):
+        """Request a JSON response with image history enabled."""
+        return self.call("GET", f"/api/{route}?doc=nt&images=1&commit={commit}{extra}")
+
+    def image(self, commit, side="new", ref=1, extra="", headers=None, doc="nt"):
+        """Return raw image bytes or a refusal and check the policy even for early errors."""
+        url = f"/api/revision-asset?doc={doc}&commit={commit}&side={side}&ref={ref}{extra}"
+        code, hdrs, body = split_resp(talk_to(ps, req("GET", url, b"", headers)))
+        self.assertEqual(hdrs["content-security-policy"], ASSET_POLICY)
+        self.assertEqual(hdrs["cross-origin-resource-policy"], "same-origin")
+        self.assertEqual(hdrs["x-content-type-options"], "nosniff")
+        return code, hdrs, body
+
+    def test_only_opted_in_markdown_lists_and_accepts_a_picture_change(self):
+        """No unreferenced commit or image bytes enter the default history or text diff."""
+        self.assertEqual([r["id"] for r in self.call("GET", "/api/revisions?doc=nt")[1]["revisions"]], [self.first])
+        for route in ("revision-source", "revision-diff"):
+            self.assertEqual(self.call("GET", f"/api/{route}?doc=nt&commit={self.swap}")[0], 404)
+            self.assertEqual(self.read(route, self.unrelated)[0], 404)
+        page = self.read("revisions", extra="&limit=1")[1]
+        self.assertTrue(page["more"])
+        self.assertEqual(page["revisions"][0]["id"], self.swap)
+        self.assertTrue(page["revisions"][0]["images_only"])
+        older = self.read("revisions", extra=f"&before={self.swap}")[1]["revisions"]
+        self.assertEqual([row["id"] for row in older], [self.first])
+        self.assertNotIn("images_only", older[0])
+        self.assertEqual(self.read("revision-diff", self.swap)[1]["diff"], "")
+        ranged = self.read("revision-diff", self.swap, "&base=" + self.first)[1]
+        self.assertEqual((ranged["diff"], ranged["files"], ranged["commit_ids"]), ("", [], [self.swap]))
+        self.assertEqual(self.image(self.unrelated)[0], 404)
+        self.assertEqual(self.image(self.first, doc="ms")[0], 404)
+
+    def test_historical_bytes_survive_overwrite_deletion_and_cache_revalidation(self):
+        """Recompute the selected ref in Git even when today's file has changed or vanished."""
+        self.pic.write_bytes(b"<svg>current</svg>")
+        source = self.read("revision-source", self.swap)[1]
+        self.assertEqual(source["base"], self.first)
+        for side, commit, content in (("old", self.first, A), ("new", self.swap, B)):
+            oid = self.git("rev-parse", commit + ":fig/chart.svg")
+            self.assertEqual(
+                source[side]["images"], [{"line": 3, "ref": 1, "path": "fig/chart.svg", "oid": oid, "status": "ok"}]
+            )
+            code, headers, data = self.image(self.swap, side)
+            self.assertEqual((code, data), (200, content))
+            self.assertEqual(headers["content-type"], "image/svg+xml")
+            self.assertEqual(headers["cache-control"], "private, no-cache")
+            self.assertEqual(self.image(self.swap, side, headers={"If-None-Match": headers["etag"]})[0], 304)
+        self.pic.unlink()
+        removed = self.commit("remove chart")
+        self.assertEqual(self.image(self.swap)[2], B)
+        self.assertEqual(self.image(removed, "old")[2], B)
+        self.assertEqual(self.image(removed)[0], 404)
+        self.assertIsNone(self.read("revision-source", removed)[1]["new"]["images"][0]["oid"])
+        self.assertIsNone(self.read("revision-source", self.first)[1]["old"])
+        self.assertEqual(self.image(self.first, "old")[0], 404)
+        self.assertEqual(self.image(self.first)[2], A)
+
+    def test_ranges_follow_merge_base_and_reparse_the_reference_on_each_side(self):
+        """A base on another line compares from the common ancestor, even for an image-only head."""
+        self.git("checkout", "-qb", "branch", self.first)
+        self.md.write_text(SOURCE.replace("chart", "branch"), encoding="utf-8")
+        (self.other.parent / "branch.svg").write_bytes(B)
+        branch = self.commit("other chart")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "--no-ff", "-qm", "merge", "branch")
+        base = "&base=" + branch
+        source = self.read("revision-source", self.swap, base)[1]
+        self.assertEqual((source["base"], source["merge_base"]), (self.first, self.first))
+        self.assertEqual(self.image(self.swap, "old", extra=base)[2], A)
+        self.assertEqual(self.image(branch, "new")[2], B)
+        self.assertEqual(self.image(self.first, extra="&base=" + self.swap)[0], 422)
+        self.assertEqual(self.image(self.swap, extra="&base=" + "f" * 40)[0], 404)
+
+    def test_ref_is_never_a_client_supplied_object_or_path(self):
+        """Only a positive ordinal selects a reference, and the access guard precedes 304."""
+        for extra in ("&path=fig/other.svg", "&oid=" + self.swap, "&side=old", "&ref=2"):
+            self.assertEqual(self.image(self.swap, extra=extra)[0], 400)
+        for ref in ("0", "-1", "01", "abc", "9" * 80):
+            self.assertEqual(self.image(self.swap, ref=ref)[0], 400)
+        self.assertEqual(self.image(self.swap, side="both")[0], 400)
+        self.assertEqual(self.image(self.swap, ref=2)[0], 404)
+        _, token = token_create(ps.APP.C.state, "ci")
+        auth = {"Authorization": "Bearer " + token}
+        code, headers, _ = self.image(self.swap, headers=auth)
+        self.assertEqual(code, 200)
+        token_revoke(ps.APP.C.state, "ci")
+        self.assertEqual(self.image(self.swap, headers={**auth, "If-None-Match": headers["etag"]})[0], 401)
+
+    def test_only_unambiguous_references_authorize_reads_and_history(self):
+        """Code, HTML, front matter, definitions and unsafe paths grant no access."""
+        self.md.write_text(
+            """---
+![yaml](../fig/other.svg)
+---
+
+```md
+![code](../fig/other.svg)
+```
+
+    ![code](../fig/other.svg)
+
+<!--
+![comment](../fig/other.svg)
+-->
+
+<div>
+![html](../fig/other.svg)
+</div>
+
+`![code](../fig/other.svg)`
+\\![escaped](../fig/other.svg)
+![bad](../../outside.svg)
+![hidden](../.secret/a.svg)
+![remote](https://example.com/x.svg)
+![reference][key]
+[key]: ../fig/other.svg
+
+![Allowed](../fig/chart.svg)
+""",
+            encoding="utf-8",
+        )
+        checked = self.commit("markup")
+        self.other.write_bytes(B)
+        unrelated = self.commit("only examples changed")
+        self.assertEqual(
+            [i["path"] for i in self.read("revision-source", checked)[1]["new"]["images"]], ["fig/chart.svg"]
+        )
+        self.assertEqual(self.image(checked)[2], B)
+        self.assertEqual(self.image(unrelated)[0], 404)
+
+    def test_refusals_for_links_lfs_format_size_and_pixels(self):
+        """Historical pointers, links and non-images cannot be served as image bytes."""
+        self.pic.unlink()
+        self.pic.symlink_to("other.svg")
+        (self.pic.parent / "large.svg").write_bytes(A + b" " * ASSET_MAX_BYTES)
+        (self.pic.parent / "pointer.svg").write_bytes(b"version https://git-lfs.github.com/spec/v1\n")
+        (self.pic.parent / "fake.svg").write_bytes(b"<html>not an image</html>")
+        (self.pic.parent / "wide.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + (9000).to_bytes(4, "big") * 2)
+        names = ("chart.svg", "large.svg", "pointer.svg", "fake.svg", "wide.png")
+        self.md.write_text("".join(f"![x](../fig/{name})\n" for name in names), encoding="utf-8")
+        commit = self.commit("unavailable")
+        for ref, status in enumerate((404, 413, 415, 415, 413), 1):
+            code, _, error = self.image(commit, ref=ref)
+            self.assertEqual(code, status, error)
+            self.assertTrue(json.loads(error)["reason"])
+
+    def test_each_commit_uses_its_own_document_even_after_the_link_moves(self):
+        """The new reference neither grants past changes to that file nor keeps the old one visible."""
+        self.md.write_text(SOURCE.replace("chart.svg", "other.svg"), encoding="utf-8")
+        moved = self.commit("link edit")
+        self.pic.write_bytes(A)
+        ignored = self.commit("no longer referenced")
+        self.other.write_bytes(B)
+        latest = self.commit("now referenced")
+        self.assertEqual(
+            [row["id"] for row in self.read("revisions")[1]["revisions"]],
+            [latest, moved, self.swap, self.first],
+        )
+        self.assertEqual(self.image(moved, "old")[2], B)
+        self.assertEqual(self.image(moved)[2], A)
+        self.assertEqual(self.image(ignored)[0], 404)
+        self.assertEqual(self.image(self.unrelated)[0], 404)
+        self.assertEqual(self.image(latest, "old", extra="&base=" + self.swap)[2], B)
+        self.assertEqual(self.image(latest, "old", extra="&base=" + latest)[2], B)
+        ranged = self.read("revision-diff", latest, "&base=" + self.first)[1]
+        self.assertEqual(ranged["commit_ids"], [latest, moved, self.swap])
+        self.assertEqual(ranged["commits"], 3)
+        self.assertEqual([item["path"] for item in ranged["files"]], ["notes/plan.md"])
+
+    def test_recent_scan_limit_never_removes_source_history_or_reuses_a_stale_head(self):
+        """The 100th candidate still counts, while the 101st is outside the image window even after a cache hit."""
+        for _ in range(98):
+            self.git("commit", "-qm", "unrelated", "--allow-empty")
+        self.assertEqual(self.image(self.swap)[2], B)
+        self.git("commit", "-qm", "one more", "--allow-empty")
+        self.assertEqual(self.image(self.swap)[0], 404)
+        self.assertEqual([row["id"] for row in self.read("revisions")[1]["revisions"]], [self.first])
+        self.assertEqual(self.image(self.first)[2], A)
+
+    def test_distinct_path_limit_keeps_repeated_occurrences_and_reports_truncation(self):
+        """At most 64 unique paths qualify even when some are absent, and duplicates still have distinct ordinals."""
+        many = "".join(f"![plot](../fig/{n}.svg)\n" for n in range(64))
+        self.md.write_text(SOURCE + many + SOURCE, encoding="utf-8")
+        commit = self.commit("many pictures")
+        side = self.read("revision-source", commit)[1]["new"]
+        self.assertTrue(side["images_limited"])
+        self.assertEqual(len({r["path"] for r in side["images"]}), 64)
+        self.assertEqual(side["images"][-1]["ref"], 65)
+        self.assertEqual(self.image(commit, ref=65)[2], B)
+        (self.pic.parent / "63.svg").write_bytes(B)
+        excluded = self.commit("above the limit")
+        history = self.read("revisions")[1]
+        self.assertTrue(history["images_limited"])
+        self.assertNotIn(excluded, [r["id"] for r in history["revisions"]])
+
+    def test_only_the_selected_side_can_authorize_a_ref(self):
+        """An ordinal valid in one revision cannot reach the other side or a different document."""
+        self.md.write_text(SOURCE + "![extra](../fig/other.svg)\n", encoding="utf-8")
+        more = self.commit("second image")
+        self.assertEqual(self.image(more, "new", 2)[2], A)
+        self.assertEqual(self.image(more, "old", 2)[0], 404)
+        self.assertEqual(self.image(more, doc="unknown")[0], 404)
+        self.assertEqual(self.image(more, headers={"Origin": "https://elsewhere.example.com"})[0], 403)
+
+
+@given(st.lists(st.sampled_from(["..", ".", "state", ".hidden", "", "folder", "한글", "fig", "sub"]), max_size=12))
+def test_resolved_references_always_stay_in_both_trees(parts):
+    """Any accepted path is normalized inside the same nested repository and outside the state directory."""
+    tree = Path("/manuscript")
+    repo = tree / "sub"
+    state = repo / "state"
+    raw = "/".join([*parts, "plot.png"])
+    refs = references(f"![a]({raw})", repo / "notes/plan.md", tree, state, repo)
+    for item in refs.items:
+        assert tree / item.path == repo / item.git_path
+        assert not (tree / item.path).is_relative_to(state)
+        assert not any(part.startswith(".") for part in item.path.split("/"))
+        assert not Path(item.path).is_absolute()

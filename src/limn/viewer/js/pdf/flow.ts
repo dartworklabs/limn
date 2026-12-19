@@ -4,7 +4,7 @@
 // page only once a query asks for it, after any page that is being drawn, and kept for as long as that document object
 // is open (one per build). A hit lies within one page and may run over its line ends; its boxes - one for each line it
 // lies on - are drawn over the page from the text items' geometry, in page fractions like a mark. No text layer is
-// added - a drag on the page stays a region selection (pdf/flow-open.ts).
+// added. Drag selection uses the same line and glyph measurements (pdf/view-passage.ts).
 // - Matching: searchFold() on both sides (case, Unicode composition and width, runs of spaces, curly quotes and
 //   dashes), then searchPattern(): a line break is a space or nothing, and a hyphen that ends a line may be left out.
 // - Where the field is: in the nav bar when there is room (inline), folded to a magnifier when there is not (icon), and
@@ -564,7 +564,7 @@ interface SearchFlow {
   rows: { at: number; cut: number; n: number }[];
 }
 // A page of the document as searchRead keeps it once read.
-interface SearchPage {
+export interface SearchPage {
   items: PdfTextItem[];
   styles: Record<string, PdfTextStyle>;
   vt: number[];
@@ -887,6 +887,25 @@ async function pageText(
     viewport = page.getViewport({ scale: 1 });
   return { items: textContent.items, styles: textContent.styles, vp: viewport };
 }
+// Read-only measurement shared by quote recovery and interactive search.
+async function readTextPage(doc: PdfDocument, number: number, bounded = false): Promise<SearchPage> {
+  const { items, styles, vp: viewport } = await pageText(doc, number);
+  // Dragging can happen on every page, including plots made of thousands of labels.
+  // Bound the work before grouping columns. Explicit full-text search stays exhaustive.
+  if (bounded && (items.length > 8192 || items.reduce((count, item) => count + item.str.length, 0) > 65536))
+    throw new RangeError('Too many text items to select');
+  const lines = searchLines(items);
+  if (bounded && lines.length > 512) throw new RangeError('Too many lines to select');
+  return {
+    items,
+    styles,
+    vt: viewport.transform,
+    w: viewport.width,
+    h: viewport.height,
+    lines,
+    flow: searchFlow(lines),
+  };
+}
 // Reads the text of the searched document's unread pages, from the reference page on and then round to the pages
 // before it, one page at a time and never while a page is being drawn; each page read adds its hits. Stops when the
 // query is cleared or another document is searched. A page whose text cannot be read is left unread and not tried again
@@ -911,17 +930,7 @@ async function searchRead() {
         if (SEARCH.doc !== doc || !SEARCH.q) return;
       }
       try {
-        const { items, styles, vp: viewport } = await pageText(doc, pageNumber),
-          lines = searchLines(items);
-        pages[pageNumber - 1] = {
-          items,
-          styles,
-          vt: viewport.transform,
-          w: viewport.width,
-          h: viewport.height,
-          lines,
-          flow: searchFlow(lines),
-        };
+        pages[pageNumber - 1] = await readTextPage(doc, pageNumber);
       } catch (error) {
         if (VECTOR_PDF.doc !== doc) return;
         if (SEARCH.doc === doc) SEARCH.failed.add(pageNumber);
@@ -1399,6 +1408,7 @@ $('#search-hint').textContent = IS_MAC ? '⌘F' : 'Ctrl F';
 if (window.ResizeObserver) {
   const fitObserver = new ResizeObserver(() => requestAnimationFrame(searchFit));
   fitObserver.observe($('#doc-nav'));
+  fitObserver.observe($('#bar1'));
   fitObserver.observe($('#search-box'));
   for (const child of $('#doc-nav').children) if (child.id !== 'doc-search') fitObserver.observe(child);
   // The short band moves the status line into the bar (documents/view-status.ts); a new message changes its width.
@@ -1430,6 +1440,14 @@ function watchSearchDismissal() {
 }
 
 export {
+  SEARCH_BREAK,
+  readTextPage,
+  searchFold,
+  searchPattern,
+  searchFind,
+  searchPieceBox,
+  searchLines,
+  searchFlow,
   watchSearchDismissal,
   SEARCH,
   pageText,

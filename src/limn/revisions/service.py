@@ -13,6 +13,7 @@ from limn.revisions.core import (
     StartRefusal,
     StatusRefusal,
 )
+from limn.revisions.image_service import ImageRead
 from limn.runtime.documents import Doc, document_authority_target
 from limn.security.access import AuthorityScope, PostAuthority, require_authority
 
@@ -30,7 +31,9 @@ class RevisionRequests:
         context = self.context()
         return AuthorityScope(self, "", (context.jobs, context.cache))
 
-    def history(self, doc: Doc, page: HistoryPage | None = None) -> dict[str, Any] | CommitNotRecent:
+    def history(
+        self, doc: Doc, page: HistoryPage | None = None, images: bool = False
+    ) -> revisions.Json | CommitNotRecent:
         """List this document's commits: the recent ones, or one page of its history window (page; CommitNotRecent for
         a before outside it). A figure document's list covers the files its current build's map names
         (RevisionBuildQueries.history_files), and its answer adds `overlay`, the two builds the viewer lays one over
@@ -38,27 +41,39 @@ class RevisionRequests:
         keys. A LaTeX document's list leaves out the commits that changed only another LaTeX document's main file
         (RevisionContext.history_apart)."""
         context = self.context()
+        window = revisions.ImageWindow(context.windows, doc) if images and doc.kind == "markdown" else None
         out = revisions.revision_history(
-            doc, context.history_files(doc), page, context.windows, context.history_apart(doc)
+            doc, context.history_files(doc), page, window or context.windows, context.history_apart(doc)
         )
         if isinstance(out, CommitNotRecent):
             return out
+        if window is not None and window.images.limited:
+            out["images_limited"] = True
         overlay = context.overlay(doc)
         if overlay is not None:
             out["overlay"] = overlay
         return out
 
     def diff(
-        self, doc: Doc, commit: str, pin: int | None = None, base: str | None = None
+        self, doc: Doc, commit: str, pin: int | None = None, base: str | None = None, images: bool = False
     ) -> dict[str, Any] | DiffRefusal | RangeRefusal:
         """Read the source changes between a commit and its parent, or from base to the commit (a range), scoped like
         history()."""
         context = self.context()
         return revisions.revision_diff(
-            doc, commit, pin, context, context.history_files(doc), base, context.history_apart(doc)
+            doc,
+            commit,
+            pin,
+            context,
+            context.history_files(doc),
+            base,
+            context.history_apart(doc),
+            revisions.ImageWindow(context.windows, doc) if images and doc.kind == "markdown" else None,
         )
 
-    def sources(self, doc: Doc, commit: str, base: str | None = None) -> dict[str, Any] | DiffRefusal | RangeRefusal:
+    def sources(
+        self, doc: Doc, commit: str, base: str | None = None, images: bool = False
+    ) -> revisions.Json | DiffRefusal | RangeRefusal:
         """The file of a document the browser draws (a Markdown or a text document) on the two sides of a commit, or of
         the range from base. Any other document has no such sides: it answers as a document without them, as a figure
         document's comparison PDF routes do (CommitNotRecent)."""
@@ -66,7 +81,20 @@ class RevisionRequests:
         files = context.history_files(doc)
         if not doc.renders_in_browser or not files:
             return CommitNotRecent()
-        return revisions.revision_sources(doc, commit, base, files, context.windows)
+        window = revisions.ImageWindow(context.windows, doc) if images and doc.kind == "markdown" else None
+        return revisions.revision_sources(doc, commit, base, files, window or context.windows)
+
+    def asset(
+        self, doc: Doc, commit: str, base: str | None, side: str, ref: int
+    ) -> ImageRead | DiffRefusal | RangeRefusal:
+        """Only a registered Markdown document can authorize a Git picture by ordinal."""
+        context = self.context()
+        files = context.history_files(doc)
+        if doc.kind != "markdown" or not files:
+            return CommitNotRecent()
+        return revisions.revision_asset(
+            doc, commit, base, files, revisions.ImageWindow(context.windows, doc), side, ref
+        )
 
     def status(
         self, doc: Doc, commit: str, pin: int | None = None, base: str | None = None

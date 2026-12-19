@@ -1,6 +1,9 @@
 /* Panel width grip (shared by wide/mid, Pointer Events): the visible bar is 6px; the grab area is widened via ::after. Touch
    gets the .hit utility's 44px (responsive.css); a mouse only 3px on each side, so it doesn't cover the body scrollbar on the left. */
-#grip{position:relative;z-index:6;width:6px;cursor:col-resize;background:var(--border);flex:none;touch-action:none}
+body.lay-wide{--rail-w:6px}
+/* Feedback belongs to the painted rail, not its asymmetric touch extension. */
+#grip,#outline-grip{-webkit-tap-highlight-color:transparent}
+#grip{position:relative;z-index:6;width:var(--rail-w);cursor:col-resize;background:var(--sidebar);flex:none;touch-action:none}
 @media not all and (pointer:coarse){#grip::after{content:'';position:absolute;top:0;bottom:0;left:-3px;right:-3px}}
 #grip.on,#grip:focus-visible{background:var(--border-strong)}
 @media (hover:hover){#grip:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--border-strong)}}
@@ -10,16 +13,15 @@ body.resizing #left{pointer-events:none}
    past half the minimum the panel's contents fade to 40% as a preview of the collapse (the panel box itself never gets opacity -
    in mid its fixed tool bar would move, §펼친 화면 레이아웃) and the cursor says where the panel goes; a draft blocks that zone. */
 #grip.snap-min,body.lay-mid #grip.snap-min{background:var(--primary)}
-body.lay-wide.side-snap-collapse #bar1,body.side-snap-collapse :is(#bar2,#build-err,#banner,#composer,#list,#c-actions){opacity:.4}
+body.side-snap-collapse :is(#bar2,#build-err,#banner,#composer,#list,#c-actions){opacity:.4}
 body.side-snap-collapse,body.side-snap-collapse #grip{cursor:w-resize}
 body.side-snap-blocked,body.side-snap-blocked #grip{cursor:not-allowed}
 /* Collapsed wide panel: only a 6px rail is left at the right edge (the handle itself, a flex item beside #left - never over its
-   scrollbar); dragging it left or a double-click brings the panel back. The status chips and the status line under them
-   (#status-wide, while it has a message) float as cards at the PDF area's bottom-right as in mid, the tools hide with the panel
-   (zoom stays on Ctrl+wheel / Ctrl±0), and [핀 N] moves to the nav bar. */
+   scrollbar); dragging it left or a click brings the panel back. The status chips and the status line under them
+   (#status-wide, while it has a message) float as cards at the PDF area's bottom-right as in mid, the document tools stay in the header, and the pin toggle appears there. */
 body.lay-wide:not(.side-open) #grip{cursor:w-resize}
 @media not all and (pointer:coarse){body.lay-wide:not(.side-open) #grip::after{left:0;right:0}}
-body.lay-wide:not(.side-open) #right{position:fixed;left:auto;top:auto;right:calc(var(--space-6) + 6px);bottom:var(--space-3);width:auto!important;min-width:0;
+body.lay-wide:not(.side-open) #right{position:fixed;left:auto;top:auto;right:calc(var(--space-6) + var(--rail-w));bottom:var(--space-3);width:auto!important;min-width:0;
   height:auto;max-width:calc(100vw - 2 * var(--space-6));display:flex;flex-direction:column;align-items:flex-end;gap:var(--space-2);
   background:transparent;border:0;box-shadow:none;z-index:20;overflow:visible;pointer-events:none}
 body.lay-wide:not(.side-open) #right>:not(#bar2):not(#banner):not(#status-wide){display:none}
@@ -32,9 +34,19 @@ body.lay-wide:not(.side-open) #bar2:not(:has(.badge:not([hidden]))){display:none
 @keyframes side-in{from{margin-right:calc(-1 * var(--side-w,348px))}}
 body.lay-wide.side-closing #right{animation:side-out .18s ease-in forwards}
 body.lay-wide.side-opening #right{animation:side-in .18s ease-out}
-/* [핀 N] of a collapsed wide panel: the right end of the nav bar, the same component as the tool bar's (count, review pill, draft dot). */
-#nav-side{flex:none;margin-left:auto;height:var(--control-h);gap:var(--space-1);padding:0 var(--space-2)}
-body:not(.lay-wide) #nav-side{display:none}
+/* The panel has a stable name. The count is separate from the action, even while expanded. */
+#nav-side{flex:none;margin-left:auto;min-width:var(--hit);min-height:0;height:var(--control-h);gap:var(--space-1);padding:0 var(--space-2);
+  border:0;background:var(--secondary);white-space:nowrap}
+body.compact #nav-side{margin-left:0}
+body.compact #nav-side>.rv-n,#nav-side>.ic-x{display:none}
+:is(#nav-side,#btn-side)>.ic-panel-left{transform:scaleX(-1)}
+body.lay-narrow :is(#nav-side,#btn-side)>.ic-panel-left{transform:rotate(-90deg)}
+#nav-side[aria-expanded=true],body.compact #bar1 #btn-side[aria-expanded=true]{background:var(--accent);color:var(--primary)}
+@media (hover:hover){#nav-side:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
+.side-n{font-weight:600;font-variant-numeric:tabular-nums}
+#nav-side .side-n,body:is(.lay-mid:not(.band-short),.lay-narrow:not(.side-open)) #bar1 #btn-side:has(+ #btn-rv[hidden]) .side-n{
+  display:inline-flex;align-items:center;justify-content:center;min-width:var(--space-5);height:var(--space-5);padding-inline:var(--space-1);
+  font-size:var(--text-sm);line-height:1;border-radius:var(--radius-lg);background:color-mix(in srgb,currentColor 7%,transparent)}
 /* A draft the collapsed panel is holding (draftOpen): a dot on [핀 N] - the note is only hidden, not gone. */
 .c-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--primary)}
 #sheet-grip{display:none}
@@ -50,39 +62,39 @@ body:not(.lay-wide) #nav-side{display:none}
    as wide as it was. Measured before: boxes at 8, 12 and 13px, text at 12, 13, 25 and 31px. The meta row (#bar2) keeps its text
    on the box line with its chips, as the composer keeps its labels with its fields: a chip wraps to the row's start when the text
    is long, and on the text line it would leave the box line. */
-/* The instance stripe reaches 4px over the panel's top (less what the safe area takes): half of that goes over the controls and
-   half comes off under them, so they sit in the middle of what shows between the stripe and the line (6 and 6px), the bar 45px
-   tall as before (the symmetry audit: 4 over and 8 under). */
-body.lay-wide #bar1{--stripe-in:max(0px,var(--space-1) - env(safe-area-inset-top));
-  padding:calc(var(--space-2) + var(--stripe-in) / 2) var(--space-3) calc(var(--space-2) - var(--stripe-in) / 2)}
+/* A single document header spans the workspace. Neither its width nor the tools depend on the pin panel. */
+body.lay-wide{--header-h:calc(var(--doc-nav-h) + env(safe-area-inset-top))}
+body.lay-wide #doc-nav{width:100vw;height:var(--header-h);padding-top:max(env(safe-area-inset-top),var(--space-1));
+  padding-left:max(var(--space-4),env(safe-area-inset-left));padding-right:max(var(--space-4),env(safe-area-inset-right))}
+body.lay-wide #grip,body.lay-wide.side-open #right{margin-top:calc(var(--header-h) + 1px)}
+body.lay-wide #bar1{flex:none;flex-wrap:nowrap;padding:0;border:0;align-self:stretch}
+body.lay-wide #bar1 .sp{flex:none;width:var(--space-1)}
+body.lay-wide:is(.md-surface,.no-rebuild,.role-viewer) #bar1 .sp{display:none}
+body.lay-wide #doc-search[hidden]~#bar1{margin-left:auto}
+body.lay-wide #nav-side{margin-left:0}
 body.lay-wide .sec-head{padding-left:var(--space-6)}   /* the chevron's box on the text line: the toggle's -4px margin, 1px border and 4px padding */
 body.lay-wide .sec-head button:not(.sec-tg){padding-left:var(--space-3);padding-right:var(--space-3)}   /* a tool's label ends on the text line */
 body.lay-wide #list .arc-row{padding-left:calc(var(--space-3) + 1px)}   /* an archive row has no box: its icon on the text line, under its section's chevron (it stood on the box line, left of its own head) */
-/* The tool bar is a single height (--tb-h: 28px desktop, 44px touch). The page field is also the same height/text size as the buttons - taking the
-   generic input field rule (14px, 6px padding) as-is made it 8px taller than the buttons with larger text, breaking the row's harmony (author feedback 2026-09-23). Icon buttons are square. */
-#bar1>button,#bar1>input{height:var(--tb-h)}
+/* Desktop and touch use the same height for every toolbar button. */
+#bar1>button{height:var(--tb-h)}
 #bar1>:is(.bar-l,.bar-r)>button{height:var(--tb-h)}   /* the compact bar's two groups (display:contents outside the sheet grid) */
 #bar1 button{padding:0 var(--space-2);white-space:nowrap}
 #bar1 button.btn-icon{padding:0;width:var(--tb-h);min-width:var(--tb-h)}
-#bar1 input.n{width:54px;flex:100 1 40px;min-width:40px;max-width:54px;padding:0 var(--space-1);font-size:var(--text-base);line-height:normal;border-radius:var(--radius);text-align:left}   /* the single-character '쪽' field read like a button (QA) - left-aligned like a proper input field for '쪽 이동'. Its basis is 40px and it takes the free space first (grow 100, up to 54px) so the longer English labels still fit the 348px panel on one row - a wrapping flex line breaks on the basis, not the shrunk size */
-/* Tool bar hierarchy (QA 2026-09-24): page/zoom-in/zoom-out/fit-width are bordered navigation controls, [⋯] is a borderless
-   utility icon, and [PDF 재빌드] is a rarely used action so it's a faint ghost - if the manuscript is newer than the PDF, updateStaleBadge promotes it to .btn-default.
-   [⋯] ends the row (3b of the cross-resolution pass): it replaced the bell, the theme button and [?], the same ghosts, and opens
-   [더보기] as a menu under it (responsive.css, placeMore); it stays tinted while the menu is open. Its markup is last on this
-   row too (placeBarTools, layout/flow.ts), so Tab reaches it last (#418). */
+/* Rebuild and zoom are bordered actions. The menu stays tinted while open. */
 body.lay-wide #bar1 #btn-more{display:inline-flex;order:1;background:transparent;border-color:transparent;color:var(--muted-foreground)}
 body.lay-wide #bar1 #btn-more[aria-expanded=true]{background:var(--accent);color:var(--foreground)}
 @media (hover:hover){body.lay-wide #bar1 #btn-more:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
-#btn-rebuild:not(.btn-default){background:transparent;border-color:transparent;color:var(--muted-foreground)}
-body.lay-wide #btn-rebuild .ic{display:none}   /* text only on a wide screen - so the 348px panel's tool bar fits on one line */
-body.lay-wide #bar1 #btn-rebuild .lbl{text-box:trim-both cap alphabetic}   /* its words' cap height on the row's middle, as the compact rows' (the symmetry audit: 0.6px high as a line box) */
-body.lay-wide #bar1 #btn-rebuild{padding:0 var(--space-3)}   /* its label on the text line; with one [⋯] for three icons the row fits the 348px panel (at 8px [?] had dropped to a second line) */
-@media (hover:hover){#btn-rebuild:not(.btn-default):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
+/* Preserve room for tabs and search on smaller desktops. */
+@media (max-width:1199px){
+  body.lay-wide #bar1 #btn-rebuild .lbl{display:none}
+  body.lay-wide #bar1 #btn-rebuild{width:var(--tb-h);min-width:var(--tb-h);padding:0}
+}
+#btn-rebuild:disabled .ic{animation:rot .8s linear infinite}
 /* The zoom button (before [↔]): a bordered navigation control as its neighbours that shows the zoom now (drawZoom) and goes to
    100%, pressed while it reads 100%. Its width is fixed - 44px, a control height and 16px - and its figure (tabular digits,
    12px) is centred in it: '999%' fits with room, and no font decides where the row's controls stand (a width taken from the
    label moved them by a pixel between machines), nor does the zoom as it changes. The cap height stands on the row's middle.
-   It leaves the 348px panel's row room for the English [Rebuild PDF] and the page field. */
+   The fixed width also keeps the header stable as the zoom changes. */
 #btn-actual{font-variant-numeric:tabular-nums}
 #bar1 #btn-actual{flex:none;width:calc(var(--control-h) + var(--space-4));min-width:0;padding:0;justify-content:center;font-size:var(--text-sm)}
 body.lay-wide #bar1 #btn-actual .z{text-box:trim-both cap alphabetic}
@@ -90,8 +102,7 @@ body.lay-wide #bar1 #btn-actual .z{text-box:trim-both cap alphabetic}
 /* Safe areas in the wide layout (an iPad home-screen app or full screen, docs/handbook/viewer.md §모바일 레이아웃): the nav bar and the
    panel start below the status bar, and the composer's action row, the list's end and the floating status chips stay above the home
    indicator. The links and tool-bar buttons used to sit under the status bar and [취소][핀 저장] on the home indicator (diagnosis P9). */
-body.lay-wide #doc-nav{height:calc(var(--doc-nav-h) + env(safe-area-inset-top));padding-top:max(env(safe-area-inset-top),var(--space-1));padding-left:max(var(--space-4),env(safe-area-inset-left))}   /* under the stripe (responsive.css) */
-body.lay-wide.side-open #right{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 0}
+body.lay-wide.side-open #right{padding-right:env(safe-area-inset-right)}
 body.lay-wide #c-actions{padding-bottom:calc(var(--space-2) + env(safe-area-inset-bottom))}
 body.lay-wide #composer[hidden]~#list{padding-bottom:calc(var(--list-end) + env(safe-area-inset-bottom))}   /* only when the action row is not below it */
 body.lay-wide:not(.side-open) #right{bottom:calc(var(--space-3) + env(safe-area-inset-bottom))}

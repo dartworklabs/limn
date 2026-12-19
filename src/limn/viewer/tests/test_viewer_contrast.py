@@ -341,9 +341,16 @@ TEXT, ICON, INACTIVE = 4.5, 3.0, None
 # The dimming rules the walk does not reach, keyed as READ keys them: what each is held to instead, and why the walk does
 # not reach it. A rule here that the walk reaches, or that the page lacks, fails the walk's test, so the list stays true.
 NOT_WALKED: dict[str, tuple[float | None, str]] = {
+    ".md .md-diagram-tools, .md .md-diagram-error": (TEXT, "the notes fixture contains no Mermaid block"),
+    ".md-caption, .md-versions, .md-inspect-tools": (TEXT, "the walk does not open the image comparison"),
+    '@media (hover: hover) .md .md-pic:not(.md-version > *):not(:where(:not(:disabled, [aria-disabled="true"])):hover, :focus-within) > .md-enlarge': (
+        INACTIVE,
+        "the magnifier is hidden until its picture has hover or focus",
+    ),
     # icons: non-text, 3:1
     "#more .more-grid button > .ic:last-child:not(:first-child)": (ICON, "[더보기] rows' trailing chevron"),
     "#nav-toc-toggle": (ICON, "the outline toggle, an icon button"),
+    "#sel-pop .sp-head button": (ICON, "the selection popover's cancel button"),
     "#search-box button": (ICON, "search's previous, next and close, icon buttons"),
     "#search-field .ic": (ICON, "the search field's magnifier"),
     "#search-open": (ICON, "the folded search field's magnifier button"),
@@ -353,7 +360,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     ".av.agent": (ICON, "an agent's avatar, a bot icon on --accent"),
     ".pin .card-meta .as-chip .ic": (ICON, "the pressable assignee's pencil"),
     ".qmark button.qmark-jump": (ICON, "a kept pin's badge on the page: a clock in an icon button"),
-    ".quote .q-ic": (ICON, "a quote's icon"),
+    '.pin-walk button[aria-disabled="true"]': (ICON, "the end of a pin list, a disabled arrow"),
     ".sec-tg > .ic": (ICON, "a section head's chevron"),
     "body.lay-narrow #bar1 #btn-pos .ic": (ICON, "the phone tool bar's location icon"),
     "body.lay-wide #bar1 #btn-more": (ICON, "the desktop tool bar's [더보기], an icon button"),
@@ -394,8 +401,10 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
         INACTIVE,
         "[더보기]'s '빌드 중', shown only while its button is disabled by a running build",
     ),
-    "body.lay-wide.side-snap-collapse #bar1, body.side-snap-collapse :is(#bar2, #build-err, #banner, #composer, #list, "
-    "#c-actions)": (INACTIVE, "the panel fading while a drag is about to collapse it"),
+    "body.side-snap-collapse :is(#bar2, #build-err, #banner, #composer, #list, #c-actions)": (
+        INACTIVE,
+        "the panel fading while a drag is about to collapse it",
+    ),
     ".mark.moving": (
         INACTIVE,
         "the mark of the pin whose badge is under the hand, standing back while that drag runs",
@@ -715,6 +724,8 @@ class ContrastWalk(BrowserBase):
         )
         settle(page)
         self.look(page, "list")
+        page.evaluate("id=>syncPinWalk(id)", self.thread)
+        self.look(page, "pin navigation", ".pin-walk")
         self.look(page, "warning line", '.pin[data-id="%d"] .sg-warn' % self.warned)
         page.evaluate("setReviewPicking(true)")
         # the box's label: its press area, 44px round the box on touch
@@ -796,6 +807,7 @@ class ContrastWalk(BrowserBase):
             page.fill("#outline-search", "")
         if page.locator("#btn-pos").is_visible():
             page.click("#btn-pos")
+            page.click("#ns-outline-toggle")
             page.wait_for_selector("#nav-sheet[open] #ns-outline-items button")
             settle(page)
             self.look(page, "navigation sheet", "#nav-sheet")

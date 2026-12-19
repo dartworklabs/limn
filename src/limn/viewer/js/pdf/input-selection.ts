@@ -1,5 +1,5 @@
 // ------------------------------------------------ Drag selection (mouse/touch/pen - one Pointer Events path)
-// Mouse: press and drag draws a rectangle. Touch/pen: a drag draws a rectangle only in selection mode
+// Mouse: a drag follows text or draws an area. Touch/pen: the same gesture works only in selection mode
 // (SELMODE), and a tap does quick selection; outside selection mode, scroll/pinch zoom work as usual and a
 // long-press does quick selection. Only pages get touch-action:none in selection mode (a one-finger drag is
 // handled by this code, two fingers by the app zoom - §PDF 영역 전용 확대).
@@ -24,6 +24,8 @@ import {
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate } from '../platform/i18n.ts';
 import { SWALLOW_CLICK, setSwallowClick } from '../platform/tooltip.ts';
+import { dragPage } from './view-quote.ts';
+import { passageChoices } from './view-passage.ts';
 import { fitScale, zoomTo } from './view-pages.ts';
 import { $, eventElement } from '../platform/dom.ts';
 import { LAYOUT_MODE } from '../app/rules-tables.ts';
@@ -126,6 +128,7 @@ function snapSelectionBox(
   pieces: MarkPiece[],
   dragged: { page: number; frac: number[] } | null,
   owner: PendingOwner,
+  quoted = false,
 ) {
   if (!box) return;
   clearSelectionParts(owner);
@@ -134,7 +137,9 @@ function snapSelectionBox(
     const pageElement = document.getElementById('p' + piece.page);
     if (!pageElement) continue;
     if (!drew) boxOnPage(box, pageElement);
-    boxOnFrac(drew ? newSelectionPart(pageElement, owner) : box, piece.frac);
+    const part = drew ? newSelectionPart(pageElement, owner) : box;
+    if (drew && quoted) part.classList.add('quoted');
+    boxOnFrac(part, piece.frac);
     drew = true;
   }
   if (drew) {
@@ -394,7 +399,24 @@ window.addEventListener('pointermove', (event) => {
     return;
   } // the pin's own box, moved, or the probe at the pointer
   const [x, y] = fracAt(DRAG.pg, event.clientX, event.clientY);
-  drawBox(DRAG.box, DRAG.sx, DRAG.sy, x, y);
+  const { box, sx: startX, sy: startY } = DRAG;
+  const page = !REPICK && dragPage(Number(DRAG.pg.dataset.page))?.page;
+  const frac = [Math.min(startX, x), Math.min(startY, y), Math.abs(x - startX), Math.abs(y - startY)];
+  const text = page && passageChoices(page, frac, (x - startX) * (y - startY) >= 0).text;
+  box.classList.toggle('reading', !!text);
+  if (text) {
+    box.replaceChildren(
+      ...text.pieces.map((piece) => {
+        const part = document.createElement('span');
+        part.className = 'sel quoted';
+        boxOnFrac(part, piece);
+        return part;
+      }),
+    );
+  } else {
+    if (box.firstChild) box.replaceChildren();
+    drawBox(box, startX, startY, x, y);
+  }
 });
 window.addEventListener('pointerup', (event) => {
   const off = PRESS_OFF && PRESS_OFF.id === event.pointerId ? PRESS_OFF : null;
@@ -460,6 +482,7 @@ window.addEventListener('pointerup', (event) => {
     return;
   } // the dropped place goes through the same pick, banner and confirm as a drawn '새 위치'
   const [x, y] = fracAt(drag.pg, event.clientX, event.clientY);
+  drag.box.classList.remove('reading');
   // Too small for a box: a click.
   if (!finishRect(drag.pg, drag.box, drag.sx, drag.sy, x, y) && off && off.mouse) clickOffNow(off.box);
 });
@@ -578,7 +601,7 @@ function doubleTapZoom(x: number, y: number) {
 function quickPick(pageElement: HTMLElement, clientX: number, clientY: number) {
   const [x, y] = fracAt(pageElement, clientX, clientY),
     quickFrac = quickBox(x, y, isFigureKind(META ? META.kind : undefined));
-  finishRect(pageElement, newBox(pageElement), quickFrac[0], quickFrac[1], quickFrac[2], quickFrac[3]);
+  finishRect(pageElement, newBox(pageElement), quickFrac[0], quickFrac[1], quickFrac[2], quickFrac[3], true);
 }
 // The box a quick selection sends around the point (x, y), as page fractions [x0, y0, x1, y1]: about one text line on a
 // manuscript page (page width +-7%, height +-0.6%); on a figure a small box of +-0.4% of the page width by +-0.4% of
@@ -593,14 +616,31 @@ function quickBox(x: number, y: number, figure: boolean) {
 // Turns a drawn rectangle into a selection and asks the server for its lines. Returns false, drawing nothing and
 // removing the box, when the rectangle is smaller than a drag (under 0.4% of the page in both directions) - a click,
 // not a selection.
-function finishRect(pageElement: HTMLElement, box: HTMLElement, startX: number, startY: number, x: number, y: number) {
+function finishRect(
+  pageElement: HTMLElement,
+  box: HTMLElement,
+  startX: number,
+  startY: number,
+  x: number,
+  y: number,
+  quick = false,
+) {
   const width = Math.abs(x - startX),
     height = Math.abs(y - startY);
   if (width < 0.004 && height < 0.004) {
     box.remove();
     return false;
   }
-  drawBox(box, startX, startY, x, y);
+  // Even a perfectly horizontal stroke needs a nonempty page rectangle for a region pin.
+  const page = Number(pageElement.dataset.page),
+    meta = knownMeta(),
+    pageInfo = meta.pages[page - 1],
+    repick = !!REPICK;
+  const span = width || Math.min(1, 1 / pageInfo.pt_w);
+  const depth = height || Math.min(1, 1 / pageInfo.pt_h);
+  const left = width ? Math.min(startX, x) : Math.max(0, Math.min(1 - span, x - span / 2));
+  const top = height ? Math.min(startY, y) : Math.max(0, Math.min(1 - depth, y - depth / 2));
+  drawBox(box, left, top, left + span, top + depth);
   box.classList.add('pending');
   if (REPICK) {
     if (REPICK.box) REPICK.box.remove();
@@ -612,20 +652,19 @@ function finishRect(pageElement: HTMLElement, box: HTMLElement, startX: number, 
     setComposeBox(box);
     pendingBadge(box, '새 핀');
   }
-  const page = Number(pageElement.dataset.page),
-    meta = knownMeta(),
-    pageInfo = meta.pages[page - 1],
-    repick = !!REPICK;
-  pageSelection().pick({
-    page,
-    x0: Math.min(startX, x) * pageInfo.pt_w,
-    y0: Math.min(startY, y) * pageInfo.pt_h,
-    x1: Math.max(startX, x) * pageInfo.pt_w,
-    y1: Math.max(startY, y) * pageInfo.pt_h,
-    frac: [Math.min(startX, x), Math.min(startY, y), width, height],
-    pdf_build: meta.pages_build || undefined,
-    doc: DOC || undefined,
-  });
+  pageSelection().pick(
+    {
+      page,
+      x0: left * pageInfo.pt_w,
+      y0: top * pageInfo.pt_h,
+      x1: (left + span) * pageInfo.pt_w,
+      y1: (top + depth) * pageInfo.pt_h,
+      frac: [left, top, span, depth],
+      pdf_build: meta.pages_build || undefined,
+      doc: DOC || undefined,
+    },
+    repick || quick ? undefined : (x - startX) * (y - startY) >= 0,
+  );
   // A mouse drag's note popover (composer/view-selection-popover.ts); pick() has opened the composer.
   if (!repick) pageSelection().openPopover(box);
   return true;
@@ -634,8 +673,13 @@ function finishRect(pageElement: HTMLElement, box: HTMLElement, startX: number, 
 // wide, in every layout - the Markdown surface's chosen lines after a reflow, keepReadingSpot). The view's top is 28px
 // into the PDF area, or 8px under the select mode's bar while it shows, so the box never stays under the bar
 // (selectionRoom).
-function revealBox(box: HTMLElement | null, wide?: boolean) {
-  if (!box || (LAYOUT === LAYOUT_MODE.WIDE && !wide) || !document.contains(box)) return;
+function revealBox(box: HTMLElement | Range | null, wide?: boolean) {
+  if (
+    !box ||
+    (LAYOUT === LAYOUT_MODE.WIDE && !wide) ||
+    !document.contains(box instanceof Range ? box.commonAncestorContainer : box)
+  )
+    return;
   const pdfArea = $('#left'),
     boxRect = box.getBoundingClientRect(),
     { top, bottom } = selectionRoom();

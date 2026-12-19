@@ -543,6 +543,7 @@ def test_the_viewers_own_files_answer_while_every_slot_computes(http_app, monkey
         "/viewer.js",
         "/sw.js",
         "/md-parse.mjs",
+        "/vendor/mermaid/worker.mjs",
         "/favicon.ico",
         "/vendor/pdfjs/pdf.min.mjs",
         "/vendor/pretendard/pretendard.css",
