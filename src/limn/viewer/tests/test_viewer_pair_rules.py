@@ -108,22 +108,25 @@ def test_stay_holds_for_an_answer_with_no_place_inside_its_visit():
     assert holds(ASKED, ASKED, BLOCK, 10, "stayHolds") is False
 
 
-# A float the build carried to page 2: its first line's record stays on page 1 (where spec §4 measures page and y),
-# every box of it is on page 2.
+# A float the build carried to page 3: its first line's record stays on page 2 (where spec §4 measures page and y),
+# and every box of its one range is on page 3.
 FLOAT = {**SIDE, "page": 2, "y": 0.0, "boxes": [{"page": 3, "frac": [0.1, 0.3, 0.8, 0.2]}]}
 
 
-def test_place_on_page_is_the_first_line_unless_no_box_is_on_its_page():
-    """page and y as the side gives them - with no box, or with a box on that page, even one above the first line (a
-    range running into the next column) -; the first box's page and top when no box is on that page (a float carried
-    to a later page); none for a side with no page."""
+def test_place_on_page_is_the_first_line_unless_its_one_range_prints_on_another_page():
+    """page and y as the side gives them - with no box, with a box on that page (even one above the first line: a range
+    running into the next column), or with more than one range (a later range's box on another page, the first range
+    too long to mark giving none) -; the first box's page and top when the side is one range none of whose boxes is on
+    that page (a float carried to a later page); none for a side with no page."""
     above = {**SIDE, "boxes": [{"page": 3, "frac": [0.55, 0.08, 0.4, 0.1]}, {"page": 3, "frac": [0.1, 0.42, 0.4, 0.5]}]}
-    sides = [SIDE, above, FLOAT, {"ranges": SIDE["ranges"], "place_error": "not_in_build"}, None]
+    later = {**FLOAT, "ranges": [*SIDE["ranges"], {"file": "en/main.tex", "lo": 60, "hi": 60}]}
+    sides = [SIDE, above, FLOAT, later, {"ranges": SIDE["ranges"], "place_error": "not_in_build"}, None]
     expr = "[%s]" % ",".join("placeOnPage(%s)" % ("undefined" if side is None else json.dumps(side)) for side in sides)
     assert node(["placeOnPage"], expr) == [
         {"page": 3, "y": 0.42},
         {"page": 3, "y": 0.42},
         {"page": 3, "y": 0.3},
+        {"page": 2, "y": 0.0},
         None,
         None,
     ]

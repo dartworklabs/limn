@@ -108,15 +108,16 @@ function landingHolds(asked: AskedPlace, now: AskedPlace, answer: PairPlaceAnswe
 function stayHolds(asked: AskedPlace, now: AskedPlace, answer: PairPlaceAnswer, elapsedMs: number) {
   return visitHolds(asked, now, elapsedMs) && (answer.level === 'none' || !!(answer.to && answer.to.place_error));
 }
-// Where a side's place stands on its pages: its page and y - where its first line prints (spec §4) -, unless none of
-// its boxes is on that page: a float the build carried to a later page leaves its first line's record behind, so the
-// place is its first box's page and top. A box on the page keeps the first line's place, as a range running into the
-// next column can hold a box above it. null for a side with no page. Pure.
+// Where a side's place stands on its pages: its page and y - where its first range's first line prints (spec §4) -,
+// unless the side is one range none of whose boxes is on that page: a float the build carried to a later page leaves
+// its first line's record behind, so the place is its first box's page and top. With more ranges a box elsewhere can
+// be a later range's (a first range too long to mark gives none), and a box on the page keeps the first line's place,
+// as a range running into the next column can hold a box above it. null for a side with no page. Pure.
 function placeOnPage(side: PairSide | undefined) {
   if (!side || typeof side.page !== 'number' || typeof side.y !== 'number') return null;
   const boxes = side.boxes || [],
     page = side.page;
-  if (!boxes.length || boxes.some((box) => box.page === page)) return { page, y: side.y };
+  if (side.ranges.length !== 1 || !boxes.length || boxes.some((box) => box.page === page)) return { page, y: side.y };
   return { page: boxes[0].page, y: boxes[0].frac[1] };
 }
 // How far under the PDF pane's top an arriving place stands (px): as far from the reading point's depth as the leaving
