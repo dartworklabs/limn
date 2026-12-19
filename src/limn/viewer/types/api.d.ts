@@ -814,11 +814,20 @@ interface RevisionDiff {
   files?: RangeFile[];
 }
 
+// A Markdown image occurrence in one Git version, including missing images.
+interface RevisionImage {
+  ref: number;
+  line: number;
+  path: string;
+  oid: string | null;
+  status: string;
+}
+
 // One side of GET /api/revision-source: the file's lines, and where git's lines start among them when the two count
 // lines differently; or, for a side that cannot be drawn, why (with the size and limit for source_too_large).
 interface RevisionSide {
   images_limited?: boolean;
-  images?: { ref: number; line: number; path: string; oid: string | null; status: string }[];
+  images?: RevisionImage[];
   lines?: string[];
   git_line_starts?: number[][];
   reason?: string;
