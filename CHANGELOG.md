@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.80 — 2026-12-19
 
 - Linux service owners can opt in to hourly updates with `limn auto-update enable`. Limn waits for
   every managed instance to be idle, verifies both packages before the swap and restores the previous

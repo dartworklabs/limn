@@ -4,7 +4,7 @@
 | --- | --- |
 | **번호** | ADR-0071 |
 | **제목** | 계정 단위로 유휴 시간을 확인하고 설치 실패에 대비한다 |
-| **상태** | 제안 |
+| **상태** | 승인됨 |
 | **출처** | [승인된 설계](../superpowers/specs/2026-12-19-account-auto-update-design.md), [구현 계획](../superpowers/plans/2026-12-19-account-auto-update.md) |
 
 ## 맥락
