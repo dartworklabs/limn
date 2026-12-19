@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.4.84 — 2026-12-20
+
+- Keep PDF underlines on repeated text when a single match falls within the pin’s source paragraph.
+  Wrapped selections can retain their final line when it extends slightly beyond that paragraph.
+- Reopen the outline and pin list from the edges. Split view stays available on foldables.
+  Document search and zoom sit together, and tapping the scale opens zoom controls directly.
+  The pin count overlays the icon. Compact controls distinguish view choices from actions across
+  the viewer, including the commit list, settings and Mermaid diagrams.
+- On pushes to main, CI can reuse a successful full pull request run for the same tree and base.
+  It still installs and checks the merged package, and runs the full suite if verification fails.
 
 - Review confirmation follows the close shown when you opened the result, even if the pin was closed again in the same second.
 - Retrying **Done** after a lost response uses the pin revision you originally saw. The viewer refreshes
