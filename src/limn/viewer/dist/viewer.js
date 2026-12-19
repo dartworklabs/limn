@@ -30158,6 +30158,7 @@ async function loadPins() {
   }
   if (seq < PINS_APPLIED_SEQ) return false;
   let trash;
+  let dropped;
   // Said, not silent: this read failing stops the whole snapshot from being applied, and a refresh that stops
   // without a word looks like a list that simply did not change (docs/handbook/viewer.md §알림 자리).
   try {
@@ -30168,13 +30169,13 @@ async function loadPins() {
         loadPins();
       },
     });
+    dropped = trash.data.dropped || [];
   } catch (error) {
     return false;
   }
   if (seq < PINS_APPLIED_SEQ) return false;
   loadPeople();
-  const rows = active.data,
-    dropped = trash.data.dropped || [];
+  const rows = active.data;
   // All-document lists drive notices; only the current document's open and done pins drive its marks and rows.
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;

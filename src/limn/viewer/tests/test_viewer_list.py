@@ -155,9 +155,10 @@ class PinListLoading(unittest.TestCase):
         let REPLY=null,COMPOSE={current:null},PINS_LOAD_SEQ=0,PINS_APPLIED_SEQ=0,PINS_SERVER_SEQ=0; const CONFIRMING=new Set(),CONFIRMING_PIN=new Map(); const EDITOR={current:null,saving:false};
         const MENTION_ONLY=false,SECTION_SEEN={open:null,review:null,done:null},SECTION_OPEN={done:false},OPEN_CARDS=new Set(),drawn=[],pending=[];
         let jumps=0,cachedTrash;
+        let trashData={dropped:[]};
         function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);
           if(url==='/api/pins?all=1')return new Promise((resolve,reject)=>pending.push({resolve,reject}));
-          if(url==='/api/pins/dropped')return Promise.resolve({data:{dropped:[]},cached:cachedTrash});
+          if(url==='/api/pins/dropped')return Promise.resolve({data:trashData,cached:cachedTrash});
           throw Error(url);
         }
         const answer=(i,id,cached)=>pending[i].resolve({data:[{id}],cached}),fail=i=>pending[i].reject(Error('offline'));
@@ -232,6 +233,22 @@ class PinListLoading(unittest.TestCase):
         self.assertEqual(
             self._pins_run(scenario, "loadServerPins", "serverPinsCurrent"),
             [[False, [2]], [False, [2]], [True, [2]]],
+        )
+
+    def test_missing_trash_body_preserves_the_applied_snapshot(self):
+        """A lost Trash body resolves as a failed refresh and leaves the previous lists and sequences intact."""
+        scenario = """
+            trashData={dropped:[{id:9}]};
+            const first=loadPins(); answer(0,1); await first;
+            trashData=null;
+            const refresh=loadPins(); answer(1,2);
+            const result=await refresh.catch(error=>error.message);
+            console.log(JSON.stringify({result,open:open(),dropped:DROPPED.map(p=>p.id),
+              drawn,applied:PINS_APPLIED_SEQ,server:PINS_SERVER_SEQ}));
+            """
+        self.assertEqual(
+            self._pins_run(scenario),
+            {"result": False, "open": [1], "dropped": [9], "drawn": [[1]], "applied": 1, "server": 1},
         )
 
     def test_a_pin_link_opens_its_card_when_a_newer_read_overtakes_its_own(self):
