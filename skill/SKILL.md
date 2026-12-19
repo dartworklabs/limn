@@ -257,7 +257,8 @@ After the number, the number cell carries short plain-word markers joined by ` Â
 
 ## Starting a viewer for the user
 
-1. **Install** (once): `uv tool install git+https://github.com/dartworklabs/limn@v0.4.79`, then check with `limn version`.
+1. **Install** (once): `uv tool install git+https://github.com/dartworklabs/limn@v0.4.80`, then check with `limn version`.
+   On Linux, run `limn auto-update status` as the service owner to check the schedule. Only enable hourly updates with `limn auto-update enable` when the owner requests them. This affects all managed instances sharing that account's installation. Use `limn auto-update check` to inspect a candidate without installing it.
 2. **Check the port (mandatory).** Never bind without checking.
 
    ```bash

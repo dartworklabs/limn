@@ -1009,8 +1009,14 @@ class UpdateFlows(BrowserBase):
         change(second, t0 + 20)
         b.evaluate("pollLight()")
         until(b, "LINE.some(n=>n.group==='upd:nt')")
+        self.assertTrue(drawn(b, second))
+        expected = b.evaluate("'src:'+MARKDOWN_VIEW.mtime")
         b.evaluate("noticeClose(LINE.find(n=>n.group==='upd:nt').n)")
-        self.assertEqual(a.evaluate("seenDoc('nt').ver"), b.evaluate("'src:'+MARKDOWN_VIEW.mtime"))
+        self.assertEqual(b.evaluate("seenDoc('nt').ver"), expected)
+        # The write is synchronous in B, but A can still see its previous localStorage snapshot.
+        # Keep A's history response held until A has observed the exact version dismissed in B.
+        until(a, lambda: a.evaluate("seenDoc('nt').ver") == expected)
+        self.assertEqual(a.evaluate("seenDoc('nt').ver"), expected)
         self.assertFalse(a.evaluate("LINE.some(n=>n.group==='upd:nt')"))
         held[0].fallback()
         settle(a)

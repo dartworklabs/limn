@@ -257,7 +257,8 @@ Typst 원고는 `--main main.typ` 또는 `--doc paper=본문:paper::src/main.typ
 
 ## 사용자에게 뷰어 띄워 주기
 
-1. **설치**(한 번): `uv tool install git+https://github.com/dartworklabs/limn@v0.4.79` 뒤 `limn version` 으로 확인한다.
+1. **설치**(한 번): `uv tool install git+https://github.com/dartworklabs/limn@v0.4.80` 뒤 `limn version` 으로 확인한다.
+   Linux에서는 서비스 운영 계정으로 `limn auto-update status`를 실행해 예약 상태를 확인한다. 같은 계정의 설치를 공유하는 모든 관리 인스턴스에 적용되므로 운영자가 요청할 때만 `limn auto-update enable`로 매시간 확인을 켠다. 설치 없이 후보만 확인할 때는 `limn auto-update check`를 쓴다.
 2. **포트를 확인한다(강제).** 확인 없이 바인딩하지 않는다.
 
    ```bash

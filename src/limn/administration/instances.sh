@@ -1090,6 +1090,8 @@ main() {
         start) cmd_start "$@" ;;
         stop) cmd_stop "$@" ;;
         update) cmd_update "$@" ;;
+        _auto-refresh-unit) ensure_unit ;;
+        _auto-ready) auto_ready "$@" ;;
         list | ls) cmd_list ;;
         status) cmd_status "$@" ;;
         url) cmd_url "$@" ;;

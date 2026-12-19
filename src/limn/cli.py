@@ -19,6 +19,7 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
 
   limn serve --manuscript <dir> [server options]  run one server now (limn serve --help)
   limn version                                    print the installed version
+  limn auto-update enable|disable|check|status     manage hourly updates for this Linux account
   limn migrate [--dry-run] [--move-state] ...     move instances from the old install (limn migrate --help)
 
 Access (per instance, or --state-dir <dir> for a plain `limn serve`):
@@ -72,7 +73,7 @@ def run_instances(args: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The `limn` entry point -> exit status. serve, version, migrate, token and member run here in Python; every
+    """The `limn` entry point -> exit status. serve, version, migrate, auto-update, token and member run here in Python; every
     other command execs instances.sh (so this returns only for those). A CliError, bad value, OS or subprocess error
     of `token` / `member` is one `limn: ...` line on stderr and status 1."""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -90,6 +91,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         from limn.administration import migrate_main
 
         return migrate_main(args[1:])
+    if cmd in ("update", "auto-update"):
+        from limn.administration import cmd_auto_update, manual_update_lock
+
+        try:
+            if cmd == "auto-update":
+                return cmd_auto_update(args[1:], Path(limn_bin()), __version__)
+            if "--dry-run" in args or "-n" in args or "--help" in args or "-h" in args:
+                return run_instances(args)
+            with manual_update_lock():
+                return run_instances(args)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
+            print(f"limn: {e}", file=sys.stderr)
+            return 1
     if cmd in ("token", "member"):
         from limn.administration import CliError, cmd_member, cmd_token
 

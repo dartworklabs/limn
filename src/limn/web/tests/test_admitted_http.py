@@ -13,6 +13,7 @@ import pytest
 
 from limn import server as composition
 from limn.pins.location.service import PinLocationService
+from limn.runtime.activity import RequestActivity
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
 from limn.runtime.startup import StartupRefused
 from limn.web import handler as web_handler
@@ -70,6 +71,78 @@ def state_bytes(app):
     """Snapshot all persistent files so malformed admitted requests cannot hide identity or notice writes."""
     state = app.environment.C.state
     return {path.relative_to(state): path.read_bytes() for path in state.rglob("*") if path.is_file()}
+
+
+def test_activity_follows_admitted_use_but_ignores_probes_and_refusals(http_app):
+    """A poll, a missing pin, and an authorized edit count. Version probes and refused credentials never do."""
+    now = 100
+    http_app.environment.C = replace(http_app.environment.C, max_connections=None)
+    member_add(http_app.environment.C.state, BOB["Tailscale-User-Login"], "viewer")
+    activity = RequestActivity(clock=lambda: now)
+    listener = composition.listen(replace(http_app.web, activity=activity))
+    assert not isinstance(listener, StartupRefused)
+    before = state_bytes(http_app)
+    last = now
+    with running_listener(listener) as run:
+        for method, path, headers, status, counted in (
+            ("GET", "/api/meta", {}, 401, False),
+            ("GET", "/api/version?probe=1", ALICE, 200, False),
+            ("GET", "/api/meta?light=1", BOB, 200, True),
+            ("GET", "/api/pins/424242", ALICE, 404, True),
+            ("GET", "/api/pins", {"Host": "evil.example"}, 403, False),
+            ("POST", "/api/pin", BOB, 403, False),
+        ):
+            now += 10
+            with socket.create_connection(listener.server_address, timeout=2) as client:
+                assert response(client, req(method, path, headers={**headers, "Connection": "close"}))[0] == status
+                finished(client)
+            if counted:
+                last = now
+            assert activity.snapshot() == (now, last, False)
+        assert state_bytes(http_app) == before
+        now += 10
+        with socket.create_connection(listener.server_address, timeout=2) as client:
+            body = json.dumps({"file": str(http_app.environment.C.main), "lo": 4, "hi": 5}).encode()
+            headers = {**ALICE, "Content-Type": "application/json", "Connection": "close"}
+            assert response(client, req("POST", "/api/pin", body, headers))[0] == 200
+            finished(client)
+        assert activity.snapshot() == (now, now, False)
+    assert not run.errors
+
+
+def test_in_flight_activity_covers_transmission_and_ends_before_keepalive(http_app, monkeypatch):
+    """An unfinished response prevents an idle report. A reused socket alone does not count after that response."""
+    sending, release = threading.Event(), threading.Event()
+
+    class HeldAnswer(composition.Handler):
+        """Expose a slow admitted read without delaying probes on the same connection."""
+
+        def _send(self, *args, **kwargs):
+            """Wait until activity has been sampled while the answer is outstanding."""
+            if self.path == "/api/docs":
+                sending.set()
+                assert release.wait(timeout=10)
+            return super()._send(*args, **kwargs)
+
+    monkeypatch.setattr(composition, "Handler", HeldAnswer)
+    now = 50
+    activity = RequestActivity(clock=lambda: now)
+    listener = composition.listen(replace(http_app.web, activity=activity))
+    assert not isinstance(listener, StartupRefused)
+    with running_listener(listener) as run, socket.create_connection(listener.server_address, timeout=2) as client:
+        now = 60
+        client.sendall(req("GET", "/api/docs", headers=ALICE))
+        try:
+            assert sending.wait(timeout=2)
+            assert activity.snapshot() == (60, 60, True)
+            now = 1000
+        finally:
+            release.set()
+        assert response(client, b"")[0] == 200
+        assert response(client, req("GET", "/api/version", headers=ALICE))[0] == 200
+        now = 1020
+        assert activity.snapshot() == (1020, 1000, False)
+    assert not run.errors
 
 
 def recovered_request(address):

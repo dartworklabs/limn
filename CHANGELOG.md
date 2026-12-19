@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.80 — 2026-12-19
+
+- Linux service owners can opt in to hourly updates with `limn auto-update enable`. Limn waits for
+  every managed instance to be idle, verifies both packages before the swap and restores the previous
+  version offline if a restart fails. The timer is off by default. The HTTP API and pin format are unchanged.
+
 ## 0.4.79 — 2026-12-19
 
 You can now compare figures in Markdown history, review Mermaid diagrams offline and keep a passage

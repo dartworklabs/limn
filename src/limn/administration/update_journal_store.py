@@ -1,0 +1,112 @@
+"""Private account state, durable journal writes and the lock shared with manual updates."""
+
+import fcntl
+import os
+import stat
+import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+
+
+def state_dir() -> Path:
+    """Locate the account's updater separately from any manuscript state."""
+    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    if not base.is_absolute():
+        raise RuntimeError("XDG_STATE_HOME must be absolute")
+    return base / "limn" / "auto-update"
+
+
+def user_units() -> Path:
+    """Use the same unit directory as the instance manager."""
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return Path(os.environ.get("LIMN_USER_UNIT_DIR") or config / "systemd/user")
+
+
+def private_dir(path: Path) -> None:
+    """Create or require a real directory private to this user."""
+    if path.resolve() != path.absolute():
+        raise RuntimeError(f"unsafe auto-update directory: {path}")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError(f"unsafe auto-update directory: {path}")
+
+
+def owned(path: Path) -> bool:
+    """Check a regular single-link file without following a final symlink."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    # Existing generated service templates respect the account's umask (often 002).
+    forbidden = 0o002 if path.name == "limn@.service" else 0o022
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & forbidden:
+        raise RuntimeError(f"unsafe auto-update file: {path}")
+    return True
+
+
+def read(path: Path) -> str:
+    """Read an optional small text file, refusing unsafe entries."""
+    if not owned(path):
+        return ""
+    if path.stat().st_size > 1024 * 1024:
+        raise RuntimeError(f"oversized auto-update record: {path}")
+    return path.read_text(encoding="utf-8")
+
+
+def sync_dir(path: Path) -> None:
+    """Make the containing directory's replace or unlink durable."""
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write(path: Path, value: str | bytes) -> None:
+    """Publish a complete private file before the next update step."""
+    owned(path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        temp = Path(f.name)
+        try:
+            match value:
+                case str():
+                    f.write(value.encode())
+                case bytes():
+                    f.write(value)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(temp, path)
+            sync_dir(path.parent)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+@contextmanager
+def account_lock(state: Path) -> Generator[int, None, None]:
+    """Lock the stable state directory across tool replacement and manual exec."""
+    private_dir(state)
+    fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("another Limn update is running") from exc
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def manual_update_lock() -> Generator[None, None, None]:
+    """Keep a manual CLI exec exclusive with this user's timer without changing unconfigured installs."""
+    state = state_dir()
+    if not state.exists():
+        yield
+        return
+    with account_lock(state) as fd:
+        if owned(state / "pending.json"):
+            raise RuntimeError("automatic recovery pending; inspect limn auto-update status")
+        os.set_inheritable(fd, True)
+        yield
