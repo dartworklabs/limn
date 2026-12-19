@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix a subpixel offset in rotated PDF selections and pin marks when rendering rounds a page edge to a whole pixel.
+
 - Open text pins follow uniquely identifiable passages across line wraps. The viewer highlights the drag first.
   Expand its quote to see the full source range. After a rebuild, the viewer can recover a unique quote within
   current line boxes. It never highlights an old drag on a different build.
