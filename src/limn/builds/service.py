@@ -201,7 +201,7 @@ class BuildRequests:
 
     def init_doc(self, doc: Doc, no_build: bool, wait: bool) -> FinishedBuild | BuildStarted | BuildBusy | BuildSkipped:
         """Check the publication before restoring history and starting a needed build, waiting only when requested.
-        Old pages under a reused key are not the new manuscript's first build. A document with an element
+        Old pages under a reused key are not the new manuscript's or view-only PDF's first build. A document with an element
         map first has what a build command's run cut short by the server stopping left rejected
         (figure.reject_interrupted_run, under its build lock when that is free; with no command configured now, its mark
         is dropped too). One with a build command then runs that command (and imports what it leaves) when
@@ -212,7 +212,7 @@ class BuildRequests:
         doc.dir.mkdir(parents=True, exist_ok=True)
         if doc.root:
             build.migrate_pages(doc)
-        if doc.builds_from_source:
+        if doc.builds_from_source or doc.view_only:
             engine.check_startup_publication(doc, self.settings().state)
         build.seed_builds(doc, self.settings().state)
         # a lock held now is a build of doc already running, which rewrites the mark itself

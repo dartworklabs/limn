@@ -551,6 +551,59 @@ class NoticeFlows(BrowserBase):
             self.assertIn("최신 값을 불러왔습니다", page.inner_text(".nt-banner"))
             self.assertEqual(page.evaluate("(REVIEW_ALL[0] || DONE_ALL[0]).rev"), before["rev"])
 
+    def test_undo_reopens_only_the_close_that_created_the_row(self):
+        """An undo survives a list refresh and a lost close response, but cannot undo a later close."""
+        for case in ("unchanged", "reclosed", "retried and refreshed", "read failed"):
+            with self.subTest(case=case):
+                self.tearDown()
+                self.setUp()
+                self.check_close_undo(case)
+
+    def check_close_undo(self, case):
+        """Keep the undo row on screen while another writer acts, with or without a subsequent list refresh."""
+        pid = self.pin(6, "Check wording")
+        page = self.view("desktop", n_open=1)
+        page.evaluate("clearInterval(LIGHT_TIMER); OPEN_CARDS.add(%d); drawPins()" % pid)
+        button = '#pins .pin[data-id="%d"] [data-act=close]' % pid
+        url = "**/api/pins/%d" % pid
+        if case == "retried and refreshed":
+            held = []
+            page.route(url + "/close", lambda route: held.append(route), times=1)
+            with page.expect_request(url + "/close"):
+                page.click(button)
+            self.assertEqual(self.answer(held[0].request)["status"], 200)
+            held[0].abort()
+            button = '.nt-banner [data-act=notice-act]:has-text("다시 시도")'
+        with page.expect_response(url + "/close") as answer:
+            page.click(button)
+        settle(page)
+        self.assertEqual(answer.value.status, 200)
+        closed = answer.value.json()["pin"]
+        undo = page.locator('.nt-row [data-act=notice-act]:has-text("되돌리기")')
+        self.assertTrue(undo.is_visible())
+        if case in ("reclosed", "retried and refreshed"):
+            store = ps.APP.pin_lifecycle.context().store
+            ps.APP.pin_lifecycle.reopen_pin(pid, post_authority(store, BOB_ACTOR, "reopen", pid))
+            ps.APP.pin_lifecycle.close_pin(pid, post_authority(store, BOB_ACTOR, "close", pid), CloseRequest())
+            if case == "retried and refreshed":
+                page.evaluate("loadPins()")
+        elif case == "read failed":
+            page.route(url, lambda route: route.abort(), times=1)
+        before = find_record(ps.APP.snapshot_pins(), pid)
+        shown = before["rev"] if case == "retried and refreshed" else closed["rev"]
+        self.assertEqual(page.evaluate("DONE_ALL[0].rev"), shown)
+        undo.click()
+        settle(page)
+        self.assertEqual(undo.count(), 0)
+        if case == "unchanged":
+            self.assertEqual(self.state(pid), "open")
+            self.assertEqual(page.evaluate("OPEN_ALL[0].rev"), closed["rev"] + 1)
+        else:
+            self.assertEqual(find_record(ps.APP.snapshot_pins(), pid), before)
+            self.assertEqual(page.evaluate("DONE_ALL[0].rev"), before["rev"])
+            warning = "서버에 닿지 않습니다" if case == "read failed" else "최신 값을 불러왔습니다"
+            self.assertIn(warning, page.inner_text(".nt-banner"))
+
     def conflict(self, screen, person):
         """Alice's [확인] on an agent-closed pin, then - while its undo is up - the pin closed again by the agent or by a
         person straight to done; [x] on the undo sends the confirm now. Returns (page, pin id)."""

@@ -36,6 +36,7 @@ import {
   SAVING_LINES,
   pageLineSlot,
   NEXT_PRESS,
+  PAGE_SAVE_KEYS,
   TAKEN_BACK_HOLD,
   KEY_SAVE_OUT,
   LINE_SAVE_ERROR,
@@ -197,8 +198,10 @@ function pageVerdictBody(answer: PickAnswer, kind: string | undefined): Record<s
 // target's name, with the visit it was made in. A save runs on these - not on the document on screen when it runs - so
 // a press made before switching documents is saved, and one queued meanwhile is too (pressPageVerdict,
 // savePageVerdict). null when the page is not there.
+/** Capture the signed-in person and page at press time so later visits cannot inherit that press's key. */
 function pageSaveContext(page: number): {
   doc: string | null;
+  login: string;
   kind: string | undefined;
   build: string;
   w: number;
@@ -210,6 +213,7 @@ function pageSaveContext(page: number): {
   if (!META || !facts) return null;
   return {
     doc: DOC,
+    login: META.me.login,
     kind: META.kind,
     build: META.pages_build || '',
     w: facts.pt_w,
@@ -231,7 +235,7 @@ function pageSaveContext(page: number): {
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
 // page's verdict by then. No save opens the reason popover: the line offers [이유 추가], and 'Enter 이유 쓰기' while
 // the keys act on it.
-/** Save the pressed page verdict and hand the keyboard focus to its reason only after a verified write. */
+/** Reuse a matching press's key until the line catches up. Only a verified write may hand focus to its reason. */
 async function savePageVerdict(
   page: number,
   key: string,
@@ -290,6 +294,10 @@ async function savePageVerdict(
   LINE_UNDO_OFFERS.delete(slot);
   SAVING_LINES.set(slot, key);
   drawPageVerdicts();
+  // Bind the retry before picking. A list read during the pick may show this very verdict and retire its key.
+  const pending = currentVisit(visit) ? PAGE_SAVE_KEYS.get(page) : undefined,
+    retry = pending?.key === key ? pending.idem : undefined;
+  if (pending && !retry) PAGE_SAVE_KEYS.delete(page);
   if (onUndo) refocusLineWord(page, key);
   try {
     const answer = (
@@ -328,15 +336,24 @@ async function savePageVerdict(
       assignee: ASSIGNEE_AGENT,
       verdict: key,
     });
-    const idem = composerQueue().keyed() ? composerQueue().key() : undefined;
-    if (idem !== undefined) body.idem = idem;
+    // A lost reply and a lost replay lookup leave the word unpressed. So does a failed list read after success.
+    // Keep only the key in this visit, never a verdict in the offline queue.
+    const idem = composerQueue().keyed() ? retry || composerQueue().key() : undefined;
+    if (idem !== undefined) {
+      body.idem = idem;
+      if (!retry && currentVisit(visit))
+        PAGE_SAVE_KEYS.set(page, { visit, login: context.login, build: context.build, previousId, key, idem });
+    }
     let id;
     try {
       const { data } = await api('POST /api/pin', { body, what: '판정 저장', silent: true });
       if (!savedPin(data)) throw new Error('POST /api/pin answered no pin');
       id = data.id;
     } catch (error) {
-      if (isApiError(error) && error.status && error.status < 500) throw error;
+      if (isApiError(error) && error.status && error.status < 500) {
+        if (currentVisit(visit)) PAGE_SAVE_KEYS.delete(page);
+        throw error;
+      }
       const result = idem && composerQueue().keyed() ? await lookupPinSave(idem, context.doc, API_WAIT.READ) : null;
       if (!result || isRefusal(result)) throw error;
       id = result.id;

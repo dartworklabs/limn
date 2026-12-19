@@ -55,13 +55,18 @@ def request_rebuild(D: Target, run: Callable[[Target], R]) -> R | ViewOnlyNoRebu
 def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
     """Whether startup builds D: never a document the browser draws (D.renders_in_browser - a Markdown or text document), which
     has no PDF and no page images to make; a watched document (D.watches_files - a view-only PDF) when its file changed
-    since its pages were rendered or it has no page images at dpi (--no-build does not apply to it); a LaTeX document
+    since its pages were rendered or it has no page images at dpi (--no-build does not apply to it). Withholding
+    a different PDF's pages does not invalidate an unchanged failed attempt. Build a LaTeX or Typst document
     unless no_build (--no-build), and even then when its PDF or its page images are missing. Reads the page directory
     on screen and, for a watched document, its file's signature; reads nothing for a document the browser draws."""
     if D.renders_in_browser:
         return False
     if D.watches_files:
-        return engine.pdf_changed(D) or not build.page_list(build.cur_pages(D), dpi)
+        if engine.pdf_changed(D):
+            return True
+        if D.withheld_pages is not None and build.last_build_failed(D):
+            return False
+        return not build.page_list(build.cur_pages(D), dpi)
     return not no_build or not build.cur_pdf(D).exists() or not build.page_list(build.cur_pages(D), dpi)
 
 

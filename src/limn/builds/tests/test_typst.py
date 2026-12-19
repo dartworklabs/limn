@@ -10,13 +10,28 @@ from unittest.mock import patch
 from xml.etree import ElementTree
 
 import pytest
+from hypothesis import given, strategies as st
 
-from limn.builds import artifacts, engine, typst_parse
+from limn.builds import artifacts, engine, source_parse, typst_parse
 from limn.builds.queries import TypstGeometry
 from limn.builds.values import BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 
 from helpers import Base, jreq, pick, ps, req, set_config, split_resp
+
+
+@given(st.binary(min_size=16, max_size=16), st.sampled_from(["ok", "fail", "ok_errors", None]))
+def test_publication_identity_belongs_to_the_named_build_independently_of_the_last_attempt(digest, state):
+    """Only the named publication's own recorded fingerprint can identify the Typst entry point."""
+    fingerprint = digest.hex()
+    other = bytes(byte ^ 1 for byte in digest).hex()
+    by = {"pages": {"src_hash": fingerprint}, "pages-20260101000000": {"src_hash": other}}
+    history = {"by": by, "last": {"state": state, "build": "pages-20260101000000"}}
+    assert source_parse.publication_matches(history, "pages", fingerprint)
+    assert not source_parse.publication_matches(history, "pages", other)
+    assert not source_parse.publication_matches(history, "pages-20260101000001", fingerprint)
+    by["pages"]["seeded"] = True
+    assert not source_parse.publication_matches(history, "pages", fingerprint)
 
 
 @pytest.mark.parametrize(
@@ -156,6 +171,39 @@ class Typst(Base):
             self.assertIsInstance(self.builds.init_doc(doc, no_build=True, wait=True), BuildSkipped)
             pdf = artifacts.cur_pages(doc) / doc.pdf_name
             self.assertIn(folder.name, subprocess.check_output(["pdftotext", pdf, "-"], text=True))
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("limn-typst", "pdftoppm", "pdfinfo")),
+        "needs limn-typst and Poppler",
+    )
+    def test_no_build_restores_the_published_typst_manuscript_after_a_later_failure(self):
+        """A timeout on the same inputs or a failed remap leaves the original PDF available to its registration."""
+        other = self.src / "other"
+        other.mkdir()
+        (other / self.doc.main.name).write_text("Other manuscript.")
+        first = self.builds.build_all(self.doc)
+        self.assertIsInstance(first, BuildOk)
+        original = (self.doc.dir / first.build / self.doc.pdf_name).read_bytes()
+        set_config(timeout=0)
+        for root in (self.src, other):
+            with self.subTest(root=root):
+                attempt = Doc("paper", "Paper", "typst", root, root / self.doc.main.name, paths=ps.APP.C.paths)
+                ps.APP.set_docs([attempt])
+                failed = self.builds.init_doc(attempt, no_build=False, wait=True)
+                self.assertIsInstance(failed, BuildFailed)
+                self.assertEqual(failed.kind, "timeout")
+                if root == self.src:
+                    self.assertEqual(failed.src_hash, first.src_hash)
+                else:
+                    self.assertEqual(split_resp(self.talk(req("GET", "/pdf?doc=paper")))[0], 404)
+                restart = Doc("paper", "Paper", "typst", self.src, self.doc.main, paths=ps.APP.C.paths)
+                ps.APP.set_docs([restart])
+                result = self.builds.init_doc(restart, no_build=True, wait=True)
+                code, _, body = split_resp(self.talk(req("GET", "/pdf?doc=paper")))
+                self.assertEqual(code, 200)
+                self.assertEqual(body, original)
+                self.assertIsInstance(result, BuildSkipped)
+                self.assertEqual(artifacts.state_snapshot(restart)["state"], "fail")
 
     @unittest.skipUnless(
         all(shutil.which(tool) for tool in ("limn-typst", "pdftotext", "pdftoppm", "pdfinfo")),

@@ -18,7 +18,7 @@ import {
 } from '../app/state.ts';
 import { restoreDroppedPin } from './flow-restore.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
-import { api, isApiError, isRefusal } from '../platform/api.ts';
+import { API_WAIT, api, isApiError, isRefusal } from '../platform/api.ts';
 import {
   NOTICE_ACT_WAIT,
   NOTICE_LATE_SRC,
@@ -48,11 +48,16 @@ interface CloseAttempt {
   readonly baseRev: number;
   readonly login: string | undefined;
 }
-/** An already closed pin also answers 200. A different revision or known closer rules out our own close. */
-function matchesClose(pin: Pin | null, attempt: CloseAttempt): boolean {
-  if (pin?.rev !== attempt.baseRev + 1) return false;
+/** Keep the revision an undo may target. A no-op 200 can also report another writer's close. */
+function closeRevision(id: number, pin: Pin | null, attempt: CloseAttempt): number | undefined {
+  if (pin?.id !== id || pin.rev !== attempt.baseRev + 1 || pinState(pin) === PIN_STATE.OPEN) return undefined;
   const by = pin.closed_by?.login;
-  return !by || !attempt.login || by === attempt.login;
+  return !by || !attempt.login || by === attempt.login ? pin.rev : undefined;
+}
+/** Report a stale close or undo only once the replacement list has actually arrived. */
+async function closeConflict() {
+  if (await loadPinsNow())
+    bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
 }
 /** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
 async function closePin(id: number, original?: CloseAttempt) {
@@ -72,14 +77,12 @@ async function closePin(id: number, original?: CloseAttempt) {
       expect: [409],
       retry: () => closePin(id, attempt),
     });
-    if (status === 409 || isRefusal(data) || (data.ok && !matchesClose(data.pin, attempt))) {
-      if (await loadPinsNow())
-        bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
-      return;
-    }
+    if (status === 409 || isRefusal(data)) return closeConflict();
     if (!data.ok) {
       bannerNote(NOTICE_HOST.LIST, translateTemplate('완료 실패 — 핀 #{id} 이 없습니다', { id }), NOTICE_KIND.ERR);
     } else {
+      const revision = closeRevision(id, data.pin, attempt);
+      if (revision === undefined) return closeConflict();
       markMine(id);
       undoNote(
         NOTICE_PLACE.ROW,
@@ -89,7 +92,7 @@ async function closePin(id: number, original?: CloseAttempt) {
             : '핀 #{id} 완료',
           { id },
         ),
-        { label: '되돌리기', wait: true, fn: () => reopenPin(id) },
+        { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
         { pin: id, sec: 'open', prev: cardBefore, rec: record },
       );
     }
@@ -213,12 +216,31 @@ function confirmPin(id: number, guide?: ReviewClose) {
     rec: pin,
   });
 }
-// Undo of [완료] (its row's [되돌리기]). The viewer has no [다시 열기] button: a reply reopens by the server rule.
-// Silent: the card comes back. Resolves with whether the pin was reopened (the row waits for it, noticeAct).
-async function reopenPin(id: number): Promise<boolean> {
+/** Check the row's original close against the live pin and any newer list before sending its undo. */
+async function reopenPin(id: number, revision: number): Promise<boolean> {
   let ok = false;
   try {
-    await api('POST /api/pins/{id}/reopen', { id, what: '다시 열기', where: NOTICE_HOST.LIST });
+    const { data } = await api('GET /api/pins/{id}', {
+      id,
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      wait: API_WAIT.READ,
+    });
+    const current = data?.pin;
+    if (
+      current?.id !== id ||
+      current.rev !== revision ||
+      pinState(current) === PIN_STATE.OPEN ||
+      (findAnyPin(id)?.rev ?? 0) > revision
+    ) {
+      await closeConflict();
+      return false;
+    }
+    const answer = await api('POST /api/pins/{id}/reopen', { id, what: '다시 열기', where: NOTICE_HOST.LIST });
+    if (!answer.data?.ok || answer.data.pin?.id !== id || pinState(answer.data.pin) !== PIN_STATE.OPEN) {
+      await closeConflict();
+      return false;
+    }
     ok = true;
     markMine(id);
     quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));

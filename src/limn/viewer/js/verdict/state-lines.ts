@@ -1,3 +1,4 @@
+import type { Visit } from '../app/state.ts';
 import { DOC } from '../app/state.ts';
 
 let KEYED_PAGE = 0; // the page whose line the keys 1-5 act on (keyedPageFor), 0 for none
@@ -12,6 +13,19 @@ function pageLineSlot(page: number, doc?: string | null) {
 }
 // the page lines whose verdict is being saved (pageLineSlot), with the word it saves
 const SAVING_LINES: Map<string, string> = new Map();
+
+/** A page press may be retried until the list shows a change to that line, even if the save itself answered. */
+const PAGE_SAVE_KEYS = new Map<
+  number,
+  {
+    readonly visit: Visit;
+    readonly login: string;
+    readonly build: string;
+    readonly previousId: number;
+    readonly key: string;
+    readonly idem: string;
+  }
+>();
 
 // The lines whose save out was a digit key's (pageLineSlot): Enter on any control of that line then means the reason,
 // one intent with the key (openReasonOnEnter). On the word the focus rests on it pressed that word: a second verdict,
@@ -57,6 +71,7 @@ export {
   LINE_SAVE_ERROR,
   LINE_UNDO_OFFERS,
   NEXT_PRESS,
+  PAGE_SAVE_KEYS,
   READING_LINE_PAGE,
   SAVING_LINES,
   TAKEN_BACK_HOLD,

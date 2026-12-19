@@ -7197,6 +7197,88 @@ class ReviewRound(VerdictBase):
         )
 
 
+class PageVerdictRetry(VerdictBase):
+    """A page press stays one write until the list catches up or the person makes a different choice."""
+
+    def lose_answers(self, page):
+        """Let the real handler save and look up the verdict, then lose both answers before the next poll."""
+        page.evaluate(NO_POLL)
+
+        def lose(route):
+            """Hide only the response, including for a replay-only lookup."""
+            self.forward(_Swallowed(route))
+            route.abort()
+
+        page.route("**/api/pin", lose, times=2)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        (saved,) = self.pins().values()
+        self.assertEqual(saved["verdict"], "채택")
+        return saved["id"]
+
+    def test_retry_before_refresh_recovers_the_original_verdict(self):
+        """A repeat after losing both answers recovers the first pin and offers to withdraw that pin."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_list_catching_up_during_the_retry_does_not_issue_a_new_key(self):
+        """A list refresh while the retry picks its figure cannot turn that retry into another new verdict."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        self.held_pick = []
+        page.locator(WORD % (1, "채택")).click()
+        (pick,) = self._take_held(page, "held_pick", "no pick on retry", 10000)
+        page.evaluate("loadPins()")
+        self.assertEqual(page.evaluate(LINE, 1)["pin"], str(saved))
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+
+    def test_retry_after_a_failed_list_read_recovers_the_saved_verdict(self):
+        """Even an acknowledged save can leave its word unpressed if the following list read fails."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        page.route("**/api/pins?all=1", lambda route: route.abort(), times=1)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        (saved,) = self.pins()
+        self.assertIsNone(page.evaluate(LINE, 1)["pin"])
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertEqual(list(self.pins()), [saved])
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+
+    def test_changed_word_supersedes_the_uncertain_verdict(self):
+        """A different choice before the list refreshes saves a new verdict and makes it current."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        page.locator(WORD % (1, "보류")).click()
+        settle(page)
+        pins = self.pins()
+        current = page.evaluate(LINE, 1)["cancel"]
+        self.assertEqual({number: pin["verdict"] for number, pin in pins.items()}, {saved: "채택", current: "보류"})
+        self.assertNotEqual(current, saved)
+
+    def test_withdrawn_verdict_is_not_replayed_after_refresh(self):
+        """Once the line has shown the saved pin, withdrawing it and choosing again creates a fresh pin."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        self.reload(page)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], saved)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        self.reload(page)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        (fresh,) = self.pins().values()
+        self.assertNotEqual(fresh["id"], saved)
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh["id"])
+
+
 class RcFixes(VerdictBase):
     """The 0.4.34 RC's test round, the line's logic and reasons: keys and Enter (each item's number in its name's docstring),
     focus that stays on its page, a jump still gliding, queued presses across documents, a verdict taken back while its

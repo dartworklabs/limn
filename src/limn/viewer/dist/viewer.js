@@ -30800,11 +30800,16 @@ function placeReadingMark(mark, onlyIfCovered = false) {
 // [되돌리기] (reopenPin) for NOTICE_MS - other presses never end it (docs/handbook/viewer.md §알림 자리). A refusal: a
 // banner on top of the panel.
 /** The card revision and actor of the first press, shared by all its retries. */
-/** An already closed pin also answers 200. A different revision or known closer rules out our own close. */
-function matchesClose(pin, attempt) {
-  if (pin?.rev !== attempt.baseRev + 1) return false;
+/** Keep the revision an undo may target. A no-op 200 can also report another writer's close. */
+function closeRevision(id, pin, attempt) {
+  if (pin?.id !== id || pin.rev !== attempt.baseRev + 1 || pinState(pin) === PIN_STATE.OPEN) return undefined;
   const by = pin.closed_by?.login;
-  return !by || !attempt.login || by === attempt.login;
+  return !by || !attempt.login || by === attempt.login ? pin.rev : undefined;
+}
+/** Report a stale close or undo only once the replacement list has actually arrived. */
+async function closeConflict() {
+  if (await loadPinsNow())
+    bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
 }
 /** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
 async function closePin(id, original) {
@@ -30824,14 +30829,12 @@ async function closePin(id, original) {
       expect: [409],
       retry: () => closePin(id, attempt),
     });
-    if (status === 409 || isRefusal(data) || (data.ok && !matchesClose(data.pin, attempt))) {
-      if (await loadPinsNow())
-        bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
-      return;
-    }
+    if (status === 409 || isRefusal(data)) return closeConflict();
     if (!data.ok) {
       bannerNote(NOTICE_HOST.LIST, translateTemplate('완료 실패 — 핀 #{id} 이 없습니다', { id }), NOTICE_KIND.ERR);
     } else {
+      const revision = closeRevision(id, data.pin, attempt);
+      if (revision === undefined) return closeConflict();
       markMine(id);
       undoNote(
         NOTICE_PLACE.ROW,
@@ -30841,7 +30844,7 @@ async function closePin(id, original) {
             : '핀 #{id} 완료',
           { id },
         ),
-        { label: '되돌리기', wait: true, fn: () => reopenPin(id) },
+        { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
         { pin: id, sec: 'open', prev: cardBefore, rec: record },
       );
     }
@@ -30965,12 +30968,31 @@ function confirmPin(id, guide) {
     rec: pin,
   });
 }
-// Undo of [완료] (its row's [되돌리기]). The viewer has no [다시 열기] button: a reply reopens by the server rule.
-// Silent: the card comes back. Resolves with whether the pin was reopened (the row waits for it, noticeAct).
-async function reopenPin(id) {
+/** Check the row's original close against the live pin and any newer list before sending its undo. */
+async function reopenPin(id, revision) {
   let ok = false;
   try {
-    await api('POST /api/pins/{id}/reopen', { id, what: '다시 열기', where: NOTICE_HOST.LIST });
+    const { data } = await api('GET /api/pins/{id}', {
+      id,
+      what: '핀 읽기',
+      where: NOTICE_HOST.LIST,
+      wait: API_WAIT.READ,
+    });
+    const current = data?.pin;
+    if (
+      current?.id !== id ||
+      current.rev !== revision ||
+      pinState(current) === PIN_STATE.OPEN ||
+      (findAnyPin(id)?.rev ?? 0) > revision
+    ) {
+      await closeConflict();
+      return false;
+    }
+    const answer = await api('POST /api/pins/{id}/reopen', { id, what: '다시 열기', where: NOTICE_HOST.LIST });
+    if (!answer.data?.ok || answer.data.pin?.id !== id || pinState(answer.data.pin) !== PIN_STATE.OPEN) {
+      await closeConflict();
+      return false;
+    }
     ok = true;
     markMine(id);
     quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));
@@ -35817,6 +35839,9 @@ function pageLineSlot(page, doc) {
 // the page lines whose verdict is being saved (pageLineSlot), with the word it saves
 const SAVING_LINES = new Map();
 
+/** A page press may be retried until the list shows a change to that line, even if the save itself answered. */
+const PAGE_SAVE_KEYS = new Map();
+
 // The lines whose save out was a digit key's (pageLineSlot): Enter on any control of that line then means the reason,
 // one intent with the key (openReasonOnEnter). On the word the focus rests on it pressed that word: a second verdict,
 // over the one being saved.
@@ -40530,8 +40555,7 @@ function watchLineChips(line) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
-// Draws the page verdict line under every page after the pages, the pin lists or the build change. Without page
-// verdicts every line goes and the marks draw every pin.
+/** Redraw verdicts and retire retry keys as soon as a line changes, before a withdrawal can restore its old state. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
     focused = focusedElement();
@@ -40544,6 +40568,7 @@ function drawPageVerdicts() {
   // A document with no page lines has no reason field either: a session left from the one before (or from this one
   // before its words went) closes here, its text saved - syncReasonSession, after this, is never reached for it.
   if (!verdicts || !META) {
+    PAGE_SAVE_KEYS.clear();
     if (REASON_SESSION) leaveReason();
     $$('#doc .pv,#doc .pv-sum').forEach((element) => element.remove());
     removePanel();
@@ -40556,6 +40581,15 @@ function drawPageVerdicts() {
   try {
     syncReasonSession();
     const map = pageVerdictPins();
+    for (const [page, press] of PAGE_SAVE_KEYS) {
+      if (
+        !currentVisit(press.visit) ||
+        press.login !== META.me.login ||
+        press.build !== (META.pages_build || '') ||
+        press.previousId !== (map.get(page)?.[0]?.id ?? 0)
+      )
+        PAGE_SAVE_KEYS.delete(page);
+    }
     const readingPage = heldReadingPage();
     setReadingLinePages(readingPage, keyedPageFor(readingPage));
     // Beside the pages: one panel for the reading page, and every page's verdicts are its - none draws a page-size
@@ -41486,11 +41520,13 @@ function pageVerdictBody(answer, kind) {
 // target's name, with the visit it was made in. A save runs on these - not on the document on screen when it runs - so
 // a press made before switching documents is saved, and one queued meanwhile is too (pressPageVerdict,
 // savePageVerdict). null when the page is not there.
+/** Capture the signed-in person and page at press time so later visits cannot inherit that press's key. */
 function pageSaveContext(page) {
   const facts = META && META.pages[page - 1];
   if (!META || !facts) return null;
   return {
     doc: DOC,
+    login: META.me.login,
     kind: META.kind,
     build: META.pages_build || '',
     w: facts.pt_w,
@@ -41512,7 +41548,7 @@ function pageSaveContext(page) {
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
 // page's verdict by then. No save opens the reason popover: the line offers [이유 추가], and 'Enter 이유 쓰기' while
 // the keys act on it.
-/** Save the pressed page verdict and hand the keyboard focus to its reason only after a verified write. */
+/** Reuse a matching press's key until the line catches up. Only a verified write may hand focus to its reason. */
 async function savePageVerdict(
   page,
   key,
@@ -41571,6 +41607,10 @@ async function savePageVerdict(
   LINE_UNDO_OFFERS.delete(slot);
   SAVING_LINES.set(slot, key);
   drawPageVerdicts();
+  // Bind the retry before picking. A list read during the pick may show this very verdict and retire its key.
+  const pending = currentVisit(visit) ? PAGE_SAVE_KEYS.get(page) : undefined,
+    retry = pending?.key === key ? pending.idem : undefined;
+  if (pending && !retry) PAGE_SAVE_KEYS.delete(page);
   if (onUndo) refocusLineWord(page, key);
   try {
     const answer = (
@@ -41609,15 +41649,24 @@ async function savePageVerdict(
       assignee: ASSIGNEE_AGENT,
       verdict: key,
     });
-    const idem = composerQueue().keyed() ? composerQueue().key() : undefined;
-    if (idem !== undefined) body.idem = idem;
+    // A lost reply and a lost replay lookup leave the word unpressed. So does a failed list read after success.
+    // Keep only the key in this visit, never a verdict in the offline queue.
+    const idem = composerQueue().keyed() ? retry || composerQueue().key() : undefined;
+    if (idem !== undefined) {
+      body.idem = idem;
+      if (!retry && currentVisit(visit))
+        PAGE_SAVE_KEYS.set(page, { visit, login: context.login, build: context.build, previousId, key, idem });
+    }
     let id;
     try {
       const { data } = await api('POST /api/pin', { body, what: '판정 저장', silent: true });
       if (!savedPin(data)) throw new Error('POST /api/pin answered no pin');
       id = data.id;
     } catch (error) {
-      if (isApiError(error) && error.status && error.status < 500) throw error;
+      if (isApiError(error) && error.status && error.status < 500) {
+        if (currentVisit(visit)) PAGE_SAVE_KEYS.delete(page);
+        throw error;
+      }
       const result = idem && composerQueue().keyed() ? await lookupPinSave(idem, context.doc, API_WAIT.READ) : null;
       if (!result || isRefusal(result)) throw error;
       id = result.id;

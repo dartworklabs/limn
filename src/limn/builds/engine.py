@@ -687,23 +687,29 @@ def _stored_recipe(folder: Path) -> object:
 
 
 def _matches_registration(doc: Manuscript, pages: Path, state: Path) -> bool:
-    """Can startup reuse this publication for the registered source? Check the saved copy's recipe so an edit to
-    the checkout alone does not invalidate --no-build. For an older recipe or Typst, also require the last
-    successful publication's fingerprint. Only the fingerprint identifies the entry point among Typst inputs."""
+    """Can startup reuse this publication for the registered source?
+
+    A PDF watch signature can record a failed render. Only the published copy tells us which bytes made the
+    pages. Typst binds the entry point in the publication's own fingerprint, independent of any later failure.
+    For LaTeX, check the saved copy's recipe so an edit alone does not invalidate --no-build. An older recipe
+    without a registration still needs a successful last build with the current fingerprint."""
+    if doc.view_only:
+        digest = _file_digest(doc.main)
+        return digest is not None and digest == _file_digest(pages / doc.pdf_name)
     main = doc.main_rel.as_posix()
     if doc.uses_typst:
-        if main not in build.build_reads(doc, pages.name):
-            return False
-    else:
-        stored = _stored_recipe(pages)
-        if not source_parse.is_object(stored) or stored.get("main") != main:
-            return False
-        styles = warm.stored_styles(stored)
-        magic = magic_mode(doc)
-        if not warm.goes_cold(stored, _cold_digest(doc, styles, magic)):
-            return True
-        if warm.goes_cold(stored, _cold_digest(doc, styles, magic, legacy=True)):
-            return False
+        return main in build.build_reads(doc, pages.name) and source_parse.publication_matches(
+            build.load_builds(doc), pages.name, build.doc_fingerprint(doc, state)
+        )
+    stored = _stored_recipe(pages)
+    if not source_parse.is_object(stored) or stored.get("main") != main:
+        return False
+    styles = warm.stored_styles(stored)
+    magic = magic_mode(doc)
+    if not warm.goes_cold(stored, _cold_digest(doc, styles, magic)):
+        return True
+    if warm.goes_cold(stored, _cold_digest(doc, styles, magic, legacy=True)):
+        return False
     return warm.keeps_pages(build.load_builds(doc), pages.name, build.doc_fingerprint(doc, state))
 
 

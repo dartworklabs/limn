@@ -1,5 +1,6 @@
-"""Decode the optional forward SyncTeX input table independently of the published source lines."""
+"""Read source identity from publication history and the optional forward SyncTeX input table."""
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
 
@@ -11,6 +12,16 @@ SOURCE_FORMAT = 1
 def is_object(value: object) -> TypeGuard[dict[str, object]]:
     """JSON objects always have string keys."""
     return isinstance(value, dict)
+
+
+def publication_matches(history: Mapping[str, object], current: str, fingerprint: str) -> bool:
+    """Match the recorded source of the published folder even if a later attempt failed.
+
+    Exclude seeded entries, whose fingerprint can be inferred from the checkout at startup rather than the build.
+    """
+    by = history.get("by")
+    entry = by.get(current) if is_object(by) else None
+    return is_object(entry) and not entry.get("seeded") and entry.get("src_hash") == fingerprint
 
 
 def _is_list(value: object) -> TypeGuard[list[object]]:
