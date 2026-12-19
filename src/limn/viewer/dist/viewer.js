@@ -7382,6 +7382,7 @@ function drawPos() {
 // history is open, its base, rows, their document and whether more are listed, the range and what was seen of it, the
 // range's commits, base, summary line and counts, whether the list is open, and the range the list is to paint.
 const REVISION_VIEW = {
+  requested: false,
   seq: 0,
   files: [],
   whole: '',
@@ -7566,6 +7567,18 @@ function keepRevisionSource(whole, files) {
   REVISION_VIEW.files = files;
 }
 
+/** A tab can temporarily show the manuscript for layout or because it cannot compare this document. */
+function rememberRevisionMode(revisions, leaving) {
+  if (leaving !== 'tab') {
+    REVISION_VIEW.requested = revisions;
+    return;
+  }
+  // The next document has its own commits, pin return path and update messages.
+  REVISION_VIEW.commit = '';
+  REVISION_VIEW.back = null;
+  REVISION_VIEW.want = null;
+}
+
 /** Forget the pin when returning to the manuscript. */
 function clearRevisionTarget() {
   REVISION_VIEW.target = null;
@@ -7573,7 +7586,8 @@ function clearRevisionTarget() {
 
 /** Invalidate the history list so the next visit reloads its document. */
 function forgetRevisionRows() {
-  REVISION_VIEW.rowsDoc = '';
+  // A relayout can redraw the list before the next document's history arrives.
+  setRevisionRows([], null, false, false);
 }
 
 /** Show all loaded history rows on a narrow screen. */
@@ -10879,15 +10893,20 @@ function restoreView(view) {
 // translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
 // Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
 // the person has moved on from since).
-async function switchDoc(doc, arrive) {
+async function switchDoc(
+  doc,
+  { keepMode = false, arrive } = {},
+) {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
   pageNavigation().leaveSearch(); // the search belongs to the document left (pdf/flow.ts)
   const active = document.activeElement,
     inPages = !!active && !!active.closest && !!active.closest('#left');
-  if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
-  saveView();
+  if (!keepMode) {
+    if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
+    saveView();
+  }
   documentWork().parkDraft();
   documentWork().cancelRepick();
   if (COMPOSE.current || !$('#composer').hidden) documentWork().cancelSelection(false);
@@ -10903,7 +10922,7 @@ async function switchDoc(doc, arrive) {
           what: '문서 열기',
           where: NOTICE_HOST.LINE,
           retry: () => {
-            switchDoc(doc);
+            switchDoc(doc, { keepMode });
           },
         })
       ).data;
@@ -10919,6 +10938,12 @@ async function switchDoc(doc, arrive) {
       return false;
     }
   }
+  // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
+  // measurable to save and restore their reading positions. Restore the mode in the same frame.
+  if (keepMode) {
+    if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT, 'tab');
+    saveView();
+  }
   setDoc(doc);
   setMeta(meta);
   META_BY.set(doc, meta);
@@ -10926,7 +10951,9 @@ async function switchDoc(doc, arrive) {
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  if (arrive && seq === SWITCHSEQ) arrive();
+  if (keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST)
+    changesView().setMode(VIEW_MODE.REVISIONS);
+  else if (arrive && seq === SWITCHSEQ) arrive();
   documentWork().openDraft();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
@@ -11007,7 +11034,7 @@ window.addEventListener('hashchange', followHash);
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
-  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc);
+  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.
@@ -21051,8 +21078,9 @@ function setRevisionFormat(format) {
 // button ([변경사항 ▾] in the changes view) follow; leaving the changes view forgets the pin it was opened for and
 // redraws the pages. The mark badges' press areas are measured again as the pages show (markHitSides: marks drawn
 // meanwhile had no boxes).
-function setViewMode(mode) {
+function setViewMode(mode, leaving) {
   const revisions = mode === VIEW_MODE.REVISIONS;
+  rememberRevisionMode(revisions, leaving);
   if (!revisions && document.body.classList.contains('revision-open')) leaveRevisions();
   // the pages are still drawn: keep the spot the way back returns to
   if (revisions && !document.body.classList.contains('revision-open')) keepSpot();
@@ -21093,6 +21121,18 @@ async function loadRevisions() {
     target = REVISION_VIEW.target,
     again = !target && REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0;
   clearRevisionPdf();
+  if (!again) {
+    // A slow or failed history read must not leave the previous document's actions on screen.
+    delete $('#revision-view').dataset.format;
+    $('#revision-range').hidden = true;
+    $('#revision-controls').hidden = true;
+    $('#revision-commits').hidden = true;
+    $('#revision-note').hidden = true;
+    $('#revision-warning').hidden = true;
+    $('#revision-status').textContent = '';
+    $('#revision-file-row').hidden = true;
+    drawRevisionOther(null);
+  }
   list.hidden = false;
   list.textContent = '최근 변경사항을 읽는 중입니다.';
   out.textContent = '';
@@ -22111,6 +22151,7 @@ function visitNow() {
 // What a switch to document doc asks the pair place with: null unless doc is the linked partner of the document on
 // screen, the connection is up and a page of a build stands under the reading point.
 function placeAsk(doc) {
+  if (document.body.classList.contains('revision-open')) return null;
   const leaving = DOC,
     entry = docInfo(leaving),
     facts = entry ? entry.pair : undefined;
@@ -22177,7 +22218,7 @@ function sayArrival(answer) {
 async function switchDocByTab(doc) {
   const ask = placeAsk(doc);
   if (!ask) {
-    await switchDoc(doc);
+    await switchDoc(doc, { keepMode: true });
     return;
   }
   const memo = rememberedPlace(ask);
@@ -22186,9 +22227,12 @@ async function switchDocByTab(doc) {
   // The touches counted when the switch started: input while an uncached document's meta is read counts too.
   const remembered = came !== null,
     touches = PAIR_TOUCHES,
-    switching = switchDoc(ask.arriving, () => {
-      asked = { ...visitNow(), touches };
-      if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
+    switching = switchDoc(ask.arriving, {
+      keepMode: true,
+      arrive: () => {
+        asked = { ...visitNow(), touches };
+        if (came) arriveAt(ask, came.answer, came.elapsedMs, asked, true);
+      },
     });
   if (!remembered) {
     const started = performance.now();
@@ -22270,7 +22314,7 @@ async function goToSide(doc, side) {
   if (doc === DOC) {
     showManuscript();
     land(false);
-  } else await switchDoc(doc, () => land(true));
+  } else await switchDoc(doc, { arrive: () => land(true) });
 }
 // A press on row `index` of the lag list: its source side (act 'lag-go') or its translation side ('lag-pair'), each on
 // its own document of the pair on screen (goToSide). Nothing is asked while the connection is lost or when the row is
@@ -22346,7 +22390,7 @@ async function showPairPlace(doc, range, partner, button = null) {
   if (partner === DOC) {
     showManuscript();
     land(false);
-  } else await switchDoc(partner, () => land(true));
+  } else await switchDoc(partner, { arrive: () => land(true) });
 }
 
 // Redraws what shows the pair's facts: the link switch wherever it stands (drawDocTabs places it in the row, the
@@ -29111,7 +29155,7 @@ function visitPin(id, fromMark = false) {
   if (!pin) return;
   const doc = pdoc(pin);
   if (doc && DOC && doc !== DOC && docInfo(doc)) {
-    void switchDoc(doc, () => visitPin(id));
+    void switchDoc(doc, { arrive: () => visitPin(id) });
     return;
   }
   pinAtRest = null;

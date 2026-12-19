@@ -176,6 +176,94 @@ class SplitBase(BrowserBase):
         os.utime(self.note, (later, later))
 
 
+class DocumentViewMode(SplitBase):
+    """A tab changes the document while keeping the viewer's mode."""
+
+    def test_tabs_keep_changes_and_each_manuscripts_reading_position(self):
+        page = self.view()
+        page.evaluate("restoreAnchor({page: 2, frac: 0.25})")
+        settle(page)
+        page.click("#view-revisions")
+        page.wait_for_selector("#revision-view")
+        held = self.hold(page, "/api/meta", "rv")
+        page.click("#doc-links [data-doc=rv]")
+        self.wait_held(page, held)
+        self.assertTrue(page.is_visible("#revision-view"))
+        self.release(held)
+        page.wait_for_function("DOC==='rv'")
+        self.assertEqual(page.get_attribute("#view-revisions", "aria-pressed"), "true")
+        page.wait_for_selector("#revision-list:has-text('Git')")
+        self.assertFalse(page.is_visible("#revision-commits"))
+        page.click("#doc-links [data-doc=ms]")
+        page.wait_for_function("DOC==='ms'")
+        self.assertTrue(page.is_visible("#revision-view"))
+        page.click("#view-manuscript")
+        settle(page)
+        self.assertEqual(page.evaluate("topAnchor().page"), 2)
+        page.click("#doc-links [data-doc=rv]")
+        page.wait_for_function("DOC==='rv'")
+        self.assertTrue(page.is_visible("#left"))
+
+    def test_resizing_during_a_slow_history_read_cannot_reopen_the_previous_list(self):
+        page = self.view()
+        row = {"id": "a" * 40, "parents": [], "subject": "Manuscript only"}
+        self.hold(
+            page, "/api/revisions", "ms", lambda route: route.fulfill(json={"available": True, "revisions": [row]})
+        )
+        page.click("#view-revisions")
+        page.wait_for_selector("#revision-commits .rc-row")
+        held = self.hold(page, "/api/revisions", "rv")
+        page.click("#doc-links [data-doc=rv]")
+        self.wait_held(page, held)
+        page.set_viewport_size({"width": 790, "height": 900})
+        page.wait_for_selector("body.lay-mid")
+        self.assertFalse(page.is_visible("#revision-commits"))
+        self.assertFalse(page.is_visible("#revision-controls"))
+        self.release(held)
+        page.wait_for_selector("#revision-list:has-text('Git')")
+
+    def test_a_failed_tab_switch_leaves_the_current_comparison_open(self):
+        page = self.view()
+        page.click("#view-revisions")
+        held = self.hold(page, "/api/meta", "rv")
+        page.click("#doc-links [data-doc=rv]")
+        self.wait_held(page, held)
+        for route in held["routes"]:
+            route.abort()
+        page.wait_for_function("SWITCH_TO===null")
+        self.assertEqual(self.state(page)["main"], "ms")
+        self.assertTrue(page.is_visible("#revision-view"))
+
+    def test_a_tab_without_a_changes_mode_temporarily_shows_its_manuscript(self):
+        page = self.view()
+        # Give the reviewer's PDF the same view capabilities as a Typst build.
+        meta = page.evaluate("async () => (await fetch('/api/meta?doc=rv')).json()")
+        meta["kind"] = "typst"
+        self.hold(page, "/api/meta", "rv", lambda route: route.fulfill(json=meta))
+        page.click("#view-revisions")
+        page.click("#doc-links [data-doc=rv]")
+        page.wait_for_function("DOC==='rv'")
+        self.assertTrue(page.is_visible("#left"))
+        self.assertFalse(page.is_visible("#view-revisions"))
+        page.click("#doc-links [data-doc=ms]")
+        page.wait_for_function("DOC==='ms'")
+        self.assertTrue(page.is_visible("#revision-view"))
+
+    def test_phone_navigation_keeps_changes_until_the_user_selects_manuscript(self):
+        page = self.view(device=PHONE)
+        page.tap("#btn-pos")
+        page.tap("#ns-view [data-mode=revisions]")
+        page.wait_for_selector("#revision-view")
+        page.tap("#btn-pos")
+        page.tap("#ns-docs-list [data-doc=rv]")
+        page.wait_for_function("DOC==='rv'")
+        self.assertTrue(page.is_visible("#revision-view"))
+        page.tap("#btn-pos")
+        self.assertEqual(page.get_attribute("#ns-view [data-mode=revisions]", "aria-checked"), "true")
+        page.tap("#ns-view [data-mode=manuscript]")
+        page.wait_for_selector("#left")
+
+
 class OpenAndClose(SplitBase):
     """[나란히 보기] opens the pane beside the main one; [×] closes it; the main pane keeps its page through both."""
 

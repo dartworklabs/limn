@@ -93,6 +93,11 @@ body.lay-narrow #revision-view[data-format=overlay] #revision-head{display:none}
 #revision-range button .k{margin-left:var(--space-1)}
 #revision-range button .lbl{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #revision-view[data-format=overlay] :is(#revision-range,#revision-commits,#revision-commits-toggle){display:none}
+/* Reserve the longer action's width so the format buttons stay put when the label changes. */
+#revision-commits-toggle .labels{display:grid}
+#revision-commits-toggle .labels>span{grid-area:1/1}
+#revision-commits-toggle[aria-expanded=true] .labels>span:last-child,
+#revision-commits-toggle[aria-expanded=false] .labels>span:first-child{visibility:hidden}
 #revision-commits-toggle[aria-expanded=true] .ic{transform:rotate(90deg)}
 #revision-body{flex:1;min-height:0;display:flex}
 #revision-pane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
@@ -146,8 +151,11 @@ button.rc-row{position:relative;display:flex;align-items:stretch;justify-content
   #revision-range button:not([data-range=last]){flex-shrink:0}
   #revision-controls{padding-inline:var(--space-2)}
 }
-@container revision (width < 360px){
+@container revision (width < 384px){
   #revision-controls>button{padding-inline:var(--space-1)}
+}
+@container revision (width < 340px){
+  #revision-commits-toggle .ic{display:none}
 }
 /* The phone and tablet sheet: the quick range spans the header, the list sits above the changes (REVISION_PHONE_ROWS rows until
    [더 보기]) and scrolls with the source diff in one box; the comparison PDF keeps its own scroll box, a view tall, below it. */

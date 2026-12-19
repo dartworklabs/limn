@@ -804,7 +804,7 @@ function visitPin(id: number, fromMark = false) {
   if (!pin) return;
   const doc = pdoc(pin);
   if (doc && DOC && doc !== DOC && docInfo(doc)) {
-    void switchDoc(doc, () => visitPin(id));
+    void switchDoc(doc, { arrive: () => visitPin(id) });
     return;
   }
   pinAtRest = null;

@@ -40,7 +40,7 @@ import { refreshDoc } from './flow-rebuild.ts';
 import { NOTICE_HOST, isRecord } from '../platform/tables.ts';
 import { $, findMaybe, searchToPage, findAll, findElement } from '../platform/dom.ts';
 import { roveSegment } from '../platform/segments.ts';
-import { LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
+import { DOC_KIND, LAYOUT_MODE, VIEW_MODE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery, pdoc } from './state.ts';
 import {
   changesView,
@@ -473,15 +473,20 @@ function restoreView(view: KeptView | undefined) {
 // translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
 // Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
 // the person has moved on from since).
-async function switchDoc(doc: string | undefined, arrive?: () => void): Promise<boolean> {
+async function switchDoc(
+  doc: string | undefined,
+  { keepMode = false, arrive }: { keepMode?: boolean; arrive?: () => void } = {},
+): Promise<boolean> {
   if (!doc || doc === DOC || !docInfo(doc)) return false;
   const seq = setSwitchseq(SWITCHSEQ + 1),
     navigation = NAVGEN;
   pageNavigation().leaveSearch(); // the search belongs to the document left (pdf/flow.ts)
   const active = document.activeElement,
     inPages = !!active && !!active.closest && !!active.closest('#left');
-  if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
-  saveView();
+  if (!keepMode) {
+    if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
+    saveView();
+  }
   documentWork().parkDraft();
   documentWork().cancelRepick();
   if (COMPOSE.current || !$('#composer').hidden) documentWork().cancelSelection(false);
@@ -497,7 +502,7 @@ async function switchDoc(doc: string | undefined, arrive?: () => void): Promise<
           what: '문서 열기',
           where: NOTICE_HOST.LINE,
           retry: () => {
-            switchDoc(doc);
+            switchDoc(doc, { keepMode });
           },
         })
       ).data;
@@ -513,6 +518,12 @@ async function switchDoc(doc: string | undefined, arrive?: () => void): Promise<
       return false;
     }
   }
+  // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
+  // measurable to save and restore their reading positions. Restore the mode in the same frame.
+  if (keepMode) {
+    if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT, 'tab');
+    saveView();
+  }
   setDoc(doc);
   setMeta(meta);
   META_BY.set(doc, meta);
@@ -520,7 +531,9 @@ async function switchDoc(doc: string | undefined, arrive?: () => void): Promise<
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
-  if (arrive && seq === SWITCHSEQ) arrive();
+  if (keepMode && changesView().wanted().requested && meta.kind !== DOC_KIND.TYPST)
+    changesView().setMode(VIEW_MODE.REVISIONS);
+  else if (arrive && seq === SWITCHSEQ) arrive();
   documentWork().openDraft();
   checkDocUpdate(doc, {}); // changed since this device last saw it (documents/flow-updates.ts)
   if (inPages && (!document.activeElement || document.activeElement === document.body)) searchToPage();
@@ -601,7 +614,7 @@ window.addEventListener('hashchange', followHash);
 function followHash() {
   const doc = hashDoc();
   splitPane().addressChanged();
-  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc);
+  if (doc && doc !== DOC && docInfo(doc) && !switchPending(doc)) switchDoc(doc, { keepMode: true });
 }
 // A #number/[보기]/[수정] on another document's pin: switches to that document, then calls `then` again (used by
 // jumpPin/openEdit at the very top). Returns true if it switched.

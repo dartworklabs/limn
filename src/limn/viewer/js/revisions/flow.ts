@@ -67,6 +67,7 @@ import {
   chooseSingleRevision,
   openRevisionTarget,
   keepRevisionSource,
+  rememberRevisionMode,
   clearRevisionTarget,
   forgetRevisionRows,
   expandRevisionRows,
@@ -291,8 +292,9 @@ function setRevisionFormat(format: string | undefined) {
 // button ([변경사항 ▾] in the changes view) follow; leaving the changes view forgets the pin it was opened for and
 // redraws the pages. The mark badges' press areas are measured again as the pages show (markHitSides: marks drawn
 // meanwhile had no boxes).
-function setViewMode(mode: string | undefined) {
+function setViewMode(mode: string | undefined, leaving?: 'tab') {
   const revisions = mode === VIEW_MODE.REVISIONS;
+  rememberRevisionMode(revisions, leaving);
   if (!revisions && document.body.classList.contains('revision-open')) leaveRevisions();
   // the pages are still drawn: keep the spot the way back returns to
   if (revisions && !document.body.classList.contains('revision-open')) keepSpot();
@@ -333,6 +335,18 @@ async function loadRevisions() {
     target = REVISION_VIEW.target,
     again = !target && REVISION_VIEW.rowsDoc === docKey && REVISION_VIEW.rows.length > 0;
   clearRevisionPdf();
+  if (!again) {
+    // A slow or failed history read must not leave the previous document's actions on screen.
+    delete $('#revision-view').dataset.format;
+    $('#revision-range').hidden = true;
+    $('#revision-controls').hidden = true;
+    $('#revision-commits').hidden = true;
+    $('#revision-note').hidden = true;
+    $('#revision-warning').hidden = true;
+    $('#revision-status').textContent = '';
+    $('#revision-file-row').hidden = true;
+    drawRevisionOther(null);
+  }
   list.hidden = false;
   list.textContent = '최근 변경사항을 읽는 중입니다.';
   out.textContent = '';

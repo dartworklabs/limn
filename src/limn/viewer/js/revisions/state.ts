@@ -21,6 +21,7 @@ import { DOC } from '../app/state.ts';
 // history is open, its base, rows, their document and whether more are listed, the range and what was seen of it, the
 // range's commits, base, summary line and counts, whether the list is open, and the range the list is to paint.
 interface RevisionViewState {
+  requested: boolean;
   seq: number;
   files: { name: string; text: string }[];
   whole: string;
@@ -52,6 +53,7 @@ interface RevisionViewState {
   want: { base: string; top: string } | null;
 }
 const REVISION_VIEW: RevisionViewState = {
+  requested: false,
   seq: 0,
   files: [],
   whole: '',
@@ -236,6 +238,18 @@ function keepRevisionSource(whole: string, files: RevisionViewState['files']) {
   REVISION_VIEW.files = files;
 }
 
+/** A tab can temporarily show the manuscript for layout or because it cannot compare this document. */
+function rememberRevisionMode(revisions: boolean, leaving?: 'tab') {
+  if (leaving !== 'tab') {
+    REVISION_VIEW.requested = revisions;
+    return;
+  }
+  // The next document has its own commits, pin return path and update messages.
+  REVISION_VIEW.commit = '';
+  REVISION_VIEW.back = null;
+  REVISION_VIEW.want = null;
+}
+
 /** Forget the pin when returning to the manuscript. */
 function clearRevisionTarget() {
   REVISION_VIEW.target = null;
@@ -243,7 +257,8 @@ function clearRevisionTarget() {
 
 /** Invalidate the history list so the next visit reloads its document. */
 function forgetRevisionRows() {
-  REVISION_VIEW.rowsDoc = '';
+  // A relayout can redraw the list before the next document's history arrives.
+  setRevisionRows([], null, false, false);
 }
 
 /** Show all loaded history rows on a narrow screen. */
@@ -308,6 +323,7 @@ export {
   chooseSingleRevision,
   openRevisionTarget,
   keepRevisionSource,
+  rememberRevisionMode,
   clearRevisionTarget,
   forgetRevisionRows,
   expandRevisionRows,

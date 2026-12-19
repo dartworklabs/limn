@@ -122,6 +122,8 @@ function markdownSurface(): MarkdownSurface {
 // What documents writes into the changes view before it opens (revisions/flow.ts REVISION_VIEW): the range to paint
 // and the pin it was opened for.
 interface ChangesWanted {
+  /** The viewer-wide mode, even while a manuscript is temporarily visible. */
+  readonly requested: boolean;
   want: { base: string; top: string } | null;
   target: RevTarget | null;
 }
@@ -130,7 +132,7 @@ interface ChangesView {
   /** The view's wanted range and pin, written in place. */
   wanted(): ChangesWanted;
   /** Shows the manuscript or the changes view. */
-  setMode(mode: string): void;
+  setMode(mode: string, leaving?: 'tab'): void;
   /** Reads the open document's commits again. */
   load(): void;
 }

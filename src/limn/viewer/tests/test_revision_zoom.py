@@ -134,11 +134,14 @@ class RevisionZoom(BrowserBase):
         page = self.comparison()
         page.click("#revision-zoom-in")
         width = page.locator(".revision-page").first.bounding_box()["width"]
-        toggle = page.get_by_role("button", name="커밋 목록", exact=True)
-        self.assertTrue(toggle.is_visible())
+        toggle = page.locator("#revision-commits-toggle")
+        self.assertEqual(toggle.inner_text(), "커밋 목록 접기")
+        pdf_x = page.locator("#revision-pdf-tab").bounding_box()["x"]
         toggle.click()
         self.assertFalse(page.is_visible("#revision-commits"))
         self.assertEqual(toggle.get_attribute("aria-expanded"), "false")
+        self.assertEqual(toggle.inner_text(), "커밋 목록 펼치기")
+        self.assertEqual(page.locator("#revision-pdf-tab").bounding_box()["x"], pdf_x)
         page.wait_for_function("w => document.querySelector('.revision-page').clientWidth > w + 1", arg=width)
         toggle.press("Enter")
         self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
@@ -156,17 +159,19 @@ class RevisionZoom(BrowserBase):
         self.assertLessEqual(history["y"] + history["height"], pane["y"] + 1)
         self.assertGreater(pane["width"], 450)
         self.assertLessEqual(pane["x"] + pane["width"], page.locator("#right").bounding_box()["x"] + 1)
-        page.get_by_role("button", name="커밋 목록", exact=True).click()
+        page.get_by_role("button", name="커밋 목록 접기", exact=True).click()
         self.assertGreater(page.locator("#revision-pane").bounding_box()["height"], pane["height"])
 
     def test_phone_commit_toggle_restores_the_list_above_the_comparison(self):
         """At a small phone width both format buttons fit beside the toggle and history reopens in view."""
         page = self.comparison(viewport={"width": 320, "height": 712}, lang="en", has_touch=True, is_mobile=True)
-        toggle = page.get_by_role("button", name="Commits", exact=True)
+        toggle = page.get_by_role("button", name="Hide commits", exact=True)
         self.assertEqual(toggle.bounding_box()["y"], page.locator("#revision-source-tab").bounding_box()["y"])
         toggle.tap()
         self.assertFalse(page.is_visible("#revision-commits"))
         page.tap("#revision-source-tab")
+        toggle = page.get_by_role("button", name="Show commits", exact=True)
+        self.assertEqual(toggle.bounding_box()["y"], page.locator("#revision-source-tab").bounding_box()["y"])
         self.assertFalse(page.is_visible("#revision-commits"))
         toggle.tap()
         self.assertTrue(page.is_visible("#revision-commits"))
