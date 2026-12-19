@@ -7278,6 +7278,34 @@ class PageVerdictRetry(VerdictBase):
         self.assertNotEqual(fresh["id"], saved)
         self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh["id"])
 
+    def test_verdict_already_in_trash_at_the_first_refresh_can_be_saved_again(self):
+        """The line never saw the original pin. Its replay identifies a withdrawn pin, so save a new one."""
+        page = self.on("fig")
+        saved = self.lose_answers(page)
+        self.assertEqual(self.call("POST", "/api/pins/%d/drop" % saved, {})[0], 200)
+        self.reload(page)
+        page.locator(WORD % (1, "채택")).click()
+        settle(page)
+        self.assertEqual(len(self.pins()), 1)
+        self.assertNotIn(saved, self.pins())
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], next(iter(self.pins())))
+
+    def test_repeat_queued_before_a_document_switch_keeps_its_original_key(self):
+        """A second press in the original visit remains a retry if both answers are lost after switching."""
+        page = self.on("fig")
+        page.evaluate(NO_POLL)
+        self.held = []
+        page.locator(WORD % (1, "채택")).click()
+        (first,) = self.take_held(page)
+        page.locator(WORD % (1, "채택")).click()
+        page.evaluate('switchDoc("rv")')
+        page.wait_for_function("DOC==='rv'&&META&&META.doc==='rv'")
+        self.forward(_Swallowed(first))
+        page.route("**/api/pin", lambda route: route.abort(), times=1)
+        first.abort()
+        settle(page)
+        self.assertEqual([(p["doc"], p["verdict"]) for p in self.pins().values()], [("fig", "채택")])
+
 
 class RcFixes(VerdictBase):
     """The 0.4.34 RC's test round, the line's logic and reasons: keys and Enter (each item's number in its name's docstring),

@@ -40,7 +40,7 @@ function setReadingLinePages(readingPage: number, keyedPage: number) {
 
 // The press made on a line while its save was out, by line (pageLineSlot) - the last one: applied when that save is
 // done (pressPageVerdict).
-const NEXT_PRESS: Map<string, { key: string; how: string }> = new Map();
+const NEXT_PRESS: Map<string, { key: string; how: string; visit: Visit }> = new Map();
 
 // A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press
 // takes back one).
