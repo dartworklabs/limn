@@ -43,16 +43,38 @@ def latest_version() -> str:
         github.close()
 
 
+def _environment() -> dict[str, str]:
+    """Leave project, interpreter and tool overrides out of package preparation."""
+    return {key: os.environ[key] for key in ("HOME", "PATH", "XDG_CACHE_HOME", "XDG_DATA_HOME") if key in os.environ}
+
+
+def _git(args: list[str], cwd: Path, message: str, *, timeout: int = 30) -> str:
+    """Use the shared Git process policy and restrict external transport to the official HTTPS origin."""
+    # Offline recovery imports this module from a standalone archive. Only the installed CLI prepares releases.
+    from limn.platform.git import run_git
+
+    try:
+        result = run_git(
+            args,
+            cwd,
+            timeout,
+            environ=_environment(),
+            extra_env={
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_ALLOW_PROTOCOL": "https",
+                "GIT_CEILING_DIRECTORIES": str(cwd.parent),
+            },
+        )
+        result.check_returncode()
+        return result.stdout
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        raise RuntimeError(message) from None
+
+
 def _run(args: list[str], cwd: Path, message: str, *, timeout: int = 30, tools: Path | None = None) -> bytes:
-    """Run a bounded command without inheriting project Git, uv or Python overrides or logging its output."""
-    env = {key: os.environ[key] for key in ("HOME", "PATH", "XDG_CACHE_HOME", "XDG_DATA_HOME") if key in os.environ}
-    env.update(
-        GIT_TERMINAL_PROMPT="0",
-        GIT_CONFIG_GLOBAL=os.devnull,
-        GIT_CONFIG_NOSYSTEM="1",
-        GIT_ALLOW_PROTOCOL="https",
-        GIT_CEILING_DIRECTORIES=str(cwd.parent),
-    )
+    """Run uv or the staged command without logging its output."""
+    env = _environment()
     if tools is not None:
         env.update(UV_TOOL_DIR=str(tools / "tools"), UV_TOOL_BIN_DIR=str(tools / "bin"))
     try:
@@ -73,8 +95,8 @@ def _run(args: list[str], cwd: Path, message: str, *, timeout: int = 30, tools: 
 def _commit(version: str, cwd: Path) -> str:
     """Resolve only the official tag, accounting for annotated tags as well as lightweight ones."""
     ref = f"refs/tags/v{version}"
-    raw = _run(
-        ["git", "-c", "http.followRedirects=false", "ls-remote", "--exit-code", "--tags", REPOSITORY, ref, ref + "^{}"],
+    raw = _git(
+        ["-c", "http.followRedirects=false", "ls-remote", "--exit-code", "--tags", REPOSITORY, ref, ref + "^{}"],
         cwd,
         "cannot resolve official Limn tag",
     )
@@ -141,10 +163,9 @@ def _build(version: str, commit: str, workspace: Path, uv: Path, python: Path) -
     """Fetch by pinned commit and build only that checkout in a fresh, disposable repository."""
     with tempfile.TemporaryDirectory(dir=workspace) as tmp:
         source = Path(tmp)
-        _run(["git", "init", "--quiet"], source, "cannot initialize release checkout")
-        _run(
+        _git(["init", "--quiet"], source, "cannot initialize release checkout")
+        _git(
             [
-                "git",
                 "-c",
                 "http.followRedirects=false",
                 "fetch",
@@ -158,7 +179,7 @@ def _build(version: str, commit: str, workspace: Path, uv: Path, python: Path) -
             "cannot fetch pinned Limn commit",
             timeout=120,
         )
-        _run(["git", "checkout", "--quiet", "--detach", commit], source, "cannot check out pinned Limn commit")
+        _git(["checkout", "--quiet", "--detach", commit], source, "cannot check out pinned Limn commit")
         output = source / "dist"
         _run(
             [

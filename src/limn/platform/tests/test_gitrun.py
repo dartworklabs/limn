@@ -374,6 +374,25 @@ class CallSites(unittest.TestCase):
             return []
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
 
+    def test_isolated_environment_still_obeys_git_and_read_scope_restrictions(self):
+        """An isolated caller may omit ambient settings, but cannot opt out of Git hygiene or read restrictions."""
+        with reading():
+            result = gitrun.run_git(
+                ["rev-parse", "--show-toplevel"],
+                self.repo,
+                10,
+                environ={**LEAKY, "PATH": os.environ["PATH"]},
+                extra_env={"GIT_ALLOW_PROTOCOL": "https", "GIT_CONFIG_NOSYSTEM": "1"},
+            )
+        self.assertEqual(result.stdout.strip(), str(self.repo))
+        (call,) = self.records()
+        self.assertTrue(call["own_session"] and call["stdin_devnull"])
+        self.assertFalse(set(KEPT).intersection(call["env"]))
+        self.assertNotIn("GIT_DIR", call["env"])
+        self.assertEqual(call["env"]["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(call["env"]["GIT_ALLOW_PROTOCOL"], "")
+        self.assertEqual(call["env"]["GIT_CONFIG_NOSYSTEM"], "1")
+
     def assert_hygienic(self, what, call):
         """Run call(); it must start at least one git, and every git it starts has no LEAKY variable,
         GIT_TERMINAL_PROMPT=0, the KEPT ones, /dev/null as stdin and a session of its own. Returns call's result."""

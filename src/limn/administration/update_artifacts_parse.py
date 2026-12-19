@@ -77,10 +77,10 @@ def release_version(raw: bytes) -> str:
     return tag[1:]
 
 
-def tag_commit(raw: bytes, tag: str) -> str:
+def tag_commit(raw: str, tag: str) -> str:
     """Pin the peeled commit of an annotated tag, or the single lightweight tag's object."""
     refs: dict[str, str] = {}
-    for line in raw.decode("ascii", errors="replace").splitlines():
+    for line in raw.splitlines():
         sha, _, ref = line.partition("\t")
         if not re.fullmatch("[a-f0-9]{40}", sha) or ref not in (tag, tag + "^{}") or ref in refs:
             raise RuntimeError("invalid official Git tag")

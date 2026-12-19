@@ -14,6 +14,7 @@ import pytest
 from hypothesis import given, strategies as st
 
 from limn.administration import update_artifacts_parse as parse, update_artifacts_service as artifacts
+from limn.platform import git as gitrun
 
 REPO = "https://github.com/dartworklabs/limn"
 RELEASE = {"tag_name": "v0.4.100", "draft": False, "prerelease": False, "published_at": "2026-12-19T02:00:00Z"}
@@ -127,6 +128,7 @@ def account(tmp_path, monkeypatch):
     remote = tmp_path / "remote"
     remote.mkdir()
     run = subprocess.run
+    run_git = gitrun.run_git
 
     def git(*args):
         """Create deterministic official-tag equivalents without network access."""
@@ -150,17 +152,22 @@ def account(tmp_path, monkeypatch):
             git("tag", f"v{version}")
     commit = git("rev-parse", f"v{CURRENT}^{{commit}}")
 
-    def transport(args, **kwargs):
-        """Serve only the official Git origin locally and emulate uv build from the pinned checkout."""
-        args = [os.fspath(arg) for arg in args]
-        if Path(args[0]).name == "git" and ("fetch" in args or "ls-remote" in args):
+    def local_git(args, cwd, timeout, **kwargs):
+        """Route the official origin to local Git without allowing any untrusted overrides."""
+        if "fetch" in args or "ls-remote" in args:
             assert REPO in args
+            assert kwargs["extra_env"]["GIT_ALLOW_PROTOCOL"] == "https"
+            assert "LIMN_REPO" not in kwargs["environ"]
             args[args.index(REPO)] = remote.as_uri()
-            kwargs["env"] = kwargs["env"] | {"GIT_ALLOW_PROTOCOL": "file"}
-            if "ls-remote" in args and f"refs/tags/v{CANDIDATE}" in args and (tmp_path / "move-tag").exists():
-                result = run(args, **kwargs)
-                git("tag", "--force", f"v{CANDIDATE}", commit)
-                return result
+            kwargs["extra_env"] = kwargs["extra_env"] | {"GIT_ALLOW_PROTOCOL": "file"}
+        result = run_git(args, cwd, timeout, **kwargs)
+        if "ls-remote" in args and f"refs/tags/v{CANDIDATE}" in args and (tmp_path / "move-tag").exists():
+            git("tag", "--force", f"v{CANDIDATE}", commit)
+        return result
+
+    def transport(args, **kwargs):
+        """Emulate uv build from the pinned checkout, leaving offline installation to the real executable."""
+        args = [os.fspath(arg) for arg in args]
         if args[1] == "build":
             version = (Path(kwargs["cwd"]) / "version").read_text()
             output = Path(args[args.index("--out-dir") + 1])
@@ -176,6 +183,7 @@ def account(tmp_path, monkeypatch):
 
     monkeypatch.setenv("GIT_DIR", str(remote / ".git"))
     monkeypatch.setenv("LIMN_REPO", "file:///untrusted")
+    monkeypatch.setattr(gitrun, "run_git", local_git)
     monkeypatch.setattr(subprocess, "run", transport)
     workspace = tmp_path / "work"
     workspace.mkdir(mode=0o700)

@@ -74,11 +74,16 @@ def run_git(
     timeout: float,
     extra_env: Mapping[str, str] | None = None,
     read_only: bool = False,
+    *,
+    environ: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run `git <args>` in cwd and wait at most timeout seconds; stdout and stderr are captured as text. The exit
     status is the caller's to read (never raises for it). Raises subprocess.TimeoutExpired when git runs out of time -
     git and every process it started (the ssh of a fetch, a remote helper) are killed first (limn.platform.process.
     end_group) - and OSError (git missing, cwd missing), as subprocess.run does.
+
+    An isolated operation can supply its own base environ instead of inheriting os.environ. Both pass through git_env
+    before launch, including its read-scope restrictions.
 
     read_only gives git the read-only environment outside a read scope too (git_env), and reads its output as UTF-8
     whatever the locale, a byte that is not UTF-8 kept as a surrogate escape, so a file name or a line of history in
@@ -93,7 +98,7 @@ def run_git(
         text=True,
         encoding="utf-8" if read_only else None,
         errors="surrogateescape" if read_only else None,
-        env=git_env(extra=extra_env, read_only=read_only),
+        env=git_env(environ=environ, extra=extra_env, read_only=read_only),
         start_new_session=True,
     )
     try:
