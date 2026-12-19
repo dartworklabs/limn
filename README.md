@@ -20,6 +20,8 @@ and ask, “Can we define this term here?” Limn finds the source lines through
 It saves the location and your note together as a **pin**. You, a co-author or an agent can then
 edit the source. Review the result in your browser.
 
+Hover over a linked citation, figure, table or equation in the PDF to preview it without leaving your place. On a touch screen, tap the link.
+
 - **Got a review link?** Open it in your browser and [leave your first pin](docs/README.md#your-first-pin). You don't need to install Limn.
 - **Hosting a review?** [Install Limn](#install) and [open a LaTeX project](#run-one-server), or [try it with Markdown](docs/README.md#try-limn-without-tex).
 - **Working with others?** [Share a manuscript](#share-a-manuscript) or [work with an agent](#work-with-an-agent).
@@ -45,12 +47,12 @@ Install Limn on the computer that will serve the documents. You need:
   [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.82
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.83
 limn version
 ```
 
 If the shell can't find `limn`, run `uv tool update-shell` and open a new terminal.
-If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.82`.
+If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.83`.
 
 ### Update Limn
 

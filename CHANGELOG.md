@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.83 — 2026-12-20
+
+- Hover over a linked citation, figure, table or equation in a LaTeX or Typst PDF to see its
+  destination without losing your place. Click or tap to keep the preview open, then scroll or
+  zoom inside it. Dragging over a reference still selects text for a pin.
+- Restore multiline underlines after a PDF rebuild when rounding in the paragraph indent
+  previously made a matching quote appear as a whole paragraph.
+- The HTTP API and `pins.md` format are unchanged.
+
 ## 0.4.82 — 2026-12-20
 
 - PDF text selection follows wrapped lines within a table column and keeps the underline visible while

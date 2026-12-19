@@ -20,6 +20,8 @@
 이렇게 위치와 메모를 함께 저장한 것이 **핀**입니다. 직접 원고를 고치거나 공저자나 에이전트에게
 수정을 맡긴 뒤 브라우저에서 결과를 확인할 수 있습니다.
 
+PDF에서 인용·그림·표·수식에 걸린 링크에 마우스를 올리면 읽던 자리에서 대상을 미리 볼 수 있습니다. 터치 화면에서는 링크를 탭하세요.
+
 - **검토 링크를 받았다면** 브라우저에서 링크를 열고 [첫 핀을 남깁니다](docs/README.ko.md#첫-핀-남기기). Limn을 설치할 필요는 없습니다.
 - **검토를 직접 열려면** [Limn을 설치](#설치)한 뒤 [LaTeX 원고를 열거나](#서버-하나-띄우기) [Markdown으로 먼저 써 봅니다](docs/README.ko.md#tex-없이-시작하기).
 - **함께 검토하려면** [공저자와 원고를 공유](#공저자와-원고-공유하기)하거나 [에이전트에게 수정을 맡깁니다](#에이전트에게-수정-맡기기).
@@ -45,12 +47,12 @@
   [Markdown과 텍스트 파일](docs/README.ko.md#tex-없이-시작하기)에는 둘 다 필요 없습니다.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.82
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.83
 limn version
 ```
 
 셸이 `limn`을 찾지 못하면 `uv tool update-shell`을 실행하고 새 터미널을 엽니다.
-GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.82`을 써도 됩니다.
+GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.83`을 써도 됩니다.
 
 ### Limn 업데이트
 

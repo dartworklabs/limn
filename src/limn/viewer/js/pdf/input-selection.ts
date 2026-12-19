@@ -5,6 +5,7 @@
 // handled by this code, two fingers by the app zoom - §PDF 영역 전용 확대).
 // Coordinates are computed as fractions within the page from clientX/Y and getBoundingClientRect on the same
 // basis (the layout viewport), so they stay correct even during a pinch zoom.
+import { dismissReference } from './view-reference.ts';
 import {
   DOC,
   PAGE_SCALE,
@@ -422,8 +423,10 @@ window.addEventListener('pointermove', (event) => {
   if (TAP && event.pointerId === TAP.id && Math.hypot(event.clientX - TAP.x, event.clientY - TAP.y) > TAP_SLOP)
     TAP = null;
   if (!DRAG || event.pointerId !== DRAG.id) return;
+  const moved = Math.hypot(event.clientX - DRAG.cx, event.clientY - DRAG.cy) >= TAP_SLOP;
+  if (moved) dismissReference();
   if (!DRAG.box) {
-    if (Math.hypot(event.clientX - DRAG.cx, event.clientY - DRAG.cy) < TAP_SLOP) return;
+    if (!moved) return;
     DRAG.box = newBox(DRAG.pg);
     if (DRAG.move) badgeDragBegin(DRAG);
   }
@@ -719,6 +722,7 @@ function finishRect(
     box.remove();
     return false;
   }
+  dismissReference();
   const page = Number(pageElement.dataset.page),
     meta = knownMeta(),
     pageInfo = meta.pages[page - 1],
