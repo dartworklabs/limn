@@ -1,0 +1,265 @@
+"""Inspect and restart a single account's generated Limn units, including during offline recovery."""
+
+import http.client
+import os
+import re
+import stat
+import subprocess
+import time
+from collections.abc import Callable
+from contextlib import closing
+from pathlib import Path
+
+from .update_signal_parse import Busy, Idle, InvalidSignal, Recent, StaleSignal, parse_signal
+
+_FIELDS = ("Id", "LoadState", "ActiveState", "SubState", "MainPID", "StatusText", "FragmentPath")
+
+
+class FleetDeferred(RuntimeError):
+    """Ordinary activity postponed an update. A scheduled check may retry on its next tick."""
+
+
+def activity_seconds() -> int:
+    """Use the server's integer monotonic ticks for comparing activity timestamps across processes."""
+    return int(time.monotonic())
+
+
+def _systemctl(*args: str, timeout: int = 15) -> str:
+    """Use this user's manager only and never propagate unit output to the updater's journal."""
+    try:
+        return subprocess.run(
+            ["systemctl", "--user", *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            timeout=timeout,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        raise RuntimeError(f"systemctl --user {args[0]} failed") from None
+
+
+def _unit(name: str) -> str:
+    """Accept only instance names allowed by instances.sh, including for persisted recovery targets."""
+    if name == "serve" or not re.fullmatch("[a-z0-9][a-z0-9-]{0,241}", name):
+        raise RuntimeError("unrecognized Limn instance name")
+    return f"limn@{name}.service"
+
+
+def _names() -> list[str]:
+    """Include failed and transitioning units, even if their configuration has gone missing."""
+    output = _systemctl("list-units", "--all", "--plain", "--full", "--no-legend", "--no-pager", "limn@*.service")
+    names: set[str] = set()
+    for line in output.splitlines():
+        words = line.split(maxsplit=1)
+        if not words:
+            continue
+        name = words[0].removeprefix("limn@").removesuffix(".service")
+        if _unit(name) != words[0] or name in names:
+            raise RuntimeError("unrecognized systemd unit listing")
+        names.add(name)
+    return sorted(names)
+
+
+def _show(name: str) -> dict[str, str]:
+    """Read one complete snapshot, rejecting ambiguous output or an alias to a different unit."""
+    unit = _unit(name)
+    result: dict[str, str] = {}
+    for line in _systemctl("show", "--all", "--no-pager", "--property=" + ",".join(_FIELDS), unit).splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key in result or key not in _FIELDS:
+            raise RuntimeError(f"{name}: malformed systemd status")
+        result[key] = value
+    if result.keys() != set(_FIELDS) or result["Id"] != unit or result["LoadState"] != "loaded":
+        raise RuntimeError(f"{name}: cannot confirm loaded unit")
+    if not re.fullmatch("[0-9]{1,10}", result["MainPID"]):
+        raise RuntimeError(f"{name}: unknown MainPID")
+    return result
+
+
+def _managed(name: str, fragment: str) -> None:
+    """Restrict restart and probing to the account's generated template and configured names."""
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    template = Path(os.environ.get("LIMN_USER_UNIT_DIR") or xdg / "systemd/user") / "limn@.service"
+    config = Path(os.environ.get("LIMN_CONFIG_DIR") or xdg / "limn") / f"{name}.env"
+    try:
+        if fragment == str(template):
+            unit_info = template.lstat()
+            conf_info = config.stat()  # Instance configs can be links to an operator's source directory.
+            if (
+                stat.S_ISREG(unit_info.st_mode)
+                and stat.S_ISREG(conf_info.st_mode)
+                and unit_info.st_uid == conf_info.st_uid == os.getuid()
+                and os.access(config, os.R_OK)
+            ):
+                with template.open("rb") as file:
+                    if file.readline(128).startswith(b"# limn:generated"):
+                        return
+    except OSError:
+        pass
+    raise RuntimeError(f"{name}: missing config or unmanaged unit")
+
+
+def _running(name: str, props: dict[str, str]) -> int:
+    """Require a running main process and recheck the unit before using the account's credentials."""
+    pid = int(props["MainPID"])
+    if props["ActiveState"] != "active" or props["SubState"] != "running" or not pid:
+        raise RuntimeError(f"{name}: unit failed or is not running")
+    _managed(name, props["FragmentPath"])
+    return pid
+
+
+def _idle_pid(name: str, props: dict[str, str], version: str | None) -> int:
+    """Refuse recent use and unknown activity, including when the installer has replaced the CLI."""
+    pid = _running(name, props)
+    signal = parse_signal(props["StatusText"], pid=pid, now=activity_seconds())
+    match signal:
+        case InvalidSignal():
+            raise RuntimeError(f"{name}: missing or invalid activity signal")
+        case StaleSignal():
+            raise RuntimeError(f"{name}: stale activity signal")
+        case Idle(running) | Busy(running) | Recent(running) if version is not None and running != version:
+            raise RuntimeError(f"{name}: running version differs from installation")
+        case Busy():
+            raise FleetDeferred(f"{name}: busy")
+        case Recent():
+            raise FleetDeferred(f"{name}: used in the last 15 minutes")
+        case Idle():
+            return pid
+
+
+def _snapshot(version: str | None) -> dict[str, int]:
+    """Only a confirmed stopped instance can be left out of the shared installation check."""
+    result: dict[str, int] = {}
+    for name in _names():
+        props = _show(name)
+        if (props["ActiveState"], props["SubState"], props["MainPID"]) == ("inactive", "dead", "0"):
+            continue
+        result[name] = _idle_pid(name, props, version)
+    return result
+
+
+def idle_fleet(version: str) -> dict[str, int]:
+    """Return all active names and PIDs or raise RuntimeError if any service cannot be safely replaced."""
+    return _snapshot(version)
+
+
+def _ready(name: str, pid: int) -> bool:
+    """Ask the installed manager to authenticate locally, discarding all output including diagnostics."""
+    try:
+        result = subprocess.run(
+            ["limn", "_auto-ready", name, str(pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=12,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError(f"{name}: cannot run local readiness check") from None
+    if result.returncode == 3:
+        raise RuntimeError(f"{name}: local readiness check refused (HTTP 401)")
+    return result.returncode == 0
+
+
+def _certify(name: str, version: str, previous_pid: int) -> None:
+    """Wait for the new PID's first heartbeat and HTTP 200, then ensure that same process survived."""
+    wait = os.environ.get("LIMN_WAIT", "240")
+    deadline = time.monotonic() + (int(wait) if re.fullmatch("[1-9][0-9]{0,3}", wait) else 240)
+    while True:
+        props = _show(name)
+        pid = _running(name, props)
+        if pid == previous_pid:
+            raise RuntimeError(f"{name}: restart did not replace the process")
+        signal = parse_signal(props["StatusText"], pid=pid, now=activity_seconds())
+        match signal:
+            case Idle(running) | Recent(running) | Busy(running):
+                if running != version:
+                    raise RuntimeError(f"{name}: wrong version after restart")
+                if _ready(name, pid):
+                    if _running(name, _show(name)) != pid:
+                        raise RuntimeError(f"{name}: process changed during readiness check")
+                    return
+            case InvalidSignal() | StaleSignal():
+                pass  # A Type=simple service can take a full manuscript build to reach its first sample.
+        if time.monotonic() + 1 >= deadline:
+            raise RuntimeError(f"{name}: no fresh activity signal or local HTTP 200 after restart")
+        time.sleep(1)
+
+
+def restart_fleet(names: list[str], version: str, *, recovery: bool = False) -> None:
+    """Restart only recorded targets. Recovery also attempts failed targets and reports all failures together."""
+    targets = {_unit(name): name for name in names}
+    if len(targets) != len(names):
+        raise RuntimeError("duplicate Limn restart target")
+    before = {} if recovery else _snapshot(None)
+    if not recovery and before.keys() != set(names):
+        raise RuntimeError("active Limn instances changed during installation")
+    failures: list[str] = []
+    for unit, name in targets.items():
+        try:
+            props = _show(name)
+            if recovery:
+                _managed(name, props["FragmentPath"])
+            elif _idle_pid(name, props, None) != before[name]:
+                raise RuntimeError(f"{name}: process changed during installation")
+            _systemctl("restart" if recovery else "try-restart", unit, timeout=120)
+            _certify(name, version, int(props["MainPID"]))
+        except RuntimeError as error:
+            if not recovery:
+                raise RuntimeError(f"restart of {name} failed: {error}") from None
+            failures.append(f"{name} ({error})")
+    if failures:
+        raise RuntimeError("recovery failed for " + ", ".join(failures))
+
+
+def _peer_is_main(pid: int, port: int, client_port: int) -> bool:
+    """Match this accepted IPv4 connection to a socket held by MainPID before sending a bearer token."""
+    server, client = f"0100007F:{port:04X}", f"0100007F:{client_port:04X}"
+    with Path("/proc/net/tcp").open(encoding="ascii") as table:
+        for row in table:
+            cells = row.split()
+            if len(cells) < 10 or cells[1:4] != [server, client, "01"] or cells[7] != str(os.getuid()):
+                continue
+            for fd in Path(f"/proc/{pid}/fd").iterdir():
+                try:
+                    if os.readlink(fd) == f"socket:[{cells[9]}]":
+                        return True
+                except FileNotFoundError:
+                    continue
+    return False
+
+
+def _client_port(get_address: Callable[[], object]) -> int:
+    """Accept only the expected IPv4 loopback address shape returned by getsockname()."""
+    match get_address():
+        case ("127.0.0.1", int() as port):
+            return port
+        case object():
+            return 0
+
+
+def probe_main(pid: int, port: int, token: str) -> int:
+    """Return a shell exit code for the manager's local check, with no redirects or proxy configuration."""
+    try:
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+            connection.connect()
+            if connection.sock is None:
+                return 1
+            client_port = _client_port(connection.sock.getsockname)
+            if not client_port:
+                return 1
+            deadline = time.monotonic() + 1
+            while not _peer_is_main(pid, port, client_port):
+                if time.monotonic() >= deadline:
+                    return 1
+                time.sleep(0.025)  # /proc exposes the accepted socket only after accept() has completed.
+            headers = {"Authorization": f"Bearer {token}"} if token else {}
+            connection.request("GET", "/api/meta?light=1", headers=headers)
+            with connection.getresponse() as response:
+                if response.status == 401:
+                    return 3
+                return 0 if response.status == 200 else 1
+    except (OSError, http.client.HTTPException):
+        return 1

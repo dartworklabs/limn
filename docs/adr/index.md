@@ -74,6 +74,7 @@
 | [ADR-0068](0068-typst-documents.md) | Typst 원고의 PDF와 줄 위치를 함께 발행한다 | 전용 도구로 한 번 배치하고 원고 줄과 주석을 연결한다 | 승인됨 | 문서 종류·빌드·핀·API | — |
 | [ADR-0069](0069-quote-and-review-focus.md) | 고른 문구와 원고 범위를 구분하고 같은 수정을 함께 검토한다 | 줄바꿈 뒤의 위치와 검토 근거를 별도로 확인한다 | 승인됨 | 부분 대체: [ADR-0049](0049-pin-marks-follow-the-range.md) D1 중 텍스트를 고른 직후와 저장 후의 기본 표시 | — |
 | [ADR-0070](0070-markdown-figures.md) | Markdown 그림은 각 판에서 읽고 Mermaid 핀은 원문에 둔다 | 그림만 교체해도 이전 판을 확인하고 다이어그램의 원문을 검토한다 | 승인됨 | 부분 대체: [ADR-0031](0031-markdown-rendered-compare.md) D8의 그림 읽기와 D3의 블록 비교 기준 | — |
+| [ADR-0071](0071-account-auto-update.md) | 계정 단위로 유휴 시간을 확인하고 설치 실패에 대비한다 | 사용 중인 서버가 있으면 기다리고 교체 실패 시 원래 실행 목록 전체를 복구한다 | 승인됨 | — | — |
 | [ADR-0072](0072-pin-workflow-guards.md) | 검토한 닫기를 확인하고 현재 요청에만 작업을 반영한다 | 확인은 스레드의 닫기 번호에 묶고, claim·닫기는 선택 버전을 대조하며, 그림을 갱신한 닫기는 로컬 발행 상태를 돌려준다 | 승인됨 | 부분 대체: [ADR-0013](0013-confirm-binds-shown-close.md)의 확인 요청과 닫기 식별 기준, [ADR-0035](0035-confirm-from-result-rows.md)의 결과 줄에서 확인할 닫기 식별 기준 | — |
 
 ## 읽는 법

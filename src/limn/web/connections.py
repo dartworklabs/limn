@@ -196,10 +196,11 @@ class BoundedServer(Server):
                 self._fail_start(self._fatal)
 
     def service_actions(self) -> None:
-        """Escape the accepting loop on worker-published fatal cleanup without calling self-deadlocking shutdown."""
+        """Escape fatal cleanup without self-deadlocking shutdown, otherwise run the regular listener poll."""
         original = self._fatal
         if original is not None:
             self._fail_start(original)
+        super().service_actions()
 
     def server_close(self) -> None:
         """Fence future admission before stdlib listener closure; repeated or partial-start cleanup is safe."""

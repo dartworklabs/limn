@@ -45,12 +45,12 @@
   [Markdown과 텍스트 파일](docs/README.ko.md#tex-없이-시작하기)에는 둘 다 필요 없습니다.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.79
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.80
 limn version
 ```
 
 셸이 `limn`을 찾지 못하면 `uv tool update-shell`을 실행하고 새 터미널을 엽니다.
-GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.79`을 써도 됩니다.
+GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.80`을 써도 됩니다.
 
 ### Limn 업데이트
 
@@ -64,6 +64,14 @@ limn update
 ```
 
 첫 번째 명령은 무엇이 바뀔지 보여 주기만 합니다. 이전 버전으로 돌아가려면 `limn update --ref v<이전 버전>`을 실행합니다.
+
+Linux에서 사용자 systemd를 쓰면 인스턴스를 운영하는 계정마다 자동 업데이트를 켤 수 있습니다.
+이 명령이 들어 있는 버전을 설치하고 인스턴스를 한 번 재시작한 뒤 `limn auto-update enable`을 실행합니다.
+한 시간마다 새 정식 릴리스를 확인하고, 실행 중인 모든 인스턴스를 15분간 쓰지 않았을 때 적용합니다.
+열어 둔 탭도 사용으로 집계될 수 있습니다. 재시작에 실패하면 인터넷 연결 없이 이전 버전으로 돌아갑니다.
+
+설치 전에 `limn auto-update check`로 후보와 보류 사유를 확인할 수 있습니다.
+최근 결과는 `limn auto-update status`로 보고, 예약은 `limn auto-update disable`로 끕니다.
 
 ## 서버 하나 띄우기
 
