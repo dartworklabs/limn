@@ -12,6 +12,22 @@
 #   3  installed, but a restarted instance failed (restart failed, unit failed, not 200). Every instance is tried first.
 # A 401 from the readiness check is a warning, not a failure: see update_usage.
 UPDATE_PARTIAL_RC=3
+
+# auto_ready <name> <MainPID> — internal, one attempt. The token travels only over stdin, after the
+# account check. The probe also verifies the accepted socket belongs to MainPID before sending it.
+auto_ready() {
+    [[ $# == 2 && "$2" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+    need_name "$1"
+    load "$1" && valid_port "$C_PORT" && own_listener "$C_PORT" || return 1
+    local token
+    token=$(token_of "$1") || token=""
+    "$PYTHON" -I -c 'import sys
+sys.path.insert(0, sys.argv[1])
+from limn.administration.update_fleet_service import probe_main
+sys.exit(probe_main(int(sys.argv[2]), int(sys.argv[3]), sys.stdin.readline().rstrip("\n")))' \
+        "$_PKG_ROOT" "$2" "$C_PORT" <<< "$token"
+}
+
 update_usage() {
     cat << 'EOF'
 usage: limn update [--ref <tag|branch>] [--from <install source>] [--dry-run] [--force] [--no-restart]
