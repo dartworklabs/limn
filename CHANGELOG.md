@@ -18,15 +18,18 @@
   If a newer, different verdict was already visible at the press, Limn can make one new save after
   checking the refreshed pin list and Trash to confirm the earlier pin is live. Just before writing,
   after resolving the page location, the viewer must still see both pins outside Trash and the same
-  newer verdict as current. If this final check fails, the page and status line report a save failure.
+  newer verdict as current. This includes an earlier pin seen in Trash at the press and restored
+  beneath the newer verdict. If the final check fails, discovers a deletion unknown at the press,
+  or finds that a third verdict took over during the location check, Limn skips the new save and
+  reports the failure on the page and status line.
   A rejected retry, such as a rate limit, keeps the key for the same memo or verdict.
 - When a page verdict retry returns an existing pin, Limn checks the pin list and Trash before
   showing success, **Undo**, or a prompt to enter a reason. A newer successful server refresh can
   supply that check. Cached lists still appear offline. Both lists must come from the server to
   confirm a save or allow a new one. If the lists cannot confirm the pin
   or Limn first sees its deletion after the press, the save reports a failure. This includes
-  deletions first seen after a queued press. A later press can save a new verdict once the same
-  pin is already known to be in Trash and a fresh check confirms it. If that new save needs a
+  deletions first seen after a queued press. A later press can save a new verdict if the same pin
+  was already known to be in Trash at the press and a fresh check finds it only there. If that save needs a
   retry, Limn reuses its new key even if the verdict previously shown on the page was also deleted.
 - When a document key is reused for a different manuscript path, startup rejects an old PDF when build evidence identifies the previous source.
   For Typst, this includes choosing a previously included file as the new main file. On upgrade, existing

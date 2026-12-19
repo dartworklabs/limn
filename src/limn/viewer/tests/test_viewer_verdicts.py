@@ -7315,7 +7315,7 @@ class PageVerdictRetry(VerdictBase):
         self.assertEqual(pins[fresh]["verdict"], "채택")
         self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
 
-    def queue_accept_over_hold(self):
+    def queue_accept_over_hold(self, *, withdraw_first=False):
         """Keep the first accept's response in flight while a newer hold appears and the user presses accept again."""
         page = self.on("fig")
         page.evaluate(NO_POLL)
@@ -7326,10 +7326,34 @@ class PageVerdictRetry(VerdictBase):
         reply = self.answer(first.request)
         accepted = json.loads(reply["body"])["id"]
         held = verdict_as(self, ALICE, 1, "보류")
+        if withdraw_first:
+            self.assertEqual(self.call("POST", f"/api/pins/{accepted}/drop", {})[0], 200)
         self.assertTrue(page.evaluate("loadPins()"))
         self.assertIn(f"판정 #{held} 보류", page.inner_text('#doc .pv[data-page="1"]'))
         word.click()
         return page, first, reply, accepted, held
+
+    def check_queued_accept_after_known_withdrawal(self, *, restore):
+        """The newer hold is still current when the first accept answers, even if that accept has been restored."""
+        page, first, reply, accepted, held = self.queue_accept_over_hold(withdraw_first=True)
+        if restore:
+            self.assertEqual(self.call("POST", f"/api/pins/{accepted}/restore", {})[0], 200)
+        first.fulfill(**reply)
+        settle(page)
+        pins = self.pins()
+        prior = {accepted, held} if restore else {held}
+        self.assertEqual(len(pins), len(prior) + 1)
+        (fresh,) = pins.keys() - prior
+        self.assertEqual(pins[fresh]["verdict"], "채택")
+        self.assertEqual(page.evaluate(LINE, 1)["cancel"], fresh)
+
+    def test_queued_accept_supersedes_the_hold_after_restore(self):
+        """Restoring the earlier accept beneath the visible hold does not satisfy the queued choice."""
+        self.check_queued_accept_after_known_withdrawal(restore=True)
+
+    def test_queued_accept_supersedes_the_hold_while_the_first_accept_stays_in_trash(self):
+        """The earlier accept was already in Trash at the second press and remains there."""
+        self.check_queued_accept_after_known_withdrawal(restore=False)
 
     def check_queued_accept_after_failed_read(self, path):
         """A failed refresh cannot confirm that the newer hold still needs superseding."""
@@ -7349,13 +7373,38 @@ class PageVerdictRetry(VerdictBase):
         """The Trash response that would have shown the newer hold withdrawn was lost."""
         self.check_queued_accept_after_failed_read("**/api/pins/dropped")
 
-    def hold_queued_pick(self):
+    def hold_queued_pick(self, *, withdraw_first=False):
         """Let the first save refresh both lists before pausing the queued choice at its pick."""
-        page, first, reply, accepted, held = self.queue_accept_over_hold()
+        page, first, reply, accepted, held = self.queue_accept_over_hold(withdraw_first=withdraw_first)
         self.held_pick = []
         first.fulfill(**reply)
         (pick,) = self._take_held(page, "held_pick", "no pick on queued choice", 10000)
         return page, pick, accepted, held
+
+    def check_repeat_over_stale_hold(self, *, withdraw_hold):
+        """An extra press on the same visible hold cannot bypass the queued choice's check after a known withdrawal."""
+        page, pick, _, held = self.hold_queued_pick(withdraw_first=True)
+        if withdraw_hold:
+            self.assertEqual(self.call("POST", f"/api/pins/{held}/drop", {})[0], 200)
+            expected = {}
+        else:
+            newer = verdict_as(self, ALICE, 1, "삭제")
+            expected = {held: "보류", newer: "삭제"}
+        self.assertIn(f"판정 #{held} 보류", page.inner_text('#doc .pv[data-page="1"]'))
+        page.locator(WORD % (1, "채택")).click()
+        self.forward(pick)
+        settle(page)
+        self.assertEqual({pid: pin["verdict"] for pid, pin in self.pins().items()}, expected)
+        self.assertIn("판정 저장 실패", page.inner_text('#doc .pv[data-page="1"]'))
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
+
+    def test_repeat_over_stale_hold_cannot_supersede_an_unseen_verdict(self):
+        """The user repeated accept before seeing the third verdict that replaced the hold."""
+        self.check_repeat_over_stale_hold(withdraw_hold=False)
+
+    def test_repeat_over_stale_hold_cannot_recreate_a_withdrawn_verdict(self):
+        """Both verdicts have been withdrawn, but the user has seen only the first withdrawal."""
+        self.check_repeat_over_stale_hold(withdraw_hold=True)
 
     def check_poll_overtaking_queued_accept(self, *, after_pick):
         """A newer light poll confirming the same two verdicts still lets the queued accept supersede the hold once."""
@@ -7440,6 +7489,18 @@ class PageVerdictRetry(VerdictBase):
     def test_failed_final_read_of_trash_reports_the_unsaved_accept(self):
         """A lost Trash list blocks the queued accept and explains why."""
         self.check_failed_final_read("**/api/pins/dropped")
+
+    def test_changed_current_verdict_during_pick_reports_the_unsaved_accept(self):
+        """Another window superseded the hold during the pick. Keep its verdict and explain why the accept failed."""
+        page, pick, accepted, held = self.hold_queued_pick()
+        newer = verdict_as(self, ALICE, 1, "삭제")
+        self.forward(pick)
+        settle(page)
+        self.assertEqual(set(self.pins()), {accepted, held, newer})
+        line = page.inner_text('#doc .pv[data-page="1"]')
+        self.assertIn(f"판정 #{newer} 삭제", line)
+        self.assertIn("판정 저장 실패", line)
+        self.assertIn("판정 저장 실패", page.inner_text("#status"))
 
     def check_queued_accept_during_pick(self, *, drop_hold):
         """A withdrawal seen during the queued pick invalidates the choice to supersede the hold."""
