@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.4.79 — 2026-12-19
+
+You can now compare figures in Markdown history, review Mermaid diagrams offline and keep a passage
+highlighted when the text moves. The viewer also connects corresponding paragraphs in translation pairs.
+
+- The document header keeps zoom and rebuild controls available when the pin panel is closed.
+  Switch documents without losing the manuscript or changes view. On narrow screens, open the second
+  document from the toolbar and swap the two documents at the divider.
+
+- **Agent API.** Add `images=1` to `/api/revisions`, `/api/revision-source` or `/api/revision-diff` to
+  include Markdown figures. Fetch a referenced image from either version with `GET /api/revision-asset`.
+  Requests without the flag keep their existing behavior. The `pins.md` format is unchanged.
 
 - Compare committed Markdown figures across revisions, including changes that keep the same filename and Markdown text.
   Zoom in and switch versions without losing your place. Read Mermaid flowcharts and sequence diagrams offline,
@@ -19,26 +30,15 @@
 - Open text pins follow uniquely identifiable passages across line wraps. The viewer highlights the drag first.
   Expand its quote to see the full source range. After a rebuild, the viewer can recover a unique quote within
   current line boxes. It never highlights an old drag on a different build.
+
 - A review pin with no reliable current page opens its referenced change alongside the original request.
   In the review picker, requests for the same verified edit can share one before/after comparison and a checkbox.
   Uncertain or sensitive matches require individual selection. Confirmation remains explicit and undoable.
 
-- **The viewer shows translation pairs (ADR-0067).** On a paired document a link switch (`연결 켜짐`/`연결 꺼짐`,
-  who switched it and when in its tip) stands beside the source link, in the documents popover while that link is
-  folded, and in the phone's navigation sheet; viewers and a tab that lost the connection cannot press it. While the
-  link is on, a user tab switch to the partner (a link, the popover, the sheet, the chooser, Ctrl+PgUp/PgDn,
-  Alt+digit) asks the pair place of the point a third down the free PDF area: the remembered spot is drawn at once,
-  and an answer that comes within 250 ms, in the same visit, with no input since and on the build on screen, moves
-  the paragraph to the height the leaving one stood at and flashes it; a link hovered or focused asks ahead, so the
-  first draw is the pair place. A group or section place, or none, says so on the status line.
-  - A pin card with a pair place gains an icon button `짝 자리 보기` that shows the pin's place in the other document.
-  - The pin list gains the section `원문이 앞선 문단` between `검토 대기` and `완료`: rows by 200 with `더 읽기`,
-    `계산 중` or `확인 불가(…)` in its head, never an empty list. A row goes to the source paragraph, and its
-    `짝 자리 보기` to the translation's.
-  - Side by side opens the linked partner first, and its head gains `짝 자리로`, which moves only the side pane to
-    the pair place of the paragraph the main pane is reading.
-  - An instance with no pair sends no pair request and looks as before. No HTTP path, field or `pins.md` line
-    changes.
+- **Translation pairs (ADR-0067).** Turn linking on to follow a paragraph as you switch between
+  the original and its translation. Jump to a pin's counterpart from its card. The pin panel lists
+  paragraphs whose source has changed since translation. Side by side opens the linked partner first,
+  and you can align the second pane to the paragraph you are reading.
 
 ## 0.4.78 — 2026-12-19
 
