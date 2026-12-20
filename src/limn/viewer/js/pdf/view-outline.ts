@@ -403,27 +403,13 @@ function outlineFollow(open?: boolean) {
   OUTLINE_AIM = land ? null : { top: to, at: now };
   box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
 }
-// How many px at the foot of the panel (its box) the bottom chrome covers: the collapsed sheet (#right) and the status
-// line over it (#status-dock) where they are drawn across the panel. Only the tablet sheet's overlay has them there,
-// and only it pads its foot to match (responsive.css). Elsewhere it is 0: a collapsed #right in mid or short is a
-// transparent frame whose floating banner can reach across the panel without covering what lies below it, and nothing
-// there pads the list for it.
+// Only the tablet overlay runs behind the sheet. Match its bottom padding (responsive.css).
 function outlineFoot(panelRect: DOMRect) {
   if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
-  let foot = 0;
-  for (const element of [$('#right'), $('#status-dock')]) {
-    if (!element || !element.getClientRects().length) continue;
-    const rect = element.getBoundingClientRect();
-    if (
-      rect.height > 0 &&
-      rect.left < panelRect.right &&
-      rect.right > panelRect.left &&
-      rect.top < panelRect.bottom &&
-      rect.bottom > panelRect.top
-    )
-      foot = Math.max(foot, panelRect.bottom - rect.top);
-  }
-  return foot;
+  const rect = $('#right').getBoundingClientRect();
+  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
+    return 0;
+  return Math.max(0, panelRect.bottom - rect.top);
 }
 // When a timed hold is over: the owed follow is made then. A hover, a keyboard's focus and a grip's drag end with an
 // event of their own.

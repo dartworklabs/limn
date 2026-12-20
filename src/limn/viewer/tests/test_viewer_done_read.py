@@ -82,6 +82,8 @@ class DoneReadBase(BrowserBase):
         """The viewer as Alice with the pin panel open, and the done section expanded unless open_done is false."""
         page = self.open(0, init=SEEN, **(device or DEVICES["desktop"]))
         page.evaluate("open => {setSide(true); SECTION_OPEN.done = open; drawPins();}", open_done)
+        if open_done and page.is_visible("#sheet-tabs"):
+            page.click("#sheet-tabs [data-sec=done]")
         settle(page)
         return page
 
@@ -383,7 +385,7 @@ class DoneReadLayout(DoneReadBase):
             with self.subTest(device=name):
                 page = self.done_page(**device)
                 self.assertEqual(fonts_ready(page), "loaded")
-                line = "document.querySelector('#done-toggle').getBoundingClientRect().top-document.querySelector('#sec-done>.sec-head').getBoundingClientRect().top"
+                line = "document.querySelector('#done-read').getBoundingClientRect().top-document.querySelector('#sec-done>.sec-head').getBoundingClientRect().top"
                 before = page.evaluate(line)
                 self.read(page)
                 self.assertEqual(page.evaluate(line), before, name + ": the head's first line moved")
@@ -395,11 +397,16 @@ class DoneReadLayout(DoneReadBase):
                 g = page.evaluate(GEOMETRY)
                 self.assertEqual(len(g["rows"]), 5)
                 self.assertGreaterEqual(g["readHit"], need - TOL, name + ": [결과로 읽기]'s press area")
-                self.assertAlmostEqual(g["read"]["cy"], g["toggle"]["cy"], delta=TOL, msg=name + ": on the head's line")
+                sheet = page.is_visible("#sheet-tabs")
+                centre = g["head"]["cy"] if sheet else g["toggle"]["cy"]
+                self.assertAlmostEqual(g["read"]["cy"], centre, delta=TOL, msg=name + ": on the head's line")
                 for row in g["rows"]:
                     where = "%s row #%d" % (name, row["id"])
                     self.assertAlmostEqual(
-                        row["check"]["cx"], g["chev"]["cx"], delta=TOL, msg=where + ": under the chevron"
+                        row["check"]["cx"],
+                        g["rows"][0]["check"]["cx"] if sheet else g["chev"]["cx"],
+                        delta=TOL,
+                        msg=where + ": aligned checks",
                     )
                     self.assertEqual((row["check"]["w"], row["check"]["h"]), (16, 16), where + ": the box's place")
                     self.assertAlmostEqual(row["keys"][0]["x"], row["h"]["x"], delta=TOL, msg=where + ": text under #N")

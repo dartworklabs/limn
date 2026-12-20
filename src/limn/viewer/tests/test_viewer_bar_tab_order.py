@@ -1,13 +1,8 @@
 """Tab crosses each bar from left to right as it is drawn (docs/handbook/viewer.md §모바일 레이아웃, issue #418).
 
-The tool bar (#bar1) is one markup that each band draws in its own order: the phone and tablet sheet's grid as the markup
-stands ([핀 N | 검토 M] [⬚] | the grabber | [⋯]), the wide row with [⋯] last, the mid and short rows [⬚] ··· [⋯] [핀 N | 검토 M]
-(CSS order). Tab follows the markup, so the wide row went [⋯] → [PDF 재빌드] and the mid and short rows [핀] → [⬚] → [⋯] → the
-status line's actions, right to left. Read on the desktop, the landscape and portrait tablets, the unfolded foldable both ways,
-the phone, the landscape phone and a mouse at the mid widths, with a pin awaiting review (the chip's second half) and the first
-visit's hint on the status line (with its two actions, the mid row's middle): in the tool bar and in the nav bar, the visible Tab stops as read - line by line, each left to
-right by its centre (the touch desktop's wide row wraps) - are the stops Tab reaches one after another from the first. The band also changes under an open page - a mouse window resized
-through the wide, mid, overlay and phone bands and back - and the order holds in each, with the focus left on [⋯].
+The folded sheet puts document tools before the grabber and pin button. Its expanded
+header places the grabber above the tabs. Verify both states, and the separate review
+shortcut on side panels, across desktop, tablet, Fold and phone layouts.
 
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_bar_tab_order.py
 """
@@ -117,7 +112,8 @@ class BarTabOrder(BrowserBase):
                 names = [n for n, _, _ in page.evaluate(ROW, "#bar1")]
                 self.assertIn("btn-more", names)
                 if touch and band != "band-wide":
-                    self.assertTrue({"btn-side", "btn-rv", "btn-select"} <= set(names), names)
+                    self.assertTrue({"btn-side", "btn-select"} <= set(names), names)
+                    self.assertEqual("btn-rv" in names, band not in ("band-phone", "band-tablet-sheet"))
                 if band in ("band-mid-side", "band-mid-overlay"):  # the status line's actions in the row's middle
                     self.assertTrue(any("st-more" in n for n in names) and any("nt-x" in n for n in names), names)
                 for state in ("as opened", "toggled"):
@@ -168,9 +164,7 @@ class BarTabOrder(BrowserBase):
                 page.context.close()
 
     def test_a_turned_foldable_keeps_the_chip_and_the_select_button_in_order(self):
-        """By touch, an unfolded foldable turned between landscape (the overlay panel) and portrait (the tablet sheet), then
-        held as a landscape phone (the short band) and turned back: in each band the chip's two halves and [⬚] are drawn on
-        the tool bar - [⬚] back in the sheet's left cell after the mid row had it first - and the bars read left to right."""
+        """The review shortcut appears only beside side panels as the device turns."""
         page = self.open(2, **self.device({"width": 841, "height": 673}, True))
         for w, h, band in (
             (673, 841, "band-tablet-sheet"),
@@ -183,7 +177,8 @@ class BarTabOrder(BrowserBase):
                 page.wait_for_function("b => document.body.classList.contains(b)", arg=band)
                 settle(page)
                 names = [n for n, _, _ in page.evaluate(ROW, "#bar1")]
-                self.assertTrue({"btn-side", "btn-rv", "btn-select", "btn-more"} <= set(names), (band, names))
+                self.assertTrue({"btn-side", "btn-select", "btn-more"} <= set(names), (band, names))
+                self.assertEqual("btn-rv" in names, band != "band-tablet-sheet")
                 self.assert_rows_read_left_to_right(page, "%s at %d" % (band, w))
 
 

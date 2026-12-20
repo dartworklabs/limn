@@ -1,7 +1,7 @@
 // ------------------------------------------------ The pin list's sections (docs/handbook/viewer.md §목록 구획)
 // Which pins each section lists - open, awaiting review, done, from the lists as this tab shows them (derivePinLists) -
 // in the chosen order, drawn as day-grouped rows under a section head with its count and order control.
-import { SECTION_OPEN, SECTION_SEEN, countNewInSection, ORDER } from '../platform/prefs.ts';
+import { SECTION_SEEN, countNewInSection, ORDER } from '../platform/prefs.ts';
 import { html, setHtml, lucideIcon } from '../platform/markup.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { LIST_ORDER, NOTICE_PLACE } from '../platform/tables.ts';
@@ -61,11 +61,10 @@ const SECTION_NAME_ID = { open: 'list-h', review: 'review-h', done: 'done-h' };
 // ids = the pins this section lists now; all = the section's pins across every document. While expanded, everything is
 // marked seen (all, so switching documents never reads as arrivals); SECTION_SEEN starts from the first load, so
 // nothing is 'new' at boot.
-function drawSectionHead(key: keyof typeof SECTION_SEEN, name: string, ids: number[], all: number[]) {
+function drawSectionHead(key: keyof typeof SECTION_SEEN, name: string, ids: number[], all: number[], open: boolean) {
   const toggle = document.getElementById(key + '-toggle');
   if (!toggle) return;
-  const open = !!SECTION_OPEN[key],
-    seen = SECTION_SEEN[key];
+  const seen = SECTION_SEEN[key];
   if (open && seen) (all || ids).forEach((id) => seen.add(id));
   const newCount = open ? 0 : countNewInSection(seen, ids);
   const fresh = newCount ? html`<span class="sec-new">${translateTemplate('새 {n}', { n: newCount })}</span>` : '';

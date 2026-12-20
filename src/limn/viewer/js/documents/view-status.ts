@@ -1,6 +1,6 @@
-// ---------------------------------------- The status line (docs/handbook/viewer.md §모바일 레이아웃, 상태는 한 줄이다)
-// One element, #status, shows one state at a time on every band, in the band's place (placeStatus): a 24px line on the
-// phone and tablet sheet's top edge (#status-dock, outside the sheet so its action can reach 44px up over the PDF), a
+// ---------------------------------------- The status line (docs/handbook/viewer.md §모바일 레이아웃, 상태는 한곳에 모은다)
+// One element, #status, shows one state at a time on every band, in the band's place (placeStatus): a button in the
+// phone and tablet sheet toolbar (#status-dock, in the search row while it replaces the toolbar on phones), a
 // short text in the short band's top row and the middle of the mid action row (#status-slot), and on the desktop (wide)
 // a line under the status chips (#status-wide). The line is the compact face of those chips: whenever one of them
 // changes (a MutationObserver on #bar2) it is drawn again from the state they come from. It also carries the messages
@@ -16,7 +16,7 @@ import { SYNC_REASON } from './view-meta.ts';
 import { POLL_FAILS, versionOutdated } from './flow-connection.ts';
 import { pullSuffix } from './view-build-chip.ts';
 import { setBuildUnchanged, SHOWN_BUILD } from './state-build.ts';
-import { NOTICE_KIND, tableEntry } from '../platform/tables.ts';
+import { EVENT_TYPE, NOTICE_DOT, NOTICE_KIND, tableEntry } from '../platform/tables.ts';
 import { $, findElement, findMaybe, focusedElement } from '../platform/dom.ts';
 import { BUILD_STATE, LAYOUT_BAND, LAYOUT_MODE, STATUS_KIND, SYNC_STATE } from '../app/rules-tables.ts';
 import { isViewer, STATUS_SYNC } from './state.ts';
@@ -147,6 +147,25 @@ function statusShown(list: StatusItem[], wide: boolean) {
     : list;
 }
 
+// The sheet already counts requests in its review tab. Keep mixed batches, warnings and actions such as undo.
+function displayedStatuses() {
+  const list = statusShown(statusList(statusInput()), LAYOUT === LAYOUT_MODE.WIDE);
+  if (LAYOUT !== LAYOUT_MODE.NARROW) return list;
+  return list.filter((item) => {
+    if (item.kind === STATUS_KIND.PNG || (item.kind === STATUS_KIND.SYNC && item.state === SYNC_STATE.UPDATED))
+      return false;
+    const notice = itemNotice(item);
+    return !(
+      notice &&
+      !notice.alert &&
+      notice.kind === NOTICE_KIND.OK &&
+      notice.dot === NOTICE_DOT.RV &&
+      notice.keys.length &&
+      notice.keys.every((key) => key.startsWith(EVENT_TYPE.REVIEW_REQUESTED + ':'))
+    );
+  });
+}
+
 // A filled template's text as [label, tail], cut at the template's first placeholder: the words before it (without the
 // separator) are the label, the rest - the numbers - the tail. translateTemplate('쪽 {done}/{total}',{done:3,total:9})
 // is ['쪽', ' 3/9'].
@@ -265,7 +284,8 @@ function statusIcon(item: StatusItem) {
   if (item.kind === kinds.OFFLINE) return html`<span class="st-ic">${lucideIcon('wifi-off')}</span>`;
   if (item.kind === kinds.QUEUED)
     return html`<span class="st-ic${item.held ? ' warn' : ''}">${lucideIcon(item.held ? 'triangle-alert' : 'clock')}</span>`;
-  if (item.kind === kinds.OUTDATED) return html`<span class="st-ic warn">${lucideIcon('refresh-cw')}</span>`;
+  if (item.kind === kinds.OUTDATED || (item.kind === kinds.STALE && LAYOUT === LAYOUT_MODE.NARROW))
+    return html`<span class="st-ic warn">${lucideIcon('refresh-cw')}</span>`;
   if (item.kind === kinds.STALE) return html`<span class="st-ic"><i class="st-stale"></i></span>`;
   if (item.kind === kinds.PNG) return html`<span class="st-ic">${lucideIcon('image')}</span>`;
   if (item.kind === kinds.UNCHANGED || (item.kind === kinds.SYNC && item.state === SYNC_STATE.UPDATED))
@@ -350,12 +370,12 @@ function buildUnchanged(build: BuildStatus) {
 // connection) is left out there, as it was read out assertively when it came (lineNote, showBuildErr, pollLightOnce). A
 // message whose button has the keyboard focus keeps the line while the focus is on it, and a redraw puts the focus back
 // on that button (statusFocus): a new message never takes it from a [되돌리기] that is still there. Also the [⋯] row
-// [PDF 재빌드]: off with '빌드 중' while a build runs. body.has-status says a line is up (the sheet joins it).
+// [PDF 재빌드]: off with '빌드 중' while a build runs. The sheet shows just the icon, which opens the list even for one item.
 function drawStatus() {
   const box = $('#status'),
     running = !!SHOWN_BUILD.cur;
   const focused = statusFocus();
-  let list = statusShown(statusList(statusInput()), LAYOUT === LAYOUT_MODE.WIDE);
+  let list = displayedStatuses();
   const held =
     focused && focused.n
       ? list.findIndex((item) => {
@@ -375,6 +395,7 @@ function drawStatus() {
   }
   document.body.classList.toggle('has-status', !!top);
   box.hidden = !top;
+  if ($('#status-list').open && !top) $('#status-list').close();
   if ($('#status-list').open) {
     drawStatusList(list);
     placeStatusListSoon();
@@ -410,7 +431,9 @@ function drawStatus() {
       : '';
     setHtml(
       findElement(box, '.st-body', HTMLElement),
-      html`${statusIcon(top)}<span class="st-tx" aria-hidden="true"></span>${more}${statusAct(top)}${bar}`,
+      LAYOUT === LAYOUT_MODE.NARROW
+        ? html`<button class="btn-icon btn-ghost st-more" data-act="status-more" aria-haspopup="dialog" aria-controls="status-list">${statusIcon(top)}<span class="st-tx sr-only" translate="no"></span></button>${bar}`
+        : html`${statusIcon(top)}<span class="st-tx" aria-hidden="true"></span>${more}${statusAct(top)}${bar}`,
     );
   }
   const textSpan = findElement(box, '.st-tx', HTMLElement),
@@ -418,7 +441,8 @@ function drawStatus() {
     short = statusText(top, 'short');
   // the short band's one row always takes the short text
   textSpan.textContent = BAND === LAYOUT_BAND.SHORT ? short[0] + short[1] : long[0] + long[1];
-  if (textSpan.scrollWidth > textSpan.clientWidth) textSpan.textContent = short[0] + short[1];
+  if (LAYOUT !== LAYOUT_MODE.NARROW && textSpan.scrollWidth > textSpan.clientWidth)
+    textSpan.textContent = short[0] + short[1];
   const said = topNotice
     ? topNotice.alert
     : // OUTDATED is read out politely here
@@ -510,7 +534,7 @@ function toggleStatusList() {
     dialog.close();
     return;
   }
-  drawStatusList(statusShown(statusList(statusInput()), LAYOUT === LAYOUT_MODE.WIDE));
+  drawStatusList(displayedStatuses());
   hideTip();
   dialog.setAttribute('open', '');
   placeStatusList();
@@ -611,7 +635,7 @@ function placeStatusListSoon() {
     });
 }
 
-// Moves #status to the band's place - the dock over the sheet (phone, tablet sheet), the short band's top row after the
+// Moves #status to the band's place - the sheet toolbar (phone, tablet sheet), the short band's top row after the
 // view switch, the mid action row's middle, the desktop's line under its status chips (#status-wide) - keeping a focus
 // that was inside it, then draws it. An open '+N' list folds: it was placed for the old band.
 function placeStatus() {
@@ -620,6 +644,12 @@ function placeStatus() {
     had = !!active && line.contains(active);
   if ($('#status-list').open) $('#status-list').close();
   lineVisible(false); // moved out from under the pointer: no hover is left holding its windows
+  const dock = $('#status-dock');
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    const searching = BAND === LAYOUT_BAND.PHONE && document.body.classList.contains('search-open');
+    const next = searching ? $('#search-close') : $('#btn-side');
+    if (dock.nextElementSibling !== next) next.before(dock);
+  } else if (dock.parentNode !== $('#sr-news').parentNode) $('#sr-news').before(dock);
   if (BAND === LAYOUT_BAND.SHORT) {
     if (line.previousElementSibling !== $('#view-switch')) $('#view-switch').after(line);
   } else if (LAYOUT === LAYOUT_MODE.MID) {
@@ -638,7 +668,7 @@ new MutationObserver(() => drawStatus()).observe($('#bar2'), {
   attributes: true,
   attributeFilter: ['hidden'],
 });
-// The dock sits on the sheet's top edge: the sheet's height (with the keyboard's --kb under it) is its bottom.
+// Keep floating controls above the sheet, even when the keyboard moves its bottom.
 if (window.ResizeObserver)
   new ResizeObserver(() => {
     document.documentElement.style.setProperty(

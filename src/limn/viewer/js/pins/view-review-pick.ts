@@ -3,7 +3,7 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { reviewCandidateKey, type ReviewEdit } from './rules-review-groups.ts';
-import { ORDER, SECTION_OPEN } from '../platform/prefs.ts';
+import { ORDER } from '../platform/prefs.ts';
 import { canConfirmReview } from '../documents/view-meta.ts';
 import { pinPlace } from '../pdf/view-figure.ts';
 import { pinHasComparison, isMarkdownPin, pdoc } from '../documents/state.ts';
@@ -215,10 +215,10 @@ function restoreRowFocus(kept: { sel: string; i: number } | null, fallbacks: HTM
 // pins the section lists. A pick that cannot go on (one pin left, no row with a result, no right to confirm) or whose
 // rows are folded away (the section collapsed) ends here, and a tick on a pin that left the list or lost its result
 // goes. Returns whether it drew rows (else drawPins draws the cards).
-function drawReviewPick(list: Pin[]): boolean {
+function drawReviewPick(list: Pin[], open: boolean): boolean {
   const can = canPickReviews(list),
     keep = REVIEW_PICK ? findRowFocus($('#sec-review')) : null;
-  if (REVIEW_PICK && (!can || !SECTION_OPEN.review)) {
+  if (REVIEW_PICK && (!can || !open)) {
     setReviewPick(null);
     if (keep) $('#review-toggle').focus({ preventScroll: true });
   } // the cards drawn next hold no focus

@@ -223,10 +223,6 @@ body:is(.composing,.band-phone.lay-narrow.side-open) .pv.reading{bottom:auto}
    for it) the page's height already gives it up, and the sheet and the bars ride on it - adding --kb here counted it twice.
    --sheet-h is the sheet's height, folded to its bar or open (documents/view-status.ts). */
 body.lay-narrow{--pv-inset:var(--sheet-h,0px)}
-body.lay-narrow.has-status:not(.typing,.pv-typing){--pv-inset:calc(var(--sheet-h,0px) + 24px)}
-/* On touch the status line's [x] and its action answer 44px up from the sheet's top edge, over the PDF (responsive.css): the
-   floating line stands over that whole reach, so a tap on the bottom of its words never lands on them instead. */
-@media (pointer:coarse){body.lay-narrow.has-status:not(.typing,.pv-typing){--pv-inset:calc(var(--sheet-h,0px) + var(--hit))}}
 /* One row or stacked, decided per line (sizePageLines sets .pv-stack on a line whose words and buttons cannot share one row). A
    row (most lines, and every line on a wide screen) keeps its buttons on the row's end and gives way from the start: the
    figure's title (.pv-fig-t) is cut first, down to the identifier before it ('7쪽 · PL18', .pv-fig-id, never cut), and
@@ -325,7 +321,7 @@ body.lay-narrow.has-status:not(.typing,.pv-typing){--pv-inset:calc(var(--sheet-h
 @media (pointer:coarse){.pv.pv-stack .pv-fig{margin-bottom:calc(var(--space-1) - var(--space-5))}}
 /* While the reason is typed on a touch screen (body.pv-typing: a text field in a page line has the focus, verdict/flow-line.ts) the
    keyboard leaves little of the page: the line drops its figure's name and its save chip folds to its [되돌리기] - and the
-   status line over the sheet steps aside as it does for a panel field (responsive.css) - so the plot keeps what is left. */
+   status button in the sheet steps aside as it does for a panel field (responsive.css) - so the plot keeps what is left. */
 /* The reason popover's side (verdict/flow-line.ts placePopover): under its line where the room above is too short and the room below holds
    it, and never taller than the room it has (it scrolls). Never a scroll anchor: a line is sticky, and an anchor that moves
    with the scroll turns a change inside it into a jump of the page. */

@@ -18,6 +18,7 @@ import {
   REPLY,
   REVIEW_ALL,
   SHOW_ALL,
+  SIDE_OPEN,
   SWITCHSEQ,
   scrollMotion,
   setDone,
@@ -91,6 +92,7 @@ import { pinVerdicts } from './state-seams.ts';
 import { CONFIRMING, CONFIRMING_PIN, PURGING } from './state.ts';
 import { editDirty, renderEdit } from './view-edit.ts';
 import { arrivePage } from '../pdf/view-page-jump.ts';
+import { roveSegment } from '../platform/segments.ts';
 import { updateReviewCount } from './view-bar.ts';
 import {
   drawSectionHead,
@@ -271,12 +273,54 @@ function serverActivePinIds(): ReadonlySet<number> | null {
 async function loadServerPins(): Promise<boolean> {
   return (await loadPinsNow()) && serverPinsCurrent();
 }
+// A bottom sheet shows one list at a time. Its choice and scroll offsets are local to this
+// visit. The desktop's independently collapsible sections keep their own preferences.
+type SheetSection = 'open' | 'review' | 'done';
+let sheetSection: SheetSection = 'open';
+const sheetOffsets = { open: 0, review: 0, done: 0 };
+
+function sectionVisible(key: SheetSection) {
+  return LAYOUT === LAYOUT_MODE.NARROW ? sheetSection === key : !!SECTION_OPEN[key];
+}
+
+function chooseSheetSection(key: SheetSection) {
+  if (LAYOUT !== LAYOUT_MODE.NARROW || key === sheetSection) return;
+  if (SIDE_OPEN) sheetOffsets[sheetSection] = listScroller().scrollTop;
+  sheetSection = key;
+}
+
+function drawSheetTabs(open: number, review: number, done: number) {
+  const group = $('#sheet-tabs');
+  const counts = { open, review, done };
+  const narrow = LAYOUT === LAYOUT_MODE.NARROW;
+  $('#list').dataset.section = narrow ? sheetSection : '';
+  for (const button of group.querySelectorAll('button')) {
+    const key = button.dataset.sec;
+    if (key !== 'open' && key !== 'review' && key !== 'done') continue;
+    const checked = key === sheetSection;
+    button.setAttribute('aria-checked', String(checked));
+    button.classList.toggle('on', checked);
+    const badge = button.querySelector('b');
+    if (badge) {
+      const total = key === 'review' && !MENTION_ONLY && !review ? REVIEW_ALL.length : counts[key];
+      badge.textContent = total > 99 ? '99+' : String(total);
+    }
+  }
+  roveSegment(group);
+  $('#sheet-empty').hidden =
+    !narrow ||
+    !!counts[sheetSection] ||
+    offersIn(sheetSection) ||
+    (sheetSection === 'open' && (!$('#empty').hidden || !!OPEN_ALL.length));
+}
+
 // [검토 M], the review chip and a review message's [보기]: the review section, opened and scrolled to; its dot goes
 // (seen).
 function gotoReview() {
   noticeSeen(NOTICE_DOT.RV);
   if (!listReview().length && REVIEW_ALL.length && multiDoc()) setShowAll(true);
-  if (!SECTION_OPEN.review) {
+  if (LAYOUT === LAYOUT_MODE.NARROW) chooseSheetSection('review');
+  else if (!SECTION_OPEN.review) {
     setSectionOpen('review', true);
     savePrefs({ sec: SECTION_OPEN });
   }
@@ -289,6 +333,17 @@ function gotoReview() {
 }
 function toggleSection(key: string | undefined, force?: boolean) {
   if (key === undefined || !(key in SECTION_OPEN_DEFAULT)) return;
+  if (LAYOUT === LAYOUT_MODE.NARROW && (key === 'open' || key === 'review' || key === 'done')) {
+    if (key === 'review') noticeSeen(NOTICE_DOT.RV);
+    const revealOtherDocs =
+      key === 'review' && !MENTION_ONLY && !listReview().length && REVIEW_ALL.length && multiDoc();
+    if (key === sheetSection && !revealOtherDocs) return;
+    if (revealOtherDocs) setShowAll(true);
+    chooseSheetSection(key);
+    drawPins();
+    listScroller().scrollTop = sheetOffsets[key];
+    return;
+  }
   setSectionOpen(key, force === undefined ? !SECTION_OPEN[key] : !!force);
   savePrefs({ sec: SECTION_OPEN });
   drawPins();
@@ -339,6 +394,7 @@ function drawPins() {
     translate(MENTION_ONLY ? '나를 부른 열린 핀' : SHOW_ALL && multiDoc() ? '모든 문서의 열린 핀' : '열린 핀'),
     openShown.map((pin) => pin.id),
     OPEN_ALL.map((pin) => pin.id),
+    sectionVisible('open'),
   );
   const allDocsButton = $('#all-docs');
   allDocsButton.setAttribute('aria-pressed', String(SHOW_ALL));
@@ -380,10 +436,14 @@ function drawPins() {
     translate('검토 대기'),
     reviewShown.map((pin) => pin.id),
     REVIEW_ALL.map((pin) => pin.id),
+    sectionVisible('review'),
   );
   // result rows while the section picks (pins/view-review-pick.ts)
-  if (!drawReviewPick(reviewShown)) setHtml($('#review-pins'), cardRows(reviewShown, 'review'));
-  drawOrderControl((SECTION_OPEN.open && openShown.length > 0) || (SECTION_OPEN.review && reviewShown.length > 0));
+  if (!drawReviewPick(reviewShown, sectionVisible('review')))
+    setHtml($('#review-pins'), cardRows(reviewShown, 'review'));
+  drawOrderControl(
+    (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
+  );
   updateReviewCount();
   // Done section: hidden header and all if empty. The header stays stuck to the top while scrolling.
   $('#sec-done').hidden = !doneListed.length;
@@ -392,9 +452,11 @@ function drawPins() {
     translate('완료'),
     doneListed.map((pin) => pin.id),
     DONE_ALL.map((pin) => pin.id),
+    sectionVisible('done'),
   );
   const doneRows = doneListed.slice().reverse();
-  if (!drawDoneRead(doneRows, SECTION_OPEN.done) && SECTION_OPEN.done)
+  drawSheetTabs(openShown.length, reviewShown.length, doneListed.length);
+  if (!drawDoneRead(doneRows, sectionVisible('done')) && sectionVisible('done'))
     setHtml(
       $('#done-list'),
       doneRows.length ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
@@ -565,6 +627,11 @@ function openSectionFor(id: number | null) {
   if (!pin) return false;
   const state = pinState(pin),
     key = state === PIN_STATE.REVIEW ? 'review' : state === PIN_STATE.DONE ? 'done' : 'open';
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    if (sheetSection === key) return false;
+    chooseSheetSection(key);
+    return true;
+  }
   if (SECTION_OPEN[key]) return false;
   setSectionOpen(key, true);
   savePrefs({ sec: SECTION_OPEN });
@@ -619,12 +686,8 @@ function gotoPinRef(id: number, focus?: boolean) {
   }
   const state = pinState(pin);
   if (multiDoc() && DOC && pdoc(pin) !== DOC) setShowAll(true);
-  if (state === PIN_STATE.DONE) setSectionOpen('done', true);
-  else {
-    OPEN_CARDS.add(id);
-    setSectionOpen(state === PIN_STATE.REVIEW ? 'review' : 'open', true);
-  }
-  savePrefs({ sec: SECTION_OPEN });
+  openSectionFor(id);
+  if (state !== PIN_STATE.DONE) OPEN_CARDS.add(id);
   setSide(true);
   drawPins();
   requestAnimationFrame(() => {

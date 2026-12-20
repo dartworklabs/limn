@@ -262,7 +262,10 @@ interface PageElements {
   'sel-mode': HTMLDivElement;
   'sel-pop': HTMLDivElement;
   'sel-sr': HTMLSpanElement;
+  'sheet-empty': HTMLParagraphElement;
   'sheet-grip': HTMLDivElement;
+  'sheet-note': HTMLSpanElement;
+  'sheet-tabs': HTMLDivElement;
   'side-n': HTMLElement;
   'side-rv': HTMLSpanElement;
   'split': HTMLElement;

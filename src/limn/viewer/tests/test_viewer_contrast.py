@@ -730,6 +730,9 @@ class ContrastWalk(BrowserBase):
         page.evaluate("id=>syncPinWalk(id)", self.thread)
         self.look(page, "pin navigation", ".pin-walk")
         self.look(page, "warning line", '.pin[data-id="%d"] .sg-warn' % self.warned)
+        sheet = page.is_visible("#sheet-tabs")
+        if sheet:
+            page.click("#sheet-tabs [data-sec=review]")
         page.evaluate("setReviewPicking(true)")
         # the box's label: its press area, 44px round the box on touch
         page.click('#review-pins label.rv-ck:has(input[data-pick="%d"])' % self.review)
@@ -748,6 +751,8 @@ class ContrastWalk(BrowserBase):
         page.wait_for_selector(card + " .m-preview:not([hidden])")
         settle(page)
         self.look(page, "reply box", card)
+        if sheet:
+            page.click("#sheet-tabs [data-sec=open]")
         page.evaluate("id=>openEdit(id)", self.thread)
         page.wait_for_selector(".edit .e-xp .xp-row")
         settle(page)
@@ -761,6 +766,9 @@ class ContrastWalk(BrowserBase):
         page.evaluate("cancelEdit()")
         settle(page)
         self.hover(page, '#pins .pin[data-id="%d"]' % self.thread, "card")
+        if sheet:
+            page.click("#sheet-tabs [data-sec=done]")
+            self.look(page, "done tab", "#done-list")
         self.hover(page, "#done-list .arc-row", "done row")
         self.hover(page, "#sec-open .sec-head button:not(.sec-tg)", "section tool")
         for kind in ("err", "warn", "ok", "info"):
@@ -812,6 +820,8 @@ class ContrastWalk(BrowserBase):
             self.look(page, "outline, a name in two groups", "#outline")
             page.evaluate(OWN_OUTLINE)
             page.fill("#outline-search", "")
+        if page.is_visible("#sheet-tabs"):
+            page.click("#btn-side")
         if page.locator("#btn-pos").is_visible():
             page.click("#btn-pos")
             page.click("#ns-outline-toggle")

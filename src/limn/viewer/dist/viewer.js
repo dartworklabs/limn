@@ -1556,6 +1556,11 @@ function i18nStart() {
   roveSegment($('#m-lang')); // the group's one Tab stop is the language now chosen (platform/segments.ts)
   $('#help-guide').href = GUIDE_URL[LANG];
   if (LANG !== UI_LANG.EN) return;
+  // Keep the sheet's count and label together, even on a 320px screen.
+  for (const label of findAll(document, '#sheet-tabs [data-sec] span', HTMLElement)) {
+    if (label.textContent === '열린 핀') label.textContent = translate('열림');
+    if (label.textContent === '검토 대기') label.textContent = translate('검토');
+  }
   i18nTree(document.body);
   new MutationObserver((mutations) => {
     for (const mutation of mutations) {
@@ -4320,6 +4325,13 @@ function applySide() {
     reviewCount = REVIEW_ALL.length,
     composing = !$('#composer').hidden;
   body.classList.toggle('side-open', open || !!(SIDE_SLIDE && SIDE_SLIDE.kind === 'closing'));
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    // Expanded, the grabber sits above the tabs. Move the group, never the captured drag handle.
+    const grip = $('#sheet-grip'),
+      tools = $('#sheet-tabs').parentElement;
+    if (tools && open && grip.nextElementSibling !== tools) grip.after(tools);
+    if (tools && !open && grip.previousElementSibling !== tools) grip.before(tools);
+  }
   body.classList.toggle('composing', composing);
   if (!composing) setSheetKept(false);
   // The phone sheet's composing lift; the tablet sheet's is tabletLift (layout/flow-panel-size.ts).
@@ -4332,7 +4344,7 @@ function applySide() {
     translate(open ? '패널 접기' : '패널 펴기') +
     ' · ' +
     translateTemplate('열린 핀 {n}', { n: pinCount }) +
-    (reviewCount && LAYOUT === LAYOUT_MODE.WIDE ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
+    (reviewCount && LAYOUT !== LAYOUT_MODE.MID ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
     (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
@@ -4376,6 +4388,8 @@ function releaseComposerPanel() {
   if (borrowed && SIDE_OPEN) setPanelOpen(false);
   else applySide();
 }
+// When a collapsed sheet hides the list, the browser resets its scroll container.
+let foldedListTop = 0;
 function setPanelOpen(open, remember, slide) {
   open = !!open;
   if (open && outlineOverlay()) {
@@ -4386,6 +4400,8 @@ function setPanelOpen(open, remember, slide) {
   if (remember && LAYOUT === LAYOUT_MODE.WIDE) savePrefs({ sideClosed: !open });
   if (SIDE_OPEN === open) return;
   if (!open) document.body.classList.remove('pin-room');
+  const sheet = LAYOUT === LAYOUT_MODE.NARROW && !$('#list').hidden;
+  if (sheet && !open) foldedListTop = $('#right').scrollTop;
   setSideOpen(open);
   const cut = !!SIDE_SLIDE && SIDE_SLIDE.kind === 'closing';
   endSideSlide();
@@ -4394,6 +4410,7 @@ function setPanelOpen(open, remember, slide) {
   const ms = slideMs();
   if (ms && slide) startSideSlide(open ? 'opening' : 'closing', ms);
   applySide();
+  if (sheet && open) $('#right').scrollTop = foldedListTop;
   hideTip();
   // A collapse without a slide gets the saved width back now, and so does a panel reopened mid-slide (back from a
   // drag's minimum).
@@ -9347,9 +9364,9 @@ function reloadForUpdate() {
   window.location.reload();
 }
 
-// ---------------------------------------- The status line (docs/handbook/viewer.md §모바일 레이아웃, 상태는 한 줄이다)
-// One element, #status, shows one state at a time on every band, in the band's place (placeStatus): a 24px line on the
-// phone and tablet sheet's top edge (#status-dock, outside the sheet so its action can reach 44px up over the PDF), a
+// ---------------------------------------- The status line (docs/handbook/viewer.md §모바일 레이아웃, 상태는 한곳에 모은다)
+// One element, #status, shows one state at a time on every band, in the band's place (placeStatus): a button in the
+// phone and tablet sheet toolbar (#status-dock, in the search row while it replaces the toolbar on phones), a
 // short text in the short band's top row and the middle of the mid action row (#status-slot), and on the desktop (wide)
 // a line under the status chips (#status-wide). The line is the compact face of those chips: whenever one of them
 // changes (a MutationObserver on #bar2) it is drawn again from the state they come from. It also carries the messages
@@ -9460,6 +9477,25 @@ function statusShown(list, wide) {
           item.kind === STATUS_KIND.QUEUED,
       )
     : list;
+}
+
+// The sheet already counts requests in its review tab. Keep mixed batches, warnings and actions such as undo.
+function displayedStatuses() {
+  const list = statusShown(statusList(statusInput()), LAYOUT === LAYOUT_MODE.WIDE);
+  if (LAYOUT !== LAYOUT_MODE.NARROW) return list;
+  return list.filter((item) => {
+    if (item.kind === STATUS_KIND.PNG || (item.kind === STATUS_KIND.SYNC && item.state === SYNC_STATE.UPDATED))
+      return false;
+    const notice = itemNotice(item);
+    return !(
+      notice &&
+      !notice.alert &&
+      notice.kind === NOTICE_KIND.OK &&
+      notice.dot === NOTICE_DOT.RV &&
+      notice.keys.length &&
+      notice.keys.every((key) => key.startsWith(EVENT_TYPE.REVIEW_REQUESTED + ':'))
+    );
+  });
 }
 
 // A filled template's text as [label, tail], cut at the template's first placeholder: the words before it (without the
@@ -9580,7 +9616,8 @@ function statusIcon(item) {
   if (item.kind === kinds.OFFLINE) return html`<span class="st-ic">${lucideIcon('wifi-off')}</span>`;
   if (item.kind === kinds.QUEUED)
     return html`<span class="st-ic${item.held ? ' warn' : ''}">${lucideIcon(item.held ? 'triangle-alert' : 'clock')}</span>`;
-  if (item.kind === kinds.OUTDATED) return html`<span class="st-ic warn">${lucideIcon('refresh-cw')}</span>`;
+  if (item.kind === kinds.OUTDATED || (item.kind === kinds.STALE && LAYOUT === LAYOUT_MODE.NARROW))
+    return html`<span class="st-ic warn">${lucideIcon('refresh-cw')}</span>`;
   if (item.kind === kinds.STALE) return html`<span class="st-ic"><i class="st-stale"></i></span>`;
   if (item.kind === kinds.PNG) return html`<span class="st-ic">${lucideIcon('image')}</span>`;
   if (item.kind === kinds.UNCHANGED || (item.kind === kinds.SYNC && item.state === SYNC_STATE.UPDATED))
@@ -9665,12 +9702,12 @@ function buildUnchanged(build) {
 // connection) is left out there, as it was read out assertively when it came (lineNote, showBuildErr, pollLightOnce). A
 // message whose button has the keyboard focus keeps the line while the focus is on it, and a redraw puts the focus back
 // on that button (statusFocus): a new message never takes it from a [되돌리기] that is still there. Also the [⋯] row
-// [PDF 재빌드]: off with '빌드 중' while a build runs. body.has-status says a line is up (the sheet joins it).
+// [PDF 재빌드]: off with '빌드 중' while a build runs. The sheet shows just the icon, which opens the list even for one item.
 function drawStatus() {
   const box = $('#status'),
     running = !!SHOWN_BUILD.cur;
   const focused = statusFocus();
-  let list = statusShown(statusList(statusInput()), LAYOUT === LAYOUT_MODE.WIDE);
+  let list = displayedStatuses();
   const held =
     focused && focused.n
       ? list.findIndex((item) => {
@@ -9690,6 +9727,7 @@ function drawStatus() {
   }
   document.body.classList.toggle('has-status', !!top);
   box.hidden = !top;
+  if ($('#status-list').open && !top) $('#status-list').close();
   if ($('#status-list').open) {
     drawStatusList(list);
     placeStatusListSoon();
@@ -9725,7 +9763,9 @@ function drawStatus() {
       : '';
     setHtml(
       findElement(box, '.st-body', HTMLElement),
-      html`${statusIcon(top)}<span class="st-tx" aria-hidden="true"></span>${more}${statusAct(top)}${bar}`,
+      LAYOUT === LAYOUT_MODE.NARROW
+        ? html`<button class="btn-icon btn-ghost st-more" data-act="status-more" aria-haspopup="dialog" aria-controls="status-list">${statusIcon(top)}<span class="st-tx sr-only" translate="no"></span></button>${bar}`
+        : html`${statusIcon(top)}<span class="st-tx" aria-hidden="true"></span>${more}${statusAct(top)}${bar}`,
     );
   }
   const textSpan = findElement(box, '.st-tx', HTMLElement),
@@ -9733,7 +9773,8 @@ function drawStatus() {
     short = statusText(top, 'short');
   // the short band's one row always takes the short text
   textSpan.textContent = BAND === LAYOUT_BAND.SHORT ? short[0] + short[1] : long[0] + long[1];
-  if (textSpan.scrollWidth > textSpan.clientWidth) textSpan.textContent = short[0] + short[1];
+  if (LAYOUT !== LAYOUT_MODE.NARROW && textSpan.scrollWidth > textSpan.clientWidth)
+    textSpan.textContent = short[0] + short[1];
   const said = topNotice
     ? topNotice.alert
     : // OUTDATED is read out politely here
@@ -9825,7 +9866,7 @@ function toggleStatusList() {
     dialog.close();
     return;
   }
-  drawStatusList(statusShown(statusList(statusInput()), LAYOUT === LAYOUT_MODE.WIDE));
+  drawStatusList(displayedStatuses());
   hideTip();
   dialog.setAttribute('open', '');
   placeStatusList();
@@ -9926,7 +9967,7 @@ function placeStatusListSoon() {
     });
 }
 
-// Moves #status to the band's place - the dock over the sheet (phone, tablet sheet), the short band's top row after the
+// Moves #status to the band's place - the sheet toolbar (phone, tablet sheet), the short band's top row after the
 // view switch, the mid action row's middle, the desktop's line under its status chips (#status-wide) - keeping a focus
 // that was inside it, then draws it. An open '+N' list folds: it was placed for the old band.
 function placeStatus() {
@@ -9935,6 +9976,12 @@ function placeStatus() {
     had = !!active && line.contains(active);
   if ($('#status-list').open) $('#status-list').close();
   lineVisible(false); // moved out from under the pointer: no hover is left holding its windows
+  const dock = $('#status-dock');
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    const searching = BAND === LAYOUT_BAND.PHONE && document.body.classList.contains('search-open');
+    const next = searching ? $('#search-close') : $('#btn-side');
+    if (dock.nextElementSibling !== next) next.before(dock);
+  } else if (dock.parentNode !== $('#sr-news').parentNode) $('#sr-news').before(dock);
   if (BAND === LAYOUT_BAND.SHORT) {
     if (line.previousElementSibling !== $('#view-switch')) $('#view-switch').after(line);
   } else if (LAYOUT === LAYOUT_MODE.MID) {
@@ -9953,7 +10000,7 @@ new MutationObserver(() => drawStatus()).observe($('#bar2'), {
   attributes: true,
   attributeFilter: ['hidden'],
 });
-// The dock sits on the sheet's top edge: the sheet's height (with the keyboard's --kb under it) is its bottom.
+// Keep floating controls above the sheet, even when the keyboard moves its bottom.
 if (window.ResizeObserver)
   new ResizeObserver(() => {
     document.documentElement.style.setProperty(
@@ -12069,26 +12116,13 @@ function searchUnread() {
 function searchOrder(first, second) {
   return first.page - second.page || first.line - second.line || first.a - second.a;
 }
-// The part of the PDF area nothing covers (popoverFreeArea), above the phone's search rows - and the status line
-// standing on them - while they are up: where a hit is shown.
+// The part of the PDF area nothing covers, above the phone's search rows while they are up.
 function searchArea() {
   const area = popoverFreeArea(),
-    navigationBar = $('#doc-search'),
-    dock = $('#status-dock');
-  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open && navigationBar.getClientRects().length) {
+    navigationBar = $('#doc-search');
+  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open && navigationBar.getClientRects().length)
     area.bottom = Math.min(area.bottom, navigationBar.getBoundingClientRect().top);
-    if (dock.getClientRects().length) area.bottom = Math.min(area.bottom, dock.getBoundingClientRect().top);
-  }
   return area;
-}
-// The phone's search rows' height (--search-rows): the status line stands on them while the search is open
-// (search.css).
-function searchRows() {
-  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open)
-    document.documentElement.style.setProperty(
-      '--search-rows',
-      Math.round($('#doc-search').getBoundingClientRect().height) + 'px',
-    );
 }
 // Scrolls a hit into the free part of the PDF area unless every line of it already is there, with 8px to spare: its
 // first line 30% down the area, as [보기] puts a mark, or higher so that its last line still shows when it runs over
@@ -12166,7 +12200,6 @@ function searchPaint() {
   $('#search-prev').disabled = $('#search-next').disabled = !count;
   SEARCH.near.forEach(searchDrawPage);
   searchCover();
-  searchRows();
   if (busy || SEARCH.composing) return;
   const status = $('#search-sr');
   const say = !SEARCH.q
@@ -12533,13 +12566,13 @@ function searchShow() {
   document.body.classList.add('search-open');
   $('#search-open').setAttribute('aria-expanded', 'true');
   if (BAND === LAYOUT_BAND.PHONE) {
+    $('#search-close').before($('#status-dock'));
     SEARCH.side = SIDE_OPEN;
     if (SIDE_OPEN) setSide(false);
   }
   // The box is laid out only now where it was folded: it is measured here.
   searchInk();
   searchCover();
-  searchRows();
 }
 // Remembers what had the focus as the field is entered from outside it: that element, or nothing when that is the page,
 // the magnifier (which leads here) or a control of a sheet that closes for the search. Moving inside the field changes
@@ -12583,6 +12616,7 @@ function searchHide() {
   SEARCH.open = false;
   SEARCH.back = null;
   document.body.classList.remove('search-open');
+  if (BAND === LAYOUT_BAND.PHONE) $('#btn-side').before($('#status-dock'));
   $('#search-open').setAttribute('aria-expanded', 'false');
   if (SEARCH.side) {
     SEARCH.side = false;
@@ -14754,27 +14788,13 @@ function outlineFollow(open) {
   OUTLINE_AIM = land ? null : { top: to, at: now };
   box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
 }
-// How many px at the foot of the panel (its box) the bottom chrome covers: the collapsed sheet (#right) and the status
-// line over it (#status-dock) where they are drawn across the panel. Only the tablet sheet's overlay has them there,
-// and only it pads its foot to match (responsive.css). Elsewhere it is 0: a collapsed #right in mid or short is a
-// transparent frame whose floating banner can reach across the panel without covering what lies below it, and nothing
-// there pads the list for it.
+// Only the tablet overlay runs behind the sheet. Match its bottom padding (responsive.css).
 function outlineFoot(panelRect) {
   if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
-  let foot = 0;
-  for (const element of [$('#right'), $('#status-dock')]) {
-    if (!element || !element.getClientRects().length) continue;
-    const rect = element.getBoundingClientRect();
-    if (
-      rect.height > 0 &&
-      rect.left < panelRect.right &&
-      rect.right > panelRect.left &&
-      rect.top < panelRect.bottom &&
-      rect.bottom > panelRect.top
-    )
-      foot = Math.max(foot, panelRect.bottom - rect.top);
-  }
-  return foot;
+  const rect = $('#right').getBoundingClientRect();
+  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
+    return 0;
+  return Math.max(0, panelRect.bottom - rect.top);
 }
 // When a timed hold is over: the owed follow is made then. A hover, a keyboard's focus and a grip's drag end with an
 // event of their own.
@@ -29400,11 +29420,10 @@ const SECTION_NAME_ID = { open: 'list-h', review: 'review-h', done: 'done-h' };
 // ids = the pins this section lists now; all = the section's pins across every document. While expanded, everything is
 // marked seen (all, so switching documents never reads as arrivals); SECTION_SEEN starts from the first load, so
 // nothing is 'new' at boot.
-function drawSectionHead(key, name, ids, all) {
+function drawSectionHead(key, name, ids, all, open) {
   const toggle = document.getElementById(key + '-toggle');
   if (!toggle) return;
-  const open = !!SECTION_OPEN[key],
-    seen = SECTION_SEEN[key];
+  const seen = SECTION_SEEN[key];
   if (open && seen) (all || ids).forEach((id) => seen.add(id));
   const newCount = open ? 0 : countNewInSection(seen, ids);
   const fresh = newCount ? html`<span class="sec-new">${translateTemplate('새 {n}', { n: newCount })}</span>` : '';
@@ -29753,10 +29772,10 @@ function restoreRowFocus(kept, fallbacks) {
 // pins the section lists. A pick that cannot go on (one pin left, no row with a result, no right to confirm) or whose
 // rows are folded away (the section collapsed) ends here, and a tick on a pin that left the list or lost its result
 // goes. Returns whether it drew rows (else drawPins draws the cards).
-function drawReviewPick(list) {
+function drawReviewPick(list, open) {
   const can = canPickReviews(list),
     keep = REVIEW_PICK ? findRowFocus($('#sec-review')) : null;
-  if (REVIEW_PICK && (!can || !SECTION_OPEN.review)) {
+  if (REVIEW_PICK && (!can || !open)) {
     setReviewPick(null);
     if (keep) $('#review-toggle').focus({ preventScroll: true });
   } // the cards drawn next hold no focus
@@ -30482,12 +30501,11 @@ function renderEdit() {
 // ------------------------------------------------ The bar's pin and review counts
 // The panel toggles' and the sheet bar's counts of open pins and of pins awaiting review, and the bar's words fitted to
 // its width (the select button's width held while the bar is measured).
-// Awaiting-review count: counted across documents (the inbox of work for a person to confirm). The purple number next
-// to [핀 N] (compact) / the tool bar chip (wide). [⬚ 선택] keeps the width of its pressed face [⬚ 선택 중] wherever it
+// [⬚ 선택] keeps the width of its pressed face [⬚ 선택 중] wherever it
 // shows its label (docs/handbook/viewer.md §모바일 레이아웃 선택 모드), so pressing it moves neither it nor its
 // neighbours - on the landscape phone's top row a wider face would move the button itself under the finger. Effect:
 // --sel-w on the button, measured with the pressed face drawn for a moment (in the interface language), or removed
-// where the label is hidden (the portrait phone's 36px icon, a stepped-down sheet bar).
+// where the label is hidden (the portrait phone's icon, a stepped-down sheet bar).
 function holdSelectWidth() {
   const button = $('#btn-select'),
     label = findElement(button, '.lbl', Element);
@@ -30502,28 +30520,20 @@ function holdSelectWidth() {
   label.textContent = text;
   button.style.setProperty('--sel-w', Math.ceil(width) + 'px');
 }
-// Fit the sheet's right cell without moving the pin or its badge. Drop the selection label first,
-// then reduce review padding, then replace its label with a dot. Keep the centre hit clear.
+// Leave the centre column clear for the grabber when a status action joins the tools.
 function fitBarWords() {
   const bar = $('#bar1');
-  bar.classList.remove('bar-sel-icon', 'bar-snug', 'bar-tight');
+  bar.classList.remove('bar-sel-icon');
   holdSelectWidth();
   if (LAYOUT !== LAYOUT_MODE.NARROW) return;
   const pinCell = findElement(bar, '.bar-l', HTMLElement);
-  const over = () => {
-    // the first control's edge, not scrollWidth: the hits overflow too
-    const shown = [...pinCell.children].filter((child) => child.getClientRects().length);
-    return shown.length > 0 && shown[0].getBoundingClientRect().left < pinCell.getBoundingClientRect().left - 0.05;
-  }; // past the cell, [⬚]'s hit reaches the grabber's column
-  for (const step of ['bar-sel-icon', 'bar-snug', 'bar-tight']) {
-    if (!over()) return;
-    bar.classList.add(step);
-    if (step === 'bar-sel-icon') holdSelectWidth();
+  const first = [...pinCell.children].find((child) => child.getClientRects().length);
+  if (first && first.getBoundingClientRect().left < pinCell.getBoundingClientRect().left - 0.05) {
+    bar.classList.add('bar-sel-icon');
+    holdSelectWidth();
   }
 }
-// The pill rides on both [핀 N] toggles (the tool bar's and the collapsed wide nav bar's); the phone and tablet sheet's
-// bar shows the count as its own half [검토 M] (#btn-rv) instead; the chip is the open wide panel's. The pill is the
-// eye icon and the count, so it never reads as part of the open count beside it ('11 1').
+// Wide panels use a review pill. Mid panels expose a separate shortcut and sheets show the number in the tab.
 function updateReviewCount() {
   const count = REVIEW_ALL.length,
     chip = $('#rv-chip');
@@ -30535,7 +30545,7 @@ function updateReviewCount() {
   const reviewButton = $('#btn-rv');
   reviewButton.hidden = !count;
   findElement(reviewButton, '.rv-c', HTMLElement).textContent = String(count);
-  // the sheet bar's [검토 M] half: its name starts with what it shows
+  // the mid bar's review button: its name starts with what it shows
   reviewButton.setAttribute('aria-label', translateTemplate('검토 {n} · 검토 대기 핀으로 가기', { n: count }));
   fitBarWords();
   const here = listReview().length;
@@ -30569,10 +30579,8 @@ function markBadgeSides() {
 // A badge no scroll can show is no stop for the keyboard (docs/handbook/viewer.md §모바일 레이아웃): otherwise Tab
 // would put the ring on a mark the person cannot see, and its tooltip would float over the box that hides it. The
 // covers are the boxes drawn over the pages, each where it is laid out (MARK_COVERS): the panel (#right: the sheet, the
-// overlay panel, the closed sheet's bar) and the status line standing on the sheet's top edge (#status-dock, outside
-// the panel so its action can reach up over the pages). The bars that also stand over the pages do so inside the
-// panel's box: the tool bar is the sheet's head, and the phone's search row (#doc-nav at its foot) lies over the closed
-// bar. A badge is a stop while the pages can scroll it, up or down within their ends, to where it stands whole in the
+// overlay panel, the closed sheet's bar) and the phone's search rows (#doc-search) when they replace the closed bar.
+// A badge is a stop while the pages can scroll it, up or down within their ends, to where it stands whole in the
 // pages' view (#left's box within the window) clear of every cover in its columns (markShift) - wherever it stands now,
 // so Tab meets the badges under the sheet in turn and brings each out (markReveal). Were the badges a cover is over at
 // that moment passed over, Tab from #3 would go past #4 and #5 to #6, whose scroll then shows the two it passed. No
@@ -30583,7 +30591,7 @@ function markBadgeSides() {
 // description does not show (platform/tooltip.ts showTip) - one standing over it goes. The boxes are compared, not
 // hit-tested: a hit test per badge is too slow for a pass that a scroll pays every frame with many badges on screen;
 // the comparison is cheap. Every box is read before any stop is written, and only a stop that changes is written.
-const MARK_COVERS = ['#right', '#status-dock'],
+const MARK_COVERS = ['#right', '#doc-search'],
   MARK_EDGE = 8; // MARK_EDGE: px a revealed badge keeps clear of a cover or the view's edge
 /** The pages' view: #left's box within the window. */
 function markView() {
@@ -30890,12 +30898,53 @@ function serverActivePinIds() {
 async function loadServerPins() {
   return (await loadPinsNow()) && serverPinsCurrent();
 }
+// A bottom sheet shows one list at a time. Its choice and scroll offsets are local to this
+// visit. The desktop's independently collapsible sections keep their own preferences.
+let sheetSection = 'open';
+const sheetOffsets = { open: 0, review: 0, done: 0 };
+
+function sectionVisible(key) {
+  return LAYOUT === LAYOUT_MODE.NARROW ? sheetSection === key : !!SECTION_OPEN[key];
+}
+
+function chooseSheetSection(key) {
+  if (LAYOUT !== LAYOUT_MODE.NARROW || key === sheetSection) return;
+  if (SIDE_OPEN) sheetOffsets[sheetSection] = listScroller().scrollTop;
+  sheetSection = key;
+}
+
+function drawSheetTabs(open, review, done) {
+  const group = $('#sheet-tabs');
+  const counts = { open, review, done };
+  const narrow = LAYOUT === LAYOUT_MODE.NARROW;
+  $('#list').dataset.section = narrow ? sheetSection : '';
+  for (const button of group.querySelectorAll('button')) {
+    const key = button.dataset.sec;
+    if (key !== 'open' && key !== 'review' && key !== 'done') continue;
+    const checked = key === sheetSection;
+    button.setAttribute('aria-checked', String(checked));
+    button.classList.toggle('on', checked);
+    const badge = button.querySelector('b');
+    if (badge) {
+      const total = key === 'review' && !MENTION_ONLY && !review ? REVIEW_ALL.length : counts[key];
+      badge.textContent = total > 99 ? '99+' : String(total);
+    }
+  }
+  roveSegment(group);
+  $('#sheet-empty').hidden =
+    !narrow ||
+    !!counts[sheetSection] ||
+    offersIn(sheetSection) ||
+    (sheetSection === 'open' && (!$('#empty').hidden || !!OPEN_ALL.length));
+}
+
 // [검토 M], the review chip and a review message's [보기]: the review section, opened and scrolled to; its dot goes
 // (seen).
 function gotoReview() {
   noticeSeen(NOTICE_DOT.RV);
   if (!listReview().length && REVIEW_ALL.length && multiDoc()) setShowAll(true);
-  if (!SECTION_OPEN.review) {
+  if (LAYOUT === LAYOUT_MODE.NARROW) chooseSheetSection('review');
+  else if (!SECTION_OPEN.review) {
     setSectionOpen('review', true);
     savePrefs({ sec: SECTION_OPEN });
   }
@@ -30908,6 +30957,17 @@ function gotoReview() {
 }
 function toggleSection(key, force) {
   if (key === undefined || !(key in SECTION_OPEN_DEFAULT)) return;
+  if (LAYOUT === LAYOUT_MODE.NARROW && (key === 'open' || key === 'review' || key === 'done')) {
+    if (key === 'review') noticeSeen(NOTICE_DOT.RV);
+    const revealOtherDocs =
+      key === 'review' && !MENTION_ONLY && !listReview().length && REVIEW_ALL.length && multiDoc();
+    if (key === sheetSection && !revealOtherDocs) return;
+    if (revealOtherDocs) setShowAll(true);
+    chooseSheetSection(key);
+    drawPins();
+    listScroller().scrollTop = sheetOffsets[key];
+    return;
+  }
   setSectionOpen(key, force === undefined ? !SECTION_OPEN[key] : !!force);
   savePrefs({ sec: SECTION_OPEN });
   drawPins();
@@ -30958,6 +31018,7 @@ function drawPins() {
     translate(MENTION_ONLY ? '나를 부른 열린 핀' : SHOW_ALL && multiDoc() ? '모든 문서의 열린 핀' : '열린 핀'),
     openShown.map((pin) => pin.id),
     OPEN_ALL.map((pin) => pin.id),
+    sectionVisible('open'),
   );
   const allDocsButton = $('#all-docs');
   allDocsButton.setAttribute('aria-pressed', String(SHOW_ALL));
@@ -30999,10 +31060,14 @@ function drawPins() {
     translate('검토 대기'),
     reviewShown.map((pin) => pin.id),
     REVIEW_ALL.map((pin) => pin.id),
+    sectionVisible('review'),
   );
   // result rows while the section picks (pins/view-review-pick.ts)
-  if (!drawReviewPick(reviewShown)) setHtml($('#review-pins'), cardRows(reviewShown, 'review'));
-  drawOrderControl((SECTION_OPEN.open && openShown.length > 0) || (SECTION_OPEN.review && reviewShown.length > 0));
+  if (!drawReviewPick(reviewShown, sectionVisible('review')))
+    setHtml($('#review-pins'), cardRows(reviewShown, 'review'));
+  drawOrderControl(
+    (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
+  );
   updateReviewCount();
   // Done section: hidden header and all if empty. The header stays stuck to the top while scrolling.
   $('#sec-done').hidden = !doneListed.length;
@@ -31011,9 +31076,11 @@ function drawPins() {
     translate('완료'),
     doneListed.map((pin) => pin.id),
     DONE_ALL.map((pin) => pin.id),
+    sectionVisible('done'),
   );
   const doneRows = doneListed.slice().reverse();
-  if (!drawDoneRead(doneRows, SECTION_OPEN.done) && SECTION_OPEN.done)
+  drawSheetTabs(openShown.length, reviewShown.length, doneListed.length);
+  if (!drawDoneRead(doneRows, sectionVisible('done')) && sectionVisible('done'))
     setHtml(
       $('#done-list'),
       doneRows.length ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
@@ -31184,6 +31251,11 @@ function openSectionFor(id) {
   if (!pin) return false;
   const state = pinState(pin),
     key = state === PIN_STATE.REVIEW ? 'review' : state === PIN_STATE.DONE ? 'done' : 'open';
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    if (sheetSection === key) return false;
+    chooseSheetSection(key);
+    return true;
+  }
   if (SECTION_OPEN[key]) return false;
   setSectionOpen(key, true);
   savePrefs({ sec: SECTION_OPEN });
@@ -31238,12 +31310,8 @@ function gotoPinRef(id, focus) {
   }
   const state = pinState(pin);
   if (multiDoc() && DOC && pdoc(pin) !== DOC) setShowAll(true);
-  if (state === PIN_STATE.DONE) setSectionOpen('done', true);
-  else {
-    OPEN_CARDS.add(id);
-    setSectionOpen(state === PIN_STATE.REVIEW ? 'review' : 'open', true);
-  }
-  savePrefs({ sec: SECTION_OPEN });
+  openSectionFor(id);
+  if (state !== PIN_STATE.DONE) OPEN_CARDS.add(id);
   setSide(true);
   drawPins();
   requestAnimationFrame(() => {
@@ -43566,7 +43634,7 @@ setInterval(tickClaims, 30000);
 function setDoneReading(on) {
   if (on && REPLY && DONE_ALL.some((pin) => pin.id === REPLY?.id)) parkReply();
   setDoneRead(on);
-  if (on && !SECTION_OPEN.done) {
+  if (on && LAYOUT !== LAYOUT_MODE.NARROW && !SECTION_OPEN.done) {
     setSectionOpen('done', true);
     savePrefs({ sec: SECTION_OPEN });
   }
@@ -43638,7 +43706,7 @@ async function checkReviewGroups(pick, list) {
 // section to the top of the list and gives the focus to [모두 고르기]; ending gives it back to [골라서 확인].
 function setReviewPicking(on) {
   setReviewPick(on ? new Map() : null);
-  if (on && !SECTION_OPEN.review) {
+  if (on && LAYOUT !== LAYOUT_MODE.NARROW && !SECTION_OPEN.review) {
     setSectionOpen('review', true);
     savePrefs({ sec: SECTION_OPEN });
   }

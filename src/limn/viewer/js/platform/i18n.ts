@@ -145,6 +145,11 @@ function i18nStart() {
   roveSegment($('#m-lang')); // the group's one Tab stop is the language now chosen (platform/segments.ts)
   $('#help-guide').href = GUIDE_URL[LANG];
   if (LANG !== UI_LANG.EN) return;
+  // Keep the sheet's count and label together, even on a 320px screen.
+  for (const label of findAll(document, '#sheet-tabs [data-sec] span', HTMLElement)) {
+    if (label.textContent === '열린 핀') label.textContent = translate('열림');
+    if (label.textContent === '검토 대기') label.textContent = translate('검토');
+  }
   i18nTree(document.body);
   new MutationObserver((mutations) => {
     for (const mutation of mutations) {

@@ -125,6 +125,8 @@ class ReviewPickBase(BrowserBase):
         clock, an aware datetime, puts the page on Playwright's clock from that instant (BrowserBase.open)."""
         page = self.open(0, init=SEEN + RECORD_CONFIRMS, clock=clock, **(device or DEVICES["desktop"]))
         page.evaluate("setSide(true); SECTION_OPEN.review=true; drawPins()")
+        if page.is_visible("#sheet-tabs"):
+            page.click("#sheet-tabs [data-sec=review]")
         settle(page)
         return page
 
@@ -880,7 +882,7 @@ class ReviewPickLayout(ReviewPickBase):
         page = self.review_page(**device)
         self.assertEqual(fonts_ready(page), "loaded")
         line = (
-            "['#review-toggle','#review-pick'].map(s=>document.querySelector(s).getBoundingClientRect().top-"
+            "['#review-toggle','#review-pick'].filter(s=>document.querySelector(s).offsetWidth).map(s=>document.querySelector(s).getBoundingClientRect().top-"
             "document.querySelector('#sec-review>.sec-head').getBoundingClientRect().top)"
         )
         before = page.evaluate(line)
@@ -910,7 +912,8 @@ class ReviewPickLayout(ReviewPickBase):
                 g = page.evaluate(GEOMETRY)
                 self.assertEqual(len(g["rows"]), 5)
                 chev_cx = g["chev"]["cx"]
-                self.assertAlmostEqual(g["all"]["cx"], chev_cx, delta=TOL, msg="the bar's box under the chevron")
+                if not page.is_visible("#sheet-tabs"):
+                    self.assertAlmostEqual(g["all"]["cx"], chev_cx, delta=TOL, msg="the bar's box under the chevron")
                 for row in g["rows"]:
                     where = "%s row #%d" % (name, row["id"])
                     self.assertAlmostEqual(row["box"]["x"], g["all"]["x"], delta=TOL, msg=where + ": one box column")

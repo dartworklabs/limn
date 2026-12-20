@@ -216,6 +216,8 @@ class ViewerFlows(BrowserBase):
         def flow(page, device, lang):
             """One device and language: the preview, the undo, then the send by [x]."""
             t = TXT[lang]
+            if page.is_visible("#sheet-tabs"):
+                page.click("#sheet-tabs [data-sec=review]")
             card = '#review-pins .pin[data-id="%d"]' % self.rv
             acts = page.evaluate(
                 "[...document.querySelectorAll('%s .acts [data-act]')].map(e=>e.dataset.act)" % card.replace('"', '\\"')
@@ -258,6 +260,8 @@ class ViewerFlows(BrowserBase):
         def flow(page, device, lang):
             """One device and language: keep state on, send, dismiss the undo."""
             t = TXT[lang]
+            if page.is_visible("#sheet-tabs"):
+                page.click("#sheet-tabs [data-sec=review]")
             card = '#review-pins .pin[data-id="%d"]' % self.rv
             page.click(card + " .acts [data-act=reply-open]")
             page.fill(card + " textarea.r-text", "내일 다시 볼게요")
@@ -298,7 +302,7 @@ class ViewerFlows(BrowserBase):
 
         def flow(page, device, lang):
             """One device and language: open the done section, reply, dismiss the undo."""
-            page.click("#done-toggle")
+            page.click("#sheet-tabs [data-sec=done]" if device == "phone" else "#done-toggle")
             row = '#done-list .arc-row[data-id="%d"]' % self.dn
             page.wait_for_selector(row)
             acts = page.evaluate("[...document.querySelectorAll('#done-list [data-act]')].map(e=>e.dataset.act)")
@@ -308,7 +312,11 @@ class ViewerFlows(BrowserBase):
             page.fill(row + " textarea.r-text", "다시 보니 문장이 어색합니다")
             self.assertEqual(page.inner_text(row + " .r-outcome .r-out-t"), TXT[lang]["reopen"])
             page.click(row + " [data-act=reply-send]")
-            self.held(page, TXT[lang]["undo"]).locator("button.btn-icon").click()
+            if device == "phone":
+                page.tap("#status-dock .st-more")
+                page.locator("#status-list .st-row", has_text=TXT[lang]["undo"]).locator("[data-act=notice-x]").click()
+            else:
+                self.held(page, TXT[lang]["undo"]).locator("button.btn-icon").click()
             self.wait_state(self.dn, "open")
 
         self.run_matrix(flow)
@@ -365,7 +373,7 @@ class ViewerFlows(BrowserBase):
         for device in ("desktop", "phone"):
             with self.subTest(device=device):
                 page = self.page_for(device, "ko")
-                page.click("#open-toggle")
+                page.click("#sheet-tabs [data-sec=review]" if device == "phone" else "#open-toggle")
                 self.assertFalse(page.is_visible("#pins"))
                 page.evaluate("revealCard(%d); jumpToCard(%d)" % (self.open_id, self.open_id))
                 page.wait_for_selector('#pins .pin[data-id="%d"]' % self.open_id, state="visible")
@@ -472,6 +480,20 @@ class ViewerFlows(BrowserBase):
 
     def test_sections_toggle_remember_and_count_new(self):
         def flow(page, device, lang):
+            if page.is_visible("#sheet-tabs"):
+                page.click("#sheet-tabs [data-sec=done]")
+                add_pin({"file": str(self.main), "lo": 20, "hi": 21, "page": 2, "note": "new pin"}, B)
+                page.evaluate("loadPins()")
+                page.wait_for_function("document.querySelector('#sheet-tabs [data-sec=open] b').textContent === '2'")
+                self.assertTrue(page.is_visible("#done-list"))
+                self.assertFalse(page.is_visible("#pins"))
+                page.click("#btn-side")
+                page.click("#btn-side")
+                self.assertTrue(page.is_visible("#done-list"))
+                page.click("#sheet-tabs [data-sec=open]")
+                self.assertTrue(page.is_visible("#pins"))
+                self.assertFalse(page.is_visible("#done-list"))
+                return
             heads = page.evaluate(
                 "[...document.querySelectorAll('.lsec:not([hidden]) .sec-tg')].map(b=>[b.id,b.getAttribute('aria-expanded')])"
             )
@@ -562,7 +584,7 @@ class ColdDeepLink(BrowserBase):
         text - on the line itself, or in its '+N' list when a newer message stands on the line (docs/handbook/viewer.md
         §알림 자리: the line shows the newest message, the list every one)."""
         line = page.locator("#status", has_text=text)
-        if not line.count():
+        if not line.locator("[data-act=%s]" % act).count():
             page.locator("#status [data-act=status-more]").click()
             line = page.locator("#status-list .st-row", has_text=text)
         line.locator("[data-act=%s]" % act).click()
@@ -1359,6 +1381,8 @@ class PastReview(RevisionPins):
     def review_page(self, device):
         page = self._page = self.open(0, lang="ko", **DEVICES[device])
         page.evaluate("setSide(true); SECTION_OPEN.review=true; drawPins()")
+        if page.is_visible("#sheet-tabs"):
+            page.click("#sheet-tabs [data-sec=review]")
         return page
 
     def test_open_review_by_number_with_request_and_no_estimated_line_highlight(self):
@@ -1546,8 +1570,7 @@ COUNT_CONFIRMS = (
 
 class ReviewInChanges(RevisionPins):
     """The review ends in the changes view (docs/handbook/viewer.md §변경 보기): an awaiting-review pin's guide line has
-    [확인] (data-act="confirm", the card's), on the phone in the thumb row (#revision-acts) above the status line and the
-    tool bar. It confirms, returns to the manuscript and leaves its [되돌리기] (in the card's place, or on the status line
+    [확인] (data-act="confirm", the card's), on the phone in the thumb row (#revision-acts) above the toolbar. It confirms, returns to the manuscript and leaves its [되돌리기] (in the card's place, or on the status line
     while the panel is closed); the request leaves when that undo does,
     and undoing sends nothing. Open and done pins have no [확인]."""
 
@@ -1589,24 +1612,24 @@ class ReviewInChanges(RevisionPins):
                     self.assertFalse(page.evaluate("!!document.querySelector('#revision-pin button')"))
                     geo = page.evaluate(
                         "(()=>{const a=document.getElementById('revision-acts').getBoundingClientRect(),"
-                        "s=document.getElementById('right').getBoundingClientRect(),d=document.getElementById('status-dock'),"
-                        "t=d.getClientRects().length?d.getBoundingClientRect().top:s.top,"
+                        "s=document.getElementById('right').getBoundingClientRect(),"
                         "b=[...document.querySelectorAll('#revision-acts button')].map(x=>x.getBoundingClientRect());"
-                        "return {bottom:a.bottom,limit:Math.min(s.top,t),h:Math.min(...b.map(r=>r.height)),"
+                        "return {bottom:a.bottom,limit:s.top,h:Math.min(...b.map(r=>r.height)),"
                         "right:Math.max(...b.map(r=>r.right)),w:innerWidth}})()"
                     )
-                    self.assertLessEqual(geo["bottom"], geo["limit"] + 0.5, geo)  # above the status line and the bar
+                    self.assertAlmostEqual(geo["bottom"], geo["limit"], delta=0.5, msg=geo)
                     self.assertGreaterEqual(geo["h"], 44, geo)
                     self.assertLessEqual(geo["right"], geo["w"] - 12 + 0.5, geo)  # the 12px edge
                 else:
                     self.assertFalse(self.visible(page, "#revision-acts"))
                 page.click(btn)
                 page.wait_for_function("!document.body.classList.contains('revision-open')")
-                page.wait_for_selector(":is(.nt,#status):has-text('%s')" % TXT["ko"]["undo"])
                 page.evaluate("setSide(true); SECTION_OPEN.review=true; drawPins()")
+                if screen == "phone":
+                    page.tap("#sheet-tabs [data-sec=review]")
                 self.assertFalse(self.reviewing(page, self.p2))
                 self.assertEqual(page.evaluate("CONFIRMS"), [])
-                page.click(":is(.nt,#status) [data-act=notice-act]:has-text('%s')" % TXT["ko"]["undo"])
+                self.undo_notice(page, screen).locator("[data-act=notice-act]").click()
                 page.wait_for_function("REVIEW_ALL.some(p=>p.id===%d)" % self.p2)
                 settle(page)
                 self.assertTrue(self.reviewing(page, self.p2))
@@ -1615,8 +1638,7 @@ class ReviewInChanges(RevisionPins):
                 page.evaluate("showChange(%d)" % self.p2)
                 page.wait_for_selector(btn + ":visible", timeout=15000)
                 page.click(btn)
-                page.wait_for_selector(":is(.nt,#status):has-text('%s')" % TXT["ko"]["undo"])
-                page.click(":is(.nt,#status):has-text('%s') [data-act=notice-x]" % TXT["ko"]["undo"])
+                self.undo_notice(page, screen).locator("[data-act=notice-x]").click()
                 page.wait_for_function("CONFIRMS.length===1")
                 page.wait_for_function("DONE_ALL.some(p=>p.id===%d)" % self.p2, timeout=10000)
                 settle(page)
@@ -1626,6 +1648,15 @@ class ReviewInChanges(RevisionPins):
     def state(self, pid):
         """Pin pid's state on the server."""
         return pin_state(find_record(ps.APP.snapshot_pins(), pid))
+
+    def undo_notice(self, page, screen):
+        """The confirmation's undo stays local if visible, otherwise the sheet button opens its full row."""
+        text = TXT["ko"]["undo"]
+        local = page.locator(".nt:visible, #status:visible", has_text=text)
+        if screen == "phone" and not local.count():
+            page.tap("#status-dock .st-more")
+            return page.locator("#status-list .st-row", has_text=text)
+        return local
 
     def shown_close_long_ago(self, pid):
         """Puts the close pin pid shows (its done_at) in the past, so a close made during the test is another one -
@@ -1655,7 +1686,11 @@ class ReviewInChanges(RevisionPins):
         page.click(self.acts_host(screen) + " [data-act=confirm]")
         settle(page)
         self.assertTrue(self.reviewing(page, self.p1))
-        warning = page.locator("#sec-review .nt-banner:visible, #status:visible").filter(has_text="다시 닫혔습니다")
+        if screen == "phone" and page.is_visible("#status-dock .st-more"):
+            page.tap("#status-dock .st-more")
+        warning = page.locator(
+            "#sec-review .nt-banner:visible, #status-wide #status:visible, #status-list .st-row:visible"
+        ).filter(has_text="다시 닫혔습니다")
         self.assertTrue(warning.is_visible())
         self.assertEqual(page.evaluate("CONFIRMS"), [])
         warning.locator("[data-act=notice-act]:visible").click(timeout=4000)

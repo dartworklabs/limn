@@ -18,9 +18,6 @@ body.revision-open :is(#left,#split-open,#m-split){display:none}
 #revision-acts{display:flex;position:fixed;left:0;right:0;bottom:calc(var(--sheet-h,0px) + var(--kb,0px));z-index:20;
   padding:var(--space-2) max(var(--edge),env(safe-area-inset-right)) var(--space-2) max(var(--edge),env(safe-area-inset-left));
   background:var(--card);border-top:1px solid var(--border)}
-/* With the status line (24px on the sheet's top edge) the row sits on it, and its buttons end 20px above it - clear of the status
-   action's 44px hit, which reaches 20px up. */
-body.has-status:not(.typing) #revision-acts{bottom:calc(var(--sheet-h,0px) + var(--kb,0px) + 24px);padding-bottom:var(--space-5)}
 body.lay-narrow.rev-thumb #revision-source,body.lay-narrow.rev-thumb #revision-pdf,body.lay-narrow.rev-thumb #revision-overlay,body.lay-narrow.rev-thumb #revision-rendered{padding-bottom:160px}   /* ...and the thumb row */
 #revision-acts .rp-acts{display:flex;justify-content:flex-end;gap:var(--space-2);width:100%;max-width:calc(640px - 2 * var(--edge));margin:0 auto}   /* the bar's cells: the tablet sheet's 640px column less its edges */
 #revision-acts button{min-height:var(--hit);padding-left:var(--space-4);padding-right:var(--space-4)}

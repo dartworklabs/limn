@@ -8,12 +8,11 @@ import { LAYOUT_MODE } from '../app/rules-tables.ts';
 import { setHtml, html, lucideIcon } from '../platform/markup.ts';
 import { multiDoc } from '../documents/view-tabs.ts';
 import { listReview } from './view-list-sections.ts';
-// Awaiting-review count: counted across documents (the inbox of work for a person to confirm). The purple number next
-// to [핀 N] (compact) / the tool bar chip (wide). [⬚ 선택] keeps the width of its pressed face [⬚ 선택 중] wherever it
+// [⬚ 선택] keeps the width of its pressed face [⬚ 선택 중] wherever it
 // shows its label (docs/handbook/viewer.md §모바일 레이아웃 선택 모드), so pressing it moves neither it nor its
 // neighbours - on the landscape phone's top row a wider face would move the button itself under the finger. Effect:
 // --sel-w on the button, measured with the pressed face drawn for a moment (in the interface language), or removed
-// where the label is hidden (the portrait phone's 36px icon, a stepped-down sheet bar).
+// where the label is hidden (the portrait phone's icon, a stepped-down sheet bar).
 function holdSelectWidth() {
   const button = $('#btn-select'),
     label = findElement(button, '.lbl', Element);
@@ -28,28 +27,20 @@ function holdSelectWidth() {
   label.textContent = text;
   button.style.setProperty('--sel-w', Math.ceil(width) + 'px');
 }
-// Fit the sheet's right cell without moving the pin or its badge. Drop the selection label first,
-// then reduce review padding, then replace its label with a dot. Keep the centre hit clear.
+// Leave the centre column clear for the grabber when a status action joins the tools.
 function fitBarWords() {
   const bar = $('#bar1');
-  bar.classList.remove('bar-sel-icon', 'bar-snug', 'bar-tight');
+  bar.classList.remove('bar-sel-icon');
   holdSelectWidth();
   if (LAYOUT !== LAYOUT_MODE.NARROW) return;
   const pinCell = findElement(bar, '.bar-l', HTMLElement);
-  const over = () => {
-    // the first control's edge, not scrollWidth: the hits overflow too
-    const shown = [...pinCell.children].filter((child) => child.getClientRects().length);
-    return shown.length > 0 && shown[0].getBoundingClientRect().left < pinCell.getBoundingClientRect().left - 0.05;
-  }; // past the cell, [⬚]'s hit reaches the grabber's column
-  for (const step of ['bar-sel-icon', 'bar-snug', 'bar-tight']) {
-    if (!over()) return;
-    bar.classList.add(step);
-    if (step === 'bar-sel-icon') holdSelectWidth();
+  const first = [...pinCell.children].find((child) => child.getClientRects().length);
+  if (first && first.getBoundingClientRect().left < pinCell.getBoundingClientRect().left - 0.05) {
+    bar.classList.add('bar-sel-icon');
+    holdSelectWidth();
   }
 }
-// The pill rides on both [핀 N] toggles (the tool bar's and the collapsed wide nav bar's); the phone and tablet sheet's
-// bar shows the count as its own half [검토 M] (#btn-rv) instead; the chip is the open wide panel's. The pill is the
-// eye icon and the count, so it never reads as part of the open count beside it ('11 1').
+// Wide panels use a review pill. Mid panels expose a separate shortcut and sheets show the number in the tab.
 function updateReviewCount() {
   const count = REVIEW_ALL.length,
     chip = $('#rv-chip');
@@ -61,7 +52,7 @@ function updateReviewCount() {
   const reviewButton = $('#btn-rv');
   reviewButton.hidden = !count;
   findElement(reviewButton, '.rv-c', HTMLElement).textContent = String(count);
-  // the sheet bar's [검토 M] half: its name starts with what it shows
+  // the mid bar's review button: its name starts with what it shows
   reviewButton.setAttribute('aria-label', translateTemplate('검토 {n} · 검토 대기 핀으로 가기', { n: count }));
   fitBarWords();
   const here = listReview().length;

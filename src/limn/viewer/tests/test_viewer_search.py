@@ -2859,23 +2859,20 @@ STATUS = """() => {const s = document.querySelector('#status'), sr = s.querySele
 NOTE = "lineNote('연결이 끊겼습니다 — 다시 연결하는 중입니다', NOTICE_KIND.WARN, {label: '다시 시도', fn: () => {}})"
 # The status line a manuscript newer than its PDF raises, with its action.
 STALE = "lineNote('원고 수정됨', NOTICE_KIND.WARN, {label: '재빌드', fn: () => {}})"
-# The phone's search rows and the status line over them, measured: the field's box, where the count's text and the status's
-# icon start, the icon centres of the rows' last buttons (next, close, the status's dismiss), and the rows' boxes top to
-# bottom, with the inner tops (inside their borders) of the status's dock and the rows; with the edge and ink insets in force.
+# The phone's two search rows, including the optional status button inside the field row.
 ROWS = """() => {const q = s => document.querySelector(s), R = s => {const e = q(s); if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect();
     return {l: r.left, r: r.right, t: r.top, b: r.bottom, c: (r.left + r.right) / 2};};
   const cs = getComputedStyle(document.body), px = v => parseFloat(cs.getPropertyValue(v));
   const range = document.createRange(), count = q('#search-count'); range.selectNodeContents(count);
   return {W: innerWidth, edge: px('--edge'), ink: px('--edge') + px('--space-3'), gap: px('--space-2'), field: R('#search-field'), count: range.getBoundingClientRect().left,
-    next: R('#search-next .ic'), close: R('#search-close .ic'), stX: R('#status .nt-x .ic'), stIcon: R('#status .st-ic'),
-    dock: R('#status-dock'), status: R('#status'), nav: R('#doc-search'), countRow: R('#search-nav'), fieldRow: R('#search-field'),
-    dockIn: q('#status-dock').getBoundingClientRect().top + q('#status-dock').clientTop, navIn: q('#doc-search').getBoundingClientRect().top + q('#doc-search').clientTop,
-    words: (t => t ? t.getBoundingClientRect().top + parseFloat(getComputedStyle(t).paddingTop) : null)(q('#status .st-tx'))};}"""
+    next: R('#search-next .ic'), close: R('#search-close .ic'), stIcon: R('#status .st-ic'),
+    dock: R('#status-dock'), countRow: R('#search-nav'),
+    navIn: q('#doc-search').getBoundingClientRect().top + q('#doc-search').clientTop};}"""
 
 
 class SearchStatusLine(FiveDocsBase):
     """The status line stays drawn, pressable and spoken while the search is open (docs/handbook/viewer.md §본문 검색):
-    the short band's top row holds it beside the field, and the phone's search rows stand under it."""
+    the short band's top row holds it beside the field, and the phone's search row holds its button."""
 
     def test_the_short_bands_open_field_leaves_the_status_line_whole_and_spoken(self):
         """On a landscape phone (844x390, 908x411) the status sits in the one top row. With a status up and the field
@@ -2995,9 +2992,9 @@ class SearchStatusLine(FiveDocsBase):
 
     def test_an_empty_search_costs_the_pdf_no_height_with_or_without_a_status_line(self):
         """On each phone, opening the search from the navigation sheet with nothing typed leaves the PDF its visible height
-        - the status line and the search row together are as high as the status line and the sheet's bar at rest."""
+        when the search row replaces the sheet toolbar, including its optional status button."""
         free = """() => {const top = document.querySelector('#brand-stripe').getBoundingClientRect().bottom;
-          const tops = [...document.querySelectorAll('#right,.search-open #doc-search,#status-dock')].filter(e => e.getClientRects().length && getComputedStyle(e).display !== 'none').map(e => e.getBoundingClientRect().top);
+          const tops = [...document.querySelectorAll('#right,.search-open #doc-search')].filter(e => e.getClientRects().length && getComputedStyle(e).display !== 'none').map(e => e.getBoundingClientRect().top);
           return Math.min(...tops) - top;}"""
         for name, dev in PHONES.items():
             for status in (False, True):
@@ -3011,11 +3008,7 @@ class SearchStatusLine(FiveDocsBase):
                     self.assertEqual(page.evaluate(free), rest)
 
     def test_the_phones_rows_share_their_edges_and_one_rhythm(self):
-        """On each phone, with and without a status line, the search open with a query: the field's box starts on
-        --edge and the count's text on --ink, as the status's icon does; the icons of each row's last button - next,
-        close and the status's dismiss - stand in one column; and top to bottom the status row, the count row and the
-        field row are --space-2 apart; the status row is the sheet's first row, 24px from its top edge, with --space-2
-        (within half a pixel) above its words - as the count row has --space-2 above it when there is no status line."""
+        """The optional status button sits in the field row, leaving the count, arrows and close in place."""
         for name, dev in PHONES.items():
             for status in (False, True):
                 with self.subTest(viewport=name, status=status):
@@ -3029,23 +3022,20 @@ class SearchStatusLine(FiveDocsBase):
                     self.assertAlmostEqual(m["count"], m["ink"], delta=0.5, msg=m)
                     self.assertAlmostEqual(m["next"]["c"], m["close"]["c"], delta=0.5, msg=m)
                     self.assertAlmostEqual(m["countRow"]["t"] - m["navIn"], m["gap"], delta=0.5, msg=m)
-                    self.assertAlmostEqual(m["fieldRow"]["t"] - m["countRow"]["b"], m["gap"], delta=0.5, msg=m)
+                    self.assertAlmostEqual(m["field"]["t"] - m["countRow"]["b"], m["gap"], delta=0.5, msg=m)
                     if status:
-                        self.assertAlmostEqual(m["stIcon"]["l"], m["ink"], delta=0.5, msg=m)
-                        self.assertAlmostEqual(m["stX"]["c"], m["close"]["c"], delta=0.5, msg=m)
+                        self.assertAlmostEqual(m["dock"]["l"] - m["field"]["r"], m["gap"], delta=0.5, msg=m)
+                        self.assertAlmostEqual(m["dock"]["r"] - m["dock"]["l"], 44, delta=0.5, msg=m)
+                        self.assertLess(m["dock"]["r"], m["close"]["l"], m)
+                        self.assertAlmostEqual(m["stIcon"]["c"], m["dock"]["c"], delta=0.5, msg=m)
                         self.assertAlmostEqual(
-                            m["status"]["t"], m["dockIn"], delta=0.01, msg=m
-                        )  # the sheet's first row
-                        self.assertAlmostEqual(m["status"]["b"] - m["status"]["t"], 24, delta=0.01, msg=m)
-                        self.assertAlmostEqual(
-                            m["words"] - m["dockIn"], m["gap"], delta=0.5, msg=m
-                        )  # space above the words
-                        self.assertAlmostEqual(m["countRow"]["t"] - m["status"]["b"], m["gap"], delta=0.5, msg=m)
+                            m["dock"]["t"] + m["dock"]["b"], m["field"]["t"] + m["field"]["b"], delta=1, msg=m
+                        )
+                    else:
+                        self.assertIsNone(m["dock"])
 
-    def test_the_phones_status_line_stands_above_the_search_rows(self):
-        """On each phone, with a status up and the search open from the navigation sheet with a query: the status line
-        is drawn above the result row - its bottom at the rows' top, nothing over it - its action answers a press at
-        its centre, its region is spoken, and a hit is shown above it."""
+    def test_the_phones_status_button_shares_the_search_row(self):
+        """A status stays spoken and opens its actions in the search row. Hits stay clear of both rows."""
         for name, dev in PHONES.items():
             with self.subTest(viewport=name):
                 page = self.view(dev)
@@ -3055,12 +3045,15 @@ class SearchStatusLine(FiveDocsBase):
                 st = page.evaluate(STATUS)
                 rows = page.evaluate("document.querySelector('#doc-search').getBoundingClientRect().top")
                 self.assertTrue(st["shown"] and st["inTree"], st)
-                self.assertAlmostEqual(st["box"]["b"], rows, delta=1, msg=(name, st["box"], rows))
+                self.assertGreater(st["box"]["t"], rows)
                 self.assertTrue(st["action"]["reached"], st)
                 cur = self.current(page)
-                self.assertTrue(
-                    all(b["shows"] and b["bottom"] <= st["box"]["t"] for b in cur["boxes"]), (cur, st["box"])
-                )
+                self.assertTrue(all(b["shows"] and b["bottom"] <= rows for b in cur["boxes"]), (cur, rows))
+                self.press(page, "#search-box #status .st-more")
+                self.assertTrue(page.locator("#status-list .nt-act", has_text="다시 시도").is_visible())
+                page.keyboard.press("Escape")
+                self.press(page, "#search-close")
+                self.assertTrue(page.is_visible("#bar1 #status .st-more"))
 
 
 # The navigation sheet's search row as a finger meets it: how many px of its height answer a tap down its middle (nothing

@@ -36,7 +36,7 @@ A, B = actor(ALICE), actor(BOB)
 # Whether a message that says text is drawn on screen now and on top: a message element (.nt) or the status line's text,
 # inside the viewport, with the point at its left edge's middle hitting it - not one in a closed dialog, a collapsed panel
 # or a folded sheet, nor one under another element.
-SEEN_NOW = """t => [...document.querySelectorAll('.nt, #status .st-tx')].some(e => {
+SEEN_NOW = """t => [...document.querySelectorAll('.nt, #status .st-tx:not(.sr-only), #status-dock .st-more:has(.st-ic)')].some(e => {
   if (!e.textContent.includes(t) || !e.getClientRects().length) return false;
   const r = e.getBoundingClientRect();
   if (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) return false;
@@ -144,6 +144,13 @@ class SeenFlows(BrowserBase):
         """Whether a message saying text is on screen now (SEEN_NOW)."""
         return page.evaluate(SEEN_NOW, text)
 
+    def status_button(self, page, screen, action="notice-act"):
+        """The current message's action, in the popover on the phone and inline on desktop."""
+        if screen == "phone":
+            page.tap("#status-dock .st-more")
+            return page.locator(f"#status-list .st-row:first-child [data-act={action}]")
+        return page.locator(f"#status [data-act={action}]")
+
     def alerted(self, page, text):
         """Whether text was read out as an alert (ALERTED)."""
         return page.evaluate(ALERTED, text)
@@ -180,7 +187,9 @@ class SeenFlows(BrowserBase):
                 page.locator("#trash .nt-row").wait_for(state="visible")
                 page.evaluate("document.getElementById('trash').close()")
                 settle(page)
-                page.click("#status [data-act=notice-x]")  # sends the delete now, as the end of its window would
+                self.status_button(
+                    page, screen, "notice-x"
+                ).click()  # sends the delete now, as the end of its window would
                 settle(page)
                 self.assertTrue(self.seen_now(page, "영구 삭제 실패"))
                 self.assertTrue(self.alerted(page, "영구 삭제 실패"))
@@ -207,7 +216,7 @@ class SeenFlows(BrowserBase):
                 settle(page)
                 self.assertIn("삭제함", page.inner_text("#status .st-tx"))
                 page.route("**/api/pins/*/restore", lambda route: held.append(route))
-                page.click("#status [data-act=notice-act]")
+                self.status_button(page, screen).click()
                 self.wait_for_route(page, held)
                 self.assertIn("삭제함", page.inner_text("#status .st-tx"))  # not cleared as if it had worked
                 held[0].abort()
@@ -274,7 +283,11 @@ class SeenFlows(BrowserBase):
                 self.assertTrue(self.seen_now(page, "삭제 실패"))
                 self.assertTrue(self.alerted(page, "삭제 실패"))
                 page.unroute("**/api/pins/%d/drop" % pid)
-                page.locator(":is(.nt-banner,#status)", has_text="삭제 실패").locator("[data-act=notice-act]").click()
+                banner = page.locator(".nt-banner", has_text="삭제 실패")
+                if banner.is_visible():
+                    banner.locator("[data-act=notice-act]").click()
+                else:
+                    self.status_button(page, screen).click()
                 page.wait_for_selector("#composer:not([hidden])")
                 settle(page)
                 self.assertEqual(page.input_value("#note"), "되돌리기가 실패할 메모")
@@ -321,7 +334,7 @@ class SeenFlows(BrowserBase):
                 page.evaluate("document.body.click()")  # a press elsewhere
                 settle(page)
                 self.assertTrue(self.line_has(page, "선택 취소됨"))
-                page.locator("#status", has_text="선택 취소됨").locator("[data-act=notice-act]").click()
+                self.status_button(page, screen).click()
                 page.wait_for_selector("#composer:not([hidden])")
                 self.assertEqual(page.input_value("#note"), "버리기 전 메모")
 
@@ -378,6 +391,8 @@ class SeenFlows(BrowserBase):
                 self.assertTrue(self.line_has(page, "검토 대기로 넘어왔습니다"))
                 self.assertTrue(page.evaluate("document.body.classList.contains('dot-rv')"))
                 page.evaluate("setSide(true); SECTION_OPEN.review=true; OPEN_CARDS.add(%d); drawPins()" % pid)
+                if screen == "phone":
+                    page.tap("#sheet-tabs [data-sec=review]")
                 settle(page)
                 page.click('#review-pins [data-id="%d"] [data-act=confirm]' % pid)
                 page.locator("#review-pins .nt-row [data-act=notice-x]").click()  # sends the confirm now

@@ -4078,9 +4078,9 @@ class FrontendArchive(unittest.TestCase):
                 r"""
             const strip=s=>s.replace(/<svg.*?<\/svg>/g,'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
             const out=[]; const b=els['done-toggle'];
-            drawSectionHead('done','완료',[1,2,3],[1,2,3,4]); out.push([strip(b.innerHTML),b.attrs['aria-expanded'],els['done-list'].hidden,/ic-chevron-right/.test(b.innerHTML)]);
-            SECTION_OPEN.done=true; drawSectionHead('done','완료',[1,2,3],[1,2,3,4]); out.push([strip(b.innerHTML),b.attrs['aria-expanded'],els['done-list'].hidden,/ic-chevron-down/.test(b.innerHTML)]);
-            SECTION_OPEN.done=false; drawSectionHead('done','완료',[1,2,3,4,5],[1,2,3,4,5]); out.push([strip(b.innerHTML)]);
+            drawSectionHead('done','완료',[1,2,3],[1,2,3,4],SECTION_OPEN.done); out.push([strip(b.innerHTML),b.attrs['aria-expanded'],els['done-list'].hidden,/ic-chevron-right/.test(b.innerHTML)]);
+            SECTION_OPEN.done=true; drawSectionHead('done','완료',[1,2,3],[1,2,3,4],SECTION_OPEN.done); out.push([strip(b.innerHTML),b.attrs['aria-expanded'],els['done-list'].hidden,/ic-chevron-down/.test(b.innerHTML)]);
+            SECTION_OPEN.done=false; drawSectionHead('done','완료',[1,2,3,4,5],[1,2,3,4,5],SECTION_OPEN.done); out.push([strip(b.innerHTML)]);
             console.log(JSON.stringify(out));""",
             ]
         )
@@ -4104,12 +4104,14 @@ class FrontendArchive(unittest.TestCase):
         self.assertIn("case 'arc-toggle':", h)
         body = extract_js_fn("drawPins")
         self.assertIn(
-            sq("drawSectionHead('done',translate('완료'),doneListed.map(pin=>pin.id),DONE_ALL.map(pin=>pin.id))"),
+            sq(
+                "drawSectionHead('done',translate('완료'),doneListed.map(pin=>pin.id),DONE_ALL.map(pin=>pin.id),sectionVisible('done'))"
+            ),
             sq(body),
         )
         self.assertIn(
             sq(
-                "drawSectionHead('review',translate('검토 대기'),reviewShown.map(pin=>pin.id),REVIEW_ALL.map(pin=>pin.id))"
+                "drawSectionHead('review',translate('검토 대기'),reviewShown.map(pin=>pin.id),REVIEW_ALL.map(pin=>pin.id),sectionVisible('review'))"
             ),
             sq(body),
         )
@@ -4689,6 +4691,9 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
         page.locator("#btn-side").click()
         self.assertTrue(page.evaluate("SIDE_OPEN"))
         self.assertEqual(page.locator("#right").bounding_box()["width"], 390)
+        self.assertTrue(page.locator("#sheet-tabs").is_visible())
+        self.assertFalse(page.locator("#btn-pos").is_visible())
+        page.locator("#btn-side").click()
         page.locator("#btn-pos").click()
         self.assertTrue(page.locator("#nav-sheet").is_visible())
 
