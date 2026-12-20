@@ -102,6 +102,12 @@ class CardFixture(BrowserBase):
         settle(page)
         return page
 
+    def select_list(self, page, section):
+        """Bring a sheet list on screen before measuring its cards. Sidebars show both lists."""
+        if page.is_visible("#sheet-tabs"):
+            page.tap(f"#sheet-tabs [data-sec={section}]")
+            settle(page)
+
     def card(self, page, pid):
         """Select one rendered card by its persisted identifier, excluding overlay copies."""
         return page.locator('#right .pin[data-id="%d"]' % pid)
@@ -306,16 +312,16 @@ class CardContextBrowser(CardFixture):
         # GET serves saved positions (ADR-0028); the independent upkeep saves the lost anchor first.
         ps.APP.assembly.pins.startup.maintain()
         page = self.show_cards(4, PHONE)
-        page.evaluate("toggleSection('review', true)")
-        settle(page)
         for pid, folded, unfolded in (
             (other, "담당 Bob Park", "담당 Bob Park"),
-            (review, "질문 · 담당 Bob Park · 검토 대기", "담당 Bob Park"),
             (claimed, "질문 · 처리 중", ""),
             (lost, "위치 잃음", ""),
             (reopened, "다시 열림", ""),
+            (review, "질문 · 담당 Bob Park · 검토 대기", "담당 Bob Park"),
         ):
             with self.subTest(pid=pid):
+                if pid == review:
+                    self.select_list(page, "review")
                 card = self.card(page, pid)
                 self.assertEqual(card.locator(".card-meta").count(), 1)
                 row = card.locator(".card-meta")
@@ -559,26 +565,30 @@ class FoldedCardFacts(FoldedCardBase):
         exactly what differs, joined by ' · ', on one 18px line ('다시 열림' for a reopened pin, whose dot is the open
         one's); and each card's line still holds all three facts for a screen reader."""
         want, said = {}, {}
+        sections = {"open": [], "review": []}
         for assignee, who in ASSIGNEES:
             for kind in KIND_WORD:
                 for state in FOLD_STATES:
                     pid = self.seed_state(assignee, kind, state)
+                    sections["review" if state == "review" else "open"].append(pid)
                     want[pid] = drawn_words(kind, who, state)
                     said[pid] = "%s 담당 %s %s" % (KIND_WORD[kind], who, STATE_WORD[state])
-        n_open = sum(1 for text in said.values() if "검토 대기" not in text)
+        n_open = len(sections["open"])
         for name in ("phone 390x844", "fold inner 841x673"):
             with self.subTest(name):
                 page = self.show(n_open, VIEWPORTS[name])
                 self.assertEqual(page.locator("#right .pin").count(), len(want))
-                shown = {pid: self.facts(page, pid) for pid in want}
-                self.assertEqual({pid: card["words"] for pid, card in shown.items()}, want)
-                self.assertEqual({pid: card["all"].replace(" · ", " ") for pid, card in shown.items()}, said)
-                for pid, card in shown.items():
-                    drawn = bool(want[pid])
-                    box = self.card(page, pid)
-                    self.assertNotIn("open", box.get_attribute("class").split())
-                    self.assertEqual((card["shown"], card["height"]), (drawn, 18 if drawn else 0), pid)
-                    self.assertEqual(box.bounding_box()["height"], WITH_FACTS if drawn else DEFAULT_1, pid)
+                for section, ids in sections.items():
+                    self.select_list(page, section)
+                    for pid in ids:
+                        card = self.facts(page, pid)
+                        self.assertEqual(card["words"], want[pid], pid)
+                        self.assertEqual(card["all"].replace(" · ", " "), said[pid], pid)
+                        drawn = bool(want[pid])
+                        box = self.card(page, pid)
+                        self.assertNotIn("open", box.get_attribute("class").split())
+                        self.assertEqual((card["shown"], card["height"]), (drawn, 18 if drawn else 0), pid)
+                        self.assertEqual(box.bounding_box()["height"], WITH_FACTS if drawn else DEFAULT_1, pid)
 
     def test_each_kind_of_folded_card_is_its_v0420_height_but_for_the_stated_exceptions(self):
         """Every touch viewport of the list, each kind of card against v0.4.20's card for the same note (73.5px with a
@@ -852,6 +862,7 @@ class AgentIdentityCards(FoldedCardBase):
         for name, device in COMPACT.items():
             with self.subTest(name):
                 page = self.show(0, device)
+                self.select_list(page, "review")
                 card = self.card(page, pid)
                 self.assertEqual(card.locator(".review-access").count(), 1)
                 self.assertFalse(card.locator(".review-access").is_visible())

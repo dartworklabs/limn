@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.85 — 2026-12-20
+
+- On phones and tablets, the pin button turns into a close button in the same spot at the
+  right edge of the bottom sheet. Switch between open pins, pending reviews and completed
+  pins without losing your place in each list.
+- The sheet now collects notices and actions such as Undo and Retry behind a status button.
+  Messages no longer take up a separate row above the sheet. On phones, page navigation
+  and search remain available while you write a note.
+- The `pins.md` format and HTTP API are unchanged.
+
 ## 0.4.84 — 2026-12-20
 
 - Keep PDF underlines on repeated text when a single match falls within the pin’s source paragraph.

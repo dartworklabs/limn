@@ -35,7 +35,7 @@ BADGES = """() => {const v = document.querySelector('#left').getBoundingClientRe
 # centre's y, whether it is seen there - the topmost element at its centre whose own box holds that point is the badge (an
 # element answering past its box is a press area drawn out from it, and is passed through) - what is there instead, its
 # tabIndex, whether the description box stands over it, and whether its whole box is clear: inside the pages' box and the
-# window and off the boxes of the panel (#right) and the status line (#status-dock).
+# window and off the boxes of the panel (#right) and search rows (#doc-search).
 SEEN = """async () => {await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   const a = document.activeElement; if (!a || !a.matches('.mark button.mark-jump')) return null;
   const r = a.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -45,15 +45,14 @@ SEEN = """async () => {await new Promise(r => requestAnimationFrame(() => reques
     if (!e || !e.getClientRects().length) return true; const c = e.getBoundingClientRect();
     return r.bottom <= c.top || r.top >= c.bottom || r.right <= c.left || r.left >= c.right;};
   const clear = r.top >= Math.max(v.top, 0) && r.bottom <= Math.min(v.bottom, innerHeight) && r.left >= Math.max(v.left, 0)
-    && r.right <= Math.min(v.right, innerWidth) && off('#right') && off('#status-dock');
+    && r.right <= Math.min(v.right, innerWidth) && off('#right') && off('#doc-search');
   return {id: Number(a.dataset.id), y: Math.round(y), seen: !!h && (h === a || a.contains(h)), at: h ? h.id || h.className : null,
     tab: a.tabIndex, tip: !document.querySelector('#tip').hidden && !!TIP_AT && TIP_AT.el === a, clear};}"""
 # The pin ids of the badges in the document's order, the order Tab walks them in.
 ORDER = "[...document.querySelectorAll('.mark button.mark-jump')].map(b => Number(b.dataset.id))"
-# The pin ids of the badges whose centre lies inside the pages' box and inside the panel's (#right) or the status line's
-# (#status-dock) box.
+# The pin ids of the badges whose centre lies inside the pages' box and inside the panel's (#right) or the search rows' box.
 UNDER = """() => {const v = document.querySelector('#left').getBoundingClientRect();
-  const cs = ['#right', '#status-dock'].map(s => document.querySelector(s)).filter(e => e && e.getClientRects().length)
+  const cs = ['#right', '#doc-search'].map(s => document.querySelector(s)).filter(e => e && e.getClientRects().length)
     .map(e => e.getBoundingClientRect());
   const inside = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
   return [...document.querySelectorAll('.mark button.mark-jump')].filter(b => {const r = b.getBoundingClientRect(),
@@ -62,11 +61,11 @@ UNDER = """() => {const v = document.querySelector('#left').getBoundingClientRec
 # Each badge's tabIndex, in the document's order.
 STOPS = "[...document.querySelectorAll('.mark button.mark-jump')].map(b => b.tabIndex)"
 # Whether each badge, in the document's order, can stand whole above every cover in its columns, below the pages' top, at a
-# scroll the pages reach - the tablet's and the phone's covers (the sheet, its bar, the status line on it) rise from the
+# scroll the pages reach - the tablet's and the phone's covers (the sheet, its bar, the search rows) rise from the
 # window's foot, so a cover's top is all that bounds a badge from below. Read independently of pins/flow-list.ts.
 REACHABLE = """() => {const L = document.querySelector('#left'), v = L.getBoundingClientRect(), top = Math.max(v.top, 0),
     max = L.scrollHeight - L.clientHeight;
-  const cs = ['#right', '#status-dock'].map(s => document.querySelector(s)).filter(e => e && e.getClientRects().length)
+  const cs = ['#right', '#doc-search'].map(s => document.querySelector(s)).filter(e => e && e.getClientRects().length)
     .map(e => e.getBoundingClientRect());
   return [...document.querySelectorAll('.mark button.mark-jump')].map(b => {const r = b.getBoundingClientRect();
     const floor = Math.min(Math.min(v.bottom, innerHeight), ...cs.filter(c => c.left < r.right && c.right > r.left).map(c => c.top));
@@ -307,7 +306,7 @@ class CoveredMarksSeen(BrowserBase):
     def test_every_badge_tab_rests_on_is_seen_with_the_status_line_up(self):
         """With the status line up - the first visit's line on the tablet's closed sheet - and zoomed in: on the tablet
         (673 x 841, 768 x 1024 zoomed in), the 1024 x 768 touch screen, the phone (390, 320 zoomed in), every badge Tab or
-        Shift+Tab rests on is seen. Where the line stands over the pages (the sheets'), a badge scrolled to its middle is
+        Shift+Tab rests on is seen. Where the sheet stands over the pages, a badge scrolled to its toolbar's middle is
         a stop all the same: the Tab from the badge before it rests on it, brought out above the line."""
         for name, device, zoom in (
             ("tablet 673", touch(673, 841), 0),
@@ -352,7 +351,7 @@ class CoveredMarksSeen(BrowserBase):
                 self.assertTrue(s["seen"] and s["tip"], s)
                 tip, sheet = page.evaluate(
                     "[document.querySelector('#tip').getBoundingClientRect().bottom,"
-                    " document.querySelector('#status-dock').getBoundingClientRect().top]"
+                    " document.querySelector('#right').getBoundingClientRect().top]"
                 )
                 self.assertLessEqual(tip, sheet)  # over the badge, not over the sheet or its status line
         page = self.open_device(touch(768, 1024))
@@ -429,12 +428,12 @@ class CoveredMarksSeen(BrowserBase):
                 self.assertEqual([m for m in ahead + back if not (m["seen"] and m["clear"])], [])
 
     def test_a_badge_no_scroll_brings_above_the_sheet_is_passed_over(self):
-        """The tablet's sheet at 64%: the pages end before the badges at the last page's foot can come above the sheet, and
+        """The tablet's sheet at 72%: the pages end before the badges at the last page's foot can come above the sheet, and
         only those are no stops - every badge's stop is what a scroll within the pages' ends allows (REACHABLE). Shift+Tab
         from the panel, the pages at their end, rests first on the last badge a scroll brings out, seen."""
         page = self.open_device(touch(768, 1024))
         page.tap("#btn-side")
-        page.evaluate("setSheetFraction(0.64)")
+        page.evaluate("setSheetFraction(0.72)")
         settle(page)
         reach = page.evaluate(REACHABLE)
         self.assertTrue(any(reach) and not all(reach), reach)

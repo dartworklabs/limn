@@ -1648,10 +1648,13 @@ class PhoneSheet(ViewerBase):
                 close = toggle.locator(".ic-x")
                 self.assertTrue(close.is_visible())
                 self.assertIn("닫기", toggle.get_attribute("aria-label"))
-                if device["viewport"]["width"] > 320:
-                    self.assertIn("닫기", toggle.inner_text())
+                self.assertFalse(page.is_visible("#btn-rv"))
+                self.assertTrue(
+                    toggle.evaluate("""side => [...document.querySelectorAll('#bar1 button')]
+                    .every(b => b.getBoundingClientRect().right <= side.getBoundingClientRect().right)""")
+                )
                 self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
-                self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
+                self.assertEqual(page.evaluate(MISSES_44, "#bar1 button"), [])
                 self.tap(self.cdp(page), *self.center(page, "#btn-side .ic-x"))
                 page.wait_for_function("!SIDE_OPEN")
                 self.assertFalse(close.is_visible())
@@ -1670,9 +1673,10 @@ class PhoneSheet(ViewerBase):
         self.assertLess(s["top"], 500)
         self.assertFalse(page.evaluate("SELMODE"))
         self.assertEqual(page.evaluate("window.__clicks"), [])
-        x, y = self.center(page, "#btn-select")
+        x, y = self.center(page, "#sheet-tabs [data-sec=review]")
         self.swipe(cdp, x, y, x, 820, steps=10)
         page.wait_for_function("!SIDE_OPEN")
+        self.assertEqual(page.evaluate("window.__clicks"), [])
 
     def test_pulling_down_content_at_its_top_lowers_the_sheet(self):
         """Nested scroll hand-off: at scrollTop 0 a downward drag in the list moves the sheet, not the list."""
@@ -1796,13 +1800,12 @@ class PhoneSheet(ViewerBase):
         self.swipe(cdp, 190, r["y"] + 20, 190, r["y"] + 20 + r["height"] * 0.6, steps=10, dt=0.02)
         page.wait_for_function("!document.querySelector('#nav-sheet').open")
 
-    def test_more_messages_than_the_line_shows_open_from_plus_n_on_a_tap(self):
-        """Five messages on the phone's status line: the newest shows with '+4', and a tap on it lists them all, each with
-        its [x]."""
+    def test_one_tap_on_the_status_icon_lists_all_messages(self):
+        """The icon names the newest message. All five can be dismissed from the list."""
         page = self.view(PHONE)
         page.evaluate("for(let i=1;i<=5;i++)lineNote('알림 '+i,NOTICE_KIND.OK)")
         settle(page)
-        self.assertIn("알림 5", page.inner_text("#status .st-tx"))
+        self.assertTrue(page.locator("#status").get_by_role("button", name="알림 5").is_visible())
         self.tap(self.cdp(page), *self.center(page, "#status .st-more"))
         page.wait_for_selector("#status-list[open]")
         self.assertEqual(page.locator("#status-list .st-row [data-act=notice-x]").count(), 5)
@@ -2319,19 +2322,22 @@ class PhoneTouchSizes(ViewerBase):
         settle(page)
         return card
 
-    def test_the_review_count_is_its_own_half_of_the_chip(self):
-        """411x908, 384 and 360: the review count is the chip's right half [검토 1] (#btn-rv) - a bare '1' after the open
-        count read as '4 1' (UX audit P10), and the pill with its eye left the sheet bar for the words-first chip - while the
-        pins half's pill is hidden. The sheet's toggle has no arrow at any width: the grabber says it is a sheet."""
+    def test_the_review_count_belongs_to_the_review_tab(self):
         for device in (phone(411, 908), PHONE, PHONE_360):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.view(device)
-                got = page.evaluate(
-                    "()=>{const v=e=>e.getClientRects().length>0, r=document.querySelector('#btn-rv');"
-                    " return [r.innerText.replace(/\\s+/g,' ').trim(), v(r), v(document.querySelector('#btn-side .rv-n')),"
-                    " !!document.querySelector('#side-arrow')];}"
-                )
-                self.assertEqual(got, ["검토 1", True, False, False])
+                self.assertEqual(page.locator("#btn-side .rv-n:visible, #btn-rv:visible, #side-arrow").count(), 0)
+                self.assertFalse(page.is_visible("#sheet-tabs"))
+                dot = """() => {const s = getComputedStyle(document.querySelector('#btn-side'), '::before');
+                        return s.content !== 'none' && s.backgroundColor !== 'rgba(0, 0, 0, 0)';}"""
+                self.assertTrue(page.evaluate(dot))
+                page.tap("#btn-side")
+                self.assertFalse(page.evaluate(dot))
+                review = page.locator("#sheet-tabs [data-sec=review]")
+                self.assertTrue(review.is_visible())
+                self.assertRegex(review.inner_text(), r"검토\s*대기\s*1")
+                self.assertFalse(page.is_visible("#btn-rv"))
+                self.assertFalse(page.is_visible("#review-toggle"))
 
     def test_card_head_controls_and_the_tool_bar_answer_a_44px_box(self):
         """The assignee chip answered 72x20 (its overflow clipped the hit area), '1쪽' 16x38 and 'L4-L5' 33x38 (neighbours took
@@ -2345,23 +2351,23 @@ class PhoneTouchSizes(ViewerBase):
         )
         self.assertEqual(misses, [])
 
-    def test_the_sheet_header_is_92px_and_its_handle_and_section_tools_answer_44px(self):
-        """The sheet's stuck header was the handle row 24 + the tool bar 53 + the section head 52 = 129px (diagnosis P3); the handle
-        now sits in the tool bar's row, so the header (below the sheet's 1px edge, as the diagnosis measured it) is the 52px row
-        (its 28px controls 12px under the edge and 12px above the row's end) and the 40px section head, and every control in it -
-        the handle included (it answered 121x32) - still answers a 44x44 box."""
+    def test_the_sheet_header_fits_in_92px_and_its_buttons_answer_44px(self):
+        """The grabber sits above the tabs. The whole row is draggable, including those buttons."""
         page = self.view(PHONE, prefs={"sec": {"open": True, "review": True, "done": True}}, init=NO_PNG_CHIP)
         page.evaluate("()=>{setSide(true); document.querySelector('#right').scrollTop=0;}")
         settle(page)
         head = page.evaluate(
-            "Math.round(document.querySelector('#sec-open .sec-head').getBoundingClientRect().bottom"
+            "Math.round(document.querySelector('#list-order').getBoundingClientRect().top"
             "-document.querySelector('#bar1').getBoundingClientRect().top)"
         )
-        self.assertLessEqual(head, 92)  # 80 before the row's 12px insets over and under its 28px controls
+        self.assertFalse(page.is_visible("#sec-open .sec-head"))
+        self.assertTrue(page.is_visible("#list-order"))
+        self.assertGreater(head, 0)
+        self.assertLessEqual(head, 92)
         self.assertTrue(
             page.evaluate("document.querySelector('#bar1').contains(document.querySelector('#sheet-grip'))")
         )
-        misses = page.evaluate(MISSES_44, "#bar1 button,#sheet-grip,#sec-open .sec-head button")
+        misses = page.evaluate(MISSES_44, "#bar1 button,#list-order button")
         self.assertEqual(misses, [])
 
     def test_the_card_row_is_three_icons_and_two_names_and_the_head_is_one_link(self):
@@ -2583,10 +2589,15 @@ class PhoneComposer(ViewerBase):
         settle(page)
         self.assertAlmostEqual(page.locator("#right").bounding_box()["height"] / 780, 0.64, delta=0.01)
         self.compose(page)
+        self.assertFalse(page.is_visible("#sheet-tabs"))
+        self.assertTrue(page.is_visible("#sheet-note"))
+        self.assertTrue(page.is_visible("#btn-side .ic-x"))
         self.assertAlmostEqual(page.locator("#right").bounding_box()["height"] / 780, 0.8, delta=0.01)
         page.evaluate("document.querySelector('#btn-cancel').click(); setSide(true)")
         settle(page)
         self.assertAlmostEqual(page.locator("#right").bounding_box()["height"] / 780, 0.64, delta=0.01)
+        self.assertTrue(page.is_visible("#sheet-tabs"))
+        self.assertFalse(page.is_visible("#sheet-note"))
         self.assertNotIn("sheetF", page.evaluate("prefs()"))
 
     def test_a_height_the_user_sets_while_composing_wins_over_the_lift(self):
@@ -3469,80 +3480,118 @@ class RangeExcerpt(ViewerBase):
         self.assertGreater(got["last"], 1.5 * got["em"], got)
 
 
-# The phone sheet's tool row as drawn: the row's insets from the sheet's top edge (inside its 1px border), the grabber's,
-# the controls' height and the gaps in each cell, the grabber's centre against the bar's, the first and last boxes'
-# distance from the bar's edges, and how far the select icon's and the chevron's centres sit from the counts' cap centre.
-CHIP_ROW = """() => {const q = s => document.querySelector(s), R = e => e.getBoundingClientRect(), vis = e => !!e && e.getClientRects().length > 0;
-  const r2 = v => Math.round(v * 100) / 100, cy = e => {const r = R(e); return r.top + r.height / 2;};
+# Measure the sheet controls against the actual grip and the edges of the bar in both states.
+CHIP_ROW = """() => {const q = s => document.querySelector(s), R = e => e.getBoundingClientRect();
+  const r2 = v => Math.round(v * 100) / 100, cy = r => (r.top + r.bottom) / 2;
   const bar = q('#bar1'), B = R(bar), grip = q('#sheet-grip'), g = R(grip), gTop = g.top + parseFloat(getComputedStyle(grip).paddingTop);
-  const items = [...bar.querySelectorAll(':scope>.bar-l>*,:scope>.bar-r>*')].filter(vis), I = items.map(R);
-  const top = Math.min(...I.map(b => b.top)), bottom = Math.max(...I.map(b => b.bottom)), gaps = [];
-  for (const cell of bar.querySelectorAll(':scope>.bar-l,:scope>.bar-r')) {const k = [...cell.children].filter(vis).map(R);
-    for (let i = 1; i < k.length; i++) gaps.push(r2(k[i].left - k[i - 1].right));}
-  const n = cy(vis(q('#side-n')) ? q('#side-n') : q('#btn-side .ic-x')), pos = vis(q('#btn-pos'));
+  const shown = sel => [...bar.querySelectorAll(sel)].filter(e => e.getClientRects().length).map(R).sort((a,b) => a.left - b.left);
+  const I = shown('button:not(#sheet-tabs *),#sheet-tabs'), top = Math.min(...I.map(b => b.top)), bottom = Math.max(...I.map(b => b.bottom));
+  const tools = shown('.bar-l button'), gaps = tools.slice(1).map((b,i) => r2(b.left - tools[i].right));
   return {insetTop: r2(top - B.top), insetBottom: r2(B.bottom - bottom), height: r2(bottom - top), grabber: [r2(gTop - B.top), r2(top - gTop - 4)],
-    centre: r2(g.left + g.width / 2 - (B.left + B.width / 2)), gaps, edges: [r2(I[0].left - B.left), r2(B.right - I[I.length - 1].right)],
-    off: [r2(cy(q('#btn-select svg')) - n), r2(cy(q('#btn-rv .rv-c')) - n)].concat(pos ? [r2(cy(q('#btn-pos svg')) - n), r2(cy(q('#btn-pos b')) - n)] : []),
-    words: [q('#btn-side').innerText.replace(/\\s+/g, ' ').trim(), q('#btn-rv').innerText.replace(/\\s+/g, ' ').trim()]};}"""
+    centre: r2(g.left + g.width / 2 - (B.left + B.width / 2)), gaps, edges: [r2(I[0].left - B.left), r2(B.right - R(q('#btn-side')).right)],
+    off: shown('button svg,#btn-pos b').map(r => r2(cy(r) - cy(B)))};}"""
 
 
 class BarChip(ViewerBase):
-    """The phone and tablet sheet's tool row (docs/handbook/viewer.md §모바일 레이아웃, the owner's pick E2): the pin glyph sat
-    lopsided on its count and the row's fills touched the sheet's edge. The row is words first - one split chip [핀 5 | 검토
-    1], whose right half goes to the review list - with the select icon on the same 28px fill, the controls 12px under the
-    sheet's edge with the grabber in that inset, every icon and count on one centre line."""
+    """A folded sheet has a single pins button. Expanded, it has a section chooser and a fixed close button."""
 
-    def test_the_pins_half_opens_the_sheet_and_the_review_half_goes_to_the_review_list(self):
-        """411x908: a tap on [핀 3] opens the sheet and another closes it; a tap on [검토 1] opens it at the review section."""
+    def test_the_review_tab_selects_only_review_and_close_keeps_its_place(self):
         page = self.view(phone(411, 908))
         cdp = self.cdp(page)
-        self.tap(cdp, *self.center(page, "#btn-side"))
+        x, y = self.center(page, "#btn-side")
+        self.tap(cdp, x, y)
         page.wait_for_function("SIDE_OPEN")
+        tabs = page.locator("#sheet-tabs [role=radio]")
+        self.assertEqual(tabs.count(), 3)
+        self.assertTrue(page.is_visible("#sheet-tabs [data-sec=open][aria-checked=true]"))
+        self.assertEqual(page.locator("#btn-select:visible,#btn-more:visible,#btn-pos:visible").count(), 0)
         self.before_next_tap(page)
-        self.tap(cdp, *self.center(page, "#btn-side"))
-        page.wait_for_function("!SIDE_OPEN")
-        settle(page)
-        self.before_next_tap(page)
-        self.tap(cdp, *self.center(page, "#btn-rv"))
-        page.wait_for_function("SIDE_OPEN")
-        settle(page)
+        self.tap(cdp, *self.center(page, "#sheet-tabs [data-sec=review]"))
+        page.wait_for_selector("#sheet-tabs [data-sec=review][aria-checked=true]")
+        self.assertEqual(page.locator("#sheet-tabs [aria-checked=true]").count(), 1)
+        self.assertFalse(page.is_visible("#open-body"))
+        self.assertFalse(page.is_visible("#done-list"))
+        self.assertTrue(page.is_visible("#review-pins"))
         top, sheet = page.evaluate(
             "[document.querySelector('#sec-review').getBoundingClientRect().top, document.querySelector('#right').getBoundingClientRect()]"
         )
         self.assertGreaterEqual(top, sheet["top"])
         self.assertLess(top, sheet["bottom"] - 44)
+        self.before_next_tap(page)
+        self.assertAlmostEqual(self.center(page, "#btn-side")[0], x, delta=0.5)
+        self.tap(cdp, *self.center(page, "#btn-side"))
+        page.wait_for_function("!SIDE_OPEN")
+        self.assertFalse(page.is_visible("#sheet-tabs"))
+        self.assertTrue(page.is_visible("#btn-select"))
+        page.tap("#btn-side")
+        self.assertTrue(page.is_visible("#sheet-tabs [data-sec=review][aria-checked=true]"))
+        self.assertTrue(page.is_visible("#review-pins"))
 
-    def test_the_halves_select_page_and_more_answer_44px(self):
-        """411x908 and 360x800: each control of the row answers a 44px tap."""
+    def test_the_tabs_share_one_keyboard_stop_without_changing_desktop_preferences(self):
+        page = self.view(PHONE, prefs=SECTIONS_SHUT)
+        page.tap("#btn-side")
+        tabs = page.locator("#sheet-tabs")
+        tabs.locator("[data-sec=open]").focus()
+        for key, section in (("ArrowRight", "review"), ("ArrowRight", "done"), ("ArrowRight", "open")):
+            with self.subTest(section=section):
+                page.keyboard.press(key)
+                checked = tabs.locator("[aria-checked=true]")
+                self.assertEqual(checked.get_attribute("data-sec"), section)
+                self.assertTrue(checked.evaluate("b => document.activeElement === b && b.tabIndex === 0"))
+                self.assertEqual(tabs.locator("[tabindex='0']").count(), 1)
+                self.assertEqual(page.evaluate("prefs().sec"), SECTIONS_SHUT["sec"])
+                self.assertEqual(page.is_visible("#sheet-empty"), section == "done")
+
+    def test_the_grip_and_folded_tools_then_the_tabs_and_close_answer_44px(self):
         for device in (phone(411, 908), phone(360, 800, 3)):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.view(device)
-                self.assertEqual(page.evaluate(MISSES_44, "#btn-side,#btn-rv,#btn-select,#btn-pos,#btn-more"), [])
+                self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
+                page.tap("#btn-side")
+                self.assertTrue(page.is_visible("#sheet-tabs"))
+                self.assertEqual(page.evaluate(MISSES_44, "#bar1 button"), [])
 
     def test_the_row_has_12px_over_and_under_its_controls_and_every_centre_on_one_line(self):
-        """411x908 (phone, edges 12) and 768x1024 (tablet sheet, 16), light and dark: the controls are 28px high, 12px under
-        the sheet's edge and 12px above the row's end (4px before the cross-resolution pass); the grabber 4px from the edge and 4px from the controls, on the centre
-        within 1px; adjacent touch targets; the select icon, the review count and (the phone's) chevron and page
-        figures within 0.5px of the open count's cap-height centre; the words '닫기' and '검토 1'."""
         for (w, h), edge in (((411, 908), 12), ((768, 1024), 16)):
             for dark in (False, True):
-                with self.subTest(w=w, dark=dark):
-                    page = self.view(phone(w, h), dark=dark)
-                    page.evaluate("setSide(true)")
-                    settle(page)
-                    got = page.evaluate(CHIP_ROW)
-                    self.assertEqual(
-                        (got["insetTop"], got["insetBottom"], got["height"], got["grabber"]), (12, 12, 28, [4, 4]), got
-                    )
-                    self.assertLessEqual(abs(got["centre"]), 1)
-                    self.assertEqual(set(got["gaps"]), {0})
-                    self.assertEqual(got["edges"], [edge, edge])
-                    self.assertTrue(all(abs(o) <= 0.5 for o in got["off"]), got["off"])
-                    self.assertEqual(got["words"], ["닫기", "검토 1"])
+                page = self.view(phone(w, h), dark=dark)
+                for expanded in (False, True):
+                    with self.subTest(w=w, dark=dark, expanded=expanded):
+                        if expanded:
+                            page.tap("#btn-side")
+                        settle(page)
+                        got = page.evaluate(CHIP_ROW)
+                        self.assertEqual(
+                            (got["insetTop"], got["insetBottom"], got["height"], got["grabber"]),
+                            (12, 12, 28, [4, 4]),
+                            got,
+                        )
+                        self.assertLessEqual(abs(got["centre"]), 1)
+                        self.assertTrue(all(gap == 0 for gap in got["gaps"]), got)
+                        self.assertEqual(got["edges"], [edge, edge])
+                        self.assertTrue(all(abs(o) <= 0.5 for o in got["off"]), got["off"])
+
+    def test_a_new_status_never_moves_the_sheet_or_the_close_button(self):
+        page = self.view(phone(320, 720), init=NO_PNG_CHIP)
+        page.tap("#btn-side")
+        page.tap("#sheet-tabs [data-sec=review]")
+        self.assertFalse(page.is_visible("#status-dock"))
+        close = page.locator("#btn-side").bounding_box()
+        top = page.locator("#right").bounding_box()["y"]
+        page.evaluate("lineNote('알림',NOTICE_KIND.INFO,null,{life:NOTICE_LIFE.STICKY})")
+        page.wait_for_selector("#status .st-more")
+        self.assertEqual(page.locator("#btn-side").bounding_box(), close)
+        self.assertEqual(page.locator("#right").bounding_box()["y"], top)
+        self.assertEqual(page.evaluate(MISSES_44, "#bar1 button"), [])
+        page.tap("#status .st-more")
+        page.tap("#status-list [data-act=notice-x]")
+        page.wait_for_selector("#status-dock", state="hidden")
+        self.assertEqual(page.locator("#btn-side").bounding_box(), close)
+        self.assertTrue(page.is_visible("#review-pins"))
 
     def test_pin_badge_and_review_label_fit_in_both_languages(self):
-        """The pin keeps its icon at every count. The review label may step down to a purple dot."""
-        for w, h in ((344, 882), (360, 800), (411, 908), (430, 932)):
+        """The folded icon and the expanded labels fit even with a three-digit open count."""
+        for w, h in ((320, 720), (344, 882), (360, 800), (411, 908), (430, 932)):
             for lang in ("ko", "en"):
                 page = self.view(phone(w, h, 3), lang=lang)
                 for full in (False, True):
@@ -3550,88 +3599,42 @@ class BarChip(ViewerBase):
                         if full:
                             page.evaluate(FULL_BAR)
                             settle(page)
-                        got = page.evaluate(BAR_IDS)
                         self.assertTrue(page.is_visible("#btn-side .ic-pin"))
                         self.assertTrue(page.is_visible("#btn-side .side-n"))
-                        self.assertEqual(got["ids"], [["dot"]] if got["step"] == "bar-tight" else [["word"]])
-                        if got["step"] == "bar-tight":
-                            self.assertEqual(got["dots"], got["want"])
-                            self.assertTrue(all(abs(o) <= 0.5 for o in got["off"]), got["off"])
                         self.assertEqual(page.evaluate(BAR)["spill"], [])
                         self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
-
-    def test_each_half_answers_44px_whatever_the_fonts_draw(self):
-        """CI's fonts drew [핀 3] at its 44px floor and [검토 1] 55.8px wide, and [핀 3] answered 43px: the review half's hit,
-        centred by translating half its fractional width, was rounded out a pixel into the pins half. Independent of the
-        fonts: with the pins half at its floor and the review half every fractional width from 44 to 46px, each half, [⬚],
-        the page and [⋯] answer 44px in every step - words, snug, dots - at 344, 360, 411 and 430, Korean and English;
-        and the halves' hits are their own boxes, set by their edges (no horizontal translate), the review half reaching
-        4px into the free space on the right."""
-        base = "#bar1 :is(.side-l,.side-n,.rv-c){font-size:4px!important} #bar1 #btn-rv{min-width:var(--rvw)!important}"
-        for w, h in ((344, 882), (360, 800), (411, 908), (430, 932)):
-            for lang in ("ko", "en"):
-                page = self.view(phone(w, h, 3), lang=lang)
-                add_test_style(page, base)
-                for step in ("", "bar-snug", "bar-snug bar-tight"):
-                    with self.subTest(w=w, lang=lang, step=step):
-                        page.evaluate(
-                            "s=>{const b=document.querySelector('#bar1'); b.classList.remove('bar-snug','bar-tight');"
-                            " if(s)b.classList.add(...s.split(' '));}",
-                            step,
+                        page.tap("#btn-side")
+                        if full:
+                            page.evaluate(FULL_BAR)
+                        settle(page)
+                        self.assertEqual(page.evaluate(BAR)["spill"], [])
+                        self.assertEqual(page.evaluate(MISSES_44, "#bar1 button"), [])
+                        self.assertEqual(
+                            page.locator("#sheet-tabs button, #sheet-tabs button span").evaluate_all(
+                                "tabs => tabs.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.innerText)"
+                            ),
+                            [],
                         )
-                        for rvw in (44, 44.2, 44.5, 44.8, 45.3, 45.8):
-                            page.evaluate("v=>document.documentElement.style.setProperty('--rvw',v+'px')", rvw)
-                            settle(page)
-                            self.assertEqual(page.evaluate(HALF_HITS)["side"], 44)
-                            self.assertEqual(
-                                page.evaluate(MISSES_44, "#btn-side,#btn-rv,#btn-select,#btn-pos,#btn-more"), [], rvw
-                            )
-                        self.assertEqual(page.evaluate(HALF_HITS)["after"], [[0, 0], [0, -4]])
+                        page.tap("#btn-side")
 
-    def test_each_half_is_named_by_what_it_shows_first(self):
-        """411x908: [검토 1]'s name starts with its words ('검토 1 · 검토 대기 핀으로 가기', 'Review 1 · …'), and the panel toggle starts
-        with its name and leaves the review count to the other half, in the mid bar too (the same chip there since 2b of the
-        cross-resolution pass). A keyboard's ring on [핀 3] is drawn over the review half that meets it."""
+    def test_the_mid_bar_keeps_the_review_shortcut_name_and_keyboard_ring(self):
         for lang, side, rv in (("ko", "핀 목록 · ", "검토 1 · "), ("en", "Pins · ", "Review 1 · ")):
             with self.subTest(lang=lang):
-                page = self.view(phone(411, 908), lang=lang)
+                page = self.view(MOUSE_MID, lang=lang)
+                self.assertTrue(page.is_visible("#btn-rv"))
                 names = page.evaluate(
                     "['#btn-side','#btn-rv'].map(s=>document.querySelector(s).getAttribute('aria-label'))"
                 )
                 self.assertTrue(names[0].startswith(side), names)
                 self.assertNotIn("1", names[0].replace(side, ""), names)
                 self.assertTrue(names[1].startswith(rv), names)
-        page = self.view(phone(411, 908))
-        page.focus("#btn-rv")
-        page.keyboard.press("Shift+Tab")
-        self.assertEqual(
-            page.evaluate("[document.activeElement.id, document.activeElement.matches(':focus-visible'),"
-                          " getComputedStyle(document.activeElement).zIndex]"),
-            ["btn-side", True, "1"],
-        )  # fmt: skip
-        page = self.view(MOUSE_MID)
-        names = page.evaluate("['#btn-side','#btn-rv'].map(s=>document.querySelector(s).getAttribute('aria-label'))")
-        self.assertTrue(names[0].startswith("핀 목록 · ") and names[1].startswith("검토 1 · "), names)
-
-
-# The chip's halves: the pins half's drawn width, and each half's hit box against its own box - [left, right] offsets in px
-# (negative reaches outside), read from the ::after's computed left, right and horizontal translate.
-HALF_HITS = """() => {const q = s => document.querySelector(s);
-  const after = e => {const a = getComputedStyle(e, '::after'), tx = new DOMMatrix(a.transform === 'none' ? undefined : a.transform).m41;
-    const r = e.getBoundingClientRect(), left = parseFloat(a.left) + tx, width = parseFloat(a.width);
-    return [Math.round(left * 100) / 100, Math.round((r.width - left - width) * 100) / 100];};
-  return {side: Math.round(q('#btn-side').getBoundingClientRect().width), after: [after(q('#btn-side')), after(q('#btn-rv'))]};}"""
-# The sheet bar's pin group: its width step (bar-snug, bar-tight or ''), what identifies each visible half ('word' and/or
-# 'dot'), the dots' colours and the colours they should be (--status-open, --status-review), and how far each dot's centre
-# sits from its count's.
-BAR_IDS = """() => {const q = s => document.querySelector(s), vis = e => !!e && e.getClientRects().length > 0, b = q('#bar1');
-  const cy = e => {const r = e.getBoundingClientRect(); return r.top + r.height / 2;};
-  const colour = v => {const i = document.createElement('i'); i.style.color = v; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c;};
-  const halves = [q('#btn-rv')].filter(vis);
-  return {step: ['bar-tight', 'bar-snug'].find(c => b.classList.contains(c)) || '',
-    ids: halves.map(h => [['.side-l', 'word'], ['.side-d', 'dot']].filter(([s]) => vis(h.querySelector(s))).map(([, n]) => n)),
-    dots: halves.map(h => getComputedStyle(h.querySelector('.side-d')).backgroundColor), want: [colour('var(--status-review)')],
-    off: halves.map(h => Math.round((cy(h.querySelector('.side-d')) - cy(h.querySelector('b'))) * 100) / 100)};}"""
+                page.focus("#btn-rv")
+                page.keyboard.press("Shift+Tab")
+                self.assertEqual(
+                    page.evaluate("[document.activeElement.id, document.activeElement.matches(':focus-visible'),"
+                                  " getComputedStyle(document.activeElement).zIndex]"),
+                    ["btn-side", True, "1"],
+                )  # fmt: skip
 
 
 class SheetFocus(ViewerBase):
@@ -3931,8 +3934,8 @@ class TouchLayoutBands(ViewerBase):
                       const marks = [...document.querySelectorAll('.mark')].map(m => m.getBoundingClientRect());
                       return {right: [R('#right').x, R('#right').width, R('#right').height], page: R('#p1').right,
                         marksIn: marks.every(m => m.left >= 0 && m.right <= innerWidth), marks: marks.length,
-                        list: R('#list').width, grow: [...document.querySelectorAll('#bar1 button')].filter(vis).map(b => getComputedStyle(b).flexGrow),
-                        side: R('#btn-side').width}; }"""
+                        list: R('#list').width, grow: [...document.querySelectorAll('#bar1 button:not(#sheet-tabs *)')].filter(vis).map(b => getComputedStyle(b).flexGrow),
+                        side: R('#btn-side').width, tabs: R('#sheet-tabs').width}; }"""
                 )
                 self.assertEqual(got["right"][:2], [0, w])
                 self.assertAlmostEqual(got["right"][2], 0.45 * h, delta=1)
@@ -3940,7 +3943,8 @@ class TouchLayoutBands(ViewerBase):
                 self.assertTrue(got["marks"] and got["marksIn"])
                 self.assertLessEqual(got["list"], 640)
                 self.assertEqual(set(got["grow"]), {"0"})
-                self.assertLess(got["side"], 120)
+                self.assertEqual(got["side"], 44)
+                self.assertLess(got["tabs"], got["list"] / 2)
 
     def test_the_tablet_sheet_and_its_outline_open_one_at_a_time(self):
         """768x1024: the outline is an overlay over the document; opening it collapses the sheet and opening the sheet closes
@@ -4501,11 +4505,18 @@ SHEETS = (
         "#list",
         "()=>{setSide(true); document.querySelector('#right').scrollTop=0;}",
         [
-            ["#open-toggle", "ink"],
+            ["#sheet-tabs", "box"],
             ["#pins .pin", "box"],
             ["#pins .pin", "end"],
             ["#pins .pin .head", "ink"],
+        ],
+    ),
+    (
+        "#list",
+        "()=>{setSide(true); document.querySelector('#sheet-tabs [data-sec=review]').click();}",
+        [
             ["#review-pins .pin", "box"],
+            ["#review-pins .pin", "end"],
         ],
     ),
     (
@@ -5042,7 +5053,8 @@ MORE = """() => {const q = s => document.querySelector(s), colour = v => {const 
 # The fullest bar the width budget plans for: 123 open pins, 12 awaiting review and a draft dot (UX spec §V4 폭 예산).
 FULL_BAR = """() => {document.querySelector('#side-n').textContent = '123'; const p = document.querySelector('#side-rv');
   p.hidden = false; p.innerHTML = lucideIcon('eye') + '12'; document.querySelector('#btn-side .c-dot').hidden = false;
-  const r = document.querySelector('#btn-rv'); r.hidden = false; r.querySelector('.rv-c').textContent = '12'; fitBarWords();}"""
+  document.querySelector('#sheet-tabs [data-sec=open] b').textContent = '99+';
+  document.querySelector('#sheet-tabs [data-sec=review] b').textContent = '12'; fitBarWords();}"""
 
 
 class MetaPatched:
@@ -5193,21 +5205,33 @@ class BarAndSheets(ViewerBase):
         settle(page)
         return page
 
-    def test_a_stale_pdf_puts_a_24px_status_line_on_the_sheet_with_rebuild(self):
-        """411x908: the 38px chip row over the bar (83px of chrome, UX audit P3) is a 24px line on the sheet's top edge -
-        no gap, 77px of chrome with the sheet's 53 - saying the manuscript is newer, with [재빌드] whose 44px hit reaches up over the PDF. The
-        bar has no [PDF 재빌드] and the desktop chip row is not drawn."""
+    def test_a_stale_pdf_puts_rebuild_in_the_sheet_without_covering_the_document(self):
+        """A single stale status opens a list too. There is no strip above the folded or expanded bar."""
         page = self.stale_view(BAR_PHONES[0])
-        got = page.evaluate(STATUS_LINE)
-        self.assertEqual(got["parent"], "status-dock")
-        self.assertAlmostEqual(got["dock"]["b"], got["sheet"]["y"], delta=0.5)
-        self.assertEqual(round(got["dock"]["h"]), 24)
-        self.assertAlmostEqual(908 - got["dock"]["y"], 77, delta=1)
-        self.assertEqual(got["text"], "원고가 PDF보다 새롭습니다")
-        self.assertEqual(got["acts"], ["rebuild"])
-        self.assertEqual(page.evaluate(MISSES_44, "#status button"), [])
-        self.assertFalse(page.is_visible("#btn-rebuild"))
-        self.assertFalse(page.is_visible("#bar2"))
+        for expanded in (False, True):
+            with self.subTest(expanded=expanded):
+                if expanded:
+                    page.tap("#btn-side")
+                settle(page)
+                got = page.evaluate(STATUS_LINE)
+                self.assertEqual(got["parent"], "status-dock")
+                self.assertGreaterEqual(got["dock"]["y"], got["sheet"]["y"])
+                self.assertLessEqual(got["dock"]["b"], got["sheet"]["y"] + 53)
+                if not expanded:
+                    self.assertAlmostEqual(908 - got["sheet"]["y"], 53, delta=1)
+                self.assertEqual(got["text"], "원고가 PDF보다 새롭습니다")
+                self.assertEqual(got["acts"], ["status-more"])
+                self.assertTrue(page.is_visible("#bar1 .bar-l #status-dock .st-more .st-ic"))
+                self.assertTrue(page.locator("#status").get_by_role("button", name=got["text"]).is_visible())
+                self.assertEqual(page.evaluate(MISSES_44, "#status button"), [])
+                self.assertFalse(page.is_visible("#btn-rebuild"))
+                self.assertFalse(page.is_visible("#bar2"))
+                page.tap("#status .st-more")
+                self.assertIn(got["text"], page.inner_text("#status-list[open]"))
+                self.assertTrue(page.is_visible("#status-list [data-act=rebuild]"))
+                self.assertEqual(page.evaluate(MISSES_44, "#status-list [data-act=rebuild]"), [])
+                page.keyboard.press("Escape")
+                page.wait_for_function("!document.querySelector('#status-list').open")
 
     def test_a_running_build_shows_its_phase_and_an_indeterminate_or_counted_bar(self):
         """A LaTeX pass shows its seconds and the last build's, over a bar with no value (the last time is a reference, not
@@ -5266,29 +5290,28 @@ class BarAndSheets(ViewerBase):
         self.fake_build = None
         page.wait_for_function("document.querySelector('#status').hidden")
 
-    def test_a_rebuild_that_changed_nothing_says_so_on_the_line_with_build_anyway(self):
-        """411x908, a stale PDF: [재빌드] on the line, and the build answers ok, unchanged, the same seq (0.4.5). On compact
-        bands the line, where rebuild lives, says '변경 없음' with [그래도 빌드] - no other message. That posts force=1 and
-        the line moves on. Left alone, the answer goes after six seconds and the stale PDF shows again."""
+    def test_a_rebuild_that_changed_nothing_offers_build_anyway_in_the_status_list(self):
+        """Build anyway posts force=1. Left alone, the offer expires after six seconds."""
         self.rebuilds = []
         page = self.stale_view(BAR_PHONES[0])
+        message = "document.querySelector('#status .st-tx')?.textContent"
         self.fake_build = {"state": "ok", "seq": page.evaluate("BUILD.lastSeq"), "unchanged": True, "elapsed_s": 0.2}
-        page.click("#status [data-act=rebuild]")
-        page.wait_for_selector("#status [data-act=rebuild-force]")
-        got = page.evaluate(STATUS_LINE)
-        self.assertEqual((got["text"], got["acts"]), ("변경 없음", ["rebuild-force"]))
+        page.tap("#status .st-more")
+        page.tap("#status-list [data-act=rebuild]")
+        page.wait_for_function(message + "==='변경 없음'")
         self.assertEqual(page.evaluate("NOTICES.size"), 0)
         self.assertEqual(page.evaluate(MISSES_44, "#status button"), [])
         self.fake_build = None
-        page.click("#status [data-act=rebuild-force]")
-        page.wait_for_function("!document.querySelector('#status [data-act=rebuild-force]')")
-        settle(page)
+        page.tap("#status .st-more")
+        page.tap("#status-list [data-act=rebuild-force]")
+        page.wait_for_function(message + "==='원고가 PDF보다 새롭습니다'")
         self.assertEqual(self.rebuilds, ["async=1&doc=main", "async=1&force=1&doc=main"])
         self.fake_build = {"state": "ok", "seq": page.evaluate("BUILD.lastSeq"), "unchanged": True}
-        page.click("#status [data-act=rebuild]")
-        page.wait_for_selector("#status [data-act=rebuild-force]")
+        page.tap("#status .st-more")
+        page.tap("#status-list [data-act=rebuild]")
+        page.wait_for_function(message + "==='변경 없음'")
         shown = time.monotonic()
-        page.wait_for_selector("#status [data-act=rebuild]", timeout=10000)
+        page.wait_for_function(message + "==='원고가 PDF보다 새롭습니다'", timeout=10000)
         self.assertGreaterEqual(time.monotonic() - shown, 5.5)
 
     def test_typing_hides_the_status_line(self):
@@ -5356,19 +5379,17 @@ class BarAndSheets(ViewerBase):
         self.assertEqual(xs, sorted(xs))
         self.assertFalse(page.is_visible("#btn-rebuild"))
 
-    def test_the_tablet_sheet_line_stays_in_its_640_column(self):
-        """The status line and the changes view's thumb row share the bar's edges: their boxes start where the bar's left
-        cell starts and end where its right cell ends, within 1px - on the tablet sheet's 640px column at 768, 820 and 884
-        (edge 16) and on a phone (edge 12). Review of PR D: at 768 the line's box was the whole column, so its icon sat
-        4px left of [📍]'s fill and [재빌드] 16px past [⋯]; the thumb row's [확인] ended at 704 with the bar at 688."""
+    def test_the_sheet_status_sits_beside_pins_in_the_same_column_as_the_changes_row(self):
+        """The status button ends where pins begins. Changes actions line up with the outer controls."""
         edges = """(sel) => {const r = e => e.getBoundingClientRect(), q = s => document.querySelector(s);
           return {box: [r(q(sel)).left, r(q(sel)).right], bar: [r(q('#bar1 .bar-r')).left, r(q('#bar1 .bar-l')).right]};}"""
         for device in (phone(768, 1024, 2), BAR_TABLETS[0], BAR_TABLETS[1], BAR_PHONES[0]):
             with self.subTest(width=device["viewport"]["width"]):
                 page = self.stale_view(device)
-                line = page.evaluate(edges, "#status")
-                self.assertAlmostEqual(line["box"][0], line["bar"][0], delta=1, msg=line)
-                self.assertAlmostEqual(line["box"][1], line["bar"][1], delta=1, msg=line)
+                status = page.locator("#status .st-more").bounding_box()
+                pins = page.locator("#btn-side").bounding_box()
+                self.assertAlmostEqual(status["x"] + status["width"], pins["x"], delta=1)
+                self.assertAlmostEqual(status["y"], pins["y"], delta=1)
                 page.evaluate("showChange(REVIEW_ALL[0].id)")
                 page.wait_for_selector("#revision-acts .rp-acts [data-act=confirm]")
                 settle(page)
@@ -5417,16 +5438,13 @@ class BarAndSheets(ViewerBase):
         self.assertTrue(page.is_visible("#meta-stale"))
         self.assertFalse(page.is_visible("#status"))
 
-    def test_two_states_show_the_first_and_a_plus_that_lists_both(self):
-        """A failed build and a stale PDF: the line shows the failure with [보기] and '+1'; '+1' lists both as 44px rows
-        with their actions, and Esc folds the list."""
+    def test_two_states_share_one_status_button_that_lists_both(self):
+        """Failure takes priority over staleness. The list exposes both actions as 44px rows."""
         page = self.stale_view(BAR_PHONES[0])
         page.evaluate("showBuildErr({state:'fail',errors:[],log:''}); hideBuildErr();")
         page.wait_for_function("document.querySelector('#status .st-more')")
         got = page.evaluate(STATUS_LINE)
-        self.assertEqual(
-            (got["text"], got["acts"]), ("빌드 실패 · 이전 PDF를 보는 중", ["status-more", "build-err-reopen"])
-        )
+        self.assertEqual((got["text"], got["acts"]), ("빌드 실패 · 이전 PDF를 보는 중", ["status-more"]))
         page.click("#status .st-more")
         page.wait_for_function("document.querySelector('#status-list').open")
         rows = page.evaluate(
@@ -5609,29 +5627,22 @@ class BarAndSheets(ViewerBase):
                 self.assertIn("1234", got[2])
 
     def test_a_folded_pin_heading_centres_its_button_between_dividers(self):
-        for device in (MOUSE_MID, BAR_PHONES[0]):
-            with self.subTest(width=device["viewport"]["width"]):
-                page = self.view(device)
-                if not page.is_visible("#open-toggle"):
-                    page.click("#btn-side")
-                if device == MOUSE_MID:
-                    head, button, order = (
-                        page.locator(s).bounding_box() for s in ("#sec-open .sec-head", "#open-toggle", "#list-order")
-                    )
-                    self.assertAlmostEqual(
-                        button["y"] - head["y"], order["y"] - button["y"] - button["height"], delta=1
-                    )
-                # Review cards also use the ordering row between the two section headings.
-                page.click("#review-toggle")
-                page.click("#open-toggle")
-                self.assertFalse(page.is_visible("#list-order"))
-                head, button, following = (
-                    page.locator(s).first.bounding_box()
-                    for s in ("#sec-open .sec-head", "#open-toggle", "#sec-open ~ .lsec:visible .sec-head")
-                )
-                self.assertAlmostEqual(
-                    button["y"] - head["y"], following["y"] - button["y"] - button["height"], delta=1
-                )
+        page = self.view(MOUSE_MID)
+        if not page.is_visible("#open-toggle"):
+            page.click("#btn-side")
+        head, button, order = (
+            page.locator(s).bounding_box() for s in ("#sec-open .sec-head", "#open-toggle", "#list-order")
+        )
+        self.assertAlmostEqual(button["y"] - head["y"], order["y"] - button["y"] - button["height"], delta=1)
+        # Review cards also use the ordering row between the two section headings.
+        page.click("#review-toggle")
+        page.click("#open-toggle")
+        self.assertFalse(page.is_visible("#list-order"))
+        head, button, following = (
+            page.locator(s).first.bounding_box()
+            for s in ("#sec-open .sec-head", "#open-toggle", "#sec-open ~ .lsec:visible .sec-head")
+        )
+        self.assertAlmostEqual(button["y"] - head["y"], following["y"] - button["y"] - button["height"], delta=1)
 
     def test_the_notification_switch_shows_when_off_and_names_its_reason(self):
         """The switch's off track reaches 3:1 against the sheet where it can be switched (review of PR D: 1.48:1 light,
@@ -5645,11 +5656,10 @@ class BarAndSheets(ViewerBase):
                 self.assertEqual(page.get_attribute("#m-notify", "aria-describedby"), "m-notify-why")
 
     def test_the_touch_help_names_the_bars_icon_buttons(self):
-        """The help's touch table shows the bar's controls as they are drawn: the words-first pair [핀 N] [검토 M] and [⬚]'s
-        symmetric dashed square (issue #168; it showed the pin glyph and then the four-corner focus icon the bar no longer
-        draws)."""
+        """The touch help describes opening the list and switching sections inside it."""
         src = (Path(__file__).resolve().parents[1] / "index.html").read_text(encoding="utf-8")
-        self.assertIn("<kbd>핀 N</kbd> <kbd>검토 M</kbd>", src)
+        self.assertIn("<kbd>핀 목록</kbd>", src)
+        self.assertIn("열린 핀·검토 대기·완료", src)
         self.assertIn("<kbd>{{ic:square-dashed}}</kbd>", src)
         self.assertNotIn("{{ic:focus}}", src)
         self.assertNotIn("<kbd>{{ic:pin}} N</kbd>", src)
@@ -6567,8 +6577,8 @@ class MetaWithoutCommit(ViewerBase):
 # checks on purpose.
 
 
-# Measure the glyph alone. The intentionally off-centre badge has its own geometry check.
-ICON_INK = ".pin-face .side-n { visibility: hidden }"
+# Measure the glyph alone. The count and review dot deliberately sit off its centre.
+ICON_INK = ".pin-face .side-n, #btn-side::before { visibility: hidden }"
 
 
 # The compact tool row's spacing as drawn: the row's box - inside its borders and above the bottom safe area; the sheet's row
@@ -6581,7 +6591,8 @@ ROW_BOXES = """() => {const q = s => document.querySelector(s), vis = e => !!e &
   document.body.append(probe); const safe = probe.getBoundingClientRect().height; probe.remove();
   const top = B.top + parseFloat(cs.borderTopWidth), bottom = sheet ? B.bottom : B.bottom - parseFloat(cs.borderBottomWidth) - safe;
   const items = [['pins', '#btn-side', 1], ['review', '#btn-rv', 1], ['select', '#btn-select', 1], ['more', '#btn-more', 0], ['page', '#bar1 #nav-page', 0],
-    ['icon', '#bar1 #status .st-ic', 0], ['text', '#bar1 #status .st-tx', 0], ['action', '#bar1 #status .st-act', 1]]
+    ['icon', '#bar1 #status .st-ic', 0], ['text', '#bar1 #status .st-tx:not(.sr-only)', 0], ['action', '#bar1 #status .st-act', 1],
+    ['open', '#sheet-tabs [data-sec=open]', 1], ['reviewTab', '#sheet-tabs [data-sec=review]', 1], ['done', '#sheet-tabs [data-sec=done]', 1]]
     .filter(([, s]) => vis(q(s))).map(([k, s, fill]) => {const r = R(q(s)); return {k, fill: !!fill, box: [r.left, r.top, r.right, r.bottom]};});
   const fills = items.filter(i => i.fill);
   return {top, bottom, safe, under: innerHeight - B.bottom, above: Math.min(...fills.map(i => i.box[1])) - top,
@@ -6646,13 +6657,14 @@ class CompactRowCentre(ViewerBase):
     def test_the_tablet_sheets_row_has_12px_above_and_below_open_or_collapsed(self):
         """The unfolded Fold upright (884x1104, the tablet sheet) at DPR 2 and 1, light and dark, collapsed and open: 12px
         from the sheet's edge to the fills and 12px from them to the row's end (12 over 8 collapsed and 12 over 4 open
-        before); the ink centres of the chip's halves, [⬚] and [⋯] within 0.5px of the row's."""
+        before). Measure the folded controls and the expanded tabs with the status icon in both states."""
         for dpr in (2, 1):
             for dark in (False, True):
                 for open_ in (False, True):
                     with self.subTest(dpr=dpr, dark=dark, open=open_):
                         g = self.row(phone(884, 1104, dpr), dark=dark, open_=open_)
-                        self.assert_centred(g, {"pins", "review", "select", "more"})
+                        controls = {"open", "reviewTab", "done"} if open_ else {"select", "more"}
+                        self.assert_centred(g, {"pins", "icon"} | controls)
                         self.assertEqual((round(g["above"], 2), round(g["below"], 2)), (12, 12), g)
 
     def test_a_bottom_safe_area_goes_under_the_row(self):
@@ -6663,7 +6675,7 @@ class CompactRowCentre(ViewerBase):
         self.assert_centred(g, {"pins", "review", "select", "more", "icon", "text", "action"})
         self.assertEqual((g["safe"], round(g["above"], 2), round(g["below"], 2), g["under"]), (20, 4, 4, 0), g)
         g = self.row(phone(884, 1104, 2), safe=20, open_=False)
-        self.assert_centred(g, {"pins", "review", "select", "more"})
+        self.assert_centred(g, {"pins", "icon", "select", "more"})
         self.assertEqual(
             (g["safe"], round(g["above"], 2), round(g["below"], 2), round(g["under"], 2)), (20, 12, 12, 20), g
         )
@@ -7503,11 +7515,11 @@ class SymmetryAudit(ViewerBase):
 
     def test_the_pin_icon_and_review_label_are_centred_in_their_buttons(self):
         """The icon and review text are centred independently of the corner badge."""
-        for device, dpr in ((phone(411, 908), 2.625), (phone(1180, 820, 2), 2)):
+        for device, controls in ((phone(411, 908), ("btn-side",)), (phone(1180, 820, 2), ("btn-side", "btn-rv"))):
             for dark in (False, True):
                 with self.subTest(w=device["viewport"]["width"], dark=dark):
-                    g = self.got(self.view(device, dark=dark), dpr)
-                    for half in ("btn-side", "btn-rv"):
+                    g = self.got(self.view(device, dark=dark), device["device_scale_factor"])
+                    for half in controls:
                         self.assertEqual(g["out"][half][0], g["out"][half][1], g["out"])
                         content = g["out"][half + "Content"]
                         self.assertLessEqual(abs(content[0] - content[1]), 0.5, g["out"])
@@ -7680,12 +7692,12 @@ class HangulInkInClippingBoxes(ViewerBase):
         Korean document name, '본문' in the header - the tablet sheet at 820x1180, the landscape phone's row at 908x411 and
         the desktop at 1440x900, with a stale PDF on the status line: no text of the bars, the nav bar or the status line
         loses ink to a box that clips it ('본문' lost 150-200 device pixels of its top and foot)."""
-        stale = "원고가 PDF보다 새롭습니다"
         note = "lineNote('핀 #2 에 답글이 달렸습니다',NOTICE_KIND.INFO,null,{life:NOTICE_LIFE.STICKY})"
         for device, lang, sels, status_host, words, opener in (
-            (phone(411, 908), "ko", ["#bar1", "#doc-nav"], "#status-dock", {"본문", "검토", stale}, None),
-            (phone(411, 908), "en", ["#bar1", "#doc-nav"], "#status-dock", {"본문"}, None),
-            (phone(820, 1180, 2), "ko", ["#bar1", "#doc-nav"], "#status-dock", {"검토", "선택", stale}, None),
+            (phone(411, 908), "ko", ["#bar1", "#doc-nav"], None, {"본문"}, None),
+            (phone(411, 908), "en", ["#bar1", "#doc-nav"], None, {"본문"}, None),
+            (phone(820, 1180, 2), "ko", ["#bar1", "#doc-nav"], None, {"선택"}, None),
+            (phone(411, 908), "ko", ["#sheet-tabs"], None, {"열린 핀", "검토 대기", "완료"}, "setSide(true)"),
             (phone(908, 411), "ko", ["#bar1"], "#doc-nav", {"원고 수정됨"}, None),
             (MOUSE_WIDE, "ko", ["#bar1", "#doc-nav"], "#status-wide", {"논문", "핀 #2 에 답글이 달렸습니다"}, note),
         ):
@@ -7883,10 +7895,7 @@ class SelectModeBar(ViewerBase):
                         self.assertAlmostEqual(off["button"][0], on["button"][0], delta=0.5, msg=(off, on))
 
     def test_the_select_control_never_shrinks_the_pin_chip(self):
-        """[핀 N | 검토 M] keeps its words and its width whether the mode is on or off: on the portrait phone (411, 430;
-        Korean and English) its step is the same in both states and never the dots, and on the tablet sheets - the
-        narrowest (600), the portrait tablet and the unfolded Fold, Korean and English, the fixture's counts and the
-        fullest 123 | 12 - it is never stepped down: the select label gives way first."""
+        """The pin icon and badge stay put when the selection label changes on phones and tablet sheets."""
         for (w, h, dpr), langs in (((411, 908, 2.625), ("ko", "en")), ((430, 932, 3), ("en",)), ((600, 960, 2), ("ko", "en")),
                                    ((820, 1180, 2), ("ko", "en")), ((884, 1104, 2.5), ("ko", "en"))):  # fmt: skip
             for lang in langs:
@@ -7897,17 +7906,16 @@ class SelectModeBar(ViewerBase):
                             page.evaluate("setSelectMode(false)")
                             page.evaluate(FULL_BAR)
                             settle(page)
-                        chip = "['#btn-side','#btn-rv'].map(s=>Math.round(document.querySelector(s).getBoundingClientRect().width*100)/100)"
-                        off = (page.evaluate(BAR_IDS), page.evaluate(chip))
+                        chip = """() => ['#btn-side', '#btn-side .ic-pin', '#side-n'].map(s => {
+                          const r = document.querySelector(s).getBoundingClientRect(); return [r.x, r.width]; })"""
+                        off = page.evaluate(chip)
                         page.evaluate("setSelectMode(true)")
                         settle(page)
-                        on = (page.evaluate(BAR_IDS), page.evaluate(chip))
-                        self.assertEqual((off[0]["step"], off[1]), (on[0]["step"], on[1]))
-                        self.assertNotEqual(on[0]["step"], "bar-tight", on)
-                        self.assertEqual(on[0]["ids"], [["word"]], on)
+                        self.assertEqual(page.evaluate(chip), off)
+                        self.assertEqual(off[0][1], 44)
                         self.assertTrue(page.is_visible("#btn-side .ic-pin"))
-                        if w >= 600:
-                            self.assertEqual(on[0]["step"], "", on)
+                        self.assertTrue(page.is_visible("#side-n"))
+                        self.assertFalse(page.is_visible("#btn-rv"))
 
     def test_page_one_is_not_covered_at_the_scroll_top_and_nothing_moves_further_down(self):
         """The four sizes and the Fold on its side (842x758): scrolled to the top, turning the mode on moves page 1 below
@@ -8078,6 +8086,9 @@ class ClickOffCancelsSelection(ViewerBase):
                 self.press(page, cdp, *self.blank(page))  # another press on the PDF does not end the offer
                 nothing_follows(page)
                 self.assertTrue(undo.is_visible())
+                if device == PHONE:
+                    undo.locator(".st-more").tap()
+                    undo = page.locator("#status-list .st-row", has_text="선택 취소됨")
                 undo.locator("[data-act=notice-act]", has_text="되돌리기").click()
                 page.wait_for_function(HAS_SELECTION, timeout=5000)
                 self.assertEqual(

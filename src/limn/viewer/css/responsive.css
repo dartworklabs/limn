@@ -26,7 +26,6 @@ body.band-phone{--phone-top-inset:max(var(--space-1),env(safe-area-inset-top))}
 body.revision-open #sel-mode{display:none}
 body.lay-wide #sel-mode{top:var(--strip-h)}
 body.lay-narrow #sel-mode{bottom:var(--sheet-h,0px)}
-body.lay-narrow.has-status:not(.typing,.pv-typing) #sel-mode{bottom:calc(var(--sheet-h,0px) + 24px)}
 body.mid-overlay.side-open{--panel-end:calc(var(--side-w,330px) + var(--space-2))}
 body.mid-overlay.side-open:not(.split-open) #sel-mode{right:var(--panel-end)}
 body.selmode #sel-mode{box-shadow:inset 0 0 0 2px var(--primary)}
@@ -316,8 +315,7 @@ body.lay-narrow #bar1 .bar-l{grid-column:3;justify-content:flex-end}
 body.lay-narrow #bar1 button{flex:none}
 /* [⬚] says its name where the bar has room (docs/handbook/viewer.md §모바일 레이아웃 선택 모드): [⬚ 선택], pressed [⬚ 선택 중], on
    the tablet sheet as on the mid and short rows, as wide as its pressed face (--sel-w, holdSelectWidth) with its content
-   centred. The portrait phone keeps the icon, named by aria-label, so [핀 N | 검토 M] never gives way for a word; a tablet
-   sheet whose cell is too narrow (fitBarWords) drops the word the same way before the chip steps down. */
+   centred. The portrait phone keeps the icon, named by aria-label, as does a tablet sheet if its cell gets too narrow (fitBarWords). */
 body.band-phone #btn-select .lbl,body.lay-narrow #bar1.bar-sel-icon #btn-select .lbl{display:none}
 body.compact:not(.band-phone) #bar1:not(.bar-sel-icon) #btn-select{min-width:var(--sel-w,var(--hit));justify-content:center}
 /* Show complete names only. The accessible name retains the document if the counter needs the space. */
@@ -483,7 +481,7 @@ body.lay-narrow.side-open #right{height:round(down,min(calc(var(--sheet-f,.64) *
 /* While composing the phone sheet rises to 80% (body.sheet-up, never saved) unless the user sets a height meanwhile (layout/flow-panel-size.ts SHEET_KEPT);
    the tablet sheet keeps its height and rises only with the keyboard up, through --sheet-f (tabletLift). */
 body.lay-narrow.side-open.sheet-up #right{height:round(down,min(calc(max(var(--sheet-f,.64),.8) * 100dvh),calc(var(--vvh,100dvh) - var(--sheet-gap))),1px)}
-/* The sheet's header is one row (docs/handbook/viewer.md §패널 폭과 시트 높이): the handle is the bar's middle column (44px), its
+/* The folded sheet's header is one row (docs/handbook/viewer.md §패널 폭과 시트 높이): the handle is the bar's middle column (44px), its
    32x4px bar drawn in the column's top 4px like a sheet handle. It used to be a 24px row of its own whose hit area took the top 8px
    of every tool-bar button (diagnosis P3). The buttons are drawn at --tb-h in the row's 12px insets (below), and their 44px hit
    areas stay inside them: 8px over and under the 28px controls, never up past the sheet's edge (the scroll box would clip them)
@@ -507,21 +505,30 @@ body.lay-narrow #sec-open>.sec-head{border-top:1px solid var(--border)}   /* the
   body.lay-narrow .sec-head button{min-height:var(--ctl-touch-sm);height:var(--ctl-touch-sm);padding-top:0;padding-bottom:0;position:relative}
   body.lay-narrow .sec-head button::after{content:'';position:absolute;left:50%;top:0;width:max(100%,var(--hit));height:calc(var(--hit) + 2px);transform:translateX(-50%)}
 }
-/* The phone and tablet sheet's tool row (docs/handbook/viewer.md §모바일 레이아웃, the owner's pick of three redesigns): words
-   first. The pin glyph sat lopsided on its count and the row's fills touched the sheet's edge, in two shapes. Now one split chip
-   [핀 5 | 검토 1] - the right half (#btn-rv) goes to the review list - and the select icon on the same 28px tonal fill
-   (--secondary, --radius-lg; a pressed select is that chip in --primary), then [본문 1/2 ▾] and [⋯] as ghosts. The controls are
-   12px under the sheet's edge with the grabber in that inset (4px from the edge, 4px from them) and 12px above the row's end -
-   the line over the section head on the open sheet, the screen's bottom (above its safe area) on the collapsed one; the
-   cross-resolution pass found 12 over 4 and 12 over 8 read low and asked for equal space above and below;
-   adjacent touch targets with no extra gap; counts, words and the page figures trimmed to their cap height
-   (text-box), so the row centres every icon on the numbers' cap-height centre; each control answers 44px round its centre. */
-.side-l,#btn-rv,#btn-side>.ic-x,#btn-side .side-close{display:none}
-/* The sheet has a dedicated dismiss action when it covers the document. */
-body.lay-narrow.side-open #bar1 #btn-side .pin-face{display:none}
-body.lay-narrow.side-open #bar1 #btn-side>.ic-x{display:block;width:16px;height:16px}
-body.lay-narrow.side-open #bar1 #btn-side .side-close{display:block;text-box:trim-both cap alphabetic}
-body.lay-narrow.side-open #bar1.bar-tight #btn-side .side-close{display:none}
+/* The rightmost target opens and dismisses the sheet. The document tools give
+   their space to one list selector while the sheet is open. */
+.side-l,#btn-rv,#btn-side>.ic-x,#sheet-tabs,#sheet-note{display:none}
+body.lay-narrow #bar1 #btn-rv:not([hidden]),
+body.lay-narrow.side-open:not(.composing) #bar1 #btn-pos,
+body.lay-narrow.side-open #bar1 :is(#btn-more,#btn-select,#btn-side .pin-face){display:none}
+body.lay-narrow.side-open #bar1 #btn-side>.ic-x{display:block;width:var(--space-5);height:var(--space-5)}
+body.lay-narrow.side-open #bar1{grid-template-columns:minmax(0,1fr) 0 auto;align-items:center}
+body.lay-narrow.side-open #bar1 #sheet-grip{grid-column:1/-1;height:var(--space-2);overflow:hidden}
+body.lay-narrow.side-open.composing #sheet-note{display:block;flex:none;font-weight:600;margin-right:var(--space-2)}
+body.lay-narrow.side-open:not(.composing) #sheet-tabs{display:flex;min-width:0;height:var(--control-h);margin:0;padding:2px;border-radius:var(--radius);overflow:visible}
+body.lay-narrow #bar1 #sheet-tabs button{height:var(--control-h-sm);border-radius:var(--radius-sm);flex:1 1 auto;min-width:var(--hit);padding:0 var(--space-2);
+  font-size:var(--text-sm);font-weight:500;color:var(--muted-foreground);overflow:visible}
+body.lay-narrow #bar1 #sheet-tabs button.on{background:var(--popover);color:var(--primary);font-weight:600}
+/* Reserve the first 8px for the grip, then give all 44px below it to the tabs. */
+body.lay-narrow #bar1 #sheet-tabs button::after{top:calc(50% - var(--hit) / 2 + var(--space-1));height:var(--hit);transform:none}
+#sheet-tabs span{overflow:hidden;text-overflow:ellipsis}
+#sheet-tabs b{font-weight:600;font-variant-numeric:tabular-nums}
+body.lay-narrow #list :is(#open-toggle,#review-toggle,#done-toggle),
+body.lay-narrow #list:not([data-section="open"]) :is(#empty,#sec-queue,#sec-lag),
+body.lay-narrow #list:not([data-section="review"]) #sec-review,
+body.lay-narrow #list:not([data-section="done"]) #sec-done,
+body.lay-narrow #list :is(#sec-open,#sec-review,#sec-done)>.sec-head:not(:has(> :not(.sec-tg,.sp,.sec,[hidden]))){display:none}
+body.lay-narrow #sheet-empty{padding:var(--space-4);text-align:center}
 body.lay-narrow #bar1{padding-top:var(--space-3);padding-bottom:var(--space-3);--tb-h:var(--control-h)}   /* open or collapsed: 12 above the row, 12 under it (plus the bottom safe area when collapsed) */
 body.lay-narrow #bar1 #sheet-grip{position:absolute;grid-column:2/3;left:calc(50% - var(--hit) / 2);top:0;height:var(--hit);padding-top:var(--space-1)}   /* its bar in the inset, its 44px box the empty middle column, centred by its offset (no transform: see the hit areas above) */
 body.lay-narrow #bar1 #btn-select{padding:0 var(--space-1)}
@@ -532,16 +539,11 @@ body.lay-narrow #bar1 #btn-pos .ic{width:16px;height:16px;color:var(--muted-fore
 @media (max-width:331.98px){body.lay-narrow #bar1{padding-left:var(--space-1);padding-right:var(--space-1)}}
 @media (pointer:coarse){body.lay-narrow #bar1 :is(#btn-side,#btn-rv,#btn-select,#btn-pos,#btn-more)::after{top:calc(50% - var(--hit) / 2);height:var(--hit)}
   body.lay-narrow #bar1 #btn-select::after{left:0;right:auto}
-  /* The chip's halves are each at least 44px wide (min-width) and meet: each answers its own box, set by its edges - a
-     centring translateX of half a fractional width put the review half's hit box a pixel into the pins half (hit testing
-     rounds a transformed box out to whole pixels; the pins half answered 43px on CI's fonts). */
-  body.lay-narrow #bar1 :is(#btn-side,#btn-rv)::after{left:0;right:0;width:auto}
-  body.lay-narrow #bar1 :is(#btn-side:has(+ #btn-rv[hidden]),#btn-rv)::after{right:calc(-1 * var(--space-1))}}
-/* Only the review label needs to contract. The pin keeps its badge in every width band. */
-body.lay-narrow #bar1.bar-snug #btn-rv{padding:0 var(--space-1)}
-.side-d,body.lay-narrow #bar1.bar-tight .side-l{display:none}
-body.lay-narrow #bar1.bar-tight #btn-rv .side-d{display:block;flex:none;width:8px;height:8px;border-radius:50%;background:var(--status-review)}
-body.lay-narrow #bar1.bar-tight #btn-rv{gap:2px}
+  body.lay-narrow #bar1 #btn-side::after{left:0;right:0;width:auto}}
+/* Keep the count on the pin. A review is visible without another trailing button. */
+body.lay-narrow:not(.side-open,.dot-side) #btn-side:has(+ #btn-rv:not([hidden]))::before{content:'';position:absolute;
+  width:var(--space-2);height:var(--space-2);border-radius:50%;background:var(--status-review);top:0;left:var(--space-1)}
+@media(max-width:359.98px){body.lay-narrow #bar1 #sheet-tabs button{padding-inline:var(--space-1)}}
 /* ---- Spread-out folded layout / tablet (mid): the document nav bar on top, the action row on the bottom - both fixed to the full screen
    width, with the panel spread between them (docs/handbook/viewer.md §펼친 화면 레이아웃). It used to have the tool bar follow the panel, so [핀]
    jumped to the top-right when expanded and the bottom-right when collapsed (observed 842x758, y 56->693), and the document-side panel
@@ -610,10 +612,8 @@ body.docs-multi:is(.lay-mid,.band-tablet-sheet) #view-switch{--switch-inset:var(
 body:is(.lay-mid,.band-tablet-sheet) #doc-nav button{white-space:nowrap}
 /* At mid width, the outline overlays on top of the document (#main already starts below the nav bar). On a narrow tablet, pins overlay too, preserving the body's width. */
 body:is(.lay-mid,.band-tablet-sheet) #outline{position:absolute;left:0;top:0;bottom:0;z-index:18;border-right:1px solid var(--border-seam);box-shadow:var(--shadow)}
-/* The tablet sheet's overlay runs under the collapsed sheet and the status line on it (both fixed above it): its foot is padded by
-   their height (--sheet-h, and the status line's 24px), so the list's last rows can come up above them (outlineFoot). */
+/* Let the last rows of the tablet outline scroll clear of the sheet (outlineFoot). */
 body.band-tablet-sheet #outline{padding-bottom:calc(var(--space-3) + var(--sheet-h,0px))}
-body.band-tablet-sheet.has-status:not(.typing,.pv-typing) #outline{padding-bottom:calc(var(--space-3) + var(--sheet-h,0px) + var(--space-6))}
 body.lay-mid #outline-grip{display:none}
 /* Move the panel and its grip by the same distance, including when a swipe starts partway across.
    Use right so the fixed toolbar inside the panel stays anchored to the viewport. */
@@ -684,18 +684,10 @@ body.band-tablet-sheet #doc-nav{height:calc(var(--doc-nav-h) + env(safe-area-ins
   padding:max(env(safe-area-inset-top),var(--space-1)) max(var(--edge),env(safe-area-inset-right)) 0 max(var(--edge),env(safe-area-inset-left))}
 body.band-tablet-sheet #pdf-body{position:relative}   /* the outline overlay's box starts under the nav bar */
 body.band-tablet-sheet #right>*{width:100%;max-width:640px;margin-left:auto;margin-right:auto}
-/* ---- The status line (docs/handbook/viewer.md §모바일 레이아웃, 상태는 한 줄이다; documents/view-status.ts): one #status, placed per band. On the
-   phone and tablet sheet it is a 24px line in #status-dock, fixed on the sheet's top edge (--sheet-h, the sheet's height); while it
-   is up the sheet hides its top border and drops its corners so the two read as one surface, and the dock's shadow stops at its bottom
-   edge. It is outside the sheet because the sheet is a scroll box that clips what reaches past it: the action is drawn at 24px
-   and its 44px hit reaches 20px up over the PDF, never down into the bar's hits. It steps aside while a panel field has focus. */
+/* ---- The sheet keeps the current status in one toolbar slot. Its button opens the full list of messages and actions. */
 #status-dock,#status-slot{display:none}
-body.lay-narrow.has-status:not(.typing,.pv-typing) #status-dock{display:block;position:fixed;left:0;right:0;bottom:calc(var(--sheet-h,0px) + var(--kb,0px));z-index:21;
-  height:24px;padding:0 max(var(--edge),env(safe-area-inset-right)) 0 max(var(--edge),env(safe-area-inset-left));background:var(--sidebar);
-  border-top:1px solid var(--border-strong);border-radius:var(--radius-lg) var(--radius-lg) 0 0;box-shadow:0 -6px 24px var(--shadow-color);clip-path:inset(-40px -40px 0 -40px)}
-body.lay-narrow.has-status:not(.typing,.pv-typing) #right{border-top-color:transparent;border-radius:0}
+body.lay-narrow.has-status:not(.typing,.pv-typing) #status-dock{display:flex;position:relative;align-items:center;flex:0 0 var(--hit);width:var(--hit);height:var(--control-h)}
 #status{display:flex;align-items:center;gap:var(--space-2);min-width:0;font-size:var(--text-sm);line-height:1.4;color:var(--muted-foreground);white-space:nowrap}
-#status-dock #status{height:100%;max-width:calc(640px - 2 * var(--edge));margin:0 auto;padding-left:var(--space-3)}   /* the bar's cells: the 640 column less its edges */
 #status .st-body{display:contents}   /* drawn again whenever the item changes; the spoken label (.st-sr) beside it stays */
 #status .st-ic{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px}
 #status .st-ic .ic{width:14px;height:14px}
@@ -709,10 +701,10 @@ body.lay-narrow.has-status:not(.typing,.pv-typing) #right{border-top-color:trans
 #status button .lbl{text-box:trim-both cap alphabetic}   /* the label's cap height is centred in its button, as the tool row's words are */
 #bar1 #status .st-act.btn-default{background:var(--primary);color:var(--primary-foreground);font-weight:600}
 #bar1 #status .st-act.btn-secondary{background:var(--secondary);color:var(--secondary-foreground)}
-#status-dock #status button{min-height:0;height:var(--control-h-sm);padding:0 var(--space-2);font-size:var(--text-sm);position:relative;overflow:visible}
-#status-dock #status button::after{content:'';position:absolute;left:50%;bottom:0;width:max(calc(100% + 2px),var(--hit));height:var(--hit);transform:translateX(-50%)}   /* + its 1px borders: the edges answer 44px too */
-/* [x] ends the line: its 44px reaches right, not left over the action before it - centred, it took the right 6px of [되돌리기]. */
-#status-dock #status button.nt-x::after{left:0;transform:none}
+body.lay-narrow #status-dock #status button.st-more{position:relative;overflow:visible;width:var(--hit);min-height:0;height:var(--control-h);padding:0;border:0}
+body.lay-narrow #status-dock #status button.st-more::after{content:'';position:absolute;left:0;top:calc(50% - var(--hit) / 2);width:var(--hit);height:var(--hit);transform:none}
+#status-dock #status .st-ic,#status-dock #status .st-ic .ic{width:var(--tool-icon);height:var(--tool-icon)}
+#status-dock #status .st-tx{padding:0}
 /* The 2px progress bar on the line's lower edge: filled to its share when the build counts its work, else a 30% band that crosses
    in 1.2s - the last build's time is a reference, not a forecast, so it never fills the bar. Reduced motion: the faint track only. */
 #status .st-bar{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--muted);overflow:hidden;pointer-events:none}
@@ -743,6 +735,11 @@ body.band-short #doc-nav #status{margin-left:var(--space-1);flex:none;position:r
 #status-list .st-row-t{flex:1 1 6em;min-width:0}
 #status-list .st-row-t+*{margin-left:auto}
 #status-list .st-row button{flex:none}
+/* Keep the full touch rectangle through the rounded corners of actions in the status list. */
+@media (pointer:coarse){
+  #status-list .st-row button{position:relative;overflow:visible}
+  #status-list .st-row button::after{content:'';position:absolute;inset:-1px}
+}
 #status-list .st-ic{display:inline-flex;flex:none;width:16px;justify-content:center}
 #status-list .st-ic .ic{width:14px;height:14px}
 /* The navigation sheet's document rows (and their marks): name and path, build state, 'PDF'/'그림', the open-pin count. */

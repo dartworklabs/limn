@@ -284,6 +284,13 @@ function applySide() {
     reviewCount = REVIEW_ALL.length,
     composing = !$('#composer').hidden;
   body.classList.toggle('side-open', open || !!(SIDE_SLIDE && SIDE_SLIDE.kind === 'closing'));
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    // Expanded, the grabber sits above the tabs. Move the group, never the captured drag handle.
+    const grip = $('#sheet-grip'),
+      tools = $('#sheet-tabs').parentElement;
+    if (tools && open && grip.nextElementSibling !== tools) grip.after(tools);
+    if (tools && !open && grip.previousElementSibling !== tools) grip.before(tools);
+  }
   body.classList.toggle('composing', composing);
   if (!composing) setSheetKept(false);
   // The phone sheet's composing lift; the tablet sheet's is tabletLift (layout/flow-panel-size.ts).
@@ -296,7 +303,7 @@ function applySide() {
     translate(open ? '패널 접기' : '패널 펴기') +
     ' · ' +
     translateTemplate('열린 핀 {n}', { n: pinCount }) +
-    (reviewCount && LAYOUT === LAYOUT_MODE.WIDE ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
+    (reviewCount && LAYOUT !== LAYOUT_MODE.MID ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
     (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
@@ -340,6 +347,8 @@ function releaseComposerPanel() {
   if (borrowed && SIDE_OPEN) setPanelOpen(false);
   else applySide();
 }
+// When a collapsed sheet hides the list, the browser resets its scroll container.
+let foldedListTop = 0;
 function setPanelOpen(open: boolean, remember?: boolean, slide?: boolean) {
   open = !!open;
   if (open && outlineOverlay()) {
@@ -350,6 +359,8 @@ function setPanelOpen(open: boolean, remember?: boolean, slide?: boolean) {
   if (remember && LAYOUT === LAYOUT_MODE.WIDE) savePrefs({ sideClosed: !open });
   if (SIDE_OPEN === open) return;
   if (!open) document.body.classList.remove('pin-room');
+  const sheet = LAYOUT === LAYOUT_MODE.NARROW && !$('#list').hidden;
+  if (sheet && !open) foldedListTop = $('#right').scrollTop;
   setSideOpen(open);
   const cut = !!SIDE_SLIDE && SIDE_SLIDE.kind === 'closing';
   endSideSlide();
@@ -358,6 +369,7 @@ function setPanelOpen(open: boolean, remember?: boolean, slide?: boolean) {
   const ms = slideMs();
   if (ms && slide) startSideSlide(open ? 'opening' : 'closing', ms);
   applySide();
+  if (sheet && open) $('#right').scrollTop = foldedListTop;
   hideTip();
   // A collapse without a slide gets the saved width back now, and so does a panel reopened mid-slide (back from a
   // drag's minimum).

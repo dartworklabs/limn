@@ -1295,6 +1295,8 @@ class SupersededMarker(VerdictBase):
             with self.subTest(width=w):
                 page = self.on("rv", n_open=1, viewport={"width": w, "height": h}, **more)
                 page.evaluate("()=>{SECTION_OPEN.done=true; setSide(true); drawPins();}")
+                if page.is_visible("#sheet-tabs"):
+                    page.tap("#sheet-tabs [data-sec=done]")
                 settle(page)
                 self.assertEqual(page.evaluate(OLD, a)["ref"], b)
                 got = page.evaluate(
@@ -2170,17 +2172,14 @@ class FloatingLine(VerdictBase):
 
     def test_on_a_phone_it_floats_over_the_sheet_bar_and_not_over_an_open_sheet(self):
         """390x844 touch: the floating line stands 4px above what covers the PDF area's bottom (a compact screen keeps
-        its plot) - the sheet's bar, and the status line over it when one shows; with the sheet open it does not float."""
+        its plot) - the sheet's toolbar; with the sheet open it does not float."""
         page = self.on("fig", viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
         page.evaluate("setSide(false)")
         self.tall(page)
         got = self.at(page, "top")
-        cover = page.evaluate(
-            """()=>{const tops=[document.querySelector('#right'),document.querySelector('#status-dock')].filter(e=>e&&e.getClientRects().length&&getComputedStyle(e).position==='fixed').map(e=>e.getBoundingClientRect().top);
-              return Math.min(...tops);}"""
-        )
+        cover = page.evaluate("document.querySelector('#right').getBoundingClientRect().top")
         self.assertTrue(got["stuck"], got)
-        self.assertAlmostEqual(got["line"]["bottom"], cover - page.evaluate(TOUCH_GAP), delta=1)
+        self.assertAlmostEqual(got["line"]["bottom"], cover - TOUCH_GAP, delta=1)
         self.assertTrue(page.evaluate(ON_TOP, '#doc .pv[data-page="2"] button[data-key="채택"]'))
         page.evaluate("setSide(true)")
         settle(page)
@@ -2250,9 +2249,8 @@ class FloatingLine(VerdictBase):
 # sheet's top edge and typing the reason folds the figure's name, the save chip and the status line; a folded verdict card
 # shows its badge and figure; no description box while a confirm word waits.
 FOLD_PORTRAIT = {"viewport": {"width": 882, "height": 1104}, "is_mobile": True, "has_touch": True}
-# How far a floating line stands over what covers the PDF area's bottom on touch: 4px - over the status line's whole 44px
-# reach while it shows (its [x] and its action answer 44px up from the sheet's top edge).
-TOUCH_GAP = "()=>{const d=document.querySelector('#status-dock'); return d&&d.getClientRects().length?44-d.getBoundingClientRect().height+4:4;}"
+# No status message changes the gap between a floating line and the sheet.
+TOUCH_GAP = 4
 # Page n's line: its box, its classes, its words' boxes, [판정 취소], the '#N' link and its area (::after), the figure's
 # name, and whether its buttons share the state's row.
 GEOM = """n => {const l = document.querySelector('#doc .pv[data-page="' + n + '"]'), R = e => e && e.getClientRects().length ?
@@ -2483,7 +2481,7 @@ class FoldablePortrait(VerdictBase):
         settle(page)
 
     def test_the_line_floats_on_the_open_sheets_top_edge(self):
-        """With the pin sheet open the reading line floats on its top edge (the status line over it when one shows), every
+        """With the pin sheet open the reading line floats on its top edge, every
         word pressable - it went under its page and the sheet covered it (P2-9). The phone still does not float over its
         open sheet (FloatingLine)."""
         page = self.on("fig", **FOLD_PORTRAIT)
@@ -2493,17 +2491,15 @@ class FoldablePortrait(VerdictBase):
         settle(page)
         self.assertIn("band-tablet-sheet", page.evaluate("document.body.className"))
         got = page.evaluate(FLOAT, 2)
-        cover = page.evaluate(
-            """()=>Math.min(...[document.querySelector('#right'),document.querySelector('#status-dock')].filter(e=>e&&e.getClientRects().length&&getComputedStyle(e).position==='fixed').map(e=>e.getBoundingClientRect().top))"""
-        )
+        cover = page.evaluate("document.querySelector('#right').getBoundingClientRect().top")
         self.assertTrue(got["stuck"], got)
-        self.assertAlmostEqual(got["line"]["bottom"], cover - page.evaluate(TOUCH_GAP), delta=1)
+        self.assertAlmostEqual(got["line"]["bottom"], cover - TOUCH_GAP, delta=1)
         for key in ("채택", "보류", "삭제"):
             self.assertTrue(page.evaluate(ON_TOP, '#doc .pv[data-page="2"] button[data-key="%s"]' % key))
 
     def test_typing_the_reason_folds_the_name_the_chip_and_the_status_line(self):
         """A tap saves 보류 and the reason field waits; while it is typed in (body.pv-typing) the line drops its figure's
-        name, its save chip shows only [되돌리기] and the status line over the sheet steps aside - line, field, chip and
+        name, its save chip shows only [되돌리기] and the status button steps aside - line, field, chip and
         sheet took the 55% the keyboard leaves (P2-9). Leaving the field brings them back."""
         page = self.on("fig", **FOLD_PORTRAIT)
         page.evaluate("setSide(false)")
@@ -2765,8 +2761,7 @@ class RcLayoutFixes(VerdictBase):
                 self.assertGreaterEqual(page.evaluate(CONTRAST, '#doc .pv[data-page="1"] .pv-arm')["text"], 4.5)
 
     def test_on_touch_the_status_lines_hits_stay_off_the_floating_words(self):
-        """Phone and fold portrait with the status line up: the floating line stands over the 44px its [x] answers, so the
-        bottom of a word answers the word, not the status line's [x] (its 44px reached 16px into the words)."""
+        """The status button stays inside the bar. The bottom of a floating word still answers that word."""
         for device in (
             {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True},
             FOLD_PORTRAIT,
@@ -2779,10 +2774,10 @@ class RcLayoutFixes(VerdictBase):
                 page.evaluate("lineNote('a message on the status line',NOTICE_KIND.INFO)")
                 settle(page)
                 got = page.evaluate(
-                    """()=>{const w=document.querySelector('#doc .pv[data-page="2"] .vd-b'),r=w.getBoundingClientRect(),d=document.querySelector('#status-dock').getBoundingClientRect();
+                    """()=>{const w=document.querySelector('#doc .pv[data-page="2"] .vd-b'),r=w.getBoundingClientRect(),d=document.querySelector('#right').getBoundingClientRect();
                       const h=document.elementFromPoint(r.left+r.width/2,r.bottom-1); return {gap:Math.round(d.top-document.querySelector('#doc .pv[data-page="2"]').getBoundingClientRect().bottom),own:!!h&&w.contains(h)};}"""
                 )
-                self.assertEqual(got, {"gap": page.evaluate(TOUCH_GAP), "own": True})
+                self.assertEqual(got, {"gap": TOUCH_GAP, "own": True})
 
     def test_a_keyboard_over_the_page_keeps_the_line_and_its_popover_above_it(self):
         """A keyboard laid over the page without the layout giving way (the visual viewport 45% shorter): the floating line
@@ -2868,8 +2863,11 @@ class RcLayoutFixes(VerdictBase):
         page.evaluate("()=>NOTICES.forEach(n=>{if(n.place==='chip')offerToLine(n);})")  # the undo on the status line
         settle(page)
         self.assertGreaterEqual(page.evaluate(VHIT, '#doc .pv[data-page="2"] .pv-ref'), 44)
-        self.assertGreaterEqual(page.evaluate(VHIT, "#status-dock #status button.nt-act"), 44)
-        self.assertGreaterEqual(page.evaluate(VHIT, "#status-dock #status button.nt-x"), 44)
+        self.assertGreaterEqual(page.evaluate(VHIT, "#status-dock .st-more"), 44)
+        page.tap("#status-dock .st-more")
+        self.assertGreaterEqual(page.evaluate(VHIT, "#status-list button.nt-act"), 44)
+        self.assertGreaterEqual(page.evaluate(VHIT, "#status-list button.nt-x"), 44)
+        page.keyboard.press("Escape")
         open_reason(page, 2, tap=True)
         for theme in ("light", "dark"):
             with self.subTest(theme=theme):
@@ -2994,10 +2992,13 @@ class RcLayoutFixes2(VerdictBase):
                 )  # the undo on the status line
                 settle(page)
                 for sel in (
-                    "#status-dock #status button.nt-act",
-                    "#status-dock #status button.nt-x",
+                    "#status-dock .st-more",
                     '#doc .pv[data-page="2"] .pv-ref',
                 ):
+                    got = page.evaluate(EDGE_HITS, sel)
+                    self.assertTrue(got and min(got) >= 44, (sel, got))
+                page.tap("#status-dock .st-more")
+                for sel in ("#status-list button.nt-act", "#status-list button.nt-x"):
                     got = page.evaluate(EDGE_HITS, sel)
                     self.assertTrue(got and min(got) >= 44, (sel, got))
 
@@ -3729,11 +3730,9 @@ class Reason(VerdictBase):
         page.evaluate(SCROLL, [2, "mid"])
         settle(page)
         got = page.evaluate(FLOAT, 2)
-        cover = page.evaluate(
-            """()=>Math.min(...[document.querySelector('#right'),document.querySelector('#status-dock')].filter(e=>e&&e.getClientRects().length&&getComputedStyle(e).position==='fixed').map(e=>e.getBoundingClientRect().top))"""
-        )
+        cover = page.evaluate("document.querySelector('#right').getBoundingClientRect().top")
         self.assertTrue(got["stuck"], got)
-        self.assertAlmostEqual(got["line"]["bottom"], cover - page.evaluate(TOUCH_GAP), delta=1)
+        self.assertAlmostEqual(got["line"]["bottom"], cover - TOUCH_GAP, delta=1)
         self.assertLessEqual(got["line"]["bottom"], 844 - 300)
 
     def test_the_floating_edge_shows_in_the_light_theme(self):

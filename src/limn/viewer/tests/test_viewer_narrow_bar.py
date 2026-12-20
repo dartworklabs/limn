@@ -26,7 +26,7 @@ SPAN = """sel => {const e = document.querySelector(sel), r = e.getBoundingClient
   let a = null, b = null; for (let x = r.left - 30; x <= r.right + 30; x += 0.05) if (own(x)) {if (a === null) a = x; b = x;}
   return a === null ? 0 : b - a + 0.05;}"""
 # The bar as drawn: boxes as [left, right] in CSS px - [⬚]'s drawn box and its hit box (its ::after, from the computed box and
-# transform), the grabber's 44px box, the chip's halves, the right cell - the bar's overflow, the children that spill out of
+# transform), the grabber's 44px box, the pin button, the right cell - the bar's overflow, the children that spill out of
 # their cell, the cell's gap, [⬚]'s width and the bar's edge padding.
 BAR = """() => {const q = s => document.querySelector(s), X = e => {const r = e.getBoundingClientRect(); return [r.left, r.right];};
   const sel = q('#btn-select'), a = getComputedStyle(sel, '::after'), m = new DOMMatrix(a.transform === 'none' ? undefined : a.transform);
@@ -36,8 +36,7 @@ BAR = """() => {const q = s => document.querySelector(s), X = e => {const r = e.
     for (const e of [...c.children].filter(shown)) {const [el, er] = X(e); if (el < cl - 0.5 || er > cr + 0.5) spill.push(e.id);}}
   return {select: X(sel), hit: [hl, hl + parseFloat(a.width)], grip: X(q('#sheet-grip')), side: X(q('#btn-side')),
     review: shown(q('#btn-rv')) ? X(q('#btn-rv')) : null, cell: X(l), over: bar.scrollWidth - bar.clientWidth, spill,
-    gap: getComputedStyle(l).columnGap, icon: sel.getBoundingClientRect().width, edge: getComputedStyle(bar).paddingLeft,
-    words: !bar.classList.contains('bar-tight')};}"""
+    gap: getComputedStyle(l).columnGap, icon: sel.getBoundingClientRect().width, edge: getComputedStyle(bar).paddingLeft};}"""
 
 
 class NarrowBar(BrowserBase):
@@ -60,7 +59,7 @@ class NarrowBar(BrowserBase):
             )
 
     def await_review(self):
-        """A third pin, closed by the agent, so the chip shows its review half."""
+        """A third pin, closed by the agent, so the sheet shows its review count."""
         rid = add_pin(
             {"file": str(self.main), "lo": 20, "hi": 21, "page": 2, "note": "r", "frac": [0.2, 0.3, 0.4, 0.04]},
             actor(ALICE),
@@ -71,11 +70,38 @@ class NarrowBar(BrowserBase):
             CloseRequest(reply="done"),
         )
 
+    def test_tabs_keep_each_lists_place_while_the_sheet_is_open_or_folded(self):
+        for i in range(12):
+            add_pin(
+                {"file": str(self.main), "lo": i + 1, "hi": i + 1, "page": 1, "note": "row %d" % i},
+                actor(ALICE),
+            )
+        for w in (390, 673):
+            with self.subTest(width=w):
+                page = self.open(14, **phone(w))
+                page.tap("#btn-side")
+                top = "document.querySelector('#right').scrollTop"
+                page.evaluate(top + " = 245")
+                self.assertEqual(page.evaluate(top), 245)
+                page.tap("#sheet-tabs [data-sec=open]")
+                self.assertEqual(page.evaluate(top), 245)
+                page.tap("#sheet-tabs [data-sec=review]")
+                self.assertTrue(page.is_visible("#sheet-empty"))
+                self.assertEqual(page.evaluate(top), 0)
+                page.tap("#sheet-tabs [data-sec=open]")
+                self.assertEqual(page.evaluate(top), 245)
+                page.tap("#btn-side")
+                page.tap("#btn-side")
+                self.assertEqual(page.evaluate(top), 245)
+                page.tap("#sheet-tabs [data-sec=done]")
+                self.assertTrue(page.is_visible("#sheet-empty"))
+                self.assertFalse(page.is_visible("#pins"))
+
     def test_every_press_area_of_the_bar_is_whole_round_the_332px_step(self):
         """Korean and English, without a pin awaiting review and with one, at 320, 330, 331, 332 and 334px: [⬚] ends before
-        the grabber's column and its hit box between the chip and the grabber, no bar control or the grabber answers under
-        44px, [⬚] and the grabber answer 44px along their centre line, nothing spills, the gap is 8px and [⬚] 36px, the
-        edges 4px under 332px and 12px from it. In Korean at 320 the chip keeps its words (핀 2 / 검토 1)."""
+        the grabber's column and its hit box between the pin button and the grabber, no bar control or the grabber answers under
+        44px, [⬚] and the grabber answer 44px along their centre line, nothing spills, the gap is zero and [⬚] 44px, the
+        edges 4px under 332px and 12px from it. The close target stays under the finger."""
         for review in (0, 1):
             if review:
                 self.await_review()
@@ -84,20 +110,21 @@ class NarrowBar(BrowserBase):
                     with self.subTest(review=review, width=w, lang=lang):
                         page = self.open(2, lang=lang, **phone(w))
                         bar = page.evaluate(BAR)
-                        self.assertEqual(bar["review"] is not None, bool(review), bar)
+                        self.assertIsNone(bar["review"], bar)
                         self.assertGreaterEqual(bar["select"][0], bar["grip"][1], bar)
                         self.assertGreaterEqual(bar["hit"][0], bar["grip"][1] - 0.05, bar)
                         self.assertLessEqual(bar["hit"][1], bar["side"][0] + 0.05, bar)
-                        if review:
-                            self.assertAlmostEqual(bar["side"][1], bar["review"][0], delta=0.05, msg=bar)
+                        self.assertAlmostEqual(bar["side"][1], bar["cell"][1], delta=0.05, msg=bar)
                         self.assertEqual(page.evaluate(MISSES_44, "#bar1 button,#sheet-grip"), [])
                         for sel in ("#btn-select", "#sheet-grip"):
                             self.assertGreaterEqual(page.evaluate(SPAN, sel), 43.95, sel)
                         self.assertEqual((bar["over"], bar["spill"]), (0, []), bar)
                         edge = "4px" if w < 332 else "12px"
                         self.assertEqual((bar["gap"], bar["icon"], bar["edge"]), ("0px", 44, edge), bar)
-                        if lang == "ko" and w == 320:
-                            self.assertTrue(bar["words"], bar)
+                        page.tap("#btn-side")
+                        self.assertEqual(page.locator("#sheet-tabs [data-sec=review] b").inner_text(), str(review))
+                        self.assertEqual(page.evaluate(MISSES_44, "#bar1 button"), [])
+                        self.assertEqual(page.evaluate(BAR)["side"], bar["side"])
 
 
 class NarrowBarFirefox(NarrowBar):

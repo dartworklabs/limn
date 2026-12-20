@@ -766,26 +766,13 @@ function searchUnread() {
 function searchOrder(first: SearchHit, second: SearchHit) {
   return first.page - second.page || first.line - second.line || first.a - second.a;
 }
-// The part of the PDF area nothing covers (popoverFreeArea), above the phone's search rows - and the status line
-// standing on them - while they are up: where a hit is shown.
+// The part of the PDF area nothing covers, above the phone's search rows while they are up.
 function searchArea() {
   const area = popoverFreeArea(),
-    navigationBar = $('#doc-search'),
-    dock = $('#status-dock');
-  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open && navigationBar.getClientRects().length) {
+    navigationBar = $('#doc-search');
+  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open && navigationBar.getClientRects().length)
     area.bottom = Math.min(area.bottom, navigationBar.getBoundingClientRect().top);
-    if (dock.getClientRects().length) area.bottom = Math.min(area.bottom, dock.getBoundingClientRect().top);
-  }
   return area;
-}
-// The phone's search rows' height (--search-rows): the status line stands on them while the search is open
-// (search.css).
-function searchRows() {
-  if (BAND === LAYOUT_BAND.PHONE && SEARCH.open)
-    document.documentElement.style.setProperty(
-      '--search-rows',
-      Math.round($('#doc-search').getBoundingClientRect().height) + 'px',
-    );
 }
 // Scrolls a hit into the free part of the PDF area unless every line of it already is there, with 8px to spare: its
 // first line 30% down the area, as [보기] puts a mark, or higher so that its last line still shows when it runs over
@@ -863,7 +850,6 @@ function searchPaint() {
   $('#search-prev').disabled = $('#search-next').disabled = !count;
   SEARCH.near.forEach(searchDrawPage);
   searchCover();
-  searchRows();
   if (busy || SEARCH.composing) return;
   const status = $('#search-sr');
   const say = !SEARCH.q
@@ -1230,13 +1216,13 @@ function searchShow() {
   document.body.classList.add('search-open');
   $('#search-open').setAttribute('aria-expanded', 'true');
   if (BAND === LAYOUT_BAND.PHONE) {
+    $('#search-close').before($('#status-dock'));
     SEARCH.side = SIDE_OPEN;
     if (SIDE_OPEN) setSide(false);
   }
   // The box is laid out only now where it was folded: it is measured here.
   searchInk();
   searchCover();
-  searchRows();
 }
 // Remembers what had the focus as the field is entered from outside it: that element, or nothing when that is the page,
 // the magnifier (which leads here) or a control of a sheet that closes for the search. Moving inside the field changes
@@ -1280,6 +1266,7 @@ function searchHide() {
   SEARCH.open = false;
   SEARCH.back = null;
   document.body.classList.remove('search-open');
+  if (BAND === LAYOUT_BAND.PHONE) $('#btn-side').before($('#status-dock'));
   $('#search-open').setAttribute('aria-expanded', 'false');
   if (SEARCH.side) {
     SEARCH.side = false;

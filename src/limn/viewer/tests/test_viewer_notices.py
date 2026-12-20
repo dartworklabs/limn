@@ -651,6 +651,8 @@ class NoticeFlows(BrowserBase):
         edit_stored(lambda rows: [r.update(done_at="2020-01-01 00:00:00") for r in rows if r["id"] == pid])
         page = self.view(screen, init=SEEN + ";" + COUNT_CONFIRMS)
         page.evaluate("setSide(true); SECTION_OPEN.review=true; OPEN_CARDS.add(%d); drawPins()" % pid)
+        if screen == "phone":
+            page.tap("#sheet-tabs [data-sec=review]")
         settle(page)
         page.click('#review-pins [data-id="%d"] [data-act=confirm]' % pid)
         row = page.locator("#review-pins .nt-row")
@@ -701,10 +703,8 @@ class NoticeFlows(BrowserBase):
                 self.assertIsNone(find_record(ps.APP.snapshot_pins(), pid).get("confirmed_by"))
                 self.no_toast(page)
 
-    def test_a_background_close_goes_to_the_status_line_with_a_dot_on_review(self):
-        """The agent closes a pin while Alice reads: the status line (the desktop's under its chips) says it is awaiting
-        review with [보기], read out politely, and the review chip carries a red dot; [보기] goes to the review section
-        and the dot goes."""
+    def test_a_background_close_counts_once_in_the_sheet_and_shows_on_the_desktop_line(self):
+        """On the phone the review tab carries the count. The desktop also shows a message and action."""
         for screen in SCREENS:
             with self.subTest(screen=screen):
                 self.tearDown()
@@ -718,25 +718,32 @@ class NoticeFlows(BrowserBase):
                 page.wait_for_function("LINE.length===1")
                 settle(page)
                 want = "#%d 이 검토 대기로 넘어왔습니다" % pid
-                self.assertIn(want, page.inner_text("#status .st-tx"))
-                self.assertIn(want, page.inner_text("#status .st-sr"))
-                self.assertEqual(page.get_attribute("#status .st-sr", "aria-live"), "polite")
-                if screen == "desktop":
+                if screen == "phone":
+                    self.assertFalse(page.is_visible("#status-dock"))
+                    self.assertFalse(page.is_visible("#btn-rv"))
+                    page.tap("#btn-side")
+                    tab = page.locator("#sheet-tabs [data-sec=review]")
+                    self.assertEqual(tab.locator("b").inner_text(), "1")
+                    tab.tap()
+                else:
+                    self.assertIn(want, page.inner_text("#status .st-tx"))
+                    self.assertIn(want, page.inner_text("#status .st-sr"))
+                    self.assertEqual(page.get_attribute("#status .st-sr", "aria-live"), "polite")
                     geo = page.evaluate(
                         "[document.getElementById('bar2').getBoundingClientRect().bottom,document.getElementById('status-wide').getBoundingClientRect().top,"
                         "document.getElementById('status').closest('#status-wide')!==null]"
                     )
                     self.assertTrue(geo[2])
                     self.assertAlmostEqual(geo[0], geo[1], delta=0.5)  # the line right under the chip row
-                chip = "#btn-rv" if screen == "phone" else "#rv-chip"
-                dot = page.evaluate(
-                    "(()=>{const s=getComputedStyle(document.querySelector('%s'),'::before'),r=document.createElement('i');"
-                    "r.style.background='var(--destructive)';document.body.appendChild(r);const want=getComputedStyle(r).backgroundColor;r.remove();"
-                    "return [s.content,s.width,s.backgroundColor===want];})()" % chip
-                )
-                self.assertEqual(dot, ['""', "8px", True])  # a red 8px dot on the chip that leads there
-                self.assertTrue(page.evaluate("document.body.classList.contains('dot-rv')"))
-                page.click("#status [data-act=notice-act]")
+                    chip = "#rv-chip"
+                    dot = page.evaluate(
+                        "(()=>{const s=getComputedStyle(document.querySelector('%s'),'::before'),r=document.createElement('i');"
+                        "r.style.background='var(--destructive)';document.body.appendChild(r);const want=getComputedStyle(r).backgroundColor;r.remove();"
+                        "return [s.content,s.width,s.backgroundColor===want];})()" % chip
+                    )
+                    self.assertEqual(dot, ['""', "8px", True])  # a red 8px dot on the chip that leads there
+                    self.assertTrue(page.evaluate("document.body.classList.contains('dot-rv')"))
+                    page.click("#status [data-act=notice-act]")
                 settle(page)
                 self.assertFalse(page.evaluate("document.body.classList.contains('dot-rv')"))
                 self.assertTrue(page.evaluate("SIDE_OPEN&&!document.getElementById('sec-review').hidden"))
@@ -866,8 +873,9 @@ class SelectBarStaysClear(BrowserBase):
         page.wait_for_function("!document.querySelector('.nt-chip')")
         settle(page)
         self.assertEqual(page.evaluate("LINE.map(n=>n.title)"), ["핀 #%d 저장됨" % pid])
-        self.assertEqual(page.locator("#status [data-act=notice-act]").inner_text(), "되돌리기")
         self.assertEqual(page.evaluate(OVER_SEL_BAR), [])
+        page.tap("#status-dock .st-more")
+        self.assertEqual(page.locator("#status-list [data-act=notice-act]").inner_text(), "되돌리기")
 
 
 if __name__ == "__main__":

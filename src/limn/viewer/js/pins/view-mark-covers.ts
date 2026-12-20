@@ -29,10 +29,8 @@ function markBadgeSides() {
 // A badge no scroll can show is no stop for the keyboard (docs/handbook/viewer.md §모바일 레이아웃): otherwise Tab
 // would put the ring on a mark the person cannot see, and its tooltip would float over the box that hides it. The
 // covers are the boxes drawn over the pages, each where it is laid out (MARK_COVERS): the panel (#right: the sheet, the
-// overlay panel, the closed sheet's bar) and the status line standing on the sheet's top edge (#status-dock, outside
-// the panel so its action can reach up over the pages). The bars that also stand over the pages do so inside the
-// panel's box: the tool bar is the sheet's head, and the phone's search row (#doc-nav at its foot) lies over the closed
-// bar. A badge is a stop while the pages can scroll it, up or down within their ends, to where it stands whole in the
+// overlay panel, the closed sheet's bar) and the phone's search rows (#doc-search) when they replace the closed bar.
+// A badge is a stop while the pages can scroll it, up or down within their ends, to where it stands whole in the
 // pages' view (#left's box within the window) clear of every cover in its columns (markShift) - wherever it stands now,
 // so Tab meets the badges under the sheet in turn and brings each out (markReveal). Were the badges a cover is over at
 // that moment passed over, Tab from #3 would go past #4 and #5 to #6, whose scroll then shows the two it passed. No
@@ -43,7 +41,7 @@ function markBadgeSides() {
 // description does not show (platform/tooltip.ts showTip) - one standing over it goes. The boxes are compared, not
 // hit-tested: a hit test per badge is too slow for a pass that a scroll pays every frame with many badges on screen;
 // the comparison is cheap. Every box is read before any stop is written, and only a stop that changes is written.
-const MARK_COVERS = ['#right', '#status-dock'],
+const MARK_COVERS = ['#right', '#doc-search'],
   MARK_EDGE = 8; // MARK_EDGE: px a revealed badge keeps clear of a cover or the view's edge
 /** The pages' view: #left's box within the window. */
 function markView(): { left: number; top: number; right: number; bottom: number } {

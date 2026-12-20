@@ -798,6 +798,8 @@ class EnglishChrome(ChromiumTestCase):
                 page.evaluate("setSide(true)")
                 settle(page)
                 self.assert_english(page, name + " panel open")
+                if page.is_visible("#sheet-tabs"):
+                    page.click("#btn-side")
                 page.click("#btn-more")
                 self.assert_english(page, name + " more menu")
 
