@@ -22,14 +22,14 @@ button.badge-review{font-weight:600}
 @keyframes pinflash{50%{background:color-mix(in srgb,var(--primary) 12%,var(--note-paper))}}
 .pin .n,.arc-row .n{white-space:nowrap;font-variant-numeric:tabular-nums}
 .pin .n{color:var(--card-foreground);font-weight:600}
-.pin .n.go{cursor:pointer;color:var(--primary);border-radius:var(--radius);padding:0 var(--space-1);margin:0 calc(-1 * var(--space-1))}
+.pin .n.go,.arc-row .n.go,.rv-no.go{cursor:pointer;color:var(--primary);border-radius:var(--radius);padding:0 var(--space-1);margin:0 calc(-1 * var(--space-1))}
 /* One unified link style (QA 2026-09-24): the card header's number/line-range/N페이지 and a #12 inside a post are all "a reference
    that navigates or copies on click" - there used to be three distinct looks: bold dotted underline, blue, gray dotted underline. Now one:
    primary-color text, no underline at rest, solid underline on hover/focus. Gray text is non-clickable information (author/timestamp).
    Same inside a faded archive row - the row's text is faded and only the clickable words are in the primary color. */
-:is(.loc,.pg-link,.pin .n.go,.pin-ref){text-decoration:none;text-underline-offset:3px}
-:is(.loc,.pg-link,.pin .n.go,.pin-ref):focus-visible{text-decoration:underline}
-@media (hover:hover){:is(.loc,.pg-link,.pin .n.go,.pin-ref):where(:not(:disabled,[aria-disabled="true"])):hover{text-decoration:underline}}
+:is(.loc,.pg-link,.pin .n.go,.arc-row .n.go,.rv-no.go,.pin-ref){text-decoration:none;text-underline-offset:3px}
+:is(.loc,.pg-link,.pin .n.go,.arc-row .n.go,.rv-no.go,.pin-ref):focus-visible{text-decoration:underline}
+@media (hover:hover){:is(.loc,.pg-link,.pin .n.go,.arc-row .n.go,.rv-no.go,.pin-ref):where(:not(:disabled,[aria-disabled="true"])):hover{text-decoration:underline}}
 .pin :is(.sum,.note)>.dim{line-height:1}   /* '(메모 없음)' is smaller than a note's words: with the note's line height its own box pushed the line a pixel taller (folded 20px for 19, open 23px for 22) */
 .pin .note{margin-top:var(--space-1);line-height:round(1.55em,1px);white-space:pre-wrap;word-break:break-word;cursor:text}   /* the body's 1.55 on a whole pixel (21.7 -> 22): every card under a note then starts on a whole pixel, where its head row's words and icons are painted on one line */
 /* Card header: number/range/page on the left, author/collapse on the right. Badges are a single row below the header. Actions form an equal-width grid; only [완료] is emphasized and [삭제] is in the destructive color. */

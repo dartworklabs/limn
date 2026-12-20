@@ -11,7 +11,7 @@ import {
   NAVGEN,
   OPEN_ALL,
   PINS,
-  REVIEW_ALL,
+  PIN_LIST_COUNTS,
   SWITCHSEQ,
   VIEW_BY,
   ZOOMED,
@@ -609,8 +609,8 @@ function docTitle(review: boolean) {
     (META.label ? META.label + ' · ' : '') +
     (multiDoc() ? META.doc_name || META.main : META.main) +
     ' · ' +
-    translateTemplate('열린 {n}', { n: PINS.length }) +
-    (review && REVIEW_ALL.length ? ' · ' + translateTemplate('검토 {n}', { n: REVIEW_ALL.length }) : '');
+    translateTemplate('열린 {n}', { n: review ? PIN_LIST_COUNTS.open : PINS.length }) +
+    (review && PIN_LIST_COUNTS.awaiting ? ' · ' + translateTemplate('검토 {n}', { n: PIN_LIST_COUNTS.awaiting }) : '');
 }
 // Each history traversal is a new navigation generation (NAVGEN), also one back to the document on screen - except the
 // back layer's own entry (layout/input.ts: a back that closes a sheet, or the entry it pops itself), which leaves the

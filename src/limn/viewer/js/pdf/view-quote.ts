@@ -280,6 +280,8 @@ function pinQuotePieces(pin: Pin): MarkPiece[] | null {
   return page ? matchedQuote(page, pin.quote || '', boxes) : null;
 }
 export {
+  inSourceBox,
+  isTextSelection,
   restoreDrag,
   quoteDrag,
   pinQuotePieces,

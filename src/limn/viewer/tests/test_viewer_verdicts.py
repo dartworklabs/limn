@@ -2369,6 +2369,30 @@ class LineLayout(VerdictBase):
         self.assertGreaterEqual(round(hits[2][0] - hits[1][1]), 16)
         self.assertEqual(got["divider"], 1.0)
 
+    def test_verdict_fills_leave_the_shared_frame_clear(self):
+        """Hover, selection and delete confirmation leave two clear pixels inside the shared one-pixel frame."""
+        page = self.on("fig")
+        group = page.locator('#doc .pv[data-page="1"] .vd-btns')
+        buttons = group.locator("button")
+
+        def check_fill(button):
+            button.hover()
+            settle(page)
+            paint = button.evaluate("""el => {
+              const c = getComputedStyle(el);
+              return [c.backgroundClip, c.borderTopColor, c.borderWidth];
+            }""")
+            self.assertEqual(paint, ["padding-box", "rgba(0, 0, 0, 0)", "3px"])
+
+        for button in buttons.all():
+            check_fill(button)
+        self.press_page(page, 1, "채택")
+        page.evaluate(END_CHIPS)
+        check_fill(buttons.first)
+        buttons.last.click()
+        group.locator(".armed").wait_for()
+        check_fill(buttons.last)
+
     def test_the_shared_verdict_frame_reads_3_to_1_in_both_themes(self):
         """The shared outline against the group's fill and against the line's ground, light and dark: 3:1 and more (the
         --input border read 1.5:1 on white; P3-15)."""

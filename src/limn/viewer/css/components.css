@@ -162,6 +162,7 @@ body.marks-off .mark>.nt-chip{visibility:visible}   /* an undo keeps its place, 
 .mark.quoted,.sel.quoted{
   --quote-color:var(--status-open);
   border:0;border-bottom:2px solid var(--quote-color);background:color-mix(in srgb,var(--quote-color) 18%,transparent)}
+.mark.range-only{border-color:transparent;background:transparent}
 .mark.quoted.est{border-bottom-style:dashed}
 .mark.quoted.rv{--quote-color:var(--status-review)}
 .sel.quoted{--quote-color:var(--primary)}
@@ -347,13 +348,16 @@ body:not(.pv-beside) #doc .pgw.pv-roomy::after{content:'';display:block;height:v
    Only the selected or armed word gets a persistent fill. Shortcuts are in the tooltip. */
 .pv .vd-btns{gap:var(--space-2);border-radius:var(--radius);background:var(--card);
   outline:1px solid color-mix(in srgb,var(--foreground) 55%,transparent);outline-offset:-1px}
-.pv .vd-b{position:relative}
-@media (hover:hover) and (pointer:fine){.pv .vd-btns button{padding-inline:var(--space-3)}}
+/* Keep the 1px frame and 2px of breathing room clear even on the first and last words.
+   Trade padding for transparent border so the hit boxes, row fit and divider stay put. */
+.pv .vd-btns .vd-b{position:relative;--vd-inset:3px;border-width:var(--vd-inset);background-clip:padding-box;
+  padding:0 calc(var(--space-2) + 1px - var(--vd-inset))}
+@media (hover:hover) and (pointer:fine){.pv .vd-btns .vd-b{padding-inline:calc(var(--space-3) + 1px - var(--vd-inset))}}
 /* The armed confirm word reads 4.5:1 and more on the line in both themes: the danger hue leaning to the text colour, on a
    light danger tint over the button's own fill (the danger text on a see-through tint over the grey ground read 3.6:1). */
-.pv .vd-b.vd-confirm.armed{border-color:var(--destructive);background:color-mix(in srgb,var(--destructive) 8%,var(--card));color:color-mix(in srgb,var(--destructive) 80%,var(--foreground))}
+.pv .vd-b.vd-confirm.armed{border-color:transparent;box-shadow:inset 0 0 0 1px var(--destructive);background-color:color-mix(in srgb,var(--destructive) 8%,var(--card));color:color-mix(in srgb,var(--destructive) 80%,var(--foreground))}
 .pv .vd-b.vd-confirm:not(:first-child){margin-left:var(--space-2)}
-.pv .vd-b.vd-confirm:not(:first-child)::before{content:'';position:absolute;top:var(--space-1);bottom:var(--space-1);left:calc(-1 * var(--space-2) - 1px);width:1px;background:var(--border-strong);pointer-events:none}
+.pv .vd-b.vd-confirm:not(:first-child)::before{content:'';position:absolute;inset-block:calc(var(--space-1) + 1px - var(--vd-inset));left:calc(-1 * var(--space-2) - var(--vd-inset));width:1px;background:var(--border-strong);pointer-events:none}
 @media not all and (pointer:coarse){.pv .vd-btns button{height:var(--pv-ctl);min-height:var(--pv-ctl)}}
 /* The '#N' link and the text actions answer --pv-ctl with a mouse, as the words do: a 14px link and a 24px [판정 취소] were
    hard to hit on a floating line. The link's area is its ::after (no box of its own: it is a word in the state). */

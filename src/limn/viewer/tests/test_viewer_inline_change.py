@@ -87,6 +87,36 @@ class InlineChange(unittest.TestCase):
         )
         self.assertTrue(result)
 
+    def test_git_edit_follows_only_the_selected_words_and_rejects_deletion(self):
+        result = self.evaluate(
+            """
+            const target = "the reference sample", before = "We compared the reference sample in May.";
+            const after = "We compared the updated data in May.";
+            const pair = {before, after};
+            const phrase = "thequickbrownfoxjumpsoverthelazydog";
+            console.log(JSON.stringify([
+              changedQuotation(target,[pair]),
+              changedQuotation(target,[{before,after:before.replace(target,"")}]),
+              changedQuotation(target,[pair,pair]),
+              changedQuotation(target,[{before:before+before,after}]),
+              locateQuotation([phrase,phrase],phrase),
+              locateQuotation([phrase+phrase],phrase),
+              locateQuotation([phrase.slice(0,17),phrase.slice(17)],phrase),
+              locateQuotation(["repeated"],"repeated"),
+              locateContext(["near"+phrase],phrase)?.page,
+              locateContext([phrase,phrase],phrase),
+            ]));
+            """,
+            "searchFold",
+            "readingText",
+            "locateQuotation",
+            "locateContext",
+            "changedQuotation",
+            "commonSubsequence",
+            extra="\n".join((js_const("MAX_DIFF_CELLS"), js_const("SEARCH_BREAK"))),
+        )
+        self.assertEqual(result, ["theupdateddata", None, None, None, None, None, None, None, 1, None])
+
     def test_changed_words_are_marked_and_manuscript_text_remains_inert(self):
         markup = self.evaluate(
             r"""

@@ -493,8 +493,12 @@ function searchBox(
     itemWidth = item.width * Math.hypot(viewportTransform[0], viewportTransform[1]),
     all = measure(item.str, family) || 1;
   const ascent =
-      typeof style.ascent === 'number' ? style.ascent : typeof style.descent === 'number' ? 1 + style.descent : 0.8,
-    descent = typeof style.descent === 'number' ? style.descent : -0.2;
+      typeof style.ascent === 'number' && Number.isFinite(style.ascent)
+        ? style.ascent
+        : typeof style.descent === 'number' && Number.isFinite(style.descent)
+          ? 1 + style.descent
+          : 0.8,
+    descent = typeof style.descent === 'number' && Number.isFinite(style.descent) ? style.descent : -0.2;
   const cornersX: number[] = [],
     cornersY: number[] = [];
   for (const along of [

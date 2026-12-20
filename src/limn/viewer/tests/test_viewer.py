@@ -1041,6 +1041,7 @@ class FrontendVectorLogic(unittest.TestCase):
             function $(sel){return {hidden:false};}
             function withDocQuery(u){return u;}
             function scheduleVectorDraw(){}
+            function pageMarks(){return {draw(){}};}
             function loadOutline(){}
             function outlineForget(){}
             function searchClear(){}
@@ -2159,15 +2160,18 @@ class FrontendSemanticAudit(unittest.TestCase):
         # one look — primary color, no underline at rest, solid underline on hover/focus. There used to be
         # three looks: bold dotted, blue, gray dotted. A dotted underline now marks only what does not go
         # anywhere: an unresolved @-mention (.mention-bad) and a Markdown document's link that does not open (.md-rel).
-        self.assertIn(":is(.loc,.pg-link,.pin .n.go,.pin-ref){text-decoration:none;", self.css)
-        self.assertIn(":is(.loc,.pg-link,.pin .n.go,.pin-ref):focus-visible{text-decoration:underline}", self.css)
+        self.assertIn(":is(.loc,.pg-link,.pin .n.go,.arc-row .n.go,.rv-no.go,.pin-ref){text-decoration:none;", self.css)
+        self.assertIn(
+            ":is(.loc,.pg-link,.pin .n.go,.arc-row .n.go,.rv-no.go,.pin-ref):focus-visible{text-decoration:underline}",
+            self.css,
+        )
         self.assertIn(  # the hover underline answers a mouse only, and only what can be pressed (FrontendHoverForMouse)
-            "@media (hover:hover){:is(.loc,.pg-link,.pin .n.go,.pin-ref)%s:hover{text-decoration:underline}}"
+            "@media (hover:hover){:is(.loc,.pg-link,.pin .n.go,.arc-row .n.go,.rv-no.go,.pin-ref)%s:hover{text-decoration:underline}}"
             % HOVER_GUARD,
             self.css,
         )
         for rule in (
-            ".pin .n.go{cursor:pointer;color:var(--primary);",
+            ".pin .n.go,.arc-row .n.go,.rv-no.go{cursor:pointer;color:var(--primary);",
             ".pin-ref{color:var(--primary);",
             ".pg-link{color:var(--primary);",
         ):
@@ -2567,11 +2571,11 @@ class HtmlTemplateStructure(unittest.TestCase):
         self.assertIn(
             sq(
                 "document.title='Limn · '+(META.label?META.label+' · ':'')+(multiDoc()?META.doc_name||META.main:META.main)"
-                "+' · '+translateTemplate('열린 {n}',{n:PINS.length})"
+                "+' · '+translateTemplate('열린 {n}',{n:review?PIN_LIST_COUNTS.open:PINS.length})"
             ),
             sq(extract_js_fn("docTitle")),
         )
-        self.assertIn("docTitle(true);", JS_UPDATE_STUBS + extract_js_fn("applyPinLists"))
+        self.assertIn("docTitle(true);", extract_js_fn("drawPins"))
 
 
 class FrontendDocs(unittest.TestCase):
@@ -3949,6 +3953,7 @@ class FrontendArchive(unittest.TestCase):
                 js_esc(),
                 r"""
             const TIP_TEXT={loc:'l',reply:'y',restore:'s',purge:'u',n:'n',change:'c'}; let SHOW_ALL=false, DOCS=[], DOC='main', DEFAULT_DOC='main';
+            function isMarkdownPin(){return false;}
             function docInfo(){return null;} function authorTip(){return 'tip';} function who(a){return a?a.name:'';}
             """,
                 js_icons(),
