@@ -205,3 +205,11 @@ body.lay-narrow #revision-commits{width:auto;max-height:none;overflow:visible;bo
 body.lay-narrow #revision-pane{flex:none;height:100%}
 body.lay-narrow #revision-view[data-format=source] #revision-pane{height:auto}
 body.lay-narrow #revision-view[data-format=source] #revision-source{flex:none;overflow:visible}
+
+/* Read a pin's changed passages in place. Labels distinguish both sides even with colour switched off. */
+.review-change-pair{display:grid;gap:var(--space-2);margin-block:var(--space-2);font-size:var(--text-sm);line-height:1.55}
+.review-change-pair+.review-change-pair{border-top:1px solid var(--border);padding-top:var(--space-2)}
+.review-change-pair strong{font-size:var(--text-xs);color:var(--muted-foreground)}
+.review-change-pair [translate=no]{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.review-change-pair mark{color:inherit;background:color-mix(in srgb,var(--success) 18%,transparent)}
+.review-change-before mark{background:color-mix(in srgb,var(--destructive) 16%,transparent)}

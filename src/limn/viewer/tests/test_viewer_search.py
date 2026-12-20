@@ -1394,6 +1394,92 @@ class SearchFinds(SearchBase):
         page.locator("#sel-pop").wait_for()
         self.assertFalse(page.locator(".ref-preview").is_visible())
 
+    def test_reference_window_uses_the_manuscript_and_keeps_its_place_when_adjusted(self):
+        """A wide manuscript leaves room for a readable preview, without covering the link or the sidebars."""
+        page = self.reference_page(device(1920, 900, touch=False, dpr=1))
+        link = page.locator("#p1 .pdf-ref").first
+        link.hover()
+        preview = page.locator(".ref-preview")
+        preview.locator("canvas").wait_for()
+        body = preview.locator(".ref-body")
+        pane = page.locator("#left")
+        paper = pane.bounding_box()
+        original = preview.bounding_box()
+        self.assertGreater(original["width"], paper["width"] * 0.75)
+        self.assertGreater(original["height"], 410)
+        self.assertGreater(original["y"], link.bounding_box()["y"] + link.bounding_box()["height"])
+        position = pane.evaluate("e=>e.scrollTop")
+
+        def drag(selector, x, y):
+            box = preview.locator(selector).bounding_box()
+            left, top = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            page.mouse.move(left, top)
+            page.mouse.down()
+            page.mouse.move(left + x, top + y, steps=5)
+            page.mouse.up()
+            return preview.bounding_box()
+
+        body.evaluate("e=>e.scrollTop=140")
+        anchor = "e=>e.scrollTop/e.querySelector('canvas').offsetHeight"
+        row = body.evaluate(anchor)
+        smaller = drag(".ref-resize", -140, -90)
+        for key, delta in (("width", 140), ("height", 90)):
+            self.assertAlmostEqual(smaller[key], original[key] - delta, delta=2)
+        self.assertAlmostEqual(row, body.evaluate(anchor), delta=0.005)
+        moved = drag(".ref-head", 80, -35)
+        self.assertAlmostEqual(moved["x"], smaller["x"] + 80, delta=2)
+        self.assertAlmostEqual(moved["y"], smaller["y"] - 35, delta=2)
+        expand = preview.locator(".ref-expand")
+        expand.click()
+        large = preview.bounding_box()
+        self.assertGreater(large["width"], original["width"])
+        self.assertGreater(large["height"], original["height"])
+        self.assertGreaterEqual(large["x"], paper["x"])
+        self.assertLessEqual(large["x"] + large["width"], paper["x"] + paper["width"])
+        expand.click()
+        self.assertEqual(preview.bounding_box(), moved)
+        head = preview.locator(".ref-head")
+        head.focus()
+        page.keyboard.press("ArrowLeft")
+        page.keyboard.press("Shift+ArrowUp")
+        adjusted = preview.bounding_box()
+        self.assertAlmostEqual(adjusted["x"], moved["x"] - 16, delta=1)
+        self.assertAlmostEqual(adjusted["height"], moved["height"] - 16, delta=1)
+        stretched = drag(".ref-resize", 700, 400)
+        for key in ("x", "y"):
+            self.assertAlmostEqual(stretched[key], adjusted[key], delta=1)
+        self.assertLessEqual(stretched["x"] + stretched["width"], paper["x"] + paper["width"])
+        self.assertLessEqual(stretched["y"] + stretched["height"], paper["y"] + paper["height"])
+        clamped = drag(".ref-head", -900, -500)
+        self.assertGreaterEqual(clamped["x"], paper["x"])
+        self.assertGreaterEqual(clamped["y"], paper["y"])
+        self.assertEqual(position, pane.evaluate("e=>e.scrollTop"))
+        self.assertFalse(page.is_visible("#sel-pop"))
+        page.keyboard.press("Escape")
+        preview.wait_for(state="hidden")
+
+    def test_touch_resize_reference_frame(self):
+        page = self.reference_page(PHONES["phone 390x844"])
+        page.locator("#p1 .pdf-ref").last.tap()
+        panel = page.locator(".ref-preview")
+        panel.locator("canvas").wait_for()
+        cdp = page.context.new_cdp_session(page)
+
+        def drag(selector, dx, dy):
+            box = panel.locator(selector).bounding_box()
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            touch_drag(cdp, touch_line(x, y, x + dx, y + dy, 8))
+            return panel.bounding_box()
+
+        opened = panel.bounding_box()
+        smaller = drag(".ref-resize", -64, -50)
+        self.assertAlmostEqual(smaller["width"], opened["width"] - 64, delta=2)
+        self.assertAlmostEqual(smaller["height"], opened["height"] - 50, delta=2)
+        moved = drag(".ref-head span", 30, -20)
+        self.assertAlmostEqual(moved["x"], smaller["x"] + 30, delta=2)
+        self.assertAlmostEqual(moved["y"], smaller["y"] - 20, delta=2)
+        self.assertFalse(page.evaluate("!!COMPOSE.current || SIDE_OPEN"))
+
     def test_reference_touch_opens_and_dismisses_without_a_pick(self):
         page = self.reference_page(PHONES["phone 320x720"])
         page.locator("#p1 .pdf-ref").last.tap()

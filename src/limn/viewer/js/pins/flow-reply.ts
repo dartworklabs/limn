@@ -28,7 +28,7 @@ import { errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { api, isApiError } from '../platform/api.ts';
 import { bannerNote, deferred, deferredNote, lineNote } from '../platform/notices.ts';
 import { setSide } from '../layout/flow.ts';
-import { drawPins, loadPins } from './flow-list.ts';
+import { drawPins, loadPins, visitPin } from './flow-list.ts';
 import { mentionHints, mentionPreview } from '../composer/input-mentions.ts';
 import { NOTICE_DOT, NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
@@ -53,9 +53,10 @@ function replyServerNote(id: number, predicted: boolean, data: ReplyAnswer | nul
     : translateTemplate('#{id} 은 다시 열리지 않고 답글로만 남았습니다', { id });
 }
 /**
- * Focus the existing box, or open pin id with copied draft hints and a reset override; expand the panel for a new box.
+ * Focus the existing box, or open one with copied draft hints and a reset override.
+ * A badge can host it on the manuscript without opening a folded sheet.
  */
-function openReply(id: number) {
+function openReply(id: number, host?: HTMLElement) {
   if (REPLY && REPLY.id === id) {
     const field = replyNote(REPLY);
     if (field) field.focus();
@@ -66,8 +67,9 @@ function openReply(id: number) {
   REPLY_VISITS.set(id, (REPLY_VISITS.get(id) || 0) + 1);
   const replyBox: ReplyBox = { id, flip: false, toggle: null, el: createReplyBox(pin) };
   setReply(replyBox);
+  host?.append(replyBox.el);
   OPEN_CARDS.add(id);
-  setSide(true);
+  if (!host) setSide(true);
   drawPins();
   const field = replyNote(replyBox),
     draft = REPLY_DRAFT.get('reply:' + id);
@@ -136,6 +138,7 @@ function sendReply() {
     if (err && !(SIDE_OPEN && boxErrorLine && boxErrorLine.getClientRects().length))
       lineNote(err, NOTICE_KIND.ERR, null, { dot: NOTICE_DOT.SIDE, literal: true });
   };
+  if (!SIDE_OPEN && replyBox.el.closest('.mark-review')) visitPin(id, true); // Reveal the card's undo.
   REPLY_DRAFT.delete('reply:' + id);
   setReply(null);
   drawPins(); // the box closes at once; the post waits for its undo

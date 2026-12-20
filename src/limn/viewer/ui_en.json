@@ -1,4 +1,10 @@
 {
+ "상세 비교 열기": "Open detailed comparison",
+ "이 핀의 변경 구간을 확인할 수 없습니다.": "Couldn’t identify this pin’s changes.",
+ "모서리를 끌어 크기 조절": "Drag the corner to resize",
+ "방향키로 이동, Shift와 방향키로 크기 조절": "Move with arrow keys, resize with Shift and arrow keys",
+ "미리보기 최대화": "Maximize preview",
+ "이전 크기로 복원": "Restore previous size",
  "참조 미리보기": "Reference preview",
  "메뉴": "Menu",
  "설정": "Settings",

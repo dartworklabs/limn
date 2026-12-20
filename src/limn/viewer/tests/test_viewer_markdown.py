@@ -29,7 +29,8 @@ from urllib.parse import urlparse
 from limn.administration import serve_documents as startup_documents
 
 import helpers_csp
-from helpers import ps, req
+from helpers import add_pin, jreq, ps, req
+from helpers_access import ALICE, actor
 from helpers_browser import (
     BrowserBase,
     clock_now,
@@ -1068,6 +1069,29 @@ class Picking(MarkdownBase):
         self.assertEqual(
             page.evaluate("COMPOSE.current.levels[0].lo+'-'+COMPOSE.current.levels[0].hi"), "%d-%d" % (lo, lo + 2)
         )
+
+    def test_review_on_a_line_badge_keeps_the_document_and_draft(self):
+        author = actor(ALICE)
+        ps.APP.people_directory.record(author)
+        line = fixture_line("문단 둘째 줄")
+        pin = add_pin(
+            {"doc": "nt", "file": str(self.md), "lo": line, "hi": line, "note": "Check this line"}, author
+        ).record["id"]
+        code, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/close", {"reply": "Done"}))
+        self.assertEqual(code, 200, body)
+        page = self.open_md()
+        page.locator("#md .md-badge.rv").click(timeout=5000)
+        page.click(".mark-review .mark-change", timeout=5000)
+        page.wait_for_selector(".review-change-detail", timeout=5000)
+        self.assertFalse(page.evaluate("document.body.classList.contains('revision-open')"))
+        self.assertFalse(page.is_visible(".review-change-pair"))
+        page.click(".mark-review .mark-reply")
+        page.fill(".mark-review .r-text", "단위를 확인해 주세요")
+        page.keyboard.press("Escape")
+        self.assertFalse(page.is_visible(".mark-review"))
+        page.locator("#md .md-badge.rv").click()
+        page.click(".mark-review .mark-reply")
+        self.assertEqual(page.input_value(".mark-review .r-text"), "단위를 확인해 주세요")
 
     def test_a_badge_opens_the_card_and_view_comes_back_to_the_line(self):
         """The gutter badge of a pin opens its card; the card's [보기] scrolls the pin's first line to the reading depth and

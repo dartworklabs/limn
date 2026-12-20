@@ -849,6 +849,8 @@ class FrontendMobileStructure(unittest.TestCase):
                 "#revision-pdf",
                 "#grip",
                 "#right",
+                ".ref-head",
+                ".ref-resize",
                 "body.selmode .pg",
                 "body.lay-narrow #sheet-grip",
                 "body.lay-narrow #bar1",
@@ -2426,7 +2428,8 @@ class FrontendHoverForMouse(unittest.TestCase):
             css,
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 4)
+        self.assertIn(".ref-head:active{cursor:grabbing}", rules)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 5)
         self.assertIn("box-shadow:none;--face-fill:var(--accent)", rules)
         self.assertIn('button:active:not(:disabled,[aria-disabled="true"])', rules)
         self.assertIn(':active[aria-expanded=false]:not(:disabled,[aria-disabled="true"])>.pin-face', rules)
