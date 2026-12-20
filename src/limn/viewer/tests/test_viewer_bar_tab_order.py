@@ -111,11 +111,10 @@ class BarTabOrder(BrowserBase):
                 self.assertIn(band, page.evaluate("document.body.className"))
                 names = [n for n, _, _ in page.evaluate(ROW, "#bar1")]
                 self.assertIn("btn-more", names)
-                if touch and band != "band-wide":
-                    self.assertTrue({"btn-side", "btn-select"} <= set(names), names)
-                    self.assertEqual("btn-rv" in names, band not in ("band-phone", "band-tablet-sheet"))
-                if band in ("band-mid-side", "band-mid-overlay"):  # the status line's actions in the row's middle
-                    self.assertTrue(any("st-more" in n for n in names) and any("nt-x" in n for n in names), names)
+                if touch:
+                    self.assertIn("btn-select", names)
+                self.assertEqual("btn-side" in names, band in ("band-phone", "band-tablet-sheet", "band-short"))
+                self.assertEqual("btn-rv" in names, band == "band-short")
                 for state in ("as opened", "toggled"):
                     if state == "toggled":
                         page.evaluate("document.querySelector('#btn-side').click()")
@@ -177,8 +176,9 @@ class BarTabOrder(BrowserBase):
                 page.wait_for_function("b => document.body.classList.contains(b)", arg=band)
                 settle(page)
                 names = [n for n, _, _ in page.evaluate(ROW, "#bar1")]
-                self.assertTrue({"btn-side", "btn-select", "btn-more"} <= set(names), (band, names))
-                self.assertEqual("btn-rv" in names, band != "band-tablet-sheet")
+                self.assertTrue({"btn-select", "btn-more"} <= set(names), (band, names))
+                self.assertEqual("btn-side" in names, band != "band-mid-overlay")
+                self.assertEqual("btn-rv" in names, band == "band-short")
                 self.assert_rows_read_left_to_right(page, "%s at %d" % (band, w))
 
 

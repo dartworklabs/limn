@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.87 — 2026-12-20
+
+- Keep page navigation, zoom and search in the document header at intermediate
+  window sizes. The tools adapt to the space available in each document pane.
+- Switch between open pins, reviews and completed pins with the same tabs on
+  desktop, tablet and phone. The pin button shows open and review counts together.
+- Read longer replies directly on the page. Review markers now use blue in both
+  themes, and page verdicts keep their keyboard shortcuts in tooltips.
+- The `pins.md` format and HTTP API are unchanged.
+
 ## 0.4.86 — 2026-12-20
 
 - Review your pins directly on the manuscript. Select a number to read the response,

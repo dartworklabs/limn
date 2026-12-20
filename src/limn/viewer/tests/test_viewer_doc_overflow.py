@@ -72,16 +72,16 @@ CROWDED = {"viewport": {"width": 1100, "height": 800}, "device_scale_factor": 1}
 SHOWN_FIRST = {
     "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "db"],
     "tablet 768x1024": ["ms", "rr", "sp"],
-    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "ga"],
+    "tablet 1024x768": ["ms", "rr", "sp", "cl"],
     "fold inner 673x841": ["ms"],
-    "fold inner 841x673": ["ms", "rr", "sp", "cl"],
+    "fold inner 841x673": ["ms", "rr"],
 }
 SHOWN_LAST = {
     "desktop 1440x900": ["ms", "rr", "sp", "cl", "hl", "ga", "da", "dv"],
     "tablet 768x1024": ["ms", "dv"],
-    "tablet 1024x768": ["ms", "rr", "sp", "cl", "hl", "dv"],
+    "tablet 1024x768": ["ms", "rr", "sp", "dv"],
     "fold inner 673x841": ["ms", "dv"],
-    "fold inner 841x673": ["ms", "rr", "dv"],
+    "fold inner 841x673": ["ms", "dv"],
 }
 
 # The row as drawn: the keys of the links shown, the button's N (0 when it is not drawn), the links hidden, whether the row

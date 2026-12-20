@@ -5,7 +5,7 @@
 // line (#rv-bar). Each confirm is the one-pin route with the close the row showed when it was ticked, so a pin closed
 // again since is refused (409 conflict) instead of confirmed (ADR-0013). docs/handbook/viewer.md §스레드와 검토 has the
 // rules.
-import { LAYOUT, DONE_ALL, MENTION_ONLY, OPEN_ALL, OPEN_CARDS, REVIEW_ALL, setReviewAll } from '../app/state.ts';
+import { DONE_ALL, MENTION_ONLY, OPEN_ALL, OPEN_CARDS, REVIEW_ALL, setReviewAll } from '../app/state.ts';
 import {
   setReviewPick,
   REVIEW_PICK,
@@ -15,8 +15,7 @@ import {
   showsResult,
 } from './view-review-pick.ts';
 import { errText, translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
-import { LAYOUT_MODE } from '../app/rules-tables.ts';
-import { SECTION_OPEN, savePrefs, setSectionOpen } from '../platform/prefs.ts';
+import { selectSection } from '../platform/prefs.ts';
 import { api, isApiError, isRefusal } from '../platform/api.ts';
 import { bannerNote, deferred, deferredNote, lineNote, quietNote } from '../platform/notices.ts';
 import { recordedReviewEdit } from './rules-review-groups.ts';
@@ -84,10 +83,7 @@ async function checkReviewGroups(pick: Map<number, ReviewClose>, list: Pin[]) {
 // section to the top of the list and gives the focus to [모두 고르기]; ending gives it back to [골라서 확인].
 function setReviewPicking(on: boolean) {
   setReviewPick(on ? new Map() : null);
-  if (on && LAYOUT !== LAYOUT_MODE.NARROW && !SECTION_OPEN.review) {
-    setSectionOpen('review', true);
-    savePrefs({ sec: SECTION_OPEN });
-  }
+  if (on) selectSection('review');
   if (on && REVIEW_PICK) checkReviewGroups(REVIEW_PICK, listReviewShown());
   drawPins();
   // the section, not its head: a stuck head is where it is shown already and would not scroll

@@ -197,7 +197,13 @@ function setGliding(value: boolean) {
 function setLastScrollAt(value: number) {
   LAST_SCROLL_AT = value;
 }
+// How far under the top of the PDF pane the reading line is: a quarter of the pane's height, at most 160px.
+function readingDepth(pane: HTMLElement | null) {
+  return pane ? Math.min(160, pane.clientHeight / 4) : 0;
+}
+
 export {
+  readingDepth,
   setGliding,
   setLastScrollAt,
   FIGURE_REST_PX,

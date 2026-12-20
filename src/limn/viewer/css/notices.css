@@ -82,20 +82,20 @@
 /* The desktop's status line: a 40px line under the status chips (#bar2), only while it has something to say - a message or a
    rebuild's 'no changes' (statusShown); its chips say the rest. A collapsed panel floats it with the chips. */
 #status-wide{display:none}
-body.lay-wide.has-status #status-wide{display:flex;align-items:center;min-height:40px;padding:0 var(--space-3);border-bottom:1px solid var(--border);background:var(--sidebar)}
+body.doc-header.has-status #status-wide{display:flex;align-items:center;min-height:40px;padding:0 var(--space-3);border-bottom:1px solid var(--border);background:var(--sidebar)}
 #status-wide #status{flex:1 1 auto;gap:var(--space-2);font-size:var(--text-sm)}
 #status-wide #status .st-tx{flex:1 1 auto}
 #status-wide #status button{min-height:0;height:var(--control-h-sm);padding:0 var(--space-2);font-size:var(--text-sm)}
 #status-wide #status button.nt-x{width:var(--control-h-sm);padding:0}
-body.lay-wide:not(.side-open) #right>#status-wide{max-width:min(420px,calc(100vw - 2 * var(--space-6)))}
+body.doc-header:not(.side-open) #right>#status-wide{max-width:min(420px,calc(100vw - 2 * var(--space-6)))}
 
 /* A background event's dot (noticeDot): a red 8px dot on the chip that leads to it - [핀 N] (its top-left: its right edge meets
    [검토 M]) or the collapsed desktop's [핀 N], [검토 M] or the review chip - until the person looks there (noticeSeen). The
    dot's 2px ring is the bar's own colour, so it stands off the chip. */
-body.dot-side :is(#btn-side,#nav-side),body.dot-rv :is(#btn-rv,#rv-chip,#nav-side){position:relative;overflow:visible}
-body.dot-side :is(#btn-side,#nav-side)::before,body.dot-rv :is(#btn-rv,#rv-chip,#nav-side)::before{content:'';position:absolute;top:-2px;right:-2px;
+body.dot-side :is(#btn-side,#nav-side),body.dot-rv :is(#btn-rv,#sheet-tabs [data-sec=review],#nav-side){position:relative;overflow:visible}
+body.dot-side :is(#btn-side,#nav-side)::before,body.dot-rv :is(#btn-rv,#sheet-tabs [data-sec=review],#nav-side)::before{content:'';position:absolute;top:-2px;right:-2px;
   width:8px;height:8px;border-radius:50%;background:var(--destructive);box-shadow:0 0 0 2px var(--sidebar);pointer-events:none;z-index:2}
-body.dot-side.compact #bar1 #btn-side::before,body.dot-side #nav-side::before{right:auto;left:-2px}
+body.dot-side.compact #bar1 #btn-side::before,body:is(.dot-side,.dot-rv) #nav-side::before{right:auto;left:-2px}
 
 /* A copy control that just copied (copiedMark, COPIED_MS): a check and '복사됨' in the success colour where it was - the
    composer's icon button grows to fit the word, a location keeps at least its own width. */

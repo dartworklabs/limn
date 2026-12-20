@@ -749,6 +749,7 @@ class DesktopHeadRow(FoldedCardBase):
                 page = self.show(3, device)
                 page.evaluate(MEASURE)
                 for pid in pids:
+                    page.click("#sheet-tabs [data-sec=%s]" % ("review" if pid == pids[2] else "open"))
                     self.card(page, pid).evaluate("card => card.scrollIntoView({block: 'center'})")
                     settle(page)
                     got = page.evaluate(DESK_HEAD, pid)

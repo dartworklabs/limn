@@ -34,8 +34,7 @@ function savePrefs(patch: Record<string, unknown>) {
     } catch (error) {}
   }
 })();
-// List sections (docs/handbook/viewer.md §목록 구획): expanded/collapsed per section, remembered in pinPrefs.sec.
-// Defaults: open pins and awaiting review expanded, done collapsed. SECTION_SEEN holds, per section, the ids known at
+// Read legacy panel preferences without writing them back. SECTION_SEEN holds, per section, the ids known at
 // the first load plus everything the section held while expanded - while collapsed, a listed id not in it is counted as
 // 'new N' on the header.
 const SECTION_OPEN_DEFAULT = { open: true, review: true, done: false };
@@ -50,7 +49,10 @@ function countNewInSection(seen: Set<number> | null, ids: number[]) {
   if (!seen) return 0;
   return ids.filter((id: number) => !seen.has(id)).length;
 }
-let SECTION_OPEN = readSectionsExpanded(prefs().sec);
+// Interpret an old single expanded section as the initial tab. Ambiguous
+// accordion preferences start at open pins. Tab changes stay local to this visit.
+const SECTION_OPEN = readSectionsExpanded(prefs().sec);
+selectSection(!SECTION_OPEN.open && SECTION_OPEN.review ? 'review' : 'open');
 interface SectionSeenState {
   open: Set<number> | null;
   review: Set<number> | null;
@@ -100,10 +102,8 @@ function setTheme(theme: string | undefined) {
   applyTheme();
 }
 
-// Sets whether list section `section` is expanded, for another module that changes it (ADR-0042 D1): the assignment,
-// nothing more (saving it is the caller's).
-function setSectionOpen(section: string, open: boolean) {
-  SECTION_OPEN[section] = open;
+function selectSection(section: keyof SectionSeenState) {
+  for (const key in SECTION_OPEN) SECTION_OPEN[key] = key === section;
 }
 // Sets the ids list section `section` has seen, for another module that changes them (ADR-0042 D1).
 function setSectionSeen(section: keyof SectionSeenState, ids: Set<number> | null) {
@@ -117,9 +117,8 @@ function setOrder<Value extends typeof ORDER>(value: Value): Value {
 export {
   ORDER,
   SECTION_OPEN,
-  SECTION_OPEN_DEFAULT,
   SECTION_SEEN,
-  setSectionOpen,
+  selectSection,
   setSectionSeen,
   applyTheme,
   listOrderOf,

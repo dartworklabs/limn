@@ -22,11 +22,14 @@ const NO_HOVER_QUERY = matchMedia('(hover:none)');
 const TIP = $('#tip');
 let tipTimer: ReturnType<typeof setTimeout> | undefined = undefined,
   armedTipElement: HTMLElement | null = null,
-  MOUSE_AT: number[] | null = null;
+  MOUSE_AT: number[] | null = null,
+  waitForMotion = false;
 document.addEventListener(
   'mousemove',
   (event) => {
+    if (MOUSE_AT && event.clientX === MOUSE_AT[0] && event.clientY === MOUSE_AT[1]) return;
     MOUSE_AT = [event.clientX, event.clientY];
+    if (waitForMotion) hoverTip(event);
   },
   { passive: true },
 );
@@ -179,11 +182,22 @@ function inputFromKey(event: KeyboardEvent) {
 document.addEventListener('keydown', inputFromKey, true);
 // Whether the last input was a key that navigates (inputFromKey): a focus that follows it is the keyboard's.
 const keyInput = () => document.documentElement.dataset.input === 'key';
-document.addEventListener('mouseover', (event) => {
+function hoverTip(event: MouseEvent) {
+  waitForMotion = false;
   if (touchRecent() || NO_HOVER_QUERY.matches) return;
   const target = eventElement(event);
-  armTip(target ? findClosest(target, '[data-tip]', HTMLElement) : null);
-});
+  const element = target ? findClosest(target, '[data-tip]', HTMLElement) : null;
+  // Opening a panel can send mouseover for a new control under a stationary pointer.
+  // Dismiss the covered description and wait for intentional motion within the new control.
+  if (MOUSE_AT && event.type === 'mouseover' && event.clientX === MOUSE_AT[0] && event.clientY === MOUSE_AT[1]) {
+    if (element === armedTipElement) return;
+    hideTip();
+    waitForMotion = !!element;
+    return;
+  }
+  armTip(element);
+}
+document.addEventListener('mouseover', hoverTip);
 // Puts the focus back on an element the page drew again in place of the control that had it (keepSegmentFocus,
 // main.ts). It is no new focus: after a key it shows the element's description as the keyboard's focus does, after a
 // press it shows none. A rung chosen with the mouse is drawn again once more when the excerpt's lines come back

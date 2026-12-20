@@ -147,7 +147,7 @@ class ReviewRoleAndKeyboard(BrowserBase):
         self.assertTrue(badge.is_visible())
         self.assertEqual(badge.evaluate("e=>e.getBoundingClientRect().width"), 22)
         for key in ("Enter", "Space"):
-            page.locator("#open-toggle").click()
+            page.locator("#sheet-tabs [data-sec=done]").click()
             badge.focus()
             page.keyboard.press(key)
             page.wait_for_selector(f'.pin[data-id="{pid}"].cur')

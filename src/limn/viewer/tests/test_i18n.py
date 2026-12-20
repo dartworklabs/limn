@@ -772,7 +772,7 @@ class EnglishChrome(ChromiumTestCase):
     def test_desktop_chrome_is_english(self):
         page = self.open("en", viewport={"width": 1400, "height": 850})
         self.assert_english(page, "desktop list")
-        page.click("#done-toggle")
+        page.click("#sheet-tabs [data-sec=done]")
         page.evaluate("SHOW_ALL=true; drawPins()")
         page.evaluate("document.querySelectorAll('.th-more').forEach(b=>b.click())")
         self.assert_english(page, "desktop archive, all documents")
@@ -783,6 +783,7 @@ class EnglishChrome(ChromiumTestCase):
         page.evaluate("openEdit(PINS.find(p=>p.note==='Tighten this sentence').id)")
         settle(page)
         self.assert_english(page, "desktop edit")
+        page.click("#sheet-tabs [data-sec=review]")
         page.evaluate("openReply(REVIEW_ALL[0].id)")
         page.fill("#review-pins textarea.r-text", "x")
         self.assert_english(page, "desktop reply on a pin awaiting review (outcome line, keep state)")
@@ -798,7 +799,7 @@ class EnglishChrome(ChromiumTestCase):
                 page.evaluate("setSide(true)")
                 settle(page)
                 self.assert_english(page, name + " panel open")
-                if page.is_visible("#sheet-tabs"):
+                if page.is_visible("#bar1 #sheet-tabs"):
                     page.click("#btn-side")
                 page.click("#btn-more")
                 self.assert_english(page, name + " more menu")
@@ -883,7 +884,7 @@ class EnglishChrome(ChromiumTestCase):
         self.assertEqual(page.evaluate("document.querySelectorAll('#more-foot svg.limn-mark-word').length"), 1)
         self.assertEqual(page.evaluate("document.querySelector('#help-h').textContent"), "— How to use")
         self.assertEqual(
-            page.evaluate("document.querySelector('#paper-identity-mark svg').getBoundingClientRect().width"), 16
+            page.evaluate("document.querySelector('#paper-identity-mark svg').getBoundingClientRect().width"), 24
         )
 
     def test_korean_default_is_unchanged(self):

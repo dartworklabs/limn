@@ -250,7 +250,7 @@ function defaultScale() {
     commonPageWidth(),
     widestPagePoints(),
     fitWidth(),
-    LAYOUT === LAYOUT_MODE.WIDE,
+    document.body.classList.contains('doc-header'),
   );
 }
 // In compact, whether the scale on screen is one the user chose rather than the one the screen picks (defaultScale):

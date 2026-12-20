@@ -1512,6 +1512,7 @@ function drawChips() {
 // words give way (ellipsis, .nt-t) - never its [되돌리기] - then it moves left until it fits. A page verdict line's
 // chip stands in the line's row (notices.css), which already keeps out of all of that (sizePageLines): nothing to move.
 function chipInRoom(chip: HTMLElement, anchor: HTMLElement) {
+  chip.style.translate = '';
   if (anchor.classList.contains('pv')) return;
   const scroller = $('#left'),
     panel = $('#right'),
@@ -1536,8 +1537,17 @@ function chipInRoom(chip: HTMLElement, anchor: HTMLElement) {
   }
   if (right - left <= 0) return;
   if (firstRect.width > right - left) chip.style.maxWidth = Math.floor(right - left) + 'px';
-  const chipRect = chip.getBoundingClientRect(),
-    over = chipRect.right - right,
+  const chipRect = chip.getBoundingClientRect();
+  // A sticky verdict row can pass under the saved mark. Keep both its choices and Undo reachable.
+  const choices = anchor.closest('.pgw')?.querySelector(':scope > .pv > .vd-btns')?.getBoundingClientRect();
+  if (choices && choices.width && chipRect.bottom > choices.top && chipRect.top < choices.bottom) {
+    const end = choices.left - 8;
+    if (end - left >= chipRect.width) right = Math.min(right, end);
+    else if (choices.top - chipRect.height - 8 >= scrollerRect.top) {
+      chip.style.translate = '0 ' + Math.floor(choices.top - chipRect.bottom - 8) + 'px';
+    }
+  }
+  const over = chipRect.right - right,
     under = left - chipRect.left;
   if (over > 0) chip.style.left = Math.round(chip.offsetLeft - Math.min(over, chipRect.left - left)) + 'px';
   else if (under > 0) chip.style.left = Math.round(chip.offsetLeft + under) + 'px';

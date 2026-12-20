@@ -124,7 +124,7 @@ class ReviewPickBase(BrowserBase):
         """The viewer as Alice with the pin panel and the review section open, recording its confirms (RECORD_CONFIRMS);
         clock, an aware datetime, puts the page on Playwright's clock from that instant (BrowserBase.open)."""
         page = self.open(0, init=SEEN + RECORD_CONFIRMS, clock=clock, **(device or DEVICES["desktop"]))
-        page.evaluate("setSide(true); SECTION_OPEN.review=true; drawPins()")
+        page.evaluate("setSide(true); selectSection('review'); drawPins()")
         if page.is_visible("#sheet-tabs"):
             page.click("#sheet-tabs [data-sec=review]")
         settle(page)
@@ -323,18 +323,17 @@ class ReviewPickFlows(ReviewPickBase):
         self.assertFalse(page.is_visible("#rv-bar"))
         self.assertEqual(page.evaluate("REVIEW_PICK"), None)
 
-    def test_collapsing_the_section_ends_the_pick_and_picking_opens_it_again(self):
-        """Folding the section away while picking ends the pick (its rows are not there to read, so [N건 확인] goes too);
-        [골라서 확인] on the folded head opens the section, remembered, and picks."""
+    def test_leaving_the_review_tab_ends_the_pick(self):
         page = self.review_page()
         self.pick(page)
         self.tick(page, self.p1)
-        page.click("#review-toggle")
+        page.click("#sheet-tabs [data-sec=open]")
         settle(page)
         self.assertEqual(page.evaluate("[REVIEW_PICK, SECTION_OPEN.review]"), [None, False])
         self.assertFalse(page.is_visible("#rv-bar"))
+        page.click("#sheet-tabs [data-sec=review]")
         self.pick(page)
-        self.assertEqual(page.evaluate("[SECTION_OPEN.review, prefs().sec.review, REVIEW_PICK.size]"), [True, True, 0])
+        self.assertEqual(page.evaluate("[SECTION_OPEN.review, REVIEW_PICK.size]"), [True, 0])
         self.assertEqual(page.locator("#review-pins .rv-row").count(), 5)
 
     def test_pick_all_ticks_every_row_with_a_result_and_a_partial_pick_shows_half_ticked(self):

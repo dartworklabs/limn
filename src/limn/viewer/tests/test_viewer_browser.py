@@ -280,6 +280,7 @@ class ViewerFlows(BrowserBase):
         """A reply that @-tags a person keeps the state by default; [다시 열기] overrides it, and [x] on the undo sends
         the reopen."""
         page = self.page_for("desktop", "ko")
+        page.click("#sheet-tabs [data-sec=review]")
         card = '#review-pins .pin[data-id="%d"]' % self.rv
         page.click(card + " .acts [data-act=reply-open]")
         page.click(card + " textarea.r-text")
@@ -302,7 +303,7 @@ class ViewerFlows(BrowserBase):
 
         def flow(page, device, lang):
             """One device and language: open the done section, reply, dismiss the undo."""
-            page.click("#sheet-tabs [data-sec=done]" if device == "phone" else "#done-toggle")
+            page.click("#sheet-tabs [data-sec=done]")
             row = '#done-list .arc-row[data-id="%d"]' % self.dn
             page.wait_for_selector(row)
             acts = page.evaluate("[...document.querySelectorAll('#done-list [data-act]')].map(e=>e.dataset.act)")
@@ -312,7 +313,10 @@ class ViewerFlows(BrowserBase):
             page.fill(row + " textarea.r-text", "다시 보니 문장이 어색합니다")
             self.assertEqual(page.inner_text(row + " .r-outcome .r-out-t"), TXT[lang]["reopen"])
             page.click(row + " [data-act=reply-send]")
-            if device == "phone":
+            if (
+                device == "phone"
+                and not page.locator(".nt:visible, #status:visible", has_text=TXT[lang]["undo"]).count()
+            ):
                 page.tap("#status-dock .st-more")
                 page.locator("#status-list .st-row", has_text=TXT[lang]["undo"]).locator("[data-act=notice-x]").click()
             else:
@@ -324,6 +328,7 @@ class ViewerFlows(BrowserBase):
     def test_hidden_page_sends_at_once_and_drops_the_undo(self):
         """The page hidden while a reply waits: it is sent at once and its [되돌리기], which could no longer cancel, goes."""
         page = self.page_for("desktop", "ko")
+        page.click("#sheet-tabs [data-sec=review]")
         card = '#review-pins .pin[data-id="%d"]' % self.rv
         page.click(card + " .acts [data-act=reply-open]")
         page.fill(card + " textarea.r-text", "숨기기 전에 보냄")
@@ -340,6 +345,7 @@ class ViewerFlows(BrowserBase):
         """Nothing is sent while the reply's [되돌리기] waits in its card; when that window (NOTICE_MS, 6s) ends the reply
         is sent and the undo goes - the end of the window, not a newer message, is what sends it."""
         page = self.page_for("desktop", "ko")
+        page.click("#sheet-tabs [data-sec=review]")
         card = '#review-pins .pin[data-id="%d"]' % self.rv
         page.click(card + " .acts [data-act=reply-open]")
         page.fill(card + " textarea.r-text", "기다리면 보냄")
@@ -373,7 +379,7 @@ class ViewerFlows(BrowserBase):
         for device in ("desktop", "phone"):
             with self.subTest(device=device):
                 page = self.page_for(device, "ko")
-                page.click("#sheet-tabs [data-sec=review]" if device == "phone" else "#open-toggle")
+                page.click("#sheet-tabs [data-sec=review]")
                 self.assertFalse(page.is_visible("#pins"))
                 page.evaluate("revealCard(%d); jumpToCard(%d)" % (self.open_id, self.open_id))
                 page.wait_for_selector('#pins .pin[data-id="%d"]' % self.open_id, state="visible")
@@ -476,53 +482,28 @@ class ViewerFlows(BrowserBase):
                 ref.click()
                 page.wait_for_selector('#trash[open] .arc-row[data-id="%d"]' % self.dn)
 
-    # -- 3. Collapsible sections
-
-    def test_sections_toggle_remember_and_count_new(self):
+    def test_tabs_keep_the_selection_and_count_arrivals(self):
         def flow(page, device, lang):
-            if page.is_visible("#sheet-tabs"):
-                page.click("#sheet-tabs [data-sec=done]")
-                add_pin({"file": str(self.main), "lo": 20, "hi": 21, "page": 2, "note": "new pin"}, B)
-                page.evaluate("loadPins()")
-                page.wait_for_function("document.querySelector('#sheet-tabs [data-sec=open] b').textContent === '2'")
-                self.assertTrue(page.is_visible("#done-list"))
-                self.assertFalse(page.is_visible("#pins"))
-                page.click("#btn-side")
-                page.click("#btn-side")
-                self.assertTrue(page.is_visible("#done-list"))
-                page.click("#sheet-tabs [data-sec=open]")
-                self.assertTrue(page.is_visible("#pins"))
-                self.assertFalse(page.is_visible("#done-list"))
-                return
-            heads = page.evaluate(
-                "[...document.querySelectorAll('.lsec:not([hidden]) .sec-tg')].map(b=>[b.id,b.getAttribute('aria-expanded')])"
-            )
-            # the kept pins' section (#sec-queue) stands only while this browser keeps some: none here
-            self.assertEqual(heads, [["open-toggle", "true"], ["review-toggle", "true"], ["done-toggle", "false"]])
-            self.assertTrue(page.evaluate("document.getElementById('sec-queue').hidden"))
-            self.assertFalse(page.is_visible("#done-list"))
-            page.click("#open-toggle")
-            self.assertEqual(page.get_attribute("#open-toggle", "aria-expanded"), "false")
+            self.assertTrue(page.is_visible("#sheet-tabs"))
+            page.focus("#sheet-tabs [data-sec=open]")
+            page.keyboard.press("ArrowRight")
+            self.assertTrue(page.is_visible("#review-pins"))
             self.assertFalse(page.is_visible("#pins"))
-            page.focus("#review-toggle")
-            page.keyboard.press("Enter")
-            self.assertEqual(page.get_attribute("#review-toggle", "aria-expanded"), "false")
-            page.keyboard.press(" ")
-            self.assertEqual(page.get_attribute("#review-toggle", "aria-expanded"), "true")
-            add_pin({"file": str(self.main), "lo": 20, "hi": 21, "page": 2, "note": "새 핀"}, B).record["id"]
+            page.click("#sheet-tabs [data-sec=done]")
+            add_pin({"file": str(self.main), "lo": 20, "hi": 21, "page": 2, "note": "new pin"}, B)
             page.evaluate("loadPins()")
-            page.wait_for_selector("#open-toggle .sec-new:not([hidden])")
-            self.assertEqual(page.inner_text("#open-toggle .sec-new"), TXT[lang]["new"])
-            page.reload()
-            page.wait_for_function("typeof OPEN_ALL!=='undefined'&&OPEN_ALL.length>=2&&META", timeout=20000)
-            page.evaluate("setSide(true)")  # compact: the sheet starts collapsed after a reload
-            self.assertEqual(page.get_attribute("#open-toggle", "aria-expanded"), "false")  # remembered
-            page.click("#open-toggle")
+            page.wait_for_function("document.querySelector('#sheet-tabs [data-sec=open] b').textContent === '2'")
+            self.assertTrue(page.is_visible("#done-list"))
+            self.assertFalse(page.is_visible("#pins"))
+            toggle = "#btn-side" if device == "phone" else "#nav-side"
+            page.click(toggle)
+            page.click(toggle)
+            self.assertTrue(page.is_visible("#done-list"))
+            page.click("#sheet-tabs [data-sec=open]")
             self.assertTrue(page.is_visible("#pins"))
-            self.assertFalse(page.is_visible("#open-toggle .sec-new"))
+            self.assertFalse(page.is_visible("#done-list"))
             if lang == "en":
-                for sel in ("#open-toggle", "#review-toggle", "#done-toggle"):
-                    self.english_only(page, sel)
+                self.english_only(page, "#sheet-tabs")
 
         self.run_matrix(flow)
 
@@ -1380,7 +1361,7 @@ class PastReview(RevisionPins):
 
     def review_page(self, device):
         page = self._page = self.open(0, lang="ko", **DEVICES[device])
-        page.evaluate("setSide(true); SECTION_OPEN.review=true; drawPins()")
+        page.evaluate("setSide(true); selectSection('review'); drawPins()")
         if page.is_visible("#sheet-tabs"):
             page.click("#sheet-tabs [data-sec=review]")
         return page
@@ -1624,7 +1605,7 @@ class ReviewInChanges(RevisionPins):
                     self.assertFalse(self.visible(page, "#revision-acts"))
                 page.click(btn)
                 page.wait_for_function("!document.body.classList.contains('revision-open')")
-                page.evaluate("setSide(true); SECTION_OPEN.review=true; drawPins()")
+                page.evaluate("setSide(true); selectSection('review'); drawPins()")
                 if screen == "phone":
                     page.tap("#sheet-tabs [data-sec=review]")
                 self.assertFalse(self.reviewing(page, self.p2))
@@ -1764,7 +1745,7 @@ class ReviewInChanges(RevisionPins):
         """The card's [확인] is the same deferred send: the card leaves at once, nothing is sent while its undo is up. If
         someone reopened the pin meanwhile (a person's reply), the send answers 409 and the viewer says so."""
         page = self._page = self.open(0, init=COUNT_CONFIRMS, **REVIEW_SCREENS["desktop"])
-        page.evaluate("setSide(true); SECTION_OPEN.review=true; OPEN_CARDS.add(%d); drawPins()" % self.p1)
+        page.evaluate("setSide(true); selectSection('review'); OPEN_CARDS.add(%d); drawPins()" % self.p1)
         settle(page)
         page.click('#sec-review [data-id="%d"] [data-act=confirm]' % self.p1)
         page.wait_for_selector(":is(.nt,#status):has-text('%s')" % TXT["ko"]["undo"])
@@ -1784,7 +1765,7 @@ class ReviewInChanges(RevisionPins):
         the send answers 409 conflict, the viewer says so, and the pin stays awaiting review with the new close."""
         self.shown_close_long_ago(self.p1)
         page = self._page = self.open(0, init=COUNT_CONFIRMS, **REVIEW_SCREENS["desktop"])
-        page.evaluate("setSide(true); SECTION_OPEN.review=true; OPEN_CARDS.add(%d); drawPins()" % self.p1)
+        page.evaluate("setSide(true); selectSection('review'); OPEN_CARDS.add(%d); drawPins()" % self.p1)
         settle(page)
         page.click('#sec-review [data-id="%d"] [data-act=confirm]' % self.p1)
         page.wait_for_selector(":is(.nt,#status):has-text('%s')" % TXT["ko"]["undo"])
@@ -1805,7 +1786,7 @@ class ReviewInChanges(RevisionPins):
         not "closed again - look and confirm" (the pin has no [확인] any more), and nothing is confirmed."""
         self.shown_close_long_ago(self.p1)
         page = self._page = self.open(0, init=COUNT_CONFIRMS, **REVIEW_SCREENS["desktop"])
-        page.evaluate("setSide(true); SECTION_OPEN.review=true; OPEN_CARDS.add(%d); drawPins()" % self.p1)
+        page.evaluate("setSide(true); selectSection('review'); OPEN_CARDS.add(%d); drawPins()" % self.p1)
         settle(page)
         page.click('#sec-review [data-id="%d"] [data-act=confirm]' % self.p1)
         page.wait_for_selector(":is(.nt,#status):has-text('%s')" % TXT["ko"]["undo"])
@@ -2583,7 +2564,7 @@ class FigureDocuments(BrowserBase):
         )
         self.assertEqual(got, ["rgba(0, 0, 0, 0)", "2px", "solid", "visible"])
         self.assertTrue(page.evaluate("document.body.classList.contains('fig-doc')"))
-        # the mark of a pin awaiting review (purple) and of a lost element (warning) are frames too
+        # the mark of a pin awaiting review (blue) and of a lost element (warning) are frames too
         for state in ("rv", "st"):
             with self.subTest(state=state):
                 self.assertEqual(

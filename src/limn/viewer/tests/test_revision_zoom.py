@@ -118,8 +118,8 @@ class RevisionZoom(BrowserBase):
                 page = self.comparison(
                     viewport={"width": width, "height": 900}, has_touch=width < 800, is_mobile=width < 800
                 )
-                if width == 800 and not page.is_visible("#open-toggle"):
-                    page.click("#btn-side")
+                if width == 800 and not page.is_visible("#sheet-tabs"):
+                    page.click("#nav-side")
                 info = page.locator("#revision-info")
                 self.assertEqual(info.text_content().strip(), "2")
                 self.assertFalse(page.is_visible("#revision-warning"))
@@ -218,7 +218,7 @@ class RevisionZoom(BrowserBase):
     def test_history_above_comparison_when_pins_leave_little_room(self):
         """The open pin panel leaves room for both the history and the comparison at the reported mouse width."""
         page = self.comparison(viewport={"width": 877, "height": 901}, device_scale_factor=2)
-        page.click("#btn-side")
+        page.click("#nav-side")
         page.wait_for_selector("body.side-open #right")
         history = page.locator("#revision-commits").bounding_box()
         pane = page.locator("#revision-pane").bounding_box()
@@ -380,7 +380,7 @@ class RevisionZoom(BrowserBase):
 
     def test_shared_zoom_buttons_route_to_visible_comparison(self):
         """Existing zoom actions must not change an invisible manuscript."""
-        page = self.comparison(viewport={"width": 1024, "height": 768}, has_touch=True)
+        page = self.comparison(viewport={"width": 768, "height": 1024}, has_touch=True)
         width = page.evaluate("PAGE_SCALE")
         page.click("#btn-more")
         page.wait_for_selector("#more[open]")

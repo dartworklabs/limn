@@ -1814,7 +1814,7 @@ class FigurePageList(BrowserBase):
             page.wait_for_function("document.querySelector('#nav-sheet').open")
             box = "#ns-pages"
         else:
-            page.click("#section-page" if device is DESKTOP else "#nav-page")
+            page.click("#section-page" if page.is_visible("#section-page") else "#nav-page")
             page.wait_for_function("!document.querySelector('#page-pop').hidden")
             box = "#page-pop"
         if quiet:

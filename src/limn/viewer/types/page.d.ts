@@ -232,7 +232,6 @@ interface PageElements {
   'revision-zoom-value': HTMLOutputElement;
   'right': HTMLDivElement;
   'rv-bar': HTMLDivElement;
-  'rv-chip': HTMLButtonElement;
   'search-box': HTMLDivElement;
   'search-close': HTMLButtonElement;
   'search-count': HTMLSpanElement;
@@ -286,7 +285,6 @@ interface PageElements {
   'status-dock': HTMLDivElement;
   'status-list': HTMLDialogElement;
   'status-list-rows': HTMLDivElement;
-  'status-slot': HTMLDivElement;
   'status-wide': HTMLDivElement;
   'tip': HTMLDivElement;
   'trash': HTMLDialogElement;

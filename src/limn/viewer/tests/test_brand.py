@@ -1,7 +1,7 @@
 """The Limn logo in the viewer: the confirmed icon and wordmark, vendored from dartworklabs/limn-sans (src/limn/viewer/brand/).
 
 The favicons and the apple-touch-icon are the brand build's files served byte for byte - the tab favicon is one drawing
-for light and dark tabs, the 16 and 32 px pixel drawings of the i on a 먹 rounded square that fills the square. The viewer inlines the icon (top bar 16px,
+for light and dark tabs, the 16 and 32 px pixel drawings of the i on a 먹 rounded square that fills the square. The viewer inlines the icon (top bar 24px,
 [더보기] label chip 14px) and the wordmark (help header, 20px tall) as SVG with classes only, coloured by the brand
 tokens for the theme (docs/handbook/viewer.md §마크와 파비콘). limn.viewer.mark is pure; server.read_brand reads the folder.
 
@@ -526,7 +526,7 @@ class LogoInTheBrowser(ChromiumTestCase):
         return page
 
     def test_the_logo_takes_the_themes_brand_colours(self):
-        """Light: 뼈종이 tile, 먹 strokes; dark: 먹 tile, 미색 strokes; the pin 주 in both. The top-bar icon is 16px and the help
+        """Light: 뼈종이 tile, 먹 strokes; dark: 먹 tile, 미색 strokes; the pin 주 in both. The top-bar icon is 24px and the help
         wordmark 20px tall; [더보기]'s foot wordmark is the --foot-word token, 16px."""
         expect = {"light": (BONE, INK), "dark": (INK, CREAM)}
         for theme, (tile, stroke) in expect.items():
@@ -547,7 +547,7 @@ class LogoInTheBrowser(ChromiumTestCase):
                     got["fills"],
                     [rgb % tile, rgb % stroke, rgb % VER, rgb % stroke, rgb % VER, rgb % stroke, rgb % VER],
                 )
-                self.assertEqual((got["top"], got["foot"], got["word"]), ([16, 16], 16, 20))
+                self.assertEqual((got["top"], got["foot"], got["word"]), ([24, 24], 16, 20))
 
     def test_favicon_links_are_the_same_in_every_colour_scheme(self):
         """The favicon links do not depend on the browser's colour scheme: a page opened light, opened dark, and one

@@ -816,7 +816,7 @@ class FrontendMobileStructure(unittest.TestCase):
             more = HTML[HTML.index('<dialog id="more"') : HTML.index('<dialog id="help"')]
             self.assertIn('data-act="%s"' % act, more)
         self.assertNotIn('id="jump"', HTML)
-        self.assertIn("body.compact .sec{display:none}", HTML)
+        self.assertIn("body:is(.lay-narrow,.band-short) .sec{display:none}", HTML)
         for act in ("side", "selmode", "more", "more-close", "card-toggle"):
             self.assertIn("case '%s':" % act, HTML)
 
@@ -883,9 +883,10 @@ class FrontendMobileStructure(unittest.TestCase):
             sq("if(LAST_POINTER==='mouse')(isSelectionPopoverOpen()?SELECTION_POPOVER_FIELD:$('#note')).focus("),
             sq(js_fn_body("pick")),
         )
-        self.assertIn(
-            sq("if(touchRecent()||NO_HOVER_QUERY.matches)return; const target=eventElement(event); armTip("),
-            SCRIPT_SQ,
+        hover = sq(js_fn_body("hoverTip"))
+        self.assertLess(
+            hover.index(sq("if(touchRecent()||NO_HOVER_QUERY.matches)return;")),
+            hover.index("armTip("),
         )
         # devices without hover don't show the focus tooltip either (QA phone: the tooltip stayed stuck over the list after a tap),
         # unless the keyboard moved the focus (test_viewer_tips.TipKeyboard). The card as a whole gets no tooltip.
@@ -1592,7 +1593,10 @@ class FrontendPanelTidyStructure(unittest.TestCase):
             bar,
             r'^<div class="bar" id="bar1"[^>]*>\s*<div class="bar-l">.*?</div>\s*<div id="sheet-grip"[^>]*></div>\s*<div class="bar-r">',
         )
-        self.assertIn("body.compact:not(.side-open) #right>:not(#bar1):not(#bar2):not(#banner){display:none}", HTML)
+        self.assertIn(
+            "body.compact:not(.side-open) #right>:not(#bar1):not(#bar2):not(#banner):not(#status-wide){display:none}",
+            HTML,
+        )
         self.assertIn("var(--sheet-f,.64)", HTML)
         more = HTML[HTML.index('<dialog id="more"') : HTML.index('<dialog id="help"')]
         self.assertNotIn('id="m-size"', more)
@@ -1659,34 +1663,23 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         """The phone and tablet-sheet bar is a three-column grid with equal outer columns, the left cell start-aligned and
         the right one end-aligned (UX spec §V4); the mid bar keeps [⋯] a 44px flex item."""
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
-        self.assertIn("body.compact #bar1 .sp{display:none}", css)
+        self.assertIn("body:is(.lay-narrow,.band-short) #bar1 .sp{display:none}", css)
         self.assertIn(
             "body.lay-narrow #bar1{display:grid;grid-template-columns:minmax(0,1fr) var(--hit) minmax(0,1fr);", css
         )
         self.assertIn("body.lay-narrow #bar1 .bar-r{grid-column:1}", css)
         self.assertIn("body.lay-narrow #bar1 .bar-l{grid-column:3;justify-content:flex-end}", css)
         self.assertIn(".bar-l,.bar-r{display:contents}", css)
-        self.assertIn("body.compact #bar1 #btn-more{flex:0 0 var(--hit)", css)
+        self.assertIn("body:is(.lay-narrow,.band-short) #bar1 #btn-more{flex:0 0 var(--hit)", css)
 
-    def test_mid_layout_pins_nav_top_and_action_bar_bottom(self):
-        """mid: the nav row is pinned at the top and the action row at the bottom, full width; the panel never moves them."""
-        # unfolded fold devices / tablets (mid): the action row doesn't follow the panel — it's pinned
-        # full-width at the bottom of the screen, and the nav row is pinned full-width at the top
-        # (docs/handbook/viewer.md §펼친 화면 레이아웃). Live browser measurements are in FrontendResponsiveBrowser.
+    def test_mid_layout_keeps_the_document_header_outside_the_panel(self):
+        """The global row spans the screen. Only the document header adapts to the pane."""
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
         css_nc = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-        self.assertIn("body.lay-mid #bar1{position:fixed;left:0;right:0;top:auto;bottom:var(--kb,0px);", css)
         self.assertIn("body.lay-mid #doc-nav{position:fixed;top:0;left:0;right:0;", css)
-        # the body/panel only occupy the space between the two
-        self.assertIn("padding-top:var(--mid-top);padding-bottom:var(--mbar-h)}", css)
-        # touch: 40px buttons in 4px padding (input diagnosis P4: the row was 61px around 44px buttons); hit areas stay 44px (MidChrome)
-        self.assertIn(
-            "@media (pointer:coarse){body.lay-mid{--mbar-tb:var(--ctl-touch);--mbar-pad:var(--space-1)}}", css
-        )
-        # thumb order: [select] at the far left, [pin N] at the far right. DOM is shared with the narrow sheet, so only order changes.
-        self.assertIn("body.lay-mid #btn-select{order:1}", css)
-        self.assertIn("body.lay-mid #bar1 #btn-side{order:5}", css)
-        # the toolbar is a fixed child of #right — giving #right a containing-block-creating property would make the action row move with the panel
+        self.assertIn("body.doc-header #bar1{flex:none;flex-wrap:nowrap;", css)
+        self.assertIn("strip.append(bar, search)", extract_js_fn("placeBarTools"))
+        self.assertIn("body.doc-header.lay-mid #bar1 :is(#btn-side,#btn-rv){display:none}", css)
         for sel, body in re.findall(r"([^{}]*#right[^{}]*)\{([^{}]*)\}", css_nc):
             if "lay-mid" in sel:
                 self.assertIsNone(
@@ -2121,7 +2114,7 @@ class FrontendSemanticAudit(unittest.TestCase):
         self.assertIn(".th-n{min-height:var(--hit);min-width:var(--hit);", coarse)
 
     def test_review_count_labels_scope_and_filter_is_compact(self):
-        self.assertIn(sq("' '+translateTemplate('(이 문서 {n})',{n:here})"), sq(extract_js_fn("updateReviewCount")))
+        self.assertIn(sq("translateTemplate('검토 대기 {n}',{n:count})"), sq(extract_js_fn("updateReviewCount")))
         body = extract_js_fn("drawPins")
         self.assertIn(
             sq(
@@ -2271,7 +2264,7 @@ class FrontendColourRoles(unittest.TestCase):
                 self.assertGreaterEqual(contrast(ink, css_colour("var(--sidebar)", t)), 3.0)
 
     def test_the_review_pill_and_the_neutral_count_read_at_4_5_to_1(self):
-        """The [핀 N] review pill (its number and eye icon) and the neutral count badge, both themes."""
+        """The [핀 N] review count on the pin icon and the neutral count badge, both themes."""
         for theme in ("light", "dark"):
             t = theme_tokens(theme)
             for fg, bg in (
@@ -2284,11 +2277,15 @@ class FrontendColourRoles(unittest.TestCase):
 
     def test_the_bars_review_half_reads_at_4_5_to_1_in_both_themes(self):
         """The review action now sits directly on the sidebar surface."""
-        fg = rule_value("body.compact #bar1 #btn-rv,body.compact #bar1 #btn-rv .side-l", "color")
-        self.assertEqual(
-            rule_value("body.compact #bar1 :is(#btn-side,#btn-rv,#btn-select)", "background"), "transparent"
+        fg = rule_value(
+            "body:is(.lay-narrow,.band-short) #bar1 #btn-rv,body:is(.lay-narrow,.band-short) #bar1 #btn-rv .side-l",
+            "color",
         )
-        bg = rule_value("body.compact #bar1", "background")
+        self.assertEqual(
+            rule_value("body:is(.lay-narrow,.band-short) #bar1 :is(#btn-side,#btn-rv,#btn-select)", "background"),
+            "transparent",
+        )
+        bg = rule_value("body:is(.lay-narrow,.band-short) #bar1", "background")
         for theme in ("light", "dark"):
             with self.subTest(theme=theme):
                 t = theme_tokens(theme)
@@ -2522,16 +2519,18 @@ class PinNumberJump(unittest.TestCase):
 
     def test_compact_bar1_buttons_keep_touch_min_width_despite_shrink_to_fit(self):
         """A compact tool-bar button keeps the 44px touch width (--hit) although the compact bar lets it shrink."""
-        # regression: body.compact #bar1 button{min-width:0} (specific due to the id) beat the touch rule
+        # regression: body:is(.lay-narrow,.band-short) #bar1 button{min-width:0} (specific due to the id) beat the touch rule
         # button{min-width:44px}, so on a narrow screen like lay-mid the [select] button shrank to 40px
         # (observed). The same selector is pinned again inside @media(pointer:coarse) to keep the 44px floor.
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
-        self.assertIn("body.compact #bar1 button{flex:1 1 auto;min-width:0;", css)
-        self.assertIn("@media (pointer:coarse){body.compact #bar1 button{min-width:var(--hit)}}", css)
+        self.assertIn("body:is(.lay-narrow,.band-short) #bar1 button{flex:1 1 auto;min-width:0;", css)
+        self.assertIn(
+            "@media (pointer:coarse){body:is(.lay-narrow,.band-short) #bar1 button{min-width:var(--hit)}}", css
+        )
         # this override must come after the min-width:0 rule in source order to win at equal specificity.
         self.assertGreater(
-            css.index("@media (pointer:coarse){body.compact #bar1 button{min-width:var(--hit)}}"),
-            css.index("body.compact #bar1 button{flex:1 1 auto;min-width:0;"),
+            css.index("@media (pointer:coarse){body:is(.lay-narrow,.band-short) #bar1 button{min-width:var(--hit)}}"),
+            css.index("body:is(.lay-narrow,.band-short) #bar1 button{flex:1 1 auto;min-width:0;"),
         )
 
 
@@ -2980,7 +2979,7 @@ class FrontendFigure(unittest.TestCase):
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
         self.assertIn("body.no-rebuild #btn-rebuild{display:none}", css)
         # compact bars have no [PDF 재빌드]: the status line and the [⋯] row do it, and neither shows without a rebuild (UX spec §V8)
-        self.assertIn("body.compact #btn-rebuild{display:none}", css)
+        self.assertIn("body:is(.lay-narrow,.band-short) #btn-rebuild{display:none}", css)
         self.assertIn("body:not(.no-rebuild) #more[data-group=document] #m-rebuild{display:flex}", css)
         self.assertIn(
             sq("canRebuild:!!META&&buildsFromSource(META.kind)&&!isViewer()"), sq(extract_js_fn("statusInput"))
@@ -4606,7 +4605,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                         page.keyboard.press("Escape")
                         self.assertEqual(toggle.get_attribute("aria-expanded"), "false")
                         toggle.press("Enter")
-                        page.locator("#btn-side").click()
+                        page.locator("#nav-side").click()
                         self.assertEqual(toggle.get_attribute("aria-expanded"), "false")
                         self.assertTrue(page.evaluate("SIDE_OPEN"))
                     else:
@@ -4615,10 +4614,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                         self.assertEqual(toggle.get_attribute("aria-expanded"), was)
 
     def test_mid_action_bar_and_tabs_stay_put_when_panel_toggles(self):
-        # regression (2026-09-24, Fold 7 user): in mid, [핀 N] used to jump between top-right (y 56) when
-        # the panel opened and bottom-right (y 693) when it collapsed, and the document-side panel
-        # (901-1099px) clipped the nav row by the panel width. The action row is now pinned full-width at
-        # the bottom of the screen, the nav row full-width at the top, and the panel only expands between the two.
+        """Opening the panel keeps the pin button and the document tools in their own rows."""
         probe = """() => {
           const r = s => document.querySelector(s).getBoundingClientRect();
           const hit = e => {const b=e.getBoundingClientRect(), p=e.closest('#doc-links'), q=p?p.getBoundingClientRect():b;
@@ -4626,7 +4622,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
             const x=Math.max(q.left+2,Math.min(q.right-2,b.left+b.width/2)), h=document.elementFromPoint(x,b.top+b.height/2);
             return !!h&&(h===e||e.contains(h));};
           const ctl = [...document.querySelectorAll('#bar1 button,#doc-nav button')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden');
-          return {side:r('#btn-side'), bar:r('#bar1'), nav:r('#doc-nav'), right:r('#right'), open:SIDE_OPEN,
+          return {side:r('#nav-side'), bar:r('#bar1'), nav:r('#doc-nav'), right:r('#right'), open:SIDE_OPEN,
                   pos:getComputedStyle(document.querySelector('#bar1')).position,
                   blocked:ctl.filter(e=>!hit(e)).map(e=>e.id||e.textContent.trim()),
                   clipped:ctl.filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.id||e.textContent.trim())};
@@ -4637,23 +4633,23 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
             with self.subTest(width=width, height=height):
                 page = self.open_viewer(width, True, height=height)
                 a = page.evaluate(probe)
-                page.locator("#btn-side").click()
+                page.locator("#nav-side").click()
+                page.wait_for_function("!document.body.classList.contains('side-closing')")
                 b = page.evaluate(probe)
                 self.assertNotEqual(a["open"], b["open"])
                 for s in (a, b):
-                    self.assertEqual(s["pos"], "fixed")
-                    self.assertEqual(
-                        (s["bar"]["x"], s["bar"]["width"], s["bar"]["y"] + s["bar"]["height"]), (0, width, height)
-                    )
+                    self.assertNotEqual(s["pos"], "fixed")
+                    self.assertAlmostEqual(s["bar"]["y"], s["nav"]["height"], delta=1)
+                    self.assertLessEqual(s["bar"]["x"] + s["bar"]["width"], width)
                     self.assertEqual((s["nav"]["x"], s["nav"]["width"]), (0, width))
                     self.assertEqual(s["blocked"], [])
                     self.assertEqual(s["clipped"], [])
                     self.assertLess(s["side"]["x"] + s["side"]["width"], width)
-                    # bottom-right corner (right thumb)
-                    self.assertGreater(s["side"]["x"] + s["side"]["width"], width - 40)
+                    # The settings button follows the pin button.
+                    self.assertGreater(s["side"]["x"] + s["side"]["width"], width - 80)
                 opened = a if a["open"] else b
                 self.assertGreaterEqual(opened["right"]["y"], opened["nav"]["y"] + opened["nav"]["height"] - 1)
-                self.assertLessEqual(opened["right"]["y"] + opened["right"]["height"], opened["bar"]["y"] + 1)
+                self.assertLessEqual(opened["right"]["y"] + opened["right"]["height"], height + 1)
                 for k in ("x", "y", "width", "height"):
                     self.assertAlmostEqual(a["side"][k], b["side"][k], delta=1)
 
@@ -4664,7 +4660,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
         page.wait_for_function("SIDE_OPEN")
         page.set_viewport_size({"width": 820, "height": 900})
         page.wait_for_function("!SIDE_OPEN")
-        page.locator("#btn-side").click()
+        page.locator("#nav-side").click()
         self.assertFalse(page.evaluate("prefs().midClosed"))
         page.set_viewport_size({"width": 1024, "height": 900})
         page.wait_for_function("!MID_OVERLAY")
@@ -4810,7 +4806,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                 1024,
                 768,
                 True,
-                (("#doc-nav", "bottom"), ("#bar1", "top")),
+                (("#doc-nav", "bottom"), ("#section-strip", "bottom")),
                 (("#outline", "right"),),
             ),
             ("tablet sheet", 820, 1180, True, (("#doc-nav", "bottom"),), (("#outline", "right"),)),

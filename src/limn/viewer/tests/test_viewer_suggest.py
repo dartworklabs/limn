@@ -702,9 +702,7 @@ class SuggestCard(SuggestBase):
         ps.APP.pin_lifecycle.close_pin(
             other, post_authority(store, actor(ALICE), "close", other), CloseRequest(reply="됨")
         )
-        page.evaluate(
-            "id=>{loadPins(); SECTION_OPEN.review=true; SECTION_OPEN.done=true; ARC_OPEN.add('o:'+id);}", other
-        )
+        page.evaluate("id=>{loadPins(); selectSection('done'); ARC_OPEN.add('o:'+id);}", other)
         settle(page)
         page.evaluate("drawPins()")
         settle(page)

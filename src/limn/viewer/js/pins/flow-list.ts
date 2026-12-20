@@ -42,12 +42,11 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import {
   ORDER,
   SECTION_OPEN,
-  SECTION_OPEN_DEFAULT,
   SECTION_SEEN,
   listOrderOf,
   savePrefs,
   setOrder,
-  setSectionOpen,
+  selectSection,
   setSectionSeen,
 } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
@@ -173,7 +172,7 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
   });
   const card = EDITOR.current;
   if (card && !OPEN_ALL.some((pin) => pin.id === card.id)) {
-    if (rows.some((pin) => pin.id === card.id) && (EDITOR.saving || editDirty())) setSectionOpen('open', true);
+    if (rows.some((pin) => pin.id === card.id) && (EDITOR.saving || editDirty())) selectSection('open');
     else {
       lineNote(
         translateTemplate('편집 중이던 핀 #{id} 이 목록에서 빠졌습니다(다른 쪽에서 닫았거나 지움)', { id: card.id }),
@@ -192,6 +191,8 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
     });
   }
   if (!SECTION_SEEN.open) {
+    // Start on an actionable list. Polls must never change the user's selection.
+    if (!lists.openHere.length && lists.reviewAll.some((pin) => pdoc(pin) === DOC || !DOC)) selectSection('review');
     setSectionSeen('open', new Set(OPEN_ALL.map((pin) => pin.id)));
     setSectionSeen('review', new Set(REVIEW_ALL.map((pin) => pin.id)));
     setSectionSeen('done', new Set(DONE_ALL.map((pin) => pin.id)));
@@ -274,27 +275,29 @@ function serverActivePinIds(): ReadonlySet<number> | null {
 async function loadServerPins(): Promise<boolean> {
   return (await loadPinsNow()) && serverPinsCurrent();
 }
-// A bottom sheet shows one list at a time. Its choice and scroll offsets are local to this
-// visit. The desktop's independently collapsible sections keep their own preferences.
+// One tab selection survives changes between the panel and the sheet.
 type SheetSection = 'open' | 'review' | 'done';
-let sheetSection: SheetSection = 'open';
 const sheetOffsets = { open: 0, review: 0, done: 0 };
 
 function sectionVisible(key: SheetSection) {
-  return LAYOUT === LAYOUT_MODE.NARROW ? sheetSection === key : !!SECTION_OPEN[key];
+  return SECTION_OPEN[key];
+}
+
+function currentSection(): SheetSection {
+  return SECTION_OPEN.review ? 'review' : SECTION_OPEN.done ? 'done' : 'open';
 }
 
 function chooseSheetSection(key: SheetSection) {
-  if (LAYOUT !== LAYOUT_MODE.NARROW || key === sheetSection) return;
-  if (SIDE_OPEN) sheetOffsets[sheetSection] = listScroller().scrollTop;
-  sheetSection = key;
+  if (sectionVisible(key)) return;
+  if (SIDE_OPEN) sheetOffsets[currentSection()] = listScroller().scrollTop;
+  selectSection(key);
 }
 
 function drawSheetTabs(open: number, review: number, done: number) {
   const group = $('#sheet-tabs');
   const counts = { open, review, done };
-  const narrow = LAYOUT === LAYOUT_MODE.NARROW;
-  $('#list').dataset.section = narrow ? sheetSection : '';
+  const sheetSection = currentSection();
+  $('#list').dataset.section = sheetSection;
   for (const button of group.querySelectorAll('button')) {
     const key = button.dataset.sec;
     if (key !== 'open' && key !== 'review' && key !== 'done') continue;
@@ -309,22 +312,17 @@ function drawSheetTabs(open: number, review: number, done: number) {
   }
   roveSegment(group);
   $('#sheet-empty').hidden =
-    !narrow ||
     !!counts[sheetSection] ||
     offersIn(sheetSection) ||
     (sheetSection === 'open' && (!$('#empty').hidden || !!OPEN_ALL.length));
 }
 
-// [검토 M], the review chip and a review message's [보기]: the review section, opened and scrolled to; its dot goes
+// [검토 M] and a review message's [보기]: the review section, opened and scrolled to; its dot goes
 // (seen).
 function gotoReview() {
   noticeSeen(NOTICE_DOT.RV);
   if (!listReview().length && REVIEW_ALL.length && multiDoc()) setShowAll(true);
-  if (LAYOUT === LAYOUT_MODE.NARROW) chooseSheetSection('review');
-  else if (!SECTION_OPEN.review) {
-    setSectionOpen('review', true);
-    savePrefs({ sec: SECTION_OPEN });
-  }
+  chooseSheetSection('review');
   drawPins();
   setSide(true);
   requestAnimationFrame(() => {
@@ -332,22 +330,15 @@ function gotoReview() {
     if (section && !section.hidden) section.scrollIntoView({ block: 'start', behavior: scrollMotion() });
   });
 }
-function toggleSection(key: string | undefined, force?: boolean) {
-  if (key === undefined || !(key in SECTION_OPEN_DEFAULT)) return;
-  if (LAYOUT === LAYOUT_MODE.NARROW && (key === 'open' || key === 'review' || key === 'done')) {
-    if (key === 'review') noticeSeen(NOTICE_DOT.RV);
-    const revealOtherDocs =
-      key === 'review' && !MENTION_ONLY && !listReview().length && REVIEW_ALL.length && multiDoc();
-    if (key === sheetSection && !revealOtherDocs) return;
-    if (revealOtherDocs) setShowAll(true);
-    chooseSheetSection(key);
-    drawPins();
-    listScroller().scrollTop = sheetOffsets[key];
-    return;
-  }
-  setSectionOpen(key, force === undefined ? !SECTION_OPEN[key] : !!force);
-  savePrefs({ sec: SECTION_OPEN });
+function toggleSection(key: string | undefined) {
+  if (key !== 'open' && key !== 'review' && key !== 'done') return;
+  if (key === 'review') noticeSeen(NOTICE_DOT.RV);
+  const revealOtherDocs = key === 'review' && !MENTION_ONLY && !listReview().length && REVIEW_ALL.length && multiDoc();
+  if (sectionVisible(key) && !revealOtherDocs) return;
+  if (revealOtherDocs) setShowAll(true);
+  chooseSheetSection(key);
   drawPins();
+  listScroller().scrollTop = sheetOffsets[key];
 }
 // Redraws the pin panel from the lists (sections, counts, the Trash count, a reply in progress, the undo rows and notes
 // and the banners of platform/notices.ts, keeping a focus that was in one) - and, while the changes view shows a pin,
@@ -387,6 +378,8 @@ function drawPins() {
       active.matches('.e-note,.e-sg-text')
         ? active
         : null;
+  // Keep typing on the same card if a poll moves it to another tab.
+  if (replyFocus && REPLY && replyField?.closest('#list')) openSectionFor(REPLY.id);
   const editArea = editField,
     editFocus = editArea ? [editArea.selectionStart, editArea.selectionEnd] : null,
     cardFocus = cardFocusKeep();
@@ -561,7 +554,7 @@ function marks() {
   } // the Markdown surface marks its lines (markdown/view.ts)
   $$('.mark').forEach((mark) => mark.remove());
   pinVerdicts().drawLines();
-  // Awaiting-review pins are also drawn as purple marks - so the reviewer can see right there what was fixed (unrelated
+  // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
   // to an open pin's overlap/editing). A figure pin is drawn where the server found its element in this build (see
   // pinPlace), and a found element is no estimate.
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
@@ -629,14 +622,8 @@ function openSectionFor(id: number | null) {
   if (!pin) return false;
   const state = pinState(pin),
     key = state === PIN_STATE.REVIEW ? 'review' : state === PIN_STATE.DONE ? 'done' : 'open';
-  if (LAYOUT === LAYOUT_MODE.NARROW) {
-    if (sheetSection === key) return false;
-    chooseSheetSection(key);
-    return true;
-  }
-  if (SECTION_OPEN[key]) return false;
-  setSectionOpen(key, true);
-  savePrefs({ sec: SECTION_OPEN });
+  if (sectionVisible(key)) return false;
+  chooseSheetSection(key);
   return true;
 }
 // A walk opens one compact card at a time. Preserve cards expanded separately, edits and replies.

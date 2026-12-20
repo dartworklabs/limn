@@ -916,11 +916,14 @@ const NO_HOVER_QUERY = matchMedia('(hover:none)');
 const TIP = $('#tip');
 let tipTimer = undefined,
   armedTipElement = null,
-  MOUSE_AT = null;
+  MOUSE_AT = null,
+  waitForMotion = false;
 document.addEventListener(
   'mousemove',
   (event) => {
+    if (MOUSE_AT && event.clientX === MOUSE_AT[0] && event.clientY === MOUSE_AT[1]) return;
     MOUSE_AT = [event.clientX, event.clientY];
+    if (waitForMotion) hoverTip(event);
   },
   { passive: true },
 );
@@ -1073,11 +1076,22 @@ function inputFromKey(event) {
 document.addEventListener('keydown', inputFromKey, true);
 // Whether the last input was a key that navigates (inputFromKey): a focus that follows it is the keyboard's.
 const keyInput = () => document.documentElement.dataset.input === 'key';
-document.addEventListener('mouseover', (event) => {
+function hoverTip(event) {
+  waitForMotion = false;
   if (touchRecent() || NO_HOVER_QUERY.matches) return;
   const target = eventElement(event);
-  armTip(target ? findClosest(target, '[data-tip]', HTMLElement) : null);
-});
+  const element = target ? findClosest(target, '[data-tip]', HTMLElement) : null;
+  // Opening a panel can send mouseover for a new control under a stationary pointer.
+  // Dismiss the covered description and wait for intentional motion within the new control.
+  if (MOUSE_AT && event.type === 'mouseover' && event.clientX === MOUSE_AT[0] && event.clientY === MOUSE_AT[1]) {
+    if (element === armedTipElement) return;
+    hideTip();
+    waitForMotion = !!element;
+    return;
+  }
+  armTip(element);
+}
+document.addEventListener('mouseover', hoverTip);
 // Puts the focus back on an element the page drew again in place of the control that had it (keepSegmentFocus,
 // main.ts). It is no new focus: after a key it shows the element's description as the keyboard's focus does, after a
 // press it shows none. A rung chosen with the mouse is drawn again once more when the excerpt's lines come back
@@ -1796,8 +1810,7 @@ function savePrefs(patch) {
     } catch (error) {}
   }
 })();
-// List sections (docs/handbook/viewer.md §목록 구획): expanded/collapsed per section, remembered in pinPrefs.sec.
-// Defaults: open pins and awaiting review expanded, done collapsed. SECTION_SEEN holds, per section, the ids known at
+// Read legacy panel preferences without writing them back. SECTION_SEEN holds, per section, the ids known at
 // the first load plus everything the section held while expanded - while collapsed, a listed id not in it is counted as
 // 'new N' on the header.
 const SECTION_OPEN_DEFAULT = { open: true, review: true, done: false };
@@ -1812,7 +1825,10 @@ function countNewInSection(seen, ids) {
   if (!seen) return 0;
   return ids.filter((id) => !seen.has(id)).length;
 }
-let SECTION_OPEN = readSectionsExpanded(prefs().sec);
+// Interpret an old single expanded section as the initial tab. Ambiguous
+// accordion preferences start at open pins. Tab changes stay local to this visit.
+const SECTION_OPEN = readSectionsExpanded(prefs().sec);
+selectSection(!SECTION_OPEN.open && SECTION_OPEN.review ? 'review' : 'open');
 const SECTION_SEEN = {
   open: null,
   review: null,
@@ -1857,10 +1873,8 @@ function setTheme(theme) {
   applyTheme();
 }
 
-// Sets whether list section `section` is expanded, for another module that changes it (ADR-0042 D1): the assignment,
-// nothing more (saving it is the caller's).
-function setSectionOpen(section, open) {
-  SECTION_OPEN[section] = open;
+function selectSection(section) {
+  for (const key in SECTION_OPEN) SECTION_OPEN[key] = key === section;
 }
 // Sets the ids list section `section` has seen, for another module that changes them (ADR-0042 D1).
 function setSectionSeen(section, ids) {
@@ -3317,6 +3331,7 @@ function drawChips() {
 // words give way (ellipsis, .nt-t) - never its [되돌리기] - then it moves left until it fits. A page verdict line's
 // chip stands in the line's row (notices.css), which already keeps out of all of that (sizePageLines): nothing to move.
 function chipInRoom(chip, anchor) {
+  chip.style.translate = '';
   if (anchor.classList.contains('pv')) return;
   const scroller = $('#left'),
     panel = $('#right'),
@@ -3341,8 +3356,17 @@ function chipInRoom(chip, anchor) {
   }
   if (right - left <= 0) return;
   if (firstRect.width > right - left) chip.style.maxWidth = Math.floor(right - left) + 'px';
-  const chipRect = chip.getBoundingClientRect(),
-    over = chipRect.right - right,
+  const chipRect = chip.getBoundingClientRect();
+  // A sticky verdict row can pass under the saved mark. Keep both its choices and Undo reachable.
+  const choices = anchor.closest('.pgw')?.querySelector(':scope > .pv > .vd-btns')?.getBoundingClientRect();
+  if (choices && choices.width && chipRect.bottom > choices.top && chipRect.top < choices.bottom) {
+    const end = choices.left - 8;
+    if (end - left >= chipRect.width) right = Math.min(right, end);
+    else if (choices.top - chipRect.height - 8 >= scrollerRect.top) {
+      chip.style.translate = '0 ' + Math.floor(choices.top - chipRect.bottom - 8) + 'px';
+    }
+  }
+  const over = chipRect.right - right,
     under = left - chipRect.left;
   if (over > 0) chip.style.left = Math.round(chip.offsetLeft - Math.min(over, chipRect.left - left)) + 'px';
   else if (under > 0) chip.style.left = Math.round(chip.offsetLeft + under) + 'px';
@@ -3817,6 +3841,201 @@ function isOwner() {
   return !!(typeof META !== 'undefined' && META && META.me && META.me.role === ROLE.OWNER);
 }
 
+// ------------------------------------------------ Scrolling the reading area: jumps, glides and arrival
+// A jump's target and the glide that takes the pages there, the scroll a hand made, and the watch that lands a jump
+// where it says once the pages rest (arrivalWatch); every surface and the pin list jump through these.
+// The pages rest on a jump's place within this (a glide ends on or next to its pixel).
+const FIGURE_REST_PX = 2;
+// Every jump of the PDF area - a page, an outline entry's place, a card's [보기]; each glide starts this watch with its
+// place, a function that measures it now - lands where it says once the pages rest. The glide's place is reckoned at
+// its start, and the layout can still move under it: a save's list reload redraws hundreds of lines and stalls the
+// glide past its guard (JUMP_TARGET lapses after a second), which gives scroll anchoring back, and the anchoring's
+// adjustment can leave the figure tens to hundreds of pixels off; a line fitted on the way moves the pages after it,
+// and a glide may not be written to (letLineBlocks). So each time the pages come to rest - after ARRIVAL_REST_MS
+// without a scroll, the glide guard down - it measures the place again and glides the rest (glideTo: the guard and the
+// held anchoring again), at most ARRIVAL_FIXES times, until ARRIVAL_SETTLE_MS after the rest that found nothing to do:
+// each correction counts the window again from its own rest, which is always measured. A window counted from the first
+// rest would close on a correction stopped on its way, whose guard lapses up to two seconds later, and leave the figure
+// short by what remains. It only settles what nobody asked for: anything the person does meanwhile - a press, a key, a
+// wheel or a touch anywhere, a window resize - lets it go (arrivalLetGo), for that starts a move of its own (a card's
+// mark, a search hit, a zoom, another page) the watch must not undo; so do the person's scroll (HAND_ON_PAGES), another
+// document and the pages not shown. A script that scrolls to show something lets it go too, with no input before it
+// (endJumpForScroll: a search hit landing as the PDF's text is read, in the middle of a jump); a script that only keeps
+// what is on screen does not, and may stop the glide: the place moved with it, and the settling goes on. A scroll by
+// anything else, once the pages have rested at the place, lets it go at that rest: the place stayed and the pages left
+// it, which is no layout's doing (at). A new jump replaces it. An instant jump needs no watch: nothing is on its way
+// when a pass comes, and the pass keeps the view itself.
+const ARRIVAL_REST_MS = 120,
+  ARRIVAL_SETTLE_MS = 2000,
+  ARRIVAL_FIXES = 3;
+let ARRIVAL = null,
+  ARRIVAL_TIMER = 0;
+/** @param place - the scrollTop the jump goes to, measured now; null once it is gone */
+function arrivalWatch(place) {
+  ARRIVAL = { place, hand: HAND_SCROLL_AT, doc: DOC, fixes: 0, until: 0, at: null };
+  arrivalSoon();
+}
+// Measures again at the next rest: ARRIVAL_REST_MS from now, unless another scroll comes first.
+function arrivalSoon() {
+  clearTimeout(ARRIVAL_TIMER);
+  ARRIVAL_TIMER = setTimeout(arrivalSettle, ARRIVAL_REST_MS);
+}
+// Ends the watch: the person or a script has started a move of its own.
+function arrivalLetGo() {
+  if (!ARRIVAL) return;
+  ARRIVAL = null;
+  clearTimeout(ARRIVAL_TIMER);
+}
+// The watch at a rest: lets go, waits for the glide, records the pages at the place, or glides the rest.
+function arrivalSettle() {
+  const arrival = ARRIVAL,
+    pdfArea = $('#left');
+  if (!arrival) return;
+  if (arrival.hand !== HAND_SCROLL_AT || arrival.doc !== DOC || !pdfArea.getClientRects().length) {
+    ARRIVAL = null;
+    return;
+  }
+  // Still on its way.
+  if (JUMP_TARGET !== null || isAutoScrolling()) {
+    arrivalSoon();
+    return;
+  }
+  const now = performance.now();
+  if (!arrival.until) arrival.until = now + ARRIVAL_SETTLE_MS;
+  else if (now > arrival.until) {
+    ARRIVAL = null;
+    return;
+  }
+  const place = arrival.place();
+  if (place === null) {
+    ARRIVAL = null;
+    return;
+  }
+  const to = Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, place));
+  if (Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX) {
+    arrival.at = to;
+    return;
+  }
+  if (arrival.fixes >= ARRIVAL_FIXES || (arrival.at !== null && Math.abs(arrival.at - to) <= FIGURE_REST_PX)) {
+    ARRIVAL = null;
+    return;
+  }
+  arrival.fixes++;
+  arrival.until = 0;
+  arrival.at = null;
+  glideTo(to);
+  arrivalSoon();
+}
+// Whether the pages are gliding where a jump sent them (the outline, the page list, a card's [보기]): the PDF area is
+// scrolling
+// - from a scroll event to its scrollend (where the browser has none, 160ms after the last scroll) - and no wheel,
+//   touch,
+// press or scrolling key of the person's came in the 500ms before it began. While it glides the page under the reading
+// line is one it passes, not the one asked for: a verdict key or Enter then would act on a page scrolled past. A scroll
+// the person makes goes on acting at once; an instant jump ends at once.
+let LAST_SCROLL_AT = 0,
+  HAND_SCROLL_AT = 0,
+  IS_GLIDING = false,
+  JUMP_TARGET = null;
+const HAND_ON_PAGES = () => {
+  HAND_SCROLL_AT = performance.now();
+  IS_GLIDING = false;
+  setJumpTarget(null);
+}; // the person takes the pages over
+// A script is about to scroll the PDF area to show something - a search hit, a mark, a box, a line, another document -
+// so a jump on its way is over: its guard comes down, and its settling, which would glide the pages back, lets go. No
+// input need come before: a search hit lands when the PDF's text has been read. A write that only keeps what is on
+// screen across a layout change does not come here (restoreAnchor, letLineBlocks, setSelectMode, zoomRestore,
+// settleBesideTurn): it moves with the place, so the settling stays right. test_viewer_scroll_writes.py holds the list:
+// a new scripted scroll has to be put in it. Given what it shows as a place, the pages settle there when a glide was on
+// its way: the write stops it a frame or two late.
+function endJumpForScroll(place) {
+  arrivalLetGo();
+  if (JUMP_TARGET === null) return;
+  setJumpTarget(null);
+  IS_GLIDING = false;
+  if (place) arrivalWatch(place);
+}
+// Sets where a jump is going (JUMP_TARGET, null when none), and while it goes holds the PDF area's scroll anchoring off
+// (#left.pv-glide, frame.css). WebKit ends a smooth scroll at any anchoring adjustment of its scroller, and on the way
+// the lines are drawn again as each page passes under the reading line, so on a phone a long jump would rest short of
+// its page. The glide's place is reckoned at its start and nothing above it changes size on the way (the lines keep
+// their heights, a far one its drawn one), so there is nothing for anchoring to keep in the meantime. A jump that does
+// not end at its place - the browser stopped it short, a document switch or a rebuild took the pages over, a late
+// scroll end of an earlier scroll came instead of its own - is let go once the pages have been still for a second, as
+// the guard lets it go (isAutoScrolling): the hold is never left on, which would take anchoring from a line changing
+// height above the view. Checked past settle()'s timer window (IDLE_TIMER_MS) so that a test waiting for quiet does not
+// wait it out.
+let JUMP_TIMER = 0;
+function setJumpTarget(target) {
+  JUMP_TARGET = target;
+  $('#left').classList.toggle('pv-glide', target !== null);
+  clearTimeout(JUMP_TIMER);
+  if (target !== null) JUMP_TIMER = setTimeout(lapseJump, 1100);
+}
+function lapseJump() {
+  if (JUMP_TARGET === null) return;
+  if (performance.now() - LAST_SCROLL_AT >= 1000) setJumpTarget(null);
+  else JUMP_TIMER = setTimeout(lapseJump, 1100);
+}
+const HAS_SCROLLEND = 'onscrollend' in window;
+function isAutoScrolling() {
+  return IS_GLIDING && performance.now() - LAST_SCROLL_AT < (HAS_SCROLLEND ? 1000 : 160);
+}
+// Every smooth jump of the PDF area starts here (a page, an outline entry's place, a card's [보기]): it is a glide from
+// now, not from its first scroll event a frame later, in which a digit would act on the page being left, and whatever
+// the hand did just before - a recent wheel would make the guard take the jump for the person's own scroll. Nothing to
+// glide (reduced motion, or already there): no guard, no scroll event would end it. Returns how the jump's scroll goes
+// (scrollMotion, read once here, so the guard and the scroll agree).
+/** @param to - the scrollTop it goes to */
+function armGlide(to) {
+  const area = $('#left'),
+    top = Math.max(0, Math.min(area.scrollHeight - area.clientHeight, to)),
+    how = scrollMotion();
+  if (how === 'smooth' && Math.abs(top - area.scrollTop) > 1) {
+    setJumpTarget(top);
+    IS_GLIDING = true;
+    LAST_SCROLL_AT = performance.now();
+  } else if (JUMP_TARGET !== null) {
+    setJumpTarget(null);
+    IS_GLIDING = false;
+  } // this scroll replaces a glide in flight (reduced motion turned on during it): its guard goes with it
+  return how;
+}
+function glideTo(top) {
+  $('#left').scrollTo({ top, behavior: armGlide(top) });
+}
+/** The scrollTop that brings an element to the top of the PDF area, or its middle to the area's middle (center). */
+function scrollTopFor(element, block) {
+  const area = $('#left'),
+    rect = element.getBoundingClientRect(),
+    areaRect = area.getBoundingClientRect();
+  return (
+    area.scrollTop +
+    (block === 'center'
+      ? rect.top + rect.height / 2 - (areaRect.top + area.clientTop + area.clientHeight / 2)
+      : rect.top - areaRect.top - area.clientTop)
+  );
+}
+function glideInto(element, block) {
+  element.scrollIntoView({ behavior: armGlide(scrollTopFor(element, block)), block: block || 'start' });
+}
+
+// JUMP_TARGET: the scrollTop a jump is going to
+
+// Set IS_GLIDING and LAST_SCROLL_AT, which this module declares, for the scroll listeners of verdict/flow-line.ts:
+// the assignment each made, nothing more.
+function setGliding(value) {
+  IS_GLIDING = value;
+}
+function setLastScrollAt(value) {
+  LAST_SCROLL_AT = value;
+}
+// How far under the top of the PDF pane the reading line is: a quarter of the pane's height, at most 160px.
+function readingDepth(pane) {
+  return pane ? Math.min(160, pane.clientHeight / 4) : 0;
+}
+
 // The width last shown and its bounds - the handle's ARIA value while the panel is open (gripAria).
 let SIDE_SHOWN = null;
 // Shows a panel width without saving it: #right, --side-w, and the handle's ARIA while the panel is open.
@@ -4246,6 +4465,8 @@ function applyLayout() {
   Object.values(LAYOUT_BAND).forEach((eachBand) => body.classList.toggle('band-' + eachBand, eachBand === band));
   body.classList.toggle('mid-overlay', overlay);
   body.classList.toggle('compact', mode !== LAYOUT_MODE.WIDE);
+  // Panel placement and the document tools have different space requirements.
+  body.classList.toggle('doc-header', mode !== LAYOUT_MODE.NARROW && band !== LAYOUT_BAND.SHORT);
   setSideOpen(
     mode === LAYOUT_MODE.WIDE
       ? preferences.sideClosed !== true
@@ -4280,9 +4501,8 @@ function applyLayout() {
   if (keep && document.activeElement !== keep) keep.focus({ preventScroll: true });
   return true;
 }
-// Keep Tab in visual order. The sheet puts navigation and tools on the left, then the centred
-// grabber, then selection and the pin/review pair. The mid row starts with selection and also
-// ends on the pin pair. Restore focus after moving controls between their containers.
+// Match keyboard order to the visible controls. Move the shared toolbar, search
+// and tab switcher as units and restore focus after reparenting them.
 function placeBarTools() {
   const bar = $('#bar1'),
     pinGroup = findElement(bar, '.bar-l', Element),
@@ -4290,9 +4510,18 @@ function placeBarTools() {
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
     search = $('#doc-search'),
-    had = !!focused && (bar.contains(focused) || search.contains(focused) || focused === $('#nav-page'));
+    had =
+      !!focused &&
+      ($('#sheet-tabs').contains(focused) ||
+        bar.contains(focused) ||
+        search.contains(focused) ||
+        focused === $('#nav-page'));
   // Keep keyboard order and visual order together as the controls move between headers.
-  if (LAYOUT === LAYOUT_MODE.WIDE) {
+  const tabs = $('#sheet-tabs');
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    if (tabs.parentElement !== toolsGroup) toolsGroup.prepend(tabs);
+  } else if (tabs.nextElementSibling !== $('#list')) $('#list').before(tabs);
+  if (document.body.classList.contains('doc-header')) {
     const strip = $('#section-strip');
     if (bar.parentElement !== strip) strip.append(bar, search);
   } else {
@@ -4307,7 +4536,7 @@ function placeBarTools() {
     const anchor = BAND === LAYOUT_BAND.TABLET_SHEET || LAYOUT === LAYOUT_MODE.MID ? $('#doc-links') : $('#split-open');
     if (pages.previousElementSibling !== anchor) anchor.after(pages);
   }
-  if (LAYOUT === LAYOUT_MODE.MID) {
+  if (BAND === LAYOUT_BAND.SHORT) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
       bar.append(toolsGroup, pinGroup);
@@ -4331,11 +4560,8 @@ function draftOpen() {
 }
 // Draws the panel state (docs/handbook/viewer.md §패널 폭과 시트 높이): the body classes (with the phone sheet's
 // composing lift, the phone only), both [핀 N] toggles - the tool bar's and the nav bar's
-// - with the open count and the draft dot, the handle's ARIA and the back-gesture layer. Their name says what they
-// show: the nav bar's icon and pill '패널 펴기 · 열린 핀 11 · 검토 대기 1', every compact bar's chip half '핀 11 · 패널
-// 펴기' (+ ' · 작성 중' for a draft). Also the build
-// error chip, which shows while the panel holding the error is collapsed (syncBuildErrChip). Idempotent and cheap:
-// drawPins() calls it on every redraw. The panel keeps its open layout while it slides out.
+// - with the same open and review counts, draft dot, handle ARIA and back-gesture layer.
+// The panel keeps its open layout while it slides out.
 function applySide() {
   const open = SIDE_OPEN,
     body = document.body,
@@ -4363,7 +4589,7 @@ function applySide() {
     translate(open ? '패널 접기' : '패널 펴기') +
     ' · ' +
     translateTemplate('열린 핀 {n}', { n: pinCount }) +
-    (reviewCount && LAYOUT !== LAYOUT_MODE.MID ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
+    (reviewCount ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
     (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
@@ -4475,7 +4701,7 @@ function focusSideToggle() {
     ($('#right').contains(focused) &&
       !$('#bar2').contains(focused) &&
       !(LAYOUT !== LAYOUT_MODE.WIDE && $('#bar1').contains(focused)));
-  if (hidden) (LAYOUT === LAYOUT_MODE.WIDE ? $('#nav-side') : $('#btn-side')).focus({ preventScroll: true });
+  if (hidden) ($('#nav-side').hidden ? $('#btn-side') : $('#nav-side')).focus({ preventScroll: true });
 }
 // A persistent toggle keeps keyboard focus. A collapsing panel only releases focus from controls it hides.
 function toggleSide() {
@@ -4497,6 +4723,7 @@ function coachSideCollapsed() {
 function relayout() {
   const listeners = relayoutListeners();
   const anchor = topAnchor(),
+    reading = anchor && document.querySelector('#doc .pv') ? topAnchor(readingDepth($('#left'))) : null,
     changed = applyLayout();
   if (changed && META) for (const listener of listeners) listener.layoutChanged?.();
   applySideWidth();
@@ -4507,7 +4734,12 @@ function relayout() {
   if (!META && $('#left').getClientRects().length) return;
   for (const listener of listeners) listener.areaShared?.();
   for (const listener of listeners) listener.widthsApplied?.();
-  restoreAnchor(anchor);
+  // Moving the verdict controls changes the gap between pages. When scale stays
+  // fixed, hold the page being read even if the previous page still touches the top.
+  const held = changed && reading && reading.page !== anchor?.page ? document.getElementById('p' + reading.page) : null;
+  if (held && reading && Math.abs(held.getBoundingClientRect().height - reading.h) < 0.5)
+    restoreAnchor({ ...reading, frac: 0, gap: reading.y });
+  else restoreAnchor(anchor);
   for (const listener of listeners) listener.anchorRestored?.();
   hideTip();
   if (COMPOSE.current) for (const listener of listeners) listener.selectionHeld?.();
@@ -4516,12 +4748,10 @@ function relayout() {
   keepFieldInView();
   for (const listener of listeners) listener.fieldKeptInView?.();
 }
-// The height a list section header (sticky) sticks below. In compact, #right is the scroll box and the tool bar (#bar1,
-// which holds the sheet handle in narrow) is already stuck above it, so the header sticks below that. In wide, #list
-// itself is the scroll box, so this is 0.
+// Keep the active list's actions under the sticky tab switcher or the sheet handle.
 function stickTop() {
   let offset = 0;
-  const bar = $('#bar1');
+  const bar = document.body.classList.contains('doc-header') ? $('#sheet-tabs') : $('#bar1');
   if (LAYOUT !== LAYOUT_MODE.WIDE && bar) {
     const barStyle = getComputedStyle(bar);
     if (barStyle.position === 'sticky') offset = Math.round((parseFloat(barStyle.top) || 0) + bar.offsetHeight);
@@ -4957,7 +5187,7 @@ function placeMore() {
   if (menu.hasAttribute('data-zoom-only')) {
     const bar = $('#bar1').getBoundingClientRect();
     // A fully raised pin sheet can leave no space above its toolbar.
-    const below = bar.top < 56;
+    const below = bar.top < window.innerHeight / 2;
     menu.style.setProperty('--zoom-top', below ? bar.bottom + 4 + 'px' : 'auto');
     menu.style.setProperty('--zoom-bottom', below ? 'auto' : window.innerHeight - bar.top + 4 + 'px');
     menu.style.setProperty('--zoom-left', rect.left + 'px');
@@ -9384,7 +9614,7 @@ function reloadForUpdate() {
 // ---------------------------------------- The status line (docs/handbook/viewer.md §모바일 레이아웃, 상태는 한곳에 모은다)
 // One element, #status, shows one state at a time on every band, in the band's place (placeStatus): a button in the
 // phone and tablet sheet toolbar (#status-dock, in the search row while it replaces the toolbar on phones), a
-// short text in the short band's top row and the middle of the mid action row (#status-slot), and on the desktop (wide)
+// short text in the short band's top row, and in layouts with a document header
 // a line under the status chips (#status-wide). The line is the compact face of those chips: whenever one of them
 // changes (a MutationObserver on #bar2) it is drawn again from the state they come from. It also carries the messages
 // of platform/notices.ts (LINE): background events, first-visit hints and an undo whose place has left the screen - the
@@ -9985,7 +10215,7 @@ function placeStatusListSoon() {
 }
 
 // Moves #status to the band's place - the sheet toolbar (phone, tablet sheet), the short band's top row after the
-// view switch, the mid action row's middle, the desktop's line under its status chips (#status-wide) - keeping a focus
+// view switch, or the pin panel's status line (#status-wide) - keeping a focus
 // that was inside it, then draws it. An open '+N' list folds: it was placed for the old band.
 function placeStatus() {
   const line = $('#status'),
@@ -10001,9 +10231,7 @@ function placeStatus() {
   } else if (dock.parentNode !== $('#sr-news').parentNode) $('#sr-news').before(dock);
   if (BAND === LAYOUT_BAND.SHORT) {
     if (line.previousElementSibling !== $('#view-switch')) $('#view-switch').after(line);
-  } else if (LAYOUT === LAYOUT_MODE.MID) {
-    if (line.parentNode !== $('#status-slot')) $('#status-slot').appendChild(line);
-  } else if (LAYOUT === LAYOUT_MODE.WIDE) {
+  } else if (LAYOUT !== LAYOUT_MODE.NARROW) {
     if (line.parentNode !== $('#status-wide')) $('#status-wide').appendChild(line);
   } else if (line.parentNode !== $('#status-dock')) $('#status-dock').appendChild(line);
   if (had && active) active.focus({ preventScroll: true });
@@ -10225,197 +10453,6 @@ async function rebuild(force) {
     BUILD.asked = true;
     await pollBuild();
   } catch (error) {}
-}
-
-// ------------------------------------------------ Scrolling the reading area: jumps, glides and arrival
-// A jump's target and the glide that takes the pages there, the scroll a hand made, and the watch that lands a jump
-// where it says once the pages rest (arrivalWatch); every surface and the pin list jump through these.
-// The pages rest on a jump's place within this (a glide ends on or next to its pixel).
-const FIGURE_REST_PX = 2;
-// Every jump of the PDF area - a page, an outline entry's place, a card's [보기]; each glide starts this watch with its
-// place, a function that measures it now - lands where it says once the pages rest. The glide's place is reckoned at
-// its start, and the layout can still move under it: a save's list reload redraws hundreds of lines and stalls the
-// glide past its guard (JUMP_TARGET lapses after a second), which gives scroll anchoring back, and the anchoring's
-// adjustment can leave the figure tens to hundreds of pixels off; a line fitted on the way moves the pages after it,
-// and a glide may not be written to (letLineBlocks). So each time the pages come to rest - after ARRIVAL_REST_MS
-// without a scroll, the glide guard down - it measures the place again and glides the rest (glideTo: the guard and the
-// held anchoring again), at most ARRIVAL_FIXES times, until ARRIVAL_SETTLE_MS after the rest that found nothing to do:
-// each correction counts the window again from its own rest, which is always measured. A window counted from the first
-// rest would close on a correction stopped on its way, whose guard lapses up to two seconds later, and leave the figure
-// short by what remains. It only settles what nobody asked for: anything the person does meanwhile - a press, a key, a
-// wheel or a touch anywhere, a window resize - lets it go (arrivalLetGo), for that starts a move of its own (a card's
-// mark, a search hit, a zoom, another page) the watch must not undo; so do the person's scroll (HAND_ON_PAGES), another
-// document and the pages not shown. A script that scrolls to show something lets it go too, with no input before it
-// (endJumpForScroll: a search hit landing as the PDF's text is read, in the middle of a jump); a script that only keeps
-// what is on screen does not, and may stop the glide: the place moved with it, and the settling goes on. A scroll by
-// anything else, once the pages have rested at the place, lets it go at that rest: the place stayed and the pages left
-// it, which is no layout's doing (at). A new jump replaces it. An instant jump needs no watch: nothing is on its way
-// when a pass comes, and the pass keeps the view itself.
-const ARRIVAL_REST_MS = 120,
-  ARRIVAL_SETTLE_MS = 2000,
-  ARRIVAL_FIXES = 3;
-let ARRIVAL = null,
-  ARRIVAL_TIMER = 0;
-/** @param place - the scrollTop the jump goes to, measured now; null once it is gone */
-function arrivalWatch(place) {
-  ARRIVAL = { place, hand: HAND_SCROLL_AT, doc: DOC, fixes: 0, until: 0, at: null };
-  arrivalSoon();
-}
-// Measures again at the next rest: ARRIVAL_REST_MS from now, unless another scroll comes first.
-function arrivalSoon() {
-  clearTimeout(ARRIVAL_TIMER);
-  ARRIVAL_TIMER = setTimeout(arrivalSettle, ARRIVAL_REST_MS);
-}
-// Ends the watch: the person or a script has started a move of its own.
-function arrivalLetGo() {
-  if (!ARRIVAL) return;
-  ARRIVAL = null;
-  clearTimeout(ARRIVAL_TIMER);
-}
-// The watch at a rest: lets go, waits for the glide, records the pages at the place, or glides the rest.
-function arrivalSettle() {
-  const arrival = ARRIVAL,
-    pdfArea = $('#left');
-  if (!arrival) return;
-  if (arrival.hand !== HAND_SCROLL_AT || arrival.doc !== DOC || !pdfArea.getClientRects().length) {
-    ARRIVAL = null;
-    return;
-  }
-  // Still on its way.
-  if (JUMP_TARGET !== null || isAutoScrolling()) {
-    arrivalSoon();
-    return;
-  }
-  const now = performance.now();
-  if (!arrival.until) arrival.until = now + ARRIVAL_SETTLE_MS;
-  else if (now > arrival.until) {
-    ARRIVAL = null;
-    return;
-  }
-  const place = arrival.place();
-  if (place === null) {
-    ARRIVAL = null;
-    return;
-  }
-  const to = Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, place));
-  if (Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX) {
-    arrival.at = to;
-    return;
-  }
-  if (arrival.fixes >= ARRIVAL_FIXES || (arrival.at !== null && Math.abs(arrival.at - to) <= FIGURE_REST_PX)) {
-    ARRIVAL = null;
-    return;
-  }
-  arrival.fixes++;
-  arrival.until = 0;
-  arrival.at = null;
-  glideTo(to);
-  arrivalSoon();
-}
-// Whether the pages are gliding where a jump sent them (the outline, the page list, a card's [보기]): the PDF area is
-// scrolling
-// - from a scroll event to its scrollend (where the browser has none, 160ms after the last scroll) - and no wheel,
-//   touch,
-// press or scrolling key of the person's came in the 500ms before it began. While it glides the page under the reading
-// line is one it passes, not the one asked for: a verdict key or Enter then would act on a page scrolled past. A scroll
-// the person makes goes on acting at once; an instant jump ends at once.
-let LAST_SCROLL_AT = 0,
-  HAND_SCROLL_AT = 0,
-  IS_GLIDING = false,
-  JUMP_TARGET = null;
-const HAND_ON_PAGES = () => {
-  HAND_SCROLL_AT = performance.now();
-  IS_GLIDING = false;
-  setJumpTarget(null);
-}; // the person takes the pages over
-// A script is about to scroll the PDF area to show something - a search hit, a mark, a box, a line, another document -
-// so a jump on its way is over: its guard comes down, and its settling, which would glide the pages back, lets go. No
-// input need come before: a search hit lands when the PDF's text has been read. A write that only keeps what is on
-// screen across a layout change does not come here (restoreAnchor, letLineBlocks, setSelectMode, zoomRestore,
-// settleBesideTurn): it moves with the place, so the settling stays right. test_viewer_scroll_writes.py holds the list:
-// a new scripted scroll has to be put in it. Given what it shows as a place, the pages settle there when a glide was on
-// its way: the write stops it a frame or two late.
-function endJumpForScroll(place) {
-  arrivalLetGo();
-  if (JUMP_TARGET === null) return;
-  setJumpTarget(null);
-  IS_GLIDING = false;
-  if (place) arrivalWatch(place);
-}
-// Sets where a jump is going (JUMP_TARGET, null when none), and while it goes holds the PDF area's scroll anchoring off
-// (#left.pv-glide, frame.css). WebKit ends a smooth scroll at any anchoring adjustment of its scroller, and on the way
-// the lines are drawn again as each page passes under the reading line, so on a phone a long jump would rest short of
-// its page. The glide's place is reckoned at its start and nothing above it changes size on the way (the lines keep
-// their heights, a far one its drawn one), so there is nothing for anchoring to keep in the meantime. A jump that does
-// not end at its place - the browser stopped it short, a document switch or a rebuild took the pages over, a late
-// scroll end of an earlier scroll came instead of its own - is let go once the pages have been still for a second, as
-// the guard lets it go (isAutoScrolling): the hold is never left on, which would take anchoring from a line changing
-// height above the view. Checked past settle()'s timer window (IDLE_TIMER_MS) so that a test waiting for quiet does not
-// wait it out.
-let JUMP_TIMER = 0;
-function setJumpTarget(target) {
-  JUMP_TARGET = target;
-  $('#left').classList.toggle('pv-glide', target !== null);
-  clearTimeout(JUMP_TIMER);
-  if (target !== null) JUMP_TIMER = setTimeout(lapseJump, 1100);
-}
-function lapseJump() {
-  if (JUMP_TARGET === null) return;
-  if (performance.now() - LAST_SCROLL_AT >= 1000) setJumpTarget(null);
-  else JUMP_TIMER = setTimeout(lapseJump, 1100);
-}
-const HAS_SCROLLEND = 'onscrollend' in window;
-function isAutoScrolling() {
-  return IS_GLIDING && performance.now() - LAST_SCROLL_AT < (HAS_SCROLLEND ? 1000 : 160);
-}
-// Every smooth jump of the PDF area starts here (a page, an outline entry's place, a card's [보기]): it is a glide from
-// now, not from its first scroll event a frame later, in which a digit would act on the page being left, and whatever
-// the hand did just before - a recent wheel would make the guard take the jump for the person's own scroll. Nothing to
-// glide (reduced motion, or already there): no guard, no scroll event would end it. Returns how the jump's scroll goes
-// (scrollMotion, read once here, so the guard and the scroll agree).
-/** @param to - the scrollTop it goes to */
-function armGlide(to) {
-  const area = $('#left'),
-    top = Math.max(0, Math.min(area.scrollHeight - area.clientHeight, to)),
-    how = scrollMotion();
-  if (how === 'smooth' && Math.abs(top - area.scrollTop) > 1) {
-    setJumpTarget(top);
-    IS_GLIDING = true;
-    LAST_SCROLL_AT = performance.now();
-  } else if (JUMP_TARGET !== null) {
-    setJumpTarget(null);
-    IS_GLIDING = false;
-  } // this scroll replaces a glide in flight (reduced motion turned on during it): its guard goes with it
-  return how;
-}
-function glideTo(top) {
-  $('#left').scrollTo({ top, behavior: armGlide(top) });
-}
-/** The scrollTop that brings an element to the top of the PDF area, or its middle to the area's middle (center). */
-function scrollTopFor(element, block) {
-  const area = $('#left'),
-    rect = element.getBoundingClientRect(),
-    areaRect = area.getBoundingClientRect();
-  return (
-    area.scrollTop +
-    (block === 'center'
-      ? rect.top + rect.height / 2 - (areaRect.top + area.clientTop + area.clientHeight / 2)
-      : rect.top - areaRect.top - area.clientTop)
-  );
-}
-function glideInto(element, block) {
-  element.scrollIntoView({ behavior: armGlide(scrollTopFor(element, block)), block: block || 'start' });
-}
-
-// JUMP_TARGET: the scrollTop a jump is going to
-
-// Set IS_GLIDING and LAST_SCROLL_AT, which this module declares, for the scroll listeners of verdict/flow-line.ts:
-// the assignment each made, nothing more.
-function setGliding(value) {
-  IS_GLIDING = value;
-}
-function setLastScrollAt(value) {
-  LAST_SCROLL_AT = value;
 }
 
 // ------------------------------------------------ Translation pair: its state
@@ -12380,7 +12417,7 @@ function searchFit() {
     return;
   }
   const barStyle = getComputedStyle(navigationBar),
-    root = getComputedStyle(document.documentElement),
+    root = getComputedStyle(searchRoot),
     px = (value) => parseFloat(value) || 0;
   let used = 0,
     counted = 0;
@@ -14095,11 +14132,6 @@ function spotTop(pageBox, frac, gap) {
   const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
   return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
 }
-// How far under the top of the PDF pane the reading line is: a quarter of the pane's height, at most 160px.
-function readingDepth(pane) {
-  return pane ? Math.min(160, pane.clientHeight / 4) : 0;
-}
-
 // Arriving at a page - from the outline, a page field or the page list and from a card's [보기] (jumpPin,
 // jumpToPageLine): a figure page, one whose map names its figure body (meta figure_top), at its figure (figureTop); any
 // other page at its top.
@@ -14386,7 +14418,7 @@ function defaultScale() {
     commonPageWidth(),
     widestPagePoints(),
     fitWidth(),
-    LAYOUT === LAYOUT_MODE.WIDE,
+    document.body.classList.contains('doc-header'),
   );
 }
 // In compact, whether the scale on screen is one the user chose rather than the one the screen picks (defaultScale):
@@ -22967,7 +22999,7 @@ function ringPinBlocks(
   });
   pinTarget.mdcMsg =
     (changed.length
-      ? translateTemplate('핀 #{id} 자리의 바뀐 블록 {n}곳을 보라 테두리로 표시했습니다', {
+      ? translateTemplate('핀 #{id} 자리의 바뀐 블록 {n}곳을 청색 테두리로 표시했습니다', {
           id: pinTarget.id,
           n: changed.length,
         }) +
@@ -22975,7 +23007,7 @@ function ringPinBlocks(
           ? ' (' + translate(scope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') + ')'
           : '')
       : meets.length
-        ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 보라 테두리로 표시했습니다')
+        ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 청색 테두리로 표시했습니다')
         : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
   const first = shown[0];
@@ -30803,26 +30835,19 @@ function fitBarWords() {
     holdSelectWidth();
   }
 }
-// Wide panels use a review pill. Mid panels expose a separate shortcut and sheets show the number in the tab.
+// Pin toggles share the review count. The landscape phone also has a shortcut to the review list.
 function updateReviewCount() {
-  const count = REVIEW_ALL.length,
-    chip = $('#rv-chip');
-  for (const pill of findAll(document, '#btn-side .rv-n,#nav-side .rv-n', HTMLElement)) {
-    pill.hidden = !count;
-    setHtml(pill, html`${lucideIcon('eye')}${count}`);
-    pill.setAttribute('aria-label', translateTemplate('검토 대기 {n}', { n: count }));
+  const count = REVIEW_ALL.length;
+  for (const badge of findAll(document, '#btn-side .rv-n,#nav-side .rv-n', HTMLElement)) {
+    badge.hidden = !count;
+    badge.textContent = String(count);
+    badge.setAttribute('aria-label', translateTemplate('검토 대기 {n}', { n: count }));
   }
   const reviewButton = $('#btn-rv');
   reviewButton.hidden = !count;
-  findElement(reviewButton, '.rv-c', HTMLElement).textContent = String(count);
-  // the mid bar's review button: its name starts with what it shows
+  // the landscape phone's review button: its name starts with what it shows
   reviewButton.setAttribute('aria-label', translateTemplate('검토 {n} · 검토 대기 핀으로 가기', { n: count }));
   fitBarWords();
-  const here = listReview().length;
-  chip.hidden = !count || LAYOUT !== LAYOUT_MODE.WIDE || !SIDE_OPEN;
-  chip.textContent =
-    translateTemplate('검토 대기 {n}', { n: count }) +
-    (multiDoc() && here !== count ? ' ' + translateTemplate('(이 문서 {n})', { n: here }) : '');
 }
 
 // ------------------------------------------------ Marks a badge or card covers
@@ -31067,7 +31092,7 @@ function applyPinLists(rows, dropped, lists) {
   });
   const card = EDITOR.current;
   if (card && !OPEN_ALL.some((pin) => pin.id === card.id)) {
-    if (rows.some((pin) => pin.id === card.id) && (EDITOR.saving || editDirty())) setSectionOpen('open', true);
+    if (rows.some((pin) => pin.id === card.id) && (EDITOR.saving || editDirty())) selectSection('open');
     else {
       lineNote(
         translateTemplate('편집 중이던 핀 #{id} 이 목록에서 빠졌습니다(다른 쪽에서 닫았거나 지움)', { id: card.id }),
@@ -31086,6 +31111,8 @@ function applyPinLists(rows, dropped, lists) {
     });
   }
   if (!SECTION_SEEN.open) {
+    // Start on an actionable list. Polls must never change the user's selection.
+    if (!lists.openHere.length && lists.reviewAll.some((pin) => pdoc(pin) === DOC || !DOC)) selectSection('review');
     setSectionSeen('open', new Set(OPEN_ALL.map((pin) => pin.id)));
     setSectionSeen('review', new Set(REVIEW_ALL.map((pin) => pin.id)));
     setSectionSeen('done', new Set(DONE_ALL.map((pin) => pin.id)));
@@ -31168,26 +31195,28 @@ function serverActivePinIds() {
 async function loadServerPins() {
   return (await loadPinsNow()) && serverPinsCurrent();
 }
-// A bottom sheet shows one list at a time. Its choice and scroll offsets are local to this
-// visit. The desktop's independently collapsible sections keep their own preferences.
-let sheetSection = 'open';
+// One tab selection survives changes between the panel and the sheet.
 const sheetOffsets = { open: 0, review: 0, done: 0 };
 
 function sectionVisible(key) {
-  return LAYOUT === LAYOUT_MODE.NARROW ? sheetSection === key : !!SECTION_OPEN[key];
+  return SECTION_OPEN[key];
+}
+
+function currentSection() {
+  return SECTION_OPEN.review ? 'review' : SECTION_OPEN.done ? 'done' : 'open';
 }
 
 function chooseSheetSection(key) {
-  if (LAYOUT !== LAYOUT_MODE.NARROW || key === sheetSection) return;
-  if (SIDE_OPEN) sheetOffsets[sheetSection] = listScroller().scrollTop;
-  sheetSection = key;
+  if (sectionVisible(key)) return;
+  if (SIDE_OPEN) sheetOffsets[currentSection()] = listScroller().scrollTop;
+  selectSection(key);
 }
 
 function drawSheetTabs(open, review, done) {
   const group = $('#sheet-tabs');
   const counts = { open, review, done };
-  const narrow = LAYOUT === LAYOUT_MODE.NARROW;
-  $('#list').dataset.section = narrow ? sheetSection : '';
+  const sheetSection = currentSection();
+  $('#list').dataset.section = sheetSection;
   for (const button of group.querySelectorAll('button')) {
     const key = button.dataset.sec;
     if (key !== 'open' && key !== 'review' && key !== 'done') continue;
@@ -31202,22 +31231,17 @@ function drawSheetTabs(open, review, done) {
   }
   roveSegment(group);
   $('#sheet-empty').hidden =
-    !narrow ||
     !!counts[sheetSection] ||
     offersIn(sheetSection) ||
     (sheetSection === 'open' && (!$('#empty').hidden || !!OPEN_ALL.length));
 }
 
-// [검토 M], the review chip and a review message's [보기]: the review section, opened and scrolled to; its dot goes
+// [검토 M] and a review message's [보기]: the review section, opened and scrolled to; its dot goes
 // (seen).
 function gotoReview() {
   noticeSeen(NOTICE_DOT.RV);
   if (!listReview().length && REVIEW_ALL.length && multiDoc()) setShowAll(true);
-  if (LAYOUT === LAYOUT_MODE.NARROW) chooseSheetSection('review');
-  else if (!SECTION_OPEN.review) {
-    setSectionOpen('review', true);
-    savePrefs({ sec: SECTION_OPEN });
-  }
+  chooseSheetSection('review');
   drawPins();
   setSide(true);
   requestAnimationFrame(() => {
@@ -31225,22 +31249,15 @@ function gotoReview() {
     if (section && !section.hidden) section.scrollIntoView({ block: 'start', behavior: scrollMotion() });
   });
 }
-function toggleSection(key, force) {
-  if (key === undefined || !(key in SECTION_OPEN_DEFAULT)) return;
-  if (LAYOUT === LAYOUT_MODE.NARROW && (key === 'open' || key === 'review' || key === 'done')) {
-    if (key === 'review') noticeSeen(NOTICE_DOT.RV);
-    const revealOtherDocs =
-      key === 'review' && !MENTION_ONLY && !listReview().length && REVIEW_ALL.length && multiDoc();
-    if (key === sheetSection && !revealOtherDocs) return;
-    if (revealOtherDocs) setShowAll(true);
-    chooseSheetSection(key);
-    drawPins();
-    listScroller().scrollTop = sheetOffsets[key];
-    return;
-  }
-  setSectionOpen(key, force === undefined ? !SECTION_OPEN[key] : !!force);
-  savePrefs({ sec: SECTION_OPEN });
+function toggleSection(key) {
+  if (key !== 'open' && key !== 'review' && key !== 'done') return;
+  if (key === 'review') noticeSeen(NOTICE_DOT.RV);
+  const revealOtherDocs = key === 'review' && !MENTION_ONLY && !listReview().length && REVIEW_ALL.length && multiDoc();
+  if (sectionVisible(key) && !revealOtherDocs) return;
+  if (revealOtherDocs) setShowAll(true);
+  chooseSheetSection(key);
   drawPins();
+  listScroller().scrollTop = sheetOffsets[key];
 }
 // Redraws the pin panel from the lists (sections, counts, the Trash count, a reply in progress, the undo rows and notes
 // and the banners of platform/notices.ts, keeping a focus that was in one) - and, while the changes view shows a pin,
@@ -31280,6 +31297,8 @@ function drawPins() {
       active.matches('.e-note,.e-sg-text')
         ? active
         : null;
+  // Keep typing on the same card if a poll moves it to another tab.
+  if (replyFocus && REPLY && replyField?.closest('#list')) openSectionFor(REPLY.id);
   const editArea = editField,
     editFocus = editArea ? [editArea.selectionStart, editArea.selectionEnd] : null,
     cardFocus = cardFocusKeep();
@@ -31454,7 +31473,7 @@ function marks() {
   } // the Markdown surface marks its lines (markdown/view.ts)
   $$('.mark').forEach((mark) => mark.remove());
   pinVerdicts().drawLines();
-  // Awaiting-review pins are also drawn as purple marks - so the reviewer can see right there what was fixed (unrelated
+  // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
   // to an open pin's overlap/editing). A figure pin is drawn where the server found its element in this build (see
   // pinPlace), and a found element is no estimate.
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
@@ -31522,14 +31541,8 @@ function openSectionFor(id) {
   if (!pin) return false;
   const state = pinState(pin),
     key = state === PIN_STATE.REVIEW ? 'review' : state === PIN_STATE.DONE ? 'done' : 'open';
-  if (LAYOUT === LAYOUT_MODE.NARROW) {
-    if (sheetSection === key) return false;
-    chooseSheetSection(key);
-    return true;
-  }
-  if (SECTION_OPEN[key]) return false;
-  setSectionOpen(key, true);
-  savePrefs({ sec: SECTION_OPEN });
+  if (sectionVisible(key)) return false;
+  chooseSheetSection(key);
   return true;
 }
 // A walk opens one compact card at a time. Preserve cards expanded separately, edits and replies.
@@ -32613,7 +32626,7 @@ async function openPinFromLink(doc, pin, restore) {
     return;
   }
   if (pinState(found) === PIN_STATE.DONE) {
-    setSectionOpen('done', true);
+    selectSection('done');
   } else if (MENTION_ONLY && !mentionsMe(found)) {
     setMentionOnly(false);
   }
@@ -37471,19 +37484,16 @@ function whereOfButton(button) {
 // twice, with the focus and as a change, before the status. Off: a composer's button is disabled; a page line's waits
 // (aria-disabled, verdictPress ignores it) before the first list, and right after its word was taken back
 // (TAKEN_BACK_HOLD) - it keeps the focus a keyboard press left on it, which a disabled button would drop to the page.
-// keyNumber: on the line of the page the keys act on (KEYED_PAGE), the word's key 1-5 - drawn after the word as a key
-// hint (data-kn, generated text on a mouse screen only, so the button's text stays the word) and, on that screen only
-// (KEY_MARK_SCREEN), said in its description and as aria-keyshortcuts; 0 elsewhere. quiet: drawn without its
+// keyNumber: shortcut for the current page, exposed in the tooltip and aria-keyshortcuts on mouse screens.
+// quiet: drawn without its
 // description (data-tip) - a page line whose save chip stands (pageLineHtml) - so no description box comes over the
 // chip; the name and the keys are still said. A page line's armed word ('삭제 확정') has no description either: its box
 // would cover the line's figure name while the word waits for its second press, the button already reads what the box
 // would say, and the line says how long it waits beside it (.pv-arm). Either keeps it for a long press (data-tip-press,
 // platform/tooltip.ts): hover and focus raise no box, but a long press shows it and its release presses nothing, as on
 // a word at rest - so a long press never takes the pressed word's verdict back while a chip or the reason popover is
-// up, nor saves the armed word. The screen that draws the key marks (components.css .vd-b[data-kn]::after): a mouse's.
-// Only there does a word's description end in '단축키 1' and its button carry aria-keyshortcuts, so a phone's long
-// press never names a key it has none of. The lines are drawn again when that changes (a tablet's keyboard cover with
-// its touchpad taken off), so the description follows the marks.
+// up, nor saves the armed word. A phone's long press never names a key it does not have.
+// Changing the input device refreshes the descriptions.
 const KEY_MARK_SCREEN = matchMedia('(hover:hover) and (pointer:fine)');
 
 KEY_MARK_SCREEN.addEventListener('change', () => {
@@ -37503,7 +37513,7 @@ function verdictButton(
   const armed = isArmedHere(choice.key, where, page),
     line = where !== VERDICT_PLACE.COMPOSER,
     on = line && !!pressed && !armed;
-  const said = !!keyNumber && KEY_MARK_SCREEN.matches; // the key said as well as drawn
+  const said = !!keyNumber && KEY_MARK_SCREEN.matches;
   const name = armed
     ? translateTemplate('{word} 확정 — {sec}초 안에 한 번 더 누르면 저장합니다', {
         word: choice.label,
@@ -38946,7 +38956,7 @@ const KEY_SAVED_PINS = new Set();
 // line of the document over the plot. Each line is laid out as one row - the figure's title cut first, down to its
 // identifier ('6쪽 · PL17', pageLineName; --pv-fig-min), then the reason and the earlier link (components.css) - and
 // stacks only when its state's own words, [판정 취소] and its buttons still cannot share the row: the state runs past
-// its share, or the buttons went to a row of their own (a narrow page). On the wide band a line that does not fit first
+// its share, or the buttons went to a row of their own (a narrow page). With a document header, a line that does not fit first
 // lets the reason go further and the earlier link say its count alone (.pv-tight): a desktop keeps one row, since a
 // second row covers the plot. A line narrower than a verdict's state beside its words stacks whatever it shows, so a
 // press never stacks it. A line whose confirm word waits for its second press, or whose save is out, keeps the rows it
@@ -39046,7 +39056,7 @@ function fitPageLines(lines) {
     // verdict there ('+1' beside [이유 추가] at rest, which 'Enter 이유 쓰기' takes the place of while it is read:
     // components.css).
     const out = lines.map(() => false);
-    if (LAYOUT === LAYOUT_MODE.WIDE && over.some((isOver) => isOver)) {
+    if (document.body.classList.contains('doc-header') && over.some((isOver) => isOver)) {
       lines.forEach((line, index) => {
         if (over[index]) line.classList.add('pv-tight');
       });
@@ -43912,10 +43922,7 @@ setInterval(tickClaims, 30000);
 function setDoneReading(on) {
   if (on && REPLY && DONE_ALL.some((pin) => pin.id === REPLY?.id)) parkReply();
   setDoneRead(on);
-  if (on && LAYOUT !== LAYOUT_MODE.NARROW && !SECTION_OPEN.done) {
-    setSectionOpen('done', true);
-    savePrefs({ sec: SECTION_OPEN });
-  }
+  if (on) selectSection('done');
   drawPins();
   // the section, not its head: a stuck head is where it is shown already and would not scroll
   if (on) $('#sec-done').scrollIntoView({ block: 'start' });
@@ -43984,10 +43991,7 @@ async function checkReviewGroups(pick, list) {
 // section to the top of the list and gives the focus to [모두 고르기]; ending gives it back to [골라서 확인].
 function setReviewPicking(on) {
   setReviewPick(on ? new Map() : null);
-  if (on && LAYOUT !== LAYOUT_MODE.NARROW && !SECTION_OPEN.review) {
-    setSectionOpen('review', true);
-    savePrefs({ sec: SECTION_OPEN });
-  }
+  if (on) selectSection('review');
   if (on && REVIEW_PICK) checkReviewGroups(REVIEW_PICK, listReviewShown());
   drawPins();
   // the section, not its head: a stuck head is where it is shown already and would not scroll

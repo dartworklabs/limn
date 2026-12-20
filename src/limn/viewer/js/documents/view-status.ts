@@ -1,7 +1,7 @@
 // ---------------------------------------- The status line (docs/handbook/viewer.md §모바일 레이아웃, 상태는 한곳에 모은다)
 // One element, #status, shows one state at a time on every band, in the band's place (placeStatus): a button in the
 // phone and tablet sheet toolbar (#status-dock, in the search row while it replaces the toolbar on phones), a
-// short text in the short band's top row and the middle of the mid action row (#status-slot), and on the desktop (wide)
+// short text in the short band's top row, and in layouts with a document header
 // a line under the status chips (#status-wide). The line is the compact face of those chips: whenever one of them
 // changes (a MutationObserver on #bar2) it is drawn again from the state they come from. It also carries the messages
 // of platform/notices.ts (LINE): background events, first-visit hints and an undo whose place has left the screen - the
@@ -636,7 +636,7 @@ function placeStatusListSoon() {
 }
 
 // Moves #status to the band's place - the sheet toolbar (phone, tablet sheet), the short band's top row after the
-// view switch, the mid action row's middle, the desktop's line under its status chips (#status-wide) - keeping a focus
+// view switch, or the pin panel's status line (#status-wide) - keeping a focus
 // that was inside it, then draws it. An open '+N' list folds: it was placed for the old band.
 function placeStatus() {
   const line = $('#status'),
@@ -652,9 +652,7 @@ function placeStatus() {
   } else if (dock.parentNode !== $('#sr-news').parentNode) $('#sr-news').before(dock);
   if (BAND === LAYOUT_BAND.SHORT) {
     if (line.previousElementSibling !== $('#view-switch')) $('#view-switch').after(line);
-  } else if (LAYOUT === LAYOUT_MODE.MID) {
-    if (line.parentNode !== $('#status-slot')) $('#status-slot').appendChild(line);
-  } else if (LAYOUT === LAYOUT_MODE.WIDE) {
+  } else if (LAYOUT !== LAYOUT_MODE.NARROW) {
     if (line.parentNode !== $('#status-wide')) $('#status-wide').appendChild(line);
   } else if (line.parentNode !== $('#status-dock')) $('#status-dock').appendChild(line);
   if (had && active) active.focus({ preventScroll: true });

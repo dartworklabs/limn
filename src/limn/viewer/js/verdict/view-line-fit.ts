@@ -1,5 +1,5 @@
-import { LAYOUT_MODE, VERDICT_PLACE } from '../app/rules-tables.ts';
-import { LAYOUT, topPinId, COARSE_POINTER_QUERY } from '../app/state.ts';
+import { VERDICT_PLACE } from '../app/rules-tables.ts';
+import { topPinId, COARSE_POINTER_QUERY } from '../app/state.ts';
 import { pageVerdictsOn } from '../documents/state.ts';
 import { JUMP_TARGET } from '../layout/flow-scroll.ts';
 import { topAnchor } from '../layout/flow.ts';
@@ -83,7 +83,7 @@ const KEY_SAVED_PINS: Set<number> = new Set();
 // line of the document over the plot. Each line is laid out as one row - the figure's title cut first, down to its
 // identifier ('6쪽 · PL17', pageLineName; --pv-fig-min), then the reason and the earlier link (components.css) - and
 // stacks only when its state's own words, [판정 취소] and its buttons still cannot share the row: the state runs past
-// its share, or the buttons went to a row of their own (a narrow page). On the wide band a line that does not fit first
+// its share, or the buttons went to a row of their own (a narrow page). With a document header, a line that does not fit first
 // lets the reason go further and the earlier link say its count alone (.pv-tight): a desktop keeps one row, since a
 // second row covers the plot. A line narrower than a verdict's state beside its words stacks whatever it shows, so a
 // press never stacks it. A line whose confirm word waits for its second press, or whose save is out, keeps the rows it
@@ -183,7 +183,7 @@ function fitPageLines(lines: HTMLElement[]) {
     // verdict there ('+1' beside [이유 추가] at rest, which 'Enter 이유 쓰기' takes the place of while it is read:
     // components.css).
     const out = lines.map(() => false);
-    if (LAYOUT === LAYOUT_MODE.WIDE && over.some((isOver) => isOver)) {
+    if (document.body.classList.contains('doc-header') && over.some((isOver) => isOver)) {
       lines.forEach((line, index) => {
         if (over[index]) line.classList.add('pv-tight');
       });

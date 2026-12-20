@@ -81,7 +81,7 @@ class DoneReadBase(BrowserBase):
     def done_page(self, open_done=True, **device):
         """The viewer as Alice with the pin panel open, and the done section expanded unless open_done is false."""
         page = self.open(0, init=SEEN, **(device or DEVICES["desktop"]))
-        page.evaluate("open => {setSide(true); SECTION_OPEN.done = open; drawPins();}", open_done)
+        page.evaluate("setSide(true)")
         if open_done and page.is_visible("#sheet-tabs"):
             page.click("#sheet-tabs [data-sec=done]")
         settle(page)
@@ -130,22 +130,18 @@ class DoneReadFlows(DoneReadBase):
         self.assertEqual(page.evaluate("document.querySelectorAll('#review-pins .pin.card').length"), 1)
         self.assertEqual(page.evaluate("REVIEW_PICK"), None)
 
-    def test_reading_opens_a_folded_section_and_folding_it_ends_the_reading(self):
-        """[결과로 읽기] on the folded head opens the section, remembered, and reads; folding the section ends the reading,
-        so opening it again shows the archive rows."""
-        page = self.done_page(open_done=False)
-        self.assertTrue(page.is_visible("#done-read"))
+    def test_leaving_the_done_tab_ends_reading(self):
+        page = self.done_page()
         self.read(page)
         self.assertTrue(page.evaluate("SECTION_OPEN.done"))
-        self.assertTrue(page.evaluate("JSON.parse(localStorage.getItem('pinPrefs')).sec.done"))
-        page.click("#done-toggle")
+        page.click("#sheet-tabs [data-sec=open]")
         settle(page)
         self.assertFalse(page.evaluate("DONE_READ"))
         self.assertEqual(page.get_attribute("#done-read", "aria-pressed"), "false")
-        page.click("#done-toggle")
+        page.click("#sheet-tabs [data-sec=done]")
         settle(page)
-        self.assertGreater(page.evaluate("document.querySelectorAll('#done-list .arc-row').length"), 0)
-        self.assertEqual(page.evaluate("document.querySelectorAll('#done-list .rv-row').length"), 0)
+        self.assertGreater(page.locator("#done-list .arc-row").count(), 0)
+        self.assertEqual(page.locator("#done-list .rv-row").count(), 0)
 
     def test_pressing_it_again_brings_back_the_archive_rows(self):
         """[결과로 읽기] pressed again ends the reading: archive rows again, the button unpressed and keeping the focus."""
@@ -201,8 +197,10 @@ class DoneReadFlows(DoneReadBase):
         other = add_pin({"file": str(self.main), "lo": 36, "hi": 36, "page": 1, "note": "eta"}, A).record["id"]
         self.close(other, reply="eta fixed")
         page = self.done_page()
+        page.click("#sheet-tabs [data-sec=review]")
         page.click("#review-pick")
         page.wait_for_selector("#review-pins .rv-row")
+        page.click("#sheet-tabs [data-sec=done]")
         self.read(page)
         page.keyboard.press("Shift")
         page.focus('#done-list .rv-row[data-id="%d"] .rv-chg' % self.p2)
@@ -349,7 +347,7 @@ class DoneReadFlows(DoneReadBase):
     def test_the_button_reads_in_english(self):
         """In the English chrome the toggle is 'Read results' and its description says what it shows."""
         page = self.open(0, init=SEEN, lang="en", **DEVICES["desktop"])
-        page.evaluate("setSide(true); SECTION_OPEN.done = true; drawPins()")
+        page.evaluate("setSide(true); selectSection('done'); drawPins()")
         settle(page)
         self.assertEqual(page.inner_text("#done-read").strip(), "Read results")
         self.assertIn("agent's explanation", page.get_attribute("#done-read", "data-tip"))
