@@ -883,9 +883,10 @@ class FrontendMobileStructure(unittest.TestCase):
             sq("if(LAST_POINTER==='mouse')(isSelectionPopoverOpen()?SELECTION_POPOVER_FIELD:$('#note')).focus("),
             sq(js_fn_body("pick")),
         )
-        self.assertIn(
-            sq("if(touchRecent()||NO_HOVER_QUERY.matches)return; const target=eventElement(event); armTip("),
-            SCRIPT_SQ,
+        hover = sq(js_fn_body("hoverTip"))
+        self.assertLess(
+            hover.index(sq("if(touchRecent()||NO_HOVER_QUERY.matches)return;")),
+            hover.index("armTip("),
         )
         # devices without hover don't show the focus tooltip either (QA phone: the tooltip stayed stuck over the list after a tap),
         # unless the keyboard moved the focus (test_viewer_tips.TipKeyboard). The card as a whole gets no tooltip.

@@ -2960,11 +2960,11 @@ class ComposerSamePass(ViewerBase):
         """The markup follows the order on screen, so Tab does (it went location, overlap, range, kind, note on the phone,
         whose screen shows the note second): on a 411x908 phone, with a mouse at 1000x800 (mid) and at 1440x900 (wide, the
         owner's pick 1b of the cross-resolution pass) the location, the note, the kind, the overlap notice and the range
-        block. Each Tab lands on or below the one before. The markup is in that order on every band - nothing moves when the
+        block. Compare positions in the form, since Tab scrolls a tall form to reveal the next control. The order holds when the
         band changes - and a hidden #c-body (a failed pick) hides the range block after it too."""
         tab = """() => {const c = document.querySelector('#composer'), a = document.activeElement; if (!c.contains(a)) return null;
           const r = a.getBoundingClientRect();
-          return [['.c-loc-row', '#c-kind-row', '#c-overlap', '#c-range'].find(s => a.closest(s)) || '#note', r.top + r.height / 2 - c.getBoundingClientRect().top];}"""
+          return [['.c-loc-row', '#c-kind-row', '#c-overlap', '#c-range'].find(s => a.closest(s)) || '#note', r.top + r.height / 2 - c.getBoundingClientRect().top + c.scrollTop];}"""
         phone_order = [".c-loc-row", "#note", "#c-kind-row", "#c-overlap", "#c-range"]
         for device, touch, order in (
             (phone(411, 908), True, phone_order),

@@ -532,6 +532,8 @@ body.lay-narrow.side-open:not(.composing) #bar1 #sheet-grip{padding-top:2px}
 body.lay-narrow.side-open:not(.composing) #sheet-tabs{display:flex;flex:1;min-width:0;margin:0 var(--space-1) 0 0}
 body.band-tablet-sheet.side-open:not(.composing) #sheet-tabs{flex:0 1 auto}
 body.lay-narrow #bar1 #sheet-tabs :is(span,b){text-box:trim-both cap alphabetic}
+/* Leave room for Hangul beyond the cap box inside the ellipsis clip. */
+body.lay-narrow #bar1 #sheet-tabs span{padding-block:var(--space-1)}
 body.lay-narrow #bar1 #sheet-tabs button{flex:1 1 auto;min-width:var(--hit);padding:0 var(--space-2);
   font-size:var(--text-sm);color:var(--muted-foreground);overflow:visible}
 @media(pointer:coarse){body.lay-narrow #bar1 #sheet-tabs button{font-size:var(--text-base)}}

@@ -9676,6 +9676,8 @@ class LinePolish(VerdictBase):
             for vp in ({"width": 1400, "height": 850}, {"width": 1000, "height": 800}):
                 with self.subTest(lang=lang, viewport=vp["width"]):
                     page = self.on("fig", n_open=2, lang=lang, viewport=vp)
+                    # Let the stub PDF fall back to PNG before measuring the space beside the floating status.
+                    page.wait_for_function("!document.querySelector('#vec-chip').hidden")
                     page.evaluate("setSide(false)")
                     settle(page)
                     page.evaluate(SWEEP_START)
@@ -9700,6 +9702,8 @@ class LinePolish(VerdictBase):
         for i, (lang, vp) in enumerate((lang, vp) for lang in ("ko", "en") for vp in bands):
             with self.subTest(lang=lang, viewport=vp["width"]):
                 page = self.on("fig", n_open=1 + i, lang=lang, viewport=vp)
+                # Let the stub PDF fall back to PNG before measuring the space beside the floating status.
+                page.wait_for_function("!document.querySelector('#vec-chip').hidden")
                 page.evaluate("setSide(false)")
                 page.evaluate(SCROLL, [2, "top"])
                 settle(page)
