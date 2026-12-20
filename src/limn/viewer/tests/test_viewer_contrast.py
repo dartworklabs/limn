@@ -341,6 +341,8 @@ TEXT, ICON, INACTIVE = 4.5, 3.0, None
 # The dimming rules the walk does not reach, keyed as READ keys them: what each is held to instead, and why the walk does
 # not reach it. A rule here that the walk reaches, or that the page lacks, fails the walk's test, so the list stays true.
 NOT_WALKED: dict[str, tuple[float | None, str]] = {
+    ".ref-head::before": (ICON, "the reference preview's move handle draws dots without text"),
+    ".ref-resize": (ICON, "the reference preview's corner draws diagonal resize strokes without text"),
     ".outline-edge .outline-close": (ICON, "the outline handle paints a chevron with no text"),
     ".panel-reopen": (ICON, "the collapsed panel's edge shows a chevron with no text"),
     "#grip > svg": (ICON, "the pin panel handle paints a chevron with no text"),
@@ -520,9 +522,17 @@ class ContrastWalk(BrowserBase):
         add_pin(
             {"file": str(self.main), "lo": 13, "hi": 13, "page": 1, "note": "근거가 있나요?", "kind_req": "question"}, B
         )
-        self.review = add_pin({"file": str(self.main), "lo": 3, "hi": 4, "page": 1, "note": "첫 문장 보강"}, A).record[
-            "id"
-        ]
+        self.review = add_pin(
+            {
+                "file": str(self.main),
+                "lo": 3,
+                "hi": 4,
+                "page": 1,
+                "note": "첫 문장 보강",
+                "frac": [0.15, 0.22, 0.65, 0.045],
+            },
+            A,
+        ).record["id"]
         done = add_pin({"file": str(self.main), "lo": 9, "hi": 9, "page": 1, "note": "오타"}, A).record["id"]
         gone = add_pin({"file": str(self.main), "lo": 10, "hi": 10, "page": 1, "note": "지울 핀"}, A).record["id"]
         fix = self.commit(REPO_NEW, "Alice Kim", "첫 문단 보강")
@@ -721,6 +731,14 @@ class ContrastWalk(BrowserBase):
         nothing) or the navigation sheet (likewise); the documents bar's popover, filtered to nothing; the Trash and a
         hovered trash row."""
         page = self.open(2, **DEVICES[self.device])
+        page.evaluate("setSide(false)")
+        settle(page)
+        page.click(f'.mark-jump[data-id="{self.review}"]', timeout=5000)
+        page.click(".mark-review .mark-change", timeout=5000)
+        page.wait_for_selector(".review-change-after mark", timeout=5000)
+        settle(page)
+        self.look(page, "inline review comparison", ".mark-review")
+        page.click(".mark-dismiss")
         page.evaluate(
             "ids=>{setSide(true); SECTION_OPEN.done=true; SECTION_OPEN.review=true; ids.forEach(i=>OPEN_CARDS.add(i)); drawPins();}",
             [self.thread, self.review, self.suggested, self.warned],
