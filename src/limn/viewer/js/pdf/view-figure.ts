@@ -184,7 +184,7 @@ function pinPieces(pin: Pin): MarkPiece[] {
 // the pin was dragged on, or one built from the same manuscript, and line matching has not moved or lost it, so the
 // dragged box is where the pin's text prints on it. With est true that box may lie on other text, and nothing the
 // server sent says otherwise: its boxes are absent because the stored lines no longer hold the pin's text, or because
-// they could not be measured on this build. Such a pin is not drawn on the page; its card says so (pins/view-cards.ts).
+// they could not be measured on this build. Only a fresh text match can place it (view-recovery.ts).
 // A figure document's line pin without an element and a view-only or Markdown document's pin never had boxes to lose.
 function pastPlace(pin: Pin) {
   if (typeof pin.lo !== 'number' || typeof pin.hi !== 'number' || pin.el || pin.est !== true) return false;

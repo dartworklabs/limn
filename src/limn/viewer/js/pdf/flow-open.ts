@@ -12,6 +12,7 @@
 //   status chip (#vec-chip) reports it.
 // No text-selection layer is added: dragging selects a region, and a text layer would conflict with it.
 import { DOC, META } from '../app/state.ts';
+import { pageMarks } from './state-seams.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { loadOutline } from './flow-outline.ts';
 import { outlineForget } from './view-outline.ts';
@@ -159,5 +160,6 @@ async function openVectorDocument() {
   });
   if (old && old !== doc && !isVectorCached(old)) closeVectorDocument(old);
   scheduleVectorDraw(0);
+  pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
 }
 export { PDFJS_VERSION, bootVector, importPdfLibrary, isPdfLibrary, openVectorDocument };

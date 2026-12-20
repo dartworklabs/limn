@@ -16,6 +16,7 @@ import { hideTip, tipFollow } from '../platform/tooltip.ts';
 import { canConfirmReview, confirmAccessText, isAgentRole } from '../documents/view-meta.ts';
 import { showSheet } from '../layout/flow.ts';
 import { viaTag } from '../composer/view-levels.ts';
+import { recoveredQuote } from '../pdf/view-recovery.ts';
 import { isElementLost, lostElementTag, figureRegionBadge, pastPlace, pinPlace } from '../pdf/view-figure.ts';
 import { pinHasComparison, isMarkdownPin, docInfo, isRegion, pdoc, isViewer } from '../documents/state.ts';
 import { suggestBadge, suggestView } from '../composer/flow-suggest.ts';
@@ -89,9 +90,13 @@ function card(pin: Pin) {
         )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
       );
   }
-  // A line pin the page does not draw because it could only be where it was pinned (pastPlace): a lost pin's '위치 잃음'
-  // already says more.
-  if (!pin.stale && pastPlace(pin))
+  const past = pastPlace(pin);
+  const reading = past && pin.quote ? recoveredQuote(pin) : null;
+  if (reading)
+    tags.push(
+      html`<span class="badge" data-tip="${translate('현재 PDF에서 인용문과 일치하는 구절을 찾았습니다. 저장된 줄 범위는 그대로입니다.')}">${lucideIcon('search')}${translate('인용문 위치 추정')}</span>`,
+    );
+  else if (!pin.stale && past)
     tags.push(
       html`<span class="badge" data-tip="${translate(TIP_TEXT.past)}">${lucideIcon('square-dashed')}${translate('과거 위치')}</span>`,
     );
@@ -206,21 +211,14 @@ function card(pin: Pin) {
   // compact's head link (CSS shows it in place of the number, the line range and N쪽): one 44px target that does what
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
-  // When the manuscript has moved on, offer the referenced change in place of an unreliable page link.
-  const at = pinPlace(pin).page,
-    past = pastPlace(pin),
-    compare = past && inReview && pinHasComparison(pin) && hasRef(pin.close_ref),
-    action = compare ? 'change' : 'view',
-    page = compare
-      ? translate('변경 보기')
-      : !past && typeof at === 'number' && !isMarkdownPin(pin)
-        ? translateTemplate('{page}쪽', { page: at })
-        : '',
-    viewTip = past ? translate('카드 펼치기') : TIP_TEXT.view;
+  // Only the explicit change action leaves the manuscript.
+  const at = past ? reading?.[0].page : pinPlace(pin).page,
+    page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '',
+    viewTip = past && !reading ? translate('카드 펼치기') : TIP_TEXT.view;
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
   const pinNumber = html`<span class="pin-id">No. ${pin.id}</span>`;
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -251,12 +249,10 @@ function card(pin: Pin) {
     body: Html | string,
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
-  const number = compare
-    ? html`<span class="n go" role="button" tabindex="0" data-act="change" data-tip="${TIP_TEXT.change}">${pinNumber}</span>`
-    : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
+  const number = html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
   const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
-${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
+${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="${translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
 ${sum}<div class="tags">${tags}</div>`;
@@ -412,7 +408,7 @@ function doneCard(pin: Pin) {
     : '';
   const oldMarker = pinVerdicts().oldMarker(pin),
     targetTag = pinVerdicts().target(pin),
-    numberTag = html`${lucideIcon('check')}<span class="n" data-tip="완료한 핀 번호">No. ${pin.id}</span>`;
+    numberTag = html`${lucideIcon('check')}${isMarkdownPin(pin) ? html`<span class="n" data-tip="완료한 핀 번호">No. ${pin.id}</span>` : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">No. ${pin.id}</span>`}`;
   const where = html`${docChip(pin)}${!oldMarker ? html`${pinVerdicts().badge(pin)}${targetTag}` : ''}${arcLoc(pin)}${ref}${relSpan(pin.done_at, 'arc-t', translateTemplate('닫은 사람 {name} · 닫은 시각', { name: who(pin.closed_by) || translate('기록 전') }))}`;
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\

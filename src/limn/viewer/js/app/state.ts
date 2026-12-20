@@ -332,6 +332,11 @@ function currentVisit(visit: Visit) {
 // Awaiting review (a pin closed by an agent, waiting for a person's [확인], pinState(p)===PIN_STATE.REVIEW). Never put
 // into DONE_ALL - drawn separately from the done archive.
 let REVIEW_ALL: Pin[] = [];
+// A single snapshot of the filtered rows for the badges, panel labels and browser title.
+let PIN_LIST_COUNTS = { open: 0, awaiting: 0 };
+function setPinListCounts(open: number, awaiting: number) {
+  PIN_LIST_COUNTS = { open, awaiting };
+}
 const META_BY = new Map<string | null, Meta>(),
   VIEW_BY = new Map<string | null, KeptView>(),
   BUILD_ERR_BY = new Map<string | null, BuildStatus>(),
@@ -660,6 +665,8 @@ export {
   REPLY_DRAFT,
   REPLY_VISITS,
   REVIEW_ALL,
+  PIN_LIST_COUNTS,
+  setPinListCounts,
   SELMODE,
   SHOW_ALL,
   SIDE_OPEN,

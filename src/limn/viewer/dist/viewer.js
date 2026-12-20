@@ -474,6 +474,11 @@ function currentVisit(visit) {
 // Awaiting review (a pin closed by an agent, waiting for a person's [확인], pinState(p)===PIN_STATE.REVIEW). Never put
 // into DONE_ALL - drawn separately from the done archive.
 let REVIEW_ALL = [];
+// A single snapshot of the filtered rows for the badges, panel labels and browser title.
+let PIN_LIST_COUNTS = { open: 0, awaiting: 0 };
+function setPinListCounts(open, awaiting) {
+  PIN_LIST_COUNTS = { open, awaiting };
+}
 const META_BY = new Map(),
   VIEW_BY = new Map(),
   BUILD_ERR_BY = new Map(),
@@ -4566,8 +4571,8 @@ function applySide() {
   const open = SIDE_OPEN,
     body = document.body,
     dot = !open && draftOpen(),
-    pinCount = PINS.length,
-    reviewCount = REVIEW_ALL.length,
+    pinCount = PIN_LIST_COUNTS.open,
+    reviewCount = PIN_LIST_COUNTS.awaiting,
     composing = !$('#composer').hidden;
   body.classList.toggle('side-open', open || !!(SIDE_SLIDE && SIDE_SLIDE.kind === 'closing'));
   if (LAYOUT === LAYOUT_MODE.NARROW) {
@@ -4595,7 +4600,7 @@ function applySide() {
     toggle.setAttribute('aria-expanded', String(open));
     toggle.setAttribute('aria-label', label);
     const count = findElement(toggle, '.side-n', HTMLElement);
-    count.textContent = String(pinCount);
+    count.textContent = pinCount > 99 ? '99+' : String(pinCount);
     count.hidden = !pinCount;
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }
@@ -11254,8 +11259,8 @@ function docTitle(review) {
     (META.label ? META.label + ' · ' : '') +
     (multiDoc() ? META.doc_name || META.main : META.main) +
     ' · ' +
-    translateTemplate('열린 {n}', { n: PINS.length }) +
-    (review && REVIEW_ALL.length ? ' · ' + translateTemplate('검토 {n}', { n: REVIEW_ALL.length }) : '');
+    translateTemplate('열린 {n}', { n: review ? PIN_LIST_COUNTS.open : PINS.length }) +
+    (review && PIN_LIST_COUNTS.awaiting ? ' · ' + translateTemplate('검토 {n}', { n: PIN_LIST_COUNTS.awaiting }) : '');
 }
 // Each history traversal is a new navigation generation (NAVGEN), also one back to the document on screen - except the
 // back layer's own entry (layout/input.ts: a back that closes a sheet, or the entry it pops itself), which leaves the
@@ -11961,8 +11966,12 @@ function searchBox(
     itemWidth = item.width * Math.hypot(viewportTransform[0], viewportTransform[1]),
     all = measure(item.str, family) || 1;
   const ascent =
-      typeof style.ascent === 'number' ? style.ascent : typeof style.descent === 'number' ? 1 + style.descent : 0.8,
-    descent = typeof style.descent === 'number' ? style.descent : -0.2;
+      typeof style.ascent === 'number' && Number.isFinite(style.ascent)
+        ? style.ascent
+        : typeof style.descent === 'number' && Number.isFinite(style.descent)
+          ? 1 + style.descent
+          : 0.8,
+    descent = typeof style.descent === 'number' && Number.isFinite(style.descent) ? style.descent : -0.2;
   const cornersX = [],
     cornersY = [];
   for (const along of [
@@ -15908,6 +15917,7 @@ async function openVectorDocument() {
   });
   if (old && old !== doc && !isVectorCached(old)) closeVectorDocument(old);
   scheduleVectorDraw(0);
+  pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
 }
 
 // PDF.js resources held by the current comparison.
@@ -18158,7 +18168,7 @@ function pinPieces(pin) {
 // the pin was dragged on, or one built from the same manuscript, and line matching has not moved or lost it, so the
 // dragged box is where the pin's text prints on it. With est true that box may lie on other text, and nothing the
 // server sent says otherwise: its boxes are absent because the stored lines no longer hold the pin's text, or because
-// they could not be measured on this build. Such a pin is not drawn on the page; its card says so (pins/view-cards.ts).
+// they could not be measured on this build. Only a fresh text match can place it (view-recovery.ts).
 // A figure document's line pin without an element and a view-only or Markdown document's pin never had boxes to lose.
 function pastPlace(pin) {
   if (typeof pin.lo !== 'number' || typeof pin.hi !== 'number' || pin.el || pin.est !== true) return false;
@@ -25342,6 +25352,194 @@ function viaTag(pick) {
   };
 }
 
+// A reading aid only. Never write these pieces to the pin, its source anchor or the editor.
+
+
+// Remove spacing introduced by PDF text runs and soft wraps. Retain column and paragraph boundaries.
+function compactFlow(text) {
+  return text.replace(/[\s\u0002-\u0004]/g, '');
+}
+
+// Prefer the entire quotation. On an edit only mark an intact, distinctive run. Two occurrences,
+// or surviving runs that point to different passages, are not evidence for a location.
+function locateQuotation(pages, text) {
+  if (text.length < 12 || text.includes(SEARCH_BREAK.HARD) || new Set(text.match(/[\p{L}\p{N}]/gu)).size < 6)
+    return null;
+  const size = Math.max(16, Math.min(32, Math.ceil(text.length * 0.35)));
+  const gap = text.length - size;
+  const steps = Math.min(24, Math.ceil(gap / 4));
+  const offsets = gap > 0 ? Array.from({ length: steps + 1 }, (_, step) => Math.round((step * gap) / steps)) : [];
+  let best = null;
+  for (const offset of [-1, ...offsets]) {
+    const seed = offset < 0 ? text : text.slice(offset, offset + size);
+    if (offset >= 0 && new Set(seed.match(/[\p{L}\p{N}]/gu)).size < 8) continue;
+    let hit = null;
+    for (const [index, page] of pages.entries()) {
+      const at = page.indexOf(seed);
+      if (at < 0) continue;
+      if (hit || page.indexOf(seed, at + 1) >= 0) return null;
+      let start = at,
+        end = at + seed.length;
+      if (offset >= 0) {
+        while (start > 0 && offset > at - start && page[start - 1] === text[offset - (at - start) - 1]) start--;
+        while (end < page.length && page[end] === text[offset + end - at]) end++;
+      }
+      hit = { page: index + 1, start, end };
+    }
+    if (!hit) continue;
+    if (offset < 0) return hit;
+    if (best && (hit.page !== best.page || hit.start < best.start || hit.end - best.start > text.length * 1.5))
+      return null;
+    if (!best || hit.end - hit.start > best.end - best.start) best = hit;
+  }
+  return best;
+}
+
+// An old source line can be much longer than the selection. This weaker fallback is
+// requested explicitly and labelled as context, never drawn as a persistent pin.
+function locateContext(pages, text) {
+  let first = null;
+  let best = null;
+  for (let offset = 0; offset + 14 <= text.length; offset += Math.max(6, Math.ceil(text.length / 96))) {
+    const seed = text.slice(offset, offset + 14);
+    if (new Set(seed.match(/[\p{L}\p{N}]/gu)).size < 8) continue;
+    const hit = locateQuotation(pages, seed);
+    if (!hit) continue;
+    if (first && (hit.page !== first.page || hit.start < first.start || hit.start - first.start > text.length * 1.5))
+      return null;
+    first ??= hit;
+    const page = pages[hit.page - 1];
+    while (hit.end - hit.start < 48 && hit.end < page.length && page[hit.end] === text[offset + hit.end - hit.start])
+      hit.end++;
+    if (!best || hit.end - hit.start > best.end - best.start) best = hit;
+  }
+  return best && best.end - best.start >= 18 ? best : null;
+}
+
+function quotationPieces(page, hit) {
+  const positions = [];
+  for (let i = 0; i < page.flow.t.length && positions.length < hit.end; i++) {
+    if (compactFlow(page.flow.t[i])) positions.push(i);
+  }
+  const start = positions[hit.start],
+    end = positions[hit.end - 1] + 1;
+  const pieces = [];
+  for (const [i, row] of page.flow.rows.entries()) {
+    const from = Math.max(start, row.at),
+      to = Math.min(end, row.at + row.n);
+    if (to <= from) continue;
+    const frac = searchPieceBox(page, [i, row.cut + from - row.at, row.cut + to - row.at]);
+    if (!isFrac(frac) || frac[2] <= 0 || frac[3] <= 0) return null;
+    pieces.push({ page: hit.page, frac });
+  }
+  return pieces.length ? pieces : null;
+}
+
+const indexes = new WeakMap();
+
+function readingDocument() {
+  const doc = VECTOR_PDF.doc;
+  return doc && doc.numPages <= 96 && META?.pages_build && VECTOR_PDF.build === META.pages_build ? doc : null;
+}
+
+// Reuse the page reads made for selection, never the text search field or its current hit.
+async function readIndex(doc, index) {
+  while (index.pages.length < doc.numPages) {
+    const page = await dragPage(index.pages.length + 1)?.ready;
+    if (readingDocument() !== doc) {
+      index.reading = null;
+      return false;
+    }
+    if (!page) return false;
+    index.pages.push(compactFlow(page.flow.t));
+  }
+  return true;
+}
+
+function getIndex(doc) {
+  let index = indexes.get(doc);
+  if (!index) {
+    index = { pages: [], results: new Map(), reading: null, repaint: false };
+    indexes.set(doc, index);
+  }
+  return index;
+}
+
+// Current source boxes, when available, constrain the match instead of replacing a small
+// selection with the paragraph. Only an unlocated pin can move to an entirely different page.
+function constrained(pin, pieces) {
+  if (!pieces) return null;
+  const boxes = Array.isArray(pin.boxes) ? pin.boxes.filter(isPiece) : [];
+  if (!boxes.length) return pieces;
+  return pieces.every((piece, index) =>
+    inSourceBox(
+      piece.frac,
+      boxes.filter((box) => box.page === piece.page),
+      pieces[index - 1]?.frac,
+    ),
+  )
+    ? pieces
+    : null;
+}
+
+function recoveredQuote(pin) {
+  const doc = readingDocument();
+  return doc && pin.quote && pdoc(pin) === DOC && isTextSelection(pin)
+    ? constrained(pin, indexes.get(doc)?.results.get(pin.quote))
+    : null;
+}
+
+function resolveText(index, quote) {
+  const hit = locateQuotation(index.pages, compactFlow(searchFold(quote).t));
+  const page = hit && dragPage(hit.page)?.page;
+  return hit && page ? quotationPieces(page, hit) : null;
+}
+
+// No Git reads in the automatic pass. Polls and resizes share one lookup per quotation.
+async function recoverQuotes(pins, redraw) {
+  const doc = readingDocument();
+  if (!doc) return;
+  const index = getIndex(doc);
+  if (index.repaint) return;
+  const pending = new Set();
+  for (const pin of pins) {
+    if (
+      pin.quote &&
+      pin.quote.length >= 12 &&
+      pin.quote.length <= 2048 &&
+      isTextSelection(pin) &&
+      !index.results.has(pin.quote)
+    )
+      pending.add(pin.quote);
+  }
+  if (!pending.size) return;
+  index.repaint = true;
+  try {
+    if (!(await (index.reading ??= readIndex(doc, index))) || readingDocument() !== doc) return;
+    for (const quote of pending) {
+      index.results.set(quote, resolveText(index, quote));
+    }
+    requestAnimationFrame(() => {
+      if (readingDocument() === doc) redraw();
+    });
+  } finally {
+    index.repaint = false;
+  }
+}
+
+async function locateReading(pin, text, context = false) {
+  const doc = readingDocument();
+  if (!doc || !text || text.length > 2048 || pdoc(pin) !== DOC) return null;
+  const index = getIndex(doc);
+  if (!(await (index.reading ??= readIndex(doc, index))) || readingDocument() !== doc) return null;
+  if (context) {
+    const hit = locateContext(index.pages, text);
+    const page = hit && dragPage(hit.page)?.page;
+    return hit && page ? constrained(pin, quotationPieces(page, hit)) : null;
+  }
+  return constrained(pin, index.results.get(text) ?? resolveText(index, text));
+}
+
 // ------------------------------------------------ The suggested edit's draft
 // The composer's suggested edit (SUGGEST_DRAFT): an empty one, a copy to keep, and clearing it with its editor.
 // composer/flow-suggest.ts draws and saves it.
@@ -28706,9 +28904,13 @@ function card(pin) {
         )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
       );
   }
-  // A line pin the page does not draw because it could only be where it was pinned (pastPlace): a lost pin's '위치 잃음'
-  // already says more.
-  if (!pin.stale && pastPlace(pin))
+  const past = pastPlace(pin);
+  const reading = past && pin.quote ? recoveredQuote(pin) : null;
+  if (reading)
+    tags.push(
+      html`<span class="badge" data-tip="${translate('현재 PDF에서 인용문과 일치하는 구절을 찾았습니다. 저장된 줄 범위는 그대로입니다.')}">${lucideIcon('search')}${translate('인용문 위치 추정')}</span>`,
+    );
+  else if (!pin.stale && past)
     tags.push(
       html`<span class="badge" data-tip="${translate(TIP_TEXT.past)}">${lucideIcon('square-dashed')}${translate('과거 위치')}</span>`,
     );
@@ -28823,21 +29025,14 @@ function card(pin) {
   // compact's head link (CSS shows it in place of the number, the line range and N쪽): one 44px target that does what
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
-  // When the manuscript has moved on, offer the referenced change in place of an unreliable page link.
-  const at = pinPlace(pin).page,
-    past = pastPlace(pin),
-    compare = past && inReview && pinHasComparison(pin) && hasRef(pin.close_ref),
-    action = compare ? 'change' : 'view',
-    page = compare
-      ? translate('변경 보기')
-      : !past && typeof at === 'number' && !isMarkdownPin(pin)
-        ? translateTemplate('{page}쪽', { page: at })
-        : '',
-    viewTip = past ? translate('카드 펼치기') : TIP_TEXT.view;
+  // Only the explicit change action leaves the manuscript.
+  const at = past ? reading?.[0].page : pinPlace(pin).page,
+    page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '',
+    viewTip = past && !reading ? translate('카드 펼치기') : TIP_TEXT.view;
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
   // count and chevron share one centre in any font.
   const pinNumber = html`<span class="pin-id">No. ${pin.id}</span>`;
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -28868,12 +29063,10 @@ function card(pin) {
     body,
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
-  const number = compare
-    ? html`<span class="n go" role="button" tabindex="0" data-act="change" data-tip="${TIP_TEXT.change}">${pinNumber}</span>`
-    : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
+  const number = html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
   const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
-${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="${action}" data-tip="${compare ? TIP_TEXT.change : translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
+${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="${translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
 ${sum}<div class="tags">${tags}</div>`;
@@ -29029,7 +29222,7 @@ function doneCard(pin) {
     : '';
   const oldMarker = pinVerdicts().oldMarker(pin),
     targetTag = pinVerdicts().target(pin),
-    numberTag = html`${lucideIcon('check')}<span class="n" data-tip="완료한 핀 번호">No. ${pin.id}</span>`;
+    numberTag = html`${lucideIcon('check')}${isMarkdownPin(pin) ? html`<span class="n" data-tip="완료한 핀 번호">No. ${pin.id}</span>` : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">No. ${pin.id}</span>`}`;
   const where = html`${docChip(pin)}${!oldMarker ? html`${pinVerdicts().badge(pin)}${targetTag}` : ''}${arcLoc(pin)}${ref}${relSpan(pin.done_at, 'arc-t', translateTemplate('닫은 사람 {name} · 닫은 시각', { name: who(pin.closed_by) || translate('기록 전') }))}`;
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
@@ -29210,6 +29403,299 @@ $('#trash').addEventListener('click', (event) => {
 });
 function listDropped() {
   return SHOW_ALL && multiDoc() ? DROPPED : DROPPED.filter((pin) => pdoc(pin) === DOC || !DOC);
+}
+
+/** Read complete hunks only. Context lines separate each pair of changed passages, even within one hunk. */
+function inlinePairs(diff, expected) {
+  const edits = [];
+  let before = [],
+    after = [];
+  function flush() {
+    if (!before.length && !after.length) return;
+    edits.push({ before: before.join('\n'), after: after.join('\n') });
+    before = [];
+    after = [];
+  }
+  let oldLeft = 0,
+    newLeft = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line === '\\ No newline at end of file') continue;
+    if (!oldLeft && !newLeft) {
+      flush();
+      const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (header) {
+        oldLeft = Number(header[1] ?? 1);
+        newLeft = Number(header[2] ?? 1);
+      }
+      continue;
+    }
+    if (line.startsWith('-')) {
+      before.push(line.slice(1));
+      oldLeft--;
+    } else if (line.startsWith('+')) {
+      after.push(line.slice(1));
+      newLeft--;
+    } else if (line.startsWith(' ')) {
+      flush();
+      oldLeft--;
+      newLeft--;
+    } else return null;
+    if (oldLeft < 0 || newLeft < 0) return null;
+  }
+  flush();
+  if (oldLeft || newLeft || edits.length !== expected || edits.some((edit) => edit.before === edit.after)) return null;
+  return edits;
+}
+
+/** Keep intervening punctuation and space, and mark one run per change instead of wrapping every word. */
+function markedPassage(words, changed) {
+  const runs = [];
+  for (let start = 0; start < words.length;) {
+    const mark = changed.has(start);
+    let end = start + 1;
+    while (end < words.length && changed.has(end) === mark) end++;
+    const text = markHiddenHtml(words.slice(start, end).join(''));
+    runs.push(mark ? html`<mark>${text}</mark>` : text);
+    start = end;
+  }
+  return runs;
+}
+
+/** Read in document order even in a phone-sized popover. Keep the author's commands and mathematical notation
+ * literal. Guessing at TeX markup here could make a real change disappear from the review. */
+function inlinePassages(edits, inferred) {
+  const budget = { left: 200000 };
+  const words = (text) => text.match(/[\p{L}\p{N}\p{M}]+|[ \t]+|./gsu) || [];
+  const passages = edits.map(({ before, after }) => {
+    const left = words(before),
+      right = words(after);
+    const gone = new Set(),
+      added = new Set();
+    for (const step of commonSubsequence(left, right, (first, second) => first === second, budget)) {
+      if (step.a < 0) added.add(step.b);
+      if (step.b < 0) gone.add(step.a);
+    }
+    return html`<div class="review-change-pair">
+      ${before ? html`<div class="review-change-before"><strong>${translate('이전 버전')}</strong><div translate="no">${markedPassage(left, gone)}</div></div>` : ''}
+      ${after ? html`<div class="review-change-after"><strong>${translate('이후 버전')}</strong><div translate="no">${markedPassage(right, added)}</div></div>` : ''}
+    </div>`;
+  });
+  return html`${inferred ? html`<small>${translate('핀 자리로 추정')}</small>` : ''}${passages}`;
+}
+
+/** A full hash needs only the scoped GET. Resolve a short reference within one history page, never by guessing
+ * the latest commit. The dedicated comparison remains available for older or ambiguous references. */
+async function inlineCommit(ref, doc) {
+  const hashes = [...new Set(ref.match(/\b[0-9a-f]{7,40}\b/g))];
+  const pulls = new Set(ref.match(/#\d+/g));
+  if (hashes.length > 1 || pulls.size > 1 || (!hashes.length && !pulls.size)) return null;
+  if (hashes[0]?.length === 40) return hashes[0];
+  const result = await api('GET /api/revisions', {
+    query: withDocQuery('?limit=50', doc),
+    silent: true,
+    wait: 5000,
+  });
+  const rows = result.data.revisions || [];
+  const match = matchRevision(ref, rows, REVISION_RECENT);
+  if (!match || (hashes.length && match.via !== 'sha')) return null;
+  const candidates = match.via === 'sha' ? rows : rows.slice(0, REVISION_RECENT);
+  return candidates.filter((row) => matchRevision(match.tok, [row], 1)).length === 1 ? match.id : null;
+}
+
+/** A pin can own only part of the commit. Never substitute an unrelated or incomplete commit for its edits. */
+function inlineEdits(answer, commit, pinId) {
+  const scope = answer.scope;
+  if (
+    answer.id !== commit ||
+    answer.base ||
+    scope?.pin !== pinId ||
+    (scope.source !== SCOPE_SOURCE.CHANGES && scope.source !== SCOPE_SOURCE.INFERRED) ||
+    !(scope.hunks > 0 && scope.hunks <= 8)
+  )
+    return null;
+  const patch =
+    scope.mode === SCOPE_MODE.PIN ? scope : scope.mode === SCOPE_MODE.COMMIT && scope.other === 0 ? answer : null;
+  // Large comparisons keep their dedicated view. Do not show a partial edit in the small confirmation card.
+  if (!patch || patch.truncated !== false || !patch.diff || patch.diff.length > 16384) return null;
+  return inlinePairs(patch.diff, scope.hunks);
+}
+
+// A reading jump and the inline preview use the same commit and pin-scope checks.
+async function readPinEdit(pin, current) {
+  const doc = pdoc(pin);
+  const commit = await inlineCommit(pin.close_ref || '', doc);
+  if (!current() || !commit) return null;
+  const { data } = await api('GET /api/revision-diff', {
+    query: withDocQuery('?commit=' + encodeURIComponent(commit) + '&pin=' + pin.id, doc),
+    silent: true,
+    wait: 5000,
+  });
+  if (!current()) return null;
+  const edits = inlineEdits(data, commit, pin.id);
+  return edits && { edits, inferred: data.scope?.source === SCOPE_SOURCE.INFERRED };
+}
+
+/** Never start a comparison build or change the reading position. Replacing the loading node (e.g. switching
+ * pins or closing the preview) cancels pending paints, even when a new preview reuses the same container. */
+async function showInlineChange(container, pin) {
+  const shown = reviewClose(pin),
+    doc = pdoc(pin);
+  const status = document.createElement('span');
+  status.setAttribute('role', 'status');
+  status.textContent = translate('소스 변경 내용을 읽는 중입니다.');
+  container.replaceChildren(status);
+  function current() {
+    const active = findAnyPin(shown.id);
+    return (
+      status.isConnected &&
+      active &&
+      pdoc(active) === doc &&
+      pinState(active) === PIN_STATE.REVIEW &&
+      sameReviewClose(shown, active)
+    );
+  }
+  let preview;
+  try {
+    const change = await readPinEdit(pin, () => !!current());
+    if (change) preview = inlinePassages(change.edits, change.inferred);
+  } catch {
+    // The document may not have accessible history. Keep the regular comparison action available.
+  }
+  if (!current()) return;
+  setHtml(
+    container,
+    html`${preview || html`<div role="status">${translate('이 핀의 변경 구간을 확인할 수 없습니다.')}</div>`}
+    <button type="button" data-act="change" class="review-change-detail btn-ghost btn-sm">${translate('상세 비교 열기')}</button>`,
+  );
+}
+
+// Reading a closed pin must not reopen it or change the range used by the editor.
+
+// Source formatting is usable as evidence only if the resulting text also occurs in the PDF.
+function readingText(source) {
+  return searchFold(
+    source.replace(/\\(?:emph|textbf|textit|texttt|textrm|text|underline)\b/g, '').replace(/[{}$]/g, ''),
+  ).t.replace(/\s/g, '');
+}
+
+// Align the selected substring through its own Git edit, even when the surrounding line also
+// changed. Take only the interval between surviving neighbours. Never use the whole hunk for
+// a missing boundary or substitute adjacent words for a deletion.
+function changedQuotation(original, edits) {
+  const text = readingText(original);
+  if (text.length < 4 || text.length > 2048) return null;
+  let result = null;
+  for (const edit of edits) {
+    const before = readingText(edit.before),
+      after = readingText(edit.after);
+    let at = before.indexOf(text),
+      length = text.length;
+    if (at < 0) {
+      const part = locateQuotation([before], text);
+      if (!part || part.end - part.start < text.length * 0.65) continue;
+      at = part.start;
+      length = part.end - part.start;
+    } else if (before.lastIndexOf(text) !== at) return null;
+    if (result || !after) return null;
+    const end = at + length;
+    const same = commonSubsequence(
+      before.split(''),
+      after.split(''),
+      (previous, updated) => previous === updated,
+    ).filter((step) => step.t === 'eq');
+    const left = same.filter((step) => step.a < at).at(-1),
+      right = same.find((step) => step.a >= end);
+    if ((at && (!left || at - left.a > 8)) || (end < before.length && (!right || right.a - end > 8))) return null;
+    const startAfter = left ? left.b + 1 : 0,
+      endAfter = right ? right.b : after.length;
+    if (endAfter <= startAfter || endAfter - startAfter > Math.max(24, 2 * length)) return null;
+    result = after.slice(startAfter, endAfter);
+  }
+  return result;
+}
+
+let readingVisit = 0;
+function clearPassage() {
+  readingVisit++;
+  $$('.reading-passage').forEach((mark) => mark.remove());
+}
+
+function flashPassage(id, pieces, quoted, place) {
+  let first;
+  for (const { page, frac } of pieces) {
+    const host = document.getElementById('p' + page);
+    if (!host) continue;
+    const mark = document.createElement('div');
+    mark.className = 'mark reading-passage flash est' + (quoted ? ' quoted' : '');
+    mark.dataset.pin = String(id);
+    Object.assign(mark.style, {
+      left: frac[0] * 100 + '%',
+      top: frac[1] * 100 + '%',
+      width: frac[2] * 100 + '%',
+      height: frac[3] * 100 + '%',
+    });
+    host.appendChild(mark);
+    first ??= mark;
+    setTimeout(() => mark.remove(), 5000);
+  }
+  if (first) place(first);
+}
+
+// Only a requested pin can read Git. A late result cannot take the reader away from a new
+// document, a new selection, a newer pin revision, or a place they have scrolled to.
+async function readPassage(pin, place) {
+  const visit = readingVisit,
+    seq = SWITCHSEQ,
+    doc = VECTOR_PDF.doc,
+    pane = $('#left');
+  const { scrollTop, scrollLeft } = pane;
+  function current() {
+    const live = findAnyPin(pin.id);
+    return (
+      visit === readingVisit &&
+      seq === SWITCHSEQ &&
+      VECTOR_PDF.doc === doc &&
+      !!live &&
+      pdoc(live) === DOC &&
+      live.rev === pin.rev &&
+      live.close_ref === pin.close_ref &&
+      live.quote === pin.quote &&
+      !document.body.classList.contains('revision-open') &&
+      pane.scrollTop === scrollTop &&
+      pane.scrollLeft === scrollLeft
+    );
+  }
+  const past = pastPlace(pin);
+  const quote = pin.quote?.trim() || '';
+  let pieces = past ? null : pinQuotePieces(pin);
+  let context = false;
+  if (!pieces && !pin.el && pin.kind !== 'region' && (past || pin.est)) {
+    const original = quote || pin.anchor?.head || '';
+    if (quote) pieces = await locateReading(pin, quote);
+    if (!pieces && current() && original && pin.close_ref && pinHasComparison(pin)) {
+      try {
+        const change = await readPinEdit(pin, current);
+        const updated = change && changedQuotation(original, change.edits);
+        if (updated) {
+          pieces = await locateReading(pin, updated, !quote);
+          context = !quote;
+        }
+      } catch {
+        // A document may not have readable Git history. Never open the comparison as a fallback.
+      }
+    }
+    if (!pieces && past && current() && pin.anchor?.head) {
+      pieces = await locateReading(pin, readingText(pin.anchor.head), true);
+      context = true;
+    }
+  }
+  if (!current()) return;
+  if (pieces && context)
+    lineNote(translateTemplate('핀 #{id}의 원문과 일치하는 주변 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
+  if (pieces) flashPassage(pin.id, pieces, true, place);
+  else if (!past && !(pin.est && isTextSelection(pin))) flashPassage(pin.id, pinPieces(pin), false, place);
+  else
+    lineNote(translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }), NOTICE_KIND.INFO);
 }
 
 // [되살리기] (the Trash, a deleted pin's row, a background message): the pin is back as it was. Silent - its card is
@@ -29954,7 +30440,7 @@ function resultRow(pin, read = false, grouped = false) {
     first = String(pin.note || '')
       .split('\n')[0]
       .trim();
-  const at = pinPlace(pin).page,
+  const at = pastPlace(pin) ? null : pinPlace(pin).page,
     page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '';
   const tags = [
     pinVerdicts().badge(pin),
@@ -29979,7 +30465,7 @@ function resultRow(pin, read = false, grouped = false) {
       ? html`<span class="dim">${translate('설명 없이 닫힘')}</span>`
       : html`${reply ? messageBody({ text: reply, mentions: pin.mentions }, 'rv:' + pin.id) : html`<div class="dim">${translate('설명 없음')}</div>`}\
 ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, index) => html`${index ? ' · ' : ''}<span>${fact}</span>`)}</div>` : ''}`;
-  const head = html`<span class="rv-h"><span class="rv-no">#${pin.id}</span> · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}`;
+  const head = html`<span class="rv-h">${read && !isMarkdownPin(pin) ? html`<span class="rv-no go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">#${pin.id}</span>` : html`<span class="rv-no">#${pin.id}</span>`} · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}`;
   const lead = read
     ? html`<span class="rv-ck"><span class="ck rv-done" aria-hidden="true">${lucideIcon('check')}</span>${head}</span>`
     : html`<label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\
@@ -30800,56 +31286,6 @@ function renderEdit() {
   }
 }
 
-// ------------------------------------------------ The bar's pin and review counts
-// The panel toggles' and the sheet bar's counts of open pins and of pins awaiting review, and the bar's words fitted to
-// its width (the select button's width held while the bar is measured).
-// [⬚ 선택] keeps the width of its pressed face [⬚ 선택 중] wherever it
-// shows its label (docs/handbook/viewer.md §모바일 레이아웃 선택 모드), so pressing it moves neither it nor its
-// neighbours - on the landscape phone's top row a wider face would move the button itself under the finger. Effect:
-// --sel-w on the button, measured with the pressed face drawn for a moment (in the interface language), or removed
-// where the label is hidden (the portrait phone's icon, a stepped-down sheet bar).
-function holdSelectWidth() {
-  const button = $('#btn-select'),
-    label = findElement(button, '.lbl', Element);
-  button.style.removeProperty('--sel-w');
-  if (!button.getClientRects().length || getComputedStyle(label).display === 'none') return;
-  const pressed = button.getAttribute('aria-pressed') || 'false',
-    text = label.textContent;
-  button.setAttribute('aria-pressed', 'true');
-  label.textContent = translate('선택 중');
-  const width = button.getBoundingClientRect().width;
-  button.setAttribute('aria-pressed', pressed);
-  label.textContent = text;
-  button.style.setProperty('--sel-w', Math.ceil(width) + 'px');
-}
-// Leave the centre column clear for the grabber when a status action joins the tools.
-function fitBarWords() {
-  const bar = $('#bar1');
-  bar.classList.remove('bar-sel-icon');
-  holdSelectWidth();
-  if (LAYOUT !== LAYOUT_MODE.NARROW) return;
-  const pinCell = findElement(bar, '.bar-l', HTMLElement);
-  const first = [...pinCell.children].find((child) => child.getClientRects().length);
-  if (first && first.getBoundingClientRect().left < pinCell.getBoundingClientRect().left - 0.05) {
-    bar.classList.add('bar-sel-icon');
-    holdSelectWidth();
-  }
-}
-// Pin toggles share the review count. The landscape phone also has a shortcut to the review list.
-function updateReviewCount() {
-  const count = REVIEW_ALL.length;
-  for (const badge of findAll(document, '#btn-side .rv-n,#nav-side .rv-n', HTMLElement)) {
-    badge.hidden = !count;
-    badge.textContent = String(count);
-    badge.setAttribute('aria-label', translateTemplate('검토 대기 {n}', { n: count }));
-  }
-  const reviewButton = $('#btn-rv');
-  reviewButton.hidden = !count;
-  // the landscape phone's review button: its name starts with what it shows
-  reviewButton.setAttribute('aria-label', translateTemplate('검토 {n} · 검토 대기 핀으로 가기', { n: count }));
-  fitBarWords();
-}
-
 // ------------------------------------------------ Marks a badge or card covers
 // A pin's mark on the page sits under its badge, the open composer or the panel: where the badge stands (markBadgeSides),
 // which marks something covers, and bringing a covered mark into view; the mark Tab stops among them.
@@ -31124,7 +31560,6 @@ function applyPinLists(rows, dropped, lists) {
     recomputeOverlap();
     renderOverlapBanner();
   } // if the list changes (someone else's save/completion), overlap is recomputed too
-  docTitle(true);
 }
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
@@ -31225,7 +31660,7 @@ function drawSheetTabs(open, review, done) {
     button.classList.toggle('on', checked);
     const badge = button.querySelector('b');
     if (badge) {
-      const total = key === 'review' && !MENTION_ONLY && !review ? REVIEW_ALL.length : counts[key];
+      const total = counts[key];
       badge.textContent = total > 99 ? '99+' : String(total);
     }
   }
@@ -31252,9 +31687,7 @@ function gotoReview() {
 function toggleSection(key) {
   if (key !== 'open' && key !== 'review' && key !== 'done') return;
   if (key === 'review') noticeSeen(NOTICE_DOT.RV);
-  const revealOtherDocs = key === 'review' && !MENTION_ONLY && !listReview().length && REVIEW_ALL.length && multiDoc();
-  if (sectionVisible(key) && !revealOtherDocs) return;
-  if (revealOtherDocs) setShowAll(true);
+  if (sectionVisible(key)) return;
   chooseSheetSection(key);
   drawPins();
   listScroller().scrollTop = sheetOffsets[key];
@@ -31312,7 +31745,10 @@ function drawPins() {
   const allDocsButton = $('#all-docs');
   allDocsButton.setAttribute('aria-pressed', String(SHOW_ALL));
   setHtml(allDocsButton, html`${SHOW_ALL ? lucideIcon('check') : ''}${translate('모든 문서')}`);
-  $('#side-n').textContent = String(PINS.length);
+  const reviewShown = MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview();
+  setPinListCounts(openShown.length, reviewShown.length);
+  docTitle(true);
+  $('#side-n').textContent = String(openShown.length);
   applySide();
   // In compact, the Trash is a row in [⋯] with its count. On desktop the Trash is the link under the list.
   const trashCount = droppedListed.filter((pin) => !PURGING.has(pin.id)).length;
@@ -31342,7 +31778,6 @@ function drawPins() {
   }
   // Awaiting-review section: between open pins and done. Hidden when empty - but not while a confirm's undo row stands
   // in it (offersIn). The card looks the same as an open pin (thread/replies); only the actions are [확인]/[답글].
-  const reviewShown = MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview();
   $('#sec-review').hidden = !reviewShown.length && !offersIn('review');
   drawSectionHead(
     'review',
@@ -31357,7 +31792,6 @@ function drawPins() {
   drawOrderControl(
     (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
   );
-  updateReviewCount();
   // Done section: hidden header and all if empty. The header stays stuck to the top while scrolling.
   $('#sec-done').hidden = !doneListed.length;
   drawSectionHead(
@@ -31461,7 +31895,7 @@ let MARK_COVER_TICK = 0;
 // the server computed for a LaTeX line pin's range, where a figure pin's element is now, else where the pin was pinned
 // (pinPieces), then decides each badge's side (markBadgeSides) and puts a save's or an append's undo chip back on its
 // mark (drawChips). A pin without a usable box, a line pin that could only be drawn where it was pinned on an older PDF
-// (pastPlace), and a piece on a page that is not on screen draw nothing.
+// (pastPlace) without a fresh quote match, and a piece on a page that is not on screen draw nothing.
 /** Draw native, named pin badge buttons at the current mark coordinates, preserving mark and undo-chip geometry. */
 // A pin a page verdict line shows (isShownOnLine) draws no page-size box: the line under its page says it
 // (drawPageVerdicts, first).
@@ -31476,16 +31910,27 @@ function marks() {
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
   // to an open pin's overlap/editing). A figure pin is drawn where the server found its element in this build (see
   // pinPlace), and a found element is no estimate.
+  const missing = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
-    if (pastPlace(pin)) return; // only where it was pinned on an older PDF, which may be other text: its card says so
+    const past = pastPlace(pin);
+    const collapsed = pin.quote && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id);
+    const reading = (past || (pin.est && collapsed)) && pin.quote ? recoveredQuote(pin) : null;
+    if (past && !reading) {
+      if (pin.quote) missing.push(pin);
+      return;
+    }
     // The pieces come page by page and then down each page, and the pages stand in that order on screen: the first one
     // drawn is this pin's first .mark in the document. That is the piece the number badge goes on - one badge for the
     // pin - and the one every lookup of its mark finds: its undo chip (drawChips), [보기] (jumpPin) and its tooltip.
     const focus =
-      typeof pin.quote === 'string' && (pin.via || pin.kind === 'region') && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id)
+      reading ||
+      (typeof pin.quote === 'string' && (pin.via || pin.kind === 'region') && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id)
         ? pinQuotePieces(pin)
-        : null;
+        : null);
+    // A verified line range tells us where the badge belongs, not which words the reader selected.
+    const badgeOnly = !focus && pin.est && collapsed && isTextSelection(pin);
+    if (badgeOnly) missing.push(pin);
     const places = (focus || pinPieces(pin)).flatMap((piece) => {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
@@ -31508,6 +31953,7 @@ function marks() {
       mark.className =
         'mark' +
         (focus && pin.quote ? ' quoted' : '') +
+        (badgeOnly ? ' range-only' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
@@ -31529,6 +31975,11 @@ function marks() {
       place.page.appendChild(mark);
     });
   }); // the tip carries the note
+  if (missing.length)
+    void recoverQuotes(missing, () => {
+      drawPins();
+      marks();
+    });
   markBadgeSides();
   drawChips();
 }
@@ -31648,7 +32099,10 @@ function focusCard(id) {
 // a mark withheld because the PDF changed must not send the reader to an old page number.
 function jumpPin(id) {
   if (viaDoc(id, jumpPin)) return;
-  const pin = PINS.find((x) => x.id === id) || REVIEW_ALL.find((x) => x.id === id && pdoc(x) === DOC);
+  const pin =
+    PINS.find((x) => x.id === id) ||
+    REVIEW_ALL.find((x) => x.id === id && pdoc(x) === DOC) ||
+    DONE_ALL.find((x) => x.id === id && pdoc(x) === DOC);
   if (!pin) {
     const reviewed = REVIEW_ALL.find((listed) => listed.id === id);
     if (reviewed && docInfo(pdoc(reviewed))) {
@@ -31668,13 +32122,19 @@ function jumpPin(id) {
     jumpToPinLines(id);
     return;
   } // its first line on the Markdown surface
+  clearPassage();
   const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
-  if (mark) {
+  if (mark?.classList.contains('range-only')) {
+    placeReadingMark(mark);
+    void readPassage(pin, placeReadingMark);
+  } else if (mark) {
     placeReadingMark(mark);
     mark.classList.remove('flash');
     void mark.offsetWidth;
     mark.classList.add('flash');
-  } else if (!pastPlace(pin)) {
+  } else if (pastPlace(pin) || pinState(pin) === PIN_STATE.DONE) {
+    void readPassage(pin, placeReadingMark);
+  } else {
     arrivePage(pinPlace(pin).page); // the page's top, or a figure page's figure
   }
 }
@@ -31756,7 +32216,7 @@ function openCardPreview(id) {
   if (
     pin &&
     pdoc(pin) === DOC &&
-    !pastPlace(pin) &&
+    (!pastPlace(pin) || recoveredQuote(pin)) &&
     !COMPOSE.current &&
     !EDITOR.current &&
     !REPLY &&
@@ -44295,165 +44755,6 @@ function tickChangedBox(event) {
 }
 document.addEventListener('change', tickChangedBox);
 
-/** Read complete hunks only. Context lines separate each pair of changed passages, even within one hunk. */
-function inlinePairs(diff, expected) {
-  const edits = [];
-  let before = [],
-    after = [];
-  function flush() {
-    if (!before.length && !after.length) return;
-    edits.push({ before: before.join('\n'), after: after.join('\n') });
-    before = [];
-    after = [];
-  }
-  let oldLeft = 0,
-    newLeft = 0;
-  for (const line of diff.split(/\r?\n/)) {
-    if (line === '\\ No newline at end of file') continue;
-    if (!oldLeft && !newLeft) {
-      flush();
-      const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
-      if (header) {
-        oldLeft = Number(header[1] ?? 1);
-        newLeft = Number(header[2] ?? 1);
-      }
-      continue;
-    }
-    if (line.startsWith('-')) {
-      before.push(line.slice(1));
-      oldLeft--;
-    } else if (line.startsWith('+')) {
-      after.push(line.slice(1));
-      newLeft--;
-    } else if (line.startsWith(' ')) {
-      flush();
-      oldLeft--;
-      newLeft--;
-    } else return null;
-    if (oldLeft < 0 || newLeft < 0) return null;
-  }
-  flush();
-  if (oldLeft || newLeft || edits.length !== expected || edits.some((edit) => edit.before === edit.after)) return null;
-  return edits;
-}
-
-/** Keep intervening punctuation and space, and mark one run per change instead of wrapping every word. */
-function markedPassage(words, changed) {
-  const runs = [];
-  for (let start = 0; start < words.length;) {
-    const mark = changed.has(start);
-    let end = start + 1;
-    while (end < words.length && changed.has(end) === mark) end++;
-    const text = markHiddenHtml(words.slice(start, end).join(''));
-    runs.push(mark ? html`<mark>${text}</mark>` : text);
-    start = end;
-  }
-  return runs;
-}
-
-/** Read in document order even in a phone-sized popover. Keep the author's commands and mathematical notation
- * literal. Guessing at TeX markup here could make a real change disappear from the review. */
-function inlinePassages(edits, inferred) {
-  const budget = { left: 200000 };
-  const words = (text) => text.match(/[\p{L}\p{N}\p{M}]+|[ \t]+|./gsu) || [];
-  const passages = edits.map(({ before, after }) => {
-    const left = words(before),
-      right = words(after);
-    const gone = new Set(),
-      added = new Set();
-    for (const step of commonSubsequence(left, right, (first, second) => first === second, budget)) {
-      if (step.a < 0) added.add(step.b);
-      if (step.b < 0) gone.add(step.a);
-    }
-    return html`<div class="review-change-pair">
-      ${before ? html`<div class="review-change-before"><strong>${translate('이전 버전')}</strong><div translate="no">${markedPassage(left, gone)}</div></div>` : ''}
-      ${after ? html`<div class="review-change-after"><strong>${translate('이후 버전')}</strong><div translate="no">${markedPassage(right, added)}</div></div>` : ''}
-    </div>`;
-  });
-  return html`${inferred ? html`<small>${translate('핀 자리로 추정')}</small>` : ''}${passages}`;
-}
-
-/** A full hash needs only the scoped GET. Resolve a short reference within one history page, never by guessing
- * the latest commit. The dedicated comparison remains available for older or ambiguous references. */
-async function inlineCommit(ref, doc) {
-  const hashes = [...new Set(ref.match(/\b[0-9a-f]{7,40}\b/g))];
-  const pulls = new Set(ref.match(/#\d+/g));
-  if (hashes.length > 1 || pulls.size > 1 || (!hashes.length && !pulls.size)) return null;
-  if (hashes[0]?.length === 40) return hashes[0];
-  const result = await api('GET /api/revisions', {
-    query: withDocQuery('?limit=50', doc),
-    silent: true,
-    wait: 5000,
-  });
-  const rows = result.data.revisions || [];
-  const match = matchRevision(ref, rows, REVISION_RECENT);
-  if (!match || (hashes.length && match.via !== 'sha')) return null;
-  const candidates = match.via === 'sha' ? rows : rows.slice(0, REVISION_RECENT);
-  return candidates.filter((row) => matchRevision(match.tok, [row], 1)).length === 1 ? match.id : null;
-}
-
-/** A pin can own only part of the commit. Never substitute an unrelated or incomplete commit for its edits. */
-function inlineEdits(answer, commit, pinId) {
-  const scope = answer.scope;
-  if (
-    answer.id !== commit ||
-    answer.base ||
-    scope?.pin !== pinId ||
-    (scope.source !== SCOPE_SOURCE.CHANGES && scope.source !== SCOPE_SOURCE.INFERRED) ||
-    !(scope.hunks > 0 && scope.hunks <= 8)
-  )
-    return null;
-  const patch =
-    scope.mode === SCOPE_MODE.PIN ? scope : scope.mode === SCOPE_MODE.COMMIT && scope.other === 0 ? answer : null;
-  // Large comparisons keep their dedicated view. Do not show a partial edit in the small confirmation card.
-  if (!patch || patch.truncated !== false || !patch.diff || patch.diff.length > 16384) return null;
-  return inlinePairs(patch.diff, scope.hunks);
-}
-
-/** Never start a comparison build or change the reading position. Replacing the loading node (e.g. switching
- * pins or closing the preview) cancels pending paints, even when a new preview reuses the same container. */
-async function showInlineChange(container, pin) {
-  const shown = reviewClose(pin),
-    doc = pdoc(pin);
-  const status = document.createElement('span');
-  status.setAttribute('role', 'status');
-  status.textContent = translate('소스 변경 내용을 읽는 중입니다.');
-  container.replaceChildren(status);
-  function current() {
-    const active = findAnyPin(shown.id);
-    return (
-      status.isConnected &&
-      active &&
-      pdoc(active) === doc &&
-      pinState(active) === PIN_STATE.REVIEW &&
-      sameReviewClose(shown, active)
-    );
-  }
-  let preview;
-  try {
-    const commit = await inlineCommit(shown.ref, doc);
-    if (!current()) return;
-    if (commit) {
-      const { data } = await api('GET /api/revision-diff', {
-        query: withDocQuery('?commit=' + encodeURIComponent(commit) + '&pin=' + shown.id, doc),
-        silent: true,
-        wait: 5000,
-      });
-      if (!current()) return;
-      const edits = inlineEdits(data, commit, shown.id);
-      if (edits) preview = inlinePassages(edits, data.scope?.source === SCOPE_SOURCE.INFERRED);
-    }
-  } catch {
-    // The document may not have accessible history. Keep the regular comparison action available.
-  }
-  if (!current()) return;
-  setHtml(
-    container,
-    html`${preview || html`<div role="status">${translate('이 핀의 변경 구간을 확인할 수 없습니다.')}</div>`}
-    <button type="button" data-act="change" class="review-change-detail btn-ghost btn-sm">${translate('상세 비교 열기')}</button>`,
-  );
-}
-
 // ------------------------------------------------ Reply input field (docs/handbook/viewer.md §스레드와 검토)
 // Only one input field is ever open. Its DOM is held on REPLY.el, and when drawPins() redraws cards, it's re-inserted
 // into .reply-slot - so the 5-second auto-sync redrawing the list never loses the draft text or cursor (focus is
@@ -46645,6 +46946,56 @@ async function moveSideToPair() {
   const note = arrivalNote(answer);
   if (note)
     lineNote(note, NOTICE_KIND.INFO, null, { literal: true, source: SIDE_PAIR_SOURCE, life: NOTICE_LIFE.TIMER });
+}
+
+// ------------------------------------------------ The bar's pin and review counts
+// The panel toggles' and the sheet bar's counts of open pins and of pins awaiting review, and the bar's words fitted to
+// its width (the select button's width held while the bar is measured).
+// [⬚ 선택] keeps the width of its pressed face [⬚ 선택 중] wherever it
+// shows its label (docs/handbook/viewer.md §모바일 레이아웃 선택 모드), so pressing it moves neither it nor its
+// neighbours - on the landscape phone's top row a wider face would move the button itself under the finger. Effect:
+// --sel-w on the button, measured with the pressed face drawn for a moment (in the interface language), or removed
+// where the label is hidden (the portrait phone's icon, a stepped-down sheet bar).
+function holdSelectWidth() {
+  const button = $('#btn-select'),
+    label = findElement(button, '.lbl', Element);
+  button.style.removeProperty('--sel-w');
+  if (!button.getClientRects().length || getComputedStyle(label).display === 'none') return;
+  const pressed = button.getAttribute('aria-pressed') || 'false',
+    text = label.textContent;
+  button.setAttribute('aria-pressed', 'true');
+  label.textContent = translate('선택 중');
+  const width = button.getBoundingClientRect().width;
+  button.setAttribute('aria-pressed', pressed);
+  label.textContent = text;
+  button.style.setProperty('--sel-w', Math.ceil(width) + 'px');
+}
+// Leave the centre column clear for the grabber when a status action joins the tools.
+function fitBarWords() {
+  const bar = $('#bar1');
+  bar.classList.remove('bar-sel-icon');
+  holdSelectWidth();
+  if (LAYOUT !== LAYOUT_MODE.NARROW) return;
+  const pinCell = findElement(bar, '.bar-l', HTMLElement);
+  const first = [...pinCell.children].find((child) => child.getClientRects().length);
+  if (first && first.getBoundingClientRect().left < pinCell.getBoundingClientRect().left - 0.05) {
+    bar.classList.add('bar-sel-icon');
+    holdSelectWidth();
+  }
+}
+// Pin toggles share the review count. The landscape phone also has a shortcut to the review list.
+function updateReviewCount() {
+  const count = PIN_LIST_COUNTS.awaiting;
+  for (const badge of findAll(document, '#btn-side .rv-n,#nav-side .rv-n', HTMLElement)) {
+    badge.hidden = !count;
+    badge.textContent = count > 99 ? '99+' : String(count);
+    badge.setAttribute('aria-label', translateTemplate('검토 대기 {n}', { n: count }));
+  }
+  const reviewButton = $('#btn-rv');
+  reviewButton.hidden = !count;
+  // the landscape phone's review button: its name starts with what it shows
+  reviewButton.setAttribute('aria-label', translateTemplate('검토 {n} · 검토 대기 핀으로 가기', { n: count }));
+  fitBarWords();
 }
 
 // ------------------------------------------------ Viewer startup and page-wide input

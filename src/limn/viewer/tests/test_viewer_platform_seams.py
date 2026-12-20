@@ -356,7 +356,7 @@ const findElement=()=>ANY, findMaybe=()=>ANY, findAll=()=>[]; class HTMLElement 
 const document={body:ANY,activeElement:null}; function setTimeout(fn){TIMERS.push(fn); return 1;} function clearTimeout(){}
 const TIMERS=[];
 let SIDE_OPEN=false, BAND=null, LAYOUT=null;
-let META={}, CHANGED=true, PINS=[], REVIEW_ALL=[], SIDE_SLIDE=null, SHEET_KEPT=false, REPICK=null, REPLY=null;
+let META={}, CHANGED=true, PIN_LIST_COUNTS={open:0,awaiting:0}, SIDE_SLIDE=null, SHEET_KEPT=false, REPICK=null, REPLY=null;
 const COMPOSE={current:{}}, EDITOR={current:null}, REVISION_VIEW={target:null,rows:[]}, SEARCH={open:false};
 for (const name of ['topAnchor','applySideWidth','applyOutlineState','restoreAnchor','hideTip','stickTop',
   'keepFieldInView','drawPins','autoFitWidth','keepReadingSpot','renderComposer','updateSectionStrip','fitBarWords',

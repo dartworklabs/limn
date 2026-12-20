@@ -46,6 +46,21 @@ function inlineEdits(answer: RevisionDiff, commit: string, pinId: number) {
   return inlinePairs(patch.diff, scope.hunks);
 }
 
+// A reading jump and the inline preview use the same commit and pin-scope checks.
+async function readPinEdit(pin: Pin, current: () => boolean) {
+  const doc = pdoc(pin);
+  const commit = await inlineCommit(pin.close_ref || '', doc);
+  if (!current() || !commit) return null;
+  const { data } = await api('GET /api/revision-diff', {
+    query: withDocQuery('?commit=' + encodeURIComponent(commit) + '&pin=' + pin.id, doc),
+    silent: true,
+    wait: 5000,
+  });
+  if (!current()) return null;
+  const edits = inlineEdits(data, commit, pin.id);
+  return edits && { edits, inferred: data.scope?.source === SCOPE_SOURCE.INFERRED };
+}
+
 /** Never start a comparison build or change the reading position. Replacing the loading node (e.g. switching
  * pins or closing the preview) cancels pending paints, even when a new preview reuses the same container. */
 async function showInlineChange(container: HTMLElement, pin: Pin) {
@@ -67,18 +82,8 @@ async function showInlineChange(container: HTMLElement, pin: Pin) {
   }
   let preview;
   try {
-    const commit = await inlineCommit(shown.ref, doc);
-    if (!current()) return;
-    if (commit) {
-      const { data } = await api('GET /api/revision-diff', {
-        query: withDocQuery('?commit=' + encodeURIComponent(commit) + '&pin=' + shown.id, doc),
-        silent: true,
-        wait: 5000,
-      });
-      if (!current()) return;
-      const edits = inlineEdits(data, commit, shown.id);
-      if (edits) preview = inlinePassages(edits, data.scope?.source === SCOPE_SOURCE.INFERRED);
-    }
+    const change = await readPinEdit(pin, () => !!current());
+    if (change) preview = inlinePassages(change.edits, change.inferred);
   } catch {
     // The document may not have accessible history. Keep the regular comparison action available.
   }
@@ -90,4 +95,4 @@ async function showInlineChange(container: HTMLElement, pin: Pin) {
   );
 }
 
-export { showInlineChange };
+export { showInlineChange, readPinEdit };

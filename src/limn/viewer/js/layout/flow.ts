@@ -16,10 +16,9 @@ import {
   MID_OVERLAY,
   COARSE_POINTER_QUERY,
   REDUCED_MOTION_QUERY,
-  PINS,
+  PIN_LIST_COUNTS,
   REPICK,
   REPLY,
-  REVIEW_ALL,
   SELMODE,
   SIDE_OPEN,
   scrollMotion,
@@ -288,8 +287,8 @@ function applySide() {
   const open = SIDE_OPEN,
     body = document.body,
     dot = !open && draftOpen(),
-    pinCount = PINS.length,
-    reviewCount = REVIEW_ALL.length,
+    pinCount = PIN_LIST_COUNTS.open,
+    reviewCount = PIN_LIST_COUNTS.awaiting,
     composing = !$('#composer').hidden;
   body.classList.toggle('side-open', open || !!(SIDE_SLIDE && SIDE_SLIDE.kind === 'closing'));
   if (LAYOUT === LAYOUT_MODE.NARROW) {
@@ -317,7 +316,7 @@ function applySide() {
     toggle.setAttribute('aria-expanded', String(open));
     toggle.setAttribute('aria-label', label);
     const count = findElement(toggle, '.side-n', HTMLElement);
-    count.textContent = String(pinCount);
+    count.textContent = pinCount > 99 ? '99+' : String(pinCount);
     count.hidden = !pinCount;
     findElement(toggle, '.c-dot', HTMLElement).hidden = !dot;
   }

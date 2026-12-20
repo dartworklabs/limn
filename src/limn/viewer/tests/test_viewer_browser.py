@@ -1366,7 +1366,7 @@ class PastReview(RevisionPins):
             page.click("#sheet-tabs [data-sec=review]")
         return page
 
-    def test_open_review_by_number_with_request_and_no_estimated_line_highlight(self):
+    def test_only_explicit_changes_open_comparison_with_request_and_no_estimated_line_highlight(self):
         for device in ("desktop", "phone"):
             with self.subTest(device=device):
                 page = self.review_page(device)
@@ -1375,6 +1375,9 @@ class PastReview(RevisionPins):
                     card.locator(".sum").click(timeout=3500)
                     self.assertFalse(page.is_visible("#revision-view"))
                 card.locator(".head .n.go:visible, .head .go-all:visible").click(timeout=3500)
+                settle(page)
+                self.assertFalse(page.is_visible("#revision-view"))
+                card.locator(".b-change").click(timeout=3500)
                 page.wait_for_selector("#revision-diff .rd-add", timeout=8000)
                 self.assertIn("blueberries", page.inner_text("#revision-diff"))
                 self.assertNotIn("pears", page.inner_text("#revision-diff"))

@@ -17,6 +17,7 @@ import {
   PINS,
   REPLY,
   REVIEW_ALL,
+  setPinListCounts,
   SHOW_ALL,
   SIDE_OPEN,
   SWITCHSEQ,
@@ -36,6 +37,7 @@ import {
   setEditorCurrent,
   findAnyPin,
 } from '../app/state.ts';
+import { clearPassage, readPassage } from './flow-reading.ts';
 import { restoreDroppedPin } from './flow-restore.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
@@ -68,7 +70,8 @@ import { syncPinWalk, revealListRow } from './view-walk.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
 import { applySide, makePinRoom, setSide } from '../layout/flow.ts';
 import { isElementLost, hasMark, pastPlace, pinPieces, pinPlace } from '../pdf/view-figure.ts';
-import { pinQuotePieces } from '../pdf/view-quote.ts';
+import { recoveredQuote, recoverQuotes } from '../pdf/view-recovery.ts';
+import { isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
 import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { movingPin } from '../pdf/input-selection.ts';
 import { jumpToPinLines, drawPinMarks } from '../markdown/view-marks.ts';
@@ -93,7 +96,6 @@ import { CONFIRMING, CONFIRMING_PIN, PURGING } from './state.ts';
 import { editDirty, renderEdit } from './view-edit.ts';
 import { arrivePage } from '../pdf/view-page-jump.ts';
 import { roveSegment } from '../platform/segments.ts';
-import { updateReviewCount } from './view-bar.ts';
 import {
   drawSectionHead,
   cardRows,
@@ -204,7 +206,6 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
     recomputeOverlap();
     renderOverlapBanner();
   } // if the list changes (someone else's save/completion), overlap is recomputed too
-  docTitle(true);
 }
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
@@ -306,7 +307,7 @@ function drawSheetTabs(open: number, review: number, done: number) {
     button.classList.toggle('on', checked);
     const badge = button.querySelector('b');
     if (badge) {
-      const total = key === 'review' && !MENTION_ONLY && !review ? REVIEW_ALL.length : counts[key];
+      const total = counts[key];
       badge.textContent = total > 99 ? '99+' : String(total);
     }
   }
@@ -333,9 +334,7 @@ function gotoReview() {
 function toggleSection(key: string | undefined) {
   if (key !== 'open' && key !== 'review' && key !== 'done') return;
   if (key === 'review') noticeSeen(NOTICE_DOT.RV);
-  const revealOtherDocs = key === 'review' && !MENTION_ONLY && !listReview().length && REVIEW_ALL.length && multiDoc();
-  if (sectionVisible(key) && !revealOtherDocs) return;
-  if (revealOtherDocs) setShowAll(true);
+  if (sectionVisible(key)) return;
   chooseSheetSection(key);
   drawPins();
   listScroller().scrollTop = sheetOffsets[key];
@@ -393,7 +392,10 @@ function drawPins() {
   const allDocsButton = $('#all-docs');
   allDocsButton.setAttribute('aria-pressed', String(SHOW_ALL));
   setHtml(allDocsButton, html`${SHOW_ALL ? lucideIcon('check') : ''}${translate('모든 문서')}`);
-  $('#side-n').textContent = String(PINS.length);
+  const reviewShown = MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview();
+  setPinListCounts(openShown.length, reviewShown.length);
+  docTitle(true);
+  $('#side-n').textContent = String(openShown.length);
   applySide();
   // In compact, the Trash is a row in [⋯] with its count. On desktop the Trash is the link under the list.
   const trashCount = droppedListed.filter((pin) => !PURGING.has(pin.id)).length;
@@ -423,7 +425,6 @@ function drawPins() {
   }
   // Awaiting-review section: between open pins and done. Hidden when empty - but not while a confirm's undo row stands
   // in it (offersIn). The card looks the same as an open pin (thread/replies); only the actions are [확인]/[답글].
-  const reviewShown = MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview();
   $('#sec-review').hidden = !reviewShown.length && !offersIn('review');
   drawSectionHead(
     'review',
@@ -438,7 +439,6 @@ function drawPins() {
   drawOrderControl(
     (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
   );
-  updateReviewCount();
   // Done section: hidden header and all if empty. The header stays stuck to the top while scrolling.
   $('#sec-done').hidden = !doneListed.length;
   drawSectionHead(
@@ -542,7 +542,7 @@ let MARK_COVER_TICK = 0;
 // the server computed for a LaTeX line pin's range, where a figure pin's element is now, else where the pin was pinned
 // (pinPieces), then decides each badge's side (markBadgeSides) and puts a save's or an append's undo chip back on its
 // mark (drawChips). A pin without a usable box, a line pin that could only be drawn where it was pinned on an older PDF
-// (pastPlace), and a piece on a page that is not on screen draw nothing.
+// (pastPlace) without a fresh quote match, and a piece on a page that is not on screen draw nothing.
 /** Draw native, named pin badge buttons at the current mark coordinates, preserving mark and undo-chip geometry. */
 // A pin a page verdict line shows (isShownOnLine) draws no page-size box: the line under its page says it
 // (drawPageVerdicts, first).
@@ -557,16 +557,27 @@ function marks() {
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
   // to an open pin's overlap/editing). A figure pin is drawn where the server found its element in this build (see
   // pinPlace), and a found element is no estimate.
+  const missing: Pin[] = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
-    if (pastPlace(pin)) return; // only where it was pinned on an older PDF, which may be other text: its card says so
+    const past = pastPlace(pin);
+    const collapsed = pin.quote && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id);
+    const reading = (past || (pin.est && collapsed)) && pin.quote ? recoveredQuote(pin) : null;
+    if (past && !reading) {
+      if (pin.quote) missing.push(pin);
+      return;
+    }
     // The pieces come page by page and then down each page, and the pages stand in that order on screen: the first one
     // drawn is this pin's first .mark in the document. That is the piece the number badge goes on - one badge for the
     // pin - and the one every lookup of its mark finds: its undo chip (drawChips), [보기] (jumpPin) and its tooltip.
     const focus =
-      typeof pin.quote === 'string' && (pin.via || pin.kind === 'region') && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id)
+      reading ||
+      (typeof pin.quote === 'string' && (pin.via || pin.kind === 'region') && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id)
         ? pinQuotePieces(pin)
-        : null;
+        : null);
+    // A verified line range tells us where the badge belongs, not which words the reader selected.
+    const badgeOnly = !focus && pin.est && collapsed && isTextSelection(pin);
+    if (badgeOnly) missing.push(pin);
     const places = (focus || pinPieces(pin)).flatMap((piece) => {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
@@ -589,6 +600,7 @@ function marks() {
       mark.className =
         'mark' +
         (focus && pin.quote ? ' quoted' : '') +
+        (badgeOnly ? ' range-only' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
@@ -610,6 +622,11 @@ function marks() {
       place.page.appendChild(mark);
     });
   }); // the tip carries the note
+  if (missing.length)
+    void recoverQuotes(missing, () => {
+      drawPins();
+      marks();
+    });
   markBadgeSides();
   drawChips();
 }
@@ -729,7 +746,10 @@ function focusCard(id: number) {
 // a mark withheld because the PDF changed must not send the reader to an old page number.
 function jumpPin(id: number) {
   if (viaDoc(id, jumpPin)) return;
-  const pin = PINS.find((x) => x.id === id) || REVIEW_ALL.find((x) => x.id === id && pdoc(x) === DOC);
+  const pin =
+    PINS.find((x) => x.id === id) ||
+    REVIEW_ALL.find((x) => x.id === id && pdoc(x) === DOC) ||
+    DONE_ALL.find((x) => x.id === id && pdoc(x) === DOC);
   if (!pin) {
     const reviewed = REVIEW_ALL.find((listed) => listed.id === id);
     if (reviewed && docInfo(pdoc(reviewed))) {
@@ -749,13 +769,19 @@ function jumpPin(id: number) {
     jumpToPinLines(id);
     return;
   } // its first line on the Markdown surface
+  clearPassage();
   const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
-  if (mark) {
+  if (mark?.classList.contains('range-only')) {
+    placeReadingMark(mark);
+    void readPassage(pin, placeReadingMark);
+  } else if (mark) {
     placeReadingMark(mark);
     mark.classList.remove('flash');
     void mark.offsetWidth;
     mark.classList.add('flash');
-  } else if (!pastPlace(pin)) {
+  } else if (pastPlace(pin) || pinState(pin) === PIN_STATE.DONE) {
+    void readPassage(pin, placeReadingMark);
+  } else {
     arrivePage(pinPlace(pin).page); // the page's top, or a figure page's figure
   }
 }
@@ -837,7 +863,7 @@ function openCardPreview(id: number) {
   if (
     pin &&
     pdoc(pin) === DOC &&
-    !pastPlace(pin) &&
+    (!pastPlace(pin) || recoveredQuote(pin)) &&
     !COMPOSE.current &&
     !EDITOR.current &&
     !REPLY &&

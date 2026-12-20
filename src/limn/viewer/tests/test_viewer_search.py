@@ -664,7 +664,7 @@ class SearchLogic(unittest.TestCase):
             "const turned={str:'abcdefghij',width:100,transform:[0,12,-12,0,72,700]};"
             "const r=b=>b.map(v=>Math.round(v*1e4)/1e4);"
             "console.log(JSON.stringify([r(searchBox(up,st,vt,612,792,2,5,m)),r(searchBox(turned,st,vt,612,792,2,5,m)),"
-            "r(searchBox(up,{},vt,612,792,0,10,m))]));"
+            "r(searchBox(up,{},vt,612,792,0,10,m)),r(searchBox(up,{ascent:NaN,descent:NaN},vt,612,792,0,10,m))]));"
         )
         got = node_json(self, js)
         self.assertEqual(
@@ -675,6 +675,7 @@ class SearchLogic(unittest.TestCase):
         )
         self.assertEqual(got[2][0], round(72 / 612, 4))  # no font metrics: the whole item, with a default ascent
         self.assertEqual(got[2][2], round(100 / 612, 4))
+        self.assertEqual(got[2], got[3])  # PDF.js may return non-finite metrics for embedded fonts.
 
 
 # ---------------------------------------------------------------- real two-column manuscripts, under node
@@ -1080,6 +1081,87 @@ class SearchBase(BrowserBase):
             pages.append(int(self.said(page).rsplit(" · ", 1)[1].rstrip("쪽")))
             page.keyboard.press("Enter")
         return pages
+
+
+class PinReading(SearchBase):
+    """Changed and completed selections use current PDF text without editing the saved pin."""
+
+    def test_scoped_badges_and_unlocated_review_keep_the_manuscript(self):
+        page = self.view()
+        page.evaluate("""() => {
+          setDocs([...DOCS,{...DOCS[0],key:'other'}]);
+          const pin={id:601,doc:DOC,file:'a.tex',kind:'paragraph',via:'synctex',scope:'para',lo:4,hi:4,
+            quote:'The tide turns twice a day and the Tide table hangs by the door.',state:'review',note:'Read',
+            close_ref:'a'.repeat(40),page:3,est:true,frac:[0.1,0.5,0.4,0.3]};
+          setReviewAll([pin,{...pin,id:602,doc:'other'}]);
+          setOpenAll([{...pin,state:'open',id:603,doc:'other'}]);
+          setShowAll(false);selectSection('review');setSide(true);drawPins();marks();
+        }""")
+        page.wait_for_selector('#p1 .mark.quoted.est[data-pin="601"]', timeout=5000)
+        for all_docs, counts in [(False, [0, 1]), (True, [1, 2]), (False, [0, 1])]:
+            page.evaluate("all=>{setShowAll(all);drawPins()}", all_docs)
+            for selector in ("#btn-side", "#nav-side"):
+                self.assertEqual(
+                    page.locator(selector).evaluate(
+                        "el=>['.side-n','.rv-n'].map(sel=>Number(el.querySelector(sel).textContent))"
+                    ),
+                    counts,
+                )
+            self.assertEqual(page.locator("#sheet-tabs [data-sec=review] b").text_content(), str(counts[1]))
+            self.assertIn(f"검토 {counts[1]}", page.title())
+        page.locator("#review-pins .n.go:visible, #review-pins .go-all:visible").first.click()
+        self.assertEqual(page.locator('#p1 .mark.flash[data-pin="601"]').count(), 1)
+        self.assertEqual(page.evaluate("REVIEW_ALL[0].page"), 3)
+        page.evaluate("""()=>{REVIEW_ALL[0].quote='';REVIEW_ALL[0].close_ref='unknown';drawPins();marks()}""")
+        page.locator("#review-pins .n.go:visible, #review-pins .go-all:visible").first.click()
+        self.assertEqual(page.locator(".mark[data-pin='601']").count(), 0)
+        self.assertFalse(page.evaluate("document.body.classList.contains('revision-open')"))
+        self.assertTrue(page.locator("#review-pins .b-change").is_visible())
+        page.evaluate("()=>{setReviewAll(REVIEW_ALL.slice(1));drawPins()}")
+        self.assertEqual(page.locator("#sheet-tabs [data-sec=review] b").text_content(), "0")
+        self.assertTrue(page.locator("#nav-side .rv-n").is_hidden())
+
+    def test_selected_words_survive_an_edit_without_highlighting_the_paragraph(self):
+        page = self.view()
+        page.evaluate("""()=>{for (const [id,quote] of [[701,'Earlier text and the Tide table hangs by the door.'],[702,'tide']]) {
+          PINS.push({id,doc:DOC,kind:'paragraph',scope:'para',via:'synctex',lo:4,hi:5,page:1,quote,
+            est:true,boxes:[{page:1,frac:[0.08,0.05,0.88,0.5]}]});
+        } marks()}""")
+        page.wait_for_selector('#p1 .mark.quoted[data-pin="701"]', timeout=5000)
+        self.assertLess(page.locator('.mark[data-pin="701"]').evaluate("e=>parseFloat(e.style.height)"), 4)
+        self.assertEqual(page.locator('.mark.range-only[data-pin="702"] button').count(), 1)
+        self.assertEqual(
+            page.locator('.mark[data-pin="702"]').evaluate("e=>getComputedStyle(e).backgroundColor"), "rgba(0, 0, 0, 0)"
+        )
+
+    def test_done_number_reads_only_its_scoped_git_replacement(self):
+        page = self.view()
+        requests = []
+
+        def patch(route):
+            requests.append(route.request.url)
+            route.fulfill(
+                json={
+                    "id": "a" * 40,
+                    "scope": {"mode": "commit", "pin": 801, "source": "changes", "hunks": 1, "other": 0},
+                    "truncated": False,
+                    "diff": "@@ -1 +1 @@\n-The previous observation was recorded.\n+master of the quay. Midday: the tide is high.\n",
+                }
+            )
+
+        page.route("**/api/revision-diff?*", patch)
+        page.evaluate("""()=>{
+          const pin={id:801,state:'done',doc:DOC,page:1,file:'paper.tex',est:true,kind:'paragraph',lo:3,hi:3,via:'synctex',
+            close_ref:'a'.repeat(40),quote:'The previous observation was recorded.',note:'Review',scope:'para'};
+          setDoneAll([pin]);setDone([pin]);setSide(true);selectSection('done');drawPins();marks()
+        }""")
+        self.assertEqual(requests, [])
+        page.locator('.arc-row[data-id="801"] .n').click()
+        page.wait_for_selector('#p2 .reading-passage.quoted[data-pin="801"]', timeout=4000)
+        self.assertEqual(len(requests), 1)
+        self.assertIn("pin=801", requests[0])
+        self.assertFalse(page.evaluate("document.body.classList.contains('revision-open')"))
+        self.assertEqual(page.evaluate("DONE_ALL.map(p=>[p.state,p.page,p.lo])"), [["done", 1, 3]])
 
 
 class SearchFinds(SearchBase):

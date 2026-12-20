@@ -162,6 +162,7 @@ body.marks-off .mark>.nt-chip{visibility:visible}   /* an undo keeps its place, 
 .mark.quoted,.sel.quoted{
   --quote-color:var(--status-open);
   border:0;border-bottom:2px solid var(--quote-color);background:color-mix(in srgb,var(--quote-color) 18%,transparent)}
+.mark.range-only{border-color:transparent;background:transparent}
 .mark.quoted.est{border-bottom-style:dashed}
 .mark.quoted.rv{--quote-color:var(--status-review)}
 .sel.quoted{--quote-color:var(--primary)}
