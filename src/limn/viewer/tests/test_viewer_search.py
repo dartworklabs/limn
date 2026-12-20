@@ -879,8 +879,10 @@ def hint_inner_inset(page):
     on failure, and require every existing child rectangle and the box's screenshot bytes to remain identical.
     """
     assert page.locator("#search-inset-probe").count() == 0, "An earlier inset probe was not removed"
+    assert fonts_ready(page) == "loaded"
+    settle(page)
     clip = page.locator("#search-box").bounding_box()
-    before = page.screenshot(clip=clip)
+    before = page.screenshot(clip=clip, animations="disabled")
     try:
         geometry = page.evaluate(
             """() => {
@@ -895,14 +897,16 @@ def hint_inner_inset(page):
             }"""
         )
         assert geometry["before"] == geometry["during"], "The inset probe moved an existing child"
-        assert before == page.screenshot(clip=clip), "The inset probe changed the painted box"
+        assert before == page.screenshot(clip=clip, animations="disabled"), "The inset probe changed the painted box"
     finally:
         page.evaluate("document.querySelector('#search-inset-probe')?.remove()")
     restored = page.evaluate(
         "[...document.querySelector('#search-box').children].map(e=>e.getBoundingClientRect().toJSON())"
     )
     assert geometry["before"] == restored, "Removing the inset probe changed an existing child"
-    assert before == page.screenshot(clip=clip), "Removing the inset probe changed the painted box"
+    assert before == page.screenshot(clip=clip, animations="disabled"), (
+        "Removing the inset probe changed the painted box"
+    )
     return geometry["inset"]
 
 
