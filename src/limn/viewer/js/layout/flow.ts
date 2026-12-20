@@ -881,7 +881,7 @@ function openMore(group = 'settings', launcher?: HTMLElement) {
     tab.setAttribute('aria-pressed', String(tab.dataset.group === group));
   placeMore();
   if (!sheet.open) showSheet(sheet);
-  sheet.scrollTop = 0;
+  $('#more-content').scrollTop = 0;
   if (!sheet.hasAttribute('data-zoom-only')) footInk();
 }
 $('#more').addEventListener('close', () => {

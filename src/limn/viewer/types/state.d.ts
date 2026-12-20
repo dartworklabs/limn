@@ -152,6 +152,7 @@ interface NoticeRun {
 // stands for (one entry each), whether it offers an undo (never evicted), whether a mouse is on it (hover) and its window is
 // held (held), and what runs when it leaves (gone). el is made once and moved.
 interface Notice {
+  anchor?: DOMRect; // On-document action whose mark can disappear during the undo window.
   n: number;
   quiet: boolean; // said when it came (a save chip's undo moved to the line): not read out again
   place: string;

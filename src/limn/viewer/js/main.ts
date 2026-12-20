@@ -552,12 +552,12 @@ window.addEventListener('pagehide', syncDraft);
 // has no parent menu. Explicit close always dismisses the whole interaction.
 function prepareMenuReturn(dialog: HTMLDialogElement, opener: HTMLElement) {
   const back = findElement(dialog, '.more-back', HTMLButtonElement);
-  const scroll = $('#more').scrollTop;
+  const scroll = $('#more-content').scrollTop;
   back.hidden = false;
   const resume = () => {
     dialog.close();
     openMore($('#more').dataset.group);
-    $('#more').scrollTop = scroll;
+    $('#more-content').scrollTop = scroll;
     // Access refreshes its member count by rebuilding the menu entry.
     const entry = opener.isConnected ? opener : document.getElementById(opener.id);
     entry?.focus({ preventScroll: true });
@@ -1025,8 +1025,16 @@ document.addEventListener('click', (event) => {
       break;
     case 'mark-jump':
       if (id !== null) {
-        const quick = openMarkReview(id, event.detail === 0, { confirmPin, openReply, showInlineChange, visitPin });
-        if (!quick || LAYOUT !== LAYOUT_MODE.NARROW || SIDE_OPEN) visitPin(id, true);
+        openMarkReview(id, event.detail === 0, {
+          confirmPin,
+          openReply,
+          showInlineChange,
+          showCard(pin, keyboard) {
+            visitPin(pin, true);
+            if (keyboard) focusCard(pin);
+          },
+        });
+        if (SIDE_OPEN) visitPin(id, true);
       }
       break;
     case 'close':
@@ -1492,7 +1500,7 @@ async function boot() {
   const menuScroll = takeLanguageMenu();
   if (menuScroll !== null) {
     openMore();
-    $('#more').scrollTop = menuScroll;
+    $('#more-content').scrollTop = menuScroll;
     findElement($('#m-lang'), '[aria-checked=true]', HTMLButtonElement).focus({ preventScroll: true });
   }
   if (isMarkdownDoc())

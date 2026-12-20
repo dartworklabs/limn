@@ -28,7 +28,7 @@ import { errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { api, isApiError } from '../platform/api.ts';
 import { bannerNote, deferred, deferredNote, lineNote } from '../platform/notices.ts';
 import { setSide } from '../layout/flow.ts';
-import { drawPins, loadPins, visitPin } from './flow-list.ts';
+import { drawPins, loadPins } from './flow-list.ts';
 import { mentionHints, mentionPreview } from '../composer/input-mentions.ts';
 import { NOTICE_DOT, NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
@@ -138,7 +138,7 @@ function sendReply() {
     if (err && !(SIDE_OPEN && boxErrorLine && boxErrorLine.getClientRects().length))
       lineNote(err, NOTICE_KIND.ERR, null, { dot: NOTICE_DOT.SIDE, literal: true });
   };
-  if (!SIDE_OPEN && replyBox.el.closest('.mark-review')) visitPin(id, true); // Reveal the card's undo.
+  const anchor = replyBox.el.closest('.mark-review')?.getBoundingClientRect();
   REPLY_DRAFT.delete('reply:' + id);
   setReply(null);
   drawPins(); // the box closes at once; the post waits for its undo
@@ -179,9 +179,9 @@ function sendReply() {
   );
   const note = deferredNote(
     pendingSend,
-    NOTICE_PLACE.CARD,
+    anchor ? NOTICE_PLACE.CHIP : NOTICE_PLACE.CARD,
     translateTemplate(reopens ? '핀 #{id} 다시 열어 에이전트에게 보냄' : '#{id} 에 답글을 남겼습니다', { id }),
-    { pin: id, sec: section },
+    { pin: id, sec: section, anchor },
   );
   // Keyboard users (Ctrl+Enter) land on [되돌리기], so Enter undoes; the reply still goes when its undo does.
   const undoButton = document.querySelector('[data-act="notice-act"][data-n="' + note.n + '"]');

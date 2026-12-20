@@ -378,7 +378,11 @@ class MarkBoxesOnScreen(BrowserBase):
                 page.wait_for_selector(".mark button")
                 settle(page)
                 badge = page.locator(f'.mark[data-pin="{self.piecewise}"] button')
+                folded = not page.evaluate("SIDE_OPEN")
                 badge.tap() if touch else badge.click()
+                if folded:
+                    self.assertFalse(page.evaluate("SIDE_OPEN"))
+                    page.locator(".mark-card").click(timeout=4000)
                 settle(page)
                 self.assert_pair_visible(page, self.piecewise)
                 page.eval_on_selector("#left", "el=>el.scrollTop=el.scrollHeight")

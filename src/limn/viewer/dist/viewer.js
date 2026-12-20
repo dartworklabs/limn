@@ -1603,7 +1603,7 @@ function switchLang(lang) {
   if ((lang !== UI_LANG.KO && lang !== UI_LANG.EN) || lang === LANG) return;
   try {
     localStorage.setItem('limnLang', lang);
-    if ($('#more').open) sessionStorage.setItem('limnLanguageMenu', String($('#more').scrollTop));
+    if ($('#more').open) sessionStorage.setItem('limnLanguageMenu', String($('#more-content').scrollTop));
   } catch (error) {}
   const address = new URL(window.location.href);
   address.searchParams.delete('lang');
@@ -2025,6 +2025,7 @@ function makeNotice(fields) {
   const [title, description] = splitMessage(fields.msg);
   const notice = {
     n: ++NOTICE_SEQ,
+    anchor: fields.anchor,
     place: fields.place || NOTICE_PLACE.LINE,
     host: fields.host || '',
     pin: fields.pin == null ? null : fields.pin,
@@ -3281,6 +3282,17 @@ function drawOffers(focus) {
 function drawChips() {
   NOTICES.forEach((notice) => {
     if (notice.place !== NOTICE_PLACE.CHIP) return;
+    if (notice.anchor) {
+      // Confirm removes the mark itself. Keep undo in the visible document frame across redraws.
+      const frame = $('#sel-mode');
+      if (!frame.getClientRects().length) return offerToLine(notice);
+      const chip = noticeElement(notice, 'nt-chip');
+      if (chip.parentElement !== frame) frame.append(chip);
+      const box = frame.getBoundingClientRect();
+      chip.style.left = `clamp(8px, ${notice.anchor.left - box.left}px, 100% - ${chip.offsetWidth + 8}px)`;
+      chip.style.top = `clamp(8px, ${notice.anchor.top - box.top}px, 100% - ${chip.offsetHeight + 8}px)`;
+      return;
+    }
     const anchor =
       findMaybe(document, '.mark[data-pin="' + notice.pin + '"]', HTMLElement) ||
       // a page verdict line shows its pin instead of a mark
@@ -3382,7 +3394,14 @@ function placeChips() {
   NOTICES.forEach((notice) => {
     const chip = notice.el,
       anchor = chip && chip.parentElement;
-    if (notice.place !== NOTICE_PLACE.CHIP || !chip || !anchor || !chip.isConnected || anchor.classList.contains('pv'))
+    if (
+      notice.place !== NOTICE_PLACE.CHIP ||
+      notice.anchor ||
+      !chip ||
+      !anchor ||
+      !chip.isConnected ||
+      anchor.classList.contains('pv')
+    )
       return;
     chip.style.left = '';
     chip.style.right = '';
@@ -4922,7 +4941,7 @@ function openMore(group = 'settings', launcher) {
     tab.setAttribute('aria-pressed', String(tab.dataset.group === group));
   placeMore();
   if (!sheet.open) showSheet(sheet);
-  sheet.scrollTop = 0;
+  $('#more-content').scrollTop = 0;
   if (!sheet.hasAttribute('data-zoom-only')) footInk();
 }
 $('#more').addEventListener('close', () => {
@@ -7862,11 +7881,12 @@ function drawMeta() {
   $('#meta-main').textContent = meta.main;
   $('#meta-main').dataset.tip = translate(isMarkdownDoc() ? '이 탭의 원문 파일' : 'PDF를 만든 최상위 원고 파일');
   const isText = isMarkdownDoc() && isTextDoc(); // a text document's form is 텍스트 (text/view.ts)
-  $('#meta-pages').textContent = isText
+  const format = isText
     ? translate('텍스트')
     : isMarkdownDoc()
       ? 'Markdown'
       : translateTemplate('{n}쪽', { n: meta.pages.length });
+  $('#meta-pages').textContent = format;
   $('#meta-pages').dataset.tip = translate(
     isText
       ? '브라우저가 원문 줄을 그대로 보이는 문서 형식'
@@ -7896,23 +7916,20 @@ function drawMeta() {
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
   $('#help-pins-md').textContent = meta.pins_md || '';
-  setHtml($('#more-info'), moreInfo(meta, me));
+  setHtml($('#more-info'), moreInfo(meta.main, format, head, built, me));
 }
-// [더보기]'s meta (compact, where #bar2's line is hidden) as two lines: the file · pages · commit, then the build time
-// · me. Each piece keeps its words together and the lines break only between pieces; a piece longer than the line (a
+// [더보기]'s meta (compact, where #bar2's line is hidden) as two rows: file, pages and commit, then build time and account.
+// Each piece keeps its words together and the lines break only between pieces; a piece longer than the line (a
 // long file name) breaks after / . _ - (<wbr>), never cut at '…' with its rest only in a long-press tip. The words are
 // the viewer's (translate/translateTemplate), the names the user's: #more-info is translate="no".
-function moreInfo(meta, me) {
-  const built = String(meta.built_at || '')
-    .slice(5, 16)
-    .replace('T', ' ');
+function moreInfo(file, format, head, builtAt, me) {
+  const built = builtAt.slice(5);
   const piece = (text) =>
     html`<span class="mc">${String(text)
       .split(/([/._-])/)
       .map((part, index) => (index % 2 ? html`${part}<wbr>` : part))}</span>`;
-  const line = (texts) =>
-    texts.filter(Boolean).map((text, index) => (index ? html` · ${piece(text)}` : piece(text)));
-  return html`${line([meta.main, translateTemplate('{n}쪽', { n: meta.pages.length }), commitShown(meta.head)])}<br>${line([built && built !== '?' ? built + ' ' + translate('빌드') : '', translateTemplate('나: {name}', { name: who(me) })])}`;
+  const line = (texts) => html`<span class="meta-line">${texts.filter(Boolean).map(piece)}</span>`;
+  return html`${line([file, format, head])}${line([built && built !== '?' ? built + ' ' + translate('빌드') : '', translateTemplate('나: {name}', { name: who(me) })])}`;
 }
 // The commit a meta names, or '' when it names none: the server sends '-' for a manuscript outside Git and nothing
 // before the first build. The meta lines leave that piece out with its separator - they read 'main.tex · 2쪽 · -'.
@@ -30064,9 +30081,16 @@ function dismissMarkReview(restore = false) {
 function syncMarkReview() {
   if (!current) return;
   const { panel, shown, visit } = current;
-  const pin = reviewable(shown.id);
+  const pin = current.preview ? findAnyPin(shown.id) : reviewable(shown.id);
   const editor = panel.querySelector('.reply-box');
-  if (!pin || visit !== SWITCHSEQ || !sameReviewClose(shown, pin) || (editor && editor !== REPLY?.el))
+  if (
+    !pin ||
+    pdoc(pin) !== DOC ||
+    (current.preview && SIDE_OPEN) ||
+    visit !== SWITCHSEQ ||
+    !sameReviewClose(shown, pin) ||
+    (editor && editor !== REPLY?.el)
+  )
     dismissMarkReview();
 }
 
@@ -30097,27 +30121,33 @@ function placeMarkReview() {
 
 function openMarkReview(id, keyboard, actions) {
   dismissMarkReview();
-  const pin = reviewable(id);
-  if (!pin || COMPOSE.current || REPICK || EDITOR.current || REPLY || !badge(id)) return false;
+  const review = reviewable(id);
+  const pin = review || (!SIDE_OPEN && findAnyPin(id));
+  if (!pin || pdoc(pin) !== DOC || COMPOSE.current || REPICK || EDITOR.current || REPLY || !badge(id)) return;
+  const message = review ? pin.close_reply : pin.note || translate('(메모 없음)');
   const panel = document.createElement('div');
   panel.className = 'mark-review';
   panel.dataset.id = String(id);
   panel.setAttribute('role', 'dialog');
-  panel.setAttribute('aria-label', translate('내 확인 차례') + ' · #' + id);
+  panel.setAttribute('aria-label', (review ? translate('내 확인 차례') : translate('핀')) + ' · #' + id);
   setHtml(
     panel,
-    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" data-act="pin-ref" data-ref="${id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
-      ${pinHasComparison(pin) ? html`<button class="btn-sm mark-change" aria-expanded="false">변경 보기</button>` : ''}
-      <button class="btn-sm mark-reply" data-tip="${TIP_TEXT.reply}">답글</button>
-      <button class="btn-sm btn-soft mark-confirm" data-tip="${TIP_TEXT.confirm}">확인</button>
+    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
+      ${review && pinHasComparison(pin) ? html`<button class="btn-sm mark-change" aria-expanded="false">변경 보기</button>` : ''}
+      ${
+        review
+          ? html`<button class="btn-sm mark-reply" data-tip="${TIP_TEXT.reply}">답글</button>
+      <button class="btn-sm btn-soft mark-confirm" data-tip="${TIP_TEXT.confirm}">확인</button>`
+          : ''
+      }
       <button class="btn-sm btn-icon btn-ghost mark-dismiss" aria-label="닫기">${lucideIcon('x')}</button></div>
-      ${pin.close_reply ? html`<div class="mark-result" translate="no">${markHiddenHtml(pin.close_reply)}</div>` : ''}
+      ${message ? html`<div class="mark-result" translate="no">${markHiddenHtml(message)}</div>` : ''}
       <div class="mark-changes" hidden></div>`,
   );
   const stop = new AbortController();
   const { signal } = stop;
   const shown = reviewClose(pin);
-  current = { panel, shown, visit: SWITCHSEQ, stop };
+  current = { panel, shown, preview: !review, visit: SWITCHSEQ, stop };
   const change = findMaybe(panel, '.mark-change', HTMLButtonElement);
   const changes = findElement(panel, '.mark-changes', HTMLElement);
   change?.addEventListener('click', () => {
@@ -30125,19 +30155,23 @@ function openMarkReview(id, keyboard, actions) {
     change.setAttribute('aria-expanded', String(!changes.hidden));
     if (!changes.hidden && !changes.hasChildNodes()) void actions.showInlineChange(changes, pin);
   });
-  findElement(panel, '.mark-confirm', HTMLButtonElement).addEventListener('click', () => {
+  findMaybe(panel, '.mark-confirm', HTMLButtonElement)?.addEventListener('click', () => {
+    const anchor = panel.getBoundingClientRect();
     dismissMarkReview();
     if (!reviewable(id)) return;
-    if (!SIDE_OPEN) actions.visitPin(id, true); // Show the undo in its section.
-    actions.confirmPin(id, shown);
+    actions.confirmPin(id, shown, anchor);
   });
-  const reply = findElement(panel, '.mark-reply', HTMLButtonElement);
-  reply.addEventListener('click', () => {
+  const reply = findMaybe(panel, '.mark-reply', HTMLButtonElement);
+  reply?.addEventListener('click', () => {
     if (reviewable(id)) actions.openReply(id, panel);
   });
   findElement(panel, '.mark-dismiss', HTMLButtonElement).addEventListener('click', () => dismissMarkReview(true));
+  findElement(panel, '.mark-card', HTMLButtonElement).addEventListener('click', (event) => {
+    dismissMarkReview();
+    actions.showCard(id, event.detail === 0);
+  });
   panel.addEventListener('click', (event) => {
-    if (eventElement(event)?.closest('[data-act=pin-ref],[data-act=change]')) dismissMarkReview();
+    if (eventElement(event)?.closest('[data-act=change]')) dismissMarkReview();
   });
   document.addEventListener(
     'pointerdown',
@@ -30155,8 +30189,7 @@ function openMarkReview(id, keyboard, actions) {
   window.visualViewport?.addEventListener('resize', placeMarkReview, { signal });
   window.visualViewport?.addEventListener('scroll', placeMarkReview, { signal });
   placeMarkReview();
-  if (keyboard) (change || reply).focus({ preventScroll: true });
-  return true;
+  if (keyboard) (change || reply || findElement(panel, '.mark-card', HTMLButtonElement)).focus({ preventScroll: true });
 }
 
 // The done section's result rows (docs/handbook/viewer.md §보관함): [결과로 읽기] in its head shows every done pin it
@@ -31481,8 +31514,8 @@ function marks() {
   drawChips();
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
-// releases, so it does not stay on the card until the next click. compact: clicking a badge expands the panel/sheet and
-// that card, then scrolls via jumpToCard. Expands the section that holds pin id if it is collapsed (a mark click, a
+// releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the
+// card link in the badge preview. Expands the section that holds pin id if it is collapsed (a mark click, a
 // notification, [검토 대기 N]). Returns true if it changed.
 function openSectionFor(id) {
   const pin = findAnyPin(id);
@@ -31889,7 +31922,7 @@ function confirmConflict(id, pin) {
 // instead of confirming a result nobody looked at; a 409 'open' means it was reopened and is still open
 // (docs/handbook/api.md §검토 대기). Both are banners on top of the review section (confirmConflict).
 /** Confirm only the close shown in the guide or on the card, checking again after the undo window. */
-function confirmPin(id, guide) {
+function confirmPin(id, guide, anchor) {
   if (CONFIRMING.has(id)) return;
   const at = REVIEW_ALL.findIndex((listed) => listed.id === id),
     pin = at < 0 ? null : REVIEW_ALL[at];
@@ -31967,12 +32000,19 @@ function confirmPin(id, guide) {
       marks();
     },
   );
-  deferredNote(pendingConfirm, NOTICE_PLACE.ROW, translateTemplate('핀 #{id} 확인 · 완료로 옮겼습니다', { id }), {
-    pin: id,
-    sec: 'review',
-    prev: cardBefore,
-    rec: pin,
-  });
+  const note = deferredNote(
+    pendingConfirm,
+    anchor ? NOTICE_PLACE.CHIP : NOTICE_PLACE.ROW,
+    translateTemplate('핀 #{id} 확인 · 완료로 옮겼습니다', { id }),
+    {
+      pin: id,
+      sec: 'review',
+      prev: cardBefore,
+      rec: pin,
+      anchor,
+    },
+  );
+  if (anchor && note.el) findMaybe(note.el, '.nt-act', HTMLButtonElement)?.focus({ preventScroll: true });
 }
 /** Preflight the row's close for older servers and bind the write to that same revision in case the pin changes. */
 async function reopenPin(id, revision) {
@@ -44513,7 +44553,7 @@ function sendReply() {
     if (err && !(SIDE_OPEN && boxErrorLine && boxErrorLine.getClientRects().length))
       lineNote(err, NOTICE_KIND.ERR, null, { dot: NOTICE_DOT.SIDE, literal: true });
   };
-  if (!SIDE_OPEN && replyBox.el.closest('.mark-review')) visitPin(id, true); // Reveal the card's undo.
+  const anchor = replyBox.el.closest('.mark-review')?.getBoundingClientRect();
   REPLY_DRAFT.delete('reply:' + id);
   setReply(null);
   drawPins(); // the box closes at once; the post waits for its undo
@@ -44554,9 +44594,9 @@ function sendReply() {
   );
   const note = deferredNote(
     pendingSend,
-    NOTICE_PLACE.CARD,
+    anchor ? NOTICE_PLACE.CHIP : NOTICE_PLACE.CARD,
     translateTemplate(reopens ? '핀 #{id} 다시 열어 에이전트에게 보냄' : '#{id} 에 답글을 남겼습니다', { id }),
-    { pin: id, sec: section },
+    { pin: id, sec: section, anchor },
   );
   // Keyboard users (Ctrl+Enter) land on [되돌리기], so Enter undoes; the reply still goes when its undo does.
   const undoButton = document.querySelector('[data-act="notice-act"][data-n="' + note.n + '"]');
@@ -46818,12 +46858,12 @@ window.addEventListener('pagehide', syncDraft);
 // has no parent menu. Explicit close always dismisses the whole interaction.
 function prepareMenuReturn(dialog, opener) {
   const back = findElement(dialog, '.more-back', HTMLButtonElement);
-  const scroll = $('#more').scrollTop;
+  const scroll = $('#more-content').scrollTop;
   back.hidden = false;
   const resume = () => {
     dialog.close();
     openMore($('#more').dataset.group);
-    $('#more').scrollTop = scroll;
+    $('#more-content').scrollTop = scroll;
     // Access refreshes its member count by rebuilding the menu entry.
     const entry = opener.isConnected ? opener : document.getElementById(opener.id);
     entry?.focus({ preventScroll: true });
@@ -47291,8 +47331,16 @@ document.addEventListener('click', (event) => {
       break;
     case 'mark-jump':
       if (id !== null) {
-        const quick = openMarkReview(id, event.detail === 0, { confirmPin, openReply, showInlineChange, visitPin });
-        if (!quick || LAYOUT !== LAYOUT_MODE.NARROW || SIDE_OPEN) visitPin(id, true);
+        openMarkReview(id, event.detail === 0, {
+          confirmPin,
+          openReply,
+          showInlineChange,
+          showCard(pin, keyboard) {
+            visitPin(pin, true);
+            if (keyboard) focusCard(pin);
+          },
+        });
+        if (SIDE_OPEN) visitPin(id, true);
       }
       break;
     case 'close':
@@ -47758,7 +47806,7 @@ async function boot() {
   const menuScroll = takeLanguageMenu();
   if (menuScroll !== null) {
     openMore();
-    $('#more').scrollTop = menuScroll;
+    $('#more-content').scrollTop = menuScroll;
     findElement($('#m-lang'), '[aria-checked=true]', HTMLButtonElement).focus({ preventScroll: true });
   }
   if (isMarkdownDoc())

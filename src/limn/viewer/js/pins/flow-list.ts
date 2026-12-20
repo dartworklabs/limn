@@ -621,8 +621,8 @@ function marks() {
   drawChips();
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
-// releases, so it does not stay on the card until the next click. compact: clicking a badge expands the panel/sheet and
-// that card, then scrolls via jumpToCard. Expands the section that holds pin id if it is collapsed (a mark click, a
+// releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the
+// card link in the badge preview. Expands the section that holds pin id if it is collapsed (a mark click, a
 // notification, [검토 대기 N]). Returns true if it changed.
 function openSectionFor(id: number | null) {
   const pin = findAnyPin(id);

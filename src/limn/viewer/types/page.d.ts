@@ -133,6 +133,7 @@ interface PageElements {
   'meta-sync': HTMLSpanElement;
   'meta-txt': HTMLSpanElement;
   'more': HTMLDialogElement;
+  'more-content': HTMLDivElement;
   'more-foot': HTMLDivElement;
   'more-groups': HTMLDivElement;
   'more-info': HTMLParagraphElement;

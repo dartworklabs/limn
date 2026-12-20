@@ -72,10 +72,36 @@ class ReviewOnMark(BrowserBase):
         page.click(".mark-confirm")
         self.assertFalse(page.is_visible(".mark-review"))
         with page.expect_request(f"**/api/pins/{self.pid}/confirm", timeout=8000) as sent:
-            page.click("#review-pins [data-act=notice-x]")
+            page.click("#sel-mode .nt-chip [data-act=notice-x]")
         self.assertEqual(
             sent.value.post_data_json, {"done_at": record["done_at"], "close_id": record["thread"][-1]["id"]}
         )
+
+    def test_document_undo_restores_the_mark_without_opening_the_list_or_sending(self):
+        for width, height in ((1440, 900), (841, 673), (390, 844)):
+            with self.subTest(width=width):
+                page = self.open(0, init=NO_COACH, viewport={"width": width, "height": height}, has_touch=width < 1000)
+                page.evaluate("setSide(false)")
+                settle(page)
+                sent = []
+                page.on("request", lambda r, sent=sent: sent.append(r.url) if r.url.endswith("/confirm") else None)
+                press = page.tap if width < 1000 else page.click
+                press(self.badge, timeout=4000)
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+                press(".mark-confirm", timeout=4000)
+                page.evaluate("drawPins(); marks()")
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+                self.assertFalse(page.is_visible(self.badge))
+                undo = "#sel-mode .nt-chip .nt-act"
+                self.assertTrue(page.is_visible(undo))
+                press(undo, timeout=4000)
+                page.evaluate("flushDeferred()")
+                settle(page)
+                self.assertFalse(page.evaluate("SIDE_OPEN"))
+                self.assertTrue(page.is_visible(self.badge))
+                self.assertFalse(page.is_visible(undo))
+                self.assertEqual(sent, [])
+                page.close()
 
     def test_touch_reply_survives_redraw_and_returns_to_the_card_on_undo(self):
         page = self.open(0, init=NO_COACH, viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
@@ -93,7 +119,8 @@ class ReviewOnMark(BrowserBase):
         self.assertEqual(page.get_attribute(".mark-review .r-keep", "aria-checked"), "true")
         page.tap(".mark-review [data-act=reply-send]")
         self.assertFalse(page.is_visible(".mark-review"))
-        page.tap("#review-pins .nt-act", timeout=4000)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        page.tap("#sel-mode .nt-chip .nt-act", timeout=4000)
         self.assertEqual(page.input_value(self.card + " .r-text"), "확인했습니다")
 
     def test_folded_sheet_stays_folded_and_the_number_leads_to_the_card(self):

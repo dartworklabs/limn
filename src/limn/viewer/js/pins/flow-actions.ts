@@ -38,7 +38,7 @@ import { drawStatus } from '../documents/view-status.ts';
 import { drawTrash } from './view-cards.ts';
 import { PINS_APPLIED_SEQ, drawPins, loadPins, loadPinsNow, marks } from './flow-list.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
-import { $, searchToPage } from '../platform/dom.ts';
+import { $, findMaybe, searchToPage } from '../platform/dom.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { confirmFields, pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { pdoc } from '../documents/state.ts';
@@ -131,7 +131,7 @@ function confirmConflict(id: number, pin: Pin | null | undefined) {
 // instead of confirming a result nobody looked at; a 409 'open' means it was reopened and is still open
 // (docs/handbook/api.md §검토 대기). Both are banners on top of the review section (confirmConflict).
 /** Confirm only the close shown in the guide or on the card, checking again after the undo window. */
-function confirmPin(id: number, guide?: ReviewClose) {
+function confirmPin(id: number, guide?: ReviewClose, anchor?: DOMRect) {
   if (CONFIRMING.has(id)) return;
   const at = REVIEW_ALL.findIndex((listed) => listed.id === id),
     pin = at < 0 ? null : REVIEW_ALL[at];
@@ -209,12 +209,19 @@ function confirmPin(id: number, guide?: ReviewClose) {
       marks();
     },
   );
-  deferredNote(pendingConfirm, NOTICE_PLACE.ROW, translateTemplate('핀 #{id} 확인 · 완료로 옮겼습니다', { id }), {
-    pin: id,
-    sec: 'review',
-    prev: cardBefore,
-    rec: pin,
-  });
+  const note = deferredNote(
+    pendingConfirm,
+    anchor ? NOTICE_PLACE.CHIP : NOTICE_PLACE.ROW,
+    translateTemplate('핀 #{id} 확인 · 완료로 옮겼습니다', { id }),
+    {
+      pin: id,
+      sec: 'review',
+      prev: cardBefore,
+      rec: pin,
+      anchor,
+    },
+  );
+  if (anchor && note.el) findMaybe(note.el, '.nt-act', HTMLButtonElement)?.focus({ preventScroll: true });
 }
 /** Preflight the row's close for older servers and bind the write to that same revision in case the pin changes. */
 async function reopenPin(id: number, revision: number): Promise<boolean> {

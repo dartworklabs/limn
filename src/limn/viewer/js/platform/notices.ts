@@ -194,6 +194,7 @@ function makeNotice(fields: Partial<Notice> & { msg: string }): Notice {
   const [title, description] = splitMessage(fields.msg);
   const notice: Notice = {
     n: ++NOTICE_SEQ,
+    anchor: fields.anchor,
     place: fields.place || NOTICE_PLACE.LINE,
     host: fields.host || '',
     pin: fields.pin == null ? null : fields.pin,
@@ -1476,6 +1477,17 @@ function drawOffers(focus?: HTMLElement | null) {
 function drawChips() {
   NOTICES.forEach((notice) => {
     if (notice.place !== NOTICE_PLACE.CHIP) return;
+    if (notice.anchor) {
+      // Confirm removes the mark itself. Keep undo in the visible document frame across redraws.
+      const frame = $('#sel-mode');
+      if (!frame.getClientRects().length) return offerToLine(notice);
+      const chip = noticeElement(notice, 'nt-chip');
+      if (chip.parentElement !== frame) frame.append(chip);
+      const box = frame.getBoundingClientRect();
+      chip.style.left = `clamp(8px, ${notice.anchor.left - box.left}px, 100% - ${chip.offsetWidth + 8}px)`;
+      chip.style.top = `clamp(8px, ${notice.anchor.top - box.top}px, 100% - ${chip.offsetHeight + 8}px)`;
+      return;
+    }
     const anchor =
       findMaybe(document, '.mark[data-pin="' + notice.pin + '"]', HTMLElement) ||
       // a page verdict line shows its pin instead of a mark
@@ -1577,7 +1589,14 @@ function placeChips() {
   NOTICES.forEach((notice) => {
     const chip = notice.el,
       anchor = chip && chip.parentElement;
-    if (notice.place !== NOTICE_PLACE.CHIP || !chip || !anchor || !chip.isConnected || anchor.classList.contains('pv'))
+    if (
+      notice.place !== NOTICE_PLACE.CHIP ||
+      notice.anchor ||
+      !chip ||
+      !anchor ||
+      !chip.isConnected ||
+      anchor.classList.contains('pv')
+    )
       return;
     chip.style.left = '';
     chip.style.right = '';

@@ -49,16 +49,17 @@
    where the pin was picked - so it is there with the phone's sheet folded. The mark lets presses through (pointer-events:none);
    the chip takes its own, and platform/notices.ts keeps a press on it from starting a selection. */
 .mark:has(>.nt-chip){z-index:4}
-.mark>.nt-chip{position:absolute;left:0;bottom:calc(100% + var(--space-1));box-sizing:border-box;height:calc(var(--control-h-sm) + 2 * var(--space-1));width:max-content;max-width:min(320px,80vw);
+:is(.mark,#sel-mode)>.nt-chip{position:absolute;left:0;bottom:calc(100% + var(--space-1));box-sizing:border-box;height:calc(var(--control-h-sm) + 2 * var(--space-1));width:max-content;max-width:min(320px,80vw);
   padding:0 var(--space-1) 0 var(--space-2);gap:var(--space-1);border-radius:var(--radius-lg);background:var(--popover);color:var(--popover-foreground);
   border:1px solid color-mix(in srgb,var(--success) 45%,var(--border));box-shadow:var(--shadow-sm);font-size:var(--text-sm);line-height:16px;white-space:nowrap;
   pointer-events:auto;cursor:default}
-.mark>.nt-chip .nt-ic{height:16px}
-.mark>.nt-chip .nt-ti{font-weight:600}
+#sel-mode>.nt-chip{bottom:auto;max-width:calc(100% - var(--space-4))}
+:is(.mark,#sel-mode)>.nt-chip .nt-ic{height:16px}
+:is(.mark,#sel-mode)>.nt-chip .nt-ti{font-weight:600}
 /* Where its room is narrow (chipInRoom sets max-width) the words give way, never [되돌리기]. */
-:is(.mark,.pv)>.nt-chip .nt-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media (pointer:coarse){.mark>.nt-chip{height:var(--ctl-touch);padding:0 var(--space-1) 0 var(--space-3)}
-  .mark>.nt-chip .nt-acts button{height:calc(var(--ctl-touch) - 2 * var(--space-1))}}
+:is(.mark,.pv,#sel-mode)>.nt-chip .nt-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (pointer:coarse){:is(.mark,#sel-mode)>.nt-chip{height:var(--ctl-touch);padding:0 var(--space-1) 0 var(--space-3)}
+  :is(.mark,#sel-mode)>.nt-chip .nt-acts button{height:calc(var(--ctl-touch) - 2 * var(--space-1))}}
 /* A page verdict's save (verdict/flow-line.ts): the same chip laid over its line - never in its flow (it added a row on a phone and moved
    the words under a waiting finger) and never over any part of it (placeLineChips finds the room; --pv-chip-r, --pv-chip-y).
    Its words fold where the room is short (.pv-chip-short), then its icon (.pv-chip-bare); with no room for [되돌리기] the undo

@@ -1,6 +1,6 @@
 // The number and its card are two ways to review the same close. The number keeps its
 // original close identity through list refreshes and borrows the card's one reply editor.
-import { COMPOSE, DOC, EDITOR, REPLY, REPICK, REVIEW_ALL, SIDE_OPEN, SWITCHSEQ } from '../app/state.ts';
+import { COMPOSE, DOC, EDITOR, findAnyPin, REPLY, REPICK, REVIEW_ALL, SIDE_OPEN, SWITCHSEQ } from '../app/state.ts';
 import { isMe } from '../app/state-people.ts';
 import { reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { popPlace } from '../composer/view-selection-popover.ts';
@@ -17,6 +17,7 @@ import { REVIEW_PICK } from './view-review-pick.ts';
 interface MarkReview {
   panel: HTMLElement;
   shown: ReviewClose;
+  preview: boolean;
   visit: number;
   stop: AbortController;
 }
@@ -47,9 +48,16 @@ function dismissMarkReview(restore = false) {
 function syncMarkReview() {
   if (!current) return;
   const { panel, shown, visit } = current;
-  const pin = reviewable(shown.id);
+  const pin = current.preview ? findAnyPin(shown.id) : reviewable(shown.id);
   const editor = panel.querySelector('.reply-box');
-  if (!pin || visit !== SWITCHSEQ || !sameReviewClose(shown, pin) || (editor && editor !== REPLY?.el))
+  if (
+    !pin ||
+    pdoc(pin) !== DOC ||
+    (current.preview && SIDE_OPEN) ||
+    visit !== SWITCHSEQ ||
+    !sameReviewClose(shown, pin) ||
+    (editor && editor !== REPLY?.el)
+  )
     dismissMarkReview();
 }
 
@@ -78,35 +86,41 @@ function placeMarkReview() {
 }
 
 interface ReviewActions {
-  visitPin(id: number, fromMark: boolean): void;
-  confirmPin(id: number, shown: ReviewClose): void;
+  showCard(id: number, keyboard: boolean): void;
+  confirmPin(id: number, shown: ReviewClose, anchor: DOMRect): void;
   openReply(id: number, host: HTMLElement): void;
   showInlineChange(host: HTMLElement, pin: Pin): Promise<void>;
 }
 
 function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions) {
   dismissMarkReview();
-  const pin = reviewable(id);
-  if (!pin || COMPOSE.current || REPICK || EDITOR.current || REPLY || !badge(id)) return false;
+  const review = reviewable(id);
+  const pin = review || (!SIDE_OPEN && findAnyPin(id));
+  if (!pin || pdoc(pin) !== DOC || COMPOSE.current || REPICK || EDITOR.current || REPLY || !badge(id)) return;
+  const message = review ? pin.close_reply : pin.note || translate('(메모 없음)');
   const panel = document.createElement('div');
   panel.className = 'mark-review';
   panel.dataset.id = String(id);
   panel.setAttribute('role', 'dialog');
-  panel.setAttribute('aria-label', translate('내 확인 차례') + ' · #' + id);
+  panel.setAttribute('aria-label', (review ? translate('내 확인 차례') : translate('핀')) + ' · #' + id);
   setHtml(
     panel,
-    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" data-act="pin-ref" data-ref="${id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
-      ${pinHasComparison(pin) ? html`<button class="btn-sm mark-change" aria-expanded="false">변경 보기</button>` : ''}
-      <button class="btn-sm mark-reply" data-tip="${TIP_TEXT.reply}">답글</button>
-      <button class="btn-sm btn-soft mark-confirm" data-tip="${TIP_TEXT.confirm}">확인</button>
+    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
+      ${review && pinHasComparison(pin) ? html`<button class="btn-sm mark-change" aria-expanded="false">변경 보기</button>` : ''}
+      ${
+        review
+          ? html`<button class="btn-sm mark-reply" data-tip="${TIP_TEXT.reply}">답글</button>
+      <button class="btn-sm btn-soft mark-confirm" data-tip="${TIP_TEXT.confirm}">확인</button>`
+          : ''
+      }
       <button class="btn-sm btn-icon btn-ghost mark-dismiss" aria-label="닫기">${lucideIcon('x')}</button></div>
-      ${pin.close_reply ? html`<div class="mark-result" translate="no">${markHiddenHtml(pin.close_reply)}</div>` : ''}
+      ${message ? html`<div class="mark-result" translate="no">${markHiddenHtml(message)}</div>` : ''}
       <div class="mark-changes" hidden></div>`,
   );
   const stop = new AbortController();
   const { signal } = stop;
   const shown = reviewClose(pin);
-  current = { panel, shown, visit: SWITCHSEQ, stop };
+  current = { panel, shown, preview: !review, visit: SWITCHSEQ, stop };
   const change = findMaybe(panel, '.mark-change', HTMLButtonElement);
   const changes = findElement(panel, '.mark-changes', HTMLElement);
   change?.addEventListener('click', () => {
@@ -114,19 +128,23 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions) {
     change.setAttribute('aria-expanded', String(!changes.hidden));
     if (!changes.hidden && !changes.hasChildNodes()) void actions.showInlineChange(changes, pin);
   });
-  findElement(panel, '.mark-confirm', HTMLButtonElement).addEventListener('click', () => {
+  findMaybe(panel, '.mark-confirm', HTMLButtonElement)?.addEventListener('click', () => {
+    const anchor = panel.getBoundingClientRect();
     dismissMarkReview();
     if (!reviewable(id)) return;
-    if (!SIDE_OPEN) actions.visitPin(id, true); // Show the undo in its section.
-    actions.confirmPin(id, shown);
+    actions.confirmPin(id, shown, anchor);
   });
-  const reply = findElement(panel, '.mark-reply', HTMLButtonElement);
-  reply.addEventListener('click', () => {
+  const reply = findMaybe(panel, '.mark-reply', HTMLButtonElement);
+  reply?.addEventListener('click', () => {
     if (reviewable(id)) actions.openReply(id, panel);
   });
   findElement(panel, '.mark-dismiss', HTMLButtonElement).addEventListener('click', () => dismissMarkReview(true));
+  findElement(panel, '.mark-card', HTMLButtonElement).addEventListener('click', (event) => {
+    dismissMarkReview();
+    actions.showCard(id, event.detail === 0);
+  });
   panel.addEventListener('click', (event) => {
-    if (eventElement(event)?.closest('[data-act=pin-ref],[data-act=change]')) dismissMarkReview();
+    if (eventElement(event)?.closest('[data-act=change]')) dismissMarkReview();
   });
   document.addEventListener(
     'pointerdown',
@@ -144,8 +162,7 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions) {
   window.visualViewport?.addEventListener('resize', placeMarkReview, { signal });
   window.visualViewport?.addEventListener('scroll', placeMarkReview, { signal });
   placeMarkReview();
-  if (keyboard) (change || reply).focus({ preventScroll: true });
-  return true;
+  if (keyboard) (change || reply || findElement(panel, '.mark-card', HTMLButtonElement)).focus({ preventScroll: true });
 }
 
 export { openMarkReview, dismissMarkReview, syncMarkReview };
