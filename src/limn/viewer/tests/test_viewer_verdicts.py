@@ -579,7 +579,7 @@ class PageLine(VerdictBase):
         self.assertEqual(page.locator('#page-pop-list .pl-row[data-page="2"] .pl-v').count(), 0)
         self.assertEqual(page.locator('.pin[data-id="%d"] .tags .badge-verdict' % a).inner_text(), "판정 채택")
         self.assertEqual(self.call("POST", "/api/pins/%d/close" % a, {}, ALICE)[0], 200)
-        page.evaluate("SECTION_OPEN.done=true")
+        page.evaluate("selectSection('done')")
         self.reload(page)
         self.assertEqual(page.locator('.arc-row[data-id="%d"] .badge-verdict' % a).inner_text(), "판정 채택")
         self.assertIn("처리됨", page.evaluate(LINE, 1)["text"])
@@ -802,7 +802,7 @@ class ReviewFixes(VerdictBase):
         newer = self.press_page(page, 1, "채택")
         self.assertEqual(self.call("POST", "/api/pins/%d/close" % newer, {"reply": "done"}, AGENT)[0], 200)
         self.reload(page)
-        page.evaluate("()=>{SECTION_OPEN.review=true; setSide(true); drawPins();}")
+        page.evaluate("()=>{selectSection('review'); setSide(true); drawPins();}")
         page.locator('#review-pins .pin[data-id="%d"] [data-act="confirm"]' % newer).click()
         settle(page)
         self.assertTrue(page.evaluate("id=>!REVIEW_ALL.some(p=>p.id===id)&&CONFIRMING.has(id)", newer))
@@ -961,12 +961,12 @@ class ReviewFixes(VerdictBase):
         self.assertNotIn("(판정만)", page.locator(card).inner_text())
         self.assertEqual(page.locator(card + " .tags .badge-verdict").inner_text(), "판정 채택")
         self.assertEqual(self.call("POST", "/api/pins/%d/close" % a, {"reply": "done"}, AGENT)[0], 200)
-        page.evaluate("SECTION_OPEN.review=true")
+        page.evaluate("selectSection('review')")
         self.reload(page)
         self.assertEqual(page.locator("#review-pins " + card + " .note").count(), 0)
         self.assertNotIn("(판정만)", page.locator("#review-pins " + card).inner_text())
         self.assertEqual(self.call("POST", "/api/pins/%d/confirm" % a, {}, ALICE)[0], 200)
-        page.evaluate("SECTION_OPEN.done=true")
+        page.evaluate("selectSection('done')")
         self.reload(page)
         self.assertNotIn("(판정만)", page.locator('.arc-row[data-id="%d"]' % a).inner_text())
 
@@ -1294,9 +1294,9 @@ class SupersededMarker(VerdictBase):
         for w, h, more in ((320, 720, touch), (344, 882, touch), (390, 844, touch), (841, 673, touch), (1400, 850, {})):
             with self.subTest(width=w):
                 page = self.on("rv", n_open=1, viewport={"width": w, "height": h}, **more)
-                page.evaluate("()=>{SECTION_OPEN.done=true; setSide(true); drawPins();}")
+                page.evaluate("()=>{selectSection('done'); setSide(true); drawPins();}")
                 if page.is_visible("#sheet-tabs"):
-                    page.tap("#sheet-tabs [data-sec=done]")
+                    page.click("#sheet-tabs [data-sec=done]")
                 settle(page)
                 self.assertEqual(page.evaluate(OLD, a)["ref"], b)
                 got = page.evaluate(
@@ -1344,7 +1344,7 @@ class SupersededMarker(VerdictBase):
         old, new = self.pins()[a], self.pins()[b]
         self.assertEqual((old["lo"], old["hi"]), (new["lo"], new["hi"]))  # the same numbers...
         self.assertNotEqual(old["anchor"], new["anchor"])  # ...on other text
-        page.evaluate("SECTION_OPEN.review=true")
+        page.evaluate("selectSection('review')")
         self.reload(page)
         self.assertIsNone(page.evaluate(OLD, a))
         self.assertEqual(
@@ -1361,7 +1361,7 @@ class SupersededMarker(VerdictBase):
         newer = self.press_page(page, 1, "채택")
         self.assertEqual(self.call("POST", "/api/pins/%d/close" % newer, {"reply": "done"}, AGENT)[0], 200)
         self.reload(page)
-        page.evaluate("()=>{SECTION_OPEN.review=true; setSide(true); drawPins();}")
+        page.evaluate("()=>{selectSection('review'); setSide(true); drawPins();}")
         page.locator('#review-pins .pin[data-id="%d"] [data-act="confirm"]' % newer).click()
         settle(page)
         self.assertEqual(self.call("POST", "/api/pins/%d/drop" % newer, {}, ALICE)[0], 200)
@@ -1378,6 +1378,7 @@ class SupersededMarker(VerdictBase):
         )
         self.assertEqual(got, {"review": False, "confirming": False, "order": False})
         self.assertEqual(page.evaluate(LINE, 1)["pin"], str(older))
+        page.click("#sheet-tabs [data-sec=open]")
         self.assertIsNone(page.evaluate(OLD, older))
         self.assertIn(
             "핀 #%d 은 그사이 다른 곳에서 지워졌습니다" % newer,
@@ -1392,7 +1393,7 @@ class SupersededMarker(VerdictBase):
         newer = self.press_page(page, 1, "채택")
         self.assertEqual(self.call("POST", "/api/pins/%d/close" % newer, {"reply": "done"}, AGENT)[0], 200)
         self.reload(page)
-        page.evaluate("()=>{SECTION_OPEN.review=true; setSide(true); drawPins();}")
+        page.evaluate("()=>{selectSection('review'); setSide(true); drawPins();}")
         page.locator('#review-pins .pin[data-id="%d"] [data-act="confirm"]' % newer).click()
         settle(page)
         self.reload(page)
@@ -1431,8 +1432,9 @@ class SupersededMarker(VerdictBase):
         newer = self.press_page(page, 1, "채택")
         self.assertEqual(self.call("POST", "/api/pins/%d/close" % newer, {"reply": "done"}, AGENT)[0], 200)
         self.reload(page)
-        page.evaluate("()=>{SECTION_OPEN.review=true; setSide(true); drawPins();}")
+        page.evaluate("()=>{selectSection('open'); setSide(true); drawPins();}")
         self.assertEqual(page.evaluate(OLD, older)["ref"], newer)
+        page.click("#sheet-tabs [data-sec=review]")
         page.locator('#review-pins .pin[data-id="%d"] [data-act="confirm"]' % newer).click()
         settle(page)
         self.assertTrue(page.evaluate("id=>CONFIRMING.has(id)", newer))
@@ -1440,6 +1442,7 @@ class SupersededMarker(VerdictBase):
         self.reload(page)
         self.assertTrue(page.evaluate("id=>CONFIRMING.has(id)", newer))  # still in its undo window
         self.assertEqual(page.evaluate(LINE, 1)["pin"], str(older))
+        page.click("#sheet-tabs [data-sec=open]")
         self.assertIsNone(page.evaluate(OLD, older))
 
     def test_latex_verdicts_on_the_same_lines_and_the_review_and_done_rows(self):
@@ -1458,11 +1461,11 @@ class SupersededMarker(VerdictBase):
         self.assertEqual(page.evaluate(OLD, a)["ref"], b)
         self.assertIsNone(page.evaluate(OLD, b))
         self.assertEqual(self.call("POST", "/api/pins/%d/close" % a, {"reply": "done"}, AGENT)[0], 200)
-        page.evaluate("SECTION_OPEN.review=true")
+        page.evaluate("selectSection('review')")
         self.reload(page)
         self.assertEqual(page.evaluate(OLD, a)["ref"], b)  # the review card
         self.assertEqual(self.call("POST", "/api/pins/%d/confirm" % a, {}, ALICE)[0], 200)
-        page.evaluate("SECTION_OPEN.done=true")
+        page.evaluate("selectSection('done')")
         self.reload(page)
         self.assertEqual(page.evaluate(OLD, a)["ref"], b)  # the done row
         self.PICK = {"lo": 20, "hi": 21, "raw_lo": 20, "raw_hi": 21, "levels": [], "default_level": "raw"}
@@ -2149,8 +2152,12 @@ class FloatingLine(VerdictBase):
             page.evaluate(ON_TOP, '.mark>.nt-chip [data-act="notice-act"]'),
             page.evaluate(WHAT, '.mark>.nt-chip [data-act="notice-act"]'),
         )
-        # a mark under the floating line (the page-size mark of a plain pin on page 1 reaches under it) leaves its words pressable
-        self.assertTrue(page.evaluate(ON_TOP, '#doc .pv[data-page="1"] button[data-key="채택"]'))
+        # The mark's undo must leave every verdict choice reachable, including the rightmost one.
+        choices = '#doc .pv[data-page="1"] .vd-btns'
+        saved = page.locator(".mark>.nt-chip").bounding_box()
+        self.assertLessEqual(saved["x"] + saved["width"], page.locator(choices).bounding_box()["x"])
+        for key in ("채택", "보류", "삭제"):
+            self.assertTrue(page.evaluate(ON_TOP, f'{choices} button[data-key="{key}"]'))
 
     def test_the_line_does_not_float_over_a_selection_being_written(self):
         """A pick on page 2 opens the composer: the line goes back under its page (not .stuck) until the selection is
@@ -2262,9 +2269,8 @@ GEOM = """n => {const l = document.querySelector('#doc .pv[data-page="' + n + '"
     refArea: a && a.content !== 'none' ? [parseFloat(a.width), parseFloat(a.height)] : null,
     divider: div && div.content !== 'none' ? parseFloat(div.width) : null, fig: R(l.querySelector(':scope>.pv-fig')),
     oneRow: !!g && g.getBoundingClientRect().top < t.getBoundingClientRect().bottom - 1};}"""
-# The words' outline against the button's own fill and against the line's ground (the PDF area), as drawn: colours from
-# getComputedStyle composited over what is under them - the contrast ratio of each pair.
-BORDER = """() => {const b = document.querySelector('#doc .pv .vd-b');
+# Contrast of the single frame against its fill and the page ground.
+BORDER = """() => {const b = document.querySelector('#doc .pv .vd-btns');
   const probe = (prop, el) => {const c = document.createElement('canvas').getContext('2d'); c.fillStyle = '#000'; c.fillStyle = getComputedStyle(el)[prop];
     c.fillRect(0, 0, 1, 1); const d = c.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255];};
   const over = (f, g) => [0, 1, 2].map(i => f[i] * f[3] + g[i] * (1 - f[3]));
@@ -2272,8 +2278,10 @@ BORDER = """() => {const b = document.querySelector('#doc .pv .vd-b');
   const cr = (a, b) => {const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);};
   let ground = [255, 255, 255]; const up = []; for (let e = b.parentElement; e; e = e.parentElement) up.push(e);
   up.reverse().forEach(e => {ground = over(probe('backgroundColor', e), ground);});   // what the page paints under the button, root first
-  const fill = over(probe('backgroundColor', b), ground), edge = over(probe('borderTopColor', b), fill);
-  return {fill: cr(edge, fill), ground: cr(edge, ground)};}"""
+  const fill = over(probe('backgroundColor', b), ground), edge = over(probe('outlineColor', b), fill);
+  const style = getComputedStyle(b);
+  return {fill: cr(edge, fill), ground: cr(edge, ground), frame: style.outlineStyle, width: style.outlineWidth,
+    separate: [...b.querySelectorAll('.vd-b')].some(btn=>getComputedStyle(btn).borderTopColor!=='rgba(0, 0, 0, 0)')};}"""
 
 
 class LineLayout(VerdictBase):
@@ -2361,8 +2369,8 @@ class LineLayout(VerdictBase):
         self.assertGreaterEqual(round(hits[2][0] - hits[1][1]), 16)
         self.assertEqual(got["divider"], 1.0)
 
-    def test_the_words_outline_reads_3_to_1_in_both_themes(self):
-        """The words' outline against the button's fill and against the line's ground, light and dark: 3:1 and more (the
+    def test_the_shared_verdict_frame_reads_3_to_1_in_both_themes(self):
+        """The shared outline against the group's fill and against the line's ground, light and dark: 3:1 and more (the
         --input border read 1.5:1 on white; P3-15)."""
         page = self.on("fig")
         for theme in ("light", "dark"):
@@ -2370,6 +2378,7 @@ class LineLayout(VerdictBase):
                 page.evaluate("t=>setTheme(t)", theme)
                 settle(page)
                 got = page.evaluate(BORDER)
+                self.assertEqual((got["frame"], got["width"], got["separate"]), ("solid", "1px", False))
                 self.assertGreaterEqual(got["fill"], 3, got)
                 self.assertGreaterEqual(got["ground"], 3, got)
 

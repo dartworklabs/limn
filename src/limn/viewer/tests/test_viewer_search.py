@@ -834,9 +834,8 @@ PHONES = {k: v for k, v in VIEWPORTS.items() if k.startswith(("phone", "fold out
 CROWDED = {
     "tablet 768x1024": VIEWPORTS["tablet 768x1024"],
     "fold inner 673x841": VIEWPORTS["fold inner 673x841"],
-    "fold inner 841x673": VIEWPORTS["fold inner 841x673"],
-    "mouse 760x800": device(760, 800, touch=False),
-    "mouse 760x800 at scale 1": device(760, 800, touch=False, dpr=1),
+    "tablet 760x800": device(760, 800, touch=True),
+    "tablet 760x800 at scale 1": device(760, 800, touch=True, dpr=1),
 }
 
 # Until the PDF is open and no page is being drawn: the search reads the open document's text.
@@ -2645,7 +2644,8 @@ class SearchCrowdedBar(FiveDocsBase):
                 self.assertEqual((g["open"]["w"], g["open"]["h"]), (28, 28), width)
         modes = [m for m, _ in seen]
         self.assertEqual(seen[0], ("inline", 168))
-        self.assertEqual(modes[-1], "icon")
+        self.assertIn("icon", modes)
+        self.assertEqual(modes[-1], "inline")  # the overlay leaves the document its full width
         self.assertTrue(any(m == "inline" and 136 <= w < 168 for m, w in seen), seen)
 
     @staticmethod
@@ -2659,12 +2659,12 @@ class SearchCrowdedBar(FiveDocsBase):
         return gaps, (round(g["box"][0] - max(before), 2) if before else None)
 
     def check_compact_links(self, page):
-        """At 760px all five names fit when the page count appears only once."""
+        """At 760px the tablet keeps the first three links and an overflow menu."""
         self.assertTrue(page.is_visible("#doc-links [aria-current=page]"))
         self.assertTrue(page.is_visible("#nav-side"))
         self.assertTrue(page.is_visible("#btn-settings"))
-        self.assertEqual(page.locator("#doc-links [data-doc]:visible").count(), 5)
-        self.assertFalse(page.is_visible("#doc-more"))
+        self.assertEqual(page.locator("#doc-links [data-doc]:visible").count(), 3)
+        self.assertTrue(page.is_visible("#doc-more"))
 
     def open_folded(self, name):
         """The viewer on the crowded viewport `name` with the folded field opened by its magnifier and 'tide' typed.
@@ -2677,7 +2677,7 @@ class SearchCrowdedBar(FiveDocsBase):
         return page
 
     def test_the_opened_field_leaves_nothing_of_the_neighbours_it_covers(self):
-        """With five links the field is folded on the two tablets, the unfolded foldable and a 760px mouse window (at
+        """With five links the field is folded on the two tablets, the unfolded foldable and a 760px tablet window (at
         scale factors 2 and 1). Opened with a query: every part of the bar that the field's box meets is not drawn and
         answers no press, every part still drawn is whole (not cut, clear of the box), a press 2px above or below the
         box reaches the search or the bare bar, and the rows of pixels above and below the box are the bar's own
@@ -2738,23 +2738,23 @@ class SearchCrowdedBar(FiveDocsBase):
                 self.assertEqual(sorted(set(map(tuple, at))), [tuple(at[-1])], name)
 
     def test_a_press_just_under_the_opened_field_does_not_reach_a_covered_tab(self):
-        """In the 760px mouse window, a click 2px under the open field where [변경사항] lies covered leaves the
+        """In the 760px tablet window, a click 2px under the open field where [변경사항] lies covered leaves the
         manuscript on screen and the search as it was."""
-        page = self.open_folded("mouse 760x800")
+        page = self.open_folded("tablet 760x800")
         box = page.evaluate(
             "(()=>{const b=document.querySelector('#search-box').getBoundingClientRect(); return [b.left,b.right,b.bottom];})()"
         )
-        for x in range(int(box[0]) + 4, int(box[1]) - 4, 12):
+        for x in range(int(box[0]) + 4, int(page.locator("#search-close").bounding_box()["x"]) - 4, 12):
             page.mouse.click(x, box[2] + 2)
         settle(page)
         self.assertFalse(page.is_visible("#revision-view"))
         self.assertEqual((page.input_value("#search-q"), self.count(page)), ("tide", "1/14"))
 
     def test_tab_from_the_opened_field_skips_what_it_covers(self):
-        """In the 760px mouse window, Tab from the open field goes through its own three buttons, and Shift+Tab from
+        """In the 760px tablet window, Tab from the open field goes through its own three buttons, and Shift+Tab from
         it goes back past the covered tabs and links to a control that is on screen: no covered control takes the
         focus either way."""
-        page = self.open_folded("mouse 760x800")
+        page = self.open_folded("tablet 760x800")
         where = "(e=>e.id||(e.closest('[id]')||e).id||e.tagName)(document.activeElement)"
         seen = []
         for _ in range(3):
@@ -2778,7 +2778,7 @@ class SearchCrowdedBar(FiveDocsBase):
     def test_closing_the_opened_field_brings_the_neighbours_back(self):
         """Esc folds the field to its magnifier with the focus on it, and the links and both tabs are drawn again,
         each exactly where it stood before the field opened."""
-        page = self.view(CROWDED["mouse 760x800"])
+        page = self.view(CROWDED["tablet 760x800"])
         where = "[...document.querySelectorAll('#doc-nav>*,#doc-links button,#view-switch button')].filter(e=>e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect(); return [e.id||e.textContent,r.left,r.top,r.width,r.height];})"
         rest = page.evaluate(where)
         self.search(page, "tide")
@@ -2823,14 +2823,14 @@ class SearchCrowdedBar(FiveDocsBase):
                 self.assertAlmostEqual(before, g["gap"], delta=0.5, msg=(width, hidden))
                 self.assertAlmostEqual(g["box"][2], g["end"], delta=0.01, msg=width)
             seen.append(hidden)
-        self.assertIn({"view-switch"}, seen)  # some neighbours off and some left: the document links stay
-        self.assertIn({"doc-links", "nav-page", "view-switch"}, seen)
+        self.assertIn({"bar1"}, seen)
+        self.assertTrue(all("view-switch" not in group for group in seen))
 
     def test_switching_documents_with_the_focus_elsewhere_closes_the_search_in_the_same_frame(self):
-        """In the 760px mouse window, with a query and the focus taken off the field, Ctrl+PgDn opens the next document:
+        """In the 760px tablet window, with a query and the focus taken off the field, Ctrl+PgDn opens the next document:
         in the first frame after it the field is closed and empty and the document row, including its overflow menu and
         the newly current document, is drawn again."""
-        page = self.open_folded("mouse 760x800")
+        page = self.open_folded("tablet 760x800")
         page.evaluate("document.activeElement.blur()")
         settle(page)
         page.keyboard.press("Control+PageDown")
@@ -2848,7 +2848,7 @@ class SearchCrowdedBar(FiveDocsBase):
     def test_closing_the_field_draws_the_neighbours_in_the_same_frame(self):
         """Esc on the open field over the crowded bar: in the first frame after it every neighbour the field had taken
         off is drawn again."""
-        for name in ("fold inner 673x841", "mouse 760x800"):
+        for name in ("fold inner 673x841", "tablet 760x800"):
             with self.subTest(viewport=name):
                 page = self.open_folded(name)
                 page.keyboard.press("Escape")
@@ -2858,10 +2858,10 @@ class SearchCrowdedBar(FiveDocsBase):
                 self.assertEqual(hidden, [])
 
     def test_a_new_build_folds_an_open_field_that_has_no_focus(self):
-        """In the 760px mouse window the field is open over the bar with a query and the focus is taken off it; a new
+        """In the 760px tablet window the field is open over the bar with a query and the focus is taken off it; a new
         build of the manuscript arrives (refreshDoc, as the build poll calls it): the query goes and the field folds to
         its magnifier, with the document links visible again."""
-        page = self.open_folded("mouse 760x800")
+        page = self.open_folded("tablet 760x800")
         page.evaluate("document.activeElement.blur()")
         settle(page)
         newer = put_build(self.doc, "pages-20260925110000", search_pdf(long_pages(), outline=True), N_LONG)
@@ -2873,9 +2873,9 @@ class SearchCrowdedBar(FiveDocsBase):
         self.check_compact_links(page)
 
     def test_esc_on_the_closed_search_is_the_viewers(self):
-        """In the 760px mouse window the field is closed with Esc (the focus back on the magnifier) and the pin panel
+        """In the 760px tablet window the field is closed with Esc (the focus back on the magnifier) and the pin panel
         opened over the page: Esc on the magnifier is the viewer's again and folds the panel away."""
-        page = self.open_folded("mouse 760x800")
+        page = self.open_folded("tablet 760x800")
         page.keyboard.press("Escape")
         settle(page)
         page.click("#btn-side")
@@ -2910,10 +2910,10 @@ class SearchCrowdedBar(FiveDocsBase):
         the part of the PDF the panel does not cover, every one of the fourteen stepped to: its box's centre and
         corners are the page's, not the panel's. The panel stays open, and closing the search gives the page its
         width back."""
-        for name, dev in (("touch", CROWDED["fold inner 841x673"]), ("mouse", device(841, 673, touch=False))):
+        for name, dev in (("touch", VIEWPORTS["fold inner 841x673"]), ("mouse", device(841, 673, touch=False))):
             with self.subTest(pointer=name):
                 page = self.view(dev)
-                self.press(page, "#btn-side")
+                self.press(page, "#nav-side")
                 page.wait_for_function("document.body.classList.contains('side-open')")
                 settle(page)
                 wide = page.evaluate("document.getElementById('p1').getBoundingClientRect().width")
@@ -3365,7 +3365,7 @@ class SearchBarGeometry(SearchBase):
             self.assertNotIn("bar1", g["kids"])
             self.assertLessEqual(g["nav"]["b"], g["search"]["t"])
             self.assertAlmostEqual(g["search"]["l"] - g["bar1"]["r"], 8, delta=0.01)
-            self.assertAlmostEqual(g["strip"]["r"] - g["search"]["r"], 16, delta=0.01)
+            self.assertIn(g["strip"]["r"] - g["search"]["r"], (16, 44))
             self.assertAlmostEqual(g["settings"]["l"] - g["side"]["r"], g["gap"], delta=0.01)
             self.assertLessEqual(g["spill"], 0)
             return
@@ -3386,7 +3386,7 @@ class SearchBarGeometry(SearchBase):
                 page, g = self.bar(dev)
                 self.assertEqual(g["mode"], "inline")
                 self.assertEqual(g["search"]["w"], 168)
-                if dev == DESKTOP:
+                if "strip" in g:
                     self.assert_search_tail(g, "bar1")
                 else:
                     self.assertTrue(page.is_visible("#doc-nav #nav-page"))
@@ -3410,7 +3410,7 @@ class SearchBarGeometry(SearchBase):
                 touch = dev.get("has_touch", False)
                 band = (g["band"]["t"] + g["band"]["b"]) / 2
                 self.assertEqual(g["box"]["h"], 28 if touch else 24)
-                if touch:
+                if touch and "strip" not in g:
                     self.assertEqual((g["box"]["t"] - g["band"]["t"], g["band"]["b"] - g["box"]["b"]), (8, 8))
                 for k in ("box", "toc", "tocIcon", "viewLbl", "icon"):
                     centre = g["strip"]["m"] if k in ("box", "icon") and "strip" in g else band

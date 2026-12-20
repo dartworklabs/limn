@@ -473,6 +473,12 @@ class Swap(SplitBase):
                 grip, swap = box(page, "#split-grip"), box(page, "#split-swap")
                 icon = page.locator("#split-open svg" if axis == "x" else "#btn-split svg")
                 self.assertTrue(icon.is_visible())
+                self.assertTrue(
+                    page.locator("#split-swap").evaluate(
+                        "e=>{const s=getComputedStyle(e);return s.borderLeftWidth==='1px'"
+                        " && s.borderLeftColor!=='rgba(0, 0, 0, 0)'}"
+                    )
+                )
                 self.assertEqual(
                     icon.evaluate("e=>getComputedStyle(e).transform"),
                     "none" if axis == "x" else "matrix(0, 1, -1, 0, 0, 0)",

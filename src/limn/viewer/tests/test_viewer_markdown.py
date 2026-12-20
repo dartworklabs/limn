@@ -1935,7 +1935,7 @@ class ReadingSpot(MarkdownBase):
         page = self.open_md(viewport={"width": 1024, "height": 768}, is_mobile=True, has_touch=True)
         self.assertTrue(page.evaluate("SIDE_OPEN"))
         self.to_line(page, 247)
-        page.locator("#btn-side").tap()
+        page.locator("#nav-side").tap()
         settle(page)
         self.assertFalse(page.evaluate("SIDE_OPEN"))
         self.assertEqual(page.evaluate(TOP_LINE), 247)

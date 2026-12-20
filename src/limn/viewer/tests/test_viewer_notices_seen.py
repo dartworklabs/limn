@@ -390,7 +390,7 @@ class SeenFlows(BrowserBase):
                 settle(page)
                 self.assertTrue(self.line_has(page, "검토 대기로 넘어왔습니다"))
                 self.assertTrue(page.evaluate("document.body.classList.contains('dot-rv')"))
-                page.evaluate("setSide(true); SECTION_OPEN.review=true; OPEN_CARDS.add(%d); drawPins()" % pid)
+                page.evaluate("setSide(true); selectSection('review'); OPEN_CARDS.add(%d); drawPins()" % pid)
                 if screen == "phone":
                     page.tap("#sheet-tabs [data-sec=review]")
                 settle(page)
@@ -484,7 +484,7 @@ class SeenFlows(BrowserBase):
         pid = self.pin(5, "답할 핀")
         self.agent_close(pid)
         page = self.view("desktop")
-        page.evaluate("setSide(true); SECTION_OPEN.review=true; OPEN_CARDS.add(%d); drawPins()" % pid)
+        page.evaluate("setSide(true); selectSection('review'); OPEN_CARDS.add(%d); drawPins()" % pid)
         settle(page)
         card = '#review-pins .pin[data-id="%d"]' % pid
         page.click(card + " .acts [data-act=reply-open]")

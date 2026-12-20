@@ -1552,7 +1552,7 @@ function ringPinBlocks(
   });
   pinTarget.mdcMsg =
     (changed.length
-      ? translateTemplate('핀 #{id} 자리의 바뀐 블록 {n}곳을 보라 테두리로 표시했습니다', {
+      ? translateTemplate('핀 #{id} 자리의 바뀐 블록 {n}곳을 청색 테두리로 표시했습니다', {
           id: pinTarget.id,
           n: changed.length,
         }) +
@@ -1560,7 +1560,7 @@ function ringPinBlocks(
           ? ' (' + translate(scope.source === SCOPE_SOURCE.CHANGES ? '에이전트가 기록한 줄' : '핀 자리로 추정') + ')'
           : '')
       : meets.length
-        ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 보라 테두리로 표시했습니다')
+        ? translate('핀 자리의 블록은 이 커밋에서 바뀌지 않았습니다 — 그 블록을 청색 테두리로 표시했습니다')
         : translate('새 버전에서 핀 자리를 찾지 못했습니다 — 정확한 줄은 [소스 diff]')) +
     (part ? ' · ' + translate('그린 비교는 커밋 전체입니다 — 이 핀의 변경만은 [소스 diff]') : '');
   const first = shown[0];

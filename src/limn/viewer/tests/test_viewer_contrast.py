@@ -55,6 +55,7 @@ DEVICES = {
     "desktop": VIEWPORTS["desktop 1440x900"],
     "phone": VIEWPORTS["phone 390x844"],
     "fold": VIEWPORTS["fold inner 841x673"],
+    "tablet": VIEWPORTS["tablet 768x1024"],
 }
 THEMES = ("light", "dark")
 # The documents: the LaTeX manuscript, the figure and the reviewer's PDF of helpers_figure, and enough view-only PDFs that
@@ -368,7 +369,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     '.pin-walk button[aria-disabled="true"]': (ICON, "the end of a pin list, a disabled arrow"),
     ".sec-tg > .ic": (ICON, "a section head's chevron"),
     "body.lay-narrow #bar1 #btn-pos .ic": (ICON, "the phone tool bar's location icon"),
-    "body.lay-wide #bar1 #btn-more": (ICON, "the desktop tool bar's [보기 도구], an icon button"),
+    "body.doc-header #bar1 #btn-more": (ICON, "the desktop tool bar's [보기 도구], an icon button"),
     # text: held to 4.5:1 on the surfaces
     ".md-wait, .md-note": (
         TEXT,
@@ -740,7 +741,7 @@ class ContrastWalk(BrowserBase):
         self.look(page, "inline review comparison", ".mark-review")
         page.click(".mark-dismiss")
         page.evaluate(
-            "ids=>{setSide(true); SECTION_OPEN.done=true; SECTION_OPEN.review=true; ids.forEach(i=>OPEN_CARDS.add(i)); drawPins();}",
+            "ids=>{setSide(true); selectSection('open'); ids.forEach(i=>OPEN_CARDS.add(i)); drawPins();}",
             [self.thread, self.review, self.suggested, self.warned],
         )
         settle(page)
@@ -839,7 +840,7 @@ class ContrastWalk(BrowserBase):
             page.evaluate(OWN_OUTLINE)
             page.fill("#outline-search", "")
         if page.is_visible("#sheet-tabs"):
-            page.click("#btn-side")
+            page.click("#nav-side:visible, #btn-side:visible")
         if page.locator("#btn-pos").is_visible():
             page.click("#btn-pos")
             page.click("#ns-outline-toggle")
@@ -1122,7 +1123,7 @@ class ContrastWalk(BrowserBase):
         self.short, self.used, self.rules, self.excused = [], set(), set(), set()
         for self.device in DEVICES:
             self.scene_list()
-            if self.device == "fold":
+            if self.device in ("fold", "tablet"):
                 continue
             self.scene_composer()
             self.scene_documents()

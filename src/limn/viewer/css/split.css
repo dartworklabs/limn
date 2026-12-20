@@ -11,7 +11,7 @@ body.split-open:not(.revision-open) #split:not([hidden]){display:flex;flex-direc
 body.split-open:not(.revision-open) .split-divider{display:block;position:relative;z-index:6;flex:none;touch-action:none}
 body.split-open #split-grip:not([hidden]){position:absolute;inset:0}
 #split-grip{background:var(--border);cursor:col-resize;-webkit-tap-highlight-color:transparent}
-#split-swap{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--popover)}
+#split-swap{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--popover);border-color:var(--border-strong)}
 @media (hover:hover){#split-swap:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
 @media (pointer:coarse){#split-swap{min-width:0;min-height:0;width:var(--control-h-md);height:var(--control-h-md)}}
 /* A mouse's reach: 9px past each side of the bar. Touch has the .hit utility's centred 44px box (responsive.css), which

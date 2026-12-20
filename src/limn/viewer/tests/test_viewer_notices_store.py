@@ -252,14 +252,11 @@ class StoreFlows(NoticePage, BrowserBase):
         """Desktop, a long list scrolled to its end: [확인] on the last card by a mouse click, the pointer left still -
         the list closes up and the undo row lands under the pointer: the confirm goes when its 6 s end, not 30 s later.
         A real movement onto the next undo row still holds it, and it goes once the pointer moves off."""
-        for lo in range(3, 33, 3):
-            self.pin(lo, "열린 핀 %d" % lo)
-        second, first = self.review_pins(
-            34, 36
-        )  # newest first (§목록 순서): the later pin is drawn first, the earlier last
-        page = self.view("desktop", init=SEEN + ";" + COUNT_CONFIRMS, n_open=10)
+        # Fill the active tab. Open pins no longer contribute to its scroll height.
+        second, first, *_ = self.review_pins(34, 36, *range(3, 33, 3))
+        page = self.view("desktop", init=SEEN + ";" + COUNT_CONFIRMS, n_open=0)
         page.evaluate(
-            "setSide(true); SECTION_OPEN.review=true; OPEN_CARDS.add(%d); OPEN_CARDS.add(%d); drawPins()"
+            "setSide(true); selectSection('review'); OPEN_CARDS.add(%d); OPEN_CARDS.add(%d); drawPins()"
             % (first, second)
         )
         page.evaluate("(()=>{const l=document.getElementById('list'); l.scrollTop=l.scrollHeight;})()")

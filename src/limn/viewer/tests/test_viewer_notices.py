@@ -650,7 +650,7 @@ class NoticeFlows(BrowserBase):
         # the close the card shows happened long ago, so the close made below (now) is another one (done_at differs)
         edit_stored(lambda rows: [r.update(done_at="2020-01-01 00:00:00") for r in rows if r["id"] == pid])
         page = self.view(screen, init=SEEN + ";" + COUNT_CONFIRMS)
-        page.evaluate("setSide(true); SECTION_OPEN.review=true; OPEN_CARDS.add(%d); drawPins()" % pid)
+        page.evaluate("setSide(true); selectSection('review'); OPEN_CARDS.add(%d); drawPins()" % pid)
         if screen == "phone":
             page.tap("#sheet-tabs [data-sec=review]")
         settle(page)
@@ -735,7 +735,7 @@ class NoticeFlows(BrowserBase):
                     )
                     self.assertTrue(geo[2])
                     self.assertAlmostEqual(geo[0], geo[1], delta=0.5)  # the line right under the chip row
-                    chip = "#rv-chip"
+                    chip = "#sheet-tabs [data-sec=review]"
                     dot = page.evaluate(
                         "(()=>{const s=getComputedStyle(document.querySelector('%s'),'::before'),r=document.createElement('i');"
                         "r.style.background='var(--destructive)';document.body.appendChild(r);const want=getComputedStyle(r).backgroundColor;r.remove();"

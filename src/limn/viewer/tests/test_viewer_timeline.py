@@ -346,6 +346,7 @@ class CommentCards(TimelineFixture):
         page = self.show(1)
         for pid in (opened, closed):
             with self.subTest(pid=pid):
+                page.click("#sheet-tabs [data-sec=%s]" % ("open" if pid == opened else "review"))
                 got = self.card(page, pid).evaluate(self.SHAPE)
                 self.assertEqual(got["name"], "Alice Kim (나)")
                 self.assertTrue(got["time"].startswith("14시간 전 · "), got["time"])
@@ -607,7 +608,7 @@ class TimelineRail(TimelineFixture):
         store = ps.APP.pin_lifecycle.context().store
         ps.APP.pin_lifecycle.confirm_pin(pid, post_authority(store, actor(ALICE), "confirm", pid))
         page = self.show(0, prefs={"sec": {"open": True, "review": True, "done": True}})
-        page.evaluate("id => {ARC_OPEN.add('t:' + id); drawPins();}", pid)
+        page.evaluate("id => {selectSection('done'); ARC_OPEN.add('t:' + id); drawPins();}", pid)
         settle(page)
         row = page.locator('#done-list .arc-row[data-id="%d"]' % pid)
         self.assertEqual(row.locator(".ev-dot").count(), 0)
@@ -770,7 +771,7 @@ class OrderControl(TimelineFixture):
             group.locator("button[role=radio]").evaluate_all("b => b.map(x => x.textContent)"),
             ["최신순", "위치순", "번호순"],
         )
-        page.locator("#open-toggle").focus()
+        page.locator("#sheet-tabs [data-sec=open]").focus()
         for _ in range(12):
             page.keyboard.press("Tab")
             if page.evaluate("document.activeElement.dataset.order==='new'"):
@@ -789,7 +790,9 @@ class OrderControl(TimelineFixture):
         self.close(pid)
         page = self.show(0)
         self.assertTrue(page.locator("#list-order").is_visible())
-        page.evaluate("toggleSection('open',false)")
+        page.click("#sheet-tabs [data-sec=open]")
+        self.assertFalse(page.locator("#list-order").is_visible())
+        page.click("#sheet-tabs [data-sec=review]")
         self.assertTrue(page.locator("#list-order").is_visible())
         store = ps.APP.pin_lifecycle.context().store
         ps.APP.pin_lifecycle.confirm_pin(pid, post_authority(store, actor(ALICE), "confirm", pid))
@@ -919,6 +922,7 @@ class OrderControl(TimelineFixture):
             self.close(pid)
         self.pin(note="열린 핀")
         page = self.show(1)
+        page.click("#sheet-tabs [data-sec=review]")
         self.card(page, b).locator("[data-act=confirm]").click()
         page.wait_for_selector("#review-pins > .nt-row")
         self.assertEqual(self.rows(page, "#review-pins"), ["오늘", "row%d" % b, d, "어제", a, "2025년 9월 25일", c])

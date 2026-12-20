@@ -1013,7 +1013,7 @@ function searchFit() {
     return;
   }
   const barStyle = getComputedStyle(navigationBar),
-    root = getComputedStyle(document.documentElement),
+    root = getComputedStyle(searchRoot),
     px = (value: string) => parseFloat(value) || 0;
   let used = 0,
     counted = 0;

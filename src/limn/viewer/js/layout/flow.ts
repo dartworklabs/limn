@@ -5,6 +5,7 @@
 // sheet, collapsed by default. If the band changes partway through a collapse/expand or a rotation, the page width is
 // re-fit while preserving the viewed position (topAnchor). Marks and the selection box are % coordinates within the
 // page, so they fall back into place automatically once the page width is fit.
+import { readingDepth } from './flow-scroll.ts';
 import {
   BAND,
   BAND_IN,
@@ -186,6 +187,8 @@ function applyLayout() {
   Object.values(LAYOUT_BAND).forEach((eachBand) => body.classList.toggle('band-' + eachBand, eachBand === band));
   body.classList.toggle('mid-overlay', overlay);
   body.classList.toggle('compact', mode !== LAYOUT_MODE.WIDE);
+  // Panel placement and the document tools have different space requirements.
+  body.classList.toggle('doc-header', mode !== LAYOUT_MODE.NARROW && band !== LAYOUT_BAND.SHORT);
   setSideOpen(
     mode === LAYOUT_MODE.WIDE
       ? preferences.sideClosed !== true
@@ -220,9 +223,8 @@ function applyLayout() {
   if (keep && document.activeElement !== keep) keep.focus({ preventScroll: true });
   return true;
 }
-// Keep Tab in visual order. The sheet puts navigation and tools on the left, then the centred
-// grabber, then selection and the pin/review pair. The mid row starts with selection and also
-// ends on the pin pair. Restore focus after moving controls between their containers.
+// Match keyboard order to the visible controls. Move the shared toolbar, search
+// and tab switcher as units and restore focus after reparenting them.
 function placeBarTools() {
   const bar = $('#bar1'),
     pinGroup = findElement(bar, '.bar-l', Element),
@@ -230,9 +232,18 @@ function placeBarTools() {
   const selectButton = $('#btn-select'),
     focused = focusedElement(),
     search = $('#doc-search'),
-    had = !!focused && (bar.contains(focused) || search.contains(focused) || focused === $('#nav-page'));
+    had =
+      !!focused &&
+      ($('#sheet-tabs').contains(focused) ||
+        bar.contains(focused) ||
+        search.contains(focused) ||
+        focused === $('#nav-page'));
   // Keep keyboard order and visual order together as the controls move between headers.
-  if (LAYOUT === LAYOUT_MODE.WIDE) {
+  const tabs = $('#sheet-tabs');
+  if (LAYOUT === LAYOUT_MODE.NARROW) {
+    if (tabs.parentElement !== toolsGroup) toolsGroup.prepend(tabs);
+  } else if (tabs.nextElementSibling !== $('#list')) $('#list').before(tabs);
+  if (document.body.classList.contains('doc-header')) {
     const strip = $('#section-strip');
     if (bar.parentElement !== strip) strip.append(bar, search);
   } else {
@@ -247,7 +258,7 @@ function placeBarTools() {
     const anchor = BAND === LAYOUT_BAND.TABLET_SHEET || LAYOUT === LAYOUT_MODE.MID ? $('#doc-links') : $('#split-open');
     if (pages.previousElementSibling !== anchor) anchor.after(pages);
   }
-  if (LAYOUT === LAYOUT_MODE.MID) {
+  if (BAND === LAYOUT_BAND.SHORT) {
     if (bar.firstElementChild !== selectButton) bar.prepend(selectButton);
     if (bar.lastElementChild !== pinGroup || pinGroup.previousElementSibling !== toolsGroup)
       bar.append(toolsGroup, pinGroup);
@@ -271,11 +282,8 @@ function draftOpen() {
 }
 // Draws the panel state (docs/handbook/viewer.md §패널 폭과 시트 높이): the body classes (with the phone sheet's
 // composing lift, the phone only), both [핀 N] toggles - the tool bar's and the nav bar's
-// - with the open count and the draft dot, the handle's ARIA and the back-gesture layer. Their name says what they
-// show: the nav bar's icon and pill '패널 펴기 · 열린 핀 11 · 검토 대기 1', every compact bar's chip half '핀 11 · 패널
-// 펴기' (+ ' · 작성 중' for a draft). Also the build
-// error chip, which shows while the panel holding the error is collapsed (syncBuildErrChip). Idempotent and cheap:
-// drawPins() calls it on every redraw. The panel keeps its open layout while it slides out.
+// - with the same open and review counts, draft dot, handle ARIA and back-gesture layer.
+// The panel keeps its open layout while it slides out.
 function applySide() {
   const open = SIDE_OPEN,
     body = document.body,
@@ -303,7 +311,7 @@ function applySide() {
     translate(open ? '패널 접기' : '패널 펴기') +
     ' · ' +
     translateTemplate('열린 핀 {n}', { n: pinCount }) +
-    (reviewCount && LAYOUT !== LAYOUT_MODE.MID ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
+    (reviewCount ? ' · ' + translateTemplate('검토 대기 {n}', { n: reviewCount }) : '') +
     (dot ? ' · ' + translate('작성 중') : '');
   for (const toggle of [$('#btn-side'), $('#nav-side')]) {
     toggle.setAttribute('aria-expanded', String(open));
@@ -415,7 +423,7 @@ function focusSideToggle() {
     ($('#right').contains(focused) &&
       !$('#bar2').contains(focused) &&
       !(LAYOUT !== LAYOUT_MODE.WIDE && $('#bar1').contains(focused)));
-  if (hidden) (LAYOUT === LAYOUT_MODE.WIDE ? $('#nav-side') : $('#btn-side')).focus({ preventScroll: true });
+  if (hidden) ($('#nav-side').hidden ? $('#btn-side') : $('#nav-side')).focus({ preventScroll: true });
 }
 // A persistent toggle keeps keyboard focus. A collapsing panel only releases focus from controls it hides.
 function toggleSide() {
@@ -437,6 +445,7 @@ function coachSideCollapsed() {
 function relayout() {
   const listeners = relayoutListeners();
   const anchor = topAnchor(),
+    reading = anchor && document.querySelector('#doc .pv') ? topAnchor(readingDepth($('#left'))) : null,
     changed = applyLayout();
   if (changed && META) for (const listener of listeners) listener.layoutChanged?.();
   applySideWidth();
@@ -447,7 +456,12 @@ function relayout() {
   if (!META && $('#left').getClientRects().length) return;
   for (const listener of listeners) listener.areaShared?.();
   for (const listener of listeners) listener.widthsApplied?.();
-  restoreAnchor(anchor);
+  // Moving the verdict controls changes the gap between pages. When scale stays
+  // fixed, hold the page being read even if the previous page still touches the top.
+  const held = changed && reading && reading.page !== anchor?.page ? document.getElementById('p' + reading.page) : null;
+  if (held && reading && Math.abs(held.getBoundingClientRect().height - reading.h) < 0.5)
+    restoreAnchor({ ...reading, frac: 0, gap: reading.y });
+  else restoreAnchor(anchor);
   for (const listener of listeners) listener.anchorRestored?.();
   hideTip();
   if (COMPOSE.current) for (const listener of listeners) listener.selectionHeld?.();
@@ -456,12 +470,10 @@ function relayout() {
   keepFieldInView();
   for (const listener of listeners) listener.fieldKeptInView?.();
 }
-// The height a list section header (sticky) sticks below. In compact, #right is the scroll box and the tool bar (#bar1,
-// which holds the sheet handle in narrow) is already stuck above it, so the header sticks below that. In wide, #list
-// itself is the scroll box, so this is 0.
+// Keep the active list's actions under the sticky tab switcher or the sheet handle.
 function stickTop() {
   let offset = 0;
-  const bar = $('#bar1');
+  const bar = document.body.classList.contains('doc-header') ? $('#sheet-tabs') : $('#bar1');
   if (LAYOUT !== LAYOUT_MODE.WIDE && bar) {
     const barStyle = getComputedStyle(bar);
     if (barStyle.position === 'sticky') offset = Math.round((parseFloat(barStyle.top) || 0) + bar.offsetHeight);
@@ -897,7 +909,7 @@ function placeMore() {
   if (menu.hasAttribute('data-zoom-only')) {
     const bar = $('#bar1').getBoundingClientRect();
     // A fully raised pin sheet can leave no space above its toolbar.
-    const below = bar.top < 56;
+    const below = bar.top < window.innerHeight / 2;
     menu.style.setProperty('--zoom-top', below ? bar.bottom + 4 + 'px' : 'auto');
     menu.style.setProperty('--zoom-bottom', below ? 'auto' : window.innerHeight - bar.top + 4 + 'px');
     menu.style.setProperty('--zoom-left', rect.left + 'px');

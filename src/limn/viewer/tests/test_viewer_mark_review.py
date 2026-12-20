@@ -1,4 +1,4 @@
-"""A person's own purple badge opens card actions and a short comparison over the manuscript."""
+"""A person's own review badge opens card actions and a short comparison over the manuscript."""
 
 from urllib.parse import urlparse
 
@@ -54,6 +54,29 @@ class ReviewOnMark(BrowserBase):
                 }
             )
         return super().route(route)
+
+    def test_the_reply_uses_available_space_and_scrolls_without_losing_the_actions(self):
+        for width, height in ((1440, 900), (344, 882)):
+            with self.subTest(width=width):
+                page = self.open(0, init=NO_COACH, viewport={"width": width, "height": height}, has_touch=width < 600)
+                page.evaluate("setSide(false)")
+                settle(page)
+                page.click(self.badge)
+                result = page.locator(".mark-result")
+                result.evaluate("e=>e.textContent='두 지점의 관측 시각과 측정 위치를 본문에 추가했습니다. '.repeat(7)")
+                settle(page)
+                self.assertTrue(result.evaluate("e=>e.scrollHeight<=e.clientHeight+1"))
+                result.evaluate("e=>e.textContent=e.textContent.repeat(20)")
+                settle(page)
+                self.assertTrue(
+                    result.evaluate("""e=>{
+                    e.scrollTop=e.scrollHeight;
+                    const panel=e.closest('.mark-review'), bar=panel.querySelector('.mark-review-bar');
+                    const box=panel.getBoundingClientRect();
+                    return e.scrollTop>0 && box.top>=0 && box.bottom<=innerHeight &&
+                        bar.getBoundingClientRect().top>=box.top && panel.scrollWidth<=panel.clientWidth;
+                }""")
+                )
 
     def test_changes_stay_in_the_document_and_confirmation_names_the_close(self):
         page = self.open(0, init=NO_COACH)

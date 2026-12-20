@@ -366,7 +366,7 @@ class LabelInkCentre(CardFixture):
         icons = page.evaluate(BADGE_ICONS)
         if page.is_visible("#sheet-tabs"):
             self.assertTrue(icons)
-            page.tap("#sheet-tabs [data-sec=review]")
+            page.click("#sheet-tabs [data-sec=review]")
             laid_out(page)
             self.assertTrue(page.is_visible("#sec-review .badge-review"))
             labels.extend(page.evaluate(LABELS, list(self.SELS[:2])))

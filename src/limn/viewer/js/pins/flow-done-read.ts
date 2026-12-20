@@ -1,9 +1,8 @@
 // ------------------------------------------- Reading the done pins as result rows (docs/handbook/viewer.md §보관함)
 // [결과로 읽기] (#done-read) in the done section's head turns its archive rows into result rows and back
 // (pins/view-done-read.ts draws them).
-import { LAYOUT, DONE_ALL, REPLY } from '../app/state.ts';
-import { LAYOUT_MODE } from '../app/rules-tables.ts';
-import { SECTION_OPEN, savePrefs, setSectionOpen } from '../platform/prefs.ts';
+import { DONE_ALL, REPLY } from '../app/state.ts';
+import { selectSection } from '../platform/prefs.ts';
 import { $ } from '../platform/dom.ts';
 import { drawPins } from './flow-list.ts';
 import { setDoneRead } from './view-done-read.ts';
@@ -15,10 +14,7 @@ import { parkReply } from './view-reply.ts';
 function setDoneReading(on: boolean) {
   if (on && REPLY && DONE_ALL.some((pin) => pin.id === REPLY?.id)) parkReply();
   setDoneRead(on);
-  if (on && LAYOUT !== LAYOUT_MODE.NARROW && !SECTION_OPEN.done) {
-    setSectionOpen('done', true);
-    savePrefs({ sec: SECTION_OPEN });
-  }
+  if (on) selectSection('done');
   drawPins();
   // the section, not its head: a stuck head is where it is shown already and would not scroll
   if (on) $('#sec-done').scrollIntoView({ block: 'start' });

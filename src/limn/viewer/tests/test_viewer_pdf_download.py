@@ -96,13 +96,14 @@ class PdfDownloadRow(BrowserBase):
         page = self.open_real(viewport={"width": 673, "height": 841}, is_mobile=True, has_touch=True)
         for w, h in ((673, 841), (841, 673), (673, 841)):
             page.set_viewport_size({"width": w, "height": h})
-            page.wait_for_selector("#doc-nav #nav-page")
+            anchor = "#section-page" if w > h else "#nav-page"
+            page.wait_for_selector(anchor)
             self.assertFalse(page.is_visible("#bar1 #nav-page"))
             settle(page)
-            page.tap("#nav-page")
+            page.tap(anchor)
             page.wait_for_selector("#page-pop")
             box = page.locator("#page-pop").bounding_box()
-            button = page.locator("#nav-page").bounding_box()
+            button = page.locator(anchor).bounding_box()
             self.assertGreater(box["height"], 60)
             self.assertGreaterEqual(box["y"], button["y"] + button["height"])
             page.keyboard.press("Escape")

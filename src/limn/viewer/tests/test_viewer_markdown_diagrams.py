@@ -28,7 +28,8 @@ class Diagrams(MarkdownBase):
         page.set_viewport_size({"width": 809, "height": 901})
         page.wait_for_selector("body.lay-mid")
         page.evaluate("setSide(false, true, false)")
-        toggles = [page.locator(selector) for selector in ("#btn-side", "#nav-side")]
+        self.assertFalse(page.is_visible("#btn-side"))
+        toggles = [page.locator("#nav-side")]
         widths = []
         for button in toggles:
             self.assertIn("핀 목록", button.get_attribute("aria-label"))
@@ -38,7 +39,7 @@ class Diagrams(MarkdownBase):
             self.assertEqual(button.evaluate("e=>getComputedStyle(e).boxShadow"), "none")
             self.assertEqual(button.evaluate("e=>getComputedStyle(e).borderLeftWidth"), "0px")
             widths.append(button.bounding_box()["width"])
-        self.assertFalse(toggles[1].locator(".side-n").is_visible())
+        self.assertFalse(toggles[0].locator(".side-n").is_visible())
         # Without the PDF search field the spare room still belongs before the entire tool group.
         self.assertFalse(page.is_visible("#doc-search"))
         self.assertEqual(
@@ -49,14 +50,14 @@ class Diagrams(MarkdownBase):
             }"""),
             [4, 4],
         )
-        toggles[1].click()
+        toggles[0].click()
         for button, width in zip(toggles, widths, strict=True):
             self.assertIn("핀 목록", button.get_attribute("aria-label"))
             self.assertNotIn("닫기", button.inner_text())
             self.assertIn("패널 접기", button.get_attribute("aria-label"))
             self.assertEqual(button.bounding_box()["width"], width)
         toggles[0].click()
-        self.assertEqual(toggles[1].get_attribute("aria-expanded"), "false")
+        self.assertEqual(toggles[0].get_attribute("aria-expanded"), "false")
 
     def test_sequence_fits_without_scrolling_the_code_block(self):
         page = self.open_md()

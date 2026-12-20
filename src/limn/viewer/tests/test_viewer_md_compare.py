@@ -367,7 +367,7 @@ class PinBlocks(CompareBase):
         self.assertEqual(rows, [["TR", "mod"], ["TR", "ins"]])
         self.assertEqual([(k, t) for k, t, _ in self.marks(page)], [("ins", "LI"), ("mod", "TR"), ("ins", "TR")])
         guide = page.evaluate("document.getElementById('revision-pin').textContent")
-        self.assertIn("보라 테두리", guide)
+        self.assertIn("청색 테두리", guide)
         self.assertIn("그린 비교는 커밋 전체입니다", guide)
         page.click("#revision-source-tab")
         until(page, "REVISION_VIEW.format===DIFF_FORMAT.SOURCE", 5)

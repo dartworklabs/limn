@@ -3,6 +3,7 @@
 // it, a figure page at its figure. The outline, the page field and list, and a card's [보기] go through these.
 import { $ } from '../platform/dom.ts';
 import {
+  readingDepth,
   scrollTopFor,
   glideInto,
   arrivalWatch,
@@ -28,11 +29,6 @@ function spotTop(pageBox: HTMLElement, frac: number, gap: number) {
   const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
   return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
 }
-// How far under the top of the PDF pane the reading line is: a quarter of the pane's height, at most 160px.
-function readingDepth(pane: HTMLElement | null) {
-  return pane ? Math.min(160, pane.clientHeight / 4) : 0;
-}
-
 // Arriving at a page - from the outline, a page field or the page list and from a card's [보기] (jumpPin,
 // jumpToPageLine): a figure page, one whose map names its figure body (meta figure_top), at its figure (figureTop); any
 // other page at its top.

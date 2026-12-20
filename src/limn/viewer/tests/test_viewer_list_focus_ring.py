@@ -82,7 +82,7 @@ class ListFocusRing(BrowserBase):
         landscape tablet's nav bar page count (touch): Enter opens it on the current row."""
         for viewport, touch, opener in (
             ({"width": 1440, "height": 900}, False, "#section-page"),
-            ({"width": 1024, "height": 768}, True, "#nav-page"),
+            ({"width": 1024, "height": 768}, True, "#section-page"),
         ):
             with self.subTest(opener=opener):
                 page = self.view(viewport, touch)

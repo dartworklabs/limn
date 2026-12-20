@@ -11,7 +11,7 @@
 // http://127.0.0.1/localhost) - the browser blocks plain http on other hosts.
 import { DOC, DROPPED, MENTION_ONLY, META, OPEN_CARDS, SWITCHSEQ, findAnyPin, setMentionOnly } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
-import { prefs, savePrefs, setSectionOpen } from '../platform/prefs.ts';
+import { prefs, savePrefs, selectSection } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { announce, groupNote, quietNote } from '../platform/notices.ts';
 import { hashDoc } from '../documents/view-tabs.ts';
@@ -409,7 +409,7 @@ async function openPinFromLink(doc: string | null | undefined, pin: number, rest
     return;
   }
   if (pinState(found) === PIN_STATE.DONE) {
-    setSectionOpen('done', true);
+    selectSection('done');
   } else if (MENTION_ONLY && !mentionsMe(found)) {
     setMentionOnly(false);
   }

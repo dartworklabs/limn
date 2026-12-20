@@ -38,11 +38,12 @@ body.lay-wide.side-opening #right{animation:side-in .18s ease-out}
 #nav-side{flex:none;margin-left:auto;min-height:0;height:var(--control-h-md);gap:var(--space-2);padding:0;
   border:0;background:transparent;white-space:nowrap;position:relative;overflow:visible}
 body.compact #nav-side{margin-left:0}
-body.compact #nav-side>.rv-n{display:none}
 .pin-face{display:inline-grid;place-items:center;position:relative;flex:none;width:var(--tool-face);height:var(--tool-face);border-radius:var(--radius)}
-.pin-face .side-n{position:absolute;top:0;right:0;transform:translate(28%,-32%);min-width:14px;padding:0 2px;
+.pin-face :is(.side-n,.rv-n){position:absolute;top:0;right:0;transform:translate(28%,-32%);min-width:14px;padding:0 2px;
   background:var(--primary);color:var(--primary-foreground);border-radius:var(--radius-lg);line-height:14px;font-size:var(--text-xs);
   font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}
+.pin-face .rv-n{background:var(--status-review);color:var(--status-review-foreground)}
+.pin-face .side-n:not([hidden])+.rv-n{top:auto;bottom:0;transform:translate(28%,32%)}
 [aria-expanded=true]>.pin-face{background:var(--active-surface);color:var(--primary)}
 @media (hover:hover){
   #nav-side:where(:not(:disabled,[aria-disabled="true"])):hover,body.compact #bar1 #btn-side:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent}
@@ -53,6 +54,17 @@ body.compact #nav-side>.rv-n{display:none}
 #right{width:348px;min-width:280px;max-width:80vw;border-left:1px solid var(--border-seam);background:var(--sidebar);
   display:flex;flex-direction:column;flex:none;min-height:0;touch-action:pan-y pinch-zoom}   /* horizontal drags stay pointer events (the overlay's swipe); pinch keeps the browser's zoom */
 .bar{padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-seam);display:flex;gap:var(--space-1);align-items:center;flex-wrap:wrap}
+/* Keep the account with the file, above the independently wrapping status badges. */
+body.lay-wide.side-open #bar2{gap:var(--space-1);align-items:center}
+body.lay-wide.side-open #meta{display:contents}
+body.lay-wide.side-open .meta-summary{display:flex;align-items:center;gap:var(--space-2);flex-basis:100%;min-width:0}
+body.lay-wide.side-open #meta-txt{min-width:0;overflow-wrap:anywhere;text-wrap:balance}
+body.lay-wide.side-open #meta-main{font-weight:600;color:var(--foreground)}
+.meta-build{display:block}
+#meta-head-w[hidden]+#meta-built-w .meta-sep{display:none}
+body.lay-wide.side-open #meta-built{white-space:nowrap}
+body.lay-wide.side-open #bar2>.sp{display:none}
+body.lay-wide.side-open #bar2 #me{flex:none;max-width:40%}
 #meta{line-height:round(1.55em,1px)}   /* a whole pixel per line (12px: 19, not 18.6): at 18.6 the chips' row and the whole list under the meta stood 0.6px between pixels */
 #bar1{flex-wrap:wrap;gap:var(--tool-gap);padding:var(--space-2);--tb-h:var(--control-h)}   /* wraps to two lines in a narrowed panel - so it never overflows horizontally */
 /* The desktop panel's two x-lines (docs/handbook/viewer.md §패널 정리, 4a of the cross-resolution pass). Boxes stand on the box line,
@@ -67,27 +79,28 @@ body.lay-wide{--header-h:calc(var(--doc-nav-h) + env(safe-area-inset-top))}
 body.lay-wide #doc-nav{width:100vw;height:var(--header-h);padding-top:max(env(safe-area-inset-top),var(--space-1));
   padding-left:max(var(--space-4),env(safe-area-inset-left));padding-right:max(var(--space-4),env(safe-area-inset-right))}
 body.lay-wide #grip,body.lay-wide.side-open #right{margin-top:calc(var(--header-h) + 1px)}
-body.lay-wide #bar1{flex:none;flex-wrap:nowrap;padding:0;border:0;align-self:stretch}
-body.lay-wide #bar1 .sp{display:none}
-body.lay-wide #view-switch{margin-left:auto;--switch-end:var(--space-3)}
-body.lay-wide #view-switch::after{content:"";position:absolute;right:0;top:25%;height:50%;width:1px;background:var(--border-seam)}
+body.doc-header #bar1{flex:none;flex-wrap:nowrap;padding:0;border:0;align-self:stretch}
+body.doc-header #bar1 .sp{display:none}
+body.doc-header #view-switch{margin-left:auto;--switch-end:var(--space-3)}
+body.doc-header #view-switch::after{content:"";position:absolute;right:0;top:25%;height:50%;width:1px;background:var(--border-seam)}
 body.lay-wide #doc-nav :is(#btn-settings,#split-open,#nav-side){height:var(--control-h-md)}
-body.lay-wide #section-page{margin-left:0}
-body.lay-wide #bar1{margin-left:auto}
+body.doc-header #section-page{margin-left:0}
+body.doc-header #bar1{margin-left:auto}
 #section-strip{container:section / inline-size;position:relative}
-body.lay-wide #bar1 #btn-rebuild .lbl{display:none}
-body.lay-wide #bar1 #btn-rebuild{width:var(--tb-h);min-width:var(--tb-h);padding:0}
+body.doc-header #bar1 #btn-rebuild .lbl{display:none}
+body.doc-header #bar1 #btn-rebuild{width:var(--tb-h);min-width:var(--tb-h);padding:0}
 @container section (max-width:400px){
+  #doc-search{--search-w:0px}
   #section-current{display:none}
 }
 @container section (max-width:335px){
-  body.lay-wide #bar1 :is(#btn-zoom-in,#btn-zoom-out){display:none}
+  body.doc-header #bar1 :is(#btn-zoom-in,#btn-zoom-out){display:none}
 }
 @container section (max-width:255px){
-  body.lay-wide #bar1 :is(#btn-fit,#btn-actual){display:none}
+  body.doc-header #bar1 #btn-fit{display:none}
 }
 @container section (max-width:195px){
-  body.lay-wide #bar1 #btn-rebuild{display:none}
+  body.doc-header #bar1 :is(#btn-rebuild,#btn-actual){display:none}
 }
 body.lay-wide #nav-side{margin-left:0}
 body.lay-wide .sec-head{padding-left:var(--space-6)}   /* the chevron's box on the text line: the toggle's -4px margin, 1px border and 4px padding */
@@ -99,7 +112,7 @@ body.lay-wide #list .arc-row{padding-left:calc(var(--space-3) + 1px)}   /* an ar
 #bar1 button{padding:0 var(--space-2);white-space:nowrap}
 #bar1 button.btn-icon{padding:0;width:var(--tb-h);min-width:var(--tb-h)}
 /* Keep the view control next to the zoom commands. */
-body.lay-wide #bar1 #btn-more{display:inline-flex;order:1;background:transparent;border-color:transparent;color:var(--muted-foreground)}
+body.doc-header #bar1 #btn-more{display:inline-flex;order:1;background:transparent;border-color:transparent;color:var(--muted-foreground)}
 #btn-rebuild:disabled .ic{animation:rot .8s linear infinite}
 /* The zoom button (before [↔]): a bordered navigation control as its neighbours that shows the zoom now (drawZoom) and goes to
    100%, pressed while it reads 100%. Its width is fixed - 44px, a control height and 16px - and its figure (tabular digits,
@@ -108,7 +121,7 @@ body.lay-wide #bar1 #btn-more{display:inline-flex;order:1;background:transparent
    The fixed width also keeps the header stable as the zoom changes. */
 #btn-actual{font-variant-numeric:tabular-nums}
 #bar1 #btn-actual{flex:none;width:calc(var(--control-h) + var(--space-4));min-width:0;padding:0;justify-content:center;font-size:var(--text-sm)}
-body.lay-wide #bar1 #btn-actual .z{text-box:trim-both cap alphabetic}
+body.doc-header #bar1 #btn-actual .z{text-box:trim-both cap alphabetic}
 /* Safe areas in the wide layout (an iPad home-screen app or full screen, docs/handbook/viewer.md §모바일 레이아웃): the nav bar and the
    panel start below the status bar, and the composer's action row, the list's end and the floating status chips stay above the home
    indicator. The links and tool-bar buttons used to sit under the status bar and [취소][핀 저장] on the home indicator (diagnosis P9). */

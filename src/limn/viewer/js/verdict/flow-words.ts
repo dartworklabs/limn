@@ -164,19 +164,16 @@ function whereOfButton(button: HTMLElement) {
 // twice, with the focus and as a change, before the status. Off: a composer's button is disabled; a page line's waits
 // (aria-disabled, verdictPress ignores it) before the first list, and right after its word was taken back
 // (TAKEN_BACK_HOLD) - it keeps the focus a keyboard press left on it, which a disabled button would drop to the page.
-// keyNumber: on the line of the page the keys act on (KEYED_PAGE), the word's key 1-5 - drawn after the word as a key
-// hint (data-kn, generated text on a mouse screen only, so the button's text stays the word) and, on that screen only
-// (KEY_MARK_SCREEN), said in its description and as aria-keyshortcuts; 0 elsewhere. quiet: drawn without its
+// keyNumber: shortcut for the current page, exposed in the tooltip and aria-keyshortcuts on mouse screens.
+// quiet: drawn without its
 // description (data-tip) - a page line whose save chip stands (pageLineHtml) - so no description box comes over the
 // chip; the name and the keys are still said. A page line's armed word ('삭제 확정') has no description either: its box
 // would cover the line's figure name while the word waits for its second press, the button already reads what the box
 // would say, and the line says how long it waits beside it (.pv-arm). Either keeps it for a long press (data-tip-press,
 // platform/tooltip.ts): hover and focus raise no box, but a long press shows it and its release presses nothing, as on
 // a word at rest - so a long press never takes the pressed word's verdict back while a chip or the reason popover is
-// up, nor saves the armed word. The screen that draws the key marks (components.css .vd-b[data-kn]::after): a mouse's.
-// Only there does a word's description end in '단축키 1' and its button carry aria-keyshortcuts, so a phone's long
-// press never names a key it has none of. The lines are drawn again when that changes (a tablet's keyboard cover with
-// its touchpad taken off), so the description follows the marks.
+// up, nor saves the armed word. A phone's long press never names a key it does not have.
+// Changing the input device refreshes the descriptions.
 const KEY_MARK_SCREEN = matchMedia('(hover:hover) and (pointer:fine)');
 
 KEY_MARK_SCREEN.addEventListener('change', () => {
@@ -196,7 +193,7 @@ function verdictButton(
   const armed = isArmedHere(choice.key, where, page),
     line = where !== VERDICT_PLACE.COMPOSER,
     on = line && !!pressed && !armed;
-  const said = !!keyNumber && KEY_MARK_SCREEN.matches; // the key said as well as drawn
+  const said = !!keyNumber && KEY_MARK_SCREEN.matches;
   const name = armed
     ? translateTemplate('{word} 확정 — {sec}초 안에 한 번 더 누르면 저장합니다', {
         word: choice.label,
