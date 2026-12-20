@@ -7821,6 +7821,8 @@ class SelectModeBar(ViewerBase):
         """Press the toggle with a finger until the mode is on (on=True) or off, and let the page settle."""
         self.tap(self.cdp(page), *self.center(page, "#btn-select"))
         page.wait_for_function("SELMODE===%s" % ("true" if on else "false"))
+        # Chromium can keep the touch :active fill past the click and the last animation frame of the mode bar.
+        page.wait_for_selector("#btn-select:not(:active)", timeout=5000)
         settle(page)
 
     def test_the_toggle_reports_its_state_with_aria_pressed_and_the_accent_fill(self):
