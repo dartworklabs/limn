@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.88 — 2026-12-21
+
+- The pin button and the list now count open pins and reviews in the same scope.
+- Select a pin number to find its passage in the current PDF, including completed
+  pins. If the wording changed, Limn can use the pin's Git change to locate the
+  revised text. It labels nearby context and leaves the comparison to View changes.
+- Keep text highlights on matching lines after edits and keep page verdict hover
+  and press feedback inside the buttons.
+- The `pins.md` format and HTTP API are unchanged.
+
 ## 0.4.87 — 2026-12-20
 
 - Keep page navigation, zoom and search in the document header at intermediate
