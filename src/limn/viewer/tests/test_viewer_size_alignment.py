@@ -97,8 +97,9 @@ SURFACES = (
 # reading (MEASURE) with the element's display.
 LABELS = """sels => sels.flatMap(s => [...document.querySelectorAll(s)].filter(e => e.getClientRects().length
   && e.innerText.trim()).map(e => Object.assign(__m.label(e), {sel: s, display: getComputedStyle(e).display})))"""
-# Each icon badge: its text's cap-height centre and its icon's centre under the badge's centre.
-BADGE_ICONS = """() => [...document.querySelectorAll('.pin .tags .badge')].filter(b => b.querySelector('svg')).map(b => {
+# Only a drawn badge has a measurable baseline. On a phone the two lists occupy separate tabs.
+BADGE_ICONS = """() => [...document.querySelectorAll('.pin .tags .badge')]
+  .filter(b => b.getClientRects().length && b.querySelector('svg')).map(b => {
   const R = b.getBoundingClientRect(), i = b.querySelector('svg').getBoundingClientRect(), t = __m.label(b);
   return {text: t.text, cap: t.cap, icon: i.top + i.height / 2 - (R.top + R.height / 2)};})"""
 # The mark badges top to bottom: pin id, centre, size and the drawn box's top and bottom.
@@ -362,6 +363,16 @@ class LabelInkCentre(CardFixture):
         and, when hangul is true, the ink centre of its Hangul letters; the selectors in required each draw one. A
         badge's icon is within 0.5px of the badge's centre and of its text's cap-height centre."""
         labels = page.evaluate(LABELS, list(self.SELS))
+        icons = page.evaluate(BADGE_ICONS)
+        if page.is_visible("#sheet-tabs"):
+            self.assertTrue(icons)
+            page.tap("#sheet-tabs [data-sec=review]")
+            laid_out(page)
+            self.assertTrue(page.is_visible("#sec-review .badge-review"))
+            labels.extend(page.evaluate(LABELS, list(self.SELS[:2])))
+            review_icons = page.evaluate(BADGE_ICONS)
+            self.assertTrue(review_icons)
+            icons.extend(review_icons)
         self.assertLessEqual(set(required), {lb["sel"] for lb in labels}, labels)
         self.assertTrue(any(lb["hangul"] is not None for lb in labels), labels)
         for lb in labels:
@@ -369,7 +380,6 @@ class LabelInkCentre(CardFixture):
             self.assertLessEqual(abs(lb["digits"]), TOL, lb)
             if hangul and lb["hangul"] is not None:
                 self.assertLessEqual(abs(lb["hangul"]), TOL, lb)
-        icons = page.evaluate(BADGE_ICONS)
         self.assertGreaterEqual(len(icons), 2, icons)
         for b in icons:
             self.assertLessEqual(abs(b["icon"]), TOL, b)
