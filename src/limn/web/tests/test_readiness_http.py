@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import socket
 import sys
 from contextlib import closing
 
@@ -11,7 +12,9 @@ import pytest
 from limn import server
 from limn.platform.readiness import proof_for
 from limn.runtime.activity import RequestActivity
-from limn.web.tests.connection_support import running_listener
+from limn.web.tests.connection_support import assert_transport_closed, running_listener
+
+from helpers import req
 
 _HEADER = "X-Limn-Readiness"
 
@@ -120,7 +123,15 @@ def test_reserved_proof_never_admits_a_person_or_accepts_a_forwarded_request(ins
                 assert request(port, proof, source=("127.0.0.2", 0))[0] == 401
             assert started.app.activity.snapshot() == (200, 100, False)
             assert request(port, proof)[0] == 200
-            assert request(port, path="/api/meta")[0] == 200
+            # The last response byte can arrive before the handler releases its activity slot.
+            # Wait for the server to close the connection after the handler returns.
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                client.sendall(req("GET", "/api/meta", headers={"Host": f"127.0.0.1:{port}", "Connection": "close"}))
+                with http.client.HTTPResponse(client) as response:
+                    response.begin()
+                    assert response.status == 200
+                    json.loads(response.read())
+                assert_transport_closed(client)
             assert started.app.activity.snapshot() == (200, 200, False)
     finally:
         started.runtime.stop()
