@@ -2286,12 +2286,12 @@ DESK_1440 = {
         "btn-fit": 32,
         "btn-more": 0,
     },
-    "head": [1093, 168, 347, 40],  # The 22px toggle has 9px of space on each side.
+    "head": [1093, 176, 347, 40],  # The pin tabs use the same 36px track as the order control.
     "toggle": [0, 0, 0],
     "chevron": [0, 0, 0, 0],
-    "card": [1105, 276, 323],  # under the order control and the newest-first day line (§목록 순서): 72px lower
+    "card": [1105, 284, 323],  # under the order control and the newest-first day line (§목록 순서): 72px lower
     "card_pad": ["8px", "12px", "8px", "12px"],
-    "dot": [1118, 295, 8, 8],
+    "dot": [1118, 303, 8, 8],
     "list": ["0px", "12px", "32px", "12px"],
     "#help": {"x": 380, "width": 680, "pad": ["16px", "24px", "16px", "24px"], "max_height": "792px", "mid": 450},
     "#trash": {"x": 440, "width": 560, "pad": ["16px", "24px", "16px", "24px"], "max_height": "792px", "mid": 450},

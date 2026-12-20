@@ -78,8 +78,9 @@ class EarlyReaders(unittest.TestCase):
         the first meta it leaves ZOOMED as it is, either way; with a meta a scale off the screen's is a chosen one."""
         got = self.run_js(
             r"""
-            let LAYOUT = 'mid', META = null, PAGE_SCALE = 2, ZOOMED = true;
-            function commonPageWidth() { return 612; } function widestPagePoints() { return 612; } function fitWidth() { return 800; }
+            let LAYOUT = 'mid', META = null, PAGE_SCALE = 2, ZOOMED = true, fit = 800, header = true;
+            const document = {body: {classList: {contains: name => header && name === 'doc-header'}}};
+            function commonPageWidth() { return 612; } function widestPagePoints() { return 612; } function fitWidth() { return fit; }
             function isFigureKind(kind) { return kind === 'figure'; }
             """,
             extract_js_fn("openScale"),
@@ -91,10 +92,13 @@ class EarlyReaders(unittest.TestCase):
             ZOOMED = false; markZoomed(); said.push(ZOOMED);
             META = { kind: 'tex' }; markZoomed(); said.push(ZOOMED);
             PAGE_SCALE = 800 / 612; markZoomed(); said.push(ZOOMED);
+            fit = 1000; PAGE_SCALE = 900 / 612; markZoomed(); said.push(ZOOMED);
+            header = false; markZoomed(); said.push(ZOOMED);
+            PAGE_SCALE = 1000 / 612; markZoomed(); said.push(ZOOMED);
             console.log(JSON.stringify(said));
             """,
         )
-        self.assertEqual(got, [True, False, True, False])
+        self.assertEqual(got, [True, False, True, False, False, True, False])
 
     def test_a_relayout_before_the_first_meta_applies_the_frame_and_fits_nothing_while_the_pages_area_shows(self):
         """relayout (layout/flow.ts) before the first meta applies the layout, the panel width and the outline, and stops

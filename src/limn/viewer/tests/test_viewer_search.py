@@ -881,7 +881,26 @@ def hint_inner_inset(page):
     assert fonts_ready(page) == "loaded"
     settle(page)
     clip = page.locator("#search-box").bounding_box()
-    before = page.screenshot(clip=clip, animations="disabled")
+
+    def capture():
+        # Repaint the whole field for each sample. Reusing the initial frame for just the first one
+        # can round the left border's antialiasing differently from the grid's incremental repaint.
+        page.locator("#search-box").evaluate(
+            """async box => {
+              const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+              const visibility = box.style.visibility;
+              try {
+                box.style.visibility = 'hidden';
+                await frame(); await frame();
+              } finally {
+                box.style.visibility = visibility;
+              }
+              await frame(); await frame();
+            }"""
+        )
+        return page.screenshot(clip=clip, animations="disabled")
+
+    before = capture()
     try:
         geometry = page.evaluate(
             """() => {
@@ -896,16 +915,14 @@ def hint_inner_inset(page):
             }"""
         )
         assert geometry["before"] == geometry["during"], "The inset probe moved an existing child"
-        assert before == page.screenshot(clip=clip, animations="disabled"), "The inset probe changed the painted box"
+        assert before == capture(), "The inset probe changed the painted box"
     finally:
         page.evaluate("document.querySelector('#search-inset-probe')?.remove()")
     restored = page.evaluate(
         "[...document.querySelector('#search-box').children].map(e=>e.getBoundingClientRect().toJSON())"
     )
     assert geometry["before"] == restored, "Removing the inset probe changed an existing child"
-    assert before == page.screenshot(clip=clip, animations="disabled"), (
-        "Removing the inset probe changed the painted box"
-    )
+    assert before == capture(), "Removing the inset probe changed the painted box"
     return geometry["inset"]
 
 

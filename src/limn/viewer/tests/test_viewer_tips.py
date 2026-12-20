@@ -169,6 +169,27 @@ class TipDescriptions(TipBase):
         self.assertTrue(desc and not HANGUL.search(desc) and not desc.startswith("Fit width"), desc)
 
 
+class TipHover(TipBase):
+    """Hover follows the pointer when a new control appears underneath it."""
+
+    def test_moving_within_the_new_control_shows_its_description(self):
+        page = self.view()
+        page.mouse.move(300, 300)
+        page.evaluate(
+            """() => {
+              const b = document.createElement('button');
+              b.style.cssText = 'position:fixed;left:280px;top:280px;width:80px;height:48px;z-index:500';
+              b.dataset.tip = 'New control';
+              document.body.append(b);
+            }"""
+        )
+        settle(page)
+        self.assertFalse(page.is_visible("#tip"))
+        page.mouse.move(304, 300)
+        page.wait_for_selector("#tip:visible")
+        self.assertEqual(page.inner_text("#tip"), "New control")
+
+
 class TipKeyboard(TipBase):
     """The keyboard's focus shows the explanation as hovering does, on every device; Esc and leaving hide it."""
 
