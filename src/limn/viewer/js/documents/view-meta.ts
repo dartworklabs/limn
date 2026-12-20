@@ -123,11 +123,12 @@ function drawMeta() {
   $('#meta-main').textContent = meta.main;
   $('#meta-main').dataset.tip = translate(isMarkdownDoc() ? '이 탭의 원문 파일' : 'PDF를 만든 최상위 원고 파일');
   const isText = isMarkdownDoc() && isTextDoc(); // a text document's form is 텍스트 (text/view.ts)
-  $('#meta-pages').textContent = isText
+  const format = isText
     ? translate('텍스트')
     : isMarkdownDoc()
       ? 'Markdown'
       : translateTemplate('{n}쪽', { n: meta.pages.length });
+  $('#meta-pages').textContent = format;
   $('#meta-pages').dataset.tip = translate(
     isText
       ? '브라우저가 원문 줄을 그대로 보이는 문서 형식'
@@ -157,23 +158,20 @@ function drawMeta() {
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
   $('#help-pins-md').textContent = meta.pins_md || '';
-  setHtml($('#more-info'), moreInfo(meta, me));
+  setHtml($('#more-info'), moreInfo(meta.main, format, head, built, me));
 }
-// [더보기]'s meta (compact, where #bar2's line is hidden) as two lines: the file · pages · commit, then the build time
-// · me. Each piece keeps its words together and the lines break only between pieces; a piece longer than the line (a
+// [더보기]'s meta (compact, where #bar2's line is hidden) as two rows: file, pages and commit, then build time and account.
+// Each piece keeps its words together and the lines break only between pieces; a piece longer than the line (a
 // long file name) breaks after / . _ - (<wbr>), never cut at '…' with its rest only in a long-press tip. The words are
 // the viewer's (translate/translateTemplate), the names the user's: #more-info is translate="no".
-function moreInfo(meta: Meta, me: Me) {
-  const built = String(meta.built_at || '')
-    .slice(5, 16)
-    .replace('T', ' ');
+function moreInfo(file: string, format: string, head: string, builtAt: string, me: Me) {
+  const built = builtAt.slice(5);
   const piece = (text: string) =>
     html`<span class="mc">${String(text)
       .split(/([/._-])/)
       .map((part, index) => (index % 2 ? html`${part}<wbr>` : part))}</span>`;
-  const line = (texts: string[]) =>
-    texts.filter(Boolean).map((text, index) => (index ? html` · ${piece(text)}` : piece(text)));
-  return html`${line([meta.main, translateTemplate('{n}쪽', { n: meta.pages.length }), commitShown(meta.head)])}<br>${line([built && built !== '?' ? built + ' ' + translate('빌드') : '', translateTemplate('나: {name}', { name: who(me) })])}`;
+  const line = (texts: string[]) => html`<span class="meta-line">${texts.filter(Boolean).map(piece)}</span>`;
+  return html`${line([file, format, head])}${line([built && built !== '?' ? built + ' ' + translate('빌드') : '', translateTemplate('나: {name}', { name: who(me) })])}`;
 }
 // The commit a meta names, or '' when it names none: the server sends '-' for a manuscript outside Git and nothing
 // before the first build. The meta lines leave that piece out with its separator - they read 'main.tex · 2쪽 · -'.

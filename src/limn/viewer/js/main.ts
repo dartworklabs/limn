@@ -272,6 +272,8 @@ import { closePin, confirmPin, dropPin, purgePin, trashRestore, unclaimPin } fro
 import { setAssignNewValue, setAssignNewTouched } from './composer/state-assignee.ts';
 import { watchMentions, mentionApply, renderAssignEdit, renderAssignNew } from './composer/input-mentions.ts';
 import { renderReplyOutcome, replyNote } from './pins/view-reply.ts';
+import { openMarkReview, dismissMarkReview } from './pins/view-mark-review.ts';
+import { showInlineChange } from './pins/flow-inline-change.ts';
 import { closeReply, openReply, sendReply } from './pins/flow-reply.ts';
 import { growEditedField, cancelEdit, openEdit, saveEdit, editSnip } from './pins/flow-edit.ts';
 import { setComposerPins, setComposerQueue, setComposerVerdict, setPinFields } from './composer/state-seams.ts';
@@ -550,12 +552,12 @@ window.addEventListener('pagehide', syncDraft);
 // has no parent menu. Explicit close always dismisses the whole interaction.
 function prepareMenuReturn(dialog: HTMLDialogElement, opener: HTMLElement) {
   const back = findElement(dialog, '.more-back', HTMLButtonElement);
-  const scroll = $('#more').scrollTop;
+  const scroll = $('#more-content').scrollTop;
   back.hidden = false;
   const resume = () => {
     dialog.close();
     openMore($('#more').dataset.group);
-    $('#more').scrollTop = scroll;
+    $('#more-content').scrollTop = scroll;
     // Access refreshes its member count by rebuilding the menu entry.
     const entry = opener.isConnected ? opener : document.getElementById(opener.id);
     entry?.focus({ preventScroll: true });
@@ -1022,7 +1024,18 @@ document.addEventListener('click', (event) => {
       setRevisionWhole(!COMPARISON_SCOPE.whole);
       break;
     case 'mark-jump':
-      if (id !== null) visitPin(id, true);
+      if (id !== null) {
+        openMarkReview(id, event.detail === 0, {
+          confirmPin,
+          openReply,
+          showInlineChange,
+          showCard(pin, keyboard) {
+            visitPin(pin, true);
+            if (keyboard) focusCard(pin);
+          },
+        });
+        if (SIDE_OPEN) visitPin(id, true);
+      }
       break;
     case 'close':
       if (id !== null) closePin(id);
@@ -1340,7 +1353,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
-    if (dismissReference(true)) {
+    if (dismissReference(true) || dismissMarkReview(true)) {
       event.preventDefault();
       return;
     }
@@ -1487,7 +1500,7 @@ async function boot() {
   const menuScroll = takeLanguageMenu();
   if (menuScroll !== null) {
     openMore();
-    $('#more').scrollTop = menuScroll;
+    $('#more-content').scrollTop = menuScroll;
     findElement($('#m-lang'), '[aria-checked=true]', HTMLButtonElement).focus({ preventScroll: true });
   }
   if (isMarkdownDoc())

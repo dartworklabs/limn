@@ -76,6 +76,7 @@ import { jumpToPinLines, drawPinMarks } from '../markdown/view-marks.ts';
 import { recomputeOverlap, renderOverlapBanner } from '../composer/view-overlap.ts';
 import { mentionsMe } from './view-card-parts.ts';
 import { doneCard, drawTrash, openTrash, listDropped } from './view-cards.ts';
+import { syncMarkReview } from './view-mark-review.ts';
 import { drawReviewPick } from './view-review-pick.ts';
 import { drawDoneRead } from './view-done-read.ts';
 import { marksShow } from './input-hide-marks.ts';
@@ -462,9 +463,10 @@ function drawPins() {
       doneRows.length ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
     );
   if ($('#trash').open) drawTrash();
+  syncMarkReview();
   if (REPLY) {
     const slot = document.querySelector('#list .reply-slot');
-    if (slot) slot.replaceWith(REPLY.el);
+    if (slot && !REPLY.el.closest('.mark-review')) slot.replaceWith(REPLY.el);
     renderReplyOutcome(); // the pin may have changed state meanwhile
     if (replyFocus && replyField && document.contains(replyField)) {
       replyField.focus();
@@ -619,8 +621,8 @@ function marks() {
   drawChips();
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
-// releases, so it does not stay on the card until the next click. compact: clicking a badge expands the panel/sheet and
-// that card, then scrolls via jumpToCard. Expands the section that holds pin id if it is collapsed (a mark click, a
+// releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the
+// card link in the badge preview. Expands the section that holds pin id if it is collapsed (a mark click, a
 // notification, [검토 대기 N]). Returns true if it changed.
 function openSectionFor(id: number | null) {
   const pin = findAnyPin(id);

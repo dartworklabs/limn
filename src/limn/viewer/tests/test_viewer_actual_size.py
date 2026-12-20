@@ -525,8 +525,8 @@ class ActualSize(BrowserBase):
 
     def test_a_drag_from_a_badges_press_area_on_the_page_starts_a_box(self):
         """In [선택] mode on a phone a finger that lands on the page inside a pin badge's 44px press area - the badge sits
-        at the narrow page's left edge - and moves draws a box, as anywhere on the page; a tap on the badge still goes to
-        its card."""
+        at the narrow page's left edge - and moves draws a box, as anywhere on the page; a tap on the badge previews the pin
+        and only the explicit card button opens the sheet."""
         self.size_figure((1100, 700), (525, 900))
         script = str(self.fig.src / "src" / "B2_calendar.py")
         pid = add_pin(
@@ -552,13 +552,20 @@ class ActualSize(BrowserBase):
         page.wait_for_function("!!document.querySelector('#p2 .sel')")
         finger.up()
         settle(page)
-        self.assertFalse(page.evaluate("!!document.querySelector('.pin.card.cur')"))
+        self.assertFalse(self.card_opened(page, pid))
         page.evaluate("cancelSelection(false)")
         settle(page)
         b = page.locator("#p2 .mark-jump").bounding_box()
         touch("touchStart", [(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)])
         touch("touchEnd", [])
-        page.wait_for_function("id=>!!document.querySelector('.pin.card.cur[data-id=\"'+id+'\"]')", arg=pid)
+        self.assert_preview(page, pid)
+        page.tap(".mark-review .mark-card", timeout=5000)
+        page.wait_for_selector(f'.pin.card.cur[data-id="{pid}"]', timeout=5000)
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+
+    def assert_preview(self, page, pid):
+        page.wait_for_selector(f'.mark-review[data-id="{pid}"] .mark-card', timeout=5000)
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
 
     def badge_pin(self, y=0.3):
         """A pin on the figure's narrow page 2, y down the page and drawn at the page's left edge; returns its id."""
@@ -569,8 +576,8 @@ class ActualSize(BrowserBase):
         ).record["id"]
 
     def card_opened(self, page, pid):
-        """Whether pin pid's card is the current one in the panel."""
-        return page.evaluate("id=>!!document.querySelector('.pin.card.cur[data-id=\"'+id+'\"]')", pid)
+        """A stray click can open either the list card or the on-page preview."""
+        return bool(page.locator(f'.pin.card.cur[data-id="{pid}"], .mark-review[data-id="{pid}"]').count())
 
     def badge_at(self, page, pid):
         """Where pin pid's badge on page 2 is: its centre, and a point on its press area inside the page."""
@@ -642,10 +649,10 @@ class ActualSize(BrowserBase):
                 nothing_follows(page, 100)  # the click a browser sends after the release, if it sends one
                 self.assertFalse(self.card_opened(page, pid), "the release clicked through to the badge")
 
-    def test_a_tap_on_another_badge_soon_after_a_badge_drag_still_opens_its_card(self):
+    def test_a_tap_on_another_badge_soon_after_a_badge_drag_still_previews_it(self):
         """The hold on a badge's click is armed at the release of a drag from its press area, but only a pen's drag is
         followed by a click: a finger's is not, and its hold stayed armed for 400ms and swallowed the next tap, on another
-        badge. A press that begins retires it, so a tap on the second badge 100ms and 300ms after the drag opens its card -
+        badge. A press that begins retires it, so a tap on the second badge 100ms and 300ms after the drag previews it -
         and the pen's own trailing click on the first badge is still eaten."""
         self.size_figure((1100, 700), (525, 900))
         first, second = self.badge_pin(0.1), self.badge_pin(0.7)
@@ -661,13 +668,11 @@ class ActualSize(BrowserBase):
                     send_pointer(cdp, kind, "down", x, y)
                     send_pointer(cdp, kind, "up", x, y)
                     page.clock.run_for(1000)
-                    page.wait_for_function(
-                        "id=>!!document.querySelector('.pin.card.cur[data-id=\"'+id+'\"]')", arg=second
-                    )
+                    self.assert_preview(page, second)
 
     def test_a_tap_on_a_badge_still_opens_its_card_with_a_mouse_and_a_finger_in_or_out_of_select_mode(self):
         """A press that does not move is the badge's: a mouse (the select mode leaves the badge to it) and a finger
-        tapping outside [선택] mode or in it open the pin's card."""
+        tapping outside [선택] mode or in it open the list card or the preview, respectively."""
         self.size_figure((1100, 700), (525, 900))
         pid = self.badge_pin()
         for pointer, device in (("mouse", DESKTOP), ("touch", PHONE)):
@@ -690,7 +695,10 @@ class ActualSize(BrowserBase):
                             {"type": "touchStart", "touchPoints": [{"x": x, "y": y, "id": 0}]},
                         )
                         cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
-                    page.wait_for_function("id=>!!document.querySelector('.pin.card.cur[data-id=\"'+id+'\"]')", arg=pid)
+                    if pointer == "touch":
+                        self.assert_preview(page, pid)
+                    else:
+                        page.wait_for_selector(f'.pin.card.cur[data-id="{pid}"]', timeout=5000)
                     self.assertFalse(page.evaluate("!!document.querySelector('.sel')"))
 
     def test_zoomed_far_in_each_page_draws_its_visible_part_at_full_resolution(self):

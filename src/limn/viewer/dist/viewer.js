@@ -1603,7 +1603,7 @@ function switchLang(lang) {
   if ((lang !== UI_LANG.KO && lang !== UI_LANG.EN) || lang === LANG) return;
   try {
     localStorage.setItem('limnLang', lang);
-    if ($('#more').open) sessionStorage.setItem('limnLanguageMenu', String($('#more').scrollTop));
+    if ($('#more').open) sessionStorage.setItem('limnLanguageMenu', String($('#more-content').scrollTop));
   } catch (error) {}
   const address = new URL(window.location.href);
   address.searchParams.delete('lang');
@@ -2025,6 +2025,7 @@ function makeNotice(fields) {
   const [title, description] = splitMessage(fields.msg);
   const notice = {
     n: ++NOTICE_SEQ,
+    anchor: fields.anchor,
     place: fields.place || NOTICE_PLACE.LINE,
     host: fields.host || '',
     pin: fields.pin == null ? null : fields.pin,
@@ -3281,6 +3282,17 @@ function drawOffers(focus) {
 function drawChips() {
   NOTICES.forEach((notice) => {
     if (notice.place !== NOTICE_PLACE.CHIP) return;
+    if (notice.anchor) {
+      // Confirm removes the mark itself. Keep undo in the visible document frame across redraws.
+      const frame = $('#sel-mode');
+      if (!frame.getClientRects().length) return offerToLine(notice);
+      const chip = noticeElement(notice, 'nt-chip');
+      if (chip.parentElement !== frame) frame.append(chip);
+      const box = frame.getBoundingClientRect();
+      chip.style.left = `clamp(8px, ${notice.anchor.left - box.left}px, 100% - ${chip.offsetWidth + 8}px)`;
+      chip.style.top = `clamp(8px, ${notice.anchor.top - box.top}px, 100% - ${chip.offsetHeight + 8}px)`;
+      return;
+    }
     const anchor =
       findMaybe(document, '.mark[data-pin="' + notice.pin + '"]', HTMLElement) ||
       // a page verdict line shows its pin instead of a mark
@@ -3382,7 +3394,14 @@ function placeChips() {
   NOTICES.forEach((notice) => {
     const chip = notice.el,
       anchor = chip && chip.parentElement;
-    if (notice.place !== NOTICE_PLACE.CHIP || !chip || !anchor || !chip.isConnected || anchor.classList.contains('pv'))
+    if (
+      notice.place !== NOTICE_PLACE.CHIP ||
+      notice.anchor ||
+      !chip ||
+      !anchor ||
+      !chip.isConnected ||
+      anchor.classList.contains('pv')
+    )
       return;
     chip.style.left = '';
     chip.style.right = '';
@@ -4922,7 +4941,7 @@ function openMore(group = 'settings', launcher) {
     tab.setAttribute('aria-pressed', String(tab.dataset.group === group));
   placeMore();
   if (!sheet.open) showSheet(sheet);
-  sheet.scrollTop = 0;
+  $('#more-content').scrollTop = 0;
   if (!sheet.hasAttribute('data-zoom-only')) footInk();
 }
 $('#more').addEventListener('close', () => {
@@ -7862,11 +7881,12 @@ function drawMeta() {
   $('#meta-main').textContent = meta.main;
   $('#meta-main').dataset.tip = translate(isMarkdownDoc() ? '이 탭의 원문 파일' : 'PDF를 만든 최상위 원고 파일');
   const isText = isMarkdownDoc() && isTextDoc(); // a text document's form is 텍스트 (text/view.ts)
-  $('#meta-pages').textContent = isText
+  const format = isText
     ? translate('텍스트')
     : isMarkdownDoc()
       ? 'Markdown'
       : translateTemplate('{n}쪽', { n: meta.pages.length });
+  $('#meta-pages').textContent = format;
   $('#meta-pages').dataset.tip = translate(
     isText
       ? '브라우저가 원문 줄을 그대로 보이는 문서 형식'
@@ -7896,23 +7916,20 @@ function drawMeta() {
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
   $('#help-pins-md').textContent = meta.pins_md || '';
-  setHtml($('#more-info'), moreInfo(meta, me));
+  setHtml($('#more-info'), moreInfo(meta.main, format, head, built, me));
 }
-// [더보기]'s meta (compact, where #bar2's line is hidden) as two lines: the file · pages · commit, then the build time
-// · me. Each piece keeps its words together and the lines break only between pieces; a piece longer than the line (a
+// [더보기]'s meta (compact, where #bar2's line is hidden) as two rows: file, pages and commit, then build time and account.
+// Each piece keeps its words together and the lines break only between pieces; a piece longer than the line (a
 // long file name) breaks after / . _ - (<wbr>), never cut at '…' with its rest only in a long-press tip. The words are
 // the viewer's (translate/translateTemplate), the names the user's: #more-info is translate="no".
-function moreInfo(meta, me) {
-  const built = String(meta.built_at || '')
-    .slice(5, 16)
-    .replace('T', ' ');
+function moreInfo(file, format, head, builtAt, me) {
+  const built = builtAt.slice(5);
   const piece = (text) =>
     html`<span class="mc">${String(text)
       .split(/([/._-])/)
       .map((part, index) => (index % 2 ? html`${part}<wbr>` : part))}</span>`;
-  const line = (texts) =>
-    texts.filter(Boolean).map((text, index) => (index ? html` · ${piece(text)}` : piece(text)));
-  return html`${line([meta.main, translateTemplate('{n}쪽', { n: meta.pages.length }), commitShown(meta.head)])}<br>${line([built && built !== '?' ? built + ' ' + translate('빌드') : '', translateTemplate('나: {name}', { name: who(me) })])}`;
+  const line = (texts) => html`<span class="meta-line">${texts.filter(Boolean).map(piece)}</span>`;
+  return html`${line([file, format, head])}${line([built && built !== '?' ? built + ' ' + translate('빌드') : '', translateTemplate('나: {name}', { name: who(me) })])}`;
 }
 // The commit a meta names, or '' when it names none: the server sends '-' for a manuscript outside Git and nothing
 // before the first build. The meta lines leave that piece out with its separator - they read 'main.tex · 2쪽 · -'.
@@ -13296,6 +13313,131 @@ function pinQuotePieces(pin) {
   return page ? matchedQuote(page, pin.quote || '', boxes) : null;
 }
 
+// The reference window lives in the uncovered manuscript rectangle. Each link starts
+// beside its source, regardless of how the reader arranged the previous preview.
+
+const gap = 8;
+function room() {
+  const area = popoverFreeArea();
+  return {
+    left: area.left + gap,
+    top: area.top + gap,
+    width: area.right - area.left - 2 * gap,
+    height: area.bottom - area.top - 2 * gap,
+  };
+}
+
+function bounded(box, area) {
+  const width = Math.min(area.width, box.width);
+  const height = Math.min(area.height, box.height);
+  return {
+    width,
+    height,
+    left: Math.max(area.left, Math.min(box.left, area.left + area.width - width)),
+    top: Math.max(area.top, Math.min(box.top, area.top + area.height - height)),
+  };
+}
+
+function place(panel, box) {
+  const { width, height, left, top } = box;
+  Object.assign(panel.style, { width: width + 'px', height: height + 'px', left: left + 'px', top: top + 'px' });
+}
+
+function positionReference(panel, source) {
+  const area = room(),
+    bounds = source.getBoundingClientRect();
+  const below = area.top + area.height - bounds.bottom - gap,
+    above = bounds.top - gap - area.top;
+  const width = Math.min(area.width, Math.max(760, area.width * 0.84));
+  const height = Math.min(area.height * 0.78, Math.max(above, below));
+  if (width < 172 || height < 100) return false;
+  const left = Math.max(area.left, Math.min(bounds.left + (bounds.width - width) / 2, area.left + area.width - width));
+  place(panel, { width, height, left, top: below >= above ? bounds.bottom + gap : bounds.top - gap - height });
+  return true;
+}
+
+function bindReferenceFrame(
+  panel,
+  head,
+  expand,
+  refit,
+) {
+  const grip = document.createElement('div');
+  grip.className = 'ref-resize';
+  grip.dataset.tip = translate('모서리를 끌어 크기 조절');
+  panel.append(grip);
+  let restore = null;
+  function update(box, area = room()) {
+    if (area.width <= 0 || area.height <= 0) return;
+    refit(() => place(panel, bounded(box, area)));
+  }
+  function toggleSize() {
+    const old = restore;
+    restore = old ? null : panel.getBoundingClientRect();
+    update(old ?? room());
+    panel.classList.toggle('ref-full', !!restore);
+    expand.dataset.tip = restore ? translate('이전 크기로 복원') : translate('미리보기 최대화');
+    expand.setAttribute('aria-label', expand.dataset.tip);
+  }
+  expand.addEventListener('click', toggleSize);
+  expand.dataset.tip = translate('미리보기 최대화');
+  head.tabIndex = 0;
+  head.setAttribute('role', 'group');
+  head.setAttribute('aria-label', translate('방향키로 이동, Shift와 방향키로 크기 조절'));
+  head.addEventListener('keydown', (event) => {
+    if (event.target !== head || event.altKey || event.ctrlKey || event.metaKey || restore) return;
+    const deltaX = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
+    const deltaY = event.key === 'ArrowUp' ? -16 : event.key === 'ArrowDown' ? 16 : 0;
+    if (!deltaX && !deltaY) return;
+    event.preventDefault();
+    event.stopPropagation();
+    adjust(panel.getBoundingClientRect(), deltaX, deltaY, event.shiftKey);
+  });
+  function adjust(start, deltaX, deltaY, resize) {
+    const { left, top, width, height } = start;
+    const area = room();
+    if (!resize) {
+      place(panel, bounded({ left: left + deltaX, top: top + deltaY, width, height }, area));
+      return;
+    }
+    // Only the grabbed corner moves, even when the pointer goes beyond the manuscript.
+    const right = area.left + area.width;
+    const bottom = area.top + area.height;
+    if (right <= left || bottom <= top) return;
+    update(
+      {
+        left,
+        top,
+        width: Math.min(right - left, Math.max(Math.min(260, width), width + deltaX)),
+        height: Math.min(bottom - top, Math.max(Math.min(156, height), height + deltaY)),
+      },
+      area,
+    );
+  }
+  for (const handle of [head, grip]) {
+    let drag = null;
+    handle.addEventListener('pointerdown', (event) => {
+      if (
+        restore ||
+        event.button !== 0 ||
+        !event.isPrimary ||
+        (event.target instanceof Element && event.target.closest('button'))
+      )
+        return;
+      handle.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, box: panel.getBoundingClientRect() };
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (drag?.pointer === event.pointerId)
+        adjust(drag.box, event.clientX - drag.x, event.clientY - drag.y, handle === grip);
+    });
+    handle.addEventListener('lostpointercapture', () => {
+      drag = null;
+    });
+  }
+}
+
 // Preview only the current PDF's internal destinations. The canvas and its scroll position
 // belong to the preview, independently of navigation, search, zoom and the pin composer.
 
@@ -13377,29 +13519,6 @@ function referenceButton(label, icon, action) {
   return button;
 }
 
-function positionReference(current) {
-  const { panel, link } = current,
-    bounds = link.source.getBoundingClientRect(),
-    area = popoverFreeArea();
-  const gap = 8,
-    below = area.bottom - bounds.bottom,
-    above = bounds.top - area.top;
-  const width = Math.min(620, area.right - area.left - 2 * gap);
-  const height = Math.min(410, Math.max(below, above) - 2 * gap);
-  if (width < 132 || height < 88) return false;
-  const left = Math.max(
-    area.left + gap,
-    Math.min(bounds.left + bounds.width / 2 - width / 2, area.right - gap - width),
-  );
-  Object.assign(panel.style, {
-    width: width + 'px',
-    height: height + 'px',
-    left: left + 'px',
-    top: (below >= above ? bounds.bottom + gap : bounds.top - gap - height) + 'px',
-  });
-  return true;
-}
-
 async function drawReference(current) {
   const {
     link: { source, doc, destination },
@@ -13410,7 +13529,7 @@ async function drawReference(current) {
   const index = typeof target[0] === 'number' ? target[0] : await doc.getPageIndex(target[0]);
   if (!Number.isInteger(index) || index < 0 || index >= doc.numPages || preview !== current) return;
   const page = await doc.getPage(index + 1);
-  if (preview !== current || !source.isConnected || doc !== VECTOR_PDF.doc || !positionReference(current)) return;
+  if (preview !== current || !source.isConnected || doc !== VECTOR_PDF.doc || !positionReference(panel, source)) return;
   const view = page.getViewport({ scale: 1 });
   const kind = target[1]?.name;
   const x = target[2],
@@ -13432,10 +13551,14 @@ async function drawReference(current) {
   const label = document.createElement('span');
   label.textContent = translate('참조 미리보기') + ' · ' + title;
   let zoomed = false;
-  function fit() {
+  function fit(apply) {
+    // Keep the first visible row and column under a resize, including after manual scrolling.
+    const row = apply ? body.scrollTop / canvas.offsetHeight : top;
+    const column = apply ? body.scrollLeft / canvas.offsetWidth : atX;
+    apply?.();
     canvas.style.width = zoomed ? '200%' : '100%';
-    body.scrollTop = canvas.offsetHeight * top - Math.min(40, body.clientHeight / 5);
-    body.scrollLeft = Number.isFinite(atX) ? canvas.offsetWidth * atX - 24 : 0;
+    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : Math.min(40, body.clientHeight / 5));
+    body.scrollLeft = Number.isFinite(column) ? canvas.offsetWidth * column - (apply ? 0 : 24) : 0;
   }
   const zoom = referenceButton(translate('확대'), 'plus', () => {
     zoomed = !zoomed;
@@ -13443,12 +13566,18 @@ async function drawReference(current) {
     setHtml(zoom, html`${lucideIcon(zoomed ? 'move-horizontal' : 'plus')}`);
     fit();
   });
+  const expand = document.createElement('button');
+  expand.type = 'button';
+  expand.className = 'btn-ghost btn-icon ref-expand';
+  expand.setAttribute('aria-label', translate('미리보기 최대화'));
   head.append(
     label,
     zoom,
+    expand,
     referenceButton(translate('닫기'), 'x', () => dismissReference(true)),
   );
   panel.append(head, body);
+  bindReferenceFrame(panel, head, expand, fit);
   const context = canvas.getContext('2d');
   if (!context) return;
   const scale = Math.min(1600 / view.width, 3000 / view.height, Math.sqrt(3000000 / (view.width * view.height)));
@@ -13459,7 +13588,7 @@ async function drawReference(current) {
   current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
   await current.task.promise;
   current.task = undefined;
-  if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(current)) return;
+  if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(panel, source)) return;
   body.append(canvas);
   document.body.append(panel);
   fit();
@@ -29302,6 +29431,126 @@ function revealListRow(row) {
     list.scrollTop += rect.top - top - Math.max(0, (bottom - top - rect.height) / 3);
 }
 
+// The reply box, its predicted outcome and the draft kept as it closes.
+
+// Mirrors limn.pins.lifecycle.rules.reopens_on_reply(): an open pin never changes; an explicit override (true/false)
+// wins; otherwise a person's reply on a closed pin reopens it unless it tags a person or the pin is a question.
+// mentioned = the post's resolved @-tags without me.
+function replyReopens(pin, human, mentioned, override) {
+  if (pinState(pin) === PIN_STATE.OPEN) return false;
+  if (override !== undefined && override !== null) return !!override;
+  if (pin.kind_req === REQUEST_KIND.QUESTION || !human) return false;
+  return !(mentioned && mentioned.length);
+}
+// The outcome line: {text, toggle}, or null for an open pin (a reply never changes it). toggle names the one rare
+// override the box offers: 'keep' ([상태 유지], reopen:false) where the rule would reopen, 'reopen' ([다시 열기],
+// reopen:true) where it keeps a closed pin as it is. flip = that toggle is pressed.
+function replyPreview(pin, human, mentioned, flip) {
+  if (!pin || pinState(pin) === PIN_STATE.OPEN) return null;
+  const mentions = mentioned || [];
+  const reopens = replyReopens(pin, human, mentions),
+    toggle = reopens ? 'keep' : 'reopen',
+    names = mentions.map(peopleName).join(', ');
+  if (flip && !reopens)
+    return {
+      text: mentions.length
+        ? translateTemplate('보내면 이 핀이 다시 열려 에이전트에게 가고, {names}에게 알림이 갑니다', { names })
+        : translate('보내면 이 핀이 다시 열려 에이전트에게 갑니다'),
+      toggle,
+    };
+  if (flip) return { text: translate('보내도 상태는 그대로입니다'), toggle };
+  if (reopens) return { text: translate('보내면 이 핀이 다시 열려 에이전트에게 갑니다'), toggle };
+  if (pin.kind_req === REQUEST_KIND.QUESTION) return { text: translate('답으로 남고 상태는 그대로입니다'), toggle };
+  if (!human) return { text: translate('이 화면은 에이전트로 보내므로 상태는 그대로입니다'), toggle };
+  return { text: translateTemplate('보내면 {names}에게 알림이 가고 상태는 그대로입니다', { names }), toggle };
+}
+// The empty box's placeholder says the same outcome as the line under it would for a reply without @-tags.
+function replyPlaceholder(pin, human, flip) {
+  const closed = !!pin && pinState(pin) !== PIN_STATE.OPEN,
+    reopensByDefault = closed && replyReopens(pin, human, []);
+  return translate(
+    closed && (flip ? !reopensByDefault : reopensByDefault)
+      ? '무엇이 틀렸는지 적으면 다시 열려 에이전트에게 갑니다 (⌘/Ctrl+Enter 보내기)'
+      : '답글 (⌘/Ctrl+Enter 보내기)',
+  );
+}
+// The post's @-tags that count as asking a person: without me and without agent-role accounts (as the server's rule).
+// Resolved with exactly the hints the request will carry (mentionHints) - the server resolves the same text with the
+// same hints, so an autocompleted '@Robin Lee' later edited down to an ambiguous '@Robin' previews what the server will
+// do.
+function replyMentioned(field) {
+  const me = meLogin();
+  return mentionScan(field.value, new Set(mentionHints(field))).hit.filter(
+    (login) => login !== me && (PEOPLE.find((x) => x.login === login) || {}).role !== ROLE.AGENT,
+  );
+}
+function createReplyBox(pin) {
+  const box = document.createElement('div');
+  box.className = 'reply-box';
+  setHtml(
+    box,
+    html`<textarea class="r-text" rows="2" maxlength="1000" aria-label="답글" placeholder="${replyPlaceholder(pin, isHuman(), false)}"></textarea><div class="m-preview" aria-live="polite" hidden></div>\
+<div class="r-outcome" aria-live="polite" hidden><span class="r-out-t"></span><button type="button" class="btn-sm r-keep" role="switch" data-act="reply-flip" aria-checked="false"></button></div>\
+<div class="r-err errline" role="alert" hidden></div>\
+<div class="r-acts"><button class="btn-sm" data-act="reply-cancel" data-tip="입력 칸을 닫습니다 (Esc). 쓰던 글은 남겨 둡니다">취소</button>\
+<button class="btn-sm btn-default" data-act="reply-send" data-tip="답글을 보냅니다. 카드에 남는 [되돌리기]를 누르면 보내기 전에 취소됩니다">보내기</button></div>`,
+  );
+  return box;
+}
+// The text field of a reply box (createReplyBox puts exactly one in every box).
+function replyNote(replyBox) {
+  return findElement(replyBox.el, 'textarea', HTMLTextAreaElement);
+}
+function renderReplyOutcome() {
+  const replyBox = REPLY;
+  if (!replyBox) return;
+  const box = findMaybe(replyBox.el, '.r-outcome', HTMLElement),
+    field = replyNote(replyBox);
+  if (!box || !field) return;
+  const pin = findAnyPin(replyBox.id),
+    mentioned = replyMentioned(field);
+  let preview = pin && replyPreview(pin, isHuman(), mentioned, !!replyBox.flip);
+  field.placeholder = replyPlaceholder(pin, isHuman(), !!replyBox.flip);
+  if (!preview || !pin) {
+    box.hidden = true;
+    replyBox.flip = false;
+    replyBox.toggle = null;
+    return;
+  }
+  if (replyBox.toggle && replyBox.toggle !== preview.toggle && replyBox.flip) {
+    replyBox.flip = false;
+    preview = replyPreview(pin, isHuman(), mentioned, false);
+    if (!preview) return;
+  } // the rule changed direction (a tag added/removed): the override resets
+  replyBox.toggle = preview.toggle;
+  box.hidden = false;
+  findElement(box, '.r-out-t', Element).textContent = preview.text;
+  box.classList.toggle(
+    'reopen',
+    replyReopens(pin, isHuman(), mentioned, replyBox.flip ? preview.toggle === 'reopen' : undefined),
+  );
+  const flipButton = findElement(box, '[data-act=reply-flip]', HTMLElement),
+    keep = preview.toggle === 'keep';
+  flipButton.textContent = translate(keep ? '상태 유지' : '다시 열기');
+  flipButton.dataset.tip = translate(
+    keep
+      ? '보내도 핀을 다시 열지 않고 답글만 남깁니다(드물게 씁니다)'
+      : '보내면서 핀을 다시 열어 에이전트에게 보냅니다(드물게 씁니다)',
+  );
+  flipButton.setAttribute('aria-checked', String(!!replyBox.flip));
+}
+/**
+ * Keep a nonblank reply's text and only the recipient hints its remaining tags carry.
+ */
+function parkReply() {
+  if (!REPLY) return;
+  const field = replyNote(REPLY);
+  if (field && field.value.trim())
+    REPLY_DRAFT.set('reply:' + REPLY.id, { text: field.value, mentions: mentionHints(field) });
+  else REPLY_DRAFT.delete('reply:' + REPLY.id);
+  setReply(null);
+}
+
 // A candidate names one recorded edit. Only a verified, complete replacement gets a group checkbox.
 
 /** A new close, another file, even one extra range or a different document requires a fresh comparison. */
@@ -29802,6 +30051,147 @@ function drawReviewPick(list, open) {
   return !!REVIEW_PICK;
 }
 
+// The number and its card are two ways to review the same close. The number keeps its
+// original close identity through list refreshes and borrows the card's one reply editor.
+
+let current = null;
+
+function reviewable(id) {
+  if (REVIEW_PICK || !canConfirmReview()) return;
+  return REVIEW_ALL.find((pin) => pin.id === id && pdoc(pin) === DOC && isMe(pin.author));
+}
+
+function badge(id) {
+  return findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement);
+}
+
+function dismissMarkReview(restore = false) {
+  if (!current) return false;
+  const { panel, shown, stop } = current;
+  current = null;
+  stop.abort();
+  if (REPLY && panel.contains(REPLY.el)) parkReply();
+  panel.remove();
+  if (restore) badge(shown.id)?.focus({ preventScroll: true });
+  return true;
+}
+
+// The mark can be replaced by each poll. Never keep a second copy of the editor,
+// or carry the actions over to a different close, author or document.
+function syncMarkReview() {
+  if (!current) return;
+  const { panel, shown, visit } = current;
+  const pin = current.preview ? findAnyPin(shown.id) : reviewable(shown.id);
+  const editor = panel.querySelector('.reply-box');
+  if (
+    !pin ||
+    pdoc(pin) !== DOC ||
+    (current.preview && SIDE_OPEN) ||
+    visit !== SWITCHSEQ ||
+    !sameReviewClose(shown, pin) ||
+    (editor && editor !== REPLY?.el)
+  )
+    dismissMarkReview();
+}
+
+function placeMarkReview() {
+  if (!current) return;
+  const { panel, shown } = current;
+  const button = badge(shown.id);
+  if (!button?.getClientRects().length || document.body.classList.contains('revision-open')) {
+    dismissMarkReview();
+    return;
+  }
+  const area = popoverFreeArea();
+  const viewport = window.visualViewport;
+  if (viewport) {
+    area.top = Math.max(area.top, viewport.offsetTop);
+    area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
+  }
+  const gap = 8;
+  panel.style.maxWidth = Math.max(0, area.right - area.left - gap * 2) + 'px';
+  panel.style.maxHeight = Math.max(0, area.bottom - area.top - gap * 2) + 'px';
+  const rect = button.closest('.mark')?.getBoundingClientRect() || button.getBoundingClientRect();
+  const place = popPlace(rect, area, panel.offsetWidth, panel.offsetHeight, gap);
+  panel.style.left = place.left + 'px';
+  panel.style.top = place.top + 'px';
+  panel.style.visibility = place.shown || panel.contains(document.activeElement) ? '' : 'hidden';
+}
+
+
+function openMarkReview(id, keyboard, actions) {
+  dismissMarkReview();
+  const review = reviewable(id);
+  const pin = review || (!SIDE_OPEN && findAnyPin(id));
+  if (!pin || pdoc(pin) !== DOC || COMPOSE.current || REPICK || EDITOR.current || REPLY || !badge(id)) return;
+  const message = review ? pin.close_reply : pin.note || translate('(메모 없음)');
+  const panel = document.createElement('div');
+  panel.className = 'mark-review';
+  panel.dataset.id = String(id);
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', (review ? translate('내 확인 차례') : translate('핀')) + ' · #' + id);
+  setHtml(
+    panel,
+    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
+      ${review && pinHasComparison(pin) ? html`<button class="btn-sm mark-change" aria-expanded="false">변경 보기</button>` : ''}
+      ${
+        review
+          ? html`<button class="btn-sm mark-reply" data-tip="${TIP_TEXT.reply}">답글</button>
+      <button class="btn-sm btn-soft mark-confirm" data-tip="${TIP_TEXT.confirm}">확인</button>`
+          : ''
+      }
+      <button class="btn-sm btn-icon btn-ghost mark-dismiss" aria-label="닫기">${lucideIcon('x')}</button></div>
+      ${message ? html`<div class="mark-result" translate="no">${markHiddenHtml(message)}</div>` : ''}
+      <div class="mark-changes" hidden></div>`,
+  );
+  const stop = new AbortController();
+  const { signal } = stop;
+  const shown = reviewClose(pin);
+  current = { panel, shown, preview: !review, visit: SWITCHSEQ, stop };
+  const change = findMaybe(panel, '.mark-change', HTMLButtonElement);
+  const changes = findElement(panel, '.mark-changes', HTMLElement);
+  change?.addEventListener('click', () => {
+    changes.hidden = !changes.hidden;
+    change.setAttribute('aria-expanded', String(!changes.hidden));
+    if (!changes.hidden && !changes.hasChildNodes()) void actions.showInlineChange(changes, pin);
+  });
+  findMaybe(panel, '.mark-confirm', HTMLButtonElement)?.addEventListener('click', () => {
+    const anchor = panel.getBoundingClientRect();
+    dismissMarkReview();
+    if (!reviewable(id)) return;
+    actions.confirmPin(id, shown, anchor);
+  });
+  const reply = findMaybe(panel, '.mark-reply', HTMLButtonElement);
+  reply?.addEventListener('click', () => {
+    if (reviewable(id)) actions.openReply(id, panel);
+  });
+  findElement(panel, '.mark-dismiss', HTMLButtonElement).addEventListener('click', () => dismissMarkReview(true));
+  findElement(panel, '.mark-card', HTMLButtonElement).addEventListener('click', (event) => {
+    dismissMarkReview();
+    actions.showCard(id, event.detail === 0);
+  });
+  panel.addEventListener('click', (event) => {
+    if (eventElement(event)?.closest('[data-act=change]')) dismissMarkReview();
+  });
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      const target = eventElement(event);
+      if (!panel.contains(target) && !target?.closest('#mention-pop')) dismissMarkReview();
+    },
+    { capture: true, signal },
+  );
+  document.body.append(panel);
+  const size = new ResizeObserver(placeMarkReview);
+  for (const target of [panel, $('#left'), $('#sel-mode')]) size.observe(target);
+  signal.addEventListener('abort', () => size.disconnect());
+  $('#left').addEventListener('scroll', placeMarkReview, { signal, passive: true });
+  window.visualViewport?.addEventListener('resize', placeMarkReview, { signal });
+  window.visualViewport?.addEventListener('scroll', placeMarkReview, { signal });
+  placeMarkReview();
+  if (keyboard) (change || reply || findElement(panel, '.mark-card', HTMLButtonElement)).focus({ preventScroll: true });
+}
+
 // The done section's result rows (docs/handbook/viewer.md §보관함): [결과로 읽기] in its head shows every done pin it
 // lists as a result row - what was asked, what the agent said, the reference and the changed lines - all at once, read
 // only, instead of archive rows whose request and explanation open one by one.
@@ -29945,126 +30335,6 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) marksPressLost();
 });
 drawMarksSwitch();
-
-// The reply box, its predicted outcome and the draft kept as it closes.
-
-// Mirrors limn.pins.lifecycle.rules.reopens_on_reply(): an open pin never changes; an explicit override (true/false)
-// wins; otherwise a person's reply on a closed pin reopens it unless it tags a person or the pin is a question.
-// mentioned = the post's resolved @-tags without me.
-function replyReopens(pin, human, mentioned, override) {
-  if (pinState(pin) === PIN_STATE.OPEN) return false;
-  if (override !== undefined && override !== null) return !!override;
-  if (pin.kind_req === REQUEST_KIND.QUESTION || !human) return false;
-  return !(mentioned && mentioned.length);
-}
-// The outcome line: {text, toggle}, or null for an open pin (a reply never changes it). toggle names the one rare
-// override the box offers: 'keep' ([상태 유지], reopen:false) where the rule would reopen, 'reopen' ([다시 열기],
-// reopen:true) where it keeps a closed pin as it is. flip = that toggle is pressed.
-function replyPreview(pin, human, mentioned, flip) {
-  if (!pin || pinState(pin) === PIN_STATE.OPEN) return null;
-  const mentions = mentioned || [];
-  const reopens = replyReopens(pin, human, mentions),
-    toggle = reopens ? 'keep' : 'reopen',
-    names = mentions.map(peopleName).join(', ');
-  if (flip && !reopens)
-    return {
-      text: mentions.length
-        ? translateTemplate('보내면 이 핀이 다시 열려 에이전트에게 가고, {names}에게 알림이 갑니다', { names })
-        : translate('보내면 이 핀이 다시 열려 에이전트에게 갑니다'),
-      toggle,
-    };
-  if (flip) return { text: translate('보내도 상태는 그대로입니다'), toggle };
-  if (reopens) return { text: translate('보내면 이 핀이 다시 열려 에이전트에게 갑니다'), toggle };
-  if (pin.kind_req === REQUEST_KIND.QUESTION) return { text: translate('답으로 남고 상태는 그대로입니다'), toggle };
-  if (!human) return { text: translate('이 화면은 에이전트로 보내므로 상태는 그대로입니다'), toggle };
-  return { text: translateTemplate('보내면 {names}에게 알림이 가고 상태는 그대로입니다', { names }), toggle };
-}
-// The empty box's placeholder says the same outcome as the line under it would for a reply without @-tags.
-function replyPlaceholder(pin, human, flip) {
-  const closed = !!pin && pinState(pin) !== PIN_STATE.OPEN,
-    reopensByDefault = closed && replyReopens(pin, human, []);
-  return translate(
-    closed && (flip ? !reopensByDefault : reopensByDefault)
-      ? '무엇이 틀렸는지 적으면 다시 열려 에이전트에게 갑니다 (⌘/Ctrl+Enter 보내기)'
-      : '답글 (⌘/Ctrl+Enter 보내기)',
-  );
-}
-// The post's @-tags that count as asking a person: without me and without agent-role accounts (as the server's rule).
-// Resolved with exactly the hints the request will carry (mentionHints) - the server resolves the same text with the
-// same hints, so an autocompleted '@Robin Lee' later edited down to an ambiguous '@Robin' previews what the server will
-// do.
-function replyMentioned(field) {
-  const me = meLogin();
-  return mentionScan(field.value, new Set(mentionHints(field))).hit.filter(
-    (login) => login !== me && (PEOPLE.find((x) => x.login === login) || {}).role !== ROLE.AGENT,
-  );
-}
-function createReplyBox(pin) {
-  const box = document.createElement('div');
-  box.className = 'reply-box';
-  setHtml(
-    box,
-    html`<textarea class="r-text" rows="2" maxlength="1000" aria-label="답글" placeholder="${replyPlaceholder(pin, isHuman(), false)}"></textarea><div class="m-preview" aria-live="polite" hidden></div>\
-<div class="r-outcome" aria-live="polite" hidden><span class="r-out-t"></span><button type="button" class="btn-sm r-keep" role="switch" data-act="reply-flip" aria-checked="false"></button></div>\
-<div class="r-err errline" role="alert" hidden></div>\
-<div class="r-acts"><button class="btn-sm" data-act="reply-cancel" data-tip="입력 칸을 닫습니다 (Esc). 쓰던 글은 남겨 둡니다">취소</button>\
-<button class="btn-sm btn-default" data-act="reply-send" data-tip="답글을 보냅니다. 카드에 남는 [되돌리기]를 누르면 보내기 전에 취소됩니다">보내기</button></div>`,
-  );
-  return box;
-}
-// The text field of a reply box (createReplyBox puts exactly one in every box).
-function replyNote(replyBox) {
-  return findElement(replyBox.el, 'textarea', HTMLTextAreaElement);
-}
-function renderReplyOutcome() {
-  const replyBox = REPLY;
-  if (!replyBox) return;
-  const box = findMaybe(replyBox.el, '.r-outcome', HTMLElement),
-    field = replyNote(replyBox);
-  if (!box || !field) return;
-  const pin = findAnyPin(replyBox.id),
-    mentioned = replyMentioned(field);
-  let preview = pin && replyPreview(pin, isHuman(), mentioned, !!replyBox.flip);
-  field.placeholder = replyPlaceholder(pin, isHuman(), !!replyBox.flip);
-  if (!preview || !pin) {
-    box.hidden = true;
-    replyBox.flip = false;
-    replyBox.toggle = null;
-    return;
-  }
-  if (replyBox.toggle && replyBox.toggle !== preview.toggle && replyBox.flip) {
-    replyBox.flip = false;
-    preview = replyPreview(pin, isHuman(), mentioned, false);
-    if (!preview) return;
-  } // the rule changed direction (a tag added/removed): the override resets
-  replyBox.toggle = preview.toggle;
-  box.hidden = false;
-  findElement(box, '.r-out-t', Element).textContent = preview.text;
-  box.classList.toggle(
-    'reopen',
-    replyReopens(pin, isHuman(), mentioned, replyBox.flip ? preview.toggle === 'reopen' : undefined),
-  );
-  const flipButton = findElement(box, '[data-act=reply-flip]', HTMLElement),
-    keep = preview.toggle === 'keep';
-  flipButton.textContent = translate(keep ? '상태 유지' : '다시 열기');
-  flipButton.dataset.tip = translate(
-    keep
-      ? '보내도 핀을 다시 열지 않고 답글만 남깁니다(드물게 씁니다)'
-      : '보내면서 핀을 다시 열어 에이전트에게 보냅니다(드물게 씁니다)',
-  );
-  flipButton.setAttribute('aria-checked', String(!!replyBox.flip));
-}
-/**
- * Keep a nonblank reply's text and only the recipient hints its remaining tags carry.
- */
-function parkReply() {
-  if (!REPLY) return;
-  const field = replyNote(REPLY);
-  if (field && field.value.trim())
-    REPLY_DRAFT.set('reply:' + REPLY.id, { text: field.value, mentions: mentionHints(field) });
-  else REPLY_DRAFT.delete('reply:' + REPLY.id);
-  setReply(null);
-}
 
 // --------------------------------------- Pins changed elsewhere: what the status line says between two list refreshes
 // A pin the review changes message names: its number and who confirmed or reopened it.
@@ -31086,9 +31356,10 @@ function drawPins() {
       doneRows.length ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
     );
   if ($('#trash').open) drawTrash();
+  syncMarkReview();
   if (REPLY) {
     const slot = document.querySelector('#list .reply-slot');
-    if (slot) slot.replaceWith(REPLY.el);
+    if (slot && !REPLY.el.closest('.mark-review')) slot.replaceWith(REPLY.el);
     renderReplyOutcome(); // the pin may have changed state meanwhile
     if (replyFocus && replyField && document.contains(replyField)) {
       replyField.focus();
@@ -31243,8 +31514,8 @@ function marks() {
   drawChips();
 }
 // Clicking a badge -> scroll to the card + .cur highlight + a 1.2-second flash. The highlight is never left on - it
-// releases, so it does not stay on the card until the next click. compact: clicking a badge expands the panel/sheet and
-// that card, then scrolls via jumpToCard. Expands the section that holds pin id if it is collapsed (a mark click, a
+// releases, so it does not stay on the card until the next click. A folded list stays folded until the reader follows the
+// card link in the badge preview. Expands the section that holds pin id if it is collapsed (a mark click, a
 // notification, [검토 대기 N]). Returns true if it changed.
 function openSectionFor(id) {
   const pin = findAnyPin(id);
@@ -31651,7 +31922,7 @@ function confirmConflict(id, pin) {
 // instead of confirming a result nobody looked at; a 409 'open' means it was reopened and is still open
 // (docs/handbook/api.md §검토 대기). Both are banners on top of the review section (confirmConflict).
 /** Confirm only the close shown in the guide or on the card, checking again after the undo window. */
-function confirmPin(id, guide) {
+function confirmPin(id, guide, anchor) {
   if (CONFIRMING.has(id)) return;
   const at = REVIEW_ALL.findIndex((listed) => listed.id === id),
     pin = at < 0 ? null : REVIEW_ALL[at];
@@ -31729,12 +32000,19 @@ function confirmPin(id, guide) {
       marks();
     },
   );
-  deferredNote(pendingConfirm, NOTICE_PLACE.ROW, translateTemplate('핀 #{id} 확인 · 완료로 옮겼습니다', { id }), {
-    pin: id,
-    sec: 'review',
-    prev: cardBefore,
-    rec: pin,
-  });
+  const note = deferredNote(
+    pendingConfirm,
+    anchor ? NOTICE_PLACE.CHIP : NOTICE_PLACE.ROW,
+    translateTemplate('핀 #{id} 확인 · 완료로 옮겼습니다', { id }),
+    {
+      pin: id,
+      sec: 'review',
+      prev: cardBefore,
+      rec: pin,
+      anchor,
+    },
+  );
+  if (anchor && note.el) findMaybe(note.el, '.nt-act', HTMLButtonElement)?.focus({ preventScroll: true });
 }
 /** Preflight the row's close for older servers and bind the write to that same revision in case the pin changes. */
 async function reopenPin(id, revision) {
@@ -44013,6 +44291,165 @@ function tickChangedBox(event) {
 }
 document.addEventListener('change', tickChangedBox);
 
+/** Read complete hunks only. Context lines separate each pair of changed passages, even within one hunk. */
+function inlinePairs(diff, expected) {
+  const edits = [];
+  let before = [],
+    after = [];
+  function flush() {
+    if (!before.length && !after.length) return;
+    edits.push({ before: before.join('\n'), after: after.join('\n') });
+    before = [];
+    after = [];
+  }
+  let oldLeft = 0,
+    newLeft = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line === '\\ No newline at end of file') continue;
+    if (!oldLeft && !newLeft) {
+      flush();
+      const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (header) {
+        oldLeft = Number(header[1] ?? 1);
+        newLeft = Number(header[2] ?? 1);
+      }
+      continue;
+    }
+    if (line.startsWith('-')) {
+      before.push(line.slice(1));
+      oldLeft--;
+    } else if (line.startsWith('+')) {
+      after.push(line.slice(1));
+      newLeft--;
+    } else if (line.startsWith(' ')) {
+      flush();
+      oldLeft--;
+      newLeft--;
+    } else return null;
+    if (oldLeft < 0 || newLeft < 0) return null;
+  }
+  flush();
+  if (oldLeft || newLeft || edits.length !== expected || edits.some((edit) => edit.before === edit.after)) return null;
+  return edits;
+}
+
+/** Keep intervening punctuation and space, and mark one run per change instead of wrapping every word. */
+function markedPassage(words, changed) {
+  const runs = [];
+  for (let start = 0; start < words.length;) {
+    const mark = changed.has(start);
+    let end = start + 1;
+    while (end < words.length && changed.has(end) === mark) end++;
+    const text = markHiddenHtml(words.slice(start, end).join(''));
+    runs.push(mark ? html`<mark>${text}</mark>` : text);
+    start = end;
+  }
+  return runs;
+}
+
+/** Read in document order even in a phone-sized popover. Keep the author's commands and mathematical notation
+ * literal. Guessing at TeX markup here could make a real change disappear from the review. */
+function inlinePassages(edits, inferred) {
+  const budget = { left: 200000 };
+  const words = (text) => text.match(/[\p{L}\p{N}\p{M}]+|[ \t]+|./gsu) || [];
+  const passages = edits.map(({ before, after }) => {
+    const left = words(before),
+      right = words(after);
+    const gone = new Set(),
+      added = new Set();
+    for (const step of commonSubsequence(left, right, (first, second) => first === second, budget)) {
+      if (step.a < 0) added.add(step.b);
+      if (step.b < 0) gone.add(step.a);
+    }
+    return html`<div class="review-change-pair">
+      ${before ? html`<div class="review-change-before"><strong>${translate('이전 버전')}</strong><div translate="no">${markedPassage(left, gone)}</div></div>` : ''}
+      ${after ? html`<div class="review-change-after"><strong>${translate('이후 버전')}</strong><div translate="no">${markedPassage(right, added)}</div></div>` : ''}
+    </div>`;
+  });
+  return html`${inferred ? html`<small>${translate('핀 자리로 추정')}</small>` : ''}${passages}`;
+}
+
+/** A full hash needs only the scoped GET. Resolve a short reference within one history page, never by guessing
+ * the latest commit. The dedicated comparison remains available for older or ambiguous references. */
+async function inlineCommit(ref, doc) {
+  const hashes = [...new Set(ref.match(/\b[0-9a-f]{7,40}\b/g))];
+  const pulls = new Set(ref.match(/#\d+/g));
+  if (hashes.length > 1 || pulls.size > 1 || (!hashes.length && !pulls.size)) return null;
+  if (hashes[0]?.length === 40) return hashes[0];
+  const result = await api('GET /api/revisions', {
+    query: withDocQuery('?limit=50', doc),
+    silent: true,
+    wait: 5000,
+  });
+  const rows = result.data.revisions || [];
+  const match = matchRevision(ref, rows, REVISION_RECENT);
+  if (!match || (hashes.length && match.via !== 'sha')) return null;
+  const candidates = match.via === 'sha' ? rows : rows.slice(0, REVISION_RECENT);
+  return candidates.filter((row) => matchRevision(match.tok, [row], 1)).length === 1 ? match.id : null;
+}
+
+/** A pin can own only part of the commit. Never substitute an unrelated or incomplete commit for its edits. */
+function inlineEdits(answer, commit, pinId) {
+  const scope = answer.scope;
+  if (
+    answer.id !== commit ||
+    answer.base ||
+    scope?.pin !== pinId ||
+    (scope.source !== SCOPE_SOURCE.CHANGES && scope.source !== SCOPE_SOURCE.INFERRED) ||
+    !(scope.hunks > 0 && scope.hunks <= 8)
+  )
+    return null;
+  const patch =
+    scope.mode === SCOPE_MODE.PIN ? scope : scope.mode === SCOPE_MODE.COMMIT && scope.other === 0 ? answer : null;
+  // Large comparisons keep their dedicated view. Do not show a partial edit in the small confirmation card.
+  if (!patch || patch.truncated !== false || !patch.diff || patch.diff.length > 16384) return null;
+  return inlinePairs(patch.diff, scope.hunks);
+}
+
+/** Never start a comparison build or change the reading position. Replacing the loading node (e.g. switching
+ * pins or closing the preview) cancels pending paints, even when a new preview reuses the same container. */
+async function showInlineChange(container, pin) {
+  const shown = reviewClose(pin),
+    doc = pdoc(pin);
+  const status = document.createElement('span');
+  status.setAttribute('role', 'status');
+  status.textContent = translate('소스 변경 내용을 읽는 중입니다.');
+  container.replaceChildren(status);
+  function current() {
+    const active = findAnyPin(shown.id);
+    return (
+      status.isConnected &&
+      active &&
+      pdoc(active) === doc &&
+      pinState(active) === PIN_STATE.REVIEW &&
+      sameReviewClose(shown, active)
+    );
+  }
+  let preview;
+  try {
+    const commit = await inlineCommit(shown.ref, doc);
+    if (!current()) return;
+    if (commit) {
+      const { data } = await api('GET /api/revision-diff', {
+        query: withDocQuery('?commit=' + encodeURIComponent(commit) + '&pin=' + shown.id, doc),
+        silent: true,
+        wait: 5000,
+      });
+      if (!current()) return;
+      const edits = inlineEdits(data, commit, shown.id);
+      if (edits) preview = inlinePassages(edits, data.scope?.source === SCOPE_SOURCE.INFERRED);
+    }
+  } catch {
+    // The document may not have accessible history. Keep the regular comparison action available.
+  }
+  if (!current()) return;
+  setHtml(
+    container,
+    html`${preview || html`<div role="status">${translate('이 핀의 변경 구간을 확인할 수 없습니다.')}</div>`}
+    <button type="button" data-act="change" class="review-change-detail btn-ghost btn-sm">${translate('상세 비교 열기')}</button>`,
+  );
+}
+
 // ------------------------------------------------ Reply input field (docs/handbook/viewer.md §스레드와 검토)
 // Only one input field is ever open. Its DOM is held on REPLY.el, and when drawPins() redraws cards, it's re-inserted
 // into .reply-slot - so the 5-second auto-sync redrawing the list never loses the draft text or cursor (focus is
@@ -44031,9 +44468,10 @@ function replyServerNote(id, predicted, data) {
     : translateTemplate('#{id} 은 다시 열리지 않고 답글로만 남았습니다', { id });
 }
 /**
- * Focus the existing box, or open pin id with copied draft hints and a reset override; expand the panel for a new box.
+ * Focus the existing box, or open one with copied draft hints and a reset override.
+ * A badge can host it on the manuscript without opening a folded sheet.
  */
-function openReply(id) {
+function openReply(id, host) {
   if (REPLY && REPLY.id === id) {
     const field = replyNote(REPLY);
     if (field) field.focus();
@@ -44044,8 +44482,9 @@ function openReply(id) {
   REPLY_VISITS.set(id, (REPLY_VISITS.get(id) || 0) + 1);
   const replyBox = { id, flip: false, toggle: null, el: createReplyBox(pin) };
   setReply(replyBox);
+  host?.append(replyBox.el);
   OPEN_CARDS.add(id);
-  setSide(true);
+  if (!host) setSide(true);
   drawPins();
   const field = replyNote(replyBox),
     draft = REPLY_DRAFT.get('reply:' + id);
@@ -44114,6 +44553,7 @@ function sendReply() {
     if (err && !(SIDE_OPEN && boxErrorLine && boxErrorLine.getClientRects().length))
       lineNote(err, NOTICE_KIND.ERR, null, { dot: NOTICE_DOT.SIDE, literal: true });
   };
+  const anchor = replyBox.el.closest('.mark-review')?.getBoundingClientRect();
   REPLY_DRAFT.delete('reply:' + id);
   setReply(null);
   drawPins(); // the box closes at once; the post waits for its undo
@@ -44154,9 +44594,9 @@ function sendReply() {
   );
   const note = deferredNote(
     pendingSend,
-    NOTICE_PLACE.CARD,
+    anchor ? NOTICE_PLACE.CHIP : NOTICE_PLACE.CARD,
     translateTemplate(reopens ? '핀 #{id} 다시 열어 에이전트에게 보냄' : '#{id} 에 답글을 남겼습니다', { id }),
-    { pin: id, sec: section },
+    { pin: id, sec: section, anchor },
   );
   // Keyboard users (Ctrl+Enter) land on [되돌리기], so Enter undoes; the reply still goes when its undo does.
   const undoButton = document.querySelector('[data-act="notice-act"][data-n="' + note.n + '"]');
@@ -46418,12 +46858,12 @@ window.addEventListener('pagehide', syncDraft);
 // has no parent menu. Explicit close always dismisses the whole interaction.
 function prepareMenuReturn(dialog, opener) {
   const back = findElement(dialog, '.more-back', HTMLButtonElement);
-  const scroll = $('#more').scrollTop;
+  const scroll = $('#more-content').scrollTop;
   back.hidden = false;
   const resume = () => {
     dialog.close();
     openMore($('#more').dataset.group);
-    $('#more').scrollTop = scroll;
+    $('#more-content').scrollTop = scroll;
     // Access refreshes its member count by rebuilding the menu entry.
     const entry = opener.isConnected ? opener : document.getElementById(opener.id);
     entry?.focus({ preventScroll: true });
@@ -46890,7 +47330,18 @@ document.addEventListener('click', (event) => {
       setRevisionWhole(!COMPARISON_SCOPE.whole);
       break;
     case 'mark-jump':
-      if (id !== null) visitPin(id, true);
+      if (id !== null) {
+        openMarkReview(id, event.detail === 0, {
+          confirmPin,
+          openReply,
+          showInlineChange,
+          showCard(pin, keyboard) {
+            visitPin(pin, true);
+            if (keyboard) focusCard(pin);
+          },
+        });
+        if (SIDE_OPEN) visitPin(id, true);
+      }
       break;
     case 'close':
       if (id !== null) closePin(id);
@@ -47208,7 +47659,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
-    if (dismissReference(true)) {
+    if (dismissReference(true) || dismissMarkReview(true)) {
       event.preventDefault();
       return;
     }
@@ -47355,7 +47806,7 @@ async function boot() {
   const menuScroll = takeLanguageMenu();
   if (menuScroll !== null) {
     openMore();
-    $('#more').scrollTop = menuScroll;
+    $('#more-content').scrollTop = menuScroll;
     findElement($('#m-lang'), '[aria-checked=true]', HTMLButtonElement).focus({ preventScroll: true });
   }
   if (isMarkdownDoc())

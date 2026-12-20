@@ -974,10 +974,14 @@ class DesktopPanelCollapse(ViewerBase):
         self.assertTrue(page.locator("#list").is_visible())
 
     def test_whatever_needs_the_panel_opens_a_collapsed_one_without_remembering(self):
-        """A mark badge, a pin link, the review list and an in-text #N all open it; the saved choice stays."""
+        """Only explicit navigation opens a folded panel. A badge previews the note in place."""
         page = self.view(DESK, prefs={"sideClosed": True})
+        page.locator(".mark [data-act=mark-jump]").first.click()
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertTrue(page.is_visible(".mark-review .mark-result"))
+        self.assertFalse(page.is_visible(".mark-confirm"))
         steps = [
-            ("mark", lambda: page.locator(".mark [data-act=mark-jump]").first.click()),
+            ("card", lambda: page.click(".mark-card")),
             ("link", lambda: page.evaluate("openPinFromLink(DOC,1)")),
             ("review", lambda: page.evaluate("gotoReview()")),
             ("ref", lambda: page.evaluate("gotoPinRef(2)")),
@@ -4784,11 +4788,14 @@ class PhoneMoreAndHelp(ViewerBase):
                 with self.subTest(w=w, lang=lang):
                     page = self.view(touch_device(w, h), lang=lang)
                     page.tap("#btn-settings")
+                    tabs = page.locator("#more-groups")
+                    bounds = tabs.bounding_box()
                     for group in ("settings", "document", "pins", "view"):
                         if group != "settings":
                             page.tap(f"#more-groups [data-group={group}]")
                         self.assertEqual(page.get_attribute("#more-groups [aria-pressed=true]", "data-group"), group)
                         self.assertEqual(page.is_visible("#more-info"), group == "document")
+                        self.assertEqual(tabs.bounding_box(), bounds)
                         self.assertEqual(
                             page.locator("#more [data-tools]:visible").evaluate_all(
                                 "es => [...new Set(es.map(e => e.dataset.tools))]"
@@ -5958,11 +5965,11 @@ class BarAndSheets(ViewerBase):
                 page = self.more_view(touch_device(908, height))
                 box = page.locator("#more").bounding_box()
                 self.assertLessEqual(box["height"], height - 48 + 1)
-                page.evaluate("document.querySelector('#more').scrollTop=1e6")
+                page.evaluate("document.querySelector('#more-content').scrollTop=1e6")
                 settle(page)
                 got = page.evaluate(
                     "()=>{const d=document.querySelector('#more').getBoundingClientRect(),h=document.querySelector('#more .more-top').getBoundingClientRect(),"
-                    "f=document.querySelector('#more-foot').getBoundingClientRect(); return [h.top-d.top<=1.5, f.bottom<=d.bottom+0.5, document.querySelector('#more').scrollTop>0];}"
+                    "f=document.querySelector('#more-foot').getBoundingClientRect(); return [h.top-d.top<=1.5, f.bottom<=d.bottom+0.5, document.querySelector('#more-content').scrollTop>0];}"
                 )
                 self.assertEqual(got, [True, True, scroll])
 
@@ -7814,6 +7821,8 @@ class SelectModeBar(ViewerBase):
         """Press the toggle with a finger until the mode is on (on=True) or off, and let the page settle."""
         self.tap(self.cdp(page), *self.center(page, "#btn-select"))
         page.wait_for_function("SELMODE===%s" % ("true" if on else "false"))
+        # Chromium can keep the touch :active fill past the click and the last animation frame of the mode bar.
+        page.wait_for_selector("#btn-select:not(:active)", timeout=5000)
         settle(page)
 
     def test_the_toggle_reports_its_state_with_aria_pressed_and_the_accent_fill(self):

@@ -192,7 +192,7 @@ function switchLang(lang: string | undefined) {
   if ((lang !== UI_LANG.KO && lang !== UI_LANG.EN) || lang === LANG) return;
   try {
     localStorage.setItem('limnLang', lang);
-    if ($('#more').open) sessionStorage.setItem('limnLanguageMenu', String($('#more').scrollTop));
+    if ($('#more').open) sessionStorage.setItem('limnLanguageMenu', String($('#more-content').scrollTop));
   } catch (error) {}
   const address = new URL(window.location.href);
   address.searchParams.delete('lang');

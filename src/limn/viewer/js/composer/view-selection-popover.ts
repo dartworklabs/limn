@@ -280,6 +280,7 @@ export {
   openSelectionPopover,
   wantsSelectionPopover,
   placeSelectionPopover,
+  popPlace,
   handPopoverToComposer,
   isSelectionPopoverOpen,
 };

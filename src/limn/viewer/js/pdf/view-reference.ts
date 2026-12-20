@@ -5,7 +5,7 @@ import { translate, translateTemplate } from '../platform/i18n.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { $, eventElement } from '../platform/dom.ts';
 import { VECTOR_PDF } from './state-vector.ts';
-import { popoverFreeArea } from './view-area.ts';
+import { bindReferenceFrame, positionReference } from './view-reference-frame.ts';
 
 type Reference = { source: HTMLButtonElement; doc: PdfDocument; destination: string | PdfDestination };
 interface Preview {
@@ -92,29 +92,6 @@ function referenceButton(label: string, icon: string, action: () => void) {
   return button;
 }
 
-function positionReference(current: Preview) {
-  const { panel, link } = current,
-    bounds = link.source.getBoundingClientRect(),
-    area = popoverFreeArea();
-  const gap = 8,
-    below = area.bottom - bounds.bottom,
-    above = bounds.top - area.top;
-  const width = Math.min(620, area.right - area.left - 2 * gap);
-  const height = Math.min(410, Math.max(below, above) - 2 * gap);
-  if (width < 132 || height < 88) return false;
-  const left = Math.max(
-    area.left + gap,
-    Math.min(bounds.left + bounds.width / 2 - width / 2, area.right - gap - width),
-  );
-  Object.assign(panel.style, {
-    width: width + 'px',
-    height: height + 'px',
-    left: left + 'px',
-    top: (below >= above ? bounds.bottom + gap : bounds.top - gap - height) + 'px',
-  });
-  return true;
-}
-
 async function drawReference(current: Preview) {
   const {
     link: { source, doc, destination },
@@ -125,7 +102,7 @@ async function drawReference(current: Preview) {
   const index = typeof target[0] === 'number' ? target[0] : await doc.getPageIndex(target[0]);
   if (!Number.isInteger(index) || index < 0 || index >= doc.numPages || preview !== current) return;
   const page = await doc.getPage(index + 1);
-  if (preview !== current || !source.isConnected || doc !== VECTOR_PDF.doc || !positionReference(current)) return;
+  if (preview !== current || !source.isConnected || doc !== VECTOR_PDF.doc || !positionReference(panel, source)) return;
   const view = page.getViewport({ scale: 1 });
   const kind = target[1]?.name;
   const x = target[2],
@@ -147,10 +124,14 @@ async function drawReference(current: Preview) {
   const label = document.createElement('span');
   label.textContent = translate('참조 미리보기') + ' · ' + title;
   let zoomed = false;
-  function fit() {
+  function fit(apply?: () => void) {
+    // Keep the first visible row and column under a resize, including after manual scrolling.
+    const row = apply ? body.scrollTop / canvas.offsetHeight : top;
+    const column = apply ? body.scrollLeft / canvas.offsetWidth : atX;
+    apply?.();
     canvas.style.width = zoomed ? '200%' : '100%';
-    body.scrollTop = canvas.offsetHeight * top - Math.min(40, body.clientHeight / 5);
-    body.scrollLeft = Number.isFinite(atX) ? canvas.offsetWidth * atX - 24 : 0;
+    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : Math.min(40, body.clientHeight / 5));
+    body.scrollLeft = Number.isFinite(column) ? canvas.offsetWidth * column - (apply ? 0 : 24) : 0;
   }
   const zoom = referenceButton(translate('확대'), 'plus', () => {
     zoomed = !zoomed;
@@ -158,12 +139,18 @@ async function drawReference(current: Preview) {
     setHtml(zoom, html`${lucideIcon(zoomed ? 'move-horizontal' : 'plus')}`);
     fit();
   });
+  const expand = document.createElement('button');
+  expand.type = 'button';
+  expand.className = 'btn-ghost btn-icon ref-expand';
+  expand.setAttribute('aria-label', translate('미리보기 최대화'));
   head.append(
     label,
     zoom,
+    expand,
     referenceButton(translate('닫기'), 'x', () => dismissReference(true)),
   );
   panel.append(head, body);
+  bindReferenceFrame(panel, head, expand, fit);
   const context = canvas.getContext('2d');
   if (!context) return;
   const scale = Math.min(1600 / view.width, 3000 / view.height, Math.sqrt(3000000 / (view.width * view.height)));
@@ -174,7 +161,7 @@ async function drawReference(current: Preview) {
   current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
   await current.task.promise;
   current.task = undefined;
-  if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(current)) return;
+  if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(panel, source)) return;
   body.append(canvas);
   document.body.append(panel);
   fit();

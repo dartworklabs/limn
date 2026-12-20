@@ -66,8 +66,19 @@ body.lay-wide #more .more-top{padding-top:var(--space-2)}
 #more-label{display:inline-flex;align-items:center;gap:var(--space-2);min-width:0;font-size:var(--text-xl);font-weight:600;color:var(--foreground)}
 #more-label b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-block:var(--space-1)}   /* trimmed (text-box) and clipped: room for the ink past the cap height and the baseline, as #btn-pos .nm */
 #more .more-dot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--brand)}
-#more .more-info{margin:0 0 var(--space-2);font-size:var(--text-sm);line-height:18px;color:var(--muted-foreground)}
-#more .more-info .mc{display:inline-block;max-width:100%;overflow-wrap:anywhere}   /* moves to the next line whole; breaks inside only when wider than a line */
+/* Keep the tab strip and footer still. Reserve three command rows and the two metadata lines.
+   Only the contents scroll on short screens or when long names need more room. */
+#more[open]:not([data-zoom-only]){display:flex;flex-direction:column}
+#more :is(.more-top,#more-groups,.more-foot){flex:none}
+#more-content{margin-inline:calc(-1 * var(--space-1));padding-inline:var(--space-1);height:calc(3 * var(--hit) + 2 * 18px + 2 * var(--space-5));min-height:0;overflow:auto;overscroll-behavior:contain}
+#more[data-zoom-only] #more-content{display:contents}
+#more .more-info{margin:0;padding-block:var(--space-2);padding-right:var(--space-3);font-size:var(--text-sm);line-height:18px;color:var(--muted-foreground)}
+#more .meta-line{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-2)}
+#more .meta-line+.meta-line{margin-top:var(--space-1)}
+#more .more-info .mc{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#more .meta-line:first-child .mc:first-child{font-weight:600;color:var(--foreground)}
+#more .meta-line:first-child .mc:nth-child(3){margin-left:auto;font-family:var(--font-mono)}
+#more .meta-line:last-child .mc:last-child{margin-left:auto}
 #more :is(.more-view,.more-grid){border-top:1px solid var(--border);padding:var(--space-2) 0}
 /* The view group is one two-column grid - labels (as wide as the widest, at most 96px of text) | controls - so every control
    starts on one line; a row is its two cells. */

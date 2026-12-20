@@ -205,15 +205,15 @@ class MovedMarkup(unittest.TestCase):
             "\n".join(
                 [
                     extract_js_fn("who"),
-                    extract_js_fn("commitShown"),
                     extract_js_fn("moreInfo"),
-                    "console.log(JSON.stringify(String(moreInfo({main:'a<b>/c_d.tex',pages:[1,2],head:'-',"
-                    "built_at:'2026-01-02T03:04:05'},{name:'Kim & Lee'}))));",
+                    "console.log(JSON.stringify(String(moreInfo('a<b>/c_d.tex','2쪽','',"
+                    "'2026-01-02 03:04',{name:'Kim & Lee'}))));",
                 ]
             )
         )
         self.assertEqual(
             out,
-            '<span class="mc">a&lt;b&gt;/<wbr>c_<wbr>d.<wbr>tex</span> · <span class="mc">2쪽</span><br>'
-            '<span class="mc">01-<wbr>02 03:04 빌드</span> · <span class="mc">나: Kim &amp; Lee</span>',
+            '<span class="meta-line"><span class="mc">a&lt;b&gt;/<wbr>c_<wbr>d.<wbr>tex</span>'
+            '<span class="mc">2쪽</span></span><span class="meta-line">'
+            '<span class="mc">01-<wbr>02 03:04 빌드</span><span class="mc">나: Kim &amp; Lee</span></span>',
         )

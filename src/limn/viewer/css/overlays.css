@@ -100,3 +100,18 @@ body.selmode .pdf-ref{pointer-events:none}
 .ref-body{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;background:var(--card)}
 .ref-body canvas{display:block}
 @media(pointer:coarse){.ref-head .btn-icon{width:var(--control-h-touch);height:var(--control-h-touch)}}
+.ref-head{flex:none;cursor:grab;user-select:none;touch-action:none}
+.ref-head:active{cursor:grabbing}
+.ref-head:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
+.ref-head span{display:block;min-width:0}
+.ref-head::before{content:"";width:10px;height:16px;flex:none;margin-right:var(--space-1);
+  background:radial-gradient(circle,currentColor 1px,transparent 1.4px) center/5px 5px;color:var(--muted-foreground)}
+.ref-expand::before{content:"";width:14px;height:12px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:var(--radius-sm)}
+.ref-full .ref-expand::before{width:11px;height:10px;transform:translate(-2px,2px);box-shadow:2px -2px 0 -1px var(--popover),3px -3px currentColor}
+.ref-resize{position:absolute;bottom:0;right:0;width:var(--control-h);height:var(--control-h);
+  cursor:nwse-resize;touch-action:none;user-select:none;color:var(--muted-foreground)}
+.ref-resize::after{content:"";position:absolute;right:var(--space-1);bottom:var(--space-1);width:16px;height:16px;
+  background:linear-gradient(135deg,transparent 40%,currentColor 41% 47%,transparent 48% 60%,currentColor 61% 67%,transparent 68%)}
+.ref-full .ref-head{cursor:default}
+.ref-full .ref-head::before,.ref-full .ref-resize{display:none}
+@media(pointer:coarse){.ref-resize{width:var(--hit);height:var(--hit)}}

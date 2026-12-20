@@ -849,6 +849,8 @@ class FrontendMobileStructure(unittest.TestCase):
                 "#revision-pdf",
                 "#grip",
                 "#right",
+                ".ref-head",
+                ".ref-resize",
                 "body.selmode .pg",
                 "body.lay-narrow #sheet-grip",
                 "body.lay-narrow #bar1",
@@ -1966,7 +1968,7 @@ class FrontendNotices(unittest.TestCase):
     def test_the_chip_takes_presses_and_touch_buttons_answer_44px(self):
         """A save's chip takes presses although its mark lets them through, and on touch every message button answers a
         44px hit from its ::after."""
-        chip = dict(self.rules(r"^\.mark>\.nt-chip$")[0][1])
+        chip = dict(self.rules(r"^:is\(\.mark,#sel-mode\)>\.nt-chip$")[0][1])
         self.assertEqual(chip["pointer-events"], "auto")
         coarse = self.css[self.css.index("@media (pointer:coarse){\n  .nt-acts button{") :]
         self.assertIn(
@@ -2426,7 +2428,8 @@ class FrontendHoverForMouse(unittest.TestCase):
             css,
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 4)
+        self.assertIn(".ref-head:active{cursor:grabbing}", rules)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 5)
         self.assertIn("box-shadow:none;--face-fill:var(--accent)", rules)
         self.assertIn('button:active:not(:disabled,[aria-disabled="true"])', rules)
         self.assertIn(':active[aria-expanded=false]:not(:disabled,[aria-disabled="true"])>.pin-face', rules)
@@ -4930,7 +4933,7 @@ class FrontendThread(unittest.TestCase):
             sq("body.reopen=replyBox.toggle==='reopen'"), sq(send)
         )  # the one override: [상태 유지] / [다시 열기]
         self.assertIn("deferred(", send)  # sent when its undo in the card goes away
-        self.assertIn(sq("deferredNote(pendingSend,NOTICE_PLACE.CARD,"), sq(send))
+        self.assertIn(sq("deferredNote(pendingSend,anchor?NOTICE_PLACE.CHIP:NOTICE_PLACE.CARD,"), sq(send))
 
     def test_compact_collapsed_card_hides_thread(self):
         """A collapsed compact card hides its badges, quote line, comment head, note, actions, thread and the review

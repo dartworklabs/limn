@@ -1,0 +1,43 @@
+import { markHiddenHtml } from '../platform/hidden-chars.ts';
+import { translate } from '../platform/i18n.ts';
+import { html, type Html } from '../platform/markup.ts';
+import { commonSubsequence } from '../revisions/view-rendered-compare.ts';
+import type { InlineEdit } from './rules-inline-change.ts';
+
+/** Keep intervening punctuation and space, and mark one run per change instead of wrapping every word. */
+function markedPassage(words: string[], changed: Set<number>) {
+  const runs: Html[] = [];
+  for (let start = 0; start < words.length;) {
+    const mark = changed.has(start);
+    let end = start + 1;
+    while (end < words.length && changed.has(end) === mark) end++;
+    const text = markHiddenHtml(words.slice(start, end).join(''));
+    runs.push(mark ? html`<mark>${text}</mark>` : text);
+    start = end;
+  }
+  return runs;
+}
+
+/** Read in document order even in a phone-sized popover. Keep the author's commands and mathematical notation
+ * literal. Guessing at TeX markup here could make a real change disappear from the review. */
+function inlinePassages(edits: InlineEdit[], inferred: boolean) {
+  const budget = { left: 200000 };
+  const words = (text: string) => text.match(/[\p{L}\p{N}\p{M}]+|[ \t]+|./gsu) || [];
+  const passages = edits.map(({ before, after }) => {
+    const left = words(before),
+      right = words(after);
+    const gone = new Set<number>(),
+      added = new Set<number>();
+    for (const step of commonSubsequence(left, right, (first, second) => first === second, budget)) {
+      if (step.a < 0) added.add(step.b);
+      if (step.b < 0) gone.add(step.a);
+    }
+    return html`<div class="review-change-pair">
+      ${before ? html`<div class="review-change-before"><strong>${translate('이전 버전')}</strong><div translate="no">${markedPassage(left, gone)}</div></div>` : ''}
+      ${after ? html`<div class="review-change-after"><strong>${translate('이후 버전')}</strong><div translate="no">${markedPassage(right, added)}</div></div>` : ''}
+    </div>`;
+  });
+  return html`${inferred ? html`<small>${translate('핀 자리로 추정')}</small>` : ''}${passages}`;
+}
+
+export { inlinePassages };

@@ -1571,6 +1571,7 @@ function ringPinBlocks(
 export {
   RENDERED_COMPARE,
   clearRenderedCompare,
+  commonSubsequence,
   drawCompareNavigator,
   isDrawnFromMarkdown,
   restateCompareStatus,

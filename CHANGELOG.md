@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.86 — 2026-12-20
+
+- Review your pins directly on the manuscript. Select a number to read the response,
+  compare changed wording, reply or confirm. A folded pin list stays folded, and you
+  can undo a reply or confirmation where you made it.
+- PDF reference previews use the available reading area. Drag the title bar to move
+  a preview, resize it from the corner or expand it for a closer look.
+- Keep the tools menu tabs in place when switching sections. Document details now
+  appear below the tabs, with build and account information on a separate line.
+- The `pins.md` format and HTTP API are unchanged.
+
 ## 0.4.85 — 2026-12-20
 
 - On phones and tablets, the pin button turns into a close button in the same spot at the

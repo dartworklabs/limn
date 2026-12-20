@@ -473,8 +473,7 @@ class CoveredMarksSeen(BrowserBase):
         """The tablet, the sheet open, the focus and its description on a badge Tab brought up from below it. The pages
         scrolled back until the badge is under the sheet: its description goes and does not come back, the focus stays on
         it - still a stop, since a scroll can show it - and the next Tab rests on the next badge, brought out and seen. With
-        the sheet closed, Enter on a badge low on the screen opens the sheet over it: it is brought out above the sheet,
-        still focused."""
+        the sheet closed, Enter previews the note without opening the sheet. Escape returns focus to the same visible badge."""
         page = self.open_device(touch(768, 1024))
         page.tap("#btn-side")
         settle(page)
@@ -498,7 +497,9 @@ class CoveredMarksSeen(BrowserBase):
         low = self.walk_to(page, lambda m: m["y"] > 700)
         page.keyboard.press("Enter")
         settle(page)
-        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertTrue(page.is_visible(".mark-card:focus"))
+        page.keyboard.press("Escape")
         out = page.evaluate(SEEN)
         self.assertEqual((out["id"], out["seen"]), (low["id"], True), out)
 

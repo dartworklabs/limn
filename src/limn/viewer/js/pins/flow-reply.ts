@@ -53,9 +53,10 @@ function replyServerNote(id: number, predicted: boolean, data: ReplyAnswer | nul
     : translateTemplate('#{id} 은 다시 열리지 않고 답글로만 남았습니다', { id });
 }
 /**
- * Focus the existing box, or open pin id with copied draft hints and a reset override; expand the panel for a new box.
+ * Focus the existing box, or open one with copied draft hints and a reset override.
+ * A badge can host it on the manuscript without opening a folded sheet.
  */
-function openReply(id: number) {
+function openReply(id: number, host?: HTMLElement) {
   if (REPLY && REPLY.id === id) {
     const field = replyNote(REPLY);
     if (field) field.focus();
@@ -66,8 +67,9 @@ function openReply(id: number) {
   REPLY_VISITS.set(id, (REPLY_VISITS.get(id) || 0) + 1);
   const replyBox: ReplyBox = { id, flip: false, toggle: null, el: createReplyBox(pin) };
   setReply(replyBox);
+  host?.append(replyBox.el);
   OPEN_CARDS.add(id);
-  setSide(true);
+  if (!host) setSide(true);
   drawPins();
   const field = replyNote(replyBox),
     draft = REPLY_DRAFT.get('reply:' + id);
@@ -136,6 +138,7 @@ function sendReply() {
     if (err && !(SIDE_OPEN && boxErrorLine && boxErrorLine.getClientRects().length))
       lineNote(err, NOTICE_KIND.ERR, null, { dot: NOTICE_DOT.SIDE, literal: true });
   };
+  const anchor = replyBox.el.closest('.mark-review')?.getBoundingClientRect();
   REPLY_DRAFT.delete('reply:' + id);
   setReply(null);
   drawPins(); // the box closes at once; the post waits for its undo
@@ -176,9 +179,9 @@ function sendReply() {
   );
   const note = deferredNote(
     pendingSend,
-    NOTICE_PLACE.CARD,
+    anchor ? NOTICE_PLACE.CHIP : NOTICE_PLACE.CARD,
     translateTemplate(reopens ? '핀 #{id} 다시 열어 에이전트에게 보냄' : '#{id} 에 답글을 남겼습니다', { id }),
-    { pin: id, sec: section },
+    { pin: id, sec: section, anchor },
   );
   // Keyboard users (Ctrl+Enter) land on [되돌리기], so Enter undoes; the reply still goes when its undo does.
   const undoButton = document.querySelector('[data-act="notice-act"][data-n="' + note.n + '"]');

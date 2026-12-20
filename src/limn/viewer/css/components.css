@@ -408,3 +408,20 @@ body.band-phone .pv.pv-lean .pv-cn{visibility:hidden}   /* its place kept: the l
 .cc{unicode-bidi:isolate;display:inline-block;position:relative;margin:0 1px;padding:0 2px;border:1px solid var(--status-warning);
   border-radius:var(--radius-sm);font-family:var(--font-mono);font-size:var(--text-xs);line-height:1.3;color:var(--muted-foreground);vertical-align:baseline;white-space:nowrap}
 .cc::before{content:attr(data-cc)}
+
+/* Direct review beside a numbered mark. The card and the popover share one reply box. */
+.mark-review{position:fixed;z-index:15;width:max-content;overflow:auto;overscroll-behavior:contain;
+  padding:var(--space-2);color:var(--popover-foreground);background:var(--note-paper);
+  border-radius:var(--radius-lg);box-shadow:var(--shadow-note);font-size:var(--text-base)}
+.mark-review:has(.reply-box,.mark-changes:not([hidden])){width:420px}
+.mark-review-bar{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1)}
+.mark-review button,.mark.rv button.mark-jump{-webkit-tap-highlight-color:transparent}
+@media (pointer:coarse){.mark-review-bar button.btn-sm:not(.btn-icon){padding-inline:var(--space-1);font-size:var(--text-sm)}}
+.mark-review-bar .mark-card{margin-right:auto;color:var(--status-review);font-weight:700;gap:0;padding-inline:var(--space-1)}
+.mark-review-bar .mark-change[aria-expanded=true]{background:var(--accent);color:var(--foreground)}
+.mark-review:has(.reply-box) :is(.mark-reply,.mark-confirm){display:none}
+.mark-review .mark-result{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;
+  max-width:32ch;overflow:hidden;overflow-wrap:anywhere;margin:var(--space-1) var(--space-1) 0}
+.mark-review:has(.reply-box,.mark-changes:not([hidden])) .mark-result{display:none}
+body.lay-narrow .mark-review textarea{font-size:var(--text-xl)}
+@media (forced-colors:active){.mark-review{outline:1px solid CanvasText}}
