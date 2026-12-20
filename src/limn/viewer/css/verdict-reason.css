@@ -2,12 +2,12 @@
    docs/handbook/viewer.md §판정 핀). The line's own box, sizes and rows are components.css's. */
 
 /* The pressed word: the line's current verdict - or the word a save on the line is for - filled (aria-pressed, a toggle,
-   pressPageVerdict). The primary fill for an ordinary word, the destructive fill for a confirm word (삭제). Above the line's
-   button edge (.pv .vd-b, 0,2,0) and the armed confirm word's look. */
-.pv .vd-b[aria-pressed=true]{background:var(--primary);border-color:var(--primary);color:var(--primary-foreground);font-weight:600}
-.pv .vd-b.vd-confirm[aria-pressed=true]{background:var(--destructive);border-color:var(--destructive);color:var(--destructive-foreground)}
-@media (hover:hover){.pv .vd-b[aria-pressed=true]:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--primary) 88%,var(--foreground));color:var(--primary-foreground)}
-  .pv .vd-b.vd-confirm[aria-pressed=true]:where(:not(:disabled,[aria-disabled="true"])):hover{background:color-mix(in srgb,var(--destructive) 88%,var(--foreground));color:var(--destructive-foreground)}}
+   pressPageVerdict). The primary fill for an ordinary word, the destructive fill for a confirm word (삭제). Keep the line's
+   transparent inset and background clip in every state. */
+.pv .vd-b[aria-pressed=true]{background-color:var(--primary);color:var(--primary-foreground);font-weight:600}
+.pv .vd-b.vd-confirm[aria-pressed=true]{background-color:var(--destructive);color:var(--destructive-foreground)}
+@media (hover:hover){.pv .vd-b[aria-pressed=true]:where(:not(:disabled,[aria-disabled="true"])):hover{background-color:color-mix(in srgb,var(--primary) 88%,var(--foreground));color:var(--primary-foreground)}
+  .pv .vd-b.vd-confirm[aria-pressed=true]:where(:not(:disabled,[aria-disabled="true"])):hover{background-color:color-mix(in srgb,var(--destructive) 88%,var(--foreground));color:var(--destructive-foreground)}}
 /* What a save on the line is doing ('보류 저장 중…') and how long an armed confirm word waits ('4초 안에 한 번 더 누르면 저장'). */
 .pv .pv-busy{color:var(--muted-foreground)}
 .pv .pv-arm{color:color-mix(in srgb,var(--destructive) 80%,var(--foreground));font-weight:600}   /* 4.5:1 and more on the line's grey (the danger hue alone read 4.2:1) */
