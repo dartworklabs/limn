@@ -160,6 +160,8 @@ interface DocumentWork {
   cancelRepick(): void;
   /** Ends the selection and closes the composer; clearNote drops its note too. */
   cancelSelection(clearNote: boolean): void;
+  /** Drop a displayed or pending translation when the PDF build no longer matches. */
+  syncSelectionTranslation(): void;
   /** Whether the open edit card holds a change not saved. */
   editDirty(): boolean;
   /** Closes the edit card. */

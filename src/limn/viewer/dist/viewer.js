@@ -8699,6 +8699,8 @@ function returnToSpot() {
 // (rebuildSources). the meta snapshots refreshDoc has had to apply, counted (a waiting one is dropped once a newer one
 // came)
 let REFRESH_GEN = 0;
+/** Apply the latest snapshot for this visit, invalidating work on replaced pages before redrawing them.
+ * A failed metadata read leaves the current document in place and rejects. */
 async function refreshDoc(meta) {
   let anchor = topAnchor();
   const visitDoc = DOC,
@@ -8729,7 +8731,9 @@ async function refreshDoc(meta) {
   rebuildSources(visitDoc).forEach(sourceOk);
   META_BY.set(visitDoc, snapshot);
   const same = META && snapshot.pages.length === META.pages.length;
+  const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);
+  if (changedBuild) documentWork().syncSelectionTranslation();
   drawMeta();
   // The canvas was drawn from the old PDF - it's torn down to show the new PNG first, then redrawn once the new build's
   // PDF is opened. A page whose paper size changed (a figure drawn again larger) takes its new width at the same scale
@@ -11136,8 +11140,8 @@ function restoreView(view) {
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
 // (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
 // translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
-// Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
-// the person has moved on from since).
+/** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
+ * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
   doc,
   { keepMode = false, arrive } = {},
@@ -11152,9 +11156,12 @@ async function switchDoc(
     if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
     saveView();
   }
+  const endSelection = () => {
+    if (COMPOSE.current || COMPOSE.picking || !$('#composer').hidden) documentWork().cancelSelection(false);
+  };
   documentWork().parkDraft();
   documentWork().cancelRepick();
-  if (COMPOSE.current || !$('#composer').hidden) documentWork().cancelSelection(false);
+  endSelection();
   if (EDITOR.current && !documentWork().editDirty()) documentWork().cancelEdit();
   let meta = META_BY.get(doc),
     cached = !!meta;
@@ -11182,6 +11189,8 @@ async function switchDoc(
       documentWork().restoreDraft();
       return false;
     }
+    // The old PDF was still interactive during the read. Its pick and translation must end before DOC changes.
+    endSelection();
   }
   // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
   // measurable to save and restore their reading positions. Restore the mode in the same frame.
@@ -15849,8 +15858,8 @@ async function bootVector() {
   }
   await openVectorDocument();
 }
-// Opens the PDF for the currently displayed build (META.pages_build). A PDF whose page count differs from the pages on
-// screen is never used: its coordinates would be off.
+/** Open the displayed build and resume pending quote and translation lookups, including offscreen selections.
+ * A PDF whose page count differs from the pages on screen is never used: its coordinates would be off. */
 async function openVectorDocument() {
   // A Markdown document has no PDF: the PDF work still pending for the document left (its fetch, outline, pages) is
   // stale from here, or its outline would land over the Markdown headings.
@@ -15918,6 +15927,7 @@ async function openVectorDocument() {
   if (old && old !== doc && !isVectorCached(old)) closeVectorDocument(old);
   scheduleVectorDraw(0);
   pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
+  pageSelection().syncSelectionTranslation();
 }
 
 // PDF.js resources held by the current comparison.
@@ -26411,7 +26421,7 @@ function mentionPlace() {
     : was;
 }
 // The action row of that input field that the @-list must never cover: reply/reopen [취소][보내기], edit [저장], the
-// note popover by the box [자세히 →][저장], composer panel [취소][핀 저장].
+// note popover by the box [자세히][한국어로 번역][저장], composer panel [취소][핀 저장].
 function mentionGuard(field) {
   const box = field.closest('.reply-box,.edit,#sel-pop');
   return box ? box.querySelector('.r-acts,.e-acts,.sp-acts') : field.id === 'note' ? $('#c-actions') : null;
@@ -26434,7 +26444,7 @@ function mentionTop(
   if (guardRect && guardRect.bottom + gap + listHeight <= bottom) return guardRect.bottom + gap;
   return Math.max(top + gap, Math.min(fieldRect.bottom + gap, bottom - listHeight - gap));
 }
-// The @-list's spot by the note popover's field, whose action row ([자세히 →][저장]) it never covers: mentionTop's spot
+// The @-list's spot by the note popover's field, whose action row it never covers: mentionTop's spot
 // when one of (1)-(3) holds all listHeight px of the list (max null). Otherwise (a short window) not mentionTop's (4),
 // which covers the field and that row, but the roomiest of (1)-(3), the list cut to its room (max px; the list
 // scrolls). Pure.
@@ -27509,11 +27519,11 @@ function clearPendingSave() {
 
 // ---------------------- The note popover by the selection box (docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모')
 // With a mouse on the desktop and mid layouts, a drag that ends opens a small popover under the dashed box - under
-// every piece of it in view when the chosen range prints as several (shownSpan): the location, a note field, [자세히 →] and [저장], so the note can be written where the eye already is. The field is the
+// every piece of it in view when the chosen range prints as several (shownSpan): the location, a note field, [자세히] and [저장], so the note can be written where the eye already is. The field is the
 // composer's note - one value, edited from either place - and [저장] and Ctrl/⌘+Enter take savePin(), the composer's
 // own path, so the saved chip with its undo and every rule of §알림 자리 hold unchanged. '@' in the field offers the
 // composer's @-list by the field; a pick's tag is kept on the composer's note (composer/input-mentions.ts mentionModel).
-// [자세히 →] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
+// [자세히] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
 // click off the box cancel the selection as they do without it; a press on the popover is a press inside the box
 // (pressOutsideSelection). A closed phone or tablet sheet stays folded until Details.
 const SELECTION_POPOVER = $('#sel-pop'),
@@ -27673,9 +27683,11 @@ function placePickTools() {
   tools.style.top = Math.round(Math.max(area.top, Math.min(area.bottom - height, top))) + 'px';
   return tools.getBoundingClientRect();
 }
-// Puts the popover in the free area by the pieces of its selection in view - its box and the boxes beside it for the
-// range's other pieces (shownSpan, popPlace); hidden while no piece is in the area, scrolled out of it either way -
-// up, down or, zoomed in, to the side. An @-list open on its field goes with it, and closes while it is hidden.
+/**
+ * Keep the note by the visible selection pieces and clear of the mode buttons. A phone keeps the note even
+ * when the selection scrolls away. If a translation cannot fit, show the actions first and let the reader
+ * scroll back to the location. An open mention list follows the note and closes when the note hides.
+ */
 function placeSelectionPopover() {
   const tools = placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
@@ -27697,21 +27709,46 @@ function placeSelectionPopover() {
     span.top = Math.min(span.top, tools.top);
     span.bottom = Math.max(span.bottom, tools.bottom);
   }
-  const place = popPlace(
-    span || box,
-    area,
-    SELECTION_POPOVER.offsetWidth,
-    SELECTION_POPOVER.offsetHeight,
-    SELECTION_POPOVER_GAP,
-  );
-  // A tall selection can fill the viewport. Keep the controls clickable even
-  // when the note has to stand over part of the selection.
-  const noteHeight = SELECTION_POPOVER.offsetHeight;
+  const gap = SELECTION_POPOVER_GAP;
+  const room = area.bottom - area.top - 2 * gap;
+  const popover = SELECTION_POPOVER;
+  const translation = $('#sp-translation');
+  const content = translation.hidden ? 'note' : 'translation';
+  // Measure the regular layout again on resize. Keep following the actions unless the reader scrolled up.
+  const followActions =
+    popover.dataset.compact !== content || popover.scrollTop + popover.clientHeight >= popover.scrollHeight - 1;
+  delete popover.dataset.compact;
+  popover.style.maxHeight = tools || !translation.hidden ? room + 'px' : '';
+  const noteWidth = SELECTION_POPOVER.offsetWidth,
+    noteHeight = SELECTION_POPOVER.offsetHeight;
+  const place = popPlace(span || box, area, noteWidth, noteHeight, gap);
   if (tools && place.top < tools.bottom && place.top + noteHeight > tools.top) {
-    const above = tools.top - noteHeight - SELECTION_POPOVER_GAP;
+    const above = tools.top - noteHeight - gap;
     if (above >= area.top) place.top = Math.round(above);
-    else if (tools.bottom + noteHeight + SELECTION_POPOVER_GAP <= area.bottom)
-      place.top = Math.round(tools.bottom + SELECTION_POPOVER_GAP);
+    else if (tools.bottom + noteHeight + gap <= area.bottom) place.top = Math.round(tools.bottom + gap);
+    else if (place.left < tools.right && place.left + noteWidth > tools.left) {
+      // A long translation may fit only beside the tools. If neither side has room, stack the two
+      // against opposite edges, shrinking the scrollable translation before the note or actions.
+      const right = tools.right + gap,
+        left = tools.left - gap - noteWidth;
+      if (right + noteWidth <= area.right - gap) place.left = Math.round(right);
+      else if (left >= area.left + gap) place.left = Math.round(left);
+      else {
+        const toolsFirst = tools.top - area.top <= area.bottom - tools.bottom;
+        const strip = tools.height + gap;
+        $('#pick-tools').style.top = Math.round(toolsFirst ? area.top : area.bottom - tools.height) + 'px';
+        SELECTION_POPOVER.style.maxHeight = room - tools.height + 'px';
+        place.top = Math.round(toolsFirst ? area.top + strip : area.top + gap);
+      }
+    }
+  }
+  if (
+    popover.scrollHeight > popover.clientHeight &&
+    popover.querySelector('[data-act=translate-selection]:not([hidden])')
+  ) {
+    popover.dataset.compact = content;
+    // With the mode buttons stacked there may be room for just the result and note. Keep the result in view.
+    if (followActions) popover.scrollTop = translation.hidden ? popover.scrollHeight : translation.offsetTop;
   }
   // On a phone the folded sheet offers no second field when the keyboard scrolls the selection away.
   const shown = span !== null || LAYOUT === LAYOUT_MODE.NARROW;
@@ -27743,7 +27780,7 @@ $('#note').addEventListener('input', () => {
 SELECTION_POPOVER_FIELD.addEventListener('focus', () => {
   SELECTION_POPOVER_FIELD.value = $('#note').value;
 });
-// [자세히 →]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
+// [자세히]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
 // selection.
 function handPopoverToComposer() {
   const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
@@ -27874,6 +27911,178 @@ function cancelRepick() {
   }
 }
 
+/** Show an on-device Korean translation in both views of a PDF selection. The note and saved quote are independent. */
+
+const translationLanguages = { sourceLanguage: 'en', targetLanguage: 'ko' };
+const translationButtons = findAll(document, '[data-act=translate-selection]', HTMLButtonElement);
+const composerTranslationButton = findElement($('#composer'), '[data-act=translate-selection]', HTMLButtonElement);
+const translationOutputs = [$('#sp-translation'), $('#c-translation')];
+
+/** The released box owns its PDF text even when the server could not supply a pin location. */
+
+/** An in-memory Undo can restore the same drag and draft, but only in their original document visit and build. */
+const recoveredPassages = new WeakMap();
+
+/** A drag on the PNG can precede even the PDF.js import. Keep the request only as long as
+ * the released drag survives, including while its draft can be restored by Undo. */
+const waitingPassages = new WeakMap();
+
+/** Recover a drag after a missing source location or a delayed PDF read. Only a released text selection
+ * can supply a translation. Leave the chosen mode, pin quote and saved draft untouched. */
+async function recoverSelectionTranslation(region, downhill) {
+  const selection = COMPOSE.current;
+  const drag = releasedDrag(COMPOSE.box);
+  const build = region.pdf_build;
+  if (!drag || drag.region.page !== region.page || !build || build !== META?.pages_build) return;
+  if (selection && (drag.choice || selection.el || dragChoice(selection))) return;
+  if (selection && (selection.pdf_build !== build || selection.page !== region.page)) return;
+  const visit = captureVisit();
+  let text;
+  if (drag.choice) {
+    if (drag.choice.mode === 'area') return;
+    text = drag.choice[drag.choice.mode];
+  } else {
+    const read = dragPage(region.page);
+    if (!read) {
+      waitingPassages.set(drag, { visit, selection, region, downhill });
+      return;
+    }
+    waitingPassages.delete(drag);
+    const page = await read.ready;
+    if (!page || !currentVisit(visit) || build !== META?.pages_build || dragPage(region.page) !== read) return;
+    text = initialChoice(page, region.frac, downhill).text;
+  }
+  if (!text) return;
+  // A badge move advances the pick sequence without replacing the draft. Undo can also restore it after this read.
+  recoveredPassages.set(drag, { visit, selection, build, text });
+  if (selectedPassage() === text) await syncSelectionTranslation();
+}
+
+/** Prefer the chosen mode, including an explicit area. Recovered text belongs only to the original
+ * drag and its draft, or to the unmapped drag alone if there is no draft location. */
+function selectedPassage() {
+  const selection = COMPOSE.current;
+  const drag = releasedDrag(COMPOSE.box);
+  if (selection) {
+    if (!selection.pdf_build || selection.pdf_build !== META?.pages_build) return null;
+    const choice = selection.offline ? drag?.choice : dragChoice(selection);
+    if (choice) return choice.mode !== 'area' ? choice[choice.mode] : null;
+  }
+  const recovered = drag && recoveredPassages.get(drag);
+  return recovered &&
+    recovered.selection === selection &&
+    recovered.build === META?.pages_build &&
+    currentVisit(recovered.visit)
+    ? recovered.text
+    : null;
+}
+
+let offeredPassage = null;
+let openTranslation = null;
+
+/** Keep the two disclosures in step across a handoff to Details. Only the result is always in Korean. */
+function drawTranslation(text, language = document.documentElement.lang) {
+  for (const button of translationButtons) {
+    button.setAttribute('aria-expanded', String(!!text));
+    button.textContent = text ? translate('번역 닫기') : translate('한국어로 번역');
+  }
+  for (const output of translationOutputs) {
+    output.hidden = !text;
+    output.lang = language;
+    output.textContent = text;
+  }
+  placeSelectionPopover();
+}
+
+/** Closing during model setup or translation also invalidates callbacks that race the abort. */
+function closeTranslation() {
+  openTranslation?.abort();
+  openTranslation = null;
+  drawTranslation('');
+}
+
+/** Resume a PNG drag on PDF open or Undo. Check support without creating a translator.
+ * Unsupported or blocked language pairs leave the controls hidden. */
+async function syncSelectionTranslation() {
+  const drag = releasedDrag(COMPOSE.box);
+  const waiting = drag && waitingPassages.get(drag);
+  if (waiting && waiting.selection === COMPOSE.current && currentVisit(waiting.visit))
+    void recoverSelectionTranslation(waiting.region, waiting.downhill);
+  const passage = selectedPassage();
+  if (offeredPassage === passage) return;
+  offeredPassage = passage;
+  for (const button of translationButtons) button.hidden = true;
+  closeTranslation();
+  // A source refusal hides the location block. Move just the translation beside the error and restore its
+  // usual spot above the warning on the next selection.
+  const anchor = passage && !COMPOSE.current ? $('#c-body') : $('#c-warn');
+  if ($('#c-translation').nextElementSibling !== anchor) anchor.before(composerTranslationButton, $('#c-translation'));
+  const translator = window.Translator;
+  if (
+    !passage?.quote.trim() ||
+    typeof translator?.create !== 'function' ||
+    typeof translator.availability !== 'function'
+  )
+    return;
+  const visit = captureVisit();
+  try {
+    const availability = await translator.availability(translationLanguages);
+    if (!currentVisit(visit) || passage !== selectedPassage()) return;
+    if (availability !== 'available' && availability !== 'downloadable' && availability !== 'downloading') return;
+    for (const button of translationButtons) button.hidden = false;
+    placeSelectionPopover();
+  } catch {
+    // The browser can deny availability checks even when it exposes Translator.
+  }
+}
+
+/** Create in the click handler while user activation is live. Only this request may update its original passage. */
+async function toggleSelectionTranslation() {
+  if (openTranslation) {
+    closeTranslation();
+    return;
+  }
+  const passage = selectedPassage();
+  const translator = window.Translator;
+  if (!passage || passage !== offeredPassage || !translator || translationButtons.every((button) => button.hidden))
+    return;
+  const visit = captureVisit();
+  openTranslation = new AbortController();
+  const { signal } = openTranslation;
+  const current = () => !signal.aborted && currentVisit(visit) && selectedPassage() === passage;
+  drawTranslation(translate('번역기 준비 중…'));
+  let session;
+  try {
+    session = await translator.create({
+      ...translationLanguages,
+      signal,
+      monitor: (monitor) => {
+        monitor.addEventListener(
+          'downloadprogress',
+          () => {
+            if (!session && current()) drawTranslation(translate('언어 팩 다운로드 중…'));
+          },
+          { once: true, signal },
+        );
+      },
+    });
+    if (!current()) return;
+    drawTranslation(translate('번역 중…'));
+    const result = await session.translate(passage.quote, { signal });
+    if (!current()) return;
+    if (result.trim()) drawTranslation(result, 'ko');
+    else drawTranslation(translate('선택한 글을 번역하지 못했습니다.'));
+  } catch (error) {
+    if (!current()) return;
+    if (!session) drawTranslation(translate('번역기를 준비하지 못했습니다.'));
+    else if (error instanceof Error && error.name === 'QuotaExceededError')
+      drawTranslation(translate('더 짧게 선택해 주세요.'));
+    else drawTranslation(translate('선택한 글을 번역하지 못했습니다.'));
+  } finally {
+    session?.destroy();
+  }
+}
+
 // Draw, discard and restore the current composer selection.
 
 /** Capture editable composer fields by value - the suggested edit's switch, text and base among them; derived overlap
@@ -27904,7 +28113,9 @@ function composeFields() {
 function composeOwns(selection, box, visit, fields) {
   return currentVisit(visit) && COMPOSE.current === selection && COMPOSE.box === box && composeFields() === fields;
 }
+/** Offer the modes available for this drag. Only a resolved selection can offer translation. */
 function drawPickModes(selection) {
+  syncSelectionTranslation();
   const drag = releasedDrag(COMPOSE.box);
   for (const group of findAll(document, '.pick-modes', HTMLElement)) {
     const floating = group.id === 'pick-tools';
@@ -27932,9 +28143,13 @@ function choosePickMode(mode) {
   setComposeIntent(COMPOSE.intent + 1);
   renderComposer();
 }
+/** Keep selection actions in sync when lookup starts, finishes or is cancelled. */
 function setBusy(on) {
   if (on) drawPickModes(null);
-  else $('#pick-tools').hidden = true;
+  else {
+    $('#pick-tools').hidden = true;
+    syncSelectionTranslation();
+  }
   $('#c-spin').hidden = !on;
   $('#c-body').classList.toggle('busy', on);
 }
@@ -34429,9 +34644,8 @@ function suggestSaveRefused(selection, data) {
 
 // ------------------------------------------------ composer
 
-// Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
-// floating note leaves a collapsed panel alone; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
-// The first-visit hint on how to pick goes (endTopic): it has been done.
+/** Resolve a PDF region for the composer or relocation banner. Ignore stale replies and run queued saves only
+ * on success. A missing source location can still leave readable PDF text in the error panel. */
 async function pick(region, downhill) {
   const seq = setPickseq(PICKSEQ + 1),
     repick = REPICK;
@@ -34493,7 +34707,8 @@ async function pick(region, downhill) {
     // composer opens on a selection with no lines, which [핀 저장] keeps in the queue until the connection is back
     // (offline/flow.ts).
     if (!repick && !isApiError(error) && !isMarkdownDoc()) {
-      void composerQueue().pick(region);
+      await composerQueue().pick(region);
+      if (seq === PICKSEQ && downhill !== undefined) void recoverSelectionTranslation(region, downhill);
       return;
     }
     if (repick) {
@@ -34539,7 +34754,7 @@ async function pick(region, downhill) {
       bannerRepick(errText(answer));
       return;
     }
-    // A failed pick never carries out a pending save - only the error panel is shown, so a save never fails silently.
+    // A failed pick never carries out a pending save, even if the PDF text can still be translated.
     setComposeCurrent(null);
     setComposeIntent(COMPOSE.intent + 1);
     clearPendingSave();
@@ -34548,6 +34763,13 @@ async function pick(region, downhill) {
     $('#c-body').hidden = true;
     showComposerPanel(); // A refusal closes the popover, so its message needs the composer.
     drawSelectionPopover();
+    if (
+      downhill !== undefined &&
+      !answer.pdf_build_gone &&
+      !isMarkdownDoc() &&
+      ['no_source_here', 'generated_file', 'synctex_outside', 'source_unreadable'].includes(answer.reason)
+    )
+      void recoverSelectionTranslation(region, downhill);
     return;
   }
   if (repick) {
@@ -34578,6 +34800,7 @@ async function pick(region, downhill) {
   $('#c-err').hidden = true;
   $('#c-body').hidden = false;
   renderComposer();
+  if (downhill !== undefined) void recoverSelectionTranslation(region, downhill);
   // so a second drag's new location/ladder never hides above the scroll (the note stays as-is)
   $('#composer').scrollTop = 0;
   if (LAYOUT !== LAYOUT_MODE.WIDE) $('#right').scrollTop = 0;
@@ -47070,6 +47293,7 @@ setDocumentWork({
   openDraft: openDraftDoc,
   cancelRepick,
   cancelSelection,
+  syncSelectionTranslation,
   editDirty,
   cancelEdit,
   replyNote,
@@ -47127,6 +47351,7 @@ setPageMarks({ draw: marks, placeBadges: markBadgeSides });
 setPageVerdicts({ holdReasonFocus, restoreReasonFocus, sizeLines: sizePageLines, pagePins: pageVerdictPins });
 setPageSelection({
   pick,
+  syncSelectionTranslation,
   badgeMove: badgeMovePin,
   repickFromBadge,
   restartRepick,
@@ -47448,6 +47673,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'pick-mode':
       choosePickMode(control.dataset.pickMode);
+      break;
+    case 'translate-selection':
+      toggleSelectionTranslation();
       break;
     case 'quote':
       toggleQuote(control);

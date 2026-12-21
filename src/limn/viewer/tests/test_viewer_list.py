@@ -618,6 +618,7 @@ class PinListLoading(unittest.TestCase):
                 function topAnchor(){return null;} function restoreAnchor(){}
                 function releaseAllVectorPages(){} function $$(){return [];}
                 function openVectorDocument(){} function loadPins(){return Promise.resolve();}
+                function syncSelectionTranslation(){}
                 function rebuildSources(){return [];} function sourceOk(){}   // a refresh ends a failed rebuild's error
                 function withDocQuery(u,k){return u+(k||DOC);}
                 function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);requests.push(url);return Promise.resolve({data:{pages:[{id:'new'}],pages_build:'v2'}});}

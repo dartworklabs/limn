@@ -1,10 +1,10 @@
 // ---------------------- The note popover by the selection box (docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모')
 // With a mouse on the desktop and mid layouts, a drag that ends opens a small popover under the dashed box - under
-// every piece of it in view when the chosen range prints as several (shownSpan): the location, a note field, [자세히 →] and [저장], so the note can be written where the eye already is. The field is the
+// every piece of it in view when the chosen range prints as several (shownSpan): the location, a note field, [자세히] and [저장], so the note can be written where the eye already is. The field is the
 // composer's note - one value, edited from either place - and [저장] and Ctrl/⌘+Enter take savePin(), the composer's
 // own path, so the saved chip with its undo and every rule of §알림 자리 hold unchanged. '@' in the field offers the
 // composer's @-list by the field; a pick's tag is kept on the composer's note (composer/input-mentions.ts mentionModel).
-// [자세히 →] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
+// [자세히] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
 // click off the box cancel the selection as they do without it; a press on the popover is a press inside the box
 // (pressOutsideSelection). A closed phone or tablet sheet stays folded until Details.
 import { KIND_NEW, LAYOUT, REPICK, COMPOSE, SIDE_OPEN } from '../app/state.ts';
@@ -180,9 +180,11 @@ function placePickTools() {
   tools.style.top = Math.round(Math.max(area.top, Math.min(area.bottom - height, top))) + 'px';
   return tools.getBoundingClientRect();
 }
-// Puts the popover in the free area by the pieces of its selection in view - its box and the boxes beside it for the
-// range's other pieces (shownSpan, popPlace); hidden while no piece is in the area, scrolled out of it either way -
-// up, down or, zoomed in, to the side. An @-list open on its field goes with it, and closes while it is hidden.
+/**
+ * Keep the note by the visible selection pieces and clear of the mode buttons. A phone keeps the note even
+ * when the selection scrolls away. If a translation cannot fit, show the actions first and let the reader
+ * scroll back to the location. An open mention list follows the note and closes when the note hides.
+ */
 function placeSelectionPopover() {
   const tools = placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
@@ -204,21 +206,46 @@ function placeSelectionPopover() {
     span.top = Math.min(span.top, tools.top);
     span.bottom = Math.max(span.bottom, tools.bottom);
   }
-  const place = popPlace(
-    span || box,
-    area,
-    SELECTION_POPOVER.offsetWidth,
-    SELECTION_POPOVER.offsetHeight,
-    SELECTION_POPOVER_GAP,
-  );
-  // A tall selection can fill the viewport. Keep the controls clickable even
-  // when the note has to stand over part of the selection.
-  const noteHeight = SELECTION_POPOVER.offsetHeight;
+  const gap = SELECTION_POPOVER_GAP;
+  const room = area.bottom - area.top - 2 * gap;
+  const popover = SELECTION_POPOVER;
+  const translation = $('#sp-translation');
+  const content = translation.hidden ? 'note' : 'translation';
+  // Measure the regular layout again on resize. Keep following the actions unless the reader scrolled up.
+  const followActions =
+    popover.dataset.compact !== content || popover.scrollTop + popover.clientHeight >= popover.scrollHeight - 1;
+  delete popover.dataset.compact;
+  popover.style.maxHeight = tools || !translation.hidden ? room + 'px' : '';
+  const noteWidth = SELECTION_POPOVER.offsetWidth,
+    noteHeight = SELECTION_POPOVER.offsetHeight;
+  const place = popPlace(span || box, area, noteWidth, noteHeight, gap);
   if (tools && place.top < tools.bottom && place.top + noteHeight > tools.top) {
-    const above = tools.top - noteHeight - SELECTION_POPOVER_GAP;
+    const above = tools.top - noteHeight - gap;
     if (above >= area.top) place.top = Math.round(above);
-    else if (tools.bottom + noteHeight + SELECTION_POPOVER_GAP <= area.bottom)
-      place.top = Math.round(tools.bottom + SELECTION_POPOVER_GAP);
+    else if (tools.bottom + noteHeight + gap <= area.bottom) place.top = Math.round(tools.bottom + gap);
+    else if (place.left < tools.right && place.left + noteWidth > tools.left) {
+      // A long translation may fit only beside the tools. If neither side has room, stack the two
+      // against opposite edges, shrinking the scrollable translation before the note or actions.
+      const right = tools.right + gap,
+        left = tools.left - gap - noteWidth;
+      if (right + noteWidth <= area.right - gap) place.left = Math.round(right);
+      else if (left >= area.left + gap) place.left = Math.round(left);
+      else {
+        const toolsFirst = tools.top - area.top <= area.bottom - tools.bottom;
+        const strip = tools.height + gap;
+        $('#pick-tools').style.top = Math.round(toolsFirst ? area.top : area.bottom - tools.height) + 'px';
+        SELECTION_POPOVER.style.maxHeight = room - tools.height + 'px';
+        place.top = Math.round(toolsFirst ? area.top + strip : area.top + gap);
+      }
+    }
+  }
+  if (
+    popover.scrollHeight > popover.clientHeight &&
+    popover.querySelector('[data-act=translate-selection]:not([hidden])')
+  ) {
+    popover.dataset.compact = content;
+    // With the mode buttons stacked there may be room for just the result and note. Keep the result in view.
+    if (followActions) popover.scrollTop = translation.hidden ? popover.scrollHeight : translation.offsetTop;
   }
   // On a phone the folded sheet offers no second field when the keyboard scrolls the selection away.
   const shown = span !== null || LAYOUT === LAYOUT_MODE.NARROW;
@@ -250,7 +277,7 @@ $('#note').addEventListener('input', () => {
 SELECTION_POPOVER_FIELD.addEventListener('focus', () => {
   SELECTION_POPOVER_FIELD.value = $('#note').value;
 });
-// [자세히 →]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
+// [자세히]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
 // selection.
 function handPopoverToComposer() {
   const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;

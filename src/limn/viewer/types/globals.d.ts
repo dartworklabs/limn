@@ -12,6 +12,31 @@ interface Window {
   __pinViewerBoot: number;
   __pinVec: unknown;
   CloseWatcher?: typeof CloseWatcher;
+  Translator?: BrowserTranslator;
+}
+
+/** Native translation is optional. Only create() may initiate a language pack download. */
+interface BrowserTranslator {
+  /** Check the language pair without supplying any manuscript text. */
+  availability(options: TranslationLanguages): Promise<string>;
+  /** Call with user activation. The signal also cancels an in-progress download. */
+  create(
+    options: TranslationLanguages & { signal: AbortSignal; monitor: (monitor: EventTarget) => void },
+  ): Promise<PassageTranslator>;
+}
+
+/** Language tags shared by the capability check and the user's request. */
+interface TranslationLanguages {
+  sourceLanguage: string;
+  targetLanguage: string;
+}
+
+/** One browser translation session owned by the current selection. */
+interface PassageTranslator {
+  /** Translate the full input or reject, including when it exceeds the browser's quota. */
+  translate(input: string, options: { signal: AbortSignal }): Promise<string>;
+  /** Release the browser's resources after success, cancellation or failure. */
+  destroy(): void;
 }
 
 // Safari's trackpad pinch events (gesturestart, gesturechange, gestureend), which the DOM library does not have: the

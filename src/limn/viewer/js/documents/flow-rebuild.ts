@@ -27,7 +27,7 @@ import { NOTICE_HOST } from '../platform/tables.ts';
 import { $, findAll, findElement } from '../platform/dom.ts';
 import { BUILD_STATE } from '../app/rules-tables.ts';
 import { withDocQuery } from './state.ts';
-import { changesView, documentPins, markdownSurface, pageSurface, verdictHold } from './state-seams.ts';
+import { changesView, documentPins, documentWork, markdownSurface, pageSurface, verdictHold } from './state-seams.ts';
 import { topAnchor, restoreAnchor } from '../layout/flow.ts';
 // The manuscript's reading spot (topAnchor) at the moment the changes view hid it, with its document, kept for the way
 // back: while it is hidden there is no spot to read, and a build that changes the pages' sizes meanwhile (refreshDoc)
@@ -67,6 +67,8 @@ function returnToSpot() {
 // (rebuildSources). the meta snapshots refreshDoc has had to apply, counted (a waiting one is dropped once a newer one
 // came)
 let REFRESH_GEN = 0;
+/** Apply the latest snapshot for this visit, invalidating work on replaced pages before redrawing them.
+ * A failed metadata read leaves the current document in place and rejects. */
 async function refreshDoc(meta?: Meta) {
   let anchor = topAnchor();
   const visitDoc = DOC,
@@ -97,7 +99,9 @@ async function refreshDoc(meta?: Meta) {
   rebuildSources(visitDoc).forEach(sourceOk);
   META_BY.set(visitDoc, snapshot);
   const same = META && snapshot.pages.length === META.pages.length;
+  const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);
+  if (changedBuild) documentWork().syncSelectionTranslation();
   drawMeta();
   // The canvas was drawn from the old PDF - it's torn down to show the new PNG first, then redrawn once the new build's
   // PDF is opened. A page whose paper size changed (a figure drawn again larger) takes its new width at the same scale

@@ -12,7 +12,7 @@
 //   status chip (#vec-chip) reports it.
 // No text-selection layer is added: dragging selects a region, and a text layer would conflict with it.
 import { DOC, META } from '../app/state.ts';
-import { pageMarks } from './state-seams.ts';
+import { pageMarks, pageSelection } from './state-seams.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { loadOutline } from './flow-outline.ts';
 import { outlineForget } from './view-outline.ts';
@@ -92,8 +92,8 @@ async function bootVector() {
   }
   await openVectorDocument();
 }
-// Opens the PDF for the currently displayed build (META.pages_build). A PDF whose page count differs from the pages on
-// screen is never used: its coordinates would be off.
+/** Open the displayed build and resume pending quote and translation lookups, including offscreen selections.
+ * A PDF whose page count differs from the pages on screen is never used: its coordinates would be off. */
 async function openVectorDocument() {
   // A Markdown document has no PDF: the PDF work still pending for the document left (its fetch, outline, pages) is
   // stale from here, or its outline would land over the Markdown headings.
@@ -161,5 +161,6 @@ async function openVectorDocument() {
   if (old && old !== doc && !isVectorCached(old)) closeVectorDocument(old);
   scheduleVectorDraw(0);
   pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
+  pageSelection().syncSelectionTranslation();
 }
 export { PDFJS_VERSION, bootVector, importPdfLibrary, isPdfLibrary, openVectorDocument };

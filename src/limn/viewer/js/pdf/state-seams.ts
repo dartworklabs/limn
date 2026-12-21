@@ -55,6 +55,8 @@ function pageVerdicts(): PageVerdicts {
 interface PageSelection {
   /** Turns a dragged region into the composer's place. */
   pick(region: unknown, downhill?: boolean): void;
+  /** Offers translation for a drag made before the document opened. */
+  syncSelectionTranslation(): void;
   /**
    * Where pin `id` stands now and whether it is a region pin, for a press on its number badge, or null when that
    * press places nothing (see composer/flow-repick.ts badgeMovePin). `mouse` tells a mouse press, which may place a

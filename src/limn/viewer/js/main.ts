@@ -178,6 +178,7 @@ import { markdownPositionLabel, showMarkdownHint, updateMarkdownStrip } from './
 import { showLines } from './markdown/view-marks.ts';
 import { stepChangeGroup } from './revisions/view-rendered-compare.ts';
 import { SUGGEST_OPEN, suggestAct } from './composer/flow-suggest.ts';
+import { syncSelectionTranslation, toggleSelectionTranslation } from './composer/flow-translation.ts';
 import {
   discardSelection,
   renderComposer,
@@ -409,6 +410,7 @@ setDocumentWork({
   openDraft: openDraftDoc,
   cancelRepick,
   cancelSelection,
+  syncSelectionTranslation,
   editDirty,
   cancelEdit,
   replyNote,
@@ -466,6 +468,7 @@ setPageMarks({ draw: marks, placeBadges: markBadgeSides });
 setPageVerdicts({ holdReasonFocus, restoreReasonFocus, sizeLines: sizePageLines, pagePins: pageVerdictPins });
 setPageSelection({
   pick,
+  syncSelectionTranslation,
   badgeMove: badgeMovePin,
   repickFromBadge,
   restartRepick,
@@ -787,6 +790,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'pick-mode':
       choosePickMode(control.dataset.pickMode);
+      break;
+    case 'translate-selection':
+      toggleSelectionTranslation();
       break;
     case 'quote':
       toggleQuote(control);

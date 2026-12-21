@@ -17,6 +17,7 @@ import {
 } from '../app/state.ts';
 import { prepareDrag } from '../pdf/view-quote.ts';
 import { setBusy, renderComposer } from './flow-selection.ts';
+import { recoverSelectionTranslation } from './flow-translation.ts';
 import { html } from '../platform/markup.ts';
 import { errText } from '../platform/i18n.ts';
 import { API_OUT, API_WAIT, api, isApiError, isRefusal } from '../platform/api.ts';
@@ -44,9 +45,8 @@ import { composerPins, composerQueue, composerVerdict } from './state-seams.ts';
 import type { PickDrag } from './state-seams.ts';
 import { banner, bannerCompare, bannerRepick } from './flow-repick-banner.ts';
 
-// Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
-// floating note leaves a collapsed panel alone; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
-// The first-visit hint on how to pick goes (endTopic): it has been done.
+/** Resolve a PDF region for the composer or relocation banner. Ignore stale replies and run queued saves only
+ * on success. A missing source location can still leave readable PDF text in the error panel. */
 async function pick(region: PickDrag, downhill?: boolean) {
   const seq = setPickseq(PICKSEQ + 1),
     repick = REPICK;
@@ -108,7 +108,8 @@ async function pick(region: PickDrag, downhill?: boolean) {
     // composer opens on a selection with no lines, which [핀 저장] keeps in the queue until the connection is back
     // (offline/flow.ts).
     if (!repick && !isApiError(error) && !isMarkdownDoc()) {
-      void composerQueue().pick(region);
+      await composerQueue().pick(region);
+      if (seq === PICKSEQ && downhill !== undefined) void recoverSelectionTranslation(region, downhill);
       return;
     }
     if (repick) {
@@ -154,7 +155,7 @@ async function pick(region: PickDrag, downhill?: boolean) {
       bannerRepick(errText(answer));
       return;
     }
-    // A failed pick never carries out a pending save - only the error panel is shown, so a save never fails silently.
+    // A failed pick never carries out a pending save, even if the PDF text can still be translated.
     setComposeCurrent(null);
     setComposeIntent(COMPOSE.intent + 1);
     clearPendingSave();
@@ -163,6 +164,13 @@ async function pick(region: PickDrag, downhill?: boolean) {
     $('#c-body').hidden = true;
     showComposerPanel(); // A refusal closes the popover, so its message needs the composer.
     drawSelectionPopover();
+    if (
+      downhill !== undefined &&
+      !answer.pdf_build_gone &&
+      !isMarkdownDoc() &&
+      ['no_source_here', 'generated_file', 'synctex_outside', 'source_unreadable'].includes(answer.reason)
+    )
+      void recoverSelectionTranslation(region, downhill);
     return;
   }
   if (repick) {
@@ -193,6 +201,7 @@ async function pick(region: PickDrag, downhill?: boolean) {
   $('#c-err').hidden = true;
   $('#c-body').hidden = false;
   renderComposer();
+  if (downhill !== undefined) void recoverSelectionTranslation(region, downhill);
   // so a second drag's new location/ladder never hides above the scroll (the note stays as-is)
   $('#composer').scrollTop = 0;
   if (LAYOUT !== LAYOUT_MODE.WIDE) $('#right').scrollTop = 0;

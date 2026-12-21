@@ -549,7 +549,7 @@ function mentionPlace() {
     : was;
 }
 // The action row of that input field that the @-list must never cover: reply/reopen [취소][보내기], edit [저장], the
-// note popover by the box [자세히 →][저장], composer panel [취소][핀 저장].
+// note popover by the box [자세히][한국어로 번역][저장], composer panel [취소][핀 저장].
 function mentionGuard(field: HTMLTextAreaElement) {
   const box = field.closest('.reply-box,.edit,#sel-pop');
   return box ? box.querySelector('.r-acts,.e-acts,.sp-acts') : field.id === 'note' ? $('#c-actions') : null;
@@ -572,7 +572,7 @@ function mentionTop(
   if (guardRect && guardRect.bottom + gap + listHeight <= bottom) return guardRect.bottom + gap;
   return Math.max(top + gap, Math.min(fieldRect.bottom + gap, bottom - listHeight - gap));
 }
-// The @-list's spot by the note popover's field, whose action row ([자세히 →][저장]) it never covers: mentionTop's spot
+// The @-list's spot by the note popover's field, whose action row it never covers: mentionTop's spot
 // when one of (1)-(3) holds all listHeight px of the list (max null). Otherwise (a short window) not mentionTop's (4),
 // which covers the field and that row, but the roomiest of (1)-(3), the list cut to its room (max px; the list
 // scrolls). Pure.
