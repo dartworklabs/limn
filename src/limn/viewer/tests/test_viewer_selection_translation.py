@@ -8,7 +8,7 @@ from limn.viewer.tests.test_viewer_search import PDF_READY, TEXT_GATE, build_dir
 
 from helpers import add_pin, ps, records
 from helpers_access import actor
-from helpers_browser import VIEWPORTS, BrowserBase, settle
+from helpers_browser import VIEWPORTS, BrowserBase, booted, settle
 from helpers_live import PDF_WORDS, LiveBase
 
 LINES = (
@@ -59,9 +59,10 @@ TRANSLATOR = """settings => {
 }"""
 
 
-def selection_pdf():
-    """Publish a two-page PDF with an English paragraph longer than the saved pin quote."""
-    return search_pdf([[(72, 700 - 15 * i, [("F1", line)]) for i, line in enumerate(LINES)], []])
+def selection_pdf(pages=2):
+    """Put a paragraph longer than the saved pin quote on the first page, followed by blank pages."""
+    first = [(72, 700 - 15 * i, [("F1", line)]) for i, line in enumerate(LINES)]
+    return search_pdf([first] + [[] for _ in range(pages - 1)])
 
 
 def translator_script(*, availability="available", missing=False):
@@ -100,8 +101,8 @@ class SelectionTranslation(BrowserBase):
             self.PICK = {"frac": [left / 612, top / 792, (right - left) / 612, (bottom - top) / 792]}
         return super().route(route)
 
-    def drag(self, page, *, mode="text", reverse=False, wait_for_idle=True, wait_for_text=True):
-        """Drag across the paragraph or blank area, optionally before the first text read finishes."""
+    def drag(self, page, *, mode="text", reverse=False, wait_for_idle=True, wait_for_text=True, offline=False):
+        """Drag across the paragraph or blank area and wait for the popover, or the panel while offline."""
         box = page.locator("#p1").bounding_box()
         endpoints = {"text": PASSAGE_ENDPOINTS, "area": ((60, 75), (525, 143)), "blank": ((60, 166), (425, 200))}
         start, finish = endpoints[mode]
@@ -120,11 +121,11 @@ class SelectionTranslation(BrowserBase):
         page.mouse.down()
         page.mouse.move(*point(*finish), steps=12)
         page.mouse.up()
-        popover = page.locator("#sel-pop")
-        popover.wait_for()
+        editor = page.locator("#composer" if offline else "#sel-pop")
+        editor.wait_for()
         if wait_for_idle:
             settle(page)
-        return popover
+        return editor
 
     def test_first_drag_translates_after_text_timeout_without_changing_the_server_quote(self):
         """Changing the pin to a question while glyphs load keeps the passage and the server's quote."""
@@ -183,6 +184,80 @@ class SelectionTranslation(BrowserBase):
         self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
         page.evaluate("text => translationTest.finish(text)", TRANSLATION)
         expect(panel.locator(RESULT)).to_have_text(TRANSLATION)
+
+    def png_view(self, resource="**/pdf?*"):
+        """Hold one real resource on reload until the first PNG has loaded and the viewer accepts input."""
+        page = self.view()
+        held = []
+        page.route(resource, lambda route: held.append(route), times=1)
+        with page.expect_request(resource):
+            page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(booted(0))
+        page.wait_for_function("document.querySelector('#p1:not(.drawn) img')?.naturalWidth > 0")
+        return page, held.pop()
+
+    def test_drag_on_png_translates_when_the_pdf_opens_while_scrolled_away(self):
+        """An early drag still translates on return without a second drag or a change to the note or quote."""
+        from playwright.sync_api import expect
+
+        doc = ps.APP.docs[0]
+        put_build(doc, build_dir(doc).name, selection_pdf(5), 5)
+        page, held = self.png_view()
+        popover = self.drag(page, wait_for_text=False, wait_for_idle=False)
+        expect(page.locator("#c-quote .q-t")).to_have_text("Line 5")
+        note = "Compare the banks."
+        popover.get_by_role("textbox").fill(note)
+        expect(popover.get_by_role("button", name=OPEN_TRANSLATION)).to_be_hidden()
+        popover.get_by_role("button", name="Details", exact=True).click()
+        page.locator("#p5").scroll_into_view_if_needed()
+        self.forward(held)
+        page.locator("#p5.drawn").wait_for()
+        expect(page.locator("#p1 canvas")).to_have_count(0)
+        page.locator("#p1").scroll_into_view_if_needed()
+        page.locator("#p1.drawn").wait_for()
+        self.check_delayed_translation(page, note)
+
+    def test_cancelled_png_drag_only_translates_after_undo_when_pdf_library_loads(self):
+        """A cancelled drag made before the library loads stays closed until Undo restores that same draft."""
+        from playwright.sync_api import expect
+
+        page, held = self.png_view("**/vendor/pdfjs/pdf.min.mjs?*")
+        popover = self.drag(page, wait_for_text=False, wait_for_idle=False)
+        expect(page.locator("#c-quote .q-t")).to_have_text("Line 5")
+        note = "Confirm the station."
+        popover.get_by_role("textbox").fill(note)
+        page.keyboard.press("Escape")
+        expect(page.locator("#composer")).to_be_hidden()
+        self.forward(held)
+        page.locator("#p1.drawn").wait_for()
+        expect(page.locator('[data-act="translate-selection"]:not([hidden])')).to_have_count(0)
+        expect(page.locator("#composer")).to_be_hidden()
+        page.locator("#status").get_by_role("button", name="Undo", exact=True).click()
+        self.check_delayed_translation(page, note)
+
+    def test_offline_png_drag_translates_when_the_pdf_arrives_without_replacing_the_empty_quote(self):
+        """An offline note can use the delayed PDF for translation without filling in its saved quote."""
+        from playwright.sync_api import expect
+
+        page, held = self.png_view()
+        page.context.set_offline(True)
+        page.wait_for_function("!navigator.onLine")
+        panel = self.drag(page, wait_for_text=False, wait_for_idle=False, offline=True)
+        expect(page.locator("#c-page")).to_have_text("Offline")
+        note = "Check the wind speed."
+        page.locator("#note").fill(note)
+        self.forward(held)
+        page.locator("#p1.drawn").wait_for()
+        translate = panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
+        expect(translate).to_be_visible()
+        translate.click()
+        expect(panel.locator(RESULT)).to_have_text("Translating…")
+        self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
+        page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+        expect(panel.locator(RESULT)).to_have_text(TRANSLATION)
+        expect(page.locator("#note")).to_have_value(note)
+        self.assertEqual(page.evaluate("COMPOSE.current.quote"), "")
+        self.assertEqual(page.evaluate("offAll()"), [])
 
     def test_cancelling_a_badge_move_keeps_the_pending_passage(self):
         """Relocating another pin leaves the draft's original drag available for translation."""

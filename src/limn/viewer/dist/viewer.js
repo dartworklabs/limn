@@ -15858,8 +15858,8 @@ async function bootVector() {
   }
   await openVectorDocument();
 }
-// Opens the PDF for the currently displayed build (META.pages_build). A PDF whose page count differs from the pages on
-// screen is never used: its coordinates would be off.
+/** Open the displayed build and resume pending quote and translation lookups, including offscreen selections.
+ * A PDF whose page count differs from the pages on screen is never used: its coordinates would be off. */
 async function openVectorDocument() {
   // A Markdown document has no PDF: the PDF work still pending for the document left (its fetch, outline, pages) is
   // stale from here, or its outline would land over the Markdown headings.
@@ -15927,6 +15927,7 @@ async function openVectorDocument() {
   if (old && old !== doc && !isVectorCached(old)) closeVectorDocument(old);
   scheduleVectorDraw(0);
   pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
+  pageSelection().syncSelectionTranslation();
 }
 
 // PDF.js resources held by the current comparison.
@@ -27903,6 +27904,10 @@ const translationOutputs = [$('#sp-translation'), $('#c-translation')];
 /** An in-memory Undo can restore the same selection and drag, but only in their original document visit. */
 const latePassages = new WeakMap();
 
+/** A drag on the PNG can precede even the PDF.js import. Keep the request only as long as
+ * the released drag survives, including while its draft can be restored by Undo. */
+const waitingPassages = new WeakMap();
+
 /** The note can open before PDF.js finishes reading the drag. Recover only its text for
  * translation, without revising the chosen mode, pin quote or saved draft. */
 async function recoverSelectionTranslation(region, downhill) {
@@ -27911,9 +27916,13 @@ async function recoverSelectionTranslation(region, downhill) {
   if (!drag || drag.choice || !selection || selection.el || dragChoice(selection)) return;
   if (!selection.pdf_build || selection.pdf_build !== META?.pages_build) return;
   if (selection.pdf_build !== region.pdf_build || selection.page !== region.page) return;
-  const read = dragPage(region.page);
-  if (!read) return;
   const visit = captureVisit();
+  const read = dragPage(region.page);
+  if (!read) {
+    waitingPassages.set(drag, { visit, selection, region, downhill });
+    return;
+  }
+  waitingPassages.delete(drag);
   const page = await read.ready;
   if (!page || !currentVisit(visit) || selection.pdf_build !== META?.pages_build || dragPage(region.page) !== read)
     return;
@@ -27960,8 +27969,13 @@ function closeTranslation() {
   drawTranslation('');
 }
 
-/** Check support without creating a translator. Unsupported or blocked language pairs leave the controls hidden. */
+/** Resume a PNG drag on PDF open or Undo. Check support without creating a translator.
+ * Unsupported or blocked language pairs leave the controls hidden. */
 async function syncSelectionTranslation() {
+  const drag = releasedDrag(COMPOSE.box);
+  const waiting = drag && waitingPassages.get(drag);
+  if (waiting && waiting.selection === COMPOSE.current && currentVisit(waiting.visit))
+    void recoverSelectionTranslation(waiting.region, waiting.downhill);
   const passage = selectedPassage();
   if (offeredPassage === passage) return;
   offeredPassage = passage;
@@ -47295,6 +47309,7 @@ setPageMarks({ draw: marks, placeBadges: markBadgeSides });
 setPageVerdicts({ holdReasonFocus, restoreReasonFocus, sizeLines: sizePageLines, pagePins: pageVerdictPins });
 setPageSelection({
   pick,
+  syncSelectionTranslation,
   badgeMove: badgeMovePin,
   repickFromBadge,
   restartRepick,

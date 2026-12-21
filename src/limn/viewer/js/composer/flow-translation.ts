@@ -20,6 +20,16 @@ interface LatePassage {
 }
 const latePassages = new WeakMap<ComposerSelection, LatePassage>();
 
+/** A drag on the PNG can precede even the PDF.js import. Keep the request only as long as
+ * the released drag survives, including while its draft can be restored by Undo. */
+interface WaitingPassage {
+  readonly visit: Visit;
+  readonly selection: ComposerSelection;
+  readonly region: PickDrag;
+  readonly downhill: boolean;
+}
+const waitingPassages = new WeakMap<LatePassage['drag'], WaitingPassage>();
+
 /** The note can open before PDF.js finishes reading the drag. Recover only its text for
  * translation, without revising the chosen mode, pin quote or saved draft. */
 async function recoverSelectionTranslation(region: PickDrag, downhill: boolean) {
@@ -28,9 +38,13 @@ async function recoverSelectionTranslation(region: PickDrag, downhill: boolean) 
   if (!drag || drag.choice || !selection || selection.el || dragChoice(selection)) return;
   if (!selection.pdf_build || selection.pdf_build !== META?.pages_build) return;
   if (selection.pdf_build !== region.pdf_build || selection.page !== region.page) return;
-  const read = dragPage(region.page);
-  if (!read) return;
   const visit = captureVisit();
+  const read = dragPage(region.page);
+  if (!read) {
+    waitingPassages.set(drag, { visit, selection, region, downhill });
+    return;
+  }
+  waitingPassages.delete(drag);
   const page = await read.ready;
   if (!page || !currentVisit(visit) || selection.pdf_build !== META?.pages_build || dragPage(region.page) !== read)
     return;
@@ -77,8 +91,13 @@ function closeTranslation() {
   drawTranslation('');
 }
 
-/** Check support without creating a translator. Unsupported or blocked language pairs leave the controls hidden. */
+/** Resume a PNG drag on PDF open or Undo. Check support without creating a translator.
+ * Unsupported or blocked language pairs leave the controls hidden. */
 async function syncSelectionTranslation() {
+  const drag = releasedDrag(COMPOSE.box);
+  const waiting = drag && waitingPassages.get(drag);
+  if (waiting && waiting.selection === COMPOSE.current && currentVisit(waiting.visit))
+    void recoverSelectionTranslation(waiting.region, waiting.downhill);
   const passage = selectedPassage();
   if (offeredPassage === passage) return;
   offeredPassage = passage;

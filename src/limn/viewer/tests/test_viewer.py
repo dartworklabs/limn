@@ -1019,7 +1019,7 @@ class FrontendVectorLogic(unittest.TestCase):
     def test_vecopen_stale_doc_not_touched_while_new_pdf_is_fetching(self):
         """The observed case: openVectorDocument() is called for a new 27-page document while VECTOR_PDF.doc still points at the old
         one-page document. VECTOR_PDF.doc is null before the fetch finishes, so nextDrawJob() pulls no work, and nothing queued
-        in the meantime calls the old doc.getPage (which throws here); the search hooks openVectorDocument() calls are stubbed."""
+        in the meantime calls the old doc.getPage (which throws here). Translation can read only the new document and build."""
         js = "\n".join(
             [
                 "const VECTOR_CACHE_MAX=3;",
@@ -1042,6 +1042,10 @@ class FrontendVectorLogic(unittest.TestCase):
             function withDocQuery(u){return u;}
             function scheduleVectorDraw(){}
             function pageMarks(){return {draw(){}};}
+            const translationSources=[];
+            function pageSelection(){return {syncSelectionTranslation(){
+              translationSources.push([VECTOR_PDF.doc===newDoc, VECTOR_PDF.build]);
+            }};}
             function loadOutline(){}
             function outlineForget(){}
             function searchClear(){}
@@ -1052,6 +1056,7 @@ class FrontendVectorLogic(unittest.TestCase):
             let oldClosed=false;
             const oldDoc={numPages:1, loadingTask:{destroy(){oldClosed=true;}},
               getPage(){throw new Error('옛(다른 문서/옛 빌드) doc.getPage 가 불렸다');}};
+            const newDoc={numPages:27, loadingTask:{destroy(){}}};
             const VECTOR_PDF={lib:null, doc:oldDoc, build:'old', gen:0, failed:null, tDoc:0,
               st:new Map(), cur:null, cache:new Map(), near:new Set([2])};
             const DOC='doc1';
@@ -1062,14 +1067,14 @@ class FrontendVectorLogic(unittest.TestCase):
             VECTOR_PDF.lib={getDocument(){return {promise:new Promise(res=>{resolveGetDoc=res;})};}};
 
             const p=openVectorDocument();
-            const results={};
+            const results={translationSources};
             results.docNulledBeforeFetch=(VECTOR_PDF.doc===null);
             results.oldClosedImmediately=oldClosed;
             results.noJobWhileDocNull=(nextDrawJob()===null);
 
             resolveFetch({ok:true, arrayBuffer:()=>Promise.resolve(new ArrayBuffer(8))});
             setTimeout(()=>{
-              resolveGetDoc({numPages:27, loadingTask:{destroy(){}}});
+              resolveGetDoc(newDoc);
               p.then(()=>{
                 results.newDocInstalled=(VECTOR_PDF.doc&&VECTOR_PDF.doc.numPages===27);
                 console.log(JSON.stringify(results));
@@ -1084,6 +1089,7 @@ class FrontendVectorLogic(unittest.TestCase):
         self.assertTrue(out["oldClosedImmediately"])
         self.assertTrue(out["noJobWhileDocNull"])
         self.assertTrue(out["newDocInstalled"])
+        self.assertEqual(out["translationSources"], [[True, "new"]])
 
     def test_detail_region_cover_check(self):
         js = "\n".join(

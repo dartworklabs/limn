@@ -468,6 +468,7 @@ setPageMarks({ draw: marks, placeBadges: markBadgeSides });
 setPageVerdicts({ holdReasonFocus, restoreReasonFocus, sizeLines: sizePageLines, pagePins: pageVerdictPins });
 setPageSelection({
   pick,
+  syncSelectionTranslation,
   badgeMove: badgeMovePin,
   repickFromBadge,
   restartRepick,
