@@ -98,9 +98,9 @@ body.split-stack #split{grid-column:3;grid-row:3}
 }
 @media (pointer:coarse){
   #split-search-q{height:var(--hit);font-size:var(--text-xl)}
-  /* Reserve the field's row and its padding before positioning a main hit. Opening the side
-     field can then use this space without pushing that hit under the divider. */
-  body.split-stack.search-open #split:has(#split-search-open:not([hidden])) #split-search[hidden] ~ #split-body{
+  /* Reserve room for the side field before positioning a main hit. An empty main field closes
+     on pointerdown and must not move the tapped control before the click. */
+  body.split-stack.search-open.searching #split:has(#split-search-open:not([hidden])) #split-search[hidden] ~ #split-body{
     min-height:calc(var(--control-h-lg) + var(--hit) + 2 * var(--space-1) + 1px + var(--split-wrap-h,0px))}
   /* In a stack the divider can put either row beside the outline and pin handles. In a short row
      the swap button can also reach the count. Leave their touch targets clear while searching. */

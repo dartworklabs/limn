@@ -1364,6 +1364,35 @@ class SidePdfSearch(SearchBase):
                 self.assertEqual((page.input_value("#search-q"), self.count(page)), ("tide", "1/7"))
                 page.context.close()
 
+    def test_empty_main_search_leaves_side_magnifier_tappable(self):
+        """The side magnifier focuses its empty field without switching documents or loading the side PDF."""
+        for width, height, share, pins_open in (
+            (600, 360, "50", True),
+            (568, 320, "50", False),
+            (320, 480, "25", False),
+        ):
+            with self.subTest(viewport=(width, height), share=share, pins_open=pins_open):
+                self.pdf_requests.clear()
+                page = self.view_side(side="rv", dev=device(width, height))
+                grip = page.locator("#split-grip")
+                if share == "25":
+                    grip.press("Home")
+                self.assertEqual(grip.get_attribute("aria-valuenow"), share)
+                if pins_open:
+                    self.assertEqual(self.tap_button_center(page, "#pin-reopen"), "pin-reopen")
+                    self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), "true")
+                self.disclose(page)
+                self.assertEqual(page.input_value("#search-q"), "")
+                target = self.tap_button_center(page, "#split-search-open")
+                focused = page.evaluate("document.activeElement.id")
+                side_field_visible = page.is_visible("#split-search-q")
+                documents = (urlsplit(page.url).fragment, page.input_value("#split-doc"))
+                page.context.close()
+                self.assertEqual(
+                    (target, focused, side_field_visible, documents, set(self.pdf_requests)),
+                    ("split-search-open", "split-search-q", True, ("doc=ms&side=rv", "rv"), {"ms"}),
+                )
+
     def test_short_landscape_next_hit_is_tappable_beside_the_pin_reopen_button(self):
         """Tapping the next result at a narrow seam wraps the search and leaves the pin panel folded."""
         for width, height in ((780, 360), (720, 320)):
