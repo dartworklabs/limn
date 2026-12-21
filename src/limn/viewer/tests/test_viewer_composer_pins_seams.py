@@ -330,6 +330,7 @@ class PinListVerdicts(unittest.TestCase):
                                 "pinPlace",
                                 "isPiece",
                                 "pinPieces",
+                                "disputedRow",
                                 "pastPlace",
                                 "isElementLost",
                                 "isEstimated",

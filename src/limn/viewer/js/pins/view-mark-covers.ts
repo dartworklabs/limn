@@ -16,11 +16,18 @@ function markBadgeSides() {
   pageNoSides();
   syncReadingMark();
   const rooms = new Map<HTMLElement | null, ReturnType<typeof markBadgeRoom>>();
+  const reach = new Map(
+    findAll(document, '.mark .long-id', HTMLElement).map((badge) => [badge.parentElement, badge.offsetWidth + 2]),
+  );
   findAll(document, '.mark', HTMLElement).forEach((mark) => {
     const page = mark.parentElement;
     if (!rooms.has(page)) rooms.set(page, markBadgeRoom(page));
     const room = rooms.get(page);
-    if (room) mark.classList.toggle('in', markBadgeIn(Number(mark.dataset.fx), room.w, room.pad, room.reach));
+    if (room)
+      mark.classList.toggle(
+        'in',
+        markBadgeIn(Number(mark.dataset.fx), room.w, room.pad, reach.get(mark) ?? room.reach),
+      );
   });
   findAll(document, '.sel.pending', HTMLElement).forEach(pendingBadgeSide);
   markHitSides();

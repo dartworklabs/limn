@@ -1,5 +1,5 @@
 // A drag is the reader's selection. The source range remains the editor's context.
-// A different build can only recover that selection inside a verified current range.
+// An estimated selection needs evidence from the current PDF.
 import { META, buildsFromSource, isFigureKind } from '../app/state.ts';
 import { VECTOR_PDF } from './state-vector.ts';
 import { pageMarks } from './state-seams.ts';
@@ -237,8 +237,7 @@ function inSourceBox(frac: number[], boxes: MarkPiece[], previous?: number[]) {
 
 // Count complete matches within the current source range. A repeated phrase
 // elsewhere on the page says nothing about the passage in this paragraph.
-function matchedQuote(page: SearchPage, quote: string, boxes: MarkPiece[]): MarkPiece[] | null {
-  const text = searchFold(quote).t.trim();
+function matchedQuote(page: SearchPage, text: string, boxes: MarkPiece[]): MarkPiece[] | null | false {
   if (!text) return null;
   const matches = searchFind(page.flow, searchPattern(text));
   let result: MarkPiece[] | null = null;
@@ -251,10 +250,89 @@ function matchedQuote(page: SearchPage, quote: string, boxes: MarkPiece[]): Mark
       pieces.push({ page: boxes[0].page, frac });
     }
     if (!pieces.length || pieces.length !== match.length) continue;
-    if (result) return null;
+    if (result) return false; // A shorter phrase cannot disambiguate a repeated quotation.
     result = pieces;
   }
-  return result;
+  // If the intact quote still exists outside the box, a substring inside is too weak.
+  return result || (matches.length ? false : null);
+}
+
+// Short edits often replace the first or last words of a selection. Only trust a surviving
+// majority of whole words within a verified source box. Never search the document for these fragments.
+function localQuote(page: SearchPage, quote: string, boxes: MarkPiece[], estimated: boolean) {
+  const text = searchFold(quote).t.trim();
+  const exact = matchedQuote(page, text, boxes);
+  if (exact !== null || !estimated || text.length > 48) return exact || null;
+  const words = text.split(' ');
+  const length = text.replaceAll(' ', '').length;
+  const fragments = new Set<string>();
+  for (let i = 1; i < words.length; i++) {
+    for (const part of [words.slice(i).join(' '), words.slice(0, i).join(' ')]) {
+      const letters = part.match(/\p{L}/gu) || [];
+      const size = part.replaceAll(' ', '').length;
+      if (size < length * 0.55 || new Set(letters).size < 2) continue;
+      if (size >= 7 || (size >= 4 && /[\p{Script=Hangul}\p{Script=Han}]/u.test(part))) fragments.add(part);
+    }
+  }
+  let best: MarkPiece[] | null = null;
+  for (const part of [...fragments].sort((left, right) => right.length - left.length)) {
+    const found = matchedQuote(page, part, boxes);
+    if (found === false) return null;
+    if (!found) continue;
+    const prior: MarkPiece[] | null = best;
+    if (prior && !found.every(({ frac }) => inSourceBox(frac, prior))) return null;
+    best = prior || found;
+  }
+  return best;
+}
+
+// SyncTeX can return just an ancestor's heading for an entire minipage or table.
+// A text pick is independent evidence. Do not paint that single distant line or
+// let navigation use it as an object frame before checking the printed words.
+function disputedRow(pin: Pin) {
+  if (
+    !pin.est ||
+    pin.el ||
+    pin.stale ||
+    pin.via !== 'text' ||
+    !pin.quote ||
+    !isFrac(pin.frac) ||
+    !pin.kind?.startsWith('env:') ||
+    !pin.lo ||
+    !pin.hi ||
+    pin.hi <= pin.lo ||
+    !Array.isArray(pin.boxes) ||
+    pin.boxes.length !== 1 ||
+    !isPiece(pin.boxes[0])
+  )
+    return null;
+  const box = pin.boxes[0];
+  if (box.frac[3] > 0.03) return null;
+  const [x, y, spanWidth, spanHeight] = pin.frac;
+  const [left, top, width, height] = box.frac;
+  if (box.page === pin.page && x < left + width && x + spanWidth > left && y < top + height && y + spanHeight > top)
+    return null;
+  return box;
+}
+
+function rowQuote(pin: Pin, box: MarkPiece) {
+  const mapped = dragPage(box.page);
+  const saved = dragPage(pin.page);
+  if (mapped && !mapped.page) mapped.redraw = true;
+  if (saved && !saved.page) saved.redraw = true;
+  if (!mapped?.page || !pin.quote || !isFrac(pin.frac)) return null;
+  const moved = localQuote(mapped.page, pin.quote, [box], false);
+  if (moved || !saved?.page) return moved;
+  // Require a unique match on the saved page, then check the column and allow
+  // two lines of reflow (e.g. one table row split into two). Never reuse the old rectangle.
+  const hit = localQuote(saved.page, pin.quote, [{ page: pin.page, frac: [0, 0, 1, 1] }], true);
+  const [x, y, spanWidth, spanHeight] = pin.frac;
+  return hit?.every(
+    ({ frac: [left, top, width, height] }) =>
+      left < x + spanWidth && left + width > x && top <= y + spanHeight + 2 * height && top + height >= y - 2 * height,
+  )
+    ? hit
+    : null;
 }
 
 function pinQuotePieces(pin: Pin): MarkPiece[] | null {
@@ -277,9 +355,11 @@ function pinQuotePieces(pin: Pin): MarkPiece[] | null {
   const number = boxes[0]?.page;
   if (!number || !boxes.every((piece) => piece.page === number)) return null;
   const page = measuredPage(number);
-  return page ? matchedQuote(page, pin.quote || '', boxes) : null;
+  return page ? localQuote(page, pin.quote || '', boxes, !!pin.est) : null;
 }
 export {
+  disputedRow,
+  rowQuote,
   inSourceBox,
   isTextSelection,
   restoreDrag,

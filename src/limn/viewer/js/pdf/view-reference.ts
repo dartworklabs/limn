@@ -154,8 +154,12 @@ async function drawReference(current: Preview) {
     const row = apply ? body.scrollTop / canvas.offsetHeight : top;
     const column = apply ? body.scrollLeft / canvas.offsetWidth : atX;
     apply?.();
-    paper.style.width = zoomed ? '200%' : '100%';
-    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : Math.min(40, body.clientHeight / 5));
+    // A very wide preview can otherwise show just the title of a plot. Keep roughly half a
+    // portrait page in view on first open. Manual width fitting and zoom remain available.
+    const inset = Math.min(16, body.clientHeight / 8);
+    const readable = ((body.clientHeight - inset) * canvas.width) / (canvas.height * 0.46);
+    paper.style.width = zoomed ? '200%' : apply ? '100%' : 'min(100%, ' + Math.max(480, readable) + 'px)';
+    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : inset);
     body.scrollLeft = Number.isFinite(column) ? canvas.offsetWidth * column - (apply ? 0 : 24) : 0;
   }
   const zoom = referenceButton(translate('확대'), 'plus', () => {

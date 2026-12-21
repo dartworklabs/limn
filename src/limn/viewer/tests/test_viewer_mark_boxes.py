@@ -73,6 +73,7 @@ class MarkPieces(unittest.TestCase):
                         "pinPlace",
                         "isPiece",
                         "pinPieces",
+                        "disputedRow",
                         "docInfo",
                         "buildsFromSource",
                         "pastPlace",
