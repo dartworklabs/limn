@@ -115,3 +115,105 @@ def test_other_use_during_confirmation_stops_submission(account, monkeypatch):
     clock[0] += 3
     assert updates.apply("alice", "local", info["ticket"], *params) == {"status": "busy", "retry": 897}
     assert not read(account[0] / "viewer-job")
+
+
+@pytest.mark.parametrize("first,second", [("alice", "bob"), ("bob", "alice")])
+def test_owners_have_independent_offers_and_one_queue(account, monkeypatch, first, second):
+    from limn.administration import update_request_service as requests, update_schedule_service as schedule
+    from limn.runtime.activity import RequestActivity
+
+    state, tools = account
+    monkeypatch.setattr(schedule, "_tools", lambda binary: tools)
+    monkeypatch.setattr(schedule.sys, "platform", "linux")
+    args = ["allow-viewer", "paper", "tailscale", "alice", "bob"]
+    assert schedule.cmd_auto_update(args, tools.limn, "1.0.0") == 0
+    clock = [0]
+    updates = requests.ViewerUpdates(RequestActivity(lambda: clock[0]))
+    clock[0] = 1000
+    monkeypatch.setattr(requests, "latest_version", lambda: "1.1.0")
+    params = ("1.0.0", state / "people.json")
+    assert "ticket" not in updates.check("charlie", "tailscale", True, *params)
+    assert service.grant_for(state, "trusted-proxy", first) is None
+    a = updates.check(first, "tailscale", True, *params)["ticket"]
+    b = updates.check(second, "tailscale", True, *params)["ticket"]
+    assert a != b
+    assert updates.apply(second, "tailscale", a, *params)["status"] == "expired"
+    assert updates.apply(first, "tailscale", a, *params)["status"] == "queued"
+    assert updates.apply(second, "tailscale", b, *params)["status"] == "busy"
+    assert requests.progress(first, "tailscale", params[1])["ticket"] == a
+    assert requests.progress(second, "tailscale", params[1]) == {"status": "idle"}
+    assert requests.progress("charlie", "tailscale", params[1]) is None
+    assert service.parse_proposal(read(state / "viewer-job")).grant.login == first
+
+
+def test_replacing_owner_list_revokes_outstanding_approvals(account):
+    state, tools = account
+    service.configure(state, tools, ["paper", "tailscale", "alice", "bob"])
+    requests = [
+        service.propose(state, service.grant_for(state, "tailscale", login), "1.0.0", "1.1.0", Path("/unused"))
+        for login in ("alice", "bob")
+    ]
+    service.configure(state, tools, ["paper", "tailscale", "bob"])
+    assert not service.grant_for(state, "tailscale", "alice")
+    assert service.grant_for(state, "tailscale", "bob")
+    for request in requests:
+        with pytest.raises(RuntimeError, match="unavailable"):
+            service.submit(state, request, 0)
+    assert not read(state / "viewer-job")
+    service.configure(state, tools, [])
+    assert not service.grant_for(state, "tailscale", "bob")
+
+
+@pytest.mark.parametrize("logins", [[], ["alice", "alice"], ["alice", "agent:bot"], ["alice", ""]])
+def test_invalid_owner_list_does_not_replace_the_existing_grant(account, logins):
+    state, tools = account
+    before = read(state / "viewer-grant")
+    with pytest.raises(ValueError):
+        service.configure(state, tools, ["paper", "tailscale", *logins])
+    assert read(state / "viewer-grant") == before
+
+
+def test_reject_shared_generation_across_owners(account):
+    state, _ = account
+    same = "a" * 32
+    write(
+        state / "viewer-grant",
+        '{"name":"paper","provider":"tailscale","owners":{"alice":"%s","bob":"%s"}}' % (same, same),
+    )
+    with pytest.raises(ValueError):
+        service.grant_for(state, "tailscale", "alice")
+
+
+def test_simultaneous_owner_requests_dispatch_once(account, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from limn.administration import update_request_service as requests
+    from limn.runtime.activity import RequestActivity
+
+    state, tools = account
+    logins = ("alice", "bob")
+    service.configure(state, tools, ["paper", "tailscale", *logins])
+    starts = []
+
+    def control(*args):
+        if args[0] == "start":
+            starts.append(args)
+        return "enabled"
+
+    monkeypatch.setattr(service, "systemctl", control)
+    monkeypatch.setattr(requests, "latest_version", lambda: "1.1.0")
+    clock = [0]
+    updates = requests.ViewerUpdates(RequestActivity(lambda: clock[0]))
+    clock[0] = 1000
+    params = ("1.0.0", state / "people.json")
+    tickets = {login: updates.check(login, "tailscale", True, *params)["ticket"] for login in logins}
+    ready = Barrier(2, timeout=5)
+
+    def approve(login):
+        ready.wait()
+        return updates.apply(login, "tailscale", tickets[login], *params)["status"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(approve, logins)) == ["busy", "queued"]
+    assert starts == [("start", "--no-block", service.UNIT)]

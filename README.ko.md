@@ -47,12 +47,12 @@ PDF에서 인용·그림·표·수식에 걸린 링크에 마우스를 올리면
   [Markdown과 텍스트 파일](docs/README.ko.md#tex-없이-시작하기)에는 둘 다 필요 없습니다.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.94
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.95
 limn version
 ```
 
 셸이 `limn`을 찾지 못하면 `uv tool update-shell`을 실행하고 새 터미널을 엽니다.
-GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.94`을 써도 됩니다.
+GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.95`을 써도 됩니다.
 
 ### Limn 업데이트
 
@@ -77,9 +77,9 @@ Linux에서 사용자 systemd를 쓰면 인스턴스를 운영하는 계정마�
 최근 결과는 `limn auto-update status`로 보고, 예약은 `limn auto-update disable`로 끕니다.
 
 **설정 → 업데이트 확인**에서 최신 정식 버전을 볼 수 있습니다. 자동 업데이트를 켠 계정의 운영자는
-`limn auto-update allow-viewer paper tailscale alice@example.com`으로 기존 소유자 한 명을 지정할 수 있습니다.
-지정한 소유자가 승인하면 이 계정에서 실행 중인 관리 서버를 함께 업데이트하고 재시작합니다.
-허가는 `limn auto-update deny-viewer`로 철회합니다.
+`limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com`처럼 기존 소유자를 한 명 이상 지정할 수 있습니다.
+지정한 소유자 중 한 명이 승인하면 이 계정에서 실행 중인 관리 서버를 함께 업데이트하고 재시작합니다.
+다시 지정하면 전체 명단을 교체합니다. 모두의 허가를 철회하려면 `limn auto-update deny-viewer`를 실행합니다.
 
 프록시와 포트 번호를 공유한다면 먼저 `limn update --ref v0.4.82`로 한 번 갱신하세요.
 자동 업데이트는 에이전트 토큰 없이 각 서버의 실행 버전만 확인합니다.

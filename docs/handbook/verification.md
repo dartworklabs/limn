@@ -461,7 +461,7 @@ Markdown 문서의 변경 보기는 문서 파일의 두 쪽을 읽기 경로 `G
 
 ## 나란히 보기
 
-옆 칸의 화면은 기존 문서 정보, 쪽 이미지와 원문 읽기 경로를 쓴다. PDF 본문 검색은 비어 있지 않은 검색어가 생길 때 기존 `/pdf`에서 같은 화면 빌드를 읽는다. 시험은 뷰어의 순수 규칙과 브라우저 동작을 확인한다. [viewer.md](viewer.md) §나란히 보기, [ADR-0066](../adr/0066-side-by-side-read-only-pane.md) D1·D4, [ADR-0076](../adr/0076-split-pdf-search.md) D1·D2.
+옆 칸의 화면은 기존 문서 정보, 쪽 이미지와 원문 읽기 경로를 쓴다. PDF 본문 검색은 비어 있지 않은 검색어가 생길 때 기존 `/pdf`에서 같은 화면 빌드를 읽는다. 시험은 뷰어의 순수 규칙과 브라우저 동작을 확인한다. [viewer.md](viewer.md) §나란히 보기, [ADR-0066](../adr/0066-side-by-side-read-only-pane.md) D1·D4, [ADR-0077](../adr/0077-split-pdf-search.md) D1·D2.
 
 | 층 | 파일 | 보는 것 |
 | --- | --- | --- |
