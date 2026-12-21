@@ -120,8 +120,12 @@ body.lay-narrow #revision-source,body.lay-narrow #revision-pdf,body.lay-narrow #
 #revision-commits{flex:none;width:304px;display:flex;flex-direction:column;min-height:0;overflow:auto;background:var(--sidebar);
   border-right:1px solid var(--border)}
 .rc-list{display:flex;flex-direction:column}
+.rc-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.rc-entry:has(>.rc-row.in){background:color-mix(in srgb,var(--primary) 7%,transparent)}
 button.rc-row{position:relative;display:flex;align-items:stretch;justify-content:flex-start;gap:var(--space-2);width:100%;min-height:var(--row-h);
   padding:0 var(--space-3) 0 0;border:0;border-radius:0;background:transparent;color:var(--foreground);text-align:left;font-weight:400}
+button.rc-copy{width:var(--control-h-lg);height:var(--control-h-lg);padding:0;margin-inline-end:var(--space-1)}
+button.rc-copy .lbl{display:none}
 .rc-rail{position:relative;flex:none;width:32px}
 .rc-rail::before{content:'';position:absolute;left:15px;top:0;bottom:0;width:2px;background:var(--border)}
 .rc-row.first .rc-rail::before{top:50%}
@@ -141,7 +145,6 @@ button.rc-row{position:relative;display:flex;align-items:stretch;justify-content
 .rc-code{font-family:var(--font-mono);color:var(--subtle-foreground)}
 .rc-tag{align-self:center;flex:none;padding:0 var(--space-2);border-radius:var(--radius-sm);font-size:var(--text-xs);line-height:20px;font-weight:600;
   background:color-mix(in srgb,var(--success) 14%,transparent);color:var(--success)}
-.rc-row.in{background:color-mix(in srgb,var(--primary) 7%,transparent)}
 .rc-row.in .rc-rail::before{background:var(--primary)}
 .rc-row.in .rc-dot{border-color:var(--primary);background:var(--primary)}
 .rc-row.end .rc-t{font-weight:600}

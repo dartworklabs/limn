@@ -17,10 +17,14 @@ from limn.revisions import core as revisions, execution as revision_execution
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import add_pin, extract_js_fn, jreq, ps, run_node
-from helpers_browser import BrowserBase, nothing_follows
+from helpers_browser import BrowserBase, clock_still, nothing_follows
 
 PHONE = {"viewport": {"width": 411, "height": 908}, "is_mobile": True, "has_touch": True}
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
+DEFERRED_CLIPBOARD = """window.finishCopy = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {writeText: () => new Promise(done => window.finishCopy.push(done))}
+    });"""
 
 
 def fake_compile(spec, jobdir, timeout):
@@ -135,6 +139,23 @@ class PickerBase(BrowserBase):
         """Direct actions are always available above the list."""
         return page.locator("#revision-range [data-range=%s]" % mode)
 
+    def hold_range(self, page, earlier):
+        """Select a comparison partner and hold the real range response until the caller forwards it."""
+        held = []
+
+        def hold(route):
+            """Leave single-commit and other revision requests on their usual paths."""
+            if "base=" in route.request.url:
+                held.append(route)
+            else:
+                route.fallback()
+
+        page.route("**/api/revision-diff?**", hold)
+        self.segment(page, "from").click()
+        with page.expect_request(lambda request: "/api/revision-diff?" in request.url and "base=" in request.url):
+            page.locator(f'.rc-row[data-commit="{earlier}"]').click()
+        return held
+
 
 class RangePicker(PickerBase):
     """The picker against a real eight-commit history (c0 oldest .. c7 newest)."""
@@ -176,6 +197,163 @@ class RangePicker(PickerBase):
         self.assertIn("Change 7", top)
         self.assertIn("Alice Kim", top)
         self.assertIn(self.commits[-1][:7], top)
+
+    def test_copying_a_commit_id_keeps_the_comparison_and_picker_open(self):
+        """Click, Enter and Space copy the full ID of either row while the comparison waits for a partner."""
+        page = self.open(0, permissions=["clipboard-read", "clipboard-write"], **DESKTOP)
+        # The viewer's normal fake HTTP origin has only the legacy copy path. HTTPS exercises the browser clipboard.
+        page.goto("https://viewer.test/?lang=ko")
+        page.wait_for_function("LIGHT_TIMER")
+        self.changes(page)
+        self.segment(page, "from").click()
+        requests = []
+        page.on("request", lambda request: requests.append(request.url) if "/api/revision-" in request.url else None)
+        for commit, key in ((self.commits[5], "Enter"), (self.commits[-1], "Space"), (self.commits[4], None)):
+            copy = page.get_by_role("button", name=f"커밋 해시 복사 · {commit[:7]}", exact=True)
+            self.assertTrue(copy.is_visible(), f"Missing copy control for commit {commit}")
+            if key is None:
+                copy.click()
+            else:
+                copy.press(key)
+            copy.locator(".ic-check").wait_for()
+            self.assertEqual(page.evaluate("navigator.clipboard.readText()"), commit)
+            self.assertTrue(page.locator("#revision-note").is_visible())
+            self.assertTrue(page.locator("#revision-commits").is_visible())
+            self.assertEqual(
+                page.locator(f'.rc-row[data-commit="{self.commits[-1]}"]').get_attribute("aria-pressed"), "true"
+            )
+            self.assertEqual(copy.get_attribute("data-tip"), f"커밋 해시 복사 · {commit[:7]}")
+        self.assertEqual(requests, [])
+
+    def test_copying_a_commit_id_fits_a_320_pixel_touch_screen(self):
+        """The English control is reachable by touch at 320px, with stable width through its success feedback."""
+        page = self.open(0, lang="en", viewport={"width": 320, "height": 720}, is_mobile=True, has_touch=True)
+        self.changes(page, phone=True)
+        commit = self.commits[-1]
+        self.segment(page, "from").tap()
+        copy = page.get_by_role("button", name=f"Copy commit hash · {commit[:7]}", exact=True)
+        self.assertTrue(copy.is_visible(), "Missing copy control at 320px")
+        row = page.locator(f'.rc-row[data-commit="{commit}"]')
+        self.assertTrue(row.locator(".rc-endpoint").is_visible())
+        self.assertTrue(
+            row.locator(".rc-code").evaluate(
+                "hash => hash.getBoundingClientRect().right <= hash.parentElement.getBoundingClientRect().right"
+            )
+        )
+        box = copy.bounding_box()
+        self.assertGreaterEqual(box["width"], 44)
+        self.assertGreaterEqual(box["height"], 44)
+        self.assertLessEqual(box["x"] + box["width"], 320)
+        copy.tap()
+        copy.locator(".ic-check").wait_for()
+        self.assertEqual(copy.bounding_box(), box)
+        self.assertTrue(copy.evaluate("button => button.scrollWidth <= button.clientWidth"))
+        self.assertTrue(page.locator("#revision-commits").is_visible())
+
+    def test_copy_focus_returns_when_the_comparison_response_redraws_history(self):
+        """A late range response preserves focus on the same copy button in the redrawn rows."""
+        page = self.changes(self.open(0, **DESKTOP))
+        earlier = self.commits[4]
+        held = self.hold_range(page, earlier)
+        copy = page.get_by_role("button", name=f"커밋 해시 복사 · {earlier[:7]}", exact=True)
+        self.assertTrue(copy.is_visible(), "Missing copy control for the comparison base")
+        copy.focus()
+        original = page.locator(f'.rc-row[data-commit="{earlier}"]').element_handle()
+        self.forward(held.pop())
+        page.wait_for_selector(".rc-row.in:not(.end)")
+        self.assertFalse(original.evaluate("row => row.isConnected"))
+        self.assertTrue(copy.evaluate("button => button === document.activeElement"))
+
+    def test_copy_confirmation_survives_redrawing_history(self):
+        """An in-flight copy and a visible check both survive a late comparison response for their own commit."""
+        for confirmed_before in (False, True):
+            with self.subTest(confirmed_before=confirmed_before):
+                page = self.changes(self.open(0, init=DEFERRED_CLIPBOARD, **DESKTOP))
+                held = self.hold_range(page, self.commits[4])
+                page.clock.install()
+                clock_still(page)
+                commit = self.commits[-1]
+                copy = page.get_by_role("button", name=f"커밋 해시 복사 · {commit[:7]}", exact=True)
+                copy.press("Enter")
+                if confirmed_before:
+                    page.evaluate("window.finishCopy.shift()()")
+                    self.assertTrue(copy.locator(".ic-check").is_visible())
+                    page.clock.run_for(700)
+
+                self.forward(held.pop())
+                page.wait_for_selector(".rc-row.in:not(.end)")
+                if not confirmed_before:
+                    page.evaluate("window.finishCopy.shift()()")
+                self.assertTrue(copy.locator(".ic-check").is_visible(), "The check belongs to the redrawn commit")
+                other = page.get_by_role("button", name=f"커밋 해시 복사 · {self.commits[-2][:7]}", exact=True)
+                self.assertTrue(other.locator(".ic-copy").is_visible())
+                page.clock.run_for(801 if confirmed_before else 1501)
+                self.assertTrue(
+                    copy.locator(".ic-copy").is_visible(), "Redrawing did not start a new confirmation timer"
+                )
+
+    def test_copy_refusal_clears_the_previous_confirmation_and_preserves_focus(self):
+        """If the legacy fallback fails on retry, announce it and restore the focused copy action."""
+        page = self.changes(self.open(0, **DESKTOP))
+        self.assertFalse(page.evaluate("Boolean(navigator.clipboard)"))
+        page.clock.install()
+        clock_still(page)
+        commit = self.commits[-1]
+        copy = page.get_by_role("button", name=f"커밋 해시 복사 · {commit[:7]}", exact=True)
+        copy.press("Enter")
+        self.assertTrue(copy.locator(".ic-check").is_visible())
+        page.evaluate("Document.prototype.execCommand = () => false")
+        copy.press("Enter")
+        self.assertEqual(page.locator("#sr-alert").text_content(), "클립보드에 복사하지 못했습니다.")
+        self.assertTrue(copy.locator(".ic-copy").is_visible())
+        self.assertTrue(copy.evaluate("button => button === document.activeElement"))
+
+    def test_an_older_copy_response_cannot_restore_confirmation_after_a_newer_failure(self):
+        """The same control continues to show the result of the latest attempt when replies arrive out of order."""
+        page = self.changes(self.open(0, init=DEFERRED_CLIPBOARD, **DESKTOP))
+        copy = page.get_by_role("button", name=f"커밋 해시 복사 · {self.commits[-1][:7]}", exact=True)
+        copy.press("Enter")
+        page.evaluate("""() => {
+            navigator.clipboard.writeText = () => Promise.reject();
+            Document.prototype.execCommand = () => false;
+        }""")
+        copy.press("Enter")
+        self.assertEqual(page.locator("#sr-alert").text_content(), "클립보드에 복사하지 못했습니다.")
+        page.evaluate("window.finishCopy.shift()()")
+        self.assertTrue(copy.locator(".ic-copy").is_visible())
+
+    def test_a_late_refusal_from_another_commit_cannot_replace_the_latest_clipboard(self):
+        """Only the latest copy can fall back, and earlier completed successes keep their checks."""
+        page = self.open(0, permissions=["clipboard-read", "clipboard-write"], **DESKTOP)
+        page.goto("https://viewer.test/?lang=ko")
+        page.wait_for_function("LIGHT_TIMER")
+        self.changes(page)
+        page.clock.install()
+        clock_still(page)
+        completed, delayed, latest = self.commits[3:6]
+        page.evaluate(
+            """delayed => {
+                const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+                navigator.clipboard.writeText = text => text === delayed
+                    ? new Promise((resolve, reject) => { window.refuseEarlier = reject; }) : write(text);
+            }""",
+            delayed,
+        )
+        completed_button, delayed_button, latest_button = (
+            page.get_by_role("button", name=f"커밋 해시 복사 · {commit[:7]}", exact=True)
+            for commit in (completed, delayed, latest)
+        )
+        completed_button.press("Enter")
+        completed_button.locator(".ic-check").wait_for()
+        delayed_button.press("Enter")
+        latest_button.press("Enter")
+        latest_button.locator(".ic-check").wait_for()
+        self.assertEqual(page.evaluate("navigator.clipboard.readText()"), latest)
+        page.evaluate("window.refuseEarlier()")
+        self.assertEqual(page.evaluate("navigator.clipboard.readText()"), latest)
+        self.assertTrue(latest_button.locator(".ic-check").is_visible())
+        self.assertTrue(completed_button.locator(".ic-check").is_visible())
+        self.assertTrue(delayed_button.locator(".ic-copy").is_visible())
 
     def test_since_last_seen_opens_the_range_in_the_source_diff(self):
         """With c4 last seen, the view opens on [마지막으로 본 뒤 3]: the source diff from c4 to the newest (base=c4 on

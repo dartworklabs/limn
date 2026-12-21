@@ -2321,7 +2321,9 @@ class FrontendColourRoles(unittest.TestCase):
                 ("pin's diff row", "#revision-diff .rd-pin"),
             ):
                 surfaces[name] = css_colour(rule_value(sel, "background"), t)
-            tint = css_colour(rule_value(".rc-row.in", "background"), t)  # over the commit list's --sidebar
+            tint = css_colour(
+                rule_value(".rc-entry:has(>.rc-row.in)", "background"), t
+            )  # over the commit list's --sidebar
             under = surfaces["--sidebar"]
             surfaces["painted commit row"] = (*(tint[i] * tint[3] + under[i] * (1 - tint[3]) for i in range(3)), 1.0)
             band = css_colour(rule_value(".xp-row.on", "background"), t)

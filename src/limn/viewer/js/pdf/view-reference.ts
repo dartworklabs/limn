@@ -1,9 +1,10 @@
-// Preview only the current PDF's internal destinations. The canvas and its scroll position
-// belong to the preview, independently of navigation, search, zoom and the pin composer.
+/** Preview internal destinations without changing the reading position, search, zoom or pin selection. */
 import { COMPOSE, REPICK, SELMODE } from '../app/state.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { $, eventElement } from '../platform/dom.ts';
+import { readTextPage } from './flow.ts';
+import { citationLines, mayCite } from './rules-reference.ts';
 import { VECTOR_PDF } from './state-vector.ts';
 import { bindReferenceFrame, positionReference } from './view-reference-frame.ts';
 
@@ -42,6 +43,25 @@ function leaveReference() {
 function referencePoint(view: PdfViewport, x: number, y: number) {
   const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
   return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
+}
+
+/** Position a link or its highlight in page fractions. Skip invalid and fully clipped rectangles. */
+function placeReferenceBox(element: HTMLElement, view: PdfViewport, [x, y, endX, endY]: number[]) {
+  const [startLeft, startTop] = referencePoint(view, x, y),
+    [endLeft, endTop] = referencePoint(view, endX, endY);
+  if (![startLeft, startTop, endLeft, endTop].every(Number.isFinite)) return false;
+  const left = Math.max(0, Math.min(startLeft, endLeft)),
+    top = Math.max(0, Math.min(startTop, endTop));
+  const width = Math.min(1, Math.max(startLeft, endLeft)) - left,
+    height = Math.min(1, Math.max(startTop, endTop)) - top;
+  if (!(width > 0 && height > 0)) return false;
+  Object.assign(element.style, {
+    left: left * 100 + '%',
+    top: top * 100 + '%',
+    width: width * 100 + '%',
+    height: height * 100 + '%',
+  });
+  return true;
 }
 
 // PDF.js returns a heterogeneous annotation list. Discard actions, remote links and bad rectangles.
@@ -92,6 +112,7 @@ function referenceButton(label: string, icon: string, action: () => void) {
   return button;
 }
 
+/** Draw the single destination page and its optional citation highlights before showing the current preview. */
 async function drawReference(current: Preview) {
   const {
     link: { source, doc, destination },
@@ -116,16 +137,20 @@ async function drawReference(current: Preview) {
   const title = translateTemplate('{page}쪽', { page: index + 1 });
   const head = document.createElement('div'),
     body = document.createElement('div'),
+    paper = document.createElement('div'),
     canvas = document.createElement('canvas');
   head.className = 'ref-head';
   body.className = 'ref-body';
+  paper.className = 'ref-page';
+  paper.append(canvas);
+  body.append(paper);
   body.tabIndex = 0;
   body.setAttribute('aria-label', title);
   const label = document.createElement('span');
   label.textContent = translate('참조 미리보기') + ' · ' + title;
   let zoomed = false;
+  /** Keep the first visible row and column on resize, or return to the destination when zooming. */
   function fit(apply?: () => void) {
-    // Keep the first visible row and column under a resize, including after manual scrolling.
     const row = apply ? body.scrollTop / canvas.offsetHeight : top;
     const column = apply ? body.scrollLeft / canvas.offsetWidth : atX;
     apply?.();
@@ -133,7 +158,7 @@ async function drawReference(current: Preview) {
     // portrait page in view on first open. Manual width fitting and zoom remain available.
     const inset = Math.min(16, body.clientHeight / 8);
     const readable = ((body.clientHeight - inset) * canvas.width) / (canvas.height * 0.46);
-    canvas.style.width = zoomed ? '200%' : apply ? '100%' : 'min(100%, ' + Math.max(480, readable) + 'px)';
+    paper.style.width = zoomed ? '200%' : apply ? '100%' : 'min(100%, ' + Math.max(480, readable) + 'px)';
     body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : inset);
     body.scrollLeft = Number.isFinite(column) ? canvas.offsetWidth * column - (apply ? 0 : 24) : 0;
   }
@@ -165,8 +190,31 @@ async function drawReference(current: Preview) {
   current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
   await current.task.promise;
   current.task = undefined;
+  if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
+  const name = typeof destination === 'string' ? destination : undefined;
+  const onPage = atX >= 0 && atX <= 1 && atY >= 0 && atY <= 1;
+  const point = kind === 'XYZ' && typeof x === 'number' && typeof y === 'number' && onPage ? { x, y } : null;
+  // Use the selection limits on just this page. Missing or oversized text leaves a plain preview.
+  const text = point && mayCite(name) ? await readTextPage(doc, index + 1, true).catch(() => null) : null;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(panel, source)) return;
-  body.append(canvas);
+  const citation = point && text ? citationLines(text.lines, point, name) : null;
+  if (citation) {
+    for (const { x0, x1, y: baseline, size } of citation.boxes) {
+      const mark = document.createElement('div');
+      mark.className = 'ref-highlight';
+      // Leave space for ascenders, descenders and the outer brackets within a single line pitch.
+      const rect = [x0 - size * 0.1, baseline - size * 0.22, x1 + size * 0.1, baseline + size * 0.84];
+      if (!placeReferenceBox(mark, view, rect)) break;
+      paper.append(mark);
+    }
+    if (citation.number && paper.querySelector('.ref-highlight')) {
+      const caption = translateTemplate('참고문헌 [{number}]', { number: citation.number }) + ' · ' + title;
+      label.textContent = caption;
+      panel.setAttribute('aria-label', caption);
+      body.setAttribute('role', 'region');
+      body.setAttribute('aria-label', caption);
+    }
+  }
   document.body.append(panel);
   fit();
   if (current.fixed && source.matches(':focus-visible')) body.focus({ preventScroll: true });
@@ -208,28 +256,16 @@ function showReference(link: Reference, fixed: boolean) {
     });
 }
 
+/** Create an interactive hit target only for a visible, internal link on this page. */
 function addReference(host: HTMLElement, doc: PdfDocument, view: PdfViewport, data: unknown) {
   if (!internalReference(data)) return;
-  const [x, y, endX, endY] = data.rect,
-    [startLeft, startTop] = referencePoint(view, x, y),
-    [endLeft, endTop] = referencePoint(view, endX, endY);
-  const left = Math.max(0, Math.min(startLeft, endLeft)),
-    top = Math.max(0, Math.min(startTop, endTop));
-  const width = Math.min(1, Math.max(startLeft, endLeft)) - left,
-    height = Math.min(1, Math.max(startTop, endTop)) - top;
-  if (!(width > 0 && height > 0)) return;
   const source = document.createElement('button'),
     link = { source, doc, destination: data.dest };
+  if (!placeReferenceBox(source, view, data.rect)) return;
   source.type = 'button';
   source.className = 'pdf-ref';
   source.setAttribute('aria-label', translate('참조 미리보기'));
   source.setAttribute('aria-expanded', 'false');
-  Object.assign(source.style, {
-    left: left * 100 + '%',
-    top: top * 100 + '%',
-    width: width * 100 + '%',
-    height: height * 100 + '%',
-  });
   source.addEventListener('pointerenter', (event) => {
     if (event.pointerType !== 'mouse' || event.buttons || preview?.fixed) return;
     clearTimeout(dwell);

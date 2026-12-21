@@ -1003,7 +1003,7 @@ class ContrastWalk(BrowserBase):
         settle(page)
         self.look(page, "changes", "#revision-view")
         for n in (1, 2, 3):
-            self.hover(page, "#revision-commits .rc-row:nth-child(%d)" % n, "commit row %d" % n)
+            self.hover(page, "#revision-commits .rc-entry:nth-child(%d) .rc-row" % n, "commit row %d" % n)
         self.hover(page, "#revision-commits .rc-row.in", "painted commit row")
         page.click("#revision-source-tab")
         page.wait_for_selector("#revision-diff .rd-add")

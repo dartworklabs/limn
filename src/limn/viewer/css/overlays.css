@@ -98,7 +98,9 @@ body.selmode .pdf-ref{pointer-events:none}
   font-size:var(--text-sm);font-weight:600;border-bottom:1px solid var(--border)}
 .ref-head span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ref-body{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;background:var(--card)}
-.ref-body canvas{display:block;margin-inline:auto}
+.ref-page{position:relative;isolation:isolate;margin-inline:auto}
+.ref-page canvas{display:block;width:100%}
+.ref-highlight{position:absolute;pointer-events:none;background:color-mix(in srgb,var(--search-hit) 48%,transparent);mix-blend-mode:multiply}
 @media(pointer:coarse){.ref-head .btn-icon{width:var(--control-h-touch);height:var(--control-h-touch)}}
 .ref-head{flex:none;cursor:grab;user-select:none;touch-action:none}
 .ref-head:active{cursor:grabbing}
