@@ -67,19 +67,40 @@ def request(port, proof=None, *, path="/api/version", method="GET", headers=(), 
 
 
 @pytest.mark.parametrize("options", [[], ["--max-connections", "2"]])
-def test_one_probe_returns_only_loaded_version_and_does_not_count_as_activity(instance, options):
+def test_one_probe_returns_only_loaded_version_and_does_not_count_as_activity(instance, options, monkeypatch):
     """Both real listener implementations keep regular authentication, version fields and cleanup."""
     start, key = instance
     started = start("--no-agent-loopback", *options)
     try:
+        if options:
+            workers = []
+            start_worker = started.server._start_worker
+
+            def track_worker(worker):
+                """Record the bounded listener's worker before it can send a response."""
+                workers.append(worker)
+                start_worker(worker)
+
+            monkeypatch.setattr(started.server, "_start_worker", track_worker)
+
+        port = started.server.server_port
+
+        def probe(*args, **kwargs):
+            """Wait for the connection slot to be released even if the response arrived first."""
+            response = request(port, *args, **kwargs)
+            if options:
+                worker = workers.pop()
+                worker.join(2)
+                assert not worker.is_alive(), "Request worker did not retire"
+            return response
+
         with running_listener(started.server) as run:
-            port = started.server.server_port
             proof = proof_for("paper", os.getpid(), port)
-            assert request(port)[0] == 401
-            assert request(port, "invalid")[0] == 401
-            assert request(port, proof) == (200, {"name": "limn", "version": server.app_version()})
-            assert request(port, proof)[0] == 401
-            assert request(port, path="/api/meta")[0] == 401
+            assert probe()[0] == 401
+            assert probe("invalid")[0] == 401
+            assert probe(proof) == (200, {"name": "limn", "version": server.app_version()})
+            assert probe(proof)[0] == 401
+            assert probe(path="/api/meta")[0] == 401
             assert started.app.activity.snapshot() == (200, 100, False)
         assert not run.errors
         assert not key.exists()
