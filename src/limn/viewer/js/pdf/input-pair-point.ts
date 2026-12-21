@@ -14,9 +14,10 @@ const TAP_TRAVEL = 10;
 let POINTED_X: number | null = null;
 // The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down.
 let PRESSED: { pointer: number; x: number; y: number } | null = null;
-// The fingers and pens down anywhere now. A second one joining is a pinch (pdf/input-zoom.ts zooms it itself, so the
-// browser cancels nothing): no finger of that gesture is a tap.
-const DOWN = new Set<number>();
+// The fingers and pens down anywhere now, each with its pointer type. A second one joining is a pinch (pdf/input-zoom.ts
+// zooms it itself, so the browser cancels nothing) or a hand resting while a pen writes: no pointer of that gesture is
+// a tap.
+const DOWN = new Map<number, string>();
 
 // The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
 function mainPage(element: Element | null) {
@@ -47,9 +48,12 @@ function watchPairPointer() {
     'pointerdown',
     (event) => {
       if (event.pointerType === 'mouse') return;
-      // The first finger of a gesture is its primary pointer: a lift the page never heard of leaves no finger behind.
-      if (event.isPrimary) DOWN.clear();
-      DOWN.add(event.pointerId);
+      // The first pointer of a type down is that type's primary one, so no other of its type is down: a lift the page
+      // never heard of leaves none of that type behind. Pointers of other types stay (a finger held while a pen taps).
+      if (event.isPrimary) {
+        for (const [pointer, type] of DOWN) if (type === event.pointerType) DOWN.delete(pointer);
+      }
+      DOWN.set(event.pointerId, event.pointerType);
       PRESSED =
         DOWN.size === 1 && mainPage(eventElement(event))
           ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }

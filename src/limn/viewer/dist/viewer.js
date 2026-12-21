@@ -6651,6 +6651,21 @@ const DROPPED_COMMANDS = new Set([
 ]);
 // Commands whose first argument is dropped and whose words after it are kept: a link's address before its words.
 const ADDRESS_COMMANDS = new Set(['href']);
+// Commands outside the tables above that take optional arguments ([...]) before their braced one: sectioning, a
+// caption, an item's label, a footnote's mark. No other command takes any, so a bracket after one is the paragraph's
+// own (`$x \in [0,1)$`, `\noindent [a, b] is`).
+const OPTION_COMMANDS = new Set([
+  'part',
+  'chapter',
+  'section',
+  'subsection',
+  'subsubsection',
+  'paragraph',
+  'subparagraph',
+  'caption',
+  'item',
+  'footnote',
+]);
 // Commands without an argument that print words or a sign: shown as those. A Map, so a command named like an object's
 // own property (\constructor) is no entry.
 const PRINTED_COMMANDS = new Map([
@@ -6687,6 +6702,11 @@ const PRINTED_COMMANDS = new Map([
   ['ge', '≥'],
   ['geq', '≥'],
   ['approx', '≈'],
+  ['neq', '≠'],
+  ['ne', '≠'],
+  ['in', '∈'],
+  ['cdot', '·'],
+  ['infty', '∞'],
 ]);
 // Control symbols that print their own character.
 const ESCAPED_SYMBOLS = new Set(['%', '&', '#', '_', '$', '{', '}']);
@@ -6714,17 +6734,23 @@ function headOptionsEnd(text, start) {
   }
   return index;
 }
+// The first index from start that is no white space (text.length when the text ends first).
+function headSkipSpace(text, start) {
+  let index = start;
+  while (index < text.length && /\s/.test(text[index])) index++;
+  return index;
+}
 // Where the arguments of a command stand, from start (just past its name): end, the index past its optional arguments
-// (start when it has none); next, the first index after them that is no white space (text.length when the text ends
-// first); group, next when a braced argument opens there, else -1. TeX skips the white space after a command's name and
-// between its arguments, and the head joins the source's lines with spaces, so `\citep [see] {a}` reads as
-// `\citep[see]{a}`. Null when an optional argument is left open.
-function headArguments(text, start) {
+// - read only when options is true, for a command that takes them - (start when it has none); next, the first index
+// after them that is no white space (text.length when the text ends first); group, next when a braced argument opens
+// there, else -1. TeX skips the white space after a command's name and between its arguments, and the head joins the
+// source's lines with spaces, so `\citep [see] {a}` reads as `\citep[see]{a}`. Null when an optional argument is left
+// open.
+function headArguments(text, start, options) {
   let end = start;
   for (;;) {
-    let next = end;
-    while (next < text.length && /\s/.test(text[next])) next++;
-    if (text[next] !== '[') return { end, next, group: text[next] === '{' ? next : -1 };
+    const next = headSkipSpace(text, end);
+    if (!options || text[next] !== '[') return { end, next, group: text[next] === '{' ? next : -1 };
     end = headGroupEnd(text, next, '[', ']');
     if (end < 0) return null;
   }
@@ -6767,10 +6793,9 @@ function headWords(text) {
       else if (SPACING_SYMBOLS.has(symbol)) out += ' ';
       index += 2;
       if (symbol === '\\') {
-        // A line break's optional space (\\[2pt]) is no word.
-        const options = headArguments(text, index);
-        if (!options) break;
-        index = options.end;
+        // A line break's optional space right after it (\\[2pt]) is no word; a bracket left open is the paragraph's.
+        const end = headOptionsEnd(text, index);
+        if (end >= 0) index = end;
       }
       continue;
     }
@@ -6783,9 +6808,14 @@ function headWords(text) {
       index = after;
       continue;
     }
-    const args = headArguments(text, after);
+    const reference = REFERENCE_COMMANDS.has(bare) || bare === EQUATION_REFERENCE || CITATION_COMMAND.test(command),
+      args = headArguments(
+        text,
+        after,
+        reference || DROPPED_COMMANDS.has(bare) || ADDRESS_COMMANDS.has(bare) || OPTION_COMMANDS.has(bare),
+      );
     if (!args) break; // cut short inside an optional argument: nothing of the command is shown
-    if (REFERENCE_COMMANDS.has(bare) || bare === EQUATION_REFERENCE || CITATION_COMMAND.test(command)) {
+    if (reference) {
       if (args.next >= text.length) break; // cut short before its keys
       if (args.group < 0) {
         index = args.end;
@@ -6818,13 +6848,20 @@ function headWords(text) {
       continue;
     }
     if (ADDRESS_COMMANDS.has(bare)) {
-      const end = args.group < 0 ? args.end : headGroupEnd(text, args.group, '{', '}');
+      if (args.group < 0) {
+        index = args.end;
+        continue;
+      }
+      // The address goes; the words' group after it starts where it opens, past any white space between the two.
+      const end = headGroupEnd(text, args.group, '{', '}');
       if (end < 0) break;
-      index = end;
+      const words = headSkipSpace(text, end);
+      index = text[words] === '{' ? words : end;
       continue;
     }
-    // Any other command: its optional arguments dropped, the words of a group after it kept (the braces themselves are
-    // dropped as the loop meets them), nothing for a command with no group - the space after it stays.
+    // Any other command: the optional arguments of one that takes them (OPTION_COMMANDS) dropped, the words of a group
+    // after it kept (the braces themselves are dropped as the loop meets them), nothing for a command with no group -
+    // the space after it stays.
     index = args.group < 0 ? args.end : args.group;
   }
   return out;
@@ -47341,9 +47378,10 @@ const TAP_TRAVEL = 10;
 let POINTED_X = null;
 // The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down.
 let PRESSED = null;
-// The fingers and pens down anywhere now. A second one joining is a pinch (pdf/input-zoom.ts zooms it itself, so the
-// browser cancels nothing): no finger of that gesture is a tap.
-const DOWN = new Set();
+// The fingers and pens down anywhere now, each with its pointer type. A second one joining is a pinch (pdf/input-zoom.ts
+// zooms it itself, so the browser cancels nothing) or a hand resting while a pen writes: no pointer of that gesture is
+// a tap.
+const DOWN = new Map();
 
 // The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
 function mainPage(element) {
@@ -47374,9 +47412,12 @@ function watchPairPointer() {
     'pointerdown',
     (event) => {
       if (event.pointerType === 'mouse') return;
-      // The first finger of a gesture is its primary pointer: a lift the page never heard of leaves no finger behind.
-      if (event.isPrimary) DOWN.clear();
-      DOWN.add(event.pointerId);
+      // The first pointer of a type down is that type's primary one, so no other of its type is down: a lift the page
+      // never heard of leaves none of that type behind. Pointers of other types stay (a finger held while a pen taps).
+      if (event.isPrimary) {
+        for (const [pointer, type] of DOWN) if (type === event.pointerType) DOWN.delete(pointer);
+      }
+      DOWN.set(event.pointerId, event.pointerType);
       PRESSED =
         DOWN.size === 1 && mainPage(eventElement(event))
           ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }

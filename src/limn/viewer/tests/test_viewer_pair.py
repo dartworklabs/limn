@@ -534,8 +534,9 @@ class PairPlace(PairDocsBase):
         counts again."""
         page, box = self.pointed_page()
         script = """([steps, y]) => {const target = document.getElementById('p1');
-          for (const [type, id, x] of steps) target.dispatchEvent(new PointerEvent(type, {pointerId: id,
-            pointerType: 'touch', clientX: x, clientY: y, bubbles: true, isPrimary: id === 1}));
+          for (const [type, id, x, kind = 'touch', primary = id === 1] of steps) target.dispatchEvent(
+            new PointerEvent(type, {pointerId: id, pointerType: kind, clientX: x, clientY: y, bubbles: true,
+              isPrimary: primary}));
           return pairPlaces().readingPoint().x;}"""
         y = box["top"] + 0.3 * box["height"]
 
@@ -558,6 +559,14 @@ class PairPlace(PairDocsBase):
             ["pointerup", 2, at(0.8)],
         ]
         self.assertAlmostEqual(page.evaluate(script, [first_lifted, y]), tap, places=6)
+        # A pen is the primary pointer of its own type, so a finger held down still makes its tap no tap.
+        pen_beside_finger = [
+            ["pointerdown", 1, at(0.6)],
+            ["pointerdown", 2, at(0.2), "pen", True],
+            ["pointerup", 2, at(0.2), "pen", True],
+            ["pointerup", 1, at(0.6)],
+        ]
+        self.assertAlmostEqual(page.evaluate(script, [pen_beside_finger, y]), tap, places=6)
         again = page.evaluate(script, [[["pointerdown", 1, at(0.4)], ["pointerup", 1, at(0.4)]], y])
         self.assertAlmostEqual(again, 0.4, delta=0.002)
 

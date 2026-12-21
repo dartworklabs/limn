@@ -49,11 +49,12 @@ HEAD_TABLES = (
     "CITATION_COMMAND",
     "DROPPED_COMMANDS",
     "ADDRESS_COMMANDS",
+    "OPTION_COMMANDS",
     "PRINTED_COMMANDS",
     "ESCAPED_SYMBOLS",
     "SPACING_SYMBOLS",
 )
-HEAD_FUNCTIONS = ["readableHead", "headWords", "headGroupEnd", "headOptionsEnd", "headArguments"]
+HEAD_FUNCTIONS = ["readableHead", "headWords", "headGroupEnd", "headOptionsEnd", "headSkipSpace", "headArguments"]
 
 
 def node(names, expr, lang="ko"):
@@ -364,14 +365,22 @@ READABLE_HEADS = [
     ("\\Cref{fig:a,fig:b} and \\cite*{k}", "fig:a, fig:b and [k]"),
     # A command around words as its words; a command that prints nothing the paragraph is known by, dropped.
     ("\\section{Introduction}\\label{sec:intro} Buildings", "Introduction Buildings"),
-    ("\\emph{adaptive} transfer --- a \\textbf[x]{new} way -- here", "adaptive transfer — a new way – here"),
+    ("\\emph{adaptive} transfer --- a \\textbf{new} way -- here", "adaptive transfer — a new way – here"),
+    # Only a command that takes optional arguments reads a bracket after it as one; after any other the bracket is
+    # the paragraph's, closed or not.
+    ("\\section [Short] {Long title} text", "Long title text"),
+    ("\\item [a)] First", "First"),
+    ("For $x \\in [0,1)$ the solution is unique.", "For x ∈ [0,1) the solution is unique."),
+    ("$x\\in[0,1]$ holds", "x∈[0,1] holds"),
+    ("\\noindent [0,1) is the domain", "[0,1) is the domain"),
+    ("a\\\\[b, c and d", "a [b, c and d"),
     ("\\begin{itemize} \\item First \\includegraphics[width=3cm]{a.pdf}", "First"),
     ("see \\href{https://example.com/a}{the site}", "see the site"),
     # White space between a command and its arguments is skipped, as TeX does (the head joins lines with spaces); the
     # space after a command with no argument stays.
     ("by \\citep [see] {a,b} next", "by [a, b] next"),
     ("\\label {fig:x} Text \\textbf {bold} x", "Text bold x"),
-    ("\\href {https://example.org} {site}", "site"),
+    ("(\\href {https://example.org} {site})", "(site)"),
     ("word \\relax next", "word next"),
     # A dropped command takes its one argument and the options right after it; a group after those is the paragraph's.
     ("\\label{x}{\\bfseries Results}", "Results"),
