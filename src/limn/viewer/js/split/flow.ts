@@ -14,7 +14,7 @@ import { isRefusal } from '../platform/api.ts';
 import { $ } from '../platform/dom.ts';
 import { docInfo, isMarkdownDoc } from '../documents/state.ts';
 import { linkedPartner } from '../documents/rules-pair.ts';
-import { hashSide, multiDoc, setSideHash } from '../documents/view-tabs.ts';
+import { drawTabHints, hashSide, multiDoc, setSideHash } from '../documents/view-tabs.ts';
 import { forgetView, keepView, keptView, saveView, switchDoc } from '../documents/flow-switch.ts';
 import type { KeptView } from '../documents/flow-switch.ts';
 import { keptSpot } from '../documents/flow-rebuild.ts';
@@ -140,11 +140,12 @@ async function drawSideDoc(doc: string, visit: number, at: () => SideSpot | null
     if (SPLIT.visit === visit) SIDE_READING = null;
   }
 }
-// Shows document doc in the pane at spot: the document it leaves keeps its spot, a parse of it still waiting ends.
+/** Show doc at spot, preserving the departing document's place and stopping its pending parse. */
 function openSideDoc(doc: string, spot: SideSpot | null) {
   keepCurrentSideSpot();
   stopSideParse();
   setSplitDoc(doc);
+  drawTabHints();
   drawSplitHead();
   const body = $('#split-body');
   body.scrollTop = 0;
@@ -186,8 +187,7 @@ function openSplit(doc?: string | null) {
   savePrefs({ splitDoc: side });
   void openSideDoc(side, sideSpot(side));
 }
-// Closes the pane: its spot is kept for the next time, the main pane takes the whole area back at its reading spot,
-// and a focus in the pane goes to [나란히 보기].
+/** Keep both reading spots on close and return focus inside the pane to the split control. */
 function closeSplit() {
   if (!SPLIT.open) return;
   keepCurrentSideSpot();
@@ -197,6 +197,7 @@ function closeSplit() {
   setSplitOpen(false);
   nextSplitVisit();
   showSplit(false);
+  drawTabHints();
   $('#split-body').replaceChildren();
   relayout();
   restoreAnchor(anchor);

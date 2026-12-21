@@ -139,6 +139,8 @@ Use `--main` or `--doc` in a command, never both. Each `--doc` gives a stable ke
 path relative to the manuscript folder. Keep the original paper first with the key `main`
 to retain its pins and build history.
 
+To compare two open documents, use [Side by side](docs/README.md#compare-documents-side-by-side).
+
 | To review | What to use |
 | --- | --- |
 | A nested paper that needs files from the project root | `--doc 'main=Manuscript:.::paper/main.tex'` keeps the root available during the build. |

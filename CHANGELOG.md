@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Drag a document tab into either pane in Side by side to replace that pane's
+  document. Shift-click a tab or use Shift+Enter to open it in the side pane.
+
 ## 0.4.93 — 2026-12-21
 
 - Show pending reviews in the PDF before the reader opens a pin. When edits

@@ -7,7 +7,7 @@ import { errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { api, isApiError } from '../platform/api.ts';
 import { isRecord } from '../platform/tables.ts';
 import { drawNavigationView, switchDoc } from '../documents/flow-switch.ts';
-import { drawPos } from '../documents/view-tabs.ts';
+import { drawPos, drawTabHints } from '../documents/view-tabs.ts';
 import { POINT_PX, boundScale } from '../pdf/view-pages.ts';
 import { PDFJS_VERSION, importPdfLibrary } from '../pdf/flow-open.ts';
 import { VECTOR_PDF } from '../pdf/state-vector.ts';
@@ -297,10 +297,9 @@ function setRevisionFormat(format: string | undefined) {
   if (REVISION_VIEW.format === DIFF_FORMAT.OVERLAY && REVISION_VIEW.target) scrollOverlayTo(REVISION_VIEW.target.page);
   if (REVISION_VIEW.target) drawPinGuide();
 }
-// Shows the manuscript or the changes view: the nav bar's tabs, the navigation sheet's switch and the phone's position
-// button ([변경사항 ▾] in the changes view) follow; leaving the changes view forgets the pin it was opened for and
-// redraws the pages. The mark badges' press areas are measured again as the pages show (markHitSides: marks drawn
-// meanwhile had no boxes).
+/** Show the manuscript or the changes view and update tab actions, navigation and the phone position button.
+ * Leaving the changes view forgets its target pin and redraws the pages, measuring hit areas for marks
+ * drawn while the pages were hidden. */
 function setViewMode(mode: string | undefined, leaving?: 'tab') {
   const revisions = mode === VIEW_MODE.REVISIONS;
   rememberRevisionMode(revisions, leaving);
@@ -328,6 +327,7 @@ function setViewMode(mode: string | undefined, leaving?: 'tab') {
     markHitSides();
   }
   drawNavigationView();
+  drawTabHints();
   drawPos();
   searchOffer(); // the changes view has no search
 }

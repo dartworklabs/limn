@@ -75,3 +75,17 @@ body.split-open.split-stack:not(.revision-open) #left{padding-bottom:0}
 #split-body .md.sp-md{padding-left:var(--space-6)}
 body.compact #split-body{padding:var(--space-3) var(--space-3) 0}
 body.compact #split-body .md.sp-md{padding-left:var(--space-3);padding-right:var(--space-3)}
+
+/* The side tab stays the same width. The main tab keeps its underline, even when both show one document. */
+body.split-open:not(.revision-open) #doc-links [data-act=doc]{touch-action:none;cursor:grab;user-select:none}
+body.split-open:not(.revision-open) #doc-pop-list [data-act=doc]{touch-action:pan-y;cursor:grab;user-select:none}
+body.split-open:not(.revision-open) #doc-links.tab-dragging{cursor:grabbing}
+#doc-links button.tab-side .lbl,#doc-pop-list .tab-side .dp-t{color:var(--primary);background:var(--active-surface);
+  box-shadow:0 0 0 var(--space-1) var(--active-surface);border-radius:var(--radius-sm)}
+/* The preview follows the pane box, outside both scrollers, and never covers up a hit target. */
+#split{position:relative}
+.tab-drop{position:absolute;inset:0;z-index:5;pointer-events:none;display:flex;align-items:center;justify-content:center;
+  border:2px solid var(--primary);background:var(--active-surface);padding:var(--space-2)}
+.tab-drop>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:var(--space-2) var(--space-3);
+  font-size:var(--text-sm);font-weight:600;color:var(--primary-foreground);background:var(--primary);
+  border-radius:var(--radius);box-shadow:var(--shadow)}

@@ -7400,6 +7400,32 @@ function docInner(element, markup, key) {
 function setAttributeIfChanged(element, name, value) {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value);
 }
+/** Keep the main tab's underline and mark the side document without changing either tab's measured width.
+ * While the changes view covers the panes, restore the ordinary tab descriptions and shortcuts. */
+function drawTabHints() {
+  const side = !document.body.classList.contains('revision-open') && splitPane().sideDoc(),
+    tabs = $('#doc-links');
+  for (const list of [tabs, $('#doc-pop-list')]) {
+    if (list !== tabs && $('#doc-pop').hidden) continue;
+    findAll(list, ':scope>[data-doc]', HTMLElement).forEach((button, index) => {
+      const entry = DOCS[index],
+        tools = list === tabs && entry.key === DOC ? ' · ' + translate('문서 도구') : '';
+      button.classList.toggle('tab-side', side === entry.key);
+      if (!side) {
+        button.removeAttribute('data-tip');
+        button.removeAttribute('aria-keyshortcuts');
+        if (list === tabs) setAttributeIfChanged(button, 'title', docTip(entry) + tools);
+        return;
+      }
+      const hint = translate('원하는 칸으로 끌어 놓으세요. Shift+클릭 또는 Shift+Enter로 옆 칸에 엽니다.'),
+        shown = side === entry.key ? translate('옆 칸에 표시 중') + ' · ' : '';
+      button.removeAttribute('title');
+      setAttributeIfChanged(button, 'aria-keyshortcuts', 'Shift+Enter');
+      setAttributeIfChanged(button, 'data-tip', shown + hint + (list === tabs ? ' · ' + docTip(entry) + tools : ''));
+    });
+  }
+}
+/** Keep focus on the chosen document across redraws and update hints for both panes. */
 // Draws the document choosers: the select, the nav bar's links, the phone's position button (drawPos), an open
 // navigation sheet's rows and an open documents popover's. A document's name is user text (translate="no"); the UI
 // words beside it (build state, page count, the description) are translated here. With the same documents in the same
@@ -7432,11 +7458,9 @@ function drawDocTabs() {
   findAll(row, ':scope>[data-doc]', HTMLElement).forEach((link, index) => {
     const entry = DOCS[index];
     setAttributeIfChanged(link, 'aria-current', entry.key === DOC ? 'page' : 'false');
-    if (entry.key !== DOC) setAttributeIfChanged(link, 'title', docTip(entry));
     if (entry.key === DOC) {
       setAttributeIfChanged(link, 'aria-haspopup', 'dialog');
       setAttributeIfChanged(link, 'aria-controls', 'more');
-      setAttributeIfChanged(link, 'title', docTip(entry) + ' · ' + translate('문서 도구'));
     } else {
       link.removeAttribute('aria-haspopup');
       link.removeAttribute('aria-controls');
@@ -7455,6 +7479,7 @@ function drawDocTabs() {
   if (back) back.focus({ preventScroll: true });
   if ($('#nav-sheet').open) drawDocsMenu();
   if (!$('#doc-pop').hidden) drawDocMenu();
+  drawTabHints();
   splitPane().docsDrawn(); // the side pane's head follows the document on screen and its pair (split/flow.ts)
 }
 
@@ -7741,8 +7766,8 @@ function docMenuFilter() {
   }
   $('#doc-pop-none').hidden = shown > 0;
 }
-// Opens the popover under its button. A mouse or a keyboard gets the focus in the filter when there is one; touch - no
-// keyboard comes up - and a list without it get the current document's row, scrolled into view.
+/** Show the current choices and their pane shortcuts. Focus the filter when available, except on touch
+ * where the current row takes focus so the on-screen keyboard stays out of the way. */
 function openDocMenu() {
   const pop = $('#doc-pop'),
     filter = $('#doc-pop-in');
@@ -7753,6 +7778,7 @@ function openDocMenu() {
   $('#doc-more').setAttribute('aria-expanded', 'true');
   pop.hidden = false;
   drawDocMenu();
+  drawTabHints();
   placeDocMenu();
   const row = findMaybe(document, '#doc-pop-list [aria-selected=true]', HTMLElement);
   if (row) row.scrollIntoView({ block: 'nearest' });
@@ -23963,10 +23989,9 @@ function setRevisionFormat(format) {
   if (REVISION_VIEW.format === DIFF_FORMAT.OVERLAY && REVISION_VIEW.target) scrollOverlayTo(REVISION_VIEW.target.page);
   if (REVISION_VIEW.target) drawPinGuide();
 }
-// Shows the manuscript or the changes view: the nav bar's tabs, the navigation sheet's switch and the phone's position
-// button ([변경사항 ▾] in the changes view) follow; leaving the changes view forgets the pin it was opened for and
-// redraws the pages. The mark badges' press areas are measured again as the pages show (markHitSides: marks drawn
-// meanwhile had no boxes).
+/** Show the manuscript or the changes view and update tab actions, navigation and the phone position button.
+ * Leaving the changes view forgets its target pin and redraws the pages, measuring hit areas for marks
+ * drawn while the pages were hidden. */
 function setViewMode(mode, leaving) {
   const revisions = mode === VIEW_MODE.REVISIONS;
   rememberRevisionMode(revisions, leaving);
@@ -23994,6 +24019,7 @@ function setViewMode(mode, leaving) {
     markHitSides();
   }
   drawNavigationView();
+  drawTabHints();
   drawPos();
   searchOffer(); // the changes view has no search
 }
@@ -48782,11 +48808,12 @@ async function drawSideDoc(doc, visit, at) {
     if (SPLIT.visit === visit) SIDE_READING = null;
   }
 }
-// Shows document doc in the pane at spot: the document it leaves keeps its spot, a parse of it still waiting ends.
+/** Show doc at spot, preserving the departing document's place and stopping its pending parse. */
 function openSideDoc(doc, spot) {
   keepCurrentSideSpot();
   stopSideParse();
   setSplitDoc(doc);
+  drawTabHints();
   drawSplitHead();
   const body = $('#split-body');
   body.scrollTop = 0;
@@ -48828,8 +48855,7 @@ function openSplit(doc) {
   savePrefs({ splitDoc: side });
   void openSideDoc(side, sideSpot(side));
 }
-// Closes the pane: its spot is kept for the next time, the main pane takes the whole area back at its reading spot,
-// and a focus in the pane goes to [나란히 보기].
+/** Keep both reading spots on close and return focus inside the pane to the split control. */
 function closeSplit() {
   if (!SPLIT.open) return;
   keepCurrentSideSpot();
@@ -48839,6 +48865,7 @@ function closeSplit() {
   setSplitOpen(false);
   nextSplitVisit();
   showSplit(false);
+  drawTabHints();
   $('#split-body').replaceChildren();
   relayout();
   restoreAnchor(anchor);
@@ -49027,6 +49054,159 @@ function bootSplit() {
   else if (side) setSideHash(null);
 }
 
+/** Assign an existing document tab to a visible pane, keeping clicks and the overflow list's scrolling intact. */
+
+/** The changes view can hide an open split. Only accept the two visible manuscript panes. */
+function panesShown() {
+  return SPLIT.open && $('#split').getClientRects().length > 0 && $('#left').getClientRects().length > 0;
+}
+
+/** Hit-test the painted element under capture so a panel, the divider or the outline cannot accept a drop. */
+function paneUnder(event) {
+  return document.elementFromPoint(event.clientX, event.clientY)?.closest('#pdf-center, #split') ?? null;
+}
+
+/** Follow just this press until release or cancellation. A short press keeps its native click.
+ * Capture on the persistent tab bar once dragging, since the overflow list folds away. */
+function trackTab(start, entry, fromMenu, suppressClick) {
+  const lifetime = new AbortController(),
+    options = { capture: true, signal: lifetime.signal },
+    bar = $('#doc-links'),
+    pointer = start.pointerId,
+    turn = SPLIT.turn,
+    visit = SWITCHSEQ;
+  let preview = null;
+  const current = () => turn === SPLIT.turn && visit === SWITCHSEQ && panesShown();
+  const finish = () => {
+    lifetime.abort();
+    preview?.remove();
+    bar.classList.remove('tab-dragging');
+    if (bar.hasPointerCapture(pointer)) bar.releasePointerCapture(pointer);
+  };
+  const cancel = () => {
+    suppressClick();
+    endPress();
+    hideTip();
+    finish();
+  };
+  window.addEventListener(
+    'pointermove',
+    (move) => {
+      if (move.pointerId !== pointer) return;
+      if (!current() || !(move.buttons & 1)) return cancel();
+      if (!preview) {
+        const across = Math.abs(move.clientX - start.clientX),
+          down = Math.abs(move.clientY - start.clientY);
+        if (Math.hypot(across, down) < 8) return;
+        // Let the browser take a vertical swipe on the scrollable list.
+        if (fromMenu && move.pointerType !== 'mouse' && across <= down) return;
+        try {
+          bar.setPointerCapture(pointer);
+        } catch {
+          // A pointer that has already left the window can no longer be captured.
+          return cancel();
+        }
+        suppressClick();
+        if (fromMenu) closeDocMenu(true);
+        endPress();
+        hideTip();
+        bar.classList.add('tab-dragging');
+        preview = document.createElement('div');
+        preview.className = 'tab-drop';
+        preview.translate = false;
+        preview.setAttribute('aria-hidden', 'true');
+      }
+      const pane = paneUnder(move);
+      if (pane === preview.parentElement) return;
+      preview.remove();
+      if (!pane) return;
+      const label = document.createElement('span');
+      label.textContent =
+        pane === $('#split')
+          ? translateTemplate('옆 칸에 열기 · {name}', { name: entry.name })
+          : translateTemplate('주 칸에 열기 · {name}', { name: entry.name });
+      preview.replaceChildren(label);
+      pane.append(preview);
+    },
+    options,
+  );
+  window.addEventListener(
+    'pointerup',
+    (release) => {
+      if (release.pointerId !== pointer) return;
+      if (!current()) return cancel();
+      const pane = preview && paneUnder(release);
+      finish();
+      if (pane === $('#split')) chooseSideDoc(entry.key);
+      else if (pane === $('#pdf-center') && entry.key !== DOC) void switchDocByTab(entry.key);
+    },
+    options,
+  );
+  window.addEventListener(
+    'pointercancel',
+    (event) => {
+      if (event.pointerId === pointer) cancel();
+    },
+    options,
+  );
+  bar.addEventListener(
+    'lostpointercapture',
+    (event) => {
+      if (event.target === bar && event.pointerId === pointer) cancel();
+    },
+    options,
+  );
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cancel();
+    },
+    options,
+  );
+  window.addEventListener('pointerdown', cancel, options);
+  window.addEventListener('resize', cancel, { signal: lifetime.signal });
+  window.addEventListener('blur', cancel, { signal: lifetime.signal });
+}
+
+/** Bind only the top tabs and their overflow rows. Keyboard activation has no trailing pointer click. */
+function listenToTabDrops() {
+  for (const list of [$('#doc-links'), $('#doc-pop-list')]) {
+    let suppress = false;
+    const shortcut = (event) => {
+      if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !panesShown()) return;
+      const button = eventClosest(event, 'button[data-act=doc]', HTMLButtonElement);
+      if (!button?.dataset.doc) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeDocMenu(true);
+      hideTip();
+      chooseSideDoc(button.dataset.doc);
+    };
+    list.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !imeKey(event)) shortcut(event);
+    });
+    list.addEventListener('click', (event) => {
+      if (suppress && event.detail) {
+        event.preventDefault();
+        event.stopPropagation();
+      } else shortcut(event);
+    });
+    list.addEventListener('pointerdown', (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      suppress = false;
+      const button = eventClosest(event, 'button[data-act=doc]', HTMLButtonElement),
+        entry = docInfo(button?.dataset.doc ?? null);
+      if (!entry || !panesShown()) return;
+      trackTab(event, entry, list === $('#doc-pop-list'), () => {
+        suppress = true;
+      });
+    });
+  }
+}
+
 // ------------------------------------------------ Side by side: the grip, the chooser, the pane's scroll and size
 // The grip between the panes moves the side pane's share of the document area: dragged (a pointer of any kind), with
 // ←/→ (↑/↓ when the panes stand one under the other) by a step, Home/End to the bounds, and back to half on a double
@@ -49122,8 +49302,10 @@ function listenToSplitGrip() {
     setShare(next, true);
   });
 }
+/** Bind split interactions once at boot, including tab gestures that require two visible panes. */
 function listenToSplit() {
   listenToSplitGrip();
+  listenToTabDrops();
   $('#split-doc').addEventListener('change', () => chooseSideDoc($('#split-doc').value));
   let frame = 0;
   $('#split-body').addEventListener(

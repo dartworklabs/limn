@@ -136,6 +136,32 @@ function docInner(element: Element, markup: Html, key: string) {
 function setAttributeIfChanged(element: Element, name: string, value: string) {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value);
 }
+/** Keep the main tab's underline and mark the side document without changing either tab's measured width.
+ * While the changes view covers the panes, restore the ordinary tab descriptions and shortcuts. */
+function drawTabHints() {
+  const side = !document.body.classList.contains('revision-open') && splitPane().sideDoc(),
+    tabs = $('#doc-links');
+  for (const list of [tabs, $('#doc-pop-list')]) {
+    if (list !== tabs && $('#doc-pop').hidden) continue;
+    findAll(list, ':scope>[data-doc]', HTMLElement).forEach((button, index) => {
+      const entry = DOCS[index],
+        tools = list === tabs && entry.key === DOC ? ' · ' + translate('문서 도구') : '';
+      button.classList.toggle('tab-side', side === entry.key);
+      if (!side) {
+        button.removeAttribute('data-tip');
+        button.removeAttribute('aria-keyshortcuts');
+        if (list === tabs) setAttributeIfChanged(button, 'title', docTip(entry) + tools);
+        return;
+      }
+      const hint = translate('원하는 칸으로 끌어 놓으세요. Shift+클릭 또는 Shift+Enter로 옆 칸에 엽니다.'),
+        shown = side === entry.key ? translate('옆 칸에 표시 중') + ' · ' : '';
+      button.removeAttribute('title');
+      setAttributeIfChanged(button, 'aria-keyshortcuts', 'Shift+Enter');
+      setAttributeIfChanged(button, 'data-tip', shown + hint + (list === tabs ? ' · ' + docTip(entry) + tools : ''));
+    });
+  }
+}
+/** Keep focus on the chosen document across redraws and update hints for both panes. */
 // Draws the document choosers: the select, the nav bar's links, the phone's position button (drawPos), an open
 // navigation sheet's rows and an open documents popover's. A document's name is user text (translate="no"); the UI
 // words beside it (build state, page count, the description) are translated here. With the same documents in the same
@@ -168,11 +194,9 @@ function drawDocTabs() {
   findAll(row, ':scope>[data-doc]', HTMLElement).forEach((link, index) => {
     const entry = DOCS[index];
     setAttributeIfChanged(link, 'aria-current', entry.key === DOC ? 'page' : 'false');
-    if (entry.key !== DOC) setAttributeIfChanged(link, 'title', docTip(entry));
     if (entry.key === DOC) {
       setAttributeIfChanged(link, 'aria-haspopup', 'dialog');
       setAttributeIfChanged(link, 'aria-controls', 'more');
-      setAttributeIfChanged(link, 'title', docTip(entry) + ' · ' + translate('문서 도구'));
     } else {
       link.removeAttribute('aria-haspopup');
       link.removeAttribute('aria-controls');
@@ -191,6 +215,7 @@ function drawDocTabs() {
   if (back) back.focus({ preventScroll: true });
   if ($('#nav-sheet').open) drawDocsMenu();
   if (!$('#doc-pop').hidden) drawDocMenu();
+  drawTabHints();
   splitPane().docsDrawn(); // the side pane's head follows the document on screen and its pair (split/flow.ts)
 }
 
@@ -477,8 +502,8 @@ function docMenuFilter() {
   }
   $('#doc-pop-none').hidden = shown > 0;
 }
-// Opens the popover under its button. A mouse or a keyboard gets the focus in the filter when there is one; touch - no
-// keyboard comes up - and a list without it get the current document's row, scrolled into view.
+/** Show the current choices and their pane shortcuts. Focus the filter when available, except on touch
+ * where the current row takes focus so the on-screen keyboard stays out of the way. */
 function openDocMenu() {
   const pop = $('#doc-pop'),
     filter = $('#doc-pop-in');
@@ -489,6 +514,7 @@ function openDocMenu() {
   $('#doc-more').setAttribute('aria-expanded', 'true');
   pop.hidden = false;
   drawDocMenu();
+  drawTabHints();
   placeDocMenu();
   const row = findMaybe(document, '#doc-pop-list [aria-selected=true]', HTMLElement);
   if (row) row.scrollIntoView({ block: 'nearest' });
@@ -722,6 +748,7 @@ function drawPos() {
 export {
   closeDocMenu,
   drawDocTabs,
+  drawTabHints,
   docHash,
   hashDoc,
   hashSide,
