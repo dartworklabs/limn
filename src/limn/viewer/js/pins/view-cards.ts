@@ -408,7 +408,7 @@ function doneCard(pin: Pin) {
     : '';
   const oldMarker = pinVerdicts().oldMarker(pin),
     targetTag = pinVerdicts().target(pin),
-    numberTag = html`${lucideIcon('check')}${isMarkdownPin(pin) ? html`<span class="n" data-tip="완료한 핀 번호">No. ${pin.id}</span>` : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">No. ${pin.id}</span>`}`;
+    numberTag = html`${lucideIcon('check')}<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">No. ${pin.id}</span>`;
   const where = html`${docChip(pin)}${!oldMarker ? html`${pinVerdicts().badge(pin)}${targetTag}` : ''}${arcLoc(pin)}${ref}${relSpan(pin.done_at, 'arc-t', translateTemplate('닫은 사람 {name} · 닫은 시각', { name: who(pin.closed_by) || translate('기록 전') }))}`;
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\

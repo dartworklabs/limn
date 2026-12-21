@@ -32,6 +32,7 @@ import tempfile
 import unicodedata
 import unittest
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from hypothesis import given, settings, strategies as st
 
@@ -1162,6 +1163,146 @@ class PinReading(SearchBase):
         self.assertIn("pin=801", requests[0])
         self.assertFalse(page.evaluate("document.body.classList.contains('revision-open')"))
         self.assertEqual(page.evaluate("DONE_ALL.map(p=>[p.state,p.page,p.lo])"), [["done", 1, 3]])
+
+    def figure_review(self, page, old_frame=False, stale=False):
+        """A figure pin was closed together with another file. A later edit added twelve lines above it."""
+        current = page.evaluate("META.pages_build")
+        original = r"\begin{figure*}[t]"
+        end = r"\end{figure*}"
+        source = [""] * 160
+        source[61:67] = [
+            original,
+            r"\centering",
+            r"\includegraphics{overview}",
+            r"\caption{Tide study}",
+            r"\label{fig:tide}",
+            end,
+        ]
+        source[48:54] = [
+            original,
+            r"\centering",
+            r"\includegraphics{other}",
+            r"\caption{Other study}",
+            r"\label{fig:other}",
+            end,
+        ]
+        calls = []
+
+        def snippet(route):
+            query = parse_qs(urlsplit(route.request.url).query)
+            first, last = [int(query[key][0]) for key in ("lo", "hi")]
+            calls.append((first, last))
+            data = {
+                "lo": first,
+                "hi": last,
+                "file": "paper.tex",
+                "text": "\n".join(source[first - 1 : last]),
+                "n_lines": len(source),
+            }
+            if "boxes" in query:
+                data.update(
+                    boxes_build="earlier" if stale else current,
+                    levels=[{"lo": first, "hi": last, "boxes": [{"page": 2, "frac": [0.1, 0.2, 0.8, 0.4]}]}],
+                )
+            route.fulfill(json=data)
+
+        head, base = "a" * 40, "b" * 40
+        page.route("**/api/snippet?*", snippet)
+        page.route("**/api/revisions?*", lambda route: route.fulfill(json={"revisions": [{"id": head}, {"id": base}]}))
+        diff = (
+            "diff --git a/paper.tex b/paper.tex\n--- a/paper.tex\n+++ b/paper.tex\n@@ -4,0 +5,12 @@\n" + "+extra\n" * 12
+        )
+
+        def revision(route):
+            if parse_qs(urlsplit(route.request.url).query)["commit"] == [base]:
+                edited = [" " + line for line in source[61:67]]
+                edited[3:4] = [r"-\caption{Earlier study}", r"+\caption{Tide study}"]
+                close = "diff --git a/paper.tex b/paper.tex\n--- a/paper.tex\n+++ b/paper.tex\n@@ -50,6 +50,6 @@\n"
+                route.fulfill(json={"id": base, "diff": close + "\n".join(edited) + "\n", "truncated": False})
+                return
+            route.fulfill(json={"id": head, "base": base, "diff": diff, "truncated": False})
+
+        page.route("**/api/revision-diff?*", revision)
+        frame = {
+            "file": "paper.tex",
+            "page": 1,
+            "pdf_build": "pages-20260101000000",
+            "levels": [{"lo": 50, "hi": 55, "boxes": [{"page": 1, "frac": [0, 0, 0.8, 0.8]}]}],
+        }
+        page.route(
+            "**/api/pick",
+            lambda route: route.fulfill(json=frame if old_frame else {"error": "expired", "pdf_build_gone": True}),
+        )
+        page.evaluate(
+            """([head,tail])=>{
+          const pin={doc:DOC,page:1,state:'review',id:842,kind:'env:figure*',scope:'env',via:'synctex',est:true,
+            file:'paper.tex',rel_path:'paper.tex',lo:50,hi:55,anchor:{head,tail,head_off:0,tail_off:0},note:'Check chart',
+            quote:'',frac:[0.3,0.4,0.12,0.1],pdf_build:'pages-20260101000000',close_ref:'bbbbbbb #7 and ccccccc #8',
+            changes:[{file:'paper.tex',lo:50,hi:55},{file:'data.py',lo:6,hi:7}]};
+          setReviewAll([pin,{...pin,id:843,frac:[0.6,0.25,0.15,0.15]}]);setSide(true);selectSection('review');drawPins();marks();
+        }""",
+            [original, end],
+        )
+        return calls
+
+    def test_recover_subfigures_after_source_insertions_and_expired_build(self):
+        page = self.view()
+        calls = self.figure_review(page)
+        self.assertEqual(calls, [])
+        for pin_id, left in [(842, 30), (843, 60)]:
+            page.locator(
+                f'#review-pins [data-id="{pin_id}"] .go:visible, #review-pins [data-id="{pin_id}"] .go-all:visible'
+            ).first.click()
+            match = page.locator(f'#p2 .reading-passage[data-pin="{pin_id}"]')
+            match.wait_for(timeout=3500)
+            self.assertAlmostEqual(match.evaluate("e=>parseFloat(e.style.left)"), left)
+            self.assertEqual(calls[-1], (62, 67))
+            self.assertFalse(page.evaluate("document.body.classList.contains('revision-open')"))
+        self.assertEqual(page.evaluate("REVIEW_ALL.map(p=>[p.page,p.lo])"), [[1, 50], [1, 50]])
+
+    def test_scan_region_follows_image_and_rejects_a_second_copy(self):
+        page = self.view()
+        images = page.evaluate("""()=>{
+          const canvas=document.createElement('canvas');canvas.width=canvas.height=128;
+          const ctx=canvas.getContext('2d');
+          function draw(x,y){
+            ctx.fillStyle='white';ctx.fillRect(0,0,128,128);ctx.fillStyle='black';
+            if(x) for(let i=0;i<64;i++)if((i*i+7*i+31)%17<8)ctx.fillRect(x+2*(i%8),y+2*Math.floor(i/8),2,2);
+            return canvas.toDataURL().split(',')[1];
+          }
+          const pin={id:846,doc:DOC,page:1,state:'review',kind:'region',est:true,quote:'',
+            frac:[.125,.125,.125,.125],pdf_build:'pages-20260101000000'};
+          setReviewAll([pin]);drawPins();marks();
+          return [draw(0,0),draw(16,16),draw(72,40)]
+        }""")
+        targets = {"page-2.png"}
+
+        def respond(route):
+            path = urlsplit(route.request.url).path
+            number = 1 if "pages-20260101000000" in path else 2 if Path(path).name in targets else 0
+            route.fulfill(body=base64.b64decode(images[number]), content_type="image/png")
+
+        page.route("**/pages/**", respond)
+        # The viewer has already loaded this build's immutable blank page images.
+        # Assign each simulated rebuild a fresh key even in engines with a decoded-image cache.
+        page.evaluate("()=>{META.pages_build='pages-20261001000000';jumpPin(846)}")
+        hit = page.locator('#p2 .reading-passage[data-pin="846"]')
+        hit.wait_for(timeout=3500)
+        self.assertEqual(hit.evaluate("e=>[e.style.left,e.style.top]"), ["56.25%", "31.25%"])
+        targets.add("page-3.png")
+        page.evaluate("()=>{META.pages_build='pages-20261002000000'}")
+        self.assertIsNone(page.evaluate("async()=>await readVisualRegion(REVIEW_ALL[0],()=>true)"))
+
+    def test_old_object_frame_scales_the_selection_and_wrong_build_is_rejected(self):
+        page = self.view()
+        self.figure_review(page, old_frame=True)
+        page.evaluate("jumpPin(842)")
+        match = page.locator('#p2 .reading-passage[data-pin="842"]')
+        match.wait_for(timeout=3500)
+        self.assertEqual(match.evaluate("e=>[e.style.left,e.style.top,e.style.height]"), ["40%", "40%", "5%"])
+        other = self.view()
+        self.figure_review(other, stale=True)
+        self.assertIsNone(other.evaluate("async()=>await readSourcePlace(REVIEW_ALL[0],()=>true)"))
 
 
 class SearchFinds(SearchBase):

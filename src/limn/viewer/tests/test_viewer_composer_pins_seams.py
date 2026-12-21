@@ -360,7 +360,7 @@ class PinListVerdicts(unittest.TestCase):
                         "function viaDoc(){return false;} function pdoc(){return 'd';} function isMarkdownDoc(){return true;}",
                         "const document={body:{classList:{contains:()=>true}}};",
                         "function setViewMode(mode){LOG.push(['setViewMode',mode]);} function marksShow(){LOG.push(['marksShow']);}",
-                        "function jumpToPinLines(id){LOG.push(['pinLines',id]);}",
+                        "function historyLines(){} function jumpToPinLines(id,track){LOG.push(['pinLines',id,track===historyLines]);}",
                         "jumpPin(3); jumpPin(4); console.log(JSON.stringify(LOG));",
                     ]
                 )
@@ -370,7 +370,7 @@ class PinListVerdicts(unittest.TestCase):
             got,
             [
                 ["setViewMode", "manuscript"], ["jumpToLine", 3],
-                ["setViewMode", "manuscript"], ["jumpToLine", 4], ["marksShow"], ["pinLines", 4],
+                ["setViewMode", "manuscript"], ["jumpToLine", 4], ["marksShow"], ["pinLines", 4, True],
             ],
         )  # fmt: skip
 

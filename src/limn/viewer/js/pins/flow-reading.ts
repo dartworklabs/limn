@@ -1,10 +1,14 @@
 // Reading a closed pin must not reopen it or change the range used by the editor.
-import { DOC, SWITCHSEQ, findAnyPin } from '../app/state.ts';
+import { DOC, META, SWITCHSEQ, findAnyPin } from '../app/state.ts';
 import { pdoc, pinHasComparison } from '../documents/state.ts';
 import { VECTOR_PDF } from '../pdf/state-vector.ts';
 import { commonSubsequence } from '../revisions/view-rendered-compare.ts';
 import { locateQuotation, locateReading } from '../pdf/view-recovery.ts';
-import { pastPlace, pinPieces } from '../pdf/view-figure.ts';
+import { readVisualRegion } from '../pdf/flow-pixels.ts';
+import { readFigureElement } from '../pdf/flow-figure-recovery.ts';
+import { arrivePage } from '../pdf/view-page-jump.ts';
+import { readSourcePlace, sourceObject } from './flow-source-place.ts';
+import { hasMark, isElementLost, pastPlace, pinPieces } from '../pdf/view-figure.ts';
 import { isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
 import { searchFold } from '../pdf/flow.ts';
 import { $, $$ } from '../platform/dom.ts';
@@ -89,6 +93,7 @@ function flashPassage(id: number, pieces: MarkPiece[], quoted: boolean, place: (
 async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
   const visit = readingVisit,
     seq = SWITCHSEQ,
+    build = META?.pages_build,
     doc = VECTOR_PDF.doc,
     pane = $('#left');
   const { scrollTop, scrollLeft } = pane;
@@ -97,6 +102,7 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
     return (
       visit === readingVisit &&
       seq === SWITCHSEQ &&
+      build === META?.pages_build &&
       VECTOR_PDF.doc === doc &&
       !!live &&
       pdoc(live) === DOC &&
@@ -108,14 +114,47 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
       pane.scrollLeft === scrollLeft
     );
   }
+  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
+  if (lost) {
+    const target = await readFigureElement(pin, current).catch(() => null);
+    if (!current()) return;
+    if (target) {
+      if (target.kind === 'page') arrivePage(target.page);
+      else flashPassage(pin.id, target.pieces, false, place);
+      lineNote(
+        translateTemplate(
+          target.kind === 'element'
+            ? '핀 #{id}의 도형 위치를 추정했습니다.'
+            : '핀 #{id}이 속한 그림입니다. 세부 위치는 확인되지 않았습니다.',
+          { id: pin.id },
+        ),
+        NOTICE_KIND.INFO,
+      );
+      return;
+    }
+  }
   const past = pastPlace(pin);
   const quote = pin.quote?.trim() || '';
   let pieces = past ? null : pinQuotePieces(pin);
   let context = false;
+  const structural = sourceObject(pin);
+  if (!pieces && pin.kind === 'region' && pin.est && quote) pieces = await locateReading(pin, quote);
+  if (!pieces && !pin.el && (past || pin.est) && structural) {
+    const hit = await readSourcePlace(pin, current).catch(() => null);
+    if (!current()) return;
+    if (hit?.length) {
+      flashPassage(pin.id, hit, false, place);
+      lineNote(
+        translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
+        NOTICE_KIND.INFO,
+      );
+      return;
+    }
+  }
   if (!pieces && !pin.el && pin.kind !== 'region' && (past || pin.est)) {
     const original = quote || pin.anchor?.head || '';
     if (quote) pieces = await locateReading(pin, quote);
-    if (!pieces && current() && original && pin.close_ref && pinHasComparison(pin)) {
+    if (!pieces && current() && original && !structural && pin.close_ref && pinHasComparison(pin)) {
       try {
         const change = await readPinEdit(pin, current);
         const updated = change && changedQuotation(original, change.edits);
@@ -127,16 +166,52 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
         // A document may not have readable Git history. Never open the comparison as a fallback.
       }
     }
+    if (!pieces && past && !structural && current() && pin.anchor?.head) {
+      const nearby = await readSourcePlace(pin, current).catch(() => null);
+      if (nearby?.length) {
+        if (!current()) return;
+        // A line is context, not a replacement for a short selection.
+        const focus = nearby[0];
+        const [x, y, width, height] = focus.frac;
+        flashPassage(pin.id, [{ page: focus.page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
+        lineNote(
+          translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
+          NOTICE_KIND.INFO,
+        );
+        return;
+      }
+    }
     if (!pieces && past && current() && pin.anchor?.head) {
       pieces = await locateReading(pin, readingText(pin.anchor.head), true);
       context = true;
     }
   }
   if (!current()) return;
+  if (!pieces && (lost || past || (pin.est && pin.kind === 'region'))) {
+    const visual = await readVisualRegion(pin, current).catch(() => null);
+    if (!current()) return;
+    if (visual) {
+      flashPassage(pin.id, [visual], false, place);
+      lineNote(translateTemplate('핀 #{id}의 이전 이미지와 비슷한 부분입니다.', { id: pin.id }), NOTICE_KIND.INFO);
+      return;
+    }
+  }
   if (pieces && context)
     lineNote(translateTemplate('핀 #{id}의 원문과 일치하는 주변 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
   if (pieces) flashPassage(pin.id, pieces, true, place);
-  else if (!past && !(pin.est && isTextSelection(pin))) flashPassage(pin.id, pinPieces(pin), false, place);
+  else if ((lost || past || (pin.est && pin.kind === 'region')) && pin.page > 0 && META?.pages[pin.page - 1]) {
+    lineNote(
+      translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id: pin.id }),
+      NOTICE_KIND.INFO,
+      {
+        label: translateTemplate('이전 {page}쪽 보기', { page: pin.page }),
+        fn: () => {
+          if (seq === SWITCHSEQ && build === META?.pages_build && DOC === pdoc(pin)) arrivePage(pin.page);
+        },
+      },
+    );
+  } else if (!lost && !past && !(pin.est && (pin.kind === 'region' || isTextSelection(pin))))
+    flashPassage(pin.id, pinPieces(pin), false, place);
   else
     lineNote(translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }), NOTICE_KIND.INFO);
 }

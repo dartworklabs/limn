@@ -1,9 +1,12 @@
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 import { paintPassages, quotedPassage } from './view-passages.ts';
+import { locateSourceLines, sourceIndex, type ReadingLines } from './rules-location.ts';
+import { lineNote } from '../platform/notices.ts';
+import { NOTICE_KIND } from '../platform/tables.ts';
 import { revealDiagramSource } from './view-diagrams.ts';
 import { lineMarks } from './state-seams.ts';
 import { pdoc, isMarkdownDoc, isRegion } from '../documents/state.ts';
-import { REPICK, COMPOSE, DOC, PINS, REVIEW_ALL, SWITCHSEQ } from '../app/state.ts';
+import { REPICK, COMPOSE, DOC, PINS, REVIEW_ALL, SWITCHSEQ, findAnyPin } from '../app/state.ts';
 import { levelOf } from '../documents/rules.ts';
 import { $$, $ } from '../platform/dom.ts';
 import { setSpotSelectionVisible, MARKDOWN_VIEW } from './state.ts';
@@ -14,7 +17,9 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 
-let PENDING_PIN_JUMP: { id: number; doc: string | null; seq: number } | null = null;
+type ReadChange = (pin: Pin) => Promise<{ lo: number; hi: number } | null>;
+let PENDING_PIN_JUMP: { id: number; doc: string | null; seq: number; change?: ReadChange } | null = null;
+let readingJump = 0;
 // What the document marks as chosen: a re-place's candidate while there is one - the lines of the rung its banner names
 // (bannerCompare), as the PDF surface draws its box - else the composer's selection (null: nothing).
 function shownChoice(): { file?: string; lo?: number | null; hi?: number | null; kind?: string } | null {
@@ -59,7 +64,7 @@ function markChosenLines(
 // L9). The badge's name and description (its tip: '#1 · L3-L5 · <note>') are what marks the pinned lines for them,
 // colour aside.
 function pinPassage(pin: Pin, leaves: HTMLElement[]) {
-  if (pin.stale || pin.scope !== 'raw' || lineMarks().quoteOpen(pdoc(pin) + ':' + pin.id)) return null;
+  if (pin.scope !== 'raw' || lineMarks().quoteOpen(pdoc(pin) + ':' + pin.id)) return null;
   return quotedPassage(leaves, pin.quote);
 }
 function drawPinMarks() {
@@ -77,12 +82,18 @@ function drawPinMarks() {
     review: Range[] = [];
   const rows: Map<number, HTMLElement> = new Map(),
     top = column.getBoundingClientRect().top;
+  const index = sourceIndex(MARKDOWN_VIEW.lines);
   for (const pin of pins) {
-    const leaves = lineLeaves(pin.lo, pin.hi);
+    const inReview = pinState(pin) === PIN_STATE.REVIEW;
+    const found = locateSourceLines(pin, MARKDOWN_VIEW.lines, index);
+    // Keep a live open pin's line tint while its server-side position catches up with a redraw.
+    // A closed pin never relies on the old line number after its anchor has moved.
+    const range = found && !found.context ? found : !inReview && !pin.stale ? pin : null;
+    if (!range) continue;
+    const leaves = lineLeaves(range.lo, range.hi);
     if (!leaves.length) continue;
-    const inReview = pinState(pin) === PIN_STATE.REVIEW,
-      lost = !!pin.stale;
-    const passage = pinPassage(pin, leaves);
+    const lost = !!pin.stale;
+    const passage = found && !found.context ? pinPassage(pin, leaves) : null;
     if (passage) (inReview ? review : open).push(passage);
     else
       leaves.forEach((element) => {
@@ -118,7 +129,7 @@ function drawPinMarks() {
       '#' +
       pin.id +
       ' · ' +
-      lineRange(pin.lo, pin.hi) +
+      lineRange(range.lo, range.hi) +
       ' · ' +
       (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)'));
     box.appendChild(badge);
@@ -145,17 +156,71 @@ function topBlockOf(column: HTMLElement, element: Element): Element | null {
 // Scrolls to the pin's passage or first line and flashes it (jumpPin's branch, showLines). A jump asked
 // before this document is on screen - [보기] on a pin of another document: switchDoc settles before the source is read
 // and drawn - waits for the draw (showDocumentNode) of this visit; another switch drops it.
-function jumpToPinLines(id: number) {
+function jumpToPinLines(id: number, change?: ReadChange) {
   const column = $('#md');
+  const visit = ++readingJump;
   if (MARKDOWN_VIEW.shown !== DOC || !column) {
-    PENDING_PIN_JUMP = { id, doc: DOC, seq: SWITCHSEQ };
+    PENDING_PIN_JUMP = { id, doc: DOC, seq: SWITCHSEQ, change };
     return;
   }
-  const pin = PINS.find((candidate) => candidate.id === id) || REVIEW_ALL.find((candidate) => candidate.id === id);
-  if (!pin || typeof pin.lo !== 'number' || typeof pin.hi !== 'number') return;
-  revealDiagramSource(column, pin.lo, pin.hi);
-  const leaves = lineLeaves(pin.lo, pin.hi);
-  if (leaves.length) showLines(leaves, pinPassage(pin, leaves));
+  const pin = findAnyPin(id);
+  if (!pin || pdoc(pin) !== DOC || typeof pin.lo !== 'number' || typeof pin.hi !== 'number') return;
+  const found = locateSourceLines(pin, MARKDOWN_VIEW.lines);
+  if ((!found || found.context) && change) {
+    void jumpAfterChange(column, visit, pin, change, found);
+    return;
+  }
+  revealPinLines(column, pin, found);
+}
+
+/** A Git-derived location is a reading hint only. Ignore late replies after any navigation or edit. */
+async function jumpAfterChange(
+  column: HTMLElement,
+  visit: number,
+  pin: Pin,
+  change: ReadChange,
+  nearby: ReadingLines | null,
+) {
+  const pane = $('#left'),
+    { scrollLeft, scrollTop } = pane,
+    seq = SWITCHSEQ,
+    source = MARKDOWN_VIEW.lines;
+  const mapped = await change(pin).catch(() => null);
+  const current = findAnyPin(pin.id);
+  if (
+    visit !== readingJump ||
+    seq !== SWITCHSEQ ||
+    !column.isConnected ||
+    source !== MARKDOWN_VIEW.lines ||
+    !current ||
+    current.rev !== pin.rev ||
+    current.close_ref !== pin.close_ref ||
+    pdoc(current) !== DOC ||
+    pane.scrollLeft !== scrollLeft ||
+    pane.scrollTop !== scrollTop ||
+    document.body.classList.contains('revision-open')
+  )
+    return;
+  const valid = mapped && mapped.lo >= 1 && mapped.hi >= mapped.lo && mapped.hi <= source.length;
+  revealPinLines(column, pin, valid ? { ...mapped, context: true } : nearby, !!valid);
+}
+
+/** Only draw a selection on the verified lines. A nearby line must be identified as context. */
+function revealPinLines(column: HTMLElement, pin: Pin, range: ReadingLines | null, historical = false) {
+  const id = pin.id;
+  if (range) {
+    revealDiagramSource(column, range.lo, range.hi);
+    const leaves = lineLeaves(range.lo, range.hi);
+    if (leaves.length) {
+      if (historical)
+        lineNote(translateTemplate('핀 #{id}의 변경 이력을 바탕으로 추정한 위치입니다.', { id }), NOTICE_KIND.INFO);
+      else if (range.context)
+        lineNote(translateTemplate('핀 #{id}의 원문과 일치하는 주변 문맥입니다.', { id }), NOTICE_KIND.INFO);
+      showLines(leaves, pinPassage(pin, leaves));
+      return;
+    }
+  }
+  lineNote(translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id }), NOTICE_KIND.INFO);
 }
 // Scrolls the first of the line elements to the reading depth (30% down the document area) and flashes them - a pin's
 // [보기] (jumpToPinLines) and [바뀐 곳] (goToNextChange, documents/flow-updates.ts) - and reads the reading spot where
@@ -189,7 +254,7 @@ function finishPendingPinJump() {
   const jump = PENDING_PIN_JUMP;
   PENDING_PIN_JUMP = null;
   // a jump asked before the draw (jumpToPinLines)
-  if (jump && jump.doc === DOC && jump.seq === SWITCHSEQ) jumpToPinLines(jump.id);
+  if (jump && jump.doc === DOC && jump.seq === SWITCHSEQ) jumpToPinLines(jump.id, jump.change);
 }
 
 export { markChosenLines, shownChoice, jumpToPinLines, drawPinMarks, showLines, finishPendingPinJump };
