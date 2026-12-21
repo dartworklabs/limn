@@ -6,7 +6,7 @@ merged and measured against each piece's own page, ordered by page and then down
 so are the undo chip, [보기]'s scroll and flash, and the badge's tooltip. A pin the server answers no `boxes` for is drawn
 from its stored `frac` on its stored `page`, exactly as before, with nothing on screen to tell the two apart - unless its
 mark is an estimate (`est`): then the dragged box is where it was pinned on an older PDF and may lie on other text, so
-the line pin is not drawn at all and its card says '과거 위치' (PastLocation, docs/adr/0057-line-boxes-where-the-anchor-stands.md).
+no box is placed on the PDF. A review number can appear below the page. The card says '과거 위치' (PastLocation, docs/adr/0057-line-boxes-where-the-anchor-stands.md).
 
 The drawing itself is read under node from the served `marks()` (MarkPieces): what it appends to which page, in which
 order, with which classes. What only a browser can say - the marks taken off with H, the chip and [보기] finding the
@@ -39,6 +39,7 @@ SECOND = [0.125, 0.5, 0.5, 0.0625]
 MARKS_HARNESS = r"""
 const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, drawChips=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
 const DOCS=[{key:'d', kind:'tex'}, {key:'fig', kind:'figure'}];   // documents/state.ts (DOC_KIND comes with the closed tables)
+const reviewPending=()=>false;   // no PDF index and no page wrappers in this harness
 const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
 const drawPageVerdicts=()=>{}, isShownOnLine=()=>false;   // no page verdict line on this document (verdict/flow-line.ts)
 const isMarkdownDoc=()=>false;   // and it has pages (documents/state.ts)
@@ -74,6 +75,7 @@ class MarkPieces(unittest.TestCase):
                         "isPiece",
                         "pinPieces",
                         "disputedRow",
+                        "unplacedReviews",
                         "docInfo",
                         "buildsFromSource",
                         "pastPlace",

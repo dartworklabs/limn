@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.93 — 2026-12-21
+
+- Show pending reviews in the PDF before the reader opens a pin. When edits
+  change a quotation, look for a distinctive surviving passage or a matching
+  LaTeX list heading in the current PDF.
+- Group review numbers with uncertain locations below their previous page.
+  Open the review directly from a number without expanding the sidebar.
+- The `pins.md` format and HTTP API are unchanged.
+
 ## 0.4.92 — 2026-12-21
 
 - In a two-column translation pair, switching tabs finds the pair of the paragraph

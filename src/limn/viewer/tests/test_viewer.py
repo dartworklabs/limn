@@ -3398,7 +3398,7 @@ class FrontendFigure(unittest.TestCase):
         self.assertIn(
             sq("const page=document.getElementById('p'+piece.page);return page?[{page,frac:piece.frac}]:[];"), sq(m)
         )
-        self.assertIn(sq("if(!places.length)return;"), sq(m))
+        self.assertIn(sq("if(!places.length){if(pinState(pin)===PIN_STATE.REVIEW)unplaced.push(pin);return;}"), sq(m))
         self.assertIn(sq("const est=isEstimated(pin)&&!hasMark(pin),lost=pin.stale||isElementLost(pin);"), sq(m))
         # a figure pin carries no boxes, so its pieces are the one place its element is at in this build
         self.assertIn(

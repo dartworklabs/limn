@@ -73,7 +73,9 @@ function card(pin: Pin) {
         .split('/')
         .pop(),
     tags: Html[] = []; // loc stays in the copy format
-  if (pin.stale)
+  const past = pastPlace(pin);
+  const reading = past && pin.quote ? recoveredQuote(pin) : null;
+  if (pin.stale && !reading)
     tags.push(
       html`<span class="badge badge-warning" data-tip="${TIP_TEXT.stale}">${lucideIcon('triangle-alert')}위치 잃음</span>`,
     );
@@ -90,8 +92,6 @@ function card(pin: Pin) {
         )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
       );
   }
-  const past = pastPlace(pin);
-  const reading = past && pin.quote ? recoveredQuote(pin) : null;
   if (reading)
     tags.push(
       html`<span class="badge" data-tip="${translate('현재 PDF에서 인용문과 일치하는 구절을 찾았습니다. 저장된 줄 범위는 그대로입니다.')}">${lucideIcon('search')}${translate('인용문 위치 추정')}</span>`,
