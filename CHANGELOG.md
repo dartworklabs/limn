@@ -7,6 +7,8 @@
 - Trace short edited quotes within the current source range. If the exact passage
   is unclear, show the range with a dashed outline. Give long pin numbers more
   room and separate overlapping badges where space permits.
+- Check the current PDF text before following a distant SyncTeX line for a
+  selection inside a table or other LaTeX environment.
 - Use space beside the link for larger PDF reference previews and show more of
   the target page when the window is wide.
 - Highlight the cited bibliography entry in the PDF preview when its lines can be

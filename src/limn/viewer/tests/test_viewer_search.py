@@ -1135,6 +1135,37 @@ class PinReading(SearchBase):
             page.locator('.mark[data-pin="702"]').evaluate("e=>getComputedStyle(e).backgroundColor"), "rgba(0, 0, 0, 0)"
         )
 
+    def test_text_picked_table_row_rejects_a_remote_synctex_heading(self):
+        pages = [
+            PAGES[0],
+            [(380, 668, [("F1", "comparison setting")]), (380, 654, [("F1", "baseline setting")])],
+            [(380, 668, [("F1", "baseline setting")]), (380, 654, [("F1", "baseline setting")])],
+        ]
+        put_build(self.doc, self.pages_dir.name, search_pdf(pages), 3)
+        page = self.view()
+        page.evaluate("""()=>{
+          const pin={id:810,doc:DOC,file:'a.tex',kind:'env:minipage',via:'text',scope:'env',lo:10,hi:29,
+            quote:'compared, baseline setting',state:'review',note:'Separate rows',page:2,est:true,
+            frac:[.62,.15,.2,.001],boxes:[{page:1,frac:[.11,.10,.42,.023]}]};
+          setReviewAll([pin,{...pin,id:811,page:3},{...pin,id:812,frac:[.1,.7,.2,.01]},
+            {...pin,id:813,quote:'Shore station notes'}]);
+          setShowAll(false);selectSection('review');setSide(true);drawPins();marks();
+          jumpPin(810);
+        }""")
+        page.wait_for_selector('#p2 .mark.rv.quoted[data-pin="810"]', timeout=4000)
+        page.wait_for_selector('#p1 .mark.rv.quoted[data-pin="813"]', timeout=4000)
+        page.wait_for_function("!!dragPage(3).page")
+        page.evaluate("marks()")
+        self.assertEqual(page.locator('#p1 [data-pin="810"],.mark[data-pin="811"],.mark[data-pin="812"]').count(), 0)
+        self.assertAlmostEqual(
+            page.locator('#p2 .mark.rv[data-pin="810"]').evaluate("e=>parseFloat(e.style.top)"), 16, delta=1
+        )
+        page.evaluate("jumpPin(810)")
+        page.wait_for_selector('#p2 .reading-passage.quoted[data-pin="810"]', timeout=4000)
+        self.assertEqual(page.evaluate("REVIEW_ALL[0].boxes[0].page"), 1)
+        page.evaluate("readPassage(REVIEW_ALL[1],placeReadingMark)")
+        self.assertEqual(page.locator('.reading-passage[data-pin="811"]').count(), 0)
+
     def test_short_quote_requires_a_unique_surviving_phrase_inside_the_source_range(self):
         page = self.view()
         result = page.evaluate("""async()=>{

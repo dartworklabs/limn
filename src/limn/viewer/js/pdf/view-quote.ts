@@ -1,5 +1,5 @@
 // A drag is the reader's selection. The source range remains the editor's context.
-// A different build can only recover that selection inside a verified current range.
+// An estimated selection needs evidence from the current PDF.
 import { META, buildsFromSource, isFigureKind } from '../app/state.ts';
 import { VECTOR_PDF } from './state-vector.ts';
 import { pageMarks } from './state-seams.ts';
@@ -286,6 +286,55 @@ function localQuote(page: SearchPage, quote: string, boxes: MarkPiece[], estimat
   return best;
 }
 
+// SyncTeX can return just an ancestor's heading for an entire minipage or table.
+// A text pick is independent evidence. Do not paint that single distant line or
+// let navigation use it as an object frame before checking the printed words.
+function disputedRow(pin: Pin) {
+  if (
+    !pin.est ||
+    pin.el ||
+    pin.stale ||
+    pin.via !== 'text' ||
+    !pin.quote ||
+    !isFrac(pin.frac) ||
+    !pin.kind?.startsWith('env:') ||
+    !pin.lo ||
+    !pin.hi ||
+    pin.hi <= pin.lo ||
+    !Array.isArray(pin.boxes) ||
+    pin.boxes.length !== 1 ||
+    !isPiece(pin.boxes[0])
+  )
+    return null;
+  const box = pin.boxes[0];
+  if (box.frac[3] > 0.03) return null;
+  const [x, y, spanWidth, spanHeight] = pin.frac;
+  const [left, top, width, height] = box.frac;
+  if (box.page === pin.page && x < left + width && x + spanWidth > left && y < top + height && y + spanHeight > top)
+    return null;
+  return box;
+}
+
+function rowQuote(pin: Pin, box: MarkPiece) {
+  const mapped = dragPage(box.page);
+  const saved = dragPage(pin.page);
+  if (mapped && !mapped.page) mapped.redraw = true;
+  if (saved && !saved.page) saved.redraw = true;
+  if (!mapped?.page || !pin.quote || !isFrac(pin.frac)) return null;
+  const moved = localQuote(mapped.page, pin.quote, [box], false);
+  if (moved || !saved?.page) return moved;
+  // Require a unique match on the saved page, then check the column and allow
+  // two lines of reflow (e.g. one table row split into two). Never reuse the old rectangle.
+  const hit = localQuote(saved.page, pin.quote, [{ page: pin.page, frac: [0, 0, 1, 1] }], true);
+  const [x, y, spanWidth, spanHeight] = pin.frac;
+  return hit?.every(
+    ({ frac: [left, top, width, height] }) =>
+      left < x + spanWidth && left + width > x && top <= y + spanHeight + 2 * height && top + height >= y - 2 * height,
+  )
+    ? hit
+    : null;
+}
+
 function pinQuotePieces(pin: Pin): MarkPiece[] | null {
   if (!META || isFigureKind(META.kind) || pin.stale || pin.el) return null;
   const boxes = Array.isArray(pin.boxes) ? pin.boxes.filter(isPiece) : [];
@@ -309,6 +358,8 @@ function pinQuotePieces(pin: Pin): MarkPiece[] | null {
   return page ? localQuote(page, pin.quote || '', boxes, !!pin.est) : null;
 }
 export {
+  disputedRow,
+  rowQuote,
   inSourceBox,
   isTextSelection,
   restoreDrag,

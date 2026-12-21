@@ -73,7 +73,7 @@ import { popoverFreeArea } from '../pdf/view-area.ts';
 import { applySide, makePinRoom, setSide } from '../layout/flow.ts';
 import { isElementLost, hasMark, pastPlace, pinPieces, pinPlace } from '../pdf/view-figure.ts';
 import { recoveredQuote, recoverQuotes } from '../pdf/view-recovery.ts';
-import { isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
+import { disputedRow, rowQuote, isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
 import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { movingPin } from '../pdf/input-selection.ts';
 import { jumpToPinLines, drawPinMarks } from '../markdown/view-marks.ts';
@@ -562,9 +562,15 @@ function marks() {
   const missing: Pin[] = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
+    const disputed = disputedRow(pin);
     const past = pastPlace(pin);
     const collapsed = pin.quote && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id);
-    const reading = (past || (pin.est && collapsed)) && pin.quote ? recoveredQuote(pin) : null;
+    const reading = disputed
+      ? rowQuote(pin, disputed)
+      : (past || (pin.est && collapsed)) && pin.quote
+        ? recoveredQuote(pin)
+        : null;
+    if (disputed && !reading) return;
     if (past && !reading) {
       if (pin.quote) missing.push(pin);
       return;

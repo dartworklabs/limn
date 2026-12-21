@@ -13137,7 +13137,7 @@ function passageChoices(page, frac, downhill) {
 }
 
 // A drag is the reader's selection. The source range remains the editor's context.
-// A different build can only recover that selection inside a verified current range.
+// An estimated selection needs evidence from the current PDF.
 
 
 function isTextSelection(selection) {
@@ -13398,6 +13398,55 @@ function localQuote(page, quote, boxes, estimated) {
     best = prior || found;
   }
   return best;
+}
+
+// SyncTeX can return just an ancestor's heading for an entire minipage or table.
+// A text pick is independent evidence. Do not paint that single distant line or
+// let navigation use it as an object frame before checking the printed words.
+function disputedRow(pin) {
+  if (
+    !pin.est ||
+    pin.el ||
+    pin.stale ||
+    pin.via !== 'text' ||
+    !pin.quote ||
+    !isFrac(pin.frac) ||
+    !pin.kind?.startsWith('env:') ||
+    !pin.lo ||
+    !pin.hi ||
+    pin.hi <= pin.lo ||
+    !Array.isArray(pin.boxes) ||
+    pin.boxes.length !== 1 ||
+    !isPiece(pin.boxes[0])
+  )
+    return null;
+  const box = pin.boxes[0];
+  if (box.frac[3] > 0.03) return null;
+  const [x, y, spanWidth, spanHeight] = pin.frac;
+  const [left, top, width, height] = box.frac;
+  if (box.page === pin.page && x < left + width && x + spanWidth > left && y < top + height && y + spanHeight > top)
+    return null;
+  return box;
+}
+
+function rowQuote(pin, box) {
+  const mapped = dragPage(box.page);
+  const saved = dragPage(pin.page);
+  if (mapped && !mapped.page) mapped.redraw = true;
+  if (saved && !saved.page) saved.redraw = true;
+  if (!mapped?.page || !pin.quote || !isFrac(pin.frac)) return null;
+  const moved = localQuote(mapped.page, pin.quote, [box], false);
+  if (moved || !saved?.page) return moved;
+  // Require a unique match on the saved page, then check the column and allow
+  // two lines of reflow (e.g. one table row split into two). Never reuse the old rectangle.
+  const hit = localQuote(saved.page, pin.quote, [{ page: pin.page, frac: [0, 0, 1, 1] }], true);
+  const [x, y, spanWidth, spanHeight] = pin.frac;
+  return hit?.every(
+    ({ frac: [left, top, width, height] }) =>
+      left < x + spanWidth && left + width > x && top <= y + spanHeight + 2 * height && top + height >= y - 2 * height,
+  )
+    ? hit
+    : null;
 }
 
 function pinQuotePieces(pin) {
@@ -31276,6 +31325,19 @@ async function readPassage(pin, place) {
       return;
     }
   }
+  const disputed = disputedRow(pin);
+  if (disputed) {
+    await Promise.all([dragPage(disputed.page)?.ready, dragPage(pin.page)?.ready]);
+    if (!current()) return;
+    const hit = rowQuote(pin, disputed);
+    if (hit) flashPassage(pin.id, hit, true, place);
+    else
+      lineNote(
+        translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }),
+        NOTICE_KIND.INFO,
+      );
+    return;
+  }
   const past = pastPlace(pin);
   const quote = pin.quote?.trim() || '';
   let pieces = past ? null : pinQuotePieces(pin);
@@ -33631,9 +33693,15 @@ function marks() {
   const missing = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
+    const disputed = disputedRow(pin);
     const past = pastPlace(pin);
     const collapsed = pin.quote && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id);
-    const reading = (past || (pin.est && collapsed)) && pin.quote ? recoveredQuote(pin) : null;
+    const reading = disputed
+      ? rowQuote(pin, disputed)
+      : (past || (pin.est && collapsed)) && pin.quote
+        ? recoveredQuote(pin)
+        : null;
+    if (disputed && !reading) return;
     if (past && !reading) {
       if (pin.quote) missing.push(pin);
       return;
