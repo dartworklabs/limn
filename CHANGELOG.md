@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- In a two-column translation pair, switching tabs finds the pair of the paragraph
+  in the column you last pointed at, tapped or focused, not always the left column.
+- Show the rows under "Source ahead" as readable text instead of LaTeX source:
+  escapes and spacing as characters, references as their label keys and citations
+  as `[keys]`. The HTTP API still returns the source head unchanged.
+
 ## 0.4.91 — 2026-12-21
 
 - Answer the paired document's place for a reading point with no text near it, such

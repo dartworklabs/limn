@@ -294,6 +294,7 @@ import { bootVector, openVectorDocument } from './pdf/flow-open.ts';
 import { watchVectorViewport, releaseAllVectorPages } from './pdf/view-draw.ts';
 import { dismissReference, watchReferences } from './pdf/view-reference.ts';
 import { flashPairBoxes, pairReadingDepth, pairReadingPoint, placeAtDepth } from './pdf/view-pair-place.ts';
+import { watchPairPointer } from './pdf/input-pair-point.ts';
 import {
   setChangesView,
   setDocumentNavigation,
@@ -527,6 +528,7 @@ window.addEventListener('resize', dropOutlinePick);
 watchPageListPlacement();
 watchVectorViewport();
 watchReferences();
+watchPairPointer();
 watchFrameSize();
 watchReadingScroll();
 listenToSplit();

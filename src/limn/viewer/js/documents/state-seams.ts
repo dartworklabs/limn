@@ -308,20 +308,23 @@ function splitPane(): SplitPane {
   return SPLIT_PANE;
 }
 // Where a pair-place request starts on the pages: a point on a page as fractions of it, how far under the PDF pane's
-// top it stands (px) and the page's height (px).
+// top it stands (px) and the page's height (px). When x is where the person last pointed rather than the free area's
+// middle, middle is that middle (a fraction of the page's width): where the point is asked again when the column
+// pointed at has no text at its height.
 interface ReadingPoint {
   page: number;
   x: number;
   y: number;
   depth: number;
   pageHeight: number;
+  middle?: number;
 }
 // The translation pair's place on the pages (pdf/view-pair-place.ts): the reading point a switch asks the pair place
 // of and its depth, the scroll that brings the answer's place to the depth the reading point stood at, and the flash
 // on its boxes.
 interface PairPlaces {
-  /** The point a third down the free PDF area, at its middle, on the page under it; null when no page is there or no
-   * build is on screen. */
+  /** The point a third down the free PDF area, across it where the person last pointed (else at its middle), on the
+   * page under it; null when no page is there or no build is on screen. */
   readingPoint(): ReadingPoint | null;
   /** How far under the PDF pane's top the reading point stands (px), whether or not a page is under it. */
   readingDepth(): number;

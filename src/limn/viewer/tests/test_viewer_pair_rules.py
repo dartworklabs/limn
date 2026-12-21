@@ -42,15 +42,28 @@ TABLES = (
     "LAG_ERROR_TEXT",
     "LAG_LEVEL_TEXT",
 )
+# rules-pair-head.ts's tables and functions: what lagTitle reads a head's words with.
+HEAD_TABLES = (
+    "REFERENCE_COMMANDS",
+    "EQUATION_REFERENCE",
+    "CITATION_COMMAND",
+    "DROPPED_COMMANDS",
+    "ADDRESS_COMMANDS",
+    "OPTION_COMMANDS",
+    "PRINTED_COMMANDS",
+    "ESCAPED_SYMBOLS",
+    "SPACING_SYMBOLS",
+)
+HEAD_FUNCTIONS = ["readableHead", "headWords", "headGroupEnd", "headOptionsEnd", "headSkipSpace", "headArguments"]
 
 
 def node(names, expr, lang="ko"):
-    """Runs expr (a JSON-able expression) under node with the served functions names, rules-pair.ts's tables and the
-    message functions in lang, and returns its value."""
+    """Runs expr (a JSON-able expression) under node with the served functions names, rules-pair.ts's and
+    rules-pair-head.ts's tables and the message functions in lang, and returns its value."""
     js = "\n".join(
         [
             js_i18n(lang),
-            *(js_const(t) for t in TABLES),
+            *(js_const(t) for t in TABLES + HEAD_TABLES),
             *(extract_js_fn(n) for n in names),
             "console.log(JSON.stringify(%s));" % expr,
         ]
@@ -307,10 +320,13 @@ def test_lag_level_text():
 
 
 def test_lag_title():
-    """A row's title is its source head; without one, where the source side stands by its file's name - its first
-    range (one line or several), the line it stands after, or before -; none for a side with none of these."""
+    """A row's title is the words of its source head; without a head, or with one of markup alone, where the source side
+    stands by its file's name - its first range (one line or several), the line it stands after, or before -; none for
+    a side with none of these."""
     sides = [
         {"ranges": [{"file": "kr/main.tex", "lo": 48, "hi": 48}], "head": "응답계수를 이용한 …"},
+        {"ranges": [{"file": "kr/main.tex", "lo": 48, "hi": 48}], "head": "그림~\\ref{fig:pipeline} 은 30\\%"},
+        {"ranges": [{"file": "kr/main.tex", "lo": 12, "hi": 12}], "head": "\\label{sec:intro}"},
         {"ranges": [{"file": "kr/main.tex", "lo": 48, "hi": 48}]},
         {"ranges": [{"file": "kr/main.tex", "lo": 88, "hi": 94}]},
         {"ranges": [], "after": {"file": "kr/main.tex", "line": 130}},
@@ -318,15 +334,79 @@ def test_lag_title():
         {"ranges": []},
     ]
     expr = "[%s]" % ",".join("lagTitle(%s)" % json.dumps(s) for s in sides)
-    assert node(["lagTitle"], expr) == [
+    names = ["lagTitle", *HEAD_FUNCTIONS]
+    assert node(names, expr) == [
         "응답계수를 이용한 …",
+        "그림 fig:pipeline 은 30%",
+        "main.tex 12줄",
         "main.tex 48줄",
         "main.tex 88–94줄",
         "main.tex 130줄 뒤",
         "main.tex 3줄 앞",
         None,
     ]
-    assert node(["lagTitle"], expr, lang="en")[3:5] == ["main.tex after line 130", "main.tex before line 3"]
+    assert node(names, expr, lang="en")[5:7] == ["main.tex after line 130", "main.tex before line 3"]
+
+
+# A lag row's head as it stands in the .tex file, and the words its title shows (rules-pair-head.ts readableHead).
+READABLE_HEADS = [
+    # Escaped characters as themselves, a tie as a space, a citation as its keys in brackets.
+    (
+        "건물 부문은 에너지 소비의 약 30\\%를 차지한다~\\citep{iea2023}. 이 가운데",
+        "건물 부문은 에너지 소비의 약 30%를 차지한다 [iea2023]. 이 가운데",
+    ),
+    ("50\\,\\% and A\\&B \\#1 a\\_b \\{x\\}", "50 % and A&B #1 a_b {x}"),
+    # A reference as its key; \eqref's in parentheses; a citation's options dropped, its keys trimmed.
+    ("그림~\\ref{fig:pipeline} 은 전체 절차를", "그림 fig:pipeline 은 전체 절차를"),
+    (
+        "the loss in Eq.~\\eqref{eq:loss} \\citep[see][p.~3]{park2021, lee2022}",
+        "the loss in Eq. (eq:loss) [park2021, lee2022]",
+    ),
+    ("\\Cref{fig:a,fig:b} and \\cite*{k}", "fig:a, fig:b and [k]"),
+    # A command around words as its words; a command that prints nothing the paragraph is known by, dropped.
+    ("\\section{Introduction}\\label{sec:intro} Buildings", "Introduction Buildings"),
+    ("\\emph{adaptive} transfer --- a \\textbf{new} way -- here", "adaptive transfer — a new way – here"),
+    # Only a command that takes optional arguments reads a bracket after it as one; after any other the bracket is
+    # the paragraph's, closed or not.
+    ("\\section [Short] {Long title} text", "Long title text"),
+    ("\\item [a)] First", "First"),
+    ("For $x \\in [0,1)$ the solution is unique.", "For x ∈ [0,1) the solution is unique."),
+    ("$x\\in[0,1]$ holds", "x∈[0,1] holds"),
+    ("\\noindent [0,1) is the domain", "[0,1) is the domain"),
+    ("a\\\\[b, c and d", "a [b, c and d"),
+    ("A\\\\[2pt][0,1) is half-open", "A [0,1) is half-open"),
+    ("\\begin{itemize} \\item First \\includegraphics[width=3cm]{a.pdf}", "First"),
+    ("see \\href{https://example.com/a}{the site}", "see the site"),
+    # White space between a command and its arguments is skipped, as TeX does (the head joins lines with spaces); the
+    # space after a command with no argument stays.
+    ("by \\citep [see] {a,b} next", "by [a, b] next"),
+    ("\\label {fig:x} Text \\textbf {bold} x", "Text bold x"),
+    ("(\\href {https://example.org} {site})", "(site)"),
+    ("word \\relax next", "word next"),
+    # A dropped command takes its one argument and the options right after it; a group after those is the paragraph's.
+    ("\\label{x}{\\bfseries Results}", "Results"),
+    ("\\begin{figure}[t] Caption", "Caption"),
+    # Signs, math and quotes; a line break and its space.
+    ("$\\alpha \\le 0.5$, ``quoted'' \\ldots", 'α ≤ 0.5, "quoted" …'),
+    # A product reads as plain text does: × is a glyph the viewer keeps off its screens.
+    ("a $3 \\times 3$ grid", "a 3 x 3 grid"),
+    ("line one\\\\[2pt] line two\\\\ three", "line one line two three"),
+    # A command named like an object's own property is any other command.
+    ("\\constructor{x} y \\toString z", "x y z"),
+    # The head's cut end: a reference, a dropped command or a backslash cut short is dropped; an open group's words kept.
+    ("as shown by \\citep{smi", "as shown by"),
+    ("as shown by \\citep", "as shown by"),
+    ("ends with \\", "ends with"),
+    ("open \\textbf{bold wor", "open bold wor"),
+    ("\\label{fig:a", ""),
+    ("\\vspace{2pt} text \\hspace", "text"),
+]
+
+
+@pytest.mark.parametrize(("head", "words"), READABLE_HEADS)
+def test_readable_head(head, words):
+    """A head's markup gives way to the words it prints, its runs of white space one space."""
+    assert node(HEAD_FUNCTIONS, "readableHead(%s)" % json.dumps(head)) == words
 
 
 def test_lag_texts():
@@ -425,6 +505,19 @@ def test_point_key_rounds_to_three_places():
     assert len(set(keys[1:])) == 4
 
 
+def test_point_key_tells_points_with_another_middle_apart():
+    """A point asked where the person pointed may be answered from its middle (askPlaceAtPoint's second ask), so the
+    same point with another middle - the pages scrolled sideways - or with none keys apart; middles within a rounding
+    of 3 places share a key."""
+    expr = (
+        "[pointKey({page:1,x:0.75,y:0.4,middle:0.48},'b','r'),pointKey({page:1,x:0.75,y:0.4,middle:0.48004},'b','r'),"
+        "pointKey({page:1,x:0.75,y:0.4,middle:0.62},'b','r'),pointKey({page:1,x:0.75,y:0.4},'b','r')]"
+    )
+    keys = node(["pointKey"], expr)
+    assert keys[0] == keys[1]
+    assert len(set(keys[1:])) == 3
+
+
 def test_every_korean_string_has_an_english_entry():
     """Every Korean string the pair modules hold - the rules' tables and the strings they translate directly, the
     requests' `what` - has an entry in ui_en.json, and each note reads in English with no Korean left."""
@@ -516,6 +609,33 @@ class PairState(unittest.TestCase):
             ["GET /api/pair-place", "?file=kr%2Fmain.tex&lo=3&hi=4&doc=ms", None],
             ["GET /api/pair", "?offset=200&limit=200&doc=en", None],
             ["POST /api/pair-link", "?doc=ms", {"doc": "ms", "linked": False}],
+        ]
+
+    def test_a_point_where_pointed_is_asked_again_at_its_middle_where_no_text_is(self):
+        """A point carrying a middle (asked across the page where the person pointed) that finds no text there (none,
+        no_text_here) is asked again at its middle, and that answer is returned; any other answer - a place, or none for
+        another reason - is returned as it came, and a point without a middle is asked once."""
+        body = (
+            "const calls=[];let answers=[];async function api(endpoint,options){calls.push(options.query);"
+            "return {status:200,data:answers.shift()};}"
+            "const point={page:1,x:0.75,y:0.4,middle:0.48},cases=["
+            "[point,[{level:'none',reason:'no_text_here'},{level:'block',how:'label'}]],"
+            "[point,[{level:'none',reason:'no_source_here'}]],"
+            "[point,[{level:'group',how:'heading'}]],"
+            "[{page:1,x:0.48,y:0.4},[{level:'none',reason:'no_text_here'}]]];"
+            "(async()=>{const out=[];for(const [asked,given] of cases){answers=given;calls.length=0;"
+            "out.push([await askPlaceAtPoint('ms',asked,'b1'),[...calls]]);}console.log(JSON.stringify(out));})();"
+        )
+        got = self.served(["withDocQuery", "askPlaceAtPoint"], [], "var DOC='ms';" + body)
+
+        def at(x):
+            return "?page=1&x=%s&y=0.4&pdf_build=b1&doc=ms" % x
+
+        assert got == [
+            [{"level": "block", "how": "label"}, [at(0.75), at(0.48)]],
+            [{"level": "none", "reason": "no_source_here"}, [at(0.75)]],
+            [{"level": "group", "how": "heading"}, [at(0.75)]],
+            [{"level": "none", "reason": "no_text_here"}, [at(0.48)]],
         ]
 
     def test_set_link_expects_the_named_refusals(self):

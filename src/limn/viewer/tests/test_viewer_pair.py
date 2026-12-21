@@ -485,6 +485,138 @@ class PairPlace(PairDocsBase):
             )
         )
 
+    def pointed_page(self):
+        """The window and page 1's box, the free area's middle as a fraction of the page's width, and a helper that
+        reads the reading point."""
+        page = self.desktop()
+        box = page.evaluate(
+            """() => {const box = document.getElementById('p1').getBoundingClientRect(), area = popoverFreeArea();
+              return {left: box.left, top: box.top, width: box.width, height: box.height,
+                middle: ((area.left + area.right) / 2 - box.left) / box.width};}"""
+        )
+        return page, box
+
+    def test_reading_point_stands_where_the_mouse_last_moved_on_a_page(self):
+        """A mouse move over a main-pane page puts the reading point there across the page (its height unchanged),
+        carrying the free area's middle to ask again at; the point keeps it after the mouse leaves the page, and a move
+        off the pages changes nothing. Until then the point stands at the middle and carries none."""
+        page, box = self.pointed_page()
+        self.assertNotIn("middle", page.evaluate("pairPlaces().readingPoint()"))
+        before = page.evaluate("pairPlaces().readingPoint()")
+        page.mouse.move(box["left"] + 0.8 * box["width"], box["top"] + 0.2 * box["height"])
+        point = page.evaluate("pairPlaces().readingPoint()")
+        self.assertAlmostEqual(point["x"], 0.8, delta=0.002)
+        self.assertAlmostEqual(point["middle"], box["middle"], places=6)
+        self.assertAlmostEqual(point["y"], before["y"], places=6)
+        page.mouse.move(box["left"] - 20, 4)
+        self.assertAlmostEqual(page.evaluate("pairPlaces().readingPoint()")["x"], 0.8, delta=0.002)
+
+    def test_a_tap_on_a_page_points_and_a_drag_or_a_cancelled_press_does_not(self):
+        """A finger's press and lift on a page within 10px is a tap there; one that travels farther is a drag and the
+        point stays, as it does for a press the browser cancels (a scroll took it over)."""
+        page, box = self.pointed_page()
+        press = """([kind, x, y, endX]) => {const target = document.getElementById('p1'),
+          event = (type, at) => target.dispatchEvent(new PointerEvent(type, {pointerId: 7, pointerType: 'touch',
+            clientX: at, clientY: y, bubbles: true, isPrimary: true}));
+          event('pointerdown', x); if (kind === 'cancel') event('pointercancel', x); event('pointerup', endX);
+          return pairPlaces().readingPoint().x;}"""
+        left, y = box["left"], box["top"] + 0.3 * box["height"]
+        tap = page.evaluate(press, ["tap", left + 0.3 * box["width"], y, left + 0.3 * box["width"] + 6])
+        self.assertAlmostEqual(tap, (0.3 * box["width"] + 6) / box["width"], delta=0.002)
+        drag = page.evaluate(press, ["tap", left + 0.7 * box["width"], y, left + 0.7 * box["width"] + 40])
+        self.assertAlmostEqual(drag, tap, places=6)
+        cancelled = page.evaluate(press, ["cancel", left + 0.7 * box["width"], y, left + 0.7 * box["width"]])
+        self.assertAlmostEqual(cancelled, tap, places=6)
+
+    def test_no_finger_of_a_pinch_is_a_tap(self):
+        """Two fingers down together are a pinch, which the viewer zooms itself without the browser cancelling either:
+        lifting the still second finger, or the first, leaves the point where the last tap put it. A tap after the pinch
+        counts again."""
+        page, box = self.pointed_page()
+        script = """([steps, y]) => {const target = document.getElementById('p1');
+          for (const [type, id, x] of steps) target.dispatchEvent(new PointerEvent(type, {pointerId: id,
+            pointerType: 'touch', clientX: x, clientY: y, bubbles: true, isPrimary: id === 1}));
+          return pairPlaces().readingPoint().x;}"""
+        y = box["top"] + 0.3 * box["height"]
+
+        def at(fraction):
+            return box["left"] + fraction * box["width"]
+
+        tap = page.evaluate(script, [[["pointerdown", 1, at(0.7)], ["pointerup", 1, at(0.7)]], y])
+        self.assertAlmostEqual(tap, 0.7, delta=0.002)
+        second_lifted = [
+            ["pointerdown", 1, at(0.6)],
+            ["pointerdown", 2, at(0.2)],
+            ["pointerup", 2, at(0.2)],
+            ["pointerup", 1, at(0.6)],
+        ]
+        self.assertAlmostEqual(page.evaluate(script, [second_lifted, y]), tap, places=6)
+        first_lifted = [
+            ["pointerdown", 1, at(0.3)],
+            ["pointerdown", 2, at(0.8)],
+            ["pointerup", 1, at(0.3)],
+            ["pointerup", 2, at(0.8)],
+        ]
+        self.assertAlmostEqual(page.evaluate(script, [first_lifted, y]), tap, places=6)
+        again = page.evaluate(script, [[["pointerdown", 1, at(0.4)], ["pointerup", 1, at(0.4)]], y])
+        self.assertAlmostEqual(again, 0.4, delta=0.002)
+
+    def test_a_pen_tap_counts_beside_a_resting_finger_and_a_lost_lift_blocks_nothing(self):
+        """A pen is the primary pointer of its own type: its tap counts while a finger rests, and the finger's lift after
+        it is no tap. A press whose lift the page never heard of, a pen's or a finger's, leaves the next tap counting."""
+        page, box = self.pointed_page()
+        script = """([steps, y]) => {const target = document.getElementById('p1');
+          for (const [type, id, x, kind] of steps) target.dispatchEvent(new PointerEvent(type, {pointerId: id,
+            pointerType: kind, clientX: x, clientY: y, bubbles: true, isPrimary: true}));
+          return pairPlaces().readingPoint().x;}"""
+        y = box["top"] + 0.3 * box["height"]
+
+        def at(fraction):
+            return box["left"] + fraction * box["width"]
+
+        pen_beside_finger = [
+            ["pointerdown", 1, at(0.6), "touch"],
+            ["pointerdown", 2, at(0.2), "pen"],
+            ["pointerup", 2, at(0.2), "pen"],
+            ["pointerup", 1, at(0.6), "touch"],
+        ]
+        self.assertAlmostEqual(page.evaluate(script, [pen_beside_finger, y]), 0.2, delta=0.002)
+        pen_lift_lost = [["pointerdown", 3, at(0.5), "pen"], ["pointerdown", 4, at(0.4), "touch"]]
+        pen_lift_lost.append(["pointerup", 4, at(0.4), "touch"])
+        self.assertAlmostEqual(page.evaluate(script, [pen_lift_lost, y]), 0.4, delta=0.002)
+        finger_lift_lost = [["pointerdown", 5, at(0.3), "touch"], ["pointerdown", 6, at(0.45), "touch"]]
+        finger_lift_lost.append(["pointerup", 6, at(0.45), "touch"])
+        self.assertAlmostEqual(page.evaluate(script, [finger_lift_lost, y]), 0.45, delta=0.002)
+
+    def test_the_focus_on_a_page_points_at_its_centre(self):
+        """An element on a page that takes the focus puts the point at its centre across the page."""
+        page, _box = self.pointed_page()
+        got = page.evaluate(
+            """() => {const target = document.getElementById('p1'), button = document.createElement('button');
+              button.style.cssText = 'position:absolute;left:20%;top:30%;width:10px;height:10px';
+              target.appendChild(button); button.focus();
+              const box = target.getBoundingClientRect(), own = button.getBoundingClientRect(),
+                x = pairPlaces().readingPoint().x;
+              button.remove(); return {x, centre: ((own.left + own.right) / 2 - box.left) / box.width};}"""
+        )
+        self.assertAlmostEqual(got["x"], got["centre"], places=6)
+        self.assertAlmostEqual(got["x"], 0.2, delta=0.02)
+
+    def test_a_place_pointed_out_of_the_free_area_reads_at_the_middle(self):
+        """A pointed x that the page's zoom carries out of the free area leaves the point at the area's middle, with no
+        middle to ask again at."""
+        page, box = self.pointed_page()
+        page.mouse.move(box["left"] + 0.8 * box["width"], box["top"] + 0.2 * box["height"])
+        point = page.evaluate(
+            """() => {const target = document.getElementById('p1'), area = popoverFreeArea();
+              target.style.transform = 'scale(3)'; const point = pairPlaces().readingPoint(),
+                box = target.getBoundingClientRect();
+              target.style.transform = '';
+              return {...point, expected: ((area.left + area.right) / 2 - box.left) / box.width};}"""
+        )
+        self.assertAlmostEqual(point["x"], point["expected"], places=6)
+        self.assertNotIn("middle", point)
+
     def test_no_point_while_the_changes_view_covers_the_pages(self):
         """The changes view open: the pages are hidden (no box), so no point is read rather than one of NaN fractions."""
         page = self.desktop()

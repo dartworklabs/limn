@@ -6570,7 +6570,9 @@ function splitPane() {
   return SPLIT_PANE;
 }
 // Where a pair-place request starts on the pages: a point on a page as fractions of it, how far under the PDF pane's
-// top it stands (px) and the page's height (px).
+// top it stands (px) and the page's height (px). When x is where the person last pointed rather than the free area's
+// middle, middle is that middle (a fraction of the page's width): where the point is asked again when the column
+// pointed at has no text at its height.
 // The translation pair's place on the pages (pdf/view-pair-place.ts): the reading point a switch asks the pair place
 // of and its depth, the scroll that brings the answer's place to the depth the reading point stood at, and the flash
 // on its boxes.
@@ -6615,6 +6617,260 @@ function timeAbs(stamp, now) {
     ' ' +
     parts.hm
   );
+}
+
+// ------------------------------------------------ Translation pair: a lag row's head as words
+// A lag row's head (GET /api/pair lag[].source.head) is the first ROWS_HEAD characters of the source paragraph as it
+// stands in the .tex file: `30\%`, `Fig.~\ref{fig:arch}`, `\citep{smith2020}`. The row is titled by it so the person
+// knows the paragraph again, and the markup is in the way of that. readableHead shows the words instead: escaped
+// characters as themselves, ties and spacing commands as spaces, a reference as its label key (`fig:arch`, an
+// equation's `(eq:loss)`), a citation as its keys in brackets (`[smith2020]`), a command around words as those words,
+// a link as its words, and a command that prints nothing the reader would recognise the paragraph by (\label, \begin,
+// \includegraphics, a command with no argument) dropped. The head is cut at a character count, so its end may cut a
+// command short: what is left of one is dropped, and the words of a group left open are kept. Pairs are LaTeX
+// documents only (docs/handbook/operations.md --pair), so the head is always LaTeX.
+
+// Commands whose argument is a label, printed as its number: shown as the key; \eqref's in parentheses, as it prints.
+const REFERENCE_COMMANDS = new Set(['ref', 'autoref', 'cref', 'Cref', 'pageref', 'nameref', 'vref', 'Vref']);
+const EQUATION_REFERENCE = 'eqref';
+// Citation commands (natbib, biblatex and LaTeX's own), with or without a star: their keys shown in brackets.
+const CITATION_COMMAND = /^(?:[Cc]ite\w*|[Pp]arencite|[Tt]extcite|[Aa]utocite|[Ff]ootcite|[Ss]martcite)\*?$/;
+// Commands dropped with their optional arguments and their one braced argument: they print no words, or none the
+// paragraph is known by.
+const DROPPED_COMMANDS = new Set([
+  'label',
+  'begin',
+  'end',
+  'includegraphics',
+  'input',
+  'include',
+  'vspace',
+  'hspace',
+  'bibliography',
+  'bibliographystyle',
+]);
+// Commands whose first argument is dropped and whose words after it are kept: a link's address before its words.
+const ADDRESS_COMMANDS = new Set(['href']);
+// Commands outside the tables above that take optional arguments ([...]) before their braced one: sectioning, a
+// caption, an item's label, a footnote's mark. No other command takes any, so a bracket after one is the paragraph's
+// own (`$x \in [0,1)$`, `\noindent [a, b] is`).
+const OPTION_COMMANDS = new Set([
+  'part',
+  'chapter',
+  'section',
+  'subsection',
+  'subsubsection',
+  'paragraph',
+  'subparagraph',
+  'caption',
+  'item',
+  'footnote',
+]);
+// Commands without an argument that print words or a sign: shown as those. A Map, so a command named like an object's
+// own property (\constructor) is no entry.
+const PRINTED_COMMANDS = new Map([
+  ['ldots', '…'],
+  ['dots', '…'],
+  ['LaTeX', 'LaTeX'],
+  ['TeX', 'TeX'],
+  ['textendash', '–'],
+  ['textemdash', '—'],
+  ['alpha', 'α'],
+  ['beta', 'β'],
+  ['gamma', 'γ'],
+  ['delta', 'δ'],
+  ['epsilon', 'ε'],
+  ['varepsilon', 'ε'],
+  ['eta', 'η'],
+  ['theta', 'θ'],
+  ['lambda', 'λ'],
+  ['mu', 'μ'],
+  ['pi', 'π'],
+  ['rho', 'ρ'],
+  ['sigma', 'σ'],
+  ['tau', 'τ'],
+  ['phi', 'φ'],
+  ['varphi', 'φ'],
+  ['omega', 'ω'],
+  ['Delta', 'Δ'],
+  ['Sigma', 'Σ'],
+  ['Omega', 'Ω'],
+  // The multiplication sign is one of the glyphs the viewer keeps off its screens (docs/handbook/viewer.md §아이콘), so
+  // a product reads as plain text does: `3 x 3`.
+  ['times', 'x'],
+  ['pm', '±'],
+  ['le', '≤'],
+  ['leq', '≤'],
+  ['ge', '≥'],
+  ['geq', '≥'],
+  ['approx', '≈'],
+  ['neq', '≠'],
+  ['ne', '≠'],
+  ['in', '∈'],
+  ['cdot', '·'],
+  ['infty', '∞'],
+]);
+// Control symbols that print their own character.
+const ESCAPED_SYMBOLS = new Set(['%', '&', '#', '_', '$', '{', '}']);
+// Control symbols that print a space or nothing visible (\, \; \: \! \  and \\).
+const SPACING_SYMBOLS = new Set([',', ';', ':', '!', ' ', '\\']);
+
+// The end (the index past its closing character) of the group that opens at text[start] with open and closes with
+// close, nested groups counted; -1 when the text ends first.
+function headGroupEnd(text, start, open, close) {
+  let depth = 0;
+  for (let index = start; index < text.length; index++) {
+    const character = text[index];
+    if (character === '\\') index++;
+    else if (character === open) depth++;
+    else if (character === close && --depth === 0) return index + 1;
+  }
+  return -1;
+}
+// The index past the optional arguments ([...]) that start right at text[start]; -1 when one is left open.
+function headOptionsEnd(text, start) {
+  let index = start;
+  while (text[index] === '[') {
+    index = headGroupEnd(text, index, '[', ']');
+    if (index < 0) return -1;
+  }
+  return index;
+}
+// The first index from start that is no white space (text.length when the text ends first).
+function headSkipSpace(text, start) {
+  let index = start;
+  while (index < text.length && /\s/.test(text[index])) index++;
+  return index;
+}
+// Where the arguments of a command stand, from start (just past its name): end, the index past its optional arguments
+// - read only when options is true, for a command that takes them - (start when it has none); next, the first index
+// after them that is no white space (text.length when the text ends first); group, next when a braced argument opens
+// there, else -1. TeX skips the white space after a command's name and between its arguments, and the head joins the
+// source's lines with spaces, so `\citep [see] {a}` reads as `\citep[see]{a}`. Null when an optional argument is left
+// open.
+function headArguments(text, start, options) {
+  let end = start;
+  for (;;) {
+    const next = headSkipSpace(text, end);
+    if (!options || text[next] !== '[') return { end, next, group: text[next] === '{' ? next : -1 };
+    end = headGroupEnd(text, next, '[', ']');
+    if (end < 0) return null;
+  }
+}
+// The words of LaTeX source text, as readableHead shows them; spaces are not yet folded.
+function headWords(text) {
+  let out = '';
+  for (let index = 0; index < text.length;) {
+    const character = text[index];
+    if (character === '~') {
+      out += ' ';
+      index++;
+      continue;
+    }
+    if (character === '{' || character === '}' || character === '$') {
+      index++;
+      continue;
+    }
+    if (text.startsWith('---', index) || text.startsWith('--', index)) {
+      const long = text.startsWith('---', index);
+      out += long ? '—' : '–';
+      index += long ? 3 : 2;
+      continue;
+    }
+    if (text.startsWith('``', index) || text.startsWith("''", index)) {
+      out += '"';
+      index += 2;
+      continue;
+    }
+    if (character !== '\\') {
+      out += character;
+      index++;
+      continue;
+    }
+    const name = /^[A-Za-z@]+\*?/.exec(text.slice(index + 1)),
+      symbol = text[index + 1];
+    if (!name) {
+      if (symbol === undefined) break; // a backslash the cut left at the end
+      if (ESCAPED_SYMBOLS.has(symbol)) out += symbol;
+      else if (SPACING_SYMBOLS.has(symbol)) out += ' ';
+      index += 2;
+      if (symbol === '\\') {
+        // A line break's one optional space right after it (\\[2pt]) is no word; a bracket left open is the paragraph's.
+        const end = text[index] === '[' ? headGroupEnd(text, index, '[', ']') : -1;
+        if (end >= 0) index = end;
+      }
+      continue;
+    }
+    const command = name[0],
+      bare = command.replace(/\*$/, ''),
+      after = index + 1 + command.length,
+      printed = PRINTED_COMMANDS.get(bare);
+    if (printed !== undefined) {
+      out += printed;
+      index = after;
+      continue;
+    }
+    const reference = REFERENCE_COMMANDS.has(bare) || bare === EQUATION_REFERENCE || CITATION_COMMAND.test(command),
+      args = headArguments(
+        text,
+        after,
+        reference || DROPPED_COMMANDS.has(bare) || ADDRESS_COMMANDS.has(bare) || OPTION_COMMANDS.has(bare),
+      );
+    if (!args) break; // cut short inside an optional argument: nothing of the command is shown
+    if (reference) {
+      if (args.next >= text.length) break; // cut short before its keys
+      if (args.group < 0) {
+        index = args.end;
+        continue;
+      }
+      const end = headGroupEnd(text, args.group, '{', '}');
+      if (end < 0) break;
+      const keys = text
+        .slice(args.group + 1, end - 1)
+        .split(',')
+        .map((key) => key.trim())
+        .filter(Boolean);
+      if (CITATION_COMMAND.test(command)) out += '[' + keys.join(', ') + ']';
+      else out += bare === EQUATION_REFERENCE ? '(' + keys.join(', ') + ')' : keys.join(', ');
+      index = end;
+      continue;
+    }
+    if (DROPPED_COMMANDS.has(bare)) {
+      // Its one braced argument goes, with the options right after it (\begin{figure}[t]); a group after those is
+      // the paragraph's own.
+      if (args.group < 0) {
+        if (args.next >= text.length) break;
+        index = args.end;
+        continue;
+      }
+      const end = headGroupEnd(text, args.group, '{', '}'),
+        tail = end < 0 ? -1 : headOptionsEnd(text, end);
+      if (tail < 0) break; // cut short inside its argument
+      index = tail;
+      continue;
+    }
+    if (ADDRESS_COMMANDS.has(bare)) {
+      if (args.group < 0) {
+        index = args.end;
+        continue;
+      }
+      // The address goes; the words' group after it starts where it opens, past any white space between the two.
+      const end = headGroupEnd(text, args.group, '{', '}');
+      if (end < 0) break;
+      const words = headSkipSpace(text, end);
+      index = text[words] === '{' ? words : end;
+      continue;
+    }
+    // Any other command: the optional arguments of one that takes them (OPTION_COMMANDS) dropped, the words of a group
+    // after it kept (the braces themselves are dropped as the loop meets them), nothing for a command with no group -
+    // the space after it stays.
+    index = args.group < 0 ? args.end : args.group;
+  }
+  return out;
+}
+// A lag row's head as the words it holds (see the top of this file), its runs of white space one space. Pure.
+function readableHead(head) {
+  return headWords(head).replace(/\s+/g, ' ').trim();
 }
 
 // ------------------------------------------------ Translation pair: pure decisions
@@ -6684,10 +6940,12 @@ function partnerOf(entry) {
 function linkedPartner(entry) {
   return entry && entry.pair && entry.pair.linked ? entry.pair.doc : null;
 }
-// The key a pair-place answer for a point is remembered by: its page, x and y rounded to 3 places, the build it was
-// asked on and the pair's revision. Pure.
+// The key a pair-place answer for a point is remembered by: its page, x and y rounded to 3 places, its middle so
+// rounded (or '-' for a point with none: the answer may come from asking there, api-pair.ts askPlaceAtPoint), the build
+// it was asked on and the pair's revision. Pure.
 function pointKey(point, build, pairRevision) {
-  return [point.page, point.x.toFixed(3), point.y.toFixed(3), build, pairRevision].join(' ');
+  const middle = point.middle === undefined ? '-' : point.middle.toFixed(3);
+  return [point.page, point.x.toFixed(3), point.y.toFixed(3), middle, build, pairRevision].join(' ');
 }
 // Whether an answer to a pair-place request asked in visit `asked` still speaks to visit `now`, elapsedMs after the
 // request: it came inside the wait, and the switch, the navigation and the pair touches are the ones it was asked in.
@@ -6802,10 +7060,12 @@ function lagLevelText(level) {
   const word = LAG_LEVEL_TEXT[level];
   return word ? translate(word) : null;
 }
-// What a lag row is titled by: the source side's head; without one, where the source side stands, by its file's name -
-// its first range, or the line it stands after or before -; null for a side with none of these. Pure.
+// What a lag row is titled by: the words of the source side's head (rules-pair-head.ts readableHead); without them,
+// where the source side stands, by its file's name - its first range, or the line it stands after or before -; null for
+// a side with none of these. Pure.
 function lagTitle(side) {
-  if (side.head) return side.head;
+  const words = side.head ? readableHead(side.head) : '';
+  if (words) return words;
   const fileName = (file) => file.slice(file.lastIndexOf('/') + 1),
     range = side.ranges[0];
   if (range) {
@@ -10549,17 +10809,26 @@ function markPairPins(stale) {
 const LAG_PAGE_ROWS = 200;
 
 // The place in the other document of the point (page, x and y as fractions of the page) of document doc on build
-// `build`. Silent: a tab switch that gets no answer stays at the remembered spot. signal ends the request.
+// `build`. A point that carries a middle (a reading point across the page where the person pointed) and finds no text
+// there (no_text_here: the column pointed at is empty at that height) is asked again at its middle, as the point stood
+// before anything was pointed at. Silent: a tab switch that gets no answer stays at the remembered spot. signal ends
+// the request.
 async function askPlaceAtPoint(
   doc,
   point,
   build,
   signal,
 ) {
-  const query = '?page=' + point.page + '&x=' + point.x + '&y=' + point.y + '&pdf_build=' + encodeURIComponent(build);
-  return (
-    await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기', silent: true, signal })
-  ).data;
+  const ask = async (x) => {
+    const query = '?page=' + point.page + '&x=' + x + '&y=' + point.y + '&pdf_build=' + encodeURIComponent(build);
+    return (
+      await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기', silent: true, signal })
+    ).data;
+  };
+  const answer = await ask(point.x);
+  return point.middle === undefined || answer.level !== 'none' || answer.reason !== 'no_text_here'
+    ? answer
+    : ask(point.middle);
 }
 // The place in the other document of a line range of document doc.
 async function askPlaceOfLines(doc, range) {
@@ -47296,6 +47565,91 @@ async function applyRepick() {
   } catch (error) {}
 }
 
+// ------------------------------------------------ The column a person reads on the main pane's pages
+// Where across a page of the main pane the person last pointed: the mouse's last move over a page, the last tap of a
+// finger or pen on one, or the element on one that last took the focus. The reading point a translation-pair switch
+// asks the pair place of stands at that x (pdf/view-pair-place.ts pairReadingPoint), so on a page set in two columns
+// it stands in the column being read rather than always in the left one. Kept as a fraction of the page's width, so it
+// holds across zoom, pages and documents; the side pane's pages do not count.
+
+// How far a finger or pen may travel between its press and its lift for the press to count as a tap (px): a longer
+// travel is a drag, which says nothing about where the person reads.
+const TAP_TRAVEL = 10;
+
+// The last x pointed at across a main-pane page, as a fraction of that page's width; null until one is.
+let POINTED_X = null;
+// The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down. Only the
+// primary pointer of its type presses: a second finger joining (not primary) is a pinch, which pdf/input-zoom.ts zooms
+// itself so the browser cancels nothing, and it ends the press - no finger of a pinch is a tap. Each new primary press
+// replaces the last, so a lift the page never heard of leaves nothing behind. A pen is the primary pointer of its own
+// type: its tap counts while a finger rests on the screen.
+let PRESSED = null;
+
+// The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
+function mainPage(element) {
+  return element ? findClosest(element, '#doc .pg', HTMLElement) : null;
+}
+// Keeps clientX across page as the pointed x, when the page has a width and the x lies within it.
+function keepPointed(page, clientX) {
+  const rect = page.getBoundingClientRect();
+  if (rect.width <= 0 || clientX < rect.left || clientX > rect.right) return;
+  POINTED_X = (clientX - rect.left) / rect.width;
+}
+// The pointed x (a fraction of a page's width), or null while nothing on the main pane's pages was pointed at.
+function pointedX() {
+  return POINTED_X;
+}
+// Listens for the mouse's moves, the taps and the focus on the main pane's pages (once, at boot).
+function watchPairPointer() {
+  document.addEventListener(
+    'pointermove',
+    (event) => {
+      if (event.pointerType !== 'mouse') return;
+      const page = mainPage(eventElement(event));
+      if (page) keepPointed(page, event.clientX);
+    },
+    { passive: true },
+  );
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.pointerType === 'mouse') return;
+      PRESSED =
+        event.isPrimary && mainPage(eventElement(event))
+          ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
+          : null;
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener(
+    'pointerup',
+    (event) => {
+      const pressed = PRESSED;
+      if (!pressed || pressed.pointer !== event.pointerId) return;
+      PRESSED = null;
+      if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > TAP_TRAVEL) return;
+      const page = mainPage(eventElement(event));
+      if (page) keepPointed(page, event.clientX);
+    },
+    { capture: true, passive: true },
+  );
+  // The browser taking the gesture over (a scroll or a pinch) cancels the press: it was no tap.
+  document.addEventListener(
+    'pointercancel',
+    (event) => {
+      if (PRESSED && PRESSED.pointer === event.pointerId) PRESSED = null;
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener('focusin', (event) => {
+    const target = eventElement(event),
+      page = mainPage(target);
+    if (!target || !page) return;
+    const rect = target.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) keepPointed(page, (rect.left + rect.right) / 2);
+  });
+}
+
 // ------------------------------------------------ The translation pair's place on the pages
 // What documents' pairPlaces seam (documents/state-seams.ts) asks of the pages: the reading point a switch asks the
 // pair place of and its depth, the scroll that brings the answer's place to the depth that point stood at, and the
@@ -47312,25 +47666,35 @@ function readingHeight(area) {
 function pairReadingDepth() {
   return readingHeight(popoverFreeArea()) - $('#left').getBoundingClientRect().top;
 }
-// The point at the middle of the free PDF area (popoverFreeArea), PAIR_TIMING.pointDepth of its height down, read on
-// the page under it. Null when no page is under the point, or no build is on screen (the document is drawn from its
-// source or has never built), or the pages are not laid out (the changes view hides the PDF area: every box is empty).
+// The reading point: PAIR_TIMING.pointDepth of the free PDF area's height (popoverFreeArea) down, on the page under the
+// area's middle at that height, read there. Across that page it stands where the person last pointed on the main
+// pane's pages (pdf/input-pair-point.ts pointedX: a mouse move, a tap, the focus) - the column being read, on a page
+// set in two columns - while that x lies within the free area; at the area's middle otherwise (nothing pointed at yet,
+// or the place pointed at is scrolled or zoomed out of view); a point across it where pointed carries the middle too,
+// to ask when that column has no text there (documents/api-pair.ts askPlaceAtPoint). Null when no page is under the
+// point, or no build is on screen (the document is drawn from its source or has never built), or the pages are not
+// laid out (the changes view hides the PDF area: every box is empty).
 function pairReadingPoint() {
   if (!META || !META.pages_build) return null;
   const area = popoverFreeArea(),
-    x = (area.left + area.right) / 2,
-    y = readingHeight(area);
+    middle = (area.left + area.right) / 2,
+    y = readingHeight(area),
+    pointed = pointedX();
   for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
     const rect = pageElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
-    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
-    return {
-      page: Number(pageElement.dataset.page),
-      x: (x - rect.left) / rect.width,
-      y: (y - rect.top) / rect.height,
-      depth: y - $('#left').getBoundingClientRect().top,
-      pageHeight: rect.height,
-    };
+    if (middle < rect.left || middle > rect.right || y < rect.top || y > rect.bottom) continue;
+    const across = pointed === null ? middle : rect.left + pointed * rect.width,
+      x = across >= area.left && across <= area.right ? across : middle,
+      point = {
+        page: Number(pageElement.dataset.page),
+        x: (x - rect.left) / rect.width,
+        y: (y - rect.top) / rect.height,
+        depth: y - $('#left').getBoundingClientRect().top,
+        pageHeight: rect.height,
+      };
+    if (x !== middle) point.middle = (middle - rect.left) / rect.width;
+    return point;
   }
   return null;
 }
@@ -48990,6 +49354,7 @@ window.addEventListener('resize', dropOutlinePick);
 watchPageListPlacement();
 watchVectorViewport();
 watchReferences();
+watchPairPointer();
 watchFrameSize();
 watchReadingScroll();
 listenToSplit();
