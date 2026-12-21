@@ -27899,50 +27899,66 @@ function cancelRepick() {
 
 const translationLanguages = { sourceLanguage: 'en', targetLanguage: 'ko' };
 const translationButtons = findAll(document, '[data-act=translate-selection]', HTMLButtonElement);
+const composerTranslationButton = findElement($('#composer'), '[data-act=translate-selection]', HTMLButtonElement);
 const translationOutputs = [$('#sp-translation'), $('#c-translation')];
 
-/** An in-memory Undo can restore the same selection and drag, but only in their original document visit. */
-const latePassages = new WeakMap();
+/** The released box owns its PDF text even when the server could not supply a pin location. */
+
+/** An in-memory Undo can restore the same drag and draft, but only in their original document visit and build. */
+const recoveredPassages = new WeakMap();
 
 /** A drag on the PNG can precede even the PDF.js import. Keep the request only as long as
  * the released drag survives, including while its draft can be restored by Undo. */
 const waitingPassages = new WeakMap();
 
-/** The note can open before PDF.js finishes reading the drag. Recover only its text for
- * translation, without revising the chosen mode, pin quote or saved draft. */
+/** Recover a drag after a missing source location or a delayed PDF read. Only a released text selection
+ * can supply a translation. Leave the chosen mode, pin quote and saved draft untouched. */
 async function recoverSelectionTranslation(region, downhill) {
   const selection = COMPOSE.current;
   const drag = releasedDrag(COMPOSE.box);
-  if (!drag || drag.choice || !selection || selection.el || dragChoice(selection)) return;
-  if (!selection.pdf_build || selection.pdf_build !== META?.pages_build) return;
-  if (selection.pdf_build !== region.pdf_build || selection.page !== region.page) return;
+  const build = region.pdf_build;
+  if (!drag || drag.region.page !== region.page || !build || build !== META?.pages_build) return;
+  if (selection && (drag.choice || selection.el || dragChoice(selection))) return;
+  if (selection && (selection.pdf_build !== build || selection.page !== region.page)) return;
   const visit = captureVisit();
-  const read = dragPage(region.page);
-  if (!read) {
-    waitingPassages.set(drag, { visit, selection, region, downhill });
-    return;
+  let text;
+  if (drag.choice) {
+    if (drag.choice.mode === 'area') return;
+    text = drag.choice[drag.choice.mode];
+  } else {
+    const read = dragPage(region.page);
+    if (!read) {
+      waitingPassages.set(drag, { visit, selection, region, downhill });
+      return;
+    }
+    waitingPassages.delete(drag);
+    const page = await read.ready;
+    if (!page || !currentVisit(visit) || build !== META?.pages_build || dragPage(region.page) !== read) return;
+    text = initialChoice(page, region.frac, downhill).text;
   }
-  waitingPassages.delete(drag);
-  const page = await read.ready;
-  if (!page || !currentVisit(visit) || selection.pdf_build !== META?.pages_build || dragPage(region.page) !== read)
-    return;
-  const { text } = initialChoice(page, region.frac, downhill);
   if (!text) return;
   // A badge move advances the pick sequence without replacing the draft. Undo can also restore it after this read.
-  latePassages.set(selection, { visit, drag, text });
+  recoveredPassages.set(drag, { visit, selection, build, text });
   if (selectedPassage() === text) await syncSelectionTranslation();
 }
 
-/** Prefer the chosen mode, including an explicit area. A late passage is available only
- * for a drag that had no choice when the note opened. */
+/** Prefer the chosen mode, including an explicit area. Recovered text belongs only to the original
+ * drag and its draft, or to the unmapped drag alone if there is no draft location. */
 function selectedPassage() {
   const selection = COMPOSE.current;
-  if (!selection?.pdf_build || selection.pdf_build !== META?.pages_build) return null;
   const drag = releasedDrag(COMPOSE.box);
-  const choice = selection.offline ? drag?.choice : dragChoice(selection);
-  if (choice) return choice.mode !== 'area' ? choice[choice.mode] : null;
-  const late = latePassages.get(selection);
-  return late && late.drag === drag && currentVisit(late.visit) ? late.text : null;
+  if (selection) {
+    if (!selection.pdf_build || selection.pdf_build !== META?.pages_build) return null;
+    const choice = selection.offline ? drag?.choice : dragChoice(selection);
+    if (choice) return choice.mode !== 'area' ? choice[choice.mode] : null;
+  }
+  const recovered = drag && recoveredPassages.get(drag);
+  return recovered &&
+    recovered.selection === selection &&
+    recovered.build === META?.pages_build &&
+    currentVisit(recovered.visit)
+    ? recovered.text
+    : null;
 }
 
 let offeredPassage = null;
@@ -27981,6 +27997,10 @@ async function syncSelectionTranslation() {
   offeredPassage = passage;
   for (const button of translationButtons) button.hidden = true;
   closeTranslation();
+  // A source refusal hides the location block. Move just the translation beside the error and restore its
+  // usual spot above the warning on the next selection.
+  const anchor = passage && !COMPOSE.current ? $('#c-body') : $('#c-warn');
+  if ($('#c-translation').nextElementSibling !== anchor) anchor.before(composerTranslationButton, $('#c-translation'));
   const translator = window.Translator;
   if (
     !passage?.quote.trim() ||
@@ -34608,9 +34628,8 @@ function suggestSaveRefused(selection, data) {
 
 // ------------------------------------------------ composer
 
-// Turns a dragged PDF region into source lines (/api/pick) and fills the composer - or, while relocating, the banner. A
-// floating note leaves a collapsed panel alone; stale responses (PICKSEQ) are dropped; a save queued meanwhile runs after it.
-// The first-visit hint on how to pick goes (endTopic): it has been done.
+/** Resolve a PDF region for the composer or relocation banner. Ignore stale replies and run queued saves only
+ * on success. A missing source location can still leave readable PDF text in the error panel. */
 async function pick(region, downhill) {
   const seq = setPickseq(PICKSEQ + 1),
     repick = REPICK;
@@ -34719,7 +34738,7 @@ async function pick(region, downhill) {
       bannerRepick(errText(answer));
       return;
     }
-    // A failed pick never carries out a pending save - only the error panel is shown, so a save never fails silently.
+    // A failed pick never carries out a pending save, even if the PDF text can still be translated.
     setComposeCurrent(null);
     setComposeIntent(COMPOSE.intent + 1);
     clearPendingSave();
@@ -34728,6 +34747,13 @@ async function pick(region, downhill) {
     $('#c-body').hidden = true;
     showComposerPanel(); // A refusal closes the popover, so its message needs the composer.
     drawSelectionPopover();
+    if (
+      downhill !== undefined &&
+      !answer.pdf_build_gone &&
+      !isMarkdownDoc() &&
+      ['no_source_here', 'generated_file', 'synctex_outside', 'source_unreadable'].includes(answer.reason)
+    )
+      void recoverSelectionTranslation(region, downhill);
     return;
   }
   if (repick) {

@@ -101,8 +101,8 @@ class SelectionTranslation(BrowserBase):
             self.PICK = {"frac": [left / 612, top / 792, (right - left) / 612, (bottom - top) / 792]}
         return super().route(route)
 
-    def drag(self, page, *, mode="text", reverse=False, wait_for_idle=True, wait_for_text=True, offline=False):
-        """Drag across the paragraph or blank area and wait for the popover, or the panel while offline."""
+    def drag(self, page, *, mode="text", reverse=False, wait_for_idle=True, wait_for_text=True, panel=False):
+        """Drag across the paragraph or blank area and wait for the popover or the requested panel."""
         box = page.locator("#p1").bounding_box()
         endpoints = {"text": PASSAGE_ENDPOINTS, "area": ((60, 75), (525, 143)), "blank": ((60, 166), (425, 200))}
         start, finish = endpoints[mode]
@@ -121,11 +121,86 @@ class SelectionTranslation(BrowserBase):
         page.mouse.down()
         page.mouse.move(*point(*finish), steps=12)
         page.mouse.up()
-        editor = page.locator("#composer" if offline else "#sel-pop")
+        editor = page.locator("#composer" if panel else "#sel-pop")
         editor.wait_for()
         if wait_for_idle:
             settle(page)
         return editor
+
+    def unmapped_drag(self, page, *, mode="text", wait_for_text=True):
+        """Send this drag to the real pick handler with no SyncTeX map and wait for its source refusal."""
+        from playwright.sync_api import expect
+
+        page.route("**/api/pick*", self.forward, times=1)
+        with page.expect_response("**/api/pick*") as pick:
+            panel = self.drag(page, mode=mode, wait_for_text=wait_for_text, wait_for_idle=False, panel=True)
+        self.assertEqual((pick.value.status, pick.value.json()["reason"]), (200, "no_source_here"))
+        expect(panel.locator("#c-err")).to_be_visible()
+        expect(panel.locator("#c-err")).to_contain_text("Couldn't trace the source at that spot.")
+        return panel
+
+    def test_unmapped_drag_translates_without_making_the_note_saveable(self):
+        """An online refusal still permits reading the full PDF passage without creating a pin or changing the note."""
+        from playwright.sync_api import expect
+
+        page = self.view()
+        panel = self.unmapped_drag(page)
+        note = "Check the measurement."
+        page.locator("#note").fill(note)
+        requests = []
+        page.on("request", lambda request: requests.append(urlparse(request.url).path))
+        translate = panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
+        expect(translate).to_be_visible()
+        self.assertEqual(page.evaluate("translationTest.input"), [])
+        translate.click()
+        expect(panel.locator(RESULT)).to_have_text("Translating…")
+        self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
+        page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+        result = panel.locator(RESULT)
+        expect(result).to_have_text(TRANSLATION)
+        expect(result).to_be_visible()
+        box = result.bounding_box()
+        self.assertLessEqual(box["y"] + box["height"], page.locator("#note").bounding_box()["y"])
+        page.locator("#btn-save").click()
+        settle(page)
+        expect(panel.locator("#c-err")).to_be_visible()
+        expect(panel.locator("#c-err")).to_contain_text("Couldn't trace the source at that spot.")
+        expect(page.locator("#note")).to_have_value(note)
+        self.assertNotIn("/api/pin", requests)
+        self.assertEqual(records(ps.APP.snapshot_pins()), [])
+        self.assertEqual(page.evaluate("offAll()"), [])
+
+    def test_unmapped_drag_waits_for_text_and_drops_a_stale_translation(self):
+        """A late PDF or glyph read unlocks translation, but cancellation or a new drag discards its result."""
+        from playwright.sync_api import expect
+
+        for delay_pdf in (False, True):
+            with self.subTest(delay_pdf=delay_pdf):
+                if delay_pdf:
+                    page, held = self.png_view()
+                else:
+                    page = self.view()
+                    page.evaluate(TEXT_GATE)
+                panel = self.unmapped_drag(page, wait_for_text=False)
+                translate = panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
+                expect(translate).to_be_hidden()
+                if delay_pdf:
+                    self.forward(held)
+                else:
+                    page.evaluate("__text.all()")
+                expect(translate).to_be_visible()
+                translate.click()
+                expect(panel.locator(RESULT)).to_have_text("Translating…")
+                self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
+                if delay_pdf:
+                    page.keyboard.press("Escape")
+                    expect(panel).to_be_hidden()
+                self.unmapped_drag(page, mode="blank")
+                page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+                page.wait_for_function("translationTest.completed === 1")
+                settle(page)
+                expect(translate).to_be_hidden()
+                expect(panel.locator(RESULT)).to_be_hidden()
 
     def test_first_drag_translates_after_text_timeout_without_changing_the_server_quote(self):
         """Changing the pin to a question while glyphs load keeps the passage and the server's quote."""
@@ -242,7 +317,7 @@ class SelectionTranslation(BrowserBase):
         page, held = self.png_view()
         page.context.set_offline(True)
         page.wait_for_function("!navigator.onLine")
-        panel = self.drag(page, wait_for_text=False, wait_for_idle=False, offline=True)
+        panel = self.drag(page, wait_for_text=False, wait_for_idle=False, panel=True)
         expect(page.locator("#c-page")).to_have_text("Offline")
         note = "Check the wind speed."
         page.locator("#note").fill(note)
