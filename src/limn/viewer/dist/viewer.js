@@ -13404,7 +13404,7 @@ function passageChoices(page, frac, downhill) {
 }
 
 // A drag is the reader's selection. The source range remains the editor's context.
-// A different build can only recover that selection inside a verified current range.
+// An estimated selection needs evidence from the current PDF.
 
 
 function isTextSelection(selection) {
@@ -13618,8 +13618,7 @@ function inSourceBox(frac, boxes, previous) {
 
 // Count complete matches within the current source range. A repeated phrase
 // elsewhere on the page says nothing about the passage in this paragraph.
-function matchedQuote(page, quote, boxes) {
-  const text = searchFold(quote).t.trim();
+function matchedQuote(page, text, boxes) {
   if (!text) return null;
   const matches = searchFind(page.flow, searchPattern(text));
   let result = null;
@@ -13632,10 +13631,89 @@ function matchedQuote(page, quote, boxes) {
       pieces.push({ page: boxes[0].page, frac });
     }
     if (!pieces.length || pieces.length !== match.length) continue;
-    if (result) return null;
+    if (result) return false; // A shorter phrase cannot disambiguate a repeated quotation.
     result = pieces;
   }
-  return result;
+  // If the intact quote still exists outside the box, a substring inside is too weak.
+  return result || (matches.length ? false : null);
+}
+
+// Short edits often replace the first or last words of a selection. Only trust a surviving
+// majority of whole words within a verified source box. Never search the document for these fragments.
+function localQuote(page, quote, boxes, estimated) {
+  const text = searchFold(quote).t.trim();
+  const exact = matchedQuote(page, text, boxes);
+  if (exact !== null || !estimated || text.length > 48) return exact || null;
+  const words = text.split(' ');
+  const length = text.replaceAll(' ', '').length;
+  const fragments = new Set();
+  for (let i = 1; i < words.length; i++) {
+    for (const part of [words.slice(i).join(' '), words.slice(0, i).join(' ')]) {
+      const letters = part.match(/\p{L}/gu) || [];
+      const size = part.replaceAll(' ', '').length;
+      if (size < length * 0.55 || new Set(letters).size < 2) continue;
+      if (size >= 7 || (size >= 4 && /[\p{Script=Hangul}\p{Script=Han}]/u.test(part))) fragments.add(part);
+    }
+  }
+  let best = null;
+  for (const part of [...fragments].sort((left, right) => right.length - left.length)) {
+    const found = matchedQuote(page, part, boxes);
+    if (found === false) return null;
+    if (!found) continue;
+    const prior = best;
+    if (prior && !found.every(({ frac }) => inSourceBox(frac, prior))) return null;
+    best = prior || found;
+  }
+  return best;
+}
+
+// SyncTeX can return just an ancestor's heading for an entire minipage or table.
+// A text pick is independent evidence. Do not paint that single distant line or
+// let navigation use it as an object frame before checking the printed words.
+function disputedRow(pin) {
+  if (
+    !pin.est ||
+    pin.el ||
+    pin.stale ||
+    pin.via !== 'text' ||
+    !pin.quote ||
+    !isFrac(pin.frac) ||
+    !pin.kind?.startsWith('env:') ||
+    !pin.lo ||
+    !pin.hi ||
+    pin.hi <= pin.lo ||
+    !Array.isArray(pin.boxes) ||
+    pin.boxes.length !== 1 ||
+    !isPiece(pin.boxes[0])
+  )
+    return null;
+  const box = pin.boxes[0];
+  if (box.frac[3] > 0.03) return null;
+  const [x, y, spanWidth, spanHeight] = pin.frac;
+  const [left, top, width, height] = box.frac;
+  if (box.page === pin.page && x < left + width && x + spanWidth > left && y < top + height && y + spanHeight > top)
+    return null;
+  return box;
+}
+
+function rowQuote(pin, box) {
+  const mapped = dragPage(box.page);
+  const saved = dragPage(pin.page);
+  if (mapped && !mapped.page) mapped.redraw = true;
+  if (saved && !saved.page) saved.redraw = true;
+  if (!mapped?.page || !pin.quote || !isFrac(pin.frac)) return null;
+  const moved = localQuote(mapped.page, pin.quote, [box], false);
+  if (moved || !saved?.page) return moved;
+  // Require a unique match on the saved page, then check the column and allow
+  // two lines of reflow (e.g. one table row split into two). Never reuse the old rectangle.
+  const hit = localQuote(saved.page, pin.quote, [{ page: pin.page, frac: [0, 0, 1, 1] }], true);
+  const [x, y, spanWidth, spanHeight] = pin.frac;
+  return hit?.every(
+    ({ frac: [left, top, width, height] }) =>
+      left < x + spanWidth && left + width > x && top <= y + spanHeight + 2 * height && top + height >= y - 2 * height,
+  )
+    ? hit
+    : null;
 }
 
 function pinQuotePieces(pin) {
@@ -13658,7 +13736,7 @@ function pinQuotePieces(pin) {
   const number = boxes[0]?.page;
   if (!number || !boxes.every((piece) => piece.page === number)) return null;
   const page = measuredPage(number);
-  return page ? matchedQuote(page, pin.quote || '', boxes) : null;
+  return page ? localQuote(page, pin.quote || '', boxes, !!pin.est) : null;
 }
 
 /** Locate the cited bibliography entry in the destination page's measured text, in PDF coordinates. */
@@ -13802,8 +13880,19 @@ function positionReference(panel, source) {
     bounds = source.getBoundingClientRect();
   const below = area.top + area.height - bounds.bottom - gap,
     above = bounds.top - gap - area.top;
-  const width = Math.min(area.width, Math.max(760, area.width * 0.84));
-  const height = Math.min(area.height * 0.78, Math.max(above, below));
+  const width = Math.min(area.width, Math.max(760, area.width * 0.9));
+  const height = Math.min(area.height * 0.9, Math.max(above, below));
+  // For a link halfway down a column, the space beside it can show much more of the target.
+  const before = bounds.left - gap - area.left;
+  const after = area.left + area.width - bounds.right - gap;
+  const sideWidth = Math.min(width, Math.max(before, after));
+  const sideHeight = area.height * 0.9;
+  if (sideWidth >= Math.max(320, width * 0.68) && sideHeight >= 100 && sideWidth * sideHeight > width * height * 1.1) {
+    const left = after >= before ? bounds.right + gap : bounds.left - gap - sideWidth;
+    const top = bounds.top + (bounds.height - sideHeight) / 2;
+    place(panel, bounded({ left, top, width: sideWidth, height: sideHeight }, area));
+    return true;
+  }
   if (width < 172 || height < 100) return false;
   const left = Math.max(area.left, Math.min(bounds.left + (bounds.width - width) / 2, area.left + area.width - width));
   place(panel, { width, height, left, top: below >= above ? bounds.bottom + gap : bounds.top - gap - height });
@@ -14033,8 +14122,12 @@ async function drawReference(current) {
     const row = apply ? body.scrollTop / canvas.offsetHeight : top;
     const column = apply ? body.scrollLeft / canvas.offsetWidth : atX;
     apply?.();
-    paper.style.width = zoomed ? '200%' : '100%';
-    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : Math.min(40, body.clientHeight / 5));
+    // A very wide preview can otherwise show just the title of a plot. Keep roughly half a
+    // portrait page in view on first open. Manual width fitting and zoom remain available.
+    const inset = Math.min(16, body.clientHeight / 8);
+    const readable = ((body.clientHeight - inset) * canvas.width) / (canvas.height * 0.46);
+    paper.style.width = zoomed ? '200%' : apply ? '100%' : 'min(100%, ' + Math.max(480, readable) + 'px)';
+    body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : inset);
     body.scrollLeft = Number.isFinite(column) ? canvas.offsetWidth * column - (apply ? 0 : 24) : 0;
   }
   const zoom = referenceButton(translate('확대'), 'plus', () => {
@@ -17026,7 +17119,7 @@ watchBackLayer(closeTopLayer, (doc) => frameHost().setHash(doc));
 // ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
 // Whether a mark's number badge goes inside the mark (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the mark's
 // left as a fraction of the page, pageWidth the page width, pad the room left of the page in the PDF scroller (its
-// margin) and reach how far the badge hangs left of the mark (28px on touch, 24px with a mouse). Only when the margin
+// margin) and reach how far the badge hangs left of the mark (the measured width plus 2px for longer numbers). Only when the margin
 // and the offset together are short of the reach would the badge be clipped, and only then does it sit in the mark's
 // top-left corner - inside, it covers the text the mark points at. Pure.
 function markBadgeIn(markLeft, pageWidth, pad, reach) {
@@ -17085,16 +17178,43 @@ function markHitRooms(boxes, reach) {
 function markHitSides() {
   const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
   if (badges.some((badge) => !badge.getClientRects().length)) return;
-  const rooms = markHitRooms(
-    badges.map((badge) => {
-      const rect = badge.getBoundingClientRect();
-      return { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
-    }),
-    44,
-  );
+  // Two nearby paragraphs can share the same badge position at a small zoom. Separate
+  // their numbers before dividing tap targets, without moving the highlighted text.
+  const boxes = badges.map((badge) => {
+    const rect = badge.getBoundingClientRect();
+    const origin = rect.top - (parseFloat(badge.style.marginTop) || 0);
+    const page = badge.parentElement?.parentElement;
+    return { x: rect.left, y: origin, w: rect.width, h: rect.height, origin, page };
+  });
+  const placed = [];
+  for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
+    // Scan in each direction once. Do not push the number far away from its paragraph.
+    const neighbours = placed.filter(
+      (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
+    );
+    const overlaps = (top, other) => top + 0.5 < other.y + other.h && top + box.h > other.y + 0.5;
+    let below = box.origin;
+    for (const other of neighbours) if (overlaps(below, other)) below = other.y + other.h + 2;
+    if (below !== box.origin && box.page) {
+      let above = box.origin;
+      for (const other of neighbours.reverse()) if (overlaps(above, other)) above = other.y - box.h - 2;
+      const page = box.page.getBoundingClientRect();
+      const distance = (top) => Math.abs(top - box.origin);
+      const free = [below, above]
+        .sort((left, right) => distance(left) - distance(right))
+        .find((top) => top >= page.top && top + box.h <= page.bottom && distance(top) <= 2.5 * box.h);
+      if (free !== undefined) box.y = free;
+    }
+    const next = placed.findIndex((other) => other.y > box.y);
+    if (next < 0) placed.push(box);
+    else placed.splice(next, 0, box);
+  }
+  const rooms = markHitRooms(boxes, 44);
   badges.forEach((badge, index) => {
     const room = rooms[index],
       px = (value) => (value === null ? '' : value + 'px'); // '' takes the property off
+    const offset = boxes[index].y - boxes[index].origin;
+    badge.style.marginTop = offset ? offset + 'px' : '';
     badge.style.setProperty('--room-t', px(room.t));
     badge.style.setProperty('--room-r', px(room.r));
     badge.style.setProperty('--room-b', px(room.b));
@@ -31472,6 +31592,19 @@ async function readPassage(pin, place) {
       return;
     }
   }
+  const disputed = disputedRow(pin);
+  if (disputed) {
+    await Promise.all([dragPage(disputed.page)?.ready, dragPage(pin.page)?.ready]);
+    if (!current()) return;
+    const hit = rowQuote(pin, disputed);
+    if (hit) flashPassage(pin.id, hit, true, place);
+    else
+      lineNote(
+        translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }),
+        NOTICE_KIND.INFO,
+      );
+    return;
+  }
   const past = pastPlace(pin);
   const quote = pin.quote?.trim() || '';
   let pieces = past ? null : pinQuotePieces(pin);
@@ -31924,6 +32057,197 @@ function parkReply() {
     REPLY_DRAFT.set('reply:' + REPLY.id, { text: field.value, mentions: mentionHints(field) });
   else REPLY_DRAFT.delete('reply:' + REPLY.id);
   setReply(null);
+}
+
+// The number and its card are two ways to review the same close. The number keeps its
+// original close identity through list refreshes and borrows the card's one reply editor.
+
+let current = null;
+
+function reviewable(id) {
+  if (!canConfirmReview()) return;
+  return REVIEW_ALL.find((pin) => pin.id === id && pdoc(pin) === DOC);
+}
+
+function badge(id) {
+  return findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement);
+}
+
+// Marks must remain transparent to pointerdown so dragging still selects document text.
+// Resolve only an unambiguous click, after the selection and link handlers have had first refusal.
+function reviewAt(target, event) {
+  const page = target.closest('#doc .pg');
+  if (
+    !page ||
+    !event.detail ||
+    target.closest('button,a,[role=button],input,textarea,select') ||
+    REPICK ||
+    COMPOSE.current ||
+    COMPOSE.box ||
+    COMPOSE.picking ||
+    !canConfirmReview() ||
+    document.body.classList.contains('marks-off')
+  )
+    return;
+  let piece;
+  for (const mark of findAll(page, '.mark.rv', HTMLElement)) {
+    const rect = mark.getBoundingClientRect();
+    if (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    )
+      continue;
+    if (piece && piece.dataset.pin !== mark.dataset.pin) return;
+    piece = mark;
+  }
+  if (!piece) return;
+  const button = badge(Number(piece.dataset.pin));
+  return button ? { button, piece } : undefined;
+}
+
+function dismissMarkReview(restore = false) {
+  if (!current) return false;
+  const { panel, shown, stop } = current;
+  current = null;
+  stop.abort();
+  if (REPLY && panel.contains(REPLY.el)) parkReply();
+  panel.remove();
+  if (restore) badge(shown.id)?.focus({ preventScroll: true });
+  return true;
+}
+
+// The mark can be replaced by each poll. Never keep a second copy of the editor,
+// or carry the actions over to a different close, author or document.
+function syncMarkReview() {
+  if (!current) return;
+  const { panel, shown, visit } = current;
+  const pin = current.preview ? findAnyPin(shown.id) : reviewable(shown.id);
+  const editor = panel.querySelector('.reply-box');
+  if (
+    !pin ||
+    pdoc(pin) !== DOC ||
+    (current.preview && SIDE_OPEN) ||
+    visit !== SWITCHSEQ ||
+    !sameReviewClose(shown, pin) ||
+    (editor && editor !== REPLY?.el)
+  )
+    dismissMarkReview();
+}
+
+function placeMarkReview() {
+  if (!current) return;
+  const { panel, shown } = current;
+  const button = badge(shown.id);
+  if (!button?.getClientRects().length || document.body.classList.contains('revision-open')) {
+    dismissMarkReview();
+    return;
+  }
+  const area = popoverFreeArea();
+  const viewport = window.visualViewport;
+  if (viewport) {
+    area.top = Math.max(area.top, viewport.offsetTop);
+    area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
+  }
+  const gap = 8;
+  panel.style.maxWidth = Math.max(0, area.right - area.left - gap * 2) + 'px';
+  panel.style.maxHeight = Math.max(0, area.bottom - area.top - gap * 2) + 'px';
+  const anchor = current.piece?.isConnected ? current.piece : button.closest('.mark');
+  const number = button.getBoundingClientRect();
+  const rect = anchor?.getBoundingClientRect() || number;
+  const target = anchor?.contains(button)
+    ? {
+        left: rect.left,
+        right: rect.right,
+        top: Math.min(rect.top, number.top),
+        bottom: Math.max(rect.bottom, number.bottom),
+      }
+    : rect;
+  const place = popPlace(target, area, panel.offsetWidth, panel.offsetHeight, gap);
+  panel.style.left = place.left + 'px';
+  panel.style.top = place.top + 'px';
+  panel.style.visibility = place.shown || panel.contains(document.activeElement) ? '' : 'hidden';
+}
+
+
+function openMarkReview(id, keyboard, actions, piece) {
+  dismissMarkReview();
+  const review = reviewable(id);
+  const pin = review || (!SIDE_OPEN && findAnyPin(id));
+  if (!pin || pdoc(pin) !== DOC || REPICK || !badge(id)) return;
+  if (!review && (COMPOSE.current || EDITOR.current || REPLY)) return;
+  const message = (review && pin.close_reply) || pin.note || translate('(메모 없음)');
+  const panel = document.createElement('div');
+  panel.className = 'mark-review';
+  panel.dataset.id = String(id);
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute(
+    'aria-label',
+    (review ? (isMe(pin.author) ? translate('내 확인 차례') : translate('검토 대기')) : translate('핀')) + ' · #' + id,
+  );
+  setHtml(
+    panel,
+    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
+      ${review && pinHasComparison(pin) ? html`<button class="btn-sm mark-change" aria-expanded="false">변경 보기</button>` : ''}
+      ${
+        review
+          ? html`<button class="btn-sm mark-reply" data-tip="${TIP_TEXT.reply}">답글</button>
+      <button class="btn-sm btn-soft mark-confirm" data-tip="${TIP_TEXT.confirm}">확인</button>`
+          : ''
+      }
+      <button class="btn-sm btn-icon btn-ghost mark-dismiss" aria-label="닫기">${lucideIcon('x')}</button></div>
+      ${message ? html`<div class="mark-result" translate="no">${markHiddenHtml(message)}</div>` : ''}
+      <div class="mark-changes" hidden></div>`,
+  );
+  const stop = new AbortController();
+  const { signal } = stop;
+  const shown = reviewClose(pin);
+  current = { panel, shown, piece, preview: !review, visit: SWITCHSEQ, stop };
+  const change = findMaybe(panel, '.mark-change', HTMLButtonElement);
+  const changes = findElement(panel, '.mark-changes', HTMLElement);
+  change?.addEventListener('click', () => {
+    changes.hidden = !changes.hidden;
+    change.setAttribute('aria-expanded', String(!changes.hidden));
+    if (!changes.hidden && !changes.hasChildNodes()) void actions.showInlineChange(changes, pin);
+  });
+  findMaybe(panel, '.mark-confirm', HTMLButtonElement)?.addEventListener('click', () => {
+    const anchor = panel.getBoundingClientRect();
+    dismissMarkReview();
+    if (!reviewable(id)) return;
+    actions.confirmPin(id, shown, anchor);
+  });
+  const reply = findMaybe(panel, '.mark-reply', HTMLButtonElement);
+  reply?.addEventListener('click', () => {
+    if (!reviewable(id)) return;
+    if (REPLY?.id === id) panel.append(REPLY.el);
+    actions.openReply(id, panel);
+  });
+  findElement(panel, '.mark-dismiss', HTMLButtonElement).addEventListener('click', () => dismissMarkReview(true));
+  findElement(panel, '.mark-card', HTMLButtonElement).addEventListener('click', (event) => {
+    dismissMarkReview();
+    actions.showCard(id, event.detail === 0);
+  });
+  panel.addEventListener('click', (event) => {
+    if (eventElement(event)?.closest('[data-act=change]')) dismissMarkReview();
+  });
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      const target = eventElement(event);
+      if (!panel.contains(target) && !target?.closest('#mention-pop')) dismissMarkReview();
+    },
+    { capture: true, signal },
+  );
+  document.body.append(panel);
+  const size = new ResizeObserver(placeMarkReview);
+  for (const target of [panel, $('#left'), $('#sel-mode')]) size.observe(target);
+  signal.addEventListener('abort', () => size.disconnect());
+  $('#left').addEventListener('scroll', placeMarkReview, { signal, passive: true });
+  window.visualViewport?.addEventListener('resize', placeMarkReview, { signal });
+  window.visualViewport?.addEventListener('scroll', placeMarkReview, { signal });
+  placeMarkReview();
+  if (keyboard) (change || reply || findElement(panel, '.mark-card', HTMLButtonElement)).focus({ preventScroll: true });
 }
 
 // A candidate names one recorded edit. Only a verified, complete replacement gets a group checkbox.
@@ -32424,147 +32748,6 @@ function drawReviewPick(list, open) {
   }
   restoreRowFocus(keep, [$('#review-pick'), $('#review-toggle')]);
   return !!REVIEW_PICK;
-}
-
-// The number and its card are two ways to review the same close. The number keeps its
-// original close identity through list refreshes and borrows the card's one reply editor.
-
-let current = null;
-
-function reviewable(id) {
-  if (REVIEW_PICK || !canConfirmReview()) return;
-  return REVIEW_ALL.find((pin) => pin.id === id && pdoc(pin) === DOC && isMe(pin.author));
-}
-
-function badge(id) {
-  return findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement);
-}
-
-function dismissMarkReview(restore = false) {
-  if (!current) return false;
-  const { panel, shown, stop } = current;
-  current = null;
-  stop.abort();
-  if (REPLY && panel.contains(REPLY.el)) parkReply();
-  panel.remove();
-  if (restore) badge(shown.id)?.focus({ preventScroll: true });
-  return true;
-}
-
-// The mark can be replaced by each poll. Never keep a second copy of the editor,
-// or carry the actions over to a different close, author or document.
-function syncMarkReview() {
-  if (!current) return;
-  const { panel, shown, visit } = current;
-  const pin = current.preview ? findAnyPin(shown.id) : reviewable(shown.id);
-  const editor = panel.querySelector('.reply-box');
-  if (
-    !pin ||
-    pdoc(pin) !== DOC ||
-    (current.preview && SIDE_OPEN) ||
-    visit !== SWITCHSEQ ||
-    !sameReviewClose(shown, pin) ||
-    (editor && editor !== REPLY?.el)
-  )
-    dismissMarkReview();
-}
-
-function placeMarkReview() {
-  if (!current) return;
-  const { panel, shown } = current;
-  const button = badge(shown.id);
-  if (!button?.getClientRects().length || document.body.classList.contains('revision-open')) {
-    dismissMarkReview();
-    return;
-  }
-  const area = popoverFreeArea();
-  const viewport = window.visualViewport;
-  if (viewport) {
-    area.top = Math.max(area.top, viewport.offsetTop);
-    area.bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
-  }
-  const gap = 8;
-  panel.style.maxWidth = Math.max(0, area.right - area.left - gap * 2) + 'px';
-  panel.style.maxHeight = Math.max(0, area.bottom - area.top - gap * 2) + 'px';
-  const rect = button.closest('.mark')?.getBoundingClientRect() || button.getBoundingClientRect();
-  const place = popPlace(rect, area, panel.offsetWidth, panel.offsetHeight, gap);
-  panel.style.left = place.left + 'px';
-  panel.style.top = place.top + 'px';
-  panel.style.visibility = place.shown || panel.contains(document.activeElement) ? '' : 'hidden';
-}
-
-
-function openMarkReview(id, keyboard, actions) {
-  dismissMarkReview();
-  const review = reviewable(id);
-  const pin = review || (!SIDE_OPEN && findAnyPin(id));
-  if (!pin || pdoc(pin) !== DOC || COMPOSE.current || REPICK || EDITOR.current || REPLY || !badge(id)) return;
-  const message = review ? pin.close_reply : pin.note || translate('(메모 없음)');
-  const panel = document.createElement('div');
-  panel.className = 'mark-review';
-  panel.dataset.id = String(id);
-  panel.setAttribute('role', 'dialog');
-  panel.setAttribute('aria-label', (review ? translate('내 확인 차례') : translate('핀')) + ' · #' + id);
-  setHtml(
-    panel,
-    html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
-      ${review && pinHasComparison(pin) ? html`<button class="btn-sm mark-change" aria-expanded="false">변경 보기</button>` : ''}
-      ${
-        review
-          ? html`<button class="btn-sm mark-reply" data-tip="${TIP_TEXT.reply}">답글</button>
-      <button class="btn-sm btn-soft mark-confirm" data-tip="${TIP_TEXT.confirm}">확인</button>`
-          : ''
-      }
-      <button class="btn-sm btn-icon btn-ghost mark-dismiss" aria-label="닫기">${lucideIcon('x')}</button></div>
-      ${message ? html`<div class="mark-result" translate="no">${markHiddenHtml(message)}</div>` : ''}
-      <div class="mark-changes" hidden></div>`,
-  );
-  const stop = new AbortController();
-  const { signal } = stop;
-  const shown = reviewClose(pin);
-  current = { panel, shown, preview: !review, visit: SWITCHSEQ, stop };
-  const change = findMaybe(panel, '.mark-change', HTMLButtonElement);
-  const changes = findElement(panel, '.mark-changes', HTMLElement);
-  change?.addEventListener('click', () => {
-    changes.hidden = !changes.hidden;
-    change.setAttribute('aria-expanded', String(!changes.hidden));
-    if (!changes.hidden && !changes.hasChildNodes()) void actions.showInlineChange(changes, pin);
-  });
-  findMaybe(panel, '.mark-confirm', HTMLButtonElement)?.addEventListener('click', () => {
-    const anchor = panel.getBoundingClientRect();
-    dismissMarkReview();
-    if (!reviewable(id)) return;
-    actions.confirmPin(id, shown, anchor);
-  });
-  const reply = findMaybe(panel, '.mark-reply', HTMLButtonElement);
-  reply?.addEventListener('click', () => {
-    if (reviewable(id)) actions.openReply(id, panel);
-  });
-  findElement(panel, '.mark-dismiss', HTMLButtonElement).addEventListener('click', () => dismissMarkReview(true));
-  findElement(panel, '.mark-card', HTMLButtonElement).addEventListener('click', (event) => {
-    dismissMarkReview();
-    actions.showCard(id, event.detail === 0);
-  });
-  panel.addEventListener('click', (event) => {
-    if (eventElement(event)?.closest('[data-act=change]')) dismissMarkReview();
-  });
-  document.addEventListener(
-    'pointerdown',
-    (event) => {
-      const target = eventElement(event);
-      if (!panel.contains(target) && !target?.closest('#mention-pop')) dismissMarkReview();
-    },
-    { capture: true, signal },
-  );
-  document.body.append(panel);
-  const size = new ResizeObserver(placeMarkReview);
-  for (const target of [panel, $('#left'), $('#sel-mode')]) size.observe(target);
-  signal.addEventListener('abort', () => size.disconnect());
-  $('#left').addEventListener('scroll', placeMarkReview, { signal, passive: true });
-  window.visualViewport?.addEventListener('resize', placeMarkReview, { signal });
-  window.visualViewport?.addEventListener('scroll', placeMarkReview, { signal });
-  placeMarkReview();
-  if (keyboard) (change || reply || findElement(panel, '.mark-card', HTMLButtonElement)).focus({ preventScroll: true });
 }
 
 // The done section's result rows (docs/handbook/viewer.md §보관함): [결과로 읽기] in its head shows every done pin it
@@ -33154,11 +33337,18 @@ function markBadgeSides() {
   pageNoSides();
   syncReadingMark();
   const rooms = new Map();
+  const reach = new Map(
+    findAll(document, '.mark .long-id', HTMLElement).map((badge) => [badge.parentElement, badge.offsetWidth + 2]),
+  );
   findAll(document, '.mark', HTMLElement).forEach((mark) => {
     const page = mark.parentElement;
     if (!rooms.has(page)) rooms.set(page, markBadgeRoom(page));
     const room = rooms.get(page);
-    if (room) mark.classList.toggle('in', markBadgeIn(Number(mark.dataset.fx), room.w, room.pad, room.reach));
+    if (room)
+      mark.classList.toggle(
+        'in',
+        markBadgeIn(Number(mark.dataset.fx), room.w, room.pad, reach.get(mark) ?? room.reach),
+      );
   });
   findAll(document, '.sel.pending', HTMLElement).forEach(pendingBadgeSide);
   markHitSides();
@@ -33770,9 +33960,15 @@ function marks() {
   const missing = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
+    const disputed = disputedRow(pin);
     const past = pastPlace(pin);
     const collapsed = pin.quote && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id);
-    const reading = (past || (pin.est && collapsed)) && pin.quote ? recoveredQuote(pin) : null;
+    const reading = disputed
+      ? rowQuote(pin, disputed)
+      : (past || (pin.est && collapsed)) && pin.quote
+        ? recoveredQuote(pin)
+        : null;
+    if (disputed && !reading) return;
     if (past && !reading) {
       if (pin.quote) missing.push(pin);
       return;
@@ -33785,9 +33981,9 @@ function marks() {
       (typeof pin.quote === 'string' && (pin.via || pin.kind === 'region') && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id)
         ? pinQuotePieces(pin)
         : null);
-    // A verified line range tells us where the badge belongs, not which words the reader selected.
-    const badgeOnly = !focus && pin.est && collapsed && isTextSelection(pin);
-    if (badgeOnly) missing.push(pin);
+    // Keep an uncertain range visible without painting the entire paragraph as selected.
+    const rangeOnly = !focus && pin.est && collapsed && isTextSelection(pin);
+    if (rangeOnly) missing.push(pin);
     const places = (focus || pinPieces(pin)).flatMap((piece) => {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
@@ -33803,14 +33999,18 @@ function marks() {
       pin.id +
       ' · ' +
       (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)')) +
-      (est ? ' ' + translate('(PDF가 새로 만들어져 위치는 추정입니다)') : '') +
+      (rangeOnly
+        ? ' · ' + translate('원문 범위만 확인됨 · 정확한 구절을 찾지 못했습니다')
+        : est
+          ? ' ' + translate('(PDF가 새로 만들어져 위치는 추정입니다)')
+          : '') +
       (isElementLost(pin) ? ' · ' + translate('요소 잃음') : '');
     places.forEach((place, index) => {
       const mark = document.createElement('div');
       mark.className =
         'mark' +
         (focus && pin.quote ? ' quoted' : '') +
-        (badgeOnly ? ' range-only' : '') +
+        (rangeOnly ? ' range-only' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
@@ -33827,7 +34027,7 @@ function marks() {
       if (index === 0)
         setHtml(
           mark,
-          html`<button type="button" class="mark-jump" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
+          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
         );
       place.page.appendChild(mark);
     });
@@ -34115,7 +34315,7 @@ function keepPinAcrossBands() {
 
 // A badge and a card link select the same pair. Keep the card in place if already visible.
 // A switch may need a network read, so only its own arrival may move the manuscript.
-function visitPin(id, fromMark = false) {
+function visitPin(id, fromMark = false, piece) {
   const pin = findAnyPin(id);
   if (!pin) return;
   const doc = pdoc(pin);
@@ -34129,7 +34329,7 @@ function visitPin(id, fromMark = false) {
   syncPinWalk(id);
   jumpToCard(id);
   if (fromMark && !isMarkdownDoc()) {
-    const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
+    const mark = piece?.isConnected ? piece : findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
     if (mark) placeReadingMark(mark, true);
     return;
   }
@@ -49250,7 +49450,9 @@ document.addEventListener('click', (event) => {
     copyText(copier.dataset.copy || '', copier);
     return;
   }
-  const control = findClosest(target, '[data-act]', HTMLElement);
+  const action = findClosest(target, '[data-act]', HTMLElement);
+  const hit = !action && !SELMODE ? reviewAt(target, event) : undefined;
+  const control = action || hit?.button;
   if (!control) {
     openTappedCard(target);
     return;
@@ -49657,16 +49859,22 @@ document.addEventListener('click', (event) => {
       break;
     case 'mark-jump':
       if (id !== null) {
-        openMarkReview(id, event.detail === 0, {
-          confirmPin,
-          openReply,
-          showInlineChange,
-          showCard(pin, keyboard) {
-            visitPin(pin, true);
-            if (keyboard) focusCard(pin);
+        // Settle the list and manuscript first: revealing a card can replace the badge and resize the pane.
+        if (SIDE_OPEN) visitPin(id, true, hit?.piece);
+        openMarkReview(
+          id,
+          event.detail === 0,
+          {
+            confirmPin,
+            openReply,
+            showInlineChange,
+            showCard(pin, keyboard) {
+              visitPin(pin, true);
+              if (keyboard) focusCard(pin);
+            },
           },
-        });
-        if (SIDE_OPEN) visitPin(id, true);
+          hit?.piece,
+        );
       }
       break;
     case 'close':

@@ -2,14 +2,27 @@
 
 ## Unreleased
 
-- Highlight the cited bibliography entry in the PDF preview when its lines can be
-  identified.
-- Copy a commit's full SHA from its row in Changes without changing the comparison.
 - In a two-column translation pair, switching tabs finds the pair of the paragraph
   in the column you last pointed at, tapped or focused, not always the left column.
 - Show the rows under "Source ahead" as readable text instead of LaTeX source:
   escapes and spacing as characters, references as their label keys and citations
   as `[keys]`. The HTTP API still returns the source head unchanged.
+
+## 0.4.90 — 2026-12-21
+
+- Open review actions from a pin number or a single marked passage in the PDF,
+  even with the sidebar open. Keep reply drafts when switching between the two.
+- Trace short edited quotes within the current source range. If the exact passage
+  is unclear, show the range with a dashed outline. Give long pin numbers more
+  room and separate overlapping badges where space permits.
+- Check the current PDF text before following a distant SyncTeX line for a
+  selection inside a table or other LaTeX environment.
+- Use space beside the link for larger PDF reference previews and show more of
+  the target page when the window is wide.
+- Highlight the cited bibliography entry in the PDF preview when its lines can be
+  identified.
+- Copy a commit's full SHA from its row in Changes without changing the comparison.
+- The `pins.md` format and HTTP API are unchanged.
 
 ## 0.4.89 — 2026-12-21
 

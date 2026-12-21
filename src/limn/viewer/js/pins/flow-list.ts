@@ -73,7 +73,7 @@ import { popoverFreeArea } from '../pdf/view-area.ts';
 import { applySide, makePinRoom, setSide } from '../layout/flow.ts';
 import { isElementLost, hasMark, pastPlace, pinPieces, pinPlace } from '../pdf/view-figure.ts';
 import { recoveredQuote, recoverQuotes } from '../pdf/view-recovery.ts';
-import { isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
+import { disputedRow, rowQuote, isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
 import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { movingPin } from '../pdf/input-selection.ts';
 import { jumpToPinLines, drawPinMarks } from '../markdown/view-marks.ts';
@@ -562,9 +562,15 @@ function marks() {
   const missing: Pin[] = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
+    const disputed = disputedRow(pin);
     const past = pastPlace(pin);
     const collapsed = pin.quote && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id);
-    const reading = (past || (pin.est && collapsed)) && pin.quote ? recoveredQuote(pin) : null;
+    const reading = disputed
+      ? rowQuote(pin, disputed)
+      : (past || (pin.est && collapsed)) && pin.quote
+        ? recoveredQuote(pin)
+        : null;
+    if (disputed && !reading) return;
     if (past && !reading) {
       if (pin.quote) missing.push(pin);
       return;
@@ -577,9 +583,9 @@ function marks() {
       (typeof pin.quote === 'string' && (pin.via || pin.kind === 'region') && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id)
         ? pinQuotePieces(pin)
         : null);
-    // A verified line range tells us where the badge belongs, not which words the reader selected.
-    const badgeOnly = !focus && pin.est && collapsed && isTextSelection(pin);
-    if (badgeOnly) missing.push(pin);
+    // Keep an uncertain range visible without painting the entire paragraph as selected.
+    const rangeOnly = !focus && pin.est && collapsed && isTextSelection(pin);
+    if (rangeOnly) missing.push(pin);
     const places = (focus || pinPieces(pin)).flatMap((piece) => {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
@@ -595,14 +601,18 @@ function marks() {
       pin.id +
       ' · ' +
       (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)')) +
-      (est ? ' ' + translate('(PDF가 새로 만들어져 위치는 추정입니다)') : '') +
+      (rangeOnly
+        ? ' · ' + translate('원문 범위만 확인됨 · 정확한 구절을 찾지 못했습니다')
+        : est
+          ? ' ' + translate('(PDF가 새로 만들어져 위치는 추정입니다)')
+          : '') +
       (isElementLost(pin) ? ' · ' + translate('요소 잃음') : '');
     places.forEach((place, index) => {
       const mark = document.createElement('div');
       mark.className =
         'mark' +
         (focus && pin.quote ? ' quoted' : '') +
-        (badgeOnly ? ' range-only' : '') +
+        (rangeOnly ? ' range-only' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
@@ -619,7 +629,7 @@ function marks() {
       if (index === 0)
         setHtml(
           mark,
-          html`<button type="button" class="mark-jump" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
+          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
         );
       place.page.appendChild(mark);
     });
@@ -907,7 +917,7 @@ function keepPinAcrossBands() {
 
 // A badge and a card link select the same pair. Keep the card in place if already visible.
 // A switch may need a network read, so only its own arrival may move the manuscript.
-function visitPin(id: number, fromMark = false) {
+function visitPin(id: number, fromMark = false, piece?: HTMLElement) {
   const pin = findAnyPin(id);
   if (!pin) return;
   const doc = pdoc(pin);
@@ -921,7 +931,7 @@ function visitPin(id: number, fromMark = false) {
   syncPinWalk(id);
   jumpToCard(id);
   if (fromMark && !isMarkdownDoc()) {
-    const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
+    const mark = piece?.isConnected ? piece : findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
     if (mark) placeReadingMark(mark, true);
     return;
   }
