@@ -23,5 +23,5 @@ CLI가 한 번에 전체 허가 목록을 교체한다. 한 명은 기존 형식
 
 ## 작업과 검증
 
-- [ ] Step 1: src/limn/administration/update_{schedule_service,viewer_parse,viewer_service,request_service}.py와 tests/test_viewer_update.py를 변경한다. pytest로 기존 권한의 호환성, 교차 승인 거부, 단일 대기열을 확인하고 구현을 커밋한다.
-- [ ] Step 2: docs/handbook/{instances,api,architecture}.md와 README 두 벌에 적용 범위를 반영한다. 경계·타입·Handbook 검사 후 문서와 릴리스 정보를 커밋한다.
+- [x] Step 1: src/limn/administration/update_{schedule_service,viewer_parse,viewer_service,request_service}.py와 tests/test_viewer_update.py를 변경한다. pytest로 기존 권한의 호환성, 교차 승인 거부, 단일 대기열을 확인하고 구현을 커밋한다.
+- [x] Step 2: docs/handbook/{instances,api,architecture}.md와 README 두 벌에 적용 범위를 반영한다. 경계·타입·Handbook 검사 후 문서와 릴리스 정보를 커밋한다.

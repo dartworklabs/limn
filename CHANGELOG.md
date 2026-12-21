@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.95 — 2026-12-22
+
+- Operators can authorize multiple existing owners on one server with
+  `limn auto-update allow-viewer INSTANCE PROVIDER LOGIN [LOGIN ...]`.
+  Each invocation replaces the list. Existing single-owner grants still work.
+- Each owner can approve an update independently. Approvals and results stay
+  private to that owner, and the account accepts only one installation at a time.
+- The HTTP API and the `pins.md` format are unchanged.
+
 ## 0.4.94 — 2026-12-21
 
 - Check for a new stable release from Settings. A designated owner can review
