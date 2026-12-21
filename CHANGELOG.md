@@ -7,6 +7,16 @@
   Shift-click a tab to open it in the side pane, or use Shift+Enter on a tab or
   in the document filter.
 
+## 0.4.94 — 2026-12-21
+
+- Check for a new stable release from Settings. A designated owner can review
+  the target version and number of affected servers before updating immediately.
+- Preserve drafts, defer updates during other users' activity, agent work or
+  builds, and check the running version after reconnecting. Operators can grant
+  or revoke access with `limn auto-update allow-viewer` and `deny-viewer`.
+- Add `POST /api/update/check`, `POST /api/update/apply` and `GET /api/update/status`.
+  Existing HTTP contracts and the `pins.md` format are unchanged.
+
 ## 0.4.93 — 2026-12-21
 
 - Show pending reviews in the PDF before the reader opens a pin. When edits

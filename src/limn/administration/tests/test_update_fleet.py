@@ -300,3 +300,21 @@ def test_unaccepted_connection_never_reads_or_sends_proof() -> None:
         with server.socket.accept()[0] as peer:
             peer.settimeout(1)
             assert peer.recv(1) == b""
+
+
+def test_manual_idle_exception_is_bound_to_one_unit_pid_and_prior_activity(account: Path) -> None:
+    fleet = update_fleet_service
+    unit(account, "paper", signal=f"limn-v1 1.0.0 101 {NOW} {NOW - 10} 0")
+    permit = fleet.ManualWindow("paper", 101, NOW - 8)
+    assert fleet.idle_fleet("1.0.0", permit) == {"paper": 101}
+    for target in [
+        None,
+        fleet.ManualWindow("other", 101, NOW - 8),
+        fleet.ManualWindow("paper", 102, NOW - 8),
+        fleet.ManualWindow("paper", 101, NOW - 11),
+    ]:
+        with pytest.raises(fleet.FleetDeferred):
+            fleet.idle_fleet("1.0.0", target)
+    unit(account, "paper", signal=f"limn-v1 1.0.0 101 {NOW} {NOW - 10} 1")
+    with pytest.raises(fleet.FleetDeferred):
+        fleet.idle_fleet("1.0.0", permit)

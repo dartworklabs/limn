@@ -256,6 +256,15 @@ def _is_owner(row: Row) -> bool:
     return role_value(row.get("role")) == "owner"
 
 
+def current_owner(path: Path, login: str) -> bool:
+    """Revalidate a delegated operation against one unambiguous, current owner row."""
+    rows = load_people(path)
+    if type(rows) is PeopleUnreadable:
+        return False
+    matches = [row for row in rows if row_login(row) == login]
+    return len(matches) == 1 and _is_owner(matches[0])
+
+
 def _guard_last_owner(rows: list[Row], hit: Row, login: str) -> None:
     """Raises LastOwner for login when hit, its entry, is the only owner in rows."""
     if _is_owner(hit) and sum(1 for x in rows if _is_owner(x)) == 1:

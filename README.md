@@ -47,12 +47,12 @@ Install Limn on the computer that will serve the documents. You need:
   [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.93
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.94
 limn version
 ```
 
 If the shell can't find `limn`, run `uv tool update-shell` and open a new terminal.
-If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.93`.
+If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.94`.
 
 ### Update Limn
 
@@ -75,6 +75,10 @@ waits for builds and document transfers to finish. If a restart fails, Limn rest
 
 Use `limn auto-update check` to preview, `limn auto-update status` to see the last result and
 `limn auto-update disable` to stop future checks. Each account controls its own installation.
+
+In **Settings**, select **Check for updates** to see the latest stable release. With automatic updates enabled,
+the account operator can designate one existing owner with `limn auto-update allow-viewer paper tailscale alice@example.com`.
+That owner can confirm an immediate update and restart of the account’s running instances. Revoke with `limn auto-update deny-viewer`.
 
 If a proxy shares a port number, run `limn update --ref v0.4.82` once before enabling the schedule.
 The updater checks each running version without an agent token.

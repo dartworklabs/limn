@@ -29,18 +29,18 @@ def _invalid_constant(_text: str) -> object:
     raise ValueError("invalid JSON number")
 
 
-def _object(value: object) -> TypeGuard[dict[str, object]]:
+def is_object(value: object) -> TypeGuard[dict[str, object]]:
     """JSON names are always strings when parsed with the standard decoder."""
     return isinstance(value, dict)
 
 
-def _metadata(raw: bytes) -> dict[str, object]:
+def metadata_object(raw: bytes) -> dict[str, object]:
     """Require a UTF-8 object and never expose untrusted text in a diagnostic."""
     try:
         value = _loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_invalid_constant)
     except (ValueError, RecursionError):
         raise RuntimeError("invalid update metadata") from None
-    if not _object(value):
+    if not is_object(value):
         raise RuntimeError("invalid update metadata")
     return value
 
@@ -48,7 +48,7 @@ def _metadata(raw: bytes) -> dict[str, object]:
 def matches_version(raw: bytes, expected: str) -> bool:
     """Only an unambiguous Limn version response can certify a running server."""
     try:
-        return _metadata(raw) == {"name": "limn", "version": expected}
+        return metadata_object(raw) == {"name": "limn", "version": expected}
     except RuntimeError:
         return False
 
@@ -71,7 +71,7 @@ def release_version(raw: bytes) -> str:
     """Read the public Latest Release tag only if GitHub marks the release as published and stable."""
     if len(raw) > MAX_RELEASE_BYTES:
         raise RuntimeError("GitHub release metadata too large")
-    data = _metadata(raw)
+    data = metadata_object(raw)
     tag, published = data.get("tag_name"), data.get("published_at")
     if data.get("draft") is not False or data.get("prerelease") is not False:
         raise RuntimeError("GitHub release is not stable")
@@ -114,11 +114,11 @@ class WheelInstall:
 
 def installed_source(raw: bytes, version: str, retained_uri: str) -> GitInstall | WheelInstall:
     """Accept one unambiguous PEP 610 source, bound to this version or the exact retained wheel."""
-    data = _metadata(raw)
+    data = metadata_object(raw)
     url, git, archive = data.get("url"), data.get("vcs_info"), data.get("archive_info")
     if "dir_info" in data or "subdirectory" in data or not isinstance(url, str):
         raise RuntimeError("unsupported Limn installation source")
-    if url in _OFFICIAL and _object(git) and "archive_info" not in data:
+    if url in _OFFICIAL and is_object(git) and "archive_info" not in data:
         commit = git.get("commit_id")
         if (
             git.get("vcs") == "git"
@@ -127,11 +127,11 @@ def installed_source(raw: bytes, version: str, retained_uri: str) -> GitInstall 
             and git.get("requested_revision", commit) in (f"v{version}", commit)
         ):
             return GitInstall(commit)
-    if url == retained_uri and _object(archive) and "vcs_info" not in data:
+    if url == retained_uri and is_object(archive) and "vcs_info" not in data:
         if not archive:
             return WheelInstall(None)
         hashes = archive.get("hashes", {})
-        if _object(hashes):
+        if is_object(hashes):
             legacy = archive.get("hash")
             digest = hashes.get("sha256", legacy.removeprefix("sha256=") if isinstance(legacy, str) else None)
             if (

@@ -311,3 +311,67 @@ def test_readiness_failure_prevents_swap_and_is_reported_by_check(fake_account, 
         assert attempts == [("paper", 123, "0.4.79"), ("review", 456, "0.4.79")]
         attempts.clear()
         assert not log and not (state / "pending.json").exists()
+
+
+@pytest.mark.parametrize("scenario", ["ok", "restart_error", "changed", "busy", "revoked"])
+def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatch, scenario):
+    from limn.administration import update_viewer_service as viewer
+
+    state, tools, log = fake_account
+    targets = {"paper": os.getpid(), "review": 456}
+    people = state / "people.json"
+    monkeypatch.setattr(viewer, "running_fleet", lambda: targets)
+    monkeypatch.setattr(viewer, "systemctl", lambda *args: "enabled")
+    monkeypatch.setattr(viewer, "release_commit", lambda *args: "a" * 40)
+    monkeypatch.setattr(viewer, "reload_units", lambda: None)
+    with account_lock(state):
+        viewer.configure(state, tools, ["paper", "tailscale", "alice"])
+    people.write_text('{"people":[{"login":"alice","role":"owner","name":"Alice"}]}')
+    grant = viewer.grant_for(state, "tailscale", "alice")
+    job = viewer.propose(state, grant, "0.4.79", "0.4.80", people)
+    viewer.submit(state, job, 0)
+    prepare = swap.prepare
+
+    def stage(*args, expected_commit):
+        assert expected_commit == job.commit
+        wheels = prepare(*args)
+        if scenario == "changed":
+            monkeypatch.setattr(swap, "latest_version", lambda: "0.4.81")
+        if scenario == "revoked":
+            people.write_text('{"people":[]}')
+        if scenario == "busy":
+
+            def defer(*args):
+                raise fleet.FleetDeferred("recent", 42)
+
+            monkeypatch.setattr(swap, "idle_fleet", defer)
+        return wheels
+
+    def restart(names, version, *, binary, recovery=False, window=None):
+        log.append((names, version, recovery))
+        if not recovery:
+            assert window.pid == os.getpid()
+            if scenario == "restart_error":
+                raise RuntimeError("test restart error")
+
+    monkeypatch.setattr(swap, "idle_fleet", lambda version, window: targets)
+    monkeypatch.setattr(swap, "prepare", stage)
+    monkeypatch.setattr(swap, "restart_fleet", restart)
+    with account_lock(state):
+        if scenario in ("changed", "restart_error", "revoked"):
+            with pytest.raises(RuntimeError):
+                viewer.execute(state, tools, "0.4.79")
+        else:
+            viewer.execute(state, tools, "0.4.79")
+    result = viewer.outcome(state, grant, people)
+    assert not (state / "pending.json").exists()
+    if scenario == "restart_error":
+        assert result["status"] == "rolled_back"
+        assert log[-1] == (["paper", "review"], "0.4.79", True)
+        assert (state / "blocked").read_text() == "0.4.80"
+    elif scenario == "ok":
+        assert result["status"] == "updated"
+        assert log[-1] == (["paper", "review"], "0.4.80", False)
+    else:
+        assert not log
+        assert result["status"] == ("busy" if scenario == "busy" else "failed")

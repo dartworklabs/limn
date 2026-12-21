@@ -179,3 +179,24 @@ def test_overlapping_requests_stay_busy_until_the_last_one_finishes(events):
         if any(renew for _, renew in requests):
             last_use = now
     assert activity.snapshot() == (now, last_use, False)
+
+
+def test_manual_update_only_discounts_the_requesting_human():
+    clock = [100]
+    activity = RequestActivity(lambda: clock[0])
+    assert activity.manual_wait("reader") == 900
+    clock[0] += 901
+    with activity.request(login="reader"):
+        assert activity.manual_wait("reader") == 0
+    assert activity.manual_wait("someone") == 900
+    clock[0] += 50
+    with activity.request():
+        pass
+    clock[0] += 30
+    with activity.request(login="reader"):
+        pass
+    assert activity.manual_wait("reader") == 870
+    with activity.request(renew=False):
+        assert activity.manual_wait("reader") == 870
+    clock[0] += 871
+    assert activity.manual_wait("reader") == 0

@@ -2535,6 +2535,12 @@ Markdown 화면의 누르기는 블록을 고르지만, 텍스트에서는 줄�
 
 확인은 [`test_text_surface.py`](../../src/limn/viewer/tests/test_text_surface.py)(목록을 엔진의 Unicode 표와 모든 코드 포인트에서 대조, 종류별 표시, 예외 연쇄, 이름과 자르기, 상자 마크업, 초안이 더한 문자), [`test_hidden_chars.py`](../../tests/architecture/test_hidden_chars.py)(뷰어와 서버의 목록이 같다), 브라우저의 [`test_viewer_text.py`](../../src/limn/viewer/tests/test_viewer_text.py), [`test_viewer_markdown_hidden.py`](../../src/limn/viewer/tests/test_viewer_markdown_hidden.py)(Markdown 화면이 그린 글, NUL이 있는 문서의 원문 줄 보기)와 [`test_viewer_suggest.py`](../../src/limn/viewer/tests/test_viewer_suggest.py)(LaTeX 제안의 같은 표시), [`test_viewer.py`](../../src/limn/viewer/tests/test_viewer.py)(변경 보기 diff의 표시)다.
 
+## 설정에서 버전 확인
+
+[설정] 하단의 실행 버전 옆에서 [업데이트 확인]을 누른다. 탭을 열기만 하면 외부 조회가 나가지 않는다. 최신이면 확인 시각을, 새 버전이 있으면 버전과 릴리스 노트를 표시한다. 확인 실패와 설치 보류를 구분한다.
+
+설치 승인을 받은 소유자에게만 [지금 업데이트]가 나타난다. 현재 버전과 새 버전, 재시작할 서버 수를 보고 [업데이트 및 재시작]으로 승인한다. 보내지 않은 초안이나 저장 중인 작업이 있으면 먼저 마치도록 안내한다. 접수한 뒤에는 상태만 조회하며 연결이 끊겨도 설치를 다시 요청하지 않는다. 같은 요청의 완료 기록과 실행 버전이 일치할 때 [새로 고침]을 제공한다. 자동으로 탭을 새로 고치지 않는다. [인스턴스 관리](instances.md) §설정에서 바로 업데이트와 [HTTP API](api.md) §정식 버전 확인과 설치가 권한과 응답을 정한다.
+
 ## 역할에 따른 화면
 
 서버는 `/api/meta`의 `me.role`로 역할을 알려 준다. `viewer` 역할이면 `body.role-viewer`가 붙고, 서버가 어차피 `403`으로 거절할 상태 변경 컨트롤을 숨긴다. 카드의 수정·답글·삭제·완료·되살리기·영구 삭제·처리 중 풀기, 재빌드(상태 줄의 [재빌드]와 [문서]의 행 포함), 작성 패널의 메모·판정 줄·종류 줄(제안 수정 스위치 포함)·제안 문안 칸·담당·[핀 저장]이 그 대상이다. 쪽 판정 줄은 글만 보이고 낱말 버튼을 그리지 않는다(`canVerdict`, `agent` 역할인 사람도 같다). 카드와 변경 보기 안내 줄의 [확인]은 쓰기 권한이 있는 사람에게만 그린다(`canConfirmReview`). 읽기는 그대로다. 보기·쪽 이동, 스레드, 닫힌 핀, 그리고 작성 패널의 위치와 원문 줄은 보인다. 작성 패널에는 `#c-viewer` 안내(`보기 권한만 있습니다 — …`)가 뜨고, Ctrl+Enter 같은 키 입력으로 저장·답글·수정을 보내려 하면 요청을 보내지 않고 토스트로 알린다(`viewerBlocked`). 휴지통의 [되살리기]는 viewer에게 아예 그리지 않고(`droppedCard`), [영구 삭제]는 소유자에게만 그린다. 숨김 규칙만 쓰면 보이지 않는 버튼이 문서에 남기 때문이다(테스트 `test_viewer_browser.ViewerTrashControls`).

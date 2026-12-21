@@ -686,6 +686,17 @@ interface OutlineLabelsAnswer {
   labels: OutlineLabelRow[];
 }
 
+interface UpdateAnswer {
+  status: string;
+  current?: string;
+  latest?: string;
+  version?: string;
+  ticket?: string;
+  count?: number;
+  retry?: number;
+  at?: number;
+}
+
 // GET /api/version: the application's name and installed version.
 interface VersionAnswer {
   name: string;
@@ -968,6 +979,9 @@ interface ApiAnswers {
   'POST /api/hold': HoldAnswer;
   'GET /api/outline-labels': OutlineLabelsAnswer;
   'GET /api/source': SourceAnswer;
+  'GET /api/update/status': UpdateAnswer;
+  'POST /api/update/check': UpdateAnswer;
+  'POST /api/update/apply': UpdateAnswer;
   'GET /api/version': VersionAnswer;
   'GET /api/snippet': SnippetAnswer;
   'POST /api/pick': PickAnswer | PickRefusal;

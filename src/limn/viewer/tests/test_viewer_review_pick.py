@@ -1069,6 +1069,8 @@ class ReviewPickOutcome(unittest.TestCase):
                 js_seam_wired("setRequestFallback", late=True),
                 extract_js_fn("endpointUrl"),
                 extract_js_fn("isExpected"),
+                "let pendingWrites=0;",
+                extract_js_fn("requestApi"),
                 extract_js_fn("api"),
                 """globalThis.fetch=(u,init)=>Promise.resolve({status:200,json:()=>new Promise((ok,no)=>{
                   if(!init.signal){no(new SyntaxError('not JSON'));return;}

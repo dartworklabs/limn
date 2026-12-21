@@ -83,6 +83,10 @@ def write(path: Path, value: str | bytes) -> None:
             temp.unlink(missing_ok=True)
 
 
+class UpdateInProgress(RuntimeError):
+    """Another updater currently holds the account lock."""
+
+
 @contextmanager
 def account_lock(state: Path) -> Generator[int, None, None]:
     """Lock the stable state directory across tool replacement and manual exec."""
@@ -92,7 +96,7 @@ def account_lock(state: Path) -> Generator[int, None, None]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError("another Limn update is running") from exc
+            raise UpdateInProgress("another Limn update is running") from exc
         yield fd
     finally:
         os.close(fd)

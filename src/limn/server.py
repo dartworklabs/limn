@@ -47,6 +47,7 @@ from limn.administration import (
     run_pairs,
     served_files,
     startup_claims,
+    viewer_update_routes,
 )
 from limn.builds import (
     BuildMapCache,
@@ -425,7 +426,9 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         lambda action, by, details: security.http_audit(audit_action(action), dict(by), dict(details)),
         time.time,
     )
+    activity = RequestActivity()
     routes = merge_routes(
+        viewer_update_routes(settings, activity, app_version, authorize_member_change),
         viewer.routes,
         builds.routes,
         revisions.routes,
@@ -441,7 +444,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             return builds.commands.authority_scope
         if operation == "revision-build":
             return revisions.requests.authority_scope
-        if operation in access.MEMBER_OPERATIONS.values():
+        if operation in access.MEMBER_OPERATIONS.values() or operation in access.UPDATE_OPERATIONS.values():
             return people_scope()  # not the pin store the fall-through below would authorize a member change against
         return pins.commands.pin_context().authority_scope
 
@@ -456,7 +459,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         lambda: resources().viewer.messages,
         hdr_text,
         routes.policies,
-        RequestActivity(),
+        activity,
     )
     return ServerAssembly(environment, pins, builds, collaboration, documents_subsystem, revisions, sync, security, web)
 

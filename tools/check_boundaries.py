@@ -39,6 +39,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "run_pairs",
         "served_files",
         "startup_claims",
+        "viewer_update_routes",
         "BuildSubsystem",
         "BuildMapCache",
         "PageFolderCache",

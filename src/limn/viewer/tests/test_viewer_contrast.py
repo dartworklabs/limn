@@ -804,6 +804,15 @@ class ContrastWalk(BrowserBase):
         page.wait_for_selector("#more[open][data-group=settings]")
         settle(page)
         self.look(page, "settings", "#more")
+        page.route(
+            "**/api/update/check",
+            lambda route: route.fulfill(json=dict(status="available", current="1.0.0", latest="1.1.0")),
+        )
+        page.click("#update-check")
+        page.wait_for_selector("#update-notes")
+        settle(page)
+        self.look(page, "update available", "#update-panel")
+        page.click("#update-cancel")
         for group in ("document", "view", "pins"):
             page.click(f"#more-groups [data-group={group}]")
             settle(page)

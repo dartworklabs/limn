@@ -8,6 +8,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 
 from .update_artifacts_parse import matches_version
@@ -19,6 +20,11 @@ _FIELDS = ("Id", "LoadState", "ActiveState", "SubState", "MainPID", "StatusText"
 
 class FleetDeferred(RuntimeError):
     """Ordinary activity postponed an update. A scheduled check may retry on its next tick."""
+
+    def __init__(self, message: str, retry: int = 0) -> None:
+        """Carry a lower bound for the delay, without sharing any instance name."""
+        super().__init__(message)
+        self.retry: int = retry
 
 
 def activity_seconds() -> int:
@@ -112,7 +118,16 @@ def _running(name: str, props: dict[str, str]) -> int:
     return pid
 
 
-def _idle_pid(name: str, props: dict[str, str], version: str | None) -> int:
+@dataclass(frozen=True)
+class ManualWindow:
+    """Discount only previously checked activity from this process, never in-flight work."""
+
+    name: str
+    pid: int
+    cutoff: int
+
+
+def _idle_pid(name: str, props: dict[str, str], version: str | None, window: ManualWindow | None = None) -> int:
     """Refuse recent use and unknown activity, including when the installer has replaced the CLI."""
     pid = _running(name, props)
     signal = parse_signal(props["StatusText"], pid=pid, now=activity_seconds())
@@ -125,26 +140,33 @@ def _idle_pid(name: str, props: dict[str, str], version: str | None) -> int:
             raise RuntimeError(f"{name}: running version differs from installation")
         case Busy():
             raise FleetDeferred(f"{name}: busy")
-        case Recent():
-            raise FleetDeferred(f"{name}: used in the last 15 minutes")
+        case Recent(_, last_use):
+            if window and name == window.name and pid == window.pid and last_use <= window.cutoff:
+                return pid
+            raise FleetDeferred(f"{name}: used in the last 15 minutes", max(1, last_use + 900 - activity_seconds()))
         case Idle():
             return pid
 
 
-def _snapshot(version: str | None) -> dict[str, int]:
+def _snapshot(version: str | None, window: ManualWindow | None = None, *, preview: bool = False) -> dict[str, int]:
     """Only a confirmed stopped instance can be left out of the shared installation check."""
     result: dict[str, int] = {}
     for name in _names():
         props = _show(name)
         if (props["ActiveState"], props["SubState"], props["MainPID"]) == ("inactive", "dead", "0"):
             continue
-        result[name] = _idle_pid(name, props, version)
+        result[name] = _running(name, props) if preview else _idle_pid(name, props, version, window)
     return result
 
 
-def idle_fleet(version: str) -> dict[str, int]:
+def running_fleet() -> dict[str, int]:
+    """Count the processes requiring consent, even if some are currently busy."""
+    return _snapshot(None, preview=True)
+
+
+def idle_fleet(version: str, window: ManualWindow | None = None) -> dict[str, int]:
     """Return all active names and PIDs or raise RuntimeError if any service cannot be safely replaced."""
-    return _snapshot(version)
+    return _snapshot(version, window)
 
 
 def _ready(name: str, pid: int, version: str, binary: Path) -> bool:
@@ -197,12 +219,14 @@ def _certify(name: str, version: str, previous_pid: int, binary: Path) -> None:
         time.sleep(1)
 
 
-def restart_fleet(names: list[str], version: str, *, binary: Path, recovery: bool = False) -> None:
+def restart_fleet(
+    names: list[str], version: str, *, binary: Path, recovery: bool = False, window: ManualWindow | None = None
+) -> None:
     """Restart only recorded targets. Recovery also attempts failed targets and reports all failures together."""
     targets = {_unit(name): name for name in names}
     if len(targets) != len(names):
         raise RuntimeError("duplicate Limn restart target")
-    before = {} if recovery else _snapshot(None)
+    before = {} if recovery else _snapshot(None, window)
     if not recovery and before.keys() != set(names):
         raise RuntimeError("active Limn instances changed during installation")
     failures: list[str] = []
@@ -211,7 +235,7 @@ def restart_fleet(names: list[str], version: str, *, binary: Path, recovery: boo
             props = _show(name)
             if recovery:
                 _managed(name, props["FragmentPath"])
-            elif _idle_pid(name, props, None) != before[name]:
+            elif _idle_pid(name, props, None, window) != before[name]:
                 raise RuntimeError(f"{name}: process changed during installation")
             _systemctl("restart" if recovery else "try-restart", unit, timeout=120)
             _certify(name, version, int(props["MainPID"]), binary)

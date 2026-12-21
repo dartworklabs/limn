@@ -1,0 +1,170 @@
+"""Issue a short-lived proposal and hand the accepted job off to a separate user unit."""
+
+import json
+import os
+import secrets
+import subprocess
+import time
+from collections.abc import Sequence
+from dataclasses import asdict, replace
+from pathlib import Path
+
+from limn.security import people_store
+
+from .update_artifacts_service import release_commit
+from .update_fleet_service import FleetDeferred, ManualWindow, running_fleet
+from .update_journal_parse import version_key
+from .update_journal_store import account_lock, owned, read, user_units, write
+from .update_schedule_service import MARKER, TIMER, viewer_systemctl as systemctl, viewer_unit, write_runner
+from .update_transaction_service import Approval, Tools, reload_units, run_update
+from .update_viewer_parse import Grant, Proposal, parse_grant, parse_proposal, parse_result
+
+UNIT = "limn-viewer-update.service"
+ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
+LIFETIME = 180
+
+
+def configure(state: Path, tools: Tools | None, args: Sequence[str]) -> None:
+    """Only the CLI can replace the account grant or install the fixed service command."""
+    if not args:
+        write(state / "viewer-grant", "")
+        print("Viewer installation permission revoked.")
+        return
+    if len(args) != 3 or not tools:
+        raise ValueError("expected INSTANCE PROVIDER LOGIN")
+    grant = Grant(args[0], args[1], args[2], secrets.token_hex(16))
+    if systemctl("is-enabled", TIMER) != "enabled":
+        raise RuntimeError("enable automatic updates first")
+    path = user_units() / UNIT
+    if owned(path) and not read(path).startswith(MARKER):
+        raise RuntimeError("refusing to replace an unmanaged service")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write(path, viewer_unit(tools, state))
+    reload_units()
+    write(state / "viewer-grant", json.dumps(asdict(grant)))
+    print("Viewer updates allowed for the designated owner on", grant.name)
+
+
+def grant_for(state: Path, provider: str, login: str) -> Grant | None:
+    """No opt-in, no authority. Regranting the same login invalidates all prior proposals."""
+    raw = read(state / "viewer-grant")
+    if not raw:
+        return None
+    grant = parse_grant(raw)
+    return grant if (grant.provider, grant.login) == (provider, login) else None
+
+
+def _available(state: Path, grant: Grant, candidate: str) -> None:
+    if (
+        grant_for(state, grant.provider, grant.login) != grant
+        or systemctl("is-enabled", TIMER) != "enabled"
+        or not read(user_units() / UNIT).startswith(MARKER)
+        or owned(state / "pending.json")
+        or read(state / "blocked") == candidate
+    ):
+        raise RuntimeError("update unavailable")
+
+
+def propose(state: Path, grant: Grant, current: str, candidate: str, people: Path) -> Proposal:
+    """Require this server to be the generated unit's current MainPID."""
+    if version_key(candidate) <= version_key(current):
+        raise ValueError("not a newer release")
+    _available(state, grant, candidate)
+    fleet = running_fleet()
+    if fleet.get(grant.name) != os.getpid():
+        raise RuntimeError("not designated instance")
+    commit = release_commit(candidate, state)
+    return Proposal(
+        grant,
+        current,
+        candidate,
+        commit,
+        fleet,
+        str(people.absolute()),
+        int(time.time()) + LIFETIME,
+        secrets.token_hex(16),
+    )
+
+
+def _record(state: Path, job: Proposal, status: str, retry: int = 0) -> None:
+    write(
+        state / "viewer-result",
+        json.dumps(
+            {
+                "status": status,
+                "ticket": job.ticket,
+                "version": job.candidate,
+                "people": job.people,
+                "generation": job.grant.generation,
+                "at": int(time.time()),
+                "retry": retry,
+            }
+        ),
+    )
+
+
+def outcome(state: Path, grant: Grant, people: Path) -> dict[str, object]:
+    """Expose only a fixed vocabulary, never the account journal or another instance's result."""
+    raw = read(state / "viewer-result")
+    if not raw:
+        return {}
+    return parse_result(raw, grant, str(people.absolute()), int(time.time()))
+
+
+def submit(state: Path, proposal: Proposal, cutoff: int) -> None:
+    """Publish a single job under the same lock as CLI, recovery and scheduled installs."""
+    job = replace(proposal, cutoff=cutoff)
+    with account_lock(state):
+        _available(state, job.grant, job.candidate)
+        if time.time() >= job.expires or running_fleet() != job.fleet or job.fleet.get(job.grant.name) != os.getpid():
+            raise RuntimeError("expired or changed target")
+        existing = read(state / "viewer-job")
+        if existing and parse_proposal(existing).expires > time.time():
+            raise FleetDeferred("another update is queued")
+        write(state / "viewer-job", json.dumps(asdict(job)))
+        _record(state, job, "queued")
+        try:
+            systemctl("start", "--no-block", UNIT)
+        except ERRORS:
+            write(state / "viewer-job", "")
+            _record(state, job, "failed")
+            raise
+
+
+def execute(state: Path, tools: Tools, current: str) -> None:
+    """Called only under the account lock by the one-shot unit. Never retry a consumed request."""
+    raw = read(state / "viewer-job")
+    if not raw:
+        return
+    write(state / "viewer-job", "")
+    job = parse_proposal(raw)
+    grant = job.grant
+
+    def validate() -> None:
+        _available(state, grant, job.candidate)
+        if grant.provider != "local" and not people_store.current_owner(Path(job.people), grant.login):
+            raise RuntimeError("owner permission revoked")
+        if current != job.current or job.fleet != running_fleet() or job.commit != release_commit(job.candidate, state):
+            raise RuntimeError("approval changed")
+
+    try:
+        if time.time() >= job.expires or job.cutoff > int(time.monotonic()):
+            raise RuntimeError("expired request")
+        _record(state, job, "preparing")
+        validate()
+        write_runner(state)
+        window = ManualWindow(grant.name, job.fleet[grant.name], job.cutoff)
+        run_update(state, tools, current, Approval(job.candidate, job.commit, job.fleet, window, validate))
+    except FleetDeferred as error:
+        _record(state, job, "busy", error.retry)
+    except ERRORS:
+        _record(
+            state,
+            job,
+            "rolled_back"
+            if not owned(state / "pending.json") and read(state / "blocked") == job.candidate
+            else "failed",
+        )
+        raise
+    else:
+        _record(state, job, "updated")
