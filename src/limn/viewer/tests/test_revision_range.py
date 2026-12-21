@@ -177,6 +177,95 @@ class RangePicker(PickerBase):
         self.assertIn("Alice Kim", top)
         self.assertIn(self.commits[-1][:7], top)
 
+    def test_copying_a_commit_id_keeps_the_comparison_and_picker_open(self):
+        """Click, Enter and Space copy the full ID of either row while the comparison waits for a partner."""
+        page = self.open(0, permissions=["clipboard-read", "clipboard-write"], **DESKTOP)
+        # The viewer's normal fake HTTP origin has only the legacy copy path. HTTPS exercises the browser clipboard.
+        page.goto("https://viewer.test/?lang=ko")
+        page.wait_for_function("LIGHT_TIMER")
+        self.changes(page)
+        self.segment(page, "from").click()
+        requests = []
+        page.on("request", lambda request: requests.append(request.url) if "/api/revision-" in request.url else None)
+        for commit, key in ((self.commits[5], "Enter"), (self.commits[-1], "Space"), (self.commits[4], None)):
+            copy = page.get_by_role("button", name=f"커밋 해시 복사 · {commit[:7]}", exact=True)
+            self.assertTrue(copy.is_visible(), f"Missing copy control for commit {commit}")
+            if key is None:
+                copy.click()
+            else:
+                copy.press(key)
+            copy.locator(".ic-check").wait_for()
+            self.assertEqual(page.evaluate("navigator.clipboard.readText()"), commit)
+            self.assertTrue(page.locator("#revision-note").is_visible())
+            self.assertTrue(page.locator("#revision-commits").is_visible())
+            self.assertEqual(
+                page.locator(f'.rc-row[data-commit="{self.commits[-1]}"]').get_attribute("aria-pressed"), "true"
+            )
+            self.assertEqual(copy.get_attribute("data-tip"), f"커밋 해시 복사 · {commit[:7]}")
+        self.assertEqual(requests, [])
+
+    def test_copying_a_commit_id_fits_a_320_pixel_touch_screen(self):
+        """The English control is reachable by touch at 320px, with stable width through its success feedback."""
+        page = self.open(0, lang="en", viewport={"width": 320, "height": 720}, is_mobile=True, has_touch=True)
+        self.changes(page, phone=True)
+        commit = self.commits[-1]
+        self.segment(page, "from").tap()
+        copy = page.get_by_role("button", name=f"Copy commit hash · {commit[:7]}", exact=True)
+        self.assertTrue(copy.is_visible(), "Missing copy control at 320px")
+        row = page.locator(f'.rc-row[data-commit="{commit}"]')
+        self.assertTrue(row.locator(".rc-endpoint").is_visible())
+        self.assertTrue(
+            row.locator(".rc-code").evaluate(
+                "hash => hash.getBoundingClientRect().right <= hash.parentElement.getBoundingClientRect().right"
+            )
+        )
+        box = copy.bounding_box()
+        self.assertGreaterEqual(box["width"], 44)
+        self.assertGreaterEqual(box["height"], 44)
+        self.assertLessEqual(box["x"] + box["width"], 320)
+        copy.tap()
+        copy.locator(".ic-check").wait_for()
+        self.assertEqual(copy.bounding_box(), box)
+        self.assertTrue(copy.evaluate("button => button.scrollWidth <= button.clientWidth"))
+        self.assertTrue(page.locator("#revision-commits").is_visible())
+
+    def test_copy_focus_returns_when_the_comparison_response_redraws_history(self):
+        """A late range response preserves focus on the same copy button in the redrawn rows."""
+        page = self.changes(self.open(0, **DESKTOP))
+        held = []
+
+        def hold_range(route):
+            """Delay the range answer while leaving the other revision requests alone."""
+            if "base=" in route.request.url:
+                held.append(route)
+            else:
+                route.fallback()
+
+        page.route("**/api/revision-diff?**", hold_range)
+        self.segment(page, "from").click()
+        earlier = self.commits[4]
+        with page.expect_request(lambda request: "/api/revision-diff?" in request.url and "base=" in request.url):
+            page.locator(f'.rc-row[data-commit="{earlier}"]').click()
+        copy = page.get_by_role("button", name=f"커밋 해시 복사 · {earlier[:7]}", exact=True)
+        self.assertTrue(copy.is_visible(), "Missing copy control for the comparison base")
+        copy.focus()
+        original = copy.element_handle()
+        self.forward(held.pop())
+        page.wait_for_selector(".rc-row.in:not(.end)")
+        self.assertFalse(original.evaluate("button => button.isConnected"))
+        self.assertTrue(copy.evaluate("button => button === document.activeElement"))
+
+    def test_copy_refusal_reports_an_error_and_preserves_focus(self):
+        """If the legacy fallback on HTTP reports failure, announce it and leave the copy action focused."""
+        page = self.changes(self.open(0, init="Document.prototype.execCommand = () => false", **DESKTOP))
+        self.assertFalse(page.evaluate("Boolean(navigator.clipboard)"))
+        commit = self.commits[-1]
+        copy = page.get_by_role("button", name=f"커밋 해시 복사 · {commit[:7]}", exact=True)
+        copy.press("Enter")
+        self.assertEqual(page.locator("#sr-alert").text_content(), "클립보드에 복사하지 못했습니다.")
+        self.assertTrue(copy.locator(".ic-copy").is_visible())
+        self.assertTrue(copy.evaluate("button => button === document.activeElement"))
+
     def test_since_last_seen_opens_the_range_in_the_source_diff(self):
         """With c4 last seen, the view opens on [마지막으로 본 뒤 3]: the source diff from c4 to the newest (base=c4 on
         the request), the three newer rows marked new and in the range, a line saying where reading stopped."""

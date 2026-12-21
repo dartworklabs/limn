@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Highlight the cited bibliography entry in the PDF preview when its lines can be
+  identified.
+- Copy a commit's full SHA from its row in Changes without changing the comparison.
+
 ## 0.4.89 — 2026-12-21
 
 - Follow pin numbers to their current locations after edits, including completed

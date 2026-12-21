@@ -621,7 +621,7 @@ function toggleRevisionCommits() {
   if (!list.hidden) $('#revision-body').scrollTop = 0;
 }
 
-/** Redraw loaded history and keep its disclosure state through range changes and late responses.
+/** Redraw loaded history and keep its disclosure state and focused commit control through late responses.
  * The server's comparison determines the painted rows, while the phone limits how many are visible until [더 보기].
  */
 function renderCommitList() {
@@ -636,8 +636,9 @@ function renderCommitList() {
     list.replaceChildren();
     return;
   }
-  const focused = document.activeElement,
-    refocus = focused instanceof HTMLElement && focused.classList.contains('rc-row') ? focused.dataset.commit : null;
+  const active = document.activeElement,
+    focused = active instanceof HTMLButtonElement && list.contains(active) ? active : null,
+    refocus = focused?.dataset.commit ?? focused?.dataset.copy;
   const inside = new Set(
       paintedIds({ commit: REVISION_VIEW.commit, base: REVISION_VIEW.base }, REVISION_VIEW.rangeIds),
     ),
@@ -671,10 +672,13 @@ function renderCommitList() {
       index === seenAt && index > 0
         ? html`<div class="rc-seen" data-i="${index}">${seen && seen.at ? translateTemplate('{when} 여기까지 봄', { when: seen.at }) : translate('여기까지 봄')}</div>`
         : '';
-    return html`${line}<button class="${classes.join(' ')}" data-act="revision-row" data-commit="${row.id}" data-i="${index}" aria-pressed="${inside.has(row.id)}">\
+    const short = row.id.slice(0, 7),
+      copyLabel = translateTemplate('커밋 해시 복사 · {hash}', { hash: short });
+    return html`${line}<div class="rc-entry" data-i="${index}"><button type="button" class="${classes.join(' ')}" data-act="revision-row" data-commit="${row.id}" aria-pressed="${inside.has(row.id)}">\
 <span class="rc-rail" aria-hidden="true"><span class="rc-dot"></span></span><span class="rc-txt"><span class="rc-t" translate="no">${row.subject}</span>\
-<span class="rc-m">${row.images_only ? html`<strong>${translate('그림 변경')}</strong> · ` : ''}<span translate="no">${row.author || ''}</span> · ${rowWhen(row)} · <span class="rc-code" translate="no">${row.id.slice(0, 7)}</span></span></span>\
-${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
+<span class="rc-m"><span class="rc-code" translate="no">${short}</span> · ${row.images_only ? html`<strong>${translate('그림 변경')}</strong> · ` : ''}<span translate="no">${row.author || ''}</span> · ${rowWhen(row)}</span></span>\
+${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>\
+<button type="button" class="btn-ghost rc-copy" data-copy="${row.id}" aria-label="${copyLabel}" data-tip="${copyLabel}">${lucideIcon('copy')}</button></div>`;
   });
   const more =
     cut < rows.length
@@ -687,11 +691,11 @@ ${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.
     html`${REVISION_VIEW.imagesLimited ? html`<div class="rc-m">${translate('그림 이력 일부를 확인하지 못했습니다.')}</div>` : ''}${items}\
 ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-more">${lucideIcon('chevron-down')}<span>${more}</span></button>` : ''}`,
   );
-  for (const element of findAll(document, '#revision-commits [data-i]', HTMLElement))
-    element.hidden = Number(element.dataset.i) >= cut;
+  for (const element of findAll(list, '[data-i]', HTMLElement)) element.hidden = Number(element.dataset.i) >= cut;
   if (refocus) {
-    const again = findMaybe(box, '.rc-row[data-commit="' + refocus + '"]', HTMLElement);
-    if (again) again.focus();
+    const attribute = focused?.dataset.commit ? 'data-commit' : 'data-copy';
+    const again = findMaybe(list, `button[${attribute}="${CSS.escape(refocus)}"]`, HTMLButtonElement);
+    again?.focus({ preventScroll: true });
   }
 }
 // [더 보기]: the phone's first press shows every loaded row; after that (and on a wide screen) the next page of the

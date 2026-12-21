@@ -1574,15 +1574,98 @@ class SearchFinds(SearchBase):
         self.assertEqual(page.locator("#p1 .mark.quoted").count(), 0)
         self.assertEqual(page.locator(".pin .q-t").count(), 0)
 
-    def reference_page(self, dev=DESKTOP):
+    def reference_page(self, dev=DESKTOP, *, pages=PAGES, lang="ko"):
         """One named and one explicit destination, and an external URL that must stay inert."""
-        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf(references=True))
-        page = self.view(dev)
+        (self.pages_dir / self.doc.pdf_name).write_bytes(search_pdf(pages, references=True))
+        page = self.view(dev, lang=lang)
         page.set_default_timeout(5000)
         page.locator("#p1 .pdf-ref").first.wait_for()
         return page
 
+    def test_reference_marks_only_the_cited_entry_at_every_scale(self):
+        """TeX and Typst links can land near the previous baseline. Follow the hanging indent in one column."""
+        named = [
+            (72, 409, [("F1", "[1] Previous entry.")]),
+            (72, 392, [("F1", "[2] Brown. A long article about tides,")]),
+            (94, 377, [("F1", "waves and currents.")]),
+            (72, 362, [("F1", "[3] Next entry.")]),
+            (320, 392, [("F1", "[4] Other column.")]),
+            (342, 377, [("F1", "Other continuation.")]),
+        ]
+        direct = [
+            (72, 705, [("F1", "Bibliography")]),
+            (72, 672, [("F1", "[8]")]),
+            (94, 672, [("F1", "Chen. A second article.")]),
+            (72, 654, [("F1", "[9] Following entry.")]),
+        ]
+        page = self.reference_page(pages=[PAGES[0], named, direct])
+        preview = page.locator(".ref-preview")
+        links = page.locator("#p1 .pdf-ref")
+
+        def check(rows):
+            """Compare the painted regions with the ink in PDF points, independent of zoom and scroll."""
+            preview.locator("canvas").wait_for()
+            regions = preview.evaluate("""panel => {
+              const paper = panel.querySelector("canvas").getBoundingClientRect();
+              return [...panel.querySelectorAll(".ref-highlight")].map(mark => {
+                const rect = mark.getBoundingClientRect();
+                return [612*(rect.left-paper.left)/paper.width, 792*(paper.bottom-rect.bottom)/paper.height,
+                        612*(rect.right-paper.left)/paper.width, 792*(paper.bottom-rect.top)/paper.height,
+                        getComputedStyle(mark).backgroundColor];
+              });
+            }""")
+            self.assertEqual(len(regions), len(rows))
+            for (left, bottom, right, top, color), (start, baseline, end) in zip(regions, rows, strict=True):
+                self.assertAlmostEqual(left, start, delta=2)
+                self.assertLessEqual(bottom, baseline)
+                self.assertGreaterEqual(top, baseline + 7)
+                self.assertLess(top - bottom, 15)
+                self.assertGreater(right, end)
+                self.assertLess(right, 300)
+                self.assertNotIn(color, ("transparent", "rgba(0, 0, 0, 0)"))
+
+        links.first.click()
+        expected = [(72, 392, 233), (94, 377, 185)]
+        check(expected)
+        title = "참고문헌 [2] · 2쪽"
+        self.assertEqual(preview.locator(".ref-head span").inner_text(), title)
+        self.assertEqual(preview.get_attribute("aria-label"), title)
+        self.assertEqual(preview.locator(".ref-body").get_attribute("aria-label"), title)
+        preview.locator("button").first.click()
+        check(expected)
+        preview.locator(".ref-expand").click()
+        check(expected)
+        page.keyboard.press("Escape")
+        links.last.focus()
+        page.keyboard.press("Enter")
+        check([(72, 672, 200)])
+        self.assertEqual(preview.locator(".ref-head span").inner_text(), "참고문헌 [8] · 3쪽")
+
+    def test_reference_title_uses_only_the_printed_bracket_number(self):
+        """English touch previews name the entry and page, with no inferred number for an author-year citation."""
+        author = [(72, 392, [("F1", "Brown, A. (2020). A first article.")])]
+        numbered = [
+            (72, 672, [("F1", "[5] Brown, A. (2025). A recent article.")]),
+            (72, 654, [("F1", "[6] Next entry.")]),
+        ]
+        page = self.reference_page(PHONES["phone 320x720"], pages=[PAGES[0], author, numbered], lang="en")
+        links = page.locator("#p1 .pdf-ref")
+        preview = page.locator(".ref-preview")
+        links.last.tap()
+        preview.locator("canvas").wait_for()
+        title = "Reference [5] · p. 3"
+        self.assertEqual(preview.locator(".ref-head span").inner_text(), title)
+        self.assertEqual(page.get_by_role("complementary", name=title, exact=True).count(), 1)
+        self.assertEqual(preview.get_by_role("region", name=title, exact=True).count(), 1)
+        preview.locator("button").last.tap()
+        # The neighbouring link is within the manuscript's double-tap zoom radius on this phone.
+        links.first.focus()
+        page.keyboard.press("Enter")
+        preview.locator(".ref-highlight").wait_for()
+        self.assertEqual(preview.locator(".ref-head span").inner_text(), "Reference preview · p. 2")
+
     def test_reference_preview_stays_on_the_reading_page(self):
+        """An unresolved text position or a non-citation keeps the unmarked preview and reading location."""
         page = self.reference_page()
         links = page.locator("#p1 .pdf-ref")
         self.assertEqual(links.count(), 2)
@@ -1590,12 +1673,14 @@ class SearchFinds(SearchBase):
         links.first.hover()
         preview = page.locator(".ref-preview")
         preview.locator("canvas").wait_for()
-        self.assertIn("2쪽", preview.inner_text())
+        self.assertEqual(preview.locator(".ref-head span").inner_text(), "참조 미리보기 · 2쪽")
+        self.assertEqual(preview.locator(".ref-highlight").count(), 0)
         self.assertGreater(preview.locator(".ref-body").evaluate("e=>e.scrollTop"), 80)
         links.last.click()
         page.wait_for_function(
             "document.querySelector('.ref-preview canvas') && document.querySelector('.ref-preview').innerText.includes('3쪽')"
         )
+        self.assertEqual(preview.locator(".ref-highlight").count(), 0)
         page.keyboard.press("Escape")
         preview.wait_for(state="hidden")
         self.assertEqual(page.locator("#left").evaluate("e=>e.scrollTop"), top)
@@ -1607,6 +1692,7 @@ class SearchFinds(SearchBase):
         self.assertEqual(page.locator(".sel.pending").count(), 0)
 
     def test_reference_hover_leaves_and_click_holds_until_scroll(self):
+        """A held preview stays open at twice the preview body's width until the manuscript scrolls."""
         page = self.reference_page()
         link = page.locator("#p1 .pdf-ref").first
         preview = page.locator(".ref-preview")
@@ -1617,7 +1703,9 @@ class SearchFinds(SearchBase):
         link.click()
         preview.wait_for()
         preview.locator("button").first.click()
-        self.assertGreater(preview.locator("canvas").evaluate("e=>e.offsetWidth/e.parentNode.clientWidth"), 1.9)
+        self.assertGreater(
+            preview.locator("canvas").evaluate("e=>e.offsetWidth/e.closest('.ref-body').clientWidth"), 1.9
+        )
         page.locator("#left").evaluate("e=>e.scrollTop+=60")
         preview.wait_for(state="hidden")
 
