@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     )
     from .targets import CliError as CliError
     from .tokens import cmd_token as cmd_token
+    from .update_http import viewer_update_routes as viewer_update_routes
     from .update_journal_store import manual_update_lock as manual_update_lock
     from .update_schedule_service import cmd_auto_update as cmd_auto_update
 
@@ -36,6 +37,7 @@ __all__ = [
     "run_pairs",
     "served_files",
     "startup_claims",
+    "viewer_update_routes",
 ]
 
 _EXPORTS = {
@@ -52,6 +54,7 @@ _EXPORTS = {
     "run_doc_builds": ("serve_documents", "run_doc_builds"),
     "run_pairs": ("serve_documents", "run_pairs"),
     "served_files": ("serve_documents", "served_files"),
+    "viewer_update_routes": ("update_http", "viewer_update_routes"),
     "startup_claims": ("document_claims_service", "startup_claims"),
 }
 

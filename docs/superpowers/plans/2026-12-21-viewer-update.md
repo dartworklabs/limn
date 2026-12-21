@@ -41,8 +41,8 @@
 
 ## Task 2 — 서버에 연결
 
-- [ ] Step 1: src/limn/security 및 src/limn/administration/tests에서 신원·역할·일회성 승인과 거절, 조회 오류와 권한 철회를 검사한다.
-- [ ] Step 2: src/limn/security/access.py, src/limn/web/handler.py, src/limn/server.py에 세 경로를 연결한다. tools/check_boundaries.py와 pytest로 설치 권한이 확대되지 않는지 확인한다.
+- [x] Step 1: src/limn/security 및 src/limn/administration/tests에서 신원·역할·일회성 승인과 거절, 조회 오류와 권한 철회를 검사한다.
+- [x] Step 2: src/limn/security/access.py, src/limn/web/handler.py, src/limn/server.py에 세 경로를 연결한다. tools/check_boundaries.py와 pytest로 설치 권한이 확대되지 않는지 확인한다.
 
 커밋 지점은 HTTP 경로와 테스트다.
 

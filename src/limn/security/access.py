@@ -90,6 +90,7 @@ TAILNET_HEADERLESS = (
 # The owner's member operations over HTTP (docs/superpowers/specs/2026-11-22-viewer-access-management-design.md §D):
 # path -> the operation name the authority is bound to. Registering a path here is what grants it - the route table
 # alone grants nothing - and each path is an owner-only POST.
+UPDATE_OPERATIONS = {"/api/update/check": "update-check", "/api/update/apply": "update-apply"}
 MEMBER_OPERATIONS = {
     "/api/access/managed": "access-managed",
     "/api/members/add": "member-add",
@@ -515,6 +516,13 @@ class Principal(NamedTuple):
         (is_agent_actor), and not for a person whose people.json role is agent either."""
         return not is_agent_actor(self.actor) and self.role != "agent"
 
+    def update_login(self) -> str | None:
+        """Identify a human request without ever discounting an agent's activity."""
+        login = self.actor.get("login")
+        if self.via in ("header", "local-owner") and self.is_human() and type(login) is str and valid_login(login):
+            return login
+        return None
+
     def authors_verdicts(self) -> bool:
         """May this principal make a verdict pin? Only a person whose role is editor or owner: a verdict is a person's
         decision, like a confirmation. Never an agent actor (a token, the headerless loopback agent) nor a person with
@@ -699,6 +707,10 @@ def check_role(p: Principal, path: str, trash_days: int) -> None:
     delete from the Trash (OWNER_POST_RE, v0.2.2), which only the owner may call; that refusal quotes trash_days, how
     long the Trash keeps a pin. The member operations (MEMBER_OPERATIONS) are owner-only too. Tokens and the other
     settings are CLI/file level. A refusal raises HTTPError 403 (viewer_only / confirm_by_human / owner_only)."""
+    if path in UPDATE_OPERATIONS:
+        if not p.update_login() or (path == "/api/update/apply" and p.role != "owner"):
+            raise HTTPError(403, "업데이트 권한이 없습니다.", reason="owner_only")
+        return
     if p.role == "viewer" and path not in VIEWER_POSTS:
         raise HTTPError(
             403, "보기 권한(viewer)만 있는 계정입니다 — 핀·답글·닫기 같은 변경은 할 수 없습니다.", reason="viewer_only"
@@ -780,6 +792,8 @@ def post_operation(path: str) -> tuple[str, int | None]:
         return DOCUMENT_OPERATIONS[path], None
     if path == "/api/clear":
         return "clear", None
+    if path in UPDATE_OPERATIONS:
+        return UPDATE_OPERATIONS[path], None
     if path in MEMBER_OPERATIONS:
         return MEMBER_OPERATIONS[path], None
     match = re.fullmatch(r"/api/pins/([0-9]{1,20})/([a-z]+)", path)
@@ -793,6 +807,10 @@ def check_read(path: str, p: Principal) -> None:
     only by the owner role: any other role or door (an editor, a viewer, a token, the headerless loopback agent) is a
     403 owner_only. The rule is the role alone, as for every other owner-only operation, so the --auth local owner
     (role owner, via local-owner) reads them like a header-vouched owner."""
+    if path == "/api/update/status":
+        if not p.update_login() or p.role != "owner":
+            raise HTTPError(403, ACCESS_READ_OWNER_ONLY, reason="owner_only")
+        return
     if path in OWNER_READS:
         if p.role != "owner":
             raise HTTPError(403, ACCESS_READ_OWNER_ONLY, reason="owner_only")
