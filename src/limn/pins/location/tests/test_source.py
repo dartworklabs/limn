@@ -2,6 +2,7 @@
 selects a file by holds through a symlinked checkout, a page of no size is answered with no boxes, and a range that
 opens and closes one environment is answered without asking its own \\begin and \\end lines."""
 
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -583,30 +584,64 @@ def test_each_page_is_read_for_itself(monkeypatch, tmp_path):
     assert started == [2, 3]
 
 
-def test_a_replaced_pdf_is_read_again(monkeypatch, tmp_path):
+def replaced_atomically(pdf):
+    """A rebuild's way: another file of the same size and modification time renamed over pdf (another inode)."""
+    before = pdf.stat()
+    fresh = pdf.with_name("fresh.pdf")
+    fresh.write_bytes(b"x" * before.st_size)
+    os.utime(fresh, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.replace(fresh, pdf)
+
+
+def rewritten_in_place(pdf):
+    """A legacy build's way: the same file rewritten to the same size, its modification time a second later."""
+    before = pdf.stat()
+    pdf.write_bytes(b"y" * before.st_size)
+    os.utime(pdf, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+
+
+def rewritten_longer(pdf):
+    """The same file rewritten with more bytes."""
+    pdf.write_bytes(b"%PDF-1.5 rebuilt with more pages")
+
+
+@pytest.mark.parametrize("replace", [replaced_atomically, rewritten_in_place, rewritten_longer])
+def test_a_replaced_pdf_is_read_again(monkeypatch, tmp_path, replace):
     """A rebuild publishes another file, and a legacy build rewrites the same path: either is a new version, read
-    again, not answered with the words of the page that was replaced."""
+    again - a new inode alone, a new modification time alone or a new size alone tells it - not answered with the
+    words of the page that was replaced."""
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "old")), bbox_report((1, 1, 2, 2, "new"))])
     cache = source.PageWordsCache()
     assert [w.text for w in cache.read(pdf, 1)] == ["old"]
-    pdf.write_bytes(b"%PDF-1.5 rebuilt with more pages")
+    replace(pdf)
     assert [w.text for w in cache.read(pdf, 1)] == ["new"]
     assert started == [1, 1]
 
 
 @pytest.mark.parametrize(
-    "failure",
-    [subprocess.TimeoutExpired("pdftotext", 15), FileNotFoundError("pdftotext"), (1, "")],
-    ids=["timeout", "missing", "exit-status"],
+    "failure", [subprocess.TimeoutExpired("pdftotext", 15), FileNotFoundError("pdftotext")], ids=["timeout", "missing"]
 )
-def test_a_read_that_fails_answers_no_words_and_is_not_kept(monkeypatch, tmp_path, failure):
-    """A timeout, a missing tool or a failing exit answers no words, and the next point reads the page again."""
+def test_a_read_that_does_not_finish_answers_no_words_and_is_not_kept(monkeypatch, tmp_path, failure):
+    """A timeout or a missing tool answers no words, and the next point reads the page again."""
     pdf = built_pdf(tmp_path)
     started = page_words_tool(monkeypatch, [failure, bbox_report((1, 1, 2, 2, "word"))])
     cache = source.PageWordsCache()
     assert cache.read(pdf, 1) == ()
     assert [w.text for w in cache.read(pdf, 1)] == ["word"]
+    assert started == [1, 1]
+
+
+def test_a_read_that_exits_with_a_failure_answers_what_it_printed_and_is_not_kept(monkeypatch, tmp_path):
+    """A failing exit answers the words the tool printed, as the page's words were read before the cache, but they
+    are not kept: the next point reads the page again."""
+    pdf = built_pdf(tmp_path)
+    started = page_words_tool(
+        monkeypatch, [(1, bbox_report((1, 1, 2, 2, "partial"))), bbox_report((1, 1, 2, 2, "whole"))]
+    )
+    cache = source.PageWordsCache()
+    assert [w.text for w in cache.read(pdf, 1)] == ["partial"]
+    assert [w.text for w in cache.read(pdf, 1)] == ["whole"]
     assert started == [1, 1]
 
 

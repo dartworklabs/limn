@@ -152,8 +152,9 @@ class PairPlaceTex(Base):
         """#612: a point is traced at up to nine probe points around it, and a point with no text near any of them
         answers level none only after all nine. Each probe read the whole page's words (pdftotext -bbox) after
         cropping one point of it (pdftotext again), and started SyncTeX four times at that one place - about 0.4 s
-        on a laptop. The page's words are read once for every probe, a point is not cropped, and SyncTeX starts at
-        most twice per probe (to trace it, and to tell no_source_here from no_text_here).
+        on a laptop. All nine probes are still asked, each at its own place, but the page's words are read once for
+        every probe, a point is not cropped, and SyncTeX starts at most twice at each place (to trace it, and to tell
+        no_source_here from no_text_here).
 
         The points - the foot of the last page, the top left corner of the first - print no word anywhere the probes
         reach (0.2 of the page to either side, 0.06 below), read from the build independently of the code under test."""
@@ -174,10 +175,15 @@ class PairPlaceTex(Base):
                 ]
                 self.assertEqual(near, [], "the probes would reach a printed word")
                 started: Counter[str] = Counter()
+                places: Counter[tuple[str, str]] = Counter()
 
-                def counted(command, started=started, **kwargs):
-                    """Start the real tool, counted in started by its name and first argument."""
+                def counted(command, started=started, places=places, **kwargs):
+                    """Start the real tool, counted in started by its name and first argument, and a `synctex edit`
+                    in places by the point of its -o argument."""
                     started[" ".join(command[:2])] += 1
+                    if command[:2] == ["synctex", "edit"]:
+                        _, at_x, at_y, _ = command[3].split(":", 3)
+                        places[at_x, at_y] += 1
                     return run(command, **kwargs)
 
                 with mock.patch.object(source.subprocess, "run", side_effect=counted):
@@ -185,4 +191,5 @@ class PairPlaceTex(Base):
                 self.assertEqual(body["level"], "none", body)
                 self.assertLessEqual(started["pdftotext -bbox"], 1, started)
                 self.assertEqual(started["pdftotext -f"], 0, started)
-                self.assertLessEqual(started["synctex edit"], 2 * 9, started)
+                self.assertEqual(len(places), 9, places)
+                self.assertLessEqual(max(places.values()), 2, places)

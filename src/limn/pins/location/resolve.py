@@ -342,12 +342,14 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             if generated is not None:
                 return generated
         return SynctexOutside(src)
+    # The region's printed text is read only now - every refusal above is SyncTeX's answer alone, and GET
+    # /api/pair-place asks up to nine points (#612) - but before the file's lines: the token cache keys their weights
+    # by the file's identity read after them (_text_traced), so pdftotext must not run between the two while the file
+    # may be saved.
+    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
     lines = tex_lines(found)
     if not lines:
         return SourceUnreadable(found.path)
-    # The region's printed text is read only now: every refusal above is SyncTeX's answer alone, and pdftotext runs
-    # twice for a box it prints nothing in (GET /api/pair-place asks up to nine points, #612).
-    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
     # SyncTeX numbers the lines that build read; everything below works on the file as it is now.
     synctex = (sy[1], sy[2]) if sy else None
     stands = False

@@ -518,17 +518,15 @@ class PickOutcomes(Base):
         self.assertEqual(self.pick(None, ""), pick_resolve.NoSourceHere())
 
     def test_a_refusal_synctex_decides_alone_runs_no_pdftotext(self):
-        """A SyncTeX answer in a generated file, in a file outside the tree or in an unreadable file is refused on that
-        answer alone: the region's printed text is not read (#612 - GET /api/pair-place asks up to nine points, and a
-        point over the bibliography ran pdftotext twice at each of them)."""
+        """A SyncTeX answer in a generated file or in a file outside the tree is refused on that answer alone: the
+        region's printed text is not read (#612 - GET /api/pair-place asks up to nine points, and a point over the
+        bibliography ran pdftotext twice at each of them)."""
         D = ps.APP.docs[0]
-        (self.src / "bin.tex").write_bytes(b"\xff\xfe")
         request = location_input.PickRequest(D.dir / "pages", 1, (10.0, 20.0, 10.0, 20.0), (600.0, 800.0), None)
         for synctex, refusal in (
             ((str(D.build / "refs.bbl"), 1, 1), pick_resolve.GeneratedFile(".bbl")),
             ((str(D.build / "paper.ind"), 1, 1), pick_resolve.GeneratedIndex()),
             (("/elsewhere/x.tex", 3, 3), pick_resolve.SynctexOutside(Path("/elsewhere/x.tex"))),
-            ((str(D.build / "bin.tex"), 1, 1), pick_resolve.SourceUnreadable(self.src / "bin.tex")),
         ):
             with (
                 self.subTest(refusal=refusal),
@@ -536,6 +534,30 @@ class PickOutcomes(Base):
                 mock.patch.object(pick_source, "region_text", side_effect=AssertionError("pdftotext must not run")),
             ):
                 self.assertEqual(pick_resolve.pick(D, request, ps.APP.location_service.context()), refusal)
+
+    def test_a_file_saved_while_the_region_is_read_is_weighed_as_saved(self):
+        """The region's printed text is read before the file's lines: a manuscript saved while pdftotext runs is
+        weighed as saved, its lines and the identity the token cache keeps their weights under both read after the
+        save. Read the other way round, the lines from before the save were weighed - and kept under the saved file's
+        identity for the drags after it."""
+        D = ps.APP.docs[0]
+        phrase = "zygomorphic quartzite lanterns"
+
+        def saved(*_args):
+            """pdftotext's run, during which the file is saved with one more line holding phrase."""
+            D.main.write_text(D.main.read_text(encoding="utf-8") + phrase + "\n", encoding="utf-8")
+            return phrase
+
+        request = location_input.PickRequest(D.dir / "pages", 1, (10.0, 20.0, 150.0, 60.0), (600.0, 800.0), None)
+        with (
+            mock.patch.object(pick_source, "by_synctex", return_value=None),
+            mock.patch.object(pick_source, "region_text", side_effect=saved),
+        ):
+            picked = pick_resolve.pick(D, request, ps.APP.location_service.context())
+        line = D.main.read_text(encoding="utf-8").splitlines().index(phrase) + 1
+        self.assertIsInstance(picked, pick_resolve.Picked)
+        assert isinstance(picked, pick_resolve.Picked)
+        self.assertEqual((picked.file, picked.traced.raw_lo, picked.traced.raw_hi), (D.main, line, line))
 
     def test_known_build_outputs_point_to_their_editable_inputs(self):
         """The same suffix outside the build, under a relative SyncTeX name or in an editable source file has different
