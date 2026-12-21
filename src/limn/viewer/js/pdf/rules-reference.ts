@@ -14,8 +14,8 @@ type TextLine = { t: string; box: LineBox | null };
 /** Only a printed bracket label supplies a number. A matched author-year entry has none. */
 type Citation = { boxes: LineBox[]; number: string | null };
 const publicationYear = /\b[12]\d{3}[a-z]?\b/;
-// Without a citation name, look for a date in a bibliography field rather than a quantity in prose.
-const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?=[.,;)]|$)/;
+// In a bibliography field, a decimal separator followed by a digit cannot end the year.
+const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?:[.,;)](?!\d)|$)/;
 const numberedStart = /^\d{1,5}[.)]\s/;
 
 /** Only a named citation or an explicit destination can point at a bibliography entry. */

@@ -13401,8 +13401,8 @@ function pinQuotePieces(pin) {
 /** Search can split a line at a wide gap or omit geometry for mixed directions. */
 /** Only a printed bracket label supplies a number. A matched author-year entry has none. */
 const publicationYear = /\b[12]\d{3}[a-z]?\b/;
-// Without a citation name, look for a date in a bibliography field rather than a quantity in prose.
-const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?=[.,;)]|$)/;
+// In a bibliography field, a decimal separator followed by a digit cannot end the year.
+const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?:[.,;)](?!\d)|$)/;
 const numberedStart = /^\d{1,5}[.)]\s/;
 
 /** Only a named citation or an explicit destination can point at a bibliography entry. */

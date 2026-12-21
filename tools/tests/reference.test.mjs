@@ -79,6 +79,16 @@ test('direct links ignore quantities, distant or reversed labels, skipped number
   }
 });
 
+for (const quantity of ['2000.5', '2000,5']) {
+  test(`a direct link to ${quantity} kW has no publication year`, () => {
+    const notes = [
+      line('[1] Record the peak.', 72, 600),
+      line(`[2] At full load, ${quantity} kW is the limit.`, 72, 583),
+    ];
+    assert.equal(citationLines(notes, { x: 72, y: 600 }), null);
+  });
+}
+
 test('other named links, stray numbers, ambiguous and invalid positions leave the page unmarked', () => {
   const first = line('[2] Article.', 72, 585);
   const entries = [first, line('[3] Next.', 72, 568)];
