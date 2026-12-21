@@ -26,6 +26,7 @@ interface TrackedRange {
   lo: number | null;
   hi: number | null;
   prior: string[];
+  evidence?: string;
   renames: Map<string, string>;
   path: string;
   added: { start: number; lines: string[] }[];
@@ -151,5 +152,65 @@ function projectSelection(drag: number[], from: number[], to: number[]) {
   return out;
 }
 
-export { historyBase, trackPatch, projectSelection };
+// A range diff loses intermediate identities. Follow just one evidenced line,
+// not the enclosing replacement hunk. Stop at a deletion without a matching replacement.
+function tracePassage(pin: Pin, patches: string[]) {
+  if (!pin.lo || pin.lo !== pin.hi || !pin.anchor?.head || patches.length > 6) return null;
+  let line = pin.lo;
+  let text = pin.anchor.head.trim();
+  let path = pin.rel_path;
+  let changed = false;
+  for (const patch of patches) {
+    const step = trackPatch({ ...pin, rel_path: path, lo: line, hi: line }, patch);
+    if (!step || (path && path !== step.path)) return null;
+    path = step.path;
+    if (!step.prior.length) {
+      if (!step.lo || step.lo !== step.hi) return null;
+      line = step.lo;
+      continue;
+    }
+    if (
+      step.prior[0].trim().replace(/\s+/gu, ' ') !== text.replace(/\s+/gu, ' ') ||
+      text.length < 16 ||
+      text.length > 2048
+    )
+      return null;
+    const found = matchLine(text, step.added);
+    if (!found) return null;
+    text = found.text;
+    line = found.line;
+    changed = true;
+  }
+  return changed ? { lo: line, hi: line, text } : null;
+}
+
+// Compare distinctive shingles on both sides of a move. Repeated copies and
+// competing near-duplicates supply no evidence about which occurrence survived.
+function matchLine(text: string, blocks: TrackedRange['added']) {
+  const keys = new Set<string>();
+  for (let i = 0; i + 6 <= text.length; i++) keys.add(text.slice(i, i + 6));
+  if (keys.size < 10) return null;
+  let best = 0,
+    runner = 0;
+  let match = null;
+  for (const block of blocks) {
+    for (const [i, raw] of block.lines.entries()) {
+      const target = raw.trim();
+      if (target.length < text.length * 0.5 || target.length > text.length * 2) continue;
+      const seen = new Set<string>();
+      for (let j = 0; j + 6 <= target.length; j++) {
+        const gram = target.slice(j, j + 6);
+        if (keys.has(gram)) seen.add(gram);
+      }
+      const score = seen.size / keys.size;
+      if (score > best) {
+        runner = best;
+        best = score;
+        match = { line: block.start + i, text: target };
+      } else runner = Math.max(runner, score);
+    }
+  }
+  return best >= 0.55 && best - runner >= 0.2 ? match : null;
+}
+export { historyBase, trackPatch, projectSelection, tracePassage };
 export type { TrackedRange };

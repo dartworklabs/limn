@@ -14,10 +14,11 @@ import { lineLeaves, isColumnShown, isChosenSeen, readSpot } from './view-readin
 import { pinState, lineRange } from '../app/rules-pins.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
+import { passageIndex } from '../pdf/rules-passage.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 
-type ReadChange = (pin: Pin) => Promise<{ lo: number; hi: number } | null>;
+type ReadChange = (pin: Pin) => Promise<{ lo: number; hi: number; evidence?: string } | null>;
 let PENDING_PIN_JUMP: { id: number; doc: string | null; seq: number; change?: ReadChange } | null = null;
 let readingJump = 0;
 // What the document marks as chosen: a re-place's candidate while there is one - the lines of the rung its banner names
@@ -201,13 +202,38 @@ async function jumpAfterChange(
     document.body.classList.contains('revision-open')
   )
     return;
-  const valid = mapped && mapped.lo >= 1 && mapped.hi >= mapped.lo && mapped.hi <= source.length;
+  const valid =
+    mapped &&
+    mapped.lo >= 1 &&
+    mapped.hi >= mapped.lo &&
+    mapped.hi <= source.length &&
+    (!mapped.evidence || source[mapped.lo - 1]?.trim() === mapped.evidence);
   revealPinLines(column, pin, valid ? { ...mapped, context: true } : nearby, !!valid);
+}
+
+// Whole-document evidence only. A snippet cannot rule out another occurrence.
+const passages = new WeakMap<string[], ReturnType<typeof passageIndex>>();
+function nearbySentence(pin: Pin): ReadingLines | null {
+  const source = MARKDOWN_VIEW.lines;
+  if (
+    (pin.kind !== 'lines' && pin.kind !== 'md:paragraph') ||
+    !pin.anchor?.head ||
+    /^\s*(?:!\[|~~~|```|\$\$)/u.test(pin.anchor.head)
+  )
+    return null;
+  let index = passages.get(source);
+  if (!index) {
+    index = passageIndex(source);
+    passages.set(source, index);
+  }
+  const hit = index.find(pin.quote || '', pin.anchor.head);
+  return hit ? { lo: hit.page, hi: hit.page, context: true } : null;
 }
 
 /** Only draw a selection on the verified lines. A nearby line must be identified as context. */
 function revealPinLines(column: HTMLElement, pin: Pin, range: ReadingLines | null, historical = false) {
   const id = pin.id;
+  range ??= nearbySentence(pin);
   if (range) {
     revealDiagramSource(column, range.lo, range.hi);
     const leaves = lineLeaves(range.lo, range.hi);
@@ -215,7 +241,7 @@ function revealPinLines(column: HTMLElement, pin: Pin, range: ReadingLines | nul
       if (historical)
         lineNote(translateTemplate('핀 #{id}의 변경 이력을 바탕으로 추정한 위치입니다.', { id }), NOTICE_KIND.INFO);
       else if (range.context)
-        lineNote(translateTemplate('핀 #{id}의 원문과 일치하는 주변 문맥입니다.', { id }), NOTICE_KIND.INFO);
+        lineNote(translateTemplate('핀 #{id}의 원문을 바탕으로 추정한 문맥입니다.', { id }), NOTICE_KIND.INFO);
       showLines(leaves, pinPassage(pin, leaves));
       return;
     }

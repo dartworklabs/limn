@@ -18705,6 +18705,126 @@ function useLevel(owner, key) {
   if (rung.el) owner.elSel = rung.el;
 }
 
+// Reading an old map pin must not change its element identity or the editor's selection.
+
+function figureBox(box) {
+  return (
+    isFrac(box) &&
+    box[0] >= 0 &&
+    box[1] >= 0 &&
+    box[2] > 0 &&
+    box[3] > 0 &&
+    box[0] + box[2] <= 1.000001 &&
+    box[1] + box[3] <= 1.000001
+  );
+}
+
+// Preserve an interior drag through translation and independent scaling of both axes.
+// A drag extending outside the original element does not describe a sub-selection.
+function moveWithinFigure(from, to, drag) {
+  if (!figureBox(from) || !figureBox(drag)) return null;
+  const offset = [0, 1].map((axis) => (drag[axis] - from[axis]) / from[axis + 2]);
+  const extent = [0, 1].map((axis) => drag[axis + 2] / from[axis + 2]);
+  if (offset.some((value, axis) => value < -1e-6 || value + extent[axis] > 1.000001)) return null;
+  return [to[0] + offset[0] * to[2], to[1] + offset[1] * to[3], extent[0] * to[2], extent[1] * to[3]];
+}
+
+function uniqueFigurePage(root, pages) {
+  const at = pages.findIndex((page) => page.figure === root);
+  return at >= 0 && !pages.some((page, index) => index !== at && page.figure === root) ? at + 1 : null;
+}
+
+// A figure's root id follows it across page reorders. An independently located ancestor
+// can also follow a subtree moved to another figure. Never guess from the old page number.
+function figureProbe(pin, pages, peers) {
+  const element = pin.el;
+  if (!element || !Array.isArray(element.path) || !element.path[0] || element.path.at(-1) !== element.id) return null;
+  const box = figureBox(element.frac) ? element.frac : figureBox(pin.frac) ? pin.frac : null;
+  const root = uniqueFigurePage(element.path[0], pages);
+  const ancestors = new Map(element.path.slice(0, -1).map((id, depth) => [id, depth]));
+  let nearest = -1;
+  let parent;
+  for (const other of peers) {
+    if (!other.el || !other.mark_page || !figureBox(other.mark) || !pages[other.mark_page - 1]?.figure) continue;
+    const depth = ancestors.get(other.el.id);
+    if (depth === undefined || depth <= nearest || !pin.pdf_build || other.pdf_build !== pin.pdf_build) continue;
+    nearest = depth;
+    parent = other;
+  }
+  if (parent?.mark_page && parent.mark && parent.el) {
+    return { page: parent.mark_page, box: moveWithinFigure(parent.el.frac, parent.mark, box), parent: parent.mark };
+  }
+  if (root) return { page: root, box, parent: null };
+  // A renamed root with a distinctive unchanged title suggests a page only.
+  const label = element.label?.trim();
+  if (element.path.length === 1 && label && new Set(label.match(/[\p{L}\p{N}]/gu)).size >= 6) {
+    const index = pages.findIndex((image) => image.title?.trim() === label);
+    if (index >= 0 && !pages.slice(index + 1).some((image) => image.title?.trim() === label))
+      return { page: index + 1, box: null, parent: null };
+  }
+  return null;
+}
+
+// A pick snippet numbers each source line. Check both stored boundaries on the chosen
+// shape's lines. A truncated ladder or the same statement elsewhere does not suffice.
+function figureSource(anchor, answer) {
+  if (!anchor || !answer.snippet || !answer.lo || !answer.hi || anchor.head.length < 12) return false;
+  const lines = answer.snippet.split('\n');
+  const at = (index) =>
+    lines[index]
+      ?.replace(/^\s*\d+  /, '')
+      .trim()
+      .replace(/\s+/g, ' ');
+  return at(anchor.head_off) === anchor.head && at(answer.hi - answer.lo - anchor.tail_off) === anchor.tail;
+}
+
+// Confirm a renamed element from its map metadata. Parts like "Rect" and component
+// implementations repeat throughout a figure, so neither can identify a shape on its own.
+function figureSelection(pin, answer, root) {
+  const old = pin.el;
+  if (!old || typeof old.id !== 'string' || !Array.isArray(old.path) || !answer.el || answer.rival) return null;
+  const matches = new Map();
+  for (const candidate of [answer.el, ...(answer.levels || []).map((rung) => rung.el)]) {
+    if (
+      !candidate ||
+      typeof candidate.id !== 'string' ||
+      !Array.isArray(candidate.path) ||
+      !figureBox(candidate.frac) ||
+      candidate.path?.[0] !== root ||
+      candidate.path.at(-1) !== candidate.id
+    )
+      continue;
+    if (candidate.id !== old.id) {
+      if (!old.part || old.part !== candidate.part || candidate.path.length < 2 || old.path.length < 2) continue;
+      const named = old.label?.trim();
+      if (named) {
+        if (named !== candidate.label?.trim() || named === old.part || named === old.id) continue;
+      } else {
+        if (candidate !== answer.el || candidate.label || !figureSource(pin.anchor, answer)) continue;
+      }
+      // Refactoring a drawing helper changes the parent path. An unchanged,
+      // distinctive leaf and label can corroborate the hit in the same figure.
+      const leaf = old.id.split('/').at(-1);
+      const stable =
+        old.path[0] === root &&
+        named &&
+        leaf &&
+        leaf === candidate.id.split('/').at(-1) &&
+        leaf !== old.part &&
+        new Set(leaf.match(/[a-zA-Z]/g)).size >= 5 &&
+        new Set(named.match(/[\p{L}\p{N}]/gu)).size >= 5;
+      if (
+        !stable &&
+        (candidate.path.length !== old.path.length ||
+          (candidate.path.at(-2) !== old.path.at(-2) && (!old.impl || old.impl.file !== candidate.impl?.file)))
+      )
+        continue;
+    }
+    matches.set(candidate.id, moveWithinFigure(old.frac, candidate.frac, pin.frac) ?? candidate.frac);
+  }
+  return matches.size === 1 ? [...matches.values()][0] : null;
+}
+
 // ------------------------------------------------ Figure documents: the element a pick chose, its box and path
 // A figure document's pick answers the element under the drag and the ladder of its ancestors; every rung carries its
 // element (levels[].el with id, path root first, label, part, impl and its box `frac` on the pick's page). The composer
@@ -18890,6 +19010,12 @@ function pastPlace(pin) {
 // Whether a figure pin's element is gone from the current build's map (`el_sync` lost) - shown like a lost line.
 function isElementLost(pin) {
   return !!pin && pin.el_sync === ELEMENT_SYNC.LOST;
+}
+// Page evidence never supplies a rectangle or changes an editing target.
+function currentFigurePage(pin) {
+  const root = pin.el?.path?.[0];
+  if (!root || !META || pdoc(pin) !== DOC || !isElementLost(pin)) return null;
+  return uniqueFigurePage(root, META.pages);
 }
 // The card badge of a lost element ('요소 잃음', the warning look of '위치 잃음'), or ''.
 function lostElementTag(pin) {
@@ -21596,6 +21722,209 @@ function locateSourceLines(pin, source, index = sourceIndex(source)) {
   return contextLine(lines, head);
 }
 
+// A reading hint never owns the source coordinates. All offsets refer to the input
+// text (PDF.js compact flow, or a source line), even when markup is discarded.
+
+function letters(value) {
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function grams(text) {
+  const result = new Set();
+  for (let i = 0; i + 3 <= text.length; i++) result.add(text.slice(i, i + 3));
+  return result;
+}
+
+// Smith-Waterman with affine gaps: inserting an entire qualifier costs less
+// than scattering the same number of unrelated characters. Linear space.
+function alignment(query, target) {
+  const row = new Int16Array(target.length + 1);
+  const vertical = new Int16Array(row.length);
+  let best = 0;
+  for (let i = 0; i < query.length; i++) {
+    let diagonal = 0,
+      horizontal = 0;
+    for (let j = 1; j <= target.length; j++) {
+      vertical[j] = Math.max(row[j] - 15, vertical[j] - 1);
+      horizontal = Math.max(row[j - 1] - 15, horizontal - 1);
+      const score = Math.max(0, diagonal + (query[i] === target[j - 1] ? 12 : -6), vertical[j], horizontal);
+      diagonal = row[j];
+      row[j] = score;
+      best = Math.max(best, score);
+    }
+  }
+  return best / 12;
+}
+
+// For substantial rewrites insist on multiple disjoint runs in order, including
+// one longer phrase. A single unchanged clause cannot identify the whole sentence.
+function orderedRuns(query, target) {
+  let cursor = 0,
+    count = 0,
+    covered = 0,
+    longest = 0,
+    first = -1,
+    last = 0;
+  for (let i = 0; i + 4 <= query.length; i++) {
+    const seed = query.slice(i, i + 4);
+    const start = target.indexOf(seed, cursor);
+    if (start < 0 || target.indexOf(seed, start + 1) >= 0) continue;
+    let size = 4;
+    while (i + size < query.length && query[i + size] === target[start + size]) size++;
+    if (first < 0) first = i;
+    last = i + size;
+    cursor = start + size;
+    covered += size;
+    count++;
+    longest = Math.max(longest, size);
+    i += size - 1;
+  }
+  return (
+    count >= 3 && longest >= 8 && covered >= Math.max(20, query.length * 0.25) && last - first >= query.length * 0.5
+  );
+}
+
+function sentences(text, page) {
+  const rows = [];
+  for (const part of text.matchAll(/[^.!?。！？\u0005]+/gu)) {
+    if (part[0].length > 320) continue;
+    const value = letters(part[0]);
+    if (value.length < 10) continue;
+    rows.push({ page, start: part.index, end: part.index + part[0].length, text: value });
+  }
+  return rows;
+}
+
+// Only use the part of an anchor containing the selection. If a list title changed,
+// its item body supplies context. Do not use arbitrary sentences from a long paragraph.
+function probes(quote, head) {
+  const selection = letters(quote);
+  if (quote && !/\p{L}/u.test(selection)) return new Set();
+  const queries = new Set();
+  if (selection.length >= 12) queries.add(selection.slice(0, 240));
+  const fragments = sentences(quote, 0);
+  if (fragments.length > 1) {
+    queries.add(fragments[0].text);
+    queries.add(fragments[fragments.length - 1].text);
+  }
+  const source = head.replace(/\\(?:cite\w*|ref|label)\{[^{}]*\}/gu, '').replace(/\\[a-zA-Z]+/gu, '');
+  const parts = sentences(source, 0);
+  const related = parts.filter((part) => selection && part.text.includes(selection));
+  if (related.length === 1) queries.add(related[0].text);
+  else if (selection) {
+    // A label may have changed before the body was rewritten. Require
+    // corroboration from the item, not merely the presence of a list wrapper.
+    const seeds = grams(selection);
+    const overlaps = parts
+      .map((part) => ({ part, shared: [...seeds].filter((key) => part.text.includes(key)).length }))
+      .sort((left, right) => right.shared - left.shared);
+    const first = overlaps[0];
+    if (first && first.shared >= Math.max(3, seeds.size * 0.35) && first.shared >= (overlaps[1]?.shared || 0) + 2)
+      queries.add(first.part.text);
+    if (
+      parts.length === 1 &&
+      /^\s*\\item\b/u.test(head) &&
+      parts[0].text.length >= 40 &&
+      [...seeds].some((key) => parts[0].text.includes(key))
+    )
+      queries.add(parts[0].text);
+  } else if (parts.length && letters(source).length >= 24 && !/^\s*\\item\s*\\textbf\{[^{}]*\}\s*$/u.test(head)) {
+    queries.add(parts[0].text);
+    queries.add(parts[parts.length - 1].text);
+  }
+  return queries;
+}
+
+/** Retrieve by rare character trigrams, then compare order and coverage of the
+ * strongest candidates. A repeated or near-equal runner-up vetoes the suggestion. */
+function passageIndex(pages) {
+  const postings = new Map();
+  // An incomplete index must never make a duplicate look unique.
+  let nextPage = pages.reduce((total, page) => total + page.length, 0) <= 500_000 ? 0 : pages.length;
+  function prepare(budget) {
+    while (nextPage < pages.length && budget > 0) {
+      const pageIndex = nextPage++;
+      const page = pages[pageIndex];
+      budget -= page.length + 1;
+      for (const row of sentences(page, pageIndex + 1)) {
+        for (const key of grams(row.text)) {
+          const list = postings.get(key);
+          if (!list) postings.set(key, [row]);
+          else if (list.length <= 32) list.push(row);
+        }
+      }
+    }
+    return nextPage === pages.length;
+  }
+  function find(quote, head) {
+    if (quote.length > 2048 || head.length > 4096) return null;
+    prepare(Infinity);
+    const scores = new Map();
+    const eligible = new Set();
+    const quoteLength = letters(quote).length;
+    for (const query of probes(quote, head)) {
+      const keys = grams(query);
+      if (keys.size < 10 || new Set(query.match(/\p{L}/gu)).size < 6) continue;
+      // A shared model name, citation or URL in a different script is not
+      // independent evidence about the prose around it.
+      const localKeys = [...keys].filter((key) =>
+        /^[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+$/u.test(key),
+      );
+      const votes = new Map();
+      for (const key of keys) {
+        const list = postings.get(key);
+        if (!list || list.length > 32) continue;
+        const weight = 1 / Math.sqrt(list.length);
+        for (const row of list) votes.set(row, (votes.get(row) || 0) + weight);
+      }
+      const candidates = [...votes].sort((left, right) => right[1] - left[1]);
+      for (const [row, vote] of candidates.slice(0, 5)) {
+        if (vote < 3 || vote < candidates[0][1] * 0.45) break;
+        const corroborated =
+          localKeys.length < 12 ||
+          localKeys.filter((key) => row.text.includes(key)).length >= Math.max(3, localKeys.length * 0.12);
+        const length = Math.min(query.length, row.text.length);
+        const aligned = alignment(query, row.text);
+        const coverage = aligned / length;
+        if (vote < length * 0.08 || aligned < 9) continue;
+        const strong = coverage >= 0.46 && vote >= 4 && row.text.length <= query.length * 2;
+        const distributed = aligned >= 18 && coverage >= 0.32 && vote >= length * 0.16;
+        const dispersed =
+          head.length > 0 &&
+          query.length > quoteLength &&
+          !strong &&
+          !distributed &&
+          aligned >= 15 &&
+          vote >= 12 &&
+          vote >= length * 0.15 &&
+          row.text.length <= query.length * 1.5 &&
+          query.length <= row.text.length * 1.5 &&
+          orderedRuns(query, row.text);
+        // Even an ineligible near-match casts doubt on its neighbours.
+        // A large raw selection needs support on each side of the rewrite.
+        // With a contextual anchor we can also use a surviving clause.
+        const supported =
+          query.length < 40 ||
+          query.length > quoteLength ||
+          [query.slice(0, Math.floor(query.length / 2)), query.slice(Math.floor(query.length / 2))].every(
+            (part) => [...grams(part)].filter((key) => row.text.includes(key)).length >= 3,
+          );
+        if (corroborated && supported && (strong || distributed || dispersed)) eligible.add(row);
+        const score = aligned * coverage * Math.log2(1 + vote);
+        scores.set(row, Math.max(scores.get(row) || 0, score));
+      }
+    }
+    const [best, next] = [...scores].sort((left, right) => right[1] - left[1]);
+    if (!best || !eligible.has(best[0]) || (next && next[1] >= best[1] * 0.62)) return null;
+    const { page, start, end } = best[0];
+    return { page, start, end };
+  }
+  return { find, prepare };
+}
+
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 
 let PENDING_PIN_JUMP = null;
@@ -21781,13 +22110,38 @@ async function jumpAfterChange(
     document.body.classList.contains('revision-open')
   )
     return;
-  const valid = mapped && mapped.lo >= 1 && mapped.hi >= mapped.lo && mapped.hi <= source.length;
+  const valid =
+    mapped &&
+    mapped.lo >= 1 &&
+    mapped.hi >= mapped.lo &&
+    mapped.hi <= source.length &&
+    (!mapped.evidence || source[mapped.lo - 1]?.trim() === mapped.evidence);
   revealPinLines(column, pin, valid ? { ...mapped, context: true } : nearby, !!valid);
+}
+
+// Whole-document evidence only. A snippet cannot rule out another occurrence.
+const passages = new WeakMap();
+function nearbySentence(pin) {
+  const source = MARKDOWN_VIEW.lines;
+  if (
+    (pin.kind !== 'lines' && pin.kind !== 'md:paragraph') ||
+    !pin.anchor?.head ||
+    /^\s*(?:!\[|~~~|```|\$\$)/u.test(pin.anchor.head)
+  )
+    return null;
+  let index = passages.get(source);
+  if (!index) {
+    index = passageIndex(source);
+    passages.set(source, index);
+  }
+  const hit = index.find(pin.quote || '', pin.anchor.head);
+  return hit ? { lo: hit.page, hi: hit.page, context: true } : null;
 }
 
 /** Only draw a selection on the verified lines. A nearby line must be identified as context. */
 function revealPinLines(column, pin, range, historical = false) {
   const id = pin.id;
+  range ??= nearbySentence(pin);
   if (range) {
     revealDiagramSource(column, range.lo, range.hi);
     const leaves = lineLeaves(range.lo, range.hi);
@@ -21795,7 +22149,7 @@ function revealPinLines(column, pin, range, historical = false) {
       if (historical)
         lineNote(translateTemplate('핀 #{id}의 변경 이력을 바탕으로 추정한 위치입니다.', { id }), NOTICE_KIND.INFO);
       else if (range.context)
-        lineNote(translateTemplate('핀 #{id}의 원문과 일치하는 주변 문맥입니다.', { id }), NOTICE_KIND.INFO);
+        lineNote(translateTemplate('핀 #{id}의 원문을 바탕으로 추정한 문맥입니다.', { id }), NOTICE_KIND.INFO);
       showLines(leaves, pinPassage(pin, leaves));
       return;
     }
@@ -26422,7 +26776,7 @@ async function readIndex(doc, index) {
 function getIndex(doc) {
   let index = indexes.get(doc);
   if (!index) {
-    index = { pages: [], results: new Map(), reviews: new Map(), reading: null, repaint: false };
+    index = { pages: [], results: new Map(), reviews: new Map(), contexts: new Set(), reading: null, repaint: false };
     indexes.set(doc, index);
   }
   return index;
@@ -26450,13 +26804,48 @@ function reviewKey(pin) {
     !pin.est ||
     pinState(pin) !== PIN_STATE.REVIEW ||
     (Array.isArray(pin.boxes) && pin.boxes.some(isPiece)) ||
-    !isTextSelection(pin) ||
-    !pin.quote ||
-    pin.quote.length < 4 ||
-    pin.quote.length > 2048
+    !paragraphEvidence(pin)
   )
     return null;
-  return JSON.stringify([pin.quote, pin.anchor?.head?.slice(0, 256)]);
+  return JSON.stringify([pin.quote, pin.anchor?.head]);
+}
+
+function paragraphEvidence(pin) {
+  return (
+    (pin.quote?.length || 0) <= 2048 &&
+    (pin.anchor?.head?.length || 0) <= 4096 &&
+    ((isTextSelection(pin) && (pin.quote?.length || 0) >= 4) ||
+      (!pin.quote &&
+        !pin.el &&
+        pin.kind === 'paragraph' &&
+        !!pin.anchor?.head &&
+        typeof pin.lo === 'number' &&
+        typeof pin.hi === 'number'))
+  );
+}
+
+function estimatedSentence(pin) {
+  const doc = readingDocument(),
+    key = reviewKey(pin);
+  return !!(doc && key && indexes.get(doc)?.contexts.has(key));
+}
+
+function sentencePieces(index, pin) {
+  const search = (index.passages ??= passageIndex(index.pages));
+  const hit = search.find(pin.quote || '', pin.anchor?.head || '');
+  const page = hit && dragPage(hit.page)?.page;
+  return hit && page ? quotationPieces(page, hit) : null;
+}
+
+// A completed pin never paints automatically. Reuse the document index on demand.
+async function locateSentence(pin) {
+  const doc = readingDocument();
+  if (!doc || !paragraphEvidence(pin) || pdoc(pin) !== DOC) return null;
+  const index = getIndex(doc);
+  if (!(await (index.reading ??= readIndex(doc, index))) || readingDocument() !== doc) return null;
+  const key = reviewKey(pin);
+  if (key && index.reviews.has(key)) return recoveredQuote(pin);
+  return constrained(pin, sentencePieces(index, pin));
 }
 
 function reviewPending(pin) {
@@ -26467,10 +26856,10 @@ function reviewPending(pin) {
 
 function recoveredQuote(pin) {
   const doc = readingDocument();
-  if (!doc || !pin.quote || pdoc(pin) !== DOC || !isTextSelection(pin)) return null;
+  if (!doc || pdoc(pin) !== DOC || !paragraphEvidence(pin)) return null;
   const index = indexes.get(doc);
   const key = reviewKey(pin);
-  return constrained(pin, index?.results.get(pin.quote) || (key ? index?.reviews.get(key) : null));
+  return constrained(pin, (pin.quote && index?.results.get(pin.quote)) || (key ? index?.reviews.get(key) : null));
 }
 
 function resolveText(index, quote) {
@@ -26504,16 +26893,34 @@ async function recoverQuotes(pins, redraw) {
   try {
     const ready = await (index.reading ??= readIndex(doc, index));
     if (readingDocument() !== doc) return;
+    // Keep painting and handling input even when a manuscript has many reviews.
+    let slice = performance.now();
+    async function pause() {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      slice = performance.now();
+      return readingDocument() === doc;
+    }
     for (const quote of pending) {
+      if (performance.now() - slice > 8 && !(await pause())) return;
       index.results.set(quote, ready ? resolveText(index, quote) : null);
     }
     for (const [key, pin] of reviews) {
+      if (performance.now() - slice > 8 && !(await pause())) return;
       const hit =
         ready && pin.quote && !index.results.get(pin.quote)
           ? reviewPassage(index.pages, pin.quote, pin.anchor?.head || '')
           : null;
       const page = hit && dragPage(hit.page)?.page;
-      index.reviews.set(key, hit && page ? quotationPieces(page, hit) : null);
+      let pieces = hit && page ? quotationPieces(page, hit) : null;
+      if (ready && !pieces && !index.results.get(pin.quote || '')) {
+        const search = (index.passages ??= passageIndex(index.pages));
+        while (!search.prepare(12000)) {
+          if (performance.now() - slice > 8 && !(await pause())) return;
+        }
+        pieces = sentencePieces(index, pin);
+        if (pieces) index.contexts.add(key);
+      }
+      index.reviews.set(key, pieces);
     }
     requestAnimationFrame(() => {
       if (readingDocument() === doc) redraw();
@@ -30089,7 +30496,7 @@ function card(pin) {
         .pop(),
     tags = []; // loc stays in the copy format
   const past = pastPlace(pin);
-  const reading = past && pin.quote ? recoveredQuote(pin) : null;
+  const reading = past ? recoveredQuote(pin) : null;
   if (pin.stale && !reading)
     tags.push(
       html`<span class="badge badge-warning" data-tip="${TIP_TEXT.stale}">${lucideIcon('triangle-alert')}위치 잃음</span>`,
@@ -30107,7 +30514,9 @@ function card(pin) {
         )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
       );
   }
-  if (reading)
+  if (reading && estimatedSentence(pin))
+    tags.push(html`<span class="badge">${lucideIcon('search')}${translate('문맥으로 추정한 문장')}</span>`);
+  else if (reading)
     tags.push(
       html`<span class="badge" data-tip="${translate('현재 PDF에서 인용문과 일치하는 구절을 찾았습니다. 저장된 줄 범위는 그대로입니다.')}">${lucideIcon('search')}${translate('인용문 위치 추정')}</span>`,
     );
@@ -30227,7 +30636,7 @@ function card(pin) {
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
   // Only the explicit change action leaves the manuscript.
-  const at = past ? reading?.[0].page : pinPlace(pin).page,
+  const at = past ? reading?.[0].page : pin.el && isElementLost(pin) ? currentFigurePage(pin) : pinPlace(pin).page,
     page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '',
     viewTip = past && !reading ? translate('카드 펼치기') : TIP_TEXT.view;
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
@@ -30745,6 +31154,67 @@ function projectSelection(drag, from, to) {
   return out;
 }
 
+// A range diff loses intermediate identities. Follow just one evidenced line,
+// not the enclosing replacement hunk. Stop at a deletion without a matching replacement.
+function tracePassage(pin, patches) {
+  if (!pin.lo || pin.lo !== pin.hi || !pin.anchor?.head || patches.length > 6) return null;
+  let line = pin.lo;
+  let text = pin.anchor.head.trim();
+  let path = pin.rel_path;
+  let changed = false;
+  for (const patch of patches) {
+    const step = trackPatch({ ...pin, rel_path: path, lo: line, hi: line }, patch);
+    if (!step || (path && path !== step.path)) return null;
+    path = step.path;
+    if (!step.prior.length) {
+      if (!step.lo || step.lo !== step.hi) return null;
+      line = step.lo;
+      continue;
+    }
+    if (
+      step.prior[0].trim().replace(/\s+/gu, ' ') !== text.replace(/\s+/gu, ' ') ||
+      text.length < 16 ||
+      text.length > 2048
+    )
+      return null;
+    const found = matchLine(text, step.added);
+    if (!found) return null;
+    text = found.text;
+    line = found.line;
+    changed = true;
+  }
+  return changed ? { lo: line, hi: line, text } : null;
+}
+
+// Compare distinctive shingles on both sides of a move. Repeated copies and
+// competing near-duplicates supply no evidence about which occurrence survived.
+function matchLine(text, blocks) {
+  const keys = new Set();
+  for (let i = 0; i + 6 <= text.length; i++) keys.add(text.slice(i, i + 6));
+  if (keys.size < 10) return null;
+  let best = 0,
+    runner = 0;
+  let match = null;
+  for (const block of blocks) {
+    for (const [i, raw] of block.lines.entries()) {
+      const target = raw.trim();
+      if (target.length < text.length * 0.5 || target.length > text.length * 2) continue;
+      const seen = new Set();
+      for (let j = 0; j + 6 <= target.length; j++) {
+        const gram = target.slice(j, j + 6);
+        if (keys.has(gram)) seen.add(gram);
+      }
+      const score = seen.size / keys.size;
+      if (score > best) {
+        runner = best;
+        best = score;
+        match = { line: block.start + i, text: target };
+      } else runner = Math.max(runner, score);
+    }
+  }
+  return best >= 0.55 && best - runner >= 0.2 ? match : null;
+}
+
 // Structural evidence for reading pins. Source strings are never evaluated or used as file paths.
 
 
@@ -30990,6 +31460,31 @@ function movedBlock(pin, track) {
   return hits.length === 1 ? hits[0] : null;
 }
 
+// Only a failed net projection warrants additional reads. A history page may
+// omit merge parents or intervening commits. Require a real, contiguous path.
+async function followRewrites(pin, rows, base, current) {
+  const stop = rows.indexOf(base);
+  if (stop < 2 || stop > 6 || !pin.rel_path || pin.lo !== pin.hi || !pin.anchor?.head || pin.kind?.startsWith('env:'))
+    return null;
+  const steps = rows.slice(0, stop);
+  if (!steps.every((row, index) => row.parents?.length === 1 && row.parents[0] === rows[index + 1].id)) return null;
+  const patches = [];
+  const deadline = performance.now() + 1500;
+  for (const step of steps.reverse()) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (!current() || remaining < 100) return null;
+    const { data } = await api('GET /api/revision-diff', {
+      query: withDocQuery('?commit=' + encodeURIComponent(step.id), pdoc(pin)),
+      silent: true,
+      wait: remaining,
+    });
+    if (!current() || data.truncated !== false || data.id !== step.id || data.base || data.diff.length > 524288)
+      return null;
+    patches.push(data.diff);
+  }
+  return tracePassage(pin, patches);
+}
+
 // A range of commits is read as one patch. It may change the line count before a
 // pin without ever touching the selection (and therefore has no pin-scoped hunks).
 async function readHistory(pin, current) {
@@ -31072,6 +31567,22 @@ async function readHistory(pin, current) {
     !patch.files?.some((file) => file.old_path === pin.rel_path && file.path === track.path)
   )
     return null;
+  if (
+    range &&
+    !moved &&
+    pin.lo === pin.hi &&
+    track.prior.length === 1 &&
+    track.prior[0].trim().replace(/\s+/gu, ' ') === pin.anchor?.head?.trim().replace(/\s+/gu, ' ') &&
+    (pin.kind === 'paragraph' || pin.kind === 'lines' || pin.kind === 'md:paragraph')
+  ) {
+    const direct = tracePassage(pin, [patch.diff]);
+    const traced = direct ?? (await followRewrites(pin, rows, base, current).catch(() => null));
+    // The hunk's first line is not evidence when a rewrite could not be traced.
+    if (!current() || !traced) return null;
+    track.lo = traced.lo;
+    track.hi = traced.hi;
+    track.evidence = traced.text;
+  }
   return track;
 }
 
@@ -31079,7 +31590,9 @@ async function historyLines(pin) {
   const doc = DOC,
     stamp = META?.src_mtime;
   const track = await readHistory(pin, () => DOC === doc && META?.src_mtime === stamp);
-  return track?.lo && track.hi && track.hi - track.lo < 80 ? { lo: track.lo, hi: track.hi } : null;
+  return track?.lo && track.hi && track.hi - track.lo < 80
+    ? { lo: track.lo, hi: track.hi, evidence: track.evidence }
+    : null;
 }
 
 // Recover a source object's current PDF boxes without rebinding the saved pin.
@@ -31098,6 +31611,9 @@ function identifySource(pin, window, track) {
   const lines = window.text?.split('\n');
   if (!lines || lines.length !== window.hi - window.lo + 1) return null;
   const start = window.lo;
+  if (track?.evidence && track.lo && track.hi === track.lo) {
+    return lines[track.lo - start]?.trim() === track.evidence ? { lo: track.lo, hi: track.lo } : null;
+  }
   const found = matchStructure(pin, lines, start, track?.prior, track?.renames);
   if (found) return found;
   if (sourceObject(pin)) {
@@ -31308,103 +31824,6 @@ function locatePixels(previous, drag, pages) {
   )
     return null;
   return { page: best.page, frac: [best.x / size, best.y / size, best.span / size, best.depth / size] };
-}
-
-// Reading an old map pin must not change its element identity or the editor's selection.
-
-function figureBox(box) {
-  return (
-    isFrac(box) &&
-    box[0] >= 0 &&
-    box[1] >= 0 &&
-    box[2] > 0 &&
-    box[3] > 0 &&
-    box[0] + box[2] <= 1.000001 &&
-    box[1] + box[3] <= 1.000001
-  );
-}
-
-// Preserve an interior drag through translation and independent scaling of both axes.
-// A drag extending outside the original element does not describe a sub-selection.
-function moveWithinFigure(from, to, drag) {
-  if (!figureBox(from) || !figureBox(drag)) return null;
-  const offset = [0, 1].map((axis) => (drag[axis] - from[axis]) / from[axis + 2]);
-  const extent = [0, 1].map((axis) => drag[axis + 2] / from[axis + 2]);
-  if (offset.some((value, axis) => value < -1e-6 || value + extent[axis] > 1.000001)) return null;
-  return [to[0] + offset[0] * to[2], to[1] + offset[1] * to[3], extent[0] * to[2], extent[1] * to[3]];
-}
-
-// A figure's root id follows it across page reorders. An independently located ancestor
-// can also follow a subtree moved to another figure. Never guess from the old page number.
-function figureProbe(pin, pages, peers) {
-  const element = pin.el;
-  if (!element || !Array.isArray(element.path) || !element.path[0] || element.path.at(-1) !== element.id) return null;
-  const box = figureBox(element.frac) ? element.frac : figureBox(pin.frac) ? pin.frac : null;
-  const root = pages.findIndex((image) => image.figure === element.path[0]);
-  const ancestors = new Map(element.path.slice(0, -1).map((id, depth) => [id, depth]));
-  let nearest = -1;
-  let parent;
-  for (const other of peers) {
-    if (!other.el || !other.mark_page || !figureBox(other.mark) || !pages[other.mark_page - 1]?.figure) continue;
-    const depth = ancestors.get(other.el.id);
-    if (depth === undefined || depth <= nearest || !pin.pdf_build || other.pdf_build !== pin.pdf_build) continue;
-    nearest = depth;
-    parent = other;
-  }
-  if (parent?.mark_page && parent.mark && parent.el) {
-    return { page: parent.mark_page, box: moveWithinFigure(parent.el.frac, parent.mark, box), parent: parent.mark };
-  }
-  if (root >= 0) return { page: root + 1, box, parent: null };
-  // A renamed root with a distinctive unchanged title suggests a page only.
-  const label = element.label?.trim();
-  if (element.path.length === 1 && label && new Set(label.match(/[\p{L}\p{N}]/gu)).size >= 6) {
-    const index = pages.findIndex((image) => image.title?.trim() === label);
-    if (index >= 0 && !pages.slice(index + 1).some((image) => image.title?.trim() === label))
-      return { page: index + 1, box: null, parent: null };
-  }
-  return null;
-}
-
-// A pick snippet numbers each source line. Check both stored boundaries on the chosen
-// shape's lines. A truncated ladder or the same statement elsewhere does not suffice.
-function figureSource(anchor, answer) {
-  if (!anchor || !answer.snippet || !answer.lo || !answer.hi || anchor.head.length < 12) return false;
-  const lines = answer.snippet.split('\n');
-  const at = (index) =>
-    lines[index]
-      ?.replace(/^\s*\d+  /, '')
-      .trim()
-      .replace(/\s+/g, ' ');
-  return at(anchor.head_off) === anchor.head && at(answer.hi - answer.lo - anchor.tail_off) === anchor.tail;
-}
-
-// Confirm a renamed element from its map metadata. Parts like "Rect" and component
-// implementations repeat throughout a figure, so neither can identify a shape on its own.
-function figureSelection(pin, answer, root) {
-  const old = pin.el;
-  if (!old || !answer.el || answer.rival) return null;
-  const matches = new Map();
-  for (const candidate of [answer.el, ...(answer.levels || []).map((rung) => rung.el)]) {
-    if (
-      !candidate ||
-      !figureBox(candidate.frac) ||
-      candidate.path?.[0] !== root ||
-      candidate.path.at(-1) !== candidate.id
-    )
-      continue;
-    if (candidate.id !== old.id) {
-      if (old.part !== candidate.part || candidate.path.length !== old.path.length || old.path.length < 2) continue;
-      const named = old.label?.trim();
-      if (named) {
-        if (named !== candidate.label?.trim() || named === old.part || named === old.id) continue;
-      } else {
-        if (candidate !== answer.el || candidate.label || !figureSource(pin.anchor, answer)) continue;
-      }
-      if (candidate.path.at(-2) !== old.path.at(-2) && (!old.impl || old.impl.file !== candidate.impl?.file)) continue;
-    }
-    matches.set(candidate.id, moveWithinFigure(old.frac, candidate.frac, pin.frac) ?? candidate.frac);
-  }
-  return matches.size === 1 ? [...matches.values()][0] : null;
 }
 
 // Only read immutable page images already served by this document. Never start a
@@ -31875,6 +32294,10 @@ async function readPassage(pin, place) {
         // A document may not have readable Git history. Never open the comparison as a fallback.
       }
     }
+    if (!pieces && past && !structural && current()) {
+      pieces = await locateSentence(pin);
+      context = !!pieces;
+    }
     if (!pieces && past && !structural && current() && pin.anchor?.head) {
       const nearby = await readSourcePlace(pin, current).catch(() => null);
       if (nearby?.length) {
@@ -31906,7 +32329,7 @@ async function readPassage(pin, place) {
     }
   }
   if (pieces && context)
-    lineNote(translateTemplate('핀 #{id}의 원문과 일치하는 주변 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
+    lineNote(translateTemplate('핀 #{id}의 원문을 바탕으로 추정한 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
   if (pieces) flashPassage(pin.id, pieces, true, place);
   else if ((lost || past || (pin.est && pin.kind === 'region')) && pin.page > 0 && META?.pages[pin.page - 1]) {
     lineNote(
@@ -34181,26 +34604,30 @@ function unplacedReviews(pins) {
   const groups = new Map();
   for (const pin of pins) {
     if (reviewPending(pin)) continue;
-    const ids = groups.get(pin.page) || [];
-    ids.push(pin.id);
-    groups.set(pin.page, ids);
+    const figure = pin.el && currentFigurePage(pin);
+    const page = figure || pin.page;
+    const key = (figure ? 'figure:' : 'old:') + page;
+    const group = groups.get(key) || { page, figure: !!figure, ids: [] };
+    group.ids.push(pin.id);
+    groups.set(key, group);
   }
   for (const row of $$('#doc .review-unplaced')) {
     if (!(row instanceof HTMLElement)) continue;
-    const page = Number(row.dataset.page);
-    if (groups.get(page)?.join(',') === row.dataset.ids) groups.delete(page);
+    const key = row.dataset.group || '';
+    if (groups.get(key)?.ids.join(',') === row.dataset.ids) groups.delete(key);
     else row.remove();
   }
-  for (const [page, ids] of groups) {
+  for (const [key, { page, figure, ids }] of groups) {
     const wrapper = (document.getElementById('p' + page) || document.getElementById('p1'))?.parentElement;
     if (!wrapper) continue;
     const row = document.createElement('div');
     row.className = 'review-unplaced';
     row.dataset.page = String(page);
     row.dataset.ids = ids.join(',');
+    row.dataset.group = key;
     setHtml(
       row,
-      html`<span>${translateTemplate('이전 {page}쪽 · 위치 미확인', { page })}</span>${ids.map((id) => html`<button type="button" class="badge-review" data-act="mark-jump" data-id="${id}" aria-label="${translateTemplate('검토 핀 #{id} 열기', { id })}">#${id}</button>`)}`,
+      html`<span>${figure ? translateTemplate('{page}쪽 그림 · 세부 위치 미확인', { page }) : translateTemplate('이전 {page}쪽 · 위치 미확인', { page })}</span>${ids.map((id) => html`<button type="button" class="badge-review" data-act="mark-jump" data-id="${id}" aria-label="${translateTemplate('검토 핀 #{id} 열기', { id })}">#${id}</button>`)}`,
     );
     wrapper.appendChild(row);
   }
@@ -34229,16 +34656,22 @@ function marks() {
   const unplaced = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
+    if (pin.el && isElementLost(pin) && pinState(pin) === PIN_STATE.REVIEW) {
+      unplaced.push(pin);
+      return;
+    }
     const disputed = disputedRow(pin);
     const past = pastPlace(pin);
+    const paragraph =
+      past && !pin.quote && pin.kind === 'paragraph' && !!pin.anchor?.head && pinState(pin) === PIN_STATE.REVIEW;
     const collapsed = pin.quote && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id);
     const reading = disputed
       ? rowQuote(pin, disputed)
-      : (past || (pin.est && collapsed)) && pin.quote
+      : paragraph || ((past || (pin.est && collapsed)) && pin.quote)
         ? recoveredQuote(pin)
         : null;
     if ((disputed || past) && !reading) {
-      if (past && pin.quote) missing.push(pin);
+      if (paragraph || (past && pin.quote)) missing.push(pin);
       if (pinState(pin) === PIN_STATE.REVIEW) unplaced.push(pin);
       return;
     }
@@ -34251,6 +34684,7 @@ function marks() {
         ? pinQuotePieces(pin)
         : null);
     // Keep an uncertain range visible without painting the entire paragraph as selected.
+    const sentence = !!reading && !disputed && estimatedSentence(pin);
     const rangeOnly = !focus && pin.est && collapsed && isTextSelection(pin);
     if (rangeOnly) missing.push(pin);
     const places = (focus || pinPieces(pin)).flatMap((piece) => {
@@ -34271,17 +34705,19 @@ function marks() {
       pin.id +
       ' · ' +
       (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)')) +
-      (rangeOnly
-        ? ' · ' + translate('원문 범위만 확인됨 · 정확한 구절을 찾지 못했습니다')
-        : est
-          ? ' ' + translate('(PDF가 새로 만들어져 위치는 추정입니다)')
-          : '') +
+      (sentence
+        ? ' · ' + translate('문맥으로 추정한 문장')
+        : rangeOnly
+          ? ' · ' + translate('원문 범위만 확인됨 · 정확한 구절을 찾지 못했습니다')
+          : est
+            ? ' ' + translate('(PDF가 새로 만들어져 위치는 추정입니다)')
+            : '') +
       (isElementLost(pin) ? ' · ' + translate('요소 잃음') : '');
     places.forEach((place, index) => {
       const mark = document.createElement('div');
       mark.className =
         'mark' +
-        (focus && pin.quote ? ' quoted' : '') +
+        (sentence ? ' sentence' : focus && pin.quote ? ' quoted' : '') +
         (rangeOnly ? ' range-only' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
@@ -34435,7 +34871,11 @@ function jumpPin(id) {
     DONE_ALL.find((x) => x.id === id && pdoc(x) === DOC);
   if (!pin) {
     const reviewed = REVIEW_ALL.find((listed) => listed.id === id);
-    if (reviewed && docInfo(pdoc(reviewed))) {
+    if (reviewed && !docInfo(pdoc(reviewed))) {
+      lineNote(translateTemplate('핀 #{id}의 문서가 현재 목록에 없습니다.', { id }), NOTICE_KIND.INFO);
+      return;
+    }
+    if (reviewed) {
       const docKey = pdoc(reviewed),
         opening = switchDoc(docKey),
         visit = SWITCHSEQ;

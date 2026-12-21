@@ -91,6 +91,19 @@ class ReadingFigure(BrowserBase):
         fallback = {"kind": "page", "page": 2, "pieces": []}
         self.assertEqual(rest, [fallback, fallback, None])
 
+    def test_missing_review_uses_only_the_verified_figure_page(self):
+        page = self.open(0)
+        page.evaluate("() => switchDoc('fig')")
+        settle(page)
+        page.evaluate("""() => {
+          setReviewAll([{state:'review',doc:'fig',id:901,el_sync:'lost',page:1,est:true,
+            frac:[0.1,0.5,0.4,0.3],el:{id:'B2/old',path:['B2','B2/old'],part:'Path'}}]);
+          marks();
+        }""")
+        self.assertEqual(page.locator("#p2 ~ .review-unplaced button").all_text_contents(), ["#901"])
+        self.assertEqual(page.locator('.mark[data-pin="901"]').count(), 0)
+        self.assertEqual(page.evaluate("REVIEW_ALL[0].page"), 1)
+
     def test_moved_parent_projects_a_child_and_a_renamed_root_only_suggests_a_page(self):
         """An old page can now hold a different drawing. Only related map evidence can relocate a pin."""
         page = self.open(0)

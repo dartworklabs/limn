@@ -23,13 +23,18 @@ function moveWithinFigure(from: unknown, to: number[], drag: unknown) {
   return [to[0] + offset[0] * to[2], to[1] + offset[1] * to[3], extent[0] * to[2], extent[1] * to[3]];
 }
 
+function uniqueFigurePage(root: string, pages: PageImage[]) {
+  const at = pages.findIndex((page) => page.figure === root);
+  return at >= 0 && !pages.some((page, index) => index !== at && page.figure === root) ? at + 1 : null;
+}
+
 // A figure's root id follows it across page reorders. An independently located ancestor
 // can also follow a subtree moved to another figure. Never guess from the old page number.
 function figureProbe(pin: Pin, pages: PageImage[], peers: Pin[]) {
   const element = pin.el;
   if (!element || !Array.isArray(element.path) || !element.path[0] || element.path.at(-1) !== element.id) return null;
   const box = figureBox(element.frac) ? element.frac : figureBox(pin.frac) ? pin.frac : null;
-  const root = pages.findIndex((image) => image.figure === element.path[0]);
+  const root = uniqueFigurePage(element.path[0], pages);
   const ancestors = new Map(element.path.slice(0, -1).map((id, depth) => [id, depth]));
   let nearest = -1;
   let parent: Pin | undefined;
@@ -43,7 +48,7 @@ function figureProbe(pin: Pin, pages: PageImage[], peers: Pin[]) {
   if (parent?.mark_page && parent.mark && parent.el) {
     return { page: parent.mark_page, box: moveWithinFigure(parent.el.frac, parent.mark, box), parent: parent.mark };
   }
-  if (root >= 0) return { page: root + 1, box, parent: null };
+  if (root) return { page: root, box, parent: null };
   // A renamed root with a distinctive unchanged title suggests a page only.
   const label = element.label?.trim();
   if (element.path.length === 1 && label && new Set(label.match(/[\p{L}\p{N}]/gu)).size >= 6) {
@@ -71,29 +76,47 @@ function figureSource(anchor: PinAnchor | undefined, answer: PickAnswer) {
 // implementations repeat throughout a figure, so neither can identify a shape on its own.
 function figureSelection(pin: Pin, answer: PickAnswer, root: string) {
   const old = pin.el;
-  if (!old || !answer.el || answer.rival) return null;
+  if (!old || typeof old.id !== 'string' || !Array.isArray(old.path) || !answer.el || answer.rival) return null;
   const matches = new Map<string, number[]>();
   for (const candidate of [answer.el, ...(answer.levels || []).map((rung) => rung.el)]) {
     if (
       !candidate ||
+      typeof candidate.id !== 'string' ||
+      !Array.isArray(candidate.path) ||
       !figureBox(candidate.frac) ||
       candidate.path?.[0] !== root ||
       candidate.path.at(-1) !== candidate.id
     )
       continue;
     if (candidate.id !== old.id) {
-      if (old.part !== candidate.part || candidate.path.length !== old.path.length || old.path.length < 2) continue;
+      if (!old.part || old.part !== candidate.part || candidate.path.length < 2 || old.path.length < 2) continue;
       const named = old.label?.trim();
       if (named) {
         if (named !== candidate.label?.trim() || named === old.part || named === old.id) continue;
       } else {
         if (candidate !== answer.el || candidate.label || !figureSource(pin.anchor, answer)) continue;
       }
-      if (candidate.path.at(-2) !== old.path.at(-2) && (!old.impl || old.impl.file !== candidate.impl?.file)) continue;
+      // Refactoring a drawing helper changes the parent path. An unchanged,
+      // distinctive leaf and label can corroborate the hit in the same figure.
+      const leaf = old.id.split('/').at(-1);
+      const stable =
+        old.path[0] === root &&
+        named &&
+        leaf &&
+        leaf === candidate.id.split('/').at(-1) &&
+        leaf !== old.part &&
+        new Set(leaf.match(/[a-zA-Z]/g)).size >= 5 &&
+        new Set(named.match(/[\p{L}\p{N}]/gu)).size >= 5;
+      if (
+        !stable &&
+        (candidate.path.length !== old.path.length ||
+          (candidate.path.at(-2) !== old.path.at(-2) && (!old.impl || old.impl.file !== candidate.impl?.file)))
+      )
+        continue;
     }
     matches.set(candidate.id, moveWithinFigure(old.frac, candidate.frac, pin.frac) ?? candidate.frac);
   }
   return matches.size === 1 ? [...matches.values()][0] : null;
 }
 
-export { figureBox, figureProbe, figureSelection };
+export { uniqueFigurePage, figureBox, figureProbe, figureSelection };

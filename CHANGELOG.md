@@ -1,13 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.4.96 — 2026-12-22
 
+- Find pending PDF reviews before opening a card, even after a sentence or
+  list item has been rewritten. A dotted underline distinguishes an estimated
+  sentence from the original selection. Saved pin locations stay unchanged.
+- Follow a rewritten line through successive Git changes and check the result
+  against the current text. Markdown can also locate likely sentences.
+- When a drawing moves and its exact shape is missing, show the review
+  under the identified figure instead of marking the old page.
 - Drag a document tab into either pane in Side by side to replace that pane's
   document. Tabs name their position, including **Both** for a shared document.
   Shift-click a tab to open it in the side pane, or use Shift+Enter on a tab or
   in the document filter.
 - Search the PDFs in both panes of Side by side. Each pane keeps its own query
   and current match. The side pane loads its PDF when you enter a search term.
+- The HTTP API and the `pins.md` format are unchanged.
 
 ## 0.4.95 — 2026-12-22
 

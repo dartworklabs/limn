@@ -39,3 +39,16 @@ test('a pure rename keeps line numbers and refuses incomplete similarity evidenc
   assert.deepEqual([moved.path, moved.lo, moved.hi], ['main.tex', 12, 15]);
   assert.equal(trackPatch(pin, diff.replace('100%', '90%')), null);
 });
+
+test('a passage can move through a rewrite even when the net diff deletes its old line', async () => {
+  const { tracePassage } = await import('../../src/limn/viewer/js/pins/rules-history.ts');
+  const original = 'Wind speed along the coast increased during winter storms.';
+  const edited = 'Wind speed along the shore increased during winter storms.';
+  const first = header + '@@ -12,1 +12,2 @@\n-' + original + '\n+Data collection\n+' + edited + '\n';
+  const second = header + '@@ -13,1 +12,0 @@\n-' + edited + '\n@@ -80,0 +80,1 @@\n+' + edited + '\n';
+  const source = { ...pin, hi: 12, anchor: { head: original, tail: original } };
+  assert.equal(tracePassage(source, [first, second])?.lo, 80);
+  assert.equal(tracePassage(source, [first, second.split('@@ -80')[0]]), null);
+  assert.equal(tracePassage(source, [first, second.replace('+80,1', '+80,2') + '+' + edited + '\n']), null);
+  assert.equal(tracePassage(source, [first, second.replace('+80,1', '+80,4')]), null);
+});

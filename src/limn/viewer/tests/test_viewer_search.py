@@ -1475,6 +1475,26 @@ class SidePdfSearch(SearchBase):
 class PinReading(SearchBase):
     """Changed and completed selections use current PDF text without editing the saved pin."""
 
+    def test_rewritten_sentence_is_a_read_only_hint_before_click(self):
+        page = self.view()
+        requests = []
+        page.on("request", lambda request: requests.append(request.url))
+        page.evaluate("""() => {
+          setReviewAll([{id:900,doc:DOC,file:'a.tex',kind:'paragraph',via:'synctex',scope:'para',lo:4,hi:4,
+            state:'review',note:'Read',close_reply:'Updated',page:3,est:true,
+            frac:[0.1,0.5,0.4,0.3],quote:'quiet dawn',anchor:{head:'A quiet dawn; the first reading arrives later.'}}]);
+          setSide(false);setShowAll(false);selectSection('review');drawPins();marks();
+        }""")
+        badge = page.locator('#p1 .mark.rv.sentence button[data-id="900"]')
+        badge.wait_for(timeout=5000)
+        page.evaluate("marks()")
+        self.assertEqual(badge.count(), 1)
+        self.assertEqual(page.locator('.review-unplaced button[data-id="900"]').count(), 0)
+        self.assertFalse(any("revision-diff" in url or "/api/snippet" in url or "/api/pick" in url for url in requests))
+        badge.click(timeout=4000)
+        page.wait_for_selector('.mark-review[data-id="900"] .mark-reply', timeout=4000)
+        self.assertEqual(page.evaluate("[REVIEW_ALL[0].page, REVIEW_ALL[0].lo, SIDE_OPEN]"), [3, 4, False])
+
     def test_pending_reviews_are_reachable_before_any_click(self):
         page = self.view()
         requests = []
@@ -1613,6 +1633,35 @@ class PinReading(SearchBase):
                 probe('이후 22개월','22개월 및 22개월'),probe('이후 20260101','20260101'),probe('이후 22개월','영역 밖')];
         }""")
         self.assertEqual(result, [True, True, False, False, False])
+
+    def test_history_follows_two_successive_rewrites_only_on_an_unbroken_path(self):
+        page = self.view()
+        head, middle, base = [char * 40 for char in "abc"]
+        rows = [{"id": head, "parents": [middle]}, {"id": middle, "parents": [base]}, {"id": base}]
+        page.route("**/api/revisions?*", lambda route: route.fulfill(json={"revisions": rows}))
+        start = "People counted the boats by the shore during the afternoon before the storm."
+        change = "We recorded each vessel by the shore during the afternoon before the storm."
+        end = "We recorded each vessel by the shore during the summer high tide at dusk."
+        calls = []
+
+        def revision(route):
+            query = parse_qs(urlsplit(route.request.url).query)
+            commit = query["commit"][0]
+            calls.append(commit)
+            prior = start if "base" in query or commit == middle else change
+            current = change if commit == middle else end
+            diff = "diff --git a/paper.tex b/paper.tex\n--- a/paper.tex\n+++ b/paper.tex\n"
+            diff += f"@@ -5 +5 @@\n-{prior}\n+{current}\n"
+            route.fulfill(json={"id": commit, "base": query.get("base", [None])[0], "diff": diff, "truncated": False})
+
+        page.route("**/api/revision-diff?*", revision)
+        locate = """text=>historyLines({id:913,doc:DOC,lo:5,hi:5,kind:'paragraph',file:'paper.tex',
+          rel_path:'paper.tex',anchor:{head:text},close_ref:'c'.repeat(40),changes:[{lo:5,hi:5,file:'paper.tex'}]})"""
+        self.assertEqual(page.evaluate(locate, start), {"lo": 5, "hi": 5, "evidence": end})
+        self.assertEqual(calls, [head, middle, head])
+        rows[0]["parents"].append("d" * 40)
+        self.assertIsNone(page.evaluate(locate, start))
+        self.assertEqual(calls, [head, middle, head, head])
 
     def test_done_number_reads_only_its_scoped_git_replacement(self):
         page = self.view()

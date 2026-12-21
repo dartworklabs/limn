@@ -3,7 +3,7 @@ import { DOC, META, SWITCHSEQ, findAnyPin } from '../app/state.ts';
 import { pdoc, pinHasComparison } from '../documents/state.ts';
 import { VECTOR_PDF } from '../pdf/state-vector.ts';
 import { commonSubsequence } from '../revisions/view-rendered-compare.ts';
-import { locateQuotation, locateReading } from '../pdf/view-recovery.ts';
+import { locateQuotation, locateReading, locateSentence } from '../pdf/view-recovery.ts';
 import { readVisualRegion } from '../pdf/flow-pixels.ts';
 import { readFigureElement } from '../pdf/flow-figure-recovery.ts';
 import { arrivePage } from '../pdf/view-page-jump.ts';
@@ -179,6 +179,10 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
         // A document may not have readable Git history. Never open the comparison as a fallback.
       }
     }
+    if (!pieces && past && !structural && current()) {
+      pieces = await locateSentence(pin);
+      context = !!pieces;
+    }
     if (!pieces && past && !structural && current() && pin.anchor?.head) {
       const nearby = await readSourcePlace(pin, current).catch(() => null);
       if (nearby?.length) {
@@ -210,7 +214,7 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
     }
   }
   if (pieces && context)
-    lineNote(translateTemplate('핀 #{id}의 원문과 일치하는 주변 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
+    lineNote(translateTemplate('핀 #{id}의 원문을 바탕으로 추정한 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
   if (pieces) flashPassage(pin.id, pieces, true, place);
   else if ((lost || past || (pin.est && pin.kind === 'region')) && pin.page > 0 && META?.pages[pin.page - 1]) {
     lineNote(

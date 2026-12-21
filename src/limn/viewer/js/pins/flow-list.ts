@@ -71,8 +71,8 @@ import { noteNewPins } from '../documents/flow-updates.ts';
 import { syncPinWalk, revealListRow } from './view-walk.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
 import { applySide, makePinRoom, setSide } from '../layout/flow.ts';
-import { isElementLost, hasMark, pastPlace, pinPieces, pinPlace } from '../pdf/view-figure.ts';
-import { recoveredQuote, recoverQuotes, reviewPending } from '../pdf/view-recovery.ts';
+import { currentFigurePage, isElementLost, hasMark, pastPlace, pinPieces, pinPlace } from '../pdf/view-figure.ts';
+import { estimatedSentence, recoveredQuote, recoverQuotes, reviewPending } from '../pdf/view-recovery.ts';
 import { disputedRow, rowQuote, isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
 import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { movingPin } from '../pdf/input-selection.ts';
@@ -543,29 +543,33 @@ let MARK_COVER_TICK = 0;
 // Keep the review reachable without attributing the old rectangle to unrelated text.
 // Retain buttons across repaints so polling cannot steal keyboard focus.
 function unplacedReviews(pins: Pin[]) {
-  const groups = new Map<number, number[]>();
+  const groups = new Map<string, { page: number; figure: boolean; ids: number[] }>();
   for (const pin of pins) {
     if (reviewPending(pin)) continue;
-    const ids = groups.get(pin.page) || [];
-    ids.push(pin.id);
-    groups.set(pin.page, ids);
+    const figure = pin.el && currentFigurePage(pin);
+    const page = figure || pin.page;
+    const key = (figure ? 'figure:' : 'old:') + page;
+    const group = groups.get(key) || { page, figure: !!figure, ids: [] };
+    group.ids.push(pin.id);
+    groups.set(key, group);
   }
   for (const row of $$('#doc .review-unplaced')) {
     if (!(row instanceof HTMLElement)) continue;
-    const page = Number(row.dataset.page);
-    if (groups.get(page)?.join(',') === row.dataset.ids) groups.delete(page);
+    const key = row.dataset.group || '';
+    if (groups.get(key)?.ids.join(',') === row.dataset.ids) groups.delete(key);
     else row.remove();
   }
-  for (const [page, ids] of groups) {
+  for (const [key, { page, figure, ids }] of groups) {
     const wrapper = (document.getElementById('p' + page) || document.getElementById('p1'))?.parentElement;
     if (!wrapper) continue;
     const row = document.createElement('div');
     row.className = 'review-unplaced';
     row.dataset.page = String(page);
     row.dataset.ids = ids.join(',');
+    row.dataset.group = key;
     setHtml(
       row,
-      html`<span>${translateTemplate('이전 {page}쪽 · 위치 미확인', { page })}</span>${ids.map((id) => html`<button type="button" class="badge-review" data-act="mark-jump" data-id="${id}" aria-label="${translateTemplate('검토 핀 #{id} 열기', { id })}">#${id}</button>`)}`,
+      html`<span>${figure ? translateTemplate('{page}쪽 그림 · 세부 위치 미확인', { page }) : translateTemplate('이전 {page}쪽 · 위치 미확인', { page })}</span>${ids.map((id) => html`<button type="button" class="badge-review" data-act="mark-jump" data-id="${id}" aria-label="${translateTemplate('검토 핀 #{id} 열기', { id })}">#${id}</button>`)}`,
     );
     wrapper.appendChild(row);
   }
@@ -594,16 +598,22 @@ function marks() {
   const unplaced: Pin[] = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
+    if (pin.el && isElementLost(pin) && pinState(pin) === PIN_STATE.REVIEW) {
+      unplaced.push(pin);
+      return;
+    }
     const disputed = disputedRow(pin);
     const past = pastPlace(pin);
+    const paragraph =
+      past && !pin.quote && pin.kind === 'paragraph' && !!pin.anchor?.head && pinState(pin) === PIN_STATE.REVIEW;
     const collapsed = pin.quote && !QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id);
     const reading = disputed
       ? rowQuote(pin, disputed)
-      : (past || (pin.est && collapsed)) && pin.quote
+      : paragraph || ((past || (pin.est && collapsed)) && pin.quote)
         ? recoveredQuote(pin)
         : null;
     if ((disputed || past) && !reading) {
-      if (past && pin.quote) missing.push(pin);
+      if (paragraph || (past && pin.quote)) missing.push(pin);
       if (pinState(pin) === PIN_STATE.REVIEW) unplaced.push(pin);
       return;
     }
@@ -616,6 +626,7 @@ function marks() {
         ? pinQuotePieces(pin)
         : null);
     // Keep an uncertain range visible without painting the entire paragraph as selected.
+    const sentence = !!reading && !disputed && estimatedSentence(pin);
     const rangeOnly = !focus && pin.est && collapsed && isTextSelection(pin);
     if (rangeOnly) missing.push(pin);
     const places = (focus || pinPieces(pin)).flatMap((piece) => {
@@ -636,17 +647,19 @@ function marks() {
       pin.id +
       ' · ' +
       (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)')) +
-      (rangeOnly
-        ? ' · ' + translate('원문 범위만 확인됨 · 정확한 구절을 찾지 못했습니다')
-        : est
-          ? ' ' + translate('(PDF가 새로 만들어져 위치는 추정입니다)')
-          : '') +
+      (sentence
+        ? ' · ' + translate('문맥으로 추정한 문장')
+        : rangeOnly
+          ? ' · ' + translate('원문 범위만 확인됨 · 정확한 구절을 찾지 못했습니다')
+          : est
+            ? ' ' + translate('(PDF가 새로 만들어져 위치는 추정입니다)')
+            : '') +
       (isElementLost(pin) ? ' · ' + translate('요소 잃음') : '');
     places.forEach((place, index) => {
       const mark = document.createElement('div');
       mark.className =
         'mark' +
-        (focus && pin.quote ? ' quoted' : '') +
+        (sentence ? ' sentence' : focus && pin.quote ? ' quoted' : '') +
         (rangeOnly ? ' range-only' : '') +
         (lost ? ' st' : '') +
         (est ? ' est' : '') +
@@ -800,7 +813,11 @@ function jumpPin(id: number) {
     DONE_ALL.find((x) => x.id === id && pdoc(x) === DOC);
   if (!pin) {
     const reviewed = REVIEW_ALL.find((listed) => listed.id === id);
-    if (reviewed && docInfo(pdoc(reviewed))) {
+    if (reviewed && !docInfo(pdoc(reviewed))) {
+      lineNote(translateTemplate('핀 #{id}의 문서가 현재 목록에 없습니다.', { id }), NOTICE_KIND.INFO);
+      return;
+    }
+    if (reviewed) {
       const docKey = pdoc(reviewed),
         opening = switchDoc(docKey),
         visit = SWITCHSEQ;

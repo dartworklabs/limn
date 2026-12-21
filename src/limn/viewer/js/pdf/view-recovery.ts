@@ -1,4 +1,5 @@
 // A reading aid only. Never write these pieces to the pin, its source anchor or the editor.
+import { passageIndex } from './rules-passage.ts';
 import { pinState } from '../app/rules-pins.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { DOC, META } from '../app/state.ts';
@@ -152,6 +153,8 @@ function quotationPieces(page: SearchPage, hit: QuoteHit): MarkPiece[] | null {
 interface ReadingIndex {
   pages: string[];
   results: Map<string, MarkPiece[] | null>;
+  passages?: ReturnType<typeof passageIndex>;
+  contexts: Set<string>;
   reviews: Map<string, MarkPiece[] | null>;
   reading: Promise<boolean> | null;
   repaint: boolean;
@@ -180,7 +183,7 @@ async function readIndex(doc: PdfDocument, index: ReadingIndex) {
 function getIndex(doc: PdfDocument) {
   let index = indexes.get(doc);
   if (!index) {
-    index = { pages: [], results: new Map(), reviews: new Map(), reading: null, repaint: false };
+    index = { pages: [], results: new Map(), reviews: new Map(), contexts: new Set(), reading: null, repaint: false };
     indexes.set(doc, index);
   }
   return index;
@@ -208,13 +211,48 @@ function reviewKey(pin: Pin) {
     !pin.est ||
     pinState(pin) !== PIN_STATE.REVIEW ||
     (Array.isArray(pin.boxes) && pin.boxes.some(isPiece)) ||
-    !isTextSelection(pin) ||
-    !pin.quote ||
-    pin.quote.length < 4 ||
-    pin.quote.length > 2048
+    !paragraphEvidence(pin)
   )
     return null;
-  return JSON.stringify([pin.quote, pin.anchor?.head?.slice(0, 256)]);
+  return JSON.stringify([pin.quote, pin.anchor?.head]);
+}
+
+function paragraphEvidence(pin: Pin) {
+  return (
+    (pin.quote?.length || 0) <= 2048 &&
+    (pin.anchor?.head?.length || 0) <= 4096 &&
+    ((isTextSelection(pin) && (pin.quote?.length || 0) >= 4) ||
+      (!pin.quote &&
+        !pin.el &&
+        pin.kind === 'paragraph' &&
+        !!pin.anchor?.head &&
+        typeof pin.lo === 'number' &&
+        typeof pin.hi === 'number'))
+  );
+}
+
+function estimatedSentence(pin: Pin) {
+  const doc = readingDocument(),
+    key = reviewKey(pin);
+  return !!(doc && key && indexes.get(doc)?.contexts.has(key));
+}
+
+function sentencePieces(index: ReadingIndex, pin: Pin) {
+  const search = (index.passages ??= passageIndex(index.pages));
+  const hit = search.find(pin.quote || '', pin.anchor?.head || '');
+  const page = hit && dragPage(hit.page)?.page;
+  return hit && page ? quotationPieces(page, hit) : null;
+}
+
+// A completed pin never paints automatically. Reuse the document index on demand.
+async function locateSentence(pin: Pin) {
+  const doc = readingDocument();
+  if (!doc || !paragraphEvidence(pin) || pdoc(pin) !== DOC) return null;
+  const index = getIndex(doc);
+  if (!(await (index.reading ??= readIndex(doc, index))) || readingDocument() !== doc) return null;
+  const key = reviewKey(pin);
+  if (key && index.reviews.has(key)) return recoveredQuote(pin);
+  return constrained(pin, sentencePieces(index, pin));
 }
 
 function reviewPending(pin: Pin) {
@@ -225,10 +263,10 @@ function reviewPending(pin: Pin) {
 
 function recoveredQuote(pin: Pin) {
   const doc = readingDocument();
-  if (!doc || !pin.quote || pdoc(pin) !== DOC || !isTextSelection(pin)) return null;
+  if (!doc || pdoc(pin) !== DOC || !paragraphEvidence(pin)) return null;
   const index = indexes.get(doc);
   const key = reviewKey(pin);
-  return constrained(pin, index?.results.get(pin.quote) || (key ? index?.reviews.get(key) : null));
+  return constrained(pin, (pin.quote && index?.results.get(pin.quote)) || (key ? index?.reviews.get(key) : null));
 }
 
 function resolveText(index: ReadingIndex, quote: string) {
@@ -262,16 +300,34 @@ async function recoverQuotes(pins: Pin[], redraw: () => void) {
   try {
     const ready = await (index.reading ??= readIndex(doc, index));
     if (readingDocument() !== doc) return;
+    // Keep painting and handling input even when a manuscript has many reviews.
+    let slice = performance.now();
+    async function pause() {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      slice = performance.now();
+      return readingDocument() === doc;
+    }
     for (const quote of pending) {
+      if (performance.now() - slice > 8 && !(await pause())) return;
       index.results.set(quote, ready ? resolveText(index, quote) : null);
     }
     for (const [key, pin] of reviews) {
+      if (performance.now() - slice > 8 && !(await pause())) return;
       const hit =
         ready && pin.quote && !index.results.get(pin.quote)
           ? reviewPassage(index.pages, pin.quote, pin.anchor?.head || '')
           : null;
       const page = hit && dragPage(hit.page)?.page;
-      index.reviews.set(key, hit && page ? quotationPieces(page, hit) : null);
+      let pieces = hit && page ? quotationPieces(page, hit) : null;
+      if (ready && !pieces && !index.results.get(pin.quote || '')) {
+        const search = (index.passages ??= passageIndex(index.pages));
+        while (!search.prepare(12000)) {
+          if (performance.now() - slice > 8 && !(await pause())) return;
+        }
+        pieces = sentencePieces(index, pin);
+        if (pieces) index.contexts.add(key);
+      }
+      index.reviews.set(key, pieces);
     }
     requestAnimationFrame(() => {
       if (readingDocument() === doc) redraw();
@@ -293,4 +349,12 @@ async function locateReading(pin: Pin, text: string, context = false) {
   }
   return constrained(pin, index.results.get(text) ?? resolveText(index, text));
 }
-export { reviewPending, recoveredQuote, recoverQuotes, locateReading, locateQuotation };
+export {
+  locateSentence,
+  estimatedSentence,
+  reviewPending,
+  recoveredQuote,
+  recoverQuotes,
+  locateReading,
+  locateQuotation,
+};

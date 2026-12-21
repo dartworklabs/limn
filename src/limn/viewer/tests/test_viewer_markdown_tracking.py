@@ -37,6 +37,14 @@ class MarkdownTracking(MarkdownBase):
         self.assertEqual(page.locator(f'#md .md-badge[data-id="{pin}"]').count(), 1)
         self.assertEqual(page.evaluate("REVIEW_ALL[0].lo"), 1)
 
+    def test_edited_prose_has_a_unique_context_after_a_move(self):
+        self.write("We photographed the coastal weather station during a summer storm.")
+        self.reviewed(1, 1, kind="lines", scope="raw", quote="coastal weather station")
+        self.write("Other findings.\n\nThey photographed the coastal research station during a spring storm.")
+        page = self.open_md()
+        self.assertEqual(page.evaluate("nearbySentence(REVIEW_ALL[0])"), {"lo": 3, "hi": 3, "context": True})
+        self.assertEqual(page.evaluate("REVIEW_ALL[0].lo"), 1)
+
     def test_closed_diagram_and_edited_image_keep_their_own_positions(self):
         """Resolve a moved diagram by its body and an image by the unchanged destination."""
         diagram = "```mermaid\nflowchart LR\nA[Station] --> B[Archive]\n```"
