@@ -14,7 +14,8 @@ import io
 import json
 import threading
 import time
-from contextlib import redirect_stderr
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stderr
 from unittest import mock
 
 from limn.builds import artifacts as build
@@ -26,23 +27,26 @@ from limn.pins.store import dump_jsonl
 from limn.pins.trash.rules import AlreadyLive, NotInTrash
 from limn.platform.files import atomic_write
 
-from helpers import Base, blank_png, minimal_pdf, ps, set_config, trash_records
+from helpers import ApplicationFixture, Base, blank_png, minimal_pdf, ps, set_config, trash_records
 from helpers_access import ALICE, BOB, CAROL, CLEAR_BODY, DAVE, TS_HOST, AccessBase, actor, token_create
 from helpers_authority import post_authority
 
 A, B = actor(ALICE), actor(BOB)
 
 
-def restarted_application():
-    """Create a fresh run over real cached pages so --no-build can skip TeX during recovery."""
+@contextmanager
+def restarted_application() -> Iterator[ApplicationFixture]:
+    """Use cached pages to restart without TeX, then stop the run before test teardown."""
     doc = ps.APP.docs[0]
     pages = build.cur_pages(doc)
     pages.mkdir(parents=True, exist_ok=True)
     (pages / doc.pdf_name).write_bytes(minimal_pdf())
     (pages / "page-1.png").write_bytes(blank_png(10, 10))
-    from helpers import ApplicationFixture
-
-    return ApplicationFixture(ps.APP.C, ps.new_runtime(ps.APP.RT.viewer))
+    fresh = ApplicationFixture(ps.APP.C, ps.new_runtime(ps.APP.RT.viewer))
+    try:
+        yield fresh
+    finally:
+        fresh.RT.stop()
 
 
 class TrashApi(AccessBase):
@@ -330,14 +334,14 @@ class TrashRecovery(AccessBase):
     def test_startup_ignores_trash_read_error(self):
         """A cleanup read error warns and does not prevent startup from rendering live pins."""
         pid = self.pin_id(ALICE)
-        fresh = restarted_application()
-        output = io.StringIO()
-        fresh.C.dropped.unlink(missing_ok=True)
-        fresh.C.dropped.mkdir()
-        with redirect_stderr(output):
-            self.assertIsNone(fresh.prepare(None, True))
-        self.assertIn("warning: pin maintenance failed:", output.getvalue())
-        self.assertRegex(fresh.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
+        with restarted_application() as fresh:
+            output = io.StringIO()
+            fresh.C.dropped.unlink(missing_ok=True)
+            fresh.C.dropped.mkdir()
+            with redirect_stderr(output):
+                self.assertIsNone(fresh.prepare(None, True))
+            self.assertIn("warning: pin maintenance failed:", output.getvalue())
+            self.assertRegex(fresh.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
 
     def test_failed_cleanup_retries_without_waiting_an_hour(self):
         """A failed Trash read leaves the last successful check time so the next read can retry."""
@@ -458,17 +462,18 @@ class TrashRecovery(AccessBase):
             ps.APP.pin_trash.restore_pin(pid, post_authority(ps.APP.pin_trash.context().store, A, "restore", pid))
         self.assertEqual(sum(row["id"] == pid for row in self.dropped_file()), 1)
         self.assertNotRegex(ps.APP.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
-        fresh = restarted_application()
-        self.assertIsNone(fresh.prepare(None, True))
-        self.assertEqual(fresh.read_dropped()[0], [])
-        self.assertRegex(fresh.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
-        self.assertIsInstance(
-            fresh.pin_trash.restore_pin(pid, post_authority(fresh.pin_trash.context().store, A, "restore", pid)),
-            NotInTrash,
-        )
-        self.assertIsInstance(
-            fresh.pin_trash.purge_pin(pid, post_authority(fresh.pin_trash.context().store, A, "purge", pid)), NotInTrash
-        )
+        with restarted_application() as fresh:
+            self.assertIsNone(fresh.prepare(None, True))
+            self.assertEqual(fresh.read_dropped()[0], [])
+            self.assertRegex(fresh.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
+            self.assertIsInstance(
+                fresh.pin_trash.restore_pin(pid, post_authority(fresh.pin_trash.context().store, A, "restore", pid)),
+                NotInTrash,
+            )
+            self.assertIsInstance(
+                fresh.pin_trash.purge_pin(pid, post_authority(fresh.pin_trash.context().store, A, "purge", pid)),
+                NotInTrash,
+            )
 
     def test_restart_repairs_md_after_drop_commit_without_a_notice(self):
         """The live file remains authoritative if the drop commits before pins.md fails."""
@@ -479,11 +484,11 @@ class TrashRecovery(AccessBase):
         self.assertIsNone(next((pin for pin in ps.APP.read_pins()[0] if pin.core.id == pid), None))
         self.assertRegex(ps.APP.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
         self.assertEqual(len(ps.APP.notices.read()[0]), before_events)
-        fresh = restarted_application()
-        self.assertIsNone(fresh.prepare(None, True))
-        self.assertNotRegex(fresh.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
-        self.assertEqual([row["id"] for row in fresh.pin_listing.dropped_payload()], [pid])
-        self.assertEqual(len(fresh.notices.read()[0]), before_events)
+        with restarted_application() as fresh:
+            self.assertIsNone(fresh.prepare(None, True))
+            self.assertNotRegex(fresh.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
+            self.assertEqual([row["id"] for row in fresh.pin_listing.dropped_payload()], [pid])
+            self.assertEqual(len(fresh.notices.read()[0]), before_events)
 
 
 class LazyTrashExpiry(AccessBase):
@@ -706,10 +711,10 @@ class ClearEndpoint(AccessBase):
         self.assertEqual(len(ps.APP.notices.read()[0]), before_events)
         self.assertEqual(audit.read_bytes() if audit.exists() else b"", before_audit)
 
-        fresh = restarted_application()
-        self.assertIsNone(fresh.prepare(None, True))
-        self.assertEqual(fresh.C.pins_md.read_text(encoding="utf-8"), fresh.pin_markdown.pins_md_text([]))
-        self.assertEqual((fresh.C.state / archives[0]).read_bytes(), before_live)
+        with restarted_application() as fresh:
+            self.assertIsNone(fresh.prepare(None, True))
+            self.assertEqual(fresh.C.pins_md.read_text(encoding="utf-8"), fresh.pin_markdown.pins_md_text([]))
+            self.assertEqual((fresh.C.state / archives[0]).read_bytes(), before_live)
 
     def test_local_owner_may_clear(self):
         set_config(auth="local", agent_loopback=False, local_user="alice")
