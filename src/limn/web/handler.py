@@ -412,7 +412,8 @@ class Handler(BaseHTTPRequestHandler):
           and cannot keep the viewer's own files waiting.
 
         A refusal raised by a route is sent after both are released (_run); its body is a short JSON object.
-        Only the version probe leaves the admitted reader's activity clock untouched."""
+        Version probes and light polls can be retried across a restart. Protect other reads until sent,
+        extending the idle window only on the full metadata read used for document visits and edits."""
         actor = self._guard()
         if actor is None:
             self.close_connection = True
@@ -425,8 +426,9 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path, q = u.path, accepted(request_input.query_values(u.query))
         self.app.guards.check_read(path, self.principal)
-        if path != "/api/version":
-            work.enter_context(self.app.activity.request())
+        metadata = path == "/api/meta"
+        if path != "/api/version" and not (metadata and parse.parse_flag(q, "light")):
+            work.enter_context(self.app.activity.request(renew=metadata))
         # A document-scoped path takes ?doc=<key> (the first document if absent) and is handled for that document (§Multiple documents).
         D = self._request_doc(accepted(parse.parse_doc_choice(q)))
         request = GetRequest(

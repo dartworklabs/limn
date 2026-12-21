@@ -74,7 +74,7 @@ def state_bytes(app):
 
 
 def test_activity_follows_admitted_use_but_ignores_probes_and_refusals(http_app):
-    """A poll, a missing pin, and an authorized edit count. Version probes and refused credentials never do."""
+    """Full document visits and authorized edits count. Passive reads and refused credentials never do."""
     now = 100
     http_app.environment.C = replace(http_app.environment.C, max_connections=None)
     member_add(http_app.environment.C.state, BOB["Tailscale-User-Login"], "viewer")
@@ -87,8 +87,12 @@ def test_activity_follows_admitted_use_but_ignores_probes_and_refusals(http_app)
         for method, path, headers, status, counted in (
             ("GET", "/api/meta", {}, 401, False),
             ("GET", "/api/version?probe=1", ALICE, 200, False),
-            ("GET", "/api/meta?light=1", BOB, 200, True),
-            ("GET", "/api/pins/424242", ALICE, 404, True),
+            ("GET", "/api/meta?light=1", BOB, 200, False),
+            ("GET", "/api/meta?light=0", ALICE, 200, True),
+            ("GET", "/api/meta?ev=0&light=1", ALICE, 200, False),
+            ("GET", "/api/pins?all=1", ALICE, 200, False),
+            ("GET", "/api/build?log=1", ALICE, 200, False),
+            ("GET", "/api/pins/424242", ALICE, 404, False),
             ("GET", "/api/pins", {"Host": "evil.example"}, 403, False),
             ("POST", "/api/pin", BOB, 403, False),
         ):
@@ -110,8 +114,26 @@ def test_activity_follows_admitted_use_but_ignores_probes_and_refusals(http_app)
     assert not run.errors
 
 
-def test_in_flight_activity_covers_transmission_and_ends_before_keepalive(http_app, monkeypatch):
-    """An unfinished response prevents an idle report. A reused socket alone does not count after that response."""
+def test_open_tab_can_reach_the_update_window(http_app):
+    """Visible and hidden polls across the fifteen-minute boundary leave the last visit intact."""
+    now = 50
+    activity = RequestActivity(clock=lambda: now)
+    listener = composition.listen(replace(http_app.web, activity=activity))
+    assert not isinstance(listener, StartupRefused)
+    with running_listener(listener) as run, socket.create_connection(listener.server_address, timeout=2) as client:
+        now = 100
+        assert response(client, req("GET", "/api/meta", headers=ALICE))[0] == 200
+        assert response(client, req("GET", "/api/version", headers=ALICE))[0] == 200
+        for now in (105, 120, 995, 1000, 1005):
+            assert response(client, req("GET", "/api/meta?light=1&ev=0", headers=ALICE))[0] == 200
+            assert response(client, req("GET", "/api/version", headers=ALICE))[0] == 200
+            assert activity.snapshot() == (now, 100, False)
+    assert not run.errors
+
+
+@pytest.mark.parametrize("path, busy", [("/api/docs", True), ("/api/meta?light=1&ev=0", False)])
+def test_in_flight_activity_covers_transmission_and_ends_before_keepalive(http_app, monkeypatch, path, busy):
+    """An unfinished document read blocks a swap only in flight. A background poll cannot block even then."""
     sending, release = threading.Event(), threading.Event()
 
     class HeldAnswer(composition.Handler):
@@ -119,7 +141,7 @@ def test_in_flight_activity_covers_transmission_and_ends_before_keepalive(http_a
 
         def _send(self, *args, **kwargs):
             """Wait until activity has been sampled while the answer is outstanding."""
-            if self.path == "/api/docs":
+            if self.path == path:
                 sending.set()
                 assert release.wait(timeout=10)
             return super()._send(*args, **kwargs)
@@ -131,17 +153,17 @@ def test_in_flight_activity_covers_transmission_and_ends_before_keepalive(http_a
     assert not isinstance(listener, StartupRefused)
     with running_listener(listener) as run, socket.create_connection(listener.server_address, timeout=2) as client:
         now = 60
-        client.sendall(req("GET", "/api/docs", headers=ALICE))
+        client.sendall(req("GET", path, headers=ALICE))
         try:
             assert sending.wait(timeout=2)
-            assert activity.snapshot() == (60, 60, True)
+            assert activity.snapshot() == (60, 50, busy)
             now = 1000
         finally:
             release.set()
         assert response(client, b"")[0] == 200
         assert response(client, req("GET", "/api/version", headers=ALICE))[0] == 200
         now = 1020
-        assert activity.snapshot() == (1020, 1000, False)
+        assert activity.snapshot() == (1020, 50, False)
     assert not run.errors
 
 

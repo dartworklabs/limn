@@ -863,6 +863,30 @@ class UpdateFlows(BrowserBase):
         page.evaluate("pollLight()")
         settle(page)
 
+    def test_only_editing_a_note_promotes_the_next_poll_and_never_sends_its_text(self):
+        """An idle field stays light. Bursts of unsaved edits protect the visit at most once per minute."""
+        page = self.view()
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        page.evaluate("() => LIGHT_INFLIGHT")
+        page.locator("#md [data-line='3']").first.click()
+        page.locator("#note").wait_for(state="visible", timeout=5000)
+        settle(page)
+        urls = []
+        page.on("request", lambda request: urls.append(request.url) if "/api/meta?" in request.url else None)
+        page.focus("#note")
+        self.poll(page)
+        page.keyboard.type("private-draft")
+        self.poll(page)
+        page.keyboard.type(" continued")
+        self.poll(page)
+        page.evaluate("lastEditPoll -= EDIT_POLL_MS")
+        page.fill("#note", "메모")
+        self.poll(page)
+        page.evaluate("lastEditPoll -= EDIT_POLL_MS; lastDraftInput -= EDIT_POLL_MS")
+        self.poll(page)
+        self.assertEqual([url.split("light=")[1][0] for url in urls], list("10101"))
+        self.assertNotIn("private-draft", "".join(urls))
+
     def test_a_changed_markdown_source_says_so_tints_its_lines_and_is_seen_only_when_dismissed(self):
         """The source changed on disk: the redraw says '노트가 바뀌었습니다 — 커밋 없이 파일이 바뀌었습니다 · 바뀐 곳 2' with
         [바뀐 곳], and the changed lines carry the tint; [바뀐 곳] keeps the message and goes to a place; [x] takes the tint

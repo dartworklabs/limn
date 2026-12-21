@@ -24809,6 +24809,18 @@ let LAST_PINS_REVISION = null,
   LAST_SRC_MTIME = null,
   LIGHT_TIMER = undefined,
   LIGHT_INFLIGHT = null;
+// A real draft edit gets the same protection as opening a document, without sending the draft.
+// Coalesce typing into at most one full metadata read per minute on the existing polling clock.
+// Focus, restored values and an old edit in a suspended tab must not keep a server busy.
+const EDIT_POLL_MS = 60_000;
+let lastDraftInput = -Infinity,
+  lastEditPoll = -Infinity;
+
+/** Observe editing, including IME input, in note, reply, suggestion and verdict fields. */
+function noteDraftInput(event) {
+  if (event.target instanceof HTMLTextAreaElement) lastDraftInput = performance.now();
+}
+
 // Single-flight, the same pattern as pollBuild: when visibilitychange, focus and the 5-second timer call this together
 // (focus returning at the same moment as a tab switch), /api/meta and loadPins go out once - overlapping calls would
 // fire loadPins three times.
@@ -24816,7 +24828,9 @@ function pollLight() {
   // a heavy refresh (including redrawing the list) is never sent while the tab is hidden
   if (document.hidden) return Promise.resolve();
   if (LIGHT_INFLIGHT) return LIGHT_INFLIGHT;
-  LIGHT_INFLIGHT = pollLightOnce().finally(() => {
+  const now = performance.now();
+  const editing = now - lastDraftInput < EDIT_POLL_MS && now - lastEditPoll >= EDIT_POLL_MS;
+  LIGHT_INFLIGHT = pollLightOnce(editing).finally(() => {
     LIGHT_INFLIGHT = null;
   });
   return LIGHT_INFLIGHT;
@@ -24869,7 +24883,7 @@ function syncHiddenNotifyTimer() {
 // runs (documents/flow-connection.ts checkVersion).
 let LIGHT_OK_AT = 0;
 const AWAY_MS = 120000;
-async function pollLightOnce() {
+async function pollLightOnce(editing = false) {
   let meta;
   const visitDoc = DOC,
     visit = SWITCHSEQ,
@@ -24882,7 +24896,7 @@ async function pollLightOnce() {
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery('?light=1') + pinNotifications().query(),
+        query: withDocQuery(editing ? '?light=0' : '?light=1') + pinNotifications().query(),
         what: '상태 확인',
         silent: true,
         wait: API_WAIT.POLL,
@@ -24902,6 +24916,7 @@ async function pollLightOnce() {
   }
   const was = POLL_FAILS;
   LIGHT_OK_AT = Date.now();
+  if (editing) lastEditPoll = performance.now();
   pinNotifications().handle(meta); // browser notifications - independent of the document (handled first even mid document-switch)
   if (visitDoc !== DOC || visit !== SWITCHSEQ) {
     if (back) digestSoon(DIGEST_TAIL_MS);
@@ -25011,6 +25026,7 @@ function noteOtherDocs(list) {
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
   LIGHT_TIMER = setInterval(pollLight, 5000);
+  document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) pollLight();
     syncHiddenNotifyTimer();
@@ -36646,9 +36662,8 @@ const OFF_WROTE = 'wrote';
 // The document reads a reopened tab needs before it can draw anything, and whose last answer is therefore stored. It is
 // every read the boot path makes: the document's meta and the document list, the pin list AND the dropped one (loadPins
 // applies neither snapshot unless both answered - without the second the stored list would be fetched and thrown away),
-// the people, the outline labels, and the source a Markdown or text document is drawn from. A light poll (light=1) is
-// not among them - that one has to fail, so the status line says the connection is gone. Nothing else is ever stored,
-// and no answer to a write ever is.
+// the people, the outline labels, and the source a Markdown or text document is drawn from. Periodic polls, including
+// full metadata reads after editing, must fail offline so the status line reports the disconnect. Writes are never stored here.
 const OFF_READS = [
   'GET /api/meta',
   'GET /api/docs',
@@ -36919,10 +36934,11 @@ async function offlineSync() {
 // list, so nothing is drawn and nothing can be dragged. So the last answer to each read of OFF_READS is stored, and a
 // read the network refuses is answered from that store instead of failing - said once on the status line, with when it
 // was read, so a stored list is never taken for the current one.
-/** The store key of a read of endpoint at url: the url, for a read of OFF_READS that is not a light poll. */
+/** The store key of a read of endpoint at url: the url, for a read of OFF_READS outside periodic polling. */
 function offReadKey(endpoint, url) {
   const address = String(url);
-  if (address.indexOf('light=1') >= 0) return null;
+  // Both polling variants carry an event cursor. Neither may be answered from an old visit.
+  if (endpoint === 'GET /api/meta' && /[?&]light=[01](?:&|$)/.test(address)) return null;
   if (!OFF_READS.includes(endpoint)) return null;
   return address;
 }

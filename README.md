@@ -69,8 +69,9 @@ The first command only shows what would change. To go back, run `limn update --r
 
 On Linux with systemd, the account that runs your instances can opt in to hourly checks with
 `limn auto-update enable`. Install a release that includes this command and restart the instances
-once first. Limn waits until all running instances have been idle for 15 minutes. An open viewer
-can keep an instance busy. If a restart fails, Limn restores the previous version offline.
+once first. Each running instance needs 15 idle minutes after startup, opening a document,
+editing a draft or saving. Automatic checks in an open tab leave that clock alone. Limn also
+waits for builds and document transfers to finish. If a restart fails, Limn restores the previous version offline.
 
 Use `limn auto-update check` to preview, `limn auto-update status` to see the last result and
 `limn auto-update disable` to stop future checks. Each account controls its own installation.

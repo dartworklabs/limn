@@ -56,9 +56,8 @@ const OFF_WROTE = 'wrote';
 // The document reads a reopened tab needs before it can draw anything, and whose last answer is therefore stored. It is
 // every read the boot path makes: the document's meta and the document list, the pin list AND the dropped one (loadPins
 // applies neither snapshot unless both answered - without the second the stored list would be fetched and thrown away),
-// the people, the outline labels, and the source a Markdown or text document is drawn from. A light poll (light=1) is
-// not among them - that one has to fail, so the status line says the connection is gone. Nothing else is ever stored,
-// and no answer to a write ever is.
+// the people, the outline labels, and the source a Markdown or text document is drawn from. Periodic polls, including
+// full metadata reads after editing, must fail offline so the status line reports the disconnect. Writes are never stored here.
 const OFF_READS: ApiEndpoint[] = [
   'GET /api/meta',
   'GET /api/docs',
@@ -382,10 +381,11 @@ async function offlineSync() {
 // list, so nothing is drawn and nothing can be dragged. So the last answer to each read of OFF_READS is stored, and a
 // read the network refuses is answered from that store instead of failing - said once on the status line, with when it
 // was read, so a stored list is never taken for the current one.
-/** The store key of a read of endpoint at url: the url, for a read of OFF_READS that is not a light poll. */
+/** The store key of a read of endpoint at url: the url, for a read of OFF_READS outside periodic polling. */
 function offReadKey(endpoint: ApiEndpoint, url: string): string | null {
   const address = String(url);
-  if (address.indexOf('light=1') >= 0) return null;
+  // Both polling variants carry an event cursor. Neither may be answered from an old visit.
+  if (endpoint === 'GET /api/meta' && /[?&]light=[01](?:&|$)/.test(address)) return null;
   if (!OFF_READS.includes(endpoint)) return null;
   return address;
 }

@@ -594,7 +594,7 @@ class FrontendStructure(unittest.TestCase):
         body = sq(js_fn_body("pollLight"))
         self.assertIn(sq("if(document.hidden)return Promise.resolve()"), body)
         self.assertIn(sq("if(LIGHT_INFLIGHT)return LIGHT_INFLIGHT"), body)
-        self.assertIn("LIGHT_INFLIGHT=pollLightOnce()", body)
+        self.assertIn("LIGHT_INFLIGHT=pollLightOnce(editing)", body)
 
     def test_build_err_reopen_affordance_exists(self):
         self.assertIn('id="build-err-chip"', HTML)

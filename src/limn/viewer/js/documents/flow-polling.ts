@@ -22,6 +22,18 @@ let LAST_PINS_REVISION: string | null = null,
   LAST_SRC_MTIME: string | number | null = null,
   LIGHT_TIMER: ReturnType<typeof setInterval> | undefined = undefined,
   LIGHT_INFLIGHT: Promise<void> | null = null;
+// A real draft edit gets the same protection as opening a document, without sending the draft.
+// Coalesce typing into at most one full metadata read per minute on the existing polling clock.
+// Focus, restored values and an old edit in a suspended tab must not keep a server busy.
+const EDIT_POLL_MS = 60_000;
+let lastDraftInput = -Infinity,
+  lastEditPoll = -Infinity;
+
+/** Observe editing, including IME input, in note, reply, suggestion and verdict fields. */
+function noteDraftInput(event: Event) {
+  if (event.target instanceof HTMLTextAreaElement) lastDraftInput = performance.now();
+}
+
 // Single-flight, the same pattern as pollBuild: when visibilitychange, focus and the 5-second timer call this together
 // (focus returning at the same moment as a tab switch), /api/meta and loadPins go out once - overlapping calls would
 // fire loadPins three times.
@@ -29,7 +41,9 @@ function pollLight() {
   // a heavy refresh (including redrawing the list) is never sent while the tab is hidden
   if (document.hidden) return Promise.resolve();
   if (LIGHT_INFLIGHT) return LIGHT_INFLIGHT;
-  LIGHT_INFLIGHT = pollLightOnce().finally(() => {
+  const now = performance.now();
+  const editing = now - lastDraftInput < EDIT_POLL_MS && now - lastEditPoll >= EDIT_POLL_MS;
+  LIGHT_INFLIGHT = pollLightOnce(editing).finally(() => {
     LIGHT_INFLIGHT = null;
   });
   return LIGHT_INFLIGHT;
@@ -82,7 +96,7 @@ function syncHiddenNotifyTimer() {
 // runs (documents/flow-connection.ts checkVersion).
 let LIGHT_OK_AT = 0;
 const AWAY_MS = 120000;
-async function pollLightOnce() {
+async function pollLightOnce(editing = false) {
   let meta;
   const visitDoc = DOC,
     visit = SWITCHSEQ,
@@ -95,7 +109,7 @@ async function pollLightOnce() {
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery('?light=1') + pinNotifications().query(),
+        query: withDocQuery(editing ? '?light=0' : '?light=1') + pinNotifications().query(),
         what: '상태 확인',
         silent: true,
         wait: API_WAIT.POLL,
@@ -115,6 +129,7 @@ async function pollLightOnce() {
   }
   const was = POLL_FAILS;
   LIGHT_OK_AT = Date.now();
+  if (editing) lastEditPoll = performance.now();
   pinNotifications().handle(meta); // browser notifications - independent of the document (handled first even mid document-switch)
   if (visitDoc !== DOC || visit !== SWITCHSEQ) {
     if (back) digestSoon(DIGEST_TAIL_MS);
@@ -224,6 +239,7 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
   LIGHT_TIMER = setInterval(pollLight, 5000);
+  document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) pollLight();
     syncHiddenNotifyTimer();

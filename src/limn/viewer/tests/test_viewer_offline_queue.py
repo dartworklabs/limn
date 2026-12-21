@@ -901,10 +901,11 @@ class StoredAnswers(unittest.TestCase):
         )
         self.assertEqual(got, ["pages-2", "pages-3"])
 
-    def test_a_light_poll_and_a_write_are_outside_the_store(self):
-        """The light poll has to fail, so the status line says the connection is gone; a write is never a stored read."""
+    def test_both_polls_and_a_write_are_outside_the_store(self):
+        """An offline poll has to fail even after a draft edit, so the status line says the connection is gone; a write is never a stored read."""
         got = self._run(
             """
+            offStash('GET /api/meta','/api/meta?light=0&doc=main&ev=4',{pins_rev:'r1'},200);
             offStash('GET /api/meta','/api/meta?light=1',{pins_rev:'r2'},200);
             offStashed('GET /api/meta','/api/meta?light=1').then(function(a){
               return offStashed('POST /api/pin','/api/pin').then(function(b){
