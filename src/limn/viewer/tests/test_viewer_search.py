@@ -1366,30 +1366,41 @@ class SidePdfSearch(SearchBase):
 
     def test_empty_main_search_leaves_side_magnifier_tappable(self):
         """The side magnifier focuses its empty field without switching documents or loading the side PDF."""
-        for width, height, share, pins_open in (
-            (600, 360, "50", True),
-            (568, 320, "50", False),
-            (320, 480, "25", False),
+        for width, height, share, pin_opener in (
+            (600, 360, "50", "#pin-reopen"),
+            (568, 320, "50", None),
+            (320, 480, "25", None),
+            (390, 844, "50", "#btn-side"),
+            (320, 480, "25", "#btn-side"),
         ):
-            with self.subTest(viewport=(width, height), share=share, pins_open=pins_open):
+            with self.subTest(viewport=(width, height), share=share, pin_opener=pin_opener):
                 self.pdf_requests.clear()
                 page = self.view_side(side="rv", dev=device(width, height))
                 grip = page.locator("#split-grip")
                 if share == "25":
                     grip.press("Home")
                 self.assertEqual(grip.get_attribute("aria-valuenow"), share)
-                if pins_open:
-                    self.assertEqual(self.tap_button_center(page, "#pin-reopen"), "pin-reopen")
+                if pin_opener:
+                    self.assertEqual(self.tap_button_center(page, pin_opener), pin_opener[1:])
                     self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), "true")
-                self.disclose(page)
+                if pin_opener == "#btn-side":
+                    self.assertEqual(self.tap_button_center(page, "#search-open"), "search-open")
+                    self.assertEqual(page.evaluate("document.activeElement.id"), "search-q")
+                    self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), "false")
+                else:
+                    self.disclose(page)
                 self.assertEqual(page.input_value("#search-q"), "")
                 target = self.tap_button_center(page, "#split-search-open")
                 focused = page.evaluate("document.activeElement.id")
-                side_field_visible = page.is_visible("#split-search-q")
+                field = page.locator("#split-search-q")
+                side_field_uncovered = field.is_visible() and field.evaluate("""e => {
+                  const r = e.getBoundingClientRect();
+                  return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e;
+                }""")
                 documents = (urlsplit(page.url).fragment, page.input_value("#split-doc"))
                 page.context.close()
                 self.assertEqual(
-                    (target, focused, side_field_visible, documents, set(self.pdf_requests)),
+                    (target, focused, side_field_uncovered, documents, set(self.pdf_requests)),
                     ("split-search-open", "split-search-q", True, ("doc=ms&side=rv", "rv"), {"ms"}),
                 )
 

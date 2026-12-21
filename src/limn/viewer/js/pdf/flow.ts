@@ -1311,8 +1311,9 @@ function searchOpen() {
   field.select();
   return true;
 }
-// Folds the disclosed field away; the phone's sheet comes back up if the search row had taken its place.
-function searchHide() {
+/** Fold the main field and restore the phone sheet it replaced, except when a press or focus
+ * moves to a split control. Restoring the sheet then would cover the control before its click. */
+function searchHide(destination: Element | null = null) {
   if (!SEARCH.open) return;
   SEARCH.open = false;
   SEARCH.back = null;
@@ -1321,7 +1322,8 @@ function searchHide() {
   $('#search-open').setAttribute('aria-expanded', 'false');
   if (SEARCH.side) {
     SEARCH.side = false;
-    if (BAND === LAYOUT_BAND.PHONE && !SIDE_OPEN) {
+    const splitControl = destination?.closest('#split-head, #split-search, .split-divider');
+    if (BAND === LAYOUT_BAND.PHONE && !SIDE_OPEN && !splitControl) {
       if ($('#list').hidden) showComposerPanel();
       else setSide(true);
     }
@@ -1438,14 +1440,14 @@ $('#search-box').addEventListener('focusin', (event: FocusEvent) => {
   if (event.target === $('#search-q')) searchShow();
 });
 $('#doc-search').addEventListener('focusout', (event: FocusEvent) => {
-  const to = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+  const to = event.relatedTarget instanceof Element ? event.relatedTarget : null;
   if (to && $('#doc-search').contains(to)) return;
   // The window lost the focus, not the field.
   if (!document.hasFocus()) {
     SEARCH.away = $('#search-box').contains(eventElement(event));
     return;
   }
-  if (SEARCH.open && !SEARCH.q) searchHide();
+  if (SEARCH.open && !SEARCH.q) searchHide(to);
 });
 // The shortcut (searchKey): the field takes the focus instead of the browser's find, which finds nothing in a canvas.
 // Pressed again in the field, under a sheet, or where the search is not offered, it is the browser's.
@@ -1479,15 +1481,16 @@ new MutationObserver(() => requestAnimationFrame(searchFit)).observe($('#status'
   attributeFilter: ['hidden'],
 });
 document.fonts.addEventListener('loadingdone', searchFit);
+/** Dismiss an empty main field on an outside press, even on pages that take no focus.
+ * The press target identifies a transfer to another control before the field loses focus. */
 function watchSearchDismissal() {
-  // A press anywhere else folds an empty field away too: a tap on the page takes no focus, so on a touch screen the field
-  // would stay up (and its keyboard with it).
   document.addEventListener(
     'pointerdown',
     (event) => {
-      if (!SEARCH.open || SEARCH.q || $('#doc-search').contains(eventElement(event))) return;
+      const target = eventElement(event);
+      if (!SEARCH.open || SEARCH.q || $('#doc-search').contains(target)) return;
       const focused = focusedElement();
-      searchHide();
+      searchHide(target);
       if (focused && $('#doc-search').contains(focused)) focused.blur();
     },
     true,
