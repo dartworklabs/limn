@@ -3487,6 +3487,7 @@ class FrontendFigure(unittest.TestCase):
                         "pinPlace",
                         "isPiece",
                         "pinPieces",
+                        "disputedRow",
                         "pastPlace",
                         "isElementLost",
                         "isEstimated",

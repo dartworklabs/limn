@@ -156,7 +156,7 @@ body.marks-off .mark>.nt-chip{visibility:visible}   /* an undo keeps its place, 
 /* A mark whose badge has no room outside - the page margin plus the mark's offset short of the badge's reach - has it in its
    own top-left corner (markBadgeIn): outside, it would be clipped. */
 .mark button.mark-jump.long-id{left:auto;right:calc(100% + 2px);width:max-content;padding-inline:var(--space-1);
-  font-variant-numeric:tabular-nums;white-space:nowrap;border-radius:var(--pin-badge-size)}
+  font-variant-numeric:tabular-nums;white-space:nowrap;border-radius:var(--radius-lg)}
 .mark.in button.mark-jump{left:0;right:auto;top:0}
 .mark.st button.mark-jump{background:var(--warning);color:var(--warning-foreground)}
 .mark.rv{border-color:var(--status-review);background:color-mix(in srgb,var(--status-review) 8%,transparent)}
