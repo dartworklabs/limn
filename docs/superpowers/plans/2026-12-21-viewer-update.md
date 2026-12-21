@@ -34,8 +34,8 @@
 
 ## Task 1 — 계정과 활동 경계
 
-- [ ] Step 1: src/limn/runtime/tests/test_activity.py와 src/limn/administration/tests에 본인 외 사용과 후보 변경을 차단하는 실패 테스트를 쓴다.
-- [ ] Step 2: src/limn/runtime/activity.py와 src/limn/administration/update_*에 대상 고정, 수동 요청과 별도 유닛, 허가 설정, 복구 연동을 구현한다. pytest로 예약 동작과 동시 실행 거절을 확인한다.
+- [x] Step 1: src/limn/runtime/tests/test_activity.py와 src/limn/administration/tests에 본인 외 사용과 후보 변경을 차단하는 실패 테스트를 쓴다.
+- [x] Step 2: src/limn/runtime/activity.py와 src/limn/administration/update_*에 대상 고정, 수동 요청과 별도 유닛, 허가 설정, 복구 연동을 구현한다. pytest로 예약 동작과 동시 실행 거절을 확인한다.
 
 커밋 지점은 계정 실행 경로와 테스트다.
 

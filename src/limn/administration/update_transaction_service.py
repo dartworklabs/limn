@@ -4,12 +4,13 @@ import hashlib
 import json
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from .update_artifacts_parse import wheel_name
 from .update_artifacts_service import latest_version, prepare
-from .update_fleet_service import idle_fleet, preflight_fleet, restart_fleet
+from .update_fleet_service import ManualWindow, idle_fleet, preflight_fleet, restart_fleet
 from .update_journal_parse import Pending, read_pending, version_key
 from .update_journal_store import owned, private_dir, read, sync_dir, user_units, write
 
@@ -118,11 +119,28 @@ def recover(state: Path, tools: Tools) -> None:
         raise RuntimeError(f"recovery failed ({exc}); manual intervention required") from exc
 
 
-def _stage(state: Path, tools: Tools, current: str, candidate: str, fleet: dict[str, int]) -> None:
+@dataclass(frozen=True)
+class Approval:
+    """The exact operator-approved target and a final authorization check before committing."""
+
+    version: str
+    commit: str
+    fleet: dict[str, int]
+    window: ManualWindow
+    validate: Callable[[], None]
+
+
+def _stage(
+    state: Path, tools: Tools, current: str, candidate: str, fleet: dict[str, int], approval: Approval | None
+) -> None:
     folder = state / "installed"
     private_dir(folder)
     with tempfile.TemporaryDirectory(dir=state) as tmp:
-        previous, new = prepare(candidate, current, Path(tmp), tools.limn.resolve(strict=True), tools.uv)
+        installed = tools.limn.resolve(strict=True)
+        if approval:
+            previous, new = prepare(candidate, current, Path(tmp), installed, tools.uv, expected_commit=approval.commit)
+        else:
+            previous, new = prepare(candidate, current, Path(tmp), installed, tools.uv)
         for source, version in ((previous, current), (new, candidate)):
             if not owned(source) or source.name != wheel_name(version):
                 raise RuntimeError("unexpected prepared wheel")
@@ -131,28 +149,40 @@ def _stage(state: Path, tools: Tools, current: str, candidate: str, fleet: dict[
     if template.exists():
         write(state / "old-unit", template.read_bytes())
     digest = hashlib.sha256((folder / wheel_name(current)).read_bytes()).hexdigest()
-    if idle_fleet(current) != fleet:
+    if approval:
+        if latest_version() != approval.version:
+            raise RuntimeError("latest release changed during preparation")
+        approval.validate()
+    if (idle_fleet(current, approval.window) if approval else idle_fleet(current)) != fleet:
         raise RuntimeError("active instances changed during preparation")
     _record(state, Pending(current, candidate, digest, sorted(fleet), template.exists()))
 
 
-def run_update(state: Path, tools: Tools, current: str) -> None:
+def run_update(state: Path, tools: Tools, current: str, approval: Approval | None = None) -> None:
     """Run under the account lock. Never start a new swap over an unfinished one."""
     private_dir(state)
     if owned(state / "pending.json"):
         recover(state, tools)
         return
     candidate = latest_version()
+    if approval and (
+        candidate != approval.version
+        or version_key(candidate) <= version_key(current)
+        or read(state / "blocked") == candidate
+    ):
+        raise RuntimeError("candidate changed or quarantined")
     if version_key(candidate) <= version_key(current):
         write(state / "last", f"up to date ({current})")
         return
     if read(state / "blocked") == candidate:
         write(state / "last", f"quarantined {candidate} after failed update")
         return
-    fleet = idle_fleet(current)
+    fleet = idle_fleet(current, approval.window) if approval else idle_fleet(current)
+    if approval and fleet != approval.fleet:
+        raise RuntimeError("active instances changed after confirmation")
     preflight_fleet(fleet, current, binary=tools.limn)
     try:
-        _stage(state, tools, current, candidate, fleet)
+        _stage(state, tools, current, candidate, fleet, approval)
     finally:
         # Rechecking a busy fleet must not accumulate candidates across releases.
         if not owned(state / "pending.json"):
@@ -166,7 +196,12 @@ def run_update(state: Path, tools: Tools, current: str) -> None:
     try:
         install(tools, state / "installed" / wheel_name(candidate), candidate)
         refresh_unit(tools)
-        restart_fleet(sorted(fleet), candidate, binary=tools.limn)
+        if approval:
+            if idle_fleet(current, approval.window) != approval.fleet:
+                raise RuntimeError("active instances changed during installation")
+            restart_fleet(sorted(fleet), candidate, binary=tools.limn, window=approval.window)
+        else:
+            restart_fleet(sorted(fleet), candidate, binary=tools.limn)
         _finish(state, candidate, current, f"updated {current} to {candidate}")
     except Exception as exc:
         if owned(state / "pending.json"):

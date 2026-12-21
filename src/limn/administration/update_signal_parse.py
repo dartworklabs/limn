@@ -27,6 +27,7 @@ class Recent:
     """A matching process is up but its last activity is still within the grace period."""
 
     version: str
+    last_use: int
 
 
 @dataclass(frozen=True)
@@ -52,5 +53,5 @@ def parse_signal(text: str, *, pid: int, now: int) -> Idle | Busy | Recent | Inv
     if match[5] == "1":
         return Busy(match[1])
     if stamp - last < 900:
-        return Recent(match[1])
+        return Recent(match[1], last)
     return Idle(match[1])
