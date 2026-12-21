@@ -8,6 +8,7 @@ import { META } from '../app/state.ts';
 import { PAIR_TIMING } from '../documents/rules-pair.ts';
 import type { ReadingPoint } from '../documents/state-seams.ts';
 import { popoverFreeArea } from './view-area.ts';
+import { pointedX } from './input-pair-point.ts';
 import { boxOnFrac, newBox } from './input-selection.ts';
 // How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
 const PAIR_FLASH_MS = 1200;
@@ -21,25 +22,35 @@ function readingHeight(area: { top: number; bottom: number }) {
 function pairReadingDepth() {
   return readingHeight(popoverFreeArea()) - $('#left').getBoundingClientRect().top;
 }
-// The point at the middle of the free PDF area (popoverFreeArea), PAIR_TIMING.pointDepth of its height down, read on
-// the page under it. Null when no page is under the point, or no build is on screen (the document is drawn from its
-// source or has never built), or the pages are not laid out (the changes view hides the PDF area: every box is empty).
+// The reading point: PAIR_TIMING.pointDepth of the free PDF area's height (popoverFreeArea) down, on the page under the
+// area's middle at that height, read there. Across that page it stands where the person last pointed on the main
+// pane's pages (pdf/input-pair-point.ts pointedX: a mouse move, a tap, the focus) - the column being read, on a page
+// set in two columns - while that x lies within the free area; at the area's middle otherwise (nothing pointed at yet,
+// or the place pointed at is scrolled or zoomed out of view); a point across it where pointed carries the middle too,
+// to ask when that column has no text there (documents/api-pair.ts askPlaceAtPoint). Null when no page is under the
+// point, or no build is on screen (the document is drawn from its source or has never built), or the pages are not
+// laid out (the changes view hides the PDF area: every box is empty).
 function pairReadingPoint(): ReadingPoint | null {
   if (!META || !META.pages_build) return null;
   const area = popoverFreeArea(),
-    x = (area.left + area.right) / 2,
-    y = readingHeight(area);
+    middle = (area.left + area.right) / 2,
+    y = readingHeight(area),
+    pointed = pointedX();
   for (const pageElement of findAll($('#doc'), '.pg', HTMLElement)) {
     const rect = pageElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
-    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
-    return {
-      page: Number(pageElement.dataset.page),
-      x: (x - rect.left) / rect.width,
-      y: (y - rect.top) / rect.height,
-      depth: y - $('#left').getBoundingClientRect().top,
-      pageHeight: rect.height,
-    };
+    if (middle < rect.left || middle > rect.right || y < rect.top || y > rect.bottom) continue;
+    const across = pointed === null ? middle : rect.left + pointed * rect.width,
+      x = across >= area.left && across <= area.right ? across : middle,
+      point: ReadingPoint = {
+        page: Number(pageElement.dataset.page),
+        x: (x - rect.left) / rect.width,
+        y: (y - rect.top) / rect.height,
+        depth: y - $('#left').getBoundingClientRect().top,
+        pageHeight: rect.height,
+      };
+    if (x !== middle) point.middle = (middle - rect.left) / rect.width;
+    return point;
   }
   return null;
 }

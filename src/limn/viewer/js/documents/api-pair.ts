@@ -9,17 +9,26 @@ import { withDocQuery } from './state.ts';
 const LAG_PAGE_ROWS = 200;
 
 // The place in the other document of the point (page, x and y as fractions of the page) of document doc on build
-// `build`. Silent: a tab switch that gets no answer stays at the remembered spot. signal ends the request.
+// `build`. A point that carries a middle (a reading point across the page where the person pointed) and finds no text
+// there (no_text_here: the column pointed at is empty at that height) is asked again at its middle, as the point stood
+// before anything was pointed at. Silent: a tab switch that gets no answer stays at the remembered spot. signal ends
+// the request.
 async function askPlaceAtPoint(
   doc: string,
-  point: { page: number; x: number; y: number },
+  point: { page: number; x: number; y: number; middle?: number },
   build: string,
   signal?: AbortSignal,
-) {
-  const query = '?page=' + point.page + '&x=' + point.x + '&y=' + point.y + '&pdf_build=' + encodeURIComponent(build);
-  return (
-    await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기', silent: true, signal })
-  ).data;
+): Promise<PairPlaceAnswer> {
+  const ask = async (x: number) => {
+    const query = '?page=' + point.page + '&x=' + x + '&y=' + point.y + '&pdf_build=' + encodeURIComponent(build);
+    return (
+      await api('GET /api/pair-place', { query: withDocQuery(query, doc), what: '짝 자리 찾기', silent: true, signal })
+    ).data;
+  };
+  const answer = await ask(point.x);
+  return point.middle === undefined || answer.level !== 'none' || answer.reason !== 'no_text_here'
+    ? answer
+    : ask(point.middle);
 }
 // The place in the other document of a line range of document doc.
 async function askPlaceOfLines(doc: string, range: PairRange) {

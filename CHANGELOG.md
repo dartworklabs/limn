@@ -5,6 +5,11 @@
 - Highlight the cited bibliography entry in the PDF preview when its lines can be
   identified.
 - Copy a commit's full SHA from its row in Changes without changing the comparison.
+- In a two-column translation pair, switching tabs finds the pair of the paragraph
+  in the column you last pointed at, tapped or focused, not always the left column.
+- Show the rows under "Source ahead" as readable text instead of LaTeX source:
+  escapes and spacing as characters, references as their label keys and citations
+  as `[keys]`. The HTTP API still returns the source head unchanged.
 
 ## 0.4.89 — 2026-12-21
 

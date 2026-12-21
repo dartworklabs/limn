@@ -4,6 +4,7 @@
 // (GET /api/pair). These decide whether an answer may still move the view, what note an arrival shows and how the lag
 // list and the link switch read; nothing here reads the page or asks the server.
 import { translate, translateTemplate } from '../platform/i18n.ts';
+import { readableHead } from './rules-pair-head.ts';
 
 // How long a tab switch waits for the pair place before it stays at the remembered spot (ms), and where the reading
 // point stands in the pane (a fraction of its height from the top).
@@ -191,10 +192,12 @@ function lagLevelText(level: LagRow['level']) {
   const word = LAG_LEVEL_TEXT[level];
   return word ? translate(word) : null;
 }
-// What a lag row is titled by: the source side's head; without one, where the source side stands, by its file's name -
-// its first range, or the line it stands after or before -; null for a side with none of these. Pure.
+// What a lag row is titled by: the words of the source side's head (rules-pair-head.ts readableHead); without them,
+// where the source side stands, by its file's name - its first range, or the line it stands after or before -; null for
+// a side with none of these. Pure.
 function lagTitle(side: LagSide) {
-  if (side.head) return side.head;
+  const words = side.head ? readableHead(side.head) : '';
+  if (words) return words;
   const fileName = (file: string) => file.slice(file.lastIndexOf('/') + 1),
     range = side.ranges[0];
   if (range) {
