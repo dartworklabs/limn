@@ -7400,17 +7400,42 @@ function docInner(element, markup, key) {
 function setAttributeIfChanged(element, name, value) {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value);
 }
-/** Keep the main tab's underline and mark the side document without changing either tab's measured width.
+/** Name the physical pane beside the document name, leaving the name itself intact in both lists. */
+function tabPane(button, key, side) {
+  const main = key === DOC,
+    marker = findMaybe(button, '.tab-pane', HTMLElement);
+  if (!side || (!main && key !== side)) {
+    marker?.remove();
+    return;
+  }
+  const stacked = document.body.classList.contains('split-stack'),
+    position =
+      main && key === side
+        ? translate('양쪽')
+        : stacked
+          ? main
+            ? translate('위')
+            : translate('아래')
+          : main
+            ? translate('왼쪽')
+            : translate('오른쪽');
+  if (marker?.textContent === position) return;
+  const label = marker || document.createElement('span');
+  label.className = 'tab-pane';
+  label.textContent = position;
+  if (!marker) findElement(button, '.lbl, .dp-t', HTMLElement).after(label);
+}
+/** Keep the main underline, mark both locations and refit the tabs when the panes change.
  * While the changes view covers the panes, restore the ordinary tab descriptions and shortcuts. */
 function drawTabHints() {
-  const side = !document.body.classList.contains('revision-open') && splitPane().sideDoc(),
+  const side = document.body.classList.contains('revision-open') ? null : splitPane().sideDoc(),
     tabs = $('#doc-links');
   for (const list of [tabs, $('#doc-pop-list')]) {
     if (list !== tabs && $('#doc-pop').hidden) continue;
     findAll(list, ':scope>[data-doc]', HTMLElement).forEach((button, index) => {
       const entry = DOCS[index],
         tools = list === tabs && entry.key === DOC ? ' · ' + translate('문서 도구') : '';
-      button.classList.toggle('tab-side', side === entry.key);
+      tabPane(button, entry.key, side);
       if (!side) {
         button.removeAttribute('data-tip');
         button.removeAttribute('aria-keyshortcuts');
@@ -7424,6 +7449,7 @@ function drawTabHints() {
       setAttributeIfChanged(button, 'data-tip', shown + hint + (list === tabs ? ' · ' + docTip(entry) + tools : ''));
     });
   }
+  docFit();
 }
 /** Keep focus on the chosen document across redraws and update hints for both panes. */
 // Draws the document choosers: the select, the nav bar's links, the phone's position button (drawPos), an open
@@ -7472,14 +7498,13 @@ function drawDocTabs() {
     );
   });
   drawPos();
-  docFit();
+  if (!$('#doc-pop').hidden) drawDocMenu();
+  drawTabHints();
   const back = was
     ? findAll(row, ':scope>[data-doc]', HTMLElement).find((link) => link.dataset.doc === was && !link.hidden)
     : null;
   if (back) back.focus({ preventScroll: true });
   if ($('#nav-sheet').open) drawDocsMenu();
-  if (!$('#doc-pop').hidden) drawDocMenu();
-  drawTabHints();
   splitPane().docsDrawn(); // the side pane's head follows the document on screen and its pair (split/flow.ts)
 }
 
@@ -7538,6 +7563,7 @@ let DOC_FIT = ''; // the row's last fit: a measure that changes nothing writes n
 // shows only with it: the source link is measured with the switch's width, its margins and one gap more, and where the
 // source link is folded the switch moves to the top of the popover. Where the row is not drawn (the phone, one
 // document) nothing is.
+/** Fit whole tabs. During a split, omit page counts or stack location labels on a tablet only if more tabs fit. */
 function docFit() {
   const row = $('#doc-links'),
     more = $('#doc-more'),
@@ -7551,6 +7577,7 @@ function docFit() {
     drop = false;
   const statusLine = $('#status');
   statusLine.classList.remove('st-words-off'); // measured with its words; dropped again below when they do not fit
+  row.classList.remove('omit-counts');
   if (row.getClientRects().length && tabs.length > 1) {
     const barStyle = getComputedStyle(bar),
       rowStyle = getComputedStyle(row);
@@ -7629,8 +7656,17 @@ function docFit() {
         tabs.findIndex((link) => link.dataset.doc === DOC),
       ),
       currentEntry = docInfo(tabs[currentIndex].dataset.doc || '') || DOCS[currentIndex];
-    const shown = docTabsShown(widths, gap, currentIndex, room, moreWidth),
-      hiddenCount = tabs.length - shown.length;
+    let shown = docTabsShown(widths, gap, currentIndex, room, moreWidth);
+    if (shown.length < tabs.length && row.querySelector('.tab-pane')) {
+      row.classList.add('omit-counts');
+      const compact = tabs.map(
+          (link, index) => link.getBoundingClientRect().width + (index === sourceIndex ? pairWidth : 0),
+        ),
+        extra = docTabsShown(compact, gap, currentIndex, room, moreWidth);
+      if (extra.length > shown.length) shown = extra;
+      else row.classList.remove('omit-counts');
+    }
+    const hiddenCount = tabs.length - shown.length;
     let mode = 'more',
       cap = '';
     if (!shown.length) {
@@ -7660,6 +7696,7 @@ function docFit() {
     fit = [
       mode,
       shown.map((index) => tabs[index].dataset.doc).join(),
+      row.getBoundingClientRect().width,
       hiddenCount,
       cap,
       currentEntry.name,
@@ -48241,6 +48278,7 @@ function areaWidth() {
 // Stands the two panes as the area's width allows and gives each its share: side by side the widths, one under the
 // other the heights (--split-main and --split-side as flex grows, --split-main-fr and --split-side-fr as grid rows,
 // split.css). Returns the orientation.
+/** Size the panes and refresh physical location labels only when the split changes direction. */
 function applyOrientation() {
   const orient = standsSideBySide(areaWidth()) ? SPLIT_ORIENT.ROW : SPLIT_ORIENT.STACK,
     body = document.body,
@@ -48250,6 +48288,7 @@ function applyOrientation() {
   const grip = $('#split-grip');
   grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
   if (!SPLIT.open) return orient;
+  const changed = orient !== SPLIT.orient;
   setSplitOrient(orient);
   body.classList.toggle('split-row', orient === SPLIT_ORIENT.ROW);
   body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
@@ -48260,6 +48299,7 @@ function applyOrientation() {
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));
+  if (changed && SPLIT.doc) drawTabHints();
   return orient;
 }
 
@@ -49077,8 +49117,12 @@ function trackTab(start, entry, fromMenu, suppressClick) {
     visit = SWITCHSEQ;
   let preview = null;
   const current = () => turn === SPLIT.turn && visit === SWITCHSEQ && panesShown();
+  const visibility = new MutationObserver(() => {
+    if (!current()) cancel();
+  });
   const finish = () => {
     lifetime.abort();
+    visibility.disconnect();
     preview?.remove();
     bar.classList.remove('tab-dragging');
     if (bar.hasPointerCapture(pointer)) bar.releasePointerCapture(pointer);
@@ -49089,6 +49133,9 @@ function trackTab(start, entry, fromMenu, suppressClick) {
     hideTip();
     finish();
   };
+  // The changes view covers the split without closing it. Reopening it must not revive a drag.
+  visibility.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  visibility.observe($('#split'), { attributes: true, attributeFilter: ['hidden'] });
   window.addEventListener(
     'pointermove',
     (move) => {
@@ -49159,9 +49206,11 @@ function trackTab(start, entry, fromMenu, suppressClick) {
   window.addEventListener(
     'keydown',
     (event) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
+      if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
       cancel();
     },
     options,
@@ -49171,28 +49220,36 @@ function trackTab(start, entry, fromMenu, suppressClick) {
   window.addEventListener('blur', cancel, { signal: lifetime.signal });
 }
 
-/** Bind only the top tabs and their overflow rows. Keyboard activation has no trailing pointer click. */
+/** Use the same first visible row as ordinary Enter in the filter. Leave the normal action to the viewer
+ * whenever the panes are hidden or the list has no matching document. */
+function sideShortcut(event) {
+  if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !panesShown()) return;
+  const button =
+    event.target === $('#doc-pop-in')
+      ? findMaybe($('#doc-pop-list'), 'button[data-act=doc]:not([hidden])', HTMLButtonElement)
+      : eventClosest(event, 'button[data-act=doc]', HTMLButtonElement);
+  if (!button?.dataset.doc) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeDocMenu(true);
+  hideTip();
+  chooseSideDoc(button.dataset.doc);
+}
+
+/** Bind drag to tabs and rows and Shift+Enter to those buttons and the filter. Leave IME keys alone. */
 function listenToTabDrops() {
+  for (const control of [$('#doc-links'), $('#doc-pop-list'), $('#doc-pop-in')]) {
+    control.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !imeKey(event)) sideShortcut(event);
+    });
+  }
   for (const list of [$('#doc-links'), $('#doc-pop-list')]) {
     let suppress = false;
-    const shortcut = (event) => {
-      if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !panesShown()) return;
-      const button = eventClosest(event, 'button[data-act=doc]', HTMLButtonElement);
-      if (!button?.dataset.doc) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeDocMenu(true);
-      hideTip();
-      chooseSideDoc(button.dataset.doc);
-    };
-    list.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !imeKey(event)) shortcut(event);
-    });
     list.addEventListener('click', (event) => {
       if (suppress && event.detail) {
         event.preventDefault();
         event.stopPropagation();
-      } else shortcut(event);
+      } else sideShortcut(event);
     });
     list.addEventListener('pointerdown', (event) => {
       if (!event.isPrimary || event.button !== 0) return;

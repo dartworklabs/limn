@@ -9,6 +9,7 @@ import { $, findElement, findMaybe, focusedElement } from '../platform/dom.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { docInfo } from '../documents/state.ts';
+import { drawTabHints } from '../documents/view-tabs.ts';
 import { linkedPartner } from '../documents/rules-pair.ts';
 import { offlineNow } from '../documents/flow-connection.ts';
 import { SPLIT, setSplitOrient } from './state.ts';
@@ -191,6 +192,7 @@ function areaWidth() {
 // Stands the two panes as the area's width allows and gives each its share: side by side the widths, one under the
 // other the heights (--split-main and --split-side as flex grows, --split-main-fr and --split-side-fr as grid rows,
 // split.css). Returns the orientation.
+/** Size the panes and refresh physical location labels only when the split changes direction. */
 function applyOrientation() {
   const orient = standsSideBySide(areaWidth()) ? SPLIT_ORIENT.ROW : SPLIT_ORIENT.STACK,
     body = document.body,
@@ -200,6 +202,7 @@ function applyOrientation() {
   const grip = $('#split-grip');
   grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
   if (!SPLIT.open) return orient;
+  const changed = orient !== SPLIT.orient;
   setSplitOrient(orient);
   body.classList.toggle('split-row', orient === SPLIT_ORIENT.ROW);
   body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
@@ -210,6 +213,7 @@ function applyOrientation() {
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));
+  if (changed && SPLIT.doc) drawTabHints();
   return orient;
 }
 

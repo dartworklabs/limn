@@ -3,7 +3,7 @@ import { DOC, SWITCHSEQ, imeKey } from '../app/state.ts';
 import { docInfo } from '../documents/state.ts';
 import { closeDocMenu } from '../documents/view-tabs.ts';
 import { switchDocByTab } from '../documents/flow-pair.ts';
-import { $, eventClosest } from '../platform/dom.ts';
+import { $, eventClosest, findMaybe } from '../platform/dom.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { endPress, hideTip } from '../platform/tooltip.ts';
 import { chooseSideDoc } from './flow.ts';
@@ -30,8 +30,12 @@ function trackTab(start: PointerEvent, entry: DocEntry, fromMenu: boolean, suppr
     visit = SWITCHSEQ;
   let preview: HTMLElement | null = null;
   const current = () => turn === SPLIT.turn && visit === SWITCHSEQ && panesShown();
+  const visibility = new MutationObserver(() => {
+    if (!current()) cancel();
+  });
   const finish = () => {
     lifetime.abort();
+    visibility.disconnect();
     preview?.remove();
     bar.classList.remove('tab-dragging');
     if (bar.hasPointerCapture(pointer)) bar.releasePointerCapture(pointer);
@@ -42,6 +46,9 @@ function trackTab(start: PointerEvent, entry: DocEntry, fromMenu: boolean, suppr
     hideTip();
     finish();
   };
+  // The changes view covers the split without closing it. Reopening it must not revive a drag.
+  visibility.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  visibility.observe($('#split'), { attributes: true, attributeFilter: ['hidden'] });
   window.addEventListener(
     'pointermove',
     (move) => {
@@ -112,9 +119,11 @@ function trackTab(start: PointerEvent, entry: DocEntry, fromMenu: boolean, suppr
   window.addEventListener(
     'keydown',
     (event) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
+      if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
       cancel();
     },
     options,
@@ -124,28 +133,36 @@ function trackTab(start: PointerEvent, entry: DocEntry, fromMenu: boolean, suppr
   window.addEventListener('blur', cancel, { signal: lifetime.signal });
 }
 
-/** Bind only the top tabs and their overflow rows. Keyboard activation has no trailing pointer click. */
+/** Use the same first visible row as ordinary Enter in the filter. Leave the normal action to the viewer
+ * whenever the panes are hidden or the list has no matching document. */
+function sideShortcut(event: MouseEvent | KeyboardEvent) {
+  if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !panesShown()) return;
+  const button =
+    event.target === $('#doc-pop-in')
+      ? findMaybe($('#doc-pop-list'), 'button[data-act=doc]:not([hidden])', HTMLButtonElement)
+      : eventClosest(event, 'button[data-act=doc]', HTMLButtonElement);
+  if (!button?.dataset.doc) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeDocMenu(true);
+  hideTip();
+  chooseSideDoc(button.dataset.doc);
+}
+
+/** Bind drag to tabs and rows and Shift+Enter to those buttons and the filter. Leave IME keys alone. */
 function listenToTabDrops() {
+  for (const control of [$('#doc-links'), $('#doc-pop-list'), $('#doc-pop-in')]) {
+    control.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !imeKey(event)) sideShortcut(event);
+    });
+  }
   for (const list of [$('#doc-links'), $('#doc-pop-list')]) {
     let suppress = false;
-    const shortcut = (event: MouseEvent | KeyboardEvent) => {
-      if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !panesShown()) return;
-      const button = eventClosest(event, 'button[data-act=doc]', HTMLButtonElement);
-      if (!button?.dataset.doc) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeDocMenu(true);
-      hideTip();
-      chooseSideDoc(button.dataset.doc);
-    };
-    list.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !imeKey(event)) shortcut(event);
-    });
     list.addEventListener('click', (event) => {
       if (suppress && event.detail) {
         event.preventDefault();
         event.stopPropagation();
-      } else shortcut(event);
+      } else sideShortcut(event);
     });
     list.addEventListener('pointerdown', (event) => {
       if (!event.isPrimary || event.button !== 0) return;

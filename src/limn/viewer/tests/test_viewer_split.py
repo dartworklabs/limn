@@ -359,6 +359,23 @@ class DocumentTabTargets(SplitBase):
         settle(page)
         self.assertEqual(urlparse(page.url).fragment, "doc=nt&side=fig")
 
+    def test_entering_changes_cancels_an_in_progress_tab_drop(self):
+        """Keyboard view changes dismiss a preview and prevent the previous drag from resuming."""
+        page = self.view()
+        self.open_split(page)
+        self.move_tab(page, "#doc-links [data-doc=nt]", "#pdf-center")
+        preview = page.get_by_text("주 칸에 열기 · 노트", exact=True)
+        self.assertTrue(preview.is_visible())
+
+        page.locator("#view-revisions").press("Enter")
+        page.wait_for_selector("#revision-view")
+        preview_in_changes = preview.is_visible()
+        page.locator("#view-manuscript").press("Enter")
+        page.wait_for_selector("#split")
+        page.mouse.up()
+        settle(page)
+        self.assertEqual((urlparse(page.url).fragment, preview_in_changes), ("doc=ms&side=fig", False))
+
     def test_shift_targets_the_side_only_while_it_is_visible(self):
         """Shift+click opens the side when visible and remains a main switch in Changes and in single-pane view."""
         page = self.view()
@@ -379,6 +396,70 @@ class DocumentTabTargets(SplitBase):
         settle(page)
         self.assertEqual(urlparse(page.url).fragment, "doc=ms")
         self.assertFalse(page.is_visible("#split"))
+
+
+class DocumentTabPaneLabels(SplitBase):
+    """The visible document tabs name the pane each document occupies."""
+
+    def assert_pane_labels(self, page, expected):
+        """Read the visible labels attached to individual document tabs."""
+        labels = {}
+        for tab in page.locator("#doc-links [data-doc]:visible").all():
+            label = tab.locator(".tab-pane:visible")
+            if label.count():
+                labels[tab.get_attribute("data-doc")] = label.inner_text()
+        self.assertEqual(labels, expected)
+
+    def test_pane_labels_follow_switches_and_disappear_when_split_is_hidden(self):
+        """Only displayed documents have labels, including a single label when both panes show one document."""
+        page = self.view()
+        self.assert_pane_labels(page, {})
+        self.open_split(page)
+        self.assert_pane_labels(page, {"ms": "왼쪽", "fig": "오른쪽"})
+
+        page.click("#doc-links [data-doc=rv]")
+        settle(page)
+        self.assert_pane_labels(page, {"rv": "왼쪽", "fig": "오른쪽"})
+        self.choose(page, "rv")
+        self.assert_pane_labels(page, {"rv": "양쪽"})
+
+        page.click("#view-revisions")
+        page.wait_for_selector("#revision-view")
+        self.assert_pane_labels(page, {})
+        page.click("#view-manuscript")
+        page.wait_for_selector("#split")
+        self.assert_pane_labels(page, {"rv": "양쪽"})
+        page.click("#split-close")
+        self.assert_pane_labels(page, {})
+
+    def test_english_pane_labels_follow_the_stacked_layout(self):
+        """Opening the pin panel on a mid-width screen changes the pane words from left and right to top and bottom."""
+        page = self.view(device={"viewport": {"width": 877, "height": 901}}, lang="en")
+        self.open_split(page)
+        self.assert_pane_labels(page, {"ms": "Left", "fig": "Right"})
+        page.click("#nav-side")
+        settle(page)
+        self.assertEqual(page.get_attribute("#split-grip", "aria-orientation"), "horizontal")
+        self.assert_pane_labels(page, {"ms": "Top", "fig": "Bottom"})
+        self.choose(page, "ms")
+        self.assert_pane_labels(page, {"ms": "Both"})
+
+    def test_stacked_english_touch_labels_keep_all_tabs_visible(self):
+        """At 673px the position labels fit below the names without folding tabs away or growing the bar."""
+        page = self.view(device=VIEWPORTS["fold inner 673x841"], lang="en")
+        tabs = page.locator("#doc-links [data-doc]:visible")
+        self.assertEqual(tabs.count(), len(self.docs))
+        bar_height = box(page, "#doc-nav")["height"]
+        self.open_split(page)
+
+        self.assertEqual(tabs.count(), len(self.docs))
+        self.assertEqual(box(page, "#doc-nav")["height"], bar_height)
+        self.assert_pane_labels(page, {"ms": "Top", "fig": "Bottom"})
+        for doc in ("ms", "fig"):
+            tab = f"#doc-links [data-doc={doc}]"
+            name = box(page, f"{tab} .lbl")
+            pane = box(page, f"{tab} .tab-pane")
+            self.assertGreaterEqual(pane["y"], name["y"] + name["height"])
 
 
 class OpenAndClose(SplitBase):

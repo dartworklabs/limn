@@ -136,17 +136,42 @@ function docInner(element: Element, markup: Html, key: string) {
 function setAttributeIfChanged(element: Element, name: string, value: string) {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value);
 }
-/** Keep the main tab's underline and mark the side document without changing either tab's measured width.
+/** Name the physical pane beside the document name, leaving the name itself intact in both lists. */
+function tabPane(button: HTMLElement, key: string, side: string | null | undefined) {
+  const main = key === DOC,
+    marker = findMaybe(button, '.tab-pane', HTMLElement);
+  if (!side || (!main && key !== side)) {
+    marker?.remove();
+    return;
+  }
+  const stacked = document.body.classList.contains('split-stack'),
+    position =
+      main && key === side
+        ? translate('양쪽')
+        : stacked
+          ? main
+            ? translate('위')
+            : translate('아래')
+          : main
+            ? translate('왼쪽')
+            : translate('오른쪽');
+  if (marker?.textContent === position) return;
+  const label = marker || document.createElement('span');
+  label.className = 'tab-pane';
+  label.textContent = position;
+  if (!marker) findElement(button, '.lbl, .dp-t', HTMLElement).after(label);
+}
+/** Keep the main underline, mark both locations and refit the tabs when the panes change.
  * While the changes view covers the panes, restore the ordinary tab descriptions and shortcuts. */
 function drawTabHints() {
-  const side = !document.body.classList.contains('revision-open') && splitPane().sideDoc(),
+  const side = document.body.classList.contains('revision-open') ? null : splitPane().sideDoc(),
     tabs = $('#doc-links');
   for (const list of [tabs, $('#doc-pop-list')]) {
     if (list !== tabs && $('#doc-pop').hidden) continue;
     findAll(list, ':scope>[data-doc]', HTMLElement).forEach((button, index) => {
       const entry = DOCS[index],
         tools = list === tabs && entry.key === DOC ? ' · ' + translate('문서 도구') : '';
-      button.classList.toggle('tab-side', side === entry.key);
+      tabPane(button, entry.key, side);
       if (!side) {
         button.removeAttribute('data-tip');
         button.removeAttribute('aria-keyshortcuts');
@@ -160,6 +185,7 @@ function drawTabHints() {
       setAttributeIfChanged(button, 'data-tip', shown + hint + (list === tabs ? ' · ' + docTip(entry) + tools : ''));
     });
   }
+  docFit();
 }
 /** Keep focus on the chosen document across redraws and update hints for both panes. */
 // Draws the document choosers: the select, the nav bar's links, the phone's position button (drawPos), an open
@@ -208,14 +234,13 @@ function drawDocTabs() {
     );
   });
   drawPos();
-  docFit();
+  if (!$('#doc-pop').hidden) drawDocMenu();
+  drawTabHints();
   const back = was
     ? findAll(row, ':scope>[data-doc]', HTMLElement).find((link) => link.dataset.doc === was && !link.hidden)
     : null;
   if (back) back.focus({ preventScroll: true });
   if ($('#nav-sheet').open) drawDocsMenu();
-  if (!$('#doc-pop').hidden) drawDocMenu();
-  drawTabHints();
   splitPane().docsDrawn(); // the side pane's head follows the document on screen and its pair (split/flow.ts)
 }
 
@@ -274,6 +299,7 @@ let DOC_FIT = ''; // the row's last fit: a measure that changes nothing writes n
 // shows only with it: the source link is measured with the switch's width, its margins and one gap more, and where the
 // source link is folded the switch moves to the top of the popover. Where the row is not drawn (the phone, one
 // document) nothing is.
+/** Fit whole tabs. During a split, omit page counts or stack location labels on a tablet only if more tabs fit. */
 function docFit() {
   const row = $('#doc-links'),
     more = $('#doc-more'),
@@ -287,6 +313,7 @@ function docFit() {
     drop = false;
   const statusLine = $('#status');
   statusLine.classList.remove('st-words-off'); // measured with its words; dropped again below when they do not fit
+  row.classList.remove('omit-counts');
   if (row.getClientRects().length && tabs.length > 1) {
     const barStyle = getComputedStyle(bar),
       rowStyle = getComputedStyle(row);
@@ -365,8 +392,17 @@ function docFit() {
         tabs.findIndex((link) => link.dataset.doc === DOC),
       ),
       currentEntry = docInfo(tabs[currentIndex].dataset.doc || '') || DOCS[currentIndex];
-    const shown = docTabsShown(widths, gap, currentIndex, room, moreWidth),
-      hiddenCount = tabs.length - shown.length;
+    let shown = docTabsShown(widths, gap, currentIndex, room, moreWidth);
+    if (shown.length < tabs.length && row.querySelector('.tab-pane')) {
+      row.classList.add('omit-counts');
+      const compact = tabs.map(
+          (link, index) => link.getBoundingClientRect().width + (index === sourceIndex ? pairWidth : 0),
+        ),
+        extra = docTabsShown(compact, gap, currentIndex, room, moreWidth);
+      if (extra.length > shown.length) shown = extra;
+      else row.classList.remove('omit-counts');
+    }
+    const hiddenCount = tabs.length - shown.length;
     let mode = 'more',
       cap = '';
     if (!shown.length) {
@@ -396,6 +432,7 @@ function docFit() {
     fit = [
       mode,
       shown.map((index) => tabs[index].dataset.doc).join(),
+      row.getBoundingClientRect().width,
       hiddenCount,
       cap,
       currentEntry.name,
