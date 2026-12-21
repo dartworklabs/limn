@@ -33,10 +33,20 @@ class Grant:
             raise ValueError("invalid viewer update grant")
 
 
-def parse_grant(raw: str) -> Grant:
-    """A grant is a CLI-written record, never a user-supplied HTTP parameter."""
+def parse_grants(raw: str) -> dict[str, Grant]:
+    """Validate the entire operator roster, including legacy single-owner records."""
     value = metadata_object(raw.encode())
-    return _grant(value)
+    if set(value) != {"name", "provider", "owners"}:
+        one = _grant(value)
+        return {one.login: one}
+    owners = value["owners"]
+    if not is_object(owners) or not owners:
+        raise ValueError("invalid viewer update owners")
+    name, provider = _text(value["name"]), _text(value["provider"])
+    grants = {login: Grant(name, provider, login, _text(key)) for login, key in owners.items()}
+    if len({grant.generation for grant in grants.values()}) != len(grants):
+        raise ValueError("shared viewer update generation")
+    return grants
 
 
 def _grant(value: dict[str, object]) -> Grant:

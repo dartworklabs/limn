@@ -314,7 +314,8 @@ def test_readiness_failure_prevents_swap_and_is_reported_by_check(fake_account, 
 
 
 @pytest.mark.parametrize("scenario", ["ok", "restart_error", "changed", "busy", "revoked"])
-def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatch, scenario):
+@pytest.mark.parametrize("owners", [("alice",), ("bob", "alice")])
+def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatch, scenario, owners):
     from limn.administration import update_viewer_service as viewer
 
     state, tools, log = fake_account
@@ -325,7 +326,7 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
     monkeypatch.setattr(viewer, "release_commit", lambda *args: "a" * 40)
     monkeypatch.setattr(viewer, "reload_units", lambda: None)
     with account_lock(state):
-        viewer.configure(state, tools, ["paper", "tailscale", "alice"])
+        viewer.configure(state, tools, ["paper", "tailscale", *owners])
     people.write_text('{"people":[{"login":"alice","role":"owner","name":"Alice"}]}')
     grant = viewer.grant_for(state, "tailscale", "alice")
     job = viewer.propose(state, grant, "0.4.79", "0.4.80", people)

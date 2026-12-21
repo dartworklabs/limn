@@ -27,7 +27,7 @@ class ViewerUpdates:
         self.checked: dict[str, float] = {}
         self.expires = 0.0
         self.latest = ""
-        self.offer: Proposal | None = None
+        self.offers: dict[str, Proposal] = {}
 
     def check(self, login: str, provider: str, owner: bool, current: str, people: Path) -> dict[str, object]:
         """Coalesce concurrent lookups and bound failed checks as well as successes."""
@@ -68,7 +68,9 @@ class ViewerUpdates:
                 result.update(status="busy", retry=wait)
                 return
             job = propose(state, grant, current, self.latest, people)
-            self.offer = job
+            now = time.time()
+            self.offers = {key: pending for key, pending in self.offers.items() if pending.expires > now}
+            self.offers[login] = job
             result.update(ticket=job.ticket, count=len(job.fleet))
         except FleetDeferred:
             result["status"] = "busy"
@@ -80,10 +82,10 @@ class ViewerUpdates:
         if not self.lock.acquire(blocking=False):
             return {"status": "busy"}
         try:
-            job = self.offer
+            job = self.offers.get(login)
             if not job or job.ticket != ticket or job.grant.login != login or job.grant.provider != provider:
                 return {"status": "expired"}
-            self.offer = None
+            del self.offers[login]
             if job.current != current or job.people != str(people.absolute()) or job.expires <= time.time():
                 return {"status": "expired"}
             wait, cutoff = self.activity.manual_window(login)
