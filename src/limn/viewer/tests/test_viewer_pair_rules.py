@@ -53,7 +53,7 @@ HEAD_TABLES = (
     "ESCAPED_SYMBOLS",
     "SPACING_SYMBOLS",
 )
-HEAD_FUNCTIONS = ["readableHead", "headWords", "headGroupEnd", "headOptionsEnd"]
+HEAD_FUNCTIONS = ["readableHead", "headWords", "headGroupEnd", "headOptionsEnd", "headArguments"]
 
 
 def node(names, expr, lang="ko"):
@@ -367,6 +367,15 @@ READABLE_HEADS = [
     ("\\emph{adaptive} transfer --- a \\textbf[x]{new} way -- here", "adaptive transfer — a new way – here"),
     ("\\begin{itemize} \\item First \\includegraphics[width=3cm]{a.pdf}", "First"),
     ("see \\href{https://example.com/a}{the site}", "see the site"),
+    # White space between a command and its arguments is skipped, as TeX does (the head joins lines with spaces); the
+    # space after a command with no argument stays.
+    ("by \\citep [see] {a,b} next", "by [a, b] next"),
+    ("\\label {fig:x} Text \\textbf {bold} x", "Text bold x"),
+    ("\\href {https://example.org} {site}", "site"),
+    ("word \\relax next", "word next"),
+    # A dropped command takes its one argument and the options right after it; a group after those is the paragraph's.
+    ("\\label{x}{\\bfseries Results}", "Results"),
+    ("\\begin{figure}[t] Caption", "Caption"),
     # Signs, math and quotes; a line break and its space.
     ("$\\alpha \\le 0.5$, ``quoted'' \\ldots", 'α ≤ 0.5, "quoted" …'),
     ("line one\\\\[2pt] line two\\\\ three", "line one line two three"),
@@ -482,6 +491,19 @@ def test_point_key_rounds_to_three_places():
     keys = node(["pointKey"], expr)
     assert keys[0] == keys[1]
     assert len(set(keys[1:])) == 4
+
+
+def test_point_key_tells_points_with_another_middle_apart():
+    """A point asked where the person pointed may be answered from its middle (askPlaceAtPoint's second ask), so the
+    same point with another middle - the pages scrolled sideways - or with none keys apart; middles within a rounding
+    of 3 places share a key."""
+    expr = (
+        "[pointKey({page:1,x:0.75,y:0.4,middle:0.48},'b','r'),pointKey({page:1,x:0.75,y:0.4,middle:0.48004},'b','r'),"
+        "pointKey({page:1,x:0.75,y:0.4,middle:0.62},'b','r'),pointKey({page:1,x:0.75,y:0.4},'b','r')]"
+    )
+    keys = node(["pointKey"], expr)
+    assert keys[0] == keys[1]
+    assert len(set(keys[1:])) == 3
 
 
 def test_every_korean_string_has_an_english_entry():

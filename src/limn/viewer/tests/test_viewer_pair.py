@@ -528,6 +528,39 @@ class PairPlace(PairDocsBase):
         cancelled = page.evaluate(press, ["cancel", left + 0.7 * box["width"], y, left + 0.7 * box["width"]])
         self.assertAlmostEqual(cancelled, tap, places=6)
 
+    def test_no_finger_of_a_pinch_is_a_tap(self):
+        """Two fingers down together are a pinch, which the viewer zooms itself without the browser cancelling either:
+        lifting the still second finger, or the first, leaves the point where the last tap put it. A tap after the pinch
+        counts again."""
+        page, box = self.pointed_page()
+        script = """([steps, y]) => {const target = document.getElementById('p1');
+          for (const [type, id, x] of steps) target.dispatchEvent(new PointerEvent(type, {pointerId: id,
+            pointerType: 'touch', clientX: x, clientY: y, bubbles: true, isPrimary: id === 1}));
+          return pairPlaces().readingPoint().x;}"""
+        y = box["top"] + 0.3 * box["height"]
+
+        def at(fraction):
+            return box["left"] + fraction * box["width"]
+
+        tap = page.evaluate(script, [[["pointerdown", 1, at(0.7)], ["pointerup", 1, at(0.7)]], y])
+        self.assertAlmostEqual(tap, 0.7, delta=0.002)
+        second_lifted = [
+            ["pointerdown", 1, at(0.6)],
+            ["pointerdown", 2, at(0.2)],
+            ["pointerup", 2, at(0.2)],
+            ["pointerup", 1, at(0.6)],
+        ]
+        self.assertAlmostEqual(page.evaluate(script, [second_lifted, y]), tap, places=6)
+        first_lifted = [
+            ["pointerdown", 1, at(0.3)],
+            ["pointerdown", 2, at(0.8)],
+            ["pointerup", 1, at(0.3)],
+            ["pointerup", 2, at(0.8)],
+        ]
+        self.assertAlmostEqual(page.evaluate(script, [first_lifted, y]), tap, places=6)
+        again = page.evaluate(script, [[["pointerdown", 1, at(0.4)], ["pointerup", 1, at(0.4)]], y])
+        self.assertAlmostEqual(again, 0.4, delta=0.002)
+
     def test_the_focus_on_a_page_points_at_its_centre(self):
         """An element on a page that takes the focus puts the point at its centre across the page."""
         page, _box = self.pointed_page()

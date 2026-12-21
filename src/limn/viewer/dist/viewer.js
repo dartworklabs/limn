@@ -6635,7 +6635,8 @@ const REFERENCE_COMMANDS = new Set(['ref', 'autoref', 'cref', 'Cref', 'pageref',
 const EQUATION_REFERENCE = 'eqref';
 // Citation commands (natbib, biblatex and LaTeX's own), with or without a star: their keys shown in brackets.
 const CITATION_COMMAND = /^(?:[Cc]ite\w*|[Pp]arencite|[Tt]extcite|[Aa]utocite|[Ff]ootcite|[Ss]martcite)\*?$/;
-// Commands dropped with every argument right after them: they print no words, or none the paragraph is known by.
+// Commands dropped with their optional arguments and their one braced argument: they print no words, or none the
+// paragraph is known by.
 const DROPPED_COMMANDS = new Set([
   'label',
   'begin',
@@ -6704,7 +6705,7 @@ function headGroupEnd(text, start, open, close) {
   }
   return -1;
 }
-// The index past the optional arguments ([...]) that start at text[start]; -1 when one is left open.
+// The index past the optional arguments ([...]) that start right at text[start]; -1 when one is left open.
 function headOptionsEnd(text, start) {
   let index = start;
   while (text[index] === '[') {
@@ -6712,6 +6713,21 @@ function headOptionsEnd(text, start) {
     if (index < 0) return -1;
   }
   return index;
+}
+// Where the arguments of a command stand, from start (just past its name): end, the index past its optional arguments
+// (start when it has none); next, the first index after them that is no white space (text.length when the text ends
+// first); group, next when a braced argument opens there, else -1. TeX skips the white space after a command's name and
+// between its arguments, and the head joins the source's lines with spaces, so `\citep [see] {a}` reads as
+// `\citep[see]{a}`. Null when an optional argument is left open.
+function headArguments(text, start) {
+  let end = start;
+  for (;;) {
+    let next = end;
+    while (next < text.length && /\s/.test(text[next])) next++;
+    if (text[next] !== '[') return { end, next, group: text[next] === '{' ? next : -1 };
+    end = headGroupEnd(text, next, '[', ']');
+    if (end < 0) return null;
+  }
 }
 // The words of LaTeX source text, as readableHead shows them; spaces are not yet folded.
 function headWords(text) {
@@ -6752,26 +6768,33 @@ function headWords(text) {
       index += 2;
       if (symbol === '\\') {
         // A line break's optional space (\\[2pt]) is no word.
-        const end = headOptionsEnd(text, index);
-        if (end < 0) break;
-        index = end;
+        const options = headArguments(text, index);
+        if (!options) break;
+        index = options.end;
       }
       continue;
     }
     const command = name[0],
       bare = command.replace(/\*$/, ''),
-      after = index + 1 + command.length;
+      after = index + 1 + command.length,
+      printed = PRINTED_COMMANDS.get(bare);
+    if (printed !== undefined) {
+      out += printed;
+      index = after;
+      continue;
+    }
+    const args = headArguments(text, after);
+    if (!args) break; // cut short inside an optional argument: nothing of the command is shown
     if (REFERENCE_COMMANDS.has(bare) || bare === EQUATION_REFERENCE || CITATION_COMMAND.test(command)) {
-      const start = headOptionsEnd(text, after);
-      if (start < 0 || start >= text.length) break; // cut short: nothing of it is shown
-      if (text[start] !== '{') {
-        index = start;
+      if (args.next >= text.length) break; // cut short before its keys
+      if (args.group < 0) {
+        index = args.end;
         continue;
       }
-      const end = headGroupEnd(text, start, '{', '}');
+      const end = headGroupEnd(text, args.group, '{', '}');
       if (end < 0) break;
       const keys = text
-        .slice(start + 1, end - 1)
+        .slice(args.group + 1, end - 1)
         .split(',')
         .map((key) => key.trim())
         .filter(Boolean);
@@ -6781,31 +6804,28 @@ function headWords(text) {
       continue;
     }
     if (DROPPED_COMMANDS.has(bare)) {
-      let end = after;
-      while (text[end] === '[' || text[end] === '{') {
-        end = headGroupEnd(text, end, text[end], text[end] === '[' ? ']' : '}');
-        if (end < 0) return out; // cut short inside its argument
+      // Its one braced argument goes, with the options right after it (\begin{figure}[t]); a group after those is
+      // the paragraph's own.
+      if (args.group < 0) {
+        if (args.next >= text.length) break;
+        index = args.end;
+        continue;
       }
-      index = end;
+      const end = headGroupEnd(text, args.group, '{', '}'),
+        tail = end < 0 ? -1 : headOptionsEnd(text, end);
+      if (tail < 0) break; // cut short inside its argument
+      index = tail;
       continue;
     }
     if (ADDRESS_COMMANDS.has(bare)) {
-      const end = text[after] === '{' ? headGroupEnd(text, after, '{', '}') : after;
+      const end = args.group < 0 ? args.end : headGroupEnd(text, args.group, '{', '}');
       if (end < 0) break;
       index = end;
       continue;
     }
-    const printed = PRINTED_COMMANDS.get(bare);
-    if (printed !== undefined) {
-      out += printed;
-      index = after;
-      continue;
-    }
     // Any other command: its optional arguments dropped, the words of a group after it kept (the braces themselves are
-    // dropped as the loop meets them), nothing for a command with no group.
-    const start = headOptionsEnd(text, after);
-    if (start < 0) break;
-    index = start;
+    // dropped as the loop meets them), nothing for a command with no group - the space after it stays.
+    index = args.group < 0 ? args.end : args.group;
   }
   return out;
 }
@@ -6881,10 +6901,12 @@ function partnerOf(entry) {
 function linkedPartner(entry) {
   return entry && entry.pair && entry.pair.linked ? entry.pair.doc : null;
 }
-// The key a pair-place answer for a point is remembered by: its page, x and y rounded to 3 places, the build it was
-// asked on and the pair's revision. Pure.
+// The key a pair-place answer for a point is remembered by: its page, x and y rounded to 3 places, its middle so
+// rounded (or '-' for a point with none: the answer may come from asking there, api-pair.ts askPlaceAtPoint), the build
+// it was asked on and the pair's revision. Pure.
 function pointKey(point, build, pairRevision) {
-  return [point.page, point.x.toFixed(3), point.y.toFixed(3), build, pairRevision].join(' ');
+  const middle = point.middle === undefined ? '-' : point.middle.toFixed(3);
+  return [point.page, point.x.toFixed(3), point.y.toFixed(3), middle, build, pairRevision].join(' ');
 }
 // Whether an answer to a pair-place request asked in visit `asked` still speaks to visit `now`, elapsedMs after the
 // request: it came inside the wait, and the switch, the navigation and the pair touches are the ones it was asked in.
@@ -47319,6 +47341,9 @@ const TAP_TRAVEL = 10;
 let POINTED_X = null;
 // The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down.
 let PRESSED = null;
+// The fingers and pens down anywhere now. A second one joining is a pinch (pdf/input-zoom.ts zooms it itself, so the
+// browser cancels nothing): no finger of that gesture is a tap.
+const DOWN = new Set();
 
 // The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
 function mainPage(element) {
@@ -47348,8 +47373,12 @@ function watchPairPointer() {
   document.addEventListener(
     'pointerdown',
     (event) => {
+      if (event.pointerType === 'mouse') return;
+      // The first finger of a gesture is its primary pointer: a lift the page never heard of leaves no finger behind.
+      if (event.isPrimary) DOWN.clear();
+      DOWN.add(event.pointerId);
       PRESSED =
-        event.pointerType !== 'mouse' && mainPage(eventElement(event))
+        DOWN.size === 1 && mainPage(eventElement(event))
           ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
           : null;
     },
@@ -47358,6 +47387,7 @@ function watchPairPointer() {
   document.addEventListener(
     'pointerup',
     (event) => {
+      DOWN.delete(event.pointerId);
       const pressed = PRESSED;
       if (!pressed || pressed.pointer !== event.pointerId) return;
       PRESSED = null;
@@ -47371,6 +47401,7 @@ function watchPairPointer() {
   document.addEventListener(
     'pointercancel',
     (event) => {
+      DOWN.delete(event.pointerId);
       if (PRESSED && PRESSED.pointer === event.pointerId) PRESSED = null;
     },
     { capture: true, passive: true },

@@ -14,6 +14,9 @@ const TAP_TRAVEL = 10;
 let POINTED_X: number | null = null;
 // The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down.
 let PRESSED: { pointer: number; x: number; y: number } | null = null;
+// The fingers and pens down anywhere now. A second one joining is a pinch (pdf/input-zoom.ts zooms it itself, so the
+// browser cancels nothing): no finger of that gesture is a tap.
+const DOWN = new Set<number>();
 
 // The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
 function mainPage(element: Element | null) {
@@ -43,8 +46,12 @@ function watchPairPointer() {
   document.addEventListener(
     'pointerdown',
     (event) => {
+      if (event.pointerType === 'mouse') return;
+      // The first finger of a gesture is its primary pointer: a lift the page never heard of leaves no finger behind.
+      if (event.isPrimary) DOWN.clear();
+      DOWN.add(event.pointerId);
       PRESSED =
-        event.pointerType !== 'mouse' && mainPage(eventElement(event))
+        DOWN.size === 1 && mainPage(eventElement(event))
           ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
           : null;
     },
@@ -53,6 +60,7 @@ function watchPairPointer() {
   document.addEventListener(
     'pointerup',
     (event) => {
+      DOWN.delete(event.pointerId);
       const pressed = PRESSED;
       if (!pressed || pressed.pointer !== event.pointerId) return;
       PRESSED = null;
@@ -66,6 +74,7 @@ function watchPairPointer() {
   document.addEventListener(
     'pointercancel',
     (event) => {
+      DOWN.delete(event.pointerId);
       if (PRESSED && PRESSED.pointer === event.pointerId) PRESSED = null;
     },
     { capture: true, passive: true },
