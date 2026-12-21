@@ -489,6 +489,7 @@ class Meta(unittest.TestCase):
             function avatar(){return '';} function who(){return '';} function isAgent(){return false;} function commitShown(){return '';}
             function updateStaleBadge(){} function updateSyncBadge(){} function moreInfo(){return '';}
             """,
+            extract_js_fn("isHuman"),
             extract_js_fn("drawMeta"),
             "drawMeta(); console.log(JSON.stringify(LOG.slice(0,6)));",
         )

@@ -8,6 +8,7 @@ import {
   OUTLINE_MID_OPEN,
   REPICK,
   REPLY,
+  REPLY_DRAFT,
   setReplyFlip,
   SELMODE,
   SHOW_ALL,
@@ -105,6 +106,8 @@ import {
 } from './pins/flow-notification.ts';
 import { setBuildLastSeq, startBuildPolling, rebuild } from './documents/flow-build.ts';
 import { setBuildUnchanged, SHOWN_BUILD } from './documents/state-build.ts';
+import { updateAction } from './documents/flow-install.ts';
+import { hasUnsavedDrafts } from './verdict/flow-reason.ts';
 import { reloadForUpdate, visitedBefore, checkDocsSeen, DIGEST_TAIL_MS } from './documents/flow-updates.ts';
 import {
   watchStatusPlacement,
@@ -668,6 +671,29 @@ document.addEventListener('click', (event) => {
     case 'selmode-end':
       setSelectMode(false);
       break; // the mode bar's [끝내기]: one press, no confirmation
+    case 'update-check':
+    case 'update-now':
+    case 'update-cancel':
+    case 'update-install':
+    case 'update-status':
+    case 'update-refresh':
+      void updateAction(
+        control.dataset.act,
+        () =>
+          !!(
+            COMPOSE.current ||
+            COMPOSE.pendingSave ||
+            COMPOSE.saving ||
+            EDITOR.current ||
+            EDITOR.saving ||
+            REPLY ||
+            REPLY_DRAFT.size ||
+            OFF.n ||
+            hasUnsavedDrafts()
+          ),
+        reloadForUpdate,
+      );
+      break;
     case 'more':
       openMore(control.dataset.group, control);
       break;

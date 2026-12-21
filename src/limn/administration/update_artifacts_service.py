@@ -92,7 +92,7 @@ def _run(args: list[str], cwd: Path, message: str, *, timeout: int = 30, tools: 
         raise RuntimeError(message) from None
 
 
-def _commit(version: str, cwd: Path) -> str:
+def release_commit(version: str, cwd: Path) -> str:
     """Resolve only the official tag, accounting for annotated tags as well as lightweight ones."""
     ref = f"refs/tags/v{version}"
     raw = _git(
@@ -137,7 +137,7 @@ def _previous(current: str, state: Path, installed: Path) -> str | bytes:
         direct = _read(_site(installed, current) / "direct_url.json", 65536)
         match installed_source(direct, current, kept.as_uri()):
             case GitInstall(commit):
-                if commit != _commit(current, installed.parent):
+                if commit != release_commit(current, installed.parent):
                     raise RuntimeError("installed Limn commit differs from its official tag")
                 return commit
             case WheelInstall(recorded):
@@ -251,7 +251,9 @@ def _probe(wheel: Path, version: str, uv: Path, python: Path, installed: Path | 
             raise RuntimeError("installed files differ from the verified rollback package")
 
 
-def prepare(version: str, current: str, workspace: Path, installed: Path, uv: Path) -> tuple[Path, Path]:
+def prepare(
+    version: str, current: str, workspace: Path, installed: Path, uv: Path, *, expected_commit: str | None = None
+) -> tuple[Path, Path]:
     """Produce tested rollback and candidate wheels in an empty private workspace or refuse the swap."""
     if stable_key(version) <= stable_key(current):
         raise RuntimeError("candidate is not newer than installed Limn")
@@ -268,7 +270,10 @@ def prepare(version: str, current: str, workspace: Path, installed: Path, uv: Pa
             case bytes(raw):
                 write(rollback, raw)
         _probe(rollback, current, uv, python, installed)
-        write(candidate, _build(version, _commit(version, workspace), workspace, uv, python))
+        target = release_commit(version, workspace)
+        if expected_commit is not None and expected_commit != target:
+            raise RuntimeError("approved release tag changed")
+        write(candidate, _build(version, target, workspace, uv, python))
         _probe(candidate, version, uv, python)
         return rollback, candidate
     except (OSError, ValueError):

@@ -39,7 +39,7 @@ from limn.pins.trash.rules import NotInTrash
 from limn.revisions import answer as revision_answer
 from limn.revisions.core import DocumentBusy
 from limn.runtime.documents import DocNotFound
-from limn.security.access import MEMBER_OPERATIONS
+from limn.security.access import MEMBER_OPERATIONS, UPDATE_OPERATIONS
 from limn.viewer.assemble import ServedViewer
 from limn.viewer.mark import ICON_ROUTES
 from limn.web import answers
@@ -276,6 +276,7 @@ GET_ROUTES = (
     "/",
     "/api/people",
     "/api/access",
+    "/api/update/status",
     "/favicon.ico",
     "/favicon-16.png",
     "/favicon-32.png",
@@ -319,6 +320,7 @@ POST_ROUTES = (
     "/api/revision-build",
     "/api/clear",
     *MEMBER_OPERATIONS,
+    *UPDATE_OPERATIONS,
     *("/api/pins/1/" + act for act in PIN_ACTIONS),
     "/api/no-such-path",
 )
@@ -381,7 +383,7 @@ class GuardOrder(AccessBase):
         self.assertEqual(post_paths, {"/api/rebuild", "/api/revision-build", "/api/pick", "/api/pin"})
         self.assertTrue(post_paths <= set(POST_ROUTES))
         self.assertEqual(sorted(ps.APP.pin_actions), sorted(PIN_ACTIONS))
-        self.assertEqual(set(ps.APP.other_posts), {"/api/clear", *MEMBER_OPERATIONS})
+        self.assertEqual(set(ps.APP.other_posts), {"/api/clear", *MEMBER_OPERATIONS, *UPDATE_OPERATIONS})
 
     def test_every_route_checks_host_identity_admission_and_role_first(self):
         """An admitted request reads C (origin check on), host_ok, [origin_ok], fetch_site_ok, identify, admit and,
@@ -416,7 +418,7 @@ class GuardOrder(AccessBase):
                     self.send(method, path, peer="100.64.0.9"),
                     (401, ["settings", "host_ok", "fetch_site_ok", "identify", "policies"]),
                 )
-                if method == "POST" and path not in ("/api/pick", "/api/revision-build"):
+                if method == "POST" and path not in ("/api/pick", "/api/revision-build", "/api/update/check"):
                     self.assertEqual(
                         self.send(method, path, carol, b"{}"),
                         (403, ["settings", "host_ok", "fetch_site_ok", "identify", "admit", "check_role", "policies"]),

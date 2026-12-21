@@ -21,21 +21,42 @@ class RequestActivity:
         self._lock = threading.Lock()
         self._last_use = int(clock())
         self._in_flight = 0
+        self._last_login: str | None = None
+        self._previous_use = self._last_use
+
+    def _record(self, login: str | None) -> None:
+        if self._last_login != login:
+            self._previous_use = self._last_use
+            self._last_login = login
+        self._last_use = int(self._clock())
+
+    def manual_wait(self, login: str) -> int:
+        """Only the last human can discount their own consecutive activity. Startup counts as unknown."""
+        with self._lock:
+            other = self._previous_use if login == self._last_login else self._last_use
+            return max(0, other + 900 - int(self._clock()))
+
+    def manual_window(self, login: str) -> tuple[int, int]:
+        """Freeze a cutoff strictly before the next possible renewal, even with whole-second signals."""
+        with self._lock:
+            other = self._previous_use if login == self._last_login else self._last_use
+            now = int(self._clock())
+            return max(0, other + 900 - now, self._last_use + 1 - now), self._last_use
 
     @contextmanager
-    def request(self, *, renew: bool = True) -> Generator[None, None, None]:
+    def request(self, *, renew: bool = True, login: str | None = None) -> Generator[None, None, None]:
         """Protect a response in flight. Only interactive requests extend the idle window at either end."""
         with self._lock:
             self._in_flight += 1
             if renew:
-                self._last_use = int(self._clock())
+                self._record(login)
         try:
             yield
         finally:
             with self._lock:
                 self._in_flight -= 1
                 if renew:
-                    self._last_use = int(self._clock())
+                    self._record(login)
 
     def snapshot(self) -> tuple[int, int, bool] | None:
         """Read monotonic seconds now, last use and outstanding work together. Skip a contended listener tick."""

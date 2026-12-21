@@ -427,8 +427,8 @@ class Handler(BaseHTTPRequestHandler):
         path, q = u.path, accepted(request_input.query_values(u.query))
         self.app.guards.check_read(path, self.principal)
         metadata = path == "/api/meta"
-        if path != "/api/version" and not (metadata and parse.parse_flag(q, "light")):
-            work.enter_context(self.app.activity.request(renew=metadata))
+        if path not in ("/api/version", "/api/update/status") and not (metadata and parse.parse_flag(q, "light")):
+            work.enter_context(self.app.activity.request(renew=metadata, login=self.principal.update_login()))
         # A document-scoped path takes ?doc=<key> (the first document if absent) and is handled for that document (§Multiple documents).
         D = self._request_doc(accepted(parse.parse_doc_choice(q)))
         request = GetRequest(
@@ -491,7 +491,10 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path = u.path
         self.app.guards.check_role(self.principal, path)  # the one place roles are enforced, before any state change
-        work.enter_context(self.app.activity.request())
+        updating = path in ("/api/update/check", "/api/update/apply")
+        if updating and u.query:
+            accepted(InputRejected("쿼리 문자열이 올바르지 않습니다.", "bad_query"))
+        work.enter_context(self.app.activity.request(renew=not updating, login=self.principal.update_login()))
         d = self._body()
         q = accepted(request_input.query_values(u.query))
         registered = next((route for route in self.app.routes.bundle.post_documents if route.path == path), None)

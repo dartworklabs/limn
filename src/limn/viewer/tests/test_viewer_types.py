@@ -728,11 +728,48 @@ class DeclaredEndpointAnswers(AccessBase):
         with mock.patch.object(ps, "read_tailnet_directory", return_value=unavailable("tailscaled_not_found")):
             self.answer("AccessView", "GET", "/api/access", headers=ALICE)
 
+    def update_flows(self):
+        """A release check, accepted task and queued status without a real installation."""
+        from limn.administration import update_http, update_request_service as updates
+        from limn.administration.update_viewer_parse import Grant, Proposal
+
+        self.set_people([{"login": ALICE["Tailscale-User-Login"], "name": "Alice", "role": "owner"}])
+        grant = Grant("paper", "tailscale", ALICE["Tailscale-User-Login"], "f" * 32)
+        job = Proposal(
+            grant,
+            ps.app_version(),
+            "9.0.0",
+            "b" * 40,
+            {"paper": 123},
+            str(ps.APP.C.people_file.absolute()),
+            2**40,
+            "a" * 32,
+        )
+        with (
+            mock.patch.dict("os.environ", {"LIMN_READINESS_INSTANCE": "paper"}),
+            mock.patch.object(updates, "latest_version", return_value=job.candidate),
+            mock.patch.object(updates, "grant_for", return_value=grant),
+            mock.patch.object(updates, "propose", return_value=job),
+            mock.patch.object(updates.RequestActivity, "manual_wait", return_value=0),
+            mock.patch.object(updates.RequestActivity, "manual_window", return_value=(0, 0)),
+            mock.patch.object(updates, "submit"),
+            mock.patch.object(
+                update_http,
+                "progress",
+                return_value=dict(status="queued", version=job.candidate, ticket=job.ticket, at=100),
+            ),
+        ):
+            self.answer("UpdateAnswer", "POST", "/api/update/check", {}, headers=ALICE)
+            self.answer("UpdateAnswer", "POST", "/api/update/check", {}, headers=ALICE)
+            self.answer("UpdateAnswer", "POST", "/api/update/apply", {"ticket": job.ticket}, headers=ALICE)
+            self.answer("UpdateAnswer", "GET", "/api/update/status", headers=ALICE)
+
     def run_flows(self):
         """Every flow above, in order."""
         self.pin_flows()
         self.document_flows()
         self.revision_flows()
+        self.update_flows()
         self.access_flows()
 
     def test_every_answered_field_is_declared_with_its_type(self):

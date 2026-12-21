@@ -3547,6 +3547,9 @@ function deferredNote(send, place, message, options) {
 }
 // The page is hidden or closed: what waits is sent now (fetch keepalive), and its undo goes - it could no longer
 // cancel.
+function changesDeferred() {
+  return DEFERRED.size > 0;
+}
 function flushDeferred() {
   Array.from(DEFERRED).forEach((send) => send.run());
 }
@@ -3639,7 +3642,23 @@ function isExpected(status, expect) {
   return expect.includes(status);
 }
 /** Return the server's answer or an explicitly marked stored copy. Unexpected failures follow the request options. */
+let pendingWrites = 0;
+function writingChanges() {
+  return pendingWrites > 0;
+}
 async function api(
+  endpoint,
+  given,
+) {
+  const write = endpoint.startsWith('POST ') && !endpoint.startsWith('POST /api/update/');
+  if (write) pendingWrites++;
+  try {
+    return await requestApi(endpoint, given);
+  } finally {
+    if (write) pendingWrites--;
+  }
+}
+async function requestApi(
   endpoint,
   given,
 ) {
@@ -8380,6 +8399,7 @@ function confirmAccessText() {
 // signed in, the stale and sync badges and the pins.md help text; the rebuild button is hidden unless the document
 // builds from source. Reads META only and sends nothing.
 function drawMeta() {
+  $('#update-check').hidden = !isHuman();
   const meta = knownMeta();
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
   // Typst has no latexdiff comparison.
@@ -20230,13 +20250,13 @@ async function drawDiagram(pre) {
 }
 
 let drawing = false;
-const waiting = new Set();
+const waiting$1 = new Set();
 async function drawVisible() {
   if (drawing) return;
   drawing = true;
   try {
-    for (const pre of waiting) {
-      waiting.delete(pre);
+    for (const pre of waiting$1) {
+      waiting$1.delete(pre);
       if (pre.isConnected) {
         try {
           await drawDiagram(pre);
@@ -20265,7 +20285,7 @@ function prepareDiagrams(root) {
         const pre = entry.target;
         if (!(pre instanceof HTMLElement) || !entry.isIntersecting) continue;
         observer.unobserve(pre);
-        waiting.add(pre);
+        waiting$1.add(pre);
       }
       void drawVisible();
     },
@@ -35308,6 +35328,3288 @@ function setWorkerRegistration(value) {
   return value;
 }
 
+// A settings check never installs. The one-time approval is kept only in this tab.
+
+let offer = null;
+let busy = false;
+let waiting = false;
+let deadline = 0;
+let nextStep = null;
+const labels = {
+  now: '지금 업데이트',
+  install: '업데이트 및 재시작',
+  refresh: '새로 고침',
+  status: '상태 다시 확인',
+};
+
+function displayUpdate(message, action = '', notes = false) {
+  const panel = $('#update-panel'),
+    check = $('#update-check');
+  panel.hidden = false;
+  check.setAttribute('aria-expanded', 'true');
+  check.disabled = busy;
+  if ($('#more').dataset.group === 'settings') $('#more-content').scrollTop = 0;
+  $('#update-version').textContent = offer?.latest
+    ? offer.latest === offer.current || offer.status === 'current'
+      ? 'v' + offer.current
+      : 'v' + offer.current + ' → v' + offer.latest
+    : '';
+  $('#update-message').textContent = message;
+  const cancel = $('#update-cancel');
+  nextStep?.remove();
+  nextStep = null;
+  if (action && offer?.ticket) {
+    nextStep = document.createElement('button');
+    nextStep.type = 'button';
+    nextStep.className = action === 'status' ? 'btn-secondary' : 'btn-default';
+    nextStep.id = 'update-' + action;
+    nextStep.dataset.act = nextStep.id;
+    nextStep.textContent = translate(labels[action]);
+    cancel.after(nextStep);
+  }
+  cancel.hidden = busy;
+  cancel.textContent = translate(action === 'install' ? '취소' : '돌아가기');
+  const link = $('#update-notes');
+  link.hidden = !notes || !offer?.latest;
+  if (!link.hidden && offer?.latest)
+    link.href = 'https://github.com/dartworklabs/limn/releases/tag/v' + encodeURIComponent(offer.latest);
+}
+
+function blockedMessage(answer) {
+  if (answer.retry)
+    return translateTemplate('지금은 업데이트할 수 없습니다. {seconds}초 후 다시 확인하세요.', {
+      seconds: answer.retry,
+    });
+  if (answer.status === 'expired')
+    return translate('승인이 만료됐거나 대상이 바뀌었습니다. 업데이트를 다시 확인하세요.');
+  if (answer.status === 'rolled_back') return translate('업데이트에 실패해 이전 버전으로 복구했습니다.');
+  if (answer.status === 'busy')
+    return translate('다른 사용이나 작업이 있어 설치를 보류했습니다. 잠시 후 다시 확인하세요.');
+  if (answer.status === 'disabled') return translate('이 서버에서는 지금 설치할 수 없습니다. 운영자에게 문의하세요.');
+  return translate('업데이트에 실패했습니다. 운영자에게 서버 상태를 확인해 주세요.');
+}
+
+function showOffer() {
+  if (!offer) return;
+  if (offer.status === 'available') {
+    displayUpdate(
+      offer.ticket
+        ? translate('새 버전을 설치할 수 있습니다.')
+        : translate('새 버전이 있습니다. 설치는 지정된 서버 소유자만 할 수 있습니다.'),
+      offer.ticket ? 'now' : '',
+      true,
+    );
+  } else if (offer.status === 'current') {
+    displayUpdate(
+      translateTemplate('최신 버전입니다. {time} 확인', {
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      }),
+    );
+  } else if (offer.status === 'unavailable') {
+    displayUpdate(translate('최신 버전을 확인하지 못했습니다. 잠시 후 다시 시도하세요.'));
+  } else displayUpdate(blockedMessage(offer), '', !!offer.latest);
+}
+
+async function pollInstall() {
+  if (!waiting || !offer) return;
+  let message = translate('서버에 다시 연결하고 있습니다…');
+  try {
+    const result = (await api('GET /api/update/status', { silent: true, wait: 5000 })).data;
+    if (result.ticket === offer.ticket && result.version === offer.latest) {
+      if (result.status === 'updated') {
+        const running = (await api('GET /api/version', { silent: true, wait: 5000 })).data;
+        if (running.version === offer.latest) {
+          waiting = false;
+          busy = false;
+          displayUpdate(translate('업데이트가 완료됐습니다. 새로 고침하면 새 버전이 열립니다.'), 'refresh');
+          return;
+        }
+      } else if (result.status === 'preparing' || result.status === 'queued') {
+        message = translate(
+          result.status === 'queued' ? '업데이트 요청을 접수했습니다.' : '업데이트를 준비하고 있습니다…',
+        );
+      } else {
+        waiting = false;
+        busy = false;
+        displayUpdate(blockedMessage(result));
+        return;
+      }
+    }
+  } catch {
+    // A restart interrupts requests. Only repeat the read, never the installation.
+  }
+  if (Date.now() >= deadline) {
+    busy = false;
+    displayUpdate(translate('설치 결과를 아직 확인하지 못했습니다.'), 'status');
+    return;
+  }
+  displayUpdate(message);
+  window.setTimeout(() => void pollInstall(), 2500);
+}
+
+async function updateAction(action, draft, reload) {
+  if (busy) return;
+  if (action === 'update-cancel') {
+    if (nextStep?.id === 'update-install') {
+      showOffer();
+      nextStep?.focus();
+    } else {
+      $('#update-panel').hidden = true;
+      $('#update-check').setAttribute('aria-expanded', 'false');
+      $('#update-check').focus();
+    }
+    return;
+  }
+  if (waiting) {
+    busy = true;
+    deadline = Date.now() + 300000;
+    displayUpdate(translate('설치 결과를 확인하고 있습니다…'));
+    await pollInstall();
+    return;
+  }
+  if (action === 'update-check') {
+    busy = true;
+    offer = null;
+    displayUpdate(translate('최신 버전을 확인하고 있습니다…'));
+    try {
+      offer = (await api('POST /api/update/check', { body: {}, silent: true, wait: 45000 })).data;
+    } catch {
+      offer = { status: 'unavailable' };
+    }
+    busy = false;
+    showOffer();
+    if ($('#more').open && $('#more').dataset.group === 'settings') $('#update-cancel').focus({ preventScroll: true });
+    return;
+  }
+  if (!offer?.ticket || action !== nextStep?.dataset.act) return;
+  if (draft() || writingChanges() || changesDeferred()) {
+    displayUpdate(
+      translate('작성 중인 내용이나 저장 대기 중인 작업이 있습니다. 저장을 마친 뒤 다시 시도하세요.'),
+      action === 'update-refresh' ? 'refresh' : 'now',
+    );
+    return;
+  }
+  if (action === 'update-refresh') {
+    reload();
+    return;
+  }
+  if (action === 'update-now') {
+    displayUpdate(
+      translateTemplate('이 계정의 서버 {n}대를 재시작합니다. 연결이 잠시 끊기니 먼저 작업을 저장하세요.', {
+        n: offer.count,
+      }),
+      'install',
+    );
+    $('#update-cancel').focus();
+    return;
+  }
+  if (action !== 'update-install' || nextStep?.id !== 'update-install') return;
+  busy = true;
+  waiting = true;
+  displayUpdate(translate('업데이트를 요청하고 있습니다…'));
+  try {
+    const result = (await api('POST /api/update/apply', { body: { ticket: offer.ticket }, silent: true, wait: 30000 }))
+      .data;
+    if (result.status !== 'queued') {
+      busy = false;
+      waiting = false;
+      displayUpdate(blockedMessage(result));
+      return;
+    }
+    displayUpdate(translate('업데이트 요청을 접수했습니다.'));
+  } catch {
+    // The server might have accepted the request before losing the connection.
+  }
+  deadline = Date.now() + 300000;
+  window.setTimeout(() => void pollInstall(), 2500);
+}
+
+// ------------------------------------------------ A verdict reason's drafts, kept per pin (sessionStorage)
+// A part of a draft's text moved off pin key k: text[s, e) is what k's reason write may put on k, and tried are k's
+// writes whose answer was lost - the evidence that one may have put it there already.
+// A new reason's write whose answer was lost: text, sent against the pin's rev `rev`, would have made the note pre,
+// then the stamp a note_append puts first when stamp ('(추가 12:30) ', the time the server's), then text, then post.
+
+// One record per instance label for this tab: {v:1, d:{<key>: {text, base, rev, mode, folded, at, tried, from}}}. The
+// key is '<doc>:<pin id>' for a verdict's draft, '<doc>:p<page>' for a page's (the draft of a verdict taken back
+// elsewhere, waiting for the next verdict on that page). text: typed and not written yet; base: the reason it was typed
+// over ('' for a new reason); rev: the pin's rev when a saved reason was opened (a change is written against that rev,
+// never a later one); mode: 'replace' (the whole note, against rev) or 'add' (into an empty note, or under someone's);
+// folded: put away with [접기] - it never opens by itself; tried: the session's writes whose answer was lost
+// (ReasonTry) - a folded, reopened or reloaded draft still knows them, or its next write would add a reason that had
+// landed again; from: the parts of its text that were moved off a pin whose reason may still be written there (a write
+// out, a [다시 시도], a write that lost its answer)
+// - every such pin, however often the draft moved on ('a → 쪽 → b', 'a → b → c'; a page's draft is no pin and adds
+//   none),
+// each part with its place in the text and that pin's lost writes (ReasonPart). Kept as the last key alone, a write
+// that lands on an earlier pin afterwards would leave the copy, to be written again. A part is a place, not a string: a
+// sentence the person typed again elsewhere in the draft is not it, and the place follows every edit (editParts) - an
+// edit inside it makes it no longer that text, and it is let go. Once one of those pins' writes lands with the part's
+// text, the part leaves the copy (takeWrittenText), its failure does not make the old key again (sayReasonFailed), and
+// a write of the copy waits for one that is out (waitForKinWrites) and first settles the lost ones from that pin
+// (checkLostWrites). A stored `from` that is a string is one key whose part is the whole text. Written on every input;
+// taken out once written, dropped (Esc twice, [지우기]), moved to a new verdict, or when its pin is found gone from the
+// lists (restoreKeptDrafts).
+const DRAFT_VERSION = 1;
+function draftStorageKey() {
+  return 'limnReason:' + encodeURIComponent((META && META.label) || '');
+}
+// Every draft kept for this label, by key, as stored: each is read with parseDraft, and one it cannot read is kept as it
+// is when the others are written back.
+function readAllDrafts() {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(draftStorageKey()) || 'null');
+    return isRecord(stored) && stored.v === DRAFT_VERSION && isRecord(stored.d) ? stored.d : {};
+  } catch (error) {
+    return {};
+  }
+}
+function saveAllDrafts(drafts) {
+  try {
+    if (Object.keys(drafts).length)
+      sessionStorage.setItem(draftStorageKey(), JSON.stringify({ v: DRAFT_VERSION, d: drafts }));
+    else sessionStorage.removeItem(draftStorageKey());
+  } catch (error) {}
+}
+// A verdict's draft key (id a pin number) or a page's (id 'p<page>').
+function reasonDraftKey(doc, id) {
+  return (doc || '') + ':' + id;
+}
+function parseDraft(x) {
+  if (!isRecord(x)) return null;
+  const { text, base } = x;
+  return typeof text === 'string' && text.trim()
+    ? {
+        text,
+        base: typeof base === 'string' ? base : '',
+        rev: typeof x.rev === 'number' ? x.rev : -1,
+        mode:
+          x.mode === 'replace' || (x.mode !== 'add' && typeof base === 'string' && !!base.trim()) ? 'replace' : 'add',
+        folded: !!x.folded,
+        at: Number(x.at) || 0,
+        tried: Array.isArray(x.tried) ? x.tried.filter(isReasonTry) : [],
+        from: parseDraftParts(x.from, text),
+      }
+    : null;
+}
+// A kept draft's from as its parts that still fit its text (a string is one key whose part is the whole text).
+function parseDraftParts(x, text) {
+  if (typeof x === 'string') return x ? [{ k: x, s: 0, e: text.length, tried: [] }] : [];
+  if (!Array.isArray(x)) return [];
+  return x.flatMap((part) => {
+    if (!isRecord(part)) return [];
+    const { k: key, s: start, e: end } = part;
+    return typeof key === 'string' &&
+      !!key &&
+      typeof start === 'number' &&
+      Number.isInteger(start) &&
+      typeof end === 'number' &&
+      Number.isInteger(end) &&
+      start >= 0 &&
+      start < end &&
+      end <= text.length
+      ? [{ k: key, s: start, e: end, tried: Array.isArray(part.tried) ? part.tried.filter(isReasonTry) : [] }]
+      : [];
+  });
+}
+// Text compared as a reason is written: line breaks as '\n', no space around it (a write sends the draft trimmed).
+function normalizeReason(text) {
+  return text.replace(/\r\n?/g, '\n').trim();
+}
+// Parts after their text's [start, end) became `length` other characters: one before or after it keeps its text (moved
+// by the difference); one it touched inside - typed into, cut, taken away - is no longer that text and goes.
+function shiftParts(parts, start, end, length) {
+  const delta = length - (end - start);
+  return parts.flatMap((part) =>
+    part.e <= start ? [part] : part.s >= end ? [{ ...part, s: part.s + delta, e: part.e + delta }] : [],
+  );
+}
+// Parts of text `was` in `now`, the field's text after one input, the caret at `caret` (the end of what was typed or
+// pasted, or where a deletion was): what changed is what lies between their longest common start and end - the end no
+// further than the caret, so a letter typed before the same letter is placed where it was typed. (Text typed next to it
+// on its own line keeps its place too: whether that changed its sentence is judged when it would leave, isOnOwnLines -
+// a line typed above it is typed before its line break.)
+function editParts(parts, was, now, caret) {
+  if (!parts.length || was === now) return parts;
+  let suf = 0,
+    pre = 0;
+  const suffixLimit = Math.min(was.length, now.length - Math.min(Math.max(caret, 0), now.length));
+  while (suf < suffixLimit && was[was.length - 1 - suf] === now[now.length - 1 - suf]) suf++;
+  const prefixLimit = Math.min(was.length, now.length) - suf;
+  while (pre < prefixLimit && was[pre] === now[pre]) pre++;
+  return shiftParts(parts, pre, was.length - suf, now.length - suf - pre);
+}
+// Whether a part of the text still has its lines to itself: nothing but spaces between each end and a line break or the
+// text's end. Text typed next to it on its line, at either end, or a line break beside it taken away, makes its
+// sentence a new one - as an edit inside it does -, which stays whole: a part found written on the earlier verdict
+// never leaves only the words added beside it to be written. Spaces typed after it change no sentence.
+function isOnOwnLines(text, part) {
+  return /(^|\n)[ \t]*$/.test(text.slice(0, part.s)) && /^[ \t]*(\r?\n|$)/.test(text.slice(part.e));
+}
+// A draft (text and parts) joined under the draft `under` on a new line - `under` null: the draft as it is.
+function joinDrafts(
+  under,
+  x,
+) {
+  if (!under) return { text: x.text, from: x.from };
+  const offset = under.text.length + 1;
+  return {
+    text: under.text + '\n' + x.text,
+    from: [...under.from, ...x.from.map((part) => ({ ...part, s: part.s + offset, e: part.e + offset }))],
+  };
+}
+// The text (with its parts) less every part moved off pin `key` whose text is `written` (normalizeReason) and that
+// still has its lines to itself (isOnOwnLines) - with the line break that set it apart, the rest kept as it is - or
+// null when none is.
+function cutWrittenParts(
+  text,
+  parts,
+  key,
+  written,
+) {
+  const normalized = normalizeReason(written);
+  if (!normalized) return null;
+  let remaining = parts,
+    hit = false;
+  const at = (candidate) =>
+    candidate.k === key &&
+    normalizeReason(text.slice(candidate.s, candidate.e)) === normalized &&
+    isOnOwnLines(text, candidate);
+  for (let part = remaining.find(at); part; part = remaining.find(at)) {
+    hit = true;
+    let start = part.s,
+      end = part.e;
+    const after = /^[ \t]*\r?\n/.exec(text.slice(end)),
+      before = after ? null : /\r?\n[ \t]*$/.exec(text.slice(0, start));
+    if (after) end += after[0].length;
+    else if (before) start -= before[0].length;
+    const cutPart = part;
+    text = text.slice(0, start) + text.slice(end);
+    remaining = shiftParts(
+      remaining.filter((x) => x !== cutPart),
+      start,
+      end,
+      0,
+    );
+  }
+  return hit ? { text: text, from: remaining } : null;
+}
+// Whether a stored lost write is one (ReasonTry).
+function isReasonTry(value) {
+  return (
+    isRecord(value) &&
+    typeof value.text === 'string' &&
+    typeof value.rev === 'number' &&
+    typeof value.pre === 'string' &&
+    typeof value.stamp === 'boolean' &&
+    typeof value.post === 'string'
+  );
+}
+// The draft kept under id (a pin number, or 'p<page>') on document doc, or null.
+function getDraft(doc, id) {
+  return parseDraft(readAllDrafts()[reasonDraftKey(doc, id)]);
+}
+// Keeps text under id - or drops it when nothing is unsaved (empty, or the reason as it is saved). The parts the draft
+// there had stay unless `options` names others (and its text is the same); a draft never counts its own key.
+function putDraft(
+  doc,
+  id,
+  text,
+  base,
+  revision,
+  options,
+) {
+  const drafts = readAllDrafts(),
+    key = reasonDraftKey(doc, id),
+    mode = (options && options.mode) || (base.trim() ? 'replace' : 'add'),
+    was = parseDraft(drafts[key]);
+  const from = parseDraftParts(
+    options && options.from !== undefined ? options.from : was && was.text === text ? was.from : [],
+    text,
+  ).filter((part) => part.k !== key);
+  if (text.trim() && text.trim() !== base.trim())
+    drafts[key] = {
+      text,
+      base,
+      rev: revision === undefined ? -1 : revision,
+      mode,
+      folded: !!(options && options.folded),
+      at: Date.now(),
+      tried: (options && options.tried) || [],
+      from,
+    };
+  else delete drafts[key];
+  saveAllDrafts(drafts);
+}
+function dropDraft(doc, id) {
+  const drafts = readAllDrafts(),
+    key = reasonDraftKey(doc, id);
+  if (key in drafts) {
+    delete drafts[key];
+    saveAllDrafts(drafts);
+  }
+}
+// The part a draft (text, lost writes) becomes when it is moved off pin `key`: all of it, with that pin's lost writes.
+function movedPart(key, x) {
+  return { k: key, s: 0, e: x.text.length, tried: x.tried };
+}
+// The text of a draft that is the person's own: as typed, less - when it changes a saved reason (mode 'replace') - the
+// stamped lines others added under it ('(추가 HH:MM) …') as that saved note (base) held them.
+function ownText(mode, text, base) {
+  if (mode !== 'replace') return text;
+  const stamp = /^\(추가 \d{1,2}:\d{2}\) /,
+    theirs = new Set(base.split(/\r?\n/).filter((line) => stamp.test(line)));
+  return text
+    .split('\n')
+    .filter((line) => !(stamp.test(line.replace(/\r$/, '')) && theirs.has(line.replace(/\r$/, ''))))
+    .join('\n');
+}
+// What a draft becomes moved off `key` (a pin's, or '' for none) to another verdict, as a new reason: its own text only
+// (ownText: the lines others added under a saved reason being changed stay on the verdict they were written on), with
+// the parts it came with (while that text is all of it) and, `key` a pin's, all of it as a part moved off that pin with
+// its lost writes.
+function draftMovedOff(
+  key,
+  x,
+) {
+  const own = ownText(x.mode, x.text, x.base);
+  return {
+    text: own,
+    from: [...(own === x.text ? x.from : []), ...(key ? [movedPart(key, { text: own, tried: x.tried })] : [])],
+  };
+}
+// Moves the draft under from (a pin or a page) to verdict pin id, as a new reason - it was never written on the other -
+// remembering where it came from (draftMovedOff, draftsMovedOff). The same whether a popover held it or it was folded
+// or kept, so a folded change of a saved reason never carries others' lines into the new verdict's reason. A draft with
+// nothing of the person's own stays where it is.
+function moveDraft(doc, from, id) {
+  const x = getDraft(doc, from);
+  if (!x) return null;
+  const moved = draftMovedOff(typeof from === 'number' ? reasonDraftKey(doc, from) : '', x);
+  if (!moved.text.trim()) return null;
+  dropDraft(doc, from);
+  putDraft(doc, id, moved.text, '', -1, { mode: 'add', folded: x.folded, from: moved.from });
+  return x;
+}
+// The drafts moved off pin id's key on document doc (moveDraft, placeFailedCancelDraft) while its reason may still be
+// written there, by key.
+function draftsMovedOff(doc, id) {
+  const drafts = readAllDrafts(),
+    key = reasonDraftKey(doc, id);
+  return Object.keys(drafts).filter((x) => {
+    const draft = parseDraft(drafts[x]);
+    return !!draft && draft.from.some((part) => part.k === key);
+  });
+}
+// Pin id's reason text was written there: the drafts moved off its key lose the parts that are that text
+// (cutWrittenParts).
+function cutWrittenDrafts(doc, id, text) {
+  const drafts = readAllDrafts(),
+    key = reasonDraftKey(doc, id);
+  let changed = false;
+  for (const x of Object.keys(drafts)) {
+    const draft = parseDraft(drafts[x]),
+      cut = draft ? cutWrittenParts(draft.text, draft.from, key, text) : null;
+    if (!draft || !cut) continue;
+    if (cut.text.trim()) drafts[x] = { ...draft, text: cut.text, from: cut.from };
+    else delete drafts[x];
+    changed = true;
+  }
+  if (changed) saveAllDrafts(drafts);
+}
+
+// Panel and reason changes redraw the affected line or update its reading position.
+let VERDICT_LINE_RENDERER = null;
+
+/** Connect the line renderer before the first draw or input event. */
+function setVerdictLineRenderer(renderer) {
+  VERDICT_LINE_RENDERER = renderer;
+}
+
+/** Return the renderer registered by main, or fail immediately if it has not been wired. */
+function verdictLineRenderer() {
+  if (!VERDICT_LINE_RENDERER) throw new Error('setVerdictLineRenderer() has not run');
+  return VERDICT_LINE_RENDERER;
+}
+
+let STICK_FRAME = 0;
+
+/** Coalesce reading-line updates from scroll and layout into the next animation frame. */
+function stickSoon() {
+  if (!STICK_FRAME)
+    STICK_FRAME = requestAnimationFrame(() => {
+      STICK_FRAME = 0;
+      verdictLineRenderer().stickReadingLine();
+    });
+}
+
+// Whether a reason session writes the whole note against its rev (a change of a saved reason, or over a newer note
+// seen).
+function replacesWholeNote(session) {
+  return session.mode === 'replace';
+}
+
+// Where a lost write's text sits in `note` when the note is what the write made of the one it was sent against - its
+// pre, its stamp, its text, its post - with nothing after but lines added under it since (a later note_append's
+// '\n(추가 …', or an agent's '\r\n' one), or nothing at all when `exact` (no change came after it): the text's [start,
+// end], else null.
+function lostWriteAt(attempt, note, exact) {
+  if (!note.startsWith(attempt.pre)) return null;
+  let start = attempt.pre.length;
+  if (attempt.stamp) {
+    const match = /^\(추가 \d{1,2}:\d{2}\) /.exec(note.slice(start));
+    if (!match) return null;
+    start += match[0].length;
+  }
+  const end = start + attempt.text.length;
+  if (note.slice(start, end) !== attempt.text || note.slice(end, end + attempt.post.length) !== attempt.post)
+    return null;
+  const rest = note.slice(end + attempt.post.length);
+  return !rest || (!exact && /^\r?\n/.test(rest)) ? [start, end] : null;
+}
+
+// Whether a lost write landed, from the pin as the server reads it now. Every reason write is sent against the rev it
+// read (base_rev), so a write lands only as the change right after that rev, or never - a copy still on its way meets a
+// 409 once anything else changed the pin. So: the pin's rev not past the write's rev - it has not landed (a write to
+// try again, against that same rev: one of the two lands at most); past it, it landed when the note is what it made
+// (lostWriteAt) and, when that was the only change since, the change was this person's (edited_by) and the note is
+// exactly what it made, with no line under it - that change was it, or another one: someone's note that happens to read
+// the same, or a fence that wrote the note back as it was (fenceLostWrites), is not this write. Text the note held
+// already - someone's, or the person's own earlier line - is no sign of it: a reason repeated is a new one. (Two or
+// more changes since leave the note to say it: someone writing the very same text under the same note in that window
+// would read as this write.)
+function hasLanded(attempt, pin) {
+  const revision = typeof pin.rev === 'number' ? pin.rev : 0,
+    one = revision === attempt.rev + 1;
+  return revision > attempt.rev && !!lostWriteAt(attempt, String(pin.note || ''), one) && (!one || isMe(pin.edited_by));
+}
+
+// The edit that writes text into the pin's note for a session, with what it makes of the note (kept as a lost write
+// when its answer is lost) - or null when the pin holds it already; the pin is read from the server just before.
+// Replace mode is the whole note against the rev it was read at (the session's rev) - never the pin's later one, which
+// would write over a note changed meanwhile without the server's 409 - also over an empty note the person chose to
+// write over. A new one is sent against the pin's rev, a note_append too (hasLanded). After a write whose answer was
+// lost (the session's tried) the newest one that landed is the reason: its very text is saved already, and a corrected
+// draft takes its place (a corrected reason, not a second one); lost writes that can no longer land (sent against an
+// older rev, not landed) are let go. Otherwise the text goes into an empty note, or under the note someone wrote
+// (note_append).
+function reasonEditBody(
+  session,
+  text,
+  pin,
+) {
+  const note = String(pin.note || ''),
+    revision = typeof pin.rev === 'number' ? pin.rev : 0;
+  if (replacesWholeNote(session)) {
+    const at = session.rev >= 0 ? session.rev : revision;
+    return note.trim() === text
+      ? null
+      : { body: { note: text, base_rev: at }, sent: { text, rev: at, pre: '', stamp: false, post: '' } };
+  }
+  const got = [...session.tried].reverse().find((attempt) => hasLanded(attempt, pin));
+  session.tried = session.tried.filter((attempt) => attempt === got || attempt.rev >= revision);
+  const at = got ? lostWriteAt(got, note) : null;
+  if (got && at) {
+    if (got.text === text) return null;
+    const pre = note.slice(0, at[0]),
+      post = note.slice(at[1]);
+    return {
+      body: { note: pre + text + post, base_rev: revision },
+      sent: { text, rev: revision, pre, stamp: false, post },
+    };
+  }
+  if (!note.trim())
+    return { body: { note: text, base_rev: revision }, sent: { text, rev: revision, pre: '', stamp: false, post: '' } };
+  return {
+    body: { note_append: text, base_rev: revision },
+    sent: { text, rev: revision, pre: note + '\n', stamp: true, post: '' },
+  };
+}
+
+const NOTE_APPEND_LIMIT = 2000,
+  NOTE_LIMIT = 4000; // the server's (pins/editing): a note_append, a whole note
+
+// Why an edit body would be refused for its length - said instead of sending it, the draft kept - or ''.
+function tooLongReason(body) {
+  const append = body.note_append,
+    note = body.note,
+    format = (x) => x.toLocaleString('en-US');
+  if (typeof append === 'string' && append.length > NOTE_APPEND_LIMIT)
+    return translateTemplate('덧붙일 이유는 {max}자까지입니다(지금 {len}자)', {
+      max: format(NOTE_APPEND_LIMIT),
+      len: format(append.length),
+    });
+  if (typeof note === 'string' && note.length > NOTE_LIMIT)
+    return translateTemplate('메모는 {max}자까지입니다(지금 {len}자)', {
+      max: format(NOTE_LIMIT),
+      len: format(note.length),
+    });
+  return '';
+}
+
+// A change of a saved reason whose write landed though its answer was lost - the pin's rev past the one it was sent
+// against and its note exactly what it wrote (hasLanded): the note the session changes is that one now, at the pin's
+// rev. The person's own text is never shown back as a note changed elsewhere ('지금 메모'), and the next Enter writes
+// over it at once. Returns whether it did.
+function rebaseOnLanded(session, pin) {
+  if (!replacesWholeNote(session) || !session.tried.length) return false;
+  const note = String(pin.note || '');
+  const got = [...session.tried]
+    .reverse()
+    .find((attempt) => note === attempt.pre + attempt.text + attempt.post && hasLanded(attempt, pin));
+  if (!got) return false;
+  session.base = note;
+  session.rev = typeof pin.rev === 'number' ? pin.rev : session.rev;
+  session.tried = [];
+  session.conflict = null;
+  return true;
+}
+
+// ---------------- The session
+// sid: the popover's own number - its field stays the same element while its draft moves to another verdict, so the
+// focus and an input method's composition stay with it. base: the reason the field opened on ('' for a new one). mode:
+// 'replace' (it changes the saved reason, or puts its text over a newer note the person has seen: the whole note,
+// against rev) or 'add' (a new reason: into an empty note, or under the note someone wrote, read fresh before writing).
+// rev: the pin's rev when the replaced note was read - the change and [지우기] are written against it, so a note
+// changed meanwhile elsewhere is never written over. conflict: that newer note and its rev, once a write found it (the
+// popover shows it whole and offers [그 위에 쓰기], writeOverNewer). from: the verdict the draft moved from (0 when it
+// did not), said in the popover. escArm: the first Esc (or [닫기]) with text was pressed - 'key' or 'btn' - and the
+// next one drops the draft. saved: the text the session has written; tried: its writes that failed without an answer
+// that says they did not land (they may have), each with the rev it was sent against and what it made of the note
+// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). id 0: the
+// popover was opened by Enter while its verdict's save was still out (openPendingReason) - the text waits for the
+// verdict's number (followSaveWithReason binds it), and an Enter in it meanwhile saves once it has one (saveWhenBound).
+// onto: the verdict its line changed to while its write was out - that write's outcome is said and settled by
+// settleWriteOnto. via: the parts of its text moved off pins whose reason may still be written there (its draft's from,
+// kept with it by keepDraft and placed again on every input, placeParts): a write of a part's text there takes that
+// part out of this one (takeWrittenText). hist: the texts its field held since its text or parts were last set from
+// elsewhere, with their parts (placeParts).
+
+// What a session's field held, for its undo and redo (placeParts).
+
+let REASON_SESSION = null;
+
+// Marks whether the reading line has been on a session's page (ReasonSession.seen), for another module that sees it
+// (ADR-0042 D1).
+function setReasonSeen(session, seen) {
+  session.seen = seen;
+}
+
+// The popovers moved away from (another page, another document, another popover) before their verdict's save answered,
+// by line (pageLineSlot of the document they were typed on): each stays bound to that save, not to the screen.
+const DETACHED_SESSIONS = new Map();
+
+// the verdict pin the last save on a page line made: its line offers the way to its reason wherever it is
+let LAST_LINE_SAVE = 0;
+
+let LAST_KEY_SAVE = 0; // ...when that save was a key's: its line says 'Enter 이유 쓰기'
+
+// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
+// may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
+// withdrawal or a restore takes the pin out again.
+const WITHDRAWN_PINS = new Set();
+
+function isReasonOpenOn(page) {
+  const session = REASON_SESSION;
+  return !!session && session.page === page && session.doc === DOC && currentVisit(session.visit);
+}
+
+// The pin a reason session is for, from the lists, or undefined.
+function findReasonPin(id) {
+  return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).find((pin) => pin.id === id);
+}
+
+// Whether the session's text is something not yet written: not empty, not the reason it opened on, not what it wrote.
+function hasUnsavedReason(session) {
+  const text = session.text.trim();
+  return !!text && text !== session.base.trim() && text !== session.saved;
+}
+
+// After a focused reason field went from under the person (its verdict taken back elsewhere), the keys they go on
+// typing are not verdict keys: one would save a verdict they never chose (and the text is in its page's draft). It
+// lasts until they press something on purpose - a press of the pointer, Esc, or opening the popover again.
+let KEY_GUARD = false;
+
+// Sets KEY_GUARD, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
+function setKeyGuard(value) {
+  KEY_GUARD = value;
+  return value;
+}
+
+// Sets REASON_SESSION, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
+function setReasonSession(value) {
+  REASON_SESSION = value;
+  return value;
+}
+
+// Keeps a reason session's text as its pin's draft (open, not folded), with its lost writes and the parts it came from.
+function keepDraft(session, folded) {
+  putDraft(session.doc, session.id || 'p' + session.page, session.text, session.base, session.rev, {
+    mode: session.mode,
+    folded: !!folded,
+    tried: session.tried,
+    from: session.via,
+  });
+} // not bound yet: the page's
+
+// Resuming input disarms the second Escape that would discard the draft.
+function disarmReasonEscape(session) {
+  session.escArm = '';
+}
+
+// Only the last keyboard save offers Enter to open its reason.
+function rememberReasonSave(id, byKey) {
+  LAST_LINE_SAVE = id;
+  LAST_KEY_SAVE = byKey ? id : 0;
+}
+
+// ------------------------------------------------ A verdict pin, as the lists draw it (domain.md §판정 핀)
+// Who may make a verdict, what a verdict pin is about - its page's whole target, or a figure - and where it stands
+// among the verdicts of one target (the current one, the ones it replaced), with the badges and marks that say so.
+// verdict/flow-line.ts draws the composer's verdict row and the page verdict lines from these.
+const VERDICT_ARM_MS = 4000; // how long a confirm word's first press waits for its second (D9)
+// Whether this screen may make a verdict pin: a person who edits (a viewer reads, an agent never makes one, D11).
+function canVerdict() {
+  const role = META && META.me && META.me.role;
+  return role !== ROLE.VIEWER && role !== ROLE.AGENT;
+}
+// A card's verdict badge, '판정 채택' (the question badge's shape; the words carry the meaning, no colour of its own),
+// or null.
+function verdictBadge(pin) {
+  const key = verdictOf(pin);
+  if (!key) return null;
+  return html`<span class="badge badge-verdict" data-tip="${translate('버튼으로 고른 판정입니다. 판정과 대상은 바뀌지 않고 메모만 고칠 수 있습니다')}">${translate('판정')} <span class="vd-w" translate="no">${verdictLabel(key, pdoc(pin))}</span></span>`;
+}
+// A verdict card's target by name, so a person finds the figure they gave a verdict: on a figure document the figure it
+// is about (figureRootOf) - its title in the map ('[후보] PL26 · …') while the page it is on still shows it, else '그림
+// <id>'. null for any other pin or document: a view-only PDF's page and a LaTeX range are in the card's head already.
+function verdictTarget(pin) {
+  if (!verdictOf(pin) || !isFigureKind(docKindOf(pdoc(pin)))) return null;
+  const root = figureRootOf(pin);
+  if (!root) return null;
+  const page = figurePageOf(root, pin),
+    facts = page && META && (!DOC || pdoc(pin) === DOC) ? META.pages[page - 1] : null,
+    title = facts && facts.figure === root && facts.title ? facts.title : '';
+  return html`<span class="vd-target" translate="no" data-tip="${translateTemplate('판정 대상 그림 · {id}', { id: root })}">${title || translateTemplate('그림 {id}', { id: root })}</span>`;
+}
+// A card's pin with the overlaps its card reports: a verdict pin's overlap with another verdict pin is left out where
+// the page verdict line shows both - the pins of the document on screen whose words say page: true, counted on the same
+// page's line ('#4와 같은 범위' between two verdicts on one figure only repeats the order the line gives). Anywhere no
+// line replaces it (page false, no usable word file, a card of another document under [모든 문서]) the badge stays, as
+// do a verdict pin's overlaps with ordinary pins and ordinary pins' own. The pin itself, or a copy with the shorter
+// rel.
+function dropPageLineOverlaps(pin) {
+  if (!verdictOf(pin) || !pin.rel || !pin.rel.length || (DOC && pdoc(pin) !== DOC) || !pageVerdictsOn()) return pin;
+  const target = pageTargetOf(pin, META ? META.kind : undefined),
+    list = target ? pageVerdictPins().get(target.page) || [] : [];
+  if (!list.some((x) => x.id === pin.id)) return pin;
+  const rel = pin.rel.filter((x) => !list.some((linePin) => linePin.id === x.id));
+  return rel.length === pin.rel.length ? pin : { ...pin, rel };
+}
+// ---------------- The page's whole target (domain.md §쪽 전체 대상)
+const WHOLE_PAGE = [0, 0, 1, 1];
+// The figure a figure document's pin is about: the root of its element's path (el.path[0]). A figure document is one
+// figure a page, so a pin on any of its elements is about that figure (ADR-0022 D1). null without an element path.
+function figureRootOf(pin) {
+  const element = pin.el,
+    root = element && Array.isArray(element.path) ? element.path[0] : null;
+  return typeof root === 'string' && root ? root : null;
+}
+// The page figure `root` is on now: by the map's page facts (meta pages[].figure) for the document on screen - null
+// when the build's map does not have that figure - else, without those facts (another document, a map that does not
+// load), the page the pin's element is on in this build unless the build lost it.
+function figurePageOf(root, pin) {
+  const pages = META && (!DOC || pdoc(pin) === DOC) && Array.isArray(META.pages) ? META.pages : null;
+  if (pages && pages.some((x) => typeof x.figure === 'string')) {
+    const index = pages.findIndex((x) => x.figure === root);
+    return index >= 0 ? index + 1 : null;
+  }
+  return isElementLost(pin) ? null : pinPlace(pin).page;
+}
+// Whether page `page` of the document on screen takes a verdict: every page but one its figure map marks verdict: false
+// (a list, a question or a removed-figure page) - no page line, no composer verdict there.
+function pageTakesVerdict(page) {
+  const facts = META && Array.isArray(META.pages) ? META.pages[page - 1] : null;
+  return !(facts && facts.verdict === false);
+}
+// What a pin's verdict is about when it is a page's whole target, and on which page it is now: on a figure document the
+// figure its element belongs to (figureRootOf: el.path[0], whatever element of it the pin names), on the page that
+// figure is on now (figurePageOf); on a view-only PDF a region pin over the whole page (each frac value within 1e-6 of
+// [0, 0, 1, 1]) placed on this PDF (est false). null for any other pin, and always on a LaTeX document. Pure but for
+// the page lookups.
+function pageTargetOf(pin, kind) {
+  if (isFigureKind(kind)) {
+    const root = figureRootOf(pin),
+      page = root ? figurePageOf(root, pin) : null;
+    return root && page ? { page, id: root } : null;
+  }
+  if (!isViewOnlyKind(kind) || !isRegion(pin) || pin.est === true || !isFrac(pin.frac)) return null;
+  const frac = pin.frac;
+  return frac.every((value, index) => Math.abs(value - WHOLE_PAGE[index]) <= 1e-6)
+    ? { page: pin.page, id: 'page ' + pin.page }
+    : null;
+}
+// The target a verdict pin is about, as far as its stored place says it without a project's rules: the page's whole
+// target (pageTargetOf: a figure document's figure, a view-only PDF's whole page) - the page line's targets; else, on a
+// figure document, still its figure (el.path[0]) when the page it is on cannot be told (the figure left the map): one
+// order, on no line; else, on a document that takes line pins (LaTeX, Markdown), its exact lines (file and range)
+// unless their anchor is lost (stale). A key that pins about the same thing share, with whether it is a whole page's;
+// null when the target cannot be resolved (a PDF region that is not its whole page, a figure pin without an element
+// path, a lost line). Lines are only a candidate: the server re-matches an open pin's lines to the text now, never a
+// closed one's, so two pins with the same key are about the same lines only when both are open or both were saved on
+// the same text (sameLines).
+function verdictTargetOf(pin, kind) {
+  const target = pageTargetOf(pin, kind);
+  if (target) return { key: 'whole ' + target.id, whole: true, page: target.page, lines: null };
+  if (isFigureKind(kind)) {
+    const root = figureRootOf(pin);
+    return root ? { key: 'whole ' + root, whole: false, page: pin.page, lines: null } : null;
+  }
+  if (
+    !isViewOnlyKind(kind) &&
+    !isRegion(pin) &&
+    pin.file &&
+    typeof pin.lo === 'number' &&
+    typeof pin.hi === 'number' &&
+    !pin.stale
+  )
+    return {
+      key: 'lines ' + pin.file + ':' + pin.lo + '-' + pin.hi,
+      whole: false,
+      page: pin.page,
+      lines: { open: pinState(pin) === PIN_STATE.OPEN, anchor: anchorKey(pin) },
+    };
+  return null;
+}
+// A line pin's anchor - the text of its first and last lines when it was saved or last re-matched - as one string, or
+// null. It is JSON with every object's keys in one order (jsonSortedKeys), so two anchors are one string exactly when
+// they are the same JSON value, as the server's anchor_key compares them (limn.pins.verdict): a hand-edited offset that
+// is an object is one whatever order its keys were written in, and the list [0] and the string "[0]", or true and 1,
+// stay apart.
+function anchorKey(pin) {
+  const anchor = pin.anchor;
+  return anchor && typeof anchor.head === 'string' && typeof anchor.tail === 'string'
+    ? JSON.stringify([anchor.head, anchor.tail, anchor.head_off, anchor.tail_off], jsonSortedKeys)
+    : null;
+}
+// A JSON.stringify replacer that writes each object with its keys sorted - after the integer-like keys, which a
+// JavaScript object always puts first in their numeric order - and an array or any other value as it is.
+function jsonSortedKeys(_key, value) {
+  if (!isRecord(value) || Array.isArray(value)) return value;
+  const object = value;
+  return Object.fromEntries(
+    Object.keys(object)
+      .sort()
+      .map((key) => [key, object[key]]),
+  );
+}
+// Whether two pins on the same file and line numbers are about the same lines: both open (their lines are matched to
+// the text now), or both saved on the same text (one anchor). A closed pin's numbers may be from an older text; without
+// a shared anchor it is only its own target - never superseded, never another pin's current verdict.
+function sameLines(first, second) {
+  const x = first.lines,
+    y = second.lines;
+  return !x || !y || (x.open && y.open) || (!!x.anchor && x.anchor === y.anchor);
+}
+let VERDICT_ORDER_CACHE = { lists: [], by: new Map() };
+// The verdict order of document doc (D4, docs/handbook/domain.md §순서): its verdict pins that are not deleted - open,
+// awaiting review (one whose [확인] waits for its undo too: it leaves the review list at once, but it is still a
+// verdict, while the list still has it - applyPinLists) and done - by resolved target (verdictTargetOf), newest
+// (largest number) first, and for every pin its current verdict: its target's newest pin (on lines, the newest that
+// sameLines says is about the same lines). The page verdict line (pageVerdictPins) and a card's '이전 판정' marker
+// (verdictSuperseder) both read this one order, so they never disagree. Built once per change of the lists (an index,
+// not a scan per card).
+/** Exclude pins deleted between the live read and the later Trash read, even if the earlier rows still name them. */
+function verdictOrder(doc) {
+  const lists = [OPEN_ALL, REVIEW_ALL, DONE_ALL, DROPPED, CONFIRMING_PIN.size, META && META.kind, DOCS];
+  if (
+    VERDICT_ORDER_CACHE.lists.length !== lists.length ||
+    VERDICT_ORDER_CACHE.lists.some((x, index) => x !== lists[index])
+  )
+    VERDICT_ORDER_CACHE = { lists, by: new Map() };
+  const hit = VERDICT_ORDER_CACHE.by.get(doc);
+  if (hit) return hit;
+  const kind = docKindOf(doc),
+    groups = new Map(),
+    seen = new Set(DROPPED.map((pin) => pin.id));
+  for (const pin of OPEN_ALL.concat(REVIEW_ALL, DONE_ALL, [...CONFIRMING_PIN.values()])) {
+    if (seen.has(pin.id) || pdoc(pin) !== doc || !verdictOf(pin)) continue;
+    seen.add(pin.id);
+    const target = verdictTargetOf(pin, kind);
+    if (!target) continue;
+    const group = groups.get(target.key) || { t: target, all: [] };
+    group.all.push({ p: pin, t: target });
+    groups.set(target.key, group);
+  }
+  const out = { groups: new Map(), cur: new Map() };
+  groups.forEach((group, key) => {
+    group.all.sort((left, right) => right.p.id - left.p.id);
+    group.all.forEach((x) => {
+      const current = x.t.lines ? group.all.find((y) => y === x || sameLines(x.t, y.t)) : group.all[0];
+      out.cur.set(x.p.id, (current || x).p);
+    });
+    const wholeEntry = group.all.find((x) => x.t.whole); // a whole target's page: the newest pin's that has one
+    out.groups.set(key, {
+      whole: !!wholeEntry,
+      page: wholeEntry ? wholeEntry.t.page : group.t.page,
+      pins: group.all.map((x) => x.p),
+    });
+  });
+  VERDICT_ORDER_CACHE.by.set(doc, out);
+  return out;
+}
+// The verdict pins about each page's whole target on the document on screen, in the verdict order (verdictOrder), by
+// page. A page whose pins name two figures (a re-render moved one away) keeps the figure of its newest pin.
+function pageVerdictPins() {
+  const out = new Map();
+  verdictOrder(DOC || DEFAULT_DOC).groups.forEach((group) => {
+    if (!group.whole) return;
+    const had = out.get(group.page);
+    if (!had || had[0].id < group.pins[0].id) out.set(group.page, group.pins);
+  });
+  return out;
+}
+// The current verdict that supersedes a verdict pin - the newest verdict about its target when that is another pin - or
+// null: the pin is the current one, not a verdict pin, or its target cannot be resolved.
+function verdictSuperseder(pin) {
+  if (!verdictOf(pin)) return null;
+  const current = verdictOrder(pdoc(pin)).cur.get(pin.id);
+  return current && current.id !== pin.id ? current : null;
+}
+// A card's marker for a superseded verdict: '이전 판정 · #4로 대체됨', the number a link (the viewer's link look) to
+// the current verdict's card. Neutral: a badge with no colour of its own - the words carry it. null for a current
+// verdict or another pin.
+function verdictOldMarker(pin) {
+  const cur = verdictSuperseder(pin);
+  if (!cur) return null;
+  const mark = '\u0001',
+    id = cur.id;
+  const parts = translateTemplate('이전 판정 · {ref}{p} 대체됨', { ref: mark, p: josaToward(id) }).split(mark);
+  const description = translateTemplate(
+    '같은 대상에 더 새 판정 #{id}{p} 있습니다 — 에이전트는 가장 새 판정만 실행합니다',
+    {
+      id,
+      p: josa(id, '이', '가'),
+    },
+  );
+  return html`<span class="badge vd-old" role="note" aria-label="${description}" data-tip="${description}">${parts[0]}<span class="pin-ref vd-old-ref hit" role="link" tabindex="0" \
+data-act="pin-ref" data-ref="${id}" aria-label="${translateTemplate('지금 판정 #{id} 카드로 갑니다', { id })}">#${id}</span>${parts[1] || ''}</span>`;
+}
+// A pin's state on the line: what the dot would say, in the line's words. The pin is the page target's newest verdict.
+function verdictStateWord(pin) {
+  const state = pinState(pin);
+  if (state === PIN_STATE.REVIEW || CONFIRMING.has(pin.id)) return translate('검토 대기');
+  if (state === PIN_STATE.DONE) return translate('처리됨');
+  return claimActive(pin) ? translate('처리 중') : translate('처리 대기');
+}
+
+// A figure's short name: its map title ('[후보] PL26 · …') while page `page` still shows it, else its id. For the
+// composer's lead, the floating line and the status line's undo, which say which figure a verdict is for before and
+// after the press.
+function figureShort(page, root) {
+  const facts = META && Array.isArray(META.pages) ? META.pages[page - 1] : null;
+  return facts && facts.figure === root && facts.title ? facts.title : root;
+}
+// What page `page`'s verdict is about, by a short name: on a figure document its figure (figureShort of the map's
+// figure), else the page ('7쪽').
+function pageTargetShort(page) {
+  const facts = META && Array.isArray(META.pages) ? META.pages[page - 1] : null;
+  return META && isFigureKind(META.kind) && facts && typeof facts.figure === 'string'
+    ? figureShort(page, facts.figure)
+    : translateTemplate('{page}쪽', { page });
+}
+
+// The reading line's name for page `page`, in two parts: a short identifier that is never cut - the page and the
+// figure's code, '6쪽 · PL17' (the map title's head before its first ' · ', a leading tag such as '[후보]' moved to the
+// rest; else the figure id) - and the rest of the title, cut first ('[후보] 다섯 비교 쌍의 월별 효과 — …'), so the name
+// next to the buttons always says which figure a press decides. A view-only PDF's page is its page alone.
+function pageLineName(page) {
+  const facts = META && Array.isArray(META.pages) ? META.pages[page - 1] : null,
+    at = translateTemplate('{page}쪽', { page });
+  if (!META || !isFigureKind(META.kind) || !facts || typeof facts.figure !== 'string') return { id: at, rest: '' };
+  const title = facts.title ? String(facts.title) : '';
+  if (!title) return { id: at + ' · ' + facts.figure, rest: '' };
+  const index = title.indexOf(' · '),
+    head = index > 0 ? title.slice(0, index) : '',
+    match = /^(\[[^\]]*\])\s*(\S.*)$/.exec(head);
+  if (!head) return { id: at, rest: title };
+  return match
+    ? { id: at + ' · ' + match[2], rest: match[1] + ' ' + title.slice(index + 3) }
+    : { id: at + ' · ' + head, rest: title.slice(index + 3) };
+}
+
+// The current verdict of page `page` on document doc - one not on screen too: the verdict order holds every document's.
+function currentVerdictOn(doc, page) {
+  if (doc === DOC || (!doc && !DOC)) return (pageVerdictPins().get(page) || [])[0] || null;
+  let best = null;
+  verdictOrder(doc || DEFAULT_DOC).groups.forEach((group) => {
+    if (group.whole && group.page === page && (!best || best.id < group.pins[0].id)) best = group.pins[0];
+  });
+  return best;
+}
+
+// Whether the line offers [판정 취소] on a verdict pin, its page's current verdict: the person's own (isMe), still open
+// - not yet handled; a handled one's card still offers [지우기] - to a person who may make a verdict (no agent, D16,
+// nor a viewer). A pin whose [확인] waits for its undo is not open.
+function canCancelVerdict(pin) {
+  return (
+    !!verdictOf(pin) && canVerdict() && isMe(pin.author) && pinState(pin) === PIN_STATE.OPEN && !CONFIRMING.has(pin.id)
+  );
+}
+
+let KEYED_PAGE = 0; // the page whose line the keys 1-5 act on (keyedPageFor), 0 for none
+
+let READING_LINE_PAGE = 0; // the reading page with a line: its line floats and names its figure
+
+// A page line's pending state is keyed by its document and page (pageLineSlot): a save held on one document's page must
+// not hold, queue or end the same page number's line of another document.
+/** @param [doc] - default: the document on screen */
+function pageLineSlot(page, doc) {
+  return (doc === undefined ? DOC || '' : doc || '') + '\u0001' + page;
+}
+// the page lines whose verdict is being saved (pageLineSlot), with the word it saves
+const SAVING_LINES = new Map();
+
+/** Only a verdict newer than those already seen before this write can retire its key on a later list read. */
+
+/** Keep a write retryable until a newer verdict appears on the line, even if the write itself answered. */
+const PAGE_SAVE_KEYS = new Map();
+
+// The lines whose save out was a digit key's (pageLineSlot): Enter on any control of that line then means the reason,
+// one intent with the key (openReasonOnEnter). On the word the focus rests on it pressed that word: a second verdict,
+// over the one being saved.
+const KEY_SAVE_OUT = new Set();
+
+// The page shown as reading and the one accepting verdict keys change together.
+function setReadingLinePages(readingPage, keyedPage) {
+  READING_LINE_PAGE = readingPage;
+  KEYED_PAGE = keyedPage;
+}
+
+/** A server list can show a verdict or an empty line (0). A stored list cannot establish either (null). */
+
+const NEXT_PRESS = new Map();
+
+// A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press
+// takes back one).
+const TAKEN_BACK_HOLD = new Map();
+
+// A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
+// line, until the next press on that line or another document or build. The document and build it was for come with it.
+const LINE_SAVE_ERROR = new Map();
+
+const CANCEL_HOLD = new Map(); // line (pageLineSlot) -> until when its [판정 취소] waits
+
+// The lines whose take-back is out: Enter and Space on them do nothing until it answers (stopOffPageKey). What the
+// focus rests on is what the line shows meanwhile, the verdict before it: Enter there would open a reason for it, or
+// take that one back too. An answer that does not come must not leave the line deaf: past CANCEL_ANSWER_WAIT the keys
+// are back and the status line says so; the late answer is still taken (its message, its [되돌리기]), but the focus has
+// moved on by then and stays. The value says whose wait it is.
+const CANCEL_OUT = new Map();
+
+// The take-backs whose [되돌리기] the line offers too, by line (pageLineSlot): the pin and its status-line message -
+// the offer lasts as long as that message (its window, or its action).
+const LINE_UNDO_OFFERS = new Map();
+
+// ------------------------------------------------ Page verdict lines far from the view (docs/handbook/viewer.md §판정 핀)
+// A line more than a view's height above or below what the PDF area shows is left for the browser to skip (.pv-far:
+// content-visibility:auto, components.css): it is not laid out or painted until it comes near. Each page PDF.js draws
+// for the first time adds its embedded fonts to document.fonts, and every font added makes the browser lay out all the
+// text in the page again: skipped like the far cards (pins/view-list-scroll.ts lazyCards), the lines far from the view are not
+// laid out at each of those. A skipped line breaks none of the line's rules, because it is never another size than the
+// one it is drawn at:
+// - It stands at its drawn height: --pv-h (the contain-intrinsic-block-size; the line has no padding or border, so its
+//   box is its content box), or the size the browser last drew it at (content-visibility:auto keeps it:
+//   contain-intrinsic-size auto), which is the same. Whatever changes what a line shows or its width fits it again
+//   (fillPageLine, sizePageLines: fitPageLines), and fitPageLines lays out every line it measures - a skipped one too
+//   (holdFarLines) - and keeps its height as it lets go of it (letFarLinesGo); a line that goes far keeps the height
+//   the observer saw instead, where that is the later one. So a skip never moves the pages and nothing scrolls to make
+//   up for one; and every line is still measured as the reading line (#doc.pv-measure).
+// - Skipping contains a line (paint containment): it draws its parts on whole pixels and clips what reaches past its
+//   box (a focus ring, the pressed word's hint, the reason popover, a save chip). So no line in or near the view is
+//   skipped (the observer's margin), and - whatever the observer said last - neither is the reading line, which floats,
+//   a line holding the focus, its reason popover or a save chip, or a line fitPageLines is measuring (components.css).
+//   A script's measure inside a skipped line lays it out for the answer (the keys' Tab stops), but the innerText of
+//   what is skipped is empty.
+// Without IntersectionObserver no line is skipped.
+let FAR_OBSERVER = null,
+  FAR_HEIGHT = -1;
+const FAR_WATCHED = new Set(); // the lines the observer watches
+// when fitPageLines last kept each line's height (performance.now())
+const FITTED_AT = new WeakMap();
+// The lines fitPageLines is about to measure are laid out, skipped or not (.pv-fitting).
+function holdFarLines(lines) {
+  if (typeof IntersectionObserver === 'undefined') return;
+  lines.forEach((line) => line.classList.add('pv-fitting'));
+}
+// fitPageLines is done with lines: each keeps the height it is drawn at now (one not laid out - the changes view -
+// keeps the one it had), may be skipped again, and is watched - a new line too; a line no longer in the page (another
+// document, a rebuild) is no longer watched. Read before any is written.
+function letFarLinesGo(lines) {
+  if (typeof IntersectionObserver === 'undefined') return;
+  const heights = lines.map((line) => line.getBoundingClientRect().height),
+    at = performance.now();
+  const area = $('#left'),
+    viewHeight = area.clientHeight;
+  lines.forEach((line, index) => {
+    if (heights[index]) {
+      line.style.setProperty('--pv-h', heights[index] + 'px');
+      FITTED_AT.set(line, at);
+    }
+    line.classList.remove('pv-fitting');
+  });
+  watchFarLines(lines, viewHeight);
+}
+// Watches lines (new ones; one no longer in the page is let go) with an observer whose margin is the PDF area's height,
+// in px above and below its view (a percentage would be of its width): it is made again, watching every line, when that
+// height changes.
+function watchFarLines(lines, viewHeight) {
+  if (!FAR_OBSERVER || FAR_HEIGHT !== viewHeight) {
+    if (FAR_OBSERVER) FAR_OBSERVER.disconnect();
+    FAR_WATCHED.clear();
+    FAR_HEIGHT = viewHeight;
+    FAR_OBSERVER = new IntersectionObserver(sortFarLines, { root: $('#left'), rootMargin: viewHeight + 'px 0px' });
+    lines = findAll(document, '#doc .pgw>.pv,#doc .pv-sum', HTMLElement);
+  } // a line or a summary under a page; never the panel
+  const io = FAR_OBSERVER;
+  FAR_WATCHED.forEach((line) => {
+    if (!line.isConnected) {
+      io.unobserve(line);
+      FAR_WATCHED.delete(line);
+    }
+  });
+  lines.forEach((line) => {
+    if (!FAR_WATCHED.has(line) && line.isConnected) {
+      io.observe(line);
+      FAR_WATCHED.add(line);
+    }
+  });
+}
+// The observer's reports: a line that came within a view's height of the PDF area's view is drawn as it is; one that
+// went further is skipped, at the height the observer saw when that is later than fitPageLines's - not one not laid out
+// (no height to stand at) or no longer in the page.
+function sortFarLines(entries) {
+  for (const entry of entries) {
+    const line = entry.target;
+    if (!(line instanceof HTMLElement) || !line.isConnected) continue;
+    if (entry.isIntersecting) {
+      line.classList.remove('pv-far');
+      continue;
+    }
+    if (line.classList.contains('pv-far') || !entry.boundingClientRect.height) continue;
+    if (entry.time > (FITTED_AT.get(line) || -1))
+      line.style.setProperty('--pv-h', entry.boundingClientRect.height + 'px');
+    line.classList.add('pv-far');
+  }
+}
+
+const LINE_TEXT = new WeakMap(); // what fillPageLine last wrote into each line
+
+// A word group that wraps (the 280px panel in English with a word armed) keeps every button at its own width,
+// left-aligned (.wrapped): stretched to share the row, a lone last word would run across the whole second row. Measured
+// after drawing and when the row's width changes; the class changes how the buttons grow, never where they wrap, so it
+// never measures itself again.
+function fitWrappedWords(group) {
+  if (!group) return;
+  const tops = new Set([...group.children].map((button) => Math.round(button.getBoundingClientRect().top)));
+  group.classList.toggle('wrapped', tops.size > 1);
+}
+
+// A focus on a control of one of these lines that its fitting just took out - the earlier link stepping out at a tight
+// row's bar (.pv-early-out), or beside 'Enter 이유 쓰기' or [되돌리기] on a row that turned tight (components.css),
+// after a resize, a zoom of the browser or of the pages, or a redraw - moves at once, without a scroll, to the control
+// before it on its line ([판정 취소], 'Enter 이유 쓰기', the '#N' link), else to the line's first. Hidden with the
+// focus on it, the link would take the focus away to nothing and the next Tab would start from the top (Chromium lets a
+// hidden focus go a moment later: the move is made before that). Every way the fitting hides a control comes through
+// here, and so does a phone's floating line holding [판정 취소] back (leanFloatingLine).
+function keepFocusOnLine(lines) {
+  const active = focusedElement(),
+    line = active ? findClosest(active, '#doc .pv', HTMLElement) : null;
+  if (
+    !active ||
+    !line ||
+    !lines.includes(line) ||
+    (active.getClientRects().length && getComputedStyle(active).visibility !== 'hidden')
+  )
+    return;
+  const controls = [...line.querySelectorAll(TABBABLE)].filter(isTabStop),
+    before = controls.filter((x) => !!(x.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING));
+  const to = before.length ? before[before.length - 1] : controls[0];
+  if (to) to.focus({ preventScroll: true });
+}
+
+function isReasonField(target) {
+  return target instanceof HTMLTextAreaElement && target.classList.contains('pv-reason');
+}
+// The open popover's field, or null.
+function findReasonField() {
+  return findMaybe(document, '#doc .pv-pop .pv-reason', HTMLTextAreaElement);
+}
+
+// ---------------- Input
+// The reason field an input method is composing in: its value is not put back. The composition ends with its field: a
+// field drawn anew in its place (the pages built again) holds the session's text - left empty, the next input would
+// write what it holds over the reason.
+let COMPOSING_FIELD = null;
+
+// Whether an input method is composing a syllable in a reason field in the document, or the key that ended it there
+// still holds it (app/state.ts imeHeldIn). Nothing takes that field away meanwhile: the lines do not move beside or
+// under the pages (shouldStandBeside) and the pages are not built again (refreshDoc, afterComposition) until it ends
+// and that key lets go. Moved or rebuilt, the field would be a new one: the old one's composition would end with it,
+// the input method's commit would land on top of the text carried over (its last syllable doubled), and the Enter
+// ibus-hangul hands on after the commit, with its repeats, would reach the new field as the viewer's - writing the
+// reason and closing the popover.
+function isComposingNow() {
+  if (COMPOSING_FIELD && COMPOSING_FIELD.isConnected) return true;
+  const field = imeHeldIn();
+  return isReasonField(field) && field.isConnected;
+}
+
+// Sets COMPOSING_FIELD, which this module declares, for another module that changes it (ADR-0042 D1); answers the
+// value.
+function setComposingField(value) {
+  COMPOSING_FIELD = value;
+  return value;
+}
+
+// ---------------------------------------- The page verdict panel beside the pages (docs/handbook/viewer.md §판정 패널)
+// On a wide desktop whose PDF area leaves room right of the pages, the page verdict line is one panel in that margin
+// (#pv-panel, --pv-panel-w wide, --pv-panel-gap off the page) instead of a line under every page: the reading page's
+// line (READING_LINE_PAGE, the page under the 160px reading line that the section strip and the keys name), drawn again
+// (fillPageLine) when the reading page changes, its parts in rows down the panel (the name, the words, the state, the
+// reason) - the words stand at one place on the screen for every page. Under each page a one-row summary (.pv-sum: '6쪽
+// · PL17 · 판정 #7 채택 · 처리 대기') says its verdict, the reading page's in bold, and a press brings that page to the
+// panel. Every block (.pgw) is a grid [margin | page | margin] whose right margin holds the panel: the page stays
+// centred while both margins hold it and moves left only by what the right one lacks. Where the room is short (a
+// narrower window, the pin panel opened, a zoomed page) the lines go back under the pages, with hysteresis
+// (PANEL_ENTER_ROOM, PANEL_EXIT_ROOM) so a width at the bar does not flip it. The wide band only: the foldable and
+// phone bands never take it. The line's words, keys, focus, save chip and reason are the line's own
+// (verdict/flow-line.ts, verdict/flow-reason.ts); this part decides when, places the panel and draws the summaries.
+
+// The panel's room in px, as the CSS draws it (verdict-panel.css --pv-panel-w, --pv-panel-gap): the margin right of a
+// page holds the panel and its gap, and the left margin keeps at least PANEL_LEFT_MARGIN. The lines go beside the pages
+// when the PDF area's inner width less the page's is PANEL_ENTER_ROOM or more, and back under them below
+// PANEL_EXIT_ROOM; in between they stay as they are.
+const PANEL_WIDTH = 280,
+  PANEL_GAP = 24,
+  PANEL_LEFT_MARGIN = 24,
+  PANEL_HYSTERESIS = 32;
+const PANEL_EXIT_ROOM = PANEL_WIDTH + PANEL_GAP + PANEL_LEFT_MARGIN,
+  PANEL_ENTER_ROOM = PANEL_EXIT_ROOM + PANEL_HYSTERESIS;
+let IS_BESIDE_PAGES = false; // the lines stand beside the pages now: one panel, a summary under each page
+// The room the PDF area leaves beside the pages: its inner width less the widest page's width at the scale on screen -
+// below 0 for a page wider than the area - or null while the area is not drawn (the changes view): the lines then stay
+// as they are. One width for the whole document, so the reading page never decides it and scrolling never turns the
+// panel on or off. The widest, not the most common: a wider page's block would take the panel's margin past the area,
+// the column would grow with it, and every page would move right under the panel. With it every page stands beside the
+// panel, on one axis (verdict-panel.css).
+function measureBesideRoom() {
+  const area = $('#left');
+  if (!META || !Array.isArray(META.pages) || !META.pages.length || !area.getClientRects().length) return null;
+  return pdfAreaInnerWidth() - pageWidth(widestPagePoints(), PAGE_SCALE);
+}
+// Whether the lines should stand beside the pages: the wide band, a document with page lines, and the room - with
+// hysteresis around the bar. They stay as they are while the band settles (BAND_TIMER): moved at the old band's new
+// width they would stack, the space under a page would grow, and the re-fit that follows would take its spot from there
+// and leave the page read off its place. bandSettle looks again once the band has settled.
+function shouldStandBeside() {
+  // a syllable being composed in the reason keeps the lines where they are until it ends and its key lets the field go
+  if (isComposingNow() || BAND_TIMER) return IS_BESIDE_PAGES;
+  if (LAYOUT !== LAYOUT_MODE.WIDE || !pageVerdictsOn()) return false;
+  const room = measureBesideRoom();
+  if (room === null) return IS_BESIDE_PAGES;
+  return IS_BESIDE_PAGES ? room >= PANEL_EXIT_ROOM : room >= PANEL_ENTER_ROOM;
+}
+// Sets IS_BESIDE_PAGES and the body's class for it (body.pv-beside). No drawing.
+function applyBeside(on) {
+  IS_BESIDE_PAGES = on;
+  document.body.classList.toggle('pv-beside', on);
+}
+// Whether the room crossed its bar since the lines were drawn (stickReadingLine: a resize, the pin panel, a zoom, the
+// frame after it): they are drawn again, beside or under the pages. Whether it did.
+function redrawOnBesideChange() {
+  if (shouldStandBeside() === IS_BESIDE_PAGES) return false;
+  verdictLineRenderer().drawPageVerdicts();
+  return true;
+}
+// The reading page held while the lines move (startBesideTurn to settleBesideTurn), 0 otherwise: read from the layout
+// between the two it would be another page - the blocks change their height, and only the settling puts the spot back -
+// and a reason being typed would move on, its half text written and the digits after it taken as verdict keys. A var:
+// pageUnderReadingLine reads it.
+var HELD_READING_PAGE = 0;
+// The reading page held while the pages are built again (refreshDoc), until the reading spot is back: read from the new
+// column before that, it would be a neighbour, and the reason being typed on the panel would be moved on from - written
+// and closed.
+var BUILD_READING_PAGE = 0;
+// The page under the reading line - the one the section strip and the page count name, readingDepth under the PDF
+// area's top - while the pages are shown and the document has page lines; 0 otherwise. Read from the layout as it is
+// now.
+function pageUnderReadingLine() {
+  // the lines are moving beside or under the pages (verdict/view-panel.ts)
+  if (HELD_READING_PAGE) return HELD_READING_PAGE;
+  if (BUILD_READING_PAGE) return BUILD_READING_PAGE; // the pages are being built again (refreshDoc)
+  if (!pageVerdictsOn() || document.body.classList.contains('revision-open') || !$('#left').getClientRects().length)
+    return 0;
+  const anchor = topAnchor(readingDepth($('#left')));
+  return anchor ? anchor.page : 0;
+}
+// The reading page when it has a line (pageTakesVerdict), else 0: its line floats and names its figure
+// (READING_LINE_PAGE).
+function readingPageWithLine() {
+  const page = pageUnderReadingLine();
+  return page && pageTakesVerdict(page) ? page : 0;
+}
+
+// Before the lines are drawn (drawPageVerdicts): follows the room. When it crossed its bar every line goes and new ones
+// come, so what the person has must be carried over: the reading page, the point of it under the reading line, and the
+// focus. Null when the lines stay where they are. A composition cannot cross: its field goes, and with it its end.
+function startBesideTurn() {
+  const on = shouldStandBeside();
+  if (on === IS_BESIDE_PAGES) return null;
+  const area = $('#left'),
+    active = focusedElement(),
+    field = isReasonField(active) ? active : null,
+    at = pageUnderReadingLine();
+  const keep = {
+    spot: area.scrollTop > 0 ? topAnchor(readingDepth(area)) : null,
+    inLine: !!active && !!active.closest && !!active.closest('#doc .pv'),
+    caret: field ? [field.selectionStart, field.selectionEnd] : null,
+    popAct: (!!active && !!active.closest && !!active.closest('#doc .pv-pop') && !field && active.dataset.act) || '',
+    ctl: describeControl(active),
+  };
+  if (field) setComposingField(null);
+  HELD_READING_PAGE = at;
+  applyBeside(on);
+  return keep;
+}
+// The lines have moved and are fitted: the point that was under the reading line is there again, so the page in view
+// does not shift and the reading page is the one held (a rounded scroll position may fall a pixel off a page's edge:
+// taken back). A reading line in the space above the page (the spot's gap) stands that far above it again, as far as
+// the new space keeps it past the page before, or that page would be the one read. The space changes with the lines, so
+// the page before moves by the difference: the page read is the one held.
+function settleBesideTurn(kept) {
+  HELD_READING_PAGE = 0;
+  const spot = kept.spot,
+    pageElement = spot ? document.getElementById('p' + spot.page) : null;
+  if (!spot || !pageElement) return;
+  const area = $('#left'),
+    y = () => area.getBoundingClientRect().top + readingDepth(area),
+    rect = pageElement.getBoundingClientRect(),
+    up = document.getElementById('p' + (spot.page - 1)),
+    room = up ? rect.top - up.getBoundingClientRect().bottom : Infinity,
+    gap = Math.min(spot.gap, Math.max(0, room - 2));
+  area.scrollTop += rect.top + spot.frac * rect.height - gap - y();
+  const settled = pageElement.getBoundingClientRect();
+  if (settled.bottom <= y()) area.scrollTop -= 2;
+  else if (!gap && settled.top > y()) area.scrollTop += 2;
+}
+// After the lines moved: a save chip stands on its pin's new line (drawChips, else its undo goes to the status line),
+// and the reason field that had the focus has it again with its caret, or the popover's button its focus - what is
+// typed next stays text, never a verdict key. Any other control focused on a line has the focus on the same control of
+// its moved line (findControlAgain). A focus on another page's line, which the panel does not show, goes to the PDF
+// area, not to nothing.
+function finishBesideTurn(kept) {
+  drawChips();
+  const field = kept.caret ? findReasonField() : null;
+  if (field && kept.caret) {
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(kept.caret[0], kept.caret[1]);
+    return;
+  }
+  const button = kept.popAct ? findMaybe(document, '#doc .pv-pop [data-act="' + kept.popAct + '"]', HTMLElement) : null;
+  if (button) {
+    button.focus({ preventScroll: true });
+    return;
+  }
+  const active = document.activeElement;
+  if (!kept.inLine || (active && active !== document.body)) return;
+  const control = findControlAgain(kept.ctl);
+  if (control) {
+    control.focus({ preventScroll: true });
+    return;
+  }
+  searchToPage();
+}
+// A control focused on a line, as the lines move (startBesideTurn): its line's page and what names it among that line's
+// controls - its action and, where several share one, its word (data-key), the pin it leads to (data-ref), its id or
+// its message (a save chip's button, data-n). null for none, the reason field and the popover's buttons (carried on
+// their own).
+function describeControl(
+  element,
+) {
+  if (!(element instanceof HTMLElement) || !element.closest || element.closest('.pv-pop') || isReasonField(element))
+    return null;
+  const line = findClosest(element, '#doc .pv', HTMLElement);
+  const act = element.dataset.act || '';
+  if (!line || !act) return null;
+  return {
+    page: line.dataset.page || '',
+    act,
+    key: element.dataset.key || '',
+    ref: element.dataset.ref || '',
+    id: element.dataset.id || '',
+    n: element.dataset.n || '',
+  };
+}
+// The same control on the moved line of that page - beside the pages or under one - shown, or null (the panel shows
+// another page now). The focus lands there: on the PDF area it would lose its place, and Enter on [이유 추가] would not
+// write the reason.
+function findControlAgain(described) {
+  const line = described ? document.querySelector('#doc .pv[data-page="' + CSS.escape(described.page) + '"]') : null;
+  if (!described || !line) return null;
+  return (
+    findAll(line, '[data-act="' + CSS.escape(described.act) + '"]', HTMLElement).find(
+      (element) =>
+        (element.dataset.key || '') === described.key &&
+        (element.dataset.ref || '') === described.ref &&
+        (element.dataset.id || '') === described.id &&
+        (element.dataset.n || '') === described.n &&
+        element.getClientRects().length > 0,
+    ) || null
+  );
+}
+
+// ---------------- The panel
+// The panel (#pv-panel): a page verdict line of its own, in the last child of the pages' column (#pv-panel-at) - so
+// every '#doc .pv[data-page]' look-up of the reading page's line finds it, the DOM's Tab from its last control leaves
+// the pages (to the pin panel), and a rebuild of the column (buildDoc) takes it away with the pages. #pv-panel-at has
+// no height and is sticky to the PDF area's top, so the panel stays in view while it stays in the area's scroll chain:
+// PageDown, the arrows, Home and End on one of its controls and a wheel over it move the pages, by the browser's own
+// steps, as on a line under a page. Fixed to the window it would be out of that chain: after a key save the keys and
+// the wheel would move nothing, and the next digit would change the same page's verdict.
+function ensurePanel() {
+  let panel = document.getElementById('pv-panel');
+  if (!panel) {
+    const at = document.createElement('div');
+    at.id = 'pv-panel-at';
+    panel = document.createElement('div');
+    panel.id = 'pv-panel';
+    panel.className = 'pv pv-panel pv-stack';
+    panel.dataset.tipAt = 'left'; // its descriptions stand left of it (platform/tooltip.ts)
+    at.appendChild(panel);
+    $('#doc').appendChild(at);
+    verdictLineRenderer().watchLineChips(panel);
+  }
+  return panel;
+}
+function removePanel() {
+  const at = document.getElementById('pv-panel-at');
+  if (at) at.remove();
+}
+// Fills the panel with the reading page's line (READING_LINE_PAGE). A page that takes no verdict (a list page, a
+// comparison board) names itself in one form whatever its title looks like - the page ('2쪽') on the name's row and the
+// map's whole title, if it has one, on the title's row (quietPageTitle) - and says it takes none, without words. The
+// verdict pages' split of a title at its first ' · ' (pageLineName) would put a board's '비교판' beside its page and
+// leave a list page's title out. A save chip on the panel for a pin of another page goes to the status line with its
+// undo (chipAway), as a chip whose mark is not drawn does: the panel does not show the verdict it undoes.
+function fillPanel(map, verdicts, leaveReasonOffPage) {
+  const panel = ensurePanel(),
+    readingPage = READING_LINE_PAGE,
+    at = heldPanelPage() || pageUnderReadingLine(),
+    list = readingPage ? map.get(readingPage) || [] : [];
+  leavePanelPage(panel, at, leaveReasonOffPage);
+  const chip = findMaybe(panel, ':scope>.nt-chip', HTMLElement);
+  if (chip && !list.some((x) => x.id === pinOfChip(chip))) chipAway(chip);
+  if (readingPage) {
+    panel.classList.remove('pv-quiet');
+    verdictLineRenderer().fillPageLine(panel, readingPage, map.get(readingPage), verdicts);
+    placePanel();
+    flashOnArrival(readingPage);
+    return;
+  }
+  LINE_TEXT.delete(panel);
+  panel.classList.add('pv-quiet');
+  panel.classList.remove('reading');
+  panel.dataset.page = String(at || 0);
+  delete panel.dataset.pin;
+  panel.setAttribute('role', 'group');
+  panel.setAttribute('aria-label', at ? translateTemplate('{page}쪽 판정', { page: at }) : translate('판정'));
+  const title = at ? quietPageTitle(at) : '';
+  setHtml(
+    panel,
+    html`<span class="pv-fig" translate="no"><span class="pv-fig-id">${at ? translateTemplate('{page}쪽', { page: at }) : ''}</span>${title ? html`<span class="pv-fig-t">${title}</span>` : ''}</span>\
+<span class="pv-t"><span class="pv-s pv-none">${translate('이 쪽은 판정을 받지 않습니다')}</span></span>`,
+  );
+  placePanel();
+  flashOnArrival(at);
+}
+// The title the map gives page `page` of a figure document, whole ('' for none, or for a view-only PDF, which has no
+// map).
+function quietPageTitle(page) {
+  const facts = META && isFigureKind(META.kind) && Array.isArray(META.pages) ? META.pages[page - 1] : null;
+  return facts && facts.title ? String(facts.title) : '';
+}
+// Whether the panel shows another page than the one under the reading line (at, verdict or none). Under the pages:
+// never.
+function isPanelStale(at) {
+  const panel = document.getElementById('pv-panel');
+  return IS_BESIDE_PAGES && !!panel && panel.dataset.page !== String(at);
+}
+// The panel is about to show another page than the one it shows: what the person has on it stays with the page they
+// left. An open reason is moved on from as the reading page leaves it (leaveReason), and a focus on a control goes to
+// the PDF area, as one on a left line's does (moveFocusOffPage). This must come before the filling: the morph keeps the
+// element and hands it to the new page, so Enter or Space on '채택' would press the next page's word, and a control
+// that goes would leave the focus on nothing.
+function leavePanelPage(panel, at, leaveReasonOffPage) {
+  if (panel.dataset.page === String(at)) return;
+  leaveReasonOffPage(at);
+  const active = document.activeElement;
+  if (!!active && panel.contains(active)) searchToPage();
+}
+// The pin a save chip is for (its notice's), 0 for none.
+function pinOfChip(chip) {
+  let pin = 0;
+  NOTICES.forEach((notice) => {
+    if (notice.el === chip) pin = notice.pin || 0;
+  });
+  return pin;
+}
+// The panel's place: --pv-panel-gap right of the widest page on the reading page's axis (page 1 before there is one) -
+// one place for pages of every width - its top at the PDF area's top padding, where #pv-panel-at sticks: it stands at
+// the column's end, and the inset from the bottom of what a sticky box may use (the area less its padding) to that top
+// pulls it up, so its height stays nothing. Taller than the area shows (a short window, a long conflict note in the
+// popover) - or reaching down to a card over the area (findPanelFoot) - the panel scrolls inside (.pv-tall). Only then:
+// a scroller clips what stands outside it, the pressed word's context under the panel, and that context's box would
+// bring a scroll bar with it. Once a frame with stickReadingLine.
+function placePanel() {
+  const panel = document.getElementById('pv-panel'),
+    at = document.getElementById('pv-panel-at');
+  if (!panel || !at || !IS_BESIDE_PAGES) return;
+  const area = $('#left'),
+    areaRect = area.getBoundingClientRect(),
+    style = getComputedStyle(area);
+  const page = Number(panel.dataset.page) || pageUnderReadingLine() || 1,
+    pageElement = document.getElementById('p' + page) || document.getElementById('p1');
+  if (!pageElement) return;
+  const paddingTop = parseFloat(style.paddingTop),
+    inset = Math.max(0, area.clientHeight - paddingTop - parseFloat(style.paddingBottom)) + 'px';
+  if (at.style.bottom !== inset) at.style.bottom = inset;
+  const rect = pageElement.getBoundingClientRect(),
+    right = rect.left + (rect.width + pageWidth(widestPagePoints(), PAGE_SCALE)) / 2;
+  const x =
+    Math.round(
+      Math.min(right + PANEL_GAP, areaRect.left + area.clientWidth - PANEL_WIDTH) - at.getBoundingClientRect().left,
+    ) + 'px';
+  if (panel.style.left !== x) panel.style.left = x;
+  const foot = findPanelFoot(
+    areaRect.top + paddingTop,
+    areaRect.top + area.clientHeight,
+    at.getBoundingClientRect().left + parseFloat(x),
+  );
+  const room = Math.max(0, Math.floor(foot - areaRect.top - paddingTop - PANEL_GAP)),
+    was = panel.classList.contains('pv-tall'),
+    tall = (was ? panel.scrollHeight + 2 : panel.offsetHeight) > room,
+    height = tall ? room + 'px' : '';
+  if (tall !== was) panel.classList.toggle('pv-tall', tall);
+  if (panel.style.maxHeight !== height) panel.style.maxHeight = height;
+}
+// How far down the panel may reach, in the window's px: the PDF area's bottom (bottom), or the top of a card laid over
+// the area's right side under the panel - with the pin panel closed its tool bar, a banner and the status line float at
+// the area's bottom right (side-panel.css) - whichever is higher, so a tall panel scrolls above them. Over its bottom,
+// the status line's hint would cover the reason field's last line and its focus ring. top: the panel's top; left: its
+// left edge.
+const OVER_AREA_IDS = ['bar2', 'banner', 'status-wide'];
+function findPanelFoot(top, bottom, left) {
+  let foot = bottom;
+  for (const id of OVER_AREA_IDS) {
+    const element = document.getElementById(id);
+    if (!element || !element.getClientRects().length) continue;
+    const rect = element.getBoundingClientRect();
+    if (rect.height && rect.left < left + PANEL_WIDTH && rect.right > left && rect.top > top && rect.top < foot)
+      foot = rect.top;
+  }
+  return foot;
+}
+// The panel's line is laid out in rows (.pv-stack: the name, the words, the state, the reason) and never measured for
+// one row: there is room for each part's whole width, so nothing gives way. Its save chip and the reason popover stand
+// in its flow under the state (verdict-panel.css): the words above never move.
+function fitPanel(panel) {
+  panel.classList.remove(
+    'pv-tight',
+    'pv-early-out',
+    'pv-t-kept',
+    'pv-chip-short',
+    'pv-chip-bare',
+    'pv-chip-wait',
+    'pv-kw',
+  );
+  panel.classList.add('pv-stack');
+  panel.style.removeProperty('--pv-t-h');
+  panel.style.removeProperty('--pv-chip-r');
+  panel.style.removeProperty('--pv-chip-y');
+  panel.style.width = '';
+  panel.style.marginLeft = '';
+  const group = panel.querySelector(':scope>.vd-btns');
+  if (group) fitWrappedWords(group);
+  keepFocusOnLine([panel]);
+}
+// Brings page `page` to the reading place: its top at the PDF area's top padding when the page reaches past the reading
+// line (readingDepth), else centred on that line - so the reading page is that page. smooth: a glide (a card's [보기]).
+function bringPage(page, smooth) {
+  const at = bringScrollTop(page);
+  if (at === null) return;
+  if (smooth) {
+    glideTo(at);
+    arrivalWatch(() => bringScrollTop(page));
+  } else {
+    endJumpForScroll();
+    $('#left').scrollTop = at;
+  }
+}
+/** The scrollTop of that reading place, or null without the page. */
+function bringScrollTop(page) {
+  const area = $('#left'),
+    pageElement = document.getElementById('p' + page);
+  if (!pageElement) return null;
+  const areaRect = area.getBoundingClientRect(),
+    rect = pageElement.getBoundingClientRect(),
+    pad = parseFloat(getComputedStyle(area).paddingTop),
+    depth = readingDepth(area);
+  const top = rect.height > depth - pad + 24 ? pad : depth - rect.height / 2;
+  return area.scrollTop + rect.top - areaRect.top - top;
+}
+
+// ---------------- The summary under each page
+// The summary's words: what its row says, for its name.
+function summaryLabel(page, list) {
+  const cur = list && list[0],
+    key = cur && verdictOf(cur);
+  return (
+    pageLineName(page).id +
+    ' · ' +
+    (cur && key
+      ? translate('판정') + ' #' + cur.id + ' ' + verdictLabel(key) + ' · ' + verdictStateWord(cur)
+      : translate('판정 없음'))
+  );
+}
+// '6쪽 · PL17 · 판정 #7 채택 · 처리 대기' (or '판정 없음') under every page that takes a verdict, and '초안 있음' where
+// a reason draft waits for that page - a line would mark it, and the panel shows only the reading page: one row of one
+// height whatever it says, so neither a verdict changing it nor the reading page changing moves the pages. A press
+// brings that page to the panel (goToSummaryPage). Not a Tab stop - the keyboard has the panel, and PageDown brings the
+// next page to it.
+function summaryHtml(page, list) {
+  const cur = list && list[0],
+    key = cur && verdictOf(cur),
+    sep = html`<span class="pv-sep" aria-hidden="true">·</span>`;
+  const state =
+    cur && key
+      ? html`${translate('판정')} #${cur.id} <b class="vd-w" translate="no">${verdictLabel(key)}</b>${sep}${verdictStateWord(cur)}`
+      : html`<span class="pv-none">${translate('판정 없음')}</span>`;
+  const ownDraft = cur && canCancelVerdict(cur) ? getDraft(DOC, cur.id) : null,
+    draft =
+      !!getDraft(DOC, 'p' + page) || (!!ownDraft && !!cur && ownDraft.text.trim() !== String(cur.note || '').trim());
+  return html`<span class="pv-sum-id" translate="no">${pageLineName(page).id}</span>${sep}<span class="pv-sum-s">${state}${draft ? html`${sep}<span class="pv-sum-draft">${translate('초안 있음')}</span>` : ''}</span>`;
+}
+// Draws (beside the pages) or takes away (under them) every page's summary, after its page. New rows are watched for
+// being far from the view (watchFarLines: a far row is skipped like a far line).
+function drawSummaries(map) {
+  const made = [];
+  findAll(document, '#doc .pgw', HTMLElement).forEach((block) => {
+    const page = Number(block.dataset.page) || 0;
+    let summary = findMaybe(block, ':scope>.pv-sum', HTMLElement);
+    if (!IS_BESIDE_PAGES || !pageTakesVerdict(page)) {
+      if (summary) summary.remove();
+      return;
+    }
+    if (!summary) {
+      summary = document.createElement('button');
+      summary.setAttribute('type', 'button');
+      summary.className = 'pv-sum';
+      summary.tabIndex = -1;
+      summary.dataset.act = 'pv-sum';
+      summary.dataset.page = String(page);
+      block.appendChild(summary);
+      made.push(summary);
+    }
+    const markup = summaryHtml(page, map.get(page));
+    if (summary.dataset.t !== markup.text) {
+      summary.dataset.t = markup.text;
+      setHtml(summary, markup);
+    }
+    const say = translateTemplate('{state} · 판정 패널로', { state: summaryLabel(page, map.get(page)) });
+    summary.setAttribute('aria-label', say);
+    summary.dataset.tipPress = say;
+  });
+  if (made.length && typeof IntersectionObserver !== 'undefined') watchFarLines(made, $('#left').clientHeight);
+  markReadingSummary();
+}
+// The reading page's summary is bold (.on): the page the panel shows - a weight, never a height.
+function markReadingSummary() {
+  const readingPage = String(IS_BESIDE_PAGES ? READING_LINE_PAGE || 0 : 0);
+  findAll(document, '#doc .pv-sum.on', HTMLElement).forEach((element) => {
+    if (element.dataset.page !== readingPage) element.classList.remove('on');
+  });
+  const summary = document.querySelector('#doc .pv-sum[data-page="' + readingPage + '"]');
+  if (summary) summary.classList.add('on');
+}
+// ---------------- A jump's glide
+// A jump to a far page (the outline, the page list, a card's [보기]) glides past every page between, and the digits and
+// Enter wait meanwhile (isAutoScrolling). The panel keeps the page it shows and is filled once, where the jump lands:
+// filled for every page passed it would change many times a second. The reading page it shows (READING_LINE_PAGE), the
+// bold summary, an open reason and the keys' page wait with it; the section strip names the pages passed.
+// stickReadingLine asks: the page held, or 0 when nothing is (under the pages, at rest, a panel that names no page).
+// The glide's end - its scrollend, else the guard's own end - draws the panel again, so at rest the panel, the section
+// strip and the keys name one page.
+let HOLD_TIMER = undefined;
+function heldPanelPage() {
+  if (!IS_BESIDE_PAGES || !isAutoScrolling()) return 0;
+  const panel = document.getElementById('pv-panel'),
+    page = panel ? Number(panel.dataset.page) || 0 : 0;
+  if (!page) return 0;
+  clearTimeout(HOLD_TIMER);
+  HOLD_TIMER = setTimeout(
+    stickSoon,
+    Math.min(1000, Math.max(0, (HAS_SCROLLEND ? 1000 : 160) - (performance.now() - LAST_SCROLL_AT)) + 16),
+  );
+  return page;
+}
+// The reading page with a line as the lines are drawn (drawPageVerdicts): the held one while a glide holds the panel -
+// a list read again on the way would fill it with a page passed - else the page under the reading line
+// (readingPageWithLine).
+function heldReadingPage() {
+  const held = heldPanelPage();
+  return held ? (pageTakesVerdict(held) ? held : 0) : readingPageWithLine();
+}
+// The panel flashes for a card's [보기] once it shows page `page`: at once when it does, else when a glide lands and
+// fills it (flashOnArrival) - flashed as the glide begins, it would light the page being left and be over before the
+// landing. The wait is bounded (FLASH_WAIT_MS): a hand that takes the pages over and stays on the page shown fills
+// nothing, and a later visit to the card's page must not flash.
+let FLASH_WAIT = { page: 0, until: 0 };
+const FLASH_WAIT_MS = 3000;
+function flashPanelOn(page) {
+  const panel = document.getElementById('pv-panel');
+  FLASH_WAIT = { page: 0, until: 0 };
+  if (panel && panel.dataset.page === String(page)) {
+    flashPanel(panel);
+    return;
+  }
+  FLASH_WAIT = { page, until: performance.now() + FLASH_WAIT_MS };
+}
+// The panel was filled with page `page` (fillPanel): the first filling at rest after a flash was asked for ends the
+// wait, and flashes if it is that page (a hand that took the pages elsewhere lands on another).
+function flashOnArrival(page) {
+  const waiting = FLASH_WAIT;
+  if (!waiting.page || isAutoScrolling()) return;
+  FLASH_WAIT = { page: 0, until: 0 };
+  const panel = document.getElementById('pv-panel');
+  if (waiting.page === page && performance.now() < waiting.until && panel) flashPanel(panel);
+}
+function flashPanel(panel) {
+  panel.classList.remove('flash');
+  void panel.offsetWidth;
+  panel.classList.add('flash');
+  clearTimeout(panel._flT);
+  panel._flT = setTimeout(() => panel.classList.remove('flash'), 1200);
+}
+// ---------------- Keys the panel needs of its own
+// The panel stands after the pages in the DOM, so what stands on the reading page comes by hand. Its Tab stops: its
+// marks.
+function markStops(page) {
+  const block = document.querySelector('#doc .pgw[data-page="' + page + '"]');
+  return block ? [...block.querySelectorAll(TABBABLE)].filter(isTabStop) : [];
+}
+// A tall panel (.pv-tall) scrolls inside. A control the keyboard focuses there comes whole into its view, focus ring
+// and all: the reason popover's Tab loop focuses without scrolling (verdict/flow-reason.ts), which would leave its
+// first word and last control out of sight; the browser's own Tab scrolls only the control's edge to the panel's, which
+// cuts the ring; and the popover's rows change as the focus moves (the field's keys row), after the browser scrolled. A
+// press is left where it is: it is in view, and moving the panel under the pointer would put the caret of a click in
+// the field somewhere else.
+function revealFocused() {
+  const panel = document.getElementById('pv-panel'),
+    active = document.activeElement;
+  if (
+    !panel ||
+    !IS_BESIDE_PAGES ||
+    !panel.classList.contains('pv-tall') ||
+    !(active instanceof HTMLElement) ||
+    !panel.contains(active) ||
+    !active.matches(':focus-visible') ||
+    document.documentElement.dataset.input === 'pointer'
+  )
+    return;
+  const style = getComputedStyle(active),
+    margin = (parseFloat(style.outlineWidth) || 0) + Math.max(0, parseFloat(style.outlineOffset) || 0) + RING_ROOM,
+    panelRect = panel.getBoundingClientRect(),
+    rect = active.getBoundingClientRect();
+  const top = panelRect.top + panel.clientTop,
+    bottom = top + panel.clientHeight;
+  if (rect.top - margin < top || rect.height + 2 * margin > panel.clientHeight)
+    panel.scrollTop -= top - (rect.top - margin);
+  else if (rect.bottom + margin > bottom) panel.scrollTop += rect.bottom + margin - bottom;
+}
+const RING_ROOM = 2; // px kept clear past a revealed control's focus ring
+// Sets BUILD_READING_PAGE, which this module declares, for another module that changes it (ADR-0042 D1); answers the
+// value.
+function setBuildReadingPage(value) {
+  BUILD_READING_PAGE = value;
+  return value;
+}
+
+// Said once while the pages glide: the key was not taken, press it again once they rest.
+function sayGliding() {
+  lineNote('쪽으로 가는 중이라 판정 키를 받지 않았습니다 — 멈춘 뒤 다시 누릅니다', NOTICE_KIND.INFO, null, {
+    source: 'verdict-key',
+    life: NOTICE_LIFE.TIMER,
+  });
+}
+
+function watchPanelNavigation() {
+  // The PDF area's width changes with no window resize (the outline folded or dragged): the room is read again.
+  if (typeof ResizeObserver !== 'undefined')
+    new ResizeObserver(() => {
+      if (LAYOUT === LAYOUT_MODE.WIDE && pageVerdictsOn()) stickSoon();
+    }).observe($('#left'));
+  $('#left').addEventListener('scrollend', () => {
+    if (IS_BESIDE_PAGES) stickSoon();
+  }); // after verdict/flow-line.ts's, which ends the guard
+  // Tab from the reading page's last mark, or from a summary a person went back to, goes to the panel: the DOM's next
+  // stop is a later page's mark, whose focus would scroll the pages there.
+  window.addEventListener('keydown', (event) => {
+    if (
+      event.key !== 'Tab' ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.defaultPrevented ||
+      !IS_BESIDE_PAGES
+    )
+      return;
+    const active = focusedElement(),
+      readingPage = readingPageWithLine(),
+      marks = readingPage ? markStops(readingPage) : [];
+    if (!active || !(active === marks[marks.length - 1] || active.classList.contains('pv-sum'))) return;
+    const first = [...ensurePanel().querySelectorAll(TABBABLE)].find(isTabStop);
+    if (first) {
+      event.preventDefault();
+      first.focus({ preventScroll: true });
+    }
+  });
+  // Esc on a control of the panel hands the focus to the PDF area: from there the page keys and Tab work as anywhere on
+  // the pages. A confirm word's Esc lets it go first, and the reason popover's Esc is its own.
+  window.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !IS_BESIDE_PAGES) return;
+    const active = document.activeElement;
+    if (!active || !active.closest || !active.closest('#pv-panel') || active.closest('.pv-pop')) return;
+    event.preventDefault();
+    searchToPage();
+  });
+  $('#doc').addEventListener('focusin', (event) => {
+    if (eventClosest(event, '#pv-panel.pv-tall', Element)) requestAnimationFrame(revealFocused);
+  });
+}
+
+// A rebuild of the pages (buildDoc) takes the open popover away with them, and a focus in it would fall to nothing:
+// what is typed on would be lost and a digit would save a verdict. Before it, holdReasonFocus notes the focus in the
+// session's popover - its field with the selection, or one of its controls; null when the focus is anywhere else, which
+// the rebuild leaves alone. After it, restoreReasonFocus gives the focus back to the same place in the popover drawn
+// again, beside the pages or under one - while it is still on nothing. An input method's composition ends with the old
+// field (the session's text holds what it had composed). A popover not drawn again leaves the keys typed on no verdict
+// keys (KEY_GUARD).
+
+function holdReasonFocus() {
+  const session = REASON_SESSION,
+    active = focusedElement(),
+    pop = active ? active.closest('#doc .pv-pop') : null;
+  if (!session || !active || !pop || pop.getAttribute('data-id') !== 's' + session.sid) return null;
+  if (isReasonField(active))
+    return {
+      sid: session.sid,
+      sel: [active.selectionStart, active.selectionEnd, active.selectionDirection || 'none'],
+      act: '',
+    };
+  return { sid: session.sid, sel: null, act: active.dataset.act || '' };
+}
+
+function restoreReasonFocus(held) {
+  const active = document.activeElement;
+  if (!held || (active && active !== document.body)) return;
+  const session = REASON_SESSION,
+    pop =
+      session && session.sid === held.sid ? document.querySelector('#doc .pv-pop[data-id="s' + held.sid + '"]') : null;
+  const control = !pop
+    ? null
+    : held.sel
+      ? findMaybe(pop, '.pv-reason', HTMLElement)
+      : held.act
+        ? findMaybe(pop, '[data-act="' + held.act + '"]', HTMLElement)
+        : null;
+  if (!control) {
+    setKeyGuard(true);
+    return;
+  }
+  control.focus({ preventScroll: true });
+  if (held.sel && isReasonField(control)) control.setSelectionRange(held.sel[0], held.sel[1], held.sel[2]);
+}
+
+// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음') - before the saved reason,
+// which comes first on the line and opens the popover too - else its reason control (focusLine).
+function showDraftLine(page) {
+  if (IS_BESIDE_PAGES) {
+    bringPage(page);
+    verdictLineRenderer().stickReadingLine();
+  } // beside the pages the panel is the line, once the page is read (verdict/view-panel.ts)
+  const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
+  if (!line) return;
+  if (!IS_BESIDE_PAGES) {
+    const block = line.parentElement || line;
+    endJumpForScroll();
+    block.scrollIntoView({ block: block.getBoundingClientRect().height <= $('#left').clientHeight ? 'center' : 'end' });
+  }
+  requestAnimationFrame(() => {
+    if (isReasonField(document.activeElement)) return; // the mark was already pressed: its field keeps the focus
+    const mark = findMaybe(document, '#doc .pv[data-page="' + page + '"] .pv-draft', HTMLElement);
+    if (mark) mark.focus({ preventScroll: true });
+    else if (!focusLine(page)) searchToPage();
+  });
+}
+
+// Closes the popover. Closed on purpose (back: Esc, Enter after its save, [닫기], [지우기], [접기]) the focus stays on
+// its own page: on the line's reason control ([이유 추가], the saved reason, '초안 있음' - whichever the line shows
+// now), else the pressed word, else the line's first word - never the PDF area, from which the next Tab would go to the
+// first page's line and scroll the document there. Closed by moving on with the focus inside, the focus goes to the PDF
+// area.
+function closeReasonPopover(back) {
+  const session = REASON_SESSION,
+    pop = document.querySelector('#doc .pv-pop'),
+    had = !!pop && pop.contains(document.activeElement);
+  setReasonSession(null);
+  verdictLineRenderer().drawPageVerdicts();
+  if (!back) {
+    if (had) searchToPage();
+    return;
+  }
+  if (!session || !focusLine(session.page)) searchToPage();
+}
+
+// Puts the focus on page `page`'s line: its reason control, else its pressed word, else its first word. Returns whether
+// it did.
+function focusLine(page) {
+  const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
+  if (!line) return false;
+  const control =
+    findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement) ||
+    findMaybe(line, '.vd-b[aria-pressed="true"]', HTMLElement) ||
+    findMaybe(line, '.vd-b', HTMLElement);
+  if (!control) return false;
+  control.focus({ preventScroll: true });
+  return true;
+}
+
+// Puts the focus in the open field, its caret at the end.
+function focusReasonField() {
+  const field = findReasonField();
+  if (!field || field.disabled) return;
+  field.focus({ preventScroll: true });
+  const end = field.value.length;
+  field.setSelectionRange(end, end);
+}
+
+// What a reason session's verdict is about, by a short name for the status line: its page's target while its document
+// is on screen ('PL16'), else its document's name.
+function reasonTargetName(session) {
+  return targetNameOn(session.doc, session.page, session.id);
+}
+
+// The same for verdict pin id (0 while it has none) about page `page` of document doc.
+function targetNameOn(doc, page, id) {
+  if (doc === DOC) return pageTargetShort(page);
+  const entry = doc ? docInfo(doc) : null;
+  return (entry && entry.name) || (id ? '#' + id : translateTemplate('{page}쪽', { page }));
+}
+
+// ---------------- The popover and the line's reason
+// What the popover says of its draft: '저장 중…' while it writes, '저장됨' with a check when its text is the saved
+// reason, '저장 안 됨' when it is not written yet, nothing when empty.
+function popoverState(session) {
+  if (session.writing || session.saveWhenBound) return { text: translate('저장 중…'), cls: 'busy' };
+  const text = session.text.trim();
+  if (!text) return { text: '', cls: '' };
+  return text === session.saved || text === session.base.trim()
+    ? { text: translate('저장됨'), cls: 'ok' }
+    : { text: translate('저장 안 됨'), cls: 'warn' };
+}
+
+// What the keys do now, under the field: with a fine pointer and the focus in it, Enter saves (and with nothing typed
+// Esc closes); after a first Esc, what the second does. With touch only the second press of [닫기] is said. The digits
+// are not mentioned: in the field they are text.
+function popoverHint(session, focused) {
+  const fine = matchMedia('(pointer:fine)').matches;
+  if (session.escArm === 'btn') return translate('[닫기]를 한 번 더 누르면 이 이유를 버립니다');
+  if (!fine) return '';
+  if (session.escArm) return translate('Esc 한 번 더 누르면 이 이유를 버립니다');
+  if (!focused) return '';
+  return session.text.trim() ? translate('Enter 저장') : translate('Enter 저장') + ' · ' + translate('Esc 닫기');
+}
+
+// The popover on page `page`'s line while its session is open there (a person who may make a verdict): a labelled,
+// non-modal group - the field, then one row: whose reason it is ('판정 #16 보류 이유', '판정 #16 보류 · 저장된 이유
+// 수정' when it changes a saved one, '#15 채택에서 옮김' after a move), the draft's state, the keys, and [지우기] (a
+// saved reason), [접기] (a draft, not while it is being written: the popover folds to the line's '초안 있음'), [닫기],
+// [저장]. When a write found the note changed elsewhere, a row above the field shows that note whole (scrolling when
+// long) with [메모 보기] and [그 위에 쓰기]. The keys' line is always there (aria-describedby never points at nothing),
+// empty when there is nothing to say. The field is drawn empty; its text is put in after drawing (fillReasonField),
+// never as markup a redraw could put back under the caret or an input method.
+function reasonPopoverHtml(page) {
+  const session = isReasonOpenOn(page) && canVerdict() ? REASON_SESSION : null;
+  if (!session) return '';
+  const active = document.activeElement,
+    focused = isReasonField(active) && active.dataset.id === 's' + session.sid,
+    state = popoverState(session),
+    hint = popoverHint(session, focused);
+  const word = verdictLabel(session.key),
+    who = !session.id
+      ? translateTemplate('{word} 판정 이유 · 판정 저장 중', { word })
+      : replacesWholeNote(session) && session.base.trim()
+        ? translateTemplate('판정 #{id} {word} · 저장된 이유 수정', { id: session.id, word })
+        : translateTemplate('판정 #{id} {word} 이유', { id: session.id, word });
+  const from = session.from ? findReasonPin(session.from) : null,
+    moved = session.from
+      ? translateTemplate('#{id} {word}에서 옮김', {
+          id: session.from,
+          word: verdictLabel((from && verdictOf(from)) || ''),
+        })
+      : '';
+  const conflictRow = session.conflict
+    ? html`<div class="pv-pop-cf" role="alert"><span class="pv-pop-cf-t">${translate('그사이 다른 곳에서 메모가 바뀌었습니다 — 지금 메모')}</span>\
+<div class="pv-pop-cf-note" translate="no" tabindex="0">${session.conflict.note || translate('(빈 메모)')}</div><span class="pv-pop-acts">\
+<button type="button" class="btn-ghost btn-sm hit" data-act="pv-reason-see">${translate('메모 보기')}</button>\
+<button type="button" class="btn-sm hit" data-act="pv-reason-reapply" data-tip="${translate('바뀐 메모를 이 글로 바꿉니다')}">${translate('그 위에 쓰기')}</button></span></div>`
+    : '';
+  // never pointing at a line that says nothing (while it writes)
+  const describedBy = hint && !session.writing ? html` aria-describedby="pv-pop-h-${session.sid}"` : '';
+  return html`<div class="pv-pop" role="group" data-id="s${session.sid}" aria-labelledby="pv-pop-to-${session.sid}"${describedBy}>${conflictRow}\
+<textarea class="pv-reason" rows="1" maxlength="4000" autocomplete="off" enterkeyhint="done" data-id="s${session.sid}" data-pin="${session.id}"${session.writing ? html` readonly aria-busy="true"` : ''} \
+placeholder="${translate('이유 (선택)')}" aria-label="${translateTemplate('{who} (선택)', { who })}"${describedBy}></textarea>\
+<div class="pv-pop-f"><span class="pv-pop-to" id="pv-pop-to-${session.sid}" translate="no">${who}${moved ? html`<span class="pv-pop-from"> · ${moved}</span>` : ''}</span>\
+<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}" aria-live="polite">${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
+<span class="pv-pop-acts">${
+    replacesWholeNote(session) && session.base.trim()
+      ? html`<button type="button" class="btn-ghost btn-sm pv-pop-clear hit" data-act="pv-reason-clear" \
+data-tip="${translate('저장한 이유를 지웁니다. 상태 줄의 [되돌리기]가 되살립니다')}">${translate('지우기')}</button>`
+      : ''
+  }\
+${hasUnsavedReason(session) && !session.writing && session.id ? html`<button type="button" class="btn-ghost btn-sm hit" data-act="pv-reason-fold" data-tip="${translate('초안을 둔 채 접습니다. 줄의 [초안 있음]이 다시 엽니다')}">${translate('접기')}</button>` : ''}\
+<button type="button" class="btn-ghost btn-sm hit" data-act="pv-reason-close" data-tip="${translate('닫습니다. 쓰던 이유가 있으면 한 번 더 눌러야 버립니다')}">${translate('닫기')}</button>\
+<button type="button" class="btn-sm pv-pop-save hit" data-act="pv-reason-save"${session.writing || session.conflict ? html` aria-disabled="true"` : ''}>${translate('저장')}</button></span></div></div>`;
+}
+
+// The reason on page `page`'s line, after its state: the saved reason of its current verdict (a check and its first
+// line, .pv-rn) - a button that opens the popover to change it on the person's own open verdict, with a pencil and the
+// name '저장된 이유 수정' -, then (.pv-ra) a kept draft not written yet ('초안 있음', which opens it: a folded popover,
+// a failed write, a reload's other drafts, a page's draft whose verdict went) on any line, or the way to write one for
+// the person's own open verdict without a reason - on the reading line and on the line of the last save
+// (LAST_LINE_SAVE): after a key save, while the keys act on the line (a mouse screen), 'Enter 이유 쓰기' (Enter opens
+// it, openReasonOnEnter); else [이유 추가] - a click save's. Every other line with such a verdict holds that [이유
+// 추가] hidden (the identifier's way, hidden: never shown, focused or heard), which fitPageLines lays out unseen
+// (#doc.pv-measure, components.css): every line is fitted as the reading line it may become, so becoming it or leaving
+// it never stacks or unstacks a line. Every name holds the words the button shows. Nothing for the reason the open
+// popover holds.
+function inlineReason(page, cur) {
+  const open = isReasonOpenOn(page) && !!REASON_SESSION && (!cur || REASON_SESSION.id === cur.id || !REASON_SESSION.id),
+    pageDraft = open ? null : getDraft(DOC, 'p' + page);
+  const sep = html`<span class="pv-sep" aria-hidden="true">·</span>`;
+  const mark = html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-draft hit" data-act="pv-reason-open" \
+aria-label="${translate('초안 있음 — 저장 안 된 이유 초안, 누르면 이어 씁니다')}" data-tip="${translate('저장 안 된 이유 초안이 있습니다 — 누르면 이어 씁니다')}">${translate('초안 있음')}</button></span>`;
+  if (!cur) return pageDraft ? mark : '';
+  const mine = canCancelVerdict(cur),
+    note = String(cur.note || ''),
+    first = note.split('\n')[0];
+  const verdictDraft = open ? null : getDraft(DOC, cur.id),
+    draft = !!verdictDraft && verdictDraft.text.trim() !== note.trim();
+  const ok = html`<span class="pv-ok" aria-hidden="true">${lucideIcon('check')}</span>`;
+  const saved = !note
+    ? ''
+    : mine && !open
+      ? html`<span class="pv-rn">${sep}<button type="button" class="btn-ghost btn-sm pv-note hit" data-act="pv-reason-open" translate="no" \
+aria-label="${translateTemplate('{note} — 저장된 이유 수정, 판정 #{id}', { id: cur.id, note: first })}" data-tip="${translate('저장된 이유 수정')}">${ok}<span class="pv-note-t">${first}</span>${lucideIcon('pencil')}</button></span>`
+      : // open: no box over the popover
+        html`<span class="pv-rn">${sep}<span class="pv-note" translate="no"${open ? '' : html` data-tip="${note}"`}>${ok}${first}</span></span>`;
+  // a key save: its line says the key
+  const keys = KEYED_PAGE === page && LAST_KEY_SAVE === cur.id && matchMedia('(pointer:fine)').matches;
+  const act =
+    (draft || (pageDraft && !verdictDraft)) && mine && !open
+      ? mark
+      : pageDraft && !mine
+        ? mark
+        : !mine || open || note
+          ? ''
+          : READING_LINE_PAGE === page || LAST_LINE_SAVE === cur.id
+            ? keys
+              ? html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" data-act="pv-reason-open" aria-keyshortcuts="Enter" \
+data-tip="${translate('이 판정의 이유를 씁니다. 메모로 붙습니다')}"><kbd class="pv-kbd">Enter</kbd> ${translate('이유 쓰기')}</button></span>`
+              : html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" data-act="pv-reason-open" \
+data-tip="${translate('이 판정의 이유를 씁니다. 메모로 붙습니다')}">${translate('이유 추가')}</button></span>`
+            : // no data-act: no focus or press finds it
+              html`<span class="pv-ra" hidden>${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" tabindex="-1">${translate('이유 추가')}</button></span>`;
+  return html`${saved}${act}`;
+}
+
+// After a line is drawn (fillPageLine): the open field holds the session's text - put in only when it differs and no
+// input method is composing - and its height follows its lines.
+function fillReasonField(line) {
+  const session = REASON_SESSION,
+    field = findMaybe(line, '.pv-pop .pv-reason', HTMLTextAreaElement);
+  if (!session || !field) return;
+  if (field.value !== session.text && COMPOSING_FIELD !== field) {
+    const had = document.activeElement === field;
+    field.value = session.text;
+    if (had) {
+      const end = field.value.length;
+      field.setSelectionRange(end, end);
+    }
+  }
+  growReasonField(field);
+}
+
+// The field's height: its lines, up to its max-height (CSS), from one line.
+function growReasonField(field) {
+  field.style.height = 'auto';
+  field.style.height = Math.ceil(field.scrollHeight + (field.offsetHeight - field.clientHeight)) + 'px';
+}
+
+// Page `page`'s line drawn again now: what its popover says follows the field's text and focus.
+function refillLine(page) {
+  const verdicts = pageVerdictsOn(),
+    line = findMaybe(document, '#doc .pv[data-page="' + page + '"]', HTMLElement);
+  if (verdicts && line) verdictLineRenderer().fillPageLine(line, page, pageVerdictPins().get(page), verdicts);
+}
+
+// A pin's write lost its answer (`attempt`): every part moved off its key keeps it as evidence, stored and in a session
+// - also in the texts a session's field may come back to (updateEvidence).
+function addLostWrite(doc, id, attempt) {
+  const drafts = readAllDrafts(),
+    key = reasonDraftKey(doc, id),
+    add = (parts) =>
+      parts.map((part) => (part.k === key ? { ...part, tried: [...part.tried, attempt] } : part));
+  let changed = false;
+  for (const x of Object.keys(drafts)) {
+    const draft = parseDraft(drafts[x]);
+    if (draft && draft.from.some((part) => part.k === key)) {
+      drafts[x] = { ...draft, from: add(draft.from) };
+      changed = true;
+    }
+  }
+  if (changed) saveAllDrafts(drafts);
+  for (const session of liveSessions())
+    if (session.id !== id || session.doc !== doc) updateEvidence(session, key, (tries) => [...tries, attempt]);
+}
+
+// ---------------- Writing
+// The one write of a reason session: text as its pin's note (writeReason). While a write is out it is that write -
+// Enter and then moving on, another save or another document before the answer start no second one - and text the
+// session has written is not written again. A failed write may be tried again. Resolves with whether the reason is
+// written; once it is, its kept draft goes (unless more was typed meanwhile), so does every other place the text waits
+// to be written - a part moved off the pin's key, the pins it was moved off (takeWrittenText) - and its lost writes are
+// settled. The write is listed while it is out (REASON_WRITES, with its session): a draft is not moved off the key it
+// may still be written for (placeFailedCancelDraft, followSaveWithReason). A reason ends on one verdict, so before text
+// moved off other pins is written here, whatever may still put it there is settled first: a write out from one of those
+// pins, or from a copy moved off this one, answers first (waitForKinWrites), and the lost writes of those pins are read
+// from the server (checkLostWrites) - what landed leaves this text (takeWrittenText), what may still land is fenced off
+// (fenceLostWrites), and only what is left is written, nothing when nothing is. A pin that cannot be read or fenced
+// leaves it unsure: nothing is written, the draft stays and the status line says the write failed, with [다시 시도]. So
+// the reason never lands on both verdicts - also when the moved copy is opened and Enter pressed before the old
+// verdict's [다시 시도] answers, when that answer was lost after it landed, or after a reload.
+const REASON_WRITES = new Map();
+
+// The sessions whose failure the status line offers [다시 시도] for (sayReasonFailed), with that message: a write
+// elsewhere of their text takes it out of them and the message goes (takeWrittenText) - the [다시 시도] would write it
+// a second time.
+const RETRY_NOTICES = new Map();
+
+function commitReason(session, text, said) {
+  if (session.saved === text) return Promise.resolve(true);
+  if (!session.writing) {
+    const key = reasonDraftKey(session.doc, session.id),
+      kin = waitForKinWrites(session);
+    let sent = text;
+    const go =
+      kin || session.via.some((part) => part.tried.length)
+        ? (kin || Promise.resolve())
+            .then(() => checkLostWrites(session))
+            .then((sure) => {
+              sent = session.text.trim();
+              if (!sent) return true;
+              if (sure !== true) {
+                sayReasonFailed(session, sent, sure);
+                return false;
+              } // whether it is, or will be, on a pin it came from is not known: kept, not written
+              return writeReason(session, sent, said);
+            })
+        : writeReason(session, text, said);
+    const writing = go.then((ok) => {
+      session.writing = null;
+      const outWrite = REASON_WRITES.get(key);
+      if (outWrite && outWrite.w === writing) REASON_WRITES.delete(key);
+      if (ok && sent) {
+        session.saved = sent;
+        session.tried = [];
+        RETRY_NOTICES.delete(session);
+        const draft = getDraft(session.doc, session.id);
+        if (draft && draft.text.trim() === sent) dropDraft(session.doc, session.id);
+        takeWrittenText(session.doc, session.id, session.key, sent, session);
+      }
+      return ok;
+    });
+    session.writing = writing;
+    REASON_WRITES.set(key, { r: session, w: writing });
+  }
+  return session.writing;
+}
+
+// The writes out (REASON_WRITES) that may put a reason session's text on another verdict - those of the pins it was
+// moved off (its via) and of the copies moved off its own pin -, all answered (failed ones too), or null when none is
+// out.
+function waitForKinWrites(session) {
+  const key = reasonDraftKey(session.doc, session.id);
+  const writes = [...REASON_WRITES]
+    .filter(
+      ([x, outWrite]) =>
+        outWrite.r !== session &&
+        (session.via.some((part) => part.k === x) || outWrite.r.via.some((part) => part.k === key)),
+    )
+    .map(([, outWrite]) => outWrite.w.catch(() => false));
+  return writes.length ? Promise.all(writes) : null;
+}
+
+// Before a session writes text moved off other pins: each of those pins whose writes lost their answer (its parts'
+// tried) is read as the server has it now, and every such write is judged by the pin's rev (hasLanded). One that landed
+// with a part's very text put it on that pin: the part leaves this session and every other copy, and its failure goes
+// (takeWrittenText); one the pin's rev is past and that did not land never will, and is let go. One sent against the
+// rev the pin still has may land yet - a request that lost its answer may still be on its way to the server -, so it is
+// fenced off first (fenceLostWrites): then it never lands, or it landed first and is judged so, and only then is the
+// copy written - the old request never lands after it. Resolves true when every pin is settled, else with what left one
+// unknown - a read or a fence without an answer, a 5xx, a refusal (null: no answer at all): nothing is decided for it.
+async function checkLostWrites(session) {
+  let sure = true;
+  for (const k of new Set(session.via.filter((part) => part.tried.length).map((part) => part.k))) {
+    const id = Number(k.slice(k.lastIndexOf(':') + 1));
+    let fetched = null;
+    try {
+      fetched = (await api('GET /api/pins/{id}', { id, what: '핀 읽기', silent: true })).data.pin || null;
+    } catch (error) {
+      const x = isApiError(error) ? error : null;
+      if (!x || !x.status || x.status >= 500) {
+        sure = x;
+        continue;
+      }
+    }
+    for (let fenced = false; ; fenced = true) {
+      const pin = fetched && !fetched.dropped_at ? fetched : null,
+        revision = pin && typeof pin.rev === 'number' ? pin.rev : Infinity;
+      for (;;) {
+        const found = pin
+          ? session.via.find(
+              (part) =>
+                part.k === k &&
+                part.tried.some(
+                  (attempt) =>
+                    normalizeReason(attempt.text) === normalizeReason(session.text.slice(part.s, part.e)) &&
+                    hasLanded(attempt, pin),
+                ),
+            )
+          : null;
+        if (!found || !pin) break;
+        const landed = found.tried.find(
+          (attempt) =>
+            normalizeReason(attempt.text) === normalizeReason(session.text.slice(found.s, found.e)) &&
+            hasLanded(attempt, pin),
+        );
+        if (!landed) break; // found holds such an attempt
+        takeWrittenText(session.doc, id, verdictOf(pin) || '', landed.text, null);
+        if (session.via.includes(found)) break;
+      } // not taken out (cannot be): stop
+      updateEvidence(session, k, (tries) => tries.filter((attempt) => attempt.rev >= revision));
+      if (!pin || !session.via.some((part) => part.k === k && part.tried.length)) break; // none may land now
+      if (fenced) {
+        sure = null;
+        break;
+      } // a fence's 409 brings a newer pin, past them all: never here
+      const fence = await fenceLostWrites(id, pin);
+      if ('fenced' in fence) {
+        updateEvidence(session, k, () => []);
+        break;
+      } // none landed, and none can now
+      if ('unknown' in fence) {
+        sure = fence.unknown;
+        break;
+      }
+      fetched = fence.pin;
+    }
+  } // something changed the pin first - one of them landing, perhaps: judged again on the pin as it is
+  return sure;
+}
+
+// Fences off what may still land on pin id - read just now as `pin` - of the reason writes that lost their answer:
+// those sent against the rev it has. Its note is written back as it is, against that rev. Accepted, the pin's rev is
+// past every such write, so its request is refused with a 409 when it arrives (an edit's base_rev,
+// docs/handbook/api.md), and none had landed (the rev would not have been the one read). Refused with a 409, something
+// changed the pin first - perhaps one of them, landing -, and the answer brings the pin as it is. A pin gone takes none
+// of them. Anything else - no answer, a 5xx, another refusal - decides nothing; a fence whose answer was lost may land
+// later, and is then no lost write's landing unless the note is exactly what that write made (hasLanded). Nothing of
+// the note changes: the pin's edited_at and rev do.
+async function fenceLostWrites(
+  id,
+  pin,
+) {
+  try {
+    const { status, data } = await api('POST /api/pins/{id}/edit', {
+      id,
+      intent: 'reason-fence',
+      silent: true,
+      expect: [409],
+      body: { note: String(pin.note || ''), base_rev: typeof pin.rev === 'number' ? pin.rev : 0 },
+    });
+    if (status !== 409) return { fenced: true };
+    const answered = data && data.pin;
+    return answered ? { pin: answered } : { unknown: null };
+  } catch (error) {
+    const x = isApiError(error) ? error : null;
+    return x && x.status === 404 ? { pin: null } : { unknown: x };
+  }
+}
+
+// A session's evidence of pin `key`'s lost writes (ReasonPart.tried) made update(tried): in its text's parts and in
+// those of the texts its field may come back to (hist, placeParts).
+function updateEvidence(session, key, update) {
+  const mapParts = (parts) =>
+    parts.map((part) => (part.k === key ? { ...part, tried: update(part.tried) } : part));
+  session.via = mapParts(session.via);
+  const history = session.hist;
+  if (!history) return;
+  history.last = { text: history.last.text, via: mapParts(history.last.via) };
+  for (const [text, parts] of history.seen) history.seen.set(text, mapParts(parts));
+}
+
+// The sessions that may still write: the open popover, those moved away from while their save is out, those writing,
+// and those whose failure offers [다시 시도].
+function liveSessions() {
+  return new Set(
+    [
+      REASON_SESSION,
+      ...DETACHED_SESSIONS.values(),
+      ...[...REASON_WRITES.values()].map((outWrite) => outWrite.r),
+      ...RETRY_NOTICES.keys(),
+    ].filter((session) => !!session),
+  );
+}
+
+// Pin id (verdict word `word`) of document doc has text as its reason now - session `writer` wrote it, or (writer null)
+// a write that lost its answer is found landed. A reason ends on one verdict, so the text leaves every other place it
+// waits to be written: the parts moved off that pin with that text (cutWrittenParts) - in the drafts kept
+// (cutWrittenDrafts) and in the sessions holding one (liveSessions), each keeping what else it holds: lines typed
+// around it, another draft joined to it, the same sentence typed again -; and, the writer's text holding parts moved
+// off other pins (its via), the sessions of those pins whose text is such a part. The sessions of pin id with that text
+// have it saved. A session left with nothing has nothing to write: its [다시 시도] goes, and the open popover closes
+// (closeTakenReason).
+function takeWrittenText(doc, id, word, text, writer) {
+  const key = reasonDraftKey(doc, id),
+    normalized = normalizeReason(text);
+  cutWrittenDrafts(doc, id, text);
+  for (const session of liveSessions()) {
+    if (session === writer) continue;
+    // an undo may bring such a part back (followLanded)
+    if (session.hist) session.hist.landed.push({ doc, id, word, text });
+    const cut = cutWrittenParts(session.text, session.via, key, text);
+    if (cut) {
+      session.text = cut.text.trim() ? cut.text : '';
+      session.via = session.text ? cut.from : [];
+      if (!session.text) emptySession(session);
+      if (session === REASON_SESSION) closeTakenReason(session, doc, id, word, !!session.text);
+      continue;
+    }
+    if (session === REASON_SESSION || !session.id || !session.text.trim()) continue;
+    if (reasonDraftKey(session.doc, session.id) === key && normalizeReason(session.text) === normalized) {
+      session.saved = session.text.trim();
+      session.tried = [];
+      emptySession(session);
+    } // its own lost write, found landed
+    else if (writer && cameFrom(writer, session)) emptySession(session);
+  }
+}
+
+// A session left with nothing to write: its text goes and so does its [다시 시도].
+function emptySession(session) {
+  session.text = '';
+  session.via = [];
+  const notice = RETRY_NOTICES.get(session);
+  RETRY_NOTICES.delete(session);
+  if (notice) endNotice(notice, true);
+}
+
+// Whether a session - a verdict's, with text - holds what the copy session came from: a part of the copy's text moved
+// off the session's pin is the session's very text.
+function cameFrom(copy, session) {
+  const sessionKey = reasonDraftKey(session.doc, session.id),
+    text = normalizeReason(session.text);
+  return copy.via.some((part) => part.k === sessionKey && normalizeReason(copy.text.slice(part.s, part.e)) === text);
+}
+
+// The write of a copy session lost its answer (or met a 5xx): it may have landed on the copy's verdict, and its [다시
+// 시도] or a later write there settles that (reasonEditBody). The sessions its copy came from have nothing left to
+// write: their [다시 시도] goes - pressed, it would put the reason on their verdict too while the copy's request, the
+// one that may still land, lands as well. The open popover is never such a session.
+function handOnCopy(copy) {
+  for (const session of liveSessions())
+    if (session !== copy && session !== REASON_SESSION && session.id && session.text.trim() && cameFrom(copy, session))
+      emptySession(session);
+}
+
+// The open popover's session held a reason that pin id (verdict word `word`) of document doc has just been given, on a
+// verdict its draft was moved off (takeWrittenText). With something left - lines typed around it, a draft joined to it
+// - it stays with that, and the status line says the rest went. With nothing left it closes, and the status line says
+// where the reason is, as when a write out at a verdict change lands ('이유는 이전 판정 #15 채택에 저장됨 · 지금 판정은
+// #16 보류', saySavedOn): left open, its Enter or moving on would write the reason on this verdict as well. When the
+// popover had the focus - typed in, or waiting on its Enter (the field disabled, the focus nowhere) - the line's reason
+// control takes it and the keys pressed next are not verdict keys (KEY_GUARD): the person was typing text, or about to.
+function closeTakenReason(session, doc, id, word, part) {
+  if (part) {
+    refillLine(session.page);
+    const line = findMaybe(document, '#doc .pv[data-page="' + session.page + '"]', HTMLElement);
+    if (line) fillReasonField(line);
+    lineNote(
+      translateTemplate('이유 일부는 이전 판정 #{id} {word}에 저장됨 · 초안에는 나머지를 남겼습니다 — {target}', {
+        id,
+        word: verdictLabel(word, doc),
+        target: reasonTargetName(session),
+      }),
+      NOTICE_KIND.INFO,
+      null,
+      { literal: true, life: NOTICE_LIFE.TIMER },
+    );
+    return;
+  }
+  const active = document.activeElement,
+    pop = document.querySelector('#doc .pv-pop'),
+    had = (!!pop && !!active && pop.contains(active)) || (!!session.writing && (!active || active === document.body));
+  setReasonSession(null);
+  verdictLineRenderer().drawPageVerdicts();
+  if (had) {
+    setKeyGuard(true);
+    if (!focusLine(session.page)) searchToPage();
+  }
+  saySavedOn(doc, session.page, id, word);
+}
+
+// Says that pin id's reason (verdict word key) was saved, about page `page` of document doc - on an earlier verdict
+// when the line's current verdict is another one now.
+function saySavedOn(doc, page, id, key) {
+  const target = targetNameOn(doc, page, id),
+    word = verdictLabel(key, doc),
+    now = currentVerdictOn(doc, page),
+    nowKey = now ? verdictOf(now) : null;
+  lineNote(
+    now && nowKey && now.id !== id
+      ? translateTemplate('이유는 이전 판정 #{id} {word}에 저장됨 · 지금 판정은 #{cur} {now} — {target}', {
+          id,
+          word,
+          cur: now.id,
+          now: verdictLabel(nowKey, doc),
+          target,
+        })
+      : translateTemplate('이유 저장됨 · 판정 #{id} {word} — {target}', { id, word, target }),
+    NOTICE_KIND.OK,
+    null,
+    { literal: true, life: NOTICE_LIFE.TIMER },
+  );
+}
+
+// [다시 시도] on a failed reason: the session's draft as it is now (after a failed Enter the field stays open and may
+// have been corrected) written as its one write. A field still open for it waits while it writes, and closes only when
+// what was written is what it holds.
+function retryReason(session) {
+  const text = session.text.trim();
+  if (!text || session.writing) return;
+  const writing = commitReason(session, text, true);
+  if (REASON_SESSION === session) verdictLineRenderer().drawPageVerdicts();
+  writing.then((ok) => {
+    if (REASON_SESSION !== session) return;
+    if (ok && session.text.trim() === session.saved) closeReasonPopover(false);
+    else verdictLineRenderer().drawPageVerdicts();
+  });
+}
+
+// Writes text as a reason session's pin's note. The pin is read from the server first (a list read a while ago may hold
+// a note someone has emptied, which would add a stamped line to an empty note, or not hold one written since); a note
+// someone wrote meanwhile is kept and a new reason is added to it (note_append), while a replace that finds the note
+// changed since it was read is not written over theirs (keepConflict). A pin that is gone takes nothing. said: the
+// status line says it was saved (moving on, a draft that moved to a new verdict), with the verdict it went to. Each 409
+// - the pin changed since it was read - brings the pin as it is, and the edit is made again from it, up to
+// CONFLICT_RETRIES times. A write whose answer is lost (or a 5xx) is kept with what it made of the note (the session's
+// tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
+// was written.
+const CONFLICT_RETRIES = 3;
+
+async function writeReason(session, text, said) {
+  if (viewerBlocked()) return false;
+  let pin;
+  try {
+    pin = (await api('GET /api/pins/{id}', { id: session.id, what: '핀 읽기', silent: true })).data.pin;
+  } catch (error) {
+    const x = isApiError(error) ? error : null;
+    if (!x || !x.status || x.status >= 500) {
+      sayReasonFailed(session, text, x);
+      return false;
+    }
+    pin = undefined;
+  }
+  if (!pin || pin.dropped_at) {
+    if (!WITHDRAWN_PINS.has(session.id))
+      lineNote(translateTemplate('핀 #{id} 은 그사이 다른 곳에서 지워졌습니다', { id: session.id }), NOTICE_KIND.WARN);
+    return false;
+  }
+  rebaseOnLanded(session, pin); // its own lost write, landed, is the note it changes now
+  if (
+    replacesWholeNote(session) &&
+    String(pin.note || '').trim() !== session.base.trim() &&
+    String(pin.note || '').trim() !== text
+  ) {
+    keepConflict(session, text, pin);
+    return false;
+  } // changed since it was read: never sent
+  // silent: sayReasonFailed says a failure, with its target
+  const options = { id: session.id, intent: 'reason', silent: true };
+  let sent = null; // the write out now, while its answer is awaited
+  try {
+    for (let round = 1; ; round++) {
+      const edit = reasonEditBody(session, text, pin);
+      if (!edit) break;
+      const long = tooLongReason(edit.body);
+      if (long) {
+        sayReasonFailed(session, text, null, long);
+        return false;
+      }
+      sent = edit.sent;
+      const { status, data } = await api('POST /api/pins/{id}/edit', {
+        ...options,
+        body: edit.body,
+        expect: round < CONFLICT_RETRIES ? [409] : [],
+      });
+      sent = null;
+      if (status !== 409) break;
+      const answered = data && data.pin; // someone changed the pin meanwhile: their note stays
+      if (!answered) {
+        sayReasonFailed(session, text, null, translate('그사이 다른 곳에서 메모가 바뀌었습니다'));
+        return false;
+      }
+      if (replacesWholeNote(session)) {
+        rebaseOnLanded(session, answered);
+        if (String(answered.note || '').trim() !== session.base.trim()) {
+          keepConflict(session, text, answered);
+          return false;
+        }
+        session.rev = typeof answered.rev === 'number' ? answered.rev : session.rev;
+      } // only something else changed (a claim, the assignee): the note is the one it was read at
+      pin = answered;
+    }
+  } catch (error) {
+    const x = isApiError(error) ? error : null;
+    if (sent && (!x || !x.status || x.status >= 500)) {
+      session.tried.push(sent);
+      addLostWrite(session.doc, session.id, sent);
+      handOnCopy(session);
+    } // it may have landed - so may the copies moved off it know, and what it was copied from lets it be
+    sayReasonFailed(session, text, x);
+    return false;
+  }
+  session.conflict = null;
+  // a failure this write answers goes (also when nothing had to be sent)
+  sourceOk('POST /api/pins/' + session.id + '/edit reason');
+  if (session.onto) {
+    /* its line's verdict changed meanwhile: settleWriteOnto says where it is */
+  } else if (said)
+    lineNote(
+      translateTemplate('이유 저장됨 · 판정 #{id} {word} — {target}', {
+        id: session.id,
+        word: verdictLabel(session.key, session.doc),
+        target: reasonTargetName(session),
+      }),
+      NOTICE_KIND.OK,
+      null,
+      { life: NOTICE_LIFE.TIMER, literal: true },
+    ); // result first: the folded line shows it
+  else quietNote(translateTemplate('판정 #{id} 이유를 저장했습니다', { id: session.id }));
+  if (session.doc === DOC) loadPins().catch(() => {});
+  return true;
+}
+
+// A reason that could not be written, said on the status line result first ('이유 저장 실패 · 서버에 닿지 않습니다 —
+// PL16') in place of api()'s line, keyed by the request as api() keys it (a later answer from it clears it). The draft
+// is kept whatever failed (putDraft, with its lost writes) and the line marks it - or the copy moved off the pin's key
+// meanwhile is (draftsMovedOff); unless the server refused it (a 4xx would refuse again) or it is too long (why: said
+// before sending) the message offers [다시 시도], which writes the session's draft (retryReason). Stays until [x] or
+// its action (STICKY), or until a write elsewhere puts its text on another verdict (RETRY_NOTICES, takeWrittenText). (A
+// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The reason for a
+// pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
+function sayReasonFailed(session, text, error, why0) {
+  const statusCode = error && typeof error.status === 'number' ? error.status : 0,
+    again = !why0 && (!statusCode || statusCode >= 500);
+  if (!draftsMovedOff(session.doc, session.id).length)
+    putDraft(session.doc, session.id, session.text.trim() ? session.text : text, session.base, session.rev, {
+      mode: session.mode,
+      tried: session.tried,
+      from: session.via,
+    }); // moved off meanwhile: that copy is the draft
+  // withdrawn, or its line's verdict changed meanwhile (settleWriteOnto decides)
+  if (WITHDRAWN_PINS.has(session.id) || session.onto) return;
+  const why =
+    why0 ||
+    (statusCode
+      ? (error && error.data && errText(error.data)) || 'HTTP ' + statusCode
+      : translate('서버에 닿지 않습니다'));
+  const notice = lineNote(
+    translateTemplate('이유 저장 실패 · {why} — {target}', { why, target: reasonTargetName(session) }),
+    NOTICE_KIND.ERR,
+    again ? { label: '다시 시도', fn: () => retryReason(session) } : null,
+    { source: 'POST /api/pins/' + session.id + '/edit reason', literal: true },
+  );
+  if (again && notice) RETRY_NOTICES.set(session, notice);
+  else RETRY_NOTICES.delete(session);
+  if (REASON_SESSION !== session && session.doc === DOC) verdictLineRenderer().drawPageVerdicts();
+} // the line marks the draft it keeps
+
+// A replace found the note changed elsewhere since it was read (the newer pin): nothing is written over it. The draft
+// is kept, the popover - when open - shows the newer note whole and offers [그 위에 쓰기] (writeOverNewer); every
+// further 409 shows the note it found. The status line says so, result first, with [메모 보기] (the pin's card), and
+// the line is read again so it shows the newer note too.
+function keepConflict(session, text, newer) {
+  session.conflict = { note: String(newer.note || ''), rev: typeof newer.rev === 'number' ? newer.rev : -1 };
+  if (!draftsMovedOff(session.doc, session.id).length)
+    putDraft(session.doc, session.id, session.text.trim() ? session.text : text, session.base, session.rev, {
+      mode: session.mode,
+      tried: session.tried,
+      from: session.via,
+    });
+  if (!session.onto)
+    lineNote(
+      translateTemplate('이유 저장 안 함 · 그사이 다른 곳에서 메모가 바뀌었습니다 — {target}', {
+        target: reasonTargetName(session),
+      }),
+      NOTICE_KIND.WARN,
+      { label: '메모 보기', fn: () => gotoPinRef(session.id) },
+      { source: 'POST /api/pins/' + session.id + '/edit reason', literal: true },
+    );
+  if (session.doc === DOC) {
+    if (REASON_SESSION === session) refillLine(session.page);
+    loadPins().catch(() => {});
+  }
+}
+
+// After an input, a session's text holds a part whose very text landed on the pin it was moved off while the part was
+// not in the text (an edit inside it had let it go, and an undo brought it back, placeParts): the part leaves now, as
+// it would have then (takeWrittenText) - with something left the popover keeps that and says the rest went, with
+// nothing left it closes and says where the reason is (closeTakenReason). Left in, Enter would write it on this verdict
+// as well. Never while an input method composes (its composition passing through that text would close the popover
+// under it): at its end, on the text it committed.
+function followLanded(session) {
+  const history = session.hist;
+  if (!history || !history.landed.length) return;
+  for (const landedWrite of history.landed) {
+    const cut = cutWrittenParts(
+      session.text,
+      session.via,
+      reasonDraftKey(landedWrite.doc, landedWrite.id),
+      landedWrite.text,
+    );
+    if (!cut) continue;
+    session.text = cut.text.trim() ? cut.text : '';
+    session.via = session.text ? cut.from : [];
+    if (!session.text) emptySession(session);
+    if (session === REASON_SESSION)
+      closeTakenReason(session, landedWrite.doc, landedWrite.id, landedWrite.word, !!session.text);
+    return;
+  }
+}
+
+// Open, save and dismiss the reason editor for a page verdict. A pending verdict can own a draft before it has a pin ID.
+
+let SESSION_SEQUENCE = 0;
+
+function createReasonSession(
+  page,
+  id,
+  key,
+  text,
+  base,
+  revision,
+  mode,
+) {
+  return {
+    sid: ++SESSION_SEQUENCE,
+    page,
+    id,
+    key,
+    doc: DOC,
+    visit: captureVisit(),
+    text,
+    base,
+    mode: mode || (base.trim() ? 'replace' : 'add'),
+    rev: revision === undefined ? -1 : revision,
+    conflict: null,
+    from: 0,
+    via: [],
+    seen: readingPageWithLine() === page,
+    listed: false,
+    writing: null,
+    saved: null,
+    tried: [],
+    clearTried: false,
+    escArm: '',
+  };
+}
+
+// The current verdict of page `page`'s line on the document on screen, or undefined.
+function currentLineVerdict(page) {
+  return (pageVerdictPins().get(page) || [])[0];
+}
+
+// Before a line is drawn: a session of another document or visit goes (its text saved, leaveReason); one whose pin left
+// the lists (undone or taken back elsewhere) goes - its text kept as its page's draft, said in one line, and the keys
+// typed after its field went are not verdict keys (keepLostReason); else it follows its pin to the page that pin's
+// target is on now. Without a session, a document's first lines bring back its newest kept draft (restoreKeptDrafts).
+function syncReasonSession() {
+  const session = REASON_SESSION;
+  if (session && (session.doc !== DOC || !currentVisit(session.visit))) {
+    leaveReason();
+    return;
+  }
+  if (!PINS_APPLIED_SEQ) return;
+  if (!session) {
+    restoreKeptDrafts();
+    return;
+  }
+  const pin = findReasonPin(session.id);
+  if (!pin) {
+    if (session.listed) keepLostReason(session);
+    return;
+  } // not listed yet right after its save; gone once it was
+  session.listed = true;
+  const target = pageTargetOf(pin, META ? META.kind : undefined);
+  if (target) session.page = target.page;
+}
+
+// The verdict a reason session was for left the lists while it was open - taken back in another tab or by another
+// person, or its save undone elsewhere. What was typed is not lost: it waits as its page's draft ('초안 있음' on the
+// line, moved to the next verdict saved there), the status line says so, and when the field had the focus the line's
+// draft mark takes it and the keys pressed next are not taken as verdict keys - the person was typing text (KEY_GUARD).
+function keepLostReason(session) {
+  const field = findReasonField(),
+    had = !!field && document.activeElement === field;
+  setReasonSession(null);
+  if (hasUnsavedReason(session) && !WITHDRAWN_PINS.has(session.id)) {
+    dropDraft(session.doc, session.id);
+    putDraft(session.doc, 'p' + session.page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
+    lineNote(
+      translateTemplate('판정 #{id}{p} 다른 곳에서 거둬졌습니다 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
+        id: session.id,
+        p: josa(session.id, '이', '가'),
+        target: reasonTargetName(session),
+      }),
+      NOTICE_KIND.WARN,
+      null,
+      { literal: true },
+    );
+  }
+  if (had) {
+    setKeyGuard(true);
+    PENDING_REFOCUS = { page: session.page, sel: '[data-act="pv-reason-open"]' };
+  }
+}
+
+// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to its line's control
+// (PENDING_REFOCUS).
+let PENDING_REFOCUS = null;
+
+function refocusAfterLines() {
+  const owed = PENDING_REFOCUS;
+  if (!owed) return;
+  PENDING_REFOCUS = null;
+  const control = findMaybe(document, '#doc .pv[data-page="' + owed.page + '"] ' + owed.sel, HTMLElement);
+  if (control) control.focus({ preventScroll: true });
+}
+
+// Once per document in this page's life, when its first lines are drawn: the drafts kept for pins that are gone are let
+// go, one kept for a verdict that is not its line's current one of the person's becomes its page's draft (only that is
+// marked there), and the others wait on their lines ('초안 있음') - none opens by itself: a popover restored on a page
+// far from the reading one would open out of sight, said only to a screen reader. The status line says how many came
+// back, with [보기], which brings the first one's line into view and puts the focus on its mark.
+const RESTORED_DOCS = new Set();
+
+function restoreKeptDrafts() {
+  const doc = DOC || '';
+  if (RESTORED_DOCS.has(doc) || !META) return;
+  RESTORED_DOCS.add(doc);
+  const drafts = readAllDrafts(),
+    pre = doc + ':',
+    kind = META.kind;
+  let changed = false;
+  const pages = new Set();
+  for (const k of Object.keys(drafts)) {
+    if (!k.startsWith(pre)) continue;
+    const rest = k.slice(pre.length),
+      x = parseDraft(drafts[k]);
+    if (!x) continue;
+    if (rest.startsWith('p')) {
+      pages.add(Number(rest.slice(1)) || 0);
+      continue;
+    } // a page's draft waits on its line
+    const pin = findReasonPin(Number(rest));
+    if (!pin) {
+      delete drafts[k];
+      changed = true;
+      continue;
+    }
+    const target = pageTargetOf(pin, kind);
+    if (!target) continue;
+    pages.add(target.page);
+    const cur = currentLineVerdict(target.page);
+    if (cur && cur.id === pin.id && canCancelVerdict(cur)) continue;
+    // Not its line's current verdict of the person's (a newer one came, or it was handled): no line marks it - the
+    // page's draft does, so what this says is true.
+    const pageKey = pre + 'p' + target.page,
+      pageDraft = parseDraft(drafts[pageKey]);
+    delete drafts[k];
+    changed = true;
+    // It becomes a part moved off its verdict, with that verdict's lost writes: one may have landed, so after a reload
+    // the page's draft, opened on the newer verdict, never writes a reason already on the earlier one.
+    const moved = draftMovedOff(k, x);
+    if (!moved.text.trim()) continue;
+    const joined = joinDrafts(pageDraft, moved);
+    drafts[pageKey] = {
+      ...x,
+      text: joined.text,
+      base: '',
+      rev: -1,
+      mode: 'add',
+      folded: true,
+      tried: [],
+      from: joined.from,
+    };
+  }
+  if (changed) saveAllDrafts(drafts);
+  const shown = [...pages].filter((page) => page > 0).sort((left, right) => left - right);
+  if (!shown.length) return;
+  const first = shown[0];
+  lineNote(
+    translateTemplate('저장 안 된 이유 초안 {n}건 · 줄의 [초안 있음]이 엽니다 — {target}', {
+      n: shown.length,
+      target: pageTargetShort(first),
+    }),
+    NOTICE_KIND.INFO,
+    { label: '보기', fn: () => showDraftLine(first) },
+    { literal: true, source: 'reason-restore' },
+  );
+}
+
+// A draft that changes a saved reason, opened again after its pin's note changed elsewhere: it knows the newer note at
+// once
+// - unless that note is its own lost write, landed (rebaseOnLanded).
+function noteReasonConflict(session, pin) {
+  const note = String(pin.note || '');
+  rebaseOnLanded(session, pin);
+  session.conflict =
+    replacesWholeNote(session) && note.trim() !== session.base.trim()
+      ? { note, rev: typeof pin.rev === 'number' ? pin.rev : -1 }
+      : null;
+}
+
+// Moving on: the popover closes and what was typed is written as Enter would, said in one line; nothing unsaved just
+// closes. One still waiting for its verdict's number (opened by Enter while the save was out) is kept with that save
+// (DETACHED_SESSIONS): its text waits as its page's draft, and the save, when it answers, writes it on the verdict it
+// made (settleDetachedReason).
+function leaveReason() {
+  const session = REASON_SESSION;
+  if (!session) return;
+  closeReasonPopover(false);
+  if (!session.id) {
+    const slot = pageLineSlot(session.page, session.doc);
+    if (session.text.trim() && SAVING_LINES.has(slot)) {
+      disarmReasonEscape(session);
+      keepDraft(session, true);
+      DETACHED_SESSIONS.set(slot, session);
+    }
+    return;
+  }
+  if (hasUnsavedReason(session)) commitReason(session, session.text.trim(), true);
+}
+
+// The save on line `slot` answered - verdict pin id, or 0 when it failed: a popover moved away from while it was out is
+// bound to that verdict and its text written there, on the document it was typed on, as moving on writes (said in one
+// line); a failed save leaves the text as the page's draft ('초안 있음'), said. (Its text written meanwhile on a
+// verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
+function settleDetachedReason(slot, id, key) {
+  const session = DETACHED_SESSIONS.get(slot);
+  if (!session) return;
+  DETACHED_SESSIONS.delete(slot);
+  if (!session.text.trim()) return;
+  if (!id) {
+    lineNote(
+      translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
+        target: reasonTargetName(session),
+      }),
+      NOTICE_KIND.WARN,
+      null,
+      { literal: true },
+    );
+    return;
+  }
+  moveDraft(session.doc, 'p' + session.page, id);
+  Object.assign(session, { id, key, base: '', mode: 'add', rev: -1, saveWhenBound: false, listed: false });
+  commitReason(session, session.text.trim(), true);
+}
+
+// Opens the popover on page `page`'s line for its current verdict - the person's own open one ([이유 추가], Enter, its
+// saved reason, its kept draft): with that draft (unfolded), else the page's draft (moved to this verdict), else the
+// saved reason to change. Another popover moves on first. A page's draft with no verdict of the person's to take it
+// says so.
+function openReason(page, focus) {
+  const cur = currentLineVerdict(page);
+  if (viewerBlocked()) return;
+  // A save out on this line: the reason is the new verdict's, whose number is coming; the list still has the one it
+  // replaces.
+  if (SAVING_LINES.has(pageLineSlot(page))) {
+    openPendingReason(page);
+    return;
+  }
+  if (DETACHED_SESSIONS.has(pageLineSlot(page))) {
+    openPendingReason(page);
+    return;
+  } // its verdict's save is still out: that popover again
+  if (!cur || !canCancelVerdict(cur)) {
+    if (getDraft(DOC, 'p' + page))
+      lineNote(
+        translateTemplate('이유를 붙일 내 판정이 없습니다 · 판정을 누르면 이 초안이 그 판정으로 갑니다 — {target}', {
+          target: pageTargetShort(page),
+        }),
+        NOTICE_KIND.INFO,
+        null,
+        { literal: true, life: NOTICE_LIFE.TIMER },
+      );
+    return;
+  }
+  if (!(REASON_SESSION && REASON_SESSION.id === cur.id && isReasonOpenOn(page))) {
+    leaveReason();
+    if (!getDraft(DOC, cur.id)) moveDraft(DOC, 'p' + page, cur.id); // a page's draft goes to the verdict it now has
+    const note = String(cur.note || ''),
+      draft = getDraft(DOC, cur.id),
+      revision = typeof cur.rev === 'number' ? cur.rev : -1;
+    const session = draft
+      ? createReasonSession(
+          page,
+          cur.id,
+          verdictOf(cur) || '',
+          draft.text,
+          draft.base,
+          draft.rev >= 0 ? draft.rev : revision,
+          draft.mode,
+        )
+      : createReasonSession(page, cur.id, verdictOf(cur) || '', note, note, revision);
+    if (draft) {
+      session.tried = draft.tried;
+      session.via = draft.from;
+    } // its writes whose answer was lost (one may have landed), and the pins it came from
+    session.listed = true;
+    noteReasonConflict(session, cur);
+    setReasonSession(session);
+    if (draft && draft.folded) keepDraft(session);
+  }
+  setKeyGuard(false);
+  hideTip();
+  verdictLineRenderer().drawPageVerdicts();
+  if (focus) focusReasonField();
+}
+
+// Enter while page `page`'s save is still out (a fast typist: a key, then Enter at once): the Enter is the intent to
+// write, so the popover opens now with the focus, bound to that pending verdict (id 0) - every key after it is text in
+// the field, digits included, never a verdict key - and takes the verdict's number when the save answers
+// (followSaveWithReason). A save that fails leaves the text as the page's draft (keepUnboundReason).
+function openPendingReason(page) {
+  const slot = pageLineSlot(page),
+    key = SAVING_LINES.get(slot) || '';
+  if (REASON_SESSION && isReasonOpenOn(page)) {
+    focusReasonField();
+    return;
+  }
+  leaveReason();
+  const det = DETACHED_SESSIONS.get(slot);
+  DETACHED_SESSIONS.delete(slot); // moved away from earlier: the same popover, with its Enter
+  const draft = getDraft(DOC, 'p' + page),
+    session = det
+      ? Object.assign(det, { visit: captureVisit(), seen: readingPageWithLine() === page })
+      : createReasonSession(page, 0, key, draft ? draft.text : '', '', -1, 'add');
+  if (!det && draft) session.via = draft.from;
+  setReasonSession(session);
+  setKeyGuard(false);
+  hideTip();
+  verdictLineRenderer().drawPageVerdicts();
+  focusReasonField();
+}
+
+// Page `page`'s save failed while a popover waited for its number: what was typed stays as the page's draft ('초안
+// 있음'), said in one line, and the popover closes. As when a verdict is taken back while its reason is typed
+// (keepLostReason): when the field had the focus its line's draft mark takes it and the keys pressed next are not
+// verdict keys (KEY_GUARD) - a digit typed on would save a verdict; a focus elsewhere (the search, the composer) stays
+// where it is.
+function keepUnboundReason(page) {
+  const session = REASON_SESSION;
+  if (!session || session.id || session.page !== page || session.doc !== DOC) return;
+  const pop = document.querySelector('#doc .pv-pop'),
+    had = !!pop && pop.contains(document.activeElement);
+  setReasonSession(null);
+  if (session.text.trim()) {
+    putDraft(session.doc, 'p' + page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
+    lineNote(
+      translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
+        target: pageTargetShort(page),
+      }),
+      NOTICE_KIND.WARN,
+      null,
+      { literal: true },
+    );
+  }
+  verdictLineRenderer().drawPageVerdicts();
+  if (!had) return;
+  setKeyGuard(true);
+  if (!focusLine(page)) searchToPage();
+}
+
+// [그 위에 쓰기] in a popover that shows a newer note: the person has read it and puts their text over it - a replace,
+// made from that note and written against its rev (also when it is empty: never an append that needs no rev).
+function writeOverNewer() {
+  const session = REASON_SESSION,
+    field = findReasonField();
+  if (!session || !session.conflict || !field || session.writing) return;
+  session.base = session.conflict.note;
+  session.rev = session.conflict.rev;
+  session.mode = 'replace';
+  session.conflict = null;
+  keepDraft(session);
+  if (!hasUnsavedReason(session)) {
+    refillLine(session.page);
+    return;
+  }
+  saveReason(field);
+}
+
+// Enter (or [저장]): the text written as the note and the popover closed. Empty is a skip - a saved reason stays - and
+// the reason as it is saved has nothing to write. While the request is out the field waits (read-only, keeping the
+// focus: disabled, it would drop the focus to nothing and the next digit would be a verdict key; the popover says '저장
+// 중…'); a failure leaves the text in it for another Enter.
+async function saveReason(field) {
+  const session = REASON_SESSION;
+  if (!session || session.writing || field.readOnly) return;
+  session.text = field.value;
+  const text = session.text.trim();
+  if (!session.id) {
+    if (text) {
+      session.saveWhenBound = true;
+      keepDraft(session);
+      refillLine(session.page);
+    }
+    return;
+  } // its verdict has no number yet: saved once it has
+  if (!text || text === session.base.trim()) {
+    dropDraft(session.doc, session.id || 'p' + session.page);
+    closeReasonPopover(true);
+    return;
+  }
+  if (session.conflict) {
+    refillLine(session.page);
+    focusReasonField();
+    return;
+  } // the newer note is on screen: [그 위에 쓰기] or [메모 보기] first
+  const writing = commitReason(session, text, !!session.from);
+  field.readOnly = true;
+  refillLine(session.page);
+  const ok = await writing;
+  // closed meanwhile (moved on, the undo, another document): its one write had the text
+  if (REASON_SESSION !== session) return;
+  if (ok) {
+    closeReasonPopover(true);
+    return;
+  }
+  verdictLineRenderer().drawPageVerdicts();
+  focusReasonField();
+}
+
+// Esc in the field, or [닫기] (how 'btn'): with nothing unsaved the popover closes. With text the first press lets the
+// focus go to the PDF area - the keys then change the verdict, the draft following - and says that the next one drops
+// it; the next one drops it (the kept draft too).
+function escapeReason(how) {
+  const session = REASON_SESSION;
+  if (!session || (how === 'key' && session.writing)) return;
+  if (!hasUnsavedReason(session)) {
+    dropDraft(session.doc, session.id || 'p' + session.page);
+    closeReasonPopover(true);
+    return;
+  }
+  if (!session.escArm) {
+    session.escArm = how;
+    if (how === 'key') searchToPage();
+    refillLine(session.page);
+    announce(
+      how === 'key'
+        ? translate('Esc 한 번 더 누르면 이 이유를 버립니다')
+        : translate('[닫기]를 한 번 더 누르면 이 이유를 버립니다'),
+    );
+    return;
+  }
+  dropDraft(session.doc, session.id || 'p' + session.page);
+  closeReasonPopover(true);
+  announce(translateTemplate('판정 #{id} 이유를 버렸습니다', { id: session.id }));
+}
+
+// [접기]: the popover folds away, nothing written - over the plot it hides what the reason is about. The draft stays
+// kept, folded (a reload leaves it folded), and the line marks it '초안 있음', which opens it again and takes the
+// focus. Moving on writes nothing: a folded draft waits for the person.
+function foldReason() {
+  const session = REASON_SESSION;
+  if (!session || session.writing) return;
+  if (hasUnsavedReason(session)) keepDraft(session, true);
+  else dropDraft(session.doc, session.id);
+  setReasonSession(null);
+  verdictLineRenderer().drawPageVerdicts();
+  const control = findMaybe(
+    document,
+    '#doc .pv[data-page="' + session.page + '"] [data-act="pv-reason-open"]',
+    HTMLElement,
+  );
+  if (control) control.focus({ preventScroll: true });
+  else focusLine(session.page);
+  announce(translate('이유 초안을 접었습니다 — 줄의 [초안 있음]이 다시 엽니다'));
+}
+
+// [지우기]: the saved reason goes - the note emptied against the rev the popover read it at - and the status line
+// offers [되돌리기], which writes it back. The popover and its draft stay until the server says it is done. A [지우기]
+// whose answer was lost may have landed: the next one reads the note first, and an empty note is the clear done. A
+// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx), and a
+// note changed elsewhere meanwhile is not cleared (keepConflict).
+async function clearReason() {
+  const session = REASON_SESSION;
+  if (!session || session.writing || viewerBlocked() || !replacesWholeNote(session)) return;
+  if (session.conflict) {
+    refillLine(session.page);
+    return;
+  }
+  const old = session.base,
+    target = reasonTargetName(session),
+    word = verdictLabel(session.key),
+    url = '/api/pins/' + session.id + '/edit',
+    options = { id: session.id, intent: 'reason', silent: true, expect: [409] };
+  const go = async () => {
+    try {
+      if (session.clearTried) {
+        const pin = (await api('GET /api/pins/{id}', { id: session.id, what: '핀 읽기', silent: true })).data.pin;
+        if (pin && !String(pin.note || '').trim()) return 'ok';
+      }
+      const { status, data } = await api('POST /api/pins/{id}/edit', {
+        ...options,
+        body: { note: '', base_rev: session.rev },
+      });
+      if (status !== 409) return 'ok';
+      const answered = data && data.pin;
+      if (!answered) return 'gone';
+      if (!String(answered.note || '').trim()) return 'ok'; // empty already: the clear that lost its answer landed
+      if (String(answered.note || '').trim() !== session.base.trim()) {
+        keepConflict(session, session.text, answered);
+        return 'conflict';
+      }
+      await api('POST /api/pins/{id}/edit', { ...options, expect: [], body: { note: '', base_rev: answered.rev } });
+      return 'ok';
+    } catch (error) {
+      const x = isApiError(error) ? error : null,
+        statusCode = x ? x.status : 0;
+      if (!statusCode) session.clearTried = true;
+      lineNote(
+        translateTemplate('이유 지우기 실패 · {why} — {target}', {
+          why: x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다'),
+          target,
+        }),
+        NOTICE_KIND.ERR,
+        !statusCode || statusCode >= 500
+          ? {
+              label: '다시 시도',
+              fn: () => {
+                if (REASON_SESSION === session) clearReason();
+              },
+            }
+          : null,
+        { source: 'POST ' + url + ' reason', literal: true },
+      );
+      return 'fail';
+    }
+  };
+  const clearing = go();
+  session.writing = clearing.then((x) => x === 'ok');
+  keepDraft(session);
+  refillLine(session.page);
+  const result = await clearing;
+  session.writing = null;
+  if (result === 'ok') {
+    sourceOk('POST ' + url + ' reason');
+    dropDraft(session.doc, session.id);
+    if (REASON_SESSION === session) closeReasonPopover(true);
+    lineNote(
+      translateTemplate('판정 #{id} {word} 이유 지움 — {target}', { id: session.id, word, target }),
+      NOTICE_KIND.OK,
+      { label: '되돌리기', tip: TIP_TEXT.undo, wait: true, fn: () => undoClearReason(session.id, old) },
+      { life: NOTICE_LIFE.TIMER, undo: true, literal: true },
+    );
+  } else if (REASON_SESSION === session) {
+    verdictLineRenderer().drawPageVerdicts();
+    focusReasonField();
+  }
+  if (session.doc === DOC) await loadPins();
+}
+
+// The undo of [지우기]: the reason written back, unless someone wrote a note meanwhile.
+async function undoClearReason(id, old) {
+  let ok = false;
+  try {
+    const pin = (await api('GET /api/pins/{id}', { id, what: '핀 읽기', where: NOTICE_HOST.LINE })).data.pin;
+    if (pin && !String(pin.note || '').trim()) {
+      await api('POST /api/pins/{id}/edit', {
+        id,
+        body: { note: old, base_rev: pin.rev },
+        intent: 'reason',
+        what: '이유 되돌리기',
+        where: NOTICE_HOST.LINE,
+      });
+      ok = true;
+    }
+  } catch (error) {}
+  await loadPins();
+  return ok;
+}
+
+// Whether this tab holds a reason not written yet that the person can see: the open popover's, a kept draft for the
+// current verdict of a line on screen or a page's draft (the line marks either), or one of another document. A
+// withdrawn verdict's draft waits for its [되돌리기], and one for a verdict that is no longer current is not on any
+// line: neither asks.
+function hasUnsavedDrafts() {
+  if (REASON_SESSION && hasUnsavedReason(REASON_SESSION)) return true;
+  if (!META) return false;
+  const drafts = readAllDrafts(),
+    kind = META.kind;
+  return Object.keys(drafts).some((key) => {
+    const colon = key.lastIndexOf(':'),
+      doc = key.slice(0, colon),
+      rest = key.slice(colon + 1);
+    if (doc !== (DOC || '')) return true;
+    if (rest.startsWith('p')) return true;
+    const id = Number(rest),
+      pin = findReasonPin(id),
+      target = pin && !WITHDRAWN_PINS.has(id) ? pageTargetOf(pin, kind) : null,
+      cur = target ? currentLineVerdict(target.page) : null;
+    return !!cur && cur.id === id;
+  });
+}
+
+// Moving the panel to another page leaves an open reason on the page the reader has seen.
+function leaveReasonOffPage(page) {
+  if (REASON_SESSION && REASON_SESSION.seen && REASON_SESSION.page !== page) leaveReason();
+}
+
 /** Keep the reading position in sync with scrolling and interrupt heading jumps on user input. */
 
 /** Track scroll position and cancel a heading jump when the reader takes control. */
@@ -39600,414 +42902,6 @@ $('#doc').addEventListener('click', (event) => {
 // pages, and which records this document and build draw has changed - both are drawn again.
 new MutationObserver(() => offUiDraw()).observe($('#doc'), { childList: true });
 
-let KEYED_PAGE = 0; // the page whose line the keys 1-5 act on (keyedPageFor), 0 for none
-
-let READING_LINE_PAGE = 0; // the reading page with a line: its line floats and names its figure
-
-// A page line's pending state is keyed by its document and page (pageLineSlot): a save held on one document's page must
-// not hold, queue or end the same page number's line of another document.
-/** @param [doc] - default: the document on screen */
-function pageLineSlot(page, doc) {
-  return (doc === undefined ? DOC || '' : doc || '') + '\u0001' + page;
-}
-// the page lines whose verdict is being saved (pageLineSlot), with the word it saves
-const SAVING_LINES = new Map();
-
-/** Only a verdict newer than those already seen before this write can retire its key on a later list read. */
-
-/** Keep a write retryable until a newer verdict appears on the line, even if the write itself answered. */
-const PAGE_SAVE_KEYS = new Map();
-
-// The lines whose save out was a digit key's (pageLineSlot): Enter on any control of that line then means the reason,
-// one intent with the key (openReasonOnEnter). On the word the focus rests on it pressed that word: a second verdict,
-// over the one being saved.
-const KEY_SAVE_OUT = new Set();
-
-// The page shown as reading and the one accepting verdict keys change together.
-function setReadingLinePages(readingPage, keyedPage) {
-  READING_LINE_PAGE = readingPage;
-  KEYED_PAGE = keyedPage;
-}
-
-/** A server list can show a verdict or an empty line (0). A stored list cannot establish either (null). */
-
-const NEXT_PRESS = new Map();
-
-// A line whose word was just taken back by pressing it again (pageLineSlot): that word waits until then (a double press
-// takes back one).
-const TAKEN_BACK_HOLD = new Map();
-
-// A page line's last failed save, by page: said on the line that was pressed (pageLineHtml) as well as on the status
-// line, until the next press on that line or another document or build. The document and build it was for come with it.
-const LINE_SAVE_ERROR = new Map();
-
-const CANCEL_HOLD = new Map(); // line (pageLineSlot) -> until when its [판정 취소] waits
-
-// The lines whose take-back is out: Enter and Space on them do nothing until it answers (stopOffPageKey). What the
-// focus rests on is what the line shows meanwhile, the verdict before it: Enter there would open a reason for it, or
-// take that one back too. An answer that does not come must not leave the line deaf: past CANCEL_ANSWER_WAIT the keys
-// are back and the status line says so; the late answer is still taken (its message, its [되돌리기]), but the focus has
-// moved on by then and stays. The value says whose wait it is.
-const CANCEL_OUT = new Map();
-
-// The take-backs whose [되돌리기] the line offers too, by line (pageLineSlot): the pin and its status-line message -
-// the offer lasts as long as that message (its window, or its action).
-const LINE_UNDO_OFFERS = new Map();
-
-// Panel and reason changes redraw the affected line or update its reading position.
-let VERDICT_LINE_RENDERER = null;
-
-/** Connect the line renderer before the first draw or input event. */
-function setVerdictLineRenderer(renderer) {
-  VERDICT_LINE_RENDERER = renderer;
-}
-
-/** Return the renderer registered by main, or fail immediately if it has not been wired. */
-function verdictLineRenderer() {
-  if (!VERDICT_LINE_RENDERER) throw new Error('setVerdictLineRenderer() has not run');
-  return VERDICT_LINE_RENDERER;
-}
-
-let STICK_FRAME = 0;
-
-/** Coalesce reading-line updates from scroll and layout into the next animation frame. */
-function stickSoon() {
-  if (!STICK_FRAME)
-    STICK_FRAME = requestAnimationFrame(() => {
-      STICK_FRAME = 0;
-      verdictLineRenderer().stickReadingLine();
-    });
-}
-
-const LINE_TEXT = new WeakMap(); // what fillPageLine last wrote into each line
-
-// A word group that wraps (the 280px panel in English with a word armed) keeps every button at its own width,
-// left-aligned (.wrapped): stretched to share the row, a lone last word would run across the whole second row. Measured
-// after drawing and when the row's width changes; the class changes how the buttons grow, never where they wrap, so it
-// never measures itself again.
-function fitWrappedWords(group) {
-  if (!group) return;
-  const tops = new Set([...group.children].map((button) => Math.round(button.getBoundingClientRect().top)));
-  group.classList.toggle('wrapped', tops.size > 1);
-}
-
-// A focus on a control of one of these lines that its fitting just took out - the earlier link stepping out at a tight
-// row's bar (.pv-early-out), or beside 'Enter 이유 쓰기' or [되돌리기] on a row that turned tight (components.css),
-// after a resize, a zoom of the browser or of the pages, or a redraw - moves at once, without a scroll, to the control
-// before it on its line ([판정 취소], 'Enter 이유 쓰기', the '#N' link), else to the line's first. Hidden with the
-// focus on it, the link would take the focus away to nothing and the next Tab would start from the top (Chromium lets a
-// hidden focus go a moment later: the move is made before that). Every way the fitting hides a control comes through
-// here, and so does a phone's floating line holding [판정 취소] back (leanFloatingLine).
-function keepFocusOnLine(lines) {
-  const active = focusedElement(),
-    line = active ? findClosest(active, '#doc .pv', HTMLElement) : null;
-  if (
-    !active ||
-    !line ||
-    !lines.includes(line) ||
-    (active.getClientRects().length && getComputedStyle(active).visibility !== 'hidden')
-  )
-    return;
-  const controls = [...line.querySelectorAll(TABBABLE)].filter(isTabStop),
-    before = controls.filter((x) => !!(x.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING));
-  const to = before.length ? before[before.length - 1] : controls[0];
-  if (to) to.focus({ preventScroll: true });
-}
-
-// ------------------------------------------------ A verdict pin, as the lists draw it (domain.md §판정 핀)
-// Who may make a verdict, what a verdict pin is about - its page's whole target, or a figure - and where it stands
-// among the verdicts of one target (the current one, the ones it replaced), with the badges and marks that say so.
-// verdict/flow-line.ts draws the composer's verdict row and the page verdict lines from these.
-const VERDICT_ARM_MS = 4000; // how long a confirm word's first press waits for its second (D9)
-// Whether this screen may make a verdict pin: a person who edits (a viewer reads, an agent never makes one, D11).
-function canVerdict() {
-  const role = META && META.me && META.me.role;
-  return role !== ROLE.VIEWER && role !== ROLE.AGENT;
-}
-// A card's verdict badge, '판정 채택' (the question badge's shape; the words carry the meaning, no colour of its own),
-// or null.
-function verdictBadge(pin) {
-  const key = verdictOf(pin);
-  if (!key) return null;
-  return html`<span class="badge badge-verdict" data-tip="${translate('버튼으로 고른 판정입니다. 판정과 대상은 바뀌지 않고 메모만 고칠 수 있습니다')}">${translate('판정')} <span class="vd-w" translate="no">${verdictLabel(key, pdoc(pin))}</span></span>`;
-}
-// A verdict card's target by name, so a person finds the figure they gave a verdict: on a figure document the figure it
-// is about (figureRootOf) - its title in the map ('[후보] PL26 · …') while the page it is on still shows it, else '그림
-// <id>'. null for any other pin or document: a view-only PDF's page and a LaTeX range are in the card's head already.
-function verdictTarget(pin) {
-  if (!verdictOf(pin) || !isFigureKind(docKindOf(pdoc(pin)))) return null;
-  const root = figureRootOf(pin);
-  if (!root) return null;
-  const page = figurePageOf(root, pin),
-    facts = page && META && (!DOC || pdoc(pin) === DOC) ? META.pages[page - 1] : null,
-    title = facts && facts.figure === root && facts.title ? facts.title : '';
-  return html`<span class="vd-target" translate="no" data-tip="${translateTemplate('판정 대상 그림 · {id}', { id: root })}">${title || translateTemplate('그림 {id}', { id: root })}</span>`;
-}
-// A card's pin with the overlaps its card reports: a verdict pin's overlap with another verdict pin is left out where
-// the page verdict line shows both - the pins of the document on screen whose words say page: true, counted on the same
-// page's line ('#4와 같은 범위' between two verdicts on one figure only repeats the order the line gives). Anywhere no
-// line replaces it (page false, no usable word file, a card of another document under [모든 문서]) the badge stays, as
-// do a verdict pin's overlaps with ordinary pins and ordinary pins' own. The pin itself, or a copy with the shorter
-// rel.
-function dropPageLineOverlaps(pin) {
-  if (!verdictOf(pin) || !pin.rel || !pin.rel.length || (DOC && pdoc(pin) !== DOC) || !pageVerdictsOn()) return pin;
-  const target = pageTargetOf(pin, META ? META.kind : undefined),
-    list = target ? pageVerdictPins().get(target.page) || [] : [];
-  if (!list.some((x) => x.id === pin.id)) return pin;
-  const rel = pin.rel.filter((x) => !list.some((linePin) => linePin.id === x.id));
-  return rel.length === pin.rel.length ? pin : { ...pin, rel };
-}
-// ---------------- The page's whole target (domain.md §쪽 전체 대상)
-const WHOLE_PAGE = [0, 0, 1, 1];
-// The figure a figure document's pin is about: the root of its element's path (el.path[0]). A figure document is one
-// figure a page, so a pin on any of its elements is about that figure (ADR-0022 D1). null without an element path.
-function figureRootOf(pin) {
-  const element = pin.el,
-    root = element && Array.isArray(element.path) ? element.path[0] : null;
-  return typeof root === 'string' && root ? root : null;
-}
-// The page figure `root` is on now: by the map's page facts (meta pages[].figure) for the document on screen - null
-// when the build's map does not have that figure - else, without those facts (another document, a map that does not
-// load), the page the pin's element is on in this build unless the build lost it.
-function figurePageOf(root, pin) {
-  const pages = META && (!DOC || pdoc(pin) === DOC) && Array.isArray(META.pages) ? META.pages : null;
-  if (pages && pages.some((x) => typeof x.figure === 'string')) {
-    const index = pages.findIndex((x) => x.figure === root);
-    return index >= 0 ? index + 1 : null;
-  }
-  return isElementLost(pin) ? null : pinPlace(pin).page;
-}
-// Whether page `page` of the document on screen takes a verdict: every page but one its figure map marks verdict: false
-// (a list, a question or a removed-figure page) - no page line, no composer verdict there.
-function pageTakesVerdict(page) {
-  const facts = META && Array.isArray(META.pages) ? META.pages[page - 1] : null;
-  return !(facts && facts.verdict === false);
-}
-// What a pin's verdict is about when it is a page's whole target, and on which page it is now: on a figure document the
-// figure its element belongs to (figureRootOf: el.path[0], whatever element of it the pin names), on the page that
-// figure is on now (figurePageOf); on a view-only PDF a region pin over the whole page (each frac value within 1e-6 of
-// [0, 0, 1, 1]) placed on this PDF (est false). null for any other pin, and always on a LaTeX document. Pure but for
-// the page lookups.
-function pageTargetOf(pin, kind) {
-  if (isFigureKind(kind)) {
-    const root = figureRootOf(pin),
-      page = root ? figurePageOf(root, pin) : null;
-    return root && page ? { page, id: root } : null;
-  }
-  if (!isViewOnlyKind(kind) || !isRegion(pin) || pin.est === true || !isFrac(pin.frac)) return null;
-  const frac = pin.frac;
-  return frac.every((value, index) => Math.abs(value - WHOLE_PAGE[index]) <= 1e-6)
-    ? { page: pin.page, id: 'page ' + pin.page }
-    : null;
-}
-// The target a verdict pin is about, as far as its stored place says it without a project's rules: the page's whole
-// target (pageTargetOf: a figure document's figure, a view-only PDF's whole page) - the page line's targets; else, on a
-// figure document, still its figure (el.path[0]) when the page it is on cannot be told (the figure left the map): one
-// order, on no line; else, on a document that takes line pins (LaTeX, Markdown), its exact lines (file and range)
-// unless their anchor is lost (stale). A key that pins about the same thing share, with whether it is a whole page's;
-// null when the target cannot be resolved (a PDF region that is not its whole page, a figure pin without an element
-// path, a lost line). Lines are only a candidate: the server re-matches an open pin's lines to the text now, never a
-// closed one's, so two pins with the same key are about the same lines only when both are open or both were saved on
-// the same text (sameLines).
-function verdictTargetOf(pin, kind) {
-  const target = pageTargetOf(pin, kind);
-  if (target) return { key: 'whole ' + target.id, whole: true, page: target.page, lines: null };
-  if (isFigureKind(kind)) {
-    const root = figureRootOf(pin);
-    return root ? { key: 'whole ' + root, whole: false, page: pin.page, lines: null } : null;
-  }
-  if (
-    !isViewOnlyKind(kind) &&
-    !isRegion(pin) &&
-    pin.file &&
-    typeof pin.lo === 'number' &&
-    typeof pin.hi === 'number' &&
-    !pin.stale
-  )
-    return {
-      key: 'lines ' + pin.file + ':' + pin.lo + '-' + pin.hi,
-      whole: false,
-      page: pin.page,
-      lines: { open: pinState(pin) === PIN_STATE.OPEN, anchor: anchorKey(pin) },
-    };
-  return null;
-}
-// A line pin's anchor - the text of its first and last lines when it was saved or last re-matched - as one string, or
-// null. It is JSON with every object's keys in one order (jsonSortedKeys), so two anchors are one string exactly when
-// they are the same JSON value, as the server's anchor_key compares them (limn.pins.verdict): a hand-edited offset that
-// is an object is one whatever order its keys were written in, and the list [0] and the string "[0]", or true and 1,
-// stay apart.
-function anchorKey(pin) {
-  const anchor = pin.anchor;
-  return anchor && typeof anchor.head === 'string' && typeof anchor.tail === 'string'
-    ? JSON.stringify([anchor.head, anchor.tail, anchor.head_off, anchor.tail_off], jsonSortedKeys)
-    : null;
-}
-// A JSON.stringify replacer that writes each object with its keys sorted - after the integer-like keys, which a
-// JavaScript object always puts first in their numeric order - and an array or any other value as it is.
-function jsonSortedKeys(_key, value) {
-  if (!isRecord(value) || Array.isArray(value)) return value;
-  const object = value;
-  return Object.fromEntries(
-    Object.keys(object)
-      .sort()
-      .map((key) => [key, object[key]]),
-  );
-}
-// Whether two pins on the same file and line numbers are about the same lines: both open (their lines are matched to
-// the text now), or both saved on the same text (one anchor). A closed pin's numbers may be from an older text; without
-// a shared anchor it is only its own target - never superseded, never another pin's current verdict.
-function sameLines(first, second) {
-  const x = first.lines,
-    y = second.lines;
-  return !x || !y || (x.open && y.open) || (!!x.anchor && x.anchor === y.anchor);
-}
-let VERDICT_ORDER_CACHE = { lists: [], by: new Map() };
-// The verdict order of document doc (D4, docs/handbook/domain.md §순서): its verdict pins that are not deleted - open,
-// awaiting review (one whose [확인] waits for its undo too: it leaves the review list at once, but it is still a
-// verdict, while the list still has it - applyPinLists) and done - by resolved target (verdictTargetOf), newest
-// (largest number) first, and for every pin its current verdict: its target's newest pin (on lines, the newest that
-// sameLines says is about the same lines). The page verdict line (pageVerdictPins) and a card's '이전 판정' marker
-// (verdictSuperseder) both read this one order, so they never disagree. Built once per change of the lists (an index,
-// not a scan per card).
-/** Exclude pins deleted between the live read and the later Trash read, even if the earlier rows still name them. */
-function verdictOrder(doc) {
-  const lists = [OPEN_ALL, REVIEW_ALL, DONE_ALL, DROPPED, CONFIRMING_PIN.size, META && META.kind, DOCS];
-  if (
-    VERDICT_ORDER_CACHE.lists.length !== lists.length ||
-    VERDICT_ORDER_CACHE.lists.some((x, index) => x !== lists[index])
-  )
-    VERDICT_ORDER_CACHE = { lists, by: new Map() };
-  const hit = VERDICT_ORDER_CACHE.by.get(doc);
-  if (hit) return hit;
-  const kind = docKindOf(doc),
-    groups = new Map(),
-    seen = new Set(DROPPED.map((pin) => pin.id));
-  for (const pin of OPEN_ALL.concat(REVIEW_ALL, DONE_ALL, [...CONFIRMING_PIN.values()])) {
-    if (seen.has(pin.id) || pdoc(pin) !== doc || !verdictOf(pin)) continue;
-    seen.add(pin.id);
-    const target = verdictTargetOf(pin, kind);
-    if (!target) continue;
-    const group = groups.get(target.key) || { t: target, all: [] };
-    group.all.push({ p: pin, t: target });
-    groups.set(target.key, group);
-  }
-  const out = { groups: new Map(), cur: new Map() };
-  groups.forEach((group, key) => {
-    group.all.sort((left, right) => right.p.id - left.p.id);
-    group.all.forEach((x) => {
-      const current = x.t.lines ? group.all.find((y) => y === x || sameLines(x.t, y.t)) : group.all[0];
-      out.cur.set(x.p.id, (current || x).p);
-    });
-    const wholeEntry = group.all.find((x) => x.t.whole); // a whole target's page: the newest pin's that has one
-    out.groups.set(key, {
-      whole: !!wholeEntry,
-      page: wholeEntry ? wholeEntry.t.page : group.t.page,
-      pins: group.all.map((x) => x.p),
-    });
-  });
-  VERDICT_ORDER_CACHE.by.set(doc, out);
-  return out;
-}
-// The verdict pins about each page's whole target on the document on screen, in the verdict order (verdictOrder), by
-// page. A page whose pins name two figures (a re-render moved one away) keeps the figure of its newest pin.
-function pageVerdictPins() {
-  const out = new Map();
-  verdictOrder(DOC || DEFAULT_DOC).groups.forEach((group) => {
-    if (!group.whole) return;
-    const had = out.get(group.page);
-    if (!had || had[0].id < group.pins[0].id) out.set(group.page, group.pins);
-  });
-  return out;
-}
-// The current verdict that supersedes a verdict pin - the newest verdict about its target when that is another pin - or
-// null: the pin is the current one, not a verdict pin, or its target cannot be resolved.
-function verdictSuperseder(pin) {
-  if (!verdictOf(pin)) return null;
-  const current = verdictOrder(pdoc(pin)).cur.get(pin.id);
-  return current && current.id !== pin.id ? current : null;
-}
-// A card's marker for a superseded verdict: '이전 판정 · #4로 대체됨', the number a link (the viewer's link look) to
-// the current verdict's card. Neutral: a badge with no colour of its own - the words carry it. null for a current
-// verdict or another pin.
-function verdictOldMarker(pin) {
-  const cur = verdictSuperseder(pin);
-  if (!cur) return null;
-  const mark = '\u0001',
-    id = cur.id;
-  const parts = translateTemplate('이전 판정 · {ref}{p} 대체됨', { ref: mark, p: josaToward(id) }).split(mark);
-  const description = translateTemplate(
-    '같은 대상에 더 새 판정 #{id}{p} 있습니다 — 에이전트는 가장 새 판정만 실행합니다',
-    {
-      id,
-      p: josa(id, '이', '가'),
-    },
-  );
-  return html`<span class="badge vd-old" role="note" aria-label="${description}" data-tip="${description}">${parts[0]}<span class="pin-ref vd-old-ref hit" role="link" tabindex="0" \
-data-act="pin-ref" data-ref="${id}" aria-label="${translateTemplate('지금 판정 #{id} 카드로 갑니다', { id })}">#${id}</span>${parts[1] || ''}</span>`;
-}
-// A pin's state on the line: what the dot would say, in the line's words. The pin is the page target's newest verdict.
-function verdictStateWord(pin) {
-  const state = pinState(pin);
-  if (state === PIN_STATE.REVIEW || CONFIRMING.has(pin.id)) return translate('검토 대기');
-  if (state === PIN_STATE.DONE) return translate('처리됨');
-  return claimActive(pin) ? translate('처리 중') : translate('처리 대기');
-}
-
-// A figure's short name: its map title ('[후보] PL26 · …') while page `page` still shows it, else its id. For the
-// composer's lead, the floating line and the status line's undo, which say which figure a verdict is for before and
-// after the press.
-function figureShort(page, root) {
-  const facts = META && Array.isArray(META.pages) ? META.pages[page - 1] : null;
-  return facts && facts.figure === root && facts.title ? facts.title : root;
-}
-// What page `page`'s verdict is about, by a short name: on a figure document its figure (figureShort of the map's
-// figure), else the page ('7쪽').
-function pageTargetShort(page) {
-  const facts = META && Array.isArray(META.pages) ? META.pages[page - 1] : null;
-  return META && isFigureKind(META.kind) && facts && typeof facts.figure === 'string'
-    ? figureShort(page, facts.figure)
-    : translateTemplate('{page}쪽', { page });
-}
-
-// The reading line's name for page `page`, in two parts: a short identifier that is never cut - the page and the
-// figure's code, '6쪽 · PL17' (the map title's head before its first ' · ', a leading tag such as '[후보]' moved to the
-// rest; else the figure id) - and the rest of the title, cut first ('[후보] 다섯 비교 쌍의 월별 효과 — …'), so the name
-// next to the buttons always says which figure a press decides. A view-only PDF's page is its page alone.
-function pageLineName(page) {
-  const facts = META && Array.isArray(META.pages) ? META.pages[page - 1] : null,
-    at = translateTemplate('{page}쪽', { page });
-  if (!META || !isFigureKind(META.kind) || !facts || typeof facts.figure !== 'string') return { id: at, rest: '' };
-  const title = facts.title ? String(facts.title) : '';
-  if (!title) return { id: at + ' · ' + facts.figure, rest: '' };
-  const index = title.indexOf(' · '),
-    head = index > 0 ? title.slice(0, index) : '',
-    match = /^(\[[^\]]*\])\s*(\S.*)$/.exec(head);
-  if (!head) return { id: at, rest: title };
-  return match
-    ? { id: at + ' · ' + match[2], rest: match[1] + ' ' + title.slice(index + 3) }
-    : { id: at + ' · ' + head, rest: title.slice(index + 3) };
-}
-
-// The current verdict of page `page` on document doc - one not on screen too: the verdict order holds every document's.
-function currentVerdictOn(doc, page) {
-  if (doc === DOC || (!doc && !DOC)) return (pageVerdictPins().get(page) || [])[0] || null;
-  let best = null;
-  verdictOrder(doc || DEFAULT_DOC).groups.forEach((group) => {
-    if (group.whole && group.page === page && (!best || best.id < group.pins[0].id)) best = group.pins[0];
-  });
-  return best;
-}
-
-// Whether the line offers [판정 취소] on a verdict pin, its page's current verdict: the person's own (isMe), still open
-// - not yet handled; a handled one's card still offers [지우기] - to a person who may make a verdict (no agent, D16,
-// nor a viewer). A pin whose [확인] waits for its undo is not open.
-function canCancelVerdict(pin) {
-  return (
-    !!verdictOf(pin) && canVerdict() && isMe(pin.author) && pinState(pin) === PIN_STATE.OPEN && !CONFIRMING.has(pin.id)
-  );
-}
-
 // ---------------- Two presses for a confirm word (D9)
 // The armed first press: the word, where (VERDICT_PLACE) and - on a page line - the page, with the document, build and
 // (in the composer) selection it is bound to; null when nothing is armed.
@@ -40399,1151 +43293,6 @@ function verdictDropped() {
     null,
     { save: true, source: banner.source },
   );
-}
-
-// ------------------------------------------------ A verdict reason's drafts, kept per pin (sessionStorage)
-// A part of a draft's text moved off pin key k: text[s, e) is what k's reason write may put on k, and tried are k's
-// writes whose answer was lost - the evidence that one may have put it there already.
-// A new reason's write whose answer was lost: text, sent against the pin's rev `rev`, would have made the note pre,
-// then the stamp a note_append puts first when stamp ('(추가 12:30) ', the time the server's), then text, then post.
-
-// One record per instance label for this tab: {v:1, d:{<key>: {text, base, rev, mode, folded, at, tried, from}}}. The
-// key is '<doc>:<pin id>' for a verdict's draft, '<doc>:p<page>' for a page's (the draft of a verdict taken back
-// elsewhere, waiting for the next verdict on that page). text: typed and not written yet; base: the reason it was typed
-// over ('' for a new reason); rev: the pin's rev when a saved reason was opened (a change is written against that rev,
-// never a later one); mode: 'replace' (the whole note, against rev) or 'add' (into an empty note, or under someone's);
-// folded: put away with [접기] - it never opens by itself; tried: the session's writes whose answer was lost
-// (ReasonTry) - a folded, reopened or reloaded draft still knows them, or its next write would add a reason that had
-// landed again; from: the parts of its text that were moved off a pin whose reason may still be written there (a write
-// out, a [다시 시도], a write that lost its answer)
-// - every such pin, however often the draft moved on ('a → 쪽 → b', 'a → b → c'; a page's draft is no pin and adds
-//   none),
-// each part with its place in the text and that pin's lost writes (ReasonPart). Kept as the last key alone, a write
-// that lands on an earlier pin afterwards would leave the copy, to be written again. A part is a place, not a string: a
-// sentence the person typed again elsewhere in the draft is not it, and the place follows every edit (editParts) - an
-// edit inside it makes it no longer that text, and it is let go. Once one of those pins' writes lands with the part's
-// text, the part leaves the copy (takeWrittenText), its failure does not make the old key again (sayReasonFailed), and
-// a write of the copy waits for one that is out (waitForKinWrites) and first settles the lost ones from that pin
-// (checkLostWrites). A stored `from` that is a string is one key whose part is the whole text. Written on every input;
-// taken out once written, dropped (Esc twice, [지우기]), moved to a new verdict, or when its pin is found gone from the
-// lists (restoreKeptDrafts).
-const DRAFT_VERSION = 1;
-function draftStorageKey() {
-  return 'limnReason:' + encodeURIComponent((META && META.label) || '');
-}
-// Every draft kept for this label, by key, as stored: each is read with parseDraft, and one it cannot read is kept as it
-// is when the others are written back.
-function readAllDrafts() {
-  try {
-    const stored = JSON.parse(sessionStorage.getItem(draftStorageKey()) || 'null');
-    return isRecord(stored) && stored.v === DRAFT_VERSION && isRecord(stored.d) ? stored.d : {};
-  } catch (error) {
-    return {};
-  }
-}
-function saveAllDrafts(drafts) {
-  try {
-    if (Object.keys(drafts).length)
-      sessionStorage.setItem(draftStorageKey(), JSON.stringify({ v: DRAFT_VERSION, d: drafts }));
-    else sessionStorage.removeItem(draftStorageKey());
-  } catch (error) {}
-}
-// A verdict's draft key (id a pin number) or a page's (id 'p<page>').
-function reasonDraftKey(doc, id) {
-  return (doc || '') + ':' + id;
-}
-function parseDraft(x) {
-  if (!isRecord(x)) return null;
-  const { text, base } = x;
-  return typeof text === 'string' && text.trim()
-    ? {
-        text,
-        base: typeof base === 'string' ? base : '',
-        rev: typeof x.rev === 'number' ? x.rev : -1,
-        mode:
-          x.mode === 'replace' || (x.mode !== 'add' && typeof base === 'string' && !!base.trim()) ? 'replace' : 'add',
-        folded: !!x.folded,
-        at: Number(x.at) || 0,
-        tried: Array.isArray(x.tried) ? x.tried.filter(isReasonTry) : [],
-        from: parseDraftParts(x.from, text),
-      }
-    : null;
-}
-// A kept draft's from as its parts that still fit its text (a string is one key whose part is the whole text).
-function parseDraftParts(x, text) {
-  if (typeof x === 'string') return x ? [{ k: x, s: 0, e: text.length, tried: [] }] : [];
-  if (!Array.isArray(x)) return [];
-  return x.flatMap((part) => {
-    if (!isRecord(part)) return [];
-    const { k: key, s: start, e: end } = part;
-    return typeof key === 'string' &&
-      !!key &&
-      typeof start === 'number' &&
-      Number.isInteger(start) &&
-      typeof end === 'number' &&
-      Number.isInteger(end) &&
-      start >= 0 &&
-      start < end &&
-      end <= text.length
-      ? [{ k: key, s: start, e: end, tried: Array.isArray(part.tried) ? part.tried.filter(isReasonTry) : [] }]
-      : [];
-  });
-}
-// Text compared as a reason is written: line breaks as '\n', no space around it (a write sends the draft trimmed).
-function normalizeReason(text) {
-  return text.replace(/\r\n?/g, '\n').trim();
-}
-// Parts after their text's [start, end) became `length` other characters: one before or after it keeps its text (moved
-// by the difference); one it touched inside - typed into, cut, taken away - is no longer that text and goes.
-function shiftParts(parts, start, end, length) {
-  const delta = length - (end - start);
-  return parts.flatMap((part) =>
-    part.e <= start ? [part] : part.s >= end ? [{ ...part, s: part.s + delta, e: part.e + delta }] : [],
-  );
-}
-// Parts of text `was` in `now`, the field's text after one input, the caret at `caret` (the end of what was typed or
-// pasted, or where a deletion was): what changed is what lies between their longest common start and end - the end no
-// further than the caret, so a letter typed before the same letter is placed where it was typed. (Text typed next to it
-// on its own line keeps its place too: whether that changed its sentence is judged when it would leave, isOnOwnLines -
-// a line typed above it is typed before its line break.)
-function editParts(parts, was, now, caret) {
-  if (!parts.length || was === now) return parts;
-  let suf = 0,
-    pre = 0;
-  const suffixLimit = Math.min(was.length, now.length - Math.min(Math.max(caret, 0), now.length));
-  while (suf < suffixLimit && was[was.length - 1 - suf] === now[now.length - 1 - suf]) suf++;
-  const prefixLimit = Math.min(was.length, now.length) - suf;
-  while (pre < prefixLimit && was[pre] === now[pre]) pre++;
-  return shiftParts(parts, pre, was.length - suf, now.length - suf - pre);
-}
-// Whether a part of the text still has its lines to itself: nothing but spaces between each end and a line break or the
-// text's end. Text typed next to it on its line, at either end, or a line break beside it taken away, makes its
-// sentence a new one - as an edit inside it does -, which stays whole: a part found written on the earlier verdict
-// never leaves only the words added beside it to be written. Spaces typed after it change no sentence.
-function isOnOwnLines(text, part) {
-  return /(^|\n)[ \t]*$/.test(text.slice(0, part.s)) && /^[ \t]*(\r?\n|$)/.test(text.slice(part.e));
-}
-// A draft (text and parts) joined under the draft `under` on a new line - `under` null: the draft as it is.
-function joinDrafts(
-  under,
-  x,
-) {
-  if (!under) return { text: x.text, from: x.from };
-  const offset = under.text.length + 1;
-  return {
-    text: under.text + '\n' + x.text,
-    from: [...under.from, ...x.from.map((part) => ({ ...part, s: part.s + offset, e: part.e + offset }))],
-  };
-}
-// The text (with its parts) less every part moved off pin `key` whose text is `written` (normalizeReason) and that
-// still has its lines to itself (isOnOwnLines) - with the line break that set it apart, the rest kept as it is - or
-// null when none is.
-function cutWrittenParts(
-  text,
-  parts,
-  key,
-  written,
-) {
-  const normalized = normalizeReason(written);
-  if (!normalized) return null;
-  let remaining = parts,
-    hit = false;
-  const at = (candidate) =>
-    candidate.k === key &&
-    normalizeReason(text.slice(candidate.s, candidate.e)) === normalized &&
-    isOnOwnLines(text, candidate);
-  for (let part = remaining.find(at); part; part = remaining.find(at)) {
-    hit = true;
-    let start = part.s,
-      end = part.e;
-    const after = /^[ \t]*\r?\n/.exec(text.slice(end)),
-      before = after ? null : /\r?\n[ \t]*$/.exec(text.slice(0, start));
-    if (after) end += after[0].length;
-    else if (before) start -= before[0].length;
-    const cutPart = part;
-    text = text.slice(0, start) + text.slice(end);
-    remaining = shiftParts(
-      remaining.filter((x) => x !== cutPart),
-      start,
-      end,
-      0,
-    );
-  }
-  return hit ? { text: text, from: remaining } : null;
-}
-// Whether a stored lost write is one (ReasonTry).
-function isReasonTry(value) {
-  return (
-    isRecord(value) &&
-    typeof value.text === 'string' &&
-    typeof value.rev === 'number' &&
-    typeof value.pre === 'string' &&
-    typeof value.stamp === 'boolean' &&
-    typeof value.post === 'string'
-  );
-}
-// The draft kept under id (a pin number, or 'p<page>') on document doc, or null.
-function getDraft(doc, id) {
-  return parseDraft(readAllDrafts()[reasonDraftKey(doc, id)]);
-}
-// Keeps text under id - or drops it when nothing is unsaved (empty, or the reason as it is saved). The parts the draft
-// there had stay unless `options` names others (and its text is the same); a draft never counts its own key.
-function putDraft(
-  doc,
-  id,
-  text,
-  base,
-  revision,
-  options,
-) {
-  const drafts = readAllDrafts(),
-    key = reasonDraftKey(doc, id),
-    mode = (options && options.mode) || (base.trim() ? 'replace' : 'add'),
-    was = parseDraft(drafts[key]);
-  const from = parseDraftParts(
-    options && options.from !== undefined ? options.from : was && was.text === text ? was.from : [],
-    text,
-  ).filter((part) => part.k !== key);
-  if (text.trim() && text.trim() !== base.trim())
-    drafts[key] = {
-      text,
-      base,
-      rev: revision === undefined ? -1 : revision,
-      mode,
-      folded: !!(options && options.folded),
-      at: Date.now(),
-      tried: (options && options.tried) || [],
-      from,
-    };
-  else delete drafts[key];
-  saveAllDrafts(drafts);
-}
-function dropDraft(doc, id) {
-  const drafts = readAllDrafts(),
-    key = reasonDraftKey(doc, id);
-  if (key in drafts) {
-    delete drafts[key];
-    saveAllDrafts(drafts);
-  }
-}
-// The part a draft (text, lost writes) becomes when it is moved off pin `key`: all of it, with that pin's lost writes.
-function movedPart(key, x) {
-  return { k: key, s: 0, e: x.text.length, tried: x.tried };
-}
-// The text of a draft that is the person's own: as typed, less - when it changes a saved reason (mode 'replace') - the
-// stamped lines others added under it ('(추가 HH:MM) …') as that saved note (base) held them.
-function ownText(mode, text, base) {
-  if (mode !== 'replace') return text;
-  const stamp = /^\(추가 \d{1,2}:\d{2}\) /,
-    theirs = new Set(base.split(/\r?\n/).filter((line) => stamp.test(line)));
-  return text
-    .split('\n')
-    .filter((line) => !(stamp.test(line.replace(/\r$/, '')) && theirs.has(line.replace(/\r$/, ''))))
-    .join('\n');
-}
-// What a draft becomes moved off `key` (a pin's, or '' for none) to another verdict, as a new reason: its own text only
-// (ownText: the lines others added under a saved reason being changed stay on the verdict they were written on), with
-// the parts it came with (while that text is all of it) and, `key` a pin's, all of it as a part moved off that pin with
-// its lost writes.
-function draftMovedOff(
-  key,
-  x,
-) {
-  const own = ownText(x.mode, x.text, x.base);
-  return {
-    text: own,
-    from: [...(own === x.text ? x.from : []), ...(key ? [movedPart(key, { text: own, tried: x.tried })] : [])],
-  };
-}
-// Moves the draft under from (a pin or a page) to verdict pin id, as a new reason - it was never written on the other -
-// remembering where it came from (draftMovedOff, draftsMovedOff). The same whether a popover held it or it was folded
-// or kept, so a folded change of a saved reason never carries others' lines into the new verdict's reason. A draft with
-// nothing of the person's own stays where it is.
-function moveDraft(doc, from, id) {
-  const x = getDraft(doc, from);
-  if (!x) return null;
-  const moved = draftMovedOff(typeof from === 'number' ? reasonDraftKey(doc, from) : '', x);
-  if (!moved.text.trim()) return null;
-  dropDraft(doc, from);
-  putDraft(doc, id, moved.text, '', -1, { mode: 'add', folded: x.folded, from: moved.from });
-  return x;
-}
-// The drafts moved off pin id's key on document doc (moveDraft, placeFailedCancelDraft) while its reason may still be
-// written there, by key.
-function draftsMovedOff(doc, id) {
-  const drafts = readAllDrafts(),
-    key = reasonDraftKey(doc, id);
-  return Object.keys(drafts).filter((x) => {
-    const draft = parseDraft(drafts[x]);
-    return !!draft && draft.from.some((part) => part.k === key);
-  });
-}
-// Pin id's reason text was written there: the drafts moved off its key lose the parts that are that text
-// (cutWrittenParts).
-function cutWrittenDrafts(doc, id, text) {
-  const drafts = readAllDrafts(),
-    key = reasonDraftKey(doc, id);
-  let changed = false;
-  for (const x of Object.keys(drafts)) {
-    const draft = parseDraft(drafts[x]),
-      cut = draft ? cutWrittenParts(draft.text, draft.from, key, text) : null;
-    if (!draft || !cut) continue;
-    if (cut.text.trim()) drafts[x] = { ...draft, text: cut.text, from: cut.from };
-    else delete drafts[x];
-    changed = true;
-  }
-  if (changed) saveAllDrafts(drafts);
-}
-
-// ---------------- The session
-// sid: the popover's own number - its field stays the same element while its draft moves to another verdict, so the
-// focus and an input method's composition stay with it. base: the reason the field opened on ('' for a new one). mode:
-// 'replace' (it changes the saved reason, or puts its text over a newer note the person has seen: the whole note,
-// against rev) or 'add' (a new reason: into an empty note, or under the note someone wrote, read fresh before writing).
-// rev: the pin's rev when the replaced note was read - the change and [지우기] are written against it, so a note
-// changed meanwhile elsewhere is never written over. conflict: that newer note and its rev, once a write found it (the
-// popover shows it whole and offers [그 위에 쓰기], writeOverNewer). from: the verdict the draft moved from (0 when it
-// did not), said in the popover. escArm: the first Esc (or [닫기]) with text was pressed - 'key' or 'btn' - and the
-// next one drops the draft. saved: the text the session has written; tried: its writes that failed without an answer
-// that says they did not land (they may have), each with the rev it was sent against and what it made of the note
-// (ReasonTry, hasLanded); clearTried: a [지우기] whose answer was lost (the next one reads the note first). id 0: the
-// popover was opened by Enter while its verdict's save was still out (openPendingReason) - the text waits for the
-// verdict's number (followSaveWithReason binds it), and an Enter in it meanwhile saves once it has one (saveWhenBound).
-// onto: the verdict its line changed to while its write was out - that write's outcome is said and settled by
-// settleWriteOnto. via: the parts of its text moved off pins whose reason may still be written there (its draft's from,
-// kept with it by keepDraft and placed again on every input, placeParts): a write of a part's text there takes that
-// part out of this one (takeWrittenText). hist: the texts its field held since its text or parts were last set from
-// elsewhere, with their parts (placeParts).
-
-// What a session's field held, for its undo and redo (placeParts).
-
-let REASON_SESSION = null;
-
-// Marks whether the reading line has been on a session's page (ReasonSession.seen), for another module that sees it
-// (ADR-0042 D1).
-function setReasonSeen(session, seen) {
-  session.seen = seen;
-}
-
-// The popovers moved away from (another page, another document, another popover) before their verdict's save answered,
-// by line (pageLineSlot of the document they were typed on): each stays bound to that save, not to the screen.
-const DETACHED_SESSIONS = new Map();
-
-// the verdict pin the last save on a page line made: its line offers the way to its reason wherever it is
-let LAST_LINE_SAVE = 0;
-
-let LAST_KEY_SAVE = 0; // ...when that save was a key's: its line says 'Enter 이유 쓰기'
-
-// The pins this person withdrew (the save's undo, [판정 취소], a pressed word pressed again) while a reason for them
-// may still be on its way: its failure, or its finding the pin gone, is no news to them - nothing is said. A failed
-// withdrawal or a restore takes the pin out again.
-const WITHDRAWN_PINS = new Set();
-
-function isReasonOpenOn(page) {
-  const session = REASON_SESSION;
-  return !!session && session.page === page && session.doc === DOC && currentVisit(session.visit);
-}
-
-// The pin a reason session is for, from the lists, or undefined.
-function findReasonPin(id) {
-  return OPEN_ALL.concat(REVIEW_ALL, DONE_ALL).find((pin) => pin.id === id);
-}
-
-// Whether the session's text is something not yet written: not empty, not the reason it opened on, not what it wrote.
-function hasUnsavedReason(session) {
-  const text = session.text.trim();
-  return !!text && text !== session.base.trim() && text !== session.saved;
-}
-
-// After a focused reason field went from under the person (its verdict taken back elsewhere), the keys they go on
-// typing are not verdict keys: one would save a verdict they never chose (and the text is in its page's draft). It
-// lasts until they press something on purpose - a press of the pointer, Esc, or opening the popover again.
-let KEY_GUARD = false;
-
-// Sets KEY_GUARD, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
-function setKeyGuard(value) {
-  KEY_GUARD = value;
-  return value;
-}
-
-// Sets REASON_SESSION, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
-function setReasonSession(value) {
-  REASON_SESSION = value;
-  return value;
-}
-
-// Keeps a reason session's text as its pin's draft (open, not folded), with its lost writes and the parts it came from.
-function keepDraft(session, folded) {
-  putDraft(session.doc, session.id || 'p' + session.page, session.text, session.base, session.rev, {
-    mode: session.mode,
-    folded: !!folded,
-    tried: session.tried,
-    from: session.via,
-  });
-} // not bound yet: the page's
-
-// Resuming input disarms the second Escape that would discard the draft.
-function disarmReasonEscape(session) {
-  session.escArm = '';
-}
-
-// Only the last keyboard save offers Enter to open its reason.
-function rememberReasonSave(id, byKey) {
-  LAST_LINE_SAVE = id;
-  LAST_KEY_SAVE = byKey ? id : 0;
-}
-
-// ------------------------------------------------ Page verdict lines far from the view (docs/handbook/viewer.md §판정 핀)
-// A line more than a view's height above or below what the PDF area shows is left for the browser to skip (.pv-far:
-// content-visibility:auto, components.css): it is not laid out or painted until it comes near. Each page PDF.js draws
-// for the first time adds its embedded fonts to document.fonts, and every font added makes the browser lay out all the
-// text in the page again: skipped like the far cards (pins/view-list-scroll.ts lazyCards), the lines far from the view are not
-// laid out at each of those. A skipped line breaks none of the line's rules, because it is never another size than the
-// one it is drawn at:
-// - It stands at its drawn height: --pv-h (the contain-intrinsic-block-size; the line has no padding or border, so its
-//   box is its content box), or the size the browser last drew it at (content-visibility:auto keeps it:
-//   contain-intrinsic-size auto), which is the same. Whatever changes what a line shows or its width fits it again
-//   (fillPageLine, sizePageLines: fitPageLines), and fitPageLines lays out every line it measures - a skipped one too
-//   (holdFarLines) - and keeps its height as it lets go of it (letFarLinesGo); a line that goes far keeps the height
-//   the observer saw instead, where that is the later one. So a skip never moves the pages and nothing scrolls to make
-//   up for one; and every line is still measured as the reading line (#doc.pv-measure).
-// - Skipping contains a line (paint containment): it draws its parts on whole pixels and clips what reaches past its
-//   box (a focus ring, the pressed word's hint, the reason popover, a save chip). So no line in or near the view is
-//   skipped (the observer's margin), and - whatever the observer said last - neither is the reading line, which floats,
-//   a line holding the focus, its reason popover or a save chip, or a line fitPageLines is measuring (components.css).
-//   A script's measure inside a skipped line lays it out for the answer (the keys' Tab stops), but the innerText of
-//   what is skipped is empty.
-// Without IntersectionObserver no line is skipped.
-let FAR_OBSERVER = null,
-  FAR_HEIGHT = -1;
-const FAR_WATCHED = new Set(); // the lines the observer watches
-// when fitPageLines last kept each line's height (performance.now())
-const FITTED_AT = new WeakMap();
-// The lines fitPageLines is about to measure are laid out, skipped or not (.pv-fitting).
-function holdFarLines(lines) {
-  if (typeof IntersectionObserver === 'undefined') return;
-  lines.forEach((line) => line.classList.add('pv-fitting'));
-}
-// fitPageLines is done with lines: each keeps the height it is drawn at now (one not laid out - the changes view -
-// keeps the one it had), may be skipped again, and is watched - a new line too; a line no longer in the page (another
-// document, a rebuild) is no longer watched. Read before any is written.
-function letFarLinesGo(lines) {
-  if (typeof IntersectionObserver === 'undefined') return;
-  const heights = lines.map((line) => line.getBoundingClientRect().height),
-    at = performance.now();
-  const area = $('#left'),
-    viewHeight = area.clientHeight;
-  lines.forEach((line, index) => {
-    if (heights[index]) {
-      line.style.setProperty('--pv-h', heights[index] + 'px');
-      FITTED_AT.set(line, at);
-    }
-    line.classList.remove('pv-fitting');
-  });
-  watchFarLines(lines, viewHeight);
-}
-// Watches lines (new ones; one no longer in the page is let go) with an observer whose margin is the PDF area's height,
-// in px above and below its view (a percentage would be of its width): it is made again, watching every line, when that
-// height changes.
-function watchFarLines(lines, viewHeight) {
-  if (!FAR_OBSERVER || FAR_HEIGHT !== viewHeight) {
-    if (FAR_OBSERVER) FAR_OBSERVER.disconnect();
-    FAR_WATCHED.clear();
-    FAR_HEIGHT = viewHeight;
-    FAR_OBSERVER = new IntersectionObserver(sortFarLines, { root: $('#left'), rootMargin: viewHeight + 'px 0px' });
-    lines = findAll(document, '#doc .pgw>.pv,#doc .pv-sum', HTMLElement);
-  } // a line or a summary under a page; never the panel
-  const io = FAR_OBSERVER;
-  FAR_WATCHED.forEach((line) => {
-    if (!line.isConnected) {
-      io.unobserve(line);
-      FAR_WATCHED.delete(line);
-    }
-  });
-  lines.forEach((line) => {
-    if (!FAR_WATCHED.has(line) && line.isConnected) {
-      io.observe(line);
-      FAR_WATCHED.add(line);
-    }
-  });
-}
-// The observer's reports: a line that came within a view's height of the PDF area's view is drawn as it is; one that
-// went further is skipped, at the height the observer saw when that is later than fitPageLines's - not one not laid out
-// (no height to stand at) or no longer in the page.
-function sortFarLines(entries) {
-  for (const entry of entries) {
-    const line = entry.target;
-    if (!(line instanceof HTMLElement) || !line.isConnected) continue;
-    if (entry.isIntersecting) {
-      line.classList.remove('pv-far');
-      continue;
-    }
-    if (line.classList.contains('pv-far') || !entry.boundingClientRect.height) continue;
-    if (entry.time > (FITTED_AT.get(line) || -1))
-      line.style.setProperty('--pv-h', entry.boundingClientRect.height + 'px');
-    line.classList.add('pv-far');
-  }
-}
-
-function isReasonField(target) {
-  return target instanceof HTMLTextAreaElement && target.classList.contains('pv-reason');
-}
-// The open popover's field, or null.
-function findReasonField() {
-  return findMaybe(document, '#doc .pv-pop .pv-reason', HTMLTextAreaElement);
-}
-
-// ---------------- Input
-// The reason field an input method is composing in: its value is not put back. The composition ends with its field: a
-// field drawn anew in its place (the pages built again) holds the session's text - left empty, the next input would
-// write what it holds over the reason.
-let COMPOSING_FIELD = null;
-
-// Whether an input method is composing a syllable in a reason field in the document, or the key that ended it there
-// still holds it (app/state.ts imeHeldIn). Nothing takes that field away meanwhile: the lines do not move beside or
-// under the pages (shouldStandBeside) and the pages are not built again (refreshDoc, afterComposition) until it ends
-// and that key lets go. Moved or rebuilt, the field would be a new one: the old one's composition would end with it,
-// the input method's commit would land on top of the text carried over (its last syllable doubled), and the Enter
-// ibus-hangul hands on after the commit, with its repeats, would reach the new field as the viewer's - writing the
-// reason and closing the popover.
-function isComposingNow() {
-  if (COMPOSING_FIELD && COMPOSING_FIELD.isConnected) return true;
-  const field = imeHeldIn();
-  return isReasonField(field) && field.isConnected;
-}
-
-// Sets COMPOSING_FIELD, which this module declares, for another module that changes it (ADR-0042 D1); answers the
-// value.
-function setComposingField(value) {
-  COMPOSING_FIELD = value;
-  return value;
-}
-
-// ---------------------------------------- The page verdict panel beside the pages (docs/handbook/viewer.md §판정 패널)
-// On a wide desktop whose PDF area leaves room right of the pages, the page verdict line is one panel in that margin
-// (#pv-panel, --pv-panel-w wide, --pv-panel-gap off the page) instead of a line under every page: the reading page's
-// line (READING_LINE_PAGE, the page under the 160px reading line that the section strip and the keys name), drawn again
-// (fillPageLine) when the reading page changes, its parts in rows down the panel (the name, the words, the state, the
-// reason) - the words stand at one place on the screen for every page. Under each page a one-row summary (.pv-sum: '6쪽
-// · PL17 · 판정 #7 채택 · 처리 대기') says its verdict, the reading page's in bold, and a press brings that page to the
-// panel. Every block (.pgw) is a grid [margin | page | margin] whose right margin holds the panel: the page stays
-// centred while both margins hold it and moves left only by what the right one lacks. Where the room is short (a
-// narrower window, the pin panel opened, a zoomed page) the lines go back under the pages, with hysteresis
-// (PANEL_ENTER_ROOM, PANEL_EXIT_ROOM) so a width at the bar does not flip it. The wide band only: the foldable and
-// phone bands never take it. The line's words, keys, focus, save chip and reason are the line's own
-// (verdict/flow-line.ts, verdict/flow-reason.ts); this part decides when, places the panel and draws the summaries.
-
-// The panel's room in px, as the CSS draws it (verdict-panel.css --pv-panel-w, --pv-panel-gap): the margin right of a
-// page holds the panel and its gap, and the left margin keeps at least PANEL_LEFT_MARGIN. The lines go beside the pages
-// when the PDF area's inner width less the page's is PANEL_ENTER_ROOM or more, and back under them below
-// PANEL_EXIT_ROOM; in between they stay as they are.
-const PANEL_WIDTH = 280,
-  PANEL_GAP = 24,
-  PANEL_LEFT_MARGIN = 24,
-  PANEL_HYSTERESIS = 32;
-const PANEL_EXIT_ROOM = PANEL_WIDTH + PANEL_GAP + PANEL_LEFT_MARGIN,
-  PANEL_ENTER_ROOM = PANEL_EXIT_ROOM + PANEL_HYSTERESIS;
-let IS_BESIDE_PAGES = false; // the lines stand beside the pages now: one panel, a summary under each page
-// The room the PDF area leaves beside the pages: its inner width less the widest page's width at the scale on screen -
-// below 0 for a page wider than the area - or null while the area is not drawn (the changes view): the lines then stay
-// as they are. One width for the whole document, so the reading page never decides it and scrolling never turns the
-// panel on or off. The widest, not the most common: a wider page's block would take the panel's margin past the area,
-// the column would grow with it, and every page would move right under the panel. With it every page stands beside the
-// panel, on one axis (verdict-panel.css).
-function measureBesideRoom() {
-  const area = $('#left');
-  if (!META || !Array.isArray(META.pages) || !META.pages.length || !area.getClientRects().length) return null;
-  return pdfAreaInnerWidth() - pageWidth(widestPagePoints(), PAGE_SCALE);
-}
-// Whether the lines should stand beside the pages: the wide band, a document with page lines, and the room - with
-// hysteresis around the bar. They stay as they are while the band settles (BAND_TIMER): moved at the old band's new
-// width they would stack, the space under a page would grow, and the re-fit that follows would take its spot from there
-// and leave the page read off its place. bandSettle looks again once the band has settled.
-function shouldStandBeside() {
-  // a syllable being composed in the reason keeps the lines where they are until it ends and its key lets the field go
-  if (isComposingNow() || BAND_TIMER) return IS_BESIDE_PAGES;
-  if (LAYOUT !== LAYOUT_MODE.WIDE || !pageVerdictsOn()) return false;
-  const room = measureBesideRoom();
-  if (room === null) return IS_BESIDE_PAGES;
-  return IS_BESIDE_PAGES ? room >= PANEL_EXIT_ROOM : room >= PANEL_ENTER_ROOM;
-}
-// Sets IS_BESIDE_PAGES and the body's class for it (body.pv-beside). No drawing.
-function applyBeside(on) {
-  IS_BESIDE_PAGES = on;
-  document.body.classList.toggle('pv-beside', on);
-}
-// Whether the room crossed its bar since the lines were drawn (stickReadingLine: a resize, the pin panel, a zoom, the
-// frame after it): they are drawn again, beside or under the pages. Whether it did.
-function redrawOnBesideChange() {
-  if (shouldStandBeside() === IS_BESIDE_PAGES) return false;
-  verdictLineRenderer().drawPageVerdicts();
-  return true;
-}
-// The reading page held while the lines move (startBesideTurn to settleBesideTurn), 0 otherwise: read from the layout
-// between the two it would be another page - the blocks change their height, and only the settling puts the spot back -
-// and a reason being typed would move on, its half text written and the digits after it taken as verdict keys. A var:
-// pageUnderReadingLine reads it.
-var HELD_READING_PAGE = 0;
-// The reading page held while the pages are built again (refreshDoc), until the reading spot is back: read from the new
-// column before that, it would be a neighbour, and the reason being typed on the panel would be moved on from - written
-// and closed.
-var BUILD_READING_PAGE = 0;
-// The page under the reading line - the one the section strip and the page count name, readingDepth under the PDF
-// area's top - while the pages are shown and the document has page lines; 0 otherwise. Read from the layout as it is
-// now.
-function pageUnderReadingLine() {
-  // the lines are moving beside or under the pages (verdict/view-panel.ts)
-  if (HELD_READING_PAGE) return HELD_READING_PAGE;
-  if (BUILD_READING_PAGE) return BUILD_READING_PAGE; // the pages are being built again (refreshDoc)
-  if (!pageVerdictsOn() || document.body.classList.contains('revision-open') || !$('#left').getClientRects().length)
-    return 0;
-  const anchor = topAnchor(readingDepth($('#left')));
-  return anchor ? anchor.page : 0;
-}
-// The reading page when it has a line (pageTakesVerdict), else 0: its line floats and names its figure
-// (READING_LINE_PAGE).
-function readingPageWithLine() {
-  const page = pageUnderReadingLine();
-  return page && pageTakesVerdict(page) ? page : 0;
-}
-
-// Before the lines are drawn (drawPageVerdicts): follows the room. When it crossed its bar every line goes and new ones
-// come, so what the person has must be carried over: the reading page, the point of it under the reading line, and the
-// focus. Null when the lines stay where they are. A composition cannot cross: its field goes, and with it its end.
-function startBesideTurn() {
-  const on = shouldStandBeside();
-  if (on === IS_BESIDE_PAGES) return null;
-  const area = $('#left'),
-    active = focusedElement(),
-    field = isReasonField(active) ? active : null,
-    at = pageUnderReadingLine();
-  const keep = {
-    spot: area.scrollTop > 0 ? topAnchor(readingDepth(area)) : null,
-    inLine: !!active && !!active.closest && !!active.closest('#doc .pv'),
-    caret: field ? [field.selectionStart, field.selectionEnd] : null,
-    popAct: (!!active && !!active.closest && !!active.closest('#doc .pv-pop') && !field && active.dataset.act) || '',
-    ctl: describeControl(active),
-  };
-  if (field) setComposingField(null);
-  HELD_READING_PAGE = at;
-  applyBeside(on);
-  return keep;
-}
-// The lines have moved and are fitted: the point that was under the reading line is there again, so the page in view
-// does not shift and the reading page is the one held (a rounded scroll position may fall a pixel off a page's edge:
-// taken back). A reading line in the space above the page (the spot's gap) stands that far above it again, as far as
-// the new space keeps it past the page before, or that page would be the one read. The space changes with the lines, so
-// the page before moves by the difference: the page read is the one held.
-function settleBesideTurn(kept) {
-  HELD_READING_PAGE = 0;
-  const spot = kept.spot,
-    pageElement = spot ? document.getElementById('p' + spot.page) : null;
-  if (!spot || !pageElement) return;
-  const area = $('#left'),
-    y = () => area.getBoundingClientRect().top + readingDepth(area),
-    rect = pageElement.getBoundingClientRect(),
-    up = document.getElementById('p' + (spot.page - 1)),
-    room = up ? rect.top - up.getBoundingClientRect().bottom : Infinity,
-    gap = Math.min(spot.gap, Math.max(0, room - 2));
-  area.scrollTop += rect.top + spot.frac * rect.height - gap - y();
-  const settled = pageElement.getBoundingClientRect();
-  if (settled.bottom <= y()) area.scrollTop -= 2;
-  else if (!gap && settled.top > y()) area.scrollTop += 2;
-}
-// After the lines moved: a save chip stands on its pin's new line (drawChips, else its undo goes to the status line),
-// and the reason field that had the focus has it again with its caret, or the popover's button its focus - what is
-// typed next stays text, never a verdict key. Any other control focused on a line has the focus on the same control of
-// its moved line (findControlAgain). A focus on another page's line, which the panel does not show, goes to the PDF
-// area, not to nothing.
-function finishBesideTurn(kept) {
-  drawChips();
-  const field = kept.caret ? findReasonField() : null;
-  if (field && kept.caret) {
-    field.focus({ preventScroll: true });
-    field.setSelectionRange(kept.caret[0], kept.caret[1]);
-    return;
-  }
-  const button = kept.popAct ? findMaybe(document, '#doc .pv-pop [data-act="' + kept.popAct + '"]', HTMLElement) : null;
-  if (button) {
-    button.focus({ preventScroll: true });
-    return;
-  }
-  const active = document.activeElement;
-  if (!kept.inLine || (active && active !== document.body)) return;
-  const control = findControlAgain(kept.ctl);
-  if (control) {
-    control.focus({ preventScroll: true });
-    return;
-  }
-  searchToPage();
-}
-// A control focused on a line, as the lines move (startBesideTurn): its line's page and what names it among that line's
-// controls - its action and, where several share one, its word (data-key), the pin it leads to (data-ref), its id or
-// its message (a save chip's button, data-n). null for none, the reason field and the popover's buttons (carried on
-// their own).
-function describeControl(
-  element,
-) {
-  if (!(element instanceof HTMLElement) || !element.closest || element.closest('.pv-pop') || isReasonField(element))
-    return null;
-  const line = findClosest(element, '#doc .pv', HTMLElement);
-  const act = element.dataset.act || '';
-  if (!line || !act) return null;
-  return {
-    page: line.dataset.page || '',
-    act,
-    key: element.dataset.key || '',
-    ref: element.dataset.ref || '',
-    id: element.dataset.id || '',
-    n: element.dataset.n || '',
-  };
-}
-// The same control on the moved line of that page - beside the pages or under one - shown, or null (the panel shows
-// another page now). The focus lands there: on the PDF area it would lose its place, and Enter on [이유 추가] would not
-// write the reason.
-function findControlAgain(described) {
-  const line = described ? document.querySelector('#doc .pv[data-page="' + CSS.escape(described.page) + '"]') : null;
-  if (!described || !line) return null;
-  return (
-    findAll(line, '[data-act="' + CSS.escape(described.act) + '"]', HTMLElement).find(
-      (element) =>
-        (element.dataset.key || '') === described.key &&
-        (element.dataset.ref || '') === described.ref &&
-        (element.dataset.id || '') === described.id &&
-        (element.dataset.n || '') === described.n &&
-        element.getClientRects().length > 0,
-    ) || null
-  );
-}
-
-// ---------------- The panel
-// The panel (#pv-panel): a page verdict line of its own, in the last child of the pages' column (#pv-panel-at) - so
-// every '#doc .pv[data-page]' look-up of the reading page's line finds it, the DOM's Tab from its last control leaves
-// the pages (to the pin panel), and a rebuild of the column (buildDoc) takes it away with the pages. #pv-panel-at has
-// no height and is sticky to the PDF area's top, so the panel stays in view while it stays in the area's scroll chain:
-// PageDown, the arrows, Home and End on one of its controls and a wheel over it move the pages, by the browser's own
-// steps, as on a line under a page. Fixed to the window it would be out of that chain: after a key save the keys and
-// the wheel would move nothing, and the next digit would change the same page's verdict.
-function ensurePanel() {
-  let panel = document.getElementById('pv-panel');
-  if (!panel) {
-    const at = document.createElement('div');
-    at.id = 'pv-panel-at';
-    panel = document.createElement('div');
-    panel.id = 'pv-panel';
-    panel.className = 'pv pv-panel pv-stack';
-    panel.dataset.tipAt = 'left'; // its descriptions stand left of it (platform/tooltip.ts)
-    at.appendChild(panel);
-    $('#doc').appendChild(at);
-    verdictLineRenderer().watchLineChips(panel);
-  }
-  return panel;
-}
-function removePanel() {
-  const at = document.getElementById('pv-panel-at');
-  if (at) at.remove();
-}
-// Fills the panel with the reading page's line (READING_LINE_PAGE). A page that takes no verdict (a list page, a
-// comparison board) names itself in one form whatever its title looks like - the page ('2쪽') on the name's row and the
-// map's whole title, if it has one, on the title's row (quietPageTitle) - and says it takes none, without words. The
-// verdict pages' split of a title at its first ' · ' (pageLineName) would put a board's '비교판' beside its page and
-// leave a list page's title out. A save chip on the panel for a pin of another page goes to the status line with its
-// undo (chipAway), as a chip whose mark is not drawn does: the panel does not show the verdict it undoes.
-function fillPanel(map, verdicts, leaveReasonOffPage) {
-  const panel = ensurePanel(),
-    readingPage = READING_LINE_PAGE,
-    at = heldPanelPage() || pageUnderReadingLine(),
-    list = readingPage ? map.get(readingPage) || [] : [];
-  leavePanelPage(panel, at, leaveReasonOffPage);
-  const chip = findMaybe(panel, ':scope>.nt-chip', HTMLElement);
-  if (chip && !list.some((x) => x.id === pinOfChip(chip))) chipAway(chip);
-  if (readingPage) {
-    panel.classList.remove('pv-quiet');
-    verdictLineRenderer().fillPageLine(panel, readingPage, map.get(readingPage), verdicts);
-    placePanel();
-    flashOnArrival(readingPage);
-    return;
-  }
-  LINE_TEXT.delete(panel);
-  panel.classList.add('pv-quiet');
-  panel.classList.remove('reading');
-  panel.dataset.page = String(at || 0);
-  delete panel.dataset.pin;
-  panel.setAttribute('role', 'group');
-  panel.setAttribute('aria-label', at ? translateTemplate('{page}쪽 판정', { page: at }) : translate('판정'));
-  const title = at ? quietPageTitle(at) : '';
-  setHtml(
-    panel,
-    html`<span class="pv-fig" translate="no"><span class="pv-fig-id">${at ? translateTemplate('{page}쪽', { page: at }) : ''}</span>${title ? html`<span class="pv-fig-t">${title}</span>` : ''}</span>\
-<span class="pv-t"><span class="pv-s pv-none">${translate('이 쪽은 판정을 받지 않습니다')}</span></span>`,
-  );
-  placePanel();
-  flashOnArrival(at);
-}
-// The title the map gives page `page` of a figure document, whole ('' for none, or for a view-only PDF, which has no
-// map).
-function quietPageTitle(page) {
-  const facts = META && isFigureKind(META.kind) && Array.isArray(META.pages) ? META.pages[page - 1] : null;
-  return facts && facts.title ? String(facts.title) : '';
-}
-// Whether the panel shows another page than the one under the reading line (at, verdict or none). Under the pages:
-// never.
-function isPanelStale(at) {
-  const panel = document.getElementById('pv-panel');
-  return IS_BESIDE_PAGES && !!panel && panel.dataset.page !== String(at);
-}
-// The panel is about to show another page than the one it shows: what the person has on it stays with the page they
-// left. An open reason is moved on from as the reading page leaves it (leaveReason), and a focus on a control goes to
-// the PDF area, as one on a left line's does (moveFocusOffPage). This must come before the filling: the morph keeps the
-// element and hands it to the new page, so Enter or Space on '채택' would press the next page's word, and a control
-// that goes would leave the focus on nothing.
-function leavePanelPage(panel, at, leaveReasonOffPage) {
-  if (panel.dataset.page === String(at)) return;
-  leaveReasonOffPage(at);
-  const active = document.activeElement;
-  if (!!active && panel.contains(active)) searchToPage();
-}
-// The pin a save chip is for (its notice's), 0 for none.
-function pinOfChip(chip) {
-  let pin = 0;
-  NOTICES.forEach((notice) => {
-    if (notice.el === chip) pin = notice.pin || 0;
-  });
-  return pin;
-}
-// The panel's place: --pv-panel-gap right of the widest page on the reading page's axis (page 1 before there is one) -
-// one place for pages of every width - its top at the PDF area's top padding, where #pv-panel-at sticks: it stands at
-// the column's end, and the inset from the bottom of what a sticky box may use (the area less its padding) to that top
-// pulls it up, so its height stays nothing. Taller than the area shows (a short window, a long conflict note in the
-// popover) - or reaching down to a card over the area (findPanelFoot) - the panel scrolls inside (.pv-tall). Only then:
-// a scroller clips what stands outside it, the pressed word's context under the panel, and that context's box would
-// bring a scroll bar with it. Once a frame with stickReadingLine.
-function placePanel() {
-  const panel = document.getElementById('pv-panel'),
-    at = document.getElementById('pv-panel-at');
-  if (!panel || !at || !IS_BESIDE_PAGES) return;
-  const area = $('#left'),
-    areaRect = area.getBoundingClientRect(),
-    style = getComputedStyle(area);
-  const page = Number(panel.dataset.page) || pageUnderReadingLine() || 1,
-    pageElement = document.getElementById('p' + page) || document.getElementById('p1');
-  if (!pageElement) return;
-  const paddingTop = parseFloat(style.paddingTop),
-    inset = Math.max(0, area.clientHeight - paddingTop - parseFloat(style.paddingBottom)) + 'px';
-  if (at.style.bottom !== inset) at.style.bottom = inset;
-  const rect = pageElement.getBoundingClientRect(),
-    right = rect.left + (rect.width + pageWidth(widestPagePoints(), PAGE_SCALE)) / 2;
-  const x =
-    Math.round(
-      Math.min(right + PANEL_GAP, areaRect.left + area.clientWidth - PANEL_WIDTH) - at.getBoundingClientRect().left,
-    ) + 'px';
-  if (panel.style.left !== x) panel.style.left = x;
-  const foot = findPanelFoot(
-    areaRect.top + paddingTop,
-    areaRect.top + area.clientHeight,
-    at.getBoundingClientRect().left + parseFloat(x),
-  );
-  const room = Math.max(0, Math.floor(foot - areaRect.top - paddingTop - PANEL_GAP)),
-    was = panel.classList.contains('pv-tall'),
-    tall = (was ? panel.scrollHeight + 2 : panel.offsetHeight) > room,
-    height = tall ? room + 'px' : '';
-  if (tall !== was) panel.classList.toggle('pv-tall', tall);
-  if (panel.style.maxHeight !== height) panel.style.maxHeight = height;
-}
-// How far down the panel may reach, in the window's px: the PDF area's bottom (bottom), or the top of a card laid over
-// the area's right side under the panel - with the pin panel closed its tool bar, a banner and the status line float at
-// the area's bottom right (side-panel.css) - whichever is higher, so a tall panel scrolls above them. Over its bottom,
-// the status line's hint would cover the reason field's last line and its focus ring. top: the panel's top; left: its
-// left edge.
-const OVER_AREA_IDS = ['bar2', 'banner', 'status-wide'];
-function findPanelFoot(top, bottom, left) {
-  let foot = bottom;
-  for (const id of OVER_AREA_IDS) {
-    const element = document.getElementById(id);
-    if (!element || !element.getClientRects().length) continue;
-    const rect = element.getBoundingClientRect();
-    if (rect.height && rect.left < left + PANEL_WIDTH && rect.right > left && rect.top > top && rect.top < foot)
-      foot = rect.top;
-  }
-  return foot;
-}
-// The panel's line is laid out in rows (.pv-stack: the name, the words, the state, the reason) and never measured for
-// one row: there is room for each part's whole width, so nothing gives way. Its save chip and the reason popover stand
-// in its flow under the state (verdict-panel.css): the words above never move.
-function fitPanel(panel) {
-  panel.classList.remove(
-    'pv-tight',
-    'pv-early-out',
-    'pv-t-kept',
-    'pv-chip-short',
-    'pv-chip-bare',
-    'pv-chip-wait',
-    'pv-kw',
-  );
-  panel.classList.add('pv-stack');
-  panel.style.removeProperty('--pv-t-h');
-  panel.style.removeProperty('--pv-chip-r');
-  panel.style.removeProperty('--pv-chip-y');
-  panel.style.width = '';
-  panel.style.marginLeft = '';
-  const group = panel.querySelector(':scope>.vd-btns');
-  if (group) fitWrappedWords(group);
-  keepFocusOnLine([panel]);
-}
-// Brings page `page` to the reading place: its top at the PDF area's top padding when the page reaches past the reading
-// line (readingDepth), else centred on that line - so the reading page is that page. smooth: a glide (a card's [보기]).
-function bringPage(page, smooth) {
-  const at = bringScrollTop(page);
-  if (at === null) return;
-  if (smooth) {
-    glideTo(at);
-    arrivalWatch(() => bringScrollTop(page));
-  } else {
-    endJumpForScroll();
-    $('#left').scrollTop = at;
-  }
-}
-/** The scrollTop of that reading place, or null without the page. */
-function bringScrollTop(page) {
-  const area = $('#left'),
-    pageElement = document.getElementById('p' + page);
-  if (!pageElement) return null;
-  const areaRect = area.getBoundingClientRect(),
-    rect = pageElement.getBoundingClientRect(),
-    pad = parseFloat(getComputedStyle(area).paddingTop),
-    depth = readingDepth(area);
-  const top = rect.height > depth - pad + 24 ? pad : depth - rect.height / 2;
-  return area.scrollTop + rect.top - areaRect.top - top;
-}
-
-// ---------------- The summary under each page
-// The summary's words: what its row says, for its name.
-function summaryLabel(page, list) {
-  const cur = list && list[0],
-    key = cur && verdictOf(cur);
-  return (
-    pageLineName(page).id +
-    ' · ' +
-    (cur && key
-      ? translate('판정') + ' #' + cur.id + ' ' + verdictLabel(key) + ' · ' + verdictStateWord(cur)
-      : translate('판정 없음'))
-  );
-}
-// '6쪽 · PL17 · 판정 #7 채택 · 처리 대기' (or '판정 없음') under every page that takes a verdict, and '초안 있음' where
-// a reason draft waits for that page - a line would mark it, and the panel shows only the reading page: one row of one
-// height whatever it says, so neither a verdict changing it nor the reading page changing moves the pages. A press
-// brings that page to the panel (goToSummaryPage). Not a Tab stop - the keyboard has the panel, and PageDown brings the
-// next page to it.
-function summaryHtml(page, list) {
-  const cur = list && list[0],
-    key = cur && verdictOf(cur),
-    sep = html`<span class="pv-sep" aria-hidden="true">·</span>`;
-  const state =
-    cur && key
-      ? html`${translate('판정')} #${cur.id} <b class="vd-w" translate="no">${verdictLabel(key)}</b>${sep}${verdictStateWord(cur)}`
-      : html`<span class="pv-none">${translate('판정 없음')}</span>`;
-  const ownDraft = cur && canCancelVerdict(cur) ? getDraft(DOC, cur.id) : null,
-    draft =
-      !!getDraft(DOC, 'p' + page) || (!!ownDraft && !!cur && ownDraft.text.trim() !== String(cur.note || '').trim());
-  return html`<span class="pv-sum-id" translate="no">${pageLineName(page).id}</span>${sep}<span class="pv-sum-s">${state}${draft ? html`${sep}<span class="pv-sum-draft">${translate('초안 있음')}</span>` : ''}</span>`;
-}
-// Draws (beside the pages) or takes away (under them) every page's summary, after its page. New rows are watched for
-// being far from the view (watchFarLines: a far row is skipped like a far line).
-function drawSummaries(map) {
-  const made = [];
-  findAll(document, '#doc .pgw', HTMLElement).forEach((block) => {
-    const page = Number(block.dataset.page) || 0;
-    let summary = findMaybe(block, ':scope>.pv-sum', HTMLElement);
-    if (!IS_BESIDE_PAGES || !pageTakesVerdict(page)) {
-      if (summary) summary.remove();
-      return;
-    }
-    if (!summary) {
-      summary = document.createElement('button');
-      summary.setAttribute('type', 'button');
-      summary.className = 'pv-sum';
-      summary.tabIndex = -1;
-      summary.dataset.act = 'pv-sum';
-      summary.dataset.page = String(page);
-      block.appendChild(summary);
-      made.push(summary);
-    }
-    const markup = summaryHtml(page, map.get(page));
-    if (summary.dataset.t !== markup.text) {
-      summary.dataset.t = markup.text;
-      setHtml(summary, markup);
-    }
-    const say = translateTemplate('{state} · 판정 패널로', { state: summaryLabel(page, map.get(page)) });
-    summary.setAttribute('aria-label', say);
-    summary.dataset.tipPress = say;
-  });
-  if (made.length && typeof IntersectionObserver !== 'undefined') watchFarLines(made, $('#left').clientHeight);
-  markReadingSummary();
-}
-// The reading page's summary is bold (.on): the page the panel shows - a weight, never a height.
-function markReadingSummary() {
-  const readingPage = String(IS_BESIDE_PAGES ? READING_LINE_PAGE || 0 : 0);
-  findAll(document, '#doc .pv-sum.on', HTMLElement).forEach((element) => {
-    if (element.dataset.page !== readingPage) element.classList.remove('on');
-  });
-  const summary = document.querySelector('#doc .pv-sum[data-page="' + readingPage + '"]');
-  if (summary) summary.classList.add('on');
-}
-// ---------------- A jump's glide
-// A jump to a far page (the outline, the page list, a card's [보기]) glides past every page between, and the digits and
-// Enter wait meanwhile (isAutoScrolling). The panel keeps the page it shows and is filled once, where the jump lands:
-// filled for every page passed it would change many times a second. The reading page it shows (READING_LINE_PAGE), the
-// bold summary, an open reason and the keys' page wait with it; the section strip names the pages passed.
-// stickReadingLine asks: the page held, or 0 when nothing is (under the pages, at rest, a panel that names no page).
-// The glide's end - its scrollend, else the guard's own end - draws the panel again, so at rest the panel, the section
-// strip and the keys name one page.
-let HOLD_TIMER = undefined;
-function heldPanelPage() {
-  if (!IS_BESIDE_PAGES || !isAutoScrolling()) return 0;
-  const panel = document.getElementById('pv-panel'),
-    page = panel ? Number(panel.dataset.page) || 0 : 0;
-  if (!page) return 0;
-  clearTimeout(HOLD_TIMER);
-  HOLD_TIMER = setTimeout(
-    stickSoon,
-    Math.min(1000, Math.max(0, (HAS_SCROLLEND ? 1000 : 160) - (performance.now() - LAST_SCROLL_AT)) + 16),
-  );
-  return page;
-}
-// The reading page with a line as the lines are drawn (drawPageVerdicts): the held one while a glide holds the panel -
-// a list read again on the way would fill it with a page passed - else the page under the reading line
-// (readingPageWithLine).
-function heldReadingPage() {
-  const held = heldPanelPage();
-  return held ? (pageTakesVerdict(held) ? held : 0) : readingPageWithLine();
-}
-// The panel flashes for a card's [보기] once it shows page `page`: at once when it does, else when a glide lands and
-// fills it (flashOnArrival) - flashed as the glide begins, it would light the page being left and be over before the
-// landing. The wait is bounded (FLASH_WAIT_MS): a hand that takes the pages over and stays on the page shown fills
-// nothing, and a later visit to the card's page must not flash.
-let FLASH_WAIT = { page: 0, until: 0 };
-const FLASH_WAIT_MS = 3000;
-function flashPanelOn(page) {
-  const panel = document.getElementById('pv-panel');
-  FLASH_WAIT = { page: 0, until: 0 };
-  if (panel && panel.dataset.page === String(page)) {
-    flashPanel(panel);
-    return;
-  }
-  FLASH_WAIT = { page, until: performance.now() + FLASH_WAIT_MS };
-}
-// The panel was filled with page `page` (fillPanel): the first filling at rest after a flash was asked for ends the
-// wait, and flashes if it is that page (a hand that took the pages elsewhere lands on another).
-function flashOnArrival(page) {
-  const waiting = FLASH_WAIT;
-  if (!waiting.page || isAutoScrolling()) return;
-  FLASH_WAIT = { page: 0, until: 0 };
-  const panel = document.getElementById('pv-panel');
-  if (waiting.page === page && performance.now() < waiting.until && panel) flashPanel(panel);
-}
-function flashPanel(panel) {
-  panel.classList.remove('flash');
-  void panel.offsetWidth;
-  panel.classList.add('flash');
-  clearTimeout(panel._flT);
-  panel._flT = setTimeout(() => panel.classList.remove('flash'), 1200);
-}
-// ---------------- Keys the panel needs of its own
-// The panel stands after the pages in the DOM, so what stands on the reading page comes by hand. Its Tab stops: its
-// marks.
-function markStops(page) {
-  const block = document.querySelector('#doc .pgw[data-page="' + page + '"]');
-  return block ? [...block.querySelectorAll(TABBABLE)].filter(isTabStop) : [];
-}
-// A tall panel (.pv-tall) scrolls inside. A control the keyboard focuses there comes whole into its view, focus ring
-// and all: the reason popover's Tab loop focuses without scrolling (verdict/flow-reason.ts), which would leave its
-// first word and last control out of sight; the browser's own Tab scrolls only the control's edge to the panel's, which
-// cuts the ring; and the popover's rows change as the focus moves (the field's keys row), after the browser scrolled. A
-// press is left where it is: it is in view, and moving the panel under the pointer would put the caret of a click in
-// the field somewhere else.
-function revealFocused() {
-  const panel = document.getElementById('pv-panel'),
-    active = document.activeElement;
-  if (
-    !panel ||
-    !IS_BESIDE_PAGES ||
-    !panel.classList.contains('pv-tall') ||
-    !(active instanceof HTMLElement) ||
-    !panel.contains(active) ||
-    !active.matches(':focus-visible') ||
-    document.documentElement.dataset.input === 'pointer'
-  )
-    return;
-  const style = getComputedStyle(active),
-    margin = (parseFloat(style.outlineWidth) || 0) + Math.max(0, parseFloat(style.outlineOffset) || 0) + RING_ROOM,
-    panelRect = panel.getBoundingClientRect(),
-    rect = active.getBoundingClientRect();
-  const top = panelRect.top + panel.clientTop,
-    bottom = top + panel.clientHeight;
-  if (rect.top - margin < top || rect.height + 2 * margin > panel.clientHeight)
-    panel.scrollTop -= top - (rect.top - margin);
-  else if (rect.bottom + margin > bottom) panel.scrollTop += rect.bottom + margin - bottom;
-}
-const RING_ROOM = 2; // px kept clear past a revealed control's focus ring
-// Sets BUILD_READING_PAGE, which this module declares, for another module that changes it (ADR-0042 D1); answers the
-// value.
-function setBuildReadingPage(value) {
-  BUILD_READING_PAGE = value;
-  return value;
-}
-
-// Said once while the pages glide: the key was not taken, press it again once they rest.
-function sayGliding() {
-  lineNote('쪽으로 가는 중이라 판정 키를 받지 않았습니다 — 멈춘 뒤 다시 누릅니다', NOTICE_KIND.INFO, null, {
-    source: 'verdict-key',
-    life: NOTICE_LIFE.TIMER,
-  });
-}
-
-function watchPanelNavigation() {
-  // The PDF area's width changes with no window resize (the outline folded or dragged): the room is read again.
-  if (typeof ResizeObserver !== 'undefined')
-    new ResizeObserver(() => {
-      if (LAYOUT === LAYOUT_MODE.WIDE && pageVerdictsOn()) stickSoon();
-    }).observe($('#left'));
-  $('#left').addEventListener('scrollend', () => {
-    if (IS_BESIDE_PAGES) stickSoon();
-  }); // after verdict/flow-line.ts's, which ends the guard
-  // Tab from the reading page's last mark, or from a summary a person went back to, goes to the panel: the DOM's next
-  // stop is a later page's mark, whose focus would scroll the pages there.
-  window.addEventListener('keydown', (event) => {
-    if (
-      event.key !== 'Tab' ||
-      event.shiftKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey ||
-      event.defaultPrevented ||
-      !IS_BESIDE_PAGES
-    )
-      return;
-    const active = focusedElement(),
-      readingPage = readingPageWithLine(),
-      marks = readingPage ? markStops(readingPage) : [];
-    if (!active || !(active === marks[marks.length - 1] || active.classList.contains('pv-sum'))) return;
-    const first = [...ensurePanel().querySelectorAll(TABBABLE)].find(isTabStop);
-    if (first) {
-      event.preventDefault();
-      first.focus({ preventScroll: true });
-    }
-  });
-  // Esc on a control of the panel hands the focus to the PDF area: from there the page keys and Tab work as anywhere on
-  // the pages. A confirm word's Esc lets it go first, and the reason popover's Esc is its own.
-  window.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented || !IS_BESIDE_PAGES) return;
-    const active = document.activeElement;
-    if (!active || !active.closest || !active.closest('#pv-panel') || active.closest('.pv-pop')) return;
-    event.preventDefault();
-    searchToPage();
-  });
-  $('#doc').addEventListener('focusin', (event) => {
-    if (eventClosest(event, '#pv-panel.pv-tall', Element)) requestAnimationFrame(revealFocused);
-  });
 }
 
 // The width of each line and whether it is one row or stacked - per line. A line is its own page's width, never past
@@ -42260,1539 +44009,6 @@ function watchVerdictFold() {
     },
     true,
   );
-}
-
-// Whether a reason session writes the whole note against its rev (a change of a saved reason, or over a newer note
-// seen).
-function replacesWholeNote(session) {
-  return session.mode === 'replace';
-}
-
-// Where a lost write's text sits in `note` when the note is what the write made of the one it was sent against - its
-// pre, its stamp, its text, its post - with nothing after but lines added under it since (a later note_append's
-// '\n(추가 …', or an agent's '\r\n' one), or nothing at all when `exact` (no change came after it): the text's [start,
-// end], else null.
-function lostWriteAt(attempt, note, exact) {
-  if (!note.startsWith(attempt.pre)) return null;
-  let start = attempt.pre.length;
-  if (attempt.stamp) {
-    const match = /^\(추가 \d{1,2}:\d{2}\) /.exec(note.slice(start));
-    if (!match) return null;
-    start += match[0].length;
-  }
-  const end = start + attempt.text.length;
-  if (note.slice(start, end) !== attempt.text || note.slice(end, end + attempt.post.length) !== attempt.post)
-    return null;
-  const rest = note.slice(end + attempt.post.length);
-  return !rest || (!exact && /^\r?\n/.test(rest)) ? [start, end] : null;
-}
-
-// Whether a lost write landed, from the pin as the server reads it now. Every reason write is sent against the rev it
-// read (base_rev), so a write lands only as the change right after that rev, or never - a copy still on its way meets a
-// 409 once anything else changed the pin. So: the pin's rev not past the write's rev - it has not landed (a write to
-// try again, against that same rev: one of the two lands at most); past it, it landed when the note is what it made
-// (lostWriteAt) and, when that was the only change since, the change was this person's (edited_by) and the note is
-// exactly what it made, with no line under it - that change was it, or another one: someone's note that happens to read
-// the same, or a fence that wrote the note back as it was (fenceLostWrites), is not this write. Text the note held
-// already - someone's, or the person's own earlier line - is no sign of it: a reason repeated is a new one. (Two or
-// more changes since leave the note to say it: someone writing the very same text under the same note in that window
-// would read as this write.)
-function hasLanded(attempt, pin) {
-  const revision = typeof pin.rev === 'number' ? pin.rev : 0,
-    one = revision === attempt.rev + 1;
-  return revision > attempt.rev && !!lostWriteAt(attempt, String(pin.note || ''), one) && (!one || isMe(pin.edited_by));
-}
-
-// The edit that writes text into the pin's note for a session, with what it makes of the note (kept as a lost write
-// when its answer is lost) - or null when the pin holds it already; the pin is read from the server just before.
-// Replace mode is the whole note against the rev it was read at (the session's rev) - never the pin's later one, which
-// would write over a note changed meanwhile without the server's 409 - also over an empty note the person chose to
-// write over. A new one is sent against the pin's rev, a note_append too (hasLanded). After a write whose answer was
-// lost (the session's tried) the newest one that landed is the reason: its very text is saved already, and a corrected
-// draft takes its place (a corrected reason, not a second one); lost writes that can no longer land (sent against an
-// older rev, not landed) are let go. Otherwise the text goes into an empty note, or under the note someone wrote
-// (note_append).
-function reasonEditBody(
-  session,
-  text,
-  pin,
-) {
-  const note = String(pin.note || ''),
-    revision = typeof pin.rev === 'number' ? pin.rev : 0;
-  if (replacesWholeNote(session)) {
-    const at = session.rev >= 0 ? session.rev : revision;
-    return note.trim() === text
-      ? null
-      : { body: { note: text, base_rev: at }, sent: { text, rev: at, pre: '', stamp: false, post: '' } };
-  }
-  const got = [...session.tried].reverse().find((attempt) => hasLanded(attempt, pin));
-  session.tried = session.tried.filter((attempt) => attempt === got || attempt.rev >= revision);
-  const at = got ? lostWriteAt(got, note) : null;
-  if (got && at) {
-    if (got.text === text) return null;
-    const pre = note.slice(0, at[0]),
-      post = note.slice(at[1]);
-    return {
-      body: { note: pre + text + post, base_rev: revision },
-      sent: { text, rev: revision, pre, stamp: false, post },
-    };
-  }
-  if (!note.trim())
-    return { body: { note: text, base_rev: revision }, sent: { text, rev: revision, pre: '', stamp: false, post: '' } };
-  return {
-    body: { note_append: text, base_rev: revision },
-    sent: { text, rev: revision, pre: note + '\n', stamp: true, post: '' },
-  };
-}
-
-const NOTE_APPEND_LIMIT = 2000,
-  NOTE_LIMIT = 4000; // the server's (pins/editing): a note_append, a whole note
-
-// Why an edit body would be refused for its length - said instead of sending it, the draft kept - or ''.
-function tooLongReason(body) {
-  const append = body.note_append,
-    note = body.note,
-    format = (x) => x.toLocaleString('en-US');
-  if (typeof append === 'string' && append.length > NOTE_APPEND_LIMIT)
-    return translateTemplate('덧붙일 이유는 {max}자까지입니다(지금 {len}자)', {
-      max: format(NOTE_APPEND_LIMIT),
-      len: format(append.length),
-    });
-  if (typeof note === 'string' && note.length > NOTE_LIMIT)
-    return translateTemplate('메모는 {max}자까지입니다(지금 {len}자)', {
-      max: format(NOTE_LIMIT),
-      len: format(note.length),
-    });
-  return '';
-}
-
-// A change of a saved reason whose write landed though its answer was lost - the pin's rev past the one it was sent
-// against and its note exactly what it wrote (hasLanded): the note the session changes is that one now, at the pin's
-// rev. The person's own text is never shown back as a note changed elsewhere ('지금 메모'), and the next Enter writes
-// over it at once. Returns whether it did.
-function rebaseOnLanded(session, pin) {
-  if (!replacesWholeNote(session) || !session.tried.length) return false;
-  const note = String(pin.note || '');
-  const got = [...session.tried]
-    .reverse()
-    .find((attempt) => note === attempt.pre + attempt.text + attempt.post && hasLanded(attempt, pin));
-  if (!got) return false;
-  session.base = note;
-  session.rev = typeof pin.rev === 'number' ? pin.rev : session.rev;
-  session.tried = [];
-  session.conflict = null;
-  return true;
-}
-
-// A rebuild of the pages (buildDoc) takes the open popover away with them, and a focus in it would fall to nothing:
-// what is typed on would be lost and a digit would save a verdict. Before it, holdReasonFocus notes the focus in the
-// session's popover - its field with the selection, or one of its controls; null when the focus is anywhere else, which
-// the rebuild leaves alone. After it, restoreReasonFocus gives the focus back to the same place in the popover drawn
-// again, beside the pages or under one - while it is still on nothing. An input method's composition ends with the old
-// field (the session's text holds what it had composed). A popover not drawn again leaves the keys typed on no verdict
-// keys (KEY_GUARD).
-
-function holdReasonFocus() {
-  const session = REASON_SESSION,
-    active = focusedElement(),
-    pop = active ? active.closest('#doc .pv-pop') : null;
-  if (!session || !active || !pop || pop.getAttribute('data-id') !== 's' + session.sid) return null;
-  if (isReasonField(active))
-    return {
-      sid: session.sid,
-      sel: [active.selectionStart, active.selectionEnd, active.selectionDirection || 'none'],
-      act: '',
-    };
-  return { sid: session.sid, sel: null, act: active.dataset.act || '' };
-}
-
-function restoreReasonFocus(held) {
-  const active = document.activeElement;
-  if (!held || (active && active !== document.body)) return;
-  const session = REASON_SESSION,
-    pop =
-      session && session.sid === held.sid ? document.querySelector('#doc .pv-pop[data-id="s' + held.sid + '"]') : null;
-  const control = !pop
-    ? null
-    : held.sel
-      ? findMaybe(pop, '.pv-reason', HTMLElement)
-      : held.act
-        ? findMaybe(pop, '[data-act="' + held.act + '"]', HTMLElement)
-        : null;
-  if (!control) {
-    setKeyGuard(true);
-    return;
-  }
-  control.focus({ preventScroll: true });
-  if (held.sel && isReasonField(control)) control.setSelectionRange(held.sel[0], held.sel[1], held.sel[2]);
-}
-
-// Brings page `page`'s line into view and puts the focus on its draft's mark ('초안 있음') - before the saved reason,
-// which comes first on the line and opens the popover too - else its reason control (focusLine).
-function showDraftLine(page) {
-  if (IS_BESIDE_PAGES) {
-    bringPage(page);
-    verdictLineRenderer().stickReadingLine();
-  } // beside the pages the panel is the line, once the page is read (verdict/view-panel.ts)
-  const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
-  if (!line) return;
-  if (!IS_BESIDE_PAGES) {
-    const block = line.parentElement || line;
-    endJumpForScroll();
-    block.scrollIntoView({ block: block.getBoundingClientRect().height <= $('#left').clientHeight ? 'center' : 'end' });
-  }
-  requestAnimationFrame(() => {
-    if (isReasonField(document.activeElement)) return; // the mark was already pressed: its field keeps the focus
-    const mark = findMaybe(document, '#doc .pv[data-page="' + page + '"] .pv-draft', HTMLElement);
-    if (mark) mark.focus({ preventScroll: true });
-    else if (!focusLine(page)) searchToPage();
-  });
-}
-
-// Closes the popover. Closed on purpose (back: Esc, Enter after its save, [닫기], [지우기], [접기]) the focus stays on
-// its own page: on the line's reason control ([이유 추가], the saved reason, '초안 있음' - whichever the line shows
-// now), else the pressed word, else the line's first word - never the PDF area, from which the next Tab would go to the
-// first page's line and scroll the document there. Closed by moving on with the focus inside, the focus goes to the PDF
-// area.
-function closeReasonPopover(back) {
-  const session = REASON_SESSION,
-    pop = document.querySelector('#doc .pv-pop'),
-    had = !!pop && pop.contains(document.activeElement);
-  setReasonSession(null);
-  verdictLineRenderer().drawPageVerdicts();
-  if (!back) {
-    if (had) searchToPage();
-    return;
-  }
-  if (!session || !focusLine(session.page)) searchToPage();
-}
-
-// Puts the focus on page `page`'s line: its reason control, else its pressed word, else its first word. Returns whether
-// it did.
-function focusLine(page) {
-  const line = document.querySelector('#doc .pv[data-page="' + page + '"]');
-  if (!line) return false;
-  const control =
-    findMaybe(line, '[data-act="pv-reason-open"]', HTMLElement) ||
-    findMaybe(line, '.vd-b[aria-pressed="true"]', HTMLElement) ||
-    findMaybe(line, '.vd-b', HTMLElement);
-  if (!control) return false;
-  control.focus({ preventScroll: true });
-  return true;
-}
-
-// Puts the focus in the open field, its caret at the end.
-function focusReasonField() {
-  const field = findReasonField();
-  if (!field || field.disabled) return;
-  field.focus({ preventScroll: true });
-  const end = field.value.length;
-  field.setSelectionRange(end, end);
-}
-
-// What a reason session's verdict is about, by a short name for the status line: its page's target while its document
-// is on screen ('PL16'), else its document's name.
-function reasonTargetName(session) {
-  return targetNameOn(session.doc, session.page, session.id);
-}
-
-// The same for verdict pin id (0 while it has none) about page `page` of document doc.
-function targetNameOn(doc, page, id) {
-  if (doc === DOC) return pageTargetShort(page);
-  const entry = doc ? docInfo(doc) : null;
-  return (entry && entry.name) || (id ? '#' + id : translateTemplate('{page}쪽', { page }));
-}
-
-// ---------------- The popover and the line's reason
-// What the popover says of its draft: '저장 중…' while it writes, '저장됨' with a check when its text is the saved
-// reason, '저장 안 됨' when it is not written yet, nothing when empty.
-function popoverState(session) {
-  if (session.writing || session.saveWhenBound) return { text: translate('저장 중…'), cls: 'busy' };
-  const text = session.text.trim();
-  if (!text) return { text: '', cls: '' };
-  return text === session.saved || text === session.base.trim()
-    ? { text: translate('저장됨'), cls: 'ok' }
-    : { text: translate('저장 안 됨'), cls: 'warn' };
-}
-
-// What the keys do now, under the field: with a fine pointer and the focus in it, Enter saves (and with nothing typed
-// Esc closes); after a first Esc, what the second does. With touch only the second press of [닫기] is said. The digits
-// are not mentioned: in the field they are text.
-function popoverHint(session, focused) {
-  const fine = matchMedia('(pointer:fine)').matches;
-  if (session.escArm === 'btn') return translate('[닫기]를 한 번 더 누르면 이 이유를 버립니다');
-  if (!fine) return '';
-  if (session.escArm) return translate('Esc 한 번 더 누르면 이 이유를 버립니다');
-  if (!focused) return '';
-  return session.text.trim() ? translate('Enter 저장') : translate('Enter 저장') + ' · ' + translate('Esc 닫기');
-}
-
-// The popover on page `page`'s line while its session is open there (a person who may make a verdict): a labelled,
-// non-modal group - the field, then one row: whose reason it is ('판정 #16 보류 이유', '판정 #16 보류 · 저장된 이유
-// 수정' when it changes a saved one, '#15 채택에서 옮김' after a move), the draft's state, the keys, and [지우기] (a
-// saved reason), [접기] (a draft, not while it is being written: the popover folds to the line's '초안 있음'), [닫기],
-// [저장]. When a write found the note changed elsewhere, a row above the field shows that note whole (scrolling when
-// long) with [메모 보기] and [그 위에 쓰기]. The keys' line is always there (aria-describedby never points at nothing),
-// empty when there is nothing to say. The field is drawn empty; its text is put in after drawing (fillReasonField),
-// never as markup a redraw could put back under the caret or an input method.
-function reasonPopoverHtml(page) {
-  const session = isReasonOpenOn(page) && canVerdict() ? REASON_SESSION : null;
-  if (!session) return '';
-  const active = document.activeElement,
-    focused = isReasonField(active) && active.dataset.id === 's' + session.sid,
-    state = popoverState(session),
-    hint = popoverHint(session, focused);
-  const word = verdictLabel(session.key),
-    who = !session.id
-      ? translateTemplate('{word} 판정 이유 · 판정 저장 중', { word })
-      : replacesWholeNote(session) && session.base.trim()
-        ? translateTemplate('판정 #{id} {word} · 저장된 이유 수정', { id: session.id, word })
-        : translateTemplate('판정 #{id} {word} 이유', { id: session.id, word });
-  const from = session.from ? findReasonPin(session.from) : null,
-    moved = session.from
-      ? translateTemplate('#{id} {word}에서 옮김', {
-          id: session.from,
-          word: verdictLabel((from && verdictOf(from)) || ''),
-        })
-      : '';
-  const conflictRow = session.conflict
-    ? html`<div class="pv-pop-cf" role="alert"><span class="pv-pop-cf-t">${translate('그사이 다른 곳에서 메모가 바뀌었습니다 — 지금 메모')}</span>\
-<div class="pv-pop-cf-note" translate="no" tabindex="0">${session.conflict.note || translate('(빈 메모)')}</div><span class="pv-pop-acts">\
-<button type="button" class="btn-ghost btn-sm hit" data-act="pv-reason-see">${translate('메모 보기')}</button>\
-<button type="button" class="btn-sm hit" data-act="pv-reason-reapply" data-tip="${translate('바뀐 메모를 이 글로 바꿉니다')}">${translate('그 위에 쓰기')}</button></span></div>`
-    : '';
-  // never pointing at a line that says nothing (while it writes)
-  const describedBy = hint && !session.writing ? html` aria-describedby="pv-pop-h-${session.sid}"` : '';
-  return html`<div class="pv-pop" role="group" data-id="s${session.sid}" aria-labelledby="pv-pop-to-${session.sid}"${describedBy}>${conflictRow}\
-<textarea class="pv-reason" rows="1" maxlength="4000" autocomplete="off" enterkeyhint="done" data-id="s${session.sid}" data-pin="${session.id}"${session.writing ? html` readonly aria-busy="true"` : ''} \
-placeholder="${translate('이유 (선택)')}" aria-label="${translateTemplate('{who} (선택)', { who })}"${describedBy}></textarea>\
-<div class="pv-pop-f"><span class="pv-pop-to" id="pv-pop-to-${session.sid}" translate="no">${who}${moved ? html`<span class="pv-pop-from"> · ${moved}</span>` : ''}</span>\
-<span class="pv-pop-st${state.cls ? ' ' + state.cls : ''}" aria-live="polite">${state.cls === 'ok' ? lucideIcon('check') : ''}${state.text}</span><span class="pv-pop-h" id="pv-pop-h-${session.sid}">${hint}</span>\
-<span class="pv-pop-acts">${
-    replacesWholeNote(session) && session.base.trim()
-      ? html`<button type="button" class="btn-ghost btn-sm pv-pop-clear hit" data-act="pv-reason-clear" \
-data-tip="${translate('저장한 이유를 지웁니다. 상태 줄의 [되돌리기]가 되살립니다')}">${translate('지우기')}</button>`
-      : ''
-  }\
-${hasUnsavedReason(session) && !session.writing && session.id ? html`<button type="button" class="btn-ghost btn-sm hit" data-act="pv-reason-fold" data-tip="${translate('초안을 둔 채 접습니다. 줄의 [초안 있음]이 다시 엽니다')}">${translate('접기')}</button>` : ''}\
-<button type="button" class="btn-ghost btn-sm hit" data-act="pv-reason-close" data-tip="${translate('닫습니다. 쓰던 이유가 있으면 한 번 더 눌러야 버립니다')}">${translate('닫기')}</button>\
-<button type="button" class="btn-sm pv-pop-save hit" data-act="pv-reason-save"${session.writing || session.conflict ? html` aria-disabled="true"` : ''}>${translate('저장')}</button></span></div></div>`;
-}
-
-// The reason on page `page`'s line, after its state: the saved reason of its current verdict (a check and its first
-// line, .pv-rn) - a button that opens the popover to change it on the person's own open verdict, with a pencil and the
-// name '저장된 이유 수정' -, then (.pv-ra) a kept draft not written yet ('초안 있음', which opens it: a folded popover,
-// a failed write, a reload's other drafts, a page's draft whose verdict went) on any line, or the way to write one for
-// the person's own open verdict without a reason - on the reading line and on the line of the last save
-// (LAST_LINE_SAVE): after a key save, while the keys act on the line (a mouse screen), 'Enter 이유 쓰기' (Enter opens
-// it, openReasonOnEnter); else [이유 추가] - a click save's. Every other line with such a verdict holds that [이유
-// 추가] hidden (the identifier's way, hidden: never shown, focused or heard), which fitPageLines lays out unseen
-// (#doc.pv-measure, components.css): every line is fitted as the reading line it may become, so becoming it or leaving
-// it never stacks or unstacks a line. Every name holds the words the button shows. Nothing for the reason the open
-// popover holds.
-function inlineReason(page, cur) {
-  const open = isReasonOpenOn(page) && !!REASON_SESSION && (!cur || REASON_SESSION.id === cur.id || !REASON_SESSION.id),
-    pageDraft = open ? null : getDraft(DOC, 'p' + page);
-  const sep = html`<span class="pv-sep" aria-hidden="true">·</span>`;
-  const mark = html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-draft hit" data-act="pv-reason-open" \
-aria-label="${translate('초안 있음 — 저장 안 된 이유 초안, 누르면 이어 씁니다')}" data-tip="${translate('저장 안 된 이유 초안이 있습니다 — 누르면 이어 씁니다')}">${translate('초안 있음')}</button></span>`;
-  if (!cur) return pageDraft ? mark : '';
-  const mine = canCancelVerdict(cur),
-    note = String(cur.note || ''),
-    first = note.split('\n')[0];
-  const verdictDraft = open ? null : getDraft(DOC, cur.id),
-    draft = !!verdictDraft && verdictDraft.text.trim() !== note.trim();
-  const ok = html`<span class="pv-ok" aria-hidden="true">${lucideIcon('check')}</span>`;
-  const saved = !note
-    ? ''
-    : mine && !open
-      ? html`<span class="pv-rn">${sep}<button type="button" class="btn-ghost btn-sm pv-note hit" data-act="pv-reason-open" translate="no" \
-aria-label="${translateTemplate('{note} — 저장된 이유 수정, 판정 #{id}', { id: cur.id, note: first })}" data-tip="${translate('저장된 이유 수정')}">${ok}<span class="pv-note-t">${first}</span>${lucideIcon('pencil')}</button></span>`
-      : // open: no box over the popover
-        html`<span class="pv-rn">${sep}<span class="pv-note" translate="no"${open ? '' : html` data-tip="${note}"`}>${ok}${first}</span></span>`;
-  // a key save: its line says the key
-  const keys = KEYED_PAGE === page && LAST_KEY_SAVE === cur.id && matchMedia('(pointer:fine)').matches;
-  const act =
-    (draft || (pageDraft && !verdictDraft)) && mine && !open
-      ? mark
-      : pageDraft && !mine
-        ? mark
-        : !mine || open || note
-          ? ''
-          : READING_LINE_PAGE === page || LAST_LINE_SAVE === cur.id
-            ? keys
-              ? html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" data-act="pv-reason-open" aria-keyshortcuts="Enter" \
-data-tip="${translate('이 판정의 이유를 씁니다. 메모로 붙습니다')}"><kbd class="pv-kbd">Enter</kbd> ${translate('이유 쓰기')}</button></span>`
-              : html`<span class="pv-ra">${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" data-act="pv-reason-open" \
-data-tip="${translate('이 판정의 이유를 씁니다. 메모로 붙습니다')}">${translate('이유 추가')}</button></span>`
-            : // no data-act: no focus or press finds it
-              html`<span class="pv-ra" hidden>${sep}<button type="button" class="btn-ghost btn-sm pv-add hit" tabindex="-1">${translate('이유 추가')}</button></span>`;
-  return html`${saved}${act}`;
-}
-
-// After a line is drawn (fillPageLine): the open field holds the session's text - put in only when it differs and no
-// input method is composing - and its height follows its lines.
-function fillReasonField(line) {
-  const session = REASON_SESSION,
-    field = findMaybe(line, '.pv-pop .pv-reason', HTMLTextAreaElement);
-  if (!session || !field) return;
-  if (field.value !== session.text && COMPOSING_FIELD !== field) {
-    const had = document.activeElement === field;
-    field.value = session.text;
-    if (had) {
-      const end = field.value.length;
-      field.setSelectionRange(end, end);
-    }
-  }
-  growReasonField(field);
-}
-
-// The field's height: its lines, up to its max-height (CSS), from one line.
-function growReasonField(field) {
-  field.style.height = 'auto';
-  field.style.height = Math.ceil(field.scrollHeight + (field.offsetHeight - field.clientHeight)) + 'px';
-}
-
-// Page `page`'s line drawn again now: what its popover says follows the field's text and focus.
-function refillLine(page) {
-  const verdicts = pageVerdictsOn(),
-    line = findMaybe(document, '#doc .pv[data-page="' + page + '"]', HTMLElement);
-  if (verdicts && line) verdictLineRenderer().fillPageLine(line, page, pageVerdictPins().get(page), verdicts);
-}
-
-// A pin's write lost its answer (`attempt`): every part moved off its key keeps it as evidence, stored and in a session
-// - also in the texts a session's field may come back to (updateEvidence).
-function addLostWrite(doc, id, attempt) {
-  const drafts = readAllDrafts(),
-    key = reasonDraftKey(doc, id),
-    add = (parts) =>
-      parts.map((part) => (part.k === key ? { ...part, tried: [...part.tried, attempt] } : part));
-  let changed = false;
-  for (const x of Object.keys(drafts)) {
-    const draft = parseDraft(drafts[x]);
-    if (draft && draft.from.some((part) => part.k === key)) {
-      drafts[x] = { ...draft, from: add(draft.from) };
-      changed = true;
-    }
-  }
-  if (changed) saveAllDrafts(drafts);
-  for (const session of liveSessions())
-    if (session.id !== id || session.doc !== doc) updateEvidence(session, key, (tries) => [...tries, attempt]);
-}
-
-// ---------------- Writing
-// The one write of a reason session: text as its pin's note (writeReason). While a write is out it is that write -
-// Enter and then moving on, another save or another document before the answer start no second one - and text the
-// session has written is not written again. A failed write may be tried again. Resolves with whether the reason is
-// written; once it is, its kept draft goes (unless more was typed meanwhile), so does every other place the text waits
-// to be written - a part moved off the pin's key, the pins it was moved off (takeWrittenText) - and its lost writes are
-// settled. The write is listed while it is out (REASON_WRITES, with its session): a draft is not moved off the key it
-// may still be written for (placeFailedCancelDraft, followSaveWithReason). A reason ends on one verdict, so before text
-// moved off other pins is written here, whatever may still put it there is settled first: a write out from one of those
-// pins, or from a copy moved off this one, answers first (waitForKinWrites), and the lost writes of those pins are read
-// from the server (checkLostWrites) - what landed leaves this text (takeWrittenText), what may still land is fenced off
-// (fenceLostWrites), and only what is left is written, nothing when nothing is. A pin that cannot be read or fenced
-// leaves it unsure: nothing is written, the draft stays and the status line says the write failed, with [다시 시도]. So
-// the reason never lands on both verdicts - also when the moved copy is opened and Enter pressed before the old
-// verdict's [다시 시도] answers, when that answer was lost after it landed, or after a reload.
-const REASON_WRITES = new Map();
-
-// The sessions whose failure the status line offers [다시 시도] for (sayReasonFailed), with that message: a write
-// elsewhere of their text takes it out of them and the message goes (takeWrittenText) - the [다시 시도] would write it
-// a second time.
-const RETRY_NOTICES = new Map();
-
-function commitReason(session, text, said) {
-  if (session.saved === text) return Promise.resolve(true);
-  if (!session.writing) {
-    const key = reasonDraftKey(session.doc, session.id),
-      kin = waitForKinWrites(session);
-    let sent = text;
-    const go =
-      kin || session.via.some((part) => part.tried.length)
-        ? (kin || Promise.resolve())
-            .then(() => checkLostWrites(session))
-            .then((sure) => {
-              sent = session.text.trim();
-              if (!sent) return true;
-              if (sure !== true) {
-                sayReasonFailed(session, sent, sure);
-                return false;
-              } // whether it is, or will be, on a pin it came from is not known: kept, not written
-              return writeReason(session, sent, said);
-            })
-        : writeReason(session, text, said);
-    const writing = go.then((ok) => {
-      session.writing = null;
-      const outWrite = REASON_WRITES.get(key);
-      if (outWrite && outWrite.w === writing) REASON_WRITES.delete(key);
-      if (ok && sent) {
-        session.saved = sent;
-        session.tried = [];
-        RETRY_NOTICES.delete(session);
-        const draft = getDraft(session.doc, session.id);
-        if (draft && draft.text.trim() === sent) dropDraft(session.doc, session.id);
-        takeWrittenText(session.doc, session.id, session.key, sent, session);
-      }
-      return ok;
-    });
-    session.writing = writing;
-    REASON_WRITES.set(key, { r: session, w: writing });
-  }
-  return session.writing;
-}
-
-// The writes out (REASON_WRITES) that may put a reason session's text on another verdict - those of the pins it was
-// moved off (its via) and of the copies moved off its own pin -, all answered (failed ones too), or null when none is
-// out.
-function waitForKinWrites(session) {
-  const key = reasonDraftKey(session.doc, session.id);
-  const writes = [...REASON_WRITES]
-    .filter(
-      ([x, outWrite]) =>
-        outWrite.r !== session &&
-        (session.via.some((part) => part.k === x) || outWrite.r.via.some((part) => part.k === key)),
-    )
-    .map(([, outWrite]) => outWrite.w.catch(() => false));
-  return writes.length ? Promise.all(writes) : null;
-}
-
-// Before a session writes text moved off other pins: each of those pins whose writes lost their answer (its parts'
-// tried) is read as the server has it now, and every such write is judged by the pin's rev (hasLanded). One that landed
-// with a part's very text put it on that pin: the part leaves this session and every other copy, and its failure goes
-// (takeWrittenText); one the pin's rev is past and that did not land never will, and is let go. One sent against the
-// rev the pin still has may land yet - a request that lost its answer may still be on its way to the server -, so it is
-// fenced off first (fenceLostWrites): then it never lands, or it landed first and is judged so, and only then is the
-// copy written - the old request never lands after it. Resolves true when every pin is settled, else with what left one
-// unknown - a read or a fence without an answer, a 5xx, a refusal (null: no answer at all): nothing is decided for it.
-async function checkLostWrites(session) {
-  let sure = true;
-  for (const k of new Set(session.via.filter((part) => part.tried.length).map((part) => part.k))) {
-    const id = Number(k.slice(k.lastIndexOf(':') + 1));
-    let fetched = null;
-    try {
-      fetched = (await api('GET /api/pins/{id}', { id, what: '핀 읽기', silent: true })).data.pin || null;
-    } catch (error) {
-      const x = isApiError(error) ? error : null;
-      if (!x || !x.status || x.status >= 500) {
-        sure = x;
-        continue;
-      }
-    }
-    for (let fenced = false; ; fenced = true) {
-      const pin = fetched && !fetched.dropped_at ? fetched : null,
-        revision = pin && typeof pin.rev === 'number' ? pin.rev : Infinity;
-      for (;;) {
-        const found = pin
-          ? session.via.find(
-              (part) =>
-                part.k === k &&
-                part.tried.some(
-                  (attempt) =>
-                    normalizeReason(attempt.text) === normalizeReason(session.text.slice(part.s, part.e)) &&
-                    hasLanded(attempt, pin),
-                ),
-            )
-          : null;
-        if (!found || !pin) break;
-        const landed = found.tried.find(
-          (attempt) =>
-            normalizeReason(attempt.text) === normalizeReason(session.text.slice(found.s, found.e)) &&
-            hasLanded(attempt, pin),
-        );
-        if (!landed) break; // found holds such an attempt
-        takeWrittenText(session.doc, id, verdictOf(pin) || '', landed.text, null);
-        if (session.via.includes(found)) break;
-      } // not taken out (cannot be): stop
-      updateEvidence(session, k, (tries) => tries.filter((attempt) => attempt.rev >= revision));
-      if (!pin || !session.via.some((part) => part.k === k && part.tried.length)) break; // none may land now
-      if (fenced) {
-        sure = null;
-        break;
-      } // a fence's 409 brings a newer pin, past them all: never here
-      const fence = await fenceLostWrites(id, pin);
-      if ('fenced' in fence) {
-        updateEvidence(session, k, () => []);
-        break;
-      } // none landed, and none can now
-      if ('unknown' in fence) {
-        sure = fence.unknown;
-        break;
-      }
-      fetched = fence.pin;
-    }
-  } // something changed the pin first - one of them landing, perhaps: judged again on the pin as it is
-  return sure;
-}
-
-// Fences off what may still land on pin id - read just now as `pin` - of the reason writes that lost their answer:
-// those sent against the rev it has. Its note is written back as it is, against that rev. Accepted, the pin's rev is
-// past every such write, so its request is refused with a 409 when it arrives (an edit's base_rev,
-// docs/handbook/api.md), and none had landed (the rev would not have been the one read). Refused with a 409, something
-// changed the pin first - perhaps one of them, landing -, and the answer brings the pin as it is. A pin gone takes none
-// of them. Anything else - no answer, a 5xx, another refusal - decides nothing; a fence whose answer was lost may land
-// later, and is then no lost write's landing unless the note is exactly what that write made (hasLanded). Nothing of
-// the note changes: the pin's edited_at and rev do.
-async function fenceLostWrites(
-  id,
-  pin,
-) {
-  try {
-    const { status, data } = await api('POST /api/pins/{id}/edit', {
-      id,
-      intent: 'reason-fence',
-      silent: true,
-      expect: [409],
-      body: { note: String(pin.note || ''), base_rev: typeof pin.rev === 'number' ? pin.rev : 0 },
-    });
-    if (status !== 409) return { fenced: true };
-    const answered = data && data.pin;
-    return answered ? { pin: answered } : { unknown: null };
-  } catch (error) {
-    const x = isApiError(error) ? error : null;
-    return x && x.status === 404 ? { pin: null } : { unknown: x };
-  }
-}
-
-// A session's evidence of pin `key`'s lost writes (ReasonPart.tried) made update(tried): in its text's parts and in
-// those of the texts its field may come back to (hist, placeParts).
-function updateEvidence(session, key, update) {
-  const mapParts = (parts) =>
-    parts.map((part) => (part.k === key ? { ...part, tried: update(part.tried) } : part));
-  session.via = mapParts(session.via);
-  const history = session.hist;
-  if (!history) return;
-  history.last = { text: history.last.text, via: mapParts(history.last.via) };
-  for (const [text, parts] of history.seen) history.seen.set(text, mapParts(parts));
-}
-
-// The sessions that may still write: the open popover, those moved away from while their save is out, those writing,
-// and those whose failure offers [다시 시도].
-function liveSessions() {
-  return new Set(
-    [
-      REASON_SESSION,
-      ...DETACHED_SESSIONS.values(),
-      ...[...REASON_WRITES.values()].map((outWrite) => outWrite.r),
-      ...RETRY_NOTICES.keys(),
-    ].filter((session) => !!session),
-  );
-}
-
-// Pin id (verdict word `word`) of document doc has text as its reason now - session `writer` wrote it, or (writer null)
-// a write that lost its answer is found landed. A reason ends on one verdict, so the text leaves every other place it
-// waits to be written: the parts moved off that pin with that text (cutWrittenParts) - in the drafts kept
-// (cutWrittenDrafts) and in the sessions holding one (liveSessions), each keeping what else it holds: lines typed
-// around it, another draft joined to it, the same sentence typed again -; and, the writer's text holding parts moved
-// off other pins (its via), the sessions of those pins whose text is such a part. The sessions of pin id with that text
-// have it saved. A session left with nothing has nothing to write: its [다시 시도] goes, and the open popover closes
-// (closeTakenReason).
-function takeWrittenText(doc, id, word, text, writer) {
-  const key = reasonDraftKey(doc, id),
-    normalized = normalizeReason(text);
-  cutWrittenDrafts(doc, id, text);
-  for (const session of liveSessions()) {
-    if (session === writer) continue;
-    // an undo may bring such a part back (followLanded)
-    if (session.hist) session.hist.landed.push({ doc, id, word, text });
-    const cut = cutWrittenParts(session.text, session.via, key, text);
-    if (cut) {
-      session.text = cut.text.trim() ? cut.text : '';
-      session.via = session.text ? cut.from : [];
-      if (!session.text) emptySession(session);
-      if (session === REASON_SESSION) closeTakenReason(session, doc, id, word, !!session.text);
-      continue;
-    }
-    if (session === REASON_SESSION || !session.id || !session.text.trim()) continue;
-    if (reasonDraftKey(session.doc, session.id) === key && normalizeReason(session.text) === normalized) {
-      session.saved = session.text.trim();
-      session.tried = [];
-      emptySession(session);
-    } // its own lost write, found landed
-    else if (writer && cameFrom(writer, session)) emptySession(session);
-  }
-}
-
-// A session left with nothing to write: its text goes and so does its [다시 시도].
-function emptySession(session) {
-  session.text = '';
-  session.via = [];
-  const notice = RETRY_NOTICES.get(session);
-  RETRY_NOTICES.delete(session);
-  if (notice) endNotice(notice, true);
-}
-
-// Whether a session - a verdict's, with text - holds what the copy session came from: a part of the copy's text moved
-// off the session's pin is the session's very text.
-function cameFrom(copy, session) {
-  const sessionKey = reasonDraftKey(session.doc, session.id),
-    text = normalizeReason(session.text);
-  return copy.via.some((part) => part.k === sessionKey && normalizeReason(copy.text.slice(part.s, part.e)) === text);
-}
-
-// The write of a copy session lost its answer (or met a 5xx): it may have landed on the copy's verdict, and its [다시
-// 시도] or a later write there settles that (reasonEditBody). The sessions its copy came from have nothing left to
-// write: their [다시 시도] goes - pressed, it would put the reason on their verdict too while the copy's request, the
-// one that may still land, lands as well. The open popover is never such a session.
-function handOnCopy(copy) {
-  for (const session of liveSessions())
-    if (session !== copy && session !== REASON_SESSION && session.id && session.text.trim() && cameFrom(copy, session))
-      emptySession(session);
-}
-
-// The open popover's session held a reason that pin id (verdict word `word`) of document doc has just been given, on a
-// verdict its draft was moved off (takeWrittenText). With something left - lines typed around it, a draft joined to it
-// - it stays with that, and the status line says the rest went. With nothing left it closes, and the status line says
-// where the reason is, as when a write out at a verdict change lands ('이유는 이전 판정 #15 채택에 저장됨 · 지금 판정은
-// #16 보류', saySavedOn): left open, its Enter or moving on would write the reason on this verdict as well. When the
-// popover had the focus - typed in, or waiting on its Enter (the field disabled, the focus nowhere) - the line's reason
-// control takes it and the keys pressed next are not verdict keys (KEY_GUARD): the person was typing text, or about to.
-function closeTakenReason(session, doc, id, word, part) {
-  if (part) {
-    refillLine(session.page);
-    const line = findMaybe(document, '#doc .pv[data-page="' + session.page + '"]', HTMLElement);
-    if (line) fillReasonField(line);
-    lineNote(
-      translateTemplate('이유 일부는 이전 판정 #{id} {word}에 저장됨 · 초안에는 나머지를 남겼습니다 — {target}', {
-        id,
-        word: verdictLabel(word, doc),
-        target: reasonTargetName(session),
-      }),
-      NOTICE_KIND.INFO,
-      null,
-      { literal: true, life: NOTICE_LIFE.TIMER },
-    );
-    return;
-  }
-  const active = document.activeElement,
-    pop = document.querySelector('#doc .pv-pop'),
-    had = (!!pop && !!active && pop.contains(active)) || (!!session.writing && (!active || active === document.body));
-  setReasonSession(null);
-  verdictLineRenderer().drawPageVerdicts();
-  if (had) {
-    setKeyGuard(true);
-    if (!focusLine(session.page)) searchToPage();
-  }
-  saySavedOn(doc, session.page, id, word);
-}
-
-// Says that pin id's reason (verdict word key) was saved, about page `page` of document doc - on an earlier verdict
-// when the line's current verdict is another one now.
-function saySavedOn(doc, page, id, key) {
-  const target = targetNameOn(doc, page, id),
-    word = verdictLabel(key, doc),
-    now = currentVerdictOn(doc, page),
-    nowKey = now ? verdictOf(now) : null;
-  lineNote(
-    now && nowKey && now.id !== id
-      ? translateTemplate('이유는 이전 판정 #{id} {word}에 저장됨 · 지금 판정은 #{cur} {now} — {target}', {
-          id,
-          word,
-          cur: now.id,
-          now: verdictLabel(nowKey, doc),
-          target,
-        })
-      : translateTemplate('이유 저장됨 · 판정 #{id} {word} — {target}', { id, word, target }),
-    NOTICE_KIND.OK,
-    null,
-    { literal: true, life: NOTICE_LIFE.TIMER },
-  );
-}
-
-// [다시 시도] on a failed reason: the session's draft as it is now (after a failed Enter the field stays open and may
-// have been corrected) written as its one write. A field still open for it waits while it writes, and closes only when
-// what was written is what it holds.
-function retryReason(session) {
-  const text = session.text.trim();
-  if (!text || session.writing) return;
-  const writing = commitReason(session, text, true);
-  if (REASON_SESSION === session) verdictLineRenderer().drawPageVerdicts();
-  writing.then((ok) => {
-    if (REASON_SESSION !== session) return;
-    if (ok && session.text.trim() === session.saved) closeReasonPopover(false);
-    else verdictLineRenderer().drawPageVerdicts();
-  });
-}
-
-// Writes text as a reason session's pin's note. The pin is read from the server first (a list read a while ago may hold
-// a note someone has emptied, which would add a stamped line to an empty note, or not hold one written since); a note
-// someone wrote meanwhile is kept and a new reason is added to it (note_append), while a replace that finds the note
-// changed since it was read is not written over theirs (keepConflict). A pin that is gone takes nothing. said: the
-// status line says it was saved (moving on, a draft that moved to a new verdict), with the verdict it went to. Each 409
-// - the pin changed since it was read - brings the pin as it is, and the edit is made again from it, up to
-// CONFLICT_RETRIES times. A write whose answer is lost (or a 5xx) is kept with what it made of the note (the session's
-// tried): the next write knows from the pin whether it landed. A failure is said by sayReasonFailed. Returns whether it
-// was written.
-const CONFLICT_RETRIES = 3;
-
-async function writeReason(session, text, said) {
-  if (viewerBlocked()) return false;
-  let pin;
-  try {
-    pin = (await api('GET /api/pins/{id}', { id: session.id, what: '핀 읽기', silent: true })).data.pin;
-  } catch (error) {
-    const x = isApiError(error) ? error : null;
-    if (!x || !x.status || x.status >= 500) {
-      sayReasonFailed(session, text, x);
-      return false;
-    }
-    pin = undefined;
-  }
-  if (!pin || pin.dropped_at) {
-    if (!WITHDRAWN_PINS.has(session.id))
-      lineNote(translateTemplate('핀 #{id} 은 그사이 다른 곳에서 지워졌습니다', { id: session.id }), NOTICE_KIND.WARN);
-    return false;
-  }
-  rebaseOnLanded(session, pin); // its own lost write, landed, is the note it changes now
-  if (
-    replacesWholeNote(session) &&
-    String(pin.note || '').trim() !== session.base.trim() &&
-    String(pin.note || '').trim() !== text
-  ) {
-    keepConflict(session, text, pin);
-    return false;
-  } // changed since it was read: never sent
-  // silent: sayReasonFailed says a failure, with its target
-  const options = { id: session.id, intent: 'reason', silent: true };
-  let sent = null; // the write out now, while its answer is awaited
-  try {
-    for (let round = 1; ; round++) {
-      const edit = reasonEditBody(session, text, pin);
-      if (!edit) break;
-      const long = tooLongReason(edit.body);
-      if (long) {
-        sayReasonFailed(session, text, null, long);
-        return false;
-      }
-      sent = edit.sent;
-      const { status, data } = await api('POST /api/pins/{id}/edit', {
-        ...options,
-        body: edit.body,
-        expect: round < CONFLICT_RETRIES ? [409] : [],
-      });
-      sent = null;
-      if (status !== 409) break;
-      const answered = data && data.pin; // someone changed the pin meanwhile: their note stays
-      if (!answered) {
-        sayReasonFailed(session, text, null, translate('그사이 다른 곳에서 메모가 바뀌었습니다'));
-        return false;
-      }
-      if (replacesWholeNote(session)) {
-        rebaseOnLanded(session, answered);
-        if (String(answered.note || '').trim() !== session.base.trim()) {
-          keepConflict(session, text, answered);
-          return false;
-        }
-        session.rev = typeof answered.rev === 'number' ? answered.rev : session.rev;
-      } // only something else changed (a claim, the assignee): the note is the one it was read at
-      pin = answered;
-    }
-  } catch (error) {
-    const x = isApiError(error) ? error : null;
-    if (sent && (!x || !x.status || x.status >= 500)) {
-      session.tried.push(sent);
-      addLostWrite(session.doc, session.id, sent);
-      handOnCopy(session);
-    } // it may have landed - so may the copies moved off it know, and what it was copied from lets it be
-    sayReasonFailed(session, text, x);
-    return false;
-  }
-  session.conflict = null;
-  // a failure this write answers goes (also when nothing had to be sent)
-  sourceOk('POST /api/pins/' + session.id + '/edit reason');
-  if (session.onto) {
-    /* its line's verdict changed meanwhile: settleWriteOnto says where it is */
-  } else if (said)
-    lineNote(
-      translateTemplate('이유 저장됨 · 판정 #{id} {word} — {target}', {
-        id: session.id,
-        word: verdictLabel(session.key, session.doc),
-        target: reasonTargetName(session),
-      }),
-      NOTICE_KIND.OK,
-      null,
-      { life: NOTICE_LIFE.TIMER, literal: true },
-    ); // result first: the folded line shows it
-  else quietNote(translateTemplate('판정 #{id} 이유를 저장했습니다', { id: session.id }));
-  if (session.doc === DOC) loadPins().catch(() => {});
-  return true;
-}
-
-// A reason that could not be written, said on the status line result first ('이유 저장 실패 · 서버에 닿지 않습니다 —
-// PL16') in place of api()'s line, keyed by the request as api() keys it (a later answer from it clears it). The draft
-// is kept whatever failed (putDraft, with its lost writes) and the line marks it - or the copy moved off the pin's key
-// meanwhile is (draftsMovedOff); unless the server refused it (a 4xx would refuse again) or it is too long (why: said
-// before sending) the message offers [다시 시도], which writes the session's draft (retryReason). Stays until [x] or
-// its action (STICKY), or until a write elsewhere puts its text on another verdict (RETRY_NOTICES, takeWrittenText). (A
-// write without an answer is remembered by writeReason, in the session's tried: it may have landed.) The reason for a
-// pin this person has withdrawn meanwhile goes quietly (WITHDRAWN_PINS).
-function sayReasonFailed(session, text, error, why0) {
-  const statusCode = error && typeof error.status === 'number' ? error.status : 0,
-    again = !why0 && (!statusCode || statusCode >= 500);
-  if (!draftsMovedOff(session.doc, session.id).length)
-    putDraft(session.doc, session.id, session.text.trim() ? session.text : text, session.base, session.rev, {
-      mode: session.mode,
-      tried: session.tried,
-      from: session.via,
-    }); // moved off meanwhile: that copy is the draft
-  // withdrawn, or its line's verdict changed meanwhile (settleWriteOnto decides)
-  if (WITHDRAWN_PINS.has(session.id) || session.onto) return;
-  const why =
-    why0 ||
-    (statusCode
-      ? (error && error.data && errText(error.data)) || 'HTTP ' + statusCode
-      : translate('서버에 닿지 않습니다'));
-  const notice = lineNote(
-    translateTemplate('이유 저장 실패 · {why} — {target}', { why, target: reasonTargetName(session) }),
-    NOTICE_KIND.ERR,
-    again ? { label: '다시 시도', fn: () => retryReason(session) } : null,
-    { source: 'POST /api/pins/' + session.id + '/edit reason', literal: true },
-  );
-  if (again && notice) RETRY_NOTICES.set(session, notice);
-  else RETRY_NOTICES.delete(session);
-  if (REASON_SESSION !== session && session.doc === DOC) verdictLineRenderer().drawPageVerdicts();
-} // the line marks the draft it keeps
-
-// A replace found the note changed elsewhere since it was read (the newer pin): nothing is written over it. The draft
-// is kept, the popover - when open - shows the newer note whole and offers [그 위에 쓰기] (writeOverNewer); every
-// further 409 shows the note it found. The status line says so, result first, with [메모 보기] (the pin's card), and
-// the line is read again so it shows the newer note too.
-function keepConflict(session, text, newer) {
-  session.conflict = { note: String(newer.note || ''), rev: typeof newer.rev === 'number' ? newer.rev : -1 };
-  if (!draftsMovedOff(session.doc, session.id).length)
-    putDraft(session.doc, session.id, session.text.trim() ? session.text : text, session.base, session.rev, {
-      mode: session.mode,
-      tried: session.tried,
-      from: session.via,
-    });
-  if (!session.onto)
-    lineNote(
-      translateTemplate('이유 저장 안 함 · 그사이 다른 곳에서 메모가 바뀌었습니다 — {target}', {
-        target: reasonTargetName(session),
-      }),
-      NOTICE_KIND.WARN,
-      { label: '메모 보기', fn: () => gotoPinRef(session.id) },
-      { source: 'POST /api/pins/' + session.id + '/edit reason', literal: true },
-    );
-  if (session.doc === DOC) {
-    if (REASON_SESSION === session) refillLine(session.page);
-    loadPins().catch(() => {});
-  }
-}
-
-// After an input, a session's text holds a part whose very text landed on the pin it was moved off while the part was
-// not in the text (an edit inside it had let it go, and an undo brought it back, placeParts): the part leaves now, as
-// it would have then (takeWrittenText) - with something left the popover keeps that and says the rest went, with
-// nothing left it closes and says where the reason is (closeTakenReason). Left in, Enter would write it on this verdict
-// as well. Never while an input method composes (its composition passing through that text would close the popover
-// under it): at its end, on the text it committed.
-function followLanded(session) {
-  const history = session.hist;
-  if (!history || !history.landed.length) return;
-  for (const landedWrite of history.landed) {
-    const cut = cutWrittenParts(
-      session.text,
-      session.via,
-      reasonDraftKey(landedWrite.doc, landedWrite.id),
-      landedWrite.text,
-    );
-    if (!cut) continue;
-    session.text = cut.text.trim() ? cut.text : '';
-    session.via = session.text ? cut.from : [];
-    if (!session.text) emptySession(session);
-    if (session === REASON_SESSION)
-      closeTakenReason(session, landedWrite.doc, landedWrite.id, landedWrite.word, !!session.text);
-    return;
-  }
-}
-
-// Open, save and dismiss the reason editor for a page verdict. A pending verdict can own a draft before it has a pin ID.
-
-let SESSION_SEQUENCE = 0;
-
-function createReasonSession(
-  page,
-  id,
-  key,
-  text,
-  base,
-  revision,
-  mode,
-) {
-  return {
-    sid: ++SESSION_SEQUENCE,
-    page,
-    id,
-    key,
-    doc: DOC,
-    visit: captureVisit(),
-    text,
-    base,
-    mode: mode || (base.trim() ? 'replace' : 'add'),
-    rev: revision === undefined ? -1 : revision,
-    conflict: null,
-    from: 0,
-    via: [],
-    seen: readingPageWithLine() === page,
-    listed: false,
-    writing: null,
-    saved: null,
-    tried: [],
-    clearTried: false,
-    escArm: '',
-  };
-}
-
-// The current verdict of page `page`'s line on the document on screen, or undefined.
-function currentLineVerdict(page) {
-  return (pageVerdictPins().get(page) || [])[0];
-}
-
-// Before a line is drawn: a session of another document or visit goes (its text saved, leaveReason); one whose pin left
-// the lists (undone or taken back elsewhere) goes - its text kept as its page's draft, said in one line, and the keys
-// typed after its field went are not verdict keys (keepLostReason); else it follows its pin to the page that pin's
-// target is on now. Without a session, a document's first lines bring back its newest kept draft (restoreKeptDrafts).
-function syncReasonSession() {
-  const session = REASON_SESSION;
-  if (session && (session.doc !== DOC || !currentVisit(session.visit))) {
-    leaveReason();
-    return;
-  }
-  if (!PINS_APPLIED_SEQ) return;
-  if (!session) {
-    restoreKeptDrafts();
-    return;
-  }
-  const pin = findReasonPin(session.id);
-  if (!pin) {
-    if (session.listed) keepLostReason(session);
-    return;
-  } // not listed yet right after its save; gone once it was
-  session.listed = true;
-  const target = pageTargetOf(pin, META ? META.kind : undefined);
-  if (target) session.page = target.page;
-}
-
-// The verdict a reason session was for left the lists while it was open - taken back in another tab or by another
-// person, or its save undone elsewhere. What was typed is not lost: it waits as its page's draft ('초안 있음' on the
-// line, moved to the next verdict saved there), the status line says so, and when the field had the focus the line's
-// draft mark takes it and the keys pressed next are not taken as verdict keys - the person was typing text (KEY_GUARD).
-function keepLostReason(session) {
-  const field = findReasonField(),
-    had = !!field && document.activeElement === field;
-  setReasonSession(null);
-  if (hasUnsavedReason(session) && !WITHDRAWN_PINS.has(session.id)) {
-    dropDraft(session.doc, session.id);
-    putDraft(session.doc, 'p' + session.page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
-    lineNote(
-      translateTemplate('판정 #{id}{p} 다른 곳에서 거둬졌습니다 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
-        id: session.id,
-        p: josa(session.id, '이', '가'),
-        target: reasonTargetName(session),
-      }),
-      NOTICE_KIND.WARN,
-      null,
-      { literal: true },
-    );
-  }
-  if (had) {
-    setKeyGuard(true);
-    PENDING_REFOCUS = { page: session.page, sel: '[data-act="pv-reason-open"]' };
-  }
-}
-
-// After the lines are drawn (drawPageVerdicts): a focus a session's end owes goes to its line's control
-// (PENDING_REFOCUS).
-let PENDING_REFOCUS = null;
-
-function refocusAfterLines() {
-  const owed = PENDING_REFOCUS;
-  if (!owed) return;
-  PENDING_REFOCUS = null;
-  const control = findMaybe(document, '#doc .pv[data-page="' + owed.page + '"] ' + owed.sel, HTMLElement);
-  if (control) control.focus({ preventScroll: true });
-}
-
-// Once per document in this page's life, when its first lines are drawn: the drafts kept for pins that are gone are let
-// go, one kept for a verdict that is not its line's current one of the person's becomes its page's draft (only that is
-// marked there), and the others wait on their lines ('초안 있음') - none opens by itself: a popover restored on a page
-// far from the reading one would open out of sight, said only to a screen reader. The status line says how many came
-// back, with [보기], which brings the first one's line into view and puts the focus on its mark.
-const RESTORED_DOCS = new Set();
-
-function restoreKeptDrafts() {
-  const doc = DOC || '';
-  if (RESTORED_DOCS.has(doc) || !META) return;
-  RESTORED_DOCS.add(doc);
-  const drafts = readAllDrafts(),
-    pre = doc + ':',
-    kind = META.kind;
-  let changed = false;
-  const pages = new Set();
-  for (const k of Object.keys(drafts)) {
-    if (!k.startsWith(pre)) continue;
-    const rest = k.slice(pre.length),
-      x = parseDraft(drafts[k]);
-    if (!x) continue;
-    if (rest.startsWith('p')) {
-      pages.add(Number(rest.slice(1)) || 0);
-      continue;
-    } // a page's draft waits on its line
-    const pin = findReasonPin(Number(rest));
-    if (!pin) {
-      delete drafts[k];
-      changed = true;
-      continue;
-    }
-    const target = pageTargetOf(pin, kind);
-    if (!target) continue;
-    pages.add(target.page);
-    const cur = currentLineVerdict(target.page);
-    if (cur && cur.id === pin.id && canCancelVerdict(cur)) continue;
-    // Not its line's current verdict of the person's (a newer one came, or it was handled): no line marks it - the
-    // page's draft does, so what this says is true.
-    const pageKey = pre + 'p' + target.page,
-      pageDraft = parseDraft(drafts[pageKey]);
-    delete drafts[k];
-    changed = true;
-    // It becomes a part moved off its verdict, with that verdict's lost writes: one may have landed, so after a reload
-    // the page's draft, opened on the newer verdict, never writes a reason already on the earlier one.
-    const moved = draftMovedOff(k, x);
-    if (!moved.text.trim()) continue;
-    const joined = joinDrafts(pageDraft, moved);
-    drafts[pageKey] = {
-      ...x,
-      text: joined.text,
-      base: '',
-      rev: -1,
-      mode: 'add',
-      folded: true,
-      tried: [],
-      from: joined.from,
-    };
-  }
-  if (changed) saveAllDrafts(drafts);
-  const shown = [...pages].filter((page) => page > 0).sort((left, right) => left - right);
-  if (!shown.length) return;
-  const first = shown[0];
-  lineNote(
-    translateTemplate('저장 안 된 이유 초안 {n}건 · 줄의 [초안 있음]이 엽니다 — {target}', {
-      n: shown.length,
-      target: pageTargetShort(first),
-    }),
-    NOTICE_KIND.INFO,
-    { label: '보기', fn: () => showDraftLine(first) },
-    { literal: true, source: 'reason-restore' },
-  );
-}
-
-// A draft that changes a saved reason, opened again after its pin's note changed elsewhere: it knows the newer note at
-// once
-// - unless that note is its own lost write, landed (rebaseOnLanded).
-function noteReasonConflict(session, pin) {
-  const note = String(pin.note || '');
-  rebaseOnLanded(session, pin);
-  session.conflict =
-    replacesWholeNote(session) && note.trim() !== session.base.trim()
-      ? { note, rev: typeof pin.rev === 'number' ? pin.rev : -1 }
-      : null;
-}
-
-// Moving on: the popover closes and what was typed is written as Enter would, said in one line; nothing unsaved just
-// closes. One still waiting for its verdict's number (opened by Enter while the save was out) is kept with that save
-// (DETACHED_SESSIONS): its text waits as its page's draft, and the save, when it answers, writes it on the verdict it
-// made (settleDetachedReason).
-function leaveReason() {
-  const session = REASON_SESSION;
-  if (!session) return;
-  closeReasonPopover(false);
-  if (!session.id) {
-    const slot = pageLineSlot(session.page, session.doc);
-    if (session.text.trim() && SAVING_LINES.has(slot)) {
-      disarmReasonEscape(session);
-      keepDraft(session, true);
-      DETACHED_SESSIONS.set(slot, session);
-    }
-    return;
-  }
-  if (hasUnsavedReason(session)) commitReason(session, session.text.trim(), true);
-}
-
-// The save on line `slot` answered - verdict pin id, or 0 when it failed: a popover moved away from while it was out is
-// bound to that verdict and its text written there, on the document it was typed on, as moving on writes (said in one
-// line); a failed save leaves the text as the page's draft ('초안 있음'), said. (Its text written meanwhile on a
-// verdict it was moved off, takeWrittenText, leaves nothing to keep or write.)
-function settleDetachedReason(slot, id, key) {
-  const session = DETACHED_SESSIONS.get(slot);
-  if (!session) return;
-  DETACHED_SESSIONS.delete(slot);
-  if (!session.text.trim()) return;
-  if (!id) {
-    lineNote(
-      translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
-        target: reasonTargetName(session),
-      }),
-      NOTICE_KIND.WARN,
-      null,
-      { literal: true },
-    );
-    return;
-  }
-  moveDraft(session.doc, 'p' + session.page, id);
-  Object.assign(session, { id, key, base: '', mode: 'add', rev: -1, saveWhenBound: false, listed: false });
-  commitReason(session, session.text.trim(), true);
-}
-
-// Opens the popover on page `page`'s line for its current verdict - the person's own open one ([이유 추가], Enter, its
-// saved reason, its kept draft): with that draft (unfolded), else the page's draft (moved to this verdict), else the
-// saved reason to change. Another popover moves on first. A page's draft with no verdict of the person's to take it
-// says so.
-function openReason(page, focus) {
-  const cur = currentLineVerdict(page);
-  if (viewerBlocked()) return;
-  // A save out on this line: the reason is the new verdict's, whose number is coming; the list still has the one it
-  // replaces.
-  if (SAVING_LINES.has(pageLineSlot(page))) {
-    openPendingReason(page);
-    return;
-  }
-  if (DETACHED_SESSIONS.has(pageLineSlot(page))) {
-    openPendingReason(page);
-    return;
-  } // its verdict's save is still out: that popover again
-  if (!cur || !canCancelVerdict(cur)) {
-    if (getDraft(DOC, 'p' + page))
-      lineNote(
-        translateTemplate('이유를 붙일 내 판정이 없습니다 · 판정을 누르면 이 초안이 그 판정으로 갑니다 — {target}', {
-          target: pageTargetShort(page),
-        }),
-        NOTICE_KIND.INFO,
-        null,
-        { literal: true, life: NOTICE_LIFE.TIMER },
-      );
-    return;
-  }
-  if (!(REASON_SESSION && REASON_SESSION.id === cur.id && isReasonOpenOn(page))) {
-    leaveReason();
-    if (!getDraft(DOC, cur.id)) moveDraft(DOC, 'p' + page, cur.id); // a page's draft goes to the verdict it now has
-    const note = String(cur.note || ''),
-      draft = getDraft(DOC, cur.id),
-      revision = typeof cur.rev === 'number' ? cur.rev : -1;
-    const session = draft
-      ? createReasonSession(
-          page,
-          cur.id,
-          verdictOf(cur) || '',
-          draft.text,
-          draft.base,
-          draft.rev >= 0 ? draft.rev : revision,
-          draft.mode,
-        )
-      : createReasonSession(page, cur.id, verdictOf(cur) || '', note, note, revision);
-    if (draft) {
-      session.tried = draft.tried;
-      session.via = draft.from;
-    } // its writes whose answer was lost (one may have landed), and the pins it came from
-    session.listed = true;
-    noteReasonConflict(session, cur);
-    setReasonSession(session);
-    if (draft && draft.folded) keepDraft(session);
-  }
-  setKeyGuard(false);
-  hideTip();
-  verdictLineRenderer().drawPageVerdicts();
-  if (focus) focusReasonField();
-}
-
-// Enter while page `page`'s save is still out (a fast typist: a key, then Enter at once): the Enter is the intent to
-// write, so the popover opens now with the focus, bound to that pending verdict (id 0) - every key after it is text in
-// the field, digits included, never a verdict key - and takes the verdict's number when the save answers
-// (followSaveWithReason). A save that fails leaves the text as the page's draft (keepUnboundReason).
-function openPendingReason(page) {
-  const slot = pageLineSlot(page),
-    key = SAVING_LINES.get(slot) || '';
-  if (REASON_SESSION && isReasonOpenOn(page)) {
-    focusReasonField();
-    return;
-  }
-  leaveReason();
-  const det = DETACHED_SESSIONS.get(slot);
-  DETACHED_SESSIONS.delete(slot); // moved away from earlier: the same popover, with its Enter
-  const draft = getDraft(DOC, 'p' + page),
-    session = det
-      ? Object.assign(det, { visit: captureVisit(), seen: readingPageWithLine() === page })
-      : createReasonSession(page, 0, key, draft ? draft.text : '', '', -1, 'add');
-  if (!det && draft) session.via = draft.from;
-  setReasonSession(session);
-  setKeyGuard(false);
-  hideTip();
-  verdictLineRenderer().drawPageVerdicts();
-  focusReasonField();
-}
-
-// Page `page`'s save failed while a popover waited for its number: what was typed stays as the page's draft ('초안
-// 있음'), said in one line, and the popover closes. As when a verdict is taken back while its reason is typed
-// (keepLostReason): when the field had the focus its line's draft mark takes it and the keys pressed next are not
-// verdict keys (KEY_GUARD) - a digit typed on would save a verdict; a focus elsewhere (the search, the composer) stays
-// where it is.
-function keepUnboundReason(page) {
-  const session = REASON_SESSION;
-  if (!session || session.id || session.page !== page || session.doc !== DOC) return;
-  const pop = document.querySelector('#doc .pv-pop'),
-    had = !!pop && pop.contains(document.activeElement);
-  setReasonSession(null);
-  if (session.text.trim()) {
-    putDraft(session.doc, 'p' + page, session.text, '', -1, { mode: 'add', folded: true, from: session.via });
-    lineNote(
-      translateTemplate('판정 저장 실패 · 쓰던 이유는 이 쪽의 초안으로 남겼습니다 — {target}', {
-        target: pageTargetShort(page),
-      }),
-      NOTICE_KIND.WARN,
-      null,
-      { literal: true },
-    );
-  }
-  verdictLineRenderer().drawPageVerdicts();
-  if (!had) return;
-  setKeyGuard(true);
-  if (!focusLine(page)) searchToPage();
-}
-
-// [그 위에 쓰기] in a popover that shows a newer note: the person has read it and puts their text over it - a replace,
-// made from that note and written against its rev (also when it is empty: never an append that needs no rev).
-function writeOverNewer() {
-  const session = REASON_SESSION,
-    field = findReasonField();
-  if (!session || !session.conflict || !field || session.writing) return;
-  session.base = session.conflict.note;
-  session.rev = session.conflict.rev;
-  session.mode = 'replace';
-  session.conflict = null;
-  keepDraft(session);
-  if (!hasUnsavedReason(session)) {
-    refillLine(session.page);
-    return;
-  }
-  saveReason(field);
-}
-
-// Enter (or [저장]): the text written as the note and the popover closed. Empty is a skip - a saved reason stays - and
-// the reason as it is saved has nothing to write. While the request is out the field waits (read-only, keeping the
-// focus: disabled, it would drop the focus to nothing and the next digit would be a verdict key; the popover says '저장
-// 중…'); a failure leaves the text in it for another Enter.
-async function saveReason(field) {
-  const session = REASON_SESSION;
-  if (!session || session.writing || field.readOnly) return;
-  session.text = field.value;
-  const text = session.text.trim();
-  if (!session.id) {
-    if (text) {
-      session.saveWhenBound = true;
-      keepDraft(session);
-      refillLine(session.page);
-    }
-    return;
-  } // its verdict has no number yet: saved once it has
-  if (!text || text === session.base.trim()) {
-    dropDraft(session.doc, session.id || 'p' + session.page);
-    closeReasonPopover(true);
-    return;
-  }
-  if (session.conflict) {
-    refillLine(session.page);
-    focusReasonField();
-    return;
-  } // the newer note is on screen: [그 위에 쓰기] or [메모 보기] first
-  const writing = commitReason(session, text, !!session.from);
-  field.readOnly = true;
-  refillLine(session.page);
-  const ok = await writing;
-  // closed meanwhile (moved on, the undo, another document): its one write had the text
-  if (REASON_SESSION !== session) return;
-  if (ok) {
-    closeReasonPopover(true);
-    return;
-  }
-  verdictLineRenderer().drawPageVerdicts();
-  focusReasonField();
-}
-
-// Esc in the field, or [닫기] (how 'btn'): with nothing unsaved the popover closes. With text the first press lets the
-// focus go to the PDF area - the keys then change the verdict, the draft following - and says that the next one drops
-// it; the next one drops it (the kept draft too).
-function escapeReason(how) {
-  const session = REASON_SESSION;
-  if (!session || (how === 'key' && session.writing)) return;
-  if (!hasUnsavedReason(session)) {
-    dropDraft(session.doc, session.id || 'p' + session.page);
-    closeReasonPopover(true);
-    return;
-  }
-  if (!session.escArm) {
-    session.escArm = how;
-    if (how === 'key') searchToPage();
-    refillLine(session.page);
-    announce(
-      how === 'key'
-        ? translate('Esc 한 번 더 누르면 이 이유를 버립니다')
-        : translate('[닫기]를 한 번 더 누르면 이 이유를 버립니다'),
-    );
-    return;
-  }
-  dropDraft(session.doc, session.id || 'p' + session.page);
-  closeReasonPopover(true);
-  announce(translateTemplate('판정 #{id} 이유를 버렸습니다', { id: session.id }));
-}
-
-// [접기]: the popover folds away, nothing written - over the plot it hides what the reason is about. The draft stays
-// kept, folded (a reload leaves it folded), and the line marks it '초안 있음', which opens it again and takes the
-// focus. Moving on writes nothing: a folded draft waits for the person.
-function foldReason() {
-  const session = REASON_SESSION;
-  if (!session || session.writing) return;
-  if (hasUnsavedReason(session)) keepDraft(session, true);
-  else dropDraft(session.doc, session.id);
-  setReasonSession(null);
-  verdictLineRenderer().drawPageVerdicts();
-  const control = findMaybe(
-    document,
-    '#doc .pv[data-page="' + session.page + '"] [data-act="pv-reason-open"]',
-    HTMLElement,
-  );
-  if (control) control.focus({ preventScroll: true });
-  else focusLine(session.page);
-  announce(translate('이유 초안을 접었습니다 — 줄의 [초안 있음]이 다시 엽니다'));
-}
-
-// [지우기]: the saved reason goes - the note emptied against the rev the popover read it at - and the status line
-// offers [되돌리기], which writes it back. The popover and its draft stay until the server says it is done. A [지우기]
-// whose answer was lost may have landed: the next one reads the note first, and an empty note is the clear done. A
-// failure keeps both (the status line says it, with [다시 시도] when the server was not reached or failed - 5xx), and a
-// note changed elsewhere meanwhile is not cleared (keepConflict).
-async function clearReason() {
-  const session = REASON_SESSION;
-  if (!session || session.writing || viewerBlocked() || !replacesWholeNote(session)) return;
-  if (session.conflict) {
-    refillLine(session.page);
-    return;
-  }
-  const old = session.base,
-    target = reasonTargetName(session),
-    word = verdictLabel(session.key),
-    url = '/api/pins/' + session.id + '/edit',
-    options = { id: session.id, intent: 'reason', silent: true, expect: [409] };
-  const go = async () => {
-    try {
-      if (session.clearTried) {
-        const pin = (await api('GET /api/pins/{id}', { id: session.id, what: '핀 읽기', silent: true })).data.pin;
-        if (pin && !String(pin.note || '').trim()) return 'ok';
-      }
-      const { status, data } = await api('POST /api/pins/{id}/edit', {
-        ...options,
-        body: { note: '', base_rev: session.rev },
-      });
-      if (status !== 409) return 'ok';
-      const answered = data && data.pin;
-      if (!answered) return 'gone';
-      if (!String(answered.note || '').trim()) return 'ok'; // empty already: the clear that lost its answer landed
-      if (String(answered.note || '').trim() !== session.base.trim()) {
-        keepConflict(session, session.text, answered);
-        return 'conflict';
-      }
-      await api('POST /api/pins/{id}/edit', { ...options, expect: [], body: { note: '', base_rev: answered.rev } });
-      return 'ok';
-    } catch (error) {
-      const x = isApiError(error) ? error : null,
-        statusCode = x ? x.status : 0;
-      if (!statusCode) session.clearTried = true;
-      lineNote(
-        translateTemplate('이유 지우기 실패 · {why} — {target}', {
-          why: x ? (x.data && errText(x.data)) || 'HTTP ' + statusCode : translate('서버에 닿지 않습니다'),
-          target,
-        }),
-        NOTICE_KIND.ERR,
-        !statusCode || statusCode >= 500
-          ? {
-              label: '다시 시도',
-              fn: () => {
-                if (REASON_SESSION === session) clearReason();
-              },
-            }
-          : null,
-        { source: 'POST ' + url + ' reason', literal: true },
-      );
-      return 'fail';
-    }
-  };
-  const clearing = go();
-  session.writing = clearing.then((x) => x === 'ok');
-  keepDraft(session);
-  refillLine(session.page);
-  const result = await clearing;
-  session.writing = null;
-  if (result === 'ok') {
-    sourceOk('POST ' + url + ' reason');
-    dropDraft(session.doc, session.id);
-    if (REASON_SESSION === session) closeReasonPopover(true);
-    lineNote(
-      translateTemplate('판정 #{id} {word} 이유 지움 — {target}', { id: session.id, word, target }),
-      NOTICE_KIND.OK,
-      { label: '되돌리기', tip: TIP_TEXT.undo, wait: true, fn: () => undoClearReason(session.id, old) },
-      { life: NOTICE_LIFE.TIMER, undo: true, literal: true },
-    );
-  } else if (REASON_SESSION === session) {
-    verdictLineRenderer().drawPageVerdicts();
-    focusReasonField();
-  }
-  if (session.doc === DOC) await loadPins();
-}
-
-// The undo of [지우기]: the reason written back, unless someone wrote a note meanwhile.
-async function undoClearReason(id, old) {
-  let ok = false;
-  try {
-    const pin = (await api('GET /api/pins/{id}', { id, what: '핀 읽기', where: NOTICE_HOST.LINE })).data.pin;
-    if (pin && !String(pin.note || '').trim()) {
-      await api('POST /api/pins/{id}/edit', {
-        id,
-        body: { note: old, base_rev: pin.rev },
-        intent: 'reason',
-        what: '이유 되돌리기',
-        where: NOTICE_HOST.LINE,
-      });
-      ok = true;
-    }
-  } catch (error) {}
-  await loadPins();
-  return ok;
-}
-
-// Whether this tab holds a reason not written yet that the person can see: the open popover's, a kept draft for the
-// current verdict of a line on screen or a page's draft (the line marks either), or one of another document. A
-// withdrawn verdict's draft waits for its [되돌리기], and one for a verdict that is no longer current is not on any
-// line: neither asks.
-function hasUnsavedDrafts() {
-  if (REASON_SESSION && hasUnsavedReason(REASON_SESSION)) return true;
-  if (!META) return false;
-  const drafts = readAllDrafts(),
-    kind = META.kind;
-  return Object.keys(drafts).some((key) => {
-    const colon = key.lastIndexOf(':'),
-      doc = key.slice(0, colon),
-      rest = key.slice(colon + 1);
-    if (doc !== (DOC || '')) return true;
-    if (rest.startsWith('p')) return true;
-    const id = Number(rest),
-      pin = findReasonPin(id),
-      target = pin && !WITHDRAWN_PINS.has(id) ? pageTargetOf(pin, kind) : null,
-      cur = target ? currentLineVerdict(target.page) : null;
-    return !!cur && cur.id === id;
-  });
-}
-
-// Moving the panel to another page leaves an open reason on the page the reader has seen.
-function leaveReasonOffPage(page) {
-  if (REASON_SESSION && REASON_SESSION.seen && REASON_SESSION.page !== page) leaveReason();
 }
 
 // The reason popover's side (placePopover): above its line, as drawn - unless the room above inside what the PDF area
@@ -49618,6 +49834,29 @@ document.addEventListener('click', (event) => {
     case 'selmode-end':
       setSelectMode(false);
       break; // the mode bar's [끝내기]: one press, no confirmation
+    case 'update-check':
+    case 'update-now':
+    case 'update-cancel':
+    case 'update-install':
+    case 'update-status':
+    case 'update-refresh':
+      void updateAction(
+        control.dataset.act,
+        () =>
+          !!(
+            COMPOSE.current ||
+            COMPOSE.pendingSave ||
+            COMPOSE.saving ||
+            EDITOR.current ||
+            EDITOR.saving ||
+            REPLY ||
+            REPLY_DRAFT.size ||
+            OFF.n ||
+            hasUnsavedDrafts()
+          ),
+        reloadForUpdate,
+      );
+      break;
     case 'more':
       openMore(control.dataset.group, control);
       break;

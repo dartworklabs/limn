@@ -8263,3 +8263,84 @@ class ClickOffCancelsSelection(ViewerBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpdateSettings(ViewerBase):
+    """Use the settings button and a controlled server restart without changing the test host."""
+
+    def test_approval_reconnect_and_reload_are_separate(self):
+        page = self.view(touch_device(344, 882))
+        calls = []
+        ticket = "a" * 32
+
+        def route(r):
+            path = r.request.url.rsplit("/", 1)[-1]
+            calls.append(path)
+            if path == "check":
+                return r.fulfill(json=dict(status="available", current="1.0.0", latest="1.1.0", ticket=ticket, count=2))
+            if path == "apply":
+                self.assertEqual(r.request.post_data_json, {"ticket": ticket})
+                return r.fulfill(json=dict(status="queued", version="1.1.0", ticket=ticket))
+            if calls.count("status") == 1:
+                return r.abort()
+            return r.fulfill(json=dict(status="updated", version="1.1.0", ticket=ticket))
+
+        page.route("**/api/update/**", route)
+        page.route("**/api/version", lambda r: r.fulfill(json=dict(name="Limn", version="1.1.0")))
+        page.tap("#btn-settings")
+        self.assertFalse(calls)
+        page.tap("#update-check")
+        page.tap("#update-now")
+        self.assertIn("2", page.inner_text("#update-message"))
+        page.tap("#update-cancel")
+        self.assertEqual(calls, ["check"])
+        page.tap("#update-now")
+        page.tap("#update-install")
+        page.wait_for_selector("#update-refresh", timeout=12000)
+        self.assertEqual(calls.count("apply"), 1)
+        self.assertTrue(page.is_visible("#more[open]"))
+        self.assertFalse(
+            page.evaluate("document.querySelector('#more').scrollWidth > document.querySelector('#more').clientWidth")
+        )
+
+    def test_check_only_and_deferred_install(self):
+        page = self.view(DESK, lang="en")
+        result = dict(status="available", current="1.0.0", latest="1.1.0")
+        page.route("**/api/update/**", lambda r: r.fulfill(json=result))
+        page.click("#btn-settings")
+        page.click("#update-check")
+        page.wait_for_selector("#update-notes")
+        self.assertFalse(page.is_visible("#update-now"))
+        result.update(status="busy", retry=75)
+        page.click("#update-check")
+        page.wait_for_function("document.querySelector('#update-message').textContent.includes('75')")
+        self.assertFalse(page.is_visible("#update-now"))
+        result.update(status="available", ticket="b" * 32, count=1)
+        page.click("#update-check")
+        page.wait_for_selector("#update-now")
+        page.evaluate("setComposeSaving(true)")
+        page.click("#update-now")
+        self.assertFalse(page.is_visible("#update-install"))
+        self.assertIn("save", page.inner_text("#update-message").lower())
+        page.evaluate("setComposeSaving(false)")
+
+    def test_keyboard_and_mismatched_running_version_never_claim_success(self):
+        page = self.view(DESK)
+        ticket = "f" * 32
+        result = dict(status="available", current="1.0.0", latest="1.1.0", ticket=ticket, count=1)
+        page.route("**/api/update/check", lambda r: r.fulfill(json=result))
+        page.route("**/api/update/apply", lambda r: r.fulfill(json=dict(status="queued")))
+        page.route(
+            "**/api/update/status", lambda r: r.fulfill(json=dict(status="updated", ticket=ticket, version="1.1.0"))
+        )
+        page.route("**/api/version", lambda r: r.fulfill(json=dict(name="Limn", version="1.0.0")))
+        page.click("#btn-settings")
+        page.press("#update-check", "Enter")
+        page.wait_for_selector("#update-now")
+        page.press("#update-now", "Enter")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "update-cancel")
+        with page.expect_response("**/api/version", timeout=10000):
+            page.press("#update-install", "Enter")
+        page.wait_for_function("document.querySelector('#update-message').textContent.includes('연결')")
+        self.assertFalse(page.is_visible("#update-refresh"))
+        self.assertFalse(page.is_visible("#update-install"))

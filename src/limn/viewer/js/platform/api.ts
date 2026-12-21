@@ -143,7 +143,23 @@ function isExpected(status: number, expect: readonly number[]) {
   return expect.includes(status);
 }
 /** Return the server's answer or an explicitly marked stored copy. Unexpected failures follow the request options. */
+let pendingWrites = 0;
+function writingChanges() {
+  return pendingWrites > 0;
+}
 async function api<Endpoint extends ApiEndpoint, Refused extends RefusalStatus<Endpoint> = never>(
+  endpoint: Endpoint,
+  given: RequestOptions<Refused> & PathNumber<Endpoint>,
+): Promise<ApiAnswer<Endpoint, Refused>> {
+  const write = endpoint.startsWith('POST ') && !endpoint.startsWith('POST /api/update/');
+  if (write) pendingWrites++;
+  try {
+    return await requestApi<Endpoint, Refused>(endpoint, given);
+  } finally {
+    if (write) pendingWrites--;
+  }
+}
+async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalStatus<Endpoint> = never>(
   endpoint: Endpoint,
   given: RequestOptions<Refused> & PathNumber<Endpoint>,
 ): Promise<ApiAnswer<Endpoint, Refused>> {
@@ -324,5 +340,16 @@ function setApiOut<Value extends typeof API_OUT>(value: Value): Value {
   API_OUT = value;
   return value;
 }
-export { API_OUT, API_WAIT, api, apiFailed, copyText, isApiError, isRefusal, setApiOut, setRequestFallback };
+export {
+  writingChanges,
+  API_OUT,
+  API_WAIT,
+  api,
+  apiFailed,
+  copyText,
+  isApiError,
+  isRefusal,
+  setApiOut,
+  setRequestFallback,
+};
 export type { StoredAnswer };

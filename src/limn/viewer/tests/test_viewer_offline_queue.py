@@ -36,7 +36,7 @@ GUARDS = (
 # The page scope a pulled offline function reads: the queue (an array standing in for IndexedDB), the server (api), the
 # list the dedup judgment reads, and the messages. Every call is recorded so a test can say what went out and in which order.
 SCOPE = r"""
-var API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000};   // platform/api.ts: how long a request waits (the real waits are test_viewer_offline_live's)
+var pendingWrites=0,API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000};   // platform/api.ts: how long a request waits (the real waits are test_viewer_offline_live's)
 var POLL_FAILS=0,DEFAULT_DOC='main',DOC='main',META={label:'inst',pages_build:'pages-20261114T090000',pages:[],built_at:'t'};
 var OFF_STATE='state',OFF_WROTE='wrote',OFF_WROTE_MAX=500,STATE=new Map();
 function offIn(store,mode,fn){const s={put:function(v){STATE.set(v.key,v); return {};},
@@ -927,7 +927,7 @@ function endNotice(n){ENDED.push(n.msg);}
 function offStash(){}
 // The store holds one good answer to the pin read.
 function offStashed(endpoint,url){return Promise.resolve(url==='/api/pins?all=1'?{data:['stored'],status:200,at:0}:null);}
-var API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000},API_OUT=false;   // platform/api.ts's own, beside api()
+var pendingWrites=0,API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000},API_OUT=false;   // platform/api.ts's own, beside api()
 function offReadKey(endpoint,url){return endpoint==='GET /api/pins'&&url==='/api/pins?all=1'?url:null;}   // the one read with a store here
 // What fetch does: 'down' rejects as a lost connection does, 'up' answers, 'mute' neither - the request waits until
 // its signal ends it, and for ever if it was given none (a tailnet with no internet behind it), 'half' answers with a
@@ -964,6 +964,7 @@ class StoredReadsServe(unittest.TestCase):
             "endpointUrl",
             "isExpected",
             "apiUnanswered",
+            "requestApi",
             "api",
         )
         wired = js_seam_wired("setRequestFallback", late=True)
@@ -1464,7 +1465,7 @@ def _shipped_const(name):
 # The page scope the follow runs in: the kept record and the queue (stand-ins for the state store and the pins store), the
 # worker's cache, the server (meta per document, holds) and the clock. LOG says what went out, in order.
 FOLLOW_SCOPE = r"""
-var API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000};   // platform/api.ts: how long a request waits (the real waits are test_viewer_offline_live's)
+var pendingWrites=0,API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000};   // platform/api.ts: how long a request waits (the real waits are test_viewer_offline_live's)
 var NOW=1800000000000; Date.now=function(){return NOW;};
 var ONLINE=true; function offlineNow(){return !ONLINE;}
 var DOC='main',OFF_STATE='state';

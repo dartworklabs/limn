@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,12 +19,16 @@ from .update_transaction_service import Tools, recover, reload_units, run_update
 SERVICE = "limn-auto-update.service"
 TIMER = "limn-auto-update.timer"
 MARKER = "# limn:generated account updater\n"
-HELP = """usage: limn auto-update {enable|disable|check|status}
+HELP = """usage: limn auto-update {enable|disable|check|status|allow-viewer|deny-viewer}
 
   enable   Check official stable releases hourly for this Linux user.
   disable  Stop future checks without interrupting an update in progress.
   check    Report the latest release and any reason to wait, without installing.
   status   Show the schedule, installed version and last outcome.
+  allow-viewer INSTANCE PROVIDER LOGIN
+           Let this owner approve updates in Settings (provider: tailscale, trusted-proxy or local).
+  deny-viewer
+           Remove the viewer installation grant for this account.
 
 Updates wait until all managed instances have been idle for 15 minutes.
 Use journalctl --user -u limn-auto-update.service for details.
@@ -82,6 +87,18 @@ Persistent=true
 WantedBy=timers.target
 """,
     }
+
+
+def viewer_unit(tools: Tools, state: Path) -> str:
+    """Reuse the timer environment but never let the caller choose the service command."""
+    prefix = _units(tools, state)[SERVICE].rsplit("\nExecStart=", 1)[0] + "\n"
+    command = _quoted(str(tools.limn).replace("$", "$$"))
+    return prefix + f"ExecStart={command} auto-update _viewer\n"
+
+
+def viewer_systemctl(*args: str) -> str:
+    """Run a viewer update unit operation in the caller's account."""
+    return _systemctl(*args)
 
 
 def _validate_units() -> None:
@@ -211,14 +228,30 @@ def cmd_auto_update(args: Sequence[str], binary: Path, version: str) -> int:
     if not args or list(args) in (["-h"], ["--help"]):
         print(HELP)
         return 0
-    if len(args) != 1 or args[0] not in ("enable", "disable", "status", "check", "_run"):
+    if (args[0] == "allow-viewer" and len(args) != 4) or (
+        args[0] != "allow-viewer"
+        and (
+            len(args) != 1 or args[0] not in ("enable", "disable", "status", "check", "_run", "_viewer", "deny-viewer")
+        )
+    ):
         print(HELP, file=sys.stderr)
         return 2
     if not sys.platform.startswith("linux"):
         raise RuntimeError("automatic updates require Linux and systemd --user")
     state = state_dir()
     action = args[0]
-    if action == "status":
+    if action in ("allow-viewer", "deny-viewer", "_viewer"):
+        from .update_viewer_service import configure, execute
+
+        if action == "_viewer":
+            # Let the initiating response finish and the next five-second heartbeat reach systemd.
+            time.sleep(6)
+        with account_lock(state):
+            if action == "_viewer":
+                execute(state, _tools(binary), version)
+            else:
+                configure(state, _tools(binary) if action == "allow-viewer" else None, args[1:])
+    elif action == "status":
         _status(state, version)
     elif action == "disable":
         _validate_units()

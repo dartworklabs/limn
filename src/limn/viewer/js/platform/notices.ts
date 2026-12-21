@@ -1723,6 +1723,9 @@ function deferredNote(send: Deferred, place: string, message: string, options: P
 }
 // The page is hidden or closed: what waits is sent now (fetch keepalive), and its undo goes - it could no longer
 // cancel.
+function changesDeferred() {
+  return DEFERRED.size > 0;
+}
 function flushDeferred() {
   Array.from(DEFERRED).forEach((send) => send.run());
 }
@@ -1759,6 +1762,7 @@ export {
   dropStaleReview,
   endNotice,
   endTopic,
+  changesDeferred,
   flushDeferred,
   focusRun,
   groupNote,
