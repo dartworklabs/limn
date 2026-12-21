@@ -55,6 +55,7 @@ OTHERS = {
     ("pins/view-cards.ts", "openTrash"): 1,
     ("composer/flow-pick.ts", "pick"): 3,
     ("documents/flow-switch.ts", "fitNavigationSheet"): 6,
+    ("documents/flow-install.ts", "displayUpdate"): 1,  # Only the settings pane scrolls.
     ("documents/view-tabs.ts", "<top>"): 3,
     ("documents/view-tabs.ts", "openDocMenu"): 1,
     ("composer/view-excerpt.ts", "applyRange"): 1,

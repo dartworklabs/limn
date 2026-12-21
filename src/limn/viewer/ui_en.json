@@ -23,7 +23,7 @@
  "설치 결과를 확인하고 있습니다…": "Checking installation status…",
  "최신 버전을 확인하고 있습니다…": "Checking for updates…",
  "작성 중인 내용이나 저장 대기 중인 작업이 있습니다. 저장을 마친 뒤 다시 시도하세요.": "Finish and save your drafts or pending changes before continuing.",
- "이 계정의 서버 {n}대를 재시작합니다. 연결이 잠시 끊기니 먼저 작업을 저장하세요.": {"one":"One server on this account will restart. Save your work before the brief interruption.","other":"{n} servers on this account will restart. Save your work before the brief interruption."},
+ "이 계정의 서버 {n}대를 재시작합니다. 연결이 잠시 끊기니 먼저 작업을 저장하세요.": {"one":"{n} server on this account will restart. Save your work before the brief interruption.","other":"{n} servers on this account will restart. Save your work before the brief interruption."},
  "업데이트를 요청하고 있습니다…": "Requesting the update…",
  "reason:bad_update": "Invalid update request.",
  "이전 {page}쪽 · 위치 미확인": "Previously p. {page} · location unconfirmed",
