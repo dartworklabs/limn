@@ -374,6 +374,7 @@ READABLE_HEADS = [
     ("$x\\in[0,1]$ holds", "x∈[0,1] holds"),
     ("\\noindent [0,1) is the domain", "[0,1) is the domain"),
     ("a\\\\[b, c and d", "a [b, c and d"),
+    ("A\\\\[2pt][0,1) is half-open", "A [0,1) is half-open"),
     ("\\begin{itemize} \\item First \\includegraphics[width=3cm]{a.pdf}", "First"),
     ("see \\href{https://example.com/a}{the site}", "see the site"),
     # White space between a command and its arguments is skipped, as TeX does (the head joins lines with spaces); the

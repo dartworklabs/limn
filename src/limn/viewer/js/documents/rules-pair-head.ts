@@ -172,8 +172,8 @@ function headWords(text: string): string {
       else if (SPACING_SYMBOLS.has(symbol)) out += ' ';
       index += 2;
       if (symbol === '\\') {
-        // A line break's optional space right after it (\\[2pt]) is no word; a bracket left open is the paragraph's.
-        const end = headOptionsEnd(text, index);
+        // A line break's one optional space right after it (\\[2pt]) is no word; a bracket left open is the paragraph's.
+        const end = text[index] === '[' ? headGroupEnd(text, index, '[', ']') : -1;
         if (end >= 0) index = end;
       }
       continue;

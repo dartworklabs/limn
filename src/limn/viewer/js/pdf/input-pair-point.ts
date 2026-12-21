@@ -12,12 +12,12 @@ const TAP_TRAVEL = 10;
 
 // The last x pointed at across a main-pane page, as a fraction of that page's width; null until one is.
 let POINTED_X: number | null = null;
-// The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down.
+// The finger or pen pressed on a main-pane page and not yet lifted: its pointer and where it went down. Only the
+// primary pointer of its type presses: a second finger joining (not primary) is a pinch, which pdf/input-zoom.ts zooms
+// itself so the browser cancels nothing, and it ends the press - no finger of a pinch is a tap. Each new primary press
+// replaces the last, so a lift the page never heard of leaves nothing behind. A pen is the primary pointer of its own
+// type: its tap counts while a finger rests on the screen.
 let PRESSED: { pointer: number; x: number; y: number } | null = null;
-// The fingers and pens down anywhere now, each with its pointer type. A second one joining is a pinch (pdf/input-zoom.ts
-// zooms it itself, so the browser cancels nothing) or a hand resting while a pen writes: no pointer of that gesture is
-// a tap.
-const DOWN = new Map<number, string>();
 
 // The main pane's page an element stands in, or null for one elsewhere (the side pane, the panels, the bars).
 function mainPage(element: Element | null) {
@@ -48,14 +48,8 @@ function watchPairPointer() {
     'pointerdown',
     (event) => {
       if (event.pointerType === 'mouse') return;
-      // The first pointer of a type down is that type's primary one, so no other of its type is down: a lift the page
-      // never heard of leaves none of that type behind. Pointers of other types stay (a finger held while a pen taps).
-      if (event.isPrimary) {
-        for (const [pointer, type] of DOWN) if (type === event.pointerType) DOWN.delete(pointer);
-      }
-      DOWN.set(event.pointerId, event.pointerType);
       PRESSED =
-        DOWN.size === 1 && mainPage(eventElement(event))
+        event.isPrimary && mainPage(eventElement(event))
           ? { pointer: event.pointerId, x: event.clientX, y: event.clientY }
           : null;
     },
@@ -64,7 +58,6 @@ function watchPairPointer() {
   document.addEventListener(
     'pointerup',
     (event) => {
-      DOWN.delete(event.pointerId);
       const pressed = PRESSED;
       if (!pressed || pressed.pointer !== event.pointerId) return;
       PRESSED = null;
@@ -78,7 +71,6 @@ function watchPairPointer() {
   document.addEventListener(
     'pointercancel',
     (event) => {
-      DOWN.delete(event.pointerId);
       if (PRESSED && PRESSED.pointer === event.pointerId) PRESSED = null;
     },
     { capture: true, passive: true },

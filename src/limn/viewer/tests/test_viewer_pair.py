@@ -534,9 +534,8 @@ class PairPlace(PairDocsBase):
         counts again."""
         page, box = self.pointed_page()
         script = """([steps, y]) => {const target = document.getElementById('p1');
-          for (const [type, id, x, kind = 'touch', primary = id === 1] of steps) target.dispatchEvent(
-            new PointerEvent(type, {pointerId: id, pointerType: kind, clientX: x, clientY: y, bubbles: true,
-              isPrimary: primary}));
+          for (const [type, id, x] of steps) target.dispatchEvent(new PointerEvent(type, {pointerId: id,
+            pointerType: 'touch', clientX: x, clientY: y, bubbles: true, isPrimary: id === 1}));
           return pairPlaces().readingPoint().x;}"""
         y = box["top"] + 0.3 * box["height"]
 
@@ -559,16 +558,35 @@ class PairPlace(PairDocsBase):
             ["pointerup", 2, at(0.8)],
         ]
         self.assertAlmostEqual(page.evaluate(script, [first_lifted, y]), tap, places=6)
-        # A pen is the primary pointer of its own type, so a finger held down still makes its tap no tap.
-        pen_beside_finger = [
-            ["pointerdown", 1, at(0.6)],
-            ["pointerdown", 2, at(0.2), "pen", True],
-            ["pointerup", 2, at(0.2), "pen", True],
-            ["pointerup", 1, at(0.6)],
-        ]
-        self.assertAlmostEqual(page.evaluate(script, [pen_beside_finger, y]), tap, places=6)
         again = page.evaluate(script, [[["pointerdown", 1, at(0.4)], ["pointerup", 1, at(0.4)]], y])
         self.assertAlmostEqual(again, 0.4, delta=0.002)
+
+    def test_a_pen_tap_counts_beside_a_resting_finger_and_a_lost_lift_blocks_nothing(self):
+        """A pen is the primary pointer of its own type: its tap counts while a finger rests, and the finger's lift after
+        it is no tap. A press whose lift the page never heard of, a pen's or a finger's, leaves the next tap counting."""
+        page, box = self.pointed_page()
+        script = """([steps, y]) => {const target = document.getElementById('p1');
+          for (const [type, id, x, kind] of steps) target.dispatchEvent(new PointerEvent(type, {pointerId: id,
+            pointerType: kind, clientX: x, clientY: y, bubbles: true, isPrimary: true}));
+          return pairPlaces().readingPoint().x;}"""
+        y = box["top"] + 0.3 * box["height"]
+
+        def at(fraction):
+            return box["left"] + fraction * box["width"]
+
+        pen_beside_finger = [
+            ["pointerdown", 1, at(0.6), "touch"],
+            ["pointerdown", 2, at(0.2), "pen"],
+            ["pointerup", 2, at(0.2), "pen"],
+            ["pointerup", 1, at(0.6), "touch"],
+        ]
+        self.assertAlmostEqual(page.evaluate(script, [pen_beside_finger, y]), 0.2, delta=0.002)
+        pen_lift_lost = [["pointerdown", 3, at(0.5), "pen"], ["pointerdown", 4, at(0.4), "touch"]]
+        pen_lift_lost.append(["pointerup", 4, at(0.4), "touch"])
+        self.assertAlmostEqual(page.evaluate(script, [pen_lift_lost, y]), 0.4, delta=0.002)
+        finger_lift_lost = [["pointerdown", 5, at(0.3), "touch"], ["pointerdown", 6, at(0.45), "touch"]]
+        finger_lift_lost.append(["pointerup", 6, at(0.45), "touch"])
+        self.assertAlmostEqual(page.evaluate(script, [finger_lift_lost, y]), 0.45, delta=0.002)
 
     def test_the_focus_on_a_page_points_at_its_centre(self):
         """An element on a page that takes the focus puts the point at its centre across the page."""
