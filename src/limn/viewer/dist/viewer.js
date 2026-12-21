@@ -6695,7 +6695,9 @@ const PRINTED_COMMANDS = new Map([
   ['Delta', 'Δ'],
   ['Sigma', 'Σ'],
   ['Omega', 'Ω'],
-  ['times', '×'],
+  // The multiplication sign is one of the glyphs the viewer keeps off its screens (docs/handbook/viewer.md §아이콘), so
+  // a product reads as plain text does: `3 x 3`.
+  ['times', 'x'],
   ['pm', '±'],
   ['le', '≤'],
   ['leq', '≤'],

@@ -388,6 +388,8 @@ READABLE_HEADS = [
     ("\\begin{figure}[t] Caption", "Caption"),
     # Signs, math and quotes; a line break and its space.
     ("$\\alpha \\le 0.5$, ``quoted'' \\ldots", 'α ≤ 0.5, "quoted" …'),
+    # A product reads as plain text does: × is a glyph the viewer keeps off its screens.
+    ("a $3 \\times 3$ grid", "a 3 x 3 grid"),
     ("line one\\\\[2pt] line two\\\\ three", "line one line two three"),
     # A command named like an object's own property is any other command.
     ("\\constructor{x} y \\toString z", "x y z"),
