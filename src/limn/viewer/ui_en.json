@@ -1,4 +1,6 @@
 {
+ "이전 {page}쪽 · 위치 미확인": "Previously p. {page} · location unconfirmed",
+ "검토 핀 #{id} 열기": "Open review pin #{id}",
  "원문 범위만 확인됨 · 정확한 구절을 찾지 못했습니다": "Source range only · exact passage not found",
  "핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.": "Could not locate pin #{id} in the current document.",
  "핀 #{id}의 변경 이력을 바탕으로 추정한 위치입니다.": "Estimated location of pin #{id} based on its change history.",

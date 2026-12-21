@@ -26156,6 +26156,17 @@ function locateQuotation(pages, text) {
   return best;
 }
 
+function uniqueReviewHit(pages, seed) {
+  let found = null;
+  for (const [index, page] of pages.entries()) {
+    const start = page.indexOf(seed);
+    if (start < 0) continue;
+    if (found || page.indexOf(seed, start + 1) >= 0) return null;
+    found = { page: index + 1, start, end: start + seed.length };
+  }
+  return found;
+}
+
 // An old source line can be much longer than the selection. This weaker fallback is
 // requested explicitly and labelled as context, never drawn as a persistent pin.
 function locateContext(pages, text) {
@@ -26175,6 +26186,50 @@ function locateContext(pages, text) {
     if (!best || hit.end - hit.start > best.end - best.start) best = hit;
   }
   return best && best.end - best.start >= 18 ? best : null;
+}
+
+// A rewritten review can retain one long, distinctive edge even when a shorter phrase
+// inside it repeats elsewhere. Require a unique edge and reject competing passages.
+function reviewPassage(pages, quote, head) {
+  const text = compactFlow(searchFold(quote).t);
+  if (text.length < 4 || text.includes(SEARCH_BREAK.HARD)) return null;
+  const size = Math.max(12, Math.ceil(text.length / 3));
+  let match = null;
+  if (text.length > size) {
+    for (const offset of [0, text.length - size]) {
+      const seed = text.slice(offset, offset + size);
+      if (new Set(seed.match(/[\p{L}\p{N}]/gu)).size < 6) continue;
+      const hit = uniqueReviewHit(pages, seed);
+      if (!hit) continue;
+      const page = pages[hit.page - 1];
+      if (offset === 0) {
+        while (hit.end - hit.start < text.length && page[hit.end] === text[hit.end - hit.start]) hit.end++;
+      } else {
+        while (
+          hit.start > 0 &&
+          hit.end - hit.start < text.length &&
+          page[hit.start - 1] === text[text.length - (hit.end - hit.start) - 1]
+        )
+          hit.start--;
+      }
+      if (match && (match.page !== hit.page || match.end <= hit.start)) return null;
+      match = hit;
+    }
+  }
+  if (match) return match;
+
+  // A short selection may describe the old title of a renamed list item. Use only
+  // its literal heading, never arbitrary prose from elsewhere in the source line.
+  const title = /^\s*\\item\s*\\textbf\{([^{}\\]{1,128})\}/u.exec(head)?.[1];
+  if (!title) return null;
+  const heading = compactFlow(searchFold(title).t);
+  if (heading.length < 8 || new Set(heading.match(/[\p{L}\p{N}]/gu)).size < 6) return null;
+  const overlap = Math.max(/[\p{Script=Hangul}\p{Script=Han}]/u.test(text) ? 4 : 7, Math.ceil(text.length * 0.4));
+  for (let i = 0; i + overlap <= heading.length; i++) {
+    const part = heading.slice(i, i + overlap);
+    if (/^\p{L}+$/u.test(part) && text.includes(part)) return uniqueReviewHit(pages, heading);
+  }
+  return null;
 }
 
 function quotationPieces(page, hit) {
@@ -26220,7 +26275,7 @@ async function readIndex(doc, index) {
 function getIndex(doc) {
   let index = indexes.get(doc);
   if (!index) {
-    index = { pages: [], results: new Map(), reading: null, repaint: false };
+    index = { pages: [], results: new Map(), reviews: new Map(), reading: null, repaint: false };
     indexes.set(doc, index);
   }
   return index;
@@ -26243,11 +26298,32 @@ function constrained(pin, pieces) {
     : null;
 }
 
+function reviewKey(pin) {
+  if (
+    !pin.est ||
+    pinState(pin) !== PIN_STATE.REVIEW ||
+    (Array.isArray(pin.boxes) && pin.boxes.some(isPiece)) ||
+    !isTextSelection(pin) ||
+    !pin.quote ||
+    pin.quote.length < 4 ||
+    pin.quote.length > 2048
+  )
+    return null;
+  return JSON.stringify([pin.quote, pin.anchor?.head?.slice(0, 256)]);
+}
+
+function reviewPending(pin) {
+  const doc = readingDocument();
+  const key = reviewKey(pin);
+  return !!(doc && key && !indexes.get(doc)?.reviews.has(key));
+}
+
 function recoveredQuote(pin) {
   const doc = readingDocument();
-  return doc && pin.quote && pdoc(pin) === DOC && isTextSelection(pin)
-    ? constrained(pin, indexes.get(doc)?.results.get(pin.quote))
-    : null;
+  if (!doc || !pin.quote || pdoc(pin) !== DOC || !isTextSelection(pin)) return null;
+  const index = indexes.get(doc);
+  const key = reviewKey(pin);
+  return constrained(pin, index?.results.get(pin.quote) || (key ? index?.reviews.get(key) : null));
 }
 
 function resolveText(index, quote) {
@@ -26263,7 +26339,10 @@ async function recoverQuotes(pins, redraw) {
   const index = getIndex(doc);
   if (index.repaint) return;
   const pending = new Set();
+  const reviews = new Map();
   for (const pin of pins) {
+    const key = reviewKey(pin);
+    if (key && !index.reviews.has(key)) reviews.set(key, pin);
     if (
       pin.quote &&
       pin.quote.length >= 12 &&
@@ -26273,12 +26352,21 @@ async function recoverQuotes(pins, redraw) {
     )
       pending.add(pin.quote);
   }
-  if (!pending.size) return;
+  if (!pending.size && !reviews.size) return;
   index.repaint = true;
   try {
-    if (!(await (index.reading ??= readIndex(doc, index))) || readingDocument() !== doc) return;
+    const ready = await (index.reading ??= readIndex(doc, index));
+    if (readingDocument() !== doc) return;
     for (const quote of pending) {
-      index.results.set(quote, resolveText(index, quote));
+      index.results.set(quote, ready ? resolveText(index, quote) : null);
+    }
+    for (const [key, pin] of reviews) {
+      const hit =
+        ready && pin.quote && !index.results.get(pin.quote)
+          ? reviewPassage(index.pages, pin.quote, pin.anchor?.head || '')
+          : null;
+      const page = hit && dragPage(hit.page)?.page;
+      index.reviews.set(key, hit && page ? quotationPieces(page, hit) : null);
     }
     requestAnimationFrame(() => {
       if (readingDocument() === doc) redraw();
@@ -29853,7 +29941,9 @@ function card(pin) {
         .split('/')
         .pop(),
     tags = []; // loc stays in the copy format
-  if (pin.stale)
+  const past = pastPlace(pin);
+  const reading = past && pin.quote ? recoveredQuote(pin) : null;
+  if (pin.stale && !reading)
     tags.push(
       html`<span class="badge badge-warning" data-tip="${TIP_TEXT.stale}">${lucideIcon('triangle-alert')}위치 잃음</span>`,
     );
@@ -29870,8 +29960,6 @@ function card(pin) {
         )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
       );
   }
-  const past = pastPlace(pin);
-  const reading = past && pin.quote ? recoveredQuote(pin) : null;
   if (reading)
     tags.push(
       html`<span class="badge" data-tip="${translate('현재 PDF에서 인용문과 일치하는 구절을 찾았습니다. 저장된 줄 범위는 그대로입니다.')}">${lucideIcon('search')}${translate('인용문 위치 추정')}</span>`,
@@ -33940,6 +34028,37 @@ $('#right').addEventListener('animationend', (event) => {
   if (event.target === event.currentTarget) markCoversMoved();
 });
 let MARK_COVER_TICK = 0;
+// Keep the review reachable without attributing the old rectangle to unrelated text.
+// Retain buttons across repaints so polling cannot steal keyboard focus.
+function unplacedReviews(pins) {
+  const groups = new Map();
+  for (const pin of pins) {
+    if (reviewPending(pin)) continue;
+    const ids = groups.get(pin.page) || [];
+    ids.push(pin.id);
+    groups.set(pin.page, ids);
+  }
+  for (const row of $$('#doc .review-unplaced')) {
+    if (!(row instanceof HTMLElement)) continue;
+    const page = Number(row.dataset.page);
+    if (groups.get(page)?.join(',') === row.dataset.ids) groups.delete(page);
+    else row.remove();
+  }
+  for (const [page, ids] of groups) {
+    const wrapper = (document.getElementById('p' + page) || document.getElementById('p1'))?.parentElement;
+    if (!wrapper) continue;
+    const row = document.createElement('div');
+    row.className = 'review-unplaced';
+    row.dataset.page = String(page);
+    row.dataset.ids = ids.join(',');
+    setHtml(
+      row,
+      html`<span>${translateTemplate('이전 {page}쪽 · 위치 미확인', { page })}</span>${ids.map((id) => html`<button type="button" class="badge-review" data-act="mark-jump" data-id="${id}" aria-label="${translateTemplate('검토 핀 #{id} 열기', { id })}">#${id}</button>`)}`,
+    );
+    wrapper.appendChild(row);
+  }
+}
+
 // Draws the marks of this document's open and awaiting-review pins, one element per piece of each pin's mark: the boxes
 // the server computed for a LaTeX line pin's range, where a figure pin's element is now, else where the pin was pinned
 // (pinPieces), then decides each badge's side (markBadgeSides) and puts a save's or an append's undo chip back on its
@@ -33960,6 +34079,7 @@ function marks() {
   // to an open pin's overlap/editing). A figure pin is drawn where the server found its element in this build (see
   // pinPlace), and a found element is no estimate.
   const missing = [];
+  const unplaced = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
     const disputed = disputedRow(pin);
@@ -33970,9 +34090,9 @@ function marks() {
       : (past || (pin.est && collapsed)) && pin.quote
         ? recoveredQuote(pin)
         : null;
-    if (disputed && !reading) return;
-    if (past && !reading) {
-      if (pin.quote) missing.push(pin);
+    if ((disputed || past) && !reading) {
+      if (past && pin.quote) missing.push(pin);
+      if (pinState(pin) === PIN_STATE.REVIEW) unplaced.push(pin);
       return;
     }
     // The pieces come page by page and then down each page, and the pages stand in that order on screen: the first one
@@ -33990,7 +34110,10 @@ function marks() {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
     });
-    if (!places.length) return;
+    if (!places.length) {
+      if (pinState(pin) === PIN_STATE.REVIEW) unplaced.push(pin);
+      return;
+    }
     const est = isEstimated(pin) && !hasMark(pin),
       lost = pin.stale || isElementLost(pin);
     const note = String(pin.note || '')
@@ -34034,6 +34157,7 @@ function marks() {
       place.page.appendChild(mark);
     });
   }); // the tip carries the note
+  if (unplaced.length || $$('#doc .review-unplaced').length) unplacedReviews(unplaced);
   if (missing.length)
     void recoverQuotes(missing, () => {
       drawPins();

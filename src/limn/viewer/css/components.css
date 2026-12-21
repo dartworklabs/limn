@@ -140,7 +140,12 @@ input.n{width:58px;text-align:center}
 /* A figure document's page is a figure, judged by its colours: its marks are a frame only, with no tint over what they mark. */
 body.fig-doc .mark{background:none}
 /* The marks taken off for a look at the page itself (pins/input-hide-marks.ts): not drawn, not pressed, not read. */
-body.marks-off .mark{visibility:hidden}
+.review-unplaced{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--space-1);
+  width:0;min-width:100%;padding:0 var(--space-2) var(--space-3);color:var(--muted-foreground);font-size:var(--text-sm)}
+.review-unplaced span{margin-right:var(--space-1)}
+.review-unplaced button{padding-inline:var(--space-2);font-variant-numeric:tabular-nums}
+body.pv-beside .review-unplaced{grid-column:2}
+body.marks-off .mark,body.marks-off .review-unplaced{visibility:hidden}
 body.marks-off .mark>.nt-chip{visibility:visible}   /* an undo keeps its place, where its mark is, and can be pressed */
 /* The badge's number is trimmed to its cap height (text-box), which the button centres in the circle: as a line box the
    digit stood 0.5-0.75px over the middle. */

@@ -1,4 +1,6 @@
 // A reading aid only. Never write these pieces to the pin, its source anchor or the editor.
+import { pinState } from '../app/rules-pins.ts';
+import { PIN_STATE } from '../app/rules-tables.ts';
 import { DOC, META } from '../app/state.ts';
 import { pdoc } from '../documents/state.ts';
 import { VECTOR_PDF } from './state-vector.ts';
@@ -52,6 +54,17 @@ function locateQuotation(pages: string[], text: string): QuoteHit | null {
   return best;
 }
 
+function uniqueReviewHit(pages: string[], seed: string) {
+  let found: QuoteHit | null = null;
+  for (const [index, page] of pages.entries()) {
+    const start = page.indexOf(seed);
+    if (start < 0) continue;
+    if (found || page.indexOf(seed, start + 1) >= 0) return null;
+    found = { page: index + 1, start, end: start + seed.length };
+  }
+  return found;
+}
+
 // An old source line can be much longer than the selection. This weaker fallback is
 // requested explicitly and labelled as context, never drawn as a persistent pin.
 function locateContext(pages: string[], text: string): QuoteHit | null {
@@ -71,6 +84,50 @@ function locateContext(pages: string[], text: string): QuoteHit | null {
     if (!best || hit.end - hit.start > best.end - best.start) best = hit;
   }
   return best && best.end - best.start >= 18 ? best : null;
+}
+
+// A rewritten review can retain one long, distinctive edge even when a shorter phrase
+// inside it repeats elsewhere. Require a unique edge and reject competing passages.
+function reviewPassage(pages: string[], quote: string, head: string) {
+  const text = compactFlow(searchFold(quote).t);
+  if (text.length < 4 || text.includes(SEARCH_BREAK.HARD)) return null;
+  const size = Math.max(12, Math.ceil(text.length / 3));
+  let match: QuoteHit | null = null;
+  if (text.length > size) {
+    for (const offset of [0, text.length - size]) {
+      const seed = text.slice(offset, offset + size);
+      if (new Set(seed.match(/[\p{L}\p{N}]/gu)).size < 6) continue;
+      const hit = uniqueReviewHit(pages, seed);
+      if (!hit) continue;
+      const page = pages[hit.page - 1];
+      if (offset === 0) {
+        while (hit.end - hit.start < text.length && page[hit.end] === text[hit.end - hit.start]) hit.end++;
+      } else {
+        while (
+          hit.start > 0 &&
+          hit.end - hit.start < text.length &&
+          page[hit.start - 1] === text[text.length - (hit.end - hit.start) - 1]
+        )
+          hit.start--;
+      }
+      if (match && (match.page !== hit.page || match.end <= hit.start)) return null;
+      match = hit;
+    }
+  }
+  if (match) return match;
+
+  // A short selection may describe the old title of a renamed list item. Use only
+  // its literal heading, never arbitrary prose from elsewhere in the source line.
+  const title = /^\s*\\item\s*\\textbf\{([^{}\\]{1,128})\}/u.exec(head)?.[1];
+  if (!title) return null;
+  const heading = compactFlow(searchFold(title).t);
+  if (heading.length < 8 || new Set(heading.match(/[\p{L}\p{N}]/gu)).size < 6) return null;
+  const overlap = Math.max(/[\p{Script=Hangul}\p{Script=Han}]/u.test(text) ? 4 : 7, Math.ceil(text.length * 0.4));
+  for (let i = 0; i + overlap <= heading.length; i++) {
+    const part = heading.slice(i, i + overlap);
+    if (/^\p{L}+$/u.test(part) && text.includes(part)) return uniqueReviewHit(pages, heading);
+  }
+  return null;
 }
 
 function quotationPieces(page: SearchPage, hit: QuoteHit): MarkPiece[] | null {
@@ -95,6 +152,7 @@ function quotationPieces(page: SearchPage, hit: QuoteHit): MarkPiece[] | null {
 interface ReadingIndex {
   pages: string[];
   results: Map<string, MarkPiece[] | null>;
+  reviews: Map<string, MarkPiece[] | null>;
   reading: Promise<boolean> | null;
   repaint: boolean;
 }
@@ -122,7 +180,7 @@ async function readIndex(doc: PdfDocument, index: ReadingIndex) {
 function getIndex(doc: PdfDocument) {
   let index = indexes.get(doc);
   if (!index) {
-    index = { pages: [], results: new Map(), reading: null, repaint: false };
+    index = { pages: [], results: new Map(), reviews: new Map(), reading: null, repaint: false };
     indexes.set(doc, index);
   }
   return index;
@@ -145,11 +203,32 @@ function constrained(pin: Pin, pieces: MarkPiece[] | null | undefined) {
     : null;
 }
 
+function reviewKey(pin: Pin) {
+  if (
+    !pin.est ||
+    pinState(pin) !== PIN_STATE.REVIEW ||
+    (Array.isArray(pin.boxes) && pin.boxes.some(isPiece)) ||
+    !isTextSelection(pin) ||
+    !pin.quote ||
+    pin.quote.length < 4 ||
+    pin.quote.length > 2048
+  )
+    return null;
+  return JSON.stringify([pin.quote, pin.anchor?.head?.slice(0, 256)]);
+}
+
+function reviewPending(pin: Pin) {
+  const doc = readingDocument();
+  const key = reviewKey(pin);
+  return !!(doc && key && !indexes.get(doc)?.reviews.has(key));
+}
+
 function recoveredQuote(pin: Pin) {
   const doc = readingDocument();
-  return doc && pin.quote && pdoc(pin) === DOC && isTextSelection(pin)
-    ? constrained(pin, indexes.get(doc)?.results.get(pin.quote))
-    : null;
+  if (!doc || !pin.quote || pdoc(pin) !== DOC || !isTextSelection(pin)) return null;
+  const index = indexes.get(doc);
+  const key = reviewKey(pin);
+  return constrained(pin, index?.results.get(pin.quote) || (key ? index?.reviews.get(key) : null));
 }
 
 function resolveText(index: ReadingIndex, quote: string) {
@@ -165,7 +244,10 @@ async function recoverQuotes(pins: Pin[], redraw: () => void) {
   const index = getIndex(doc);
   if (index.repaint) return;
   const pending = new Set<string>();
+  const reviews = new Map<string, Pin>();
   for (const pin of pins) {
+    const key = reviewKey(pin);
+    if (key && !index.reviews.has(key)) reviews.set(key, pin);
     if (
       pin.quote &&
       pin.quote.length >= 12 &&
@@ -175,12 +257,21 @@ async function recoverQuotes(pins: Pin[], redraw: () => void) {
     )
       pending.add(pin.quote);
   }
-  if (!pending.size) return;
+  if (!pending.size && !reviews.size) return;
   index.repaint = true;
   try {
-    if (!(await (index.reading ??= readIndex(doc, index))) || readingDocument() !== doc) return;
+    const ready = await (index.reading ??= readIndex(doc, index));
+    if (readingDocument() !== doc) return;
     for (const quote of pending) {
-      index.results.set(quote, resolveText(index, quote));
+      index.results.set(quote, ready ? resolveText(index, quote) : null);
+    }
+    for (const [key, pin] of reviews) {
+      const hit =
+        ready && pin.quote && !index.results.get(pin.quote)
+          ? reviewPassage(index.pages, pin.quote, pin.anchor?.head || '')
+          : null;
+      const page = hit && dragPage(hit.page)?.page;
+      index.reviews.set(key, hit && page ? quotationPieces(page, hit) : null);
     }
     requestAnimationFrame(() => {
       if (readingDocument() === doc) redraw();
@@ -202,4 +293,4 @@ async function locateReading(pin: Pin, text: string, context = false) {
   }
   return constrained(pin, index.results.get(text) ?? resolveText(index, text));
 }
-export { recoveredQuote, recoverQuotes, locateReading, locateQuotation };
+export { reviewPending, recoveredQuote, recoverQuotes, locateReading, locateQuotation };

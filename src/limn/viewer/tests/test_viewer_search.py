@@ -1087,6 +1087,51 @@ class SearchBase(BrowserBase):
 class PinReading(SearchBase):
     """Changed and completed selections use current PDF text without editing the saved pin."""
 
+    def test_pending_reviews_are_reachable_before_any_click(self):
+        page = self.view()
+        requests = []
+        page.on("request", lambda request: requests.append(request.url))
+        page.evaluate(r"""() => {
+          const pin = {doc:DOC,file:'a.tex',kind:'paragraph',via:'synctex',scope:'para',lo:4,hi:4,
+            state:'review',note:'Read',close_reply:'Updated',close_ref:'a'.repeat(40),page:3,est:true,
+            frac:[0.1,0.5,0.4,0.3],quote:'Station old',anchor:{head:'\\item \\textbf{Shore station notes}'}};
+          setReviewAll([{...pin,id:801},{...pin,id:802,anchor:{head:'\\item \\textbf{Station removed}'}},
+            {...pin,id:803,quote:'The tide turns twice a day. New ending',stale:true},
+            {...pin,id:804,quote:'tide'}, {...pin,id:805,quote:'',page:8}]);
+          setSide(false);setShowAll(false);selectSection('review');drawPins();marks();
+        }""")
+        page.wait_for_selector('.review-unplaced button[data-id="802"]', timeout=5000)
+        self.assertEqual(page.locator("#p1 .mark.rv.quoted button").all_text_contents(), ["801", "803"])
+        self.assertEqual(page.locator("#p3 .mark.rv").count(), 0)
+        self.assertEqual(page.locator("#p3 ~ .review-unplaced button").all_text_contents(), ["#802", "#804"])
+        self.assertIn("8", page.locator("#p1 ~ .review-unplaced").inner_text())
+        self.assertFalse(any("revision-diff" in url or "/api/snippet" in url or "/api/pick" in url for url in requests))
+        self.assertEqual(page.evaluate("REVIEW_ALL[0].page"), 3)
+        page.evaluate("marks()")
+        self.assertEqual(page.locator('#doc [data-act="mark-jump"]').count(), 5)
+        page.locator('.review-unplaced button[data-id="804"]').click(timeout=4000)
+        page.wait_for_selector('.mark-review[data-id="804"] .mark-confirm', timeout=4000)
+        self.assertTrue(page.is_visible(".mark-review .mark-reply"))
+        self.assertTrue(page.is_visible(".mark-review .mark-change"))
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        page.evaluate("()=>{setReviewAll([]);drawPins();marks()}")
+        self.assertEqual(page.locator(".review-unplaced").count(), 0)
+
+    def test_review_recovery_rejects_competing_passages(self):
+        page = self.view()
+        result = page.evaluate(r"""()=>{
+          const head='\\item \\textbf{Shore station notes}';
+          const start='harbourstationmarks', end='weatherreportend';
+          const pages=[start,'other'+end];
+          return [reviewPassage(pages,start+'edited'+end,''),
+            reviewPassage([start,start],start+'replaced',''),
+            reviewPassage(['shorestationnotes','shorestationnotes'],'Station old',head),
+            reviewPassage(['shorestationnotes'],'unrelated text',head),
+            reviewPassage(['shorestationnotes'],'Station old',head)?.page,
+            reviewPassage([start,start.slice(3)],start+'replaced','')?.page];
+        }""")
+        self.assertEqual(result, [None, None, None, None, 1, 1])
+
     def test_scoped_badges_and_unlocated_review_keep_the_manuscript(self):
         page = self.view()
         page.evaluate("""() => {

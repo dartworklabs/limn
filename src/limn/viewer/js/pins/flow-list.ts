@@ -72,7 +72,7 @@ import { syncPinWalk, revealListRow } from './view-walk.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
 import { applySide, makePinRoom, setSide } from '../layout/flow.ts';
 import { isElementLost, hasMark, pastPlace, pinPieces, pinPlace } from '../pdf/view-figure.ts';
-import { recoveredQuote, recoverQuotes } from '../pdf/view-recovery.ts';
+import { recoveredQuote, recoverQuotes, reviewPending } from '../pdf/view-recovery.ts';
 import { disputedRow, rowQuote, isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
 import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { movingPin } from '../pdf/input-selection.ts';
@@ -540,6 +540,37 @@ $('#right').addEventListener('animationend', (event: AnimationEvent) => {
   if (event.target === event.currentTarget) markCoversMoved();
 });
 let MARK_COVER_TICK = 0;
+// Keep the review reachable without attributing the old rectangle to unrelated text.
+// Retain buttons across repaints so polling cannot steal keyboard focus.
+function unplacedReviews(pins: Pin[]) {
+  const groups = new Map<number, number[]>();
+  for (const pin of pins) {
+    if (reviewPending(pin)) continue;
+    const ids = groups.get(pin.page) || [];
+    ids.push(pin.id);
+    groups.set(pin.page, ids);
+  }
+  for (const row of $$('#doc .review-unplaced')) {
+    if (!(row instanceof HTMLElement)) continue;
+    const page = Number(row.dataset.page);
+    if (groups.get(page)?.join(',') === row.dataset.ids) groups.delete(page);
+    else row.remove();
+  }
+  for (const [page, ids] of groups) {
+    const wrapper = (document.getElementById('p' + page) || document.getElementById('p1'))?.parentElement;
+    if (!wrapper) continue;
+    const row = document.createElement('div');
+    row.className = 'review-unplaced';
+    row.dataset.page = String(page);
+    row.dataset.ids = ids.join(',');
+    setHtml(
+      row,
+      html`<span>${translateTemplate('이전 {page}쪽 · 위치 미확인', { page })}</span>${ids.map((id) => html`<button type="button" class="badge-review" data-act="mark-jump" data-id="${id}" aria-label="${translateTemplate('검토 핀 #{id} 열기', { id })}">#${id}</button>`)}`,
+    );
+    wrapper.appendChild(row);
+  }
+}
+
 // Draws the marks of this document's open and awaiting-review pins, one element per piece of each pin's mark: the boxes
 // the server computed for a LaTeX line pin's range, where a figure pin's element is now, else where the pin was pinned
 // (pinPieces), then decides each badge's side (markBadgeSides) and puts a save's or an append's undo chip back on its
@@ -560,6 +591,7 @@ function marks() {
   // to an open pin's overlap/editing). A figure pin is drawn where the server found its element in this build (see
   // pinPlace), and a found element is no estimate.
   const missing: Pin[] = [];
+  const unplaced: Pin[] = [];
   PINS.concat(REVIEW_ALL.filter((pin) => pdoc(pin) === DOC)).forEach((pin) => {
     if (pinVerdicts().shownOnLine(pin)) return;
     const disputed = disputedRow(pin);
@@ -570,9 +602,9 @@ function marks() {
       : (past || (pin.est && collapsed)) && pin.quote
         ? recoveredQuote(pin)
         : null;
-    if (disputed && !reading) return;
-    if (past && !reading) {
-      if (pin.quote) missing.push(pin);
+    if ((disputed || past) && !reading) {
+      if (past && pin.quote) missing.push(pin);
+      if (pinState(pin) === PIN_STATE.REVIEW) unplaced.push(pin);
       return;
     }
     // The pieces come page by page and then down each page, and the pages stand in that order on screen: the first one
@@ -590,7 +622,10 @@ function marks() {
       const page = document.getElementById('p' + piece.page);
       return page ? [{ page, frac: piece.frac }] : [];
     });
-    if (!places.length) return;
+    if (!places.length) {
+      if (pinState(pin) === PIN_STATE.REVIEW) unplaced.push(pin);
+      return;
+    }
     const est = isEstimated(pin) && !hasMark(pin),
       lost = pin.stale || isElementLost(pin);
     const note = String(pin.note || '')
@@ -634,6 +669,7 @@ function marks() {
       place.page.appendChild(mark);
     });
   }); // the tip carries the note
+  if (unplaced.length || $$('#doc .review-unplaced').length) unplacedReviews(unplaced);
   if (missing.length)
     void recoverQuotes(missing, () => {
       drawPins();
