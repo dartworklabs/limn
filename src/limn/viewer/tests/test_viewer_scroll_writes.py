@@ -58,6 +58,7 @@ OTHERS = {
     ("documents/view-tabs.ts", "<top>"): 3,
     ("documents/view-tabs.ts", "openDocMenu"): 1,
     ("composer/view-excerpt.ts", "applyRange"): 1,
+    ("composer/view-selection-popover.ts", "placeSelectionPopover"): 1,
     ("layout/flow.ts", "<top>"): 1,
     ("layout/flow.ts", "fieldScrollKey"): 1,
     ("layout/flow.ts", "keepFieldInView"): 2,

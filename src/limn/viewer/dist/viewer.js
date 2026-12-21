@@ -27685,7 +27685,8 @@ function placePickTools() {
 }
 /**
  * Keep the note by the visible selection pieces and clear of the mode buttons. A phone keeps the note even
- * when the selection scrolls away. An open mention list follows the note and closes when the note hides.
+ * when the selection scrolls away. If a translation cannot fit, show the actions first and let the reader
+ * scroll back to the location. An open mention list follows the note and closes when the note hides.
  */
 function placeSelectionPopover() {
   const tools = placePickTools();
@@ -27710,7 +27711,14 @@ function placeSelectionPopover() {
   }
   const gap = SELECTION_POPOVER_GAP;
   const room = area.bottom - area.top - 2 * gap;
-  SELECTION_POPOVER.style.maxHeight = tools ? room + 'px' : '';
+  const popover = SELECTION_POPOVER;
+  const translation = $('#sp-translation');
+  const content = translation.hidden ? 'note' : 'translation';
+  // Measure the regular layout again on resize. Keep following the actions unless the reader scrolled up.
+  const followActions =
+    popover.dataset.compact !== content || popover.scrollTop + popover.clientHeight >= popover.scrollHeight - 1;
+  delete popover.dataset.compact;
+  popover.style.maxHeight = tools || !translation.hidden ? room + 'px' : '';
   const noteWidth = SELECTION_POPOVER.offsetWidth,
     noteHeight = SELECTION_POPOVER.offsetHeight;
   const place = popPlace(span || box, area, noteWidth, noteHeight, gap);
@@ -27733,6 +27741,14 @@ function placeSelectionPopover() {
         place.top = Math.round(toolsFirst ? area.top + strip : area.top + gap);
       }
     }
+  }
+  if (
+    popover.scrollHeight > popover.clientHeight &&
+    popover.querySelector('[data-act=translate-selection]:not([hidden])')
+  ) {
+    popover.dataset.compact = content;
+    // With the mode buttons stacked there may be room for just the result and note. Keep the result in view.
+    if (followActions) popover.scrollTop = translation.hidden ? popover.scrollHeight : translation.offsetTop;
   }
   // On a phone the folded sheet offers no second field when the keyboard scrolls the selection away.
   const shown = span !== null || LAYOUT === LAYOUT_MODE.NARROW;

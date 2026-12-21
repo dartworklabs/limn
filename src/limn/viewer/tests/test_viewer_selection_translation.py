@@ -8,7 +8,7 @@ from limn.viewer.tests.test_viewer_search import PDF_READY, TEXT_GATE, build_dir
 
 from helpers import add_pin, ps, records
 from helpers_access import actor
-from helpers_browser import VIEWPORTS, BrowserBase, booted, settle
+from helpers_browser import VIEWPORTS, BrowserBase, booted, settle, touch_drag, touch_line
 from helpers_live import PDF_WORDS, LiveBase
 
 LINES = (
@@ -231,6 +231,88 @@ class SelectionTranslation(BrowserBase):
             page.locator("#btn-save").click()
         [saved] = records(ps.APP.snapshot_pins())
         self.assertEqual((saved["note"], saved["quote"], saved["kind_req"]), (note, "Line 5", "question"))
+
+    def test_short_touch_popover_keeps_actions_reachable_with_long_translation(self):
+        """A late passage in a short touch viewport scrolls within the note popover and leaves its actions reachable."""
+        from playwright.sync_api import expect
+
+        page = self.open(
+            0,
+            lang="en",
+            init=translator_script(),
+            viewport={"width": 568, "height": 320},
+            is_mobile=True,
+            has_touch=True,
+        )
+        page.set_default_timeout(4000)
+        page.wait_for_function(PDF_READY)
+        page.evaluate(TEXT_GATE)
+        select = page.locator("#btn-select")
+        select.tap()
+        expect(select).to_have_attribute("aria-pressed", "true")
+        paper = page.locator("#p1").bounding_box()
+        points = [
+            (paper["x"] + paper["width"] * x / 612, paper["y"] + paper["height"] * y / 792)
+            for x, y in PASSAGE_ENDPOINTS
+        ]
+        touch = page.context.new_cdp_session(page)
+        touch_drag(touch, touch_line(*points[0], *points[1]))
+
+        popover = page.locator("#sel-pop")
+        translate = popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
+        # The server quote appears after the bounded PDF text read gives up. Keep the glyphs held until then.
+        expect(page.locator("#c-quote .q-t")).to_have_text("Line 5")
+        page.wait_for_function("__text.held.has(1)")
+        expect(translate).to_be_hidden()
+        expect(page.locator("#pick-tools")).to_be_hidden()
+        note = "Verify the published record."
+        textbox = popover.get_by_role("textbox")
+        textbox.fill(note)
+        page.evaluate("__text.all()")
+
+        def touch_point(control):
+            """Find the control's center and verify a direct touch can reach it without scrolling the page."""
+            hit = control.evaluate("""element => {
+              const {x, y, width, height} = element.getBoundingClientRect();
+              const center = [x + width / 2, y + height / 2];
+              const label = element.getAttribute('data-act') || element.className;
+              return {center, label, hit: element.contains(document.elementFromPoint(...center))};
+            }""")
+            self.assertTrue(hit["hit"], f"{hit['label']} is not tappable at {hit['center']}")
+            return hit["center"]
+
+        save = popover.get_by_role("button", name="Save", exact=True)
+        details = popover.get_by_role("button", name="Details", exact=True)
+        long_text = "\n".join(["관측 기록 전체를 공개합니다."] * 20)
+        result = popover.locator(RESULT)
+
+        def show_translation():
+            """Tap the visible action and supply enough output to require scrolling."""
+            page.touchscreen.tap(*touch_point(translate))
+            expect(result).to_have_text("Translating…")
+            page.evaluate("text => translationTest.finish(text)", long_text)
+            expect(result).to_have_text(long_text)
+            settle(page)
+
+        expect(translate).to_be_visible()
+        touch_point(save)
+        show_translation()
+        self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
+        expect(page.locator("#pick-tools")).to_be_hidden()
+        touch_point(save)
+        touch_point(details)
+        x, y = touch_point(result)
+        touch_drag(touch, touch_line(x, y, x, y - 50))
+        page.wait_for_function("element => element.scrollTop > 0", arg=result.element_handle())
+        page.touchscreen.tap(*touch_point(popover.get_by_role("button", name=CLOSE_TRANSLATION, exact=True)))
+        expect(result).to_be_hidden()
+        expect(textbox).to_have_value(note)
+
+        show_translation()
+        page.touchscreen.tap(*touch_point(details))
+        expect(popover).to_be_hidden()
+        expect(page.locator("#note")).to_have_value(note)
+        expect(page.locator("#composer").locator(RESULT)).to_have_text(long_text)
 
     def delayed_note(self, note):
         """Open a resolved selection with a note while the PDF text layer is still loading."""

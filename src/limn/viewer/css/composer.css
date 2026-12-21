@@ -130,6 +130,10 @@ body.lay-narrow #sel-pop textarea{font-size:var(--text-xl)}
 #sel-pop .sp-loc{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);color:var(--primary)}
 #sel-pop .sp-head button{flex:none;width:var(--control-h-sm);height:var(--control-h-sm);padding:0;color:var(--muted-foreground)}
 #sel-pop textarea{display:block;flex:none;width:100%;min-height:0;margin:var(--space-1) 0 var(--space-2);resize:none}
+/* One line each for the translation and note, with the location reachable by scrolling up. */
+#sel-pop[data-compact]{padding-block:var(--space-1)}
+#sel-pop[data-compact] .sp-head{flex:none}
+#sel-pop[data-compact] textarea{height:var(--hit);margin-block:var(--space-1)}
 #sel-pop .sp-acts{display:flex;align-items:center;gap:var(--space-2)}
 #sel-pop .sp-acts .sp{flex:1}
 #sel-pop [data-act=pop-more]{margin-left:calc(-1 * var(--space-2) - 1px);color:var(--muted-foreground)}   /* its padding and 1px border */
