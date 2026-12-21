@@ -4,8 +4,8 @@ FrontendColourRoles checks token pairs - a token on the surfaces named in a list
 on a surface nobody listed, or dim it with an opacity, and pass: the excerpt's context line numbers drew the muted
 text at 70% (3.4:1 in light, 4.0:1 under a dark hover) and the light subtle text sat on a hover's --accent at 3.8:1.
 This walks the page as Chromium draws it instead. In each state - cards (a suggestion's warning line too), done rows,
-the Trash, notices, the outline, the documents bar, its popover and the navigation sheet, the split pane's tab labels
-and header, the composer's excerpt,
+the Trash, notices, the outline, the documents bar, its popover and the navigation sheet, the split pane's tab labels,
+header and search results, the composer's excerpt,
 verdict row and suggestion switch on the manuscript (its editor before and after its first read, a note that may join an
 overlapped pin and tags one of two people with one name), the reviewer's PDF and the figure, the page verdict lines, the
 changes view's commit list and diffs, an instance with no pins, with a real mouse on rows and keyboard focus - it reads
@@ -997,7 +997,7 @@ class ContrastWalk(BrowserBase):
         page.context.close()
 
     def scene_split(self):
-        """Read the desktop split view's two tab labels and the side pane's page indicator."""
+        """Read the desktop split view's tab labels, page indicator and PDF search count."""
         page = self.open(2, **DEVICES[self.device])
         page.click("#split-open")
         page.wait_for_selector("#split-body .sp-pg img")
@@ -1006,6 +1006,12 @@ class ContrastWalk(BrowserBase):
         settle(page)
         self.look(page, "split document tabs", "#doc-links")
         self.look(page, "split pane header", "#split-head")
+        page.select_option("#split-doc", "ms")
+        page.click("#split-search-open")
+        page.fill("#split-search-q", "Page")
+        page.wait_for_function("document.querySelector('#split-search-count').textContent === '1/2'")
+        settle(page)
+        self.look(page, "split pane search results", "#split-search")
         page.context.close()
 
     def scene_changes(self):

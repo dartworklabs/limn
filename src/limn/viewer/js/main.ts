@@ -324,6 +324,7 @@ import {
   zoomSide,
 } from './split/flow.ts';
 import { listenToSplit } from './split/input.ts';
+import { releaseSideSearch } from './split/flow-search.ts';
 import { moveSideToPair } from './split/flow-pair.ts';
 import { setLineMarks, setLinePick, setTextSurface } from './markdown/state-seams.ts';
 import { buildTextView, textLevels } from './text/view.ts';
@@ -440,6 +441,7 @@ setDocumentNavigation({
   openTab: switchDocByTab,
 });
 setSplitPane({
+  releaseSearch: releaseSideSearch,
   docsNoted: refreshSide,
   docsDrawn: followMainPane,
   sideDoc: shownSideDoc,

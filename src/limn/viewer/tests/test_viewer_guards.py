@@ -768,13 +768,13 @@ class GuardRules(unittest.TestCase):
         throws nothing."""
         got = self.run_js(
             r"""
-            const SEARCH = { doc: { numPages: 2 }, text: new Map() };
+            const search = { doc: { numPages: 2 } }, SEARCH_TEXT = new WeakMap();
             """,
             extract_js_fn("searchPages"),
             extract_js_fn("searchBoxes"),
             r"""
             const hit = { page: 2, pieces: [[0, 0, 1]], boxes: null };
-            console.log(JSON.stringify([searchBoxes(hit), hit.boxes]));
+            console.log(JSON.stringify([searchBoxes(search, hit), hit.boxes]));
             """,
         )
         self.assertEqual(got, [[], None])

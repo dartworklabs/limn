@@ -6,6 +6,8 @@
   document. Tabs name their position, including **Both** for a shared document.
   Shift-click a tab to open it in the side pane, or use Shift+Enter on a tab or
   in the document filter.
+- Search the PDFs in both panes of Side by side. Each pane keeps its own query
+  and current match. The side pane loads its PDF when you enter a search term.
 
 ## 0.4.94 — 2026-12-21
 

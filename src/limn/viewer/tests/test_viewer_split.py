@@ -600,16 +600,12 @@ class SideSource(SplitBase):
     """A Markdown or text document in the pane, drawn from its source, again when its source changes."""
 
     def test_markdown_is_drawn_without_ids(self):
+        """Side Markdown content has no document IDs that could collide with the main pane."""
         page = self.view()
         self.open_split(page, "nt")
         self.assertEqual(page.inner_text("#split-body h1"), "서론")
-        self.assertEqual(
-            page.locator(
-                "#split [id]:not(#split-head, #split-doc, #split-page, #split-zoom-out, "
-                "#split-zoom-in, #split-swap, #split-close, #split-body)"
-            ).count(),
-            0,
-        )
+        self.assertEqual(page.locator("#split-body [id]").count(), 0)
+        self.assertFalse(page.is_visible("#split-search-open"))
         self.assertFalse(page.is_visible("#split-zoom-in"))
         self.assertFalse(page.is_visible("#split-page"))
         self.assertEqual(self.state(page)["main"], "ms")

@@ -68,14 +68,46 @@ function isPdfLibrary(value: unknown): value is PdfLibrary {
     'workerSrc' in value.GlobalWorkerOptions
   );
 }
-// Imports the vendored PDF.js module; rejects when what loads is not the module the viewer uses.
+/** Import the vendored PDF.js module and configure its worker before any pane opens a document. */
 async function importPdfLibrary(): Promise<PdfLibrary> {
+  if (VECTOR_PDF.lib) return VECTOR_PDF.lib;
   const loaded: unknown = await import('/vendor/pdfjs/pdf.min.mjs?v=' + PDFJS_VERSION);
   if (!isPdfLibrary(loaded))
     throw new Error('pdf.js did not load as a module with getDocument and GlobalWorkerOptions');
+  loaded.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
   return loaded;
 }
-// Loads pdf.js (once) and opens the PDF on screen; a browser without IntersectionObserver keeps the PNG pages.
+/** Open the named build with the viewer's PDF.js restrictions. A superseded fetch never starts a worker.
+ * A pane without a document cache can own both fetch and worker through one signal, even after opening. */
+async function loadPdfBuild(
+  library: PdfLibrary,
+  documentKey: string | null,
+  build: string,
+  builtAt: string,
+  current: () => boolean,
+  signal?: AbortSignal,
+) {
+  const response = await fetch(
+    withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
+    { signal },
+  );
+  if (!response.ok) throw new Error('PDF HTTP ' + response.status);
+  const data = new Uint8Array(await response.arrayBuffer());
+  if (!current() || signal?.aborted) return null;
+  const task = library.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false });
+  const release = () => {
+    void task.destroy().catch(() => {});
+  };
+  signal?.addEventListener('abort', release, { once: true });
+  try {
+    return await task.promise;
+  } catch (error) {
+    signal?.removeEventListener('abort', release);
+    if (!signal?.aborted) release();
+    throw error;
+  }
+}
+/** Start the vector renderer if nearby pages can be observed, falling back to PNG on failure. */
 async function bootVector() {
   if (!window.IntersectionObserver) {
     failVector('이 브라우저는 IntersectionObserver 가 없습니다');
@@ -84,7 +116,6 @@ async function bootVector() {
   try {
     const library = await importPdfLibrary();
     setVectorLibrary(library);
-    library.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
   } catch (error) {
     setVectorLibrary(null);
     failVector('pdf.js 를 불러오지 못했습니다', error);
@@ -121,14 +152,9 @@ async function openVectorDocument() {
     setVectorBuild(null);
     if (previousDoc && !isVectorCached(previousDoc)) closeVectorDocument(previousDoc);
     try {
-      const response = await fetch(
-        withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(META.built_at || '')),
-      );
-      if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-      const data = new Uint8Array(await response.arrayBuffer());
-      if (gen !== VECTOR_PDF.gen) return;
-      doc = await VECTOR_PDF.lib.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false })
-        .promise;
+      const opened = await loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen);
+      if (!opened) return;
+      doc = opened;
     } catch (error) {
       if (gen === VECTOR_PDF.gen) failVector('PDF 를 벡터로 열지 못했습니다', error);
       return;
@@ -163,4 +189,4 @@ async function openVectorDocument() {
   pageMarks().draw(); // A pending quote lookup needs the newly opened PDF.
   pageSelection().syncSelectionTranslation();
 }
-export { PDFJS_VERSION, bootVector, importPdfLibrary, isPdfLibrary, openVectorDocument };
+export { PDFJS_VERSION, bootVector, importPdfLibrary, isPdfLibrary, loadPdfBuild, openVectorDocument };

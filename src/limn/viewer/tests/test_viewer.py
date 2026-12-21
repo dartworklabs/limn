@@ -933,8 +933,13 @@ class FrontendVector(unittest.TestCase):
 
     def test_pdf_is_the_screen_build(self):
         body = self.fn("openVectorDocument")
-        self.assertIn("'/pdf?build='+encodeURIComponent(build)", body)
+        loader = self.fn("loadPdfBuild")
+        self.assertIn(
+            "withDocQuery('/pdf?build='+encodeURIComponent(build)+'&v='+encodeURIComponent(builtAt),documentKey)",
+            loader,
+        )
         self.assertIn("build=META.pages_build", body)
+        self.assertIn("await loadPdfBuild(VECTOR_PDF.lib,DOC,build,META.built_at||''", body)
         self.assertIn("doc.numPages!==pageCount", body)  # not used if the page count differs
         # close the old document after a rebuild. PDFDocumentProxy has no destroy (observed: 'old.destroy is not a function').
         self.assertIn("closeVectorDocument(old)", body)
@@ -949,7 +954,7 @@ class FrontendVector(unittest.TestCase):
         body = self.fn("openVectorDocument")
         i_if = body.index("if(!doc){")
         i_null = body.index("setVectorDocument(null)")
-        i_fetch = body.index("await fetch(")
+        i_fetch = body.index("await loadPdfBuild(")
         self.assertLess(i_if, i_null)
         self.assertLess(i_null, i_fetch)
         self.assertIn("if(previousDoc&&!isVectorCached(previousDoc))closeVectorDocument(previousDoc)", body)
@@ -1039,6 +1044,7 @@ class FrontendVectorLogic(unittest.TestCase):
                 extract_js_fn("setVectorBuild"),
                 extract_js_fn("setVectorFailed"),
                 extract_js_fn("setVectorOpenedAt"),
+                extract_js_fn("loadPdfBuild"),
                 extract_js_fn("openVectorDocument"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 r"""

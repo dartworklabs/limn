@@ -149,6 +149,8 @@ While the link is on, Limn also notes the paragraphs whose source changed after 
 
 When the review has multiple documents, open **Side by side** from the top bar or the **View** menu. The open documents are labeled **Left** and **Right**, or **Top** and **Bottom** when stacked. **Both** means the same document is open in both panes. Drag a tab onto the pane you want to change and release when it highlights.
 
+To search a side-pane PDF, choose the magnifier in that pane or press **⌘F** or **Ctrl+F** while the pane has focus. In the search field, **Enter** goes to the next match, **Shift+Enter** goes to the previous one and **Esc** closes the search. You can search both panes at the same time, with a separate query and current match in each. Search reads the text embedded in the PDF.
+
 Hold **Shift** while clicking a tab, or focus it and press **Shift+Enter**, to open that document in the side pane. Both shortcuts also work on rows in the overflow list. Press **Shift+Enter** in its filter to open the first match in the side pane. On a touchscreen, start an overflow row's drag sideways so you can still scroll the list vertically. On a phone without document tabs, use the selector at the top of the side pane.
 
 Press **Esc** or release outside the panes to cancel a drag. Closing the split or opening **Changes** also cancels it. The side pane is read-only. Use the swap button between the panes to bring its document into the main pane for pinning.

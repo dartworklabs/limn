@@ -2257,20 +2257,30 @@ class OfflineKeys(unittest.TestCase):
         self.assertEqual((got["same"], got["kept"], got["none"]), (True, True, ""))
 
     def test_a_documents_files_are_the_addresses_the_viewer_asks_for(self):
-        """A copy is found again by its address, so these must be the ones openVectorDocument and pageSrc build (pdf/flow-open.ts,
-        pdf/view-pages.ts) for that document: the PDF with its build and built_at, each page under its build, both with ?doc=."""
+        """An offline copy has the PDF loader's address and each page address for the same document and build."""
         js = "\n".join(
             [
                 extract_js_fn("withDocQuery"),
                 extract_js_fn("offlineDocFiles"),
+                extract_js_fn("loadPdfBuild"),
                 """
                 var DOC='ms';
                 const m={pages_build:'pages-20261114T090000',built_at:'2026-11-14 09:00:00',pages:[{name:'page-1.png'},{name:'page-2.png'}]};
-                console.log(JSON.stringify({rr:offlineDocFiles('rr',m),none:offlineDocFiles('rr',{pages:[]})}));
+                let requestedPdf;
+                function fetch(url){
+                  requestedPdf=url;
+                  return Promise.resolve({ok:true,arrayBuffer:()=>Promise.resolve(new ArrayBuffer(1))});
+                }
+                const library={getDocument:()=>({promise:Promise.resolve({})})};
+                (async()=>{
+                  await loadPdfBuild(library,'rr',m.pages_build,m.built_at,()=>true);
+                  console.log(JSON.stringify({requestedPdf,rr:offlineDocFiles('rr',m),none:offlineDocFiles('rr',{pages:[]})}));
+                })();
                 """,
             ]
         )
         got = json.loads(run_node(js))
+        self.assertEqual(got["requestedPdf"], got["rr"][0])
         self.assertEqual(
             got["rr"],
             [

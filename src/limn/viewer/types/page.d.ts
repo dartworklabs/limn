@@ -278,6 +278,15 @@ interface PageElements {
   'split-head': HTMLDivElement;
   'split-open': HTMLButtonElement;
   'split-page': HTMLOutputElement;
+  'split-search': HTMLDivElement;
+  'split-search-close': HTMLButtonElement;
+  'split-search-count': HTMLSpanElement;
+  'split-search-nav': HTMLDivElement;
+  'split-search-next': HTMLButtonElement;
+  'split-search-open': HTMLButtonElement;
+  'split-search-prev': HTMLButtonElement;
+  'split-search-q': HTMLInputElement;
+  'split-search-sr': HTMLSpanElement;
   'split-swap': HTMLButtonElement;
   'split-zoom-in': HTMLButtonElement;
   'split-zoom-out': HTMLButtonElement;
