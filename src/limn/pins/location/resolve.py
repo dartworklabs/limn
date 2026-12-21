@@ -92,7 +92,9 @@ class PickContext:
     refused), the float environments of the range ladder (--float-envs), the state folder (for the "PDF older than the
     manuscript" check, and never part of the tree), the process's token-weight cache, the overlaps of a range with the
     stored open pins (file, lo, hi) -> [{"id", "lo", "hi", "rel"}], and build-owned queries for the requested
-    publication's assets, status and detached figure selection - the run's injected bundle, required of every caller."""
+    publication's assets, status and detached figure selection - the run's injected bundle, required of every caller.
+    The run's caches of each PDF version's page geometry and of the words its pages print may be left to a fresh,
+    empty cache of the caller's own."""
 
     root: Path
     envs: Sequence[str]
@@ -101,6 +103,7 @@ class PickContext:
     overlaps: Callable[[str, int, int], list[dict[str, Any]]]
     builds: BuildAnswers
     geometry: source.PageGeometryCache = field(default_factory=source.PageGeometryCache)
+    words: source.PageWordsCache = field(default_factory=source.PageWordsCache)
 
 
 @dataclass(frozen=True)
@@ -309,13 +312,15 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             return on_map
         fallback = on_map
     pdf = publication.pdf
-    rtext = source.region_text(pdf, page, x0, y0, x1, y1)
     if fallback is not None:
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
         region = _pick_region(D, pdir, page, box, (pw, ph), frac, rtext, ctx.root, publication)
         return replace(region, el=fallback.el, fallback=fallback.reason, path_names=fallback.path_names)
     if D.view_only:
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
         return _pick_region(D, pdir, page, (x0, y0, x1, y1), (pw, ph), frac, rtext, ctx.root, publication)
     if D.uses_typst:
+        rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
         hit = publication.typst_hit
         selected = hit(PageNumber(page), figure.drag_frac(box, (pw, ph))) if hit else None
         if selected is not None:
@@ -337,6 +342,11 @@ def pick(D: Doc, request: Selection, ctx: PickContext) -> Picked | figure.Picked
             if generated is not None:
                 return generated
         return SynctexOutside(src)
+    # The region's printed text is read only now - every refusal above is SyncTeX's answer alone, and GET
+    # /api/pair-place asks up to nine points (#612) - but before the file's lines: the token cache keys their weights
+    # by the file's identity read after them (_text_traced), so pdftotext must not run between the two while the file
+    # may be saved.
+    rtext = source.region_text(pdf, page, x0, y0, x1, y1, ctx.words)
     lines = tex_lines(found)
     if not lines:
         return SourceUnreadable(found.path)

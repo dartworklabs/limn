@@ -8,6 +8,15 @@
   escapes and spacing as characters, references as their label keys and citations
   as `[keys]`. The HTTP API still returns the source head unchanged.
 
+## 0.4.91 — 2026-12-21
+
+- Answer the paired document's place for a reading point with no text near it, such
+  as a margin or the gap between columns, in about a tenth of the time: under 0.1 s
+  on a laptop instead of 0.5–0.7 s, well inside the viewer's wait when switching
+  to the paired document. A point reads the word it lies in, and each page's words
+  are read once per build.
+- The `pins.md` format and HTTP API are unchanged.
+
 ## 0.4.90 — 2026-12-21
 
 - Open review actions from a pin number or a single marked passage in the PDF,

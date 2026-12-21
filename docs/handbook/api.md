@@ -1535,7 +1535,7 @@ GET /api/pair-place?doc=ms&file=paper_kr.tex&lo=48&hi=48
 - **점 요청.** `page`, 쪽 대비 비율 `x`·`y`(0~1), 그리고 화면이 보이고 있는 빌드 `pdf_build`(없으면 화면의 빌드). pick 과 같은 순서로 검사한다. `bad_pdf_build`, `bad_page`, `page_out_of_range`(빌드가 이미 지워졌으면 검사하지 않고 답이 그렇게 말한다), `bad_frac`, `frac_outside_page` 다.
 - **줄 요청.** `file`·`lo`·`hi` 를 `GET /api/snippet` 과 같은 규칙으로 검사한다(`bad_file`·`file_outside_manuscript`·`file_not_found`·`not_integer`·`range_outside_file`). 그 파일이 그 문서가 읽는 파일이 아니면 `400 file_not_in_doc` 다. 문서를 끝까지 따라갔을 때만 이렇게 답하고, 파일 수 한도에 걸려 끝까지 따라가지 못한 문서에서는 `200` 의 `level: "none"`, `reason: "pair_too_large"` 다. 서버가 그 파일이 문서의 것인지 가릴 수 없기 때문이다.
 
-**점에서 줄로.** 그 빌드의 SyncTeX에 그 점을 묻고, 얻은 줄을 그 빌드가 읽은 원고 줄 기록을 거쳐 오늘의 줄로 옮긴다. 핀의 위치 계산이 쓰는 길을 그대로 쓴다. 줄 기록이 없는 빌드는 원고가 그 빌드 뒤에 바뀌지 않았을 때만 줄을 그대로 쓰고, 바뀌었으면 `no_source_here` 다. 답이 없거나 그 줄이 어느 블록에도 들지 않으면(여백, 단 사이, 그림 위) 같은 높이에서 쪽 너비의 0.2만큼 왼쪽과 오른쪽, 그다음 그 셋을 쪽 높이의 0.03과 0.06만큼 아래로 내린 점을 차례로 묻고, 블록에 닿는 첫 답을 쓴다. 각 점은 쪽 안으로 당긴다. 모두 글을 찾지 못하면 탐침이 만난 이유를 `source_unreadable`, `no_source_here`, `pair_too_large` 순으로 보고 처음 것을 답하고, 아무것도 없으면 `no_text_here` 다.
+**점에서 줄로.** 그 빌드의 SyncTeX에 그 점을 묻고, 얻은 줄을 그 빌드가 읽은 원고 줄 기록을 거쳐 오늘의 줄로 옮긴다. 핀의 위치 계산이 쓰는 길을 그대로 쓴다. 줄 기록이 없는 빌드는 원고가 그 빌드 뒤에 바뀌지 않았을 때만 줄을 그대로 쓰고, 바뀌었으면 `no_source_here` 다. 답이 없거나 그 줄이 어느 블록에도 들지 않으면(여백, 단 사이, 그림 위) 같은 높이에서 쪽 너비의 0.2만큼 왼쪽과 오른쪽, 그다음 그 셋을 쪽 높이의 0.03과 0.06만큼 아래로 내린 점을 차례로 묻고, 블록에 닿는 첫 답을 쓴다. 각 점은 쪽 안으로 당긴다. 모두 글을 찾지 못하면 탐침이 만난 이유를 `source_unreadable`, `no_source_here`, `pair_too_large` 순으로 보고 처음 것을 답하고, 아무것도 없으면 `no_text_here` 다. 탐침 하나는 그 점의 줄을 SyncTeX에 한 번 묻는다(`no_source_here` 와 `no_text_here` 를 가를 때만 한 번 더). 점은 자르지 않고 그 점이 놓인 단어를 읽으며, 쪽의 단어는 모든 탐침이 한 번 읽은 것을 함께 쓴다([domain.md](domain.md) §역변환이 두 경로인 이유).
 
 **답.**
 
