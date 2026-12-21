@@ -79,6 +79,14 @@ test('direct links ignore quantities, distant or reversed labels, skipped number
   }
 });
 
+test('a volume can immediately follow the year on a bibliography page without a heading', () => {
+  const previous = line('[1] Previous item.', 72, 600);
+  for (const year of ['2025;', '(2025)']) {
+    const target = line(`[2] Lee A. Title. J Med. ${year}12(3):123–7.`, 72, 583);
+    assert.deepEqual(citationLines([previous, target], { x: 72, y: 600 }), { number: '2', boxes: [target.box] });
+  }
+});
+
 for (const quantity of ['2000.5', '2000,5']) {
   test(`a direct link to ${quantity} kW has no publication year`, () => {
     const notes = [
