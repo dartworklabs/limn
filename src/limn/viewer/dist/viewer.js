@@ -11869,18 +11869,19 @@ function popoverFreeArea() {
 }
 
 // ------------------------------------------------ In-document text search (docs/handbook/viewer.md §본문 검색)
-// The pages are canvases, so the browser's own find has nothing to find in them: the nav bar's field (#doc-search)
-// searches the text of the PDF on screen instead. The text comes from PDF.js (a page's getTextContent), read page by
-// page only once a query asks for it, after any page that is being drawn, and kept for as long as that document object
-// is open (one per build). A hit lies within one page and may run over its line ends; its boxes - one for each line it
+// Searches run independently over the main canvases and the side pane's page images. Neither surface
+// exposes selectable text to the browser's own find. The text comes from PDF.js (a page's getTextContent), read page by
+// page only once a query asks for it, after any page that pane is drawing, and kept for as long as that document object
+// is open. A hit lies within one page and may run over its line ends; its boxes - one for each line it
 // lies on - are drawn over the page from the text items' geometry, in page fractions like a mark. No text layer is
 // added. Drag selection uses the same line and glyph measurements (pdf/view-passage.ts).
+// - The side field and its PDF belong to a single side visit (split/flow-search.ts).
 // - Matching: searchFold() on both sides (case, Unicode composition and width, runs of spaces, curly quotes and
 //   dashes), then searchPattern(): a line break is a space or nothing, and a hyphen that ends a line may be left out.
-// - Where the field is: in the nav bar when there is room (inline), folded to a magnifier when there is not (icon), and
+// - Main field: in the nav bar when there is room (inline), folded to a magnifier when there is not (icon), and
 //   on the phone - which has no nav bar - a row in place of the sheet's bar, opened from the navigation sheet (dock).
 //   searchFit(). While the opened field lies over its neighbours in the bar they are taken off it whole (searchCover).
-// - Ends with: Esc or [검색 닫기] (cleared, focus back), another document or a new build (searchClear, from
+// - Main search ends with: Esc or [검색 닫기] (cleared, focus back), another document or a new build (searchClear, from
 //   openVectorDocument), the changes view and a PDF that cannot be read (searchOffer hides it).
 
 // The text as it is matched: Unicode NFKC (Hangul jamo composed, a letter and its combining mark joined, ligatures and
@@ -12403,42 +12404,56 @@ function searchKey(
 // A page of the document as searchRead keeps it once read.
 // One hit (searchPageHits): its page, where its first piece starts (line, a), its pieces as searchFind gives them and the
 // boxes searchBoxes caches.
-// The search on screen. q: the folded query ('' = none) and re its pattern. doc: the PDF.js document the hits are of.
-// hits: every hit in document order as {page, line, a, pieces, boxes?} (pieces as searchFind gives them; line and a are
-// where the first one starts; boxes cached by searchBoxes). cur: the current hit. ref: where a query looks for its
-// current hit from (the page on screen when the search began, then the hit that was last current). reading: the
-// document whose pages are being read. failed: the pages whose text could not be read for this query. composing: an
-// input method is composing in the field. open: the field is disclosed (focused or holding a query). back: what had the
-// focus before the field was entered. away: the window lost the focus while it was in the field. side: the phone's
-// sheet was open when the search row took its place. ink: the field's text shift in px (searchInk). near: the pages
-// near the view, the only ones that carry hit boxes. text: each open document's pages as read ({items, styles, vt, w,
-// h, lines, flow}; null until read).
+/** One search controls only its field, announcements, pages and scroller. */
+
+/** A query and its hits in document order. The reference holds the previous hit or initial
+ * reading page across refinements. Only pages near this pane carry boxes. */
+
+/** Keep all mutable navigation and indexing state local even for two views of the same build. */
+function createPageSearch(pane) {
+  return {
+    pane,
+    q: '',
+    re: null,
+    doc: null,
+    hits: [],
+    cur: null,
+    ref: { page: 1, line: 0, a: 0 },
+    reading: null,
+    failed: new Set(),
+    composing: false,
+    near: new Set(),
+    io: null,
+    boxes: [],
+  };
+}
+
+/** Only the main field displaces neighbouring controls or borrows the phone's bottom bar. */
 const SEARCH = {
-  q: '',
-  re: null,
-  doc: null,
-  hits: [],
-  cur: null,
-  ref: { page: 1, line: 0, a: 0 },
-  reading: null,
-  failed: new Set(),
-  composing: false,
+  ...createPageSearch({
+    root: $('#doc-search'),
+    field: $('#search-q'),
+    count: $('#search-count'),
+    previous: $('#search-prev'),
+    next: $('#search-next'),
+    status: $('#search-sr'),
+    scroller: $('#left'),
+    pages: '.pg',
+    topPage: () => topAnchor()?.page ?? 1,
+  }),
   open: false,
   back: null,
   away: false,
   side: false,
   ink: 0,
-  near: new Set(),
-  io: null,
-  text: new WeakMap(),
 };
-// The pages of document doc as read so far, index 0 for page 1 (null = not read yet); kept until the document is
-// closed.
+const SEARCH_TEXT = new WeakMap();
+/** Cache extracted text by PDF.js object. Closing a document releases its pages independently of other builds. */
 function searchPages(doc) {
-  let pages = SEARCH.text.get(doc);
+  let pages = SEARCH_TEXT.get(doc);
   if (!pages) {
     pages = new Array(doc.numPages).fill(null);
-    SEARCH.text.set(doc, pages);
+    SEARCH_TEXT.set(doc, pages);
   }
   return pages;
 }
@@ -12488,28 +12503,28 @@ function searchPieceBox(page, [line, from, to]) {
   }
   return x1 >= x0 ? [x0, y0, x1 - x0, y1 - y0] : [0, 0, 0, 0];
 }
-// A hit's boxes on its page, one for each line it lies on. A hit is of the searched document, so none without one.
-function searchBoxes(hit) {
+/** A hit's boxes on its page, one for each line it lies on. A hit is of the searched document, so none without one. */
+function searchBoxes(search, hit) {
   if (hit.boxes) return hit.boxes;
-  const doc = SEARCH.doc;
+  const doc = search.doc;
   if (!doc) return [];
   // A hit is found on a read page and a read page stays read, so the page is there; the type does not say so.
   const page = searchPages(doc)[hit.page - 1];
   if (!page) return [];
   return (hit.boxes = hit.pieces.map((piece) => searchPieceBox(page, piece)));
 }
-// Draws a page's hit boxes (the current hit's marked, every one of them), or removes them when the page is not near the
-// view or has none.
-function searchDrawPage(pageNumber) {
-  const pageBox = document.getElementById('p' + pageNumber);
+/** Draws a page's hit boxes (the current hit's marked, every one of them), or removes them when the page is not near the
+ * view or has none. */
+function searchDrawPage(search, pageNumber) {
+  const pageBox = search.boxes[pageNumber - 1];
   if (!pageBox) return;
   pageBox.querySelectorAll('.search-hit').forEach((element) => element.remove());
-  if (!SEARCH.near.has(pageNumber)) return;
-  for (const hit of SEARCH.hits) {
+  if (!search.near.has(pageNumber)) return;
+  for (const hit of search.hits) {
     if (hit.page !== pageNumber) continue;
-    for (const box of searchBoxes(hit)) {
+    for (const box of searchBoxes(search, hit)) {
       const hitBox = document.createElement('div');
-      hitBox.className = 'search-hit' + (hit === SEARCH.cur ? ' cur' : '');
+      hitBox.className = 'search-hit' + (hit === search.cur ? ' cur' : '');
       Object.assign(hitBox.style, {
         left: box[0] * 100 + '%',
         top: box[1] * 100 + '%',
@@ -12520,45 +12535,50 @@ function searchDrawPage(pageNumber) {
     }
   }
 }
-// Follows which pages are near the view (within one view height) while there is a query: only those carry hit boxes,
-// drawn as they come near and removed as they leave, so a common letter in a long document does not fill the page list
-// with boxes.
-function searchWatch() {
-  if (SEARCH.io || !window.IntersectionObserver) return;
-  const io = (SEARCH.io = new IntersectionObserver(
+/** Follows which pages are near the view (within one view height) while there is a query: only those carry hit boxes,
+ * drawn as they come near and removed as they leave, so a common letter in a long document does not fill the page list
+ * with boxes. */
+function searchWatch(search) {
+  if (search.io) return;
+  const { scroller, pages } = search.pane;
+  search.boxes = findAll(scroller, pages, HTMLElement);
+  if (!window.IntersectionObserver) return;
+  const io = (search.io = new IntersectionObserver(
     (entries) => {
+      if (search.io !== io) return;
       for (const en of entries) {
         const pageNumber = Number(en.target instanceof HTMLElement ? en.target.dataset.page : undefined);
-        if (en.isIntersecting) SEARCH.near.add(pageNumber);
-        else SEARCH.near.delete(pageNumber);
-        searchDrawPage(pageNumber);
+        if (en.isIntersecting) search.near.add(pageNumber);
+        else search.near.delete(pageNumber);
+        searchDrawPage(search, pageNumber);
       }
     },
-    { root: $('#left'), rootMargin: '100% 0px' },
+    { root: scroller, rootMargin: '100% 0px' },
   ));
-  $$('.pg').forEach((pageBox) => io.observe(pageBox));
+  search.boxes.forEach((pageBox) => io.observe(pageBox));
 }
-// Stops following the pages and removes every hit box: the next query follows the pages that are on screen then.
-function searchUnwatch() {
-  if (SEARCH.io) SEARCH.io.disconnect();
-  SEARCH.io = null;
-  SEARCH.near.clear();
-  $$('.search-hit').forEach((element) => element.remove());
+/** Stops following the pages and removes every hit box: the next query follows the pages that are on screen then. */
+function searchUnwatch(search) {
+  if (search.io) search.io.disconnect();
+  search.io = null;
+  search.near.clear();
+  search.boxes = [];
+  search.pane.scroller.querySelectorAll('.search-hit').forEach((element) => element.remove());
 }
-// Whether the count is not final yet: the PDF is still opening (another document or build on its way), or pages of the
-// searched document are still to be read. A page whose text could not be read for this query is not waited for.
-function searchBusy() {
+/** Whether the count is not final yet: the PDF is still opening (another document or build on its way), or pages of the
+ * searched document are still to be read. A page whose text could not be read for this query is not waited for. */
+function searchBusy(search) {
   return (
-    !!SEARCH.q &&
-    (!SEARCH.doc ||
-      searchPages(SEARCH.doc).some((page, index) => !page && !SEARCH.failed.has(index + 1)))
+    !!search.q &&
+    (!search.doc ||
+      searchPages(search.doc).some((page, index) => !page && !search.failed.has(index + 1)))
   );
 }
-// How many pages of the searched document could not be read for this query: they are left out of the count, and said
-// with it.
-function searchUnread() {
-  return SEARCH.q && SEARCH.doc
-    ? searchPages(SEARCH.doc).filter((page, index) => !page && SEARCH.failed.has(index + 1))
+/** How many pages of the searched document could not be read for this query: they are left out of the count, and said
+ * with it. */
+function searchUnread(search) {
+  return search.q && search.doc
+    ? searchPages(search.doc).filter((page, index) => !page && search.failed.has(index + 1))
         .length
     : 0;
 }
@@ -12566,41 +12586,51 @@ function searchUnread() {
 function searchOrder(first, second) {
   return first.page - second.page || first.line - second.line || first.a - second.a;
 }
-// The part of the PDF area nothing covers, above the phone's search rows while they are up.
-function searchArea() {
-  const area = popoverFreeArea(),
+/** The part of the PDF area nothing covers, above the phone's search rows while they are up. */
+function searchArea(search) {
+  const scroller = search.pane.scroller,
+    frame = scroller.getBoundingClientRect(),
+    area =
+      search === SEARCH
+        ? popoverFreeArea()
+        : {
+            top: frame.top,
+            left: frame.left,
+            bottom: frame.top + scroller.clientHeight,
+            right: frame.left + scroller.clientWidth,
+          },
     navigationBar = $('#doc-search');
   if (BAND === LAYOUT_BAND.PHONE && SEARCH.open && navigationBar.getClientRects().length)
     area.bottom = Math.min(area.bottom, navigationBar.getBoundingClientRect().top);
   return area;
 }
-// Scrolls a hit into the free part of the PDF area unless every line of it already is there, with 8px to spare: its
-// first line 30% down the area, as [보기] puts a mark, or higher so that its last line still shows when it runs over
-// lines; a hit taller than the area shows its first line at the area's top. Sideways only when a zoomed page has its
-// start off to a side. Its page counts as near the view from here on. A hit shown as the PDF's text is read can land on
-// a jump's way: the jump is over, and the hit is the place the pages settle on, for a glide stopped by a write goes on
-// a frame or two and would take it under the bar.
-function searchReveal(hit) {
-  const shift = searchShift(hit),
-    pdfArea = $('#left');
+/** Scrolls a hit into the free part of the PDF area unless every line of it already is there, with 8px to spare: its
+ * first line 30% down the area, as [보기] puts a mark, or higher so that its last line still shows when it runs over
+ * lines; a hit taller than the area shows its first line at the area's top. Sideways only when a zoomed page has its
+ * start off to a side. Its page counts as near the view from here on. A hit shown as the PDF's text is read can land on
+ * a jump's way: the jump is over, and the hit is the place the pages settle on, for a glide stopped by a write goes on
+ * a frame or two and would take it under the bar. */
+function searchReveal(search, hit) {
+  const shift = searchShift(search, hit),
+    pdfArea = search.pane.scroller;
   if (!shift) return;
-  if (shift.by || shift.aside)
+  if (search === SEARCH && (shift.by || shift.aside))
     endJumpForScroll(() => {
-      const shiftNow = searchShift(hit);
+      const shiftNow = searchShift(search, hit);
       return shiftNow ? pdfArea.scrollTop + shiftNow.by : null;
     });
   if (shift.by) pdfArea.scrollTop += shift.by;
   if (shift.aside) pdfArea.scrollLeft += shift.aside;
   // In view now: its boxes are drawn at once, ahead of the observer.
-  SEARCH.near.add(hit.page);
+  search.near.add(hit.page);
 }
-// How far the PDF area has to scroll to show a hit as searchReveal does, down and across, 0 where it shows; null
-// without its page.
-function searchShift(hit) {
-  const pageBox = document.getElementById('p' + hit.page);
+/** How far the PDF area has to scroll to show a hit as searchReveal does, down and across, 0 where it shows; null
+ * without its page. */
+function searchShift(search, hit) {
+  const pageBox = search.boxes[hit.page - 1];
   if (!pageBox) return null;
-  const boxes = searchBoxes(hit),
-    area = searchArea();
+  const boxes = searchBoxes(search, hit),
+    area = searchArea(search);
   const rect = pageBox.getBoundingClientRect(),
     x = rect.left + pageBox.clientLeft,
     y = rect.top + pageBox.clientTop,
@@ -12619,46 +12649,47 @@ function searchShift(hit) {
     aside: left < area.left + 8 || right > area.right - 8 ? (left + right) / 2 - (area.left + area.right) / 2 : 0,
   };
 }
-// Picks the current hit when there is none: the first at or after the reference, once every page between the two has
-// been read (or could not be); the first of all once the pages from the reference on hold none.
-function searchPick() {
-  const doc = SEARCH.doc;
-  if (SEARCH.cur || !SEARCH.hits.length || !doc) return;
-  const reference = SEARCH.ref,
+/** Picks the current hit when there is none: the first at or after the reference, once every page between the two has
+ * been read (or could not be); the first of all once the pages from the reference on hold none. */
+function searchPick(search) {
+  const doc = search.doc;
+  if (search.cur || !search.hits.length || !doc) return;
+  const reference = search.ref,
     pages = searchPages(doc);
-  const candidate = SEARCH.hits.find(
+  const candidate = search.hits.find(
     (hit) =>
       hit.page > reference.page ||
       (hit.page === reference.page &&
         (hit.line > reference.line || (hit.line === reference.line && hit.a >= reference.a))),
   );
   for (let pageNumber = reference.page; pageNumber <= (candidate ? candidate.page - 1 : pages.length); pageNumber++)
-    if (!pages[pageNumber - 1] && !SEARCH.failed.has(pageNumber)) return;
-  SEARCH.cur = candidate || SEARCH.hits[0];
-  searchReveal(SEARCH.cur);
+    if (!pages[pageNumber - 1] && !search.failed.has(pageNumber)) return;
+  search.cur = candidate || search.hits[0];
+  searchReveal(search, search.cur);
 }
-// Draws the search's state: the count ('n/m'; with '…' while pages are still to be read, and with how many pages could
-// not be read once they have been tried; nothing without a query), the arrows, the hit boxes of the pages near the
-// view, and - once the count is final and no input method is composing - the announcement for a screen reader.
-function searchPaint() {
-  const count = SEARCH.hits.length,
-    position = SEARCH.cur ? SEARCH.hits.indexOf(SEARCH.cur) + 1 : 0,
-    busy = searchBusy(),
-    lost = busy ? 0 : searchUnread();
+/** Draws the search's state: the count ('n/m'; with '…' while pages are still to be read, and with how many pages could
+ * not be read once they have been tried; nothing without a query), the arrows, the hit boxes of the pages near the
+ * view, and - once the count is final and no input method is composing - the announcement for a screen reader. */
+function searchPaint(search) {
+  const { pane } = search;
+  const count = search.hits.length,
+    position = search.cur ? search.hits.indexOf(search.cur) + 1 : 0,
+    busy = searchBusy(search),
+    lost = busy ? 0 : searchUnread(search);
   const miss = lost ? ' · ' + translateTemplate('못 읽은 쪽 {n}', { n: lost }) : '';
-  $('#search-count').textContent = SEARCH.q ? position + '/' + count + (busy ? '…' : miss) : '';
-  $('#search-prev').disabled = $('#search-next').disabled = !count;
-  SEARCH.near.forEach(searchDrawPage);
-  searchCover();
-  if (busy || SEARCH.composing) return;
-  const status = $('#search-sr');
-  const say = !SEARCH.q
+  pane.count.textContent = search.q ? position + '/' + count + (busy ? '…' : miss) : '';
+  pane.previous.disabled = pane.next.disabled = !count;
+  search.near.forEach((number) => searchDrawPage(search, number));
+  if (search === SEARCH) searchCover();
+  if (busy || search.composing) return;
+  const status = pane.status;
+  const say = !search.q
     ? ''
     : (count
         ? translateTemplate('{m}개 중 {n}번째 · {page}쪽', {
             n: position,
             m: count,
-            page: SEARCH.cur ? SEARCH.cur.page : 0,
+            page: search.cur ? search.cur.page : 0,
           })
         : translate('결과 없음')) + miss;
   if (status.textContent !== say) status.textContent = say;
@@ -12694,103 +12725,105 @@ async function readTextPage(doc, number, bounded = false) {
     flow: searchFlow(lines),
   };
 }
-// Reads the text of the searched document's unread pages, from the reference page on and then round to the pages
-// before it, one page at a time and never while a page is being drawn; each page read adds its hits. Stops when the
-// query is cleared or another document is searched. A page whose text cannot be read is left unread and not tried again
-// for this query (the next query tries it again); the pages after it are still read.
-async function searchRead() {
-  const doc = SEARCH.doc;
-  if (!doc || SEARCH.reading === doc) return;
-  SEARCH.reading = doc;
+/** Reads the text of the searched document's unread pages, from the reference page on and then round to the pages
+ * before it, one page at a time and never while a page is being drawn; each page read adds its hits. Stops when the
+ * query is cleared or another document is searched. A page whose text cannot be read is left unread and not tried again
+ * for this query (the next query tries it again); the pages after it are still read. */
+async function searchRead(search) {
+  const doc = search.doc;
+  if (!doc || search.reading === doc) return;
+  search.reading = doc;
   const pages = searchPages(doc),
     pageCount = pages.length;
   try {
     for (;;) {
-      const from = Math.min(pageCount, Math.max(1, SEARCH.ref.page));
+      const from = Math.min(pageCount, Math.max(1, search.ref.page));
       let pageNumber = 0;
       for (let k = 0; k < pageCount && !pageNumber; k++) {
         const candidate = ((from - 1 + k) % pageCount) + 1;
-        if (!pages[candidate - 1] && !SEARCH.failed.has(candidate)) pageNumber = candidate;
+        if (!pages[candidate - 1] && !search.failed.has(candidate)) pageNumber = candidate;
       }
       if (!pageNumber) return;
-      while (VECTOR_PDF.pumping || VECTOR_PDF.cur) {
+      while (search === SEARCH && (VECTOR_PDF.pumping || VECTOR_PDF.cur)) {
         await new Promise((resolve) => setTimeout(resolve, 60));
-        if (SEARCH.doc !== doc || !SEARCH.q) return;
+        if (search.doc !== doc || !search.q) return;
       }
       try {
         pages[pageNumber - 1] = await readTextPage(doc, pageNumber);
       } catch (error) {
-        if (VECTOR_PDF.doc !== doc) return;
-        if (SEARCH.doc === doc) SEARCH.failed.add(pageNumber);
+        if (search === SEARCH && VECTOR_PDF.doc !== doc) return;
+        if (search.doc === doc) search.failed.add(pageNumber);
       }
-      if (SEARCH.doc !== doc || !SEARCH.q) return;
+      if (search.doc !== doc || !search.q) return;
       const read = pages[pageNumber - 1],
-        more = read ? searchPageHits(read, pageNumber, SEARCH.re) : [];
-      if (more.length) SEARCH.hits = SEARCH.hits.concat(more).sort(searchOrder);
-      searchPick();
-      searchPaint();
+        more = read ? searchPageHits(read, pageNumber, search.re) : [];
+      if (more.length) search.hits = search.hits.concat(more).sort(searchOrder);
+      searchPick(search);
+      searchPaint(search);
     }
   } finally {
-    if (SEARCH.reading === doc) SEARCH.reading = null;
-    if (SEARCH.doc === doc) searchPaint();
+    if (search.reading === doc) search.reading = null;
+    if (search.doc === doc) searchPaint(search);
   }
 }
 // A Hangul jamo standing alone - what an input method shows between the first key of a syllable and its vowel.
 const SEARCH_JAMO = /[\u1100-\u11FF\u3131-\u318E\uA960-\uA97F\uD7B0-\uD7FF]/;
-// Runs the field's query on the PDF on screen: the hits of the pages already read at once, the rest as searchRead()
-// reads them. While an input method composes, a jamo standing alone before the caret is not part of the query yet (the
-// syllable has only begun). The current hit is looked for from the hit that was last current - through queries that
-// had none - and from the page on screen when the search starts from an empty field or on another document. No query,
-// or no PDF: no hits.
+/** Read the query against the PDF currently drawn in the main pane. */
 function searchRun() {
-  const field = $('#search-q'),
-    doc = VECTOR_PDF.doc;
+  runPageSearch(SEARCH, VECTOR_PDF.doc);
+}
+/** Runs the field's query on the PDF on screen: the hits of the pages already read at once, the rest as searchRead
+ * reads them. While an input method composes, a jamo standing alone before the caret is not part of the query yet (the
+ * syllable has only begun). The current hit is looked for from the hit that was last current - through queries that
+ * had none - and from the page on screen when the search starts from an empty field or on another document. No query,
+ * or no PDF: no hits. */
+function runPageSearch(search, doc) {
+  const { field, root } = search.pane;
   let value = field.value;
-  if (SEARCH.composing) {
+  if (search.composing) {
     const caret = field.selectionStart || 0;
     if (caret > 0 && SEARCH_JAMO.test(value[caret - 1])) value = value.slice(0, caret - 1) + value.slice(caret);
   }
   const query = searchFold(value).t.trim();
-  if (query === SEARCH.q && doc === SEARCH.doc) return;
-  if (SEARCH.cur && doc === SEARCH.doc) SEARCH.ref = { page: SEARCH.cur.page, line: SEARCH.cur.line, a: SEARCH.cur.a };
-  else if (doc !== SEARCH.doc || !SEARCH.q) {
-    const anchor = topAnchor();
-    SEARCH.ref = { page: anchor ? anchor.page : 1, line: 0, a: 0 };
+  if (query === search.q && doc === search.doc) return;
+  if (search.cur && doc === search.doc) search.ref = { page: search.cur.page, line: search.cur.line, a: search.cur.a };
+  else if (query && (doc !== search.doc || !search.q)) {
+    search.ref = { page: search.pane.topPage(), line: 0, a: 0 };
   }
-  SEARCH.q = query;
-  SEARCH.re = searchPattern(query);
-  SEARCH.doc = doc;
-  SEARCH.cur = null;
-  SEARCH.hits = [];
-  SEARCH.failed.clear();
-  $('#doc-search').classList.toggle('has-q', !!query);
+  search.q = query;
+  search.re = searchPattern(query);
+  search.doc = doc;
+  search.cur = null;
+  search.hits = [];
+  search.failed.clear();
+  root.classList.toggle('has-q', !!query);
   // With a query the overlay panel's width is kept clear of the page (responsive.css), as while composing: re-fit
   // before a hit is shown.
   const body = document.body;
-  if (body.classList.contains('searching') !== !!query) {
+  if (search === SEARCH && body.classList.contains('searching') !== !!query) {
     body.classList.toggle('searching', !!query);
     if (query && MID_OVERLAY && SIDE_OPEN) relayout();
   }
   if (!query || !doc) {
-    searchUnwatch();
-    searchPaint();
+    searchUnwatch(search);
+    searchPaint(search);
     return;
   }
   searchPages(doc).forEach((page, index) => {
-    if (page) SEARCH.hits.push(...searchPageHits(page, index + 1, SEARCH.re));
+    if (page) search.hits.push(...searchPageHits(page, index + 1, search.re));
   });
-  searchWatch();
-  searchPick();
-  searchPaint();
-  searchRead();
+  searchWatch(search);
+  searchPick(search);
+  searchPaint(search);
+  void searchRead(search);
 }
-// Goes to the next (direction 1) or previous (direction -1) hit, wrapping, and shows it.
-function searchGo(direction) {
-  const count = SEARCH.hits.length;
+/** Goes to the next (direction 1) or previous (direction -1) hit, wrapping, and shows it. */
+function searchGo(direction, search = SEARCH) {
+  const count = search.hits.length;
   if (!count) return;
-  SEARCH.cur = SEARCH.hits[searchStep(SEARCH.cur ? SEARCH.hits.indexOf(SEARCH.cur) : -1, count, direction)];
-  searchReveal(SEARCH.cur);
-  searchPaint();
+  search.cur = search.hits[searchStep(search.cur ? search.hits.indexOf(search.cur) : -1, count, direction)];
+  searchReveal(search, search.cur);
+  searchPaint(search);
 }
 
 // The field's place for the layout now (docs/handbook/viewer.md §본문 검색): on the phone it is the dock; elsewhere its
@@ -13060,8 +13093,9 @@ function searchOpen() {
   field.select();
   return true;
 }
-// Folds the disclosed field away; the phone's sheet comes back up if the search row had taken its place.
-function searchHide() {
+/** Fold the main field and restore the phone sheet it replaced, except when a press or focus
+ * moves to a split control. Restoring the sheet then would cover the control before its click. */
+function searchHide(destination = null) {
   if (!SEARCH.open) return;
   SEARCH.open = false;
   SEARCH.back = null;
@@ -13070,7 +13104,8 @@ function searchHide() {
   $('#search-open').setAttribute('aria-expanded', 'false');
   if (SEARCH.side) {
     SEARCH.side = false;
-    if (BAND === LAYOUT_BAND.PHONE && !SIDE_OPEN) {
+    const splitControl = destination?.closest('#split-head, #split-search, .split-divider');
+    if (BAND === LAYOUT_BAND.PHONE && !SIDE_OPEN && !splitControl) {
       if ($('#list').hidden) showComposerPanel();
       else setSide(true);
     }
@@ -13147,17 +13182,34 @@ function searchClear() {
 function searchLeave() {
   searchClose(true);
 }
-$('#search-q').addEventListener('input', searchRun);
-// An input method composing in the field (Hangul): its states between keys are searched as typed - but for a jamo
-// standing alone (searchRun) - and none of them is announced; the result is announced once the composition ends.
-$('#search-q').addEventListener('compositionstart', () => {
-  SEARCH.composing = true;
-});
-$('#search-q').addEventListener('compositionend', () => {
-  SEARCH.composing = false;
-  searchRun();
-  searchPaint();
-});
+/** Let the input method finish before announcing results or treating Enter and Escape as commands.
+ * The pane may need to load its PDF on demand, so it supplies the action for a changed field. */
+function listenToPageSearch(search, run, close) {
+  const { field, root } = search.pane;
+  field.addEventListener('input', run);
+  field.addEventListener('compositionstart', () => {
+    search.composing = true;
+  });
+  field.addEventListener('compositionend', () => {
+    search.composing = false;
+    run();
+    searchPaint(search);
+  });
+  root.addEventListener('keydown', (event) => {
+    if (imeKey(event)) return;
+    if (event.key === 'Escape') {
+      if (search === SEARCH && !SEARCH.open && !search.q) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    } else if (event.key === 'Enter' && event.target === field) {
+      event.preventDefault();
+      event.stopPropagation();
+      searchGo(event.shiftKey ? -1 : 1, search);
+    }
+  });
+}
+listenToPageSearch(SEARCH, searchRun, () => searchClose(true));
 // Entering the field (a click or a Tab into it) discloses it and remembers what had the focus - not when the window
 // comes back with the focus still in it. It folds away again when the focus leaves the search with nothing typed.
 $('#search-box').addEventListener('focusin', (event) => {
@@ -13170,30 +13222,14 @@ $('#search-box').addEventListener('focusin', (event) => {
   if (event.target === $('#search-q')) searchShow();
 });
 $('#doc-search').addEventListener('focusout', (event) => {
-  const to = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+  const to = event.relatedTarget instanceof Element ? event.relatedTarget : null;
   if (to && $('#doc-search').contains(to)) return;
   // The window lost the focus, not the field.
   if (!document.hasFocus()) {
     SEARCH.away = $('#search-box').contains(eventElement(event));
     return;
   }
-  if (SEARCH.open && !SEARCH.q) searchHide();
-});
-// Keys in the search: Enter is the next hit and Shift+Enter the previous (not while an input method composes); Esc ends
-// the search. Neither reaches the viewer's own keys (main.ts), so Esc here never cancels a selection or a draft - but
-// with the search closed and empty (the focus on its magnifier) there is nothing to end, and Esc is the viewer's.
-$('#doc-search').addEventListener('keydown', (event) => {
-  if (imeKey(event)) return;
-  if (event.key === 'Escape') {
-    if (!SEARCH.open && !SEARCH.q) return;
-    event.preventDefault();
-    event.stopPropagation();
-    searchClose(true);
-  } else if (event.key === 'Enter' && event.target === $('#search-q')) {
-    event.preventDefault();
-    event.stopPropagation();
-    searchGo(event.shiftKey ? -1 : 1);
-  }
+  if (SEARCH.open && !SEARCH.q) searchHide(to);
 });
 // The shortcut (searchKey): the field takes the focus instead of the browser's find, which finds nothing in a canvas.
 // Pressed again in the field, under a sheet, or where the search is not offered, it is the browser's.
@@ -13227,15 +13263,16 @@ new MutationObserver(() => requestAnimationFrame(searchFit)).observe($('#status'
   attributeFilter: ['hidden'],
 });
 document.fonts.addEventListener('loadingdone', searchFit);
+/** Dismiss an empty main field on an outside press, even on pages that take no focus.
+ * The press target identifies a transfer to another control before the field loses focus. */
 function watchSearchDismissal() {
-  // A press anywhere else folds an empty field away too: a tap on the page takes no focus, so on a touch screen the field
-  // would stay up (and its keyboard with it).
   document.addEventListener(
     'pointerdown',
     (event) => {
-      if (!SEARCH.open || SEARCH.q || $('#doc-search').contains(eventElement(event))) return;
+      const target = eventElement(event);
+      if (!SEARCH.open || SEARCH.q || $('#doc-search').contains(target)) return;
       const focused = focusedElement();
-      searchHide();
+      searchHide(target);
       if (focused && $('#doc-search').contains(focused)) focused.blur();
     },
     true,
@@ -16445,14 +16482,46 @@ function isPdfLibrary(value) {
     'workerSrc' in value.GlobalWorkerOptions
   );
 }
-// Imports the vendored PDF.js module; rejects when what loads is not the module the viewer uses.
+/** Import the vendored PDF.js module and configure its worker before any pane opens a document. */
 async function importPdfLibrary() {
+  if (VECTOR_PDF.lib) return VECTOR_PDF.lib;
   const loaded = await import('/vendor/pdfjs/pdf.min.mjs?v=' + PDFJS_VERSION);
   if (!isPdfLibrary(loaded))
     throw new Error('pdf.js did not load as a module with getDocument and GlobalWorkerOptions');
+  loaded.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
   return loaded;
 }
-// Loads pdf.js (once) and opens the PDF on screen; a browser without IntersectionObserver keeps the PNG pages.
+/** Open the named build with the viewer's PDF.js restrictions. A superseded fetch never starts a worker.
+ * A pane without a document cache can own both fetch and worker through one signal, even after opening. */
+async function loadPdfBuild(
+  library,
+  documentKey,
+  build,
+  builtAt,
+  current,
+  signal,
+) {
+  const response = await fetch(
+    withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
+    { signal },
+  );
+  if (!response.ok) throw new Error('PDF HTTP ' + response.status);
+  const data = new Uint8Array(await response.arrayBuffer());
+  if (!current() || signal?.aborted) return null;
+  const task = library.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false });
+  const release = () => {
+    void task.destroy().catch(() => {});
+  };
+  signal?.addEventListener('abort', release, { once: true });
+  try {
+    return await task.promise;
+  } catch (error) {
+    signal?.removeEventListener('abort', release);
+    if (!signal?.aborted) release();
+    throw error;
+  }
+}
+/** Start the vector renderer if nearby pages can be observed, falling back to PNG on failure. */
 async function bootVector() {
   if (!window.IntersectionObserver) {
     failVector('이 브라우저는 IntersectionObserver 가 없습니다');
@@ -16461,7 +16530,6 @@ async function bootVector() {
   try {
     const library = await importPdfLibrary();
     setVectorLibrary(library);
-    library.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
   } catch (error) {
     setVectorLibrary(null);
     failVector('pdf.js 를 불러오지 못했습니다', error);
@@ -16498,14 +16566,9 @@ async function openVectorDocument() {
     setVectorBuild(null);
     if (previousDoc && !isVectorCached(previousDoc)) closeVectorDocument(previousDoc);
     try {
-      const response = await fetch(
-        withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(META.built_at || '')),
-      );
-      if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-      const data = new Uint8Array(await response.arrayBuffer());
-      if (gen !== VECTOR_PDF.gen) return;
-      doc = await VECTOR_PDF.lib.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false })
-        .promise;
+      const opened = await loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen);
+      if (!opened) return;
+      doc = opened;
     } catch (error) {
       if (gen === VECTOR_PDF.gen) failVector('PDF 를 벡터로 열지 못했습니다', error);
       return;
@@ -24046,7 +24109,7 @@ function setRevisionFormat(format) {
   if (REVISION_VIEW.format === DIFF_FORMAT.OVERLAY && REVISION_VIEW.target) scrollOverlayTo(REVISION_VIEW.target.page);
   if (REVISION_VIEW.target) drawPinGuide();
 }
-/** Show the manuscript or the changes view and update tab actions, navigation and the phone position button.
+/** Show the manuscript or the changes view, ending searches on hidden pages and updating navigation.
  * Leaving the changes view forgets its target pin and redraws the pages, measuring hit areas for marks
  * drawn while the pages were hidden. */
 function setViewMode(mode, leaving) {
@@ -24056,6 +24119,7 @@ function setViewMode(mode, leaving) {
   // the pages are still drawn: keep the spot the way back returns to
   if (revisions && !document.body.classList.contains('revision-open')) keepSpot();
   document.body.classList.toggle('revision-open', revisions);
+  if (revisions) splitPane().releaseSearch();
   $('#view-manuscript').setAttribute('aria-pressed', String(!revisions));
   $('#view-revisions').setAttribute('aria-pressed', String(revisions));
   if (!revisions) {
@@ -48510,8 +48574,10 @@ function applyOrientation() {
   body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
   area.style.setProperty('--split-main', String(1 - share));
   area.style.setProperty('--split-side', String(share));
-  area.style.setProperty('--split-main-fr', 1 - share + 'fr');
-  area.style.setProperty('--split-side-fr', share + 'fr');
+  // Keep each track above 1fr. If search clamps the side to its minimum height, a fraction below
+  // 1fr would take only part of the remaining space and leave a gap in the divider row.
+  area.style.setProperty('--split-main-fr', 100 * (1 - share) + 'fr');
+  area.style.setProperty('--split-side-fr', 100 * share + 'fr');
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));
@@ -48523,8 +48589,8 @@ function applyOrientation() {
 // A LaTeX, view-only or figure document in the side pane is its build's page images (GET /pages/<build>/<page>, the
 // images the main pane shows before PDF.js draws), each page box its own paper width times one scale, as the page
 // surface sizes them (pdf/view-pages.ts): it opens at the scale the main pane would open it at for the pane's width
-// (openScale), and [−]/[+] zoom it within the same bounds (widthBounds). No marks, no selection, no search: the pane
-// reads.
+// (openScale), and [−]/[+] zoom it within the same bounds (widthBounds). Search draws boxes over the images
+// without making them editable or adding a text layer (flow-search.ts).
 
 // The address of a page's image in meta's build of document doc, as pageSrc() writes the main pane's.
 function sidePageSrc(meta, page, doc) {
@@ -48971,10 +49037,123 @@ function placeLineSpot(spot) {
   body.scrollTop += element.getBoundingClientRect().top - body.getBoundingClientRect().top + spot.off;
 }
 
+/** Search the page images of one side visit, fetching the matching PDF only when the field has a query.
+ * The side owns its PDF.js task even if both panes show the same build. Neither closing a pane nor
+ * evicting a document from the main renderer can then interrupt the other search. */
+
+const SIDE_SEARCH = createPageSearch({
+  root: $('#split-search'),
+  field: $('#split-search-q'),
+  count: $('#split-search-count'),
+  previous: $('#split-search-prev'),
+  next: $('#split-search-next'),
+  status: $('#split-search-sr'),
+  scroller: $('#split-body'),
+  pages: '.sp-pg',
+  topPage: () => readPageSpot().page,
+});
+let SIDE_LOAD = null;
+
+/** Coalesce edits during loading. Once the page count agrees, read the latest field value, never the
+ * query at request time. A failed request leaves the images intact and the next edit can retry. */
+async function openSearchPdf(doc, meta, visit) {
+  const owner = new AbortController(),
+    current = () =>
+      SIDE_LOAD === owner && SPLIT.open && SPLIT.visit === visit && SPLIT.doc === doc && SPLIT.meta === meta;
+  SIDE_LOAD = owner;
+  try {
+    const library = await importPdfLibrary();
+    if (!current()) return;
+    const pdf = await loadPdfBuild(library, doc, meta.pages_build || '', meta.built_at || '', current, owner.signal);
+    if (!pdf || !current()) return;
+    if (pdf.numPages !== meta.pages.length) throw new Error('Side PDF page count mismatch');
+    runPageSearch(SIDE_SEARCH, pdf);
+  } catch {
+    if (!current()) return;
+    owner.abort();
+    SIDE_LOAD = null;
+    if (SIDE_SEARCH.q) {
+      const message = translate('PDF 열기 실패');
+      $('#split-search-count').textContent = message;
+      $('#split-search-sr').textContent = message;
+    }
+  }
+}
+
+/** Ask for text only after search normalization, including the composition rule for Hangul. */
+function runSideSearch() {
+  const { doc, meta, visit } = SPLIT;
+  if (!doc || !meta || $('#split-search').hidden) return;
+  runPageSearch(SIDE_SEARCH, SIDE_SEARCH.doc);
+  if (SIDE_SEARCH.q && !SIDE_LOAD) void openSearchPdf(doc, meta, visit);
+}
+
+/** Clear the field, including unfinished composition. Esc and the close button keep an already
+ * opened PDF for this visit, cancel an unfinished download and return focus to the magnifier. */
+function closeSideSearch(back) {
+  const keep = back ? SIDE_SEARCH.doc : null;
+  SIDE_SEARCH.composing = false;
+  $('#split-search-q').value = '';
+  $('#split-search').hidden = true;
+  $('#split-search-open').setAttribute('aria-expanded', 'false');
+  if (!keep) {
+    SIDE_LOAD?.abort();
+    SIDE_LOAD = null;
+  }
+  runPageSearch(SIDE_SEARCH, keep);
+  if (back) $('#split-search-open').focus({ preventScroll: true });
+}
+
+/** A new document, another build, the Changes view or closing the pane retires the entire side search. */
+function releaseSideSearch() {
+  closeSideSearch(false);
+}
+
+/** Fold a sheet that can cover the field or its hits. A panel beside the documents can stay open. */
+function foldSearchSheet() {
+  if (LAYOUT === LAYOUT_MODE.NARROW && SIDE_OPEN) setSide(false);
+}
+
+/** Focus the side field without moving either page list or starting a PDF request. */
+function openSideSearch() {
+  const opener = $('#split-search-open'),
+    field = $('#split-search-q');
+  if (opener.hidden || !opener.getClientRects().length) return false;
+  foldSearchSheet();
+  $('#split-search').hidden = false;
+  opener.setAttribute('aria-expanded', 'true');
+  field.focus({ preventScroll: true });
+  field.select();
+  return document.activeElement === field;
+}
+
+/** Route Find within this pane before the page-wide shortcut. Repeating it in the field or using it
+ * on source text keeps the browser's own Find. Tapping a page also sets the keyboard target. */
+function listenToSideSearch() {
+  listenToPageSearch(SIDE_SEARCH, runSideSearch, () => closeSideSearch(true));
+  $('#split-search-open').addEventListener('click', openSideSearch);
+  // Pins may have reopened. Wait for the click before moving a navigation button being pressed.
+  $('#split-search-q').addEventListener('focus', foldSearchSheet);
+  $('#split-search-prev').addEventListener('click', foldSearchSheet);
+  $('#split-search-next').addEventListener('click', foldSearchSheet);
+  $('#split-search-close').addEventListener('click', () => closeSideSearch(true));
+  $('#split-search-prev').addEventListener('click', () => searchGo(-1, SIDE_SEARCH));
+  $('#split-search-next').addEventListener('click', () => searchGo(1, SIDE_SEARCH));
+  $('#split-body').addEventListener('click', () => {
+    if (!$('#split-search-open').hidden) $('#split-body').focus({ preventScroll: true });
+  });
+  $('#split').addEventListener('keydown', (event) => {
+    if (!searchKey(event, IS_MAC)) return;
+    event.stopPropagation();
+    if (event.target === $('#split-search-q') || document.querySelector('dialog[open]')) return;
+    if (openSideSearch()) event.preventDefault();
+  });
+}
+
 // ------------------------------------------------ Side by side: opening, choosing, swapping, closing
 // The side pane (docs/handbook/viewer.md §나란히 보기, ADR-0066): [나란히 보기] opens it on a document of the instance
 // beside the main pane, its head chooses another, [⇄] trades the two documents with their reading spots, [×] closes
-// it. The main pane stays the viewer it is - pins, selection, search, zoom, the changes view, rebuilds - and the swap
+// it. Each PDF has its own search. The main pane keeps pins, selection, the changes view and rebuilds. The swap
 // goes through the main pane's own switch (switchDoc), which keeps a draft and an edit with their document. The
 // address names both documents (#doc=<main>&side=<side>), so a reload opens both again.
 
@@ -49016,15 +49195,15 @@ function noteStamp(doc) {
     source = drawnFromSource(doc);
   return entry ? sideStamp(doc, source, source ? entry.src_mtime : entry.pages_build) : null;
 }
-// Reads document doc for the pane's visit and draws it at the spot at() gives as the drawing goes in (a redraw reads
-// the pane's spot then: a scroll while the read was under way is kept), unless the visit is over by then (another
-// document, the pane closed). What is drawn stays until the new drawing is ready, so a redraw never blinks or jumps. A
-// read that fails says so in the pane's place.
+/** Retire the previous visit's search, then draw the document at its latest reading spot if the
+ * visit is still current. A failure leaves an explanation in place of the pages. */
 async function drawSideDoc(doc, visit, at) {
   const live = () => SPLIT.open && SPLIT.doc === doc && SPLIT.visit === visit,
     body = $('#split-body'),
     asked = noteStamp(doc);
   SIDE_READING = asked;
+  releaseSideSearch();
+  $('#split-search-open').hidden = true;
   try {
     if (drawnFromSource(doc)) {
       const answer = await readSideSource(doc);
@@ -49054,6 +49233,8 @@ async function drawSideDoc(doc, visit, at) {
         return;
       }
       drawSidePages(meta, doc, spot && typeof spot.page === 'number' ? spot : null);
+      $('#split-search-open').hidden = false;
+      fitSplitHead();
     }
     keepCurrentSideSpot();
   } catch (error) {
@@ -49111,13 +49292,14 @@ function openSplit(doc) {
   savePrefs({ splitDoc: side });
   void openSideDoc(side, sideSpot(side));
 }
-/** Keep both reading spots on close and return focus inside the pane to the split control. */
+/** Keep both reading spots, stop side search and parsing, and return focus inside the pane to the split control. */
 function closeSplit() {
   if (!SPLIT.open) return;
   keepCurrentSideSpot();
   stopSideParse();
   const focusInside = document.activeElement?.closest('#split, .split-divider'),
     anchor = topAnchor();
+  releaseSideSearch();
   setSplitOpen(false);
   nextSplitVisit();
   showSplit(false);
@@ -49575,10 +49757,11 @@ function listenToSplitGrip() {
     setShare(next, true);
   });
 }
-/** Bind split interactions once at boot, including tab gestures that require two visible panes. */
+/** Bind the pane's grip, search and tab gestures once at boot. */
 function listenToSplit() {
   listenToSplitGrip();
   listenToTabDrops();
+  listenToSideSearch();
   $('#split-doc').addEventListener('change', () => chooseSideDoc($('#split-doc').value));
   let frame = 0;
   $('#split-body').addEventListener(
@@ -49842,6 +50025,7 @@ setDocumentNavigation({
   openTab: switchDocByTab,
 });
 setSplitPane({
+  releaseSearch: releaseSideSearch,
   docsNoted: refreshSide,
   docsDrawn: followMainPane,
   sideDoc: shownSideDoc,

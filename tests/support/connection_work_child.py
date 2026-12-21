@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn import server as composition
-from limn.builds import engine
+from limn.builds import artifacts, engine
 from limn.pins import store
 from limn.runtime.resources import RuntimeResources
 from limn.web.connections import BoundedServer, FatalConnectionStart
@@ -81,12 +81,13 @@ def serve_interrupted_work(directory, scenario, gate_address):
         """Keep full production HTTP dispatch and fail only the invoked second native start."""
 
         def __init__(self, address, handler, *, max_connections):
-            """Bind an isolated ephemeral port without changing the CLI/settings or socket globals."""
+            """Report the publication visible before the first request on this isolated ephemeral port."""
             self.dispatches = 0
             self.uncertain_worker = None
             super().__init__((address[0], 0), handler, max_connections=max_connections)
             listeners.append(self)
-            observation("ready", address=self.server_address[:2])
+            doc = handler.app.selector.select("main", None)
+            observation("ready", address=self.server_address[:2], pdf=str(artifacts.cur_pdf(doc)))
 
         def _start_worker(self, worker):
             """The second native Thread.start succeeds before the owned adapter raises its original error."""

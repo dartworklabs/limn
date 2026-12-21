@@ -2,8 +2,8 @@
 // A LaTeX, view-only or figure document in the side pane is its build's page images (GET /pages/<build>/<page>, the
 // images the main pane shows before PDF.js draws), each page box its own paper width times one scale, as the page
 // surface sizes them (pdf/view-pages.ts): it opens at the scale the main pane would open it at for the pane's width
-// (openScale), and [−]/[+] zoom it within the same bounds (widthBounds). No marks, no selection, no search: the pane
-// reads.
+// (openScale), and [−]/[+] zoom it within the same bounds (widthBounds). Search draws boxes over the images
+// without making them editable or adding a text layer (flow-search.ts).
 import { isFigureKind } from '../app/state.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { $, findAll, findMaybe } from '../platform/dom.ts';

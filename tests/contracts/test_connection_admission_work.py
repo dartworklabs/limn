@@ -13,12 +13,16 @@ from pathlib import Path
 import pytest
 
 from limn import server as composition
+from limn.builds import engine, warm
 from limn.pins.model import parse_pin
 from limn.pins.record import Broken
+from limn.runtime.documents import Doc, RunPaths
 from limn.runtime.startup import StartupRefused
 from limn.web.tests.fatal_process_support import assert_retired_port
 
 from helpers import TEX, blank_png, minimal_pdf, req
+
+OLD_PUBLICATION = "pages-20000101000000"
 
 
 def child_environment():
@@ -92,22 +96,31 @@ def build_input_subprocess(directory):
 
 @pytest.fixture
 def published_manuscript(tmp_path):
-    """Make complete old published PDF/page bytes and real source so interrupted work has a durable oracle."""
+    """Register the old publication so --no-build reuses it and only the rebuild POST can enter the input gate."""
     manuscript = tmp_path / "manuscript"
     manuscript.mkdir()
-    (manuscript / "main.tex").write_text(TEX, encoding="utf-8")
+    main = manuscript / "main.tex"
+    main.write_text(TEX, encoding="utf-8")
     state = tmp_path / "state"
-    pages = state / "pages-20000101000000"
+    doc = Doc("main", "Test", src=manuscript, main=main, root=True, paths=RunPaths(manuscript, main, state))
+    pages = state / OLD_PUBLICATION
     pages.mkdir(parents=True)
     (pages / "main.pdf").write_bytes(minimal_pdf("old publication"))
     (pages / "page-1.png").write_bytes(blank_png(1250, 1600))
+    doc.build.mkdir()
+    (doc.build / doc.main_rel).write_text(TEX, encoding="utf-8")
+    magic = engine.magic_mode(doc)
+    recipe = warm.recipe(
+        150, doc.main_rel, engine.latexmk_args(doc, magic), None, None, [], engine._cold_digest(doc, [], magic)
+    )
+    (pages / warm.RECIPE_NAME).write_text(json.dumps(recipe), encoding="utf-8")
     (state / "pages.cur").write_text(pages.name, encoding="utf-8")
     (state / "pins.jsonl").write_bytes(b"")
     return tmp_path
 
 
 def interrupted_main(directory, scenario, gate=None):
-    """POST real work, cause actual second native-start uncertainty, and require natural nonzero main retirement."""
+    """Require the old publication at startup, POST real work, then interrupt it with a second native-start failure."""
     child = subprocess.Popen(
         [sys.executable, "-u", "-m", "connection_work_child", "serve", str(directory), scenario, json.dumps(gate)],
         stdin=subprocess.PIPE,
@@ -117,7 +130,8 @@ def interrupted_main(directory, scenario, gate=None):
         env=child_environment(),
     )
     try:
-        address = tuple(read_observation(child, "ready", directory / "server-stdout.log")["address"])
+        ready = read_observation(child, "ready", directory / "server-stdout.log")
+        address = tuple(ready["address"])
         before = (directory / "state" / "pins.md").read_bytes()
         with socket.create_connection(address, timeout=2) as work:
             if scenario.startswith("pin-"):
@@ -128,6 +142,7 @@ def interrupted_main(directory, scenario, gate=None):
             else:
                 work.sendall(req("POST", "/api/rebuild?force=1", b"{}", {"Content-Type": "application/json"}))
             held = read_observation(child, "work-held", directory / "server-stdout.log")
+            assert Path(ready["pdf"]) == directory / "state" / OLD_PUBLICATION / "main.pdf"
             with socket.create_connection(address, timeout=2) as uncertain:
                 uncertain.settimeout(2)
                 with suppress(ConnectionResetError):
@@ -202,7 +217,7 @@ def test_actual_build_interruption_keeps_old_publication_and_supervisor_reaps_it
     state = directory / "state"
     observed_paths = [
         state / "pages.cur",
-        *(state / "pages-20000101000000").iterdir(),
+        *(state / OLD_PUBLICATION).iterdir(),
         directory / "manuscript" / "main.tex",
     ]
     before = {path: path.read_bytes() for path in observed_paths}

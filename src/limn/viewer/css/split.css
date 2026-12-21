@@ -28,7 +28,27 @@ body.split-row #left{min-width:0}
 body.split-row #split{flex:var(--split-side,.5) 1 0}
 body.split-row .split-divider{width:6px}
 body.split-stack:not(.revision-open) #pdf-body{display:grid;grid-template-columns:auto auto minmax(0,1fr);
-  grid-template-rows:minmax(0,var(--split-main-fr,1fr)) auto minmax(0,var(--split-side-fr,1fr))}
+  grid-template-rows:minmax(0,var(--split-main-fr,1fr)) auto minmax(var(--split-min,0px),var(--split-side-fr,1fr))}
+/* The head and search can each wrap beside the pin panel. Let the grid measure their actual
+   height and leave room for a result. The scrollable pages do not set the track's minimum. */
+body.split-stack #pdf-body:has(#split-search-open:not([hidden])){--split-min:min-content}
+body.split-stack #split:has(#split-search-open:not([hidden])) #split-body{contain:size}
+body.split-stack #split-search:not([hidden]) ~ #split-body{min-height:var(--control-h-lg)}
+/* Keep the magnifier above the folded sheet even before the side search opens. The main pane
+   ends at the divider, so its free area must not subtract the sheet a second time. */
+body.lay-narrow.split-stack:not(.revision-open,.side-open):has(#split-search-open:not([hidden])) #pdf-body{
+  margin-bottom:calc(var(--sheet-h,0px) + var(--split-dock-extra,0px))}
+body.lay-narrow.split-stack:not(.revision-open,.side-open) #sel-mode{bottom:0}
+body.lay-narrow.split-row #split-search:not([hidden]) ~ #split-body{margin-bottom:var(--sheet-h,0px)}
+body.band-phone.search-open.searching{--split-dock-extra:var(--hit)}
+/* On a short phone, put the count and navigation beside the main field. A second dock row
+   would leave less than a line of text in each document at the smallest split. */
+@media (max-height:400px){
+  body.band-phone.split-stack #pdf-body{--split-dock-extra:0px}
+  body.band-phone.split-stack.search-open #doc-search #search-box{display:flex;align-items:center}
+  body.band-phone.split-stack #search-field{flex:1}
+  body.band-phone.split-stack #search-nav{order:0;padding:0}
+}
 body.split-stack #outline,body.split-stack #outline-grip{grid-row:1 / -1}
 body.split-stack #outline{grid-column:1}
 body.split-stack #outline-grip{grid-column:2}
@@ -39,13 +59,15 @@ body.split-stack .split-divider{grid-column:3;grid-row:2;height:var(--control-h-
 body.split-stack #split-grip{height:6px;margin:auto 0;cursor:row-resize}
 body:has(#split-grip[aria-orientation=horizontal]) :is(#split-swap,#split-open,#btn-split,#m-split) .ic{transform:rotate(90deg)}
 body.split-stack #split{grid-column:3;grid-row:3}
-/* The head: the document chooser, the page and the zoom of a PDF document, and the close - on the strip's height and
+/* The head: the document chooser, a PDF's page, zoom and search, and the close - on the strip's height and
    ground, so the two panes' heads stand on one line side by side. */
 #split-head{display:flex;align-items:center;gap:var(--tool-gap);flex:none;height:var(--strip-h);padding:1px var(--space-2) 0;background:var(--sidebar);
   border-bottom:1px solid var(--border-seam);font-size:var(--text-sm);color:var(--muted-foreground)}
 /* A touch on close belongs to the header even where the pin handle extends into the pane. */
 @media (pointer:coarse){
-  body:is(.lay-wide,.lay-mid.side-open) #split-head{padding-right:var(--hit)}
+  #split-head:has(#split-search-open[aria-expanded=true]),
+  body.split-stack #split-head:has(#split-search-open:not([hidden])){min-height:var(--hit)}
+  body:is(.lay-wide,.lay-mid.side-open) :is(#split-head,#split-search){padding-right:var(--hit)}
 }
 #split-head .sp{flex:1}
 #split-doc{min-width:0;max-width:min(260px,50%);background:var(--sidebar);border:0;font-weight:600;color:var(--foreground);padding:var(--space-1) var(--space-5) var(--space-1) 2px}
@@ -58,6 +80,50 @@ body.split-stack #split{grid-column:3;grid-row:3}
 #split-pair[data-fit=icon] .lbl{display:none}
 #split-pair[aria-disabled="true"]{cursor:not-allowed}
 #split-pair[aria-busy="true"]{cursor:progress}
+/* Search occupies its own row so the chooser and close remain usable in a stack and at either divider stop. */
+#split-search-open[aria-expanded=true]{color:var(--primary);background:var(--active-surface)}
+#split-search{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;flex:none;
+  gap:var(--tool-gap);padding:var(--space-1) var(--space-2);background:var(--sidebar);border-bottom:1px solid var(--border-seam)}
+#split-search-q{min-width:0;height:var(--control-h);padding:0 var(--space-2);font-size:var(--text-sm)}
+#split-search-q::-webkit-search-cancel-button{display:none}
+#split-search-nav{display:none;align-items:center;min-width:0}
+#split-search.has-q #split-search-nav{display:flex}
+#split-search-count{margin-inline:var(--space-1);font-variant-numeric:tabular-nums;font-size:var(--text-xs);
+  color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#split-search button .ic{width:var(--tool-icon);height:var(--tool-icon)}
+@container split (max-width:220px){
+  #split-search{grid-template-columns:minmax(0,1fr) auto}
+  #split-search-nav{grid-row:2;grid-column:1/-1}
+  #split-search-count{margin-right:auto}
+}
+@media (pointer:coarse){
+  #split-search-q{height:var(--hit);font-size:var(--text-xl)}
+  /* Reserve room for the side field before positioning a main hit. An empty main field closes
+     on pointerdown and must not move the tapped control before the click. */
+  body.split-stack.search-open.searching #split:has(#split-search-open:not([hidden])) #split-search[hidden] ~ #split-body{
+    min-height:calc(var(--control-h-lg) + var(--hit) + 2 * var(--space-1) + 1px + var(--split-wrap-h,0px))}
+  /* In a stack the divider can put either row beside the outline and pin handles. In a short row
+     the swap button can also reach the count. Leave their touch targets clear while searching. */
+  body:is(.band-short,.band-tablet-sheet).split-stack #split:has(#split-search:not([hidden])) :is(#split-head,#split-search){
+    padding-inline:var(--hit)}
+  body.band-short.split-row #split-search{padding-inline:var(--space-5) var(--hit)}
+  @container split (max-width:310px){
+    #split-body{--split-wrap-h:var(--hit)}
+    #split-search{grid-template-columns:minmax(0,1fr) auto}
+    #split-search-nav{grid-row:2;grid-column:1/-1}
+    #split-search-count{margin-right:auto}
+    body.band-short.split-row #split-search-count{margin-left:0}
+  }
+  /* A quarter of a tablet can be narrower than a phone. Keep a full touch target for each action. */
+  @container split (max-width:260px){
+    #split-head:has(#split-search-open:not([hidden])){display:grid;height:auto;grid-template-columns:1fr auto auto}
+    #split-head #split-doc{grid-column:1/3;max-width:100%}
+    #split-head :is(.sp,#split-zoom-out,#split-zoom-in,#split-pair .lbl){display:none}
+    #split-head #split-pair{min-width:0;width:var(--hit);padding:0}
+    #split-search-open{grid-column:2}
+    #split-close{grid-column:3}
+  }
+}
 /* The room at its end (the main pane's 60vh: to scroll the last page or line up to the pane's top) is a spacer, not padding:
    a scroller's box is never shorter than its padding, so 60vh of it outgrew a short pane one under the other and lay over
    the pane above. One under the other the main pane takes the same spacer for its end padding. */
@@ -90,7 +156,7 @@ body.band-tablet-sheet #doc-links.omit-counts .tab-pane{grid-row:2;grid-column:1
 body.band-tablet-sheet #doc-links.omit-counts [aria-current=page]:has(.tab-pane){grid-template-columns:auto auto}
 body.band-tablet-sheet #doc-links.omit-counts [aria-current=page]:has(.tab-pane) .ic{grid-row:1;grid-column:2;height:12px}
 /* The preview follows the pane box, outside both scrollers, and never covers up a hit target. */
-#split{position:relative}
+#split{position:relative;container:split / inline-size}
 .tab-drop{position:absolute;inset:0;z-index:5;pointer-events:none;display:flex;align-items:center;justify-content:center;
   border:2px solid var(--primary);background:var(--active-surface);padding:var(--space-2)}
 .tab-drop>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:var(--space-2) var(--space-3);

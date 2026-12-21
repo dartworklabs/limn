@@ -287,6 +287,8 @@ function documentNavigation(): DocumentNavigation {
 // The side pane (split/flow.ts) shows a document of the instance beside the open one: the light poll tells it that the
 // documents' builds and sources were noted, so it draws its own document again once that one changed.
 interface SplitPane {
+  /** The Changes view hides the side pane, so its pending PDF search must end. */
+  releaseSearch(): void;
   /** The light poll noted the documents' builds and sources (noteOtherDocs). */
   docsNoted(): void;
   /** The document links were drawn again (drawDocTabs): the document on screen, a document's translation pair or the

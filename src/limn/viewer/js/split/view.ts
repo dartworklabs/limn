@@ -208,8 +208,10 @@ function applyOrientation() {
   body.classList.toggle('split-stack', orient === SPLIT_ORIENT.STACK);
   area.style.setProperty('--split-main', String(1 - share));
   area.style.setProperty('--split-side', String(share));
-  area.style.setProperty('--split-main-fr', 1 - share + 'fr');
-  area.style.setProperty('--split-side-fr', share + 'fr');
+  // Keep each track above 1fr. If search clamps the side to its minimum height, a fraction below
+  // 1fr would take only part of the remaining space and leave a gap in the divider row.
+  area.style.setProperty('--split-main-fr', 100 * (1 - share) + 'fr');
+  area.style.setProperty('--split-side-fr', 100 * share + 'fr');
   grip.setAttribute('aria-valuemin', String(Math.round(SPLIT_SHARE.min * 100)));
   grip.setAttribute('aria-valuemax', String(Math.round(SPLIT_SHARE.max * 100)));
   grip.setAttribute('aria-valuenow', String(Math.round(share * 100)));

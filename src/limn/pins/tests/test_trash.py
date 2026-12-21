@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stderr
+from datetime import datetime
 from unittest import mock
 
 from limn.builds import artifacts as build
@@ -711,7 +712,11 @@ class ClearEndpoint(AccessBase):
         self.assertEqual(len(ps.APP.notices.read()[0]), before_events)
         self.assertEqual(audit.read_bytes() if audit.exists() else b"", before_audit)
 
-        with restarted_application() as fresh:
+        with (
+            restarted_application() as fresh,
+            mock.patch("limn.pins.listing.markdown.datetime") as clock,
+        ):
+            clock.now.return_value = datetime(2026, 1, 15, 12, 0)
             self.assertIsNone(fresh.prepare(None, True))
             self.assertEqual(fresh.C.pins_md.read_text(encoding="utf-8"), fresh.pin_markdown.pins_md_text([]))
             self.assertEqual((fresh.C.state / archives[0]).read_bytes(), before_live)

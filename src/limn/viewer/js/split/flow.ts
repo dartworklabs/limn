@@ -1,7 +1,7 @@
 // ------------------------------------------------ Side by side: opening, choosing, swapping, closing
 // The side pane (docs/handbook/viewer.md §나란히 보기, ADR-0066): [나란히 보기] opens it on a document of the instance
 // beside the main pane, its head chooses another, [⇄] trades the two documents with their reading spots, [×] closes
-// it. The main pane stays the viewer it is - pins, selection, search, zoom, the changes view, rebuilds - and the swap
+// it. Each PDF has its own search. The main pane keeps pins, selection, the changes view and rebuilds. The swap
 // goes through the main pane's own switch (switchDoc), which keeps a draft and an edit with their document. The
 // address names both documents (#doc=<main>&side=<side>), so a reload opens both again.
 import { preparePictures } from '../markdown/view-figures.ts';
@@ -53,6 +53,7 @@ import {
   zoomSidePages,
 } from './view-pages.ts';
 import { buildSideSource, placeLineSpot, readLineSpot, sideNotice, stopSideParse } from './view-source.ts';
+import { releaseSideSearch } from './flow-search.ts';
 
 // The build or source stamp of the side document being read now (refreshSide), so that a light poll in the meantime
 // does not start the same read again; and the stamp of what the pane shows for it - the drawing, the notice of a
@@ -92,15 +93,15 @@ function noteStamp(doc: string) {
     source = drawnFromSource(doc);
   return entry ? sideStamp(doc, source, source ? entry.src_mtime : entry.pages_build) : null;
 }
-// Reads document doc for the pane's visit and draws it at the spot at() gives as the drawing goes in (a redraw reads
-// the pane's spot then: a scroll while the read was under way is kept), unless the visit is over by then (another
-// document, the pane closed). What is drawn stays until the new drawing is ready, so a redraw never blinks or jumps. A
-// read that fails says so in the pane's place.
+/** Retire the previous visit's search, then draw the document at its latest reading spot if the
+ * visit is still current. A failure leaves an explanation in place of the pages. */
 async function drawSideDoc(doc: string, visit: number, at: () => SideSpot | null) {
   const live = () => SPLIT.open && SPLIT.doc === doc && SPLIT.visit === visit,
     body = $('#split-body'),
     asked = noteStamp(doc);
   SIDE_READING = asked;
+  releaseSideSearch();
+  $('#split-search-open').hidden = true;
   try {
     if (drawnFromSource(doc)) {
       const answer = await readSideSource(doc);
@@ -130,6 +131,8 @@ async function drawSideDoc(doc: string, visit: number, at: () => SideSpot | null
         return;
       }
       drawSidePages(meta, doc, spot && typeof spot.page === 'number' ? spot : null);
+      $('#split-search-open').hidden = false;
+      fitSplitHead();
     }
     keepCurrentSideSpot();
   } catch (error) {
@@ -187,13 +190,14 @@ function openSplit(doc?: string | null) {
   savePrefs({ splitDoc: side });
   void openSideDoc(side, sideSpot(side));
 }
-/** Keep both reading spots on close and return focus inside the pane to the split control. */
+/** Keep both reading spots, stop side search and parsing, and return focus inside the pane to the split control. */
 function closeSplit() {
   if (!SPLIT.open) return;
   keepCurrentSideSpot();
   stopSideParse();
   const focusInside = document.activeElement?.closest('#split, .split-divider'),
     anchor = topAnchor();
+  releaseSideSearch();
   setSplitOpen(false);
   nextSplitVisit();
   showSplit(false);

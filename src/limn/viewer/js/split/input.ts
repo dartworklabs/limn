@@ -8,6 +8,7 @@ import { endPress, hideTip } from '../platform/tooltip.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { SPLIT } from './state.ts';
 import { listenToTabDrops } from './input-tabs.ts';
+import { listenToSideSearch } from './flow-search.ts';
 import { SPLIT_SHARE } from './rules.ts';
 import { chooseSideDoc, setShare, sideResized, sideScrolled, standSplitPanes } from './flow.ts';
 
@@ -100,10 +101,11 @@ function listenToSplitGrip() {
     setShare(next, true);
   });
 }
-/** Bind split interactions once at boot, including tab gestures that require two visible panes. */
+/** Bind the pane's grip, search and tab gestures once at boot. */
 function listenToSplit() {
   listenToSplitGrip();
   listenToTabDrops();
+  listenToSideSearch();
   $('#split-doc').addEventListener('change', () => chooseSideDoc($('#split-doc').value));
   let frame = 0;
   $('#split-body').addEventListener(

@@ -7,6 +7,7 @@ import { errText, translateTemplate, translate } from '../platform/i18n.ts';
 import { api, isApiError } from '../platform/api.ts';
 import { isRecord } from '../platform/tables.ts';
 import { drawNavigationView, switchDoc } from '../documents/flow-switch.ts';
+import { splitPane } from '../documents/state-seams.ts';
 import { drawPos, drawTabHints } from '../documents/view-tabs.ts';
 import { POINT_PX, boundScale } from '../pdf/view-pages.ts';
 import { PDFJS_VERSION, importPdfLibrary } from '../pdf/flow-open.ts';
@@ -297,7 +298,7 @@ function setRevisionFormat(format: string | undefined) {
   if (REVISION_VIEW.format === DIFF_FORMAT.OVERLAY && REVISION_VIEW.target) scrollOverlayTo(REVISION_VIEW.target.page);
   if (REVISION_VIEW.target) drawPinGuide();
 }
-/** Show the manuscript or the changes view and update tab actions, navigation and the phone position button.
+/** Show the manuscript or the changes view, ending searches on hidden pages and updating navigation.
  * Leaving the changes view forgets its target pin and redraws the pages, measuring hit areas for marks
  * drawn while the pages were hidden. */
 function setViewMode(mode: string | undefined, leaving?: 'tab') {
@@ -307,6 +308,7 @@ function setViewMode(mode: string | undefined, leaving?: 'tab') {
   // the pages are still drawn: keep the spot the way back returns to
   if (revisions && !document.body.classList.contains('revision-open')) keepSpot();
   document.body.classList.toggle('revision-open', revisions);
+  if (revisions) splitPane().releaseSearch();
   $('#view-manuscript').setAttribute('aria-pressed', String(!revisions));
   $('#view-revisions').setAttribute('aria-pressed', String(revisions));
   if (!revisions) {

@@ -1084,6 +1084,394 @@ class SearchBase(BrowserBase):
         return pages
 
 
+class SidePdfSearch(SearchBase):
+    """The read-only pane searches its PDF independently of the manuscript pane."""
+
+    def setUp(self):
+        """Serve two real PDFs with distinct page counts and a Markdown document to switch to."""
+        super().setUp()
+        src = self.main.parent
+        (src / "review.pdf").write_bytes(search_pdf(PAGES[:2]))
+        (src / "note.md").write_text("# Review note\n\nFollow-up discussion.\n", encoding="utf-8")
+        docs = helpers_figure.startup_documents.make_docs(
+            ["ms=Manuscript:main.tex", "rv=Review:review.pdf", "nt=Note:note.md"], src, ps.APP.C.paths
+        )
+        assert isinstance(docs, list), docs
+        self.pdf_requests = {}
+        ps.APP.set_docs(docs)
+        self.addCleanup(ps.APP.set_docs, None)
+        put_build(docs[0], self.pages_dir.name, search_pdf(), len(PAGES))
+        helpers_figure.viewer_build(docs[1], helpers_figure.BUILD1)
+
+    def route(self, route):
+        """Record which documents' PDF files are requested, and serve the real response."""
+        url = urlsplit(route.request.url)
+        if url.path == "/pdf":
+            query = parse_qs(url.query)
+            for doc in query.get("doc", []):
+                self.pdf_requests.setdefault(doc, []).extend(query.get("build", []))
+        return super().route(route)
+
+    def view_side(self, side="rv", dev=DESKTOP):
+        """Open the viewer with side visible and ready to read."""
+        page = self.view(dev=dev, hash_=f"#doc=ms&side={side}")
+        page.wait_for_selector("#split-body .sp-pg img", timeout=5000)
+        settle(page)
+        return page
+
+    def disclose_side(self, page):
+        """Activate the side search button and return the visible field."""
+        self.assertTrue(page.is_visible("#split-search-open"))
+        self.press(page, "#split-search-open")
+        field = page.locator("#split-search-q")
+        field.wait_for(state="visible", timeout=3000)
+        return field
+
+    def side_count(self, page, expected):
+        """Wait for the visible side count to give the selected hit and total."""
+        until(page, lambda: page.text_content("#split-search-count") == expected)
+
+    def side_last_hit(self, page):
+        """Search the three-page manuscript PDF in the side pane and wrap to its last hit."""
+        field = self.disclose_side(page)
+        field.fill("tide")
+        self.side_count(page, "1/7")
+        field.press("Shift+Enter")
+        self.side_count(page, "7/7")
+        settle(page)
+        return field
+
+    def assert_side_hit_uncovered(self, page):
+        """The current highlight lies inside its scroller and receives no cover at its center."""
+        hit = page.locator("#split-body .search-hit.cur")
+        self.assertEqual(hit.count(), 1)
+        self.assertTrue(
+            hit.evaluate("""e => {
+              const mark = e.getBoundingClientRect(), body = e.closest('#split-body').getBoundingClientRect();
+              const x = (mark.left + mark.right) / 2, y = (mark.top + mark.bottom) / 2;
+              return mark.top >= body.top && mark.bottom <= body.bottom
+                && !!document.elementFromPoint(x, y)?.closest('#split-body');
+            }"""),
+            "the current side hit is clipped or covered",
+        )
+
+    def tap_button_center(self, page, selector):
+        """Send a real touch to the button's center and report the button at that point."""
+        button = page.locator(selector).bounding_box()
+        center = [button["x"] + button["width"] / 2, button["y"] + button["height"] / 2]
+        target = page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.id", center)
+        page.touchscreen.tap(*center)
+        settle(page)
+        return target
+
+    @staticmethod
+    def side_field_uncovered(field):
+        """Whether the visible side query field receives a touch at its center."""
+        return field.is_visible() and field.evaluate("""e => {
+          const r = e.getBoundingClientRect();
+          return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e;
+        }""")
+
+    def test_only_a_nonempty_query_loads_the_side_pdf(self):
+        """The side shows its page images before downloading a PDF, even with the search field open."""
+        page = self.view_side()
+        self.assertIn("ms", self.pdf_requests)
+        self.assertNotIn("rv", self.pdf_requests)
+        field = self.disclose_side(page)
+        self.assertEqual(field.input_value(), "")
+        settle(page)
+        self.assertNotIn("rv", self.pdf_requests)
+        field.fill("    ")
+        settle(page)
+        self.assertNotIn("rv", self.pdf_requests)
+        field.fill("tide")
+        self.side_count(page, "1/4")
+        self.assertEqual(self.pdf_requests.get("rv"), [helpers_figure.BUILD1])
+
+    def test_two_views_of_the_same_pdf_keep_their_searches_and_positions_separate(self):
+        """Navigation, a different query, and Escape on the side leave the main search and reading spot intact."""
+        page = self.view_side(side="ms")
+        self.search(page, "tide")
+        page.locator("#search-q").press("Shift+Enter")
+        settle(page)
+        self.assertEqual(self.count(page), "7/7")
+        self.assertEqual(page.locator("#p3 .search-hit.cur").count(), 1)
+        side = page.locator("#split-body")
+        side.focus()
+        search_shortcut(page)
+        field = page.locator("#split-search-q")
+        self.assertTrue(field.is_visible())
+        self.assertTrue(field.evaluate("e => e === document.activeElement"))
+        main_top = page.locator("#left").evaluate("e => e.scrollTop")
+        field.fill("tide")
+        self.side_count(page, "1/7")
+        current = side.locator(".search-hit.cur")
+        self.assertEqual(current.evaluate("e => e.closest('.sp-pg').dataset.page"), "1")
+        field.press("Shift+Enter")
+        self.side_count(page, "7/7")
+        settle(page)
+        self.assertEqual(current.evaluate("e => e.closest('.sp-pg').dataset.page"), "3")
+        self.assertGreater(side.evaluate("e => e.scrollTop"), 0)
+        page.click("#split-search-next")
+        self.side_count(page, "1/7")
+        page.click("#split-search-prev")
+        self.side_count(page, "7/7")
+        field.press("Enter")
+        self.side_count(page, "1/7")
+        settle(page)
+        field.fill("조류")
+        self.side_count(page, "1/3")
+        field.press("Escape")
+        settle(page)
+        self.assertTrue(field.is_hidden())
+        self.assertEqual(side.locator(".search-hit").count(), 0)
+        self.assertTrue(page.locator("#split-search-open").evaluate("e => e === document.activeElement"))
+        self.assertEqual(page.input_value("#search-q"), "tide")
+        self.assertEqual(self.count(page), "7/7")
+        self.assertEqual(page.locator("#p3 .search-hit.cur").count(), 1)
+        self.assertEqual(page.locator("#left").evaluate("e => e.scrollTop"), main_top)
+
+    def test_switching_to_markdown_discards_a_pending_pdf_search(self):
+        """A late PDF response leaves the replacement note on screen without PDF search controls or highlights."""
+        page = self.view_side()
+        held = []
+
+        def review_pdf(url):
+            """Match only requests for the side PDF file."""
+            parts = urlsplit(url)
+            return parts.path == "/pdf" and parse_qs(parts.query).get("doc") == ["rv"]
+
+        page.route(review_pdf, lambda route: held.append(route))
+        field = self.disclose_side(page)
+        with page.expect_request(lambda request: review_pdf(request.url), timeout=5000):
+            field.fill("tide")
+        until(page, lambda: field.is_visible() and bool(held))
+        try:
+            page.select_option("#split-doc", "nt")
+            page.wait_for_selector("#split-body h1", timeout=5000)
+        finally:
+            held[0].fallback()
+        settle(page)
+        self.assertEqual(page.inner_text("#split-body h1"), "Review note")
+        self.assertFalse(page.is_visible("#split-search-open"))
+        self.assertTrue(field.is_hidden())
+        self.assertEqual(page.locator("#split-body .search-hit").count(), 0)
+
+    def test_a_long_unicode_query_fits_on_a_phone_and_closing_drops_its_search(self):
+        """The narrow search row fits a long query, finds decomposed Hangul, and reopens empty after a pane close."""
+        page = self.view_side(dev=VIEWPORTS["fold outer 344x882"])
+        field = self.disclose_side(page)
+        query = unicodedata.normalize("NFD", "관측소의 조류 기록")
+        field.fill(query)
+        self.side_count(page, "1/1")
+        field.fill((query + " ") * 5)
+        self.side_count(page, "0/0")
+        for selector in ("#split-search-prev", "#split-search-next"):
+            self.assertTrue(page.is_visible(selector))
+            self.assertTrue(page.is_disabled(selector))
+        self.assertTrue(page.is_visible("#split-search-close"))
+        self.assertTrue(page.locator("#split-search").evaluate("e => e.scrollWidth <= e.clientWidth"))
+        self.press(page, "#split-close")
+        self.assertFalse(page.is_visible("#split"))
+        self.press(page, "#btn-split")
+        page.wait_for_selector("#split-body .sp-pg img", timeout=5000)
+        self.assertEqual(self.disclose_side(page).input_value(), "")
+        self.assertEqual(page.text_content("#split-search-count"), "")
+
+    def test_both_phone_searches_leave_the_short_side_pane_usable(self):
+        """With a quarter-height side pane, the main search does not cover its hits, input, or navigation."""
+        for device_name, viewport in PHONES.items():
+            with self.subTest(device=device_name):
+                page = self.view_side(side="ms", dev=viewport)
+                grip = page.locator("#split-grip")
+                grip.press("Home")
+                self.assertEqual(grip.get_attribute("aria-valuenow"), "25")
+                self.search(page, "tide")
+                field = self.side_last_hit(page)
+                self.assert_side_hit_uncovered(page)
+                page.locator("#split-search-next").tap(timeout=3000)
+                self.side_count(page, "1/7")
+                field.tap(timeout=3000)
+                self.assertTrue(field.evaluate("e => e === document.activeElement"))
+                self.assertTrue(page.is_visible("#search-q"))
+                self.assertEqual(page.input_value("#search-q"), "tide")
+                page.context.close()
+
+    def test_tablet_side_hit_scrolls_clear_of_the_folded_sheet(self):
+        """Both searches can show their results above the folded sheet at a 60/40 tablet split."""
+        page = self.view_side(side="ms", dev=VIEWPORTS["tablet 768x1024"])
+        grip = page.locator("#split-grip")
+        self.assertEqual(grip.get_attribute("aria-orientation"), "vertical")
+        grip.press("ArrowRight")
+        grip.press("ArrowRight")
+        self.assertEqual(grip.get_attribute("aria-valuenow"), "40")
+        self.search(page, "tide")
+        self.side_last_hit(page)
+        self.assert_side_hit_uncovered(page)
+
+    def test_short_landscape_search_preserves_room_to_show_a_side_hit(self):
+        """A quarter-height landscape split shows the current hit with the pin panel folded or open."""
+        for width, height, pins_open in ((667, 375, "false"), (912, 412, "true")):
+            with self.subTest(viewport=(width, height)):
+                page = self.view_side(side="ms", dev=device(width, height))
+                self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), pins_open)
+                grip = page.locator("#split-grip")
+                self.assertEqual(grip.get_attribute("aria-orientation"), "horizontal")
+                grip.press("Home")
+                self.assertEqual(grip.get_attribute("aria-valuenow"), "25")
+                self.side_last_hit(page)
+                self.assertGreater(page.locator("#split-body").evaluate("e => e.clientHeight"), 0)
+                self.assert_side_hit_uncovered(page)
+                page.context.close()
+
+    def test_landscape_default_split_shows_side_hits_with_pins_open(self):
+        """Opening pins on a short landscape screen leaves the first and last side results readable."""
+        for width, height in ((640, 360), (648, 375)):
+            with self.subTest(viewport=(width, height)):
+                page = self.view_side(side="ms", dev=device(width, height))
+                self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "50")
+                self.assertEqual(self.tap_button_center(page, "#pin-reopen"), "pin-reopen")
+                self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), "true")
+                field = self.disclose_side(page)
+                field.fill("tide")
+                self.side_count(page, "1/7")
+                settle(page)
+                with self.subTest(hit="first"):
+                    self.assert_side_hit_uncovered(page)
+                field.press("Shift+Enter")
+                self.side_count(page, "7/7")
+                settle(page)
+                with self.subTest(hit="last"):
+                    self.assert_side_hit_uncovered(page)
+                page.context.close()
+
+    def test_main_search_leaves_side_magnifier_tappable_on_small_phones(self):
+        """The side magnifier focuses its own query and its results stay clear of the active main search."""
+        for width, height, share in ((320, 480, "25"), (568, 320, "50")):
+            with self.subTest(viewport=(width, height), share=share):
+                page = self.view_side(side="ms", dev=device(width, height))
+                grip = page.locator("#split-grip")
+                if share == "25":
+                    grip.press("Home")
+                self.assertEqual(grip.get_attribute("aria-valuenow"), share)
+                self.search(page, "tide")
+                self.assertEqual(self.count(page), "1/7")
+                target = self.tap_button_center(page, "#split-search-open")
+                self.assertEqual((target, self.count(page)), ("split-search-open", "1/7"))
+                field = page.locator("#split-search-q")
+                self.assertTrue(field.evaluate("e => e === document.activeElement"))
+                field.fill("tide")
+                self.side_count(page, "1/7")
+                settle(page)
+                self.assert_side_hit_uncovered(page)
+                field.press("Shift+Enter")
+                self.side_count(page, "7/7")
+                settle(page)
+                self.assert_side_hit_uncovered(page)
+                self.assertTrue(page.is_visible("#search-q"))
+                self.assertEqual((page.input_value("#search-q"), self.count(page)), ("tide", "1/7"))
+                page.context.close()
+
+    def test_empty_main_search_leaves_side_magnifier_tappable(self):
+        """The side magnifier focuses its empty field without switching documents or loading the side PDF."""
+        for width, height, share, pin_opener in (
+            (600, 360, "50", "#pin-reopen"),
+            (568, 320, "50", None),
+            (320, 480, "25", None),
+            (390, 844, "50", "#btn-side"),
+            (320, 480, "25", "#btn-side"),
+        ):
+            with self.subTest(viewport=(width, height), share=share, pin_opener=pin_opener):
+                self.pdf_requests.clear()
+                page = self.view_side(side="rv", dev=device(width, height))
+                grip = page.locator("#split-grip")
+                if share == "25":
+                    grip.press("Home")
+                self.assertEqual(grip.get_attribute("aria-valuenow"), share)
+                if pin_opener:
+                    self.assertEqual(self.tap_button_center(page, pin_opener), pin_opener[1:])
+                    self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), "true")
+                if pin_opener == "#btn-side":
+                    self.assertEqual(self.tap_button_center(page, "#search-open"), "search-open")
+                    self.assertEqual(page.evaluate("document.activeElement.id"), "search-q")
+                    self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), "false")
+                else:
+                    self.disclose(page)
+                self.assertEqual(page.input_value("#search-q"), "")
+                target = self.tap_button_center(page, "#split-search-open")
+                focused = page.evaluate("document.activeElement.id")
+                field = page.locator("#split-search-q")
+                side_field_uncovered = self.side_field_uncovered(field)
+                documents = (urlsplit(page.url).fragment, page.input_value("#split-doc"))
+                page.context.close()
+                self.assertEqual(
+                    (target, focused, side_field_uncovered, documents, set(self.pdf_requests)),
+                    ("split-search-open", "split-search-q", True, ("doc=ms&side=rv", "rv"), {"ms"}),
+                )
+
+    def test_side_search_clears_the_open_pin_sheet(self):
+        """The side query and both ends of its results stay reachable after opening search over the pin sheet."""
+        for width, height in ((390, 844), (673, 841)):
+            with self.subTest(viewport=(width, height)):
+                self.pdf_requests.clear()
+                page = self.view_side(dev=device(width, height))
+                grip = page.locator("#split-grip")
+                grip.press("End")
+                self.assertEqual(grip.get_attribute("aria-valuenow"), "75")
+                pin_opener = "#btn-side" if page.is_visible("#btn-side") else "#pin-reopen"
+                self.assertEqual(self.tap_button_center(page, pin_opener), pin_opener[1:])
+                self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), "true")
+                self.assertEqual(self.tap_button_center(page, "#split-search-open"), "split-search-open")
+                field = page.locator("#split-search-q")
+                self.assertEqual(page.evaluate("document.activeElement.id"), "split-search-q")
+                self.assertNotIn("rv", self.pdf_requests)
+                with self.subTest(target="field"):
+                    self.assertTrue(self.side_field_uncovered(field), "the side query field is clipped or covered")
+                field.fill("tide")
+                self.side_count(page, "1/4")
+                settle(page)
+                with self.subTest(target="first hit"):
+                    self.assert_side_hit_uncovered(page)
+                field.press("Shift+Enter")
+                self.side_count(page, "4/4")
+                settle(page)
+                with self.subTest(target="last hit"):
+                    self.assert_side_hit_uncovered(page)
+                page.context.close()
+
+    def test_short_landscape_next_hit_is_tappable_beside_the_pin_reopen_button(self):
+        """Tapping the next result at a narrow seam wraps the search and leaves the pin panel folded."""
+        for width, height in ((780, 360), (720, 320)):
+            with self.subTest(viewport=(width, height)):
+                page = self.view_side(side="ms", dev=device(width, height))
+                grip = page.locator("#split-grip")
+                grip.press("Home")
+                self.assertEqual(grip.get_attribute("aria-valuenow"), "25")
+                self.side_last_hit(page)
+                self.assertTrue(page.is_visible("#pin-reopen"))
+                target = self.tap_button_center(page, "#split-search-next")
+                self.assertEqual(
+                    (target, page.text_content("#split-search-count"), page.is_visible("#pin-reopen")),
+                    ("split-search-next", "1/7", True),
+                )
+                page.context.close()
+
+    def test_tablet_close_split_is_tappable_beside_the_pin_reopen_button(self):
+        """The open side search leaves the split's close button reachable on stacked tablets."""
+        for width, height, keys, share in ((673, 841, ("ArrowUp", "ArrowUp"), "60"), (640, 480, ("End",), "75")):
+            with self.subTest(viewport=(width, height)):
+                page = self.view_side(side="ms", dev=device(width, height))
+                grip = page.locator("#split-grip")
+                self.assertEqual(grip.get_attribute("aria-orientation"), "horizontal")
+                for key in keys:
+                    grip.press(key)
+                self.assertEqual(grip.get_attribute("aria-valuenow"), share)
+                self.side_last_hit(page)
+                target = self.tap_button_center(page, "#split-close")
+                self.assertEqual((target, page.is_visible("#split")), ("split-close", False))
+                page.context.close()
+
+
 class PinReading(SearchBase):
     """Changed and completed selections use current PDF text without editing the saved pin."""
 

@@ -1981,6 +1981,8 @@
  "양쪽": "Both",
  "원하는 칸으로 끌어 놓으세요. Shift+클릭 또는 Shift+Enter로 옆 칸에 엽니다.": "Drag to either pane. Shift+click or Shift+Enter opens in the side pane.",
  "옆 칸 문서": "Side pane document",
+ "옆 칸 본문 검색": "Search the side pane",
+ "PDF 열기 실패": "PDF unavailable",
  "옆 칸 축소": "Zoom out the side pane",
  "옆 칸 확대": "Zoom in the side pane",
  "짝 자리로": "Go to pair",
