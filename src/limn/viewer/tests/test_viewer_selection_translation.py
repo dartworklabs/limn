@@ -126,7 +126,7 @@ class SelectionTranslation(BrowserBase):
         return popover
 
     def test_first_drag_translates_after_text_timeout_without_changing_the_server_quote(self):
-        """The note opens with the server's quote before glyphs arrive. Translation can then read the full drag."""
+        """Changing the pin to a question while glyphs load keeps the passage and the server's quote."""
         from playwright.sync_api import expect
 
         page = self.view()
@@ -136,6 +136,8 @@ class SelectionTranslation(BrowserBase):
         expect(quote).to_have_text("Line 5")
         note = "Check the instrument before publication."
         popover.get_by_role("textbox").fill(note)
+        question = page.locator("#composer").get_by_role("radio", name="Question", exact=True)
+        question.click()
         translate = popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
         expect(translate).to_be_hidden()
         page.evaluate("__text.all()")
@@ -145,12 +147,13 @@ class SelectionTranslation(BrowserBase):
         page.evaluate("text => translationTest.finish(text)", TRANSLATION)
         expect(popover.locator(RESULT)).to_have_text(TRANSLATION)
         expect(popover.get_by_role("textbox")).to_have_value(note)
+        expect(question).to_be_checked()
         expect(quote).to_have_text("Line 5")
         popover.get_by_role("button", name="Details", exact=True).click()
         with page.expect_response(lambda response: urlparse(response.url).path == "/api/pin"):
             page.locator("#btn-save").click()
         [saved] = records(ps.APP.snapshot_pins())
-        self.assertEqual((saved["note"], saved["quote"]), (note, "Line 5"))
+        self.assertEqual((saved["note"], saved["quote"], saved["kind_req"]), (note, "Line 5", "question"))
 
     def test_long_pdf_selection_translates_locally_without_altering_the_draft_or_pin(self):
         """An explicit click translates the entire en→ko passage, and the result remains plain, unsaved text."""
@@ -346,7 +349,7 @@ class OfflineSelectionTranslation(LiveBase):
     """An already opened PDF and a ready browser language pack remain usable when the connection drops."""
 
     def test_first_offline_drag_translates_when_pdf_text_arrives_after_the_quote(self):
-        """A slow first glyph read offers the whole passage without another drag or a change to the offline note."""
+        """An offline note changed to a question before the first glyph read still translates the whole drag."""
         from playwright.sync_api import expect
 
         put_build(self.doc, build_dir(self.doc).name, selection_pdf(), 2)
@@ -369,16 +372,23 @@ class OfflineSelectionTranslation(LiveBase):
         self.assertTrue(selection["quote"])
         note = "Keep the original measurement."
         page.locator("#note").fill(note)
-        page.evaluate("__text.open(1)")
         panel = page.locator("#composer")
+        question = panel.get_by_role("radio", name="Question", exact=True)
+        question.click()
+        page.evaluate("__text.open(1)")
         panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
         expect(panel.locator(RESULT)).to_have_text("Translating…")
         self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
         page.evaluate("text => translationTest.finish(text)", TRANSLATION)
         expect(panel.locator(RESULT)).to_have_text(TRANSLATION)
         expect(page.locator("#note")).to_have_value(note)
+        expect(question).to_be_checked()
         self.assertEqual(tab.composer(), selection)
         self.assertEqual(tab.queued(), 0)
+        page.locator("#btn-save").click()
+        expect(panel).to_be_hidden()
+        [saved] = tab.queue()
+        self.assertEqual((saved["note"], saved["quote"], saved["kind_req"]), (note, selection["quote"], "question"))
 
     def test_new_pdf_drag_translates_offline_and_only_save_queues_a_pin(self):
         """Translate a fresh offline drag and queue only its usual source and note when the reader presses Save."""

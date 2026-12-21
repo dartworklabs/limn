@@ -27913,9 +27913,9 @@ async function recoverSelectionTranslation(region, downhill) {
   if (!read) return;
   const visit = captureVisit();
   const seq = PICKSEQ;
-  const intent = COMPOSE.intent;
   const page = await read.ready;
-  if (!page || !currentVisit(visit) || seq !== PICKSEQ || intent !== COMPOSE.intent) return;
+  // Editing the note or pin kind leaves the selected passage unchanged.
+  if (!page || !currentVisit(visit) || seq !== PICKSEQ) return;
   if (COMPOSE.current !== selection || releasedDrag(COMPOSE.box) !== drag || dragPage(region.page) !== read) return;
   const { text } = initialChoice(page, region.frac, downhill);
   if (!text) return;
