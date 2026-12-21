@@ -3750,28 +3750,49 @@ function apiFailed(
   if (options.where === NOTICE_HOST.LINE) lineNote(message, NOTICE_KIND.ERR, act, { source });
   else bannerNote(options.where, message, NOTICE_KIND.ERR, act, { save: !!options.save, source });
 }
-// Copies text to the clipboard (a textarea and execCommand where the Clipboard API is refused). Said where it happened:
-// the control that copied reads '복사됨' with a check for a moment (copiedMark), and it is read out politely.
+// Every control writes to the same clipboard. Only the latest attempt can fall back or report a new result.
+let latestCopyAttempt;
+
+/** Copy text and report the page's latest attempt. A refusal clears that control's previous confirmation. */
 async function copyText(text, control) {
+  const attempt = Symbol();
+  latestCopyAttempt = attempt;
+  let copied = false;
   try {
     await navigator.clipboard.writeText(text);
-  } catch (error) {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      document.execCommand('copy');
-    } catch (commandError) {}
-    textarea.remove();
+    copied = true;
+  } catch {
+    if (attempt === latestCopyAttempt) copied = copyWithSelection(text);
   }
+  if (attempt !== latestCopyAttempt) return;
+  if (!copied) {
+    if (control) clearCopiedMark(control);
+    lineNote('클립보드에 복사하지 못했습니다.', NOTICE_KIND.ERR, null, { source: 'clipboard' });
+    return;
+  }
+  sourceOk('clipboard');
   quietNote(translateTemplate('복사함: {text}', { text: text }));
-  if (control) copiedMark(control);
+  if (control?.isConnected) copiedMark(control);
+}
+
+/** Try the legacy clipboard command when the Clipboard API is unavailable and restore the original focus. */
+function copyWithSelection(text) {
+  const focused = focusedElement(),
+    textarea = document.createElement('textarea');
+  textarea.value = text;
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    if (focused && focused !== document.activeElement) focused.focus({ preventScroll: true });
+  }
 }
 const COPIED_MS = 1500; // how long a copy control says it copied
-// A control says it copied: a check and '복사됨' in place of what it shows, never narrower than it was, for COPIED_MS;
-// then what it showed comes back. A second copy meanwhile starts the moment again. Its name (aria-label) stays: the
-// copy is read out by copyText.
+/** Show a check without shrinking the control or changing its name. Another success restarts the timer. */
 function copiedMark(control) {
   if (control._copiedT) clearTimeout(control._copiedT);
   else {
@@ -3780,13 +3801,18 @@ function copiedMark(control) {
   }
   control.classList.add('copied');
   setHtml(control, html`${lucideIcon('check')}<span class="lbl">${translate('복사됨')}</span>`);
-  control._copiedT = setTimeout(() => {
-    control.classList.remove('copied');
-    control.replaceChildren(...(control._copied || []));
-    control._copied = undefined;
-    control._copiedT = undefined;
-    control.style.minWidth = '';
-  }, COPIED_MS);
+  control._copiedT = setTimeout(() => clearCopiedMark(control), COPIED_MS);
+}
+
+/** Restore the control's usual contents and width when its confirmation expires or a later copy fails. */
+function clearCopiedMark(control) {
+  if (!control._copied) return;
+  clearTimeout(control._copiedT);
+  control.classList.remove('copied');
+  control.replaceChildren(...control._copied);
+  control._copied = undefined;
+  control._copiedT = undefined;
+  control.style.minWidth = '';
 }
 
 // Sets API_OUT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
@@ -13368,6 +13394,112 @@ function pinQuotePieces(pin) {
   return page ? matchedQuote(page, pin.quote || '', boxes) : null;
 }
 
+/** Locate the cited bibliography entry in the destination page's measured text, in PDF coordinates. */
+
+/** One horizontal run's limits along its baseline, its em size and direction in degrees. */
+
+/** Search can split a line at a wide gap or omit geometry for mixed directions. */
+/** Only a printed bracket label supplies a number. A matched author-year entry has none. */
+const publicationYear = /\b[12]\d{3}[a-z]?\b/;
+// A volume can follow a semicolon or closing parenthesis. Only decimal separators need a digit check.
+const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?:[.,](?!\d)|[;)]|$)/;
+const numberedStart = /^\d{1,5}[.)]\s/;
+
+/** Only a named citation or an explicit destination can point at a bibliography entry. */
+function mayCite(name) {
+  return name === undefined || (name.startsWith('cite.') && name.length > 5);
+}
+
+/**
+ * TeX and Typst place the link above the label, sometimes on the previous line's baseline.
+ * Require a single plausible start below it. A direct link lacks TeX's citation name, so
+ * require consecutive labels and either a bibliography heading or a year. Return no guess
+ * for other links, or just the first row when there is no clear hanging indent.
+ */
+function citationLines(lines, point, name) {
+  if (!mayCite(name)) return null;
+  const rows = lines.flatMap(({ t: folded, box }) => {
+    if (
+      !box ||
+      box.ang !== 0 ||
+      box.size <= 0 ||
+      box.x1 <= box.x0 ||
+      ![box.x0, box.x1, box.y, box.size].every(Number.isFinite)
+    )
+      return [];
+    const text = folded.trim();
+    const label = /^\[\s*(\d{1,6})\s*\]/.exec(text);
+    return [{ box, text, label }];
+  });
+  const candidates = rows.filter(({ box, text, label }) => {
+    const inset = (box.x0 - point.x) / box.size;
+    if (!name) {
+      // Typst adds a fixed 10 PDF points above the top of the label, even in very small type.
+      // Only the distance from the top of the type to its baseline scales with the font.
+      const ascent = (point.y - 10 - box.y) / box.size;
+      return label && Math.abs(inset) <= 0.3 && ascent >= 0.45 && ascent <= 0.9;
+    }
+    const drop = (point.y - box.y) / box.size;
+    if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= 1.6)) return false;
+    if (label) return true;
+    return inset <= 0.3 && (numberedStart.test(text) || (/^\p{L}/u.test(text) && publicationYear.test(text)));
+  });
+  if (candidates.length !== 1) return null;
+  const { box, text, label } = candidates[0];
+  const { size, x0, y } = box;
+  const boxes = [box];
+  const result = { boxes, number: label?.[1] ?? null };
+  let dated = dateField.test(text);
+  // A label separated from its text by more than one em is its own search piece.
+  if (label && label[0] === text) {
+    const title = rows.find(
+      (row) =>
+        Math.abs(row.box.y - y) < size * 0.2 && row.box.x0 >= box.x1 && row.box.x0 - box.x1 < size * 2 && !row.label,
+    );
+    if (!title) return name ? result : null;
+    boxes[0] = { ...box, x1: title.box.x1 };
+    dated = dateField.test(title.text);
+  }
+  // Read by position even when two columns are interleaved in the PDF content stream.
+  const below = rows
+    .filter(
+      (row) =>
+        row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(boxes[0].x1, x0 + 4 * size),
+    )
+    .sort((first, second) => second.box.y - first.box.y);
+  for (const row of below) {
+    const next = row.box;
+    const pitch = (boxes[boxes.length - 1].y - next.y) / size;
+    if (
+      pitch < 0.9 ||
+      pitch > 1.6 ||
+      Math.abs(next.size - size) > size * 0.15 ||
+      next.x0 < x0 + size * 0.65 ||
+      row.label ||
+      numberedStart.test(row.text) ||
+      (boxes.length > 1 && Math.abs(next.x0 - boxes[1].x0) > size * 0.25)
+    )
+      break;
+    boxes.push(next);
+    dated ||= dateField.test(row.text);
+  }
+  if (!name) {
+    // Look only at the nearest label in this column. Allow room for a wrapped entry, but
+    // never skip an intervening number or accept a list counting in the wrong direction.
+    const column = rows.filter((row) => Math.abs(row.box.x0 - x0) <= size * 0.5);
+    const neighbour = column
+      .filter((row) => row.box !== box && row.label)
+      .sort((first, second) => Math.abs(first.box.y - y) - Math.abs(second.box.y - y))[0];
+    if (!label || !neighbour?.label) return null;
+    const gap = (y - neighbour.box.y) / size;
+    if (Math.abs(gap) < 0.9 || Math.abs(gap) > 8 || Number(neighbour.label[1]) - Number(label[1]) !== Math.sign(gap))
+      return null;
+    const heading = column.some((row) => row.box.y > y && /^(references|bibliography)$/.test(row.text));
+    if (!dated && !heading) return null;
+  }
+  return result;
+}
+
 // The reference window lives in the uncovered manuscript rectangle. Each link starts
 // beside its source, regardless of how the reader arranged the previous preview.
 
@@ -13493,8 +13625,7 @@ function bindReferenceFrame(
   }
 }
 
-// Preview only the current PDF's internal destinations. The canvas and its scroll position
-// belong to the preview, independently of navigation, search, zoom and the pin composer.
+/** Preview internal destinations without changing the reading position, search, zoom or pin selection. */
 
 let preview = null;
 let dwell = 0,
@@ -13524,6 +13655,25 @@ function leaveReference() {
 function referencePoint(view, x, y) {
   const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = view.transform;
   return [(scaleX * x + skewX * y + offsetX) / view.width, (skewY * x + scaleY * y + offsetY) / view.height];
+}
+
+/** Position a link or its highlight in page fractions. Skip invalid and fully clipped rectangles. */
+function placeReferenceBox(element, view, [x, y, endX, endY]) {
+  const [startLeft, startTop] = referencePoint(view, x, y),
+    [endLeft, endTop] = referencePoint(view, endX, endY);
+  if (![startLeft, startTop, endLeft, endTop].every(Number.isFinite)) return false;
+  const left = Math.max(0, Math.min(startLeft, endLeft)),
+    top = Math.max(0, Math.min(startTop, endTop));
+  const width = Math.min(1, Math.max(startLeft, endLeft)) - left,
+    height = Math.min(1, Math.max(startTop, endTop)) - top;
+  if (!(width > 0 && height > 0)) return false;
+  Object.assign(element.style, {
+    left: left * 100 + '%',
+    top: top * 100 + '%',
+    width: width * 100 + '%',
+    height: height * 100 + '%',
+  });
+  return true;
 }
 
 // PDF.js returns a heterogeneous annotation list. Discard actions, remote links and bad rectangles.
@@ -13574,6 +13724,7 @@ function referenceButton(label, icon, action) {
   return button;
 }
 
+/** Draw the single destination page and its optional citation highlights before showing the current preview. */
 async function drawReference(current) {
   const {
     link: { source, doc, destination },
@@ -13598,20 +13749,24 @@ async function drawReference(current) {
   const title = translateTemplate('{page}쪽', { page: index + 1 });
   const head = document.createElement('div'),
     body = document.createElement('div'),
+    paper = document.createElement('div'),
     canvas = document.createElement('canvas');
   head.className = 'ref-head';
   body.className = 'ref-body';
+  paper.className = 'ref-page';
+  paper.append(canvas);
+  body.append(paper);
   body.tabIndex = 0;
   body.setAttribute('aria-label', title);
   const label = document.createElement('span');
   label.textContent = translate('참조 미리보기') + ' · ' + title;
   let zoomed = false;
+  /** Keep the first visible row and column on resize, or return to the destination when zooming. */
   function fit(apply) {
-    // Keep the first visible row and column under a resize, including after manual scrolling.
     const row = apply ? body.scrollTop / canvas.offsetHeight : top;
     const column = apply ? body.scrollLeft / canvas.offsetWidth : atX;
     apply?.();
-    canvas.style.width = zoomed ? '200%' : '100%';
+    paper.style.width = zoomed ? '200%' : '100%';
     body.scrollTop = canvas.offsetHeight * row - (apply ? 0 : Math.min(40, body.clientHeight / 5));
     body.scrollLeft = Number.isFinite(column) ? canvas.offsetWidth * column - (apply ? 0 : 24) : 0;
   }
@@ -13643,8 +13798,31 @@ async function drawReference(current) {
   current.task = page.render({ canvasContext: context, viewport, transform: [1, 0, 0, 1, 0, 0] });
   await current.task.promise;
   current.task = undefined;
+  if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected) return;
+  const name = typeof destination === 'string' ? destination : undefined;
+  const onPage = atX >= 0 && atX <= 1 && atY >= 0 && atY <= 1;
+  const point = kind === 'XYZ' && typeof x === 'number' && typeof y === 'number' && onPage ? { x, y } : null;
+  // Use the selection limits on just this page. Missing or oversized text leaves a plain preview.
+  const text = point && mayCite(name) ? await readTextPage(doc, index + 1, true).catch(() => null) : null;
   if (preview !== current || doc !== VECTOR_PDF.doc || !source.isConnected || !positionReference(panel, source)) return;
-  body.append(canvas);
+  const citation = point && text ? citationLines(text.lines, point, name) : null;
+  if (citation) {
+    for (const { x0, x1, y: baseline, size } of citation.boxes) {
+      const mark = document.createElement('div');
+      mark.className = 'ref-highlight';
+      // Leave space for ascenders, descenders and the outer brackets within a single line pitch.
+      const rect = [x0 - size * 0.1, baseline - size * 0.22, x1 + size * 0.1, baseline + size * 0.84];
+      if (!placeReferenceBox(mark, view, rect)) break;
+      paper.append(mark);
+    }
+    if (citation.number && paper.querySelector('.ref-highlight')) {
+      const caption = translateTemplate('참고문헌 [{number}]', { number: citation.number }) + ' · ' + title;
+      label.textContent = caption;
+      panel.setAttribute('aria-label', caption);
+      body.setAttribute('role', 'region');
+      body.setAttribute('aria-label', caption);
+    }
+  }
   document.body.append(panel);
   fit();
   if (current.fixed && source.matches(':focus-visible')) body.focus({ preventScroll: true });
@@ -13686,28 +13864,16 @@ function showReference(link, fixed) {
     });
 }
 
+/** Create an interactive hit target only for a visible, internal link on this page. */
 function addReference(host, doc, view, data) {
   if (!internalReference(data)) return;
-  const [x, y, endX, endY] = data.rect,
-    [startLeft, startTop] = referencePoint(view, x, y),
-    [endLeft, endTop] = referencePoint(view, endX, endY);
-  const left = Math.max(0, Math.min(startLeft, endLeft)),
-    top = Math.max(0, Math.min(startTop, endTop));
-  const width = Math.min(1, Math.max(startLeft, endLeft)) - left,
-    height = Math.min(1, Math.max(startTop, endTop)) - top;
-  if (!(width > 0 && height > 0)) return;
   const source = document.createElement('button'),
     link = { source, doc, destination: data.dest };
+  if (!placeReferenceBox(source, view, data.rect)) return;
   source.type = 'button';
   source.className = 'pdf-ref';
   source.setAttribute('aria-label', translate('참조 미리보기'));
   source.setAttribute('aria-expanded', 'false');
-  Object.assign(source.style, {
-    left: left * 100 + '%',
-    top: top * 100 + '%',
-    width: width * 100 + '%',
-    height: height * 100 + '%',
-  });
   source.addEventListener('pointerenter', (event) => {
     if (event.pointerType !== 'mouse' || event.buttons || preview?.fixed) return;
     clearTimeout(dwell);
@@ -23732,7 +23898,7 @@ function toggleRevisionCommits() {
   if (!list.hidden) $('#revision-body').scrollTop = 0;
 }
 
-/** Redraw loaded history and keep its disclosure state through range changes and late responses.
+/** Redraw history while preserving its disclosure, focus and clipboard feedback on commits it still shows.
  * The server's comparison determines the painted rows, while the phone limits how many are visible until [더 보기].
  */
 function renderCommitList() {
@@ -23747,8 +23913,13 @@ function renderCommitList() {
     list.replaceChildren();
     return;
   }
-  const focused = document.activeElement,
-    refocus = focused instanceof HTMLElement && focused.classList.contains('rc-row') ? focused.dataset.commit : null;
+  const active = document.activeElement,
+    focused = active instanceof HTMLButtonElement && list.contains(active) ? active : null,
+    refocus = focused?.dataset.commit ?? focused?.dataset.copy;
+  // Reuse the controls by full commit ID so pending copy responses and confirmation timers retain their target.
+  const copyButtons = new Map(
+    findAll(list, '.rc-copy', HTMLButtonElement).map((button) => [button.dataset.copy, button]),
+  );
   const inside = new Set(
       paintedIds({ commit: REVISION_VIEW.commit, base: REVISION_VIEW.base }, REVISION_VIEW.rangeIds),
     ),
@@ -23782,10 +23953,13 @@ function renderCommitList() {
       index === seenAt && index > 0
         ? html`<div class="rc-seen" data-i="${index}">${seen && seen.at ? translateTemplate('{when} 여기까지 봄', { when: seen.at }) : translate('여기까지 봄')}</div>`
         : '';
-    return html`${line}<button class="${classes.join(' ')}" data-act="revision-row" data-commit="${row.id}" data-i="${index}" aria-pressed="${inside.has(row.id)}">\
+    const short = row.id.slice(0, 7),
+      copyLabel = translateTemplate('커밋 해시 복사 · {hash}', { hash: short });
+    return html`${line}<div class="rc-entry" data-i="${index}"><button type="button" class="${classes.join(' ')}" data-act="revision-row" data-commit="${row.id}" aria-pressed="${inside.has(row.id)}">\
 <span class="rc-rail" aria-hidden="true"><span class="rc-dot"></span></span><span class="rc-txt"><span class="rc-t" translate="no">${row.subject}</span>\
-<span class="rc-m">${row.images_only ? html`<strong>${translate('그림 변경')}</strong> · ` : ''}<span translate="no">${row.author || ''}</span> · ${rowWhen(row)} · <span class="rc-code" translate="no">${row.id.slice(0, 7)}</span></span></span>\
-${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>`;
+<span class="rc-m"><span class="rc-code" translate="no">${short}</span> · ${row.images_only ? html`<strong>${translate('그림 변경')}</strong> · ` : ''}<span translate="no">${row.author || ''}</span> · ${rowWhen(row)}</span></span>\
+${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.id) ? html`<span class="rc-tag">새로</span>` : ''}</button>\
+<button type="button" class="btn-ghost rc-copy" data-copy="${row.id}" aria-label="${copyLabel}" data-tip="${copyLabel}">${lucideIcon('copy')}</button></div>`;
   });
   const more =
     cut < rows.length
@@ -23798,11 +23972,15 @@ ${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.
     html`${REVISION_VIEW.imagesLimited ? html`<div class="rc-m">${translate('그림 이력 일부를 확인하지 못했습니다.')}</div>` : ''}${items}\
 ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-more">${lucideIcon('chevron-down')}<span>${more}</span></button>` : ''}`,
   );
-  for (const element of findAll(document, '#revision-commits [data-i]', HTMLElement))
-    element.hidden = Number(element.dataset.i) >= cut;
+  for (const button of findAll(list, '.rc-copy', HTMLButtonElement)) {
+    const existing = copyButtons.get(button.dataset.copy);
+    if (existing) button.replaceWith(existing);
+  }
+  for (const element of findAll(list, '[data-i]', HTMLElement)) element.hidden = Number(element.dataset.i) >= cut;
   if (refocus) {
-    const again = findMaybe(box, '.rc-row[data-commit="' + refocus + '"]', HTMLElement);
-    if (again) again.focus();
+    const attribute = focused?.dataset.commit ? 'data-commit' : 'data-copy';
+    const again = findMaybe(list, `button[${attribute}="${CSS.escape(refocus)}"]`, HTMLButtonElement);
+    again?.focus({ preventScroll: true });
   }
 }
 // [더 보기]: the phone's first press shows every loaded row; after that (and on a wide screen) the next page of the
@@ -49424,7 +49602,14 @@ document.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (event.key === 'Enter' && target && target.dataset && target.dataset.copy !== undefined && !inField) {
+  if (
+    event.key === 'Enter' &&
+    target &&
+    target.dataset &&
+    target.dataset.copy !== undefined &&
+    !inField &&
+    !(target instanceof HTMLButtonElement)
+  ) {
     copyText(target.dataset.copy, target);
     return;
   }

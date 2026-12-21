@@ -1339,7 +1339,14 @@ document.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (event.key === 'Enter' && target && target.dataset && target.dataset.copy !== undefined && !inField) {
+  if (
+    event.key === 'Enter' &&
+    target &&
+    target.dataset &&
+    target.dataset.copy !== undefined &&
+    !inField &&
+    !(target instanceof HTMLButtonElement)
+  ) {
     copyText(target.dataset.copy, target);
     return;
   }
