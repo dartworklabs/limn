@@ -1,0 +1,94 @@
+"""Reading locations follow source edits independently of a pin's stored line range."""
+
+from limn.viewer.tests.test_viewer_markdown import MarkdownBase
+from limn.viewer.tests.test_viewer_text import TextBase
+
+from helpers import add_pin, jreq, ps
+from helpers_access import ALICE, actor
+from helpers_authority import post_authority
+
+
+class MarkdownTracking(MarkdownBase):
+    """Review and archive navigation uses the current rendered column."""
+
+    def reviewed(self, lo, hi, **extra):
+        """Create a pin as the reader and close it as the agent before editing the source."""
+        author = actor(ALICE)
+        ps.APP.people_directory.record(author)
+        pin = add_pin({"doc": "nt", "file": str(self.md), "lo": lo, "hi": hi, "note": "Check", **extra}, author).record[
+            "id"
+        ]
+        code, _, body = self.talk(jreq("POST", f"/api/pins/{pin}/close", {"reply": "Done"}))
+        self.assertEqual(code, 200, body)
+        return pin
+
+    def test_review_tracks_a_quote_through_a_rewrapped_paragraph(self):
+        """A distinctive selection survives markup, a soft break and unrelated edits."""
+        self.write("Prior **independent** weather station readings today.")
+        pin = self.reviewed(1, 1, kind="lines", scope="raw", quote="independent weather station")
+        self.write("Unrelated page.\n\nCurrent **independent**\nweather station records.")
+        page = self.open_md()
+        self.assertEqual(
+            page.evaluate("""() => Array.from(CSS.highlights.get('limn-md-review') || [],
+                r => [r.startContainer.parentElement.closest('[data-line]').dataset.line,
+                      r.endContainer.parentElement.closest('[data-line]').dataset.line])"""),
+            [["3", "4"]],
+        )
+        self.assertEqual(page.locator(f'#md .md-badge[data-id="{pin}"]').count(), 1)
+        self.assertEqual(page.evaluate("REVIEW_ALL[0].lo"), 1)
+
+    def test_closed_diagram_and_edited_image_keep_their_own_positions(self):
+        """Resolve a moved diagram by its body and an image by the unchanged destination."""
+        diagram = "```mermaid\nflowchart LR\nA[Station] --> B[Archive]\n```"
+        self.write(diagram + "\n\n![Old caption](weather-map.png)")
+        chart = self.reviewed(1, 4, scope="block", kind="md:code", quote="flowchart LR A[Station] --> B[Archive]")
+        picture = self.reviewed(6, 6, scope="block", kind="md:paragraph")
+        self.write(
+            "```mermaid\nflowchart LR\nZ --> X\n```\n\nElsewhere.\n\n" + diagram + "\n\n![New caption](weather-map.png)"
+        )
+        page = self.open_md()
+        page.locator("#md pre .md-diagram").last.wait_for(timeout=8000)
+        page.evaluate("id => jumpPin(id)", chart)
+        self.assertEqual(page.locator("#md pre.md-flash").get_attribute("data-lo"), "8")
+        page.evaluate("id => jumpPin(id)", picture)
+        self.assertTrue(page.locator("#md [data-line='13'].md-flash").count())
+
+    def test_duplicate_and_deleted_lines_do_not_jump_to_old_coordinates(self):
+        """No surviving location is preferable to flashing an unrelated paragraph."""
+        self.write("A distinctive measurement\n\nAnother completely deleted item")
+        repeat = self.reviewed(1, 1)
+        deleted = self.reviewed(3, 3)
+        self.write("Filler\n\nA distinctive measurement\n\nA distinctive measurement")
+        page = self.open_md()
+        for pin in (repeat, deleted):
+            page.evaluate("id => jumpPin(id)", pin)
+            self.assertEqual(page.locator("#md .md-flash, #md .md-badge").count(), 0)
+
+    def test_completed_row_and_formula_open_at_their_current_source(self):
+        """Confirmed pins have no persistent mark but their current lines can still flash."""
+        self.write("| Name | Value |\n|---|---|\n| Weather station | 35 |\n\n$E = mc^2$")
+        row, formula = self.reviewed(3, 3), self.reviewed(5, 5)
+        store = ps.APP.pin_lifecycle.context().store
+        for pin in (row, formula):
+            ps.APP.pin_lifecycle.confirm_pin(pin, post_authority(store, actor(ALICE), "confirm", pin))
+        self.write("Elsewhere.\n\n| Name | Value |\n|---|---|\n| Weather station | 35 |\n\n$E = mc^2$")
+        page = self.open_md()
+        page.evaluate("id => jumpPin(id)", row)
+        self.assertEqual(page.locator("#md tr.md-flash").get_attribute("data-lo", timeout=2000), "5")
+        page.evaluate("id => jumpPin(id)", formula)
+        self.assertTrue(page.locator("#md [data-line='7'].md-flash").count())
+        self.assertEqual(page.locator("#md .md-badge").count(), 0)
+
+
+class TextTracking(TextBase):
+    """Source code and prose use the same current-line lookup."""
+
+    def test_open_function_follows_inserted_lines(self):
+        """The original end anchor follows an insertion within the range."""
+        pin = self.add(1, 5)
+        self.write("# Intro\n\n" + self.TEXT.replace("    return True", "    # extra line\n    return True"))
+        page = self.open_tx(1)
+        page.evaluate("id => jumpPin(id)", pin)
+        self.assertEqual(
+            page.locator("#md .md-flash").evaluate_all("els=>els.map(el=>+el.dataset.line)"), list(range(3, 9))
+        )

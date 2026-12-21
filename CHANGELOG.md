@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.89 — 2026-12-21
+
+- Follow pin numbers to their current locations after edits, including completed
+  pins. Limn uses available Git history, manuscript structure, figure labels and
+  image matches to recover moved passages and details within a figure. It flags
+  estimates and offers the previous page when the current location is unclear.
+- Find moved passages, images, formulas and diagrams in Markdown and text files.
+- Translate selected English PDF text into Korean on device in supported browsers.
+- Idle viewer tabs no longer keep postponing automatic updates. Opening a document,
+  editing a draft and saving changes still protect the account for 15 minutes.
+- The `pins.md` format and HTTP API are unchanged.
+
 ## 0.4.88 — 2026-12-21
 
 - The pin button and the list now count open pins and reviews in the same scope.

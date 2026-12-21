@@ -23,17 +23,19 @@ class RequestActivity:
         self._in_flight = 0
 
     @contextmanager
-    def request(self) -> Generator[None, None, None]:
-        """Count one admitted request through its response, including failures and concurrent requests."""
+    def request(self, *, renew: bool = True) -> Generator[None, None, None]:
+        """Protect a response in flight. Only interactive requests extend the idle window at either end."""
         with self._lock:
             self._in_flight += 1
-            self._last_use = int(self._clock())
+            if renew:
+                self._last_use = int(self._clock())
         try:
             yield
         finally:
             with self._lock:
                 self._in_flight -= 1
-                self._last_use = int(self._clock())
+                if renew:
+                    self._last_use = int(self._clock())
 
     def snapshot(self) -> tuple[int, int, bool] | None:
         """Read monotonic seconds now, last use and outstanding work together. Skip a contended listener tick."""

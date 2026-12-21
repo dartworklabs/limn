@@ -20788,9 +20788,117 @@ function* drawInline(
   }
 }
 
+/** Locate a saved selection for reading without changing the source coordinates used by editing. */
+
+/** Match the spelling used by stored source anchors. Keep punctuation and case. */
+function normalizedLine(text) {
+  return text.replace(/\s+/gu, ' ').trim();
+}
+
+/** A plain quotation can cross a soft line break and inline formatting markers. Never cross a blank line. */
+function words(text) {
+  return normalizedLine(text.replace(/[*`~]/gu, ''));
+}
+
+/** Share normalized source and quote text within a single redraw. No state survives a source refresh. */
+function sourceIndex(source) {
+  let normalized, plain, body;
+  return {
+    lines: () => (normalized ??= source.map(normalizedLine)),
+    passage: (quote) => {
+      plain ??= source.map((line) => words(line) || '\0');
+      body ??= plain.join(' ');
+      return uniquePassage(plain, body, quote);
+    },
+  };
+}
+
+/** Return a range only when the complete passage occurs in one place in the document. */
+function uniquePassage(lines, body, quote) {
+  const needle = words(quote);
+  if (needle.length < 12 || new Set(needle.match(/[\p{L}\p{N}]/gu)).size < 6) return null;
+  const at = body.indexOf(needle);
+  if (at < 0 || body.indexOf(needle, at + 1) >= 0) return null;
+  let start = 0,
+    low = 0;
+  for (const [index, line] of lines.entries()) {
+    const end = start + line.length;
+    if (!low && end > at) low = index + 1;
+    if (end >= at + needle.length) return { lo: low, hi: index + 1, context: false };
+    start = end + 1;
+  }
+  return null;
+}
+
+/** A destination identifies a standalone image across a caption edit. Do not guess by filename alone. */
+function imageDestination(line) {
+  return /^!\[[^\]]*\]\((\S+)\)$/u.exec(line)?.[1];
+}
+
+/** Recover the nearest enclosing pair only when the two anchor lines identify a single range.
+ * The ends can move independently when the middle of a block was edited. */
+function pairedRange(lines, anchor, length, inside) {
+  const { head, tail, head_off, tail_off } = anchor;
+  const single = length === 1 + head_off + tail_off;
+  let result = null;
+  let start = -1;
+  for (const [i, line] of lines.entries()) {
+    if (line === head && (single || head !== tail || start < 0)) start = i;
+    if (line !== tail || start < 0 || (!single && start === i)) continue;
+    const low = start + 1 - head_off,
+      high = i + 1 + tail_off;
+    start = -1;
+    if (low < 1 || high > lines.length || (inside && (low > inside.lo || high < inside.hi))) continue;
+    if (result) return null;
+    result = { lo: low, hi: high, context: false };
+  }
+  return result;
+}
+
+/** Select a distinctive surviving context only for a jump, never as a permanent line highlight. */
+function contextLine(lines, head) {
+  const image = imageDestination(head);
+  const seeds = [head.slice(0, 20), head.slice(-20)].filter(
+    (seed) => seed.length === 20 && new Set(seed.match(/[\p{L}\p{N}]/gu)).size >= 8,
+  );
+  if (!image && !seeds.length) return null;
+  let result = null;
+  for (const [index, line] of lines.entries()) {
+    if (image ? imageDestination(line) !== image : !seeds.some((seed) => line.includes(seed))) continue;
+    if (result) return null;
+    result = { lo: index + 1, hi: index + 1, context: !image };
+  }
+  return result;
+}
+
+/** Resolve a pin against one current source snapshot. Repeated fences and math delimiters do not
+ * identify a block on their own. A quote from its body distinguishes it from a neighbouring block. */
+function locateSourceLines(pin, source, index = sourceIndex(source)) {
+  const { lo: low, hi: high, anchor, quote } = pin;
+  if (!low || !high || high < low || !source.length) return null;
+  const stored = high <= source.length && !pin.stale ? { lo: low, hi: high, context: false } : null;
+  if (!anchor?.head || !anchor.tail) return stored;
+  const { head, tail, head_off, tail_off } = anchor;
+  const wrapped = /^(?:`{3,}|~{3,}|\$\$|\\begin\{)/u.test(head) && low !== high;
+  if (
+    !wrapped &&
+    stored &&
+    normalizedLine(source[low - 1 + head_off] ?? '') === head &&
+    normalizedLine(source[high - 1 - tail_off] ?? '') === tail
+  )
+    return stored;
+  const lines = index.lines();
+  const excerpt = quote && (wrapped || quote.length < 160) ? index.passage(quote) : null;
+  const pair = pairedRange(lines, anchor, high - low + 1, excerpt);
+  if (pair && (!wrapped || excerpt || !quote)) return pair;
+  if (excerpt && (wrapped || (quote && words(head).includes(words(quote))) || low !== high)) return excerpt;
+  return contextLine(lines, head);
+}
+
 /** Highlight selected and pinned source lines and locate pins in the rendered column. */
 
 let PENDING_PIN_JUMP = null;
+let readingJump = 0;
 // What the document marks as chosen: a re-place's candidate while there is one - the lines of the rung its banner names
 // (bannerCompare), as the PDF surface draws its box - else the composer's selection (null: nothing).
 function shownChoice() {
@@ -20835,7 +20943,7 @@ function markChosenLines(
 // L9). The badge's name and description (its tip: '#1 · L3-L5 · <note>') are what marks the pinned lines for them,
 // colour aside.
 function pinPassage(pin, leaves) {
-  if (pin.stale || pin.scope !== 'raw' || lineMarks().quoteOpen(pdoc(pin) + ':' + pin.id)) return null;
+  if (pin.scope !== 'raw' || lineMarks().quoteOpen(pdoc(pin) + ':' + pin.id)) return null;
   return quotedPassage(leaves, pin.quote);
 }
 function drawPinMarks() {
@@ -20853,12 +20961,18 @@ function drawPinMarks() {
     review = [];
   const rows = new Map(),
     top = column.getBoundingClientRect().top;
+  const index = sourceIndex(MARKDOWN_VIEW.lines);
   for (const pin of pins) {
-    const leaves = lineLeaves(pin.lo, pin.hi);
+    const inReview = pinState(pin) === PIN_STATE.REVIEW;
+    const found = locateSourceLines(pin, MARKDOWN_VIEW.lines, index);
+    // Keep a live open pin's line tint while its server-side position catches up with a redraw.
+    // A closed pin never relies on the old line number after its anchor has moved.
+    const range = found && !found.context ? found : !inReview && !pin.stale ? pin : null;
+    if (!range) continue;
+    const leaves = lineLeaves(range.lo, range.hi);
     if (!leaves.length) continue;
-    const inReview = pinState(pin) === PIN_STATE.REVIEW,
-      lost = !!pin.stale;
-    const passage = pinPassage(pin, leaves);
+    const lost = !!pin.stale;
+    const passage = found && !found.context ? pinPassage(pin, leaves) : null;
     if (passage) (inReview ? review : open).push(passage);
     else
       leaves.forEach((element) => {
@@ -20894,7 +21008,7 @@ function drawPinMarks() {
       '#' +
       pin.id +
       ' · ' +
-      lineRange(pin.lo, pin.hi) +
+      lineRange(range.lo, range.hi) +
       ' · ' +
       (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)'));
     box.appendChild(badge);
@@ -20921,17 +21035,71 @@ function topBlockOf(column, element) {
 // Scrolls to the pin's passage or first line and flashes it (jumpPin's branch, showLines). A jump asked
 // before this document is on screen - [보기] on a pin of another document: switchDoc settles before the source is read
 // and drawn - waits for the draw (showDocumentNode) of this visit; another switch drops it.
-function jumpToPinLines(id) {
+function jumpToPinLines(id, change) {
   const column = $('#md');
+  const visit = ++readingJump;
   if (MARKDOWN_VIEW.shown !== DOC || !column) {
-    PENDING_PIN_JUMP = { id, doc: DOC, seq: SWITCHSEQ };
+    PENDING_PIN_JUMP = { id, doc: DOC, seq: SWITCHSEQ, change };
     return;
   }
-  const pin = PINS.find((candidate) => candidate.id === id) || REVIEW_ALL.find((candidate) => candidate.id === id);
-  if (!pin || typeof pin.lo !== 'number' || typeof pin.hi !== 'number') return;
-  revealDiagramSource(column, pin.lo, pin.hi);
-  const leaves = lineLeaves(pin.lo, pin.hi);
-  if (leaves.length) showLines(leaves, pinPassage(pin, leaves));
+  const pin = findAnyPin(id);
+  if (!pin || pdoc(pin) !== DOC || typeof pin.lo !== 'number' || typeof pin.hi !== 'number') return;
+  const found = locateSourceLines(pin, MARKDOWN_VIEW.lines);
+  if ((!found || found.context) && change) {
+    void jumpAfterChange(column, visit, pin, change, found);
+    return;
+  }
+  revealPinLines(column, pin, found);
+}
+
+/** A Git-derived location is a reading hint only. Ignore late replies after any navigation or edit. */
+async function jumpAfterChange(
+  column,
+  visit,
+  pin,
+  change,
+  nearby,
+) {
+  const pane = $('#left'),
+    { scrollLeft, scrollTop } = pane,
+    seq = SWITCHSEQ,
+    source = MARKDOWN_VIEW.lines;
+  const mapped = await change(pin).catch(() => null);
+  const current = findAnyPin(pin.id);
+  if (
+    visit !== readingJump ||
+    seq !== SWITCHSEQ ||
+    !column.isConnected ||
+    source !== MARKDOWN_VIEW.lines ||
+    !current ||
+    current.rev !== pin.rev ||
+    current.close_ref !== pin.close_ref ||
+    pdoc(current) !== DOC ||
+    pane.scrollLeft !== scrollLeft ||
+    pane.scrollTop !== scrollTop ||
+    document.body.classList.contains('revision-open')
+  )
+    return;
+  const valid = mapped && mapped.lo >= 1 && mapped.hi >= mapped.lo && mapped.hi <= source.length;
+  revealPinLines(column, pin, valid ? { ...mapped, context: true } : nearby, !!valid);
+}
+
+/** Only draw a selection on the verified lines. A nearby line must be identified as context. */
+function revealPinLines(column, pin, range, historical = false) {
+  const id = pin.id;
+  if (range) {
+    revealDiagramSource(column, range.lo, range.hi);
+    const leaves = lineLeaves(range.lo, range.hi);
+    if (leaves.length) {
+      if (historical)
+        lineNote(translateTemplate('핀 #{id}의 변경 이력을 바탕으로 추정한 위치입니다.', { id }), NOTICE_KIND.INFO);
+      else if (range.context)
+        lineNote(translateTemplate('핀 #{id}의 원문과 일치하는 주변 문맥입니다.', { id }), NOTICE_KIND.INFO);
+      showLines(leaves, pinPassage(pin, leaves));
+      return;
+    }
+  }
+  lineNote(translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id }), NOTICE_KIND.INFO);
 }
 // Scrolls the first of the line elements to the reading depth (30% down the document area) and flashes them - a pin's
 // [보기] (jumpToPinLines) and [바뀐 곳] (goToNextChange, documents/flow-updates.ts) - and reads the reading spot where
@@ -20965,7 +21133,7 @@ function finishPendingPinJump() {
   const jump = PENDING_PIN_JUMP;
   PENDING_PIN_JUMP = null;
   // a jump asked before the draw (jumpToPinLines)
-  if (jump && jump.doc === DOC && jump.seq === SWITCHSEQ) jumpToPinLines(jump.id);
+  if (jump && jump.doc === DOC && jump.seq === SWITCHSEQ) jumpToPinLines(jump.id, jump.change);
 }
 
 /** Present the drawn document in the outline, section strip, position button and empty-list hint. */
@@ -24641,6 +24809,18 @@ let LAST_PINS_REVISION = null,
   LAST_SRC_MTIME = null,
   LIGHT_TIMER = undefined,
   LIGHT_INFLIGHT = null;
+// A real draft edit gets the same protection as opening a document, without sending the draft.
+// Coalesce typing into at most one full metadata read per minute on the existing polling clock.
+// Focus, restored values and an old edit in a suspended tab must not keep a server busy.
+const EDIT_POLL_MS = 60_000;
+let lastDraftInput = -Infinity,
+  lastEditPoll = -Infinity;
+
+/** Observe editing, including IME input, in note, reply, suggestion and verdict fields. */
+function noteDraftInput(event) {
+  if (event.target instanceof HTMLTextAreaElement) lastDraftInput = performance.now();
+}
+
 // Single-flight, the same pattern as pollBuild: when visibilitychange, focus and the 5-second timer call this together
 // (focus returning at the same moment as a tab switch), /api/meta and loadPins go out once - overlapping calls would
 // fire loadPins three times.
@@ -24648,7 +24828,9 @@ function pollLight() {
   // a heavy refresh (including redrawing the list) is never sent while the tab is hidden
   if (document.hidden) return Promise.resolve();
   if (LIGHT_INFLIGHT) return LIGHT_INFLIGHT;
-  LIGHT_INFLIGHT = pollLightOnce().finally(() => {
+  const now = performance.now();
+  const editing = now - lastDraftInput < EDIT_POLL_MS && now - lastEditPoll >= EDIT_POLL_MS;
+  LIGHT_INFLIGHT = pollLightOnce(editing).finally(() => {
     LIGHT_INFLIGHT = null;
   });
   return LIGHT_INFLIGHT;
@@ -24701,7 +24883,7 @@ function syncHiddenNotifyTimer() {
 // runs (documents/flow-connection.ts checkVersion).
 let LIGHT_OK_AT = 0;
 const AWAY_MS = 120000;
-async function pollLightOnce() {
+async function pollLightOnce(editing = false) {
   let meta;
   const visitDoc = DOC,
     visit = SWITCHSEQ,
@@ -24714,7 +24896,7 @@ async function pollLightOnce() {
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery('?light=1') + pinNotifications().query(),
+        query: withDocQuery(editing ? '?light=0' : '?light=1') + pinNotifications().query(),
         what: '상태 확인',
         silent: true,
         wait: API_WAIT.POLL,
@@ -24734,6 +24916,7 @@ async function pollLightOnce() {
   }
   const was = POLL_FAILS;
   LIGHT_OK_AT = Date.now();
+  if (editing) lastEditPoll = performance.now();
   pinNotifications().handle(meta); // browser notifications - independent of the document (handled first even mid document-switch)
   if (visitDoc !== DOC || visit !== SWITCHSEQ) {
     if (back) digestSoon(DIGEST_TAIL_MS);
@@ -24843,6 +25026,7 @@ function noteOtherDocs(list) {
 function startLightPolling() {
   clearInterval(LIGHT_TIMER);
   LIGHT_TIMER = setInterval(pollLight, 5000);
+  document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) pollLight();
     syncHiddenNotifyTimer();
@@ -29437,7 +29621,7 @@ function doneCard(pin) {
     : '';
   const oldMarker = pinVerdicts().oldMarker(pin),
     targetTag = pinVerdicts().target(pin),
-    numberTag = html`${lucideIcon('check')}${isMarkdownPin(pin) ? html`<span class="n" data-tip="완료한 핀 번호">No. ${pin.id}</span>` : html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">No. ${pin.id}</span>`}`;
+    numberTag = html`${lucideIcon('check')}<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">No. ${pin.id}</span>`;
   const where = html`${docChip(pin)}${!oldMarker ? html`${pinVerdicts().badge(pin)}${targetTag}` : ''}${arcLoc(pin)}${ref}${relSpan(pin.done_at, 'arc-t', translateTemplate('닫은 사람 {name} · 닫은 시각', { name: who(pin.closed_by) || translate('기록 전') }))}`;
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
@@ -29618,6 +29802,948 @@ $('#trash').addEventListener('click', (event) => {
 });
 function listDropped() {
   return SHOW_ALL && multiDoc() ? DROPPED : DROPPED.filter((pin) => pdoc(pin) === DOC || !DOC);
+}
+
+// A commit is a starting point for reading, never a new binding for the editor.
+function historyBase(pin, rows) {
+  const changes = pin.changes?.filter(
+    (change) => change.file === pin.file && change.lo === pin.lo && change.hi === pin.hi,
+  );
+  if (changes?.length === 1 && pin.close_ref) {
+    const hashes = pin.close_ref.match(/\b[0-9a-f]{7,40}\b/g) || [];
+    const matches = rows.filter((row) => hashes.some((hash) => row.id.startsWith(hash)));
+    if (matches.length) return matches.length === 1 ? matches[0] : null;
+  }
+  // A build stamp has no UTC offset. Use it only to propose a range for further
+  // verification in the current document, and never as proof of an exact match.
+  const stamp = /^pages-(\d{14})$/.exec(pin.pdf_build || '')?.[1] || pin.at?.slice(0, 19).replace(/\D/g, '');
+  if (stamp?.length !== 14) return null;
+  const earlier = rows.filter((row) => row.time?.slice(0, 19).replace(/\D/g, '') <= stamp);
+  return earlier[0] || null;
+}
+
+
+function sourcePath(pin, path) {
+  return pin.rel_path ? path === pin.rel_path : path === pin.file || pin.file?.endsWith('/' + path);
+}
+
+// Decode exactly one file. Work on changed runs inside hunks: context is unchanged,
+// including lines immediately adjacent to an insertion. Git's zero-count starts
+// name the *previous* line. Refuse incomplete patches and inconsistent counters.
+function trackPatch(pin, diff) {
+  const firstLine = pin.lo,
+    lastLine = pin.hi;
+  if (!firstLine || !lastLine || firstLine > lastLine || lastLine - firstLine >= 512 || !diff || diff.length > 524288)
+    return null;
+  const files = diff.split(/^diff --git /m).slice(1);
+  const matches = files.filter((file) => {
+    const from = /^--- a\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename from ([^\n]+)/m.exec(file)?.[1];
+    return from && sourcePath(pin, from);
+  });
+  if (matches.length !== 1) return null;
+  const file = matches[0];
+  const path = /^\+\+\+ b\/([^\n\t]+)/m.exec(file)?.[1] ?? /^rename to ([^\n]+)/m.exec(file)?.[1];
+  if (!path || path.startsWith('/') || path.split('/').some((part) => !part || part.startsWith('.'))) return null;
+  const hunks = file.split(/^@@ -/m).slice(1);
+  if (!hunks.length) {
+    // A pure rename has neither file markers nor hunks. The caller also checks
+    // the revision's structured old_path/path pair before using the new path.
+    if (!/^similarity index 100%\nrename from [^\n]+\nrename to [^\n]+\n?$/m.test(file) || file.includes('\n--- '))
+      return null;
+    return { lo: firstLine, hi: lastLine, prior: [], path, added: [], renames: new Map() };
+  }
+  const before = new Map();
+  const runs = [];
+  const added = [];
+  let end = 0,
+    delta = 0;
+  for (const hunk of hunks) {
+    const [header, ...lines] = hunk.split('\n');
+    const match = /^(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(header);
+    if (!match) return null;
+    const oldCount = Number(match[2] ?? 1),
+      newCount = Number(match[4] ?? 1);
+    let oldLine = Number(match[1]) + Number(!oldCount),
+      newLine = Number(match[3]) + Number(!newCount);
+    if (
+      oldLine < 1 ||
+      newLine < 1 ||
+      oldLine < end ||
+      newLine - oldLine !== delta ||
+      !Number.isSafeInteger(oldLine + oldCount + newLine + newCount)
+    )
+      return null;
+    end = oldLine + oldCount;
+    const newEnd = newLine + newCount,
+      block = { start: newLine, lines: [] };
+    let run = null;
+    if (lines.at(-1) === '') lines.pop();
+    for (const line of lines) {
+      if (line.startsWith('\\ No newline')) continue;
+      if (!/^[ +\-]/.test(line)) return null;
+      if (line[0] === ' ') run = null;
+      else {
+        if (!run) {
+          run = { oldLine, newLine, removed: 0, added: 0 };
+          runs.push(run);
+        }
+        if (line[0] === '-') run.removed++;
+        else run.added++;
+      }
+      if (line[0] !== '+') {
+        if (oldLine >= firstLine && oldLine <= lastLine) before.set(oldLine, line.slice(1));
+        oldLine++;
+      }
+      if (line[0] !== '-') {
+        block.lines.push(line.slice(1));
+        newLine++;
+      }
+    }
+    if (oldLine !== end || newLine !== newEnd) return null;
+    if (block.lines.length) added.push(block);
+    delta += newCount - oldCount;
+  }
+  const prior = before.size === lastLine - firstLine + 1 ? [...before.values()] : [];
+  let first = firstLine,
+    last = lastLine;
+  for (const run of runs) {
+    const stop = run.oldLine + run.removed;
+    if (stop <= firstLine) first += run.added - run.removed;
+    else if (run.oldLine <= firstLine) first = run.newLine;
+    if (stop <= lastLine) last += run.added - run.removed;
+    else if (run.oldLine <= lastLine) last = run.newLine + run.added - 1;
+  }
+  return { lo: first <= last ? first : null, hi: first <= last ? last : null, prior, path, added, renames: new Map() };
+}
+
+// Restrict the old drag to its source object before translating between frames.
+function projectSelection(drag, from, to) {
+  if (
+    ![drag, from, to].every(
+      (box) =>
+        box.length === 4 &&
+        box.every(Number.isFinite) &&
+        box[0] >= 0 &&
+        box[1] >= 0 &&
+        box[2] > 0 &&
+        box[3] > 0 &&
+        box[0] + box[2] <= 1.001 &&
+        box[1] + box[3] <= 1.001,
+    )
+  )
+    return null;
+  const out = [];
+  for (const axis of [0, 1]) {
+    const left = Math.max(0, (drag[axis] - from[axis]) / from[axis + 2]);
+    const right = Math.min(1, (drag[axis] + drag[axis + 2] - from[axis]) / from[axis + 2]);
+    if ((right - left) * from[axis + 2] < 0.75 * drag[axis + 2]) return null;
+    out[axis] = to[axis] + left * to[axis + 2];
+    out[axis + 2] = (right - left) * to[axis + 2];
+  }
+  return out;
+}
+
+// Structural evidence for reading pins. Source strings are never evaluated or used as file paths.
+
+
+function structureWindow(lines, start = 1) {
+  if (!Number.isSafeInteger(start) || start < 1 || !Number.isSafeInteger(start + lines.length) || lines.length > 512)
+    return false;
+  let size = 0;
+  for (const line of lines) {
+    size += line.length;
+    if (size > 131072) return false;
+  }
+  return true;
+}
+
+function structureText(text) {
+  return text
+    .normalize('NFC')
+    .replace(/\\(?:emph|textbf|textit|textrm|text|underline)\b/g, '')
+    .replace(/[{}\s]/g, '');
+}
+
+// A generic wrapper, placement flags or a table's alignment columns cannot establish identity.
+function structureContent(text) {
+  return structureText(text.replace(/\\(?:begin|end)\s*\{[^{}]*\}(?:\[[^\]]*\])?|\\[a-zA-Z]+|#\w+/g, ''));
+}
+
+function structureDistinct(text) {
+  return text.length >= 10 && new Set(text.match(/[\p{L}\p{N}]/gu)).size >= 6;
+}
+
+function structureCaption(source) {
+  const prefix = /\\caption\*?\s*(?:\[[^\]]*\]\s*)?\{|\bcaption\s*:\s*\[/.exec(source);
+  if (!prefix) return '';
+  const start = prefix.index + prefix[0].length;
+  const open = source[start - 1],
+    close = open === '{' ? '}' : ']';
+  let depth = 1;
+  for (let i = start; i < source.length; i++) {
+    if (source[i] === '\\') i++;
+    else if (source[i] === open) depth++;
+    else if (source[i] === close && --depth === 0) return source.slice(start, i).trim();
+  }
+  return '';
+}
+
+function structureKeys(text) {
+  const labels = [],
+    assets = [];
+  for (const token of text.matchAll(/\\label\s*\{([^{}\s]+)\}|<([\p{L}\p{N}_:.-]+)>/gu))
+    labels.push(token[1] || token[2]);
+  for (const token of text.matchAll(
+    /\\(?:includegraphics|includesvg|includepdf|input|include|pgfimage|lstinputlisting)\*?\s*(?:\[[^\]]*\]\s*)?\{([^{}\\]+)\}|\b(?:image|read|csv)\s*\(\s*"([^"\n]+)"/g,
+  ))
+    assets.push((token[1] || token[2]).trim().replace(/^\.\//, ''));
+  return { labels, assets, caption: structureCaption(text) };
+}
+
+// Keep line numbers while stripping comments and literal examples. Neither language's
+// macros are expanded. A block cut off by the snippet boundary is not a candidate.
+function structureSource(lines) {
+  let literal = '',
+    fence = false,
+    comment = false;
+  const typst = lines.some((line) => /^\s*(?:#\w|<[^>]+>\s*$)|\$\s*<[^>]+>/.test(line));
+  return lines.map((line) => {
+    if (literal) {
+      if (line.includes('\\end{' + literal + '}')) literal = '';
+      return '';
+    }
+    if (/^\s*```/.test(line)) {
+      fence = !fence;
+      return '';
+    }
+    if (fence) return '';
+    let clean = '';
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i],
+        next = line[i + 1];
+      if (comment) {
+        if (char === '*' && next === '/') {
+          comment = false;
+          i++;
+        }
+      } else if (typst && char === '"') {
+        clean += char;
+        while (++i < line.length) {
+          clean += line[i];
+          if (line[i] === '"') break;
+          if (line[i] === '\\' && line[i + 1]) clean += line[++i];
+        }
+      } else if ((!typst && char === '%') || (typst && char === '/' && next === '/')) break;
+      else if (typst && char === '/' && next === '*') {
+        comment = true;
+        i++;
+      } else if (char === '\\' && next) clean += char + line[++i];
+      else clean += char;
+    }
+    const begin = /\\begin\{(verbatim\*?|lstlisting|minted|comment)\}/.exec(clean);
+    if (begin) {
+      if (!clean.includes('\\end{' + begin[1] + '}')) literal = begin[1];
+      return '';
+    }
+    return clean;
+  });
+}
+
+function structureBlocks(lines, start) {
+  if (!structureWindow(lines, start)) return [];
+  const clean = structureSource(lines),
+    blocks = [];
+  const stack = [];
+  let call = null,
+    math = -1;
+  // Bound work even when many blocks or nested structures share a long source line.
+  let remaining = 524288;
+  function add(first, last, kind) {
+    if (remaining < 0) return;
+    if (/^\s*<[\p{L}\p{N}_:.-]+>\s*$/u.test(clean[last + 1] || '')) last++;
+    for (let index = first; index <= last; index++) remaining -= clean[index].length;
+    if (remaining < 0) return;
+    const keys = structureKeys(clean.slice(first, last + 1).join('\n'));
+    blocks.push({ lo: start + first, hi: start + last, kind: kind.replace(/\*$/, ''), ...keys });
+  }
+  for (const [row, line] of clean.entries()) {
+    if (remaining < 0 || blocks.length > 512) return [];
+    for (const token of line.matchAll(/\\(begin|end)\s*\{([\w*.-]+)\}|\\(\[|\])/g)) {
+      const env = token[2] || 'equation';
+      if (token[1] === 'begin' || token[3] === '[') {
+        if (stack.length === 24) return [];
+        stack.push({ row, env });
+      } else {
+        const opened = stack.pop();
+        if (opened?.env === env && env !== 'document') add(opened.row, row, env);
+        else stack.length = 0;
+      }
+    }
+    if (call === null) {
+      const typ = /^\s*#(figure|table|image|block|box|grid|math\.equation)\s*[(\[]/.exec(line);
+      if (typ) call = { row, kind: typ[1].replace(/^math\./, ''), closing: [] };
+    }
+    if (call) {
+      for (const token of line.matchAll(/"(?:[^"\\]|\\.)*"|[()\[\]]/g)) {
+        if (token[0].startsWith('"')) continue;
+        if (token[0] === '(' || token[0] === '[') {
+          if (call.closing.length >= 64) return [];
+          call.closing.push(token[0] === '(' ? ')' : ']');
+        } else if (call.closing.pop() !== token[0]) {
+          call = null;
+          break;
+        } else if (!call.closing.length) {
+          if (line[token.index + 1] === '[') continue;
+          add(call.row, row, call.kind);
+          call = null;
+          break;
+        }
+      }
+    } else if (math >= 0 || /^\s*\$/.test(line)) {
+      for (const token of line.matchAll(/\\.|\$\$?/g)) {
+        if (!token[0].startsWith('$')) continue;
+        if (math >= 0) {
+          add(math, row, 'equation');
+          math = -1;
+        } else math = row;
+      }
+    }
+  }
+  if (remaining < 0 || blocks.length > 512) return [];
+  return blocks.sort((left, right) => left.lo - right.lo || right.hi - left.hi);
+}
+
+function structureFamily(kind) {
+  const key = kind.replace(/^env:/, '').replace(/\*$/, '');
+  if (/^(equation|align|alignat|gather|multline|displaymath|eqnarray|flalign|math)$/.test(key)) return 'equation';
+  if (/^(figure|wrapfigure|sidewaysfigure|image)$/.test(key)) return 'figure';
+  if (/^(table|wraptable|sidewaystable|longtable)$/.test(key)) return 'table';
+  return key;
+}
+
+// A label can survive a wholesale rewrite. Use weaker evidence only if no label survives.
+// Duplicate identities, conflicting subfigures or a bare line number do not resolve a pin.
+function matchStructure(
+  pin,
+  lines,
+  start,
+  prior = [],
+  renames = new Map(),
+) {
+  if (!structureWindow(lines, start) || !structureWindow(prior)) return null;
+  const head = pin.anchor?.head || '',
+    tail = pin.anchor?.tail || '';
+  if (head.length + tail.length + (pin.quote?.length || 0) > 16384) return null;
+  const source = structureSource(prior.length ? prior : [head, tail]).join('\n');
+  const old = structureKeys(source);
+  const kind = pin.kind?.startsWith('env:') ? pin.kind : structureBlocks(prior, 1)[0]?.kind;
+  const blocks = structureBlocks(lines, start).filter(
+    (block) => !kind || structureFamily(block.kind) === structureFamily(kind),
+  );
+  function hit(block, evidence) {
+    return { lo: block.lo, hi: block.hi, evidence };
+  }
+  const labels = new Set(old.labels);
+  const labelled = blocks.filter((block) => block.labels.some((label) => labels.has(label)));
+  if (labelled.length) return labelled.length === 1 ? hit(labelled[0], 'label') : null;
+  const assets = new Set(old.assets.map((asset) => renames.get(asset) ?? asset));
+  const images = blocks.filter((block) => block.assets.some((asset) => assets.has(asset)));
+  if (images.length === 1) return hit(images[0], 'asset');
+  const caption = structureText(old.caption),
+    quote = structureText(pin.quote || '');
+  const candidates = images.length ? images : blocks;
+  const captions = candidates.filter((block) => {
+    const current = structureText(block.caption);
+    return (structureDistinct(caption) && current === caption) || (structureDistinct(quote) && current.includes(quote));
+  });
+  if (captions.length) return captions.length === 1 ? hit(captions[0], 'caption') : null;
+  const clean = structureSource(lines);
+  if (prior.length && structureDistinct(structureContent(source))) {
+    // Preserve semantic control words (in particular symbols inside equations) in the comparison.
+    const content = structureText(source);
+    const same = candidates.filter(
+      (block) => structureText(clean.slice(block.lo - start, block.hi - start + 1).join('\n')) === content,
+    );
+    if (same.length) return same.length === 1 ? hit(same[0], 'content') : null;
+  }
+  for (const key of new Set([head, tail])) {
+    if (!structureDistinct(structureContent(key))) continue;
+    const anchor = structureText(key);
+    const matches = clean.flatMap((line, index) => (structureText(line) === anchor ? [start + index] : []));
+    if (matches.length !== 1) continue;
+    const containing = candidates.filter((block) => block.lo <= matches[0] && block.hi >= matches[0]);
+    if (containing.length === 1 && kind) return hit(containing[0], 'anchor');
+    if (!kind) return { lo: matches[0], hi: matches[0], evidence: 'anchor' };
+  }
+  return null;
+}
+
+// Only an explicit jump reads history. No source position here can reach the pin editor.
+
+function movedBlock(pin, track) {
+  if (!track.prior.length) return null;
+  const hits = track.added.flatMap(
+    ({ start, lines }) => matchStructure(pin, lines, start, track.prior, track.renames) ?? [],
+  );
+  return hits.length === 1 ? hits[0] : null;
+}
+
+// A range of commits is read as one patch. It may change the line count before a
+// pin without ever touching the selection (and therefore has no pin-scoped hunks).
+async function readHistory(pin, current) {
+  const doc = pdoc(pin);
+  if (API_OUT || !pin.file || !pin.lo || !pin.hi || !pinHasComparison(pin) || doc !== DOC || !current()) return null;
+  const { data } = await api('GET /api/revisions', { query: withDocQuery('?limit=50', doc), silent: true, wait: 2500 });
+  if (!current()) return null;
+  const rows = data.revisions || [];
+  const head = rows[0],
+    base = historyBase(pin, rows);
+  if (!head || !base || !current()) return null;
+  // The close commit can carry a label or filename even when no later change touches the figure.
+  const range = base.id !== head.id;
+  const { data: patch } = await api('GET /api/revision-diff', {
+    query: withDocQuery(
+      '?commit=' + encodeURIComponent(head.id) + (range ? '&base=' + encodeURIComponent(base.id) : ''),
+      doc,
+    ),
+    silent: true,
+    wait: 3000,
+  });
+  if (
+    !current() ||
+    patch.truncated !== false ||
+    patch.id !== head.id ||
+    (range ? patch.base !== base.id : !!patch.base) ||
+    (patch.merge_base && patch.merge_base !== base.id)
+  )
+    return null;
+  const track = trackPatch(pin, patch.diff);
+  if (!track) return null;
+  if (!range) {
+    // The pin's recorded change already uses the new side of the close commit.
+    // Never apply that commit's line delta twice.
+    track.lo = pin.lo;
+    track.hi = pin.hi;
+  }
+  const folder = track.path.slice(0, track.path.lastIndexOf('/') + 1);
+  for (const file of patch.files || []) {
+    if (!file.old_path) continue;
+    track.renames.set(file.old_path, file.path);
+    if (folder && file.old_path.startsWith(folder) && file.path.startsWith(folder))
+      track.renames.set(file.old_path.slice(folder.length), file.path.slice(folder.length));
+  }
+  // The range diff can consist entirely of earlier insertions. The close itself
+  // can still identify the block by its label, even if two wrappers are identical.
+  if (
+    range &&
+    !track.prior.length &&
+    pin.kind?.startsWith('env:') &&
+    pin.close_ref?.includes(base.id.slice(0, 7)) &&
+    current()
+  ) {
+    try {
+      const { data: close } = await api('GET /api/revision-diff', {
+        query: withDocQuery('?commit=' + encodeURIComponent(base.id), doc),
+        silent: true,
+        wait: 1800,
+      });
+      if (!current()) return null;
+      if (close.id === base.id && !close.base && close.truncated === false) {
+        const change = trackPatch(pin, close.diff);
+        const first = pin.lo,
+          last = pin.hi;
+        const source = change?.added.find((block) => block.start <= first && block.start + block.lines.length > last);
+        if (source) track.prior = source.lines.slice(first - source.start, last - source.start + 1);
+      }
+    } catch {
+      if (!current()) return null;
+    }
+  }
+  const moved = movedBlock(pin, track);
+  if (moved) {
+    track.lo = moved.lo;
+    track.hi = moved.hi;
+  }
+  if (
+    track.path !== pin.rel_path &&
+    pin.rel_path &&
+    !patch.files?.some((file) => file.old_path === pin.rel_path && file.path === track.path)
+  )
+    return null;
+  return track;
+}
+
+async function historyLines(pin) {
+  const doc = DOC,
+    stamp = META?.src_mtime;
+  const track = await readHistory(pin, () => DOC === doc && META?.src_mtime === stamp);
+  return track?.lo && track.hi && track.hi - track.lo < 80 ? { lo: track.lo, hi: track.hi } : null;
+}
+
+// Recover a source object's current PDF boxes without rebinding the saved pin.
+
+function sourceObject(pin) {
+  return (
+    !!pin.kind?.startsWith('env:') ||
+    pin.scope === 'env' ||
+    /^\s*(?:\\begin\{|#(?:figure|table|image|math\.equation)\b)/.test(pin.anchor?.head || '')
+  );
+}
+
+// Resolve only complete objects. A common wrapper (e.g. every figure begins the same
+// way) needs an independent Git projection to distinguish it from its neighbours.
+function identifySource(pin, window, track) {
+  const lines = window.text?.split('\n');
+  if (!lines || lines.length !== window.hi - window.lo + 1) return null;
+  const start = window.lo;
+  const found = matchStructure(pin, lines, start, track?.prior, track?.renames);
+  if (found) return found;
+  if (sourceObject(pin)) {
+    if (!track?.lo || !track.hi || track.prior.length) return null;
+    const kind = pin.kind?.replace(/^env:/, '').replace(/\*$/, '');
+    const blocks = structureBlocks(lines, start).filter(
+      (block) =>
+        block.lo === track.lo && block.hi === track.hi && (!pin.kind?.startsWith('env:') || kind === block.kind),
+    );
+    if (blocks.length !== 1) return null;
+    const anchor = pin.anchor;
+    if (
+      !anchor ||
+      lines[track.lo - start + anchor.head_off]?.trim() !== anchor.head ||
+      lines[track.hi - start - anchor.tail_off]?.trim() !== anchor.tail
+    )
+      return null;
+    return blocks[0];
+  }
+  if (pin.anchor?.head) {
+    const length = (pin.hi || 0) - (pin.lo || 0);
+    const local = locateSourceLines({ ...pin, lo: 1, hi: 1 + length, stale: true }, lines);
+    if (local) return { lo: local.lo + start - 1, hi: local.hi + start - 1 };
+  }
+  return track?.lo && track.hi && track.lo >= start && track.hi <= window.hi && track.hi - track.lo <= 8
+    ? { lo: track.lo, hi: track.hi }
+    : null;
+}
+
+async function snippet(file, firstLine, lastLine, boxes = false) {
+  const { data, status } = await api('GET /api/snippet', {
+    query: withDocQuery(
+      '?file=' +
+        encodeURIComponent(file) +
+        '&lo=' +
+        firstLine +
+        '&hi=' +
+        lastLine +
+        '&text=1' +
+        (boxes ? '&levels=1&boxes=1' : ''),
+    ),
+    silent: true,
+    wait: 3000,
+    expect: [400],
+  });
+  if (status !== 200 || isRefusal(data) || data.lo !== firstLine || data.hi !== lastLine) return null;
+  return data;
+}
+
+// Read the old object's frame if its immutable build still exists. A pick is a
+// read-only computation. Never start a historical build or open the composer.
+async function previousFrame(pin) {
+  const info = META?.pages[pin.page - 1];
+  if (!info || !pin.pdf_build || pin.pdf_build === META?.pages_build || !isFrac(pin.frac)) return null;
+  const [x, y, width, height] = pin.frac;
+  const { data } = await api('POST /api/pick', {
+    body: {
+      page: pin.page,
+      doc: DOC || undefined,
+      frac: pin.frac,
+      pdf_build: pin.pdf_build,
+      x0: x * info.pt_w,
+      y0: y * info.pt_h,
+      x1: (x + width) * info.pt_w,
+      y1: (y + height) * info.pt_h,
+    },
+    silent: true,
+    wait: 2000,
+  });
+  if (isRefusal(data) || data.pdf_build !== pin.pdf_build || data.page !== pin.page || data.file !== pin.file)
+    return null;
+  const level = data.levels?.find((level) => level.lo === pin.lo && level.hi === pin.hi);
+  const pieces = level?.boxes?.filter((block) => block.page === pin.page && isPiece(block));
+  return pieces?.length === 1 ? pieces[0].frac : null;
+}
+
+async function sourcePieces(pin, pieces, current) {
+  if (pieces.length !== 1 || !isFrac(pin.frac) || !sourceObject(pin) || !current()) return pieces;
+  const frame = pieces[0].frac;
+  const old = await previousFrame(pin).catch(() => null);
+  // Without the previous build, keep the selected portion only if it still fits
+  // inside the current object. Always report this as an estimate.
+  const frac = projectSelection(pin.frac, old || frame, frame);
+  return frac ? [{ page: pieces[0].page, frac }] : pieces;
+}
+
+async function readSourcePlace(pin, current) {
+  const build = META?.pages_build;
+  if (
+    !build ||
+    !META ||
+    !buildsFromSource(META.kind) ||
+    !pin.file ||
+    !pin.lo ||
+    !pin.hi ||
+    pin.el ||
+    API_OUT ||
+    pdoc(pin) !== DOC ||
+    !current()
+  )
+    return null;
+  const valid = () => current() && build === META?.pages_build;
+  const verified = pin.boxes?.filter(isPiece);
+  if (verified?.length && !pin.close_ref) return sourcePieces(pin, verified, valid);
+  const track = await readHistory(pin, valid).catch(() => null);
+  if (!valid() || (track && !track.lo)) return null;
+  if (!track && verified?.length) return sourcePieces(pin, verified, valid);
+  const file = track && pin.rel_path && track.path !== pin.rel_path ? track.path : pin.file;
+  const firstLine = track?.lo || pin.lo,
+    lastLine = track?.hi || pin.hi;
+  if (lastLine < firstLine || lastLine - firstLine >= 80) return null;
+  const start = Math.max(1, firstLine - Math.floor((79 - lastLine + firstLine) / 2));
+  let window = await snippet(file, start, start + 79);
+  if (!window && valid()) {
+    const size = await snippet(file, 1, 1);
+    if (!size || !valid()) return null;
+    const end = Math.min(start + 79, size.n_lines);
+    window = await snippet(file, Math.max(1, end - 79), end);
+  }
+  if (!window || !valid()) return null;
+  const place = identifySource(pin, window, track);
+  if (!place || place.lo < window.lo || place.hi > window.hi || place.hi - place.lo >= 80) return null;
+  const measured = await snippet(file, place.lo, place.hi, true);
+  if (
+    !measured ||
+    !valid() ||
+    measured.boxes_build !== build ||
+    measured.file !== window.file ||
+    !window.text ||
+    measured.text !==
+      window.text
+        .split('\n')
+        .slice(place.lo - window.lo, place.hi - window.lo + 1)
+        .join('\n')
+  )
+    return null;
+  const pieces = measured.levels
+    ?.find((level) => level.lo === place.lo && level.hi === place.hi)
+    ?.boxes?.filter(isPiece);
+  if (!pieces?.length) return null;
+  return sourcePieces(pin, pieces, valid);
+}
+
+// Visual fallback for scans and image-only regions. Compare a small grid of ink
+// values at three scales. Require contrast and reject competing locations.
+const gridSize = 128;
+
+function sampleOffsets(width, height) {
+  const offsets = [];
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      offsets.push(Math.floor(((row + 0.5) * height) / 8) * gridSize + Math.floor(((col + 0.5) * width) / 8));
+    }
+  }
+  return offsets;
+}
+
+function locatePixels(previous, drag, pages) {
+  const size = gridSize;
+  if (previous.length !== size * size || drag.length !== 4 || !drag.every(Number.isFinite)) return null;
+  const [left, top, width, height] = drag.map((value) => Math.round(size * value));
+  if (width < 8 || height < 8 || left < 0 || top < 0 || left + width > size || top + height > size) return null;
+  const samples = sampleOffsets(width, height).map((offset) => previous[top * size + left + offset]);
+  const mean = samples.reduce((sum, value) => sum + value, 0) / samples.length;
+  const contrast = samples.reduce((sum, value) => sum + Math.abs(mean - value), 0);
+  if (contrast < 16 * samples.length) return null;
+  const limit = contrast * 0.28;
+  const hits = [];
+  for (const { page, pixels } of pages) {
+    if (pixels.length !== size * size) return null;
+    for (const scale of [1, 0.8, 1.25]) {
+      const span = Math.round(scale * width),
+        depth = Math.round(scale * height);
+      const offsets = sampleOffsets(span, depth);
+      for (let y = 0; y <= size - depth; y++) {
+        for (let x = 0; x <= size - span; x++) {
+          const base = y * size + x;
+          let distance = 0;
+          for (let i = 0; i < samples.length && distance <= limit; i++)
+            distance += Math.abs(pixels[base + offsets[i]] - samples[i]);
+          if (distance <= limit) {
+            // Several shifts can agree at all 64 probes. Resolve them against the
+            // full patch, keeping the distance in the same units as the probes.
+            let total = 0;
+            for (let row = 0; row < height; row++) {
+              const origin = (top + row) * size + left;
+              const target = base + Math.floor(((row + 0.5) * depth) / height) * size;
+              for (let col = 0; col < width; col++) {
+                const offset = Math.floor(((col + 0.5) * span) / width);
+                total += Math.abs(previous[origin + col] - pixels[target + offset]);
+              }
+            }
+            hits.push({ page, x, y, span, depth, distance: (total * samples.length) / (width * height) });
+          }
+          if (hits.length > 128) return null;
+        }
+      }
+    }
+  }
+  const best = hits.sort((one, two) => one.distance - two.distance)[0];
+  if (!best || best.distance > contrast * 0.18) return null;
+  if (
+    hits.some(
+      (hit) =>
+        hit.distance <= best.distance + contrast * 0.1 &&
+        (hit.page !== best.page || Math.abs(hit.x - best.x) > width / 5 || Math.abs(hit.y - best.y) > height / 5),
+    )
+  )
+    return null;
+  return { page: best.page, frac: [best.x / size, best.y / size, best.span / size, best.depth / size] };
+}
+
+// Reading an old map pin must not change its element identity or the editor's selection.
+
+function figureBox(box) {
+  return (
+    isFrac(box) &&
+    box[0] >= 0 &&
+    box[1] >= 0 &&
+    box[2] > 0 &&
+    box[3] > 0 &&
+    box[0] + box[2] <= 1.000001 &&
+    box[1] + box[3] <= 1.000001
+  );
+}
+
+// Preserve an interior drag through translation and independent scaling of both axes.
+// A drag extending outside the original element does not describe a sub-selection.
+function moveWithinFigure(from, to, drag) {
+  if (!figureBox(from) || !figureBox(drag)) return null;
+  const offset = [0, 1].map((axis) => (drag[axis] - from[axis]) / from[axis + 2]);
+  const extent = [0, 1].map((axis) => drag[axis + 2] / from[axis + 2]);
+  if (offset.some((value, axis) => value < -1e-6 || value + extent[axis] > 1.000001)) return null;
+  return [to[0] + offset[0] * to[2], to[1] + offset[1] * to[3], extent[0] * to[2], extent[1] * to[3]];
+}
+
+// A figure's root id follows it across page reorders. An independently located ancestor
+// can also follow a subtree moved to another figure. Never guess from the old page number.
+function figureProbe(pin, pages, peers) {
+  const element = pin.el;
+  if (!element || !Array.isArray(element.path) || !element.path[0] || element.path.at(-1) !== element.id) return null;
+  const box = figureBox(element.frac) ? element.frac : figureBox(pin.frac) ? pin.frac : null;
+  const root = pages.findIndex((image) => image.figure === element.path[0]);
+  const ancestors = new Map(element.path.slice(0, -1).map((id, depth) => [id, depth]));
+  let nearest = -1;
+  let parent;
+  for (const other of peers) {
+    if (!other.el || !other.mark_page || !figureBox(other.mark) || !pages[other.mark_page - 1]?.figure) continue;
+    const depth = ancestors.get(other.el.id);
+    if (depth === undefined || depth <= nearest || !pin.pdf_build || other.pdf_build !== pin.pdf_build) continue;
+    nearest = depth;
+    parent = other;
+  }
+  if (parent?.mark_page && parent.mark && parent.el) {
+    return { page: parent.mark_page, box: moveWithinFigure(parent.el.frac, parent.mark, box), parent: parent.mark };
+  }
+  if (root >= 0) return { page: root + 1, box, parent: null };
+  // A renamed root with a distinctive unchanged title suggests a page only.
+  const label = element.label?.trim();
+  if (element.path.length === 1 && label && new Set(label.match(/[\p{L}\p{N}]/gu)).size >= 6) {
+    const index = pages.findIndex((image) => image.title?.trim() === label);
+    if (index >= 0 && !pages.slice(index + 1).some((image) => image.title?.trim() === label))
+      return { page: index + 1, box: null, parent: null };
+  }
+  return null;
+}
+
+// A pick snippet numbers each source line. Check both stored boundaries on the chosen
+// shape's lines. A truncated ladder or the same statement elsewhere does not suffice.
+function figureSource(anchor, answer) {
+  if (!anchor || !answer.snippet || !answer.lo || !answer.hi || anchor.head.length < 12) return false;
+  const lines = answer.snippet.split('\n');
+  const at = (index) =>
+    lines[index]
+      ?.replace(/^\s*\d+  /, '')
+      .trim()
+      .replace(/\s+/g, ' ');
+  return at(anchor.head_off) === anchor.head && at(answer.hi - answer.lo - anchor.tail_off) === anchor.tail;
+}
+
+// Confirm a renamed element from its map metadata. Parts like "Rect" and component
+// implementations repeat throughout a figure, so neither can identify a shape on its own.
+function figureSelection(pin, answer, root) {
+  const old = pin.el;
+  if (!old || !answer.el || answer.rival) return null;
+  const matches = new Map();
+  for (const candidate of [answer.el, ...(answer.levels || []).map((rung) => rung.el)]) {
+    if (
+      !candidate ||
+      !figureBox(candidate.frac) ||
+      candidate.path?.[0] !== root ||
+      candidate.path.at(-1) !== candidate.id
+    )
+      continue;
+    if (candidate.id !== old.id) {
+      if (old.part !== candidate.part || candidate.path.length !== old.path.length || old.path.length < 2) continue;
+      const named = old.label?.trim();
+      if (named) {
+        if (named !== candidate.label?.trim() || named === old.part || named === old.id) continue;
+      } else {
+        if (candidate !== answer.el || candidate.label || !figureSource(pin.anchor, answer)) continue;
+      }
+      if (candidate.path.at(-2) !== old.path.at(-2) && (!old.impl || old.impl.file !== candidate.impl?.file)) continue;
+    }
+    matches.set(candidate.id, moveWithinFigure(old.frac, candidate.frac, pin.frac) ?? candidate.frac);
+  }
+  return matches.size === 1 ? [...matches.values()][0] : null;
+}
+
+// Only read immutable page images already served by this document. Never start a
+// historical build. Decode one page at a time and retain only its small ink grid.
+async function pageSamples(build, name) {
+  const image = new Image();
+  const timer = setTimeout(() => image.removeAttribute('src'), 1800);
+  try {
+    image.src = withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(name));
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = gridSize;
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.fillStyle = 'white';
+    context.fillRect(0, 0, gridSize, gridSize);
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(image, 0, 0, gridSize, gridSize);
+    const { data } = context.getImageData(0, 0, gridSize, gridSize);
+    const pixels = new Uint8Array(gridSize * gridSize);
+    for (let i = 0; i < pixels.length; i++) pixels[i] = (data[i * 4] * 3 + data[i * 4 + 1] * 6 + data[i * 4 + 2]) / 10;
+    return pixels;
+  } finally {
+    clearTimeout(timer);
+    image.removeAttribute('src');
+  }
+}
+
+async function readVisualRegion(pin, current) {
+  const build = META?.pages_build,
+    pages = META?.pages;
+  if (
+    !build ||
+    !pages?.length ||
+    !pin.pdf_build ||
+    !/^pages-\d{14}$/.test(pin.pdf_build) ||
+    pin.pdf_build === build ||
+    !Number.isSafeInteger(pin.page) ||
+    pin.page < 1 ||
+    !figureBox(pin.frac) ||
+    !current()
+  )
+    return null;
+  const prior = await pageSamples(pin.pdf_build, 'page-' + pin.page + '.png');
+  if (!prior || !current()) return null;
+  const candidates = [];
+  const centre = Math.min(pin.page, pages.length);
+  for (let page = Math.max(1, centre - 2); page <= Math.min(centre + 2, pages.length); page++) {
+    if (!current()) return null;
+    const pixels = await pageSamples(build, pages[page - 1].name);
+    if (!pixels) return null;
+    candidates.push({ page, pixels });
+  }
+  return current() ? locatePixels(prior, pin.frac, candidates) : null;
+}
+
+// Resolve a lost map element only for a requested jump. The server keeps its original
+// lost state. The result is a transient reading hint, never a replacement map record.
+
+
+// A unique printed label can lead to a moved element. A repeated legend entry or a
+// short tick value is not a usable identifier. No scan outside the verified figure.
+async function printedLabel(page, build, label) {
+  const doc = VECTOR_PDF.doc;
+  if (
+    !doc ||
+    VECTOR_PDF.build !== build ||
+    label.length > 200 ||
+    !/\p{L}/u.test(label) ||
+    new Set(label.match(/[\p{L}\p{N}]/gu)).size < 3
+  )
+    return [];
+  const text = await readTextPage(doc, page, true);
+  const hits = searchFind(text.flow, searchPattern(searchFold(label).t.trim()));
+  if (hits.length !== 1) return [];
+  const [first, start] = hits[0][0],
+    [last, , end] = hits[0][hits[0].length - 1];
+  const before = text.lines[first].t.slice(0, start),
+    after = text.lines[last].t.slice(end);
+  if (/[\p{L}\p{N}]$/u.test(before) || /^[\p{L}\p{N}]/u.test(after)) return [];
+  const pieces = hits[0].map((run) => ({ page, frac: searchPieceBox(text, run) }));
+  return pieces.every((piece) => figureBox(piece.frac)) ? pieces : [];
+}
+
+async function readFigureElement(pin, current) {
+  const build = META?.pages_build;
+  if (
+    !META ||
+    !build ||
+    !isFigureKind(META.kind) ||
+    !pin.el ||
+    hasMark(pin) ||
+    !(isElementLost(pin) || pin.est) ||
+    pdoc(pin) !== DOC ||
+    !current()
+  )
+    return null;
+  const peers = PINS.concat(REVIEW_ALL, DONE_ALL).filter((other) => pdoc(other) === DOC && hasMark(other));
+  const probe = figureProbe(pin, META.pages, peers);
+  if (!probe) return null;
+  const { page, box, parent } = probe;
+  const { figure, pt_w: widthPoints, pt_h: heightPoints } = META.pages[page - 1];
+  if (!figure) return null;
+  if (pin.el.path.length === 1) return { kind: 'page', page, pieces: [] };
+  const valid = () =>
+    current() && META?.pages_build === build && META.pages[page - 1]?.figure === figure && DOC === pdoc(pin);
+  const label = pin.el.label?.trim() || '';
+  const pieces = await printedLabel(page, build, label).catch(() => []);
+  if (!valid()) return null;
+  const target = pieces[0]?.frac ?? box;
+  if (target && !API_OUT && widthPoints > 0 && heightPoints > 0) {
+    const [x, y, width, height] = target;
+    try {
+      // POST /api/pick is a viewer computation. Do not enter the composer or its offline queue.
+      const { data } = await api('POST /api/pick', {
+        body: {
+          doc: DOC || undefined,
+          pdf_build: build,
+          page,
+          frac: target,
+          x0: x * widthPoints,
+          y0: y * heightPoints,
+          x1: (x + width) * widthPoints,
+          y1: (y + height) * heightPoints,
+        },
+        silent: true,
+        wait: 2000,
+      });
+      if (!valid()) return null;
+      if (!isRefusal(data) && data.pdf_build === build && data.page === page && (!data.doc || data.doc === DOC)) {
+        const frac = figureSelection(pin, data, figure);
+        if (frac) return { kind: 'element', page, pieces: [{ page, frac }] };
+      }
+    } catch {
+      // Offline or no map: still show the verified figure or its printed label.
+    }
+  }
+  if (!valid()) return null;
+  if (pieces.length) return { kind: 'context', page, pieces };
+  if (parent && (parent[2] < 1 || parent[3] < 1)) return { kind: 'context', page, pieces: [{ page, frac: parent }] };
+  return { kind: 'page', page, pieces: [] };
 }
 
 /** Read complete hunks only. Context lines separate each pair of changed passages, even within one hunk. */
@@ -29861,6 +30987,7 @@ function flashPassage(id, pieces, quoted, place) {
 async function readPassage(pin, place) {
   const visit = readingVisit,
     seq = SWITCHSEQ,
+    build = META?.pages_build,
     doc = VECTOR_PDF.doc,
     pane = $('#left');
   const { scrollTop, scrollLeft } = pane;
@@ -29869,6 +30996,7 @@ async function readPassage(pin, place) {
     return (
       visit === readingVisit &&
       seq === SWITCHSEQ &&
+      build === META?.pages_build &&
       VECTOR_PDF.doc === doc &&
       !!live &&
       pdoc(live) === DOC &&
@@ -29880,14 +31008,47 @@ async function readPassage(pin, place) {
       pane.scrollLeft === scrollLeft
     );
   }
+  const lost = pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est);
+  if (lost) {
+    const target = await readFigureElement(pin, current).catch(() => null);
+    if (!current()) return;
+    if (target) {
+      if (target.kind === 'page') arrivePage(target.page);
+      else flashPassage(pin.id, target.pieces, false, place);
+      lineNote(
+        translateTemplate(
+          target.kind === 'element'
+            ? '핀 #{id}의 도형 위치를 추정했습니다.'
+            : '핀 #{id}이 속한 그림입니다. 세부 위치는 확인되지 않았습니다.',
+          { id: pin.id },
+        ),
+        NOTICE_KIND.INFO,
+      );
+      return;
+    }
+  }
   const past = pastPlace(pin);
   const quote = pin.quote?.trim() || '';
   let pieces = past ? null : pinQuotePieces(pin);
   let context = false;
+  const structural = sourceObject(pin);
+  if (!pieces && pin.kind === 'region' && pin.est && quote) pieces = await locateReading(pin, quote);
+  if (!pieces && !pin.el && (past || pin.est) && structural) {
+    const hit = await readSourcePlace(pin, current).catch(() => null);
+    if (!current()) return;
+    if (hit?.length) {
+      flashPassage(pin.id, hit, false, place);
+      lineNote(
+        translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
+        NOTICE_KIND.INFO,
+      );
+      return;
+    }
+  }
   if (!pieces && !pin.el && pin.kind !== 'region' && (past || pin.est)) {
     const original = quote || pin.anchor?.head || '';
     if (quote) pieces = await locateReading(pin, quote);
-    if (!pieces && current() && original && pin.close_ref && pinHasComparison(pin)) {
+    if (!pieces && current() && original && !structural && pin.close_ref && pinHasComparison(pin)) {
       try {
         const change = await readPinEdit(pin, current);
         const updated = change && changedQuotation(original, change.edits);
@@ -29899,16 +31060,52 @@ async function readPassage(pin, place) {
         // A document may not have readable Git history. Never open the comparison as a fallback.
       }
     }
+    if (!pieces && past && !structural && current() && pin.anchor?.head) {
+      const nearby = await readSourcePlace(pin, current).catch(() => null);
+      if (nearby?.length) {
+        if (!current()) return;
+        // A line is context, not a replacement for a short selection.
+        const focus = nearby[0];
+        const [x, y, width, height] = focus.frac;
+        flashPassage(pin.id, [{ page: focus.page, frac: [x, y, width, Math.min(height, 0.021)] }], false, place);
+        lineNote(
+          translateTemplate('핀 #{id}의 현재 원문을 기준으로 추정한 위치입니다.', { id: pin.id }),
+          NOTICE_KIND.INFO,
+        );
+        return;
+      }
+    }
     if (!pieces && past && current() && pin.anchor?.head) {
       pieces = await locateReading(pin, readingText(pin.anchor.head), true);
       context = true;
     }
   }
   if (!current()) return;
+  if (!pieces && (lost || past || (pin.est && pin.kind === 'region'))) {
+    const visual = await readVisualRegion(pin, current).catch(() => null);
+    if (!current()) return;
+    if (visual) {
+      flashPassage(pin.id, [visual], false, place);
+      lineNote(translateTemplate('핀 #{id}의 이전 이미지와 비슷한 부분입니다.', { id: pin.id }), NOTICE_KIND.INFO);
+      return;
+    }
+  }
   if (pieces && context)
     lineNote(translateTemplate('핀 #{id}의 원문과 일치하는 주변 문맥입니다.', { id: pin.id }), NOTICE_KIND.INFO);
   if (pieces) flashPassage(pin.id, pieces, true, place);
-  else if (!past && !(pin.est && isTextSelection(pin))) flashPassage(pin.id, pinPieces(pin), false, place);
+  else if ((lost || past || (pin.est && pin.kind === 'region')) && pin.page > 0 && META?.pages[pin.page - 1]) {
+    lineNote(
+      translateTemplate('핀 #{id}의 위치를 현재 문서에서 특정할 수 없습니다.', { id: pin.id }),
+      NOTICE_KIND.INFO,
+      {
+        label: translateTemplate('이전 {page}쪽 보기', { page: pin.page }),
+        fn: () => {
+          if (seq === SWITCHSEQ && build === META?.pages_build && DOC === pdoc(pin)) arrivePage(pin.page);
+        },
+      },
+    );
+  } else if (!lost && !past && !(pin.est && (pin.kind === 'region' || isTextSelection(pin))))
+    flashPassage(pin.id, pinPieces(pin), false, place);
   else
     lineNote(translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }), NOTICE_KIND.INFO);
 }
@@ -30680,7 +31877,7 @@ function resultRow(pin, read = false, grouped = false) {
       ? html`<span class="dim">${translate('설명 없이 닫힘')}</span>`
       : html`${reply ? messageBody({ text: reply, mentions: pin.mentions }, 'rv:' + pin.id) : html`<div class="dim">${translate('설명 없음')}</div>`}\
 ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, index) => html`${index ? ' · ' : ''}<span>${fact}</span>`)}</div>` : ''}`;
-  const head = html`<span class="rv-h">${read && !isMarkdownPin(pin) ? html`<span class="rv-no go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">#${pin.id}</span>` : html`<span class="rv-no">#${pin.id}</span>`} · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}`;
+  const head = html`<span class="rv-h">${read ? html`<span class="rv-no go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">#${pin.id}</span>` : html`<span class="rv-no">#${pin.id}</span>`} · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}`;
   const lead = read
     ? html`<span class="rv-ck"><span class="ck rv-done" aria-hidden="true">${lucideIcon('check')}</span>${head}</span>`
     : html`<label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\
@@ -32334,12 +33531,17 @@ function jumpPin(id) {
   if (pinVerdicts().jumpToLine(id)) return; // a pin its page verdict line shows: the line
   marksShow(); // the way to a mark shows the marks (pins/input-hide-marks.ts)
   if (isMarkdownDoc()) {
-    jumpToPinLines(id);
+    jumpToPinLines(id, historyLines);
     return;
   } // its first line on the Markdown surface
   clearPassage();
   const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
-  if (mark?.classList.contains('range-only')) {
+  if (
+    (pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est)) ||
+    (pin.est && !pin.el && (sourceObject(pin) || pin.kind === 'region'))
+  ) {
+    void readPassage(pin, placeReadingMark);
+  } else if (mark?.classList.contains('range-only')) {
     placeReadingMark(mark);
     void readPassage(pin, placeReadingMark);
   } else if (mark) {
@@ -35460,9 +36662,8 @@ const OFF_WROTE = 'wrote';
 // The document reads a reopened tab needs before it can draw anything, and whose last answer is therefore stored. It is
 // every read the boot path makes: the document's meta and the document list, the pin list AND the dropped one (loadPins
 // applies neither snapshot unless both answered - without the second the stored list would be fetched and thrown away),
-// the people, the outline labels, and the source a Markdown or text document is drawn from. A light poll (light=1) is
-// not among them - that one has to fail, so the status line says the connection is gone. Nothing else is ever stored,
-// and no answer to a write ever is.
+// the people, the outline labels, and the source a Markdown or text document is drawn from. Periodic polls, including
+// full metadata reads after editing, must fail offline so the status line reports the disconnect. Writes are never stored here.
 const OFF_READS = [
   'GET /api/meta',
   'GET /api/docs',
@@ -35733,10 +36934,11 @@ async function offlineSync() {
 // list, so nothing is drawn and nothing can be dragged. So the last answer to each read of OFF_READS is stored, and a
 // read the network refuses is answered from that store instead of failing - said once on the status line, with when it
 // was read, so a stored list is never taken for the current one.
-/** The store key of a read of endpoint at url: the url, for a read of OFF_READS that is not a light poll. */
+/** The store key of a read of endpoint at url: the url, for a read of OFF_READS outside periodic polling. */
 function offReadKey(endpoint, url) {
   const address = String(url);
-  if (address.indexOf('light=1') >= 0) return null;
+  // Both polling variants carry an event cursor. Neither may be answered from an old visit.
+  if (endpoint === 'GET /api/meta' && /[?&]light=[01](?:&|$)/.test(address)) return null;
   if (!OFF_READS.includes(endpoint)) return null;
   return address;
 }

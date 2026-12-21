@@ -47,12 +47,12 @@ Install Limn on the computer that will serve the documents. You need:
   [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.88
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.89
 limn version
 ```
 
 If the shell can't find `limn`, run `uv tool update-shell` and open a new terminal.
-If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.88`.
+If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.89`.
 
 ### Update Limn
 
@@ -69,8 +69,9 @@ The first command only shows what would change. To go back, run `limn update --r
 
 On Linux with systemd, the account that runs your instances can opt in to hourly checks with
 `limn auto-update enable`. Install a release that includes this command and restart the instances
-once first. Limn waits until all running instances have been idle for 15 minutes. An open viewer
-can keep an instance busy. If a restart fails, Limn restores the previous version offline.
+once first. Each running instance needs 15 idle minutes after startup, opening a document,
+editing a draft or saving. Automatic checks in an open tab leave that clock alone. Limn also
+waits for builds and document transfers to finish. If a restart fails, Limn restores the previous version offline.
 
 Use `limn auto-update check` to preview, `limn auto-update status` to see the last result and
 `limn auto-update disable` to stop future checks. Each account controls its own installation.

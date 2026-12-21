@@ -157,19 +157,25 @@ def test_heartbeat_tracks_background_work_and_recovers_from_notification_failure
         assert replacement.recv(256) == f"{prefix} 2005 2000 0".encode()
 
 
-@given(st.lists(st.booleans(), min_size=1, max_size=80))
+@given(st.lists(st.tuples(st.booleans(), st.booleans()), min_size=1, max_size=80))
 def test_overlapping_requests_stay_busy_until_the_last_one_finishes(events):
     """Arbitrary overlaps and unwinding retain the last use time and never leave a phantom request."""
     now = 0
     activity = RequestActivity(clock=lambda: now)
     requests = []
+    last_use = now
     with ExitStack() as pending:
-        for now, start in enumerate(events, 1):
+        for now, (start, renew) in enumerate(events, 1):
             if start or not requests:
                 request = pending.enter_context(ExitStack())
-                request.enter_context(activity.request())
-                requests.append(request)
+                request.enter_context(activity.request(renew=renew))
+                requests.append((request, renew))
             else:
-                requests.pop(0).close()
-            assert activity.snapshot() == (now, now, bool(requests))
-    assert activity.snapshot() == (now, now, False)
+                request, renew = requests.pop(0)
+                request.close()
+            if renew:
+                last_use = now
+            assert activity.snapshot() == (now, last_use, bool(requests))
+        if any(renew for _, renew in requests):
+            last_use = now
+    assert activity.snapshot() == (now, last_use, False)

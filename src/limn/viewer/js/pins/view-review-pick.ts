@@ -141,7 +141,7 @@ function resultRow(pin: Pin, read = false, grouped = false): Html {
       ? html`<span class="dim">${translate('설명 없이 닫힘')}</span>`
       : html`${reply ? messageBody({ text: reply, mentions: pin.mentions }, 'rv:' + pin.id) : html`<div class="dim">${translate('설명 없음')}</div>`}\
 ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, index) => html`${index ? ' · ' : ''}<span>${fact}</span>`)}</div>` : ''}`;
-  const head = html`<span class="rv-h">${read && !isMarkdownPin(pin) ? html`<span class="rv-no go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">#${pin.id}</span>` : html`<span class="rv-no">#${pin.id}</span>`} · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}`;
+  const head = html`<span class="rv-h">${read ? html`<span class="rv-no go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">#${pin.id}</span>` : html`<span class="rv-no">#${pin.id}</span>`} · ${locText(pin)}${page ? ' · ' + page : ''}</span>${docChip(pin)}`;
   const lead = read
     ? html`<span class="rv-ck"><span class="ck rv-done" aria-hidden="true">${lucideIcon('check')}</span>${head}</span>`
     : html`<label class="rv-ck hit"><span class="ck"><input type="checkbox" data-pick="${pin.id}"${on ? ' checked' : ''}${ok ? '' : ' disabled'} aria-describedby="rv-a-${pin.id}">\

@@ -37,6 +37,8 @@ import {
   setEditorCurrent,
   findAnyPin,
 } from '../app/state.ts';
+import { historyLines } from './flow-history.ts';
+import { sourceObject } from './flow-source-place.ts';
 import { clearPassage, readPassage } from './flow-reading.ts';
 import { restoreDroppedPin } from './flow-restore.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
@@ -766,12 +768,17 @@ function jumpPin(id: number) {
   if (pinVerdicts().jumpToLine(id)) return; // a pin its page verdict line shows: the line
   marksShow(); // the way to a mark shows the marks (pins/input-hide-marks.ts)
   if (isMarkdownDoc()) {
-    jumpToPinLines(id);
+    jumpToPinLines(id, historyLines);
     return;
   } // its first line on the Markdown surface
   clearPassage();
   const mark = findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
-  if (mark?.classList.contains('range-only')) {
+  if (
+    (pin.el && !hasMark(pin) && (isElementLost(pin) || pin.est)) ||
+    (pin.est && !pin.el && (sourceObject(pin) || pin.kind === 'region'))
+  ) {
+    void readPassage(pin, placeReadingMark);
+  } else if (mark?.classList.contains('range-only')) {
     placeReadingMark(mark);
     void readPassage(pin, placeReadingMark);
   } else if (mark) {
