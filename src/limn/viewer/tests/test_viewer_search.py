@@ -1316,6 +1316,54 @@ class SidePdfSearch(SearchBase):
                 self.assert_side_hit_uncovered(page)
                 page.context.close()
 
+    def test_landscape_default_split_shows_side_hits_with_pins_open(self):
+        """Opening pins on a short landscape screen leaves the first and last side results readable."""
+        for width, height in ((640, 360), (648, 375)):
+            with self.subTest(viewport=(width, height)):
+                page = self.view_side(side="ms", dev=device(width, height))
+                self.assertEqual(page.get_attribute("#split-grip", "aria-valuenow"), "50")
+                self.assertEqual(self.tap_button_center(page, "#pin-reopen"), "pin-reopen")
+                self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), "true")
+                field = self.disclose_side(page)
+                field.fill("tide")
+                self.side_count(page, "1/7")
+                settle(page)
+                with self.subTest(hit="first"):
+                    self.assert_side_hit_uncovered(page)
+                field.press("Shift+Enter")
+                self.side_count(page, "7/7")
+                settle(page)
+                with self.subTest(hit="last"):
+                    self.assert_side_hit_uncovered(page)
+                page.context.close()
+
+    def test_main_search_leaves_side_magnifier_tappable_on_small_phones(self):
+        """The side magnifier focuses its own query and its results stay clear of the active main search."""
+        for width, height, share in ((320, 480, "25"), (568, 320, "50")):
+            with self.subTest(viewport=(width, height), share=share):
+                page = self.view_side(side="ms", dev=device(width, height))
+                grip = page.locator("#split-grip")
+                if share == "25":
+                    grip.press("Home")
+                self.assertEqual(grip.get_attribute("aria-valuenow"), share)
+                self.search(page, "tide")
+                self.assertEqual(self.count(page), "1/7")
+                target = self.tap_button_center(page, "#split-search-open")
+                self.assertEqual((target, self.count(page)), ("split-search-open", "1/7"))
+                field = page.locator("#split-search-q")
+                self.assertTrue(field.evaluate("e => e === document.activeElement"))
+                field.fill("tide")
+                self.side_count(page, "1/7")
+                settle(page)
+                self.assert_side_hit_uncovered(page)
+                field.press("Shift+Enter")
+                self.side_count(page, "7/7")
+                settle(page)
+                self.assert_side_hit_uncovered(page)
+                self.assertTrue(page.is_visible("#search-q"))
+                self.assertEqual((page.input_value("#search-q"), self.count(page)), ("tide", "1/7"))
+                page.context.close()
+
     def test_short_landscape_next_hit_is_tappable_beside_the_pin_reopen_button(self):
         """Tapping the next result at a narrow seam wraps the search and leaves the pin panel folded."""
         for width, height in ((780, 360), (720, 320)):

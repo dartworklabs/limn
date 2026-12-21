@@ -29,17 +29,26 @@ body.split-row #split{flex:var(--split-side,.5) 1 0}
 body.split-row .split-divider{width:6px}
 body.split-stack:not(.revision-open) #pdf-body{display:grid;grid-template-columns:auto auto minmax(0,1fr);
   grid-template-rows:minmax(0,var(--split-main-fr,1fr)) auto minmax(var(--split-min,0px),var(--split-side-fr,1fr))}
-/* Leave room for the head, the search field and a line of the document even at the divider's lower
-   stop. A short landscape window may stack the panes with or without the pin panel beside them. */
-body.split-stack:not(.revision-open):has(#split-search:not([hidden])) #pdf-body{
-  --split-min:min(60%,calc(3 * var(--hit) + var(--space-4)))}
-/* Keep the search scroller above the folded sheet, so even the last result can scroll into view.
-   Stacked panes share the remaining height. Side by side only the side scroller needs the inset.
-   On a phone the main search replaces the sheet and adds one hit-height row for results. */
-body.lay-narrow.split-stack:not(.revision-open,.side-open):has(#split-search:not([hidden])) #pdf-body{
+/* The head and search can each wrap beside the pin panel. Let the grid measure their actual
+   height and leave room for a result. The scrollable pages do not set the track's minimum. */
+body.split-stack #pdf-body:has(#split-search-open:not([hidden])){--split-min:min-content}
+body.split-stack #split:has(#split-search-open:not([hidden])) #split-body{contain:size}
+body.split-stack #split-search:not([hidden]) ~ #split-body{min-height:var(--control-h-lg)}
+/* Keep the magnifier above the folded sheet even before the side search opens. The main pane
+   ends at the divider, so its free area must not subtract the sheet a second time. */
+body.lay-narrow.split-stack:not(.revision-open,.side-open):has(#split-search-open:not([hidden])) #pdf-body{
   margin-bottom:calc(var(--sheet-h,0px) + var(--split-dock-extra,0px))}
+body.lay-narrow.split-stack:not(.revision-open,.side-open) #sel-mode{bottom:0}
 body.lay-narrow.split-row #split-search:not([hidden]) ~ #split-body{margin-bottom:var(--sheet-h,0px)}
 body.band-phone.search-open.searching{--split-dock-extra:var(--hit)}
+/* On a short phone, put the count and navigation beside the main field. A second dock row
+   would leave less than a line of text in each document at the smallest split. */
+@media (max-height:400px){
+  body.band-phone.split-stack #pdf-body{--split-dock-extra:0px}
+  body.band-phone.split-stack.search-open #doc-search #search-box{display:flex;align-items:center}
+  body.band-phone.split-stack #search-field{flex:1}
+  body.band-phone.split-stack #search-nav{order:0;padding:0}
+}
 body.split-stack #outline,body.split-stack #outline-grip{grid-row:1 / -1}
 body.split-stack #outline{grid-column:1}
 body.split-stack #outline-grip{grid-column:2}
@@ -56,7 +65,8 @@ body.split-stack #split{grid-column:3;grid-row:3}
   border-bottom:1px solid var(--border-seam);font-size:var(--text-sm);color:var(--muted-foreground)}
 /* A touch on close belongs to the header even where the pin handle extends into the pane. */
 @media (pointer:coarse){
-  #split-head:has(#split-search-open[aria-expanded=true]){min-height:var(--hit)}
+  #split-head:has(#split-search-open[aria-expanded=true]),
+  body.split-stack #split-head:has(#split-search-open:not([hidden])){min-height:var(--hit)}
   body:is(.lay-wide,.lay-mid.side-open) :is(#split-head,#split-search){padding-right:var(--hit)}
 }
 #split-head .sp{flex:1}
@@ -88,12 +98,17 @@ body.split-stack #split{grid-column:3;grid-row:3}
 }
 @media (pointer:coarse){
   #split-search-q{height:var(--hit);font-size:var(--text-xl)}
+  /* Reserve the field's row and its padding before positioning a main hit. Opening the side
+     field can then use this space without pushing that hit under the divider. */
+  body.split-stack.search-open #split:has(#split-search-open:not([hidden])) #split-search[hidden] ~ #split-body{
+    min-height:calc(var(--control-h-lg) + var(--hit) + 2 * var(--space-1) + 1px + var(--split-wrap-h,0px))}
   /* In a stack the divider can put either row beside the outline and pin handles. In a short row
      the swap button can also reach the count. Leave their touch targets clear while searching. */
   body:is(.band-short,.band-tablet-sheet).split-stack #split:has(#split-search:not([hidden])) :is(#split-head,#split-search){
     padding-inline:var(--hit)}
   body.band-short.split-row #split-search{padding-inline:var(--space-5) var(--hit)}
   @container split (max-width:310px){
+    #split-body{--split-wrap-h:var(--hit)}
     #split-search{grid-template-columns:minmax(0,1fr) auto}
     #split-search-nav{grid-row:2;grid-column:1/-1}
     #split-search-count{margin-right:auto}
