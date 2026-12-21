@@ -47,7 +47,8 @@ class MarkdownTracking(MarkdownBase):
             "```mermaid\nflowchart LR\nZ --> X\n```\n\nElsewhere.\n\n" + diagram + "\n\n![New caption](weather-map.png)"
         )
         page = self.open_md()
-        page.locator("#md pre .md-diagram").last.wait_for(timeout=8000)
+        # The first diagram can be the only match while the second worker is still rendering.
+        page.locator("#md pre[data-lo='8'] .md-diagram").wait_for(timeout=8000)
         page.evaluate("id => jumpPin(id)", chart)
         self.assertEqual(page.locator("#md pre.md-flash").get_attribute("data-lo"), "8")
         page.evaluate("id => jumpPin(id)", picture)
