@@ -1164,6 +1164,14 @@ class SidePdfSearch(SearchBase):
         settle(page)
         return target
 
+    @staticmethod
+    def side_field_uncovered(field):
+        """Whether the visible side query field receives a touch at its center."""
+        return field.is_visible() and field.evaluate("""e => {
+          const r = e.getBoundingClientRect();
+          return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e;
+        }""")
+
     def test_only_a_nonempty_query_loads_the_side_pdf(self):
         """The side shows its page images before downloading a PDF, even with the search field open."""
         page = self.view_side()
@@ -1393,16 +1401,43 @@ class SidePdfSearch(SearchBase):
                 target = self.tap_button_center(page, "#split-search-open")
                 focused = page.evaluate("document.activeElement.id")
                 field = page.locator("#split-search-q")
-                side_field_uncovered = field.is_visible() and field.evaluate("""e => {
-                  const r = e.getBoundingClientRect();
-                  return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e;
-                }""")
+                side_field_uncovered = self.side_field_uncovered(field)
                 documents = (urlsplit(page.url).fragment, page.input_value("#split-doc"))
                 page.context.close()
                 self.assertEqual(
                     (target, focused, side_field_uncovered, documents, set(self.pdf_requests)),
                     ("split-search-open", "split-search-q", True, ("doc=ms&side=rv", "rv"), {"ms"}),
                 )
+
+    def test_side_search_clears_the_open_pin_sheet(self):
+        """The side query and both ends of its results stay reachable after opening search over the pin sheet."""
+        for width, height in ((390, 844), (673, 841)):
+            with self.subTest(viewport=(width, height)):
+                self.pdf_requests.clear()
+                page = self.view_side(dev=device(width, height))
+                grip = page.locator("#split-grip")
+                grip.press("End")
+                self.assertEqual(grip.get_attribute("aria-valuenow"), "75")
+                pin_opener = "#btn-side" if page.is_visible("#btn-side") else "#pin-reopen"
+                self.assertEqual(self.tap_button_center(page, pin_opener), pin_opener[1:])
+                self.assertEqual(page.get_attribute("#btn-side", "aria-expanded"), "true")
+                self.assertEqual(self.tap_button_center(page, "#split-search-open"), "split-search-open")
+                field = page.locator("#split-search-q")
+                self.assertEqual(page.evaluate("document.activeElement.id"), "split-search-q")
+                self.assertNotIn("rv", self.pdf_requests)
+                with self.subTest(target="field"):
+                    self.assertTrue(self.side_field_uncovered(field), "the side query field is clipped or covered")
+                field.fill("tide")
+                self.side_count(page, "1/4")
+                settle(page)
+                with self.subTest(target="first hit"):
+                    self.assert_side_hit_uncovered(page)
+                field.press("Shift+Enter")
+                self.side_count(page, "4/4")
+                settle(page)
+                with self.subTest(target="last hit"):
+                    self.assert_side_hit_uncovered(page)
+                page.context.close()
 
     def test_short_landscape_next_hit_is_tappable_beside_the_pin_reopen_button(self):
         """Tapping the next result at a narrow seam wraps the search and leaves the pin panel folded."""

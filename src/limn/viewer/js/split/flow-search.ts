@@ -1,7 +1,9 @@
 /** Search the page images of one side visit, fetching the matching PDF only when the field has a query.
  * The side owns its PDF.js task even if both panes show the same build. Neither closing a pane nor
  * evicting a document from the main renderer can then interrupt the other search. */
-import { IS_MAC } from '../app/state.ts';
+import { LAYOUT_MODE } from '../app/rules-tables.ts';
+import { IS_MAC, LAYOUT, SIDE_OPEN } from '../app/state.ts';
+import { setSide } from '../layout/flow.ts';
 import { $ } from '../platform/dom.ts';
 import { translate } from '../platform/i18n.ts';
 import { createPageSearch, listenToPageSearch, runPageSearch, searchGo, searchKey } from '../pdf/flow.ts';
@@ -77,11 +79,17 @@ function releaseSideSearch() {
   closeSideSearch(false);
 }
 
+/** Fold a sheet that can cover the field or its hits. A panel beside the documents can stay open. */
+function foldSearchSheet() {
+  if (LAYOUT === LAYOUT_MODE.NARROW && SIDE_OPEN) setSide(false);
+}
+
 /** Focus the side field without moving either page list or starting a PDF request. */
 function openSideSearch() {
   const opener = $('#split-search-open'),
     field = $('#split-search-q');
   if (opener.hidden || !opener.getClientRects().length) return false;
+  foldSearchSheet();
   $('#split-search').hidden = false;
   opener.setAttribute('aria-expanded', 'true');
   field.focus({ preventScroll: true });
@@ -94,6 +102,10 @@ function openSideSearch() {
 function listenToSideSearch() {
   listenToPageSearch(SIDE_SEARCH, runSideSearch, () => closeSideSearch(true));
   $('#split-search-open').addEventListener('click', openSideSearch);
+  // Pins may have reopened. Wait for the click before moving a navigation button being pressed.
+  $('#split-search-q').addEventListener('focus', foldSearchSheet);
+  $('#split-search-prev').addEventListener('click', foldSearchSheet);
+  $('#split-search-next').addEventListener('click', foldSearchSheet);
   $('#split-search-close').addEventListener('click', () => closeSideSearch(true));
   $('#split-search-prev').addEventListener('click', () => searchGo(-1, SIDE_SEARCH));
   $('#split-search-next').addEventListener('click', () => searchGo(1, SIDE_SEARCH));
