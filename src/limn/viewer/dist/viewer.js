@@ -27899,6 +27899,8 @@ function cancelRepick() {
 const translationLanguages = { sourceLanguage: 'en', targetLanguage: 'ko' };
 const translationButtons = findAll(document, '[data-act=translate-selection]', HTMLButtonElement);
 const translationOutputs = [$('#sp-translation'), $('#c-translation')];
+
+/** An in-memory Undo can restore the same selection and drag, but only in their original document visit. */
 const latePassages = new WeakMap();
 
 /** The note can open before PDF.js finishes reading the drag. Recover only its text for
@@ -27912,15 +27914,14 @@ async function recoverSelectionTranslation(region, downhill) {
   const read = dragPage(region.page);
   if (!read) return;
   const visit = captureVisit();
-  const seq = PICKSEQ;
   const page = await read.ready;
-  // Editing the note or pin kind leaves the selected passage unchanged.
-  if (!page || !currentVisit(visit) || seq !== PICKSEQ) return;
-  if (COMPOSE.current !== selection || releasedDrag(COMPOSE.box) !== drag || dragPage(region.page) !== read) return;
+  if (!page || !currentVisit(visit) || selection.pdf_build !== META?.pages_build || dragPage(region.page) !== read)
+    return;
   const { text } = initialChoice(page, region.frac, downhill);
   if (!text) return;
-  latePassages.set(selection, text);
-  await syncSelectionTranslation();
+  // A badge move advances the pick sequence without replacing the draft. Undo can also restore it after this read.
+  latePassages.set(selection, { visit, drag, text });
+  if (selectedPassage() === text) await syncSelectionTranslation();
 }
 
 /** Prefer the chosen mode, including an explicit area. A late passage is available only
@@ -27928,9 +27929,11 @@ async function recoverSelectionTranslation(region, downhill) {
 function selectedPassage() {
   const selection = COMPOSE.current;
   if (!selection?.pdf_build || selection.pdf_build !== META?.pages_build) return null;
-  const choice = selection.offline ? releasedDrag(COMPOSE.box)?.choice : dragChoice(selection);
-  if (!choice) return latePassages.get(selection) ?? null;
-  return choice.mode !== 'area' ? choice[choice.mode] : null;
+  const drag = releasedDrag(COMPOSE.box);
+  const choice = selection.offline ? drag?.choice : dragChoice(selection);
+  if (choice) return choice.mode !== 'area' ? choice[choice.mode] : null;
+  const late = latePassages.get(selection);
+  return late && late.drag === drag && currentVisit(late.visit) ? late.text : null;
 }
 
 let offeredPassage = null;

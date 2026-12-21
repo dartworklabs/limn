@@ -6,7 +6,8 @@ from urllib.parse import urlparse
 from limn.runtime.documents import Doc
 from limn.viewer.tests.test_viewer_search import PDF_READY, TEXT_GATE, build_dir, put_build, search_pdf
 
-from helpers import ps, records
+from helpers import add_pin, ps, records
+from helpers_access import actor
 from helpers_browser import VIEWPORTS, BrowserBase, settle
 from helpers_live import PDF_WORDS, LiveBase
 
@@ -154,6 +155,73 @@ class SelectionTranslation(BrowserBase):
             page.locator("#btn-save").click()
         [saved] = records(ps.APP.snapshot_pins())
         self.assertEqual((saved["note"], saved["quote"], saved["kind_req"]), (note, "Line 5", "question"))
+
+    def delayed_note(self, note):
+        """Open a resolved selection with a note while the PDF text layer is still loading."""
+        from playwright.sync_api import expect
+
+        page = self.view()
+        page.evaluate(TEXT_GATE)
+        popover = self.drag(page, wait_for_text=False, wait_for_idle=False)
+        expect(page.locator("#c-quote .q-t")).to_have_text("Line 5")
+        popover.get_by_role("textbox").fill(note)
+        popover.get_by_role("button", name="Details", exact=True).click()
+        expect(page.locator("#composer").get_by_role("button", name=OPEN_TRANSLATION)).to_be_hidden()
+        return page
+
+    def check_delayed_translation(self, page, note):
+        """Translate the original paragraph without changing the restored note or the server quote."""
+        from playwright.sync_api import expect
+
+        panel = page.locator("#composer")
+        expect(page.locator("#note")).to_have_value(note)
+        expect(page.locator("#c-quote .q-t")).to_have_text("Line 5")
+        translate = panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
+        expect(translate).to_be_visible()
+        translate.click()
+        expect(panel.locator(RESULT)).to_have_text("Translating…")
+        self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
+        page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+        expect(panel.locator(RESULT)).to_have_text(TRANSLATION)
+
+    def test_cancelling_a_badge_move_keeps_the_pending_passage(self):
+        """Relocating another pin leaves the draft's original drag available for translation."""
+        pin = {"file": str(self.main), "page": 1, "lo": 12, "hi": 13, "frac": [0.6, 0.3, 0.2, 0.05]}
+        add_pin({**pin, "note": "Earlier reading."}, actor(self.WHO))
+        note = "Check the station name."
+        page = self.delayed_note(note)
+        badge = page.locator(".mark button.mark-jump")
+        badge.drag_to(page.locator("#p1"), target_position={"x": 240, "y": 410})
+        page.locator("#banner [data-act=rp-apply]").wait_for()
+        page.locator("#banner").get_by_role("button", name="Cancel", exact=True).click()
+        page.evaluate("__text.all()")
+        self.check_delayed_translation(page, note)
+
+    def test_undo_restores_the_passage_whether_pdf_text_arrives_before_or_after_undo(self):
+        """A discarded note must stay closed until Undo, then translate its original drag in either order."""
+        from playwright.sync_api import expect
+
+        note = "Confirm this reading."
+        for before_undo in (True, False):
+            with self.subTest(before_undo=before_undo):
+                page = self.delayed_note(note)
+                page.keyboard.press("Escape")
+                panel = page.locator("#composer")
+                expect(panel).to_be_hidden()
+                if before_undo:
+                    page.evaluate("__text.all()")
+                    # A text cursor over the paragraph confirms that the original read has completed.
+                    paper = page.locator("#p1").bounding_box()
+                    x, y = PASSAGE_ENDPOINTS[0]
+                    page.mouse.move(paper["x"] + paper["width"] * x / 612, paper["y"] + paper["height"] * y / 792)
+                    page.locator("#p1.text-hit").wait_for()
+                    expect(panel).to_be_hidden()
+                    expect(page.locator('[data-act="translate-selection"]:not([hidden])')).to_have_count(0)
+                page.locator("#status").get_by_role("button", name="Undo", exact=True).click()
+                expect(panel).to_be_visible()
+                if not before_undo:
+                    page.evaluate("__text.all()")
+                self.check_delayed_translation(page, note)
 
     def test_long_pdf_selection_translates_locally_without_altering_the_draft_or_pin(self):
         """An explicit click translates the entire en→ko passage, and the result remains plain, unsaved text."""
