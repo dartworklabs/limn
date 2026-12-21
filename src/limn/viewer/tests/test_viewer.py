@@ -821,7 +821,7 @@ class FrontendMobileStructure(unittest.TestCase):
             self.assertIn("case '%s':" % act, HTML)
 
     def test_touch_css_targets_inputs_safe_area_and_selection_touch_action(self):
-        """Touch CSS: 44px controls, 16px inputs, safe areas, and exactly which rules set touch-action (PDF, grips, panel, sheet bar)."""
+        """Touch CSS reserves 44px controls and 16px inputs and limits which surfaces override native gestures."""
         css = HTML[HTML.index("<style>") : HTML.index("</style>")]
         coarse = css[css.index("@media (pointer:coarse){") :]
         coarse = coarse[: coarse.index("\n}")]
@@ -838,7 +838,7 @@ class FrontendMobileStructure(unittest.TestCase):
         # (a horizontal drag stays a pointer stream for the overlay's swipe; pinch keeps the browser's zoom), and
         # the narrow sheet's tool bar is none - the whole bar drags the sheet (input review 2026-09-26). A Markdown document has
         # no pages to scale: its #left adds pinch-zoom, so two fingers are the browser's zoom there (md-surface.css).
-        # The grip between the side-by-side panes is none too (split.css).
+        # In a visible split, the divider and inline tabs own the drag; the overflow list keeps vertical scrolling.
         css_nc = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.assertEqual(
             [x.strip() for x in re.findall(r"([^{}]*)\{[^{}]*touch-action", css_nc)],
@@ -856,12 +856,16 @@ class FrontendMobileStructure(unittest.TestCase):
                 "body.lay-narrow #bar1",
                 "body.md-surface #left",
                 "body.split-open:not(.revision-open) .split-divider",
+                "body.split-open:not(.revision-open) #doc-links [data-act=doc]",
+                "body.split-open:not(.revision-open) #doc-pop-list [data-act=doc]",
             ],
         )
         self.assertIn("body.md-surface #left{touch-action:pan-x pan-y pinch-zoom}", css_nc)
         self.assertRegex(css_nc, r"\n#right\{[^}]*touch-action:pan-y pinch-zoom\}")
         self.assertRegex(css_nc, r"\n#left\{[^}]*touch-action:pan-x pan-y\}")
         self.assertIn("body.selmode .pg{touch-action:none", css)
+        self.assertIn("body.split-open:not(.revision-open) #doc-links [data-act=doc]{touch-action:none;", css_nc)
+        self.assertIn("body.split-open:not(.revision-open) #doc-pop-list [data-act=doc]{touch-action:pan-y;", css_nc)
         self.assertNotIn("touch-action:pinch-zoom", css)
 
     def test_selection_uses_pointer_events_one_path(self):
