@@ -76,6 +76,10 @@ waits for builds and document transfers to finish. If a restart fails, Limn rest
 Use `limn auto-update check` to preview, `limn auto-update status` to see the last result and
 `limn auto-update disable` to stop future checks. Each account controls its own installation.
 
+In **Settings**, select **Check for updates** to see the latest stable release. With automatic updates enabled,
+the account operator can designate one existing owner with `limn auto-update allow-viewer paper tailscale alice@example.com`.
+That owner can confirm an immediate update and restart of the account’s running instances. Revoke with `limn auto-update deny-viewer`.
+
 If a proxy shares a port number, run `limn update --ref v0.4.82` once before enabling the schedule.
 The updater checks each running version without an agent token.
 

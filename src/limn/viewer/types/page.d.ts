@@ -294,6 +294,12 @@ interface PageElements {
   'trash-link': HTMLButtonElement;
   'trash-list': HTMLDivElement;
   'trash-note': HTMLParagraphElement;
+  'update-cancel': HTMLButtonElement;
+  'update-check': HTMLButtonElement;
+  'update-message': HTMLParagraphElement;
+  'update-notes': HTMLAnchorElement;
+  'update-panel': HTMLDivElement;
+  'update-version': HTMLElement;
   'vec-chip': HTMLSpanElement;
   'view-manuscript': HTMLButtonElement;
   'view-revisions': HTMLButtonElement;

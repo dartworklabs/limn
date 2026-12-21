@@ -76,6 +76,11 @@ Linux에서 사용자 systemd를 쓰면 인스턴스를 운영하는 계정마�
 설치 전에 `limn auto-update check`로 후보와 보류 사유를 확인할 수 있습니다.
 최근 결과는 `limn auto-update status`로 보고, 예약은 `limn auto-update disable`로 끕니다.
 
+**설정 → 업데이트 확인**에서 최신 정식 버전을 볼 수 있습니다. 자동 업데이트를 켠 계정의 운영자는
+`limn auto-update allow-viewer paper tailscale alice@example.com`으로 기존 소유자 한 명을 지정할 수 있습니다.
+지정한 소유자가 승인하면 이 계정에서 실행 중인 관리 서버를 함께 업데이트하고 재시작합니다.
+허가는 `limn auto-update deny-viewer`로 철회합니다.
+
 프록시와 포트 번호를 공유한다면 먼저 `limn update --ref v0.4.82`로 한 번 갱신하세요.
 자동 업데이트는 에이전트 토큰 없이 각 서버의 실행 버전만 확인합니다.
 

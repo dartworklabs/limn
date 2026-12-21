@@ -149,18 +149,18 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 
 | 역할 | 누가 이 역할인가 | 허용되는 POST |
 | --- | --- | --- |
-| `viewer` | `role` 이 `viewer` 인 사람, `role` 값을 알 수 없는 사람, 그리고 `people.json` 을 쓸 수 없는 동안 헤더로 들어온 모든 사람 | `/api/pick`, `/api/revision-build` 만(상태를 바꾸지 않는 계산). 그 밖은 `/api/hold` 를 포함해 모두 `403` |
-| `agent` | 모든 토큰, 헤더 없는 루프백 에이전트, `role` 이 `agent` 인 사람 | `/api/pins/{id}/confirm`, `/api/clear`, `/api/pins/{id}/purge` 를 뺀 전부. 셋은 `403` 이다. 판정 핀(`verdict` 를 단 `POST /api/pin`)도 만들지 못하고, 판정 핀을 지우거나(`/drop`) 되살리지(`/restore`) 못한다(`403 verdict_human`). 본문에 `review` 없이 닫으면 검토 대기로 가고, 답글은 규칙으로 핀을 다시 열지 않는다(§스레드 (답글)) |
-| `editor` | `role` 이 없거나 `editor` 인 사람 | `/api/clear` 와 `/api/pins/{id}/purge` 를 뺀 전부(`403`) |
-| `owner` | `role` 이 `owner` 인 사람, `local` 방식의 루프백 소유자 | 전부 |
+| `viewer` | `role` 이 `viewer` 인 사람, `role` 값을 알 수 없는 사람, 그리고 `people.json` 을 쓸 수 없는 동안 헤더로 들어온 모든 사람 | `/api/pick`, `/api/revision-build`, `/api/update/check` 만. 그 밖은 `/api/hold` 를 포함해 모두 `403` |
+| `agent` | 모든 토큰, 헤더 없는 루프백 에이전트, `role` 이 `agent` 인 사람 | 업데이트, 소유자 전용 작업, `/api/pins/{id}/confirm`은 `403` 이다. 판정 핀(`verdict` 를 단 `POST /api/pin`)도 만들지 못하고, 판정 핀을 지우거나(`/drop`) 되살리지(`/restore`) 못한다(`403 verdict_human`). 본문에 `review` 없이 닫으면 검토 대기로 가고, 답글은 규칙으로 핀을 다시 열지 않는다(§스레드 (답글)) |
+| `editor` | `role` 이 없거나 `editor` 인 사람 | 소유자 전용 작업을 제외한 전부 |
+| `owner` | `role` 이 `owner` 인 사람, `local` 방식의 루프백 소유자 | 즉시 설치는 계정 운영자가 별도로 지정해야 한다. 나머지는 전부 허용한다 |
 
-- `GET` 은 `GET /api/access`(`OWNER_READS`)를 뺀 모든 경로가 들어온 모든 역할에 열려 있다. `viewer` 도 핀 목록, `pins.md`, PDF를 읽는다. `GET /api/access` 는 `owner` 역할만 읽고 다른 역할과 토큰·루프백 에이전트는 `403 owner_only` 다.
+- `GET` 은 `GET /api/access`(`OWNER_READS`)와 지정 소유자의 `GET /api/update/status`를 뺀 모든 경로가 들어온 모든 역할에 열려 있다. `viewer` 도 핀 목록, `pins.md`, PDF를 읽는다. `GET /api/access` 는 `owner` 역할만 읽고 다른 역할과 토큰·루프백 에이전트는 `403 owner_only` 다.
 - 알 수 없는 `role` 값을 `viewer` 로 보는 것은 일부러다. 오타 난 역할이 전권이 되지 않고 가장 좁은 권한으로 닫힌다.
 - **`people.json` 을 쓸 수 없으면 닫힌다(fail closed).** 파일은 있는데 읽을 수 없거나(권한), UTF-8 JSON이 아니거나(잘림, 빈 파일, 깨진 JSON), `{"people": [...]}` 모양이 아니면, 그동안 헤더로 들어온 사람은 명단에 있든 없든 모두 `viewer` 이고 `--members-only` 는 `people.json` 으로는 아무도 들이지 않는다. 서버는 그 파일을 다시 쓰지 않고(§사람 목록) stderr에 경고를 한 번 남긴다. 파일이 없을 때(아무도 적히지 않은 새 인스턴스)는 모두 `editor` 다. 전에 읽은 역할을 계속 쓰지 않는 것은 답이 프로세스의 이력에 따라 달라지기 때문이다(재시작하면 바뀐다). 같은 원리로 `tokens.json` 을 못 읽으면 토큰을 하나도 받지 않는다. 토큰과 `local` 방식의 소유자는 이 파일을 읽지 않으므로 그대로다. 파일을 고치면(내용이든 권한이든) 재시작 없이 다음 요청부터 원래 역할이 돌아온다.
 - 역할은 `limn member role` 로 바꾸고, 재시작 없이 다음 요청부터 적용된다. 서버가 사람 항목을 다시 쓸 때도 `role` 은 그대로 둔다.
 - 번역 짝의 연결 스위치(`POST /api/pair-link`)는 `agent`·`editor`·`owner` 가 바꾸고, `viewer` 는 다른 변경 POST처럼 `403` 이다. 사용자가 에이전트에게 "연결 꺼 줘"라고 시킬 수 있어야 해서 `agent` 도 넣는다. 허용 목록에는 문서에 묶인 작업 `pair-link`(`DOCUMENT_OPERATIONS`)로 올라 있다(§번역 짝 문서).
 - 판정 핀은 `editor`·`owner` 인 사람만 만든다(§판정 핀 (`verdict`)). 역할만이 아니라 사람인지도 본다. 그래서 `role` 이 `agent` 인 사람과 토큰·헤더 없는 루프백 에이전트는 `403 verdict_human` 이고, `local` 방식의 루프백 소유자는 사람이라 만든다. 판단은 `Principal.authors_verdicts` 다.
-- 소유자만 부를 수 있는 변경 HTTP 경로는 여섯이다. `POST /api/clear`(0.2.1+, `OWNER_POSTS`)는 모든 핀을 한꺼번에 지우는 유일한 경로라서 확인 본문도 요구한다. `POST /api/pins/{id}/purge`(0.2.2+, `OWNER_POST_RE`)는 휴지통의 핀 하나를 영구 삭제한다(§엔드포인트). 멤버 변경은 관리 모드인 인스턴스에서 소유자가 HTTP로도 할 수 있다(`POST /api/access/managed`, `/api/members/add`·`role`·`remove`, 읽기는 `GET /api/access` — §접근 관리 (소유자 전용)). 그 넷은 `MEMBER_OPERATIONS` 로 등재돼 있고 등재가 곧 허용이다. 화면이 줄 수 있는 역할은 `viewer`·`editor` 뿐이고 마지막 `owner` 는 어느 문으로도 빠지지 않는다. 토큰과 그 밖의 설정은 그대로 CLI와 파일 수준이다(`limn token`). 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D6–D9([ADR-0002](../adr/0002-access-control.md) 의 "소유자 전용 작업은 당분간 CLI 수준" 을 멤버 관리에 대해서만 부분 대체한다).
+- 계정 업데이트 외에 소유자만 부를 수 있는 변경 HTTP 경로는 여섯이다. `POST /api/clear`(0.2.1+, `OWNER_POSTS`)는 모든 핀을 한꺼번에 지우는 유일한 경로라서 확인 본문도 요구한다. `POST /api/pins/{id}/purge`(0.2.2+, `OWNER_POST_RE`)는 휴지통의 핀 하나를 영구 삭제한다(§엔드포인트). 멤버 변경은 관리 모드인 인스턴스에서 소유자가 HTTP로도 할 수 있다(`POST /api/access/managed`, `/api/members/add`·`role`·`remove`, 읽기는 `GET /api/access` — §접근 관리 (소유자 전용)). 그 넷은 `MEMBER_OPERATIONS` 로 등재돼 있고 등재가 곧 허용이다. 화면이 줄 수 있는 역할은 `viewer`·`editor` 뿐이고 마지막 `owner` 는 어느 문으로도 빠지지 않는다. 토큰과 그 밖의 설정은 그대로 CLI와 파일 수준이다(`limn token`). 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D6–D9([ADR-0002](../adr/0002-access-control.md) 의 "소유자 전용 작업은 당분간 CLI 수준" 을 멤버 관리에 대해서만 부분 대체한다).
 
 `/api/meta` 와 `/api/people` 의 `me`, 그리고 `/api/people` 의 각 항목에 `role` 필드가 덧붙는다. `people.json` 에 없는 사람(예: 옛 핀의 작성자)은 `editor` 로 나온다. `people.json` 을 쓸 수 없는 동안은 모두 `viewer` 로 나온다.
 
@@ -284,6 +284,18 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 | `GET` | `/api/people` | @태그 후보 `{people:[{login,name,pic?,last_seen?,role}], me}` — §@태그·사람·이벤트. `role` 과 `me.role` 은 §인증. 쓰기 없음 |
 
 **관리용 `X-Limn-Readiness` 헤더.** 관리 서버에 직접 연결한 로컬 업데이트 관리자의 `GET /api/version`에만 허용한다. 양 끝과 Host가 IPv4 루프백이고 쿼리·전달 헤더·다른 인증 자료가 없어야 한다. 인스턴스·PID·포트·메서드·경로에 묶인 일회성 증명을 10초 동안 검사한다. 세션이나 문서 권한은 생기지 않는다. 일반 요청의 인증과 버전 응답은 그대로다.
+
+### 정식 버전 확인과 설치
+
+세 경로에 문서 선택자나 쿼리를 보내지 않는다. 토큰, 에이전트, 준비 검사 신원은 사용할 수 없다. POST는 기존 출처와 JSON 검사를 거친다. 잘못된 본문은 `400 bad_update`다.
+
+| 요청 | 권한과 응답 |
+| --- | --- |
+| `POST /api/update/check` · `{}` | 사람만 호출한다. 공식 GitHub 최신 릴리스를 조회해 `current`, `latest`, `status`를 반환한다. 버전 상태는 `current`, `available`, `disabled`, `busy`다. 조회 실패는 `unavailable`, 빈도 제한은 `limited`로 표시하고 버전은 생략한다. 지정한 소유자에게만 설치 후보의 일회용 `ticket`과 재시작할 서버 수 `count`를 준다. |
+| `POST /api/update/apply` · `{"ticket":"…"}` | 지정한 현재 소유자가 승인한다. 3분 동안 유효한 표는 해당 서버와 로그인, 현재 버전, 공식 릴리스와 태그 커밋, 실행 중인 서버 집합과 PID에 묶인다. 접수하면 `status: queued`, `version`, `ticket`을 반환한다. 만료·재사용은 `expired`, 보류는 `busy`, 실행 실패는 `failed`다. |
+| `GET /api/update/status` | 지정 소유자만 최근 결과를 읽는다. 기록이 없으면 `idle`, 있으면 `status`(`queued`, `preparing`, `updated`, `busy`, `rolled_back`, `failed`), `ticket`, `version`, `at`(Unix 초)를 준다. 설치를 예약하지 않는다. |
+
+다시 확인할 수 있는 시점을 알면 `retry`에 남은 초를 담는다. 서버마다 조회 결과를 45초간 재사용하고 같은 로그인은 5초마다 확인할 수 있다. 동시에 들어온 조회는 외부 요청을 중복하지 않는다. 허가 설정은 [인스턴스 관리](instances.md) §설정에서 바로 업데이트를 따른다.
 
 ### 접근 관리 (소유자 전용)
 

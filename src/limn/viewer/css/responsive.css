@@ -118,6 +118,14 @@ body.revision-open :is(#btn-actual,#m-actual){display:none}   /* the comparison 
 #more .more-foot{display:flex;align-items:baseline;gap:var(--space-2);min-height:var(--hit);border-top:1px solid var(--border);padding-top:var(--space-1)}
 #more .more-brand{display:inline-block;height:var(--hit);color:var(--foreground);font-size:var(--text-base);line-height:var(--hit);white-space:nowrap}   /* its box is the line it asks for: the wordmark's and the version's ink shifts (--ink-word, --ink-ver) grew the line box by 0.7-0.8px, and the menu's bottom edge and a phone's whole sheet stood that far between pixels */
 #more .m-ver{color:var(--muted-foreground);font-variant-numeric:tabular-nums;vertical-align:calc(-1 * var(--ink-ver,0px))}
+#more #update-check{align-self:center;color:var(--primary);font-size:var(--text-sm);white-space:nowrap;padding-inline:var(--space-1)}
+#more[data-group=settings]:has(#update-panel:not([hidden])) :is(.more-view,.more-grid){display:none}
+#more #update-panel{border-top:1px solid var(--border);padding:var(--space-3);font-size:var(--text-base)}
+#update-version{font-variant-numeric:tabular-nums}
+#update-message{margin:var(--space-1) 0;color:var(--muted-foreground);overflow-wrap:anywhere}
+#update-panel .update-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:var(--space-1);margin-top:var(--space-2)}
+#update-panel a{color:var(--primary);margin-right:auto;font-size:var(--text-sm);display:inline-flex;align-items:center;min-height:var(--hit)}
+#update-panel button{font-size:var(--text-base);padding-inline:var(--space-2)}
 #more .more-foot button{gap:var(--space-1)}
 #more .more-foot [data-act=help] .ic{transform:translateY(var(--help-chev,0px))}   /* on [도움말]'s ink centre (footInk) */
 @media (hover:hover){#more .seg button:not(.on):where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent)}}
@@ -982,4 +990,10 @@ body.band-phone{--sheet-gap:calc(var(--hit) + var(--phone-top-inset))}
   @container section (max-width:230px){
     body.doc-header #bar1 #btn-more{display:none}
   }
+}
+
+@media (max-width:400px){
+  #more .more-foot{gap:var(--space-1)}
+  body.compact #more .more-foot .more-brand{padding-left:0}
+  body.compact #more .more-foot [data-act=help]{padding-inline:var(--space-1)}
 }
