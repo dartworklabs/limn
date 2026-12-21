@@ -4,7 +4,8 @@ FrontendColourRoles checks token pairs - a token on the surfaces named in a list
 on a surface nobody listed, or dim it with an opacity, and pass: the excerpt's context line numbers drew the muted
 text at 70% (3.4:1 in light, 4.0:1 under a dark hover) and the light subtle text sat on a hover's --accent at 3.8:1.
 This walks the page as Chromium draws it instead. In each state - cards (a suggestion's warning line too), done rows,
-the Trash, notices, the outline, the documents bar, its popover and the navigation sheet, the composer's excerpt,
+the Trash, notices, the outline, the documents bar, its popover and the navigation sheet, the split pane's tab labels
+and header, the composer's excerpt,
 verdict row and suggestion switch on the manuscript (its editor before and after its first read, a note that may join an
 overlapped pin and tags one of two people with one name), the reviewer's PDF and the figure, the page verdict lines, the
 changes view's commit list and diffs, an instance with no pins, with a real mouse on rows and keyboard focus - it reads
@@ -434,7 +435,6 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     "#doc-select-wrap label": (TEXT, "the documents select's label: no rule shows #doc-select-wrap in any band"),
     "#more .m-l small": (TEXT, "[도구 및 설정]'s '지금 밝게' under the system theme: the walk sets the theme"),
     "#revision-more": (TEXT, "the commit list's [더 보기]: needs more commits than one page of the list"),
-    "#split-head": (TEXT, "the side pane's head, its page indicator: the walk opens no side-by-side view"),
     ".ov-no": (TEXT, "the figure overlay's page number: needs a figure with two builds in the changes view"),
     ".ov-none": (TEXT, "the figure overlay's missing page: needs a figure with two builds in the changes view"),
     ".pv button.pv-note .ic-pencil": (
@@ -996,6 +996,18 @@ class ContrastWalk(BrowserBase):
         self.look(page, "composer on a figure element", "#composer")
         page.context.close()
 
+    def scene_split(self):
+        """Read the desktop split view's two tab labels and the side pane's page indicator."""
+        page = self.open(2, **DEVICES[self.device])
+        page.click("#split-open")
+        page.wait_for_selector("#split-body .sp-pg img")
+        for doc in ("ms", "fig"):
+            page.wait_for_selector(f"#doc-links [data-doc={doc}] .tab-pane")
+        settle(page)
+        self.look(page, "split document tabs", "#doc-links")
+        self.look(page, "split pane header", "#split-head")
+        page.context.close()
+
     def scene_changes(self):
         """The changes view: its commit list with the painted range, each commit row hovered; the source diff's added and
         removed rows; the review pin's diff, its range highlighted on an unchanged line, and its comparison with the
@@ -1127,13 +1139,14 @@ class ContrastWalk(BrowserBase):
         page.context.close()
 
     def walk(self):
-        """Run every scene on the desktop and the phone, and the list on the foldable, collecting self.short, self.used,
-        self.rules and self.excused."""
+        """Run the shared scenes on desktop and phone, the split on desktop, and the list on foldable and tablet."""
         self.short, self.used, self.rules, self.excused = [], set(), set(), set()
         for self.device in DEVICES:
             self.scene_list()
             if self.device in ("fold", "tablet"):
                 continue
+            if self.device == "desktop":
+                self.scene_split()
             self.scene_composer()
             self.scene_documents()
             self.scene_changes()

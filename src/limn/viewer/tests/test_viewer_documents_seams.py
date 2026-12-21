@@ -385,7 +385,7 @@ class Navigation(unittest.TestCase):
         )
 
     def test_the_document_menu_closes_the_page_list_without_giving_the_focus_back(self):
-        """openDocMenu closes the page list's popover (back false) right after the tip, before drawing itself."""
+        """The document menu dismisses the page list without returning focus and fits after drawing pane labels."""
         got = run(
             r"""
             const DOCS=[]; const COARSE_POINTER_QUERY={matches:false};
@@ -393,13 +393,16 @@ class Navigation(unittest.TestCase):
             class HTMLElement { focus() {} scrollIntoView() {} }
             const document={querySelector:()=>new HTMLElement()};   // the current document's row
             function hideTip(){LOG.push(['hideTip']);} function drawDocMenu(){LOG.push(['drawDocMenu']);}
+            function drawTabHints(){LOG.push(['drawTabHints']);}
             function placeDocMenu(){LOG.push(['placeDocMenu']);}
             """,
             extract_js_fn("findMaybe"),
             extract_js_fn("openDocMenu"),
             "openDocMenu(); console.log(JSON.stringify(LOG));",
         )
-        self.assertEqual(got, [["hideTip"], ["closePageList", False], ["drawDocMenu"], ["placeDocMenu"]])
+        self.assertEqual(
+            got, [["hideTip"], ["closePageList", False], ["drawDocMenu"], ["drawTabHints"], ["placeDocMenu"]]
+        )
 
 
 class Updates(unittest.TestCase):

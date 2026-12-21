@@ -648,6 +648,25 @@ class WithSearch(ManyDocsBase):
             self.assertEqual(self.row(page)["n"], 0)
 
 
+class SplitFilter(ManyDocsBase):
+    """The overflow filter offers the same pane shortcut as its document rows."""
+
+    def test_shift_enter_in_the_filter_opens_its_first_match_on_the_side(self):
+        """Shift+Enter chooses the filtered match for the side while leaving the main document in place."""
+        page = self.view(BARS["desktop 1440x900"])
+        page.click("#split-open")
+        page.wait_for_selector("#split-body .sp-pg img")
+        self.open_menu(page)
+        field = page.locator("#doc-pop-in")
+        field.fill("Second-round")
+        self.assertTrue(page.is_visible("#doc-pop-list [data-doc=r2]"))
+        self.assertFalse(page.is_visible("#doc-pop-list [data-doc=ms]"))
+        field.press("Shift+Enter")
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=ms&side=r2")
+        self.assertFalse(page.is_visible("#doc-pop"))
+
+
 # A focused control's ring as drawn: its outline (style, width, offset), the box the ring's outer edge makes, every box
 # that clips it - each ancestor that does not let its content overflow, and the nav bar's band under the instance's 4px
 # stripe (the bar's box less its top padding) when the control is in the bar - and how far the ring's inner edge stands

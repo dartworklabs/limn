@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Drag a document tab into either pane in Side by side to replace that pane's
+  document. Tabs name their position, including **Both** for a shared document.
+  Shift-click a tab to open it in the side pane, or use Shift+Enter on a tab or
+  in the document filter.
+
 ## 0.4.95 — 2026-12-22
 
 - Operators can authorize multiple existing owners on one server with

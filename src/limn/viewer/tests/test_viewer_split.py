@@ -132,6 +132,19 @@ class SplitBase(BrowserBase):
         )
         settle(page)
 
+    def center(self, page, selector):
+        """Return the center of the visible tab or pane for pointer input."""
+        target = page.locator(selector)
+        self.assertTrue(target.is_visible(), selector)
+        rect = target.bounding_box()
+        return rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+
+    def move_tab(self, page, tab, target):
+        """Press a tab and move to the target without dropping it yet."""
+        page.mouse.move(*self.center(page, tab))
+        page.mouse.down()
+        page.mouse.move(*self.center(page, target), steps=8)
+
     def side_scroll(self, page, top):
         page.evaluate("t => { const b = document.querySelector('#split-body'); b.scrollTop = t; }", top)
         settle(page)
@@ -263,6 +276,190 @@ class DocumentViewMode(SplitBase):
         self.assertEqual(page.get_attribute("#ns-view [data-mode=revisions]", "aria-checked"), "true")
         page.tap("#ns-view [data-mode=manuscript]")
         page.wait_for_selector("#left")
+
+
+class DocumentTabTargets(SplitBase):
+    """A document tab can target either pane when both are visible."""
+
+    def test_a_mouse_drop_changes_only_the_target_pane(self):
+        """A side drop renders a source read-only, then a main drop can open the same document in both panes."""
+        page = self.view()
+        self.open_split(page)
+        note_tab = "#doc-links [data-doc=nt]"
+        self.move_tab(page, note_tab, "#split-body")
+        self.assertTrue(page.get_by_text("옆 칸에 열기 · 노트", exact=True).is_visible())
+        self.assertEqual(urlparse(page.url).fragment, "doc=ms&side=fig")
+        page.mouse.up()
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=ms&side=nt")
+        side_heading = page.locator("#split-body h1")
+        self.assertEqual(side_heading.inner_text(), "서론")
+        page.locator("#split-body p").first.click()
+        settle(page)
+        self.assertFalse(page.is_visible("#composer"))
+
+        self.move_tab(page, note_tab, "#pdf-center")
+        self.assertTrue(page.get_by_text("주 칸에 열기 · 노트", exact=True).is_visible())
+        page.mouse.up()
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=nt&side=nt")
+        self.assertEqual(page.inner_text("#md h1"), "서론")
+        self.assertEqual(side_heading.inner_text(), "서론")
+
+        page.click("#doc-links [data-doc=rv]")
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=rv&side=nt")
+
+    def test_a_touch_drop_targets_the_lower_pane_when_stacked(self):
+        """Dragging the active tab by touch can duplicate its document without moving the main pane."""
+        page = self.view(device=VIEWPORTS["fold inner 673x841"])
+        self.open_split(page)
+        self.assertEqual(page.get_attribute("#split-grip", "aria-orientation"), "horizontal")
+        finger = Finger(page.context.new_cdp_session(page))
+        finger.down(*self.center(page, "#doc-links [data-doc=ms]")).glide(*self.center(page, "#split-body")).up()
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=ms&side=ms")
+        self.assertTrue(page.is_visible("#split-body .sp-pg img"))
+        self.assertFalse(page.is_visible("#more"))
+
+    def test_a_cancelled_touch_drag_clears_the_preview(self):
+        """A browser touch cancellation dismisses the preview and leaves both documents alone."""
+        page = self.view(device=VIEWPORTS["fold inner 673x841"])
+        self.open_split(page)
+        session = page.context.new_cdp_session(page)
+        Finger(session).down(*self.center(page, "#doc-links [data-doc=ms]")).glide(*self.center(page, "#split-body"))
+        preview = page.get_by_text("옆 칸에 열기 · 본문", exact=True)
+        self.assertTrue(preview.is_visible())
+        session.send("Input.dispatchTouchEvent", {"type": "touchCancel", "touchPoints": []})
+        settle(page)
+        self.assertFalse(preview.is_visible())
+        self.assertEqual(urlparse(page.url).fragment, "doc=ms&side=fig")
+
+    def test_escape_and_dropping_outside_cancel_a_tab_drag(self):
+        """Dismiss the preview without navigating, including when the released pointer returns to the tab row."""
+        page = self.view()
+        self.open_split(page)
+        note_tab = "#doc-links [data-doc=nt]"
+        preview = page.get_by_text("옆 칸에 열기 · 노트", exact=True)
+        for cancel in ("escape", "outside"):
+            with self.subTest(cancel=cancel):
+                self.move_tab(page, note_tab, "#split-body")
+                try:
+                    self.assertTrue(preview.is_visible())
+                    if cancel == "escape":
+                        page.keyboard.press("Escape")
+                    else:
+                        page.mouse.move(*self.center(page, note_tab), steps=8)
+                    self.assertFalse(preview.is_visible())
+                finally:
+                    page.mouse.up()
+                settle(page)
+                self.assertEqual(urlparse(page.url).fragment, "doc=ms&side=fig")
+        page.click(note_tab)
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=nt&side=fig")
+
+    def test_entering_changes_cancels_an_in_progress_tab_drop(self):
+        """Keyboard view changes dismiss a preview and prevent the previous drag from resuming."""
+        page = self.view()
+        self.open_split(page)
+        self.move_tab(page, "#doc-links [data-doc=nt]", "#pdf-center")
+        preview = page.get_by_text("주 칸에 열기 · 노트", exact=True)
+        self.assertTrue(preview.is_visible())
+
+        page.locator("#view-revisions").press("Enter")
+        page.wait_for_selector("#revision-view")
+        preview_in_changes = preview.is_visible()
+        page.locator("#view-manuscript").press("Enter")
+        page.wait_for_selector("#split")
+        page.mouse.up()
+        settle(page)
+        self.assertEqual((urlparse(page.url).fragment, preview_in_changes), ("doc=ms&side=fig", False))
+
+    def test_shift_targets_the_side_only_while_it_is_visible(self):
+        """Shift+click opens the side when visible and remains a main switch in Changes and in single-pane view."""
+        page = self.view()
+        self.open_split(page)
+        page.click("#doc-links [data-doc=rv]", modifiers=["Shift"])
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=ms&side=rv")
+        page.click("#view-revisions")
+        page.wait_for_selector("#revision-view")
+        self.assertFalse(page.is_visible("#split"))
+        page.locator("#doc-links [data-doc=rv]").press("Shift+Enter")
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=rv&side=rv")
+        self.assertTrue(page.is_visible("#revision-view"))
+        page.click("#view-manuscript")
+        page.click("#split-close")
+        page.click("#doc-links [data-doc=ms]", modifiers=["Shift"])
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=ms")
+        self.assertFalse(page.is_visible("#split"))
+
+
+class DocumentTabPaneLabels(SplitBase):
+    """The visible document tabs name the pane each document occupies."""
+
+    def assert_pane_labels(self, page, expected):
+        """Read the visible labels attached to individual document tabs."""
+        labels = {}
+        for tab in page.locator("#doc-links [data-doc]:visible").all():
+            label = tab.locator(".tab-pane:visible")
+            if label.count():
+                labels[tab.get_attribute("data-doc")] = label.inner_text()
+        self.assertEqual(labels, expected)
+
+    def test_pane_labels_follow_switches_and_disappear_when_split_is_hidden(self):
+        """Only displayed documents have labels, including a single label when both panes show one document."""
+        page = self.view()
+        self.assert_pane_labels(page, {})
+        self.open_split(page)
+        self.assert_pane_labels(page, {"ms": "왼쪽", "fig": "오른쪽"})
+
+        page.click("#doc-links [data-doc=rv]")
+        settle(page)
+        self.assert_pane_labels(page, {"rv": "왼쪽", "fig": "오른쪽"})
+        self.choose(page, "rv")
+        self.assert_pane_labels(page, {"rv": "양쪽"})
+
+        page.click("#view-revisions")
+        page.wait_for_selector("#revision-view")
+        self.assert_pane_labels(page, {})
+        page.click("#view-manuscript")
+        page.wait_for_selector("#split")
+        self.assert_pane_labels(page, {"rv": "양쪽"})
+        page.click("#split-close")
+        self.assert_pane_labels(page, {})
+
+    def test_english_pane_labels_follow_the_stacked_layout(self):
+        """Opening the pin panel on a mid-width screen changes the pane words from left and right to top and bottom."""
+        page = self.view(device={"viewport": {"width": 877, "height": 901}}, lang="en")
+        self.open_split(page)
+        self.assert_pane_labels(page, {"ms": "Left", "fig": "Right"})
+        page.click("#nav-side")
+        settle(page)
+        self.assertEqual(page.get_attribute("#split-grip", "aria-orientation"), "horizontal")
+        self.assert_pane_labels(page, {"ms": "Top", "fig": "Bottom"})
+        self.choose(page, "ms")
+        self.assert_pane_labels(page, {"ms": "Both"})
+
+    def test_stacked_english_touch_labels_keep_all_tabs_visible(self):
+        """At 673px the position labels fit below the names without folding tabs away or growing the bar."""
+        page = self.view(device=VIEWPORTS["fold inner 673x841"], lang="en")
+        tabs = page.locator("#doc-links [data-doc]:visible")
+        self.assertEqual(tabs.count(), len(self.docs))
+        bar_height = box(page, "#doc-nav")["height"]
+        self.open_split(page)
+
+        self.assertEqual(tabs.count(), len(self.docs))
+        self.assertEqual(box(page, "#doc-nav")["height"], bar_height)
+        self.assert_pane_labels(page, {"ms": "Top", "fig": "Bottom"})
+        for doc in ("ms", "fig"):
+            tab = f"#doc-links [data-doc={doc}]"
+            name = box(page, f"{tab} .lbl")
+            pane = box(page, f"{tab} .tab-pane")
+            self.assertGreaterEqual(pane["y"], name["y"] + name["height"])
 
 
 class OpenAndClose(SplitBase):
@@ -1004,6 +1201,44 @@ class BarRoom(SplitBase):
                 if not wide:
                     self.assertFalse(page.is_visible(right))
                 page.close()
+
+
+class OverflowDocumentTabs(SplitBase):
+    """Side selection is available from the overflow document list by drag or keyboard."""
+
+    SPECS = BarRoom.SPECS
+
+    def overflow_view(self):
+        """Open the split at a width where the code document is in the overflow list."""
+        page = self.view(device={"viewport": {"width": 720, "height": 900}})
+        self.open_split(page)
+        self.assertFalse(page.is_visible("#doc-links [data-doc=tx]"))
+        page.click("#doc-more")
+        return page
+
+    def test_dropping_an_overflow_row_closes_the_menu_and_updates_the_target(self):
+        """An overflow row drops into the side without activating its ordinary main-pane action."""
+        page = self.overflow_view()
+        self.move_tab(page, "#doc-pop-list [data-doc=tx]", "#split-body")
+        page.mouse.up()
+        settle(page)
+        self.assertEqual(urlparse(page.url).fragment, "doc=ms&side=tx")
+        self.assertFalse(page.is_visible("#doc-pop"))
+
+    def test_shift_enter_chooses_the_side_and_closes_the_overflow(self):
+        """Shift+Enter on a hidden tab's row differs from ordinary Enter only in the pane it updates."""
+        page = self.overflow_view()
+        page.locator("#doc-pop-list [data-doc=tx]").press("Shift+Enter")
+        settle(page)
+        self.assertFalse(page.is_visible("#doc-pop"))
+        self.assertEqual(urlparse(page.url).fragment, "doc=ms&side=tx")
+        self.assertIn("value_001 = 1", page.locator("#split-body [data-line]").first.inner_text())
+
+        page.click("#doc-more")
+        page.locator("#doc-pop-list [data-doc=tx]").press("Enter")
+        settle(page)
+        self.assertFalse(page.is_visible("#doc-pop"))
+        self.assertEqual(urlparse(page.url).fragment, "doc=tx&side=tx")
 
 
 # What the head's chooser needs for its document's whole name and the width it has: the width the engine itself gives a
