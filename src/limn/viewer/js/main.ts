@@ -273,7 +273,7 @@ import { closePin, confirmPin, dropPin, purgePin, trashRestore, unclaimPin } fro
 import { setAssignNewValue, setAssignNewTouched } from './composer/state-assignee.ts';
 import { watchMentions, mentionApply, renderAssignEdit, renderAssignNew } from './composer/input-mentions.ts';
 import { renderReplyOutcome, replyNote } from './pins/view-reply.ts';
-import { openMarkReview, dismissMarkReview } from './pins/view-mark-review.ts';
+import { reviewAt, openMarkReview, dismissMarkReview } from './pins/view-mark-review.ts';
 import { showInlineChange } from './pins/flow-inline-change.ts';
 import { closeReply, openReply, sendReply } from './pins/flow-reply.ts';
 import { growEditedField, cancelEdit, openEdit, saveEdit, editSnip } from './pins/flow-edit.ts';
@@ -624,7 +624,9 @@ document.addEventListener('click', (event) => {
     copyText(copier.dataset.copy || '', copier);
     return;
   }
-  const control = findClosest(target, '[data-act]', HTMLElement);
+  const action = findClosest(target, '[data-act]', HTMLElement);
+  const hit = !action && !SELMODE ? reviewAt(target, event) : undefined;
+  const control = action || hit?.button;
   if (!control) {
     openTappedCard(target);
     return;
@@ -1031,16 +1033,22 @@ document.addEventListener('click', (event) => {
       break;
     case 'mark-jump':
       if (id !== null) {
-        openMarkReview(id, event.detail === 0, {
-          confirmPin,
-          openReply,
-          showInlineChange,
-          showCard(pin, keyboard) {
-            visitPin(pin, true);
-            if (keyboard) focusCard(pin);
+        // Settle the list and manuscript first: revealing a card can replace the badge and resize the pane.
+        if (SIDE_OPEN) visitPin(id, true, hit?.piece);
+        openMarkReview(
+          id,
+          event.detail === 0,
+          {
+            confirmPin,
+            openReply,
+            showInlineChange,
+            showCard(pin, keyboard) {
+              visitPin(pin, true);
+              if (keyboard) focusCard(pin);
+            },
           },
-        });
-        if (SIDE_OPEN) visitPin(id, true);
+          hit?.piece,
+        );
       }
       break;
     case 'close':

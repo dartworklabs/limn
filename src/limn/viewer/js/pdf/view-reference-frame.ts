@@ -36,8 +36,19 @@ function positionReference(panel: HTMLElement, source: HTMLElement) {
     bounds = source.getBoundingClientRect();
   const below = area.top + area.height - bounds.bottom - gap,
     above = bounds.top - gap - area.top;
-  const width = Math.min(area.width, Math.max(760, area.width * 0.84));
-  const height = Math.min(area.height * 0.78, Math.max(above, below));
+  const width = Math.min(area.width, Math.max(760, area.width * 0.9));
+  const height = Math.min(area.height * 0.9, Math.max(above, below));
+  // For a link halfway down a column, the space beside it can show much more of the target.
+  const before = bounds.left - gap - area.left;
+  const after = area.left + area.width - bounds.right - gap;
+  const sideWidth = Math.min(width, Math.max(before, after));
+  const sideHeight = area.height * 0.9;
+  if (sideWidth >= Math.max(320, width * 0.68) && sideHeight >= 100 && sideWidth * sideHeight > width * height * 1.1) {
+    const left = after >= before ? bounds.right + gap : bounds.left - gap - sideWidth;
+    const top = bounds.top + (bounds.height - sideHeight) / 2;
+    place(panel, bounded({ left, top, width: sideWidth, height: sideHeight }, area));
+    return true;
+  }
   if (width < 172 || height < 100) return false;
   const left = Math.max(area.left, Math.min(bounds.left + (bounds.width - width) / 2, area.left + area.width - width));
   place(panel, { width, height, left, top: below >= above ? bounds.bottom + gap : bounds.top - gap - height });

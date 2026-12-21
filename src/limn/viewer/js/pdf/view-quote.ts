@@ -237,8 +237,7 @@ function inSourceBox(frac: number[], boxes: MarkPiece[], previous?: number[]) {
 
 // Count complete matches within the current source range. A repeated phrase
 // elsewhere on the page says nothing about the passage in this paragraph.
-function matchedQuote(page: SearchPage, quote: string, boxes: MarkPiece[]): MarkPiece[] | null {
-  const text = searchFold(quote).t.trim();
+function matchedQuote(page: SearchPage, text: string, boxes: MarkPiece[]): MarkPiece[] | null | false {
   if (!text) return null;
   const matches = searchFind(page.flow, searchPattern(text));
   let result: MarkPiece[] | null = null;
@@ -251,10 +250,40 @@ function matchedQuote(page: SearchPage, quote: string, boxes: MarkPiece[]): Mark
       pieces.push({ page: boxes[0].page, frac });
     }
     if (!pieces.length || pieces.length !== match.length) continue;
-    if (result) return null;
+    if (result) return false; // A shorter phrase cannot disambiguate a repeated quotation.
     result = pieces;
   }
-  return result;
+  // If the intact quote still exists outside the box, a substring inside is too weak.
+  return result || (matches.length ? false : null);
+}
+
+// Short edits often replace the first or last words of a selection. Only trust a surviving
+// majority of whole words within a verified source box. Never search the document for these fragments.
+function localQuote(page: SearchPage, quote: string, boxes: MarkPiece[], estimated: boolean) {
+  const text = searchFold(quote).t.trim();
+  const exact = matchedQuote(page, text, boxes);
+  if (exact !== null || !estimated || text.length > 48) return exact || null;
+  const words = text.split(' ');
+  const length = text.replaceAll(' ', '').length;
+  const fragments = new Set<string>();
+  for (let i = 1; i < words.length; i++) {
+    for (const part of [words.slice(i).join(' '), words.slice(0, i).join(' ')]) {
+      const letters = part.match(/\p{L}/gu) || [];
+      const size = part.replaceAll(' ', '').length;
+      if (size < length * 0.55 || new Set(letters).size < 2) continue;
+      if (size >= 7 || (size >= 4 && /[\p{Script=Hangul}\p{Script=Han}]/u.test(part))) fragments.add(part);
+    }
+  }
+  let best: MarkPiece[] | null = null;
+  for (const part of [...fragments].sort((left, right) => right.length - left.length)) {
+    const found = matchedQuote(page, part, boxes);
+    if (found === false) return null;
+    if (!found) continue;
+    const prior: MarkPiece[] | null = best;
+    if (prior && !found.every(({ frac }) => inSourceBox(frac, prior))) return null;
+    best = prior || found;
+  }
+  return best;
 }
 
 function pinQuotePieces(pin: Pin): MarkPiece[] | null {
@@ -277,7 +306,7 @@ function pinQuotePieces(pin: Pin): MarkPiece[] | null {
   const number = boxes[0]?.page;
   if (!number || !boxes.every((piece) => piece.page === number)) return null;
   const page = measuredPage(number);
-  return page ? matchedQuote(page, pin.quote || '', boxes) : null;
+  return page ? localQuote(page, pin.quote || '', boxes, !!pin.est) : null;
 }
 export {
   inSourceBox,

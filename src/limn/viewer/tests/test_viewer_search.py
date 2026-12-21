@@ -1135,6 +1135,21 @@ class PinReading(SearchBase):
             page.locator('.mark[data-pin="702"]').evaluate("e=>getComputedStyle(e).backgroundColor"), "rgba(0, 0, 0, 0)"
         )
 
+    def test_short_quote_requires_a_unique_surviving_phrase_inside_the_source_range(self):
+        page = self.view()
+        result = page.evaluate("""async()=>{
+            const sheet = await dragPage(1).ready;
+            const boxes=[{page:1,frac:[0,0,1,1]}];
+            const probe=(before,after)=>{
+                const row=sheet.flow.rows[0];
+                const fake={...sheet,flow:{t:after,rows:[{...row,at:0,cut:0,n:after.length}]}};
+                return !!localQuote(fake,before,boxes,true);
+            };
+            return [probe('이후 22개월','22개월 연속 운영'),probe('전이 유지와 부정 전이','사전학습 유지와 부정 전이'),
+                probe('이후 22개월','22개월 및 22개월'),probe('이후 20260101','20260101'),probe('이후 22개월','영역 밖')];
+        }""")
+        self.assertEqual(result, [True, True, False, False, False])
+
     def test_done_number_reads_only_its_scoped_git_replacement(self):
         page = self.view()
         requests = []
@@ -1696,6 +1711,22 @@ class SearchFinds(SearchBase):
         self.assertFalse(page.is_visible("#sel-pop"))
         page.keyboard.press("Escape")
         preview.wait_for(state="hidden")
+
+    def test_midpage_reference_uses_the_space_beside_the_link(self):
+        page = self.reference_page(device(1920, 900, touch=False, dpr=1))
+        link = page.locator("#p1 .pdf-ref").first
+        link.evaluate("""el=>{
+          const pane=document.getElementById('left').getBoundingClientRect();
+          Object.assign(el.style,{position:'fixed',left:(pane.left+pane.width*0.13)+'px',top:'52%'});
+        }""")
+        link.hover()
+        page.wait_for_selector(".ref-preview canvas")
+        frame = page.locator(".ref-preview").bounding_box()
+        self.assertGreater(frame["x"], link.bounding_box()["x"] + link.bounding_box()["width"])
+        self.assertGreater(frame["height"], page.locator("#left").bounding_box()["height"] * 0.83)
+        self.assertTrue(
+            page.locator(".ref-body").evaluate("e=>e.clientHeight/e.querySelector('canvas').offsetHeight>0.45")
+        )
 
     def test_touch_resize_reference_frame(self):
         page = self.reference_page(PHONES["phone 390x844"])

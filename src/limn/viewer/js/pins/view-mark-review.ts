@@ -7,29 +7,63 @@ import { popPlace } from '../composer/view-selection-popover.ts';
 import { pdoc, pinHasComparison } from '../documents/state.ts';
 import { canConfirmReview } from '../documents/view-meta.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
-import { $, eventElement, findElement, findMaybe } from '../platform/dom.ts';
+import { $, eventElement, findAll, findElement, findMaybe } from '../platform/dom.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translate, translateTemplate, TIP_TEXT } from '../platform/i18n.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { parkReply } from './view-reply.ts';
-import { REVIEW_PICK } from './view-review-pick.ts';
 
 interface MarkReview {
   panel: HTMLElement;
   shown: ReviewClose;
   preview: boolean;
+  piece?: HTMLElement;
   visit: number;
   stop: AbortController;
 }
 let current: MarkReview | null = null;
 
 function reviewable(id: number) {
-  if (REVIEW_PICK || !canConfirmReview()) return;
-  return REVIEW_ALL.find((pin) => pin.id === id && pdoc(pin) === DOC && isMe(pin.author));
+  if (!canConfirmReview()) return;
+  return REVIEW_ALL.find((pin) => pin.id === id && pdoc(pin) === DOC);
 }
 
 function badge(id: number) {
   return findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement);
+}
+
+// Marks must remain transparent to pointerdown so dragging still selects document text.
+// Resolve only an unambiguous click, after the selection and link handlers have had first refusal.
+function reviewAt(target: Element, event: MouseEvent) {
+  const page = target.closest('#doc .pg');
+  if (
+    !page ||
+    !event.detail ||
+    target.closest('button,a,[role=button],input,textarea,select') ||
+    REPICK ||
+    COMPOSE.current ||
+    COMPOSE.box ||
+    COMPOSE.picking ||
+    !canConfirmReview() ||
+    document.body.classList.contains('marks-off')
+  )
+    return;
+  let piece: HTMLElement | undefined;
+  for (const mark of findAll(page, '.mark.rv', HTMLElement)) {
+    const rect = mark.getBoundingClientRect();
+    if (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    )
+      continue;
+    if (piece && piece.dataset.pin !== mark.dataset.pin) return;
+    piece = mark;
+  }
+  if (!piece) return;
+  const button = badge(Number(piece.dataset.pin));
+  return button ? { button, piece } : undefined;
 }
 
 function dismissMarkReview(restore = false) {
@@ -78,8 +112,18 @@ function placeMarkReview() {
   const gap = 8;
   panel.style.maxWidth = Math.max(0, area.right - area.left - gap * 2) + 'px';
   panel.style.maxHeight = Math.max(0, area.bottom - area.top - gap * 2) + 'px';
-  const rect = button.closest('.mark')?.getBoundingClientRect() || button.getBoundingClientRect();
-  const place = popPlace(rect, area, panel.offsetWidth, panel.offsetHeight, gap);
+  const anchor = current.piece?.isConnected ? current.piece : button.closest('.mark');
+  const number = button.getBoundingClientRect();
+  const rect = anchor?.getBoundingClientRect() || number;
+  const target = anchor?.contains(button)
+    ? {
+        left: rect.left,
+        right: rect.right,
+        top: Math.min(rect.top, number.top),
+        bottom: Math.max(rect.bottom, number.bottom),
+      }
+    : rect;
+  const place = popPlace(target, area, panel.offsetWidth, panel.offsetHeight, gap);
   panel.style.left = place.left + 'px';
   panel.style.top = place.top + 'px';
   panel.style.visibility = place.shown || panel.contains(document.activeElement) ? '' : 'hidden';
@@ -92,17 +136,21 @@ interface ReviewActions {
   showInlineChange(host: HTMLElement, pin: Pin): Promise<void>;
 }
 
-function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions) {
+function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions, piece?: HTMLElement) {
   dismissMarkReview();
   const review = reviewable(id);
   const pin = review || (!SIDE_OPEN && findAnyPin(id));
-  if (!pin || pdoc(pin) !== DOC || COMPOSE.current || REPICK || EDITOR.current || REPLY || !badge(id)) return;
-  const message = review ? pin.close_reply : pin.note || translate('(메모 없음)');
+  if (!pin || pdoc(pin) !== DOC || REPICK || !badge(id)) return;
+  if (!review && (COMPOSE.current || EDITOR.current || REPLY)) return;
+  const message = (review && pin.close_reply) || pin.note || translate('(메모 없음)');
   const panel = document.createElement('div');
   panel.className = 'mark-review';
   panel.dataset.id = String(id);
   panel.setAttribute('role', 'dialog');
-  panel.setAttribute('aria-label', (review ? translate('내 확인 차례') : translate('핀')) + ' · #' + id);
+  panel.setAttribute(
+    'aria-label',
+    (review ? (isMe(pin.author) ? translate('내 확인 차례') : translate('검토 대기')) : translate('핀')) + ' · #' + id,
+  );
   setHtml(
     panel,
     html`<div class="mark-review-bar"><button class="btn-sm btn-ghost mark-card" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id })}"><span class="lbl" translate="no">No. ${id}</span>${lucideIcon('chevron-right')}</button>
@@ -120,7 +168,7 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions) {
   const stop = new AbortController();
   const { signal } = stop;
   const shown = reviewClose(pin);
-  current = { panel, shown, preview: !review, visit: SWITCHSEQ, stop };
+  current = { panel, shown, piece, preview: !review, visit: SWITCHSEQ, stop };
   const change = findMaybe(panel, '.mark-change', HTMLButtonElement);
   const changes = findElement(panel, '.mark-changes', HTMLElement);
   change?.addEventListener('click', () => {
@@ -136,7 +184,9 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions) {
   });
   const reply = findMaybe(panel, '.mark-reply', HTMLButtonElement);
   reply?.addEventListener('click', () => {
-    if (reviewable(id)) actions.openReply(id, panel);
+    if (!reviewable(id)) return;
+    if (REPLY?.id === id) panel.append(REPLY.el);
+    actions.openReply(id, panel);
   });
   findElement(panel, '.mark-dismiss', HTMLButtonElement).addEventListener('click', () => dismissMarkReview(true));
   findElement(panel, '.mark-card', HTMLButtonElement).addEventListener('click', (event) => {
@@ -165,4 +215,4 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions) {
   if (keyboard) (change || reply || findElement(panel, '.mark-card', HTMLButtonElement)).focus({ preventScroll: true });
 }
 
-export { openMarkReview, dismissMarkReview, syncMarkReview };
+export { reviewAt, openMarkReview, dismissMarkReview, syncMarkReview };
