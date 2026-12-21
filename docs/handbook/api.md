@@ -293,7 +293,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/<인스턴스>.token)" ht
 | --- | --- |
 | `POST /api/update/check` · `{}` | 사람만 호출한다. 공식 GitHub 최신 릴리스를 조회해 `current`, `latest`, `status`를 반환한다. 버전 상태는 `current`, `available`, `disabled`, `busy`다. 조회 실패는 `unavailable`, 빈도 제한은 `limited`로 표시하고 버전은 생략한다. 지정한 소유자에게만 설치 후보의 일회용 `ticket`과 재시작할 서버 수 `count`를 준다. |
 | `POST /api/update/apply` · `{"ticket":"…"}` | 지정한 현재 소유자가 승인한다. 3분 동안 유효한 표는 해당 서버와 로그인, 현재 버전, 공식 릴리스와 태그 커밋, 실행 중인 서버 집합과 PID에 묶인다. 접수하면 `status: queued`, `version`, `ticket`을 반환한다. 만료·재사용은 `expired`, 보류는 `busy`, 실행 실패는 `failed`다. |
-| `GET /api/update/status` | 지정 소유자만 최근 결과를 읽는다. 기록이 없으면 `idle`, 있으면 `status`(`queued`, `preparing`, `updated`, `busy`, `rolled_back`, `failed`), `ticket`, `version`, `at`(Unix 초)를 준다. 설치를 예약하지 않는다. |
+| `GET /api/update/status` | 지정 소유자만 계정의 마지막 설치 결과를 읽는다. 다른 사람의 요청이거나 기록이 없으면 `idle`, 있으면 `status`(`queued`, `preparing`, `updated`, `busy`, `rolled_back`, `failed`), `ticket`, `version`, `at`(Unix 초)를 준다. 설치를 예약하지 않는다. |
 
 다시 확인할 수 있는 시점을 알면 `retry`에 남은 초를 담는다. 서버마다 조회 결과를 45초간 재사용하고 같은 로그인은 5초마다 확인할 수 있다. 동시에 들어온 조회는 외부 요청을 중복하지 않는다. 허가 설정은 [인스턴스 관리](instances.md) §설정에서 바로 업데이트를 따른다.
 

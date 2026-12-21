@@ -47,12 +47,12 @@ Install Limn on the computer that will serve the documents. You need:
   [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.4.94
+uv tool install git+https://github.com/dartworklabs/limn@v0.4.95
 limn version
 ```
 
 If the shell can't find `limn`, run `uv tool update-shell` and open a new terminal.
-If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.94`.
+If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.95`.
 
 ### Update Limn
 
@@ -77,8 +77,10 @@ Use `limn auto-update check` to preview, `limn auto-update status` to see the la
 `limn auto-update disable` to stop future checks. Each account controls its own installation.
 
 In **Settings**, select **Check for updates** to see the latest stable release. With automatic updates enabled,
-the account operator can designate one existing owner with `limn auto-update allow-viewer paper tailscale alice@example.com`.
-That owner can confirm an immediate update and restart of the account’s running instances. Revoke with `limn auto-update deny-viewer`.
+the operator can list one or more existing owners in a single command, for example
+`limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com`.
+Either owner can approve an update that restarts the account’s running servers. Each command replaces the list.
+Use `limn auto-update deny-viewer` to revoke access for everyone.
 
 If a proxy shares a port number, run `limn update --ref v0.4.82` once before enabling the schedule.
 The updater checks each running version without an agent token.
