@@ -180,9 +180,10 @@ function placePickTools() {
   tools.style.top = Math.round(Math.max(area.top, Math.min(area.bottom - height, top))) + 'px';
   return tools.getBoundingClientRect();
 }
-// Puts the popover in the free area by the pieces of its selection in view - its box and the boxes beside it for the
-// range's other pieces (shownSpan, popPlace); hidden while no piece is in the area, scrolled out of it either way -
-// up, down or, zoomed in, to the side. An @-list open on its field goes with it, and closes while it is hidden.
+/**
+ * Keep the note by the visible selection pieces and clear of the mode buttons. A phone keeps the note even
+ * when the selection scrolls away. An open mention list follows the note and closes when the note hides.
+ */
 function placeSelectionPopover() {
   const tools = placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
@@ -204,21 +205,31 @@ function placeSelectionPopover() {
     span.top = Math.min(span.top, tools.top);
     span.bottom = Math.max(span.bottom, tools.bottom);
   }
-  const place = popPlace(
-    span || box,
-    area,
-    SELECTION_POPOVER.offsetWidth,
-    SELECTION_POPOVER.offsetHeight,
-    SELECTION_POPOVER_GAP,
-  );
-  // A tall selection can fill the viewport. Keep the controls clickable even
-  // when the note has to stand over part of the selection.
-  const noteHeight = SELECTION_POPOVER.offsetHeight;
+  const gap = SELECTION_POPOVER_GAP;
+  const room = area.bottom - area.top - 2 * gap;
+  SELECTION_POPOVER.style.maxHeight = tools ? room + 'px' : '';
+  const noteWidth = SELECTION_POPOVER.offsetWidth,
+    noteHeight = SELECTION_POPOVER.offsetHeight;
+  const place = popPlace(span || box, area, noteWidth, noteHeight, gap);
   if (tools && place.top < tools.bottom && place.top + noteHeight > tools.top) {
-    const above = tools.top - noteHeight - SELECTION_POPOVER_GAP;
+    const above = tools.top - noteHeight - gap;
     if (above >= area.top) place.top = Math.round(above);
-    else if (tools.bottom + noteHeight + SELECTION_POPOVER_GAP <= area.bottom)
-      place.top = Math.round(tools.bottom + SELECTION_POPOVER_GAP);
+    else if (tools.bottom + noteHeight + gap <= area.bottom) place.top = Math.round(tools.bottom + gap);
+    else if (place.left < tools.right && place.left + noteWidth > tools.left) {
+      // A long translation may fit only beside the tools. If neither side has room, stack the two
+      // against opposite edges, shrinking the scrollable translation before the note or actions.
+      const right = tools.right + gap,
+        left = tools.left - gap - noteWidth;
+      if (right + noteWidth <= area.right - gap) place.left = Math.round(right);
+      else if (left >= area.left + gap) place.left = Math.round(left);
+      else {
+        const toolsFirst = tools.top - area.top <= area.bottom - tools.bottom;
+        const strip = tools.height + gap;
+        $('#pick-tools').style.top = Math.round(toolsFirst ? area.top : area.bottom - tools.height) + 'px';
+        SELECTION_POPOVER.style.maxHeight = room - tools.height + 'px';
+        place.top = Math.round(toolsFirst ? area.top + strip : area.top + gap);
+      }
+    }
   }
   // On a phone the folded sheet offers no second field when the keyboard scrolls the selection away.
   const shown = span !== null || LAYOUT === LAYOUT_MODE.NARROW;

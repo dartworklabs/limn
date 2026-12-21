@@ -486,8 +486,8 @@ function restoreView(view: KeptView | undefined) {
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
 // (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
 // translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
-// Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
-// the person has moved on from since).
+/** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
+ * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
   doc: string | undefined,
   { keepMode = false, arrive }: { keepMode?: boolean; arrive?: () => void } = {},
@@ -502,9 +502,12 @@ async function switchDoc(
     if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
     saveView();
   }
+  const endSelection = () => {
+    if (COMPOSE.current || COMPOSE.picking || !$('#composer').hidden) documentWork().cancelSelection(false);
+  };
   documentWork().parkDraft();
   documentWork().cancelRepick();
-  if (COMPOSE.current || !$('#composer').hidden) documentWork().cancelSelection(false);
+  endSelection();
   if (EDITOR.current && !documentWork().editDirty()) documentWork().cancelEdit();
   let meta = META_BY.get(doc),
     cached = !!meta;
@@ -532,6 +535,8 @@ async function switchDoc(
       documentWork().restoreDraft();
       return false;
     }
+    // The old PDF was still interactive during the read. Its pick and translation must end before DOC changes.
+    endSelection();
   }
   // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
   // measurable to save and restore their reading positions. Restore the mode in the same frame.

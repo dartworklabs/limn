@@ -4,7 +4,7 @@ import json
 from urllib.parse import urlparse
 
 from limn.runtime.documents import Doc
-from limn.viewer.tests.test_viewer_search import PDF_READY, build_dir, put_build, search_pdf
+from limn.viewer.tests.test_viewer_search import PDF_READY, TEXT_GATE, build_dir, put_build, search_pdf
 
 from helpers import ps, records
 from helpers_browser import VIEWPORTS, BrowserBase, settle
@@ -99,8 +99,8 @@ class SelectionTranslation(BrowserBase):
             self.PICK = {"frac": [left / 612, top / 792, (right - left) / 612, (bottom - top) / 792]}
         return super().route(route)
 
-    def drag(self, page, *, mode="text", reverse=False):
-        """Select the full fixture paragraph by glyphs or a containing area, or select a blank area below it."""
+    def drag(self, page, *, mode="text", reverse=False, wait_for_idle=True, wait_for_text=True):
+        """Drag across the paragraph or blank area, optionally before the first text read finishes."""
         box = page.locator("#p1").bounding_box()
         endpoints = {"text": PASSAGE_ENDPOINTS, "area": ((60, 75), (525, 143)), "blank": ((60, 166), (425, 200))}
         start, finish = endpoints[mode]
@@ -112,7 +112,7 @@ class SelectionTranslation(BrowserBase):
         if reverse:
             start, finish = finish, start
         page.mouse.move(*point(*start))
-        if mode == "text":
+        if mode == "text" and wait_for_text:
             page.wait_for_function(
                 "([x,y]) => getComputedStyle(document.elementFromPoint(x,y)).cursor === 'text'", arg=point(*start)
             )
@@ -121,8 +121,36 @@ class SelectionTranslation(BrowserBase):
         page.mouse.up()
         popover = page.locator("#sel-pop")
         popover.wait_for()
-        settle(page)
+        if wait_for_idle:
+            settle(page)
         return popover
+
+    def test_first_drag_translates_after_text_timeout_without_changing_the_server_quote(self):
+        """The note opens with the server's quote before glyphs arrive. Translation can then read the full drag."""
+        from playwright.sync_api import expect
+
+        page = self.view()
+        page.evaluate(TEXT_GATE)
+        popover = self.drag(page, wait_for_text=False, wait_for_idle=False)
+        quote = page.locator("#c-quote .q-t")
+        expect(quote).to_have_text("Line 5")
+        note = "Check the instrument before publication."
+        popover.get_by_role("textbox").fill(note)
+        translate = popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True)
+        expect(translate).to_be_hidden()
+        page.evaluate("__text.all()")
+        translate.click()
+        expect(popover.locator(RESULT)).to_have_text("Translating…")
+        self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
+        page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+        expect(popover.locator(RESULT)).to_have_text(TRANSLATION)
+        expect(popover.get_by_role("textbox")).to_have_value(note)
+        expect(quote).to_have_text("Line 5")
+        popover.get_by_role("button", name="Details", exact=True).click()
+        with page.expect_response(lambda response: urlparse(response.url).path == "/api/pin"):
+            page.locator("#btn-save").click()
+        [saved] = records(ps.APP.snapshot_pins())
+        self.assertEqual((saved["note"], saved["quote"]), (note, "Line 5"))
 
     def test_long_pdf_selection_translates_locally_without_altering_the_draft_or_pin(self):
         """An explicit click translates the entire en→ko passage, and the result remains plain, unsaved text."""
@@ -230,17 +258,49 @@ class SelectionTranslation(BrowserBase):
                 panel.get_by_role("button", name=CLOSE_TRANSLATION, exact=True).click()
                 expect(panel.locator(RESULT)).to_be_hidden()
 
-    def test_switching_document_discards_a_late_translation(self):
-        """An earlier document's response cannot populate the new document's active selection."""
-        from playwright.sync_api import expect
-
+    def add_other_document(self, pdf, build):
+        """Register a second manuscript with its own PDF and a possibly overlapping build name."""
         first, config = ps.APP.docs[0], ps.APP.C
         other_file = self.main.with_name("other.tex")
         other_file.write_text(self.main.read_text(encoding="utf-8"), encoding="utf-8")
         other = Doc("other", "Other manuscript", "tex", config.src, other_file, paths=config.paths)
         ps.APP.set_docs([first, other])
         self.addCleanup(ps.APP.set_docs, None)
-        put_build(other, build_dir(first).name, self.pdf, 2)
+        put_build(other, build, pdf, 2)
+
+    def test_switch_discards_a_translation_made_while_waiting_for_metadata(self):
+        """A drag on the departing PDF must not leave a translation or offer that passage on arrival."""
+        from playwright.sync_api import expect
+
+        other_pdf = search_pdf([[(72, 700, [("F1", "This manuscript has different words.")])], []])
+        metadata = "**/api/meta?doc=other"
+        held = []
+        for build in (build_dir(ps.APP.docs[0]).name, "pages-20260925110000"):
+            with self.subTest(build=build):
+                self.add_other_document(other_pdf, build)
+                page = self.view()
+                page.route(metadata, lambda route: held.append(route), times=1)
+                with page.expect_request(metadata):
+                    page.locator("#doc-links").get_by_role("button", name="Other manuscript").click()
+                popover = self.drag(page, wait_for_idle=False)
+                popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+                expect(popover.locator(RESULT)).to_have_text("Translating…")
+                page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+                expect(popover.locator(RESULT)).to_have_text(TRANSLATION)
+
+                self.forward(held.pop())
+                expect(page.locator("#doc-links [aria-current=page]")).to_contain_text("Other manuscript")
+                page.wait_for_function(PDF_READY)
+                settle(page)
+                expect(page.locator(RESULT)).to_have_text(["", ""])
+                expect(page.locator('[data-act="translate-selection"]:not([hidden])')).to_have_count(0)
+                expect(page.locator("#composer")).to_be_hidden()
+
+    def test_switching_document_discards_a_late_translation(self):
+        """An earlier document's response cannot populate the new document's active selection."""
+        from playwright.sync_api import expect
+
+        self.add_other_document(self.pdf, build_dir(ps.APP.docs[0]).name)
         page = self.view()
         popover = self.drag(page)
         popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
@@ -284,6 +344,41 @@ class SelectionTranslation(BrowserBase):
 
 class OfflineSelectionTranslation(LiveBase):
     """An already opened PDF and a ready browser language pack remain usable when the connection drops."""
+
+    def test_first_offline_drag_translates_when_pdf_text_arrives_after_the_quote(self):
+        """A slow first glyph read offers the whole passage without another drag or a change to the offline note."""
+        from playwright.sync_api import expect
+
+        put_build(self.doc, build_dir(self.doc).name, selection_pdf(), 2)
+        tab = self.open_live("/?lang=en", init=translator_script(), viewport=BASELINE_VIEWPORT)
+        page = tab.page
+        page.set_default_timeout(4000)
+        tab.wait_for(PDF_READY)
+        tab.cut_off()
+        tab.wait_for("!navigator.onLine")
+        page.evaluate(TEXT_GATE)
+        (left, top), (right, bottom) = PASSAGE_ENDPOINTS
+        paper = page.locator("#p1").bounding_box()
+        page.mouse.move(paper["x"] + paper["width"] * left / 612, paper["y"] + paper["height"] * top / 792)
+        page.wait_for_function("__text.held.has(1)")
+        # Allow the rectangular pin quote through while the drag's glyphs are still pending.
+        page.evaluate("__text.free = true")
+        tab.drag((left / 612, top / 792, right / 612, bottom / 792))
+        selection = tab.composer()
+        self.assertTrue(selection["offline"])
+        self.assertTrue(selection["quote"])
+        note = "Keep the original measurement."
+        page.locator("#note").fill(note)
+        page.evaluate("__text.open(1)")
+        panel = page.locator("#composer")
+        panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+        expect(panel.locator(RESULT)).to_have_text("Translating…")
+        self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
+        page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+        expect(panel.locator(RESULT)).to_have_text(TRANSLATION)
+        expect(page.locator("#note")).to_have_value(note)
+        self.assertEqual(tab.composer(), selection)
+        self.assertEqual(tab.queued(), 0)
 
     def test_new_pdf_drag_translates_offline_and_only_save_queues_a_pin(self):
         """Translate a fresh offline drag and queue only its usual source and note when the reader presses Save."""

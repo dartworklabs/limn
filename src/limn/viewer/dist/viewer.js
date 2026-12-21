@@ -11140,8 +11140,8 @@ function restoreView(view) {
 // document nor puts its hash on that entry, and the document left keeps its draft. While it waits, SWITCH_TO names it
 // (switchPending). arrive, when given, runs right after the first draw while this switch is still the newest (the
 // translation pair's tab switch brings the arrival to the pair place there, documents/flow-pair.ts switchDocByTab).
-// Resolves to whether it showed doc (the side pane's swap, split/flow.ts, tells a switch that did not happen from one
-// the person has moved on from since).
+/** Resolve to whether doc was shown, even if the reader has moved on since (the side pane's swap, split/flow.ts).
+ * End selections on the departing pages, including any made while awaiting metadata. */
 async function switchDoc(
   doc,
   { keepMode = false, arrive } = {},
@@ -11156,9 +11156,12 @@ async function switchDoc(
     if (document.body.classList.contains('revision-open')) changesView().setMode(VIEW_MODE.MANUSCRIPT);
     saveView();
   }
+  const endSelection = () => {
+    if (COMPOSE.current || COMPOSE.picking || !$('#composer').hidden) documentWork().cancelSelection(false);
+  };
   documentWork().parkDraft();
   documentWork().cancelRepick();
-  if (COMPOSE.current || !$('#composer').hidden) documentWork().cancelSelection(false);
+  endSelection();
   if (EDITOR.current && !documentWork().editDirty()) documentWork().cancelEdit();
   let meta = META_BY.get(doc),
     cached = !!meta;
@@ -11186,6 +11189,8 @@ async function switchDoc(
       documentWork().restoreDraft();
       return false;
     }
+    // The old PDF was still interactive during the read. Its pick and translation must end before DOC changes.
+    endSelection();
   }
   // Wait for a successful tab switch before leaving the old comparison. Both manuscripts must be
   // measurable to save and restore their reading positions. Restore the mode in the same frame.
@@ -27677,9 +27682,10 @@ function placePickTools() {
   tools.style.top = Math.round(Math.max(area.top, Math.min(area.bottom - height, top))) + 'px';
   return tools.getBoundingClientRect();
 }
-// Puts the popover in the free area by the pieces of its selection in view - its box and the boxes beside it for the
-// range's other pieces (shownSpan, popPlace); hidden while no piece is in the area, scrolled out of it either way -
-// up, down or, zoomed in, to the side. An @-list open on its field goes with it, and closes while it is hidden.
+/**
+ * Keep the note by the visible selection pieces and clear of the mode buttons. A phone keeps the note even
+ * when the selection scrolls away. An open mention list follows the note and closes when the note hides.
+ */
 function placeSelectionPopover() {
   const tools = placePickTools();
   if (SELECTION_POPOVER.hidden || !SELECTION_POPOVER_BOX) return;
@@ -27701,21 +27707,31 @@ function placeSelectionPopover() {
     span.top = Math.min(span.top, tools.top);
     span.bottom = Math.max(span.bottom, tools.bottom);
   }
-  const place = popPlace(
-    span || box,
-    area,
-    SELECTION_POPOVER.offsetWidth,
-    SELECTION_POPOVER.offsetHeight,
-    SELECTION_POPOVER_GAP,
-  );
-  // A tall selection can fill the viewport. Keep the controls clickable even
-  // when the note has to stand over part of the selection.
-  const noteHeight = SELECTION_POPOVER.offsetHeight;
+  const gap = SELECTION_POPOVER_GAP;
+  const room = area.bottom - area.top - 2 * gap;
+  SELECTION_POPOVER.style.maxHeight = tools ? room + 'px' : '';
+  const noteWidth = SELECTION_POPOVER.offsetWidth,
+    noteHeight = SELECTION_POPOVER.offsetHeight;
+  const place = popPlace(span || box, area, noteWidth, noteHeight, gap);
   if (tools && place.top < tools.bottom && place.top + noteHeight > tools.top) {
-    const above = tools.top - noteHeight - SELECTION_POPOVER_GAP;
+    const above = tools.top - noteHeight - gap;
     if (above >= area.top) place.top = Math.round(above);
-    else if (tools.bottom + noteHeight + SELECTION_POPOVER_GAP <= area.bottom)
-      place.top = Math.round(tools.bottom + SELECTION_POPOVER_GAP);
+    else if (tools.bottom + noteHeight + gap <= area.bottom) place.top = Math.round(tools.bottom + gap);
+    else if (place.left < tools.right && place.left + noteWidth > tools.left) {
+      // A long translation may fit only beside the tools. If neither side has room, stack the two
+      // against opposite edges, shrinking the scrollable translation before the note or actions.
+      const right = tools.right + gap,
+        left = tools.left - gap - noteWidth;
+      if (right + noteWidth <= area.right - gap) place.left = Math.round(right);
+      else if (left >= area.left + gap) place.left = Math.round(left);
+      else {
+        const toolsFirst = tools.top - area.top <= area.bottom - tools.bottom;
+        const strip = tools.height + gap;
+        $('#pick-tools').style.top = Math.round(toolsFirst ? area.top : area.bottom - tools.height) + 'px';
+        SELECTION_POPOVER.style.maxHeight = room - tools.height + 'px';
+        place.top = Math.round(toolsFirst ? area.top + strip : area.top + gap);
+      }
+    }
   }
   // On a phone the folded sheet offers no second field when the keyboard scrolls the selection away.
   const shown = span !== null || LAYOUT === LAYOUT_MODE.NARROW;
@@ -27883,14 +27899,38 @@ function cancelRepick() {
 const translationLanguages = { sourceLanguage: 'en', targetLanguage: 'ko' };
 const translationButtons = findAll(document, '[data-act=translate-selection]', HTMLButtonElement);
 const translationOutputs = [$('#sp-translation'), $('#c-translation')];
+const latePassages = new WeakMap();
 
-/** Read all selected glyphs from the current build. An offline pick keeps its passage on the
- * released box, separate from the rectangular quote used to queue the pin. */
+/** The note can open before PDF.js finishes reading the drag. Recover only its text for
+ * translation, without revising the chosen mode, pin quote or saved draft. */
+async function recoverSelectionTranslation(region, downhill) {
+  const selection = COMPOSE.current;
+  const drag = releasedDrag(COMPOSE.box);
+  if (!drag || drag.choice || !selection || selection.el || dragChoice(selection)) return;
+  if (!selection.pdf_build || selection.pdf_build !== META?.pages_build) return;
+  if (selection.pdf_build !== region.pdf_build || selection.page !== region.page) return;
+  const read = dragPage(region.page);
+  if (!read) return;
+  const visit = captureVisit();
+  const seq = PICKSEQ;
+  const intent = COMPOSE.intent;
+  const page = await read.ready;
+  if (!page || !currentVisit(visit) || seq !== PICKSEQ || intent !== COMPOSE.intent) return;
+  if (COMPOSE.current !== selection || releasedDrag(COMPOSE.box) !== drag || dragPage(region.page) !== read) return;
+  const { text } = initialChoice(page, region.frac, downhill);
+  if (!text) return;
+  latePassages.set(selection, text);
+  await syncSelectionTranslation();
+}
+
+/** Prefer the chosen mode, including an explicit area. A late passage is available only
+ * for a drag that had no choice when the note opened. */
 function selectedPassage() {
   const selection = COMPOSE.current;
   if (!selection?.pdf_build || selection.pdf_build !== META?.pages_build) return null;
   const choice = selection.offline ? releasedDrag(COMPOSE.box)?.choice : dragChoice(selection);
-  return choice && choice.mode !== 'area' ? choice[choice.mode] : null;
+  if (!choice) return latePassages.get(selection) ?? null;
+  return choice.mode !== 'area' ? choice[choice.mode] : null;
 }
 
 let offeredPassage = null;
@@ -34615,7 +34655,8 @@ async function pick(region, downhill) {
     // composer opens on a selection with no lines, which [핀 저장] keeps in the queue until the connection is back
     // (offline/flow.ts).
     if (!repick && !isApiError(error) && !isMarkdownDoc()) {
-      void composerQueue().pick(region);
+      await composerQueue().pick(region);
+      if (seq === PICKSEQ && downhill !== undefined) void recoverSelectionTranslation(region, downhill);
       return;
     }
     if (repick) {
@@ -34700,6 +34741,7 @@ async function pick(region, downhill) {
   $('#c-err').hidden = true;
   $('#c-body').hidden = false;
   renderComposer();
+  if (downhill !== undefined) void recoverSelectionTranslation(region, downhill);
   // so a second drag's new location/ladder never hides above the scroll (the note stays as-is)
   $('#composer').scrollTop = 0;
   if (LAYOUT !== LAYOUT_MODE.WIDE) $('#right').scrollTop = 0;

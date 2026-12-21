@@ -26,6 +26,9 @@ import shutil
 import unittest
 from urllib.parse import urlparse
 
+from limn.viewer.tests.test_viewer_search import PDF_READY, build_dir, put_build
+from limn.viewer.tests.test_viewer_selection_translation import PASSAGE_ENDPOINTS, selection_pdf, translator_script
+
 from helpers import extract_js_fn, ps, records, run_node
 from helpers_access import ALICE, BOB, CAROL, actor
 from helpers_browser import BrowserBase, caret_to_start, fonts_ready, line_to_end, nothing_follows, settle
@@ -396,6 +399,48 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         q = page.locator("#c-quote").bounding_box()
         line = {"left": q["x"], "top": q["y"], "right": q["x"] + q["width"], "bottom": q["y"] + q["height"]}
         self.assertFalse(overlaps(g["pop"], line))
+
+    def test_long_translation_keeps_the_note_and_pick_modes_clickable_in_landscape(self):
+        """The left edge of the note must accept a click, even when the mode buttons cannot fit above or below it."""
+        from playwright.sync_api import expect
+
+        doc = ps.APP.docs[0]
+        put_build(doc, build_dir(doc).name, selection_pdf(), 2)
+        (x0, y0), (x1, y1) = PASSAGE_ENDPOINTS
+        self.PICK = {"frac": [x0 / 612, y0 / 792, (x1 - x0) / 612, (y1 - y0) / 792]}
+        for width in (844, 400):
+            with self.subTest(width=width):
+                page = self.open(0, lang="en", init=translator_script(), **DESK)
+                page.wait_for_function(PDF_READY)
+                page.set_viewport_size({"width": width, "height": 390})
+                settle(page)
+                self.drag_on(page, x0 / 612, y0 / 792, x1 / 612, y1 / 792)
+                popover = page.locator("#sel-pop")
+                popover.get_by_role("button", name="Translate to Korean").click()
+                page.wait_for_function("translationTest.input.length === 1")
+                text = "관측소에서는 매일 아침 수심과 풍속을 기록합니다. " * 12
+                page.evaluate("text => translationTest.finish(text)", text)
+                result = popover.locator(".selection-translation")
+                expect(result).to_have_text(text)
+                settle(page)
+                note = popover.get_by_role("textbox")
+                field = note.bounding_box()
+                page.mouse.click(field["x"] + 18, field["y"] + field["height"] / 2)
+                expect(note).to_be_focused()
+                page.keyboard.type("Check the readings.")
+                expect(result).to_have_text(text)
+                tools = page.locator("#pick-tools")
+                bounds = tools.evaluate("el => el.getBoundingClientRect()")
+                geometry = page.evaluate(GEOMETRY)
+                self.assertFalse(overlaps(bounds, geometry["pop"]))
+                self.assertTrue(inside(bounds, geometry["area"]))
+                self.assertTrue(inside(geometry["pop"], geometry["area"]))
+                result.hover()
+                page.mouse.wheel(0, 60)
+                page.wait_for_function("document.querySelector('#sp-translation').scrollTop > 0")
+                tools.get_by_role("button", name="Text inside").click()
+                expect(result).to_be_hidden()
+                expect(note).to_have_value("Check the readings.")
 
     def test_a_pick_without_an_anchor_keeps_the_composer_alone(self):
         """A programmatic pick has no box to place a quick note by."""

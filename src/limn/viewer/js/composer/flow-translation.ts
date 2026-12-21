@@ -1,22 +1,48 @@
 /** Show an on-device Korean translation in both views of a PDF selection. The note and saved quote are independent. */
-import { COMPOSE, META, captureVisit, currentVisit } from '../app/state.ts';
+import { COMPOSE, META, PICKSEQ, captureVisit, currentVisit } from '../app/state.ts';
 import { releasedDrag } from '../pdf/input-selection.ts';
-import { dragChoice } from '../pdf/view-quote.ts';
+import { dragChoice, dragPage, initialChoice } from '../pdf/view-quote.ts';
+import type { Passage } from '../pdf/view-passage.ts';
 import { $, findAll } from '../platform/dom.ts';
 import { translate } from '../platform/i18n.ts';
 import { placeSelectionPopover } from './view-selection-popover.ts';
+import type { PickDrag } from './state-seams.ts';
 
 const translationLanguages = { sourceLanguage: 'en', targetLanguage: 'ko' };
 const translationButtons = findAll(document, '[data-act=translate-selection]', HTMLButtonElement);
 const translationOutputs = [$('#sp-translation'), $('#c-translation')];
+const latePassages = new WeakMap<ComposerSelection, Passage>();
 
-/** Read all selected glyphs from the current build. An offline pick keeps its passage on the
- * released box, separate from the rectangular quote used to queue the pin. */
+/** The note can open before PDF.js finishes reading the drag. Recover only its text for
+ * translation, without revising the chosen mode, pin quote or saved draft. */
+async function recoverSelectionTranslation(region: PickDrag, downhill: boolean) {
+  const selection = COMPOSE.current;
+  const drag = releasedDrag(COMPOSE.box);
+  if (!drag || drag.choice || !selection || selection.el || dragChoice(selection)) return;
+  if (!selection.pdf_build || selection.pdf_build !== META?.pages_build) return;
+  if (selection.pdf_build !== region.pdf_build || selection.page !== region.page) return;
+  const read = dragPage(region.page);
+  if (!read) return;
+  const visit = captureVisit();
+  const seq = PICKSEQ;
+  const intent = COMPOSE.intent;
+  const page = await read.ready;
+  if (!page || !currentVisit(visit) || seq !== PICKSEQ || intent !== COMPOSE.intent) return;
+  if (COMPOSE.current !== selection || releasedDrag(COMPOSE.box) !== drag || dragPage(region.page) !== read) return;
+  const { text } = initialChoice(page, region.frac, downhill);
+  if (!text) return;
+  latePassages.set(selection, text);
+  await syncSelectionTranslation();
+}
+
+/** Prefer the chosen mode, including an explicit area. A late passage is available only
+ * for a drag that had no choice when the note opened. */
 function selectedPassage() {
   const selection = COMPOSE.current;
   if (!selection?.pdf_build || selection.pdf_build !== META?.pages_build) return null;
   const choice = selection.offline ? releasedDrag(COMPOSE.box)?.choice : dragChoice(selection);
-  return choice && choice.mode !== 'area' ? choice[choice.mode] : null;
+  if (!choice) return latePassages.get(selection) ?? null;
+  return choice.mode !== 'area' ? choice[choice.mode] : null;
 }
 
 let offeredPassage: ReturnType<typeof selectedPassage> = null;
@@ -116,4 +142,4 @@ async function toggleSelectionTranslation() {
   }
 }
 
-export { syncSelectionTranslation, toggleSelectionTranslation };
+export { recoverSelectionTranslation, syncSelectionTranslation, toggleSelectionTranslation };

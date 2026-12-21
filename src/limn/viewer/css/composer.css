@@ -115,19 +115,21 @@ button.xp-row{cursor:pointer;min-width:0;justify-content:stretch}
 .selection-translation{flex:none;padding:var(--space-2) var(--space-3);background:var(--muted);border-radius:var(--radius);
   font-size:var(--text-lg);line-height:1.6;white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere;user-select:text;
   max-height:min(10lh,25dvh);overflow:auto;overscroll-behavior:contain}
-#sp-translation{margin:var(--space-1) 0 var(--space-2)}
+/* Share the available height with the mode buttons. Keep at least one translated line readable. */
+#sel-pop:not([hidden]):has(#sp-translation:not([hidden])){display:flex;flex-direction:column}
+#sp-translation{flex-shrink:1;min-height:calc(1lh + 2 * var(--space-2));margin:var(--space-1) 0}
 /* The note popover by the selection box. The location, optional translation, note and actions share an edge. */
-#sel-pop{position:fixed;z-index:15;left:0;top:0;width:320px;padding:var(--space-2) var(--space-3) var(--space-3);background:var(--note-paper);
+#sel-pop{position:fixed;z-index:15;left:0;top:0;width:320px;overflow:auto;padding:var(--space-2) var(--space-3) var(--space-3);background:var(--note-paper);
   color:var(--popover-foreground);border:0;border-radius:var(--radius-lg);box-shadow:var(--shadow-note);font-size:var(--text-base)}
 #sel-pop .sp-note:focus-visible{border-color:var(--ring);outline-offset:-1px}
 @media (forced-colors:active){#sel-pop{outline:1px solid CanvasText}}
 #sel-pop[hidden]{display:none}
-body.lay-narrow #sel-pop{max-width:calc(100vw - 2 * var(--space-2));max-height:calc(var(--vvh,100dvh) - 2 * var(--space-2));overflow:auto}
+body.lay-narrow #sel-pop{max-width:calc(100vw - 2 * var(--space-2));max-height:calc(var(--vvh,100dvh) - 2 * var(--space-2))}
 body.lay-narrow #sel-pop textarea{font-size:var(--text-xl)}
 #sel-pop .sp-head{display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h-sm);line-height:16px}
 #sel-pop .sp-loc{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);color:var(--primary)}
 #sel-pop .sp-head button{flex:none;width:var(--control-h-sm);height:var(--control-h-sm);padding:0;color:var(--muted-foreground)}
-#sel-pop textarea{display:block;width:100%;min-height:0;margin:var(--space-1) 0 var(--space-2);resize:none}
+#sel-pop textarea{display:block;flex:none;width:100%;min-height:0;margin:var(--space-1) 0 var(--space-2);resize:none}
 #sel-pop .sp-acts{display:flex;align-items:center;gap:var(--space-2)}
 #sel-pop .sp-acts .sp{flex:1}
 #sel-pop [data-act=pop-more]{margin-left:calc(-1 * var(--space-2) - 1px);color:var(--muted-foreground)}   /* its padding and 1px border */

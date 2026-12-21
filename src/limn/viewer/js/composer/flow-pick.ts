@@ -17,6 +17,7 @@ import {
 } from '../app/state.ts';
 import { prepareDrag } from '../pdf/view-quote.ts';
 import { setBusy, renderComposer } from './flow-selection.ts';
+import { recoverSelectionTranslation } from './flow-translation.ts';
 import { html } from '../platform/markup.ts';
 import { errText } from '../platform/i18n.ts';
 import { API_OUT, API_WAIT, api, isApiError, isRefusal } from '../platform/api.ts';
@@ -108,7 +109,8 @@ async function pick(region: PickDrag, downhill?: boolean) {
     // composer opens on a selection with no lines, which [핀 저장] keeps in the queue until the connection is back
     // (offline/flow.ts).
     if (!repick && !isApiError(error) && !isMarkdownDoc()) {
-      void composerQueue().pick(region);
+      await composerQueue().pick(region);
+      if (seq === PICKSEQ && downhill !== undefined) void recoverSelectionTranslation(region, downhill);
       return;
     }
     if (repick) {
@@ -193,6 +195,7 @@ async function pick(region: PickDrag, downhill?: boolean) {
   $('#c-err').hidden = true;
   $('#c-body').hidden = false;
   renderComposer();
+  if (downhill !== undefined) void recoverSelectionTranslation(region, downhill);
   // so a second drag's new location/ladder never hides above the scroll (the note stays as-is)
   $('#composer').scrollTop = 0;
   if (LAYOUT !== LAYOUT_MODE.WIDE) $('#right').scrollTop = 0;
