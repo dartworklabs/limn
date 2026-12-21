@@ -2,6 +2,7 @@
 selects a file by holds through a symlinked checkout, a page of no size is answered with no boxes, and a range that
 opens and closes one environment is answered without asking its own \\begin and \\end lines."""
 
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -482,3 +483,184 @@ def test_a_sizeless_box_of_the_item_is_no_evidence_for_it(monkeypatch, line):
     rows = {**own, 1: FIRST_ITEM, 2: FIRST_ITEM + own[2]}
     viewing(monkeypatch, rows)
     assert for_range(lines, 2, 3) == expected
+
+
+def synctex_edit_tool(monkeypatch, line_at):
+    """Stand in for the `synctex edit` tool: answers main.tex at line_at(x, y) for the point it is asked; returns the
+    list of the points the tool was started for, in points, in order."""
+    started = []
+
+    def run(command, **kwargs):
+        """One start of the tool: record the point of its -o argument and print SyncTeX's answer for it."""
+        page, x, y, _ = command[3].split(":", 3)
+        started.append((int(page), float(x), float(y)))
+        return SimpleNamespace(
+            stdout="SyncTeX result begin\nInput:main.tex\nLine:%d\nSyncTeX result end\n" % line_at(x, y)
+        )
+
+    monkeypatch.setattr(source.subprocess, "run", run)
+    return started
+
+
+def test_a_point_starts_synctex_once_and_answers_its_line(monkeypatch):
+    """A box with no width and no height - a point, as GET /api/pair-place asks - samples one place: the tool is
+    started once, not once per sample, and the answer is that place's line (#612)."""
+    started = synctex_edit_tool(monkeypatch, lambda x, y: 7)
+    assert source.by_synctex(Path("x.pdf"), 2, 100.0, 200.0, 100.0, 200.0) == ("main.tex", 7, 7)
+    assert started == [(2, 100.0, 200.0)]
+
+
+def test_a_box_of_no_width_starts_synctex_once_per_row(monkeypatch):
+    """A box of no width samples its columns at one x: each of its three rows is asked once, and the answer spans the
+    rows' lines (one per row, the line number being the row's height) as it does when every sample is asked."""
+    started = synctex_edit_tool(monkeypatch, lambda x, y: int(float(y)))
+    assert source.by_synctex(Path("x.pdf"), 1, 50.0, 10.0, 50.0, 30.0) == ("main.tex", 13, 26)
+    assert started == [(1, 50.0, 13.33), (1, 50.0, 20.0), (1, 50.0, 26.67)]
+
+
+def test_a_box_with_room_starts_synctex_at_every_sample(monkeypatch):
+    """A drag with width and height samples distinct places, and each is asked: the smallest grid, four places."""
+    started = synctex_edit_tool(monkeypatch, lambda x, y: 3)
+    assert source.by_synctex(Path("x.pdf"), 1, 0.0, 0.0, 10.0, 10.0) == ("main.tex", 3, 3)
+    assert sorted(started) == [(1, 2.5, 2.5), (1, 2.5, 7.5), (1, 7.5, 2.5), (1, 7.5, 7.5)]
+
+
+def bbox_report(*words):
+    """What `pdftotext -bbox` prints for a page holding words, each (xMin, yMin, xMax, yMax, text)."""
+    rows = "".join(
+        '    <word xMin="%f" yMin="%f" xMax="%f" yMax="%f">%s</word>\n' % (x0, y0, x1, y1, text)
+        for x0, y0, x1, y1, text in words
+    )
+    return '<page width="595" height="842">\n%s</page>\n' % rows
+
+
+def page_words_tool(monkeypatch, answers):
+    """Stand in for `pdftotext -bbox`: each start takes the next of answers - a report printed with exit status 0,
+    an exception to raise, or (status, report) - and records the page it was asked for; returns that list."""
+    started = []
+    queue = list(answers)
+
+    def run(command, **kwargs):
+        """One start of the tool for the page of its -f argument."""
+        assert command[:2] == ["pdftotext", "-bbox"], command
+        started.append(int(command[command.index("-f") + 1]))
+        answer = queue.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        status, report = answer if isinstance(answer, tuple) else (0, answer)
+        return SimpleNamespace(returncode=status, stdout=report)
+
+    monkeypatch.setattr(source.subprocess, "run", run)
+    return started
+
+
+def built_pdf(tmp_path, content=b"%PDF-1.5 one"):
+    """A file standing for a build's PDF: the cache keys a page by the file's identity, not by what it holds."""
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(content)
+    return pdf
+
+
+def test_a_page_of_one_pdf_is_read_once_for_every_point(monkeypatch, tmp_path):
+    """GET /api/pair-place asks up to nine points of one page (#612): the page's words are read the first time and
+    answered from the cache after, the same words, entities decoded."""
+    pdf = built_pdf(tmp_path)
+    started = page_words_tool(monkeypatch, [bbox_report((10, 20, 40, 30, "A&amp;B"))])
+    cache = source.PageWordsCache()
+    first = cache.read(pdf, 3)
+    assert first == (source.PageWord(10.0, 20.0, 40.0, 30.0, "A&B"),)
+    assert cache.read(pdf, 3) == first
+    assert started == [3]
+
+
+def test_each_page_is_read_for_itself(monkeypatch, tmp_path):
+    """Another page of the same PDF is another read; the first page is still answered from the cache."""
+    pdf = built_pdf(tmp_path)
+    started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "two")), bbox_report((1, 1, 2, 2, "three"))])
+    cache = source.PageWordsCache()
+    assert [w.text for w in cache.read(pdf, 2)] == ["two"]
+    assert [w.text for w in cache.read(pdf, 3)] == ["three"]
+    assert [w.text for w in cache.read(pdf, 2)] == ["two"]
+    assert started == [2, 3]
+
+
+def replaced_atomically(pdf):
+    """A rebuild's way: another file of the same size and modification time renamed over pdf (another inode)."""
+    before = pdf.stat()
+    fresh = pdf.with_name("fresh.pdf")
+    fresh.write_bytes(b"x" * before.st_size)
+    os.utime(fresh, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.replace(fresh, pdf)
+
+
+def rewritten_in_place(pdf):
+    """A legacy build's way: the same file rewritten to the same size, its modification time a second later."""
+    before = pdf.stat()
+    pdf.write_bytes(b"y" * before.st_size)
+    os.utime(pdf, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+
+
+def rewritten_longer(pdf):
+    """The same file rewritten with more bytes."""
+    pdf.write_bytes(b"%PDF-1.5 rebuilt with more pages")
+
+
+@pytest.mark.parametrize("replace", [replaced_atomically, rewritten_in_place, rewritten_longer])
+def test_a_replaced_pdf_is_read_again(monkeypatch, tmp_path, replace):
+    """A rebuild publishes another file, and a legacy build rewrites the same path: either is a new version, read
+    again - a new inode alone, a new modification time alone or a new size alone tells it - not answered with the
+    words of the page that was replaced."""
+    pdf = built_pdf(tmp_path)
+    started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "old")), bbox_report((1, 1, 2, 2, "new"))])
+    cache = source.PageWordsCache()
+    assert [w.text for w in cache.read(pdf, 1)] == ["old"]
+    replace(pdf)
+    assert [w.text for w in cache.read(pdf, 1)] == ["new"]
+    assert started == [1, 1]
+
+
+@pytest.mark.parametrize(
+    "failure", [subprocess.TimeoutExpired("pdftotext", 15), FileNotFoundError("pdftotext")], ids=["timeout", "missing"]
+)
+def test_a_read_that_does_not_finish_answers_no_words_and_is_not_kept(monkeypatch, tmp_path, failure):
+    """A timeout or a missing tool answers no words, and the next point reads the page again."""
+    pdf = built_pdf(tmp_path)
+    started = page_words_tool(monkeypatch, [failure, bbox_report((1, 1, 2, 2, "word"))])
+    cache = source.PageWordsCache()
+    assert cache.read(pdf, 1) == ()
+    assert [w.text for w in cache.read(pdf, 1)] == ["word"]
+    assert started == [1, 1]
+
+
+def test_a_read_that_exits_with_a_failure_answers_what_it_printed_and_is_not_kept(monkeypatch, tmp_path):
+    """A failing exit answers the words the tool printed, as the page's words were read before the cache, but they
+    are not kept: the next point reads the page again."""
+    pdf = built_pdf(tmp_path)
+    started = page_words_tool(
+        monkeypatch, [(1, bbox_report((1, 1, 2, 2, "partial"))), bbox_report((1, 1, 2, 2, "whole"))]
+    )
+    cache = source.PageWordsCache()
+    assert [w.text for w in cache.read(pdf, 1)] == ["partial"]
+    assert [w.text for w in cache.read(pdf, 1)] == ["whole"]
+    assert started == [1, 1]
+
+
+def test_a_pdf_that_cannot_be_identified_is_read_every_time(monkeypatch, tmp_path):
+    """A PDF that cannot be stat'ed has no version to key its words by: each point reads the page."""
+    started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "w"))] * 2)
+    cache = source.PageWordsCache()
+    for _ in range(2):
+        assert [w.text for w in cache.read(tmp_path / "gone.pdf", 1)] == ["w"]
+    assert started == [1, 1]
+
+
+def test_the_cache_keeps_the_last_sixteen_pages(monkeypatch, tmp_path):
+    """A process keeps sixteen pages' words: the seventeenth page read drops the first, which is read again."""
+    pdf = built_pdf(tmp_path)
+    started = page_words_tool(monkeypatch, [bbox_report((1, 1, 2, 2, "p%d" % n)) for n in range(1, 19)])
+    cache = source.PageWordsCache()
+    for page in range(1, 18):
+        cache.read(pdf, page)
+    cache.read(pdf, 17)
+    cache.read(pdf, 1)
+    assert started == [*range(1, 18), 1]

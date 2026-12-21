@@ -49,7 +49,7 @@ from limn.pins.location.resolve import (
     SynctexOutside,
 )
 from limn.pins.location.service import PinLocationService
-from limn.pins.location.source import PageGeometryCache, TokenCache
+from limn.pins.location.source import PageGeometryCache, PageWordsCache, TokenCache
 from limn.pins.mentions import note_tags as pin_note_tags
 from limn.pins.model import EventType, LineSpan, Pin, Record, Region, TrashedPin
 from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
@@ -210,6 +210,7 @@ class PinCommands:
     pin_listing: PinListing = field(init=False)
     pin_markdown: PinMarkdown = field(init=False)
     geometry: PageGeometryCache = field(default_factory=PageGeometryCache, init=False)
+    page_words: PageWordsCache = field(default_factory=PageWordsCache, init=False)
     location_service: PinLocationService = field(init=False)
     # The run's translation pairs and the memory of their alignments (limn.pins.pairing.service), made once per run.
     pairs: PairService = field(init=False)
@@ -275,6 +276,7 @@ class PinCommands:
                 self.overlaps_for_range,
                 self.build_view,
                 self.geometry,
+                self.page_words,
             )
         )
 

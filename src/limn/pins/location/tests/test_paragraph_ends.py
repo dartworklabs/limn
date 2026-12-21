@@ -2332,7 +2332,7 @@ class RealLuaLatex(unittest.TestCase):
                     bottom = max(y1 for _x0, y0, _x1, y1, _w in words if top <= y0 < stop - 1.0)
                     box = (130.0, top - 0.5, right + 2.0, bottom + 0.5)
                     sy = source.by_synctex(pdf, 1, *box)
-                    text = source.region_text(pdf, 1, *box)
+                    text = source.region_text(pdf, 1, *box, source.PageWordsCache())
                     t = mapping.trace_range(
                         cache.weights(text, lines, ("d", 1, 1)), lines, (sy[1], sy[2]) if sy else None, ENVS
                     )
@@ -2436,7 +2436,7 @@ class RealLuaLatex(unittest.TestCase):
                 with self.subTest(right=right):
                     box = (stages[0] + 2.0, stages[1] - 2.0, right, repeats[3] + 2.0)
                     sy = source.by_synctex(pdf, 1, *box)
-                    text = source.region_text(pdf, 1, *box)
+                    text = source.region_text(pdf, 1, *box, source.PageWordsCache())
                     t = mapping.trace_range(
                         cache.weights(text, lines, ("d", 1, 1)),
                         lines,
@@ -2464,7 +2464,7 @@ class RealLuaLatex(unittest.TestCase):
                     with self.subTest(bottom=bottom, x0=x0):
                         box = (x0, top - 2.0, x1, bottom)
                         sy = source.by_synctex(pdf, 1, *box)
-                        text = source.region_text(pdf, 1, *box)
+                        text = source.region_text(pdf, 1, *box, source.PageWordsCache())
                         t = mapping.trace_range(
                             cache.weights(text, lines, ("d", 1, 1)),
                             lines,
