@@ -48,6 +48,37 @@ test('a separately typeset label joins only its own row, and a named author-year
   });
 });
 
+test('direct links follow the printed label even when the fixed top margin spans more than a line', () => {
+  for (const size of [6, 7, 8, 10, 11, 12, 14]) {
+    const lines = [1, 2, 3].map((number) =>
+      line('[' + number + '] A. Author, “Title,” Journal, 2025.', 72, 700 - number * 1.308 * size, size),
+    );
+    for (const [index, entry] of lines.entries()) {
+      const point = { x: 72, y: entry.box.y + 10 + size * 0.658 };
+      assert.deepEqual(citationLines(lines, point), { number: String(index + 1), boxes: [entry.box] });
+    }
+  }
+});
+
+test('direct links ignore quantities, distant or reversed labels, skipped numbers and competing starts', () => {
+  const point = { x: 72, y: 600 };
+  const numbered = line('[2] A. Author, “Title,” Journal, 2025.', 72, 583);
+  const demand = line('[2] Hourly demand must stay under 1500 kW.', 72, 583);
+  const following = line('[3] Another item.', 72, 565);
+  for (const rows of [
+    [demand, line('[1] Elsewhere.', 72, 280)],
+    [demand, following],
+    [line('[2] Output of 2025 kW.', 72, 583), following],
+    [line('[2] Complete by 2025.', 72, 583), following],
+    [numbered, line('[3] Far away.', 72, 280)],
+    [numbered, line('[1] Reversed.', 72, 565)],
+    [numbered, line('[4] Skipped.', 72, 565), line('[3] Further.', 72, 550)],
+    [numbered, line('[1] Overlap.', 72, 584), following],
+  ]) {
+    assert.equal(citationLines(rows, point), null);
+  }
+});
+
 test('other named links, stray numbers, ambiguous and invalid positions leave the page unmarked', () => {
   const first = line('[2] Article.', 72, 585);
   const entries = [first, line('[3] Next.', 72, 568)];

@@ -1664,6 +1664,27 @@ class SearchFinds(SearchBase):
         preview.locator(".ref-highlight").wait_for()
         self.assertEqual(preview.locator(".ref-head span").inner_text(), "Reference preview · p. 2")
 
+    def test_reference_direct_links_distinguish_compact_type_from_numbered_notes(self):
+        """A 7pt bibliography can put the link above the preceding label. A four-digit quantity is not a year."""
+        small = (7 / 12, 0, 0, 7 / 12)
+        compact = [
+            (72, 684, [("F1", "[1] A. Smith, Journal, 2025.")], small),
+            (72, 675, [("F1", "[2] B. Chen, Journal, 2023.")], small),
+            (72, 666, [("F1", "[3] G. Brown, Journal, 2024.")], small),
+        ]
+        notes = [
+            (72, 672, [("F1", "[2] Hourly demand must stay under 1500 kW.")]),
+            (72, 380, [("F1", "[1] Elsewhere.")]),
+        ]
+        for rows, title, count in [(compact, "참고문헌 [2] · 3쪽", 1), (notes, "참조 미리보기 · 3쪽", 0)]:
+            with self.subTest(title=title):
+                page = self.reference_page(pages=[*PAGES[:2], rows])
+                page.locator("#p1 .pdf-ref").last.click()
+                preview = page.locator(".ref-preview")
+                preview.locator("canvas").wait_for()
+                self.assertEqual(preview.locator(".ref-head span").inner_text(), title)
+                self.assertEqual(preview.locator(".ref-highlight").count(), count)
+
     def test_reference_preview_stays_on_the_reading_page(self):
         """An unresolved text position or a non-citation keeps the unmarked preview and reading location."""
         page = self.reference_page()

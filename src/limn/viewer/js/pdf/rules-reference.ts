@@ -14,6 +14,8 @@ type TextLine = { t: string; box: LineBox | null };
 /** Only a printed bracket label supplies a number. A matched author-year entry has none. */
 type Citation = { boxes: LineBox[]; number: string | null };
 const publicationYear = /\b[12]\d{3}[a-z]?\b/;
+// Without a citation name, look for a date in a bibliography field rather than a quantity in prose.
+const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?=[.,;)]|$)/;
 const numberedStart = /^\d{1,5}[.)]\s/;
 
 /** Only a named citation or an explicit destination can point at a bibliography entry. */
@@ -44,17 +46,23 @@ function citationLines(lines: readonly TextLine[], point: { x: number; y: number
   });
   const candidates = rows.filter(({ box, text, label }) => {
     const inset = (box.x0 - point.x) / box.size;
+    if (!name) {
+      // Typst adds a fixed 10 PDF points above the top of the label, even in very small type.
+      // Only the distance from the top of the type to its baseline scales with the font.
+      const ascent = (point.y - 10 - box.y) / box.size;
+      return label && Math.abs(inset) <= 0.3 && ascent >= 0.45 && ascent <= 0.9;
+    }
     const drop = (point.y - box.y) / box.size;
     if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= 1.6)) return false;
     if (label) return true;
-    return name && inset <= 0.3 && (numberedStart.test(text) || (/^\p{L}/u.test(text) && publicationYear.test(text)));
+    return inset <= 0.3 && (numberedStart.test(text) || (/^\p{L}/u.test(text) && publicationYear.test(text)));
   });
   if (candidates.length !== 1) return null;
   const { box, text, label } = candidates[0];
   const { size, x0, y } = box;
   const boxes = [box];
   const result = { boxes, number: label?.[1] ?? null };
-  let dated = publicationYear.test(text);
+  let dated = dateField.test(text);
   // A label separated from its text by more than one em is its own search piece.
   if (label && label[0] === text) {
     const title = rows.find(
@@ -63,7 +71,7 @@ function citationLines(lines: readonly TextLine[], point: { x: number; y: number
     );
     if (!title) return name ? result : null;
     boxes[0] = { ...box, x1: title.box.x1 };
-    dated = publicationYear.test(title.text);
+    dated = dateField.test(title.text);
   }
   // Read by position even when two columns are interleaved in the PDF content stream.
   const below = rows
@@ -86,19 +94,21 @@ function citationLines(lines: readonly TextLine[], point: { x: number; y: number
     )
       break;
     boxes.push(next);
-    dated ||= publicationYear.test(row.text);
+    dated ||= dateField.test(row.text);
   }
   if (!name) {
-    const column = rows.filter((row) => Math.abs(row.box.x0 - x0) < size);
-    const neighbour = column.some(
-      (row) =>
-        row.label &&
-        label &&
-        Math.abs(Number(row.label[1]) - Number(label[1])) === 1 &&
-        Math.abs(row.box.y - y) >= size,
-    );
+    // Look only at the nearest label in this column. Allow room for a wrapped entry, but
+    // never skip an intervening number or accept a list counting in the wrong direction.
+    const column = rows.filter((row) => Math.abs(row.box.x0 - x0) <= size * 0.5);
+    const neighbour = column
+      .filter((row) => row.box !== box && row.label)
+      .sort((first, second) => Math.abs(first.box.y - y) - Math.abs(second.box.y - y))[0];
+    if (!label || !neighbour?.label) return null;
+    const gap = (y - neighbour.box.y) / size;
+    if (Math.abs(gap) < 0.9 || Math.abs(gap) > 8 || Number(neighbour.label[1]) - Number(label[1]) !== Math.sign(gap))
+      return null;
     const heading = column.some((row) => row.box.y > y && /^(references|bibliography)$/.test(row.text));
-    if (!neighbour || !(dated || heading)) return null;
+    if (!dated && !heading) return null;
   }
   return result;
 }

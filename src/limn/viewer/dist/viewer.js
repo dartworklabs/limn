@@ -3750,15 +3750,25 @@ function apiFailed(
   if (options.where === NOTICE_HOST.LINE) lineNote(message, NOTICE_KIND.ERR, act, { source });
   else bannerNote(options.where, message, NOTICE_KIND.ERR, act, { save: !!options.save, source });
 }
-/** Copy text, confirm success on the control and live region, or report when both clipboard paths fail. */
+// Every control writes to the same clipboard. Only the latest attempt can fall back or report a new result.
+let latestCopyAttempt;
+
+/** Copy text and report the page's latest attempt. A refusal clears that control's previous confirmation. */
 async function copyText(text, control) {
+  const attempt = Symbol();
+  latestCopyAttempt = attempt;
+  let copied = false;
   try {
     await navigator.clipboard.writeText(text);
+    copied = true;
   } catch {
-    if (!copyWithSelection(text)) {
-      lineNote('클립보드에 복사하지 못했습니다.', NOTICE_KIND.ERR, null, { source: 'clipboard' });
-      return;
-    }
+    if (attempt === latestCopyAttempt) copied = copyWithSelection(text);
+  }
+  if (attempt !== latestCopyAttempt) return;
+  if (!copied) {
+    if (control) clearCopiedMark(control);
+    lineNote('클립보드에 복사하지 못했습니다.', NOTICE_KIND.ERR, null, { source: 'clipboard' });
+    return;
   }
   sourceOk('clipboard');
   quietNote(translateTemplate('복사함: {text}', { text: text }));
@@ -3782,9 +3792,7 @@ function copyWithSelection(text) {
   }
 }
 const COPIED_MS = 1500; // how long a copy control says it copied
-// A control says it copied: a check and '복사됨' in place of what it shows, never narrower than it was, for COPIED_MS;
-// then what it showed comes back. A second copy meanwhile starts the moment again. Its name (aria-label) stays: the
-// copy is read out by copyText.
+/** Show a check without shrinking the control or changing its name. Another success restarts the timer. */
 function copiedMark(control) {
   if (control._copiedT) clearTimeout(control._copiedT);
   else {
@@ -3793,13 +3801,18 @@ function copiedMark(control) {
   }
   control.classList.add('copied');
   setHtml(control, html`${lucideIcon('check')}<span class="lbl">${translate('복사됨')}</span>`);
-  control._copiedT = setTimeout(() => {
-    control.classList.remove('copied');
-    control.replaceChildren(...(control._copied || []));
-    control._copied = undefined;
-    control._copiedT = undefined;
-    control.style.minWidth = '';
-  }, COPIED_MS);
+  control._copiedT = setTimeout(() => clearCopiedMark(control), COPIED_MS);
+}
+
+/** Restore the control's usual contents and width when its confirmation expires or a later copy fails. */
+function clearCopiedMark(control) {
+  if (!control._copied) return;
+  clearTimeout(control._copiedT);
+  control.classList.remove('copied');
+  control.replaceChildren(...control._copied);
+  control._copied = undefined;
+  control._copiedT = undefined;
+  control.style.minWidth = '';
 }
 
 // Sets API_OUT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
@@ -13388,6 +13401,8 @@ function pinQuotePieces(pin) {
 /** Search can split a line at a wide gap or omit geometry for mixed directions. */
 /** Only a printed bracket label supplies a number. A matched author-year entry has none. */
 const publicationYear = /\b[12]\d{3}[a-z]?\b/;
+// Without a citation name, look for a date in a bibliography field rather than a quantity in prose.
+const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?=[.,;)]|$)/;
 const numberedStart = /^\d{1,5}[.)]\s/;
 
 /** Only a named citation or an explicit destination can point at a bibliography entry. */
@@ -13418,17 +13433,23 @@ function citationLines(lines, point, name) {
   });
   const candidates = rows.filter(({ box, text, label }) => {
     const inset = (box.x0 - point.x) / box.size;
+    if (!name) {
+      // Typst adds a fixed 10 PDF points above the top of the label, even in very small type.
+      // Only the distance from the top of the type to its baseline scales with the font.
+      const ascent = (point.y - 10 - box.y) / box.size;
+      return label && Math.abs(inset) <= 0.3 && ascent >= 0.45 && ascent <= 0.9;
+    }
     const drop = (point.y - box.y) / box.size;
     if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= 1.6)) return false;
     if (label) return true;
-    return name && inset <= 0.3 && (numberedStart.test(text) || (/^\p{L}/u.test(text) && publicationYear.test(text)));
+    return inset <= 0.3 && (numberedStart.test(text) || (/^\p{L}/u.test(text) && publicationYear.test(text)));
   });
   if (candidates.length !== 1) return null;
   const { box, text, label } = candidates[0];
   const { size, x0, y } = box;
   const boxes = [box];
   const result = { boxes, number: label?.[1] ?? null };
-  let dated = publicationYear.test(text);
+  let dated = dateField.test(text);
   // A label separated from its text by more than one em is its own search piece.
   if (label && label[0] === text) {
     const title = rows.find(
@@ -13437,7 +13458,7 @@ function citationLines(lines, point, name) {
     );
     if (!title) return name ? result : null;
     boxes[0] = { ...box, x1: title.box.x1 };
-    dated = publicationYear.test(title.text);
+    dated = dateField.test(title.text);
   }
   // Read by position even when two columns are interleaved in the PDF content stream.
   const below = rows
@@ -13460,19 +13481,21 @@ function citationLines(lines, point, name) {
     )
       break;
     boxes.push(next);
-    dated ||= publicationYear.test(row.text);
+    dated ||= dateField.test(row.text);
   }
   if (!name) {
-    const column = rows.filter((row) => Math.abs(row.box.x0 - x0) < size);
-    const neighbour = column.some(
-      (row) =>
-        row.label &&
-        label &&
-        Math.abs(Number(row.label[1]) - Number(label[1])) === 1 &&
-        Math.abs(row.box.y - y) >= size,
-    );
+    // Look only at the nearest label in this column. Allow room for a wrapped entry, but
+    // never skip an intervening number or accept a list counting in the wrong direction.
+    const column = rows.filter((row) => Math.abs(row.box.x0 - x0) <= size * 0.5);
+    const neighbour = column
+      .filter((row) => row.box !== box && row.label)
+      .sort((first, second) => Math.abs(first.box.y - y) - Math.abs(second.box.y - y))[0];
+    if (!label || !neighbour?.label) return null;
+    const gap = (y - neighbour.box.y) / size;
+    if (Math.abs(gap) < 0.9 || Math.abs(gap) > 8 || Number(neighbour.label[1]) - Number(label[1]) !== Math.sign(gap))
+      return null;
     const heading = column.some((row) => row.box.y > y && /^(references|bibliography)$/.test(row.text));
-    if (!neighbour || !(dated || heading)) return null;
+    if (!dated && !heading) return null;
   }
   return result;
 }
@@ -23875,7 +23898,7 @@ function toggleRevisionCommits() {
   if (!list.hidden) $('#revision-body').scrollTop = 0;
 }
 
-/** Redraw loaded history and keep its disclosure state and focused commit control through late responses.
+/** Redraw history while preserving its disclosure, focus and clipboard feedback on commits it still shows.
  * The server's comparison determines the painted rows, while the phone limits how many are visible until [더 보기].
  */
 function renderCommitList() {
@@ -23893,6 +23916,10 @@ function renderCommitList() {
   const active = document.activeElement,
     focused = active instanceof HTMLButtonElement && list.contains(active) ? active : null,
     refocus = focused?.dataset.commit ?? focused?.dataset.copy;
+  // Reuse the controls by full commit ID so pending copy responses and confirmation timers retain their target.
+  const copyButtons = new Map(
+    findAll(list, '.rc-copy', HTMLButtonElement).map((button) => [button.dataset.copy, button]),
+  );
   const inside = new Set(
       paintedIds({ commit: REVISION_VIEW.commit, base: REVISION_VIEW.base }, REVISION_VIEW.rangeIds),
     ),
@@ -23945,6 +23972,10 @@ ${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.
     html`${REVISION_VIEW.imagesLimited ? html`<div class="rc-m">${translate('그림 이력 일부를 확인하지 못했습니다.')}</div>` : ''}${items}\
 ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-more">${lucideIcon('chevron-down')}<span>${more}</span></button>` : ''}`,
   );
+  for (const button of findAll(list, '.rc-copy', HTMLButtonElement)) {
+    const existing = copyButtons.get(button.dataset.copy);
+    if (existing) button.replaceWith(existing);
+  }
   for (const element of findAll(list, '[data-i]', HTMLElement)) element.hidden = Number(element.dataset.i) >= cut;
   if (refocus) {
     const attribute = focused?.dataset.commit ? 'data-commit' : 'data-copy';

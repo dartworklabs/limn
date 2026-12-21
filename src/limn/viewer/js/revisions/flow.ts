@@ -621,7 +621,7 @@ function toggleRevisionCommits() {
   if (!list.hidden) $('#revision-body').scrollTop = 0;
 }
 
-/** Redraw loaded history and keep its disclosure state and focused commit control through late responses.
+/** Redraw history while preserving its disclosure, focus and clipboard feedback on commits it still shows.
  * The server's comparison determines the painted rows, while the phone limits how many are visible until [더 보기].
  */
 function renderCommitList() {
@@ -639,6 +639,10 @@ function renderCommitList() {
   const active = document.activeElement,
     focused = active instanceof HTMLButtonElement && list.contains(active) ? active : null,
     refocus = focused?.dataset.commit ?? focused?.dataset.copy;
+  // Reuse the controls by full commit ID so pending copy responses and confirmation timers retain their target.
+  const copyButtons = new Map(
+    findAll(list, '.rc-copy', HTMLButtonElement).map((button) => [button.dataset.copy, button]),
+  );
   const inside = new Set(
       paintedIds({ commit: REVISION_VIEW.commit, base: REVISION_VIEW.base }, REVISION_VIEW.rangeIds),
     ),
@@ -691,6 +695,10 @@ ${endpoint ? html`<span class="rc-endpoint">${endpoint}</span>` : fresh.has(row.
     html`${REVISION_VIEW.imagesLimited ? html`<div class="rc-m">${translate('그림 이력 일부를 확인하지 못했습니다.')}</div>` : ''}${items}\
 ${more ? html`<button id="revision-more" class="btn-ghost" data-act="revision-more">${lucideIcon('chevron-down')}<span>${more}</span></button>` : ''}`,
   );
+  for (const button of findAll(list, '.rc-copy', HTMLButtonElement)) {
+    const existing = copyButtons.get(button.dataset.copy);
+    if (existing) button.replaceWith(existing);
+  }
   for (const element of findAll(list, '[data-i]', HTMLElement)) element.hidden = Number(element.dataset.i) >= cut;
   if (refocus) {
     const attribute = focused?.dataset.commit ? 'data-commit' : 'data-copy';

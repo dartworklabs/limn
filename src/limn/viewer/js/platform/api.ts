@@ -254,15 +254,25 @@ function apiFailed(
   if (options.where === NOTICE_HOST.LINE) lineNote(message, NOTICE_KIND.ERR, act, { source });
   else bannerNote(options.where, message, NOTICE_KIND.ERR, act, { save: !!options.save, source });
 }
-/** Copy text, confirm success on the control and live region, or report when both clipboard paths fail. */
+// Every control writes to the same clipboard. Only the latest attempt can fall back or report a new result.
+let latestCopyAttempt: symbol | undefined;
+
+/** Copy text and report the page's latest attempt. A refusal clears that control's previous confirmation. */
 async function copyText(text: string, control?: HTMLElement | null) {
+  const attempt = Symbol();
+  latestCopyAttempt = attempt;
+  let copied = false;
   try {
     await navigator.clipboard.writeText(text);
+    copied = true;
   } catch {
-    if (!copyWithSelection(text)) {
-      lineNote('클립보드에 복사하지 못했습니다.', NOTICE_KIND.ERR, null, { source: 'clipboard' });
-      return;
-    }
+    if (attempt === latestCopyAttempt) copied = copyWithSelection(text);
+  }
+  if (attempt !== latestCopyAttempt) return;
+  if (!copied) {
+    if (control) clearCopiedMark(control);
+    lineNote('클립보드에 복사하지 못했습니다.', NOTICE_KIND.ERR, null, { source: 'clipboard' });
+    return;
   }
   sourceOk('clipboard');
   quietNote(translateTemplate('복사함: {text}', { text: text }));
@@ -286,9 +296,7 @@ function copyWithSelection(text: string) {
   }
 }
 const COPIED_MS = 1500; // how long a copy control says it copied
-// A control says it copied: a check and '복사됨' in place of what it shows, never narrower than it was, for COPIED_MS;
-// then what it showed comes back. A second copy meanwhile starts the moment again. Its name (aria-label) stays: the
-// copy is read out by copyText.
+/** Show a check without shrinking the control or changing its name. Another success restarts the timer. */
 function copiedMark(control: HTMLElement) {
   if (control._copiedT) clearTimeout(control._copiedT);
   else {
@@ -297,13 +305,18 @@ function copiedMark(control: HTMLElement) {
   }
   control.classList.add('copied');
   setHtml(control, html`${lucideIcon('check')}<span class="lbl">${translate('복사됨')}</span>`);
-  control._copiedT = setTimeout(() => {
-    control.classList.remove('copied');
-    control.replaceChildren(...(control._copied || []));
-    control._copied = undefined;
-    control._copiedT = undefined;
-    control.style.minWidth = '';
-  }, COPIED_MS);
+  control._copiedT = setTimeout(() => clearCopiedMark(control), COPIED_MS);
+}
+
+/** Restore the control's usual contents and width when its confirmation expires or a later copy fails. */
+function clearCopiedMark(control: HTMLElement) {
+  if (!control._copied) return;
+  clearTimeout(control._copiedT);
+  control.classList.remove('copied');
+  control.replaceChildren(...control._copied);
+  control._copied = undefined;
+  control._copiedT = undefined;
+  control.style.minWidth = '';
 }
 
 // Sets API_OUT, which this module declares, for another module that changes it (ADR-0042 D1); answers the value.
