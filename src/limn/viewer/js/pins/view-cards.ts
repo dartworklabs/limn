@@ -16,8 +16,15 @@ import { hideTip, tipFollow } from '../platform/tooltip.ts';
 import { canConfirmReview, confirmAccessText, isAgentRole } from '../documents/view-meta.ts';
 import { showSheet } from '../layout/flow.ts';
 import { viaTag } from '../composer/view-levels.ts';
-import { recoveredQuote } from '../pdf/view-recovery.ts';
-import { isElementLost, lostElementTag, figureRegionBadge, pastPlace, pinPlace } from '../pdf/view-figure.ts';
+import { estimatedSentence, recoveredQuote } from '../pdf/view-recovery.ts';
+import {
+  currentFigurePage,
+  isElementLost,
+  lostElementTag,
+  figureRegionBadge,
+  pastPlace,
+  pinPlace,
+} from '../pdf/view-figure.ts';
 import { pinHasComparison, isMarkdownPin, docInfo, isRegion, pdoc, isViewer } from '../documents/state.ts';
 import { suggestBadge, suggestView } from '../composer/flow-suggest.ts';
 import {
@@ -74,7 +81,7 @@ function card(pin: Pin) {
         .pop(),
     tags: Html[] = []; // loc stays in the copy format
   const past = pastPlace(pin);
-  const reading = past && pin.quote ? recoveredQuote(pin) : null;
+  const reading = past ? recoveredQuote(pin) : null;
   if (pin.stale && !reading)
     tags.push(
       html`<span class="badge badge-warning" data-tip="${TIP_TEXT.stale}">${lucideIcon('triangle-alert')}위치 잃음</span>`,
@@ -92,7 +99,9 @@ function card(pin: Pin) {
         )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
       );
   }
-  if (reading)
+  if (reading && estimatedSentence(pin))
+    tags.push(html`<span class="badge">${lucideIcon('search')}${translate('문맥으로 추정한 문장')}</span>`);
+  else if (reading)
     tags.push(
       html`<span class="badge" data-tip="${translate('현재 PDF에서 인용문과 일치하는 구절을 찾았습니다. 저장된 줄 범위는 그대로입니다.')}">${lucideIcon('search')}${translate('인용문 위치 추정')}</span>`,
     );
@@ -212,7 +221,7 @@ function card(pin: Pin) {
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
   // Only the explicit change action leaves the manuscript.
-  const at = past ? reading?.[0].page : pinPlace(pin).page,
+  const at = past ? reading?.[0].page : pin.el && isElementLost(pin) ? currentFigurePage(pin) : pinPlace(pin).page,
     page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '',
     viewTip = past && !reading ? translate('카드 펼치기') : TIP_TEXT.view;
   // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,

@@ -9,7 +9,8 @@ import { drawBox, pendingBadgeSide } from './input-selection.ts';
 import { $ } from '../platform/dom.ts';
 import { ELEMENT_SYNC } from '../app/rules-tables.ts';
 import { levelOf } from '../documents/rules.ts';
-import { COMPOSE, buildsFromSource } from '../app/state.ts';
+import { uniqueFigurePage } from './rules-figure-recovery.ts';
+import { COMPOSE, buildsFromSource, META, DOC } from '../app/state.ts';
 import { docInfo, pdoc } from '../documents/state.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 import { popoverFreeArea } from './view-area.ts';
@@ -196,6 +197,12 @@ function pastPlace(pin: Pin) {
 function isElementLost(pin: Pin) {
   return !!pin && pin.el_sync === ELEMENT_SYNC.LOST;
 }
+// Page evidence never supplies a rectangle or changes an editing target.
+function currentFigurePage(pin: Pin) {
+  const root = pin.el?.path?.[0];
+  if (!root || !META || pdoc(pin) !== DOC || !isElementLost(pin)) return null;
+  return uniqueFigurePage(root, META.pages);
+}
 // The card badge of a lost element ('요소 잃음', the warning look of '위치 잃음'), or ''.
 function lostElementTag(pin: Pin) {
   return isElementLost(pin)
@@ -203,6 +210,7 @@ function lostElementTag(pin: Pin) {
     : null;
 }
 export {
+  currentFigurePage,
   isElementLost,
   lostElementTag,
   elementName,

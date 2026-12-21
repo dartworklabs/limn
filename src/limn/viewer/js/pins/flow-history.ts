@@ -2,7 +2,7 @@
 import { DOC, META } from '../app/state.ts';
 import { pdoc, pinHasComparison, withDocQuery } from '../documents/state.ts';
 import { api, API_OUT } from '../platform/api.ts';
-import { historyBase, trackPatch, type TrackedRange } from './rules-history.ts';
+import { historyBase, trackPatch, tracePassage, type TrackedRange } from './rules-history.ts';
 import { matchStructure } from './rules-structure.ts';
 
 function movedBlock(pin: Pin, track: TrackedRange) {
@@ -11,6 +11,31 @@ function movedBlock(pin: Pin, track: TrackedRange) {
     ({ start, lines }) => matchStructure(pin, lines, start, track.prior, track.renames) ?? [],
   );
   return hits.length === 1 ? hits[0] : null;
+}
+
+// Only a failed net projection warrants additional reads. A history page may
+// omit merge parents or intervening commits. Require a real, contiguous path.
+async function followRewrites(pin: Pin, rows: RevisionRow[], base: RevisionRow, current: () => boolean) {
+  const stop = rows.indexOf(base);
+  if (stop < 2 || stop > 6 || !pin.rel_path || pin.lo !== pin.hi || !pin.anchor?.head || pin.kind?.startsWith('env:'))
+    return null;
+  const steps = rows.slice(0, stop);
+  if (!steps.every((row, index) => row.parents?.length === 1 && row.parents[0] === rows[index + 1].id)) return null;
+  const patches: string[] = [];
+  const deadline = performance.now() + 1500;
+  for (const step of steps.reverse()) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (!current() || remaining < 100) return null;
+    const { data } = await api('GET /api/revision-diff', {
+      query: withDocQuery('?commit=' + encodeURIComponent(step.id), pdoc(pin)),
+      silent: true,
+      wait: remaining,
+    });
+    if (!current() || data.truncated !== false || data.id !== step.id || data.base || data.diff.length > 524288)
+      return null;
+    patches.push(data.diff);
+  }
+  return tracePassage(pin, patches);
 }
 
 // A range of commits is read as one patch. It may change the line count before a
@@ -95,6 +120,22 @@ async function readHistory(pin: Pin, current: () => boolean) {
     !patch.files?.some((file) => file.old_path === pin.rel_path && file.path === track.path)
   )
     return null;
+  if (
+    range &&
+    !moved &&
+    pin.lo === pin.hi &&
+    track.prior.length === 1 &&
+    track.prior[0].trim().replace(/\s+/gu, ' ') === pin.anchor?.head?.trim().replace(/\s+/gu, ' ') &&
+    (pin.kind === 'paragraph' || pin.kind === 'lines' || pin.kind === 'md:paragraph')
+  ) {
+    const direct = tracePassage(pin, [patch.diff]);
+    const traced = direct ?? (await followRewrites(pin, rows, base, current).catch(() => null));
+    // The hunk's first line is not evidence when a rewrite could not be traced.
+    if (!current() || !traced) return null;
+    track.lo = traced.lo;
+    track.hi = traced.hi;
+    track.evidence = traced.text;
+  }
   return track;
 }
 
@@ -102,6 +143,8 @@ async function historyLines(pin: Pin) {
   const doc = DOC,
     stamp = META?.src_mtime;
   const track = await readHistory(pin, () => DOC === doc && META?.src_mtime === stamp);
-  return track?.lo && track.hi && track.hi - track.lo < 80 ? { lo: track.lo, hi: track.hi } : null;
+  return track?.lo && track.hi && track.hi - track.lo < 80
+    ? { lo: track.lo, hi: track.hi, evidence: track.evidence }
+    : null;
 }
 export { readHistory, historyLines };

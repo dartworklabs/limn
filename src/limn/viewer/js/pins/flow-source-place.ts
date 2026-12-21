@@ -22,6 +22,9 @@ function identifySource(pin: Pin, window: SnippetAnswer, track: TrackedRange | n
   const lines = window.text?.split('\n');
   if (!lines || lines.length !== window.hi - window.lo + 1) return null;
   const start = window.lo;
+  if (track?.evidence && track.lo && track.hi === track.lo) {
+    return lines[track.lo - start]?.trim() === track.evidence ? { lo: track.lo, hi: track.lo } : null;
+  }
   const found = matchStructure(pin, lines, start, track?.prior, track?.renames);
   if (found) return found;
   if (sourceObject(pin)) {
