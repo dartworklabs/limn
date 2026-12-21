@@ -1,4 +1,12 @@
 {
+ "한국어로 번역": "Translate to Korean",
+ "번역 닫기": "Close translation",
+ "번역기 준비 중…": "Preparing translator…",
+ "언어 팩 다운로드 중…": "Downloading language pack…",
+ "번역 중…": "Translating…",
+ "번역기를 준비하지 못했습니다.": "Could not prepare the translator.",
+ "선택한 글을 번역하지 못했습니다.": "Could not translate the selection.",
+ "더 짧게 선택해 주세요.": "Select a shorter passage.",
  "상세 비교 열기": "Open detailed comparison",
  "이 핀의 변경 구간을 확인할 수 없습니다.": "Couldn’t identify this pin’s changes.",
  "모서리를 끌어 크기 조절": "Drag the corner to resize",

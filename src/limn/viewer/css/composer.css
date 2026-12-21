@@ -110,18 +110,15 @@ button.xp-row{cursor:pointer;min-width:0;justify-content:stretch}
   margin-top:calc((1lh - var(--chip)) / 2);border-radius:50%;padding:0;border:0}   /* on its row's first line (1lh, the row's 18px): by 1.5em a [−], a button in its own 13px, stood 0.75px under a [+] */
 .xp-chip .ic{width:16px;height:16px}
 .xp-chip.add{color:var(--primary)}
-/* The note popover by the selection box (#sel-pop, composer/view-selection-popover.ts, docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모'): a
-   floating note surface, 320px wide, three rows on one left and one right edge at its 12px padding - the
-   location and a cancel button, the note field (two lines), [자세히 →] ... [저장]. [자세히]'s ghost padding is pulled out so its text
-   stands on that edge with the location's; each row centres its text. Placed by JS in the PDF area's free part. */
+/* The panel and popover share the selected passage. Keep long translations scrollable beside the note. */
+#composer [data-act=translate-selection]{align-self:flex-start}
+.selection-translation{flex:none;padding:var(--space-2) var(--space-3);background:var(--muted);border-radius:var(--radius);
+  font-size:var(--text-lg);line-height:1.6;white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere;user-select:text;
+  max-height:min(10lh,25dvh);overflow:auto;overscroll-behavior:contain}
+#sp-translation{margin:var(--space-1) 0 var(--space-2)}
+/* The note popover by the selection box. The location, optional translation, note and actions share an edge. */
 #sel-pop{position:fixed;z-index:15;left:0;top:0;width:320px;padding:var(--space-2) var(--space-3) var(--space-3);background:var(--note-paper);
   color:var(--popover-foreground);border:0;border-radius:var(--radius-lg);box-shadow:var(--shadow-note);font-size:var(--text-base)}
-/* A bookmark beside the location, clear of the field and its focus indicator. */
-#sel-pop::before,#composer .c-loc-row::before{content:'';position:absolute;left:0;top:var(--space-2);width:3px;height:var(--control-h);
-  border-radius:0 var(--radius-sm) var(--radius-sm) 0;background:var(--primary);pointer-events:none}
-#composer .c-loc-row{position:relative}
-#composer .c-loc-row::before{left:calc(-1 * var(--space-3));top:0}
-body.compact #composer .c-loc-row::before{left:calc(-1 * var(--edge))}
 #sel-pop .sp-note:focus-visible{border-color:var(--ring);outline-offset:-1px}
 @media (forced-colors:active){#sel-pop{outline:1px solid CanvasText}}
 #sel-pop[hidden]{display:none}
@@ -133,8 +130,8 @@ body.lay-narrow #sel-pop textarea{font-size:var(--text-xl)}
 #sel-pop textarea{display:block;width:100%;min-height:0;margin:var(--space-1) 0 var(--space-2);resize:none}
 #sel-pop .sp-acts{display:flex;align-items:center;gap:var(--space-2)}
 #sel-pop .sp-acts .sp{flex:1}
-#sel-pop [data-act=pop-more]{gap:var(--space-1);margin-left:calc(-1 * var(--space-2) - 1px);color:var(--muted-foreground)}   /* its padding and 1px border */
-#sel-pop [data-act=pop-more] .ic{width:14px;height:14px}
+#sel-pop [data-act=pop-more]{margin-left:calc(-1 * var(--space-2) - 1px);color:var(--muted-foreground)}   /* its padding and 1px border */
+#sel-pop .sp-acts button{padding-inline:var(--space-2)}
 @media not all and (pointer:coarse){#sel-pop .sp-acts button{min-height:var(--control-h-sm)}}   /* a mouse hit of 24px; touch keeps its 44px */
 /* The composer's verdict row (#c-verdict-row, verdict/flow-line.ts; docs/handbook/viewer.md §패널 정리): after the note and its lines,
    before the kind row - '판정 바로 저장' and one button per word in file order. A confirm word is the danger colour's

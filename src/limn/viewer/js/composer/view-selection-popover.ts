@@ -1,10 +1,10 @@
 // ---------------------- The note popover by the selection box (docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모')
 // With a mouse on the desktop and mid layouts, a drag that ends opens a small popover under the dashed box - under
-// every piece of it in view when the chosen range prints as several (shownSpan): the location, a note field, [자세히 →] and [저장], so the note can be written where the eye already is. The field is the
+// every piece of it in view when the chosen range prints as several (shownSpan): the location, a note field, [자세히] and [저장], so the note can be written where the eye already is. The field is the
 // composer's note - one value, edited from either place - and [저장] and Ctrl/⌘+Enter take savePin(), the composer's
 // own path, so the saved chip with its undo and every rule of §알림 자리 hold unchanged. '@' in the field offers the
 // composer's @-list by the field; a pick's tag is kept on the composer's note (composer/input-mentions.ts mentionModel).
-// [자세히 →] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
+// [자세히] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
 // click off the box cancel the selection as they do without it; a press on the popover is a press inside the box
 // (pressOutsideSelection). A closed phone or tablet sheet stays folded until Details.
 import { KIND_NEW, LAYOUT, REPICK, COMPOSE, SIDE_OPEN } from '../app/state.ts';
@@ -250,7 +250,7 @@ $('#note').addEventListener('input', () => {
 SELECTION_POPOVER_FIELD.addEventListener('focus', () => {
   SELECTION_POPOVER_FIELD.value = $('#note').value;
 });
-// [자세히 →]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
+// [자세히]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
 // selection.
 function handPopoverToComposer() {
   const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;

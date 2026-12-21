@@ -60,6 +60,7 @@ interface PageElements {
   'c-snip': HTMLPreElement;
   'c-spin': HTMLSpanElement;
   'c-tag': HTMLSpanElement;
+  'c-translation': HTMLDivElement;
   'c-verdict-l': HTMLSpanElement;
   'c-verdict-row': HTMLDivElement;
   'c-viewer': HTMLDivElement;
@@ -268,6 +269,7 @@ interface PageElements {
   'sheet-tabs': HTMLDivElement;
   'side-n': HTMLElement;
   'side-rv': HTMLSpanElement;
+  'sp-translation': HTMLDivElement;
   'split': HTMLElement;
   'split-body': HTMLDivElement;
   'split-close': HTMLButtonElement;

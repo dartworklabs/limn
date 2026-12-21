@@ -1,0 +1,346 @@
+"""Translate a real PDF selection in Chromium through a controlled native Translator API boundary."""
+
+import json
+from urllib.parse import urlparse
+
+from limn.runtime.documents import Doc
+from limn.viewer.tests.test_viewer_search import PDF_READY, build_dir, put_build, search_pdf
+
+from helpers import ps, records
+from helpers_browser import VIEWPORTS, BrowserBase, settle
+from helpers_live import PDF_WORDS, LiveBase
+
+LINES = (
+    "The station records water depth and wind speed every morning.",
+    "The team compares measurements from the western and eastern banks.",
+    "After reviewing the readings, they publish the complete record.",
+    "Z",
+)
+PASSAGE = " ".join(LINES)
+PIN_QUOTE = PASSAGE[:159] + "…"
+TRANSLATION = "관측 기록 전체를 공개합니다. <em>마지막 표시</em>"
+OPEN_TRANSLATION = "Translate to Korean"
+CLOSE_TRANSLATION = "Close translation"
+RESULT = ".selection-translation"
+BASELINE_VIEWPORT = {"width": 1400, "height": 850}
+PASSAGE_ENDPOINTS = ((75, 87), (76, 132))
+
+TRANSLATOR = """settings => {
+  const state = window.translationTest = {created: [], input: [], completed: 0};
+  Object.defineProperty(window, 'Translator', { configurable: true, value: settings.missing ? undefined : {
+    async availability() {
+      return settings.availability;
+    },
+    async create({sourceLanguage, targetLanguage, monitor}) {
+      state.created.push([sourceLanguage, targetLanguage]);
+      if (settings.availability === 'downloadable') {
+        const events = new EventTarget();
+        monitor(events);
+        events.dispatchEvent(new ProgressEvent('downloadprogress', {loaded: 0.5, total: 1}));
+        await new Promise((resolve, reject) => { state.failPreparation = reject; });
+      }
+      return {
+        async translate(input) {
+          state.input.push(input);
+          try {
+            return await new Promise((resolve, reject) => {
+              state.finish = resolve;
+              state.fail = name => reject(new DOMException('Native translation error', name));
+            });
+          } finally {
+            state.completed++;
+          }
+        },
+        destroy() {},
+      };
+    },
+  }});
+}"""
+
+
+def selection_pdf():
+    """Publish a two-page PDF with an English paragraph longer than the saved pin quote."""
+    return search_pdf([[(72, 700 - 15 * i, [("F1", line)]) for i, line in enumerate(LINES)], []])
+
+
+def translator_script(*, availability="available", missing=False):
+    """Start the browser-side test double with the selected language-pack availability."""
+    settings = json.dumps({"availability": availability, "missing": missing})
+    return f"({TRANSLATOR})({settings})"
+
+
+class SelectionTranslation(BrowserBase):
+    """Read translation from the selection UI while the note, quote and pin keep their existing contract."""
+
+    def setUp(self):
+        """Publish a real PDF whose first paragraph is longer than a saved pin quote."""
+        super().setUp()
+        self.pdf = selection_pdf()
+        doc = ps.APP.docs[0]
+        put_build(doc, build_dir(doc).name, self.pdf, 2)
+
+    def view(self, *, availability="available", missing=False, lang="en"):
+        """Install a controllable browser API before opening the PDF and wait until its text can be selected."""
+        page = self.open(
+            0, lang=lang, init=translator_script(availability=availability, missing=missing), viewport=BASELINE_VIEWPORT
+        )
+        page.set_default_timeout(4000)
+        page.wait_for_function(PDF_READY)
+        settle(page)
+        return page
+
+    def route(self, route):
+        """Return the drag's real rectangle in the shared SyncTeX answer fixture."""
+        request = route.request
+        if urlparse(request.url).path == "/api/pick":
+            body = request.post_data_json
+            left, right = sorted((body["x0"], body["x1"]))
+            top, bottom = sorted((body["y0"], body["y1"]))
+            self.PICK = {"frac": [left / 612, top / 792, (right - left) / 612, (bottom - top) / 792]}
+        return super().route(route)
+
+    def drag(self, page, *, mode="text", reverse=False):
+        """Select the full fixture paragraph by glyphs or a containing area, or select a blank area below it."""
+        box = page.locator("#p1").bounding_box()
+        endpoints = {"text": PASSAGE_ENDPOINTS, "area": ((60, 75), (525, 143)), "blank": ((60, 166), (425, 200))}
+        start, finish = endpoints[mode]
+
+        def point(x, y):
+            """Convert PDF top-left coordinates to where the browser receives the pointer."""
+            return (box["x"] + box["width"] * x / 612, box["y"] + box["height"] * y / 792)
+
+        if reverse:
+            start, finish = finish, start
+        page.mouse.move(*point(*start))
+        if mode == "text":
+            page.wait_for_function(
+                "([x,y]) => getComputedStyle(document.elementFromPoint(x,y)).cursor === 'text'", arg=point(*start)
+            )
+        page.mouse.down()
+        page.mouse.move(*point(*finish), steps=12)
+        page.mouse.up()
+        popover = page.locator("#sel-pop")
+        popover.wait_for()
+        settle(page)
+        return popover
+
+    def test_long_pdf_selection_translates_locally_without_altering_the_draft_or_pin(self):
+        """An explicit click translates the entire en→ko passage, and the result remains plain, unsaved text."""
+        from playwright.sync_api import expect
+
+        page = self.view()
+        popover = self.drag(page)
+        expect(page.locator("#c-quote .q-t")).to_have_text(PIN_QUOTE)
+        note = "Check the station coordinates."
+        popover.get_by_role("textbox").fill(note)
+        settle(page)
+        calls = "[translationTest.created, translationTest.input]"
+        self.assertEqual(page.evaluate(calls), [[], []])
+        requests = []
+        page.on("request", lambda request: requests.append((request.url, request.post_data or "")))
+
+        popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+        expect(popover.locator(RESULT)).to_have_text("Translating…")
+        self.assertEqual(page.evaluate(calls), [[["en", "ko"]], [PASSAGE]])
+        page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+        result = popover.locator(RESULT)
+        expect(result).to_have_text(TRANSLATION)
+        expect(result.locator("em")).to_have_count(0)
+        expect(popover.get_by_role("textbox")).to_have_value(note)
+        self.assertEqual(records(ps.APP.snapshot_pins()), [])
+        self.assertFalse([url for url, body in requests if urlparse(url).netloc != "viewer.test" or LINES[2] in body])
+        stored = page.evaluate("JSON.stringify({...localStorage, ...sessionStorage})")
+        self.assertNotIn(LINES[2], stored)
+        self.assertNotIn(TRANSLATION, stored)
+
+        popover.get_by_role("button", name="Details", exact=True).click()
+        expect(popover).to_be_hidden()
+        panel_result = page.locator("#composer").locator(RESULT)
+        expect(panel_result).to_have_text(TRANSLATION)
+        expect(panel_result).to_have_attribute("lang", "ko")
+        actual, minimum = panel_result.evaluate("""element => {
+          const {lineHeight, paddingTop, paddingBottom} = getComputedStyle(element);
+          return [element.clientHeight, parseFloat(lineHeight) + parseFloat(paddingTop) + parseFloat(paddingBottom)];
+        }""")
+        self.assertGreaterEqual(actual + 0.5, minimum, "The panel must show a whole line of translated text.")
+        expect(page.locator("#note")).to_have_value(note)
+        expect(page.locator("#c-quote .q-t")).to_have_text(PIN_QUOTE)
+        with page.expect_response(lambda response: urlparse(response.url).path == "/api/pin") as saving:
+            page.locator("#btn-save").click()
+        self.assertEqual(saving.value.status, 200)
+        [saved] = records(ps.APP.snapshot_pins())
+        self.assertEqual((saved["note"], saved["quote"]), (note, PIN_QUOTE))
+        self.assertNotIn(TRANSLATION, json.dumps(saved, ensure_ascii=False))
+
+    def test_unavailable_translation_preserves_the_selection_and_note(self):
+        """Missing API or unsupported language pair leaves the pin composer usable and does not create a model."""
+        for missing in (True, False):
+            with self.subTest(missing=missing):
+                page = self.view(availability="unavailable", missing=missing)
+                popover = self.drag(page)
+                self.assertTrue(popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True).is_hidden())
+                popover.get_by_role("textbox").fill("Draft on an unsupported browser.")
+                popover.get_by_role("button", name="Details", exact=True).click()
+                self.assertEqual(page.locator("#note").input_value(), "Draft on an unsupported browser.")
+                self.assertEqual(page.locator("#c-quote .q-t").text_content(), PIN_QUOTE)
+                self.assertEqual(page.evaluate("translationTest.created"), [])
+
+    def test_area_selection_without_pdf_text_does_not_offer_translation(self):
+        """A blank paper area is still selectable for a pin and has no translation action."""
+        page = self.view()
+        popover = self.drag(page, mode="blank")
+        self.assertTrue(popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True).is_hidden())
+        self.assertEqual(page.evaluate("[translationTest.created, translationTest.input]"), [[], []])
+
+    def test_model_download_failure_keeps_the_selection_open_in_korean(self):
+        """A model download starts on click and reports progress and failure in the viewer's language."""
+        from playwright.sync_api import expect
+
+        page = self.view(availability="downloadable", lang="ko")
+        popover = self.drag(page)
+        note = "측정 위치를 적어 주세요."
+        popover.get_by_role("textbox").fill(note)
+        self.assertEqual(page.evaluate("translationTest.created"), [])
+        popover.get_by_role("button", name="한국어로 번역", exact=True).click()
+        expect(popover.locator(RESULT)).to_have_text("언어 팩 다운로드 중…")
+        page.evaluate("translationTest.failPreparation(new DOMException('Download failed', 'NetworkError'))")
+        expect(popover.locator(RESULT)).to_have_text("번역기를 준비하지 못했습니다.")
+        expect(popover.get_by_role("textbox")).to_have_value(note)
+        self.assertEqual(page.evaluate("translationTest.input"), [])
+
+    def test_panel_reports_translation_failure_without_truncating_an_area(self):
+        """The panel sends a whole containing area, and gives a shorter-selection hint only for quota errors."""
+        from playwright.sync_api import expect
+
+        for error, message in (
+            ("QuotaExceededError", "Select a shorter passage."),
+            ("OperationError", "Could not translate the selection."),
+        ):
+            with self.subTest(error=error):
+                page = self.view()
+                popover = self.drag(page, mode="area")
+                popover.get_by_role("button", name="Details", exact=True).click()
+                panel = page.locator("#composer")
+                panel.locator('[data-pick-mode="inside"]').click()
+                panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+                expect(panel.locator(RESULT)).to_have_text("Translating…")
+                self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE])
+                page.evaluate("name => translationTest.fail(name)", error)
+                expect(panel.locator(RESULT)).to_have_text(message)
+                panel.get_by_role("button", name=CLOSE_TRANSLATION, exact=True).click()
+                expect(panel.locator(RESULT)).to_be_hidden()
+
+    def test_switching_document_discards_a_late_translation(self):
+        """An earlier document's response cannot populate the new document's active selection."""
+        from playwright.sync_api import expect
+
+        first, config = ps.APP.docs[0], ps.APP.C
+        other_file = self.main.with_name("other.tex")
+        other_file.write_text(self.main.read_text(encoding="utf-8"), encoding="utf-8")
+        other = Doc("other", "Other manuscript", "tex", config.src, other_file, paths=config.paths)
+        ps.APP.set_docs([first, other])
+        self.addCleanup(ps.APP.set_docs, None)
+        put_build(other, build_dir(first).name, self.pdf, 2)
+        page = self.view()
+        popover = self.drag(page)
+        popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+        expect(popover.locator(RESULT)).to_have_text("Translating…")
+        page.locator("#doc-links").get_by_role("button", name="Other manuscript").click()
+        expect(page.locator("#doc-links [aria-current=page]")).to_contain_text("Other manuscript")
+        expect(popover).to_be_hidden()
+        page.wait_for_function(PDF_READY)
+        popover = self.drag(page, reverse=True)
+        expect(popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True)).to_be_visible()
+        page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+        page.wait_for_function("translationTest.completed === 1")
+        settle(page)
+        expect(popover.locator(RESULT)).to_be_hidden()
+        popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+        expect(popover.locator(RESULT)).to_have_text("Translating…")
+        self.assertEqual(page.evaluate("translationTest.input"), [PASSAGE, PASSAGE])
+        page.evaluate("translationTest.finish('다른 문서의 번역입니다.')")
+        expect(popover.locator(RESULT)).to_have_text("다른 문서의 번역입니다.")
+
+    def test_replacing_pdf_build_discards_a_late_translation(self):
+        """A new PDF build clears the old translation even while the draft note remains in the composer."""
+        from playwright.sync_api import expect
+
+        page = self.view()
+        popover = self.drag(page)
+        note = "Check this reading in the next build."
+        popover.get_by_role("textbox").fill(note)
+        popover.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+        expect(popover.locator(RESULT)).to_have_text("Translating…")
+        build = put_build(ps.APP.docs[0], "pages-20260925110000", self.pdf, 2)
+        page.evaluate("refreshDoc()")
+        page.wait_for_function(f"META.pages_build === '{build.name}' && ({PDF_READY})")
+        page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+        page.wait_for_function("translationTest.completed === 1")
+        settle(page)
+        expect(popover.locator(RESULT)).to_be_hidden()
+        expect(page.locator("#composer").locator(RESULT)).to_be_hidden()
+        expect(page.locator("#note")).to_have_value(note)
+
+
+class OfflineSelectionTranslation(LiveBase):
+    """An already opened PDF and a ready browser language pack remain usable when the connection drops."""
+
+    def test_new_pdf_drag_translates_offline_and_only_save_queues_a_pin(self):
+        """Translate a fresh offline drag and queue only its usual source and note when the reader presses Save."""
+        from playwright.sync_api import expect
+
+        build = put_build(self.doc, build_dir(self.doc).name, selection_pdf(), 2)
+        tab = self.open_live("/?lang=en", init=translator_script(), viewport=BASELINE_VIEWPORT)
+        page = tab.page
+        page.set_default_timeout(4000)
+        tab.wait_for(PDF_READY)
+        (left, top), (right, bottom) = PASSAGE_ENDPOINTS
+        paper = page.locator("#p1").bounding_box()
+        page.mouse.move(paper["x"] + paper["width"] * left / 612, paper["y"] + paper["height"] * top / 792)
+        page.locator("#p1.text-hit").wait_for()
+        tab.cut_off()
+        tab.wait_for("!navigator.onLine")
+
+        tab.drag((left / 612, top / 792, right / 612, bottom / 792))
+        selection = tab.composer()
+        self.assertTrue(selection["offline"])
+        self.assertTrue(selection["quote"])
+        panel = page.locator("#composer")
+        note = "Review the measurements when back online."
+        page.locator("#note").fill(note)
+        panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True).click()
+        expect(panel.locator(RESULT)).to_have_text("Translating…")
+        self.assertEqual(page.evaluate("[translationTest.created, translationTest.input]"), [[["en", "ko"]], [PASSAGE]])
+        page.evaluate("text => translationTest.finish(text)", TRANSLATION)
+        expect(panel.locator(RESULT)).to_have_text(TRANSLATION)
+        expect(page.locator("#note")).to_have_value(note)
+        self.assertEqual(tab.queued(), 0)
+
+        page.locator("#btn-save").click()
+        expect(panel).to_be_hidden()
+        [saved] = tab.queue()
+        self.assertEqual(
+            (saved["note"], saved["quote"], saved["page"], saved["build"]), (note, selection["quote"], 1, build.name)
+        )
+        self.assertNotIn(TRANSLATION, json.dumps(saved, ensure_ascii=False))
+        self.assertEqual(self.pins(), [])
+
+        tab.drag((60 / 612, 166 / 792, 425 / 612, 200 / 792))
+        self.assertEqual(tab.composer()["quote"], "")
+        expect(panel.get_by_role("button", name=OPEN_TRANSLATION, exact=True)).to_be_hidden()
+
+    def test_pdf_tap_over_words_does_not_offer_offline_translation(self):
+        """A selection-mode tap still marks a location for a pin; it does not select a passage for translation."""
+        from playwright.sync_api import expect
+
+        tab = self.open_live("/?lang=en", init=translator_script(), **VIEWPORTS["phone 390x844"])
+        page = tab.page
+        page.set_default_timeout(4000)
+        tab.cut_off()
+        tab.wait_for("!navigator.onLine")
+        page.tap("#btn-select")
+        expect(page.locator("#btn-select")).to_have_attribute("aria-pressed", "true")
+        paper = page.locator("#p1").bounding_box()
+        page.touchscreen.tap(paper["x"] + paper["width"] * 110 / 612, paper["y"] + paper["height"] * 80 / 792)
+        self.assertEqual(tab.composer()["quote"], PDF_WORDS)
+        expect(page.locator('[data-act="translate-selection"]:not([hidden])')).to_have_count(0)

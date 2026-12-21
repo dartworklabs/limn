@@ -1,8 +1,8 @@
 """The note popover by the selection box (issue #192, variant A): desktop and mouse layouts only.
 
-When a mouse drag ends, a popover anchors under the dashed box with the location, a note field, [자세히 →] and [저장]
+When a mouse drag ends, a popover anchors under the dashed box with the location, a note field, [자세히] and [저장]
 (docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모'). Its note field is the composer's note - one value both ways - and
-[저장] and Cmd/Ctrl+Enter take the existing save path, so the chip with its 6 s undo follows unchanged. [자세히 →] hands over
+[저장] and Cmd/Ctrl+Enter take the existing save path, so the chip with its 6 s undo follows unchanged. [자세히] hands over
 to the full composer in the panel. Esc and a short click off the box cancel the selection as before; a press on the popover
 is a press inside the box. The popover flips above the box when there is no room below, shifts left at the right edge, and
 stays in the part of the PDF area nothing covers (never over the select mode's bar or the panel and its save row). Touch
@@ -162,7 +162,7 @@ class PopoverLogic(unittest.TestCase):
         self.assertEqual(json.loads(run_node(js)), [])
 
     def test_a_list_too_tall_for_every_spot_is_cut_to_the_roomiest(self):
-        """A 400px window, the field at 180-240 and [자세히 →][저장] at 248-272, a 226px list: no spot holds it, and
+        """A 400px window, the field at 180-240 and [자세히][저장] at 248-272, a 226px list: no spot holds it, and
         mentionTop's last resort (170) would cover the field and the whole row. The list goes above the field instead,
         cut to the 172px there. With the field near the top of a 380px window it goes below the row, cut to the 224px
         left; a list that fits takes mentionTop's spot, uncut."""
@@ -243,7 +243,7 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         self.assertEqual(page.evaluate("document.activeElement.closest('#sel-pop')!==null"), True)
 
     def test_the_floating_note_stands_off_the_page_without_a_frame(self):
-        """The paper and the floating note meet at a shadow, with a short accent by the location."""
+        """The floating note stands off the paper with a shadow and has an uninterrupted rounded edge."""
         page = self.open(0, **DESK)
         self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
         for theme in ("light", "dark"):
@@ -253,13 +253,12 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                     """el=>{
                         const box=getComputedStyle(el), accent=getComputedStyle(el,'::before');
                         return {edge:box.borderWidth,shadow:box.boxShadow,
-                            accent:parseFloat(accent.height),location:el.querySelector('.sp-head').offsetHeight};
+                            accent:accent.content};
                     }"""
                 )
                 self.assertEqual(style["edge"], "0px")
                 self.assertNotEqual(style["shadow"], "none")
-                self.assertGreater(style["accent"], 0)
-                self.assertLessEqual(style["accent"], style["location"] + 4)
+                self.assertEqual(style["accent"], "none")
 
     def test_the_note_is_one_value_with_the_composer_both_ways(self):
         """Typing in the popover writes the composer's note (and its draft); typing in the composer shows in the popover."""
@@ -300,7 +299,7 @@ class SelectionPopover(PopoverDrag, BrowserBase):
         self.assertEqual(len([r for r in records(ps.APP.snapshot_pins()) if r.get("note") == "단축키로 저장"]), 1)
 
     def test_more_hands_over_to_the_composer_in_the_panel(self):
-        """[자세히 →] closes the popover and puts the focus in the panel's note, the typed text kept, the selection open."""
+        """[자세히] closes the popover and puts the focus in the panel's note, the typed text kept, the selection open."""
         page = self.open(0, **DESK)
         self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
         page.keyboard.type("자세히 볼 메모")
@@ -438,11 +437,11 @@ class SelectionPopover(PopoverDrag, BrowserBase):
                     self.assertGreaterEqual(a[what]["height"], 24, what)
 
     def test_in_english_its_words_are_english(self):
-        """The popover's own words follow the screen language; the location stays as written."""
+        """The popover's visible controls follow the screen language and the location stays as written."""
         page = self.open(0, lang="en", **DESK)
         self.drag_on(page, 0.3, 0.1, 0.6, 0.14)
         texts = page.evaluate(
-            "[...document.querySelectorAll('#sel-pop .sp-acts [data-act]')].map(b=>b.textContent.trim())"
+            "[...document.querySelectorAll('#sel-pop .sp-acts [data-act]:not([hidden])')].map(b=>b.textContent.trim())"
             ".concat([document.querySelector('#sel-pop textarea').placeholder])"
         )
         self.assertEqual(texts[:2], ["Details", "Save"])
@@ -480,7 +479,7 @@ def inside(a, b):
 
 class PopoverMentions(PopoverDrag, BrowserBase):
     """The @-list in the popover's field as Alice, with Bob and Carol known: '@' there offers the people the composer's
-    note offers, with the same keys and clicks, beside the field and never over [자세히 →]/[저장] or off the window; a
+    note offers, with the same keys and clicks, beside the field and never over [자세히]/[저장] or off the window; a
     pick writes '@name ' in the field and keeps its hint on the composer's note, so the panel's line, row and draft
     follow and a save from the popover sends it, and a pick in the panel's note shows in the field at once. The list
     follows the caret in either field. The composer in the panel keeps its own list. Every POST /api/pin body is
@@ -616,7 +615,7 @@ class PopoverMentions(PopoverDrag, BrowserBase):
 
     def test_the_list_stays_clear_of_the_action_row_and_inside_the_window(self):
         """Six rows, the popover near the area's top (no room above its field), in the middle, near the foot (above the
-        box) and at the right edge: the list never covers [자세히 →]/[저장] and stays in the window, by the field. When
+        box) and at the right edge: the list never covers [자세히]/[저장] and stays in the window, by the field. When
         the PDF scrolls the popover moves and the list goes with it; when the box leaves the area the list goes too."""
         for person in CREW:
             ps.APP.people_directory.record(actor(person))
@@ -650,7 +649,7 @@ class PopoverMentions(PopoverDrag, BrowserBase):
 
     def test_in_a_short_window_the_list_is_cut_beside_the_action_row_and_scrolls(self):
         """A window 420px tall, the popover near the area's top: no spot by the field holds six rows, so the list takes
-        the roomiest one, cut to it - off the field and [자세히 →]/[저장], inside the window - and scrolls. It used to
+        the roomiest one, cut to it - off the field and [자세히]/[저장], inside the window - and scrolls. It used to
         drop over the field and the whole action row. ArrowUp to the last row scrolls that row into view, the wheel
         scrolls the list, and Enter picks the row."""
         for person in CREW:
@@ -779,7 +778,7 @@ class PopoverMentions(PopoverDrag, BrowserBase):
                 self.assertEqual((m[key], m["hints"]), ("Read\n @Bo", []))
 
     def test_the_composer_in_the_panel_keeps_its_own_list(self):
-        """[자세히 →] hands the note to the panel: '@' there opens the list by the panel's note, clear of [취소][핀 저장];
+        """[자세히] hands the note to the panel: '@' there opens the list by the panel's note, clear of [취소][핀 저장];
         ArrowDown and Enter pick Carol into that note with her hint, and [핀 저장] sends it - as before."""
         page = self.popover()
         page.click("#sel-pop [data-act=pop-more]")

@@ -65,6 +65,8 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
         <button type="button" class="btn-ghost btn-sm" data-act="pick-mode" data-pick-mode="inside" aria-pressed="false">영역 안 글자</button>
       </div>
       <div id="c-quote" class="quote hit" role="button" tabindex="0" data-act="quote" aria-expanded="false" translate="no" hidden></div>
+      <button type="button" class="btn-ghost btn-sm" data-act="translate-selection" aria-expanded="false" aria-controls="c-translation" hidden>한국어로 번역</button>
+      <div id="c-translation" class="selection-translation" role="status" translate="no" tabindex="0" hidden></div>
       <div id="c-warn" class="warnline" hidden></div>
     </div>
     <textarea id="note" rows="3" placeholder="메모: 여기를 어떻게 고칠지 (비워도 됩니다) · @이름으로 사람을 부릅니다" aria-label="메모" data-tip="여기를 어떻게 고칠지 적습니다. 다른 곳을 다시 드래그해도 지워지지 않습니다"></textarea><div id="note-mentions" class="m-preview" aria-live="polite" hidden></div><div id="c-viewer" class="q-hint" role="status">{{ic:eye}}<span>보기 권한만 있습니다 — 위치와 원문만 볼 수 있고 핀은 남길 수 없습니다. 소유자에게 편집 권한을 요청하세요</span></div><div id="c-qhint" class="q-hint" role="status" hidden>{{ic:circle-question-mark}}<span>질문처럼 보입니다 —</span><button data-act="kind" data-kind="question" data-tip="이 핀을 질문으로 바꿉니다. 답이 이 핀의 스레드에 달립니다">질문으로 보내기</button></div><div id="c-assign" class="assign-row" role="radiogroup" aria-label="담당" hidden></div>
@@ -119,8 +121,9 @@ document.documentElement.setAttribute('lang',window.LIMN_LANG);
 </div>
 <div id="sel-pop" role="dialog" aria-label="메모" hidden>
   <div class="sp-head"><span class="sp-loc" translate="no"></span><button class="btn-icon btn-ghost btn-sm" aria-label="선택 취소" data-act="cancel" data-tip="이 선택을 버립니다 (Esc)">{{ic:x}}</button></div>
+  <div id="sp-translation" class="selection-translation" role="status" translate="no" tabindex="0" hidden></div>
   <textarea class="sp-note" rows="2" aria-label="메모"></textarea>
-  <div class="sp-acts"><button class="btn-ghost btn-sm" data-act="pop-more" data-tip="오른쪽 작성 패널에서 종류·범위·겹침까지 고릅니다"><span class="lbl">자세히</span>{{ic:arrow-right}}</button><span class="sp"></span><button class="btn-default btn-sm" data-act="pop-save" data-tip="메모와 위치를 핀으로 저장해 pins.md에 올립니다. 에이전트는 이 파일을 읽고 작업합니다 (⌘ Enter / Ctrl+Enter)"><span class="lbl">저장</span></button></div>
+  <div class="sp-acts"><button class="btn-ghost btn-sm" data-act="pop-more" data-tip="오른쪽 작성 패널에서 종류·범위·겹침까지 고릅니다"><span class="lbl">자세히</span></button><button type="button" class="btn-ghost btn-sm" data-act="translate-selection" aria-expanded="false" aria-controls="sp-translation" hidden>한국어로 번역</button><span class="sp"></span><button class="btn-default btn-sm" data-act="pop-save" data-tip="메모와 위치를 핀으로 저장해 pins.md에 올립니다. 에이전트는 이 파일을 읽고 작업합니다 (⌘ Enter / Ctrl+Enter)"><span class="lbl">저장</span></button></div>
 </div>
 <div id="tip" role="tooltip" popover="manual" translate="no" hidden></div>
 <div id="mention-pop" role="listbox" aria-label="부를 사람" hidden></div>

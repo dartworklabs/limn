@@ -56,6 +56,7 @@ import { composerVerdict } from './state-seams.ts';
 import type { Visit } from '../app/state.ts';
 import { syncQuestionHint } from './view-note-hints.ts';
 import { cancelRepick } from './flow-repick-banner.ts';
+import { syncSelectionTranslation } from './flow-translation.ts';
 
 /** Capture editable composer fields by value - the suggested edit's switch, text and base among them; derived overlap
  * and snippet updates do not count as new input. */
@@ -85,7 +86,9 @@ function composeFields() {
 function composeOwns(selection: ComposerSelection | null, box: HTMLElement | null, visit: Visit, fields: string) {
   return currentVisit(visit) && COMPOSE.current === selection && COMPOSE.box === box && composeFields() === fields;
 }
+/** Offer the modes available for this drag. Only a resolved selection can offer translation. */
 function drawPickModes(selection: ComposerSelection | null) {
+  syncSelectionTranslation();
   const drag = releasedDrag(COMPOSE.box);
   for (const group of findAll(document, '.pick-modes', HTMLElement)) {
     const floating = group.id === 'pick-tools';
@@ -113,9 +116,13 @@ function choosePickMode(mode: string | undefined) {
   setComposeIntent(COMPOSE.intent + 1);
   renderComposer();
 }
+/** Keep selection actions in sync when lookup starts, finishes or is cancelled. */
 function setBusy(on: boolean) {
   if (on) drawPickModes(null);
-  else $('#pick-tools').hidden = true;
+  else {
+    $('#pick-tools').hidden = true;
+    syncSelectionTranslation();
+  }
   $('#c-spin').hidden = !on;
   $('#c-body').classList.toggle('busy', on);
 }

@@ -32,6 +32,10 @@ Then follow the steps for a [PDF](#pdf) or a [Markdown](#markdown) document.
 
 **Details** shows the source lines the pin will point to. To widen the range, choose a dimmed line above or below it, or pick a paragraph or environment from the row above the lines. To narrow it, choose **−** on its first or last line.
 
+To read an English passage in Korean, drag over its text and choose **Translate to Korean**. The button appears when your browser can use its built-in translator. The first translation may need a language model download. Choose **Close translation** to hide the result. Your browser translates the selected text on your device, and Limn keeps the result only while you work with that selection.
+
+To translate offline, prepare the manuscript and viewer files in **More** under **Keep offline** while you have a connection. Complete one English-to-Korean translation to prepare the browser’s language pack, and leave the PDF open. Once offline, drag across another English passage and choose **Translate to Korean** in the note panel. On a narrow screen, tap the pin button at the bottom to open the panel after dragging. A long press or an area-only selection does not offer translation.
+
 Select the number beside the passage to read the note. Choose **Reply** to continue the discussion.
 
 ### Markdown

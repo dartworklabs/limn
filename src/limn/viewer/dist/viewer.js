@@ -8699,6 +8699,8 @@ function returnToSpot() {
 // (rebuildSources). the meta snapshots refreshDoc has had to apply, counted (a waiting one is dropped once a newer one
 // came)
 let REFRESH_GEN = 0;
+/** Apply the latest snapshot for this visit, invalidating work on replaced pages before redrawing them.
+ * A failed metadata read leaves the current document in place and rejects. */
 async function refreshDoc(meta) {
   let anchor = topAnchor();
   const visitDoc = DOC,
@@ -8729,7 +8731,9 @@ async function refreshDoc(meta) {
   rebuildSources(visitDoc).forEach(sourceOk);
   META_BY.set(visitDoc, snapshot);
   const same = META && snapshot.pages.length === META.pages.length;
+  const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);
+  if (changedBuild) documentWork().syncSelectionTranslation();
   drawMeta();
   // The canvas was drawn from the old PDF - it's torn down to show the new PNG first, then redrawn once the new build's
   // PDF is opened. A page whose paper size changed (a figure drawn again larger) takes its new width at the same scale
@@ -26411,7 +26415,7 @@ function mentionPlace() {
     : was;
 }
 // The action row of that input field that the @-list must never cover: reply/reopen [취소][보내기], edit [저장], the
-// note popover by the box [자세히 →][저장], composer panel [취소][핀 저장].
+// note popover by the box [자세히][한국어로 번역][저장], composer panel [취소][핀 저장].
 function mentionGuard(field) {
   const box = field.closest('.reply-box,.edit,#sel-pop');
   return box ? box.querySelector('.r-acts,.e-acts,.sp-acts') : field.id === 'note' ? $('#c-actions') : null;
@@ -26434,7 +26438,7 @@ function mentionTop(
   if (guardRect && guardRect.bottom + gap + listHeight <= bottom) return guardRect.bottom + gap;
   return Math.max(top + gap, Math.min(fieldRect.bottom + gap, bottom - listHeight - gap));
 }
-// The @-list's spot by the note popover's field, whose action row ([자세히 →][저장]) it never covers: mentionTop's spot
+// The @-list's spot by the note popover's field, whose action row it never covers: mentionTop's spot
 // when one of (1)-(3) holds all listHeight px of the list (max null). Otherwise (a short window) not mentionTop's (4),
 // which covers the field and that row, but the roomiest of (1)-(3), the list cut to its room (max px; the list
 // scrolls). Pure.
@@ -27509,11 +27513,11 @@ function clearPendingSave() {
 
 // ---------------------- The note popover by the selection box (docs/handbook/viewer.md §패널 정리 '선택 상자 곁 메모')
 // With a mouse on the desktop and mid layouts, a drag that ends opens a small popover under the dashed box - under
-// every piece of it in view when the chosen range prints as several (shownSpan): the location, a note field, [자세히 →] and [저장], so the note can be written where the eye already is. The field is the
+// every piece of it in view when the chosen range prints as several (shownSpan): the location, a note field, [자세히] and [저장], so the note can be written where the eye already is. The field is the
 // composer's note - one value, edited from either place - and [저장] and Ctrl/⌘+Enter take savePin(), the composer's
 // own path, so the saved chip with its undo and every rule of §알림 자리 hold unchanged. '@' in the field offers the
 // composer's @-list by the field; a pick's tag is kept on the composer's note (composer/input-mentions.ts mentionModel).
-// [자세히 →] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
+// [자세히] hands over to the composer in the panel, which keeps the kind, the range and the overlap. Esc and a short
 // click off the box cancel the selection as they do without it; a press on the popover is a press inside the box
 // (pressOutsideSelection). A closed phone or tablet sheet stays folded until Details.
 const SELECTION_POPOVER = $('#sel-pop'),
@@ -27743,7 +27747,7 @@ $('#note').addEventListener('input', () => {
 SELECTION_POPOVER_FIELD.addEventListener('focus', () => {
   SELECTION_POPOVER_FIELD.value = $('#note').value;
 });
-// [자세히 →]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
+// [자세히]: the composer in the panel takes over with the focus in its note; the popover does not come back for this
 // selection.
 function handPopoverToComposer() {
   const anchor = (isMarkdownDoc() && chosenPassage()) || SELECTION_POPOVER_BOX;
@@ -27874,6 +27878,118 @@ function cancelRepick() {
   }
 }
 
+/** Show an on-device Korean translation in both views of a PDF selection. The note and saved quote are independent. */
+
+const translationLanguages = { sourceLanguage: 'en', targetLanguage: 'ko' };
+const translationButtons = findAll(document, '[data-act=translate-selection]', HTMLButtonElement);
+const translationOutputs = [$('#sp-translation'), $('#c-translation')];
+
+/** Read all selected glyphs from the current build. An offline pick keeps its passage on the
+ * released box, separate from the rectangular quote used to queue the pin. */
+function selectedPassage() {
+  const selection = COMPOSE.current;
+  if (!selection?.pdf_build || selection.pdf_build !== META?.pages_build) return null;
+  const choice = selection.offline ? releasedDrag(COMPOSE.box)?.choice : dragChoice(selection);
+  return choice && choice.mode !== 'area' ? choice[choice.mode] : null;
+}
+
+let offeredPassage = null;
+let openTranslation = null;
+
+/** Keep the two disclosures in step across a handoff to Details. Only the result is always in Korean. */
+function drawTranslation(text, language = document.documentElement.lang) {
+  for (const button of translationButtons) {
+    button.setAttribute('aria-expanded', String(!!text));
+    button.textContent = text ? translate('번역 닫기') : translate('한국어로 번역');
+  }
+  for (const output of translationOutputs) {
+    output.hidden = !text;
+    output.lang = language;
+    output.textContent = text;
+  }
+  placeSelectionPopover();
+}
+
+/** Closing during model setup or translation also invalidates callbacks that race the abort. */
+function closeTranslation() {
+  openTranslation?.abort();
+  openTranslation = null;
+  drawTranslation('');
+}
+
+/** Check support without creating a translator. Unsupported or blocked language pairs leave the controls hidden. */
+async function syncSelectionTranslation() {
+  const passage = selectedPassage();
+  if (offeredPassage === passage) return;
+  offeredPassage = passage;
+  for (const button of translationButtons) button.hidden = true;
+  closeTranslation();
+  const translator = window.Translator;
+  if (
+    !passage?.quote.trim() ||
+    typeof translator?.create !== 'function' ||
+    typeof translator.availability !== 'function'
+  )
+    return;
+  const visit = captureVisit();
+  try {
+    const availability = await translator.availability(translationLanguages);
+    if (!currentVisit(visit) || passage !== selectedPassage()) return;
+    if (availability !== 'available' && availability !== 'downloadable' && availability !== 'downloading') return;
+    for (const button of translationButtons) button.hidden = false;
+    placeSelectionPopover();
+  } catch {
+    // The browser can deny availability checks even when it exposes Translator.
+  }
+}
+
+/** Create in the click handler while user activation is live. Only this request may update its original passage. */
+async function toggleSelectionTranslation() {
+  if (openTranslation) {
+    closeTranslation();
+    return;
+  }
+  const passage = selectedPassage();
+  const translator = window.Translator;
+  if (!passage || passage !== offeredPassage || !translator || translationButtons.every((button) => button.hidden))
+    return;
+  const visit = captureVisit();
+  openTranslation = new AbortController();
+  const { signal } = openTranslation;
+  const current = () => !signal.aborted && currentVisit(visit) && selectedPassage() === passage;
+  drawTranslation(translate('번역기 준비 중…'));
+  let session;
+  try {
+    session = await translator.create({
+      ...translationLanguages,
+      signal,
+      monitor: (monitor) => {
+        monitor.addEventListener(
+          'downloadprogress',
+          () => {
+            if (!session && current()) drawTranslation(translate('언어 팩 다운로드 중…'));
+          },
+          { once: true, signal },
+        );
+      },
+    });
+    if (!current()) return;
+    drawTranslation(translate('번역 중…'));
+    const result = await session.translate(passage.quote, { signal });
+    if (!current()) return;
+    if (result.trim()) drawTranslation(result, 'ko');
+    else drawTranslation(translate('선택한 글을 번역하지 못했습니다.'));
+  } catch (error) {
+    if (!current()) return;
+    if (!session) drawTranslation(translate('번역기를 준비하지 못했습니다.'));
+    else if (error instanceof Error && error.name === 'QuotaExceededError')
+      drawTranslation(translate('더 짧게 선택해 주세요.'));
+    else drawTranslation(translate('선택한 글을 번역하지 못했습니다.'));
+  } finally {
+    session?.destroy();
+  }
+}
+
 // Draw, discard and restore the current composer selection.
 
 /** Capture editable composer fields by value - the suggested edit's switch, text and base among them; derived overlap
@@ -27904,7 +28020,9 @@ function composeFields() {
 function composeOwns(selection, box, visit, fields) {
   return currentVisit(visit) && COMPOSE.current === selection && COMPOSE.box === box && composeFields() === fields;
 }
+/** Offer the modes available for this drag. Only a resolved selection can offer translation. */
 function drawPickModes(selection) {
+  syncSelectionTranslation();
   const drag = releasedDrag(COMPOSE.box);
   for (const group of findAll(document, '.pick-modes', HTMLElement)) {
     const floating = group.id === 'pick-tools';
@@ -27932,9 +28050,13 @@ function choosePickMode(mode) {
   setComposeIntent(COMPOSE.intent + 1);
   renderComposer();
 }
+/** Keep selection actions in sync when lookup starts, finishes or is cancelled. */
 function setBusy(on) {
   if (on) drawPickModes(null);
-  else $('#pick-tools').hidden = true;
+  else {
+    $('#pick-tools').hidden = true;
+    syncSelectionTranslation();
+  }
   $('#c-spin').hidden = !on;
   $('#c-body').classList.toggle('busy', on);
 }
@@ -47070,6 +47192,7 @@ setDocumentWork({
   openDraft: openDraftDoc,
   cancelRepick,
   cancelSelection,
+  syncSelectionTranslation,
   editDirty,
   cancelEdit,
   replyNote,
@@ -47448,6 +47571,9 @@ document.addEventListener('click', (event) => {
       break;
     case 'pick-mode':
       choosePickMode(control.dataset.pickMode);
+      break;
+    case 'translate-selection':
+      toggleSelectionTranslation();
       break;
     case 'quote':
       toggleQuote(control);
