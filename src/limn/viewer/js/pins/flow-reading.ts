@@ -9,7 +9,7 @@ import { readFigureElement } from '../pdf/flow-figure-recovery.ts';
 import { arrivePage } from '../pdf/view-page-jump.ts';
 import { readSourcePlace, sourceObject } from './flow-source-place.ts';
 import { hasMark, isElementLost, pastPlace, pinPieces } from '../pdf/view-figure.ts';
-import { isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
+import { disputedRow, rowQuote, dragPage, isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
 import { searchFold } from '../pdf/flow.ts';
 import { $, $$ } from '../platform/dom.ts';
 import { lineNote } from '../platform/notices.ts';
@@ -132,6 +132,19 @@ async function readPassage(pin: Pin, place: (mark: HTMLElement) => void) {
       );
       return;
     }
+  }
+  const disputed = disputedRow(pin);
+  if (disputed) {
+    await Promise.all([dragPage(disputed.page)?.ready, dragPage(pin.page)?.ready]);
+    if (!current()) return;
+    const hit = rowQuote(pin, disputed);
+    if (hit) flashPassage(pin.id, hit, true, place);
+    else
+      lineNote(
+        translateTemplate('핀 #{id}의 구절을 현재 PDF에서 특정할 수 없습니다.', { id: pin.id }),
+        NOTICE_KIND.INFO,
+      );
+    return;
   }
   const past = pastPlace(pin);
   const quote = pin.quote?.trim() || '';

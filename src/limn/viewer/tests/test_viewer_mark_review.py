@@ -1,4 +1,4 @@
-"""A person's own review badge opens card actions and a short comparison over the manuscript."""
+"""A pending review badge opens card actions and a short comparison over the manuscript."""
 
 from urllib.parse import urlparse
 
@@ -99,6 +99,83 @@ class ReviewOnMark(BrowserBase):
         self.assertEqual(
             sent.value.post_data_json, {"done_at": record["done_at"], "close_id": record["thread"][-1]["id"]}
         )
+
+    def test_overlapping_review_numbers_can_each_be_tapped_without_moving_the_mark(self):
+        page = self.open(0, init=NO_COACH, viewport={"width": 344, "height": 882}, has_touch=True)
+        page.set_default_timeout(4000)
+        page.evaluate("""()=>{
+          setSide(false);
+          const pin=REVIEW_ALL[0];
+          setReviewAll([502,505,1006].map(id=>({...pin,id})));
+          drawPins();marks();
+        }""")
+        settle(page)
+        original = page.locator(".mark.rv").evaluate_all("marks=>marks.map(m=>m.style.top)")
+        self.assertEqual(len(set(original)), 1)
+        for pin_id in (502, 505, 1006):
+            badge = page.locator(f'.mark-jump[data-id="{pin_id}"]')
+            before = badge.bounding_box()
+            page.evaluate("markBadgeSides()")
+            self.assertEqual(before, badge.bounding_box())
+            # The enlarged touch target is a pseudo-element outside the badge. Measure only the digits.
+            self.assertTrue(
+                badge.evaluate("""e=>{
+                const range=document.createRange(); range.selectNodeContents(e);
+                const ink=range.getBoundingClientRect(), box=e.getBoundingClientRect();
+                return ink.left>=box.left+3 && ink.right<=box.right-3;
+            }""")
+            )
+            badge.tap()
+            self.assertTrue(page.is_visible(f'.mark-review[data-id="{pin_id}"] .mark-reply'))
+            page.tap(".mark-dismiss")
+        self.assertFalse(page.evaluate("SIDE_OPEN"))
+        self.assertEqual(original, page.locator(".mark.rv").evaluate_all("marks=>marks.map(m=>m.style.top)"))
+
+    def test_open_sidebar_does_not_replace_the_review_or_lose_its_draft(self):
+        page = self.open(0, init=NO_COACH)
+        page.set_default_timeout(4000)
+        page.evaluate("""() => {
+            setSide(true);
+            const pin=REVIEW_ALL[0];
+            pin.author={login:'another'};
+            pin.id=502;
+            pin.quote='Rewritten selection';
+            pin.est=true;
+            pin.kind='paragraph';
+            pin.scope='para';
+            pin.via='synctex';
+            pin.boxes=[{page:1,frac:[0.1,0.2,0.6,0.1]}];
+            selectSection('review');drawPins();marks();
+        }""")
+        settle(page)
+        badge = page.locator('.mark.range-only.rv [data-id="502"]')
+        self.assertTrue(
+            badge.evaluate("""e=>{
+            const range=document.createRange(); range.selectNodeContents(e);
+            const ink=range.getBoundingClientRect(), box=e.getBoundingClientRect();
+            const css=getComputedStyle(e.parentElement);
+            return ink.left>=box.left+3 && ink.right<=box.right-3 && css.borderStyle==='dashed' &&
+                css.borderColor!=='rgba(0, 0, 0, 0)' && css.backgroundColor==='rgba(0, 0, 0, 0)';
+        }""")
+        )
+        box = page.locator('.mark[data-pin="502"]').bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        self.assertTrue(page.is_visible(".mark-review .mark-change"))
+        self.assertTrue(page.is_visible(".mark-review .mark-confirm"))
+        page.click(".mark-dismiss")
+        page.click('#review-pins [data-id="502"] .b-reply')
+        page.fill("#review-pins .r-text", "기존 답글 초안")
+        badge.click()
+        page.click(".mark-reply")
+        self.assertEqual(page.input_value(".mark-review .r-text"), "기존 답글 초안")
+        self.assertEqual(page.locator(".reply-box").count(), 1)
+        page.click(".mark-dismiss")
+        badge.click()
+        page.click(".mark-change")
+        self.assertTrue(page.is_visible(".mark-changes"))
+        self.assertTrue(page.evaluate("SIDE_OPEN"))
+        page.click(".mark-reply")
+        self.assertEqual(page.input_value(".mark-review .r-text"), "기존 답글 초안")
 
     def test_document_undo_restores_the_mark_without_opening_the_list_or_sending(self):
         for width, height in ((1440, 900), (841, 673), (390, 844)):

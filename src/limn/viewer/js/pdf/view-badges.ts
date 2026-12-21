@@ -3,7 +3,7 @@ import { $, findAll } from '../platform/dom.ts';
 import { COARSE_POINTER_QUERY } from '../app/state.ts';
 // Whether a mark's number badge goes inside the mark (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the mark's
 // left as a fraction of the page, pageWidth the page width, pad the room left of the page in the PDF scroller (its
-// margin) and reach how far the badge hangs left of the mark (28px on touch, 24px with a mouse). Only when the margin
+// margin) and reach how far the badge hangs left of the mark (the measured width plus 2px for longer numbers). Only when the margin
 // and the offset together are short of the reach would the badge be clipped, and only then does it sit in the mark's
 // top-left corner - inside, it covers the text the mark points at. Pure.
 function markBadgeIn(markLeft: number, pageWidth: number, pad: number, reach: number) {
@@ -63,16 +63,43 @@ function markHitRooms(boxes: { x: number; y: number; w: number; h: number }[], r
 function markHitSides() {
   const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
   if (badges.some((badge) => !badge.getClientRects().length)) return;
-  const rooms = markHitRooms(
-    badges.map((badge) => {
-      const rect = badge.getBoundingClientRect();
-      return { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
-    }),
-    44,
-  );
+  // Two nearby paragraphs can share the same badge position at a small zoom. Separate
+  // their numbers before dividing tap targets, without moving the highlighted text.
+  const boxes = badges.map((badge) => {
+    const rect = badge.getBoundingClientRect();
+    const origin = rect.top - (parseFloat(badge.style.marginTop) || 0);
+    const page = badge.parentElement?.parentElement;
+    return { x: rect.left, y: origin, w: rect.width, h: rect.height, origin, page };
+  });
+  const placed: typeof boxes = [];
+  for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
+    // Scan in each direction once. Do not push the number far away from its paragraph.
+    const neighbours = placed.filter(
+      (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
+    );
+    const overlaps = (top: number, other: typeof box) => top + 0.5 < other.y + other.h && top + box.h > other.y + 0.5;
+    let below = box.origin;
+    for (const other of neighbours) if (overlaps(below, other)) below = other.y + other.h + 2;
+    if (below !== box.origin && box.page) {
+      let above = box.origin;
+      for (const other of neighbours.reverse()) if (overlaps(above, other)) above = other.y - box.h - 2;
+      const page = box.page.getBoundingClientRect();
+      const distance = (top: number) => Math.abs(top - box.origin);
+      const free = [below, above]
+        .sort((left, right) => distance(left) - distance(right))
+        .find((top) => top >= page.top && top + box.h <= page.bottom && distance(top) <= 2.5 * box.h);
+      if (free !== undefined) box.y = free;
+    }
+    const next = placed.findIndex((other) => other.y > box.y);
+    if (next < 0) placed.push(box);
+    else placed.splice(next, 0, box);
+  }
+  const rooms = markHitRooms(boxes, 44);
   badges.forEach((badge, index) => {
     const room = rooms[index],
       px = (value: number | null) => (value === null ? '' : value + 'px'); // '' takes the property off
+    const offset = boxes[index].y - boxes[index].origin;
+    badge.style.marginTop = offset ? offset + 'px' : '';
     badge.style.setProperty('--room-t', px(room.t));
     badge.style.setProperty('--room-r', px(room.r));
     badge.style.setProperty('--room-b', px(room.b));
