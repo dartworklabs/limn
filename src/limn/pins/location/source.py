@@ -267,17 +267,22 @@ def by_synctex(
     """The SyncTeX candidate for a box: (file, lo, hi), or None when no sample point maps anywhere.
 
     Samples a grid over the box (2-5 columns, 2-6 rows by its size); mapping.synctex_range chooses
-    the file most samples land in and the densest cluster of their lines."""
+    the file most samples land in and the densest cluster of their lines. Samples at one place - every sample of a
+    box with no width and no height (a point, as GET /api/pair-place asks), the columns of a box with no width - start
+    SyncTeX once for that place, and each sample still counts its answer in the choice."""
     if turned is not None:
         x0, y0, x1, y1 = turned.source_rect(x0, y0, x1, y1)
     w, h = x1 - x0, y1 - y0
     nx = max(2, min(5, int(w / 40) + 2))
     ny = max(2, min(6, int(h / 14) + 2))
+    answers: dict[tuple[float, float], tuple[str, int] | None] = {}
     hits = []
     for i in range(nx):
         for j in range(ny):
-            x, y = x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny
-            r = synctex_edit(pdf, page, x, y)
+            at = (x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny)
+            if at not in answers:
+                answers[at] = synctex_edit(pdf, page, *at)
+            r = answers[at]
             if r:
                 hits.append(r)
     return synctex_range(hits)
@@ -581,13 +586,80 @@ def boxes_for_range(
 # ---------------------------------------------------------------- Reverse mapping 2: rendered text
 
 
-def region_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float) -> str:
+@dataclass(frozen=True)
+class PageWord:
+    """One word as `pdftotext -bbox` prints it: its box in points from the page's top left (left, top, right, bottom)
+    and its text, entities decoded."""
+
+    left: float
+    top: float
+    right: float
+    bottom: float
+    text: str
+
+
+def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:
+    """The words of a page that the rectangle overlaps at all, one space apart in pdftotext's order (words, as
+    PageWordsCache.read answers them); "" when there are none."""
+    return " ".join(w.text for w in words if w.left < x1 and x0 < w.right and w.top < y1 and y0 < w.bottom)
+
+
+@dataclass
+class PageWordsCache:
+    """The words of one run's last 16 pages read, each page of each PDF version (_pdf_key) its own entry. A point of
+    GET /api/pair-place is traced at up to nine probe points of one page, and each probe that prints nothing reads the
+    page's words: without the cache, nine starts of pdftotext on the whole page (#612)."""
+
+    _entries: dict[tuple[_PdfKey, int], tuple[PageWord, ...]] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def read(self, pdf: Path, page: int) -> tuple[PageWord, ...]:
+        """page's words in pdftotext's order: kept ones, else read with `pdftotext -bbox` (15 s). A read that times
+        out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
+        and is not kept, nor is one whose PDF was replaced while it ran or cannot be stat'ed. The tool runs outside the
+        lock, so another page is not kept waiting; two threads reading one page at once both run it."""
+        key = _pdf_key(pdf)
+        if key is not None:
+            with self._lock:
+                kept = self._entries.get((key, page))
+            if kept is not None:
+                return kept
+        try:
+            run = subprocess.run(
+                ["pdftotext", "-bbox", "-f", str(page), "-l", str(page), str(pdf), "-"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            return ()
+        words = tuple(
+            PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
+            for m in WORD_BOX_RE.finditer(run.stdout)
+        )
+        if key is not None and run.returncode == 0 and _pdf_key(pdf) == key:
+            with self._lock:
+                self._entries[key, page] = words
+                if len(self._entries) > 16:
+                    del self._entries[next(iter(self._entries))]
+        return words
+
+
+def region_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float, words: PageWordsCache) -> str:
     """The characters printed inside the selection rectangle, "" when pdftotext is missing or times out (15 s).
 
     pdftotext's crop takes a word only when the word's lower part lies inside the rectangle, so a drag along a line of
     text, a few points high, or one over the top of a line, gets nothing: 8 pt over the top of a 9.3 pt word gave "". Such
-    a drag touches the words all the same, so it reads the words it touches (touched_text)."""
-    return cropped_text(pdf, page, x0, y0, x1, y1).strip() or touched_text(pdf, page, x0, y0, x1, y1)
+    a drag touches the words all the same, so it reads the words it touches (touched_text), from the page's words as
+    words keeps them. A rectangle with no width and no height - a point, as GET /api/pair-place asks - is not cropped:
+    the crop of its one-point square gives a letter at most, the one whose foot is in it, and the point reads the word
+    it lies in (#612)."""
+    if x1 > x0 or y1 > y0:
+        cropped = cropped_text(pdf, page, x0, y0, x1, y1).strip()
+        if cropped:
+            return cropped
+    return touched_text(words.read(pdf, page), x0, y0, x1, y1)
 
 
 def cropped_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float) -> str:
@@ -620,26 +692,6 @@ def cropped_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: floa
         ).stdout
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return ""
-
-
-def touched_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float) -> str:
-    """The page's words the rectangle overlaps at all, one space apart in pdftotext's order; "" when there are none or
-    pdftotext is missing or times out (15 s)."""
-    try:
-        words = subprocess.run(
-            ["pdftotext", "-bbox", "-f", str(page), "-l", str(page), str(pdf), "-"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        ).stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return ""
-    return " ".join(
-        html.unescape(word)
-        for left, top, right, bottom, word in WORD_BOX_RE.findall(words)
-        if float(left) < x1 and x0 < float(right) and float(top) < y1 and y0 < float(bottom)
-    )
 
 
 def file_key(path: ManuscriptFile) -> tuple[str, int, int]:

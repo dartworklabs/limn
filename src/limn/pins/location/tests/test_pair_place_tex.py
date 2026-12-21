@@ -13,10 +13,13 @@ import json
 import re
 import subprocess
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 from limn.builds import artifacts
 from limn.builds.artifacts import BuildOk
+from limn.pins.location import source
 from limn.runtime.documents import Doc, PairDecl
 
 from helpers import Base, needs_tex, needs_tex_files, ps, req, set_config, split_resp
@@ -143,3 +146,43 @@ class PairPlaceTex(Base):
         on_page = [b["frac"] for b in body["from"]["boxes"] if b["page"] == 2]
         self.assertTrue(on_page, body)
         self.assertLess(min(x for x, _, _, _ in on_page), 0.5, body)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_point_with_no_text_near_it_answers_none_reading_the_page_once(self):
+        """#612: a point is traced at up to nine probe points around it, and a point with no text near any of them
+        answers level none only after all nine. Each probe read the whole page's words (pdftotext -bbox) after
+        cropping one point of it (pdftotext again), and started SyncTeX four times at that one place - about 0.4 s
+        on a laptop. The page's words are read once for every probe, a point is not cropped, and SyncTeX starts at
+        most twice per probe (to trace it, and to tell no_source_here from no_text_here).
+
+        The points - the foot of the last page, the top left corner of the first - print no word anywhere the probes
+        reach (0.2 of the page to either side, 0.06 below), read from the build independently of the code under test."""
+        needs_tex_files(self, "kotex.sty")
+        self.serve()
+        build, pdf, sizes = self.build_of("ms")
+        words = word_boxes(pdf)
+        last = len(sizes)
+        run = subprocess.run
+        for page, x, y in ((last, 0.5, 0.94), (1, 0.1, 0.005)):
+            with self.subTest(page=page, x=x, y=y):
+                width, height = sizes[page - 1]
+                reach = ((x - 0.2) * width, y * height, (x + 0.2) * width, (y + 0.06) * height)
+                near = [
+                    w
+                    for w in words
+                    if w[0] == page and w[2] < reach[2] and reach[0] < w[4] and w[3] < reach[3] and reach[1] < w[5]
+                ]
+                self.assertEqual(near, [], "the probes would reach a printed word")
+                started: Counter[str] = Counter()
+
+                def counted(command, started=started, **kwargs):
+                    """Start the real tool, counted in started by its name and first argument."""
+                    started[" ".join(command[:2])] += 1
+                    return run(command, **kwargs)
+
+                with mock.patch.object(source.subprocess, "run", side_effect=counted):
+                    body = self.ask("doc=ms&page=%d&x=%f&y=%f&pdf_build=%s" % (page, x, y, build))
+                self.assertEqual(body["level"], "none", body)
+                self.assertLessEqual(started["pdftotext -bbox"], 1, started)
+                self.assertEqual(started["pdftotext -f"], 0, started)
+                self.assertLessEqual(started["synctex edit"], 2 * 9, started)

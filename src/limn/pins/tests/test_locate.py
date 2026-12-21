@@ -517,6 +517,26 @@ class PickOutcomes(Base):
         )
         self.assertEqual(self.pick(None, ""), pick_resolve.NoSourceHere())
 
+    def test_a_refusal_synctex_decides_alone_runs_no_pdftotext(self):
+        """A SyncTeX answer in a generated file, in a file outside the tree or in an unreadable file is refused on that
+        answer alone: the region's printed text is not read (#612 - GET /api/pair-place asks up to nine points, and a
+        point over the bibliography ran pdftotext twice at each of them)."""
+        D = ps.APP.docs[0]
+        (self.src / "bin.tex").write_bytes(b"\xff\xfe")
+        request = location_input.PickRequest(D.dir / "pages", 1, (10.0, 20.0, 10.0, 20.0), (600.0, 800.0), None)
+        for synctex, refusal in (
+            ((str(D.build / "refs.bbl"), 1, 1), pick_resolve.GeneratedFile(".bbl")),
+            ((str(D.build / "paper.ind"), 1, 1), pick_resolve.GeneratedIndex()),
+            (("/elsewhere/x.tex", 3, 3), pick_resolve.SynctexOutside(Path("/elsewhere/x.tex"))),
+            ((str(D.build / "bin.tex"), 1, 1), pick_resolve.SourceUnreadable(self.src / "bin.tex")),
+        ):
+            with (
+                self.subTest(refusal=refusal),
+                mock.patch.object(pick_source, "by_synctex", return_value=synctex),
+                mock.patch.object(pick_source, "region_text", side_effect=AssertionError("pdftotext must not run")),
+            ):
+                self.assertEqual(pick_resolve.pick(D, request, ps.APP.location_service.context()), refusal)
+
     def test_known_build_outputs_point_to_their_editable_inputs(self):
         """The same suffix outside the build, under a relative SyncTeX name or in an editable source file has different
         provenance."""
@@ -1481,7 +1501,7 @@ class RegionText(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, stdout=BBOX if "-bbox" in cmd else crop, stderr="")
 
         with mock.patch.object(pick_source.subprocess, "run", side_effect=run):
-            return pick_source.region_text(self.PDF, 3, *box)
+            return pick_source.region_text(self.PDF, 3, *box, pick_source.PageWordsCache())
 
     def test_the_crop_stands_when_it_has_text(self):
         """A drag pdftotext reads is read as before, whatever the box touches."""
@@ -1490,6 +1510,13 @@ class RegionText(unittest.TestCase):
     def test_a_drag_along_a_line_reads_the_words_it_touches(self):
         """A stroke along the top of a line, under a third of its height, reads the words it crosses and not the next line."""
         self.assertEqual(self.text("\n\x0c", (120, 84, 150, 87)), "첫째 A&B")
+
+    def test_a_point_reads_the_word_under_it_and_not_a_crop(self):
+        """A box with no width and no height (GET /api/pair-place asks points, #612) reads the word it lies in.
+        pdftotext's crop of a point gives one letter at most - the letter whose foot is in the point's square - so it
+        is not asked: here it would answer "h"."""
+        self.assertEqual(self.text("h\n", (140.0, 90.0, 140.0, 90.0)), "A&B")
+        self.assertEqual(self.text("h\n", (131.0, 90.0, 131.0, 90.0)), "")
 
     def test_a_drag_touching_nothing_reads_nothing(self):
         """The gap between two lines, and the space beside the text."""
@@ -1519,7 +1546,7 @@ class RegionText(unittest.TestCase):
             left, top, right, _bottom, word = pick_source.WORD_BOX_RE.findall(boxes)[0]
             stroke = (float(left), float(top) + 0.2, float(right), float(top) + 1.2)
             self.assertEqual(pick_source.cropped_text(pdf, 1, *stroke).strip(), "")
-            self.assertEqual(pick_source.region_text(pdf, 1, *stroke), word)
+            self.assertEqual(pick_source.region_text(pdf, 1, *stroke, pick_source.PageWordsCache()), word)
 
 
 class ServerOverlaps(Base):
