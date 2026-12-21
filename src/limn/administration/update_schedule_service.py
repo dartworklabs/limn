@@ -25,8 +25,8 @@ HELP = """usage: limn auto-update {enable|disable|check|status|allow-viewer|deny
   disable  Stop future checks without interrupting an update in progress.
   check    Report the latest release and any reason to wait, without installing.
   status   Show the schedule, installed version and last outcome.
-  allow-viewer INSTANCE PROVIDER LOGIN
-           Let this owner approve updates in Settings (provider: tailscale, trusted-proxy or local).
+  allow-viewer INSTANCE PROVIDER LOGIN [LOGIN ...]
+           Replace the list of owners who can approve updates in Settings (tailscale, trusted-proxy or local).
   deny-viewer
            Remove the viewer installation grant for this account.
 
@@ -228,7 +228,7 @@ def cmd_auto_update(args: Sequence[str], binary: Path, version: str) -> int:
     if not args or list(args) in (["-h"], ["--help"]):
         print(HELP)
         return 0
-    if (args[0] == "allow-viewer" and len(args) != 4) or (
+    if (args[0] == "allow-viewer" and len(args) < 4) or (
         args[0] != "allow-viewer"
         and (
             len(args) != 1 or args[0] not in ("enable", "disable", "status", "check", "_run", "_viewer", "deny-viewer")

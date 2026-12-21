@@ -19,7 +19,7 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
 
   limn serve --manuscript <dir> [server options]  run one server now (limn serve --help)
   limn version                                    print the installed version
-  limn auto-update allow-viewer INSTANCE PROVIDER LOGIN | deny-viewer
+  limn auto-update allow-viewer INSTANCE PROVIDER LOGIN [LOGIN ...] | deny-viewer
   limn auto-update enable|disable|check|status     manage hourly updates for this Linux account
   limn migrate [--dry-run] [--move-state] ...     move instances from the old install (limn migrate --help)
 

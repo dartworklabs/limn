@@ -8,6 +8,8 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+MAX_RECORD_BYTES = 1024 * 1024
+
 
 def state_dir() -> Path:
     """Locate the account's updater separately from any manuscript state."""
@@ -50,7 +52,7 @@ def read(path: Path) -> str:
     """Read an optional small text file, refusing unsafe entries."""
     if not owned(path):
         return ""
-    if path.stat().st_size > 1024 * 1024:
+    if path.stat().st_size > MAX_RECORD_BYTES:
         raise RuntimeError(f"oversized auto-update record: {path}")
     return path.read_text(encoding="utf-8")
 

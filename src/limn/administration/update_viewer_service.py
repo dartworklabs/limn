@@ -14,10 +14,10 @@ from limn.security import people_store
 from .update_artifacts_service import release_commit
 from .update_fleet_service import FleetDeferred, ManualWindow, running_fleet
 from .update_journal_parse import version_key
-from .update_journal_store import account_lock, owned, read, user_units, write
+from .update_journal_store import MAX_RECORD_BYTES, account_lock, owned, read, user_units, write
 from .update_schedule_service import MARKER, TIMER, viewer_systemctl as systemctl, viewer_unit, write_runner
 from .update_transaction_service import Approval, Tools, reload_units, run_update
-from .update_viewer_parse import Grant, Proposal, parse_grant, parse_proposal, parse_result
+from .update_viewer_parse import Grant, Proposal, parse_grants, parse_proposal, parse_result
 
 UNIT = "limn-viewer-update.service"
 ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
@@ -30,9 +30,21 @@ def configure(state: Path, tools: Tools | None, args: Sequence[str]) -> None:
         write(state / "viewer-grant", "")
         print("Viewer installation permission revoked.")
         return
-    if len(args) != 3 or not tools:
-        raise ValueError("expected INSTANCE PROVIDER LOGIN")
-    grant = Grant(args[0], args[1], args[2], secrets.token_hex(16))
+    if len(args) < 3 or not tools:
+        raise ValueError("expected INSTANCE PROVIDER LOGIN [LOGIN ...]")
+    name, provider, *logins = args
+    if len(set(logins)) != len(logins):
+        raise ValueError("duplicate viewer update login")
+    # Independent generations keep the latest account result private to its requester.
+    grants = [Grant(name, provider, login, secrets.token_hex(16)) for login in logins]
+    if len(grants) == 1:
+        record = json.dumps(asdict(grants[0]))
+    else:
+        owners = {grant.login: grant.generation for grant in grants}
+        record = json.dumps(dict(name=name, provider=provider, owners=owners))
+    if len(record) > MAX_RECORD_BYTES:
+        raise ValueError("viewer update roster too large")
+    parse_grants(record)
     if systemctl("is-enabled", TIMER) != "enabled":
         raise RuntimeError("enable automatic updates first")
     path = user_units() / UNIT
@@ -41,8 +53,8 @@ def configure(state: Path, tools: Tools | None, args: Sequence[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     write(path, viewer_unit(tools, state))
     reload_units()
-    write(state / "viewer-grant", json.dumps(asdict(grant)))
-    print("Viewer updates allowed for the designated owner on", grant.name)
+    write(state / "viewer-grant", record)
+    print("Viewer update permissions replaced on", name, "for", len(grants), "owner(s)")
 
 
 def grant_for(state: Path, provider: str, login: str) -> Grant | None:
@@ -50,8 +62,8 @@ def grant_for(state: Path, provider: str, login: str) -> Grant | None:
     raw = read(state / "viewer-grant")
     if not raw:
         return None
-    grant = parse_grant(raw)
-    return grant if (grant.provider, grant.login) == (provider, login) else None
+    grant = parse_grants(raw).get(login)
+    return grant if grant and grant.provider == provider else None
 
 
 def _available(state: Path, grant: Grant, candidate: str) -> None:
