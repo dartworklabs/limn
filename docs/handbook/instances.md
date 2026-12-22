@@ -26,7 +26,7 @@
 
 ## 명령
 
-`limn`은 `serve`·`demo`·`wait`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
+`limn`은 `serve`·`demo`·`wait`·`skill`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
 
 모든 명령과 하위 명령은 `-h`나 `--help`를 주면 사용법을 내고 0으로 끝난다. 이때는 아무것도 바꾸지 않고, bash·systemd·인스턴스가 없어도 된다. 글은 [`administration/command_help_parse.py`](../../src/limn/administration/command_help_parse.py)에 있다. 명령을 더할 때 이 글도 함께 더한다. [`test_command_help.py`](../../src/limn/administration/tests/test_command_help.py)가 실제 분기에서 명령 이름을 읽어 빠진 도움말을 잡는다.
 
@@ -54,6 +54,7 @@
 | `limn token create`·`path`·`list`·`revoke <이름> …` | 에이전트 API 토큰을 만들고 보고 폐기한다. `create --save`는 토큰을 이 머신 에이전트의 토큰 파일에 쓴다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn member add`·`list`·`role`·`remove <이름> …` | `people.json`의 멤버와 역할을 고친다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn wait <이름>` · `limn wait --url <주소>` `[--quiet <분>] [--timeout <분>] [--json]` | 에이전트가 맡을 핀이 생기고 사람이 손을 멈출 때까지 기다린다. 아래 '핀 기다리기' 절 |
+| `limn skill [--lang en\|ko]` | 설치한 판의 에이전트 스킬을 네트워크 없이 출력한다. `--install <폴더> [--force]`를 주면 그 폴더의 `SKILL.md`로 쓴다. 내용이 다른 파일은 `--force` 없이 바꾸지 않고, 폴더나 파일이 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다 |
 
 ## 설정 키
 

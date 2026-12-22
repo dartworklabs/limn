@@ -77,6 +77,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "CliError",
         "cmd_member",
         "cmd_token",
+        "cmd_skill",
         "cmd_wait",
         "migrate_main",
         "run_demo",
