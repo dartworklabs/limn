@@ -161,8 +161,9 @@ def test_caption_times_fit_the_films(browser: Browser) -> None:
     for language, cuts in json.loads((Path(__file__).parent / "film.json").read_text("utf-8")).items():
         for (cut, times), theme in itertools.product(cuts.items(), ("light", "dark")):
             length = page.evaluate(
-                "src => new Promise(done => { const film = document.createElement('video');"
-                " film.onloadedmetadata = () => done(film.duration); film.src = src })",
+                "src => new Promise((done, fail) => { const film = document.createElement('video');"
+                " film.onloadedmetadata = () => done(film.duration);"
+                " film.onerror = () => fail(new Error(src)); film.src = src })",
                 f"_static/film/film-{cut}.{language}.{theme}.mp4",
             )
             assert times == sorted(times) and abs(length - times[-1]) < 0.1, (language, cut, theme, length)
@@ -295,11 +296,15 @@ def test_search_opens_what_it_found(browser: Browser) -> None:
     opened = page.locator(".symptoms details[open]")
     expect(opened).to_have_count(1)
     expect(opened).to_contain_text(".synctex.gz")
-    for words, system in (("homebrew", "macOS"), ("texlive", "Debian or Ubuntu")):
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    # Ubuntu is also the name of a tab.
+    for words, system in (("homebrew", "macOS"), ("texlive", "Debian or Ubuntu"), ("ubuntu", "Debian or Ubuntu")):
         page.locator('input[name="q"]').fill(words)
         page.locator('input[name="q"]').press("Enter")
         page.locator("#search-results a", has_text="Install").first.click()
         expect(page.get_by_role("tab", name=system)).to_have_attribute("aria-selected", "true")
+    assert not errors
     page.close()
 
 

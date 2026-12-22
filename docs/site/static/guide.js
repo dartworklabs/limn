@@ -15,7 +15,8 @@
     const steps = [...document.querySelectorAll('.film-steps > li')];
     const toggle = document.createElement('button');
     let kind = '';
-    let resume = !still.matches;
+    // Cleared when the reader pauses, so scrolling back does not start the film again.
+    let resume = true;
     // A browser may refuse to start, and a pause that follows at once cancels the start. The buttons show the state.
     const start = () => video.play().catch(() => {});
     // The page loads no film before it plays, so a still picture from the middle has to be asked for.
@@ -86,14 +87,13 @@
     load();
     narrow.addEventListener('change', load);
     still.addEventListener('change', () => {
-      resume = !still.matches;
       if (still.matches) video.pause();
     });
     new MutationObserver(load).observe(root, { attributeFilter: ['class'] });
     new IntersectionObserver(
       ([entry]) => {
         if (!entry.isIntersecting) video.pause();
-        else if (resume && !video.ended) start();
+        else if (resume && !still.matches && !video.ended) start();
       },
       { threshold: 0.4 },
     ).observe(video);
