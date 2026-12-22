@@ -1,7 +1,8 @@
 /* The guide's look on top of the Shibuya theme: the brand's paper and ink, one frame for every picture of the viewer,
    and the viewer's own state colours. Orange stays inside the pictures, where it marks a pin. */
 
-html.light {
+/* The theme's script puts the class on, so a page without scripts is the light one. */
+html:not(.dark) {
   --paper: #fbfaf7;
   --ink: #15161a;
   --mute: #5b5953;
@@ -31,7 +32,7 @@ html.dark {
   --shade: 0 0 0 1px rgb(255 255 255 / 4%), 0 16px 40px -16px rgb(0 0 0 / 70%);
 }
 
-html:is(.light, .dark) {
+html:root {
   --sy-c-background: var(--paper);
   --sy-c-text: var(--ink);
   --sy-c-light: var(--mute);
@@ -115,7 +116,7 @@ html:is(.light, .dark) {
   margin: 1.5rem 0 2rem;
 }
 
-.light .yue .shot.dark-only,
+html:not(.dark) .yue .shot.dark-only,
 .dark .yue .shot.light-only {
   display: none;
 }
@@ -424,6 +425,9 @@ html:is(.light, .dark) {
 
   .beside > .shot {
     grid-area: 1 / 2;
+    position: sticky;
+    top: 5rem;
+    align-self: start;
   }
 }
 
@@ -433,15 +437,14 @@ html:is(.light, .dark) {
     grid-template-columns: minmax(0, 1fr) 21rem;
     column-gap: 2.5rem;
   }
-}
 
-@media (min-width: 900px) {
-  :is(.beside, .beside-viewer) > .shot {
+  .beside-viewer > .shot {
     position: sticky;
     top: 5rem;
     align-self: start;
   }
 }
+
 
 .yue .regions {
   list-style: none;
@@ -712,12 +715,21 @@ html:is(.light, .dark) {
   padding-top: 1.25rem;
 }
 
+/* A link to one system lands on the tabs, which name it, below the page's fixed head. A Korean address is a span. */
+.choice :is([role='tabpanel'], [role='tabpanel'] > span) {
+  scroll-margin-top: 11rem;
+}
+
 .choice [role='tabpanel'] > h2 {
   display: none;
 }
 
+/* A long command would run under the copy button. */
+.yue li div.highlight {
+  padding-top: 2.25rem;
+}
+
 @media (max-width: 1023px) {
-  /* A long command would run under the copy button. */
   .yue div.highlight {
     padding-top: 2.25rem;
   }

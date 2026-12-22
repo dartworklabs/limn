@@ -2,26 +2,26 @@
 
 English · [한국어](README.ko.md)
 
-Drag over what needs fixing as you read and leave a note. Limn finds the source file and lines behind the passage and keeps them with your note as a **pin**, so a co-author or an AI agent edits exactly those lines.
+Select what needs fixing as you read and leave a note. Limn finds the source file and lines behind the passage and keeps them with your note as a **pin**, so a co-author or an AI agent edits exactly those lines.
 
 - **[I got a review link](#your-first-pin)**
 
   Leave your first pin in the browser. There is no Limn to install.
 - **[I want my manuscript reviewed](../README.md#install)**
 
-  Install Limn, open the manuscript and send your co-authors the address.
+  Install Limn and open the manuscript, then share it with your co-authors.
 - **[I want an AI agent to make the edits](../README.md#work-with-an-agent)**
 
   The agent reads the pins and edits the source. You check the result.
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/app-dark.png">
-  <source media="(prefers-reduced-motion: reduce)" srcset="assets/app-light.png">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/static/film/film-desk.en.dark.jpg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="site/static/film/film-desk.en.light.jpg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/walkthrough/scene.dark.en.gif">
-  <img src="assets/walkthrough/scene.en.gif" width="880" alt="A sentence is dragged in the PDF and a note is typed. A pin with its source lines appears, an agent edits those lines, and a person confirms the result.">
+  <img src="assets/walkthrough/scene.en.gif" width="880" alt="A sentence is selected in the PDF and a note is typed. A pin with its source lines appears, an agent edits those lines, and a person confirms the result.">
 </picture>
 
-1. Drag over the sentence to fix.
+1. Select the sentence to fix.
 2. Write a note and save it.
 3. A pin appears with its source lines.
 4. An agent edits those lines.
@@ -31,7 +31,7 @@ Drag over what needs fixing as you read and leave a note. Limn finds the source 
 
 Open the address you were sent and the manuscript appears. Four steps leave your first pin. The pictures show a phone, and a computer takes the same steps. If the address doesn't open, start with [Open the review link](#open-the-review-link).
 
-1. **Pick the sentence.** Drag over it in a PDF, or tap the paragraph in Markdown. The sentence in the picture is missing a unit after 15.
+1. **Select the sentence.** In a PDF, drag over it with a mouse, or long-press its paragraph on a phone. In Markdown, click or tap the paragraph. The sentence in the picture is missing a unit after 15.
 
    <img src="assets/walkthrough/step-1.en.png" width="376" alt="The sentence to pick is just below the Results heading.">
 

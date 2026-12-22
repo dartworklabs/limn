@@ -1,13 +1,13 @@
 # README and repository images
 
-The images the README and the GitHub repository page use. The logo files are copies of the brand source's exports, not
-drawn here; the screenshots are of Limn itself.
+The images of the README, the user guide and the GitHub repository page. The logo files are copies of the brand
+source's exports, not drawn here; the screenshots are of Limn itself.
 
 | File | What it is | Where it comes from |
 | --- | --- | --- |
 | `brand/wordmark-light.svg` | the wordmark "limn": ink strokes, vermilion pin, for light grounds | `site/figures/logo/wordmark-light.svg` |
 | `brand/wordmark-dark.svg` | the same wordmark for dark grounds: cream strokes, the pin stays vermilion | `site/figures/logo/wordmark-dark.svg` |
-| `app-light.png`, `app-dark.png` | the viewer, light and dark theme, on a sample paper with three pins (2880 x 1800) | `site/figures/use/app-light.png`, `app-dark.png` |
+| `app-light.png`, `app-dark.png` | the viewer, light and dark theme, on a sample paper with three pins (2880 x 1800); the READMEs and the guide don't show them | `site/figures/use/app-light.png`, `app-dark.png` |
 | `social-preview.png` | the repository's social preview (1280 x 640): the wordmark on the paper ground with the tagline, set in Limn Sans | rendered with Playwright from `brand/wordmark-light.svg` |
 
 The brand source is <https://github.com/dartworklabs/limn-sans>, branch `feat/export-figures`, commit
@@ -29,9 +29,9 @@ manuscript. GitHub has no API for the social preview: upload `social-preview.png
 
 `walkthrough/` holds the pictures of the user guide ([`docs/README.md`](../README.md),
 [`docs/README.ko.md`](../README.ko.md)) and of the root READMEs, one per interface language (`*.en.*`, `*.ko.*`) and
-theme (`name.en.png`, `name.dark.en.png`). They are taken of Limn itself on an invented paper, "A Short Walk to the
-Library" by "A. Author" and "B. Author", with no real manuscript, person, host or address. The screenshots are three
-times their displayed width, reduced to 256 colours:
+theme (`name.en.png`, `name.dark.en.png`). They are taken of Limn itself on invented papers
+("A Short Walk to the Library", and in `viewer` "Shared Addresses for Manuscript Review"), with no real manuscript,
+person, host or address. The screenshots are three times their displayed width, reduced to 256 colours:
 
 | File | What it shows | Displayed width |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ times their displayed width, reduced to 256 colours:
 | `review` | the card of a pin awaiting review, with its changes | 322 |
 | `access` | the owner's access list in **Settings** | 640 |
 | `viewer` | the viewer with pins in every state, its six regions framed and numbered | 760 |
-| `scene.*.gif` | the whole round, from the drag to **Confirm**, for GitHub, which plays no film from the repository | 880 |
+| `scene.*.gif` | the whole round, from the selection to **Confirm**, for GitHub, which plays no film from the repository | 880 |
 
 Where one control matters, the rest of the picture is faded and the control has an ink frame. The numbers in `viewer`
 are square ink badges so they do not read as the viewer's round, coloured pin marks; the list beside the image explains
@@ -48,6 +48,7 @@ them.
 
 The site shows the same round as a film instead of the GIF: `docs/site/static/film/` holds a wide and a phone cut
 (`film-desk`, `film-phone`) per language and theme as H.264 without sound, each with the frame shown before it plays.
+The READMEs show the wide cut's frame in place of the GIF to a reader who asked for less motion.
 `docs/site/film.json` says when each of the five captions' parts starts, and the film's length, in seconds. Change it
 with the films.
 

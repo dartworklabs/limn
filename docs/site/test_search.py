@@ -1,5 +1,6 @@
 """Exercise the built guides directly from disk, without a web server."""
 
+import itertools
 import json
 import re
 from collections.abc import Iterator
@@ -13,7 +14,7 @@ WALKTHROUGH = Path(__file__).resolve().parents[1] / "assets/walkthrough"
 
 
 LANGUAGES = [("en", SITE), ("ko", SITE / "ko")]
-PAGES = tuple(sorted(page.stem for page in SITE.glob("*.html") if page.stem != "search"))
+PAGES = tuple(sorted(page.stem for page in SITE.glob("*.html")))
 # The device groups of docs/handbook/viewer.md: desktop, phone, tablet, foldable.
 SIZES = ((1440, 900), (390, 844), (320, 720), (768, 1024), (1024, 768), (344, 882), (673, 841), (841, 673))
 
@@ -130,26 +131,65 @@ def test_film_plays_stops_and_follows_its_captions(browser: Browser) -> None:
     video.evaluate("v => { v.currentTime = v.duration - 0.05 }")
     page.get_by_role("button", name="Watch again").click()
     page.get_by_role("button", name="Pause").wait_for()
-    # The dark theme and a phone get their own picture without losing the reader's place in the story.
-    page.emulate_media(color_scheme="dark")
+    page.close()
+
+
+def test_film_keeps_its_place_in_another_theme_and_width(browser: Browser) -> None:
+    """The dark theme and a phone get their own picture without losing the reader's place in the story."""
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto((SITE / "index.html").as_uri())
+    video = page.locator(".film video")
+    captions = page.locator(".film-steps button")
+    captions.nth(3).click()
+    page.get_by_role("button", name="Pause").click()
     page.evaluate("document.documentElement.classList.replace('light', 'dark')")
     expect(video).to_have_attribute("src", re.compile(r"film-desk\.en\.dark\.mp4$"))
+    expect(captions.nth(3)).to_have_attribute("aria-current", "step")
+    page.wait_for_function("document.querySelector('.film video').readyState >= 2")
     page.set_viewport_size({"width": 390, "height": 844})
     expect(video).to_have_attribute("src", re.compile(r"film-phone\.en\.dark\.mp4$"))
+    page.wait_for_function("document.querySelector('.film video').readyState >= 2")
+    expect(captions.nth(3)).to_have_attribute("aria-current", "step")
+    assert video.evaluate("v => v.paused")
+    page.close()
+
+
+def test_caption_times_fit_the_films(browser: Browser) -> None:
+    """Each film is as long as film.json says, so the last caption's bar fills when the film ends."""
+    page = browser.new_page()
+    page.goto((SITE / "index.html").as_uri())
+    for language, cuts in json.loads((Path(__file__).parent / "film.json").read_text("utf-8")).items():
+        for (cut, times), theme in itertools.product(cuts.items(), ("light", "dark")):
+            length = page.evaluate(
+                "src => new Promise(done => { const film = document.createElement('video');"
+                " film.onloadedmetadata = () => done(film.duration); film.src = src })",
+                f"_static/film/film-{cut}.{language}.{theme}.mp4",
+            )
+            assert times == sorted(times) and abs(length - times[-1]) < 0.1, (language, cut, theme, length)
     page.close()
 
 
 def test_film_stays_still_when_motion_is_reduced(browser: Browser) -> None:
     """With reduced motion nothing moves until the reader asks, and a caption shows the end of its part."""
-    page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto((SITE / "ko/index.html").as_uri())
+    page.get_by_role("button", name="멈춤").wait_for()
+    page.emulate_media(reduced_motion="reduce")
+    page.get_by_role("button", name="재생").wait_for()
     page.goto((SITE / "ko/index.html").as_uri())
     video = page.locator(".film video")
     page.get_by_role("button", name="재생").wait_for()
     page.wait_for_timeout(500)
     assert video.evaluate("v => v.paused && v.currentTime === 0")
-    page.locator(".film-steps button").nth(1).click()
-    expect(page.locator(".film-steps button").nth(1)).to_have_attribute("aria-current", "step")
-    assert video.evaluate("v => v.paused && v.currentTime > 0")
+    pictures = set()
+    for caption in page.locator(".film-steps button").all():
+        caption.click()
+        expect(caption).to_have_attribute("aria-current", "step")
+        # A time alone moves the bar over the captions; the picture changes only once that part is loaded.
+        page.wait_for_function("(v => v.readyState >= 2 && !v.seeking)(document.querySelector('.film video'))")
+        pictures.add(video.screenshot())
+        assert video.evaluate("v => v.paused")
+    assert len(pictures) == 5
     page.close()
 
 
@@ -163,6 +203,10 @@ def test_copy_button_takes_the_whole_command(browser: Browser) -> None:
     page.get_by_role("button", name="Copied").wait_for()
     command = "limn serve --manuscript . --main main.tex --port 18300 --auth local"
     assert page.evaluate("navigator.clipboard.readText()") == command
+    # A browser that refuses leaves the command selected instead of doing nothing.
+    page.evaluate("() => { navigator.clipboard.writeText = () => Promise.reject(new Error('refused')) }")
+    page.get_by_role("button", name="Copy").nth(1).click()
+    assert page.evaluate("getSelection().toString().trim()").startswith("uv tool install .")
     context.close()
 
 
@@ -183,17 +227,66 @@ def test_installation_shows_one_system(browser: Browser, directory: Path, system
     mac.click()
     page.evaluate("anchor => { location.hash = anchor }", anchor)
     expect(debian).to_have_attribute("aria-selected", "true")
+    for size in ({"width": 390, "height": 844}, {"width": 1440, "height": 900}):
+        page.set_viewport_size(size)
+        page.goto("about:blank")
+        page.goto((directory / "install.html").as_uri() + f"#{anchor}")
+        expect(debian).to_have_attribute("aria-selected", "true")
+        # The tab that names the system is in sight, not under the page's fixed head, once the page has scrolled there.
+        page.wait_for_timeout(600)
+        assert debian.evaluate(
+            "tab => { const r = tab.getBoundingClientRect();"
+            " return tab.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) }"
+        ), size
     page.close()
 
-    plain = browser.new_page(java_script_enabled=False)
-    plain.goto((directory / "install.html").as_uri())
-    for name in ("macOS", system):
-        expect(plain.get_by_role("heading", name=name)).to_be_visible()
-    plain.close()
+
+@pytest.mark.parametrize(("language", "directory"), LANGUAGES)
+def test_pages_read_without_scripts(browser: Browser, language: str, directory: Path) -> None:
+    """Without scripts both systems stay readable, each picture shows once and the film has its own controls."""
+    page = browser.new_page(java_script_enabled=False)
+    page.goto((directory / "install.html").as_uri())
+    for name in ("macOS", "Debian"):
+        expect(page.get_by_role("heading", name=name)).to_be_visible()
+    page.goto((directory / "first-pin.html").as_uri())
+    expect(page.locator(".steps img:visible")).to_have_count(4)
+    page.goto((directory / "index.html").as_uri())
+    expect(page.locator(f'.film video[controls][poster$="film-desk.{language}.light.jpg"]')).to_be_visible()
+    page.close()
 
 
-def test_search_opens_the_symptom_it_found(browser: Browser) -> None:
-    """A result must not land on a closed line that hides the words the reader searched for."""
+@pytest.mark.parametrize(("width", "height"), [(1024, 768), (1440, 900)])
+def test_pictures_and_buttons_cover_no_text(browser: Browser, width: int, height: int) -> None:
+    """The picture that stays in sight never lies over its list, nor a copy button over a command."""
+    page = browser.new_page(viewport={"width": width, "height": height})
+    page.goto((SITE / "viewer.html").as_uri())
+    page.evaluate("document.querySelector('.regions li:nth-child(3)').scrollIntoView({behavior: 'instant'})")
+    page.evaluate("scrollBy({top: -200, behavior: 'instant'})")
+    assert page.evaluate(
+        "() => { const r = document.querySelector('.regions li:nth-child(3) p').getBoundingClientRect();"
+        " return !document.elementFromPoint(r.x + 40, r.y + 10).closest('.shot') }"
+    )
+    for name in PAGES:
+        page.goto((SITE / f"{name}.html").as_uri())
+        covered = page.evaluate(
+            """() => [...document.querySelectorAll('.copy')].filter(button => {
+                 const box = button.getBoundingClientRect(), range = document.createRange();
+                 const texts = document.createTreeWalker(button.parentElement.querySelector('pre'), NodeFilter.SHOW_TEXT);
+                 while (texts.nextNode()) {
+                   if (!texts.currentNode.data.trim()) continue;
+                   range.selectNodeContents(texts.currentNode);
+                   if ([...range.getClientRects()].some(t => t.right > box.left && t.left < box.right
+                     && t.bottom > box.top + 2 && t.top < box.bottom - 2)) return true;
+                 }
+                 return false;
+               }).length"""
+        )
+        assert not covered, name
+    page.close()
+
+
+def test_search_opens_what_it_found(browser: Browser) -> None:
+    """A result must not land on a closed line or tab that hides the words the reader searched for."""
     page = browser.new_page()
     page.goto((SITE / "index.html").as_uri())
     page.locator('input[name="q"]').fill("synctex")
@@ -202,6 +295,11 @@ def test_search_opens_the_symptom_it_found(browser: Browser) -> None:
     opened = page.locator(".symptoms details[open]")
     expect(opened).to_have_count(1)
     expect(opened).to_contain_text(".synctex.gz")
+    for words, system in (("homebrew", "macOS"), ("texlive", "Debian or Ubuntu")):
+        page.locator('input[name="q"]').fill(words)
+        page.locator('input[name="q"]').press("Enter")
+        page.locator("#search-results a", has_text="Install").first.click()
+        expect(page.get_by_role("tab", name=system)).to_have_attribute("aria-selected", "true")
     page.close()
 
 

@@ -2,26 +2,26 @@
 
 [English](README.md) · 한국어
 
-원고를 읽다가 고칠 곳을 끌고 메모를 남기세요. Limn이 그 대목의 원본 파일과 줄을 찾아 **핀**으로 묶어 두면, 공저자나 AI 에이전트가 바로 그 줄을 고칩니다.
+원고를 읽다가 고칠 곳을 골라 메모를 남기세요. Limn이 그 대목의 원본 파일과 줄을 찾아 **핀**으로 묶어 두면, 공저자나 AI 에이전트가 바로 그 줄을 고칩니다.
 
 - **[검토 링크를 받았다면](#첫-핀-남기기)**
 
   브라우저에서 첫 핀을 남깁니다. Limn은 설치하지 않아도 됩니다.
 - **[내 원고를 검토받으려면](../README.ko.md#설치)**
 
-  Limn을 설치해 원고를 열고 공저자에게 주소를 보냅니다.
+  Limn을 설치해 원고를 열고 공저자와 공유합니다.
 - **[AI 에이전트에게 맡기려면](../README.ko.md#에이전트에게-수정-맡기기)**
 
   에이전트가 핀을 읽고 원고를 고치면 결과를 확인합니다.
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/app-dark.png">
-  <source media="(prefers-reduced-motion: reduce)" srcset="assets/app-light.png">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/static/film/film-desk.ko.dark.jpg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="site/static/film/film-desk.ko.light.jpg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/walkthrough/scene.dark.ko.gif">
-  <img src="assets/walkthrough/scene.ko.gif" width="880" alt="PDF에서 문장을 끌어 메모를 남기자 원본 줄 번호가 붙은 핀이 생기고, 에이전트가 그 줄을 고친 뒤 사람이 확인을 누르는 과정입니다.">
+  <img src="assets/walkthrough/scene.ko.gif" width="880" alt="PDF에서 문장을 골라 메모를 남기자 원본 줄 번호가 붙은 핀이 생기고, 에이전트가 그 줄을 고친 뒤 사람이 확인을 누르는 과정입니다.">
 </picture>
 
-1. 고칠 문장을 끕니다.
+1. 고칠 문장을 고릅니다.
 2. 메모를 쓰고 저장합니다.
 3. 원본 줄 번호가 붙은 핀이 생깁니다.
 4. 에이전트가 그 줄을 고칩니다.
@@ -31,7 +31,7 @@
 
 받은 주소를 열면 원고가 보입니다. 네 단계면 첫 핀을 남깁니다. 그림은 휴대폰 화면이고, 컴퓨터에서도 순서가 같습니다. 주소가 열리지 않으면 [검토 링크 열기](#검토-링크-열기)부터 봅니다.
 
-1. **고칠 문장을 고릅니다.** PDF에서는 문장을 끌고, Markdown에서는 문단을 누릅니다. 그림의 문장에는 15 뒤에 단위가 빠져 있습니다.
+1. **고칠 문장을 고릅니다.** PDF에서는 마우스로 문장을 끌거나, 휴대폰에서 문단을 길게 누릅니다. Markdown에서는 문단을 한 번 누릅니다. 그림의 문장에는 15 뒤에 단위가 빠져 있습니다.
 
    <img src="assets/walkthrough/step-1.ko.png" width="376" alt="“Results” 제목 바로 아래에 선택할 문장이 있습니다.">
 

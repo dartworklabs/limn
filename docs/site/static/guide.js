@@ -5,7 +5,7 @@
     ? { pause: '멈춤', play: '재생', again: '다시 보기', copy: '복사', copied: '복사됨' }
     : { pause: 'Pause', play: 'Play', again: 'Watch again', copy: 'Copy', copied: 'Copied' };
   const still = matchMedia('(prefers-reduced-motion: reduce)');
-  const narrow = matchMedia('(max-width: 640px)');
+  const narrow = matchMedia('(max-width: 640px) and (orientation: portrait)');
 
   /* The film: captions jump to their part, and the picture follows the width and the site's theme. */
   const video = document.querySelector('.film video');
@@ -18,17 +18,23 @@
     let resume = !still.matches;
     // A browser may refuse to start, and a pause that follows at once cancels the start. The buttons show the state.
     const start = () => video.play().catch(() => {});
+    // The page loads no film before it plays, so a still picture from the middle has to be asked for.
+    const seek = (at) => {
+      if (!video.readyState) {
+        video.preload = 'auto';
+        video.load();
+      }
+      video.currentTime = at;
+    };
+    const part = (now, at) => Math.max(0, at.slice(0, -1).findLastIndex((begin) => now >= begin - 0.05));
 
     const show = () => {
       const now = video.currentTime;
       const at = times[kind];
-      let current = 0;
-      at.slice(0, -1).forEach((start, i) => {
-        if (now >= start - 0.05) current = i;
-      });
+      const current = part(now, at);
       steps.forEach((step, i) => {
-        const part = Math.min(1, Math.max(0, (now - at[i]) / (at[i + 1] - at[i])));
-        step.style.setProperty('--part', video.paused && !now ? 0 : part);
+        const done = Math.min(1, Math.max(0, (now - at[i]) / (at[i + 1] - at[i])));
+        step.style.setProperty('--part', done);
         if (i === current && (now > 0 || !video.paused)) step.firstElementChild.setAttribute('aria-current', 'step');
         else step.firstElementChild.removeAttribute('aria-current');
       });
@@ -38,13 +44,19 @@
       const next = narrow.matches ? 'phone' : 'desk';
       const name = `${video.dataset.film}film-${next}.${video.dataset.language}.${root.classList.contains('dark') ? 'dark' : 'light'}`;
       if (video.dataset.name === name) return;
-      const at = kind === next ? video.currentTime : 0;
+      // The two cuts run at their own pace: keep the caption, and how far its part has run.
+      let at = video.ended ? 0 : video.currentTime;
+      if (at && kind !== next) {
+        const [from, to] = [times[kind], times[next]];
+        const i = part(at, from);
+        at = to[i] + ((at - from[i]) / (from[i + 1] - from[i])) * (to[i + 1] - to[i]);
+      }
       const playing = !video.paused;
       kind = next;
       video.dataset.name = name;
       video.poster = `${name}.jpg`;
       video.src = `${name}.mp4`;
-      if (at) video.currentTime = at;
+      if (at) seek(at);
       if (playing) start();
       video.closest('.film').dataset.kind = kind;
       show();
@@ -56,9 +68,8 @@
       button.append(...step.childNodes);
       step.append(button);
       button.addEventListener('click', () => {
-        video.currentTime = times[kind][i] + 0.05;
-        if (still.matches) video.currentTime = times[kind][i + 1] - 0.1;
-        else start();
+        seek(still.matches ? times[kind][i + 1] - 0.1 : times[kind][i] + 0.05);
+        if (!still.matches) start();
         show();
       });
     });
@@ -74,6 +85,10 @@
     for (const name of ['timeupdate', 'play', 'pause', 'ended', 'seeked']) video.addEventListener(name, show);
     load();
     narrow.addEventListener('change', load);
+    still.addEventListener('change', () => {
+      resume = !still.matches;
+      if (still.matches) video.pause();
+    });
     new MutationObserver(load).observe(root, { attributeFilter: ['class'] });
     new IntersectionObserver(
       ([entry]) => {
@@ -130,10 +145,12 @@
     addEventListener('hashchange', follow);
   }
 
-  /* A search result opens the symptoms that hold its words. Sphinx marks them 10 ms after the page is ready. */
+  /* A search result opens the symptoms and the tab that hold its words. Sphinx marks them 10 ms after the page is ready. */
   addEventListener('load', () => {
     setTimeout(() => {
       for (const mark of document.querySelectorAll('.symptoms .highlighted')) mark.closest('details').open = true;
+      const found = [...document.querySelectorAll('.choice .highlighted')].map((mark) => mark.closest('[role=tabpanel]'));
+      if (found.length && found.every((panel) => panel.hidden)) document.getElementById(found[0].getAttribute('aria-labelledby')).click();
     }, 20);
   });
 
@@ -144,7 +161,14 @@
     button.className = 'copy';
     button.textContent = words.copy;
     button.addEventListener('click', async () => {
-      await navigator.clipboard.writeText(block.querySelector('pre').textContent.trimEnd());
+      const command = block.querySelector('pre');
+      try {
+        await navigator.clipboard.writeText(command.textContent.trimEnd());
+      } catch {
+        // The browser refused, so leave the command selected for the reader's own copy key.
+        getSelection().selectAllChildren(command);
+        return;
+      }
       button.textContent = words.copied;
       setTimeout(() => (button.textContent = words.copy), 1600);
     });

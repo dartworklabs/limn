@@ -15,7 +15,7 @@
 
 <p align="center"><a href="README.md">English</a> | 한국어 | <a href="https://dartworklabs.github.io/limn/ko/">사용 안내서</a></p>
 
-원고를 읽다가 고칠 곳을 끌고 메모를 남기세요. **Limn**(림)이 그 대목의 원본 파일과 줄을 찾아 **핀**으로 묶어 두면,
+원고를 읽다가 고칠 곳을 골라 메모를 남기세요. **Limn**(림)이 그 대목의 원본 파일과 줄을 찾아 **핀**으로 묶어 두면,
 공저자나 AI 에이전트가 바로 그 줄을 고칩니다.
 
 - **[검토 링크를 받았다면](docs/README.ko.md#첫-핀-남기기)**
@@ -23,17 +23,17 @@
   브라우저에서 첫 핀을 남깁니다. Limn은 설치하지 않아도 됩니다.
 - **[내 원고를 검토받으려면](#설치)**
 
-  Limn을 설치해 원고를 열고 공저자에게 주소를 보냅니다.
+  Limn을 설치해 원고를 열고 공저자와 공유합니다.
 - **[AI 에이전트에게 맡기려면](#에이전트에게-수정-맡기기)**
 
   에이전트가 핀을 읽고 원고를 고치면 결과를 확인합니다.
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/app-dark.png">
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/app-light.png">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/site/static/film/film-desk.ko.dark.jpg">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/site/static/film/film-desk.ko.light.jpg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/walkthrough/scene.dark.ko.gif">
-    <img src="docs/assets/walkthrough/scene.ko.gif" alt="PDF에서 문장을 끌어 메모를 남기자 원본 줄 번호가 붙은 핀이 생기고, 에이전트가 그 줄을 고친 뒤 사람이 확인을 누르는 과정입니다." width="880">
+    <img src="docs/assets/walkthrough/scene.ko.gif" alt="PDF에서 문장을 골라 메모를 남기자 원본 줄 번호가 붙은 핀이 생기고, 에이전트가 그 줄을 고친 뒤 사람이 확인을 누르는 과정입니다." width="880">
   </picture>
 </p>
 
@@ -148,6 +148,9 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 
 서버를 끄려면 터미널에서 **Ctrl+C**를 누릅니다. 같은 폴더에서 같은 명령을 실행하면 이어서 검토할 수 있습니다.
 핀과 빌드 결과를 저장한 폴더는 터미널의 `state` 줄에 나옵니다.
+
+이 주소는 내 컴퓨터에서만 열립니다. 공저자와 함께 보려면
+[공저자와 원고 공유하기](#공저자와-원고-공유하기)로 이어 갑니다.
 
 포트가 이미 사용 중이면 `--port 18300`을 빼고 실행하세요. Limn이 빈 포트를 찾습니다.
 [서버가 뜨지 않거나 원문 위치가 보이지 않을 때](docs/README.ko.md#문제-해결)
@@ -305,11 +308,13 @@ mkdir -p "$base" &&
 
 역할은 `limn member add`나 `limn member role`로 정합니다. 직접 실행한 `limn serve`에는 `--state-dir`을,
 [인스턴스](#서버-계속-실행하기)에는 인스턴스 이름을 씁니다. 소유자는 뷰어에서 **설정** → **접근 관리**를 열고
-**화면 관리로 전환**을 누를 수도 있습니다.
+**화면 관리로 전환**을 누를 수도 있습니다. 다음 화면에서 계속 들어올 사람을 고르고 **화면 관리로 전환**을 한 번 더
+누릅니다.
 
 <img src="docs/assets/walkthrough/access.ko.png" width="640" alt="접근 관리 화면에 화면 관리로 전환 버튼과 소유자, 편집자 한 명씩이 보입니다.">
 
-그러면 거기에 적힌 사람만 참여할 수 있고 `--allow`와 `--members-only`는 더 이상 적용되지 않습니다. Limn이 접근 파일을 읽지 못하면 Tailscale로 로그인해 들어오는 사람은 모두 막습니다.
+그러면 거기에 적힌 사람만 참여할 수 있고 `--allow`와 `--members-only`는 더 이상 적용되지 않습니다.
+Limn이 접근 파일을 읽지 못하면 Tailscale로 로그인해 들어오는 사람은 모두 막습니다.
 토큰이 있는 에이전트는 계속 접속할 수 있습니다.
 
 `--auth tailscale`에서는 신원 헤더나 토큰 없이 `127.0.0.1`로 들어온 요청을 에이전트로 처리합니다.

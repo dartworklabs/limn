@@ -15,7 +15,7 @@
 
 <p align="center">English | <a href="README.ko.md">한국어</a> | <a href="https://dartworklabs.github.io/limn/">User guide</a></p>
 
-Drag over what needs fixing as you read and leave a note. **Limn** finds the source file and lines behind the passage
+Select what needs fixing as you read and leave a note. **Limn** finds the source file and lines behind the passage
 and keeps them with your note as a **pin**, so a co-author or an AI agent edits exactly those lines.
 
 - **[I got a review link](docs/README.md#your-first-pin)**
@@ -23,17 +23,17 @@ and keeps them with your note as a **pin**, so a co-author or an AI agent edits 
   Leave your first pin in the browser. There is no Limn to install.
 - **[I want my manuscript reviewed](#install)**
 
-  Install Limn, open the manuscript and send your co-authors the address.
+  Install Limn and open the manuscript, then share it with your co-authors.
 - **[I want an AI agent to make the edits](#work-with-an-agent)**
 
   The agent reads the pins and edits the source. You check the result.
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/app-dark.png">
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/app-light.png">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/site/static/film/film-desk.en.dark.jpg">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/site/static/film/film-desk.en.light.jpg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/walkthrough/scene.dark.en.gif">
-    <img src="docs/assets/walkthrough/scene.en.gif" alt="A sentence is dragged in the PDF and a note is typed. A pin with its source lines appears, an agent edits those lines, and a person confirms the result." width="880">
+    <img src="docs/assets/walkthrough/scene.en.gif" alt="A sentence is selected in the PDF and a note is typed. A pin with its source lines appears, an agent edits those lines, and a person confirms the result." width="880">
   </picture>
 </p>
 
@@ -149,6 +149,9 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 
 Press **Ctrl+C** in the terminal to stop the server. Run the same command in the same folder to resume. The `state`
 line shows where Limn keeps pins and builds.
+
+This address opens only on your own computer. To let co-authors in, continue with
+[Share a manuscript](#share-a-manuscript).
 
 If the port is busy, omit `--port 18300` to pick a free one. [Troubleshoot startup or missing source lines](docs/README.md#troubleshooting).
 
@@ -310,12 +313,13 @@ With both options, a person on either list can join. Each person has a role:
 
 Assign roles with `limn member add` or `limn member role`, using `--state-dir` for a plain `limn serve`
 or the instance name for an [instance](#keep-a-server-running). An owner can also open **Settings** → **Access**
-in the viewer and choose **Manage from the viewer**.
+in the viewer and choose **Manage from the viewer**. The next screen shows who gets in now: check the people to keep
+and choose **Manage from the viewer** again.
 
 <img src="docs/assets/walkthrough/access.en.png" width="640" alt="The Access screen with the Manage from the viewer button and two members, an owner and an editor.">
 
-Then only the people listed there can join, and `--allow` and `--members-only` no longer apply. If Limn can't read the access file, it turns away everyone who signs
-in through Tailscale. Agents with a token can still connect.
+Then only the people listed there can join, and `--allow` and `--members-only` no longer apply. If Limn can't read the
+access file, it turns away everyone who signs in through Tailscale. Agents with a token can still connect.
 
 With `--auth tailscale`, a request to `127.0.0.1` without identity headers or a token counts as an agent,
 unless you start the server with `--no-agent-loopback`. Agents can't confirm a review. Under

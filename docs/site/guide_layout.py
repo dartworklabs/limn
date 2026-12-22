@@ -122,6 +122,8 @@ class GuideLayout(SphinxTransform):
     def pictures(self) -> None:
         """Pair each screenshot with the one of the dark theme."""
         for image in list(self.document.findall(nodes.image)):
+            # The root README sits one folder up from the guide, whose layout the built source keeps.
+            image["uri"] = image["uri"].removeprefix("docs/")
             if not image["uri"].startswith(PICTURES):
                 continue
             image["classes"].append("shot")
@@ -151,7 +153,6 @@ class GuideLayout(SphinxTransform):
             f'<video muted playsinline controls preload="none" width="1600" height="960" aria-label="{label}"'
             f' poster="{FILM}film-desk.{language}.light.jpg" data-film="{FILM}" data-language="{language}"'
             f' data-times="{escape(json.dumps(times))}">'
-            f'<source media="(max-width: 640px)" src="{FILM}film-phone.{language}.light.mp4" type="video/mp4">'
             f'<source src="{FILM}film-desk.{language}.light.mp4" type="video/mp4"></video>',
             format="html",
         )
