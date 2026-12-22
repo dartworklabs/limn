@@ -257,6 +257,8 @@ import { tickRel, ARC_OPEN, openTrash } from './pins/view-cards.ts';
 import { REVIEW_PICK } from './pins/view-review-pick.ts';
 import { DONE_READ } from './pins/view-done-read.ts';
 import { setDoneReading } from './pins/flow-done-read.ts';
+import { clearFind, closeFind, openFind, showFound } from './pins/flow-find.ts';
+import { FIND } from './pins/state-find.ts';
 import { confirmTicked, setReviewPicking, goToReviewCard } from './pins/flow-review-pick.ts';
 import {
   watchPinPlacement,
@@ -1021,6 +1023,18 @@ document.addEventListener('click', (event) => {
       setMentionOnly(!MENTION_ONLY);
       drawPins();
       break;
+    case 'find-open':
+      openFind();
+      break;
+    case 'find-close':
+      closeFind(true);
+      break;
+    case 'find-clear':
+      clearFind();
+      break;
+    case 'find-show':
+      if (id != null) showFound(id, control.dataset.place);
+      break; // the pin list's find (pins/flow-find.ts)
     case 'review-pick':
       setReviewPicking(!REVIEW_PICK);
       break;
@@ -1500,6 +1514,11 @@ document.addEventListener('keydown', (event) => {
       setDoneReading(false);
       return;
     } // the done section's reading, from inside it or from the tools over it (pins/flow-done-read.ts)
+    if (FIND.open && (!target || target === document.body || target.closest('#right,#sheet-tabs'))) {
+      event.preventDefault();
+      closeFind(true);
+      return;
+    } // the list's find, from the list or with the focus nowhere (pins/flow-find.ts)
     // The 701-900px overlay panel covers the document: Esc collapses it (a selection above is cancelled first).
     if (LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN) {
       event.preventDefault();

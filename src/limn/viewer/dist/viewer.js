@@ -11866,40 +11866,8 @@ function isPiece(piece) {
   return !!piece && Number.isInteger(piece.page) && piece.page >= 1 && isFrac(piece.frac);
 }
 
-// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
-// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
-// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
-function popoverFreeArea() {
-  const leftPane = $('#left'),
-    paneRect = leftPane.getBoundingClientRect(),
-    frameRect = $('#sel-mode').getBoundingClientRect(),
-    bar = $('#sel-bar');
-  const area = {
-    left: Math.max(paneRect.left, frameRect.left),
-    top: Math.max(paneRect.top, frameRect.top),
-    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
-    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
-  };
-  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
-  return area;
-}
-
-// ------------------------------------------------ In-document text search (docs/handbook/viewer.md §본문 검색)
-// Searches run independently over the main canvases and the side pane's page images. Neither surface
-// exposes selectable text to the browser's own find. The text comes from PDF.js (a page's getTextContent), read page by
-// page only once a query asks for it, after any page that pane is drawing, and kept for as long as that document object
-// is open. A hit lies within one page and may run over its line ends; its boxes - one for each line it
-// lies on - are drawn over the page from the text items' geometry, in page fractions like a mark. No text layer is
-// added. Drag selection uses the same line and glyph measurements (pdf/view-passage.ts).
-// - The side field and its PDF belong to a single side visit (split/flow-search.ts).
-// - Matching: searchFold() on both sides (case, Unicode composition and width, runs of spaces, curly quotes and
-//   dashes), then searchPattern(): a line break is a space or nothing, and a hyphen that ends a line may be left out.
-// - Main field: in the nav bar when there is room (inline), folded to a magnifier when there is not (icon), and
-//   on the phone - which has no nav bar - a row in place of the sheet's bar, opened from the navigation sheet (dock).
-//   searchFit(). While the opened field lies over its neighbours in the bar they are taken off it whole (searchCover).
-// - Main search ends with: Esc or [검색 닫기] (cleared, focus back), another document or a new build (searchClear, from
-//   openVectorDocument), the changes view and a PDF that cannot be read (searchOffer hides it).
-
+/** Text as the viewer's finds compare it, with the way back to the text it came from (the page search, the pin list's
+ * find, a quote looked up again on a page). */
 // The text as it is matched: Unicode NFKC (Hangul jamo composed, a letter and its combining mark joined, ligatures and
 // full-width forms unfolded), lower case, curly quotes and dashes as ' " and -, soft hyphens and zero-width marks
 // dropped, every run of white space one space; control characters dropped (the flow's break marks, searchFlow, never
@@ -11940,6 +11908,41 @@ function searchFold(text) {
   at.push(text.length);
   return { t: folded.join(''), at };
 }
+
+// ------------------------------------------------ The PDF area's free part: what nothing covers over the pages
+// The part of the PDF area nothing covers (the select mode's frame, #sel-mode: under the section strip, above a sheet,
+// left of an overlay panel and its handle), inside #left's scrollbar and under the select mode's bar while it shows.
+function popoverFreeArea() {
+  const leftPane = $('#left'),
+    paneRect = leftPane.getBoundingClientRect(),
+    frameRect = $('#sel-mode').getBoundingClientRect(),
+    bar = $('#sel-bar');
+  const area = {
+    left: Math.max(paneRect.left, frameRect.left),
+    top: Math.max(paneRect.top, frameRect.top),
+    right: Math.min(paneRect.left + leftPane.clientLeft + leftPane.clientWidth, frameRect.right),
+    bottom: Math.min(paneRect.top + leftPane.clientTop + leftPane.clientHeight, frameRect.bottom),
+  };
+  if (bar.getClientRects().length) area.top = Math.max(area.top, bar.getBoundingClientRect().bottom);
+  return area;
+}
+
+// ------------------------------------------------ In-document text search (docs/handbook/viewer.md §본문 검색)
+// Searches run independently over the main canvases and the side pane's page images. Neither surface
+// exposes selectable text to the browser's own find. The text comes from PDF.js (a page's getTextContent), read page by
+// page only once a query asks for it, after any page that pane is drawing, and kept for as long as that document object
+// is open. A hit lies within one page and may run over its line ends; its boxes - one for each line it
+// lies on - are drawn over the page from the text items' geometry, in page fractions like a mark. No text layer is
+// added. Drag selection uses the same line and glyph measurements (pdf/view-passage.ts).
+// - The side field and its PDF belong to a single side visit (split/flow-search.ts).
+// - Matching: searchFold() on both sides (case, Unicode composition and width, runs of spaces, curly quotes and
+//   dashes), then searchPattern(): a line break is a space or nothing, and a hyphen that ends a line may be left out.
+// - Main field: in the nav bar when there is room (inline), folded to a magnifier when there is not (icon), and
+//   on the phone - which has no nav bar - a row in place of the sheet's bar, opened from the navigation sheet (dock).
+//   searchFit(). While the opened field lies over its neighbours in the bar they are taken off it whole (searchCover).
+// - Main search ends with: Esc or [검색 닫기] (cleared, focus back), another document or a new build (searchClear, from
+//   openVectorDocument), the changes view and a PDF that cannot be read (searchOffer hides it).
+
 // A page's lines from PDF.js text items: the items up to one marked hasEOL are one line, whatever their fonts, so a
 // query may span them. A line that jumps across a gap wider than its font's size - a table's cells, a centred row, an
 // \hfill, a line TeX had to stretch - is cut there into pieces that are never joined to each other or to the lines
@@ -30809,8 +30812,12 @@ function cardQuote(pin) {
 const MESSAGE_OPEN = new Set();
 // A thread entry's text (user text, translate="no") clamped at 6 lines with [더 보기]/[접기] when long; key
 // ('id:index') keeps it open across redraws (MESSAGE_OPEN), and without a key it is drawn whole with no button.
+/** Whether a message is cut until [더 보기]. */
+function longMessage(text) {
+  return text.length > 280 || text.split('\n').length > 6;
+}
 function messageBody(entry, key) {
-  const long = String(entry.text || '').length > 280 || String(entry.text || '').split('\n').length > 6,
+  const long = longMessage(String(entry.text || '')),
     open = !key || MESSAGE_OPEN.has(key);
   const more =
     long && key
@@ -30872,6 +30879,17 @@ function timelineEntry(entry, key) {
 // The thread of a pin as Html (empty without entries): the last 3 entries in wide, the last 1 elsewhere, unless
 // THREAD_OPEN holds the pin; the button that shows the rest or folds them, in a row the timeline passes (.th-row); and
 // the reply slot when the pin's reply box is open.
+/** Whether an open card draws a place the find names (pins/rules-find.ts) at that offset as it stands now: the note whole,
+ * the quote and a long message only up to where they are cut, an older message only once the thread is unfolded. */
+function placeInView(pin, key, from, wide) {
+  if (key === 'quote') return QUOTE_OPEN.has(pdoc(pin) + ':' + pin.id) || from < 24;
+  if (key === 'reply') return false;
+  if (!key.startsWith('t:')) return true;
+  const index = Number(key.slice(2)),
+    text = String(threadOf(pin)[index]?.text || '');
+  if (!THREAD_OPEN.has(pin.id) && index < threadOf(pin).length - (wide ? 3 : 1)) return false;
+  return !longMessage(text) || MESSAGE_OPEN.has(pin.id + ':' + index) || from < 120;
+}
 function threadHtml(pin, wide) {
   const thread = threadOf(pin),
     keep = wide ? 3 : 1,
@@ -30897,6 +30915,328 @@ function reviewerLabel(pin) {
   return isMe(pin.author)
     ? translate('내 확인 차례')
     : translateTemplate('{name}님 확인 필요', { name: who(pin.author) });
+}
+
+/** What the pin list's find looks for and where it found it (docs/handbook/viewer.md §핀 찾기). Pure: the words of a query
+ * and the texts of a pin in, the places that hold them out. */
+
+/** One text of a pin the find reads. key names it: 'id', 'author', 'note', 'quote', 'reply' (what closed it) or 't:N',
+ * the thread's Nth entry. */
+/** One word of a query: how it is looked for in folded text, and the pin number it names when it is one. */
+/** Where a word stands in a place, as offsets into the place's own text. */
+
+const HANGUL_FIRST = 0xac00,
+  HANGUL_LAST = 0xd7a3,
+  FINALS = 28,
+  SYLLABLES_PER_INITIAL = 588;
+// For each final consonant (its index in a syllable block): the final that stays, and the initial the next syllable takes
+// when a vowel follows - 갑 + ㅏ is 가바, 값 + ㅏ is 갑사.
+const FINAL_MOVES = [
+  [0, -1],
+  [0, 0],
+  [0, 1],
+  [1, 9],
+  [0, 2],
+  [4, 12],
+  [4, 18],
+  [0, 3],
+  [0, 5],
+  [8, 0],
+  [8, 6],
+  [8, 7],
+  [8, 9],
+  [8, 16],
+  [8, 17],
+  [8, 18],
+  [0, 6],
+  [0, 7],
+  [17, 9],
+  [0, 9],
+  [0, 10],
+  [0, 11],
+  [0, 12],
+  [0, 14],
+  [0, 15],
+  [0, 16],
+  [0, 17],
+  [0, 18],
+];
+// The last compound final each single final can still grow into: ㄱ to ㄳ, ㄴ to ㄶ, ㄹ to ㅀ, ㅂ to ㅄ.
+const FINAL_GROWS = { 1: 3, 4: 6, 8: 15, 17: 18 };
+
+function escapePattern(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+/** @param tail a pattern for what the word's last character may be, in place of that character */
+function findTerm(text, tail) {
+  const number = /^#?(\d+)$/.exec(text);
+  const body = tail === undefined ? escapePattern(text) : escapePattern(text.slice(0, -1)) + tail;
+  // '#12' in a text is that pin's number, not the start of '#123'.
+  return {
+    text,
+    pattern: new RegExp(body + (number && text[0] === '#' ? '(?!\\d)' : ''), 'g'),
+    id: number ? Number(number[1]) : null,
+  };
+}
+/** The words of a query, each of which a pin must hold somewhere. The cards say 'No. 12', so that reads as '#12'. */
+function findTerms(query) {
+  return searchFold(query)
+    .t.replace(/(^|\s)no\.? ?(?=\d+(\s|$))/g, '$1#')
+    .split(' ')
+    .filter(Boolean)
+    .map((word) => findTerm(word));
+}
+/** What a syllable still being typed may become: 미 is on its way to 밀, and 갑 to 가방. */
+function syllableAhead(syllable) {
+  const code = syllable.charCodeAt(0);
+  if (code < HANGUL_FIRST || code > HANGUL_LAST) return null;
+  const final = (code - HANGUL_FIRST) % FINALS,
+    bare = code - final;
+  const span = (from, to) => '[' + String.fromCharCode(from) + '-' + String.fromCharCode(to) + ']';
+  if (!final) return span(code, code + FINALS - 1);
+  const [stays, initial] = FINAL_MOVES[final],
+    next = HANGUL_FIRST + initial * SYLLABLES_PER_INITIAL;
+  return `(?:${span(code, bare + (FINAL_GROWS[final] || final))}|${String.fromCharCode(bare + stays)}${span(next, next + SYLLABLES_PER_INITIAL - 1)})`;
+}
+/** The same words with the last one read as unfinished Hangul, or null when it cannot be: a letter that is no syllable yet
+ * is left out. Used only when the words as they stand find nothing, so the list does not blink empty between two keys. */
+function unfinishedTerms(terms) {
+  const last = terms[terms.length - 1];
+  if (!last) return null;
+  const letter = last.text.slice(-1);
+  if (/[\u1100-\u11FF]/.test(letter)) {
+    const rest = last.text.slice(0, -1);
+    return [...terms.slice(0, -1), ...(rest ? [findTerm(rest)] : [])];
+  }
+  const ahead = syllableAhead(letter);
+  return ahead ? [...terms.slice(0, -1), findTerm(last.text, ahead)] : null;
+}
+/** Every place a word stands in a folded text, as offsets into the text it was folded from. */
+function termSpans(term, folded) {
+  return [...folded.t.matchAll(term.pattern)].map((match) => ({
+    from: folded.at[match.index],
+    to: folded.at[match.index + match[0].length],
+  }));
+}
+/** For each word, the first place it stands in each text that holds it; null when some word stands in none.
+ * @param fold searchFold, or one that remembers its answers */
+function pinHits(places, terms, fold) {
+  const hits = [];
+  for (const term of terms) {
+    const found = places.flatMap((place) => {
+      if (place.key === 'id') return term.id === Number(place.text) ? [{ place, from: 0, to: place.text.length }] : [];
+      const span = termSpans(term, fold(place.text))[0];
+      return span ? [{ place, ...span }] : [];
+    });
+    if (!found.length) return null;
+    hits.push(found);
+  }
+  return hits;
+}
+const EXCERPT_BEFORE = 22,
+  EXCERPT_AFTER = 70;
+/** The found words with a little of the text round them, on one line, cut at spaces where there are some. */
+function hitExcerpt(hit) {
+  const flat = (text) => text.replace(/\s+/g, ' '),
+    text = hit.place.text;
+  let start = Math.max(0, hit.from - EXCERPT_BEFORE),
+    end = Math.min(text.length, hit.to + EXCERPT_AFTER);
+  if (start) start += /^\S*\s+(?=\S)/.exec(text.slice(start, hit.from))?.[0].length || 0;
+  if (end < text.length) end -= /\s\S*$/.exec(text.slice(hit.to, end))?.[0].length || 0;
+  return {
+    before: (start ? '…' : '') + flat(text.slice(start, hit.from)),
+    found: flat(text.slice(hit.from, hit.to)),
+    after: flat(text.slice(hit.to, end)) + (end < text.length ? '…' : ''),
+  };
+}
+
+/** The pin list's find while it is open: its words, what they found, and the pins it keeps besides (pins/flow-find.ts). */
+
+const FIND = { open: false, query: '', terms: [], hits: new Map(), guest: null, counts: { open: 0, review: 0, done: 0 } };
+
+/** Whether the list is narrowed now: the field may be open with nothing to look for yet. */
+function finding() {
+  return FIND.terms.length > 0;
+}
+
+/** Changes what the find holds. */
+function setFind(change) {
+  Object.assign(FIND, change);
+}
+
+/** The pin list's find as the list draws it: which pins it keeps, the line a card shows for words it holds out of sight,
+ * the wash over the words in view, and what is said when a tab holds none (docs/handbook/viewer.md §핀 찾기). */
+
+// The texts folded so far while the find is open: a pin's note is read again at every key and once more where it is
+// drawn. Dropped when the find closes (forgetFolds).
+const FOLDS = new Map();
+function foldOnce(text) {
+  let folded = FOLDS.get(text);
+  if (!folded) {
+    folded = searchFold(text);
+    FOLDS.set(text, folded);
+  }
+  return folded;
+}
+function forgetFolds() {
+  FOLDS.clear();
+}
+
+/** The texts of a pin the find reads. What closed it stands once, though its thread says it again. */
+function pinPlaces(pin) {
+  const reply = String(pin.close_reply || '').trim();
+  const thread = threadOf(pin).map((entry, index) => ({ key: 't:' + index, text: String(entry.text || '') }));
+  return [
+    { key: 'id', text: String(pin.id) },
+    { key: 'note', text: String(pin.note || '') },
+    { key: 'quote', text: isRegion(pin) ? '' : String(pin.quote || '').trim() },
+    ...thread,
+    { key: 'reply', text: thread.some((place) => place.text.trim() === reply) ? '' : reply },
+    { key: 'author', text: who(pin.author) || '' },
+  ].filter((place) => place.text);
+}
+/** Looks for the query in every pin, whatever tab or document lists it, so the other tabs and documents can say what they
+ * hold. Words that find nothing as they stand are tried once more as Hangul still being typed. */
+function readFind(pins) {
+  const look = (terms) => {
+    const hits = new Map();
+    if (terms.length)
+      for (const pin of pins) {
+        const found = pinHits(pinPlaces(pin), terms, foldOnce);
+        if (found) hits.set(pin.id, found);
+      }
+    return hits;
+  };
+  const terms = FIND.open ? findTerms(FIND.query) : [],
+    hits = look(terms);
+  setFind({ terms, hits });
+  const unfinished = hits.size ? null : unfinishedTerms(terms);
+  if (!unfinished) return;
+  const near = look(unfinished);
+  if (near.size || !unfinished.length) setFind({ terms: unfinished, hits: near });
+}
+/** The pins of a list that stay in it: the found ones, and those a person is at work on or was just taken to. */
+function foundIn(list) {
+  if (!finding()) return list;
+  return list.filter(
+    (pin) => FIND.hits.has(pin.id) || pin.id === FIND.guest || pin.id === EDITOR.current?.id || pin.id === REPLY?.id,
+  );
+}
+/** How many pins of a list the words found: the number its tab says. */
+function foundCount(list) {
+  return finding() ? list.filter((pin) => FIND.hits.has(pin.id)).length : list.length;
+}
+
+/** The line of a card or row for a word it holds where it is not in view: whose text it is and the words with some of
+ * what stands round them. A press opens that text in its place (pins/flow-find.ts showFound). Nothing when every word is
+ * in view already.
+ * @param shown whether the card draws that place, at that offset, as it stands now
+ * @param opens whether the card has the text to open: an archive row has no place for the quote */
+function foundLine(
+  pin,
+  shown,
+  opens = () => true,
+) {
+  const unseen = FIND.hits.get(pin.id)?.find((hits) => !hits.some((hit) => shown(hit.place, hit.from)));
+  if (!unseen) return '';
+  const hit = unseen[0],
+    { before, found, after } = hitExcerpt(hit),
+    entry = hit.place.key.startsWith('t:') ? threadOf(pin)[Number(hit.place.key.slice(2))] : null;
+  const where =
+    hit.place.key === 'note'
+      ? translate('메모')
+      : hit.place.key === 'quote'
+        ? translate('인용')
+        : hit.place.key === 'author'
+          ? translate('작성자')
+          : entry
+            ? who(entry.by) || translate('답글')
+            : translate('설명');
+  const line = html`<span class="find-where">${where}</span> ${before}<mark>${found}</mark>${after}`;
+  return opens(hit.place)
+    ? html`<button type="button" class="find-in" translate="no" data-act="find-show" data-id="${pin.id}" data-place="${hit.place.key}">${line}</button>`
+    : html`<div class="find-in" translate="no">${line}</div>`;
+}
+
+const FOUND_TEXT = '.note,.sum,.msg-t,.q-t,.arc-reply,.arc-orig,.rv-ask,.note-h .nm',
+  FOUND_NUMBER = '.pin-id,.arc-l1 .n,.rv-no',
+  FOUND_INK = 'limn-pin-find';
+/** A run of an element's text as a DOM range, across the elements inside it. */
+function textRange(nodes, from, to) {
+  const at = (offset, end) => {
+    for (let i = nodes.length - 1; i >= 0; i--)
+      if (nodes[i].start < offset || (!end && nodes[i].start === offset)) return nodes[i];
+    return null;
+  };
+  const first = at(from, false),
+    last = at(to, true);
+  if (!first || !last) return null;
+  const range = document.createRange();
+  range.setStart(first.node, from - first.start);
+  range.setEnd(last.node, Math.min(to - last.start, last.node.length));
+  return range;
+}
+/** Washes the found words in the tab on screen. The cards' markup is left as it is (CSS Custom Highlight); a browser
+ * without it shows the results unwashed, and foundLine marks its own words. */
+function paintFound() {
+  if (typeof Highlight !== 'function' || !CSS.highlights) return;
+  CSS.highlights.delete(FOUND_INK);
+  if (!finding()) return;
+  const ink = new Highlight();
+  for (const section of findAll(document, '#pins,#review-pins,#done-list', HTMLElement)) {
+    if (!section.getClientRects().length) continue;
+    for (const element of findAll(section, FOUND_TEXT, HTMLElement)) {
+      const nodes = [];
+      let text = '';
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!(node instanceof Text)) continue;
+        nodes.push({ node, start: text.length });
+        text += node.data;
+      }
+      for (const term of FIND.terms)
+        for (const span of termSpans(term, foldOnce(text))) {
+          const range = textRange(nodes, span.from, span.to);
+          if (range) ink.add(range);
+        }
+    }
+    const numbers = new Set(FIND.terms.map((term) => term.id));
+    for (const element of findAll(section, FOUND_NUMBER, HTMLElement)) {
+      const number = /\d+/.exec(element.textContent || ''),
+        node = element.firstChild;
+      if (!number || !(node instanceof Text) || !numbers.has(Number(number[0]))) continue;
+      const range = document.createRange();
+      range.setStart(node, number.index);
+      range.setEnd(node, Math.min(node.length, number.index + number[0].length));
+      ink.add(range);
+    }
+  }
+  CSS.highlights.set(FOUND_INK, ink);
+}
+
+/** Says that the tab on screen holds none of the words, and offers what does: the other tabs, the pins the list leaves out
+ * (the other documents', or those that do not call this person while [나를 부른 핀] is on), and the whole list again.
+ * @param tab the tab on screen
+ * @param elsewhere how many of the pins the list leaves out hold them */
+function drawFindNone(tab, elsewhere) {
+  const counts = FIND.counts,
+    box = $('#find-none');
+  box.hidden = !finding() || counts[tab] > 0;
+  if (box.hidden) {
+    box.replaceChildren();
+    return;
+  }
+  const names = { open: '열린 핀', review: '검토 대기', done: '완료' };
+  const others = (['open', 'review', 'done']).filter((key) => key !== tab && counts[key] > 0);
+  const query = FIND.query.trim();
+  setHtml(
+    box,
+    html`<p>${others.length || elsewhere ? translateTemplate('{tab}에 ‘{query}’ 없음', { tab: translate(names[tab]), query }) : translateTemplate('‘{query}’ 없음', { query })}</p>\
+<div class="find-ways">${others.map((key) => html`<button type="button" class="btn-sm btn-soft" data-act="sec-toggle" data-sec="${key}">${translateTemplate('{tab} {n}건 보기', { tab: translate(names[key]), n: counts[key] })}</button>`)}\
+${elsewhere ? html`<button type="button" class="btn-sm btn-soft" data-act="${MENTION_ONLY ? 'mention-filter' : 'all-docs'}">${MENTION_ONLY ? translate('나를 부른 핀 밖에서 찾기') : translateTemplate('다른 문서 {n}건 보기', { n: elsewhere })}</button>` : ''}\
+<button type="button" class="btn-sm btn-ghost" data-act="find-clear">${translate('찾기 지우기')}</button></div>`,
+  );
 }
 
 // ------------------------------------------------ What the pin list asks the verdicts
@@ -30948,6 +31288,10 @@ const CARD_CHANGES = new Map();
 /** Native active/review cards and archive rows preserve their state-specific actions.
  * Notes and participant names use escaping Html templates and disable browser translation;
  * UI words inside those regions are translated before rendering. */
+// How far into a folded card's preview, and into an archive row's one line, a word is surely in view at every width: past
+// it the line may be cut, and the found line says the word again.
+const SUM_SURE = 40,
+  ARC_SURE = 24;
 /** Render a pin's request, status and available actions; confirmation is offered only to a person with write access. */
 function card(pin) {
   pin = pinVerdicts().dropOverlaps(pin); // no overlap badge between two verdicts about one page target (verdict/flow-line.ts)
@@ -31136,13 +31480,18 @@ function card(pin) {
     body,
   ) => html`<div class="tl${body && !folded && threadOf(pin).length ? ' tl-on' : ''}"><div class="cmt">${nodeAvatar(pin.author)}\
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
+  const found = foundLine(pin, (place, from) =>
+    folded
+      ? place.key === 'id' || (place.key === 'note' && from < SUM_SURE && !place.text.slice(0, from).includes('\n'))
+      : placeInView(pin, place.key, from, LAYOUT === LAYOUT_MODE.WIDE),
+  );
   const number = html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
   const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
 <span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
 ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="${translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
-${sum}<div class="tags">${tags}</div>`;
+${sum}${found}<div class="tags">${tags}</div>`;
   const reason =
     inReview && ((past && !reading) || isElementLost(pin) || (pdoc(pin) !== DOC && !docInfo(pdoc(pin))))
       ? missingReason(pin)
@@ -31297,6 +31646,16 @@ function doneCard(pin) {
   const thread = threadOpen
     ? html`<div class="arc-thread"><div class="thread">${entries.map((entry, index) => messageHtml(entry, pin.id + ':' + index))}${replying ? html`<div class="reply-slot"></div>` : ''}</div></div>`
     : '';
+  const found = foundLine(
+    pin,
+    (place, from) =>
+      place.key === 'id' ||
+      (place.key === 'note' && originalOpen) ||
+      (place.text.trim() === String(pin.close_reply || '').trim() &&
+        (from < ARC_SURE || ARC_OPEN.has('r:' + pin.id))) ||
+      (place.key.startsWith('t:') && threadOpen && placeInView(pin, place.key, from, true)),
+    (place) => place.key !== 'quote' && place.key !== 'author',
+  );
   const oldMarker = pinVerdicts().oldMarker(pin),
     targetTag = pinVerdicts().target(pin),
     numberTag = html`${lucideIcon('check')}<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${TIP_TEXT.view}">No. ${pin.id}</span>`;
@@ -31304,7 +31663,7 @@ function doneCard(pin) {
   const replyButton = html`<span class="sp"></span><button class="btn-sm btn-secondary arc-b b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>`;
   return html`<div class="arc-row done" data-id="${pin.id}" data-doc="${pdoc(pin)}" data-tip="${authorTip(pin)}">\
 ${oldMarker ? html`<div class="arc-l1"><span class="arc-head">${numberTag}${pinVerdicts().badge(pin)}${oldMarker}${targetTag}</span>${replyButton}</div><div class="arc-l1b">${where}</div>` : html`<div class="arc-l1">${numberTag}${where}${replyButton}</div>`}\
-<div class="arc-l2">${reply}${originalToggle}${pinHasComparison(pin) ? html`<button class="arc-orig-t b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${threadToggle}</div>${original}${thread}</div>`;
+<div class="arc-l2">${reply}${originalToggle}${pinHasComparison(pin) ? html`<button class="arc-orig-t b-change" data-act="change" data-tip="${TIP_TEXT.change}">변경 보기</button>` : ''}${threadToggle}</div>${found}${original}${thread}</div>`;
 }
 // A Trash row (docs/handbook/viewer.md §휴지통): who deleted it and when, how many days are left before it is purged,
 // [되살리기], and - for the owner only - [영구 삭제] (sent after its undo row goes away, like a reply). The buttons
@@ -33841,9 +34200,17 @@ ${facts.length ? html`<div class="rv-facts" translate="no">${facts.map((fact, in
 ${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
   const note = String(pin.note || '').trim(),
     request = (read || grouped) && note ? fmtText(note, pin.mentions) : ask;
+  const found = foundLine(
+    pin,
+    (place, from) =>
+      place.key === 'id' ||
+      (place.key === 'note' && (read || grouped || (from < 60 && !place.text.slice(0, from).includes('\n')))) ||
+      (place.text.trim() === reply && (from < 120 || !longMessage(reply) || MESSAGE_OPEN.has('rv:' + pin.id))),
+    (place) => place.text.trim() === reply,
+  );
   return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
 <div class="rv-l1">${lead}${card}${pinHasComparison(pin) ? html`<button type="button" class="arc-orig-t rv-act rv-chg hit" data-act="change" data-tip="${TIP_TEXT.change}">${translate('변경 보기')}</button>` : ''}</div>\
-<div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
+${found}<div class="rv-body">${tags.length ? html`<div class="rv-tags">${tags}</div>` : ''}\
 <span class="rv-k">${translate('요청')}</span><span class="rv-ask${read || grouped ? ' rv-whole' : ''}" translate="no">${request}</span>\
 <span class="rv-k">${translate('설명')}</span><div class="rv-ans"${read ? '' : html` id="rv-a-${pin.id}"`}>${said}</div></div></div>`;
 }
@@ -33908,8 +34275,9 @@ function restoreRowFocus(kept, fallbacks) {
 // pins the section lists. A pick that cannot go on (one pin left, no row with a result, no right to confirm) or whose
 // rows are folded away (the section collapsed) ends here, and a tick on a pin that left the list or lost its result
 // goes. Returns whether it drew rows (else drawPins draws the cards).
-function drawReviewPick(list, open) {
-  const can = canPickReviews(list),
+/** @param whole the pins the section lists without the find: a find that leaves one row does not end the pick */
+function drawReviewPick(list, open, whole = list) {
+  const can = canPickReviews(whole),
     keep = REVIEW_PICK ? findRowFocus($('#sec-review')) : null;
   if (REVIEW_PICK && (!can || !open)) {
     setReviewPick(null);
@@ -33954,17 +34322,18 @@ function setDoneRead(value) {
 // no pin, so a row is never left reading out of sight, and when a reply box is open on a pin it lists (an undone reply
 // comes back into its box), as a result row has no place for it - starting to read parks such a reply first
 // (setDoneReading). Returns whether it drew rows (else drawPins draws archive rows).
-function drawDoneRead(list, open) {
+/** @param listed how many the section lists without the find: a find that leaves none does not end the reading */
+function drawDoneRead(list, open, listed = list.length) {
   const replying = !!REPLY && list.some((pin) => pin.id === REPLY?.id),
     keep = DONE_READ ? findRowFocus($('#sec-done')) : null,
     button = $('#done-read');
   // A reading that ends here while a row has the focus gives it to [결과로 읽기], which stays while the section lists a pin.
-  if (DONE_READ && (!open || !list.length || replying)) {
+  if (DONE_READ && (!open || !listed || replying)) {
     DONE_READ = false;
-    if (keep && list.length) button.focus({ preventScroll: true });
+    if (keep && listed) button.focus({ preventScroll: true });
   }
   // The head's toggle keeps its name, as [골라서 확인] does: pressed, it is filled and leads with a check.
-  button.hidden = !list.length;
+  button.hidden = !listed;
   button.setAttribute('aria-pressed', String(DONE_READ));
   setHtml(button, html`${DONE_READ ? lucideIcon('check') : ''}${translate('결과로 읽기')}`);
   $('#sec-done').classList.toggle('rv-reading', DONE_READ);
@@ -34877,6 +35246,12 @@ function chooseSheetSection(key) {
   selectSection(key);
 }
 
+/** The row of tools while the find is open: its field in place of the order and the two icons (list.css). */
+function drawFindTools(any) {
+  $('#list-tools').classList.toggle('finding', FIND.open);
+  $('#list-find').hidden = !FIND.open;
+  $('#find-open').hidden = FIND.open || !any;
+}
 function drawSheetTabs(open, review, done) {
   const group = $('#sheet-tabs');
   const counts = { open, review, done };
@@ -34889,13 +35264,16 @@ function drawSheetTabs(open, review, done) {
     button.setAttribute('aria-checked', String(checked));
     button.classList.toggle('on', checked);
     const badge = button.querySelector('b');
+    button.classList.toggle('none', finding() && !counts[key]);
     if (badge) {
       const total = counts[key];
+      if (key === 'done') badge.hidden = !finding(); // at rest the tab only leads to the archive
       badge.textContent = total > 99 ? '99+' : String(total);
     }
   }
   roveSegment(group);
   $('#sheet-empty').hidden =
+    finding() ||
     !!counts[sheetSection] ||
     offersIn(sheetSection) ||
     (sheetSection === 'open' && (!$('#empty').hidden || !!OPEN_ALL.length));
@@ -34929,6 +35307,7 @@ function toggleSection(key) {
 /** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. */
 function drawPins() {
   dropStaleReview();
+  readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL));
   // the rows in the list's view: one of them is put back where it stood once the cards are drawn (lazyCards)
   const keep = listKeep();
   const openListed = listOpen(),
@@ -34945,7 +35324,9 @@ function drawPins() {
   mentionFilter.setAttribute('aria-pressed', String(MENTION_ONLY));
   setHtml(mentionFilter, html`${lucideIcon('at-sign')}${mentioningMe.length}`);
   mentionFilter.setAttribute('aria-label', translateTemplate('나를 부른 핀 {n}', { n: mentioningMe.length }));
-  const openShown = MENTION_ONLY ? OPEN_ALL.filter(mentionsMe) : openListed;
+  // What the tab may list, and what of it the find keeps (pins/flow-find.ts).
+  const openShown = MENTION_ONLY ? OPEN_ALL.filter(mentionsMe) : openListed,
+    openFound = foundIn(openShown);
   // If the cursor was in the reply input field or the edit card's note, it's restored to that position after redrawing
   // (so auto-sync redrawing the list, or a layout change redrawing the cards, never interrupts typing).
   const replyField = REPLY && replyNote(REPLY),
@@ -34975,7 +35356,8 @@ function drawPins() {
   const allDocsButton = $('#all-docs');
   allDocsButton.setAttribute('aria-pressed', String(SHOW_ALL));
   setHtml(allDocsButton, html`${SHOW_ALL ? lucideIcon('check') : ''}${translate('모든 문서')}`);
-  const reviewShown = MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview();
+  const reviewShown = MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview(),
+    reviewFound = foundIn(reviewShown);
   setPinListCounts(openShown.length, reviewShown.length);
   docTitle(true);
   $('#side-n').textContent = String(openShown.length);
@@ -34990,9 +35372,9 @@ function drawPins() {
   // that another document has pins is left.
   setHtml(
     $('#pins'),
-    openShown.length
-      ? cardRows(openShown, 'open')
-      : html`${cardRows([], 'open')}${multiDoc() && !SHOW_ALL && OPEN_ALL.length ? html`<div class="dim list-empty">${translateTemplate('이 문서에는 없습니다 · 다른 문서에 {n}건', { n: OPEN_ALL.length })}</div>` : ''}`,
+    openFound.length
+      ? cardRows(openFound, 'open')
+      : html`${cardRows([], 'open')}${!finding() && multiDoc() && !SHOW_ALL && OPEN_ALL.length ? html`<div class="dim list-empty">${translateTemplate('이 문서에는 없습니다 · 다른 문서에 {n}건', { n: OPEN_ALL.length })}</div>` : ''}`,
   ); // with no card, an undo row still gets its slot (cardRows)
   if (EDITOR.current) {
     const slot = findMaybe(document, '#pins .edit-slot', HTMLElement);
@@ -35017,8 +35399,8 @@ function drawPins() {
     sectionVisible('review'),
   );
   // result rows while the section picks (pins/view-review-pick.ts)
-  if (!drawReviewPick(reviewShown, sectionVisible('review')))
-    setHtml($('#review-pins'), cardRows(reviewShown, 'review'));
+  if (!drawReviewPick(reviewFound, sectionVisible('review'), reviewShown))
+    setHtml($('#review-pins'), cardRows(reviewFound, 'review'));
   drawOrderControl(
     (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
   );
@@ -35031,12 +35413,16 @@ function drawPins() {
     DONE_ALL.map((pin) => pin.id),
     sectionVisible('done'),
   );
-  const doneRows = doneListed.slice().reverse();
-  drawSheetTabs(openShown.length, reviewShown.length, doneListed.length);
-  if (!drawDoneRead(doneRows, sectionVisible('done')) && sectionVisible('done'))
+  const doneRows = foundIn(doneListed).reverse();
+  const counts = { open: foundCount(openShown), review: foundCount(reviewShown), done: foundCount(doneListed) };
+  setFind({ counts });
+  drawFindTools(!!(openShown.length + reviewShown.length + doneListed.length));
+  drawSheetTabs(counts.open, counts.review, counts.done);
+  drawFindNone(currentSection(), FIND.hits.size - counts.open - counts.review - counts.done);
+  if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done'))
     setHtml(
       $('#done-list'),
-      doneRows.length ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
+      doneRows.length || finding() ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
     );
   if ($('#trash').open) drawTrash();
   syncMarkReview();
@@ -35058,6 +35444,7 @@ function drawPins() {
   lazyCards(keep);
   keepPinAcrossBands();
   cardFocusBack(cardFocus);
+  paintFound();
   if (REVISION_VIEW.target) drawPinGuideActions();
 }
 // A press on the order control: the list is drawn in that order, remembered for this browser, with the control where it
@@ -35282,6 +35669,10 @@ function marks() {
 function openSectionFor(id) {
   const pin = findAnyPin(id);
   if (!pin) return false;
+  if (finding() && !FIND.hits.has(pin.id) && FIND.guest !== pin.id) {
+    setFind({ guest: pin.id });
+    drawPins();
+  }
   const state = pinState(pin),
     key = state === PIN_STATE.REVIEW ? 'review' : state === PIN_STATE.DONE ? 'done' : 'open';
   if (sectionVisible(key)) return false;
@@ -47911,6 +48302,134 @@ function setDoneReading(on) {
   if (!button.hidden && button.getClientRects().length) button.focus({ preventScroll: true });
 }
 
+/** Finding a pin in the list (docs/handbook/viewer.md §핀 찾기): the magnifier in the list's row of tools turns the row into
+ * a field, and what is typed narrows the three tabs. The field stands outside the parts drawPins draws again, so a poll
+ * keeps its text, its focus and a composition. */
+
+const field = $('#find-q');
+// How long the typing has to rest before the counts are read out: each key would cut the last reading short.
+const SAY_AFTER = 700;
+let sayTimer;
+/** Reads out what the find holds once the typing rests, for a screen reader: the tabs' numbers change in silence. What a
+ * tab without any says is a status of its own (view-find.ts drawFindNone). */
+function sayFound() {
+  clearTimeout(sayTimer);
+  if (!finding()) return;
+  sayTimer = setTimeout(() => {
+    const { open, review, done } = FIND.counts;
+    if (finding() && open + review + done)
+      announce(translateTemplate('찾은 핀: 열린 핀 {open} · 검토 대기 {review} · 완료 {done}', { open, review, done }));
+  }, SAY_AFTER);
+}
+
+/** Narrows the list to what the field says, from the list's top: the first results are what is read next. */
+function lookFor(query) {
+  const narrowed = finding();
+  setFind({ query, guest: null });
+  readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL));
+  if (!narrowed && !finding()) return; // spaces or a letter still being composed: the whole list stands as it is
+  drawPins();
+  listScroller().scrollTop = 0;
+  sayFound();
+}
+/** Opens the field and puts the caret in it, the words of an open find selected. A panel that is closed, or lent to a note
+ * being written, shows the list for it (layout/flow.ts setSide). False while there is no pin to look for. */
+function openFind() {
+  if (!FIND.open && $('#find-open').hidden) return false;
+  setSide(true);
+  if (!FIND.open) {
+    setFind({ open: true });
+    drawPins();
+  }
+  field.focus({ preventScroll: true });
+  field.select();
+  return true;
+}
+/** Ends the find: the row of tools and the whole list come back, a card in view kept where it stands.
+ * @param refocus give the focus to the magnifier: the field or its button had it */
+function closeFind(refocus) {
+  setFind({ open: false, query: '', guest: null });
+  field.value = '';
+  drawPins();
+  forgetFolds();
+  if (refocus) $('#find-open').focus({ preventScroll: true });
+}
+/** Empties the field for other words, from the note that nothing was found. */
+function clearFind() {
+  field.value = '';
+  lookFor('');
+  field.focus({ preventScroll: true });
+}
+/** Opens the text a card's found line comes from, where the card holds it, and brings it into the list's view. */
+function showFound(id, place) {
+  const pin = findAnyPin(id);
+  if (!pin || !place) return;
+  const row = () => findMaybe(document, '#list :is(.pin,.arc-row,.rv-row)[data-id="' + id + '"]', HTMLElement);
+  if (row()?.matches('.arc-row')) ARC_OPEN.add((place === 'note' ? 'o:' : place === 'reply' ? 'r:' : 't:') + id);
+  else if (row()?.matches('.rv-row')) MESSAGE_OPEN.add('rv:' + id);
+  else OPEN_CARDS.add(id);
+  if (place === 'quote') QUOTE_OPEN.add(pdoc(pin) + ':' + id);
+  if (place.startsWith('t:')) {
+    THREAD_OPEN.add(id);
+    MESSAGE_OPEN.add(id + ':' + place.slice(2));
+  }
+  drawPins();
+  const drawn = row();
+  if (drawn) revealListRow(drawn);
+}
+
+field.addEventListener('input', () => lookFor(field.value));
+field.addEventListener('keydown', (event) => {
+  if (imeKey(event)) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeFind(true);
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    event.stopPropagation();
+    // On touch the key puts the keyboard away; with a real one the focus goes on to the first result.
+    if (COARSE_POINTER_QUERY.matches) field.blur();
+    else {
+      const first = findMaybe(
+        document,
+        '#list :is(#sec-open,#sec-review,#sec-done) [data-id]:is(.pin,.arc-row,.rv-row)',
+        HTMLElement,
+      );
+      if (first?.getClientRects().length) focusCard(Number(first.dataset.id));
+    }
+  }
+});
+field.addEventListener('focus', () => document.body.classList.add('find-typing'));
+// What leaves the field is mostly a press on a result. The phone's sheet stands higher while the field is typed in, and an
+// empty field folds away: either would move the result from under that press, so both wait until it has made its click.
+let pressing = false;
+document.addEventListener('pointerdown', () => (pressing = true), true);
+for (const end of ['pointerup', 'pointercancel'])
+  document.addEventListener(
+    end,
+    () => {
+      pressing = false;
+      setTimeout(leaveField, 0);
+    },
+    true,
+  );
+/** Takes the field's leave once no press is under way: the sheet at its own height, an empty field folded away. */
+function leaveField() {
+  if (pressing || document.activeElement === field || !document.body.classList.contains('find-typing')) return;
+  document.body.classList.remove('find-typing');
+  if (FIND.open && !field.value.trim()) closeFind(false);
+}
+// Leaving the window does not leave the field.
+field.addEventListener('blur', () => setTimeout(leaveField, 0));
+/** The '/' key, outside a text field: the find of the list, as ⌘F is the page's. */
+document.addEventListener('keydown', (event) => {
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || imeKey(event)) return;
+  if (target?.matches('input,textarea,select,[contenteditable]') || document.querySelector('dialog[open]')) return;
+  if (openFind()) event.preventDefault();
+});
+
 // ------------------------------------------- Confirming several pins awaiting review from their result rows (ADR-0035)
 // [골라서 확인] (#review-pick, in the list's row of tools) turns the review section's cards into result rows: a box with #N and the place, the
 // badges, what was asked, what the agent said (its explanation, reference and changed lines) and [변경 보기]. A person
@@ -48015,7 +48534,7 @@ function tickResultBox(box) {
 // The review pins the section lists now - the same filter drawPins uses ([나를 부른 핀], else the document or [모든
 // 문서]).
 function listReviewShown() {
-  return MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview();
+  return foundIn(MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview());
 }
 
 // [N건 확인]: the ticked pins leave the section at once and the rest stay picking; one undo row stands at the section's
@@ -51584,6 +52103,18 @@ document.addEventListener('click', (event) => {
       setMentionOnly(!MENTION_ONLY);
       drawPins();
       break;
+    case 'find-open':
+      openFind();
+      break;
+    case 'find-close':
+      closeFind(true);
+      break;
+    case 'find-clear':
+      clearFind();
+      break;
+    case 'find-show':
+      if (id != null) showFound(id, control.dataset.place);
+      break; // the pin list's find (pins/flow-find.ts)
     case 'review-pick':
       setReviewPicking(!REVIEW_PICK);
       break;
@@ -52063,6 +52594,11 @@ document.addEventListener('keydown', (event) => {
       setDoneReading(false);
       return;
     } // the done section's reading, from inside it or from the tools over it (pins/flow-done-read.ts)
+    if (FIND.open && (!target || target === document.body || target.closest('#right,#sheet-tabs'))) {
+      event.preventDefault();
+      closeFind(true);
+      return;
+    } // the list's find, from the list or with the focus nowhere (pins/flow-find.ts)
     // The 701-900px overlay panel covers the document: Esc collapses it (a selection above is cancelled first).
     if (LAYOUT === LAYOUT_MODE.MID && MID_OVERLAY && SIDE_OPEN) {
       event.preventDefault();

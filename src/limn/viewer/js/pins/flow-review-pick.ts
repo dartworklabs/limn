@@ -29,6 +29,7 @@ import { PIN_STATE } from '../app/rules-tables.ts';
 import { confirmFields, pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { CONFIRMING, CONFIRMING_PIN, markMine } from './state.ts';
 import { listReview } from './view-list-sections.ts';
+import { foundIn } from './view-find.ts';
 
 // A pick checks the visible candidates once, serially. Opening a large inbox must not fan out into
 // one request per pin. Beyond the recent window or this read budget, keep the individual actions.
@@ -126,7 +127,7 @@ function tickResultBox(box: HTMLInputElement) {
 // The review pins the section lists now - the same filter drawPins uses ([나를 부른 핀], else the document or [모든
 // 문서]).
 function listReviewShown(): Pin[] {
-  return MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview();
+  return foundIn(MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview());
 }
 
 // [N건 확인]: the ticked pins leave the section at once and the rest stay picking; one undo row stands at the section's

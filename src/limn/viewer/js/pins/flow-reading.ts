@@ -10,7 +10,7 @@ import { arrivePage } from '../pdf/view-page-jump.ts';
 import { readSourcePlace, sourceObject } from './flow-source-place.ts';
 import { hasMark, isElementLost, pastPlace, pinPieces } from '../pdf/view-figure.ts';
 import { disputedRow, rowQuote, dragPage, isTextSelection, pinQuotePieces } from '../pdf/view-quote.ts';
-import { searchFold } from '../pdf/flow.ts';
+import { searchFold } from '../platform/text-fold.ts';
 import { $, $$ } from '../platform/dom.ts';
 import { lineNote } from '../platform/notices.ts';
 import { translateTemplate } from '../platform/i18n.ts';

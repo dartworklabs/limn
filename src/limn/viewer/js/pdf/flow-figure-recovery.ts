@@ -3,7 +3,8 @@
 import { DOC, META, PINS, REVIEW_ALL, DONE_ALL, isFigureKind } from '../app/state.ts';
 import { pdoc } from '../documents/state.ts';
 import { api, isRefusal, API_OUT } from '../platform/api.ts';
-import { readTextPage, searchFind, searchFold, searchPattern, searchPieceBox } from './flow.ts';
+import { searchFold } from '../platform/text-fold.ts';
+import { readTextPage, searchFind, searchPattern, searchPieceBox } from './flow.ts';
 import { VECTOR_PDF } from './state-vector.ts';
 import { hasMark, isElementLost } from './view-figure.ts';
 import { figureBox, figureProbe, figureSelection } from './rules-figure-recovery.ts';

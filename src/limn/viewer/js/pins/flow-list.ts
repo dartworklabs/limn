@@ -83,6 +83,8 @@ import { doneCard, drawTrash, openTrash, listDropped } from './view-cards.ts';
 import { syncMarkReview } from './view-mark-review.ts';
 import { seatCardChanges } from './flow-inline-change.ts';
 import { drawReviewPick } from './view-review-pick.ts';
+import { FIND, finding, setFind } from './state-find.ts';
+import { drawFindNone, foundCount, foundIn, paintFound, readFind } from './view-find.ts';
 import { drawDoneRead } from './view-done-read.ts';
 import { marksShow } from './input-hide-marks.ts';
 import { renderAssignNew } from '../composer/input-mentions.ts';
@@ -298,6 +300,12 @@ function chooseSheetSection(key: SheetSection) {
   selectSection(key);
 }
 
+/** The row of tools while the find is open: its field in place of the order and the two icons (list.css). */
+function drawFindTools(any: boolean) {
+  $('#list-tools').classList.toggle('finding', FIND.open);
+  $('#list-find').hidden = !FIND.open;
+  $('#find-open').hidden = FIND.open || !any;
+}
 function drawSheetTabs(open: number, review: number, done: number) {
   const group = $('#sheet-tabs');
   const counts = { open, review, done };
@@ -310,13 +318,16 @@ function drawSheetTabs(open: number, review: number, done: number) {
     button.setAttribute('aria-checked', String(checked));
     button.classList.toggle('on', checked);
     const badge = button.querySelector('b');
+    button.classList.toggle('none', finding() && !counts[key]);
     if (badge) {
       const total = counts[key];
+      if (key === 'done') badge.hidden = !finding(); // at rest the tab only leads to the archive
       badge.textContent = total > 99 ? '99+' : String(total);
     }
   }
   roveSegment(group);
   $('#sheet-empty').hidden =
+    finding() ||
     !!counts[sheetSection] ||
     offersIn(sheetSection) ||
     (sheetSection === 'open' && (!$('#empty').hidden || !!OPEN_ALL.length));
@@ -350,6 +361,7 @@ function toggleSection(key: string | undefined) {
 /** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. */
 function drawPins() {
   dropStaleReview();
+  readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL));
   // the rows in the list's view: one of them is put back where it stood once the cards are drawn (lazyCards)
   const keep = listKeep();
   const openListed = listOpen(),
@@ -366,7 +378,9 @@ function drawPins() {
   mentionFilter.setAttribute('aria-pressed', String(MENTION_ONLY));
   setHtml(mentionFilter, html`${lucideIcon('at-sign')}${mentioningMe.length}`);
   mentionFilter.setAttribute('aria-label', translateTemplate('나를 부른 핀 {n}', { n: mentioningMe.length }));
-  const openShown = MENTION_ONLY ? OPEN_ALL.filter(mentionsMe) : openListed;
+  // What the tab may list, and what of it the find keeps (pins/flow-find.ts).
+  const openShown = MENTION_ONLY ? OPEN_ALL.filter(mentionsMe) : openListed,
+    openFound = foundIn(openShown);
   // If the cursor was in the reply input field or the edit card's note, it's restored to that position after redrawing
   // (so auto-sync redrawing the list, or a layout change redrawing the cards, never interrupts typing).
   const replyField = REPLY && replyNote(REPLY),
@@ -396,7 +410,8 @@ function drawPins() {
   const allDocsButton = $('#all-docs');
   allDocsButton.setAttribute('aria-pressed', String(SHOW_ALL));
   setHtml(allDocsButton, html`${SHOW_ALL ? lucideIcon('check') : ''}${translate('모든 문서')}`);
-  const reviewShown = MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview();
+  const reviewShown = MENTION_ONLY ? REVIEW_ALL.filter(mentionsMe) : listReview(),
+    reviewFound = foundIn(reviewShown);
   setPinListCounts(openShown.length, reviewShown.length);
   docTitle(true);
   $('#side-n').textContent = String(openShown.length);
@@ -411,9 +426,9 @@ function drawPins() {
   // that another document has pins is left.
   setHtml(
     $('#pins'),
-    openShown.length
-      ? cardRows(openShown, 'open')
-      : html`${cardRows([], 'open')}${multiDoc() && !SHOW_ALL && OPEN_ALL.length ? html`<div class="dim list-empty">${translateTemplate('이 문서에는 없습니다 · 다른 문서에 {n}건', { n: OPEN_ALL.length })}</div>` : ''}`,
+    openFound.length
+      ? cardRows(openFound, 'open')
+      : html`${cardRows([], 'open')}${!finding() && multiDoc() && !SHOW_ALL && OPEN_ALL.length ? html`<div class="dim list-empty">${translateTemplate('이 문서에는 없습니다 · 다른 문서에 {n}건', { n: OPEN_ALL.length })}</div>` : ''}`,
   ); // with no card, an undo row still gets its slot (cardRows)
   if (EDITOR.current) {
     const slot = findMaybe(document, '#pins .edit-slot', HTMLElement);
@@ -438,8 +453,8 @@ function drawPins() {
     sectionVisible('review'),
   );
   // result rows while the section picks (pins/view-review-pick.ts)
-  if (!drawReviewPick(reviewShown, sectionVisible('review')))
-    setHtml($('#review-pins'), cardRows(reviewShown, 'review'));
+  if (!drawReviewPick(reviewFound, sectionVisible('review'), reviewShown))
+    setHtml($('#review-pins'), cardRows(reviewFound, 'review'));
   drawOrderControl(
     (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
   );
@@ -452,12 +467,16 @@ function drawPins() {
     DONE_ALL.map((pin) => pin.id),
     sectionVisible('done'),
   );
-  const doneRows = doneListed.slice().reverse();
-  drawSheetTabs(openShown.length, reviewShown.length, doneListed.length);
-  if (!drawDoneRead(doneRows, sectionVisible('done')) && sectionVisible('done'))
+  const doneRows = foundIn(doneListed).reverse();
+  const counts = { open: foundCount(openShown), review: foundCount(reviewShown), done: foundCount(doneListed) };
+  setFind({ counts });
+  drawFindTools(!!(openShown.length + reviewShown.length + doneListed.length));
+  drawSheetTabs(counts.open, counts.review, counts.done);
+  drawFindNone(currentSection(), FIND.hits.size - counts.open - counts.review - counts.done);
+  if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done'))
     setHtml(
       $('#done-list'),
-      doneRows.length ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
+      doneRows.length || finding() ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
     );
   if ($('#trash').open) drawTrash();
   syncMarkReview();
@@ -479,6 +498,7 @@ function drawPins() {
   lazyCards(keep);
   keepPinAcrossBands();
   cardFocusBack(cardFocus);
+  paintFound();
   if (REVISION_VIEW.target) drawPinGuideActions();
 }
 // A press on the order control: the list is drawn in that order, remembered for this browser, with the control where it
@@ -703,6 +723,10 @@ function marks() {
 function openSectionFor(id: number | null) {
   const pin = findAnyPin(id);
   if (!pin) return false;
+  if (finding() && !FIND.hits.has(pin.id) && FIND.guest !== pin.id) {
+    setFind({ guest: pin.id });
+    drawPins();
+  }
   const state = pinState(pin),
     key = state === PIN_STATE.REVIEW ? 'review' : state === PIN_STATE.DONE ? 'done' : 'open';
   if (sectionVisible(key)) return false;
