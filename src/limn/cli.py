@@ -22,6 +22,8 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
   limn demo [--ui-lang ko|en] [--keep <dir>]      open a sample document with pins; Ctrl+C deletes it
   limn wait <instance> [--quiet MIN] [--timeout MIN] [--json]
                                                   wait until pins are ready for an agent; also --url <address>
+  limn skill [--lang en|ko] [--install <dir> [--force]]
+                                                  print the agent skill of this version, or write <dir>/SKILL.md
   limn version                                    print the installed version
   limn auto-update allow-viewer INSTANCE PROVIDER LOGIN [LOGIN ...] | deny-viewer
   limn auto-update enable|disable|check|status     manage hourly updates for this Linux account
@@ -91,7 +93,7 @@ def own_listener(port: int) -> bool:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The `limn` entry point -> exit status. serve, demo, version, migrate, auto-update, wait, token and member run
+    """The `limn` entry point -> exit status. serve, demo, version, migrate, auto-update, wait, skill, token and member run
     here in Python; every other command execs instances.sh (so this returns only for those). -h or --help anywhere after a command prints
     that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
     of `token` / `member` is one `limn: ...` line on stderr and status 1."""
@@ -149,6 +151,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         except KeyboardInterrupt:
             return 130
+    if cmd == "skill":
+        from limn.administration import CliError, cmd_skill
+
+        try:
+            return cmd_skill(args[1:])
+        except (CliError, OSError) as e:
+            print(f"limn: {e}", file=sys.stderr)
+            return 1
     if cmd in ("token", "member"):
         from limn.administration import CliError, cmd_member, cmd_token
 

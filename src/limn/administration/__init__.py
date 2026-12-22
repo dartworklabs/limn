@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         run_pairs as run_pairs,
         served_files as served_files,
     )
+    from .skill_service import cmd_skill as cmd_skill
     from .tokens import cmd_token as cmd_token, temporary_token as temporary_token
     from .update_http import viewer_update_routes as viewer_update_routes
     from .update_journal_store import manual_update_lock as manual_update_lock
@@ -33,6 +34,7 @@ __all__ = [
     "command_help",
     "manual_update_lock",
     "cmd_member",
+    "cmd_skill",
     "cmd_token",
     "cmd_wait",
     "docs_of",
@@ -58,6 +60,7 @@ _EXPORTS = {
     "cmd_member": ("members", "cmd_member"),
     "cmd_token": ("tokens", "cmd_token"),
     "temporary_token": ("tokens", "temporary_token"),
+    "cmd_skill": ("skill_service", "cmd_skill"),
     "cmd_wait": ("wait_command_service", "cmd_wait"),
     "docs_of": ("serve_documents", "docs_of"),
     "migrate_main": ("migrate", "main"),

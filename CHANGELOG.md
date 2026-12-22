@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.98 — 2026-12-22
+
+- Try Limn without a manuscript. `limn demo` serves a sample document with one
+  open, one awaiting-review and one done pin; it needs no TeX. Ctrl+C deletes
+  the sample, and `--keep <dir>` keeps it.
+- Keep an agent on the list. `limn wait <name>` ends when a pin waits for an
+  agent and nobody has touched the pins for five minutes, so an agent tool that
+  wakes on a finished command can go on working. A pin the agent answered and
+  left open does not wake it again until a person replies or edits. `--url`
+  waits on a server on another machine, with the token in `LIMN_TOKEN`.
+- Get the agent skill from the installed version, without a download.
+  `limn skill` prints it, and `limn skill --install ~/.claude/skills/limn` writes
+  it. A different file is replaced only with `--force`, and a symbolic link never.
+- Every command answers `-h` and `--help`, and changes nothing when it does.
+- The HTTP API, the `pins.md` format and the viewer are unchanged.
+
 ## 0.4.97 — 2026-12-22
 
 - Read the passage under a pin. On PDF pages the pin number is a small tag at
