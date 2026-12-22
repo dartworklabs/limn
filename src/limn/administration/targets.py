@@ -2,15 +2,20 @@
 
 import argparse
 import os
-import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeAlias
 
+from limn.administration.instance_config_store import (
+    CliError as CliError,
+    NoConfig,
+    config_file,
+    env_get as env_get,
+    xdg,
+)
 from limn.security.audit import append_audit, audit_action, audit_entry, os_actor
 
-INSTANCE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 OptionSpec: TypeAlias = tuple[tuple[str, ...], dict[str, Any]]
 
 # One CLI state change audit: (action, details) -> append to audit.jsonl as the OS account.
@@ -18,57 +23,13 @@ OptionSpec: TypeAlias = tuple[tuple[str, ...], dict[str, Any]]
 AuditSink: TypeAlias = Callable[[str, dict[str, Any]], object]
 
 
-class CliError(Exception):
-    """A refusal of `limn token` / `limn member` the user can act on; main() prints its message as one
-    `limn: ...` line on stderr and exits with status 1."""
-
-
-def env_get(path: Path, key: str) -> str | None:
-    """One KEY=VALUE from an instance config, read without a shell — the same rules as env_get in instances.sh:
-    the last matching line wins, leading whitespace before KEY and trailing whitespace are dropped, and one layer
-    of matching single or double quotes is removed. None if the key is absent."""
-    val = None
-    pat = re.compile(r"^[ \t\f\v]*" + re.escape(key) + "=")
-    for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
-        line = line[:-1] if line.endswith("\r") else line
-        m = pat.match(line)
-        if not m:
-            continue
-        v = line[m.end() :].rstrip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-            v = v[1:-1]
-        val = v
-    return val
-
-
-def xdg(var: str, default: str) -> Path:
-    """The XDG base folder in environment variable var, or ~/<default> when it is unset or empty."""
-    return Path(os.environ.get(var) or (Path.home() / default))
-
-
-def check_instance_name(name: str) -> None:
-    """Raise CliError unless name is a valid instance name - the rule of valid_name in instances.sh."""
-    if not INSTANCE_RE.fullmatch(name or "") or name == "serve":
-        raise CliError("name must match [a-z0-9-]+ (must start with a letter/digit, 'serve' is reserved): '%s'" % name)
-
-
-def config_dir() -> Path:
-    """The instance config folder, resolved as instances.sh does: $LIMN_CONFIG_DIR, else $XDG_CONFIG_HOME/limn,
-    else ~/.config/limn."""
-    return Path(os.environ.get("LIMN_CONFIG_DIR") or xdg("XDG_CONFIG_HOME", ".config") / "limn")
-
-
 def instance_state_dir(name: str) -> Path:
     """STATE_DIR of instance <name>: $LIMN_CONFIG_DIR/<name>.env (default $XDG_CONFIG_HOME/limn; then the
     $LIMN_SOURCE_DIR copy), key STATE_DIR, default $LIMN_DATA_ROOT/<name> (default $XDG_DATA_HOME/limn)."""
-    check_instance_name(name)
-    cfg = config_dir()
-    source_dir = Path(os.environ.get("LIMN_SOURCE_DIR") or cfg)
-    f = cfg / ("%s.env" % name)
-    if not f.is_file():
-        f = source_dir / ("%s.env" % name)
-    if not f.is_file():
-        raise CliError("no config found: %s (or use --state-dir <dir>)" % (cfg / ("%s.env" % name)))
+    try:
+        f = config_file(name)
+    except NoConfig as missing:
+        raise CliError("%s (or use --state-dir <dir>)" % missing) from missing
     state = env_get(f, "STATE_DIR")
     if state:
         return Path(state)
