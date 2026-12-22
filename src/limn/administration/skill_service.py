@@ -127,8 +127,8 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool) -> str:
     CliError, with nothing written, for a symbolic link at the folder, at its references folder or at a file, for
     anything else in a file's or that folder's place, and without `force` for a file that differs. Every file is
     checked before the first is written. SKILL.md goes last, so it never links to a reference that is not there yet; a
-    write that fails halfway leaves whole files only, and the same command run again completes them. Each folder is
-    opened once and everything happens in it, so one swapped for a link meanwhile is not followed."""
+    write that fails halfway, or another program that takes a name meanwhile, leaves whole files only, and the same
+    command run again completes them. Each folder is opened once and everything happens in it, so one swapped for a link meanwhile is not followed."""
     if folder.is_symlink():
         raise CliError("%s is a symbolic link to %s; nothing was written" % (folder, os.readlink(folder)))
     folder.mkdir(parents=True, exist_ok=True)
@@ -151,15 +151,21 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool) -> str:
         differing = [str(folder / path) for path, there in replaced.items() if there]
         if differing and not force:
             raise CliError("%s: differs from this version's; replace it with --force" % ", ".join(differing))
-        for path in sorted(replaced, key=lambda path: path == ENTRY):
+        for written, path in enumerate(sorted(replaced, key=lambda path: path == ENTRY)):
             parent = str(PurePosixPath(path).parent)
+            taken = folder / path
             try:
                 if parent not in places:
+                    taken = folder / parent
                     os.mkdir(parent, dir_fd=place)
                     places[parent] = open_folder(parent, place)
+                    taken = folder / path
                 publish(places[parent], PurePosixPath(path).name, files[path], replaced[path])
             except FileExistsError:
-                raise CliError("%s was written by another program just now; it was kept" % (folder / path)) from None
+                raise CliError(
+                    "%s was made by another program just now and kept; %d of %d files were written"
+                    % (taken, written, len(replaced))
+                ) from None
         return "wrote %s (%d of %d files)" % (folder, len(replaced), len(files))
     finally:
         for descriptor in places.values():

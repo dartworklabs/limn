@@ -1,6 +1,6 @@
 # Markdown and text pins
 
-Both kinds are line pins of a document without pages: the page cell is `—`, you edit the location's `<file> L<lo>-L<hi>` in that file directly, and there is nothing to rebuild. A Markdown document's subsection has no `기준:` ("base") line either, because it is never built. To make a pin on such a document, send `file`, `lo` and `hi` without a pick; a `page` you send is dropped.
+Both kinds are line pins of a document without pages: the page cell is `—`, you edit the location's `<file> L<lo>-L<hi>` in that file directly, and there is nothing to rebuild. A Markdown document's subsection has no `기준:` ("base") line either, because it is never built. To make a pin on such a document, send `POST <base>/api/pin?doc=<key>` with `file`, `lo`, `hi` and `note`, without a pick; a `page` you send is dropped.
 
 ## Markdown pins
 

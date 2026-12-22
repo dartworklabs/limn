@@ -20,11 +20,11 @@ This file covers signing in, the prohibitions and processing ordinary pins. **Re
 | A pin is marked `제안 수정` | [references/suggested-edits.md](references/suggested-edits.md) |
 | A pin is marked `판정 <낱말>` or `#N로 대체됨`, or its document has verdict words (`verdicts` in `GET <base>/api/docs`) and its repository uses a first-word rule | [references/verdict-pins.md](references/verdict-pins.md) |
 | `pins.md` has a `번역 짝:` line, or the user asks about a translation pair | [references/translation-pairs.md](references/translation-pairs.md) |
-| A subsection title ends with `— 그림(요소 지도)`, a manuscript pin's range is `env:figure`, or a request came from a design tool's comments | [references/figure-pins.md](references/figure-pins.md) |
+| A subsection title ends with `— 그림(요소 지도)`, a manuscript pin's range is `env:figure` or `env:figure*`, or a request came from a design tool's comments | [references/figure-pins.md](references/figure-pins.md) |
 | A subsection title ends with `— Markdown(쪽 없음)` or `— 텍스트(쪽 없음)` | [references/markdown-text-pins.md](references/markdown-text-pins.md) |
 | The user asks you to keep watching for pins | [references/watching.md](references/watching.md) |
 | The user wants a viewer started, installed, shared or stopped | [references/serving.md](references/serving.md) |
-| You need a request this file does not show | [references/api.md](references/api.md) |
+| The user asks you to make a pin, or you need a request this file does not show | [references/api.md](references/api.md) |
 
 ## Terms
 
@@ -65,7 +65,7 @@ A token makes you the agent (`agent:<name>`), wherever you connect from. If you 
 
 | Source | You are |
 | --- | --- |
-| `토큰` (token), `헤더 없는 루프백` (headerless loopback) | The agent |
+| `토큰` (token), `헤더 없는 루프백` (headerless loopback, named `로컬/에이전트`) | The agent |
 | `테일넷 헤더` (tailnet header), `프록시 헤더` (proxy header), `로컬 소유자` (local owner: a headerless request to an `--auth local` instance) | **Recorded as that person** |
 
 **Recorded as a person.** The identity belongs to the account the machine is signed in with, not to whoever is at it. If that person is not the user you work for (for example a shared machine signed in as someone else), write nothing, claims included, and ask the user for a token. If that person is the user you work for, you may write, but keep the state explicit in every request, because the server applies the rules for people: send `"review": true` on every close (without it the pin can be marked done at once, unless that person's role is `agent`), and `"reopen": false` on every reply (without it a reply to a pin awaiting review or done can reopen it).
@@ -85,7 +85,7 @@ Details: [api.md](https://github.com/dartworklabs/limn/blob/main/docs/handbook/a
 - Do not process, unless the user explicitly asks for that pin: pins in `## 검토 대기`, or pins whose number cell shows `→ @이름` ("→ @name", assigned to a person).
 - Do not edit the manuscript for a question pin unless the question implies an edit.
 - Do not process pins from a different repository (step 1).
-- Do not call `/api/clear`: it wipes unprocessed pins too, and only the owner may call it. Close pins one by one.
+- Do not call `/api/clear`: it wipes unprocessed pins too, only the owner may call it, and it refuses agents with `403`. Close pins one by one.
 - Never create a verdict pin, never change its verdict or place, and never delete or restore one. A verdict is a person's decision.
 - Do not send `"reopen": true` on a reply, or switch a translation pair's link, unless the user asks.
 
@@ -102,6 +102,7 @@ Details: [api.md](https://github.com/dartworklabs/limn/blob/main/docs/handbook/a
    - Use the user's requested pins and documents as the scope. An unqualified request covers pins open at the first read, regardless of who left them.
    - **Skip** pins in `## 검토 대기` (awaiting review) and pins marked `→ @이름` (person-assigned) unless the user explicitly asks for the pin.
    - **Skip** pins marked `처리 중(<이름>, …)` ("in progress") unless this session already holds the claim. Coordinate any handoff with the current worker before proceeding. The displayed claim name can be shared by other sessions.
+   - **An older verdict pin has no marker.** If the document repository's rules read a note's first word as a verdict, look up the document's words (`verdicts` in `GET <base>/api/docs`) and treat a note that starts with one as a verdict pin.
    - Read the other markers of the number cell in §Markers in the number column.
 4. **Claim just in time.** Always claim only that pin, right before you edit it. Never claim several pins at once: pins you have not touched yet get locked and others cannot take them. The one exception is the verdict pins of one target.
 
@@ -125,13 +126,14 @@ Details: [api.md](https://github.com/dartworklabs/limn/blob/main/docs/handbook/a
    - `close` and `drop` clear the claim. Use `POST <base>/api/pins/<id>/unclaim` when giving up or handing over a claim that still belongs to your session.
 5. **Edit.** Read `L<lo>-L<hi>` to see the context and edit as the note asks. If an earlier edit may have shifted lines, re-read the source to verify the location. If the location is gone (file deleted, section moved) or the context does not match the note, do not close; report it.
    - **Keep track of the lines you change for each pin**: step 7 sends them as `changes`. Committing each pin separately also helps, but it is not required; the PR may be squash-merged as usual.
-6. **Check the served PDF** after editing a LaTeX (`"tex"`) or Typst (`"typst"`) manuscript. If necessary, run `POST <base>/api/rebuild?async=1&doc=<key>`, check `GET <base>/api/build?doc=<key>`, and verify the served PDF corresponds to the change. Omit `doc` for a single document. Keep the pin open if the manuscript rebuild fails. View-only PDFs, Markdown and text documents and figures without a configured build command return `400` on rebuild. For figures with such a command, normal synchronization or a close with `ref` can trigger the command.
+6. **Check the served PDF** after editing a LaTeX (`"tex"`) or Typst (`"typst"`) manuscript, once the change has reached the folder Limn serves. If you close from another checkout before it gets there, say in the report that the live version is not verified yet (step 8). If necessary, run `POST <base>/api/rebuild?async=1&doc=<key>`, check `GET <base>/api/build?doc=<key>`, and verify the served PDF corresponds to the change. Omit `doc` for a single document. A manuscript identical to the build on screen ends at once with `unchanged: true`; add `&force=1` to rebuild from scratch (after changing a file only a shell-escape program reads). Keep the pin open if the manuscript rebuild fails. View-only PDFs, Markdown and text documents and figures without a configured build command return `400` on rebuild. For figures with such a command, normal synchronization or a close with `ref` can trigger the command.
 7. **Close.** A pin closed by an agent does not become done; it goes to **awaiting review**. When a human clicks [확인] (confirm) in the viewer it is done. When a human writes what is wrong in [답글] (reply), that reply becomes the reason for reopening and the pin returns to the open table (`다시 열림`). A reply that @tags a person is a conversation between people: the state stays, and you still do not process pins awaiting review.
    - **Edit-request pin**: close it with what you changed (`reply`, ≤500 chars), the reference `ref` = `PR #<number> (<commit hash>)` (≤80 chars) and **`changes`**. The viewer's [변경 보기] (view changes) uses the hash in `ref` to find the commit. If the PR is squash-merged and you close after the merge, the hash is the merged commit on `main`.
    - **Always send `changes`**: `[{"file": "<path as in the location column>", "lo": <first line>, "hi": <last line>}, …]` — the lines you changed **for this pin**, numbered as in the commit `ref` names (after a squash merge: the merged `main`). Up to 50 ranges; a file outside the manuscript folder, a non-integer line or `lo > hi` is a `400` and nothing changes. This is what lets the viewer show each pin only its own hunks when one commit fixes several pins; without it the server can only infer them from the pin's own range, and a fix placed next to the pinned lines is then shown as the whole commit.
-   - **Question pin**: do not edit the manuscript (only if the question implies an edit). Post the answer as a reply, then close.
+   - **Question pin**: do not edit the manuscript (only if the question implies an edit). Post the answer as a reply (`text`, ≤1000 chars), then close.
+   - **Allow a slow close.** A close into review with a `ref` on a figure or view-only PDF document can wait up to 30 seconds for the pull and import, and a configured figure build adds up to the instance's build timeout. Give the request that long before you treat its response as lost.
    - **Before closing or replying**, re-read `GET <base>/api/pins/<id>` and check that the request (including location and suggestion), thread, open or review state, assignee and claim still support the intended action. If the pin was reopened, edited, reassigned or taken over during the work, reassess the current request before acting. Use the thread from your answer as the baseline when closing a question. Send the checked `rev` as `base_rev` on `/close` and when renewing a claim. If a supported server answers `409 conflict`, read the returned pin and recheck the request and ownership before doing anything else. Older servers may ignore `base_rev`, so always do the preflight read.
-   - **If the response is lost**, re-read that same endpoint. For a close, look for a new `ev: "close"` entry from your identity with the expected reply and reference. For a reply, look for a new entry with your identity and text. Check entries against the thread read before sending. If applied, report the current state, including any later reopening. If missing, retry only after establishing the earlier request finished without applying and the same request, thread, state and ownership still hold. If the result is ambiguous or a retry fails, stop that pin and report it. A timeout can leave a close in flight: a delayed close can close work that someone has reopened, and replaying a reply can add a duplicate.
+   - **If the response is lost**, re-read that same endpoint. For a close, look for a new `ev: "close"` entry from your identity with the expected reply and reference. For a reply, look for a new entry with your identity and text. Check entries against the thread read before sending. If applied, report the current state, including any later reopening. If missing, retry only after establishing the earlier request finished without applying and the same request, thread, state and ownership still hold. If the result is ambiguous or a retry fails, stop that pin and report it. Closing an already closed pin changes nothing while it remains closed, but a timeout can leave a close in flight: a delayed close can close work that someone has reopened, and replaying a reply can add a duplicate.
    - The example shows `"review": true` and `"reopen": false`. They are required when you are recorded as a person (§Authentication) and harmless with a token.
 
    ```bash
@@ -146,6 +148,8 @@ Details: [api.md](https://github.com/dartworklabs/limn/blob/main/docs/handbook/a
 8. **Verify and report.** Read the pin table again and apply the same scope and exclusions. End the pass when no eligible pin remains or every remaining candidate has a blocker. Report the total open, the number still actionable within scope, and counts excluded by scope, active claim, person assignment and blockers. List requested pins that are missing or awaiting review. For each result, state what you changed and whether the live version was verified, the pin awaits human review, or a new figure still awaits publication. A pin can await review while its updated figure is still pending.
 
 **Changing a pin itself.** To edit a pin's note or range, send the `rev` from `GET <base>/api/pins` as `base_rev` to `/edit`. On `409 conflict`, use the latest `pin` to confirm the edit still applies before resending. To only append, use `note_append` (no `base_rev` needed).
+
+**Request format.** Send each JSON key, query parameter and security header once, and percent-encode non-ASCII URL text (a Korean file name in `file=`, say) as UTF-8; anything else is rejected.
 
 **Errors.** Every error response is `{"error": "<Korean text>", "reason": "<code>"}`. Branch on `reason`, a stable snake_case code (`viewer_only`, `conflict`, `pin_not_found`, …); the text is for people. The codes are listed in [api.md](https://github.com/dartworklabs/limn/blob/main/docs/handbook/api.md) §오류 응답.
 
@@ -162,13 +166,13 @@ After the number, the number cell carries short plain-word markers joined by ` �
 | `수정됨` | The note or range was edited after saving ("edited") | — |
 | `위치 잃음` | The location was lost ("stale") | If you have just edited that range yourself, check the source and you may close it. Otherwise do not close by guessing; report it |
 | `요소 잃음` | The figure pin's element is no longer in the figure's current map ("element lost": a re-render gave it another id or removed it) | Do not close by guessing; report it |
-| `번역 짝` | The pin's document is in a linked translation pair and the pin has a place in the other document ("translation pair") | Read its row under `## 번역 짝` and follow `references/translation-pairs.md` |
+| `번역 짝` | The pin's document is in a linked translation pair and the pin has a place in the other document ("translation pair"); after the other markers, before the suggested-edit marker | Read its row under `## 번역 짝` and follow `references/translation-pairs.md` |
 | `제안 수정` | The author wrote the exact replacement text ("suggested edit"), and the lines still read as its base | Follow `references/suggested-edits.md`: check for obvious errors before applying, and ask when the meaning is at stake |
 | `제안 수정(원문 바뀜)` | The lines no longer read as the suggestion's base ("source changed") | Do not apply it; reply and leave the pin open |
 | `제안 수정(확인 불가)` | The suggestion cannot be checked against the source ("cannot verify": the place is lost or the file cannot be read) | Do not apply it; reply and leave the pin open |
 | `판정 <낱말>` | A person picked one of the document's verdict words ("verdict <word>"); always right after the number. Without a note the note cell reads `(판정만)` | Follow `references/verdict-pins.md`: the document repository's rules say what it carries out |
 | `판정 <낱말>(쪽 전체)` | The verdict's target is the whole page ("whole page") | As above; the target is that page's figure (`el.id`) or that page |
-| `#N로 대체됨` | The server says a newer explicit verdict `#N` exists for the same target ("replaced by #N"; `superseded_by`); `#N` may not be the current verdict | Do not carry it out; close it only as `references/verdict-pins.md` says. Without the marker a pin is not necessarily current |
+| `#N로 대체됨` | The server says a newer explicit verdict `#N` exists for the same target ("replaced by #N"; `superseded_by`); `#N` may not be the current verdict; right after the verdict marker | Do not carry it out; close it only as `references/verdict-pins.md` says. Without the marker a pin is not necessarily current |
 | `«…»` | Quote of the rendered text (≤60 chars, `…` if truncated); on a figure pin, the element's name | Use only as a search hint; never as the text to replace in an edit |
 | `[<작성자>]` | Author name in front of the note, when there are two or more authors | Not an assignment rule; for reports and `reply` only |
 | `질문` | A question pin ("question"), not a place to edit | Answer with a reply and close (edit the manuscript only if the question implies it) |

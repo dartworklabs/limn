@@ -7,6 +7,7 @@ Send each JSON key, query parameter and singleton security header once. Duplicat
 | `GET /api/version` | `{"name":"limn","version":...}` |
 | `GET /pins.md` | The agent pin table (remote entry point) |
 | `GET /api/pins` | Open pins as JSON (with `rev`). `?all=1` includes closed pins |
+| `POST /api/pin?doc=<key>` | Make a pin. For lines: body `{"file", "lo", "hi", "note"}`; for a place on a page without lines: `{"page", "frac", "note"}`. Optional `suggest: {base, text}`. Returns the new `id`. An agent never sends `verdict` |
 | `POST /api/pins/{id}/claim` | Mark in progress. Body `{"eta_min": 1..240, "ttl_min": 1..120, "base_rev": <rev>}` (all optional). Estimates and time-to-live values above the caps are clamped. A stale revision can return `409 conflict` |
 | `POST /api/pins/{id}/unclaim` | Release the claim |
 | `POST /api/pins/{id}/close` | Close. Body `{"reply", "ref", "changes", "review", "base_rev"}`; closed by an agent → awaiting review. `changes` (v0.3; optional for the server, always send it) = `[{file, lo, hi}]`, the lines changed for this pin, numbered as in the commit `ref` names |

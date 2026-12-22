@@ -245,6 +245,29 @@ def test_a_file_that_appears_meanwhile_is_kept(tmp_path, monkeypatch, force):
     assert contents(tmp_path) == {"SKILL.md": b"theirs"}
 
 
+@pytest.mark.parametrize(("name", "written"), [("SKILL.md", 1), ("references", 0)])
+def test_a_name_taken_meanwhile_is_reported_with_what_was_written(tmp_path, monkeypatch, name, written):
+    """The message names what the other program made, not a file that is not there, and how far the install came; that
+    many whole files are in place."""
+    real = skill_service.installed_file
+
+    def then_another_makes_it(place, file, target):
+        """Answer from the folder as it is, then take the name."""
+        found = real(place, file, target)
+        if name == "references":
+            (tmp_path / name).mkdir(exist_ok=True)
+        else:
+            (tmp_path / name).write_bytes(b"theirs")
+        return found
+
+    monkeypatch.setattr(skill_service, "installed_file", then_another_makes_it)
+    with pytest.raises(CliError) as refused:
+        skill_service.install_skill({"SKILL.md": b"ours", REFERENCE: b"ours"}, tmp_path, force=True)
+    assert str(refused.value).startswith("%s was made by another program" % (tmp_path / name))
+    assert "%d of 2 files were written" % written in str(refused.value)
+    assert [text for text in contents(tmp_path).values() if text == b"ours"] == [b"ours"] * written
+
+
 @pytest.mark.parametrize("present", [None, b"theirs"])
 def test_a_write_that_fails_leaves_no_partial_file(tmp_path, monkeypatch, present):
     """A disk that fills up at the second file leaves the first whole, the entry as it was and no temporary file, so

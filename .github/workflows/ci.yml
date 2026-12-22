@@ -366,7 +366,8 @@ jobs:
           done
           # The skill of this version, byte for byte, from the installed package rather than the checkout.
           limn skill | cmp - skills/limn/SKILL.md
-          limn skill --install "$RUNNER_TEMP/skill" && diff -r "$RUNNER_TEMP/skill" skills/limn
+          limn skill --install "$RUNNER_TEMP/skill"
+          diff -r "$RUNNER_TEMP/skill" skills/limn
           # The same from a wheel built out of the sdist, the way pip builds one: `uv build` makes the wheel from the sdist.
           uv build --out-dir "$RUNNER_TEMP/dist"
           uvx --isolated --from "$RUNNER_TEMP"/dist/*.whl limn skill --install "$RUNNER_TEMP/skill-sdist"
