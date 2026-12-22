@@ -13,9 +13,10 @@
   pin and `references/` for the kinds that need more. Its folder in the
   repository is `skills/limn/`. `limn skill references/<name>.md` prints one of
   them, and `--lang` is accepted and ignored.
-- Version numbers say what changed from here on. The first part rises when
-  something you use stops working as it did, the middle part for new features
-  and visible changes, and the last part for fixes only.
+- The old path `skill/SKILL.md` in the repository still works, as a link.
+- From the next release on, version numbers say what changed. The first part
+  rises when something you use stops working as it did, the middle part for new
+  features and visible changes, and the last part for fixes only.
 - The HTTP API, the `pins.md` format and the viewer are unchanged.
 
 ## 0.4.99 — 2026-12-22

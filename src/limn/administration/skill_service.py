@@ -7,6 +7,7 @@ install, which runs from the checkout.
 
 import argparse
 import contextlib
+import errno
 import hashlib
 import os
 import secrets
@@ -21,6 +22,10 @@ HERE = Path(__file__).resolve().parent
 ENTRY = "SKILL.md"  # the file agents look for; the others are read from its links
 REFERENCES = "references"  # the one folder beside it
 EDITIONS = "skill_editions.txt"  # the SHA-256 of every text a file of the skill has had, one a line
+
+
+class ChangedMeanwhile(CliError):
+    """Another program made or changed a file between this command's look at it and its write; that file was kept."""
 
 
 class SkillOptions(argparse.Namespace):
@@ -102,7 +107,14 @@ def publish(place: int, name: str, text: bytes, replace: bool) -> None:
         if replace:
             os.replace(temporary, name, src_dir_fd=place, dst_dir_fd=place)
         else:
-            os.link(temporary, name, src_dir_fd=place, dst_dir_fd=place)
+            try:
+                os.link(temporary, name, src_dir_fd=place, dst_dir_fd=place)
+            except FileExistsError:
+                raise
+            except OSError:  # a file system without hard links
+                if present_mode(place, name, Path(name)) is not None:
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), name) from None
+                os.replace(temporary, name, src_dir_fd=place, dst_dir_fd=place)
     finally:
         with contextlib.suppress(FileNotFoundError):  # after a replace the name is gone
             os.unlink(temporary, dir_fd=place)
@@ -143,9 +155,11 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool, edition
 
     CliError, with nothing written, for a symbolic link at the folder, at its references folder or at a file, for
     anything else in a file's or that folder's place, and without `force` for a file that differs from the skill's and
-    from every published edition: somebody edited it. Every file is checked before the first is written. SKILL.md goes last, so it never links to a reference that is not there yet; a
-    write that fails halfway, or another program that takes a name meanwhile, leaves whole files only, and the same
-    command run again completes them. Each folder is opened once and everything happens in it, so one swapped for a link meanwhile is not followed."""
+    from every published edition: somebody edited it. Every file is checked before the first is written, and once
+    more just before it is replaced: ChangedMeanwhile when another program was there in between. SKILL.md goes last, so
+    it never links to a reference that is not there yet; a write that fails halfway leaves whole files only, and the
+    same command run again completes them. Each folder is opened once and everything happens in it, so one swapped for
+    a link meanwhile is not followed."""
     if folder.is_symlink():
         raise CliError("%s is a symbolic link to %s; nothing was written" % (folder, os.readlink(folder)))
     folder.mkdir(parents=True, exist_ok=True)
@@ -157,13 +171,13 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool, edition
             if not stat.S_ISDIR(mode):
                 raise CliError("%s is not a folder; nothing was written" % (folder / REFERENCES))
             places[REFERENCES] = open_folder(REFERENCES, place)
-        replaced: dict[str, bool] = {}  # each file to write -> whether one is there now
+        found: dict[str, bytes | None] = {}  # each file to write -> what is there now
         edited: list[str] = []
         for path, text in files.items():
             within = places.get(str(PurePosixPath(path).parent))
             present = None if within is None else installed_file(within, PurePosixPath(path).name, folder / path)
             if present != text:
-                replaced[path] = present is not None
+                found[path] = present
                 if present is not None and digest(present) not in editions:
                     edited.append(str(folder / path))
         if edited and not force:
@@ -171,7 +185,7 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool, edition
                 "%s: edited since it was installed; `limn skill --install <dir> --force` replaces it"
                 % ", ".join(edited)
             )
-        for written, path in enumerate(sorted(replaced, key=lambda path: path == ENTRY)):
+        for written, path in enumerate(sorted(found, key=lambda path: path == ENTRY)):
             parent = str(PurePosixPath(path).parent)
             taken = folder / path
             try:
@@ -180,13 +194,16 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool, edition
                     os.mkdir(parent, dir_fd=place)
                     places[parent] = open_folder(parent, place)
                     taken = folder / path
-                publish(places[parent], PurePosixPath(path).name, files[path], replaced[path])
+                name, there = PurePosixPath(path).name, found[path]
+                if there is not None and installed_file(places[parent], name, taken) != there:
+                    raise FileExistsError
+                publish(places[parent], name, files[path], replace=there is not None)
             except FileExistsError:
-                raise CliError(
-                    "%s was made by another program just now and kept; %d of %d files were written"
-                    % (taken, written, len(replaced))
+                raise ChangedMeanwhile(
+                    "%s was written by another program just now and kept; %d of %d files were written"
+                    % (taken, written, len(found))
                 ) from None
-        return len(replaced)
+        return len(found)
     finally:
         for descriptor in places.values():
             os.close(descriptor)

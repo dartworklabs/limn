@@ -425,10 +425,12 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 
 ### 설치한 스킬은 서버를 따라간다
 
-`limn skill --install`이나 내려받기로 설치한 스킬은 사본이라, 패키지만 바꾸면 옛 글로 남는다. 그래서 `limn serve`는 포트를 연 직후 그 계정의 `~/.claude/skills/limn`, `~/.codex/skills/limn`, `~/.agents/skills/limn`을 보고, 스킬이 있으면 자기 판으로 바꾼다. 업데이트가 인스턴스를 재시작하므로 업데이트한 사람이 따로 할 일이 없다. 코드는 [`skill_refresh_service.py`](../../src/limn/administration/skill_refresh_service.py)다.
+`limn skill --install`이나 내려받기로 설치한 스킬은 사본이라, 패키지만 바꾸면 옛 글로 남는다. 그래서 `limn serve`는 포트를 연 직후 그 계정의 `~/.claude/skills/limn`, `~/.codex/skills/limn`, `~/.agents/skills/limn`을 보고, 스킬이 있으면 자기 판으로 바꾼다. 업데이트가 켜진 인스턴스를 재시작하므로 업데이트한 사람이 따로 할 일이 없다. 켜진 인스턴스가 없거나 `--no-restart`로 업데이트했으면 다음에 서버를 시작할 때 바뀐다. 코드는 [`skill_refresh_service.py`](../../src/limn/administration/skill_refresh_service.py)다.
 
 - **Limn이 펴낸 글만 바꾼다.** 스킬 파일로 펴낸 모든 글의 SHA-256을 [`skill_editions.txt`](../../src/limn/administration/skill_editions.txt)에 담아 배포한다. 설치된 파일이 하나라도 목록에 없으면 누가 고친 것으로 보고 폴더 전체를 그대로 둔 채 서버 로그에 한 줄을 남긴다. 고친 글을 버리고 새 판을 받으려면 `limn skill --install <폴더> --force`를 실행한다.
-- **건드리지 않는 것.** 스킬이 없는 폴더에는 새로 설치하지 않는다. 폴더나 `SKILL.md`가 심볼릭 링크면 관리하는 쪽에 맡긴다. 스킬에 없는 파일은 남긴다. 다른 폴더(논문 저장소의 `.claude/skills/` 등)는 보지 않는다. 서버가 남의 git 작업 트리를 바꾸지 않게 하기 위해서다. 그런 폴더는 `limn skill --install <폴더>`를 다시 실행해 바꾼다.
+- **건드리지 않는 것.** 스킬이 없는 폴더에는 새로 설치하지 않는다. 폴더나 `SKILL.md`가 심볼릭 링크면 관리하는 쪽에 맡기고, 끊긴 링크면 로그에 한 줄을 남긴다. 스킬에 없는 파일은 남긴다. 다른 폴더(논문 저장소의 `.claude/skills/` 등)와 다른 계정·다른 머신은 보지 않는다. 논문 저장소의 git 작업 트리를 서버가 바꾸지 않게 하기 위해서다. 그런 곳은 `limn skill --install <폴더>`를 다시 실행해 바꾼다.
+- **상위 폴더의 링크는 따라간다.** `~/.claude/skills`가 설정 저장소(dotfiles)로 가는 링크면 그 저장소의 사본이 새 판으로 바뀌어 커밋할 변경으로 보인다. 그 사본도 `limn skill --install`이 같은 경로로 쓴 것이기 때문이다. 원하지 않으면 `limn` 폴더 자체를 링크로 둔다.
+- **함께 켜지는 서버.** 여러 인스턴스가 동시에 재시작해도 같은 글을 쓰므로 폴더는 온전하다. 파일마다 바꾸기 직전에 다시 읽어, 그 사이 누가 저장한 글은 덮지 않는다.
 - **옛 서버는 새 스킬을 되돌리지 않는다.** 자기 목록에 없는 글이기 때문이다. 이전 판으로 되돌린 뒤 스킬도 되돌리려면 `--force`로 설치한다. API는 더하기만 하므로 옛 스킬은 새 서버에서도 동작한다.
 - **실패는 서버를 멈추지 않는다.** 권한이 없거나 목록을 읽지 못하면 로그에 한 줄을 남기고 계속 돈다.
 - **설치된 패키지만 한다.** 체크아웃에서 띄운 서버와 `limn demo`는 스킬을 바꾸지 않는다. 체크아웃에는 펴내지 않은 글이 있을 수 있고, 그런 글은 다음 판이 고친 글로 본다.

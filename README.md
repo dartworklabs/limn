@@ -377,9 +377,10 @@ the source, and closes each pin with a note for a person to check.
    ```
 
    For another agent, install it in a folder that agent can read and name its `SKILL.md` in the paper repository's
-   `AGENTS.md`. When a Limn server starts, it updates the skill in `~/.claude/skills/limn`, `~/.codex/skills/limn`
-   and `~/.agents/skills/limn` to its own version, so after `limn update` there is nothing to do. A skill you edited is
-   left alone. In any other folder, run the command again after an update.
+   `AGENTS.md`. When a Limn server starts, it updates the skill its own account has in `~/.claude/skills/limn`,
+   `~/.codex/skills/limn` or `~/.agents/skills/limn` to its version, so once `limn update` has restarted the server
+   there is nothing to do. A skill you edited is left alone. For a skill in any other folder, account or computer, run
+   the command again there after an update.
 2. **Create an API token.** For an instance, `limn token create paper2 --save` writes
    `~/.config/limn/paper2.token` for agents on the server. For a remote agent, `limn token create paper2`
    displays the token once. For a plain `limn serve`, use `limn token create --state-dir <state path>`.

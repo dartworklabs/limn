@@ -110,6 +110,62 @@ def test_a_checkout_refreshes_nothing(home, monkeypatch, capsys):
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize("linked", ["", "SKILL.md"])
+def test_a_link_to_nothing_is_named(home, tmp_path, capsys, linked):
+    """The agent has lost its skill without a word, for example after a checkout moved."""
+    link = home / AGENT_FOLDERS[0] / linked
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(tmp_path / "gone")
+    refresh_installed_skills()
+    assert capsys.readouterr().err == "limn: the agent skill %s is a link to nothing\n" % link
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_a_folder_it_may_not_read_is_named(home, capsys):
+    """Python 3.14's Path.is_file would call the skill absent."""
+    folder = put(home / AGENT_FOLDERS[0], OLD)
+    folder.chmod(0)
+    try:
+        refresh_installed_skills()
+    finally:
+        folder.chmod(0o755)
+    assert "Permission denied" in capsys.readouterr().err
+    assert contents(folder) == OLD
+
+
+@pytest.mark.parametrize("installed", [OLD, {"SKILL.md": OLD["SKILL.md"]}], ids=["whole", "entry-only"])
+def test_servers_that_start_together_do_not_report_each_other(home, monkeypatch, capsys, installed):
+    """Another server that is a file ahead at every step has the same text; the folder is whole and no line says a
+    file was kept."""
+    folder = put(home / AGENT_FOLDERS[0], installed)
+    real = skill_service.publish
+
+    def after_the_other(place, name, text, replace):
+        """The other server writes this file first."""
+        real(place, name, text, replace)
+        raise FileExistsError
+
+    monkeypatch.setattr(skill_service, "publish", after_the_other)
+    refresh_installed_skills()
+    assert contents(folder) == contents(SKILL)
+    assert "kept" not in capsys.readouterr().err
+
+
+def test_a_log_that_takes_no_more_does_not_stop_the_server(home, monkeypatch):
+    """Both lines, the one of a folder and the one of the installation, are lost quietly."""
+
+    def full(*_args, **_kwargs):
+        """A disk without room for the log."""
+        raise OSError(28, "No space left on device")
+
+    folder = put(home / AGENT_FOLDERS[0], OLD)
+    monkeypatch.setattr(skill_refresh_service, "print", full, raising=False)
+    refresh_installed_skills()
+    assert contents(folder) == contents(SKILL)
+    (skill_service.HERE / skill_service.EDITIONS).unlink()
+    refresh_installed_skills()
+
+
 def test_one_folder_that_fails_is_one_line_and_the_next_is_still_refreshed(home, monkeypatch, capsys):
     """The server that calls this goes on serving."""
     first, second = (put(home / name, OLD) for name in AGENT_FOLDERS[:2])
@@ -174,6 +230,29 @@ def test_every_text_of_the_skill_is_listed_as_an_edition():
 def test_the_texts_people_installed_before_are_listed(released):
     """The digests of files as those releases carried them, taken from their tags."""
     assert released in published_editions()
+
+
+def test_every_released_text_is_listed():
+    """A line that got lost would leave the people of that release at its text. CI tests with the whole history."""
+
+    def git(*args: str, given: bytes = b"") -> bytes:
+        """What a git command prints in this repository."""
+        return subprocess.run(["git", *args], cwd=ROOT, input=given, capture_output=True, check=True).stdout
+
+    if not (ROOT / ".git").exists() or not (tags := git("tag", "--list", "v*").split()):
+        pytest.skip("no release tags in this checkout")
+    trees = [git("ls-tree", "-r", tag.decode(), "--", "skill", "skills/limn") for tag in tags]
+    # A line is "<mode> <type> <object>\t<path>"; mode 120000 is the link the old path became, not a text.
+    lines = [line.split() for tree in trees for line in tree.splitlines()]
+    blobs = sorted({line[2] for line in lines if line[0] != b"120000"})
+    answer, released = git("cat-file", "--batch", given=b"\n".join(blobs) + b"\n"), set()
+    while answer:
+        head, _, rest = answer.partition(b"\n")
+        size = int(head.split()[2])
+        released.add(digest(rest[:size]))
+        answer = rest[size + 1 :]
+    assert len(released) == len(blobs) > 0
+    assert released - published_editions() == set()
 
 
 def test_a_server_that_starts_refreshes_the_installed_skill(tmp_path):

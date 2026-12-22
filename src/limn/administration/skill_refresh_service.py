@@ -7,12 +7,15 @@ symbolic link and a folder without the skill stay as they are. An older server d
 and therefore never takes a copy back.
 """
 
+import contextlib
+import os
+import stat
 import sys
 from pathlib import Path
 
 from limn.administration import skill_service
 from limn.administration.instance_config_store import CliError
-from limn.administration.skill_service import ENTRY, install_skill, published_editions, read_skill
+from limn.administration.skill_service import ENTRY, ChangedMeanwhile, install_skill, published_editions, read_skill
 
 # Where Claude Code, Codex and the agents that share ~/.agents look for a skill named limn, under the home folder.
 AGENT_FOLDERS = (".claude/skills/limn", ".codex/skills/limn", ".agents/skills/limn")
@@ -20,15 +23,37 @@ AGENT_FOLDERS = (".claude/skills/limn", ".codex/skills/limn", ".agents/skills/li
 
 def refresh_skill(folder: Path, files: dict[str, bytes], editions: frozenset[str]) -> str | None:
     """Bring the skill in `folder` to `files` and say what happened, or None when nothing did: the folder holds no
-    skill, is or holds a link that somebody else manages, or is up to date. The skill stays whole on any failure."""
+    skill, is or holds a link that somebody else manages, or is up to date. The skill stays whole on any failure.
+
+    Several servers may restart at once and write the same text side by side. One that finds another's file looks
+    again; each time the other got a file further, so there are never more looks than files and one."""
     entry = folder / ENTRY
     try:
-        if folder.is_symlink() or entry.is_symlink() or not entry.is_file():
+        for link in (folder, entry):
+            if link.is_symlink():
+                return None if link.exists() else "the agent skill %s is a link to nothing" % link
+        try:
+            if not stat.S_ISREG(os.stat(entry).st_mode):
+                return None
+        except (FileNotFoundError, NotADirectoryError):
             return None
-        written = install_skill(files, folder, force=False, editions=editions)
+        for _ in files:
+            with contextlib.suppress(ChangedMeanwhile):
+                return updated(folder, install_skill(files, folder, force=False, editions=editions))
+        return updated(folder, install_skill(files, folder, force=False, editions=editions))
     except (CliError, OSError) as error:
         return "kept the agent skill in %s: %s" % (folder, error)
+
+
+def updated(folder: Path, written: int) -> str | None:
+    """What to say of a folder after `written` files were written to it."""
     return "updated the agent skill in %s to this version" % folder if written else None
+
+
+def say(text: str) -> None:
+    """One line on stderr. A log that takes no more is no reason to stop a server."""
+    with contextlib.suppress(OSError):
+        print("limn: %s" % text, file=sys.stderr, flush=True)
 
 
 def refresh_installed_skills() -> None:
@@ -41,9 +66,9 @@ def refresh_installed_skills() -> None:
     try:
         files, editions, home = read_skill(), published_editions(), Path.home()
     except (CliError, OSError, RuntimeError) as error:  # RuntimeError: this account has no home folder
-        print("limn: installed agent skills were not checked: %s" % error, file=sys.stderr, flush=True)
+        say("installed agent skills were not checked: %s" % error)
         return
     for name in AGENT_FOLDERS:
         said = refresh_skill(home / name, files, editions)
         if said is not None:
-            print("limn: %s" % said, file=sys.stderr, flush=True)
+            say(said)
