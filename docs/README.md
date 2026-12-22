@@ -150,7 +150,7 @@ While the link is on, Limn also notes the paragraphs whose source changed after 
 2. **Outline.** Jump to a chapter or section.
 3. **Page.** Drag to select a passage. Each pin's number sits at the corner of its passage, in the color of its state.
 4. **Summary.** The source file, page count, commit and build time, and who you are signed in as.
-5. **Pin list.** On desktop, click the right edge once to reopen the collapsed list. Tabs hold the open pins, the pins awaiting review and the **Done** pins. The menu below the tabs sorts open pins by **Newest**, **Position** or **Number**. **All documents** adds open pins from the other documents.
+5. **Pin list.** On desktop, click the right edge once to reopen the collapsed list. Tabs hold the open pins, the pins awaiting review and the **Done** pins. The menu below the tabs sorts open pins by **Newest**, **Position** or **Number**. **All documents** adds open pins from the other documents. The magnifier in the same row [finds a pin](#find-your-way).
 6. **Pin card.** The number, source line and page, badges, the note and its thread, and actions. **View** scrolls the page to the passage.
 
 ### Find your way
@@ -158,6 +158,7 @@ While the link is on, Limn also notes the paragraphs whose source changed after 
 - **Search the text** (⌘F or Ctrl+F) highlights each match on the page. Enter goes to the next match.
 - Select the **page count** above the document to see which sections start on each page. Choose a page or type its number at the top of the list and press Enter.
 - Hover over a linked citation, figure, table or equation to preview it without leaving your place. On a touchscreen, tap the link.
+- **Find pins** (the magnifier above the pin list, or `/`) looks for words in notes, replies, quoted text and author names, or for a pin number such as `#12`. Each tab shows how many pins it found. Turn on **All documents** to look in every document. Enter goes to the first result and Esc brings back the whole list.
 - Select a pin's number on the page to open its card. Select the number on a card to go to the passage.
 - **H** hides pin marks so you can read the page. Press it again or choose **Show again**.
 - **Read results** in the **Done** section lists every finished request with the agent's explanation and the changed lines.
@@ -201,8 +202,9 @@ Press **Esc** or release outside the panes to cancel a drag. Closing the split o
 | Key | What it does |
 | --- | --- |
 | <kbd>⌘</kbd> <kbd>Enter</kbd> or <kbd>Ctrl</kbd> <kbd>Enter</kbd> | Save the pin, the edit or the reply |
-| <kbd>Esc</kbd> | Close the newest thing: help, a menu, editing, then the selection |
+| <kbd>Esc</kbd> | Close the newest thing: help, a menu, editing, the selection, then the pin find |
 | <kbd>⌘</kbd> <kbd>F</kbd> or <kbd>Ctrl</kbd> <kbd>F</kbd> | Search the text. Enter and Shift+Enter move between matches |
+| <kbd>/</kbd> | Find pins in the pin list |
 | <kbd>⌘</kbd> or <kbd>Ctrl</kbd> with the wheel, <kbd>=</kbd>, <kbd>−</kbd> or <kbd>0</kbd> | Zoom the page. <kbd>0</kbd> fits it to the width |
 | <kbd>H</kbd> | Hide or show pin marks. Hold to hide them only while pressed |
 | <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>… | Give that verdict on the current page of a figure document or view-only PDF |
