@@ -1,22 +1,31 @@
 """Configure the shared English and Korean HTML builds. Language is set by the builder."""
 
+import sys
+from pathlib import Path
+
 from sphinx.application import Sphinx
 from sphinx.search import SearchLanguage
 
+sys.path.insert(0, str(Path(__file__).parent))
 project = html_title = "Limn"
-extensions = ["myst_parser"]
+extensions = ["myst_parser", "guide_layout"]
 myst_enable_extensions = ["html_image"]
 myst_heading_anchors = 4
 html_theme = "shibuya"
 html_theme_options = {
-    "accent_color": "violet",
+    "accent_color": "gray",
     "light_logo": "_static/wordmark-light.svg",
     "dark_logo": "_static/wordmark-dark.svg",
     "show_ai_links": False,
+    # The page list also shows the headings of the page being read.
+    "toctree_collapse": True,
+    "toctree_titles_only": False,
+    "toctree_maxdepth": 2,
 }
 templates_path = ["templates"]
 html_static_path = ["../assets/brand", "static"]
-html_css_files = ["reading.css"]
+html_css_files = ["reading.css", "guide.css"]
+html_js_files = ["guide.js"]
 html_sidebars = {"**": ["sidebars/localtoc.html"]}
 html_show_sourcelink = False
 html_copy_source = False

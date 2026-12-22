@@ -25,22 +25,35 @@ Colours: ink `#15161a`, paper `#fbfaf7`, cream `#f4ede1`, vermilion `#e8452c` (t
 wordmark; replace it with a fresh export. The screenshots show a sample paper ("Sample paper", "A. Author"), no real
 manuscript. GitHub has no API for the social preview: upload `social-preview.png` under Settings, Social preview.
 
-## User guide screenshots
+## User guide pictures
 
-`walkthrough/` holds the screenshots of the user guide ([`docs/README.md`](../README.md),
-[`docs/README.ko.md`](../README.ko.md)), one per interface language (`*.en.png`, `*.ko.png`). They are taken of Limn
-itself on sample documents, at three times their displayed width:
+`walkthrough/` holds the pictures of the user guide ([`docs/README.md`](../README.md),
+[`docs/README.ko.md`](../README.ko.md)) and of the root READMEs, one per interface language (`*.en.*`, `*.ko.*`) and
+theme (`name.en.png`, `name.dark.en.png`). They are taken of Limn itself on an invented paper, "A Short Walk to the
+Library" by "A. Author" and "B. Author", with no real manuscript, person, host or address. The screenshots are three
+times their displayed width, reduced to 256 colours:
 
-| File | What it shows |
-| --- | --- |
-| `overview` | a pin on the Markdown example of "Try Limn without TeX", with its card |
-| `pdf` | the note box below a selection in a PDF |
-| `step-1` to `step-4` | selecting, writing, saving and replying on a phone, on the same Markdown example |
-| `viewer` | the viewer on a sample paper with pins in every state, its six regions framed and numbered |
+| File | What it shows | Displayed width |
+| --- | --- | --- |
+| `step-1` to `step-4` | selecting, writing, saving and replying on a phone, on the Markdown example of "Try Limn without TeX" | 376 |
+| `terminal`, `pdf`, `pdf-pin`, `pdf-rebuild` | the first review of one's own manuscript: the address `limn serve` prints, the note box, the saved pin and **Rebuild PDF** | 376, `pdf-rebuild` 322 |
+| `review` | the card of a pin awaiting review, with its changes | 322 |
+| `access` | the owner's access list in **Settings** | 640 |
+| `viewer` | the viewer with pins in every state, its six regions framed and numbered | 760 |
+| `scene.*.gif` | the whole round, from the drag to **Confirm**, for GitHub, which plays no film from the repository | 880 |
 
-The numbers in `viewer` are square ink badges so they do not read as the viewer's round, coloured pin marks; the list
-under the image explains them. Retake a screenshot when the screen it shows changes. The guide build copies every
-screenshot of the language, and `docs/site/test_search.py` checks each one loads and is described.
+Where one control matters, the rest of the picture is faded and the control has an ink frame. The numbers in `viewer`
+are square ink badges so they do not read as the viewer's round, coloured pin marks; the list beside the image explains
+them.
+
+The site shows the same round as a film instead of the GIF: `docs/site/static/film/` holds a wide and a phone cut
+(`film-desk`, `film-phone`) per language and theme as H.264 without sound, each with the frame shown before it plays.
+`docs/site/film.json` says when each of the five captions' parts starts, and the film's length, in seconds. Change it
+with the films.
+
+Retake a picture when the screen it shows changes, in both languages and both themes. The guide build copies every
+screenshot of the language, and `docs/site/test_search.py` checks that each one has its dark twin, loads and is
+described.
 
 The Limn logo and name are trademarks of Dartwork and are not covered by the software license
 ([TRADEMARKS.md](../../TRADEMARKS.md)). A fork must replace `brand/` and `social-preview.png` with its own.

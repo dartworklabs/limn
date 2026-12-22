@@ -15,36 +15,60 @@
 
 <p align="center">English | <a href="README.ko.md">한국어</a> | <a href="https://dartworklabs.github.io/limn/">User guide</a></p>
 
-**Limn** lets you leave a note on a PDF and see which lines of LaTeX or Typst to edit. Drag over a sentence
-and ask, “Can we define this term here?” Limn finds the source lines through SyncTeX for LaTeX or layout spans for Typst.
-It saves the location and your note together as a **pin**. You, a co-author or an agent can then
-edit the source. Review the result in your browser.
+Drag over what needs fixing as you read and leave a note. **Limn** finds the source file and lines behind the passage
+and keeps them with your note as a **pin**, so a co-author or an AI agent edits exactly those lines.
 
-Hover over a linked citation, figure, table or equation in the PDF to preview it without leaving your place. On a touch screen, tap the link.
+- **[I got a review link](docs/README.md#your-first-pin)**
 
-- **Got a review link?** Open it in your browser and [leave your first pin](docs/README.md#your-first-pin). You don't need to install Limn.
-- **Hosting a review?** [Install Limn](#install) and [open a LaTeX project](#run-one-server), or [try it with Markdown](docs/README.md#try-limn-without-tex).
-- **Working with others?** [Share a manuscript](#share-a-manuscript) or [work with an agent](#work-with-an-agent).
+  Leave your first pin in the browser. There is no Limn to install.
+- **[I want my manuscript reviewed](#install)**
+
+  Install Limn, open the manuscript and send your co-authors the address.
+- **[I want an AI agent to make the edits](#work-with-an-agent)**
+
+  The agent reads the pins and edits the source. You check the result.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-dark.png">
-    <img src="docs/assets/app-light.png" alt="A paper in Limn with three open pins linked to source lines 18, 20 and 30" width="880">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/app-dark.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/app-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/walkthrough/scene.dark.en.gif">
+    <img src="docs/assets/walkthrough/scene.en.gif" alt="A sentence is dragged in the PDF and a note is typed. A pin with its source lines appears, an agent edits those lines, and a person confirms the result." width="880">
   </picture>
 </p>
 
+Limn opens LaTeX, Typst, Markdown, text and source files. It finds the lines behind a PDF through SyncTeX for LaTeX and
+layout spans for Typst. To look around before you install TeX, [try it with Markdown](docs/README.md#try-limn-without-tex).
+
 ## Install
 
-Install Limn on the computer that will serve the documents. You need:
+Install Limn on the computer that will serve the documents. It runs on macOS and Linux and needs Git and
+[uv](https://docs.astral.sh/uv/getting-started/installation/). A LaTeX manuscript also needs a TeX distribution and
+Poppler. [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
 
-- **macOS or Linux** with Git and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv provides
-  Python 3.10 or later if your system has an older one. The server uses only Python's standard library,
-  and the browser viewer includes PDF.js.
-- **For LaTeX**, a TeX distribution with `latexmk`, `synctex` and your manuscript's engine (typically
-  `pdflatex`), plus Poppler (`pdfinfo`, `pdftoppm`, `pdftotext`). On macOS, install
-  [MacTeX](https://www.tug.org/mactex/) and run `brew install poppler`. On Debian or Ubuntu, run
-  `sudo apt install latexmk texlive-latex-extra poppler-utils`.
-  [Markdown and text files](docs/README.md#try-limn-without-tex) need neither.
+### macOS
+
+With [Homebrew](https://brew.sh), install uv and Poppler, then TeX.
+
+```bash
+brew install uv poppler
+brew install --cask mactex-no-gui
+```
+
+`mactex-no-gui` is [MacTeX](https://www.tug.org/mactex/) without its desktop apps. Skip it if you already have a TeX
+distribution with `latexmk` and `synctex`. Then open a new terminal so the shell finds the TeX commands.
+
+### Debian or Ubuntu
+
+```bash
+sudo apt install git curl latexmk texlive-latex-extra poppler-utils
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+These packages build with `pdflatex`. If your manuscript uses another engine, install that too. Then open a new
+terminal so the shell finds `uv`.
+
+### Install Limn
 
 ```bash
 uv tool install git+https://github.com/dartworklabs/limn@v0.4.97
@@ -52,7 +76,14 @@ limn version
 ```
 
 If the shell can't find `limn`, run `uv tool update-shell` and open a new terminal.
-If you use SSH for GitHub, the install URL is `git+ssh://git@github.com/dartworklabs/limn@v0.4.97`.
+If you use SSH for GitHub, install from this address instead:
+
+```bash
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.4.97
+```
+
+uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
+the browser viewer includes PDF.js.
 
 ### Update Limn
 
@@ -98,13 +129,26 @@ computer and never share or forward this port.
 limn serve --manuscript . --main main.tex --port 18300 --auth local
 ```
 
-1. Leave the terminal open. Open the URL printed next to `address` in your browser and wait for the PDF.
-2. Drag across a sentence. Choose **Details** to check the source file and lines, write a note and
-   select **Save pin**. For a quick note, use **Save** in the box beneath the selection.
-3. Open the numbered pin to see the note and location. After editing the `.tex` file in your editor,
-   choose **Rebuild PDF** to check the result.
-4. Press **Ctrl+C** in the terminal to stop the server. Run the same command in the same folder
-   to resume. The `state` line shows where Limn keeps pins and builds.
+1. **Open the address.** Leave the terminal open. Open the URL next to `address` in your browser and wait for the PDF.
+
+   <img src="docs/assets/walkthrough/terminal.en.png" width="376" alt="The terminal after limn serve starts, with the URL next to address framed.">
+
+2. **Drag over a sentence and leave a note.** Write the note and choose **Save pin**. **Details** shows the source file
+   and lines the pin will point to.
+
+   <img src="docs/assets/walkthrough/pdf.en.png" width="376" alt="The note box below the selected sentence, with Save pin at its bottom right.">
+
+3. **Open the pin.** Select its number to read the note and see its location.
+
+   <img src="docs/assets/walkthrough/pdf-pin.en.png" width="376" alt="The number 1 beside the sentence that was pinned.">
+
+4. **Edit the source and rebuild.** After you change the `.tex` file in your editor, choose **Rebuild** at the top of
+   the pin panel to see the result.
+
+   <img src="docs/assets/walkthrough/pdf-rebuild.en.png" width="322" alt="The top of the pin panel says the manuscript is newer than the PDF, with a Rebuild button.">
+
+Press **Ctrl+C** in the terminal to stop the server. Run the same command in the same folder to resume. The `state`
+line shows where Limn keeps pins and builds.
 
 If the port is busy, omit `--port 18300` to pick a free one. [Troubleshoot startup or missing source lines](docs/README.md#troubleshooting).
 
@@ -265,9 +309,12 @@ With both options, a person on either list can join. Each person has a role:
 | `agent` | Process pins through the API. Agents can't confirm changes or give verdicts |
 
 Assign roles with `limn member add` or `limn member role`, using `--state-dir` for a plain `limn serve`
-or the instance name for an [instance](#keep-a-server-running). An owner can also choose **Settings** → **Access**
-in the viewer and switch to managed access. Then only the people listed there can join, and `--allow` and
-`--members-only` no longer apply. If Limn can't read the access file, it turns away everyone who signs
+or the instance name for an [instance](#keep-a-server-running). An owner can also open **Settings** → **Access**
+in the viewer and choose **Manage from the viewer**.
+
+<img src="docs/assets/walkthrough/access.en.png" width="640" alt="The Access screen with the Manage from the viewer button and two members, an owner and an editor.">
+
+Then only the people listed there can join, and `--allow` and `--members-only` no longer apply. If Limn can't read the access file, it turns away everyone who signs
 in through Tailscale. Agents with a token can still connect.
 
 With `--auth tailscale`, a request to `127.0.0.1` without identity headers or a token counts as an agent,
@@ -315,6 +362,8 @@ other branches.
 
 An AI coding agent such as Claude Code or Codex can process pins. It reads them, edits and commits
 the source, and closes each pin with a note for a person to check.
+
+<img src="docs/assets/walkthrough/review.en.png" width="322" alt="A pin the agent closed: its reply and commit, the sentence before and after, and the Changes, Reply and Confirm buttons.">
 
 1. **Install the Limn skill.** The skill tells the agent how to read and close pins. For Claude Code,
    save the skill of the version you installed:

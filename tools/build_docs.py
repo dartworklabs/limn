@@ -216,6 +216,9 @@ def write_sources(source: Path, language: str) -> None:
 
     for page, body in pages.items():
         text = page_source(body, origins[page], page, routes)
+        if origins[page] == readme:
+            # Pictures in the root README sit one folder up from the guide's.
+            text = text.replace('src="docs/assets/', 'src="assets/')
         if page == "index":
             text += (SITE / f"navigation.{language}.md").read_text(encoding="utf-8")
         (source / f"{page}.md").write_text(text, encoding="utf-8")
