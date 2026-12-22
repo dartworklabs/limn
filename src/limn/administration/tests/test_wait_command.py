@@ -159,6 +159,9 @@ def test_url_takes_the_token_from_the_environment_and_never_prints_it(instance):
     refused = instance.run(*once, LIMN_TOKEN=TOKEN)
     assert refused.returncode == 1
     assert "HTTP 401" in refused.stderr
+    failure = json.loads(refused.stdout)
+    assert failure["result"] == "failed"
+    assert "HTTP 401" in failure["message"]
     for result in (good, person, refused):
         assert instance.token() not in result.stdout + result.stderr
         assert TOKEN not in result.stdout + result.stderr

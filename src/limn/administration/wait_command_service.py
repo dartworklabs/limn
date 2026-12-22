@@ -205,7 +205,7 @@ def cmd_wait(argv: Sequence[str], own_listener: OwnListener) -> int:
         case Failed(why):
             print("limn: %s" % why, file=sys.stderr)
             status, text = 1, ""
-            wire = {"result": "failed", "pins": [], "pins_md": pins_md, "error": why}
+            wire = {"result": "failed", "pins": [], "pins_md": pins_md, "message": why}
     if options.json:
         print(json.dumps(wire))
     elif text:
