@@ -7,11 +7,12 @@ install, which runs from the checkout.
 
 import argparse
 import contextlib
+import hashlib
 import os
 import secrets
 import stat
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
 from limn.administration.instance_config_store import CliError
@@ -19,6 +20,7 @@ from limn.administration.instance_config_store import CliError
 HERE = Path(__file__).resolve().parent
 ENTRY = "SKILL.md"  # the file agents look for; the others are read from its links
 REFERENCES = "references"  # the one folder beside it
+EDITIONS = "skill_editions.txt"  # the SHA-256 of every text a file of the skill has had, one a line
 
 
 class SkillOptions(argparse.Namespace):
@@ -27,6 +29,7 @@ class SkillOptions(argparse.Namespace):
     file: str = ENTRY
     install: str | None = None
     force: bool = False
+    lang: str | None = None
 
 
 def parse_skill(argv: Sequence[str]) -> SkillOptions:
@@ -35,14 +38,16 @@ def parse_skill(argv: Sequence[str]) -> SkillOptions:
         prog="limn skill",
         description="Print the agent skill of this version of limn: how an agent reads, works on and closes pins. It is "
         "SKILL.md and the reference files that one links to; name a reference file to print it instead. With --install, "
-        "write them all into a folder, for example ~/.claude/skills/limn for Claude Code. Other files there are kept, "
-        "and no network is used.",
+        "write them all into a folder, for example ~/.claude/skills/limn for Claude Code. An earlier version's files "
+        "there are replaced, other files are kept, and no network is used.",
     )
     parser.add_argument(
         "file", nargs="?", default=ENTRY, help="the file to print, as SKILL.md links to it: references/<name>.md"
     )
     parser.add_argument("--install", metavar="<dir>", help="write the skill into this folder, created if needed")
-    parser.add_argument("--force", action="store_true", help="with --install: replace the skill's files that differ")
+    parser.add_argument("--force", action="store_true", help="with --install: replace files that were edited, too")
+    # 0.4.98 and 0.4.99 chose the language with this. The skill is English now, and their commands keep working.
+    parser.add_argument("--lang", choices=("en", "ko"), help=argparse.SUPPRESS)
     options = parser.parse_args(argv, SkillOptions())
     if options.force and options.install is None:
         parser.error("--force only goes with --install")
@@ -63,6 +68,17 @@ def read_skill() -> dict[str, bytes]:
             paths = (folder / ENTRY, *sorted((folder / REFERENCES).glob("*.md")))
             return {path.relative_to(folder).as_posix(): path.read_bytes() for path in paths}
     raise CliError("this installation has no %s; reinstall limn" % ENTRY)
+
+
+def digest(text: bytes) -> str:
+    """The name of a text in the list of published editions: its SHA-256."""
+    return hashlib.sha256(text).hexdigest()
+
+
+def published_editions() -> frozenset[str]:
+    """The digests of every text limn has published in a file of the skill, this version's included. A file that holds
+    one of them was never edited."""
+    return frozenset((HERE / EDITIONS).read_text(encoding="ascii").split())
 
 
 def write_out(text: bytes) -> None:
@@ -121,12 +137,13 @@ def open_folder(name: str | Path, within: int | None = None) -> int:
     return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=within)
 
 
-def install_skill(files: Mapping[str, bytes], folder: Path, force: bool) -> str:
-    """Write the skill's files into `folder` and say what happened. Files there that the skill does not have are kept.
+def install_skill(files: Mapping[str, bytes], folder: Path, force: bool, editions: Container[str] = ()) -> int:
+    """Write the skill's files into `folder` and return how many were written: 0 when it held them all. Files there
+    that the skill does not have are kept.
 
     CliError, with nothing written, for a symbolic link at the folder, at its references folder or at a file, for
-    anything else in a file's or that folder's place, and without `force` for a file that differs. Every file is
-    checked before the first is written. SKILL.md goes last, so it never links to a reference that is not there yet; a
+    anything else in a file's or that folder's place, and without `force` for a file that differs from the skill's and
+    from every published edition: somebody edited it. Every file is checked before the first is written. SKILL.md goes last, so it never links to a reference that is not there yet; a
     write that fails halfway, or another program that takes a name meanwhile, leaves whole files only, and the same
     command run again completes them. Each folder is opened once and everything happens in it, so one swapped for a link meanwhile is not followed."""
     if folder.is_symlink():
@@ -141,16 +158,19 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool) -> str:
                 raise CliError("%s is not a folder; nothing was written" % (folder / REFERENCES))
             places[REFERENCES] = open_folder(REFERENCES, place)
         replaced: dict[str, bool] = {}  # each file to write -> whether one is there now
+        edited: list[str] = []
         for path, text in files.items():
             within = places.get(str(PurePosixPath(path).parent))
             present = None if within is None else installed_file(within, PurePosixPath(path).name, folder / path)
             if present != text:
                 replaced[path] = present is not None
-        if not replaced:
-            return "%s already holds this version's skill" % folder
-        differing = [str(folder / path) for path, there in replaced.items() if there]
-        if differing and not force:
-            raise CliError("%s: differs from this version's; replace it with --force" % ", ".join(differing))
+                if present is not None and digest(present) not in editions:
+                    edited.append(str(folder / path))
+        if edited and not force:
+            raise CliError(
+                "%s: edited since it was installed; `limn skill --install <dir> --force` replaces it"
+                % ", ".join(edited)
+            )
         for written, path in enumerate(sorted(replaced, key=lambda path: path == ENTRY)):
             parent = str(PurePosixPath(path).parent)
             taken = folder / path
@@ -166,7 +186,7 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool) -> str:
                     "%s was made by another program just now and kept; %d of %d files were written"
                     % (taken, written, len(replaced))
                 ) from None
-        return "wrote %s (%d of %d files)" % (folder, len(replaced), len(files))
+        return len(replaced)
     finally:
         for descriptor in places.values():
             os.close(descriptor)
@@ -176,6 +196,8 @@ def cmd_skill(argv: Sequence[str]) -> int:
     """`limn skill` -> exit status 0. CliError or OSError when the skill cannot be read or written, and CliError for a
     file the skill does not have."""
     options = parse_skill(argv)
+    if options.lang == "ko":
+        print("limn: the agent skill is in English only now; --lang is ignored", file=sys.stderr)
     files = read_skill()
     if options.install is None:
         if options.file not in files:
@@ -187,8 +209,9 @@ def cmd_skill(argv: Sequence[str]) -> int:
         except RuntimeError:
             raise CliError("%s: no such user's home folder" % options.install) from None
         try:
-            done = install_skill(files, folder, options.force)
+            written = install_skill(files, folder, options.force, published_editions())
         except OSError as error:  # its own text names the file within the folder only
             raise CliError("%s: %s" % (folder, error.strerror)) from None
-        write_out(os.fsencode("limn: %s\n" % done))
+        done = "wrote %s (%d of %d files)" % (folder, written, len(files))
+        write_out(os.fsencode("limn: %s\n" % (done if written else "%s already holds this version's skill" % folder)))
     return 0

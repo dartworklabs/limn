@@ -123,6 +123,32 @@ def test_a_different_file_is_kept_without_force(tmp_path, name):
     assert contents(tmp_path) == contents(SKILL)
 
 
+def test_an_earlier_versions_files_are_replaced_without_force_and_an_edited_one_is_not(tmp_path):
+    """Nobody wrote a published text by hand, so running the same command after an update is enough."""
+    editions = frozenset({skill_service.digest(b"earlier")})
+    ours = {"SKILL.md": b"ours", REFERENCE: b"ours"}
+    (tmp_path / "references").mkdir()
+    (tmp_path / "SKILL.md").write_bytes(b"earlier")
+    (tmp_path / REFERENCE).write_bytes(b"my own rules")
+    with pytest.raises(CliError, match=REFERENCE):
+        skill_service.install_skill(ours, tmp_path, force=False, editions=editions)
+    assert contents(tmp_path) == {"SKILL.md": b"earlier", REFERENCE: b"my own rules"}
+    (tmp_path / REFERENCE).write_bytes(b"earlier")
+    assert skill_service.install_skill(ours, tmp_path, force=False, editions=editions) == 2
+    assert contents(tmp_path) == ours
+
+
+@pytest.mark.parametrize(("language", "lines"), [("en", 0), ("ko", 1)])
+def test_a_command_that_still_names_a_language_works(tmp_path, language, lines):
+    """Scripts and AGENTS.md files written for 0.4.98 pass --lang; they get the skill, and one line says it is English."""
+    printed = limn_skill(tmp_path, "--lang", language)
+    assert (printed.returncode, printed.stdout) == (0, (SKILL / "SKILL.md").read_bytes())
+    assert printed.stderr.count(b"\n") == lines
+    installed = limn_skill(tmp_path, "--install", str(tmp_path / "limn"), "--lang", language)
+    assert installed.returncode == 0
+    assert contents(tmp_path / "limn") == contents(SKILL)
+
+
 @pytest.mark.parametrize("linked", ["", "SKILL.md", "references", REFERENCE])
 @pytest.mark.parametrize("dangling", [False, True], ids=["live", "dangling"])
 @pytest.mark.parametrize("force", [(), ("--force",)], ids=["plain", "force"])
