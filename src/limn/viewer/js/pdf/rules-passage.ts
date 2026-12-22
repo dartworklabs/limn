@@ -127,7 +127,8 @@ function probes(quote: string, head: string) {
 function passageIndex(pages: string[]) {
   const postings = new Map<string, Sentence[]>();
   // An incomplete index must never make a duplicate look unique.
-  let nextPage = pages.reduce((total, page) => total + page.length, 0) <= 500_000 ? 0 : pages.length;
+  const oversized = pages.reduce((total, page) => total + page.length, 0) > 500_000;
+  let nextPage = oversized ? pages.length : 0;
   function prepare(budget: number) {
     while (nextPage < pages.length && budget > 0) {
       const pageIndex = nextPage++;
@@ -143,7 +144,15 @@ function passageIndex(pages: string[]) {
     }
     return nextPage === pages.length;
   }
-  function find(quote: string, head: string): PassageHit | null {
+  function find(
+    quote: string,
+    head: string,
+    reject?: (reason: 'limit' | 'ambiguous' | 'weak') => void,
+  ): PassageHit | null {
+    if (oversized) {
+      reject?.('limit');
+      return null;
+    }
     if (quote.length > 2048 || head.length > 4096) return null;
     prepare(Infinity);
     const scores = new Map<Sentence, number>();
@@ -202,7 +211,14 @@ function passageIndex(pages: string[]) {
       }
     }
     const [best, next] = [...scores].sort((left, right) => right[1] - left[1]);
-    if (!best || !eligible.has(best[0]) || (next && next[1] >= best[1] * 0.62)) return null;
+    if (!best || !eligible.has(best[0])) {
+      if (best) reject?.('weak');
+      return null;
+    }
+    if (next && next[1] >= best[1] * 0.62) {
+      reject?.('ambiguous');
+      return null;
+    }
     const { page, start, end } = best[0];
     return { page, start, end };
   }

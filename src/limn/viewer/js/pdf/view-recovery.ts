@@ -155,6 +155,7 @@ interface ReadingIndex {
   results: Map<string, MarkPiece[] | null>;
   passages?: ReturnType<typeof passageIndex>;
   contexts: Set<string>;
+  failures: Map<string, 'limit' | 'ambiguous' | 'weak' | 'unreadable'>;
   reviews: Map<string, MarkPiece[] | null>;
   reading: Promise<boolean> | null;
   repaint: boolean;
@@ -183,7 +184,15 @@ async function readIndex(doc: PdfDocument, index: ReadingIndex) {
 function getIndex(doc: PdfDocument) {
   let index = indexes.get(doc);
   if (!index) {
-    index = { pages: [], results: new Map(), reviews: new Map(), contexts: new Set(), reading: null, repaint: false };
+    index = {
+      pages: [],
+      results: new Map(),
+      reviews: new Map(),
+      contexts: new Set(),
+      failures: new Map(),
+      reading: null,
+      repaint: false,
+    };
     indexes.set(doc, index);
   }
   return index;
@@ -237,9 +246,11 @@ function estimatedSentence(pin: Pin) {
   return !!(doc && key && indexes.get(doc)?.contexts.has(key));
 }
 
-function sentencePieces(index: ReadingIndex, pin: Pin) {
+function sentencePieces(index: ReadingIndex, pin: Pin, key?: string) {
   const search = (index.passages ??= passageIndex(index.pages));
-  const hit = search.find(pin.quote || '', pin.anchor?.head || '');
+  const hit = search.find(pin.quote || '', pin.anchor?.head || '', (reason) => {
+    if (key) index.failures.set(key, reason);
+  });
   const page = hit && dragPage(hit.page)?.page;
   return hit && page ? quotationPieces(page, hit) : null;
 }
@@ -259,6 +270,13 @@ function reviewPending(pin: Pin) {
   const doc = readingDocument();
   const key = reviewKey(pin);
   return !!(doc && key && !indexes.get(doc)?.reviews.has(key));
+}
+
+function reviewFailure(pin: Pin) {
+  if (VECTOR_PDF.doc && VECTOR_PDF.doc.numPages > 96) return 'pages';
+  const doc = readingDocument(),
+    key = reviewKey(pin);
+  return doc && key ? indexes.get(doc)?.failures.get(key) : undefined;
 }
 
 function recoveredQuote(pin: Pin) {
@@ -324,9 +342,10 @@ async function recoverQuotes(pins: Pin[], redraw: () => void) {
         while (!search.prepare(12000)) {
           if (performance.now() - slice > 8 && !(await pause())) return;
         }
-        pieces = sentencePieces(index, pin);
+        pieces = sentencePieces(index, pin, key);
         if (pieces) index.contexts.add(key);
       }
+      if (!ready) index.failures.set(key, 'unreadable');
       index.reviews.set(key, pieces);
     }
     requestAnimationFrame(() => {
@@ -353,6 +372,7 @@ export {
   locateSentence,
   estimatedSentence,
   reviewPending,
+  reviewFailure,
   recoveredQuote,
   recoverQuotes,
   locateReading,

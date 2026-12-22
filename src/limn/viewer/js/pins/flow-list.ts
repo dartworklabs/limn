@@ -94,6 +94,7 @@ import { pinState } from '../app/rules-pins.ts';
 import { isMarkdownDoc, docInfo, pdoc } from '../documents/state.ts';
 import { notePinChanges, noteReviewChanges } from './flow-changes.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
+import { selectReviewStop, syncReviewRoute } from './view-review-route.ts';
 import { pinVerdicts } from './state-seams.ts';
 import { CONFIRMING, CONFIRMING_PIN, PURGING } from './state.ts';
 import { editDirty, renderEdit } from './view-edit.ts';
@@ -587,6 +588,7 @@ function unplacedReviews(pins: Pin[]) {
 // (drawPageVerdicts, first).
 function marks() {
   if (isMarkdownDoc()) {
+    syncReviewRoute(null);
     drawPinMarks();
     drawChips();
     return;
@@ -684,6 +686,7 @@ function marks() {
       place.page.appendChild(mark);
     });
   }); // the tip carries the note
+  syncReviewRoute(unplaced);
   if (unplaced.length || $$('#doc .review-unplaced').length) unplacedReviews(unplaced);
   if (missing.length)
     void recoverQuotes(missing, () => {
@@ -804,6 +807,16 @@ function focusCard(id: number) {
   );
   if (target) target.focus({ preventScroll: true });
 } // a result row (pins/view-review-pick.ts): its box, or its first link when the box is off
+function focusPageReview(id: number) {
+  clearPassage();
+  selectReviewStop(id);
+  if (pinVerdicts().jumpToLine(id)) return;
+  const button = findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement);
+  const target = button?.closest('.mark');
+  if (target instanceof HTMLElement) placeReadingMark(target);
+  else if (button) placeReadingMark(button);
+}
+
 // Scrolls the mark of pin id into view and flashes it (switching to the pin's document first) - its first piece, where
 // its badge stands, when the mark is drawn as several. A page is a fallback only when it still describes the pin;
 // a mark withheld because the PDF changed must not send the reader to an old page number.
@@ -984,6 +997,7 @@ function visitPin(id: number, fromMark = false, piece?: HTMLElement) {
   revealCard(id, true);
   makePinRoom();
   syncPinWalk(id);
+  selectReviewStop(id);
   jumpToCard(id);
   if (fromMark && !isMarkdownDoc()) {
     const mark = piece?.isConnected ? piece : findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
@@ -1035,6 +1049,7 @@ export {
   focusCard,
   gotoPinRef,
   gotoReview,
+  focusPageReview,
   jumpPin,
   visitPin,
   openCardPreview,

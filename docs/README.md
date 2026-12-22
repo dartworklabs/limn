@@ -74,12 +74,12 @@ A pin records your request. You, a co-author or an agent then edits the source f
 | --- | --- | --- |
 | **Open** | Waiting for someone to act on it. Its mark and dot are green. | Edit the note or reply. If you made the edit yourself, choose **Done**. |
 | **In progress** | An open pin that an agent is working on. The badge shows its estimate. | Wait for the agent. **Release** clears the badge if the agent stopped. |
-| **Awaiting review** | An agent finished and is waiting for a person to check. Its mark and dot are purple. | [Check the change](#check-an-agents-change), then **Confirm** or **Reply**. |
+| **Awaiting review** | An agent finished and is waiting for a person to check. Its mark and dot are blue. | [Check the change](#check-an-agents-change), then **Confirm** or **Reply**. |
 | **Done** | Confirmed by a person or closed by one. | Find it under the **Done** tab of the pin panel. A plain reply to a finished edit request reopens it. The line under the reply box says what your reply will do. |
 
 ### Check an agent's change
 
-When an agent closes an edit request, the pin moves to **Awaiting review**. The **Review** tab in the pin panel and the blue number on the pin button show how many there are. Select the tab to see just these pins.
+When an agent closes an edit request, the pin moves to **Awaiting review**. The **Review** tab in the pin panel and the blue number on the pin button show how many there are. Select the tab to see just these pins. In a PDF document, the **Review** row above the page also lists their numbers in page order. Choose a number, or the arrow buttons at the end of the row, to open them one by one and reply or confirm with the pin panel closed. A number with a question mark is a pin Limn couldn't place in the current PDF. Open it to see why.
 
 1. Read the agent's reply on the card. It says what changed and names the commit.
 2. Look at the revised passage on the page. If a PDF still shows the old text, choose **Rebuild PDF**. Markdown and text documents update on their own.

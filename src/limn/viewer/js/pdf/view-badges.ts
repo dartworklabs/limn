@@ -1,5 +1,6 @@
 // ----------------------------------- Mark badges on the pages: inside or beside a mark, and how far a press reaches
 import { $, findAll } from '../platform/dom.ts';
+import { pageInk } from './view-quote.ts';
 import { COARSE_POINTER_QUERY } from '../app/state.ts';
 // Whether a badge starts at its box's own left edge (docs/handbook/viewer.md §모바일 레이아웃): markLeft is the box's
 // left as a fraction of the page, pageWidth the page width, pad the room left of the page in the PDF scroller (its
@@ -63,6 +64,35 @@ function markHitRooms(boxes: { x: number; y: number; w: number; h: number }[], r
   });
   return rooms;
 }
+// A number's place when its corner has printed text under it: straight left or right to the nearest room free of the
+// text (and of the numbers already placed) at the same height, but no further than its own height - a mark at the start
+// of a line has the margin right there. null when no room is that near: a number moved out of the middle of a line
+// would land in the page's margin, away from the mark it names. left and right bound the search. Pure.
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+const TEXT_GAP = 3; // between the number and the text beside it, in px
+function badgeStep(badge: Box, left: number, right: number, text: Box[]): number | null {
+  const beside = text
+    .filter((other) => other.y < badge.y + badge.h && other.y + other.h > badge.y)
+    .sort((first, second) => first.x - second.x);
+  let start = left,
+    nearest: number | null = null;
+  const consider = (end: number) => {
+    if (end - start < badge.w) return;
+    const x = Math.max(start, Math.min(badge.x, end - badge.w));
+    if (nearest === null || Math.abs(x - badge.x) < Math.abs(nearest - badge.x)) nearest = x;
+  };
+  for (const other of beside) {
+    consider(Math.min(other.x - TEXT_GAP, right));
+    start = Math.max(start, other.x + other.w + TEXT_GAP);
+  }
+  consider(right);
+  return nearest !== null && Math.abs(nearest - badge.x) <= badge.h ? nearest : null;
+}
 // Gives every drawn badge its sides' room (markHitRooms) as --room-t/-r/-b/-l, which the badge's ::after caps its reach
 // by (components.css); a side no neighbour limits has no property and reaches the whole way. The boxes are read in the
 // viewport, so badges on two pages are neighbours too; the press area is the touch one, 44px (a mouse's 24px lies
@@ -77,10 +107,33 @@ function markHitSides() {
     const rect = badge.getBoundingClientRect();
     const origin = rect.top - (parseFloat(badge.style.marginTop) || 0);
     const page = badge.parentElement?.parentElement;
-    return { x: rect.left, y: origin, w: rect.width, h: rect.height, origin, page };
+    const corner = rect.left - (parseFloat(badge.style.translate) || 0);
+    return { x: corner, corner, y: origin, w: rect.width, h: rect.height, origin, page };
   });
+  const pane = $('#left');
+  const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
+  const end = start + pane.clientWidth;
+  const printed = new Map<HTMLElement, Box[]>();
   const placed: typeof boxes = [];
   for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
+    if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
+      const page = box.page.getBoundingClientRect();
+      let text = printed.get(box.page);
+      if (!text) {
+        text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
+          x: page.left + x * page.width,
+          y: page.top + y * page.height,
+          w: width * page.width,
+          h: height * page.height,
+        }));
+        printed.set(box.page, text);
+      }
+      const others = placed.filter((other) => other.page === box.page);
+      const aside = text.length
+        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
+        : null;
+      if (aside !== null) box.x = aside;
+    }
     // Scan in each direction once. Do not push the number far away from its paragraph.
     const neighbours = placed.filter(
       (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
@@ -107,6 +160,8 @@ function markHitSides() {
     const room = rooms[index],
       px = (value: number | null) => (value === null ? '' : value + 'px'); // '' takes the property off
     const offset = boxes[index].y - boxes[index].origin;
+    const shift = boxes[index].x - boxes[index].corner;
+    badge.style.translate = shift ? shift + 'px' : '';
     badge.style.marginTop = offset ? offset + 'px' : '';
     badge.style.setProperty('--room-t', px(room.t));
     badge.style.setProperty('--room-r', px(room.r));

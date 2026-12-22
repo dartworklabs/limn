@@ -37,7 +37,7 @@ SECOND = [0.125, 0.5, 0.5, 0.0625]
 
 # The marks() harness: the pins' marks land in `drawn` instead of in a page, one entry per appended element.
 MARKS_HARNESS = r"""
-const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, drawChips=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
+const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
 const DOCS=[{key:'d', kind:'tex'}, {key:'fig', kind:'figure'}];   // documents/state.ts (DOC_KIND comes with the closed tables)
 const reviewPending=()=>false;   // no PDF index and no page wrappers in this harness
 const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)

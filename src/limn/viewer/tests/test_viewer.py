@@ -3469,7 +3469,7 @@ class FrontendFigure(unittest.TestCase):
         js = "\n".join(
             [
                 r"""
-            const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, drawChips=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
+            const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
             const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
             const drawPageVerdicts=()=>{}, isShownOnLine=()=>false;   // no page verdict line on this document (verdict/flow-line.ts)
             const isMarkdownDoc=()=>false;   // and it has pages (documents/state.ts)
@@ -4352,6 +4352,7 @@ class FrontendSaveWhilePicking(unittest.TestCase):
             function endTopic(){} function undoNote(){return null;} function settleChip(){} function endNotice(){} const BANNERS=new Map();
             function showComposerPanel(){} function releaseComposerPanel(){} function wantsSelectionPopover(){return false;}
             function closeSelectionPopover(){} function drawSelectionPopover(){} function isSelectionPopoverOpen(){return false;}   // the note popover by the box (composer/view-selection-popover.ts)
+            function popoverSaveButtons(){return [];}   // ... is not open, so it has no [핀 저장] (composer/view-save.ts)
             const SUGGEST_DRAFT={on:false,text:'',base:null}; let META=null; function suggestClear(){} function suggestPending(){return false;}
             function suggestOff(){return null;} function suggestForSave(){return null;}   // no suggested edit (composer/flow-suggest.ts)
             const apiCalls=[]; let pickResolve=null, pickReject=null, pinResolve=null;

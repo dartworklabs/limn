@@ -9,6 +9,10 @@
   The box also holds **Question** and the selection modes, and it stays at the
   edge when the selection scrolls out of view. Assignee, range, verdicts and
   overlapping pins open with **Details**.
+- Go through the pins awaiting review in page order. The **Review** row above a
+  PDF lists their numbers and opens each one with the pin panel closed.
+- A pin that can't be placed in the current PDF says why, and **Find location
+  again** retries it.
 - See what changed inside the card. **Changes** marks the removed and added
   words in place. **Open detailed comparison** opens the full source view.
 - Preview a citation as a small card with just its reference entry at reading

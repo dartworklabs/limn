@@ -265,6 +265,8 @@ import {
   focusCard,
   gotoPinRef,
   gotoReview,
+  focusPageReview,
+  jumpPin,
   visitPin,
   openCardPreview,
   loadPins,
@@ -1066,15 +1068,18 @@ document.addEventListener('click', (event) => {
     case 'revision-whole':
       setRevisionWhole(!COMPARISON_SCOPE.whole);
       break;
+    case 'review-step':
     case 'mark-jump':
       if (id !== null) {
         // Settle the list and manuscript first: revealing a card can replace the badge and resize the pane.
         if (SIDE_OPEN) visitPin(id, true, hit?.piece);
+        if (control.dataset.act === 'review-step') focusPageReview(id);
         openMarkReview(
           id,
           event.detail === 0,
           {
             confirmPin,
+            jumpPin,
             openReply,
             showInlineChange,
             showCard(pin, keyboard) {

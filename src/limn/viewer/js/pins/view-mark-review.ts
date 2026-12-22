@@ -11,6 +11,7 @@ import { $, eventElement, findAll, findElement, findMaybe } from '../platform/do
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
 import { translate, translateTemplate, TIP_TEXT } from '../platform/i18n.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
+import { missingReason, routeChip, selectReviewStop } from './view-review-route.ts';
 import { parkReply } from './view-reply.ts';
 
 interface MarkReview {
@@ -29,7 +30,7 @@ function reviewable(id: number) {
 }
 
 function badge(id: number) {
-  return findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement);
+  return findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement) || routeChip(id);
 }
 
 // Marks must remain transparent to pointerdown so dragging still selects document text.
@@ -103,6 +104,18 @@ function placeMarkReview() {
     dismissMarkReview();
     return;
   }
+  const reason = findMaybe(panel, '.review-reason', HTMLElement);
+  if (reason) {
+    const pin = findAnyPin(shown.id);
+    reason.hidden = !routeChip(shown.id)?.classList.contains('uncertain');
+    const quote = findMaybe(panel, '.review-quote', HTMLElement);
+    if (quote) quote.hidden = reason.hidden;
+    if (pin && !reason.hidden) {
+      const text = findElement(reason, 'span', HTMLElement);
+      const message = missingReason(pin);
+      if (text.textContent !== message) text.textContent = message;
+    }
+  }
   const area = popoverFreeArea();
   const viewport = window.visualViewport;
   if (viewport) {
@@ -114,7 +127,9 @@ function placeMarkReview() {
   panel.style.maxHeight = Math.max(0, area.bottom - area.top - gap * 2) + 'px';
   const anchor = current.piece?.isConnected ? current.piece : button.closest('.mark');
   const number = button.getBoundingClientRect();
-  const rect = anchor?.getBoundingClientRect() || number;
+  const rect = button.closest('.review-route')
+    ? { left: area.left, right: area.left, top: area.top, bottom: area.top + 1 }
+    : anchor?.getBoundingClientRect() || number;
   const target = anchor?.contains(button)
     ? {
         left: rect.left,
@@ -131,6 +146,7 @@ function placeMarkReview() {
 
 interface ReviewActions {
   showCard(id: number, keyboard: boolean): void;
+  jumpPin(id: number): void;
   confirmPin(id: number, shown: ReviewClose, anchor: DOMRect): void;
   openReply(id: number, host: HTMLElement): void;
   showInlineChange(host: HTMLElement, pin: Pin): Promise<void>;
@@ -142,6 +158,8 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions, p
   const pin = review || (!SIDE_OPEN && findAnyPin(id));
   if (!pin || pdoc(pin) !== DOC || REPICK || !badge(id)) return;
   if (!review && (COMPOSE.current || EDITOR.current || REPLY)) return;
+  if (review && !routeChip(id)?.hasAttribute('aria-current')) selectReviewStop(id);
+  const reason = routeChip(id)?.classList.contains('uncertain') ? missingReason(pin) : '';
   const message = (review && pin.close_reply) || pin.note || translate('(메모 없음)');
   const panel = document.createElement('div');
   panel.className = 'mark-review';
@@ -162,6 +180,8 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions, p
           : ''
       }
       <button class="btn-sm btn-icon btn-ghost mark-dismiss" aria-label="닫기">${lucideIcon('x')}</button></div>
+      ${reason ? html`<div class="review-reason"><span>${reason}</span> <button class="btn-sm btn-ghost review-locate">${translate('위치 다시 찾기')}</button></div>` : ''}
+      ${reason && pin.quote ? html`<div class="review-quote" translate="no">“${markHiddenHtml(pin.quote)}”</div>` : ''}
       ${message ? html`<div class="mark-result" translate="no">${markHiddenHtml(message)}</div>` : ''}
       <div class="mark-changes" hidden></div>`,
   );
@@ -169,6 +189,10 @@ function openMarkReview(id: number, keyboard: boolean, actions: ReviewActions, p
   const { signal } = stop;
   const shown = reviewClose(pin);
   current = { panel, shown, piece, preview: !review, visit: SWITCHSEQ, stop };
+  findMaybe(panel, '.review-locate', HTMLButtonElement)?.addEventListener('click', () => {
+    dismissMarkReview();
+    actions.jumpPin(id);
+  });
   const change = findMaybe(panel, '.mark-change', HTMLButtonElement);
   const changes = findElement(panel, '.mark-changes', HTMLElement);
   change?.addEventListener('click', () => {

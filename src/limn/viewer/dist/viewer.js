@@ -13719,6 +13719,23 @@ function replayPassage(pin, page, frac, quote) {
   replayed.set(pin, { page, key, passage });
   return passage;
 }
+// Reuse the same PDF.js rows as the highlight. Cache in page fractions so zoom
+// changes only rescale geometry, and never load an offscreen page for a badge.
+const inkByPage = new WeakMap();
+function pageInk(number) {
+  const page = measuredPage(number);
+  if (!page) return [];
+  const existing = inkByPage.get(page);
+  if (existing) return existing;
+  const lines = page.flow.rows.flatMap((row, index) => {
+    if (!row.n) return [];
+    const box = searchPieceBox(page, [index, row.cut, row.cut + row.n]);
+    return box[2] > 0 && box[3] > 0 ? [box] : [];
+  });
+  inkByPage.set(page, lines);
+  return lines;
+}
+
 function measuredPage(number) {
   const doc = VECTOR_PDF.doc;
   const page = doc && VECTOR_PDF.build === META?.pages_build && quotePages.get(doc)?.get(number)?.page;
@@ -17420,6 +17437,29 @@ function markHitRooms(boxes, reach) {
   });
   return rooms;
 }
+// A number's place when its corner has printed text under it: straight left or right to the nearest room free of the
+// text (and of the numbers already placed) at the same height, but no further than its own height - a mark at the start
+// of a line has the margin right there. null when no room is that near: a number moved out of the middle of a line
+// would land in the page's margin, away from the mark it names. left and right bound the search. Pure.
+const TEXT_GAP = 3; // between the number and the text beside it, in px
+function badgeStep(badge, left, right, text) {
+  const beside = text
+    .filter((other) => other.y < badge.y + badge.h && other.y + other.h > badge.y)
+    .sort((first, second) => first.x - second.x);
+  let start = left,
+    nearest = null;
+  const consider = (end) => {
+    if (end - start < badge.w) return;
+    const x = Math.max(start, Math.min(badge.x, end - badge.w));
+    if (nearest === null || Math.abs(x - badge.x) < Math.abs(nearest - badge.x)) nearest = x;
+  };
+  for (const other of beside) {
+    consider(Math.min(other.x - TEXT_GAP, right));
+    start = Math.max(start, other.x + other.w + TEXT_GAP);
+  }
+  consider(right);
+  return nearest !== null && Math.abs(nearest - badge.x) <= badge.h ? nearest : null;
+}
 // Gives every drawn badge its sides' room (markHitRooms) as --room-t/-r/-b/-l, which the badge's ::after caps its reach
 // by (components.css); a side no neighbour limits has no property and reaches the whole way. The boxes are read in the
 // viewport, so badges on two pages are neighbours too; the press area is the touch one, 44px (a mouse's 24px lies
@@ -17434,10 +17474,33 @@ function markHitSides() {
     const rect = badge.getBoundingClientRect();
     const origin = rect.top - (parseFloat(badge.style.marginTop) || 0);
     const page = badge.parentElement?.parentElement;
-    return { x: rect.left, y: origin, w: rect.width, h: rect.height, origin, page };
+    const corner = rect.left - (parseFloat(badge.style.translate) || 0);
+    return { x: corner, corner, y: origin, w: rect.width, h: rect.height, origin, page };
   });
+  const pane = $('#left');
+  const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
+  const end = start + pane.clientWidth;
+  const printed = new Map();
   const placed = [];
   for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
+    if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
+      const page = box.page.getBoundingClientRect();
+      let text = printed.get(box.page);
+      if (!text) {
+        text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
+          x: page.left + x * page.width,
+          y: page.top + y * page.height,
+          w: width * page.width,
+          h: height * page.height,
+        }));
+        printed.set(box.page, text);
+      }
+      const others = placed.filter((other) => other.page === box.page);
+      const aside = text.length
+        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
+        : null;
+      if (aside !== null) box.x = aside;
+    }
     // Scan in each direction once. Do not push the number far away from its paragraph.
     const neighbours = placed.filter(
       (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
@@ -17464,6 +17527,8 @@ function markHitSides() {
     const room = rooms[index],
       px = (value) => (value === null ? '' : value + 'px'); // '' takes the property off
     const offset = boxes[index].y - boxes[index].origin;
+    const shift = boxes[index].x - boxes[index].corner;
+    badge.style.translate = shift ? shift + 'px' : '';
     badge.style.marginTop = offset ? offset + 'px' : '';
     badge.style.setProperty('--room-t', px(room.t));
     badge.style.setProperty('--room-r', px(room.r));
@@ -21944,7 +22009,8 @@ function probes(quote, head) {
 function passageIndex(pages) {
   const postings = new Map();
   // An incomplete index must never make a duplicate look unique.
-  let nextPage = pages.reduce((total, page) => total + page.length, 0) <= 500_000 ? 0 : pages.length;
+  const oversized = pages.reduce((total, page) => total + page.length, 0) > 500_000;
+  let nextPage = oversized ? pages.length : 0;
   function prepare(budget) {
     while (nextPage < pages.length && budget > 0) {
       const pageIndex = nextPage++;
@@ -21960,7 +22026,15 @@ function passageIndex(pages) {
     }
     return nextPage === pages.length;
   }
-  function find(quote, head) {
+  function find(
+    quote,
+    head,
+    reject,
+  ) {
+    if (oversized) {
+      reject?.('limit');
+      return null;
+    }
     if (quote.length > 2048 || head.length > 4096) return null;
     prepare(Infinity);
     const scores = new Map();
@@ -22019,7 +22093,14 @@ function passageIndex(pages) {
       }
     }
     const [best, next] = [...scores].sort((left, right) => right[1] - left[1]);
-    if (!best || !eligible.has(best[0]) || (next && next[1] >= best[1] * 0.62)) return null;
+    if (!best || !eligible.has(best[0])) {
+      if (best) reject?.('weak');
+      return null;
+    }
+    if (next && next[1] >= best[1] * 0.62) {
+      reject?.('ambiguous');
+      return null;
+    }
     const { page, start, end } = best[0];
     return { page, start, end };
   }
@@ -26960,7 +27041,15 @@ async function readIndex(doc, index) {
 function getIndex(doc) {
   let index = indexes.get(doc);
   if (!index) {
-    index = { pages: [], results: new Map(), reviews: new Map(), contexts: new Set(), reading: null, repaint: false };
+    index = {
+      pages: [],
+      results: new Map(),
+      reviews: new Map(),
+      contexts: new Set(),
+      failures: new Map(),
+      reading: null,
+      repaint: false,
+    };
     indexes.set(doc, index);
   }
   return index;
@@ -27014,9 +27103,11 @@ function estimatedSentence(pin) {
   return !!(doc && key && indexes.get(doc)?.contexts.has(key));
 }
 
-function sentencePieces(index, pin) {
+function sentencePieces(index, pin, key) {
   const search = (index.passages ??= passageIndex(index.pages));
-  const hit = search.find(pin.quote || '', pin.anchor?.head || '');
+  const hit = search.find(pin.quote || '', pin.anchor?.head || '', (reason) => {
+    if (key) index.failures.set(key, reason);
+  });
   const page = hit && dragPage(hit.page)?.page;
   return hit && page ? quotationPieces(page, hit) : null;
 }
@@ -27036,6 +27127,13 @@ function reviewPending(pin) {
   const doc = readingDocument();
   const key = reviewKey(pin);
   return !!(doc && key && !indexes.get(doc)?.reviews.has(key));
+}
+
+function reviewFailure(pin) {
+  if (VECTOR_PDF.doc && VECTOR_PDF.doc.numPages > 96) return 'pages';
+  const doc = readingDocument(),
+    key = reviewKey(pin);
+  return doc && key ? indexes.get(doc)?.failures.get(key) : undefined;
 }
 
 function recoveredQuote(pin) {
@@ -27101,9 +27199,10 @@ async function recoverQuotes(pins, redraw) {
         while (!search.prepare(12000)) {
           if (performance.now() - slice > 8 && !(await pause())) return;
         }
-        pieces = sentencePieces(index, pin);
+        pieces = sentencePieces(index, pin, key);
         if (pieces) index.contexts.add(key);
       }
+      if (!ready) index.failures.set(key, 'unreadable');
       index.reviews.set(key, pieces);
     }
     requestAnimationFrame(() => {
@@ -27125,6 +27224,139 @@ async function locateReading(pin, text, context = false) {
     return hit && page ? constrained(pin, quotationPieces(page, hit)) : null;
   }
   return constrained(pin, index.results.get(text) ?? resolveText(index, text));
+}
+
+// The manuscript has its own reading order even when the sidebar is closed or sorted by date.
+
+function missingReason(pin) {
+  if (pdoc(pin) !== DOC) return docInfo(pdoc(pin)) ? '' : translate('이 문서가 현재 문서 목록에 없습니다.');
+  if (isElementLost(pin))
+    return currentFigurePage(pin)
+      ? translate('그림을 찾았지만 선택한 요소가 현재 그림에 없습니다.')
+      : translate('현재 그림 목록에서 원래 요소의 위치를 확인할 수 없습니다.');
+  if (reviewPending(pin)) return translate('현재 PDF에서 구절을 찾고 있습니다.');
+  if (!document.getElementById('p' + pin.page))
+    return translateTemplate('이전 {page}쪽이 현재 PDF에 없습니다.', { page: pin.page });
+  const failure = reviewFailure(pin);
+  switch (failure) {
+    case 'pages':
+      return translate('96쪽을 넘는 PDF에서는 전체 구절을 자동 검색하지 않습니다.');
+    case 'limit':
+      return translate('문서가 길어 문맥 검색 한도를 넘었습니다.');
+    case 'unreadable':
+      return translate('PDF에서 검색할 텍스트를 읽지 못했습니다.');
+    case 'ambiguous':
+      return translate('비슷한 문장이 여러 곳에 있어 한 곳을 고를 수 없습니다.');
+    case undefined:
+    case 'weak':
+      if (!pin.quote) return translate('저장된 인용문이 없고 주변 문장만으로는 위치를 찾지 못했습니다.');
+      return failure === 'weak'
+        ? translate('일부 표현만 일치해 같은 문장인지 확인할 수 없습니다.')
+        : translate('현재 PDF에서 저장된 구절과 일치하는 위치를 찾지 못했습니다.');
+  }
+}
+
+function routeChip(id) {
+  return findMaybe(document, '.review-stops button[data-id="' + id + '"]', HTMLButtonElement);
+}
+
+function syncReviewHighlight() {
+  const id = findMaybe(document, '.review-stops [aria-current]', HTMLElement)?.dataset.id;
+  for (const mark of findAll($('#doc'), '.mark.rv', HTMLElement))
+    mark.classList.toggle('review-current', mark.dataset.pin === id);
+}
+
+function selectReviewStop(id) {
+  const route = findMaybe(document, '.review-route', HTMLElement);
+  if (!route) return;
+  const stops = findElement(route, '.review-stops', HTMLElement);
+  const buttons = findAll(stops, 'button', HTMLButtonElement);
+  const index = buttons.findIndex((button) => Number(button.dataset.id) === id);
+  const current = buttons[index];
+  stops.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  if (current) {
+    current.setAttribute('aria-current', 'step');
+    const edge = current.offsetLeft - stops.scrollLeft;
+    if (edge < 0 || edge + current.offsetWidth > stops.clientWidth)
+      stops.scrollLeft = current.offsetLeft - (stops.clientWidth - current.offsetWidth) / 2;
+  }
+  syncReviewHighlight();
+  const count = findElement(route, '.review-count', HTMLElement);
+  count.textContent = translate('검토') + ' ' + (current ? index + 1 + '/' : '') + buttons.length;
+  const previous = findElement(route, '.review-prev', HTMLButtonElement);
+  const next = findElement(route, '.review-next', HTMLButtonElement);
+  // If confirmation removed this stop, keep the next unread pin under the same control.
+  const resume = id === null ? -1 : buttons.findIndex((button) => button.dataset.id === next.dataset.id);
+  const to = current ? index + 1 : Math.max(0, resume);
+  for (const [control, target] of [
+    [previous, buttons[current ? index - 1 : to - 1]],
+    [next, buttons[to]],
+  ]) {
+    control.disabled = !target;
+    if (target) control.dataset.id = target.dataset.id;
+    else delete control.dataset.id;
+  }
+}
+
+function syncReviewRoute(unplaced) {
+  let route = findMaybe(document, '.review-route', HTMLElement);
+  const pins = unplaced && REVIEW_ALL.filter((pin) => pdoc(pin) === DOC);
+  if (!pins?.length || !unplaced) {
+    route?.remove();
+    return;
+  }
+  const missing = new Set(unplaced.map((pin) => pin.id));
+  const marks = new Map(
+    findAll($('#doc'), '.mark.rv:has(.mark-jump)', HTMLElement).map((mark) => [Number(mark.dataset.pin), mark]),
+  );
+  const stops = pins
+    .map((pin) => {
+      const mark = marks.get(pin.id);
+      const page = Number(mark?.parentElement?.id.slice(1)) || currentFigurePage(pin) || pinPlace(pin).page;
+      const order = document.getElementById('p' + page) ? page : Infinity;
+      const y = mark ? parseFloat(mark.style.top) : Infinity;
+      const x = mark ? parseFloat(mark.style.left) : Infinity;
+      const reason = missing.has(pin.id) ? missingReason(pin) : '';
+      const title =
+        translateTemplate('검토 핀 #{id} 열기', { id: pin.id }) +
+        ' · ' +
+        translateTemplate('{page}쪽', { page }) +
+        (reason ? ' · ' + reason : '');
+      return { id: pin.id, order, y, x, reason, title };
+    })
+    .sort(
+      (first, second) => first.order - second.order || first.y - second.y || first.x - second.x || first.id - second.id,
+    );
+  if (!route || route.dataset.doc !== DOC) {
+    route?.remove();
+    route = document.createElement('nav');
+    route.className = 'review-route';
+    route.dataset.doc = DOC || '';
+    route.setAttribute('aria-label', translate('쪽 순서로 검토'));
+    setHtml(
+      route,
+      html`<span class="review-count"></span><div class="review-stops"></div>
+      <button class="btn-ghost btn-icon review-prev" data-act="review-step" aria-label="이전 검토 핀">${lucideIcon('chevron-left')}</button>
+      <button class="btn-ghost btn-icon review-next" data-act="review-step" aria-label="다음 검토 핀">${lucideIcon('chevron-right')}</button>`,
+    );
+    $('#left').before(route);
+  }
+  const list = findElement(route, '.review-stops', HTMLElement);
+  const key = JSON.stringify(stops.map((stop) => stop.title));
+  if (list.dataset.key === key) {
+    syncReviewHighlight();
+    return;
+  }
+  const active = findMaybe(list, '[aria-current]', HTMLElement)?.dataset.id;
+  const focus = list.contains(document.activeElement) && document.activeElement?.getAttribute('data-id');
+  list.dataset.key = key;
+  setHtml(
+    list,
+    html`${stops.map((stop) => html`<button class="btn-sm btn-ghost hit${stop.reason ? ' uncertain' : ''}" data-act="review-step" data-id="${stop.id}" aria-label="${stop.title}" data-tip="${stop.title}">#${stop.id}${stop.reason ? ' ?' : ''}</button>`)}`,
+  );
+  selectReviewStop(active ? Number(active) : null);
+  if (focus)
+    (routeChip(Number(focus)) || findElement(route, '.review-next', HTMLButtonElement)).focus({ preventScroll: true });
 }
 
 // ------------------------------------------------ The suggested edit's draft
@@ -30892,9 +31124,13 @@ ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" d
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
 ${sum}<div class="tags">${tags}</div>`;
+  const reason =
+    inReview && ((past && !reading) || isElementLost(pin) || (pdoc(pin) !== DOC && !docInfo(pdoc(pin))))
+      ? missingReason(pin)
+      : '';
   if (inReview)
     return html`<div class="pin card review${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}\
-${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
+${reason ? html`<div class="review-reason">${reason}</div>` : ''}${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no">${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}${suggestView(pin)}${metadata}`)}\
 ${CARD_CHANGES.has(pin.id) ? html`<div class="change-slot" data-id="${pin.id}"></div>` : ''}<div class="acts">${pinHasComparison(pin) ? html`<button class="btn-sm tg b-change" data-act="${isRegion(pin) ? 'change' : 'card-change'}"${isRegion(pin) ? '' : html` aria-expanded="${CARD_CHANGES.has(pin.id)}"`} data-tip="${isRegion(pin) ? TIP_TEXT.change : TIP_TEXT.cardChange}">변경 보기</button>` : ''}${pairButton(pair)}\
 <button class="btn-sm b-reply" data-act="reply-open" data-tip="${TIP_TEXT.reply}">답글</button>\
 ${canConfirmReview() ? html`<button class="btn-sm b-confirm${isMe(pin.author) ? ' btn-soft' : ''}" data-act="confirm" data-tip="${TIP_TEXT.confirm}">확인</button>` : ''}</div>\
@@ -32977,7 +33213,7 @@ function reviewable(id) {
 }
 
 function badge(id) {
-  return findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement);
+  return findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement) || routeChip(id);
 }
 
 // Marks must remain transparent to pointerdown so dragging still selects document text.
@@ -33051,6 +33287,18 @@ function placeMarkReview() {
     dismissMarkReview();
     return;
   }
+  const reason = findMaybe(panel, '.review-reason', HTMLElement);
+  if (reason) {
+    const pin = findAnyPin(shown.id);
+    reason.hidden = !routeChip(shown.id)?.classList.contains('uncertain');
+    const quote = findMaybe(panel, '.review-quote', HTMLElement);
+    if (quote) quote.hidden = reason.hidden;
+    if (pin && !reason.hidden) {
+      const text = findElement(reason, 'span', HTMLElement);
+      const message = missingReason(pin);
+      if (text.textContent !== message) text.textContent = message;
+    }
+  }
   const area = popoverFreeArea();
   const viewport = window.visualViewport;
   if (viewport) {
@@ -33062,7 +33310,9 @@ function placeMarkReview() {
   panel.style.maxHeight = Math.max(0, area.bottom - area.top - gap * 2) + 'px';
   const anchor = current.piece?.isConnected ? current.piece : button.closest('.mark');
   const number = button.getBoundingClientRect();
-  const rect = anchor?.getBoundingClientRect() || number;
+  const rect = button.closest('.review-route')
+    ? { left: area.left, right: area.left, top: area.top, bottom: area.top + 1 }
+    : anchor?.getBoundingClientRect() || number;
   const target = anchor?.contains(button)
     ? {
         left: rect.left,
@@ -33084,6 +33334,8 @@ function openMarkReview(id, keyboard, actions, piece) {
   const pin = review || (!SIDE_OPEN && findAnyPin(id));
   if (!pin || pdoc(pin) !== DOC || REPICK || !badge(id)) return;
   if (!review && (COMPOSE.current || EDITOR.current || REPLY)) return;
+  if (review && !routeChip(id)?.hasAttribute('aria-current')) selectReviewStop(id);
+  const reason = routeChip(id)?.classList.contains('uncertain') ? missingReason(pin) : '';
   const message = (review && pin.close_reply) || pin.note || translate('(메모 없음)');
   const panel = document.createElement('div');
   panel.className = 'mark-review';
@@ -33104,6 +33356,8 @@ function openMarkReview(id, keyboard, actions, piece) {
           : ''
       }
       <button class="btn-sm btn-icon btn-ghost mark-dismiss" aria-label="닫기">${lucideIcon('x')}</button></div>
+      ${reason ? html`<div class="review-reason"><span>${reason}</span> <button class="btn-sm btn-ghost review-locate">${translate('위치 다시 찾기')}</button></div>` : ''}
+      ${reason && pin.quote ? html`<div class="review-quote" translate="no">“${markHiddenHtml(pin.quote)}”</div>` : ''}
       ${message ? html`<div class="mark-result" translate="no">${markHiddenHtml(message)}</div>` : ''}
       <div class="mark-changes" hidden></div>`,
   );
@@ -33111,6 +33365,10 @@ function openMarkReview(id, keyboard, actions, piece) {
   const { signal } = stop;
   const shown = reviewClose(pin);
   current = { panel, shown, piece, preview: !review, visit: SWITCHSEQ, stop };
+  findMaybe(panel, '.review-locate', HTMLButtonElement)?.addEventListener('click', () => {
+    dismissMarkReview();
+    actions.jumpPin(id);
+  });
   const change = findMaybe(panel, '.mark-change', HTMLButtonElement);
   const changes = findElement(panel, '.mark-changes', HTMLElement);
   change?.addEventListener('click', () => {
@@ -34890,6 +35148,7 @@ function unplacedReviews(pins) {
 // (drawPageVerdicts, first).
 function marks() {
   if (isMarkdownDoc()) {
+    syncReviewRoute(null);
     drawPinMarks();
     drawChips();
     return;
@@ -34987,6 +35246,7 @@ function marks() {
       place.page.appendChild(mark);
     });
   }); // the tip carries the note
+  syncReviewRoute(unplaced);
   if (unplaced.length || $$('#doc .review-unplaced').length) unplacedReviews(unplaced);
   if (missing.length)
     void recoverQuotes(missing, () => {
@@ -35107,6 +35367,16 @@ function focusCard(id) {
   );
   if (target) target.focus({ preventScroll: true });
 } // a result row (pins/view-review-pick.ts): its box, or its first link when the box is off
+function focusPageReview(id) {
+  clearPassage();
+  selectReviewStop(id);
+  if (pinVerdicts().jumpToLine(id)) return;
+  const button = findMaybe($('#doc'), '[data-act="mark-jump"][data-id="' + id + '"]', HTMLElement);
+  const target = button?.closest('.mark');
+  if (target instanceof HTMLElement) placeReadingMark(target);
+  else if (button) placeReadingMark(button);
+}
+
 // Scrolls the mark of pin id into view and flashes it (switching to the pin's document first) - its first piece, where
 // its badge stands, when the mark is drawn as several. A page is a fallback only when it still describes the pin;
 // a mark withheld because the PDF changed must not send the reader to an old page number.
@@ -35287,6 +35557,7 @@ function visitPin(id, fromMark = false, piece) {
   revealCard(id, true);
   makePinRoom();
   syncPinWalk(id);
+  selectReviewStop(id);
   jumpToCard(id);
   if (fromMark && !isMarkdownDoc()) {
     const mark = piece?.isConnected ? piece : findMaybe(document, '.mark[data-pin="' + id + '"]', HTMLElement);
@@ -51336,15 +51607,18 @@ document.addEventListener('click', (event) => {
     case 'revision-whole':
       setRevisionWhole(!COMPARISON_SCOPE.whole);
       break;
+    case 'review-step':
     case 'mark-jump':
       if (id !== null) {
         // Settle the list and manuscript first: revealing a card can replace the badge and resize the pane.
         if (SIDE_OPEN) visitPin(id, true, hit?.piece);
+        if (control.dataset.act === 'review-step') focusPageReview(id);
         openMarkReview(
           id,
           event.detail === 0,
           {
             confirmPin,
+            jumpPin,
             openReply,
             showInlineChange,
             showCard(pin, keyboard) {

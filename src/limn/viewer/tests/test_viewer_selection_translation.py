@@ -314,12 +314,18 @@ class SelectionTranslation(BrowserBase):
         expect(page.locator("#note")).to_have_value(note)
         expect(page.locator("#composer").locator(RESULT)).to_have_text(long_text)
 
-    def delayed_note(self, note):
+    def delayed_note(self, note, *, with_badge=False):
         """Open a resolved selection with a note while the PDF text layer is still loading."""
         from playwright.sync_api import expect
 
         page = self.view()
         page.evaluate(TEXT_GATE)
+        if with_badge:
+            # Badge placement can read page text as soon as the mark appears. Gate that read too.
+            pin = {"file": str(self.main), "page": 1, "lo": 12, "hi": 13, "frac": [0.6, 0.3, 0.2, 0.05]}
+            add_pin({**pin, "note": "Earlier reading."}, actor(self.WHO))
+            page.evaluate("loadPins()")
+            page.locator(".mark button.mark-jump").wait_for()
         popover = self.drag(page, wait_for_text=False, wait_for_idle=False)
         expect(page.locator("#c-quote .q-t")).to_have_text("Line 5")
         popover.get_by_role("textbox").fill(note)
@@ -418,10 +424,8 @@ class SelectionTranslation(BrowserBase):
 
     def test_cancelling_a_badge_move_keeps_the_pending_passage(self):
         """Relocating another pin leaves the draft's original drag available for translation."""
-        pin = {"file": str(self.main), "page": 1, "lo": 12, "hi": 13, "frac": [0.6, 0.3, 0.2, 0.05]}
-        add_pin({**pin, "note": "Earlier reading."}, actor(self.WHO))
         note = "Check the station name."
-        page = self.delayed_note(note)
+        page = self.delayed_note(note, with_badge=True)
         badge = page.locator(".mark button.mark-jump")
         badge.drag_to(page.locator("#p1"), target_position={"x": 240, "y": 410})
         page.locator("#banner [data-act=rp-apply]").wait_for()

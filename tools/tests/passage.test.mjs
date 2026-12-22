@@ -84,3 +84,17 @@ test('a short selection can find a heavily rewritten item using separated runs i
   const index = passageIndex([shore, target]);
   assert.equal(index.find('십개월', head)?.page, 2);
 });
+
+test('ambiguous and oversized indexes explain why the reviewer has no mark', () => {
+  const reasons = [];
+  for (const pages of [
+    [wind, wind],
+    [wind, 'x'.repeat(500000)],
+  ]) {
+    assert.equal(
+      passageIndex(pages).find('해풍', old, (reason) => reasons.push(reason)),
+      null,
+    );
+  }
+  assert.deepEqual(reasons, ['ambiguous', 'limit']);
+});

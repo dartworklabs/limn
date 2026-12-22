@@ -1525,6 +1525,92 @@ class PinReading(SearchBase):
         page.evaluate("()=>{setReviewAll([]);drawPins();marks()}")
         self.assertEqual(page.locator(".review-unplaced").count(), 0)
 
+    def test_document_review_order_survives_redraw_and_missing_locations(self):
+        page = self.view()
+        page.evaluate("""() => {
+          const pin = {doc:DOC,file:'a.tex',kind:'paragraph',via:'synctex',scope:'para',lo:4,hi:4,
+            state:'review',note:'Read',close_reply:'Updated',page:3,est:true,
+            frac:[0.1,0.5,0.4,0.3],quote:'quiet dawn',anchor:{head:'A quiet dawn; the first reading arrives later.'}};
+          setReviewAll([{...pin,id:888,quote:'',anchor:{head:'Deleted'}},
+            {...pin,id:887,doc:'other'}, {...pin,id:889,page:9,quote:'',anchor:{}},
+            {...pin,id:890,page:1,quote:'vanished station',anchor:{}},{...pin,id:891}]);
+          setSide(false);setShowAll(false);selectSection('review');drawPins();marks();
+        }""")
+        page.wait_for_selector('#p1 .mark.rv.sentence button[data-id="891"]', timeout=5000)
+        self.assertEqual(
+            page.locator(".review-stops button").all_text_contents(), ["#891", "#890 ?", "#888 ?", "#889 ?"]
+        )
+        for pin, reason in [(891, ""), (890, "저장된 구절"), (888, "인용문이 없고"), (889, "9쪽")]:
+            page.locator(".review-next").click(timeout=3000)
+            panel = page.locator(f'.mark-review[data-id="{pin}"]')
+            self.assertTrue(panel.locator(".mark-reply").is_visible())
+            self.assertTrue(panel.locator(".mark-confirm").is_visible())
+            if reason:
+                self.assertIn(reason, panel.locator(".review-reason").inner_text())
+                self.assertTrue(panel.locator(".review-locate").is_visible())
+            self.assertFalse(page.evaluate("SIDE_OPEN"))
+            page.evaluate("marks()")
+            self.assertEqual(page.locator(".review-stops [aria-current]").get_attribute("data-id"), str(pin))
+        self.assertTrue(page.is_disabled(".review-next"))
+        page.locator(".review-prev").click(timeout=3000)
+        page.evaluate("()=>{setReviewAll(REVIEW_ALL.filter(pin=>pin.id!==888));drawPins();marks()}")
+        self.assertEqual(page.locator(".review-next").get_attribute("data-id"), "889")
+        page.evaluate("()=>{setReviewAll([]);drawPins();marks()}")
+        self.assertEqual(page.locator(".review-route").count(), 0)
+
+    NUMBER = """() => {
+      markBadgeSides();markBadgeSides();   // a second pass keeps the place
+      const page=document.querySelector('#p1').getBoundingClientRect();
+      const mark=document.querySelector('.mark.rv.quoted').getBoundingClientRect();
+      const badge=document.querySelector('.mark.rv.quoted button').getBoundingClientRect();
+      const ink=pageInk(1);
+      return {
+        read:ink.length>0, shown:badge.left>=0 && badge.right<=innerWidth,
+        dx:mark.left-badge.right, dy:mark.top-badge.bottom, h:badge.height,
+        covers:ink.some(([x,y,w,h])=>page.left+x*page.width<badge.right && page.left+(x+w)*page.width>badge.left
+          && page.top+y*page.height<badge.bottom && page.top+(y+h)*page.height>badge.top),
+      };
+    }"""
+
+    def review_number(self, quote):
+        """The page with one pin awaiting review on `quote`, its passage found in the PDF."""
+        page = self.view()
+        page.evaluate(
+            """(quote) => {
+          const pin = {id:505,doc:DOC,file:'a.tex',kind:'paragraph',via:'synctex',scope:'para',lo:4,hi:4,
+            state:'review',note:'Read',page:1,est:true,frac:[0.1,0.5,0.4,0.3],quote};
+          setReviewAll([pin]);setSide(false);drawPins();marks();
+        }""",
+            quote,
+        )
+        page.wait_for_selector("#p1 .mark.rv.quoted button", timeout=5000)
+        return page
+
+    def test_a_mid_line_number_stays_on_its_marks_corner(self):
+        """The only room free of text is the page's margin, far from a mark in the middle of a line: a number there no
+        longer says which mark it names. It stays on the corner at every window width, wholly shown."""
+        page = self.review_number("the Tide table hangs by the door")
+        for width in (1440, 320, 390, 1440):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 800})
+                settle(page)
+                got = page.evaluate(self.NUMBER)
+                self.assertTrue(got["read"] and got["shown"], got)
+                self.assertTrue(-12 < got["dx"] < 0 and -8 < got["dy"] < 0, got)
+
+    def test_a_number_at_the_start_of_a_line_stands_beside_the_text(self):
+        """The margin is right there, so the number steps into it: it covers no letter and still touches its mark's
+        side, at every window width."""
+        page = self.review_number("The tide turns twice a day")
+        for width in (1440, 390, 1440):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": 800})
+                settle(page)
+                got = page.evaluate(self.NUMBER)
+                self.assertTrue(got["read"] and got["shown"], got)
+                self.assertFalse(got["covers"], got)
+                self.assertLess(got["dx"], got["h"], got)
+
     def test_review_recovery_rejects_competing_passages(self):
         page = self.view()
         result = page.evaluate(r"""()=>{
