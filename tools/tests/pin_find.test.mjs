@@ -49,6 +49,9 @@ test('a syllable still being typed reads as what it may become, and a letter tha
   };
   assert.equal(finds('미', '밀도'), true);
   assert.equal(finds('갑', '가방'), true);
+  assert.equal(finds('고', '과학'), true);
+  assert.equal(finds('그', '긔'), true);
+  assert.equal(finds('가', '개'), false);
   assert.equal(finds('값', '갑시다'), true);
   assert.equal(finds('달', '닭'), true);
   assert.equal(finds('유삳', '유사도'), true);

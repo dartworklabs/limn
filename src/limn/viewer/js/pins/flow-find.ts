@@ -1,27 +1,18 @@
 /** Finding a pin in the list (docs/handbook/viewer.md §핀 찾기): the magnifier in the list's row of tools turns the row into
  * a field, and what is typed narrows the three tabs. The field stands outside the parts drawPins draws again, so a poll
  * keeps its text, its focus and a composition. */
-import {
-  COARSE_POINTER_QUERY,
-  DONE_ALL,
-  OPEN_ALL,
-  OPEN_CARDS,
-  REVIEW_ALL,
-  THREAD_OPEN,
-  findAnyPin,
-  imeKey,
-} from '../app/state.ts';
+import { COARSE_POINTER_QUERY, OPEN_CARDS, THREAD_OPEN, findAnyPin, imeKey } from '../app/state.ts';
 import { pdoc } from '../documents/state.ts';
 import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { setSide } from '../layout/flow.ts';
 import { $, findAll, findMaybe } from '../platform/dom.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { announce } from '../platform/notices.ts';
-import { drawPins, focusCard, listsFromTop } from './flow-list.ts';
+import { drawPins, findPins, focusCard, listsFromTop } from './flow-list.ts';
 import { FIND, finding, setFind } from './state-find.ts';
 import { ARC_OPEN } from './view-cards.ts';
 import { MESSAGE_OPEN, threadOf } from './view-card-parts.ts';
-import { forgetFolds, readFind } from './view-find.ts';
+import { forgetFolds } from './view-find.ts';
 import { revealListRow } from './view-walk.ts';
 
 const field = $('#find-q');
@@ -47,7 +38,7 @@ function sayFound() {
 function lookFor(query: string) {
   const narrowed = finding();
   setFind({ query, guest: null });
-  readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL));
+  findPins();
   if (!narrowed && !finding()) return; // spaces or a letter still being composed: the whole list stands as it is
   drawPins();
   listsFromTop();
@@ -85,8 +76,7 @@ function clearFind() {
 function showFound(id: number, place: string | undefined) {
   const pin = findAnyPin(id);
   if (!pin || !place) return;
-  const held = !!document.activeElement?.closest('.find-in'),
-    said = place.startsWith('t:') && String(threadOf(pin)[Number(place.slice(2))]?.text || '').trim(),
+  const said = place.startsWith('t:') && String(threadOf(pin)[Number(place.slice(2))]?.text || '').trim(),
     explains = place === 'reply' || (!!said && said === String(pin.close_reply || '').trim());
   const row = () => findMaybe(document, '#list :is(.pin,.arc-row,.rv-row)[data-id="' + id + '"]', HTMLElement);
   if (row()?.matches('.arc-row')) ARC_OPEN.add((place === 'note' ? 'o:' : explains ? 'r:' : 't:') + id);
@@ -100,7 +90,7 @@ function showFound(id: number, place: string | undefined) {
   drawPins();
   const drawn = row();
   if (drawn) revealListRow(drawn);
-  if (held) focusCard(id); // the line that was pressed is gone
+  focusCard(id); // the line that was pressed is gone
 }
 
 field.addEventListener('input', () => lookFor(field.value));
@@ -116,9 +106,9 @@ field.addEventListener('keydown', (event: KeyboardEvent) => {
     // On touch the key puts the keyboard away; with a real one the focus goes on to the first result.
     if (COARSE_POINTER_QUERY.matches) field.blur();
     else {
-      // the tabs out of view keep their cards drawn
+      // The tabs out of view keep their cards drawn, and a pin gone to from outside stands among the results.
       const first = findAll(document, '#list [data-id]:is(.pin,.arc-row,.rv-row)', HTMLElement).find(
-        (row) => row.getClientRects().length,
+        (row) => row.getClientRects().length && (!finding() || FIND.hits.has(Number(row.dataset.id))),
       );
       if (first) focusCard(Number(first.dataset.id));
     }

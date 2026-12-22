@@ -364,10 +364,18 @@ function toggleSection(key: string | undefined) {
 // and the banners of platform/notices.ts, keeping a focus that was in one) - and, while the changes view shows a pin,
 // its guide line's buttons, whose [확인] follows that pin's state (drawPinGuideActions). The status line's review
 // arrivals follow the review list it draws: those whose pins left it go, with [검토 M]'s dot (dropStaleReview).
+/** Reads what the find holds, over every pin and as the tabs may list them now. */
+function findPins() {
+  readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL), () =>
+    (MENTION_ONLY ? OPEN_ALL.concat(REVIEW_ALL).filter(mentionsMe) : listOpen().concat(listReview())).concat(
+      listDone(),
+    ),
+  );
+}
 /** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. */
 function drawPins() {
   dropStaleReview();
-  readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL));
+  findPins();
   // the rows in the list's view: one of them is put back where it stood once the cards are drawn (lazyCards)
   const keep = listKeep();
   const openListed = listOpen(),
@@ -1086,6 +1094,7 @@ export {
   focusCard,
   currentSection,
   listsFromTop,
+  findPins,
   gotoPinRef,
   gotoReview,
   focusPageReview,

@@ -291,8 +291,47 @@ class FindFlows(FindBase):
         )
         self.assertEqual(page.evaluate(ticked), [self.waiting])
         page.click("#rv-go")
-        until(page, "REVIEW_ALL.length === 1")
-        self.assertEqual(page.evaluate("REVIEW_ALL.map(p => p.id)"), [other])
+        page.evaluate("dispatchEvent(new Event('pagehide'))")  # the undo's time is over: what was confirmed is sent
+        until(page, "async () => {await loadPins(); return DONE_ALL.length === 2;}")
+        self.assertEqual(
+            page.evaluate("[REVIEW_ALL, DONE_ALL].map(l => l.map(p => p.id).sort((a, b) => a - b))"),
+            [[other], [self.waiting, self.done]],
+        )
+
+    def test_a_pin_gone_to_is_no_result(self):
+        """A review pin the words did not find, reached from the page while picking: [모두 고르기] leaves it out though its
+        row stands there, and Enter in the field passes it by."""
+        other = self.pin(2, "표를 고쳐 주세요")
+        self.close(other, "고쳤습니다")
+        page = self.show()
+        page.click("#sheet-tabs [data-sec=review]")
+        self.find(page, "표본")
+        page.click("#review-pick")
+        page.evaluate("id => gotoPinRef(id)", other)
+        settle(page)
+        self.assertEqual(self.listed(page), sorted([self.waiting, other]))
+        page.click("#rv-bar .rv-all")
+        self.assertEqual(page.evaluate("[...REVIEW_PICK.keys()]"), [self.waiting])
+        self.find(page, "없는말")
+        page.evaluate("id => gotoPinRef(id)", other)
+        settle(page)
+        page.focus("#find-q")
+        page.keyboard.press("Enter")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "find-q")
+
+    def test_a_word_under_the_cut_of_an_explanation_is_said(self):
+        """Six short lines and then the word: the row cuts the explanation before it, so the row quotes it."""
+        long = self.pin(6, "줄마다 적어 주세요")
+        self.close(long, "하나\n둘\n셋\n넷\n다섯\n여섯\n바늘")
+        page = self.show()
+        page.click("#sheet-tabs [data-sec=review]")
+        self.find(page, "바늘")
+        page.click("#review-pick")
+        line = page.locator('.rv-row[data-id="%d"] .find-in' % long)
+        self.assertEqual(line.locator("mark").inner_text(), "바늘")
+        line.click()
+        settle(page)
+        self.assertEqual(line.count(), 0)
 
     def test_enter_goes_to_the_first_result_of_the_tab_on_screen(self):
         """Enter reaches a card of the review tab though the open tab holds the word too, and a compact card in a narrow
@@ -486,6 +525,13 @@ class FindDocuments(FindBase):
         settle(page)
         self.assertEqual((self.listed(page), self.query(page)), ([self.other], "심사위원"))
         self.assertEqual(page.get_attribute("#all-docs", "aria-pressed"), "true")
+
+    def test_a_letter_being_composed_is_read_for_the_document_on_screen(self):
+        """원 stands in the other document's pin (심사위원); here it is on its way to 워낙, whose pin stays listed."""
+        far = self.pin(6, "워낙 깁니다")
+        page = self.show()
+        self.find(page, "원")
+        self.assertEqual(self.listed(page), [far])
 
     def test_pins_that_call_me_lead_out_to_the_rest(self):
         """Over [나를 부른 핀] the way out is of that filter, not of the document."""

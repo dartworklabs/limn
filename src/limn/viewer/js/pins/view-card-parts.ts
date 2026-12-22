@@ -440,6 +440,12 @@ const MESSAGE_OPEN = new Set<string>();
 function longMessage(text: string) {
   return text.length > 280 || text.split('\n').length > 6;
 }
+/** Whether a message shows its text at an offset while it is cut: in its first six lines, on the narrowest card too. */
+function messageShows(text: string, from: number) {
+  if (!longMessage(text)) return true;
+  const lines = text.slice(0, from).split('\n');
+  return lines.reduce((count, line) => count + Math.max(1, Math.ceil(line.length / 24)), 0) <= 6;
+}
 function messageBody(entry: Pick<ThreadEntry, 'text' | 'mentions'>, key: string) {
   const long = longMessage(String(entry.text || '')),
     open = !key || MESSAGE_OPEN.has(key);
@@ -512,7 +518,7 @@ function placeInView(pin: Pin, key: string, from: number, wide: boolean): boolea
   const index = Number(key.slice(2)),
     text = String(threadOf(pin)[index]?.text || '');
   if (!THREAD_OPEN.has(pin.id) && index < threadOf(pin).length - (wide ? 3 : 1)) return false;
-  return !longMessage(text) || MESSAGE_OPEN.has(pin.id + ':' + index) || from < 120;
+  return messageShows(text, from) || MESSAGE_OPEN.has(pin.id + ':' + index);
 }
 function threadHtml(pin: Pin, wide: boolean) {
   const thread = threadOf(pin),
@@ -547,7 +553,7 @@ function reviewerLabel(pin: Pin) {
 
 export {
   placeInView,
-  longMessage,
+  messageShows,
   MESSAGE_OPEN,
   addressedTag,
   assigneeOf,

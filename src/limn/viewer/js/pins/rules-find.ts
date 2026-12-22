@@ -83,14 +83,19 @@ function findTerms(query: string): FindTerm[] {
     .filter(Boolean)
     .map((word) => findTerm(word));
 }
-/** What a syllable still being typed may become: 미 is on its way to 밀, and 갑 to 가방. */
+// The compound vowels a vowel still grows into, as how many more there are after it: ㅗ to ㅘ ㅙ ㅚ, ㅜ to ㅝ ㅞ ㅟ, ㅡ to ㅢ.
+const VOWEL_GROWS: Readonly<Record<number, number>> = { 8: 3, 13: 3, 18: 1 };
+/** What a syllable still being typed may become: 미 is on its way to 밀, 고 to 과, and 갑 to 가방. */
 function syllableAhead(syllable: string): string | null {
   const code = syllable.charCodeAt(0);
   if (code < HANGUL_FIRST || code > HANGUL_LAST) return null;
   const final = (code - HANGUL_FIRST) % FINALS,
     bare = code - final;
   const span = (from: number, to: number) => '[' + String.fromCharCode(from) + '-' + String.fromCharCode(to) + ']';
-  if (!final) return span(code, code + FINALS - 1);
+  if (!final) {
+    const vowel = ((code - HANGUL_FIRST) % SYLLABLES_PER_INITIAL) / FINALS;
+    return span(code, code + ((VOWEL_GROWS[vowel] || 0) + 1) * FINALS - 1);
+  }
   const [stays, initial] = FINAL_MOVES[final],
     next = HANGUL_FIRST + initial * SYLLABLES_PER_INITIAL;
   return `(?:${span(code, bare + (FINAL_GROWS[final] || final))}|${String.fromCharCode(bare + stays)}${span(next, next + SYLLABLES_PER_INITIAL - 1)})`;

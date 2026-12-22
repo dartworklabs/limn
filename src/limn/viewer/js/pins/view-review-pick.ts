@@ -8,8 +8,8 @@ import { canConfirmReview } from '../documents/view-meta.ts';
 import { pastPlace, pinPlace } from '../pdf/view-figure.ts';
 import { pinHasComparison, isMarkdownPin, pdoc } from '../documents/state.ts';
 import { suggestBadge } from '../composer/flow-suggest.ts';
-import { MESSAGE_OPEN, docChip, fmtText, isQuestion, locText, longMessage, messageBody } from './view-card-parts.ts';
-import { foundLine } from './view-find.ts';
+import { MESSAGE_OPEN, docChip, fmtText, isQuestion, locText, messageBody, messageShows } from './view-card-parts.ts';
+import { foundLine, isFound } from './view-find.ts';
 import type { Html } from '../platform/markup.ts';
 import { $, findElement, focusedElement, findClosest } from '../platform/dom.ts';
 import { verdictOf, lineRange, reviewClose, type ReviewClose } from '../app/rules-pins.ts';
@@ -61,7 +61,7 @@ function canPickReviews(list: Pin[]): boolean {
 function reviewCandidates(list: Pin[]) {
   const groups = new Map<string, Pin[]>();
   for (const pin of list) {
-    const key = pinHasComparison(pin) && reviewCandidateKey(pin, pdoc(pin));
+    const key = isFound(pin) && pinHasComparison(pin) && reviewCandidateKey(pin, pdoc(pin));
     if (!key) continue;
     const group = groups.get(key);
     if (group) group.push(pin);
@@ -75,12 +75,13 @@ function reviewCandidates(list: Pin[]) {
     });
 }
 
-/** Keep pending checks, uncertain matches and sensitive edits out of bulk actions. */
+/** Keep pending checks, uncertain matches and sensitive edits out of bulk actions, and a pin the find did not find but
+ * that was gone to: its own box is there to tick. */
 function bulkReviews(list: Pin[]) {
   const separate = new Set(
     reviewCandidates(list).flatMap((group) => (!group.edit || group.edit.separate ? group.pins : [])),
   );
-  return list.filter((pin) => showsResult(pin) && !separate.has(pin));
+  return list.filter((pin) => isFound(pin) && showsResult(pin) && !separate.has(pin));
 }
 
 /** Paint one verified replacement and keep each original request and individual checkbox below it. */
@@ -154,7 +155,7 @@ ${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
     (place, from) =>
       place.key === 'id' ||
       (place.key === 'note' && (read || grouped || (from < 60 && !place.text.slice(0, from).includes('\n')))) ||
-      (place.text.trim() === reply && (from < 120 || !longMessage(reply) || MESSAGE_OPEN.has('rv:' + pin.id))),
+      (place.text.trim() === reply && (messageShows(reply, from) || MESSAGE_OPEN.has('rv:' + pin.id))),
     (place) => place.text.trim() === reply,
   );
   return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\

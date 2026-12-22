@@ -30816,6 +30816,12 @@ const MESSAGE_OPEN = new Set();
 function longMessage(text) {
   return text.length > 280 || text.split('\n').length > 6;
 }
+/** Whether a message shows its text at an offset while it is cut: in its first six lines, on the narrowest card too. */
+function messageShows(text, from) {
+  if (!longMessage(text)) return true;
+  const lines = text.slice(0, from).split('\n');
+  return lines.reduce((count, line) => count + Math.max(1, Math.ceil(line.length / 24)), 0) <= 6;
+}
 function messageBody(entry, key) {
   const long = longMessage(String(entry.text || '')),
     open = !key || MESSAGE_OPEN.has(key);
@@ -30888,7 +30894,7 @@ function placeInView(pin, key, from, wide) {
   const index = Number(key.slice(2)),
     text = String(threadOf(pin)[index]?.text || '');
   if (!THREAD_OPEN.has(pin.id) && index < threadOf(pin).length - (wide ? 3 : 1)) return false;
-  return !longMessage(text) || MESSAGE_OPEN.has(pin.id + ':' + index) || from < 120;
+  return messageShows(text, from) || MESSAGE_OPEN.has(pin.id + ':' + index);
 }
 function threadHtml(pin, wide) {
   const thread = threadOf(pin),
@@ -30986,14 +30992,19 @@ function findTerms(query) {
     .filter(Boolean)
     .map((word) => findTerm(word));
 }
-/** What a syllable still being typed may become: 미 is on its way to 밀, and 갑 to 가방. */
+// The compound vowels a vowel still grows into, as how many more there are after it: ㅗ to ㅘ ㅙ ㅚ, ㅜ to ㅝ ㅞ ㅟ, ㅡ to ㅢ.
+const VOWEL_GROWS = { 8: 3, 13: 3, 18: 1 };
+/** What a syllable still being typed may become: 미 is on its way to 밀, 고 to 과, and 갑 to 가방. */
 function syllableAhead(syllable) {
   const code = syllable.charCodeAt(0);
   if (code < HANGUL_FIRST || code > HANGUL_LAST) return null;
   const final = (code - HANGUL_FIRST) % FINALS,
     bare = code - final;
   const span = (from, to) => '[' + String.fromCharCode(from) + '-' + String.fromCharCode(to) + ']';
-  if (!final) return span(code, code + FINALS - 1);
+  if (!final) {
+    const vowel = ((code - HANGUL_FIRST) % SYLLABLES_PER_INITIAL) / FINALS;
+    return span(code, code + ((VOWEL_GROWS[vowel] || 0) + 1) * FINALS - 1);
+  }
   const [stays, initial] = FINAL_MOVES[final],
     next = HANGUL_FIRST + initial * SYLLABLES_PER_INITIAL;
   return `(?:${span(code, bare + (FINAL_GROWS[final] || final))}|${String.fromCharCode(bare + stays)}${span(next, next + SYLLABLES_PER_INITIAL - 1)})`;
@@ -31098,8 +31109,10 @@ function pinPlaces(pin) {
   ].filter((place) => place.text);
 }
 /** Looks for the query in every pin, whatever tab or document lists it, so the other tabs and documents can say what they
- * hold. Words that find nothing as they stand are tried once more as Hangul still being typed. */
-function readFind(pins) {
+ * hold. Words that find nothing as they stand among the pins the list may show are tried once more as Hangul still being
+ * typed: what another document holds must not empty this one between two keys.
+ * @param listed the pins the list may show */
+function readFind(pins, listed) {
   const look = (terms) => {
     const hits = new Map();
     if (terms.length)
@@ -31112,10 +31125,12 @@ function readFind(pins) {
   const terms = FIND.open ? findTerms(FIND.query) : [],
     hits = look(terms);
   setFind({ terms, hits });
-  const unfinished = hits.size ? null : unfinishedTerms(terms);
+  if (!terms.length) return;
+  const here = (found) => found.size > 0 && listed().some((pin) => found.has(pin.id));
+  const unfinished = here(hits) ? null : unfinishedTerms(terms);
   if (!unfinished) return;
   const near = look(unfinished);
-  if (near.size || !unfinished.length) setFind({ terms: unfinished, hits: near });
+  if (here(near) || !hits.size) setFind({ terms: unfinished, hits: near });
 }
 /** The pins of a list that stay in it: the found ones, and those a person is at work on or was just taken to. */
 function foundIn(list) {
@@ -31124,9 +31139,13 @@ function foundIn(list) {
     (pin) => FIND.hits.has(pin.id) || pin.id === FIND.guest || pin.id === EDITOR.current?.id || pin.id === REPLY?.id,
   );
 }
+/** Whether the words found the pin: not one that only stands among the results. */
+function isFound(pin) {
+  return !finding() || FIND.hits.has(pin.id);
+}
 /** How many pins of a list the words found: the number its tab says. */
 function foundCount(list) {
-  return finding() ? list.filter((pin) => FIND.hits.has(pin.id)).length : list.length;
+  return list.filter(isFound).length;
 }
 
 /** The line of a card or row for a word it holds where it is not in view: whose text it is and the words with some of
@@ -34122,7 +34141,7 @@ function canPickReviews(list) {
 function reviewCandidates(list) {
   const groups = new Map();
   for (const pin of list) {
-    const key = pinHasComparison(pin) && reviewCandidateKey(pin, pdoc(pin));
+    const key = isFound(pin) && pinHasComparison(pin) && reviewCandidateKey(pin, pdoc(pin));
     if (!key) continue;
     const group = groups.get(key);
     if (group) group.push(pin);
@@ -34136,12 +34155,13 @@ function reviewCandidates(list) {
     });
 }
 
-/** Keep pending checks, uncertain matches and sensitive edits out of bulk actions. */
+/** Keep pending checks, uncertain matches and sensitive edits out of bulk actions, and a pin the find did not find but
+ * that was gone to: its own box is there to tick. */
 function bulkReviews(list) {
   const separate = new Set(
     reviewCandidates(list).flatMap((group) => (!group.edit || group.edit.separate ? group.pins : [])),
   );
-  return list.filter((pin) => showsResult(pin) && !separate.has(pin));
+  return list.filter((pin) => isFound(pin) && showsResult(pin) && !separate.has(pin));
 }
 
 /** Paint one verified replacement and keep each original request and individual checkbox below it. */
@@ -34215,7 +34235,7 @@ ${lucideIcon('check')}${lucideIcon('minus')}</span>${head}</label>`;
     (place, from) =>
       place.key === 'id' ||
       (place.key === 'note' && (read || grouped || (from < 60 && !place.text.slice(0, from).includes('\n')))) ||
-      (place.text.trim() === reply && (from < 120 || !longMessage(reply) || MESSAGE_OPEN.has('rv:' + pin.id))),
+      (place.text.trim() === reply && (messageShows(reply, from) || MESSAGE_OPEN.has('rv:' + pin.id))),
     (place) => place.text.trim() === reply,
   );
   return html`<div class="rv-row${read ? ' rv-read' : ''}${on ? ' on' : ''}${ok || read ? '' : ' off'}" data-id="${pin.id}" data-doc="${pdoc(pin)}">\
@@ -35320,10 +35340,18 @@ function toggleSection(key) {
 // and the banners of platform/notices.ts, keeping a focus that was in one) - and, while the changes view shows a pin,
 // its guide line's buttons, whose [확인] follows that pin's state (drawPinGuideActions). The status line's review
 // arrivals follow the review list it draws: those whose pins left it go, with [검토 M]'s dot (dropStaleReview).
+/** Reads what the find holds, over every pin and as the tabs may list them now. */
+function findPins() {
+  readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL), () =>
+    (MENTION_ONLY ? OPEN_ALL.concat(REVIEW_ALL).filter(mentionsMe) : listOpen().concat(listReview())).concat(
+      listDone(),
+    ),
+  );
+}
 /** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. */
 function drawPins() {
   dropStaleReview();
-  readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL));
+  findPins();
   // the rows in the list's view: one of them is put back where it stood once the cards are drawn (lazyCards)
   const keep = listKeep();
   const openListed = listOpen(),
@@ -48352,7 +48380,7 @@ function sayFound() {
 function lookFor(query) {
   const narrowed = finding();
   setFind({ query, guest: null });
-  readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL));
+  findPins();
   if (!narrowed && !finding()) return; // spaces or a letter still being composed: the whole list stands as it is
   drawPins();
   listsFromTop();
@@ -48390,8 +48418,7 @@ function clearFind() {
 function showFound(id, place) {
   const pin = findAnyPin(id);
   if (!pin || !place) return;
-  const held = !!document.activeElement?.closest('.find-in'),
-    said = place.startsWith('t:') && String(threadOf(pin)[Number(place.slice(2))]?.text || '').trim(),
+  const said = place.startsWith('t:') && String(threadOf(pin)[Number(place.slice(2))]?.text || '').trim(),
     explains = place === 'reply' || (!!said && said === String(pin.close_reply || '').trim());
   const row = () => findMaybe(document, '#list :is(.pin,.arc-row,.rv-row)[data-id="' + id + '"]', HTMLElement);
   if (row()?.matches('.arc-row')) ARC_OPEN.add((place === 'note' ? 'o:' : explains ? 'r:' : 't:') + id);
@@ -48405,7 +48432,7 @@ function showFound(id, place) {
   drawPins();
   const drawn = row();
   if (drawn) revealListRow(drawn);
-  if (held) focusCard(id); // the line that was pressed is gone
+  focusCard(id); // the line that was pressed is gone
 }
 
 field.addEventListener('input', () => lookFor(field.value));
@@ -48421,9 +48448,9 @@ field.addEventListener('keydown', (event) => {
     // On touch the key puts the keyboard away; with a real one the focus goes on to the first result.
     if (COARSE_POINTER_QUERY.matches) field.blur();
     else {
-      // the tabs out of view keep their cards drawn
+      // The tabs out of view keep their cards drawn, and a pin gone to from outside stands among the results.
       const first = findAll(document, '#list [data-id]:is(.pin,.arc-row,.rv-row)', HTMLElement).find(
-        (row) => row.getClientRects().length,
+        (row) => row.getClientRects().length && (!finding() || FIND.hits.has(Number(row.dataset.id))),
       );
       if (first) focusCard(Number(first.dataset.id));
     }

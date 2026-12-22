@@ -42,8 +42,10 @@ function pinPlaces(pin: Pin): FindPlace[] {
   ].filter((place) => place.text);
 }
 /** Looks for the query in every pin, whatever tab or document lists it, so the other tabs and documents can say what they
- * hold. Words that find nothing as they stand are tried once more as Hangul still being typed. */
-function readFind(pins: Pin[]) {
+ * hold. Words that find nothing as they stand among the pins the list may show are tried once more as Hangul still being
+ * typed: what another document holds must not empty this one between two keys.
+ * @param listed the pins the list may show */
+function readFind(pins: Pin[], listed: () => Pin[]) {
   const look = (terms: typeof FIND.terms) => {
     const hits = new Map<number, FindHit[][]>();
     if (terms.length)
@@ -56,10 +58,12 @@ function readFind(pins: Pin[]) {
   const terms = FIND.open ? findTerms(FIND.query) : [],
     hits = look(terms);
   setFind({ terms, hits });
-  const unfinished = hits.size ? null : unfinishedTerms(terms);
+  if (!terms.length) return;
+  const here = (found: typeof hits) => found.size > 0 && listed().some((pin) => found.has(pin.id));
+  const unfinished = here(hits) ? null : unfinishedTerms(terms);
   if (!unfinished) return;
   const near = look(unfinished);
-  if (near.size || !unfinished.length) setFind({ terms: unfinished, hits: near });
+  if (here(near) || !hits.size) setFind({ terms: unfinished, hits: near });
 }
 /** The pins of a list that stay in it: the found ones, and those a person is at work on or was just taken to. */
 function foundIn(list: Pin[]): Pin[] {
@@ -68,9 +72,13 @@ function foundIn(list: Pin[]): Pin[] {
     (pin) => FIND.hits.has(pin.id) || pin.id === FIND.guest || pin.id === EDITOR.current?.id || pin.id === REPLY?.id,
   );
 }
+/** Whether the words found the pin: not one that only stands among the results. */
+function isFound(pin: Pin) {
+  return !finding() || FIND.hits.has(pin.id);
+}
 /** How many pins of a list the words found: the number its tab says. */
 function foundCount(list: Pin[]) {
-  return finding() ? list.filter((pin) => FIND.hits.has(pin.id)).length : list.length;
+  return list.filter(isFound).length;
 }
 
 /** The line of a card or row for a word it holds where it is not in view: whose text it is and the words with some of
@@ -193,4 +201,4 @@ ${elsewhere ? html`<button type="button" class="btn-sm btn-soft" data-act="${MEN
   settleFocus();
 }
 
-export { readFind, foundIn, foundCount, foundLine, paintFound, drawFindNone, forgetFolds };
+export { readFind, foundIn, isFound, foundCount, foundLine, paintFound, drawFindNone, forgetFolds };

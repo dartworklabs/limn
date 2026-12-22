@@ -348,6 +348,7 @@ def js_thread() -> str:
                 "stampSpan",
                 "messageBody",
                 "longMessage",
+                "messageShows",
                 "isAgent",
                 "isQuestion",
                 "assigneeOf",
