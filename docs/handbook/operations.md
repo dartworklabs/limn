@@ -306,6 +306,7 @@ Limn은 미공개 원고와 공저자의 메모를 다룬다. 그래서 기본�
 | --- | --- |
 | 바인딩 주소 | 기본 `127.0.0.1`. loopback이 아닌 `--bind`(예: `0.0.0.0`)는 인증 프록시 뒤의 `--auth trusted-proxy`일 때만 받는다. 아니면 서버가 시작을 거부한다. `--i-know-this-is-insecure`로 넘길 수 있지만 크게 경고한다 |
 | 외부 노출 | `tailscale serve`(`tailscale` 방식)나 인증 리버스 프록시(`--auth trusted-proxy`)를 쓴다. **`tailscale funnel`은 금지**다. funnel은 공인 인터넷에 노출한다 |
+| 노출 권한 | 기기의 serve 설정은 root와 tailscale operator만 바꾼다. 다른 계정은 관리자가 설치한 `limn-tailnet`으로 정해진 대역에서 자기 포트만 열고 내린다. Limn은 다른 sudo 명령을 부르지 않는다([instances.md](instances.md) §운영자가 아닌 계정의 테일넷 공개) |
 | 노출 후 검증 | 두 가지를 확인해야 "노출됐다"고 보고한다. (1) 테일넷 안에서 그 URL에 `curl`하면 `200`이다. (2) 공인 IP나 테일넷 밖 경로로는 연결이 실패한다. 즉 `tailscale serve status`가 "Funnel"이 아니라 "tailnet only"로 뜬다 |
 | 인증 | 인스턴스마다 신원 방식 하나(`--auth`). 기본 `tailscale`은 테일넷이 경계이고 헤더로 누가 했는지 기록한다. 에이전트는 API 토큰(`limn token create`)을 쓴다. 서버 머신의 에이전트는 토큰 파일(`limn token create <이름> --save`)을 쓰고, 그 뒤 인스턴스마다 `AGENT_LOOPBACK=0`을 둔다([instances.md](instances.md) §서버 머신의 에이전트: 토큰 파일). 들어올 사람은 `--allow`·`--members-only`로, 바꿀 수 있는 일은 역할(`limn member`)로 좁힌다 |
 | 요청 경계 | 응답 전에 본문을 끝까지 읽고 오류 뒤에는 연결을 닫는다(요청 밀반입 차단). `Transfer-Encoding`은 거부한다. 교차 출처 `Origin`과 낯선 `Host`는 `403`이다. 본문 있는 POST는 JSON만 받는다. 상세는 [api.md](api.md) §요청 형식과 경계와 아래 'Host·Origin 검사' 절 |

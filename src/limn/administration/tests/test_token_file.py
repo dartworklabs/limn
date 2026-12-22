@@ -748,6 +748,9 @@ entry()
         line, r = self.status_local_line()
         self.assertEqual(self.sent_tokens(), "", "the token went to another account's listener")
         self.assertIn("not sent", r.stdout)
+        (net / "tcp").write_text(head + row % (self.port, me) + row % (self.port, other), encoding="utf-8")
+        self.status_local_line()
+        self.assertEqual(self.sent_tokens(), "", "another account listens there too")
         (net / "tcp").write_text(head + row % (self.port, me), encoding="utf-8")
         line, _ = self.status_local_line()
         self.assertTrue(line.endswith("→ 200"), line)
@@ -755,7 +758,7 @@ entry()
         self.curl_stdin.unlink()
         (net / "tcp").unlink()
         stubs = self.box.root / "bin"
-        for mine, others, sent in (("", "", False), ("123", "456", False), ("123", "", True)):
+        for mine, others, sent in (("", "", False), ("", "456", False), ("123", "456", False), ("123", "", True)):
             (stubs / "lsof").write_text(
                 '#!/usr/bin/env bash\ncase " $* " in *" -u ^"*) printf "%s";; *) printf "%s";; esac\n' % (others, mine)
             )

@@ -79,7 +79,7 @@ cmd_run() {
 }
 
 start_instance() { # start_instance <name> <serve 0|1>
-    local n=$1 serve=$2 rc=0
+    local n=$1 serve=$2 rc=0 held=0
     ensure_conf_link "$n"
     load "$n" || die "could not read the config: $n"
     ensure_unit
@@ -87,6 +87,8 @@ start_instance() { # start_instance <name> <serve 0|1>
     sysu start "$(unit_of "$n")" || die "start failed: journalctl --user -u $(unit_of "$n")"
     say "$(unit_of "$n") starting — waiting for 127.0.0.1:$C_PORT to respond (the first boot waits for the build, up to ${WAIT_S}s)"
     wait_ready "$n" "$C_PORT" || rc=$?
+    own_listener "$C_PORT" || held=$?
+    [[ $held -ne 2 ]] || die "another account's server is on 127.0.0.1:$C_PORT, so '$n' cannot run there — $OTHER_PAIR"
     case $rc in
         0) say "127.0.0.1:$C_PORT 200" ;;
         2) die "the unit failed: journalctl --user -u $(unit_of "$n") -n 50" ;;

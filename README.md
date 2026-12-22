@@ -356,6 +356,15 @@ can bring back old pins and give previous members access to the new manuscript.
 | Stop the service, keeping the Tailscale Serve entry | `limn stop paper2` |
 | Update Limn and restart running instances | `limn update` |
 
+**On a server several people share**, only root and the one account set as Tailscale's operator can change
+Tailscale Serve. If `limn add` or `limn start` stops with `Access denied: serve config denied`, ask the
+server's administrator to install `limn-tailnet`; then open the instance with `limn start paper2`.
+`limn tailnet-setup`, run from the administrator's own account, prints the commands. It is installed once per
+machine; the accounts of the chosen group can then publish their own servers without a password. That includes
+servers other than Limn, so the administrator should first read
+[the installation section of the handbook](docs/handbook/instances.md#운영자가-아닌-계정의-테일넷-공개) (in Korean)
+and choose a group of trusted accounts only.
+
 If `.limn/claims.json` assigns a document to another instance, use the URL Limn prints.
 Enable `--git-pull` only if you trust everyone who can push to the upstream branches. With it, Limn
 pulls merged changes from the upstream branch before each rebuild. Automatic pulls require local

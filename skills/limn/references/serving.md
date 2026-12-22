@@ -63,4 +63,6 @@ Other arguments (`--git-pull`, `--label`, `--accent`, …): `limn serve --help` 
 
 General guidance on serving results to a user may allow other bindings; Limn is the exception and is fixed to `127.0.0.1` + `tailscale serve` ([operations.md](https://github.com/dartworklabs/limn/blob/main/docs/handbook/operations.md) §보안 제약).
 
+**When the address cannot be opened.** `limn add` or `limn start` stops with `Access denied: serve config denied` when this account may not change Tailscale Serve on this machine. Tell the person that an administrator can allow it once per machine: run `limn tailnet-setup` from the administrator's own account and follow what it prints. `limn start <name>` opens the instance after that. Do not run `sudo` yourself.
+
 **Who shows up as a person.** Opening the viewer does not register new readers; a person is recorded only after a real authorized changing POST. A reader with no stored record or pin participation is absent from people and mention candidates; the owner must explicitly register viewers with `limn member add`.

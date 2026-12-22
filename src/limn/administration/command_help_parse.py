@@ -112,6 +112,13 @@ usage: limn snippet <name>
 Print the text to paste into the manuscript repository's AGENTS.md, and the entry to commit to its .limn/claims.json.
 It only prints; no file is changed.
 """,
+    "tailnet-setup": """\
+usage: limn tailnet-setup
+
+Print the commands with which an administrator installs limn-tailnet, once per machine. The accounts of one group can then
+publish what they run - Limn or any other server - on the tailnet without root and without being the Tailscale operator.
+Run it from the administrator's own account. It only prints; nothing is installed.
+""",
     "remove": """\
 usage: limn remove <name>
 
