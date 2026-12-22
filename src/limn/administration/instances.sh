@@ -856,7 +856,7 @@ shell_path() {
 # our own server: while an instance is down another account could listen on its port (ports are predictable, they
 # are in the ledger) and read the Authorization header. Linux: the uid column of /proc/net/tcp and tcp6
 # (LIMN_PROC_NET points elsewhere in tests). Elsewhere (macOS): lsof, split into this account's listeners and
-# anyone else's. Neither available: no.
+# anyone else's. Neither available: no. `limn wait` asks it through the internal command _own-listener.
 own_listener() {
     local port=$1 uid net=${LIMN_PROC_NET:-/proc/net}
     uid=$(id -u)
@@ -1092,6 +1092,7 @@ main() {
         update) cmd_update "$@" ;;
         _auto-refresh-unit) ensure_unit ;;
         _auto-ready) auto_ready "$@" ;;
+        _own-listener) own_listener "$@" ;;
         list | ls) cmd_list ;;
         status) cmd_status "$@" ;;
         url) cmd_url "$@" ;;

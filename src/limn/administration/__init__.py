@@ -7,6 +7,7 @@ if TYPE_CHECKING:
     from .command_help_parse import command_help as command_help
     from .demo_service import run_demo as run_demo
     from .document_claims_service import startup_claims as startup_claims
+    from .instance_config_store import CliError as CliError
     from .members import cmd_member as cmd_member
     from .migrate import main as migrate_main
     from .serve_documents import (
@@ -18,11 +19,11 @@ if TYPE_CHECKING:
         run_pairs as run_pairs,
         served_files as served_files,
     )
-    from .targets import CliError as CliError
     from .tokens import cmd_token as cmd_token, temporary_token as temporary_token
     from .update_http import viewer_update_routes as viewer_update_routes
     from .update_journal_store import manual_update_lock as manual_update_lock
     from .update_schedule_service import cmd_auto_update as cmd_auto_update
+    from .wait_command_service import cmd_wait as cmd_wait
 
 __all__ = [
     "doc_awaiting_map_line",
@@ -33,6 +34,7 @@ __all__ = [
     "manual_update_lock",
     "cmd_member",
     "cmd_token",
+    "cmd_wait",
     "docs_of",
     "migrate_main",
     "pick_documents",
@@ -52,10 +54,11 @@ _EXPORTS = {
     "manual_update_lock": ("update_journal_store", "manual_update_lock"),
     "doc_awaiting_map_line": ("serve_documents", "doc_awaiting_map_line"),
     "doc_start_line": ("serve_documents", "doc_start_line"),
-    "CliError": ("targets", "CliError"),
+    "CliError": ("instance_config_store", "CliError"),
     "cmd_member": ("members", "cmd_member"),
     "cmd_token": ("tokens", "cmd_token"),
     "temporary_token": ("tokens", "temporary_token"),
+    "cmd_wait": ("wait_command_service", "cmd_wait"),
     "docs_of": ("serve_documents", "docs_of"),
     "migrate_main": ("migrate", "main"),
     "pick_documents": ("serve_documents", "pick_documents"),

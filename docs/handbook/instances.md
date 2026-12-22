@@ -26,7 +26,7 @@
 
 ## 명령
 
-`limn`은 `serve`·`demo`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
+`limn`은 `serve`·`demo`·`wait`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
 
 모든 명령과 하위 명령은 `-h`나 `--help`를 주면 사용법을 내고 0으로 끝난다. 이때는 아무것도 바꾸지 않고, bash·systemd·인스턴스가 없어도 된다. 글은 [`administration/command_help_parse.py`](../../src/limn/administration/command_help_parse.py)에 있다. 명령을 더할 때 이 글도 함께 더한다. [`test_command_help.py`](../../src/limn/administration/tests/test_command_help.py)가 실제 분기에서 명령 이름을 읽어 빠진 도움말을 잡는다.
 
@@ -53,6 +53,7 @@
 | `limn run <이름>` | 유닛 전용. 설정을 읽고 검증한 뒤 서버로 exec한다 |
 | `limn token create`·`path`·`list`·`revoke <이름> …` | 에이전트 API 토큰을 만들고 보고 폐기한다. `create --save`는 토큰을 이 머신 에이전트의 토큰 파일에 쓴다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn member add`·`list`·`role`·`remove <이름> …` | `people.json`의 멤버와 역할을 고친다. 아래 '접근: 토큰과 멤버' 절 |
+| `limn wait <이름>` · `limn wait --url <주소>` `[--quiet <분>] [--timeout <분>] [--json]` | 에이전트가 맡을 핀이 생기고 사람이 손을 멈출 때까지 기다린다. 아래 '핀 기다리기' 절 |
 
 ## 설정 키
 
@@ -525,6 +526,29 @@ curl -s -H "Authorization: Bearer $(cat ~/.config/limn/paper2.token)" http://127
 4. 설정에 `AGENT_LOOPBACK=0`을 넣고 `limn stop <이름> && limn start <이름>`으로 재시작한다. 기동 로그의 `auth` 줄이 `loopback agent off`이고 `limn status <이름>`의 로컬 응답이 `200`이면 끝이다.
 
 되돌리려면 `AGENT_LOOPBACK=0` 줄을 지우고 재시작한다. 토큰 파일은 남아도 된다.
+
+## 핀 기다리기 (`limn wait`)
+
+`limn wait`는 에이전트가 맡을 핀이 생기고 사람이 손을 멈추면 끝나는 명령이다. 뒤에서 돌린 명령이 끝날 때 에이전트를 깨우는 도구에서 쓴다. 읽기만 하고, 서버의 자동 업데이트를 막지 않는다. 서버가 에이전트를 부르거나 실행하지는 않는다.
+
+```bash
+limn wait paper2                                   # 이 기기의 인스턴스. 토큰 파일을 읽는다
+LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버. 토큰은 환경 변수로만 받는다
+```
+
+| 종료 코드 | 뜻 | 표준 출력 |
+| --- | --- | --- |
+| 0 | 맡을 핀이 있다 | 핀 수와 번호, `pins.md` 주소. `--json`이면 `{"result": "ready", "pins": [...], "pins_md": "..."}` |
+| 1 | 기다려도 소용없다. 없는 인스턴스, 거절된 토큰, 에이전트로 보이지 않는 요청자, 처음부터 2분 동안 답이 없거나 끝날 때 꺼져 있는 서버 | 없다. 이유는 표준 오류에 있다. 서버에 물은 뒤의 실패는 `--json`이면 `result`가 `failed`이고 `error`가 붙는다 |
+| 2 | 인자가 틀렸다 | 없다 |
+| 3 | 상한 시간(기본 60분)이 다 됐다 | 한 줄. `--json`이면 `result`가 `timeout`이다 |
+
+- **맡을 핀.** 마지막으로 말한 쪽이 사람인 열린 핀이다. 에이전트가 답하고 열어 둔 핀은 사람이 답글·수정·다시 열기·되살리기를 할 때까지 세지 않는다. 사람에게 맡긴 핀과 유효한 claim이 있는 핀도 세지 않는다. 답 없이 지나친 핀은 다음 호출이 다시 알린다. `people.json`에서 역할이 `agent`인 사람의 글은 기록에 역할이 없어서, 그 사람이 요청자일 때만 에이전트의 글로 센다. 앞 호출의 표시를 넘겨받는 방식은 처리하지 못한 핀이 조용히 빠져서 쓰지 않는다. 출처: [ADR-0079](../adr/0079-wait-for-the-last-word.md) D1·D2.
+- **손을 멈춘 때.** 열린 핀 전부에서 사람이 마지막으로 손댄 뒤 `--quiet`분(기본 5분)이 지나야 한다. 이름으로 부르면 기록의 시각으로 세고, `--url`이면 명령이 처음 본 때부터 센다(D3·D4). 그래서 `--url`에서는 `--timeout`이 `--quiet`보다 1분 이상 길지 않으면 인자 오류로 끝낸다. 1분은 첫 답을 기다리는 몫이다. 더 짧은 호출을 되풀이하면 조용한 시간이 매번 0부터 시작해 핀을 영영 알리지 못하기 때문이다.
+- **묻는 법.** 10초마다 `GET /api/meta?light=1`로 `pins_rev`를 묻고, 바뀌었을 때만 `GET /api/pins`를 읽는다. 연결 실패와 `5xx`·`429`는 서버가 다시 뜨는 중으로 보고 기다린다. `401`·`403`과 리다이렉트는 바로 끝낸다. 마지막 물음은 상한 시간이 된 때에 하고, 그 답을 기다리느라 상한을 10초쯤 넘길 수 있다.
+- **토큰.** 이름으로 부르면 위 '서버 머신의 에이전트: 토큰 파일' 규칙으로 요청마다 다시 읽는다. `127.0.0.1`의 포트에는 이 계정의 프로세스만 듣고 있을 때 보낸다. `--url`의 평문 `http`에는 루프백 주소가 아니면 보내지 않는다. 프록시와 리다이렉트는 따르지 않고, 토큰은 출력과 오류 글에 나오지 않는다.
+
+판정은 [`administration/wait_rules.py`](../../src/limn/administration/wait_rules.py), 묻는 순서는 [`administration/wait_service.py`](../../src/limn/administration/wait_service.py)에 있다. 에이전트가 쓰는 법은 [`skill/SKILL.ko.md`](../../skill/SKILL.ko.md)의 '핀을 이어서 지켜보기'가 정한다.
 
 ## 보안 규칙
 
