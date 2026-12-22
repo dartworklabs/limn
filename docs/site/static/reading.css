@@ -26,9 +26,14 @@
 }
 
 /* Wrap between command arguments before breaking a long token. */
-.yue td code .pre {
+.yue :is(p, li, td, summary) code .pre {
   display: inline-block;
-  max-width: 100%;
+  max-width: calc(100% - 0.75rem);
   word-break: normal;
   overflow-wrap: anywhere;
+}
+
+/* A link's underline stops at an inline block, so the code in it draws its own. */
+.yue :is(p, li, td, summary) a code .pre {
+  text-decoration: underline 1px var(--yue-c-link-border);
 }

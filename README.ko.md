@@ -15,36 +15,60 @@
 
 <p align="center"><a href="README.md">English</a> | 한국어 | <a href="https://dartworklabs.github.io/limn/ko/">사용 안내서</a></p>
 
-**Limn**(림)으로 PDF를 읽다가 고칠 곳에 메모를 남겨 보세요. 문장을 드래그하고
-“이 용어를 여기서 먼저 정의하면 어떨까요?”라고 쓰면 Limn이 원본 파일과 줄을 찾습니다. LaTeX는 SyncTeX로, Typst는 컴파일러의 배치 정보로 위치를 찾습니다.
-이렇게 위치와 메모를 함께 저장한 것이 **핀**입니다. 직접 원고를 고치거나 공저자나 에이전트에게
-수정을 맡긴 뒤 브라우저에서 결과를 확인할 수 있습니다.
+원고를 읽다가 고칠 곳을 골라 메모를 남기세요. **Limn**(림)이 그 대목의 원본 파일과 줄을 찾아 **핀**으로 묶어 두면,
+공저자나 AI 에이전트가 바로 그 줄을 고칩니다.
 
-PDF에서 인용·그림·표·수식에 걸린 링크에 마우스를 올리면 읽던 자리에서 대상을 미리 볼 수 있습니다. 터치 화면에서는 링크를 탭하세요.
+- **[검토 링크를 받았다면](docs/README.ko.md#첫-핀-남기기)**
 
-- **검토 링크를 받았다면** 브라우저에서 링크를 열고 [첫 핀을 남깁니다](docs/README.ko.md#첫-핀-남기기). Limn을 설치할 필요는 없습니다.
-- **검토를 직접 열려면** [Limn을 설치](#설치)한 뒤 [LaTeX 원고를 열거나](#서버-하나-띄우기) [Markdown으로 먼저 써 봅니다](docs/README.ko.md#tex-없이-시작하기).
-- **함께 검토하려면** [공저자와 원고를 공유](#공저자와-원고-공유하기)하거나 [에이전트에게 수정을 맡깁니다](#에이전트에게-수정-맡기기).
+  브라우저에서 첫 핀을 남깁니다. Limn은 설치하지 않아도 됩니다.
+- **[내 원고를 검토받으려면](#설치)**
+
+  Limn을 설치해 원고를 열고 공저자와 공유합니다.
+- **[AI 에이전트에게 맡기려면](#에이전트에게-수정-맡기기)**
+
+  에이전트가 핀을 읽고 원고를 고치면 결과를 확인합니다.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-dark.png">
-    <img src="docs/assets/app-light.png" alt="Limn에서 연 논문과 원문 18행, 20행, 30행에 연결된 핀 세 개" width="880">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/site/static/film/film-desk.ko.dark.jpg">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/site/static/film/film-desk.ko.light.jpg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/walkthrough/scene.dark.ko.gif">
+    <img src="docs/assets/walkthrough/scene.ko.gif" alt="PDF에서 문장을 골라 메모를 남기자 원본 줄 번호가 붙은 핀이 생기고, 에이전트가 그 줄을 고친 뒤 사람이 확인을 누르는 과정입니다." width="880">
   </picture>
 </p>
 
+LaTeX, Typst, Markdown, 텍스트, 소스 코드를 열 수 있습니다. PDF에서 고른 대목의 줄은 LaTeX라면 SyncTeX로, Typst라면
+컴파일러의 배치 정보로 찾습니다. TeX를 설치하기 전에 둘러보려면 `limn demo`로 [예제를 엽니다](docs/README.ko.md#tex-없이-시작하기).
+
 ## 설치
 
-문서를 띄울 컴퓨터에 Limn을 설치합니다. 다음이 필요합니다.
+문서를 띄울 컴퓨터에 Limn을 설치합니다. macOS와 Linux에서 실행되며 Git과
+[uv](https://docs.astral.sh/uv/getting-started/installation/)가 필요합니다. LaTeX 원고를 열려면 TeX 배포판과 Poppler도
+있어야 합니다. [Markdown과 텍스트 파일](docs/README.ko.md#tex-없이-시작하기)에는 둘 다 필요 없습니다.
 
-- **macOS나 Linux**에 Git과 [uv](https://docs.astral.sh/uv/getting-started/installation/). 시스템의 Python이
-  3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고
-  브라우저 뷰어에는 PDF.js가 들어 있습니다.
-- **LaTeX 원고를 열려면** `latexmk`, `synctex`, 원고에 맞는 엔진(보통 `pdflatex`)이 포함된 TeX 배포판과
-  Poppler(`pdfinfo`, `pdftoppm`, `pdftotext`). macOS에서는 [MacTeX](https://www.tug.org/mactex/)를 설치하고
-  `brew install poppler`를 실행합니다. Debian이나 Ubuntu에서는
-  `sudo apt install latexmk texlive-latex-extra poppler-utils`를 실행합니다.
-  [Markdown과 텍스트 파일](docs/README.ko.md#tex-없이-시작하기)에는 둘 다 필요 없습니다.
+### macOS
+
+[Homebrew](https://brew.sh)로 uv와 Poppler를 설치하고 이어서 TeX를 설치합니다.
+
+```bash
+brew install uv poppler
+brew install --cask mactex-no-gui
+```
+
+`mactex-no-gui`는 데스크톱 앱을 뺀 [MacTeX](https://www.tug.org/mactex/)입니다. `latexmk`와 `synctex`가 들어 있는 TeX
+배포판이 이미 있으면 건너뜁니다. 설치가 끝나면 셸이 TeX 명령을 찾도록 새 터미널을 엽니다.
+
+### Debian이나 Ubuntu
+
+```bash
+sudo apt install git curl latexmk texlive-latex-extra poppler-utils
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+이 패키지들은 `pdflatex`로 빌드합니다. 원고가 다른 엔진을 쓰면 그 엔진도 설치합니다. 설치가 끝나면 셸이 `uv`를 찾도록
+새 터미널을 엽니다.
+
+### Limn 설치
 
 ```bash
 uv tool install git+https://github.com/dartworklabs/limn@v0.4.99
@@ -52,7 +76,14 @@ limn version
 ```
 
 셸이 `limn`을 찾지 못하면 `uv tool update-shell`을 실행하고 새 터미널을 엽니다.
-GitHub에 SSH로 접속한다면 설치 주소로 `git+ssh://git@github.com/dartworklabs/limn@v0.4.99`을 써도 됩니다.
+GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
+
+```bash
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.4.99
+```
+
+시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
+뷰어에는 PDF.js가 들어 있습니다.
 
 ### Limn 업데이트
 
@@ -97,13 +128,29 @@ Linux에서 사용자 systemd를 쓰면 인스턴스를 운영하는 계정마�
 limn serve --manuscript . --main main.tex --port 18300 --auth local
 ```
 
-1. 터미널은 열어 둡니다. `address` 옆에 표시된 주소를 브라우저에서 열고 PDF가 뜰 때까지 기다립니다.
-2. 한 문장을 드래그합니다. **자세히**를 눌러 원문 파일과 줄을 확인하고 메모를 쓴 뒤 **핀 저장**을 누릅니다.
-   짧은 메모는 선택 영역 아래에 바로 쓰고 **저장**을 눌러도 됩니다.
-3. 번호가 붙은 핀을 열어 메모와 위치를 확인합니다. 편집기에서 `.tex` 파일을 고쳤다면
-   **PDF 재빌드**를 눌러 결과를 확인합니다.
-4. 서버를 끄려면 터미널에서 **Ctrl+C**를 누릅니다. 같은 폴더에서 같은 명령을 실행하면 이어서 검토할 수 있습니다.
-   핀과 빌드 결과를 저장한 폴더는 터미널의 `state` 줄에 나옵니다.
+1. **주소를 엽니다.** 터미널은 열어 둡니다. `address` 옆의 주소를 브라우저에서 열고 PDF가 뜰 때까지 기다립니다.
+
+   <img src="docs/assets/walkthrough/terminal.ko.png" width="376" alt="limn serve를 실행한 터미널에서 address 옆의 주소에 테두리를 둘렀습니다.">
+
+2. **문장을 끌고 메모를 남깁니다.** 메모를 쓰고 **핀 저장**을 누릅니다. **자세히**를 누르면 핀이 가리킬 원문 파일과
+   줄이 보입니다.
+
+   <img src="docs/assets/walkthrough/pdf.ko.png" width="376" alt="선택한 문장 아래에 메모 창이 있고 오른쪽 아래에 핀 저장 버튼이 있습니다.">
+
+3. **핀을 엽니다.** 번호를 누르면 메모와 위치가 나옵니다.
+
+   <img src="docs/assets/walkthrough/pdf-pin.ko.png" width="376" alt="핀을 남긴 문장 옆에 번호 1이 있습니다.">
+
+4. **원고를 고치고 다시 빌드합니다.** 편집기에서 `.tex` 파일을 고친 뒤 핀 패널 위쪽의 **재빌드**를 누르면 결과가
+   보입니다.
+
+   <img src="docs/assets/walkthrough/pdf-rebuild.ko.png" width="322" alt="핀 패널 위쪽에 원고가 PDF보다 새롭다는 줄과 재빌드 버튼이 있습니다.">
+
+서버를 끄려면 터미널에서 **Ctrl+C**를 누릅니다. 같은 폴더에서 같은 명령을 실행하면 이어서 검토할 수 있습니다.
+핀과 빌드 결과를 저장한 폴더는 터미널의 `state` 줄에 나옵니다.
+
+이 주소는 내 컴퓨터에서만 열립니다. 공저자와 함께 보려면
+[공저자와 원고 공유하기](#공저자와-원고-공유하기)로 이어 갑니다.
 
 포트가 이미 사용 중이면 `--port 18300`을 빼고 실행하세요. Limn이 빈 포트를 찾습니다.
 [서버가 뜨지 않거나 원문 위치가 보이지 않을 때](docs/README.ko.md#문제-해결)
@@ -260,9 +307,14 @@ mkdir -p "$base" &&
 | `agent` | API로 핀 처리. 에이전트는 변경을 확인하거나 판정을 남길 수 없습니다 |
 
 역할은 `limn member add`나 `limn member role`로 정합니다. 직접 실행한 `limn serve`에는 `--state-dir`을,
-[인스턴스](#서버-계속-실행하기)에는 인스턴스 이름을 씁니다. 소유자는 뷰어에서 **설정** → **접근 관리**를 골라
-관리 모드로 바꿀 수도 있습니다. 그러면 거기에 적힌 사람만 참여할 수 있고 `--allow`와 `--members-only`는
-더 이상 적용되지 않습니다. Limn이 접근 파일을 읽지 못하면 Tailscale로 로그인해 들어오는 사람은 모두 막습니다.
+[인스턴스](#서버-계속-실행하기)에는 인스턴스 이름을 씁니다. 소유자는 뷰어에서 **설정** → **접근 관리**를 열고
+**화면 관리로 전환**을 누를 수도 있습니다. 다음 화면에서 계속 들어올 사람을 고르고 **화면 관리로 전환**을 한 번 더
+누릅니다.
+
+<img src="docs/assets/walkthrough/access.ko.png" width="640" alt="접근 관리 화면에 화면 관리로 전환 버튼과 소유자, 편집자 한 명씩이 보입니다.">
+
+그러면 거기에 적힌 사람만 참여할 수 있고 `--allow`와 `--members-only`는 더 이상 적용되지 않습니다.
+Limn이 접근 파일을 읽지 못하면 Tailscale로 로그인해 들어오는 사람은 모두 막습니다.
 토큰이 있는 에이전트는 계속 접속할 수 있습니다.
 
 `--auth tailscale`에서는 신원 헤더나 토큰 없이 `127.0.0.1`로 들어온 요청을 에이전트로 처리합니다.
@@ -311,17 +363,18 @@ systemd와 Tailscale을 쓰는 Linux에서는 원고마다 이름을 붙여 **�
 Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있습니다. 에이전트는 핀을 읽고 원문을 고쳐 커밋한 뒤,
 사람이 확인할 메모를 남기고 핀을 닫습니다.
 
+<img src="docs/assets/walkthrough/review.ko.png" width="322" alt="에이전트가 닫은 핀입니다. 답글과 커밋, 이전과 이후 문장이 나오고 아래에 변경 보기, 답글, 확인 버튼이 있습니다.">
+
 1. **Limn 스킬을 설치합니다.** 스킬에는 에이전트가 핀을 읽고 닫는 방법이 적혀 있습니다. Claude Code라면
-   설치한 버전의 스킬을 저장합니다.
+   다음 명령을 실행합니다.
 
    ```bash
-   v=$(limn version | cut -d' ' -f2)
-   mkdir -p ~/.claude/skills/limn
-   curl -fsSL "https://raw.githubusercontent.com/dartworklabs/limn/v$v/skill/SKILL.md" \
-     -o ~/.claude/skills/limn/SKILL.md
+   limn skill --install ~/.claude/skills/limn
    ```
 
-   다른 에이전트라면 논문 저장소의 `AGENTS.md`에 [Limn 스킬](skill/SKILL.ko.md)을 읽으라고 적습니다.
+   스킬은 영어로 저장됩니다. `--lang ko`를 붙이면 한국어로 저장합니다. 다른 에이전트라면 그 에이전트가 읽을 수 있는
+   폴더에 저장하고 논문 저장소의 `AGENTS.md`에 파일 위치를 적습니다. Limn을 업데이트한 뒤에는 `--force`를 붙여 다시
+   실행해 이전 스킬을 바꿉니다.
 2. **API 토큰을 만듭니다.** 인스턴스라면 `limn token create paper2 --save`가 서버에서 작업하는 에이전트를 위해
    `~/.config/limn/paper2.token`에 토큰을 저장합니다. 다른 컴퓨터에서 작업하는 에이전트라면 `limn token create paper2`를
    실행합니다. 토큰은 이때 한 번만 표시됩니다. 직접 실행한 `limn serve`라면 `limn token create --state-dir <상태 폴더 경로>`를 씁니다.
@@ -330,6 +383,10 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
 3. **검토가 어디에 있는지 에이전트에게 알려 줍니다.** 인스턴스라면 `limn snippet paper2`의 출력을
    논문 저장소의 `AGENTS.md`에 붙여 넣습니다. 직접 실행한 `limn serve`라면 주소와 토큰을 찾을 위치를 에이전트에게 알려 줍니다.
 4. **핀을 처리하라고 요청합니다.** 예를 들어 “열린 Limn 핀을 처리해 줘.”라고 말합니다.
+5. **원고를 읽는 동안 계속 맡기려면** “새 핀이 생기는지 계속 지켜봐 줘.”라고 덧붙입니다. 그러면 에이전트가
+   `limn wait paper2`를 실행합니다. 다른 컴퓨터에서는 `limn wait --url <주소>`를 씁니다. 이 명령은 에이전트를 기다리는
+   핀이 있고 5분 동안 아무도 핀에 손대지 않으면 끝납니다. 그래서 핀을 잇달아 남기는 동안에는 에이전트가 시작하지
+   않습니다. Claude Code처럼 뒤에서 돌린 명령이 끝날 때 다시 깨어나는 에이전트에 가장 잘 맞습니다.
 
 에이전트는 스킬에 적힌 대로 일합니다. 무엇이든 쓰기 전에 자기 토큰으로 `GET /pins.md`를 읽고
 [`요청자:` 줄](skill/SKILL.ko.md#인증)에서 신원을 확인합니다. 신원이 예상과 다르면 작업을 멈춥니다.

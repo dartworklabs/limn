@@ -1,0 +1,778 @@
+/* The guide's look on top of the Shibuya theme: the brand's paper and ink, one frame for every picture of the viewer,
+   and the viewer's own state colours. Orange stays inside the pictures, where it marks a pin. */
+
+/* The theme's script puts the class on, so a page without scripts is the light one. */
+html:not(.dark) {
+  --paper: #fbfaf7;
+  --ink: #15161a;
+  --mute: #5b5953;
+  --line: #e3dfd6;
+  --wash: #f3efe7;
+  --lift: #ffffff;
+  --open: #1a7f5a;
+  --claimed: #b86e00;
+  --review: #285a80;
+  --warn: #8a5c00;
+  --ask: #ac3c22;
+  --shade: 0 1px 2px rgb(21 22 26 / 6%), 0 12px 32px -12px rgb(21 22 26 / 18%);
+}
+
+html.dark {
+  --paper: #131316;
+  --ink: #f5f2eb;
+  --mute: #aeaaa2;
+  --line: #2e2e33;
+  --wash: #1d1d21;
+  --lift: #1d1d21;
+  --open: #4ec9a0;
+  --claimed: #f0b43c;
+  --review: #95c5eb;
+  --warn: #e0a458;
+  --ask: #ffab94;
+  --shade: 0 0 0 1px rgb(255 255 255 / 4%), 0 16px 40px -16px rgb(0 0 0 / 70%);
+}
+
+html:root {
+  --sy-c-background: var(--paper);
+  --sy-c-text: var(--ink);
+  --sy-c-light: var(--mute);
+  --sy-c-bold: var(--ink);
+  --sy-c-heading: var(--ink);
+  --sy-c-link: var(--ink);
+  --sy-c-link-hover: var(--ink);
+  --sy-c-border: var(--line);
+  --sy-c-divider: var(--line);
+  --sy-c-surface: var(--wash);
+  --sy-c-foot-background: var(--paper);
+  --sy-c-foot-text: var(--mute);
+  --sy-c-foot-divider: var(--line);
+  --yue-c-link-border: color-mix(in srgb, var(--ink) 38%, transparent);
+  --yue-c-code-background: var(--wash);
+  --yue-c-code-text: var(--ink);
+  --yue-c-row-background: transparent;
+  --code-block-background: var(--wash);
+  background: var(--paper);
+}
+
+/* Reading */
+.yue {
+  font-size: 1.0625rem;
+  line-height: 1.75;
+}
+
+.yue section > :is(p, ul:not(.paths), ol:not(.steps, .life)) {
+  max-width: 46rem;
+}
+
+.yue :is(p, li, summary) {
+  text-wrap: pretty;
+}
+
+.yue :is(h1, h2, h3) {
+  text-wrap: balance;
+  letter-spacing: -0.015em;
+}
+
+.yue h1 {
+  font-size: 2.5rem;
+  line-height: 1.2;
+  margin-bottom: 1.25rem;
+}
+
+.yue section > section > h2 {
+  margin-top: 3.5rem;
+}
+
+.yue :is(p, li, td, summary) > code {
+  color: var(--ink);
+}
+
+.yue a {
+  text-underline-offset: 0.22em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* Every picture of the viewer sits in the same frame. */
+.yue .shot {
+  display: block;
+  margin: 0;
+}
+
+.yue img.shot {
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shade);
+  background: var(--lift);
+}
+
+.yue section > .shot {
+  margin: 1.5rem 0 2rem;
+}
+
+html:not(.dark) .yue .shot.dark-only,
+.dark .yue .shot.light-only {
+  display: none;
+}
+
+/* The page list on the left also holds the page's own headings, so the right column is free for pictures. */
+.sy-rside,
+.sy-breadcrumbs button[aria-controls='rside'] {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .sy-lside {
+    width: 16rem;
+  }
+
+  .sy-main {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    max-width: 74rem;
+  }
+}
+
+.globaltoc .caption {
+  text-transform: none;
+  letter-spacing: 0;
+  border: 0;
+  padding-top: 0;
+}
+
+.globaltoc li a.current,
+.globaltoc li.current > a {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+:lang(ko) :is(button, summary, figcaption) {
+  word-break: keep-all;
+}
+
+/* The home page: three paths beside the film. It has no page list, since the paths are the way in. */
+@media (min-width: 768px) {
+  body:has(.film) .sy-lside {
+    display: none;
+  }
+
+  .sy-main:has(.film),
+  .sy-main:has(.film) .max-w-6xl {
+    max-width: none;
+  }
+}
+
+.sy-head {
+  background: var(--paper);
+}
+
+.yue .paths {
+  list-style: none;
+  padding: 0;
+  margin: 1.75rem 0 0;
+  border-top: 1px solid var(--line);
+}
+
+.yue .paths > li {
+  position: relative;
+  margin: 0;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.yue .paths > li > p {
+  margin: 0;
+  color: var(--mute);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.yue .paths > li > p:first-child {
+  font-size: 1.125rem;
+  color: var(--ink);
+}
+
+.paths a {
+  text-decoration-color: transparent;
+}
+
+/* The whole row opens the path. */
+.paths a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.paths li:hover {
+  background: var(--wash);
+  box-shadow: -1rem 0 var(--wash), 1rem 0 var(--wash);
+}
+
+.paths li:hover a {
+  text-decoration-color: currentcolor;
+}
+
+.film {
+  margin: 2rem 0 0;
+}
+
+@media (min-width: 1100px) {
+  .yue > section:has(> .film) {
+    display: grid;
+    grid-template-columns: 23.5rem minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    column-gap: 4rem;
+  }
+
+  .yue > section > .film {
+    grid-column: 2;
+    grid-row: 1 / 4;
+    margin: 0.4rem 0 0;
+  }
+
+  .yue > section:has(> .film) > span {
+    position: absolute;
+  }
+
+  .yue > section:has(> .film) > :is(section, div:not(.film)) {
+    grid-column: 1 / -1;
+  }
+
+  .yue > section:has(> .film) > :is(h1, p) {
+    margin-bottom: 0;
+  }
+
+  .yue > section > .paths {
+    align-self: start;
+  }
+}
+
+.yue .film-stage video {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.film-stage {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: var(--shade);
+  background: var(--lift);
+}
+
+.film video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1000 / 600;
+}
+
+.film[data-kind='phone'] video {
+  aspect-ratio: 376 / 600;
+}
+
+/* Clear of the buttons at the bottom of the phone's screen. */
+.film[data-kind='phone'] .film-toggle {
+  bottom: 4rem;
+}
+
+.film-toggle {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  padding: 0.3rem 0.8rem;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.yue .film-steps {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.75rem;
+}
+
+.yue .film-steps > li {
+  margin: 0;
+  padding: 0;
+}
+
+.film-steps li > button,
+.film-steps li > p:only-child {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0.7rem 0 0;
+  text-align: start;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--mute);
+  background: linear-gradient(var(--ink), var(--ink)) 0 0 / calc(var(--part, 0) * 100%) 2px no-repeat,
+    linear-gradient(var(--line), var(--line)) 0 0 / 100% 2px no-repeat;
+}
+
+.yue .film-steps > li p {
+  margin: 0;
+}
+
+.film-steps button:is([aria-current], :hover) {
+  color: var(--ink);
+}
+
+/* Steps: one action, one picture. One row on a wide screen, words before the picture on a phone. */
+.yue .steps {
+  list-style: none;
+  margin: 2rem 0 2.5rem;
+  padding: 0;
+  counter-reset: step;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1.25rem;
+}
+
+.yue .steps > li {
+  counter-increment: step;
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 1.1rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font-size: 0.9375rem;
+  line-height: 1.65;
+}
+
+.yue .steps > li > p {
+  margin: 0;
+}
+
+.steps > li > p:first-child::before {
+  content: counter(step);
+  display: block;
+  margin-bottom: 0.4rem;
+  color: var(--ink);
+  font-size: 1.375rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.steps > li > p:first-child > strong:first-child {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 1.125em;
+}
+
+@media (max-width: 1100px) {
+  .yue .steps {
+    grid-template-columns: 1fr 1fr;
+    gap: 2rem 1.25rem;
+  }
+}
+
+@media (max-width: 767px) {
+  .yue .steps {
+    grid-template-columns: 1fr;
+    gap: 2.5rem;
+  }
+
+  .yue .steps > li {
+    flex-direction: column;
+    justify-content: flex-start;
+    font-size: 1rem;
+  }
+}
+
+/* A picture stays in sight while the list about it is read. */
+:is(.beside, .beside-viewer) {
+  margin: 1.75rem 0 2.5rem;
+}
+
+:is(.beside, .beside-viewer) > .shot {
+  margin-bottom: 1.5rem;
+}
+
+.beside > ol {
+  margin: 0;
+}
+
+@media (min-width: 900px) {
+  .beside {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 20.125rem;
+    column-gap: 3rem;
+  }
+
+  .beside > ol {
+    grid-area: 1 / 1;
+  }
+
+  .beside > .shot {
+    grid-area: 1 / 2;
+    position: sticky;
+    top: 5rem;
+    align-self: start;
+  }
+}
+
+@media (min-width: 1200px) {
+  .beside-viewer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 21rem;
+    column-gap: 2.5rem;
+  }
+
+  .beside-viewer > .shot {
+    position: sticky;
+    top: 5rem;
+    align-self: start;
+  }
+}
+
+
+.yue .regions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  counter-reset: region;
+}
+
+.yue .regions > li {
+  counter-increment: region;
+  position: relative;
+  margin: 0 0 1.1rem;
+  padding: 0 0 1.1rem 2.4rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.yue .regions > li:last-child {
+  border: 0;
+}
+
+.yue .regions > li > p {
+  margin: 0;
+}
+
+.regions > li > p > strong:first-child {
+  display: block;
+}
+
+.yue .regions > li::before {
+  content: counter(region);
+  position: absolute;
+  left: 0;
+  top: 0.1rem;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 5px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.6rem;
+  text-align: center;
+}
+
+/* The life of a pin */
+.yue .life {
+  list-style: none;
+  padding: 0;
+  margin: 2rem 0 2.5rem;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.yue .life > li {
+  position: relative;
+  margin: 0;
+  padding: 0 1.25rem 0 0;
+  font-size: 0.9375rem;
+  line-height: 1.65;
+}
+
+.life > li::before {
+  content: '';
+  position: absolute;
+  top: 1rem;
+  left: 0;
+  right: 0;
+  border-top: 2px solid var(--line);
+}
+
+.life > li:last-child::before {
+  display: none;
+}
+
+.yue .life p {
+  margin: 0 0 0.75rem;
+}
+
+.life-do {
+  color: var(--mute);
+}
+
+.state {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.2rem 0.85rem 0.2rem 0.7rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tone) 14%, var(--paper));
+  box-shadow: 0 0 0 6px var(--paper);
+  font-weight: 650;
+}
+
+.state::before {
+  content: '';
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.state-open {
+  --tone: var(--open);
+}
+
+.state-claimed {
+  --tone: var(--claimed);
+}
+
+.state-review {
+  --tone: var(--review);
+}
+
+.state-done {
+  --tone: var(--mute);
+}
+
+/* Badges, as the viewer paints them */
+.badge {
+  display: inline-block;
+  padding: 0.08rem 0.5rem;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--tone) 14%, var(--paper));
+  color: var(--tone);
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.badge-plain {
+  --tone: var(--mute);
+}
+
+.badge-question {
+  --tone: var(--ask);
+}
+
+.badge-claimed,
+.badge-warn {
+  --tone: var(--warn);
+}
+
+.badge-review {
+  --tone: var(--review);
+}
+
+.yue table {
+  font-size: 0.9375rem;
+}
+
+.yue kbd {
+  display: inline-block;
+  min-width: 1.75em;
+  padding: 0.05em 0.45em;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--lift);
+  color: var(--ink);
+  font: 600 0.875em/1.6 var(--sy-f-sys), sans-serif;
+  text-align: center;
+  box-shadow: none;
+}
+
+/* Symptoms open to their fix. */
+.symptoms {
+  border-top: 1px solid var(--line);
+  margin: 1.25rem 0 2.5rem;
+  max-width: 52rem;
+}
+
+.symptoms details {
+  border-bottom: 1px solid var(--line);
+}
+
+.symptoms summary {
+  cursor: pointer;
+  padding: 0.85rem 2.5rem 0.85rem 0;
+  font-weight: 600;
+  list-style: none;
+  position: relative;
+}
+
+.symptoms summary::-webkit-details-marker {
+  display: none;
+}
+
+.symptoms summary::after {
+  content: '';
+  position: absolute;
+  right: 0.6rem;
+  top: 1.35rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border: solid var(--mute);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.symptoms details[open] summary::after {
+  transform: translateY(0.25rem) rotate(225deg);
+}
+
+.symptoms details p {
+  margin: 0;
+  padding: 0 2.5rem 1.25rem 0;
+}
+
+/* Commands are as wide as the text, and wider only when a line needs it. */
+.yue section > div[class*='highlight-'] {
+  width: fit-content;
+  min-width: min(46rem, 100%);
+  max-width: 100%;
+}
+
+.yue div.highlight {
+  position: relative;
+  border-radius: 10px;
+  background: var(--wash);
+}
+
+.yue div.highlight pre {
+  background: transparent;
+}
+
+.copy {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--lift);
+  color: var(--ink);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+/* One tab per operating system */
+.choice [role='tablist'] {
+  display: flex;
+  gap: 1.5rem;
+  margin: 2rem 0 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.choice [role='tab'] {
+  margin-bottom: -1px;
+  padding: 0.6rem 0;
+  border-bottom: 2px solid transparent;
+  color: var(--mute);
+  font-weight: 600;
+}
+
+.choice [role='tab'][aria-selected='true'] {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.choice [role='tab']:hover {
+  color: var(--ink);
+}
+
+.choice [role='tabpanel'] {
+  padding-top: 1.25rem;
+}
+
+/* A link to one system lands on the tabs, which name it, below the page's fixed head. A Korean address is a span. */
+.choice :is([role='tabpanel'], [role='tabpanel'] > span) {
+  scroll-margin-top: 11rem;
+}
+
+.choice [role='tabpanel'] > h2 {
+  display: none;
+}
+
+/* A long command would run under the copy button. */
+.yue li div.highlight {
+  padding-top: 2.25rem;
+}
+
+@media (max-width: 1023px) {
+  .yue div.highlight {
+    padding-top: 2.25rem;
+  }
+
+  .yue .life {
+    grid-template-columns: 1fr;
+    gap: 1.25rem;
+  }
+
+  .yue .life > li {
+    padding: 0 0 0 1.75rem;
+  }
+
+  .life > li::before {
+    top: 1rem;
+    bottom: -2.25rem;
+    left: 0.4rem;
+    right: auto;
+    border-top: 0;
+    border-left: 2px solid var(--line);
+  }
+
+  .life .state {
+    margin-left: -1.75rem;
+  }
+}
+
+@media (max-width: 767px) {
+  .yue {
+    font-size: 1rem;
+  }
+
+  .yue h1 {
+    font-size: 2rem;
+  }
+
+  .yue .film-steps {
+    grid-template-columns: 1fr;
+    gap: 0.25rem;
+  }
+
+  .film-steps li > button,
+  .film-steps li > p {
+    padding: 0.55rem 0;
+  }
+}
