@@ -200,7 +200,9 @@ from limn.administration import run_demo, temporary_token
 
 def serve(arguments, listening):
     listening(1)
-    time.sleep(30)
+    # Wake often, as the real server does: a signal that lands just before one long sleep starts does not end it.
+    for _ in range(600):
+        time.sleep(0.05)
 
 sys.exit(run_demo([], serve, temporary_token))
 """
