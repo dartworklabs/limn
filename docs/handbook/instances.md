@@ -54,7 +54,7 @@
 | `limn token create`·`path`·`list`·`revoke <이름> …` | 에이전트 API 토큰을 만들고 보고 폐기한다. `create --save`는 토큰을 이 머신 에이전트의 토큰 파일에 쓴다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn member add`·`list`·`role`·`remove <이름> …` | `people.json`의 멤버와 역할을 고친다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn wait <이름>` · `limn wait --url <주소>` `[--quiet <분>] [--timeout <분>] [--json]` | 에이전트가 맡을 핀이 생기고 사람이 손을 멈출 때까지 기다린다. 아래 '핀 기다리기' 절 |
-| `limn skill [--lang en\|ko]` | 설치한 판의 에이전트 스킬을 네트워크 없이 출력한다. `--install <폴더> [--force]`를 주면 그 폴더의 `SKILL.md`로 쓴다. 내용이 다른 파일은 `--force` 없이 바꾸지 않고, 폴더나 파일이 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다 |
+| `limn skill [references/<이름>.md]` | 설치한 판의 에이전트 스킬을 네트워크 없이 출력한다. 인자가 없으면 `SKILL.md`, 그 글이 링크한 참조 파일의 경로를 주면 그 파일이다. `--install <폴더> [--force]`를 주면 스킬 전체(`SKILL.md`와 `references/`)를 그 폴더에 쓴다. 쓰기 전에 모든 파일을 먼저 본다. 내용이 다른 파일이 하나라도 있으면 `--force` 없이는 아무것도 쓰지 않고, 폴더·`references`·파일 가운데 하나라도 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 스킬에 없는 파일은 그대로 둔다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다 |
 
 ## 설정 키
 
@@ -549,7 +549,7 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 - **묻는 법.** 10초마다 `GET /api/meta?light=1`로 `pins_rev`를 묻고, 바뀌었을 때만 `GET /api/pins`를 읽는다. 연결 실패와 `5xx`·`429`는 서버가 다시 뜨는 중으로 보고 기다린다. `401`·`403`과 리다이렉트는 바로 끝낸다. 마지막 물음은 상한 시간이 된 때에 하고, 그 답을 기다리느라 상한을 10초쯤 넘길 수 있다.
 - **토큰.** 이름으로 부르면 위 '서버 머신의 에이전트: 토큰 파일' 규칙으로 요청마다 다시 읽는다. `127.0.0.1`의 포트에는 이 계정의 프로세스만 듣고 있을 때 보낸다. `--url`의 평문 `http`에는 루프백 주소가 아니면 보내지 않는다. 프록시와 리다이렉트는 따르지 않고, 토큰은 출력과 오류 글에 나오지 않는다.
 
-판정은 [`administration/wait_rules.py`](../../src/limn/administration/wait_rules.py), 묻는 순서는 [`administration/wait_service.py`](../../src/limn/administration/wait_service.py)에 있다. 에이전트가 쓰는 법은 [`skill/SKILL.ko.md`](../../skill/SKILL.ko.md)의 '핀을 이어서 지켜보기'가 정한다.
+판정은 [`administration/wait_rules.py`](../../src/limn/administration/wait_rules.py), 묻는 순서는 [`administration/wait_service.py`](../../src/limn/administration/wait_service.py)에 있다. 에이전트가 쓰는 법은 [watching.md](../../skills/limn/references/watching.md)가 정한다.
 
 ## 보안 규칙
 

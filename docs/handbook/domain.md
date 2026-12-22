@@ -17,7 +17,7 @@ Limn이 다루는 대상은 핀 하나다. 사람이 PDF에서 영역을 고르�
 
 ## 용어
 
-아래 용어는 이 문서에서 한 번 정의하고 같은 뜻으로만 쓴다. 에이전트용 용어표는 [SKILL.ko.md](../../skill/SKILL.ko.md) §용어에 있다.
+아래 용어는 이 문서에서 한 번 정의하고 같은 뜻으로만 쓴다. 에이전트용 용어표는 [SKILL.md](../../skills/limn/SKILL.md) §Terms에 있다.
 
 | 용어 | 뜻 |
 | --- | --- |
@@ -113,10 +113,10 @@ Limn이 다루는 대상은 핀 하나다. 사람이 PDF에서 영역을 고르�
 - **다시 열기는 검토 흔적을 지운다.** `review`·`confirmed_by`·`confirmed_at`·`close_reply`·`close_ref`·`changes`를 지우고 `reopened_at`·`reopened_by`를 남긴다. 닫혀 있던 핀이면 스레드에 `ev: reopen` 한 줄을 더한다. `pins.md`의 번호 칸에는 `다시 열림`이 붙는다.
 - **상태 전이는 스레드에 한 줄씩 남는다.** 닫기는 `ev: close`(사유와 `ref`), 다시 열기는 `ev: reopen`(이유), 확인은 `ev: confirm`이다. 다시 여는 답글은 `ev: reopen` 한 줄이 되고 따로 답글로 남지 않는다. 그 밖의 답글은 상태를 바꾸지 않는다. 질문 핀은 답글을 단 뒤 따로 닫는다.
 - **닫기와 삭제는 처리 중 표시를 지운다.** 닫히거나 삭제된 핀에는 처리 중 표시가 남지 않는다. 다른 쪽이 claim을 쥔 핀을 닫는 것 자체는 막지 않는다. 그래서 에이전트는 이 세션에서 잡은 claim을 포기하거나 넘길 때만 `unclaim`을 부른다.
-- **claim은 잠금이 아니다.** claim은 유효 시간(TTL)이 있는 표시다. 서버는 다른 사람이 유효한 claim을 쥔 핀을 닫거나 강제로 다시 claim하는 것을 막지 않고, `unclaim`은 claim을 건 신원과 무관하게 지운다. 협업은 관례에 기댄다. 고치기 직전에 그 핀만 claim하고, `처리 중(…)`인 핀은 건너뛴다([SKILL.ko.md](../../skill/SKILL.ko.md) §핀 처리). 여러 핀을 한꺼번에 잡으면 손대지 않은 핀까지 막히고, 뷰어의 처리 중 시각이 전부의 완료 예상처럼 읽힌다. 요청 본문(`eta_min`·`ttl_min`·`base_rev`)과 충돌 응답은 [api.md](api.md) §처리 중 표시에 있다.
+- **claim은 잠금이 아니다.** claim은 유효 시간(TTL)이 있는 표시다. 서버는 다른 사람이 유효한 claim을 쥔 핀을 닫거나 강제로 다시 claim하는 것을 막지 않고, `unclaim`은 claim을 건 신원과 무관하게 지운다. 협업은 관례에 기댄다. 고치기 직전에 그 핀만 claim하고, `처리 중(…)`인 핀은 건너뛴다([SKILL.md](../../skills/limn/SKILL.md) §Processing pins). 여러 핀을 한꺼번에 잡으면 손대지 않은 핀까지 막히고, 뷰어의 처리 중 시각이 전부의 완료 예상처럼 읽힌다. 요청 본문(`eta_min`·`ttl_min`·`base_rev`)과 충돌 응답은 [api.md](api.md) §처리 중 표시에 있다.
 - **검토 대기도 `done: true`다.** 그래서 검토 대기 핀은 `GET /api/pins`(열린 핀만)에 없고, claim은 `409 done`이며, 줄 맞춤과 겹침 계산에서 빠진다. `review`를 모르는 클라이언트와 이전 버전 서버는 이 핀을 완료로 본다. `review` 필드가 없는 `done: true` 레코드는 완료다. 읽기가 이관 쓰기를 일으키지 않는다.
 - **`viewer` 역할은 핀을 바꾸지 못한다.** 핀 만들기, 수정, 답글, 닫기, 확인, 다시 열기, claim, 삭제가 모두 `403`이고 아무것도 바뀌지 않는다. 읽기와, 상태를 바꾸지 않는 계산(`/api/pick`, 비교 PDF 빌드)만 된다. 역할 검사는 모든 POST에서 처리 직전에 한 번 한다([api.md](api.md) §인증).
-- **`/api/clear`는 소유자만 부른다.** 모든 핀을 `.bak`으로 옮기고 비운다. `pins.seq`는 건드리지 않으므로 번호는 계속 오른다. 처리하지 않은 핀까지 날아가므로 `owner` 역할만, 본문 `{"confirm": "clear all pins"}`와 함께 부를 수 있다. 편집자와 모든 에이전트는 `403`이다. 누가 지웠는지는 `cleared` 이벤트와 서버 로그, 잘리지 않는 `audit.jsonl`([api.md](api.md) §감사 기록 (`audit.jsonl`))에 남는다. 에이전트는 하나씩 닫는다([SKILL.ko.md](../../skill/SKILL.ko.md) §규칙).
+- **`/api/clear`는 소유자만 부른다.** 모든 핀을 `.bak`으로 옮기고 비운다. `pins.seq`는 건드리지 않으므로 번호는 계속 오른다. 처리하지 않은 핀까지 날아가므로 `owner` 역할만, 본문 `{"confirm": "clear all pins"}`와 함께 부를 수 있다. 편집자와 모든 에이전트는 `403`이다. 누가 지웠는지는 `cleared` 이벤트와 서버 로그, 잘리지 않는 `audit.jsonl`([api.md](api.md) §감사 기록 (`audit.jsonl`))에 남는다. 에이전트는 하나씩 닫는다([SKILL.md](../../skills/limn/SKILL.md) §What you must not do).
 
 stale은 이 전이와 별개다. 줄 맞춤이 머리 줄을 잃으면 열린 핀에 `stale: true`가 붙는다. 상태는 열림 그대로다. stale 핀을 어떻게 다룰지는 §줄 번호 재동기화 (`anchor`)에 있다.
 
@@ -354,7 +354,7 @@ LaTeX·Markdown·텍스트·그림 스크립트의 줄 핀에 같은 규칙을 �
 >
 > `stale` 핀은 추측해서 닫지 않는다. 사용자에게 보고한다. 사용자는 뷰어의 [수정] → 위치 다시 잡기로 고칠 수 있다.
 >
-> 예외는 그 범위가 방금 자신이 고친 곳일 때다. 앞선 핀을 처리하면서 그 문장 자체를 갈아엎은 경우가 그렇다. 이때는 원문을 확인하고 닫아도 된다([SKILL.ko.md](../../skill/SKILL.ko.md) §규칙).
+> 예외는 그 범위가 방금 자신이 고친 곳일 때다. 앞선 핀을 처리하면서 그 문장 자체를 갈아엎은 경우가 그렇다. 이때는 원문을 확인하고 닫아도 된다([SKILL.md](../../skills/limn/SKILL.md) §Markers in the number column).
 
 실행 정본은 [`src/limn/pins/location/mapping.py`](../../src/limn/pins/location/mapping.py)의 `anchor_of`·`anchor_holds`·`anchor_stands`·`paired_lines`, [`src/limn/pins/location/position.py`](../../src/limn/pins/location/position.py)의 `follow_by_diff`·`find_anchor`·`resync`(순수 계산: 열린 핀 하나를 지금 줄과 맞춰 바뀐 핀을 돌려준다), [`src/limn/pins/location/copies_store.py`](../../src/limn/pins/location/copies_store.py)의 `SyncedCopies`(실행의 판 사본), 그리고 [`src/limn/pins/location/lookup.py`](../../src/limn/pins/location/lookup.py)의 `sync_all`(핀 파일을 찾아 읽고, 파일과 판마다 diff를 한 번 세고(`Previous`), 바뀐 핀으로 바꾼 뒤 읽은 판을 사본에 넣는 쪽)이다. 사본은 그 호출의 읽기가 모두 성공한 뒤에만 넣는다. 저장소는 `server.pin_store()`가 넘긴 `sync_all`을 트랜잭션마다 부른다. 트랜잭션이 줄 맞춤 뒤에 실패해 핀이 저장되지 않아도, 사본이 두 판이므로 다음 동기화는 핀이 실제로 저장된 판을 찾는다.
 
@@ -397,7 +397,7 @@ LaTeX·Markdown·텍스트·그림 스크립트의 줄 핀에 같은 규칙을 �
 
 ### 누가 넣나
 
-에이전트는 `suggest_state` 가 `ready` 일 때만 `suggest.text` 를 그 줄 범위에 넣는다. 넣기 전에 앞뒤 글과 대조해 명백한 오류(오타·문장 오류·논리 모순)만 본다. 오류가 없으면 글자 그대로 넣고, 문장을 다듬거나 바꾸지 않는다. 고칠 길이 하나이고 뜻이 그대로인 오타·문장 오류만 최소로 고친다. 이때 원안을 그대로 넣은 커밋과 교정 커밋을 나누고, 고친 곳을 닫기 답글과 PR 본문에 적는다. 고칠 길이 여럿이거나 주장·수치·조건·인용 범위를 바꿔야 하면 넣지 않고 문제와 최소 수정안을 답글로 묻는다. 핀의 `suggest` 는 작성자의 원안 기록이라 고치지 않는다. 문체·취향·압축은 오류가 아니다. 이 범위는 명백한 오류를 고치라는 것이지 문장을 다시 쓰라는 것이 아니다. 출처: [ADR-0024](../adr/0024-suggested-edit-obvious-errors.md#결정). `changed` 나 `unknown` 이면 넣지 않고 핀에 답글로 알린 뒤 열어 둔다. 정확한 글자의 정본은 JSON(`GET /api/pins/{id}` 의 `suggest.text`)이다. `pins.md` 의 블록은 같은 글을 사람이 읽기 좋게 옮긴 것이다. 절차는 [SKILL.ko.md](../../skill/SKILL.ko.md) §제안 수정 핀에 있다.
+에이전트는 `suggest_state` 가 `ready` 일 때만 `suggest.text` 를 그 줄 범위에 넣는다. 넣기 전에 앞뒤 글과 대조해 명백한 오류(오타·문장 오류·논리 모순)만 본다. 오류가 없으면 글자 그대로 넣고, 문장을 다듬거나 바꾸지 않는다. 고칠 길이 하나이고 뜻이 그대로인 오타·문장 오류만 최소로 고친다. 이때 원안을 그대로 넣은 커밋과 교정 커밋을 나누고, 고친 곳을 닫기 답글과 PR 본문에 적는다. 고칠 길이 여럿이거나 주장·수치·조건·인용 범위를 바꿔야 하면 넣지 않고 문제와 최소 수정안을 답글로 묻는다. 핀의 `suggest` 는 작성자의 원안 기록이라 고치지 않는다. 문체·취향·압축은 오류가 아니다. 이 범위는 명백한 오류를 고치라는 것이지 문장을 다시 쓰라는 것이 아니다. 출처: [ADR-0024](../adr/0024-suggested-edit-obvious-errors.md#결정). `changed` 나 `unknown` 이면 넣지 않고 핀에 답글로 알린 뒤 열어 둔다. 정확한 글자의 정본은 JSON(`GET /api/pins/{id}` 의 `suggest.text`)이다. `pins.md` 의 블록은 같은 글을 사람이 읽기 좋게 옮긴 것이다. 절차는 [suggested-edits.md](../../skills/limn/references/suggested-edits.md)에 있다.
 
 실행 정본은 [`limn/pins/suggestion.py`](../../src/limn/pins/suggestion.py)의 `Suggestion`·`lines_text`·`suggest_state`(순수 계산), [`pins/editing/rules.py`](../../src/limn/pins/editing/rules.py)의 `check_suggestion`·`decide_new_suggestion`·`decide_edit`(받을지 판단), [`pins/listing/projection.py`](../../src/limn/pins/listing/projection.py)의 `suggest_view`(읽을 때의 상태), [`pins/listing/render.py`](../../src/limn/pins/listing/render.py)의 `suggestions_md`(`## 제안 문안` 절)다. 파일은 조립 지점이 검사된 원고 핸들로 읽어 넘긴다.
 
@@ -435,7 +435,7 @@ LaTeX·Markdown·텍스트·그림 스크립트의 줄 핀에 같은 규칙을 �
 
 한 대상의 지금 판정은 그 대상으로 풀리는, 지우지 않은 판정 핀(열림·검토 대기·완료 모두) 가운데 번호가 가장 큰 핀이다. 그 핀이 열려 있을 때만 실행한다. 번호는 만든 순서이고 판정은 바뀌지 않으므로 번호 순서가 곧 판정 순서다. 열린 핀만 보면, `#42` 를 처리해 닫은 뒤 남은 `#41` 이 가장 새 판정처럼 되살아난다. 사람의 답글이 닫힌 `#41` 을 다시 열어도 같다. 그래서 다시 열기와 되살리기는 순서를 바꾸지 않는다.
 
-서버는 앞선 판정 핀을 닫거나 합치지 않는다. "같은 대상"은 그 저장소가 위치를 항목으로 푸는 규칙에 달려 서버가 모두 알 수 없고, 서버가 앞선 핀을 닫으면 남의 핀을 알림 없이 닫게 된다. 그래서 순서를 정하고 실행하는 것은 에이전트 절차다([SKILL.ko.md](../../skill/SKILL.ko.md) §판정 핀). 서버는 저장된 위치로 읽을 수 있는 만큼만 알려 준다. 같은 대상에 `verdict` 가 있는 더 새 판정 핀(명시 판정)이 있는 판정 핀은 읽을 때 `superseded_by`(그 가장 새 명시 판정의 번호)를 달고 `pins.md` 에 `#N로 대체됨` 이 붙는다. 대상은 뷰어의 판정 순서와 같은 규칙으로 읽고(그림 문서는 `el.path[0]`, 보기 전용 PDF는 쪽 전체 영역 핀의 쪽, LaTeX는 지금 위치의 파일·줄), 풀 수 없으면 값을 주지 않는다. 서버는 메모를 해석하지 않으므로(위 §판정은 낱말 하나다) 메모 첫 낱말로 쓴 옛 판정 핀은 순서에 넣지 않는다. 그래서 `N` 이 지금 판정이라는 보장은 없다. 옛 꼴 `#3` 이 명시 판정 `#1`·`#2` 보다 새로우면 서버는 `#1` 만 `#2` 로 대체됐다고 하지만 에이전트의 규칙은 `#3` 을 고른다. 값이 있는 핀은 실행하지 않는다는 신호이고, 어느 핀을 실행할지는 여전히 옛 꼴까지 세는 에이전트 절차가 정한다. 값이 없는 핀이 지금 판정이라는 뜻도 아니다. 읽을 때 계산해 저장하지 않으므로 지우기·되살리기가 곧바로 반영된다([api.md](api.md) §판정 핀 읽기, [ADR-0023](../adr/0023-superseded-verdict-field.md)).
+서버는 앞선 판정 핀을 닫거나 합치지 않는다. "같은 대상"은 그 저장소가 위치를 항목으로 푸는 규칙에 달려 서버가 모두 알 수 없고, 서버가 앞선 핀을 닫으면 남의 핀을 알림 없이 닫게 된다. 그래서 순서를 정하고 실행하는 것은 에이전트 절차다([verdict-pins.md](../../skills/limn/references/verdict-pins.md)). 서버는 저장된 위치로 읽을 수 있는 만큼만 알려 준다. 같은 대상에 `verdict` 가 있는 더 새 판정 핀(명시 판정)이 있는 판정 핀은 읽을 때 `superseded_by`(그 가장 새 명시 판정의 번호)를 달고 `pins.md` 에 `#N로 대체됨` 이 붙는다. 대상은 뷰어의 판정 순서와 같은 규칙으로 읽고(그림 문서는 `el.path[0]`, 보기 전용 PDF는 쪽 전체 영역 핀의 쪽, LaTeX는 지금 위치의 파일·줄), 풀 수 없으면 값을 주지 않는다. 서버는 메모를 해석하지 않으므로(위 §판정은 낱말 하나다) 메모 첫 낱말로 쓴 옛 판정 핀은 순서에 넣지 않는다. 그래서 `N` 이 지금 판정이라는 보장은 없다. 옛 꼴 `#3` 이 명시 판정 `#1`·`#2` 보다 새로우면 서버는 `#1` 만 `#2` 로 대체됐다고 하지만 에이전트의 규칙은 `#3` 을 고른다. 값이 있는 핀은 실행하지 않는다는 신호이고, 어느 핀을 실행할지는 여전히 옛 꼴까지 세는 에이전트 절차가 정한다. 값이 없는 핀이 지금 판정이라는 뜻도 아니다. 읽을 때 계산해 저장하지 않으므로 지우기·되살리기가 곧바로 반영된다([api.md](api.md) §판정 핀 읽기, [ADR-0023](../adr/0023-superseded-verdict-field.md)).
 
 - **한 대상은 한 번에 하나.** 에이전트는 같은 대상의 열린 판정 핀 가운데 맡을 수 있는 핀을 모두 잡고 시작한다. claim은 핀을 지킬 뿐 대상을 지키지 않으므로, 처리 도중 생긴 새 판정이나 거둔 판정을 내보내기(커밋·PR 머지) 직전에 이력을 다시 보고 잡는다.
 - **사람 담당·남이 처리 중인 판정 핀.** 순서 계산에는 넣되 잡거나 닫지 않는다. 그런 핀이 있으면 그 대상의 실행을 멈추고 기다린다. 그 핀을 순서에서 빼면 옛 판정이 실행될 수 있기 때문이다.
@@ -581,7 +581,7 @@ LaTeX·Markdown·텍스트·그림 스크립트의 줄 핀에 같은 규칙을 �
 
 **`pins.md`에는 작성자 열이 없다**([api.md](api.md) §pins.md 형식). 누가 남겼는지는 `GET /api/pins`의 `author`/`edited_by` 필드나 뷰어 카드에서 본다.
 
-**처리 분담도 작성자로 나누지 않는다.** 부탁받은 쪽이 그 시점의 열린 핀 전부를 처리한다([SKILL.ko.md](../../skill/SKILL.ko.md) §핀 처리).
+**처리 분담도 작성자로 나누지 않는다.** 부탁받은 쪽이 그 시점의 열린 핀 전부를 처리한다([SKILL.md](../../skills/limn/SKILL.md) §Processing pins).
 
 > **주의**
 >

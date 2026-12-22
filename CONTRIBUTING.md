@@ -68,8 +68,8 @@ dates, before/after numbers and progress notes go in the pull request or the CHA
 ## Conventions
 
 - Code, comments, docstrings, test names, commit messages, CLI help and log messages are in
-  **English**. The Handbook is Korean. `README.md`/`README.ko.md` and `skill/SKILL.md`/`skill/SKILL.ko.md`
-  are pairs; keep both in sync when you change one.
+  **English**. The Handbook is Korean. The agent skill (`skills/limn/`) is English only.
+  `README.md`/`README.ko.md` are a pair; keep both in sync when you change one.
 - Coding rules come from our coding skills (`code-implement`, `code-testing`, `code-security`) and take
   precedence over conventions found in the existing code. Their Limn boundaries and verification coverage
   are in [docs/handbook/code-style-roadmap.md](docs/handbook/code-style-roadmap.md).

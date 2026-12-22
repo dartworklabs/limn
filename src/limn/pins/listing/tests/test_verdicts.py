@@ -617,8 +617,8 @@ class SupersededOverHTTP(OnDisk):
     def test_a_first_word_verdict_is_not_read_so_the_named_pin_may_not_be_the_current_verdict(self):
         """Explicit #1 and #2 and a pin of the older form (no `verdict`, its memo starts with a verdict word) as #3: the
         server never reads memos (ADR-0021 D1), so it answers {1: 2} and neither #2 nor #3 has the field, although an agent
-        that counts both forms (SKILL step 1) takes #3 as the current verdict. The named pin is the newest explicit one,
-        and pins.md marks only #1. Same on a LaTeX document's lines."""
+        that counts both forms (the skill's references/verdict-pins.md, step 1) takes #3 as the current verdict. The
+        named pin is the newest explicit one, and pins.md marks only #1. Same on a LaTeX document's lines."""
         first, second = self.figure("보류"), self.figure("채택")
         old_form = self.make(
             {"doc": "fig", "file": SCRIPT, "lo": 12, "hi": 140, "page": 1, "el": ROOT_EL, "note": "보류 옛 꼴"}

@@ -22,8 +22,8 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
   limn demo [--ui-lang ko|en] [--keep <dir>]      open a sample document with pins; Ctrl+C deletes it
   limn wait <instance> [--quiet MIN] [--timeout MIN] [--json]
                                                   wait until pins are ready for an agent; also --url <address>
-  limn skill [--lang en|ko] [--install <dir> [--force]]
-                                                  print the agent skill of this version, or write <dir>/SKILL.md
+  limn skill [references/<name>.md] | --install <dir> [--force]
+                                                  print the agent skill of this version, or write it into <dir>
   limn version                                    print the installed version
   limn auto-update allow-viewer INSTANCE PROVIDER LOGIN [LOGIN ...] | deny-viewer
   limn auto-update enable|disable|check|status     manage hourly updates for this Linux account

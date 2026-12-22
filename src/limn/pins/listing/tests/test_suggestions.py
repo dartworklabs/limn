@@ -22,7 +22,7 @@ from limn.pins.listing.render import (
     pins_md_text,
 )
 
-from helpers import DOCS_DIR, SKILL_KO, SKILL_MD, Base, jreq, ps, req, split_resp
+from helpers import DOCS_DIR, PKG, SKILL_MD, SKILL_REFERENCES, Base, jreq, ps, req, split_resp
 from helpers_access import ALICE, TS_HOST
 
 MAIN = DocHeading("main", "본문", "main.tex", view_only=False, builds_from_source=True, head=None, built_at=None)
@@ -237,32 +237,14 @@ class ObviousErrors(unittest.TestCase):
     broken sentence that keeps the meaning; no change but a question when the meaning is at stake. None of them still
     says to apply it word for word unconditionally."""
 
-    @staticmethod
-    def section(path, heading):
-        """The text of the section under `heading` (a ### line) up to the next ### heading."""
-        text = path.read_text(encoding="utf-8")
-        start = text.index(heading)
-        end = text.find("\n### ", start + len(heading))
-        return text[start : end if end >= 0 else len(text)]
-
     def test_api_md_quotes_the_clause_pins_md_prints(self):
         """api.md §제안 문안 quotes the guidance clause byte for byte, so the two cannot drift."""
         self.assertIn(SUGGEST_GUIDANCE.removeprefix(" · "), (DOCS_DIR / "api.md").read_text(encoding="utf-8"))
 
-    def test_both_skills_teach_the_three_outcomes(self):
-        """The Korean and English procedures each name the check, the split commits and the honest closing line,
-        the question with the claim released, and keep the pin's suggestion as the author's record."""
-        ko = self.section(SKILL_KO, "### 제안 수정 핀")
-        for words in (
-            "명백한 오류만 본다",
-            "커밋을 둘로 나눈다",
-            "원안 그대로 넣음",
-            "원안에서 N곳 고침",
-            "/unclaim",
-            "교정하려고 고치지 않는다",
-        ):
-            self.assertIn(words, ko)
-        en = self.section(SKILL_MD, "### Suggested-edit pins")
+    def test_the_skill_teaches_the_three_outcomes(self):
+        """The procedure names the check, the split commits and the honest closing line, the question with the claim
+        released, and keeps the pin's suggestion as the author's record."""
+        text = (SKILL_REFERENCES / "suggested-edits.md").read_text(encoding="utf-8")
         for words in (
             "obvious errors only",
             "Split the commits",
@@ -271,15 +253,18 @@ class ObviousErrors(unittest.TestCase):
             "/unclaim",
             "never edit it",
         ):
-            self.assertIn(words, en)
+            self.assertIn(words, text)
 
     def test_no_reader_is_told_to_apply_it_word_for_word_unconditionally(self):
-        """The marker rows, the legend and the viewer's two explanations no longer promise the text goes in as is."""
+        """The marker row, the legend and the viewer's two explanations do not promise the text goes in as is: the row
+        sends the agent to the procedure and names the check."""
         self.assertNotIn("그대로 넣는다(", SUGGEST_LEGEND)
-        self.assertNotIn("`suggest.text` 로 글자 그대로 바꾼다(§제안 수정 핀)", SKILL_KO.read_text(encoding="utf-8"))
-        self.assertNotIn("`suggest.text` verbatim (§Suggested-edit pins)", SKILL_MD.read_text(encoding="utf-8"))
+        rows = SKILL_MD.read_text(encoding="utf-8").splitlines()
+        row = next(line for line in rows if line.startswith("| `제안 수정` |"))
+        self.assertIn("references/suggested-edits.md", row)
+        self.assertIn("check for obvious errors before applying", row)
         for path in ("index.html", "js/composer/flow-suggest.ts"):
-            text = (SKILL_MD.parents[1] / "src" / "limn" / "viewer" / path).read_text(encoding="utf-8")
+            text = (PKG / "viewer" / path).read_text(encoding="utf-8")
             self.assertNotIn("글자 그대로 넣습니다", text)
 
 

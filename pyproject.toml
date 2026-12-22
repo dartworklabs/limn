@@ -42,14 +42,13 @@ packages = ["src/limn"]
 exclude = ["**/tests/**", "**/test_*.py", "src/limn/viewer/types/**"]
 
 [tool.hatch.build.targets.wheel.force-include]
-# `limn skill` prints the skill of the installed version. The repository's skill/ stays the only source.
-"skill/SKILL.md" = "limn/administration/skill/SKILL.md"
-"skill/SKILL.ko.md" = "limn/administration/skill/SKILL.ko.md"
+# `limn skill` prints the skill of the installed version. The repository's skills/limn/ stays the only source.
+"skills/limn" = "limn/administration/skill"
 
 [tool.hatch.build.targets.sdist]
 include = [
     "package.json", "package-lock.json",
-    "src/limn", "typst/Cargo.toml", "typst/Cargo.lock", "typst/src", "tests", "conftest.py", "tools", "docs", "skill",
+    "src/limn", "typst/Cargo.toml", "typst/Cargo.lock", "typst/src", "tests", "conftest.py", "tools", "docs", "skills/limn",
     "README.md", "README.ko.md", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md",
     "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md",
 ]

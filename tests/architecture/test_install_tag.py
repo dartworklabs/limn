@@ -1,13 +1,13 @@
 """Install instructions name the release that `__version__` names.
 
-README.md, README.ko.md and the agent skill (skill/SKILL.md, skill/SKILL.ko.md) tell people and agents to run
+README.md, README.ko.md and the agent skill (skills/limn/references/serving.md) tell people and agents to run
 `uv tool install git+https://github.com/dartworklabs/limn@vX.Y.Z`. A release raises `__version__`
 (docs/handbook/workflow.md §릴리스); a tag the release leaves behind keeps installing the older release for everyone
 who follows the instructions, and nothing else notices.
 
 1. Every `dartworklabs/limn@v<version>` in a tracked Markdown file names `__version__`. CHANGELOG.md and the decision
    and review records (docs/adr/, docs/superpowers/) describe earlier releases and are not read.
-2. Each of the four install documents names it at least once, so deleting the line does not pass by naming nothing.
+2. Each of the three install documents names it at least once, so deleting the line does not pass by naming nothing.
 
 The rule is a pure function over a document's text, so the tests feed it stale text as well as the real files.
 """
@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-INSTALL_DOCS = ("README.md", "README.ko.md", "skill/SKILL.md", "skill/SKILL.ko.md")
+INSTALL_DOCS = ("README.md", "README.ko.md", "skills/limn/references/serving.md")
 HISTORY = ("CHANGELOG.md", "docs/adr/", "docs/superpowers/")
 TAG = re.compile(r"dartworklabs/limn@v([0-9]+\.[0-9]+\.[0-9]+)")
 

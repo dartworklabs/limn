@@ -266,8 +266,7 @@ class AgentAsPerson(AccessBase):
         self.assertIn('`"reopen":false`', md_render.REPLY_GUIDANCE)
         self.assertIn("토큰 없이", md_render.REPLY_GUIDANCE)
         for f, needle in (
-            (ROOT / "skill" / "SKILL.md", '"reopen": false'),
-            (ROOT / "skill" / "SKILL.ko.md", '"reopen": false'),
+            (ROOT / "skills" / "limn" / "SKILL.md", '"reopen": false'),
             (ROOT / "docs" / "handbook" / "api.md", '"reopen": false'),
         ):
             text = f.read_text(encoding="utf-8")

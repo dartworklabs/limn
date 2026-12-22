@@ -11,7 +11,7 @@ Limn을 처음 쓴다면 [사용 안내서](../README.ko.md)에서 [첫 핀 남�
 
 - **원고 검토** — [기기별 조작법](viewer.md#조작-한눈에) · [핀 찾기](viewer.md#목록-구획) · [변경 보기](viewer.md#변경-보기)
 - **서버 운영** — [서버 실행](operations.md#실행-인자) · [테일넷에서 공유](operations.md#tailscale-serve-뒤에서) · [새 원고 추가](instances.md#새-원고-추가)
-- **에이전트 연동** — [핀 처리 절차](../../skill/SKILL.ko.md) · [HTTP API와 `pins.md` 형식](api.md)
+- **에이전트 연동** — [핀 처리 절차](../../skills/limn/SKILL.md) · [HTTP API와 `pins.md` 형식](api.md)
 
 > **핵심**
 >
@@ -55,7 +55,7 @@ Limn을 처음 쓴다면 [사용 안내서](../README.ko.md)에서 [첫 핀 남�
 | `src/limn/administration/**` | 토큰·멤버·문서 인자·이관·인스턴스 셸·systemd 템플릿·계정별 자동 업데이트와 복구 | 명령·설정 키·유닛·업데이트 흐름 변경 | instances.md, operations.md, api.md |
 | `src/limn/administration/document_claims_*.py` | 저장소 뿌리의 문서 담당 선언 `.limn/claims.json`(`limn-claims/1`): 저장소 뿌리 찾기와 검사된 읽기(`service`), 순수 파서와 출처 비교(`parse`), 문서마다의 담당 판단(`rules`), 서버 기동의 거절·경고(`startup_claims`)와 인스턴스 셸의 `check`·`status`·`entry`·`hint` | 선언 형식·문서 식별·주소 비교·거절과 경고 문구 변경(형식은 더하기만 한다) | instances.md, operations.md, api.md, architecture.md, skill/* |
 | `src/limn/viewer/**` | HTML·CSS·JS·번역·마크·브랜드 파일·조립·화면 제공 경로 | 화면 동작·조각 순서·번역·캐시 정책 변경 | viewer.md, api.md, verification.md |
-| `src/limn/viewer/js/markdown/view.ts`, `src/limn/viewer/js/markdown/rules-links.ts`, `src/limn/viewer/css/md-surface.css`, `src/limn/viewer/md-parse.mjs` | Markdown 문서를 원문에서 그리는 화면: 파싱 worker와 한도, Limn 자체 규칙(머리 정보, 수식 인식), 번들한 KaTeX로 수식 그리기와 그리지 못할 때의 되돌림, DOM으로만 짓기(렌더러는 그리기 문맥 `RenderContext` 를 받고 문서 화면의 문맥은 `MARKDOWN_VIEW`), 줄 대응, 링크 관문(허용 목록, 등록 문서로 가는 링크와 그 방문 기록, 트리의 그림 링크), 원고 트리의 그림(상대 경로 풀기, 늦게 불러오기, 읽던 자리, 디스크에서 바뀐 그림 다시 묻기), 그린 글의 숨은 문자 상자, 고르기·사다리·표시·목차, 원문 줄 보기. 남이 쓴 글을 뷰어의 출처에서 그리는 보안 경계 | 그리기·링크 관문·그림·한도·줄 대응·고르기 변경, 블록 종류(`BLOCK_KINDS`, 핀 `md:<블록>`) | viewer.md, architecture.md, api.md, verification.md, SKILL.md, SKILL.ko.md |
+| `src/limn/viewer/js/markdown/view.ts`, `src/limn/viewer/js/markdown/rules-links.ts`, `src/limn/viewer/css/md-surface.css`, `src/limn/viewer/md-parse.mjs` | Markdown 문서를 원문에서 그리는 화면: 파싱 worker와 한도, Limn 자체 규칙(머리 정보, 수식 인식), 번들한 KaTeX로 수식 그리기와 그리지 못할 때의 되돌림, DOM으로만 짓기(렌더러는 그리기 문맥 `RenderContext` 를 받고 문서 화면의 문맥은 `MARKDOWN_VIEW`), 줄 대응, 링크 관문(허용 목록, 등록 문서로 가는 링크와 그 방문 기록, 트리의 그림 링크), 원고 트리의 그림(상대 경로 풀기, 늦게 불러오기, 읽던 자리, 디스크에서 바뀐 그림 다시 묻기), 그린 글의 숨은 문자 상자, 고르기·사다리·표시·목차, 원문 줄 보기. 남이 쓴 글을 뷰어의 출처에서 그리는 보안 경계 | 그리기·링크 관문·그림·한도·줄 대응·고르기 변경, 블록 종류(`BLOCK_KINDS`, 핀 `md:<블록>`) | viewer.md, architecture.md, api.md, verification.md, 스킬의 `references/markdown-text-pins.md` |
 | `src/limn/viewer/js/revisions/view-rendered-compare.ts`, `src/limn/viewer/css/md-compare.css` | Markdown 문서의 변경 보기 [그린 비교]: 두 쪽을 Markdown 화면의 렌더러로 제 그리기 문맥에서 짓기(그 문맥은 수식을 그리지 않는다), 블록과 열쇠(숨은 문자 상자·머리 정보·수식 글자 포함), 대응·고침·옮김과 일의 한도, 한 단 배치와 낱말 표시, 바뀐 곳 이동, 핀의 블록 테두리, 그림 안내와 그릴 수 없을 때의 안내 | 비교 규칙·배치·한도·안내 변경 | viewer.md, api.md, verification.md |
 | `src/limn/viewer/js/text/view.ts`, `src/limn/viewer/css/text-surface.css` | 텍스트 문서를 원문 줄 그대로 보이는 화면: 줄 span과 걸림, 한도와 이름 보기(Markdown 원문 줄 보기와 함께 쓰는 `srcLines`), 숨은 문자·줄 끝 알림, 고른 줄 → 문단 → 들여쓰기 블록 사다리, 안내 말. 파싱하지 않고 DOM으로만 짓는다 | 텍스트 화면의 그리기·사다리·한도·안내 변경 | viewer.md, domain.md, api.md, verification.md |
 | `src/limn/viewer/js/split/**`, `src/limn/viewer/css/split.css`, `src/limn/viewer/js/markdown/flow-apart.ts` | 나란히 보기: 읽기 전용 옆 칸을 열고 닫기, 머리(문서 고르개·쪽 표시·확대·본문 검색·자리 바꾸기·닫기), PDF 문서의 쪽 그림과 원문 문서 그리기(Markdown은 문서 화면과 다른 파서·그리기 문맥에서 짓는다. 변경 보기의 [그린 비교]도 같은 장치를 쓴다), 질의가 있을 때 가져오는 PDF와 독립 검색, 문서마다 보던 자리, 놓는 모양과 손잡이, 주소의 `side`, 가벼운 폴링 뒤 다시 그리기, 번역 짝의 짝 문서 먼저 열기와 `[짝 자리로]`(`split/flow-pair.ts`). 주 칸의 상태를 바꾸지 않는다 | 옆 칸의 그리기·검색·자리·배치·주소 변경, 번역 짝 기능과의 이음매 | viewer.md, verification.md |
@@ -76,7 +76,7 @@ Limn을 처음 쓴다면 [사용 안내서](../README.ko.md)에서 [첫 핀 남�
 | `src/limn/**/tests/**`, `tests/**` | 소유 패키지의 동작과 교차 기능 계약·구조 게이트 | 검사 추가·이동·합격 기준 변경 | verification.md |
 | `package.json`, `package-lock.json`, `tsconfig.json`, `tools/strict_ratchet.py`, `tools/strict-baseline.json`, `src/limn/viewer/types/*` | 뷰어 JS 타입 검사 도구와 그 설정·선언(서버와 휠에 들어가지 않는다) | 검사 범위·도구 버전·전역 선언 변경 | viewer.md, verification.md |
 | `pyproject.toml`, `uv.lock`, `.github/workflows/*`, `.github/dependabot.yml` | 지원 Python·의존성·수집/패키징·병렬 실행·정적 게이트·CI 액션 고정과 갱신 | 실행 환경·검증 구성 변경 | architecture.md, verification.md, workflow.md |
-| `skill/*` | 에이전트 절차의 영어·한국어 계약 | 에이전트 행동 규칙 변경 | api.md와 함께 두 언어 |
+| `skills/limn/**` | 에이전트 절차 계약(영어). `SKILL.md`는 모든 핀에 쓰는 절차, `references/`는 핀 종류·상황별 절차 | 에이전트 행동 규칙 변경 | api.md |
 | `docs/handbook/book.json`, `tools/handbook-publish/*` | Handbook 출판 설정과 출판기 | 폰트·도구 버전·출판기 교체 | verification.md |
 <!-- handbook-filemap:end -->
 
