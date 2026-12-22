@@ -60,31 +60,28 @@ button.sec-tg{display:inline-flex;align-items:center;gap:var(--space-1);min-widt
 #find-q{flex:1;min-width:0;min-height:0;padding:0;border:0;border-radius:0;background:transparent;color:inherit;outline:none;
   font-size:var(--text-sm);line-height:var(--line-field);appearance:none;-webkit-appearance:none}
 #list-tools #find-close{flex:none;margin-right:1px}
-@media (pointer:coarse){
-  #list-find{--find-h:var(--ctl-touch)}
-  #find-q{font-size:var(--text-xl)}   /* 16px: iOS zooms the page on a smaller field */
-  #list-tools #find-close{min-width:0;width:var(--hit);height:100%;min-height:0;padding:0}
-}
+/* 16px on touch: iOS zooms the page on a smaller field. */
+@media (pointer:coarse){#list-find{--find-h:var(--ctl-touch)} #find-q{font-size:var(--text-xl)} #list-tools #find-close{min-width:0;width:var(--hit);height:100%;min-height:0;padding:0}}
 /* On the narrowest screens the field has the row to itself while it is typed in. */
 @media (max-width:359.98px){body.find-typing #list-tools.finding>:not(#list-find){display:none}}
 /* The phone's sheet stands as high as the keyboard leaves room for while the find is typed in: its results are what is read. */
 @media (pointer:coarse){body.lay-narrow.side-open.find-typing #right{height:calc(var(--vvh,100dvh) - var(--sheet-gap))}}
 /* A tab with nothing found stands back. */
-#sheet-tabs button.none b{opacity:.55}
+#sheet-tabs button.none b{color:var(--subtle-foreground);font-weight:400}
 #sheet-tabs b[hidden]{display:none}
 #list:has(>#list-tools.finding) #sec-lag{display:none}   /* paragraphs, not pins: no result of a find */
-#find-none{padding:var(--space-4) var(--space-3);color:var(--muted-foreground);text-align:center}
+#find-none{padding:var(--space-4) var(--space-3);text-align:center}
 #find-none[hidden]{display:none}
 #find-none p{margin:0 0 var(--space-3);color:var(--foreground);overflow-wrap:anywhere}
 .find-ways{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--space-2)}
-/* The words found, wherever a card draws them, in the page search's colour. */
-#list ::highlight(limn-pin-find){background-color:color-mix(in srgb,var(--search-hit) 48%,transparent)}
-.find-in mark{background:color-mix(in srgb,var(--search-hit) 48%,transparent);color:inherit}
+/* The words found, wherever a card draws them, in the page search's colour; muted text would not read on it. */
+#list ::highlight(limn-pin-find){color:var(--foreground);background-color:color-mix(in srgb,var(--search-hit) 48%,transparent)}
+.find-in mark{background:color-mix(in srgb,var(--search-hit) 48%,transparent);color:var(--foreground)}
 /* What a card holds out of sight: whose words, and the words. */
 .find-in{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:100%;height:auto;min-height:0;margin:var(--space-1) 0;
   padding:0;border:0;background:transparent;color:var(--muted-foreground);font-size:var(--text-sm);font-weight:400;line-height:var(--line-label);text-align:left;white-space:normal;overflow-wrap:anywhere}
 .find-where{font-weight:600}
-@media (hover:hover){button.find-in:hover{background:transparent;color:var(--foreground)}}
+@media (hover:hover){button.find-in:where(:not(:disabled,[aria-disabled="true"])):hover{background:transparent;color:var(--foreground)}}
 #list:not([data-section=review]) #review-pick,#list:not([data-section=done]) #done-read{display:none}
 #list>#list-tools:not(:has(>:not(.sp,[hidden]))){display:none}
 #sec-review>.sec-head{border-top:0}

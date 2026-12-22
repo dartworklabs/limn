@@ -90,7 +90,7 @@ import { marksShow } from './input-hide-marks.ts';
 import { renderAssignNew } from '../composer/input-mentions.ts';
 import { parkReply, renderReplyOutcome, replyNote } from './view-reply.ts';
 import { NOTICE_DOT, NOTICE_HOST, NOTICE_KIND } from '../platform/tables.ts';
-import { $, $$, eventElement, findMaybe, focusedElement, findClosest } from '../platform/dom.ts';
+import { $, $$, eventElement, findAll, findMaybe, focusedElement, findClosest } from '../platform/dom.ts';
 import { LAYOUT_MODE, PIN_STATE, VIEW_MODE } from '../app/rules-tables.ts';
 import { pinState } from '../app/rules-pins.ts';
 import { isMarkdownDoc, docInfo, pdoc } from '../documents/state.ts';
@@ -294,6 +294,12 @@ function currentSection(): SheetSection {
   return SECTION_OPEN.review ? 'review' : SECTION_OPEN.done ? 'done' : 'open';
 }
 
+/** Every tab's list at its top, the one on screen and those opened next. */
+function listsFromTop() {
+  Object.assign(sheetOffsets, { open: 0, review: 0, done: 0 });
+  listScroller().scrollTop = 0;
+}
+
 function chooseSheetSection(key: SheetSection) {
   if (sectionVisible(key)) return;
   if (SIDE_OPEN) sheetOffsets[currentSection()] = listScroller().scrollTop;
@@ -467,12 +473,16 @@ function drawPins() {
     DONE_ALL.map((pin) => pin.id),
     sectionVisible('done'),
   );
-  const doneRows = foundIn(doneListed).reverse();
-  const counts = { open: foundCount(openShown), review: foundCount(reviewShown), done: foundCount(doneListed) };
-  setFind({ counts });
+  const doneRows = foundIn(doneListed).slice().reverse();
+  const openCount = foundCount(openShown),
+    reviewCount = foundCount(reviewShown),
+    doneCount = foundCount(doneListed);
+  setFind({ counts: { open: openCount, review: reviewCount, done: doneCount } });
   drawFindTools(!!(openShown.length + reviewShown.length + doneListed.length));
-  drawSheetTabs(counts.open, counts.review, counts.done);
-  drawFindNone(currentSection(), FIND.hits.size - counts.open - counts.review - counts.done);
+  drawSheetTabs(openCount, reviewCount, doneCount);
+  // what the list leaves out: nothing while it lists every document (listOpen), so there is nothing to lead to
+  const elsewhere = MENTION_ONLY || (multiDoc() && !SHOW_ALL);
+  drawFindNone(currentSection(), elsewhere ? FIND.hits.size - openCount - reviewCount - doneCount : 0);
   if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done'))
     setHtml(
       $('#done-list'),
@@ -723,7 +733,7 @@ function marks() {
 function openSectionFor(id: number | null) {
   const pin = findAnyPin(id);
   if (!pin) return false;
-  if (finding() && !FIND.hits.has(pin.id) && FIND.guest !== pin.id) {
+  if (finding() && !foundIn([pin]).length) {
     setFind({ guest: pin.id });
     drawPins();
   }
@@ -814,11 +824,13 @@ function cardNeighbour(control: HTMLElement): number | null {
   const neighbour = next || previous;
   return neighbour instanceof HTMLElement ? Number(neighbour.dataset.id) : null;
 }
-// Puts the focus on pin id's card - its number (a button) - when it is drawn.
+// Puts the focus on pin id's card - its number or, on a compact card, its link - when it is drawn.
 function focusCard(id: number) {
-  const target = findMaybe(
+  const targets = findAll(
     document,
     '.pin[data-id="' +
+      id +
+      '"] .go-all,.pin[data-id="' +
       id +
       '"] .n.go,.arc-row[data-id="' +
       id +
@@ -829,7 +841,8 @@ function focusCard(id: number) {
       '"] .rv-act',
     HTMLElement,
   );
-  if (target) target.focus({ preventScroll: true });
+  // the compact card's link stands in place of the number (cards.css)
+  (targets.find((target) => target.getClientRects().length) || targets[0])?.focus({ preventScroll: true });
 } // a result row (pins/view-review-pick.ts): its box, or its first link when the box is off
 function focusPageReview(id: number) {
   clearPassage();
@@ -1071,6 +1084,8 @@ export {
   cardNeighbour,
   drawPins,
   focusCard,
+  currentSection,
+  listsFromTop,
   gotoPinRef,
   gotoReview,
   focusPageReview,

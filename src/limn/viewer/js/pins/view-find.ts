@@ -2,7 +2,7 @@
  * the wash over the words in view, and what is said when a tab holds none (docs/handbook/viewer.md §핀 찾기). */
 import { EDITOR, MENTION_ONLY, REPLY } from '../app/state.ts';
 import { who } from '../app/state-people.ts';
-import { $, findAll } from '../platform/dom.ts';
+import { $, findAll, findMaybe } from '../platform/dom.ts';
 import { html, setHtml } from '../platform/markup.ts';
 import type { Html } from '../platform/markup.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
@@ -162,6 +162,7 @@ function paintFound() {
 }
 
 type ListTab = 'open' | 'review' | 'done';
+let noneDrawn = '';
 /** Says that the tab on screen holds none of the words, and offers what does: the other tabs, the pins the list leaves out
  * (the other documents', or those that do not call this person while [나를 부른 핀] is on), and the whole list again.
  * @param tab the tab on screen
@@ -169,21 +170,27 @@ type ListTab = 'open' | 'review' | 'done';
 function drawFindNone(tab: ListTab, elsewhere: number) {
   const counts: Record<ListTab, number> = FIND.counts,
     box = $('#find-none');
+  // A button pressed here goes with what it said, or leads to another tab: the focus goes to the tab on screen.
+  const held = box.contains(document.activeElement),
+    settleFocus = () => held && findMaybe($('#sheet-tabs'), '[aria-checked=true]', HTMLElement)?.focus();
   box.hidden = !finding() || counts[tab] > 0;
   if (box.hidden) {
     box.replaceChildren();
+    noneDrawn = '';
+    settleFocus();
     return;
   }
   const names: Record<ListTab, string> = { open: '열린 핀', review: '검토 대기', done: '완료' };
   const others = (['open', 'review', 'done'] as const).filter((key) => key !== tab && counts[key] > 0);
   const query = FIND.query.trim();
-  setHtml(
-    box,
-    html`<p>${others.length || elsewhere ? translateTemplate('{tab}에 ‘{query}’ 없음', { tab: translate(names[tab]), query }) : translateTemplate('‘{query}’ 없음', { query })}</p>\
+  const none = html`<p>${others.length || elsewhere ? translateTemplate('{tab}에 ‘{query}’ 없음', { tab: translate(names[tab]), query }) : translateTemplate('‘{query}’ 없음', { query })}</p>\
 <div class="find-ways">${others.map((key) => html`<button type="button" class="btn-sm btn-soft" data-act="sec-toggle" data-sec="${key}">${translateTemplate('{tab} {n}건 보기', { tab: translate(names[key]), n: counts[key] })}</button>`)}\
 ${elsewhere ? html`<button type="button" class="btn-sm btn-soft" data-act="${MENTION_ONLY ? 'mention-filter' : 'all-docs'}">${MENTION_ONLY ? translate('나를 부른 핀 밖에서 찾기') : translateTemplate('다른 문서 {n}건 보기', { n: elsewhere })}</button>` : ''}\
-<button type="button" class="btn-sm btn-ghost" data-act="find-clear">${translate('찾기 지우기')}</button></div>`,
-  );
+<button type="button" class="btn-sm btn-ghost" data-act="find-clear">${translate('찾기 지우기')}</button></div>`;
+  if (none.text === noneDrawn) return; // a poll says the same again: the buttons and a focus in them stay
+  noneDrawn = none.text;
+  setHtml(box, none);
+  settleFocus();
 }
 
 export { readFind, foundIn, foundCount, foundLine, paintFound, drawFindNone, forgetFolds };

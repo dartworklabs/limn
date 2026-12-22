@@ -12,12 +12,14 @@ from helpers import run_node
 @pytest.fixture(scope="module")
 def passage():
     """Exercise the viewer's actual line layout and cluster geometry with a fixed-width, five-point font advance."""
-    pdf = Path(__file__).resolve().parents[1] / "js" / "pdf"
-    flow, selection = helpers_js.module_texts([pdf / "flow.ts", pdf / "view-passage.ts"])
+    js = Path(__file__).resolve().parents[1] / "js"
+    flow, selection, fold = helpers_js.module_texts(
+        [js / "pdf" / "flow.ts", js / "pdf" / "view-passage.ts", js / "platform" / "text-fold.ts"]
+    )
     constants = ("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER")
     source = [helpers_js.module_declaration(flow, name) for name in constants]
     source.append(helpers_js.module_declaration(selection, "passagePages"))
-    for module in (flow, selection):
+    for module in (flow, selection, fold):
         source.extend(
             module[fn.start : fn.end] for fn in helpers_js.top_level_functions(module) if fn.name != "searchMeasure"
         )

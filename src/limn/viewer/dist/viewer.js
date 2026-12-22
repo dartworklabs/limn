@@ -30971,10 +30971,10 @@ function escapePattern(text) {
 function findTerm(text, tail) {
   const number = /^#?(\d+)$/.exec(text);
   const body = tail === undefined ? escapePattern(text) : escapePattern(text.slice(0, -1)) + tail;
-  // '#12' in a text is that pin's number, not the start of '#123'.
+  // '#12' is that pin's number, not the start of a longer one, and a text may write it 'No. 12' as the cards do.
   return {
     text,
-    pattern: new RegExp(body + (number && text[0] === '#' ? '(?!\\d)' : ''), 'g'),
+    pattern: new RegExp(number && text[0] === '#' ? `(?:#|(?<![a-z])no\\.? ?)${number[1]}(?!\\d)` : body, 'g'),
     id: number ? Number(number[1]) : null,
   };
 }
@@ -31013,10 +31013,12 @@ function unfinishedTerms(terms) {
 }
 /** Every place a word stands in a folded text, as offsets into the text it was folded from. */
 function termSpans(term, folded) {
-  return [...folded.t.matchAll(term.pattern)].map((match) => ({
-    from: folded.at[match.index],
-    to: folded.at[match.index + match[0].length],
-  }));
+  return [...folded.t.matchAll(term.pattern)].map((match) => {
+    let end = match.index + match[0].length;
+    // A match that ends inside one written character - the f of 'ﬁ', the m of '㎡' - takes the whole of it.
+    while (end < folded.t.length && folded.at[end] === folded.at[end - 1]) end++;
+    return { from: folded.at[match.index], to: folded.at[end] };
+  });
 }
 /** For each word, the first place it stands in each text that holds it; null when some word stands in none.
  * @param fold searchFold, or one that remembers its answers */
@@ -31215,6 +31217,7 @@ function paintFound() {
   CSS.highlights.set(FOUND_INK, ink);
 }
 
+let noneDrawn = '';
 /** Says that the tab on screen holds none of the words, and offers what does: the other tabs, the pins the list leaves out
  * (the other documents', or those that do not call this person while [나를 부른 핀] is on), and the whole list again.
  * @param tab the tab on screen
@@ -31222,21 +31225,27 @@ function paintFound() {
 function drawFindNone(tab, elsewhere) {
   const counts = FIND.counts,
     box = $('#find-none');
+  // A button pressed here goes with what it said, or leads to another tab: the focus goes to the tab on screen.
+  const held = box.contains(document.activeElement),
+    settleFocus = () => held && findMaybe($('#sheet-tabs'), '[aria-checked=true]', HTMLElement)?.focus();
   box.hidden = !finding() || counts[tab] > 0;
   if (box.hidden) {
     box.replaceChildren();
+    noneDrawn = '';
+    settleFocus();
     return;
   }
   const names = { open: '열린 핀', review: '검토 대기', done: '완료' };
   const others = (['open', 'review', 'done']).filter((key) => key !== tab && counts[key] > 0);
   const query = FIND.query.trim();
-  setHtml(
-    box,
-    html`<p>${others.length || elsewhere ? translateTemplate('{tab}에 ‘{query}’ 없음', { tab: translate(names[tab]), query }) : translateTemplate('‘{query}’ 없음', { query })}</p>\
+  const none = html`<p>${others.length || elsewhere ? translateTemplate('{tab}에 ‘{query}’ 없음', { tab: translate(names[tab]), query }) : translateTemplate('‘{query}’ 없음', { query })}</p>\
 <div class="find-ways">${others.map((key) => html`<button type="button" class="btn-sm btn-soft" data-act="sec-toggle" data-sec="${key}">${translateTemplate('{tab} {n}건 보기', { tab: translate(names[key]), n: counts[key] })}</button>`)}\
 ${elsewhere ? html`<button type="button" class="btn-sm btn-soft" data-act="${MENTION_ONLY ? 'mention-filter' : 'all-docs'}">${MENTION_ONLY ? translate('나를 부른 핀 밖에서 찾기') : translateTemplate('다른 문서 {n}건 보기', { n: elsewhere })}</button>` : ''}\
-<button type="button" class="btn-sm btn-ghost" data-act="find-clear">${translate('찾기 지우기')}</button></div>`,
-  );
+<button type="button" class="btn-sm btn-ghost" data-act="find-clear">${translate('찾기 지우기')}</button></div>`;
+  if (none.text === noneDrawn) return; // a poll says the same again: the buttons and a focus in them stay
+  noneDrawn = none.text;
+  setHtml(box, none);
+  settleFocus();
 }
 
 // ------------------------------------------------ What the pin list asks the verdicts
@@ -31482,7 +31491,8 @@ function card(pin) {
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
   const found = foundLine(pin, (place, from) =>
     folded
-      ? place.key === 'id' || (place.key === 'note' && from < SUM_SURE && !place.text.slice(0, from).includes('\n'))
+      ? place.key === 'id' ||
+        (place.key === 'note' && !hasNote && from < SUM_SURE && !place.text.slice(0, from).includes('\n'))
       : placeInView(pin, place.key, from, LAYOUT === LAYOUT_MODE.WIDE),
   );
   const number = html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
@@ -35240,6 +35250,12 @@ function currentSection() {
   return SECTION_OPEN.review ? 'review' : SECTION_OPEN.done ? 'done' : 'open';
 }
 
+/** Every tab's list at its top, the one on screen and those opened next. */
+function listsFromTop() {
+  Object.assign(sheetOffsets, { open: 0, review: 0, done: 0 });
+  listScroller().scrollTop = 0;
+}
+
 function chooseSheetSection(key) {
   if (sectionVisible(key)) return;
   if (SIDE_OPEN) sheetOffsets[currentSection()] = listScroller().scrollTop;
@@ -35413,12 +35429,16 @@ function drawPins() {
     DONE_ALL.map((pin) => pin.id),
     sectionVisible('done'),
   );
-  const doneRows = foundIn(doneListed).reverse();
-  const counts = { open: foundCount(openShown), review: foundCount(reviewShown), done: foundCount(doneListed) };
-  setFind({ counts });
+  const doneRows = foundIn(doneListed).slice().reverse();
+  const openCount = foundCount(openShown),
+    reviewCount = foundCount(reviewShown),
+    doneCount = foundCount(doneListed);
+  setFind({ counts: { open: openCount, review: reviewCount, done: doneCount } });
   drawFindTools(!!(openShown.length + reviewShown.length + doneListed.length));
-  drawSheetTabs(counts.open, counts.review, counts.done);
-  drawFindNone(currentSection(), FIND.hits.size - counts.open - counts.review - counts.done);
+  drawSheetTabs(openCount, reviewCount, doneCount);
+  // what the list leaves out: nothing while it lists every document (listOpen), so there is nothing to lead to
+  const elsewhere = MENTION_ONLY || (multiDoc() && !SHOW_ALL);
+  drawFindNone(currentSection(), elsewhere ? FIND.hits.size - openCount - reviewCount - doneCount : 0);
   if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done'))
     setHtml(
       $('#done-list'),
@@ -35669,7 +35689,7 @@ function marks() {
 function openSectionFor(id) {
   const pin = findAnyPin(id);
   if (!pin) return false;
-  if (finding() && !FIND.hits.has(pin.id) && FIND.guest !== pin.id) {
+  if (finding() && !foundIn([pin]).length) {
     setFind({ guest: pin.id });
     drawPins();
   }
@@ -35760,11 +35780,13 @@ function cardNeighbour(control) {
   const neighbour = next || previous;
   return neighbour instanceof HTMLElement ? Number(neighbour.dataset.id) : null;
 }
-// Puts the focus on pin id's card - its number (a button) - when it is drawn.
+// Puts the focus on pin id's card - its number or, on a compact card, its link - when it is drawn.
 function focusCard(id) {
-  const target = findMaybe(
+  const targets = findAll(
     document,
     '.pin[data-id="' +
+      id +
+      '"] .go-all,.pin[data-id="' +
       id +
       '"] .n.go,.arc-row[data-id="' +
       id +
@@ -35775,7 +35797,8 @@ function focusCard(id) {
       '"] .rv-act',
     HTMLElement,
   );
-  if (target) target.focus({ preventScroll: true });
+  // the compact card's link stands in place of the number (cards.css)
+  (targets.find((target) => target.getClientRects().length) || targets[0])?.focus({ preventScroll: true });
 } // a result row (pins/view-review-pick.ts): its box, or its first link when the box is off
 function focusPageReview(id) {
   clearPassage();
@@ -48310,26 +48333,29 @@ const field = $('#find-q');
 // How long the typing has to rest before the counts are read out: each key would cut the last reading short.
 const SAY_AFTER = 700;
 let sayTimer;
-/** Reads out what the find holds once the typing rests, for a screen reader: the tabs' numbers change in silence. What a
- * tab without any says is a status of its own (view-find.ts drawFindNone). */
+/** Reads out what the find holds once the typing rests, for a screen reader: the tabs' numbers change in silence. */
 function sayFound() {
   clearTimeout(sayTimer);
   if (!finding()) return;
   sayTimer = setTimeout(() => {
     const { open, review, done } = FIND.counts;
-    if (finding() && open + review + done)
-      announce(translateTemplate('찾은 핀: 열린 핀 {open} · 검토 대기 {review} · 완료 {done}', { open, review, done }));
+    if (!finding()) return;
+    announce(
+      open + review + done
+        ? translateTemplate('찾은 핀: 열린 핀 {open} · 검토 대기 {review} · 완료 {done}', { open, review, done })
+        : translateTemplate('‘{query}’ 없음', { query: FIND.query.trim() }),
+    );
   }, SAY_AFTER);
 }
 
-/** Narrows the list to what the field says, from the list's top: the first results are what is read next. */
+/** Narrows the list to what the field says, every tab from its top: the first results are what is read next. */
 function lookFor(query) {
   const narrowed = finding();
   setFind({ query, guest: null });
   readFind(OPEN_ALL.concat(REVIEW_ALL, DONE_ALL));
   if (!narrowed && !finding()) return; // spaces or a letter still being composed: the whole list stands as it is
   drawPins();
-  listScroller().scrollTop = 0;
+  listsFromTop();
   sayFound();
 }
 /** Opens the field and puts the caret in it, the words of an open find selected. A panel that is closed, or lent to a note
@@ -48364,8 +48390,11 @@ function clearFind() {
 function showFound(id, place) {
   const pin = findAnyPin(id);
   if (!pin || !place) return;
+  const held = !!document.activeElement?.closest('.find-in'),
+    said = place.startsWith('t:') && String(threadOf(pin)[Number(place.slice(2))]?.text || '').trim(),
+    explains = place === 'reply' || (!!said && said === String(pin.close_reply || '').trim());
   const row = () => findMaybe(document, '#list :is(.pin,.arc-row,.rv-row)[data-id="' + id + '"]', HTMLElement);
-  if (row()?.matches('.arc-row')) ARC_OPEN.add((place === 'note' ? 'o:' : place === 'reply' ? 'r:' : 't:') + id);
+  if (row()?.matches('.arc-row')) ARC_OPEN.add((place === 'note' ? 'o:' : explains ? 'r:' : 't:') + id);
   else if (row()?.matches('.rv-row')) MESSAGE_OPEN.add('rv:' + id);
   else OPEN_CARDS.add(id);
   if (place === 'quote') QUOTE_OPEN.add(pdoc(pin) + ':' + id);
@@ -48376,6 +48405,7 @@ function showFound(id, place) {
   drawPins();
   const drawn = row();
   if (drawn) revealListRow(drawn);
+  if (held) focusCard(id); // the line that was pressed is gone
 }
 
 field.addEventListener('input', () => lookFor(field.value));
@@ -48391,12 +48421,11 @@ field.addEventListener('keydown', (event) => {
     // On touch the key puts the keyboard away; with a real one the focus goes on to the first result.
     if (COARSE_POINTER_QUERY.matches) field.blur();
     else {
-      const first = findMaybe(
-        document,
-        '#list :is(#sec-open,#sec-review,#sec-done) [data-id]:is(.pin,.arc-row,.rv-row)',
-        HTMLElement,
+      // the tabs out of view keep their cards drawn
+      const first = findAll(document, '#list [data-id]:is(.pin,.arc-row,.rv-row)', HTMLElement).find(
+        (row) => row.getClientRects().length,
       );
-      if (first?.getClientRects().length) focusCard(Number(first.dataset.id));
+      if (first) focusCard(Number(first.dataset.id));
     }
   }
 });
@@ -48416,12 +48445,12 @@ for (const end of ['pointerup', 'pointercancel'])
   );
 /** Takes the field's leave once no press is under way: the sheet at its own height, an empty field folded away. */
 function leaveField() {
-  if (pressing || document.activeElement === field || !document.body.classList.contains('find-typing')) return;
+  if (pressing || document.activeElement === field) return;
   document.body.classList.remove('find-typing');
-  if (FIND.open && !field.value.trim()) closeFind(false);
+  if (FIND.open && !field.value.trim() && !$('#list-find').contains(document.activeElement)) closeFind(false);
 }
-// Leaving the window does not leave the field.
-field.addEventListener('blur', () => setTimeout(leaveField, 0));
+// Leaving the window does not leave the field, and Tab goes from an empty field to the button that closes it.
+$('#list-find').addEventListener('focusout', () => setTimeout(leaveField, 0));
 /** The '/' key, outside a text field: the find of the list, as ⌘F is the page's. */
 document.addEventListener('keydown', (event) => {
   const target = event.target instanceof HTMLElement ? event.target : null;
@@ -52584,17 +52613,21 @@ document.addEventListener('keydown', (event) => {
       setSelectMode(false);
       return;
     } // a keyboard ends the select mode as [끝내기] does
-    if (REVIEW_PICK && target && target.closest && target.closest('#sec-review,#list-tools')) {
+    // An open find widens where Esc is the list's: all of the panel, its tabs, and no focus at all. What stands in the tab
+    // on screen still ends before the find.
+    const findEsc =
+      FIND.open && SIDE_OPEN && (!target || target === document.body || !!target.closest('#right,#sheet-tabs'));
+    if (REVIEW_PICK && (target?.closest('#sec-review,#list-tools') || (findEsc && currentSection() === 'review'))) {
       event.preventDefault();
       setReviewPicking(false);
       return;
     } // the review section's pick, from inside it or from the tools over it (pins/flow-review-pick.ts)
-    if (DONE_READ && target && target.closest && target.closest('#sec-done,#list-tools')) {
+    if (DONE_READ && (target?.closest('#sec-done,#list-tools') || (findEsc && currentSection() === 'done'))) {
       event.preventDefault();
       setDoneReading(false);
       return;
     } // the done section's reading, from inside it or from the tools over it (pins/flow-done-read.ts)
-    if (FIND.open && (!target || target === document.body || target.closest('#right,#sheet-tabs'))) {
+    if (findEsc) {
       event.preventDefault();
       closeFind(true);
       return;

@@ -264,6 +264,7 @@ import {
   watchPinPlacement,
   cardNeighbour,
   drawPins,
+  currentSection,
   focusCard,
   gotoPinRef,
   gotoReview,
@@ -1504,17 +1505,21 @@ document.addEventListener('keydown', (event) => {
       setSelectMode(false);
       return;
     } // a keyboard ends the select mode as [끝내기] does
-    if (REVIEW_PICK && target && target.closest && target.closest('#sec-review,#list-tools')) {
+    // An open find widens where Esc is the list's: all of the panel, its tabs, and no focus at all. What stands in the tab
+    // on screen still ends before the find.
+    const findEsc =
+      FIND.open && SIDE_OPEN && (!target || target === document.body || !!target.closest('#right,#sheet-tabs'));
+    if (REVIEW_PICK && (target?.closest('#sec-review,#list-tools') || (findEsc && currentSection() === 'review'))) {
       event.preventDefault();
       setReviewPicking(false);
       return;
     } // the review section's pick, from inside it or from the tools over it (pins/flow-review-pick.ts)
-    if (DONE_READ && target && target.closest && target.closest('#sec-done,#list-tools')) {
+    if (DONE_READ && (target?.closest('#sec-done,#list-tools') || (findEsc && currentSection() === 'done'))) {
       event.preventDefault();
       setDoneReading(false);
       return;
     } // the done section's reading, from inside it or from the tools over it (pins/flow-done-read.ts)
-    if (FIND.open && (!target || target === document.body || target.closest('#right,#sheet-tabs'))) {
+    if (findEsc) {
       event.preventDefault();
       closeFind(true);
       return;

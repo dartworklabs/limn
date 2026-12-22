@@ -196,6 +196,9 @@ class FindFlows(FindBase):
         self.find(page, "유사도")
         until(page, "SAID.length > 0")
         self.assertEqual(page.evaluate("SAID"), ["찾은 핀: 열린 핀 2 · 검토 대기 0 · 완료 1"])
+        self.find(page, "없는말")
+        until(page, "SAID.length > 1")
+        self.assertEqual(page.evaluate("SAID.slice(1)"), ["‘없는말’ 없음"])
 
     def test_a_poll_keeps_the_words_the_focus_and_the_caret(self):
         """Pins read again while the field is typed in: another's new pin that holds the word comes in, and the field keeps
@@ -259,13 +262,94 @@ class FindFlows(FindBase):
         self.assertEqual(self.listed(page), sorted([self.waiting, other]))
         self.find(page, "표본")
         self.assertEqual((self.listed(page), page.is_visible("#rv-bar")), ([self.waiting], True))
-        page.focus("#review-pick")
+        page.evaluate("document.activeElement.blur()")  # what a press on a row's text leaves
         page.keyboard.press("Escape")
         settle(page)
         self.assertEqual((page.is_visible("#rv-bar"), self.query(page)), (False, "표본"))
+        page.evaluate(
+            "document.activeElement.blur()"
+        )  # [골라서 확인] has the focus back, and its tooltip would go first
         page.keyboard.press("Escape")
         settle(page)
         self.assertEqual((self.query(page), self.tabs(page)), (None, [4, 2, None]))
+
+    def test_a_pick_confirms_only_the_rows_on_screen(self):
+        """Two rows are ticked and the words then change to what one of them holds: the other's tick goes with its row, so
+        [1건 확인] confirms the one on screen and the other still awaits review, unticked."""
+        other = self.pin(30, "표를 고쳐 주세요")
+        self.close(other, "표를 고쳤습니다")
+        page = self.show()
+        page.click("#sheet-tabs [data-sec=review]")
+        self.find(page, "표")
+        page.click("#review-pick")
+        for pid in (self.waiting, other):
+            page.check('.rv-row[data-id="%d"] input' % pid)
+        self.find(page, "표본")
+        self.find(page, "표")
+        ticked = (
+            "() => [...document.querySelectorAll('.rv-row input:checked')].map(e => +e.closest('.rv-row').dataset.id)"
+        )
+        self.assertEqual(page.evaluate(ticked), [self.waiting])
+        page.click("#rv-go")
+        until(page, "REVIEW_ALL.length === 1")
+        self.assertEqual(page.evaluate("REVIEW_ALL.map(p => p.id)"), [other])
+
+    def test_enter_goes_to_the_first_result_of_the_tab_on_screen(self):
+        """Enter reaches a card of the review tab though the open tab holds the word too, and a compact card in a narrow
+        window, whose link stands in place of its number."""
+        focused = "+(document.activeElement.closest('[data-id]') || {dataset: {}}).dataset.id"
+        page = self.show()
+        page.click("#sheet-tabs [data-sec=review]")
+        self.find(page, "요")
+        self.assertGreater(self.tabs(page)[0], 0)
+        page.keyboard.press("Enter")
+        self.assertEqual(page.evaluate(focused), self.waiting)
+        page.set_viewport_size({"width": 760, "height": 900})
+        until(page, "document.body.classList.contains('compact')")
+        page.evaluate("setSide(true)")
+        settle(page)
+        page.click("#sheet-tabs [data-sec=open]")
+        settle(page)
+        self.find(page, "유사도")
+        page.keyboard.press("Enter")
+        self.assertIn(page.evaluate(focused), [self.plain, self.talked])
+
+    def test_the_focus_stays_in_the_list(self):
+        """By keyboard: a found line opens the explanation of a pin closed without review and hands the focus to its row; a
+        way out of an empty tab hands it to the tab it opens; a poll leaves it on such a button."""
+        own = self.pin(30, "그림 크기")
+        reply = "처음부터 다시 그려서 크기와 위치를 모두 맞추고 마지막에 범례를 옮겼습니다"
+        ps.APP.pin_lifecycle.close_pin(own, post_authority(self.store, A, "close", own), CloseRequest(reply=reply))
+        page = self.show()
+        page.click("#sheet-tabs [data-sec=done]")
+        self.find(page, "범례")
+        line = page.locator('.arc-row[data-id="%d"] .find-in' % own)
+        line.focus()
+        page.keyboard.press("Enter")
+        settle(page)
+        self.assertEqual(line.count(), 0)
+        self.assertEqual(page.evaluate("+document.activeElement.closest('.arc-row').dataset.id"), own)
+        self.find(page, "표본")
+        page.focus("#find-none [data-sec=review]")
+        page.evaluate("async () => {await loadPins();}")
+        self.assertEqual(page.evaluate("document.activeElement.dataset.sec"), "review")
+        page.keyboard.press("Enter")
+        settle(page)
+        self.assertEqual(
+            page.evaluate("[document.activeElement.dataset.sec, document.activeElement.role]"), ["review", "radio"]
+        )
+
+    def test_another_tab_opens_at_its_first_result(self):
+        """A list left far down is read from its top once the words change, though another tab was on screen then."""
+        for n in range(20):
+            self.pin(4 + n, "%d번째 유사도" % n)
+        page = self.show()
+        page.evaluate("listScroller().scrollTop = 1500")
+        page.click("#sheet-tabs [data-sec=review]")
+        self.find(page, "유사도")
+        page.click("#sheet-tabs [data-sec=open]")
+        settle(page)
+        self.assertEqual(page.evaluate("listScroller().scrollTop"), 0)
 
     def test_the_keys(self):
         """'/' opens the find outside a text field and types itself in one; Enter goes to the first result, and Esc from
@@ -285,6 +369,9 @@ class FindFlows(FindBase):
         settle(page)
         self.assertEqual((self.query(page), self.tabs(page)), (None, [4, 1, None]))
         page.keyboard.press("/")
+        page.keyboard.press("Tab")
+        settle(page)
+        self.assertEqual(page.evaluate("document.activeElement.id"), "find-close")
         page.keyboard.press("Tab")
         until(page, "$('#list-find').hidden")
 

@@ -360,6 +360,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     "#sel-pop .sp-head > button": (ICON, "the selection popover's cancel button"),
     "#search-box button": (ICON, "search's previous, next and close, icon buttons"),
     "#search-field .ic": (ICON, "the search field's magnifier"),
+    "#find-field .ic": (ICON, "the pin list's find field's magnifier"),
     "#search-open": (ICON, "the folded search field's magnifier button"),
     "#status button.nt-x": (ICON, "a status line message's [x]"),
     ".nt-acts button.nt-x": (ICON, "a message's [x]"),
@@ -1074,6 +1075,28 @@ class ContrastWalk(BrowserBase):
             self.look(page, state, "#doc")
         page.context.close()
 
+    def scene_find(self):
+        """The pin list's find: a tab that holds no result beside one that does, the empty field's hint, and a word a card
+        holds past the part of its quote that shows, said on a line of its own."""
+        page = self.open(2, **DEVICES[self.device])
+        page.evaluate("setSide(true)")
+        page.click("#find-open")
+        settle(page)
+        self.look(page, "find opened", "#list-tools")
+        page.fill("#find-q", "없는말")
+        settle(page)
+        self.look(page, "nothing found")
+        page.evaluate(
+            "id=>{const p=findAnyPin(id); p.quote='가'.repeat(60)+' 숨은말'; $('#find-q').value='숨은말';"
+            " $('#find-q').dispatchEvent(new Event('input'));}",
+            self.review,
+        )
+        page.evaluate("selectSection('review'); drawPins();")
+        settle(page)
+        page.wait_for_selector("#review-pins .find-in mark")
+        self.look(page, "found out of sight", "#review-pins")
+        page.context.close()
+
     def scene_empty(self):
         """An instance with no pins at all, as its pin lists answer (no_pins): the panel's hint on how to make one."""
         self.no_pins = True
@@ -1166,6 +1189,7 @@ class ContrastWalk(BrowserBase):
                 continue
             if self.device == "desktop":
                 self.scene_split()
+            self.scene_find()
             self.scene_composer()
             self.scene_documents()
             self.scene_changes()

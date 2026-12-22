@@ -68,10 +68,10 @@ function escapePattern(text: string) {
 function findTerm(text: string, tail?: string): FindTerm {
   const number = /^#?(\d+)$/.exec(text);
   const body = tail === undefined ? escapePattern(text) : escapePattern(text.slice(0, -1)) + tail;
-  // '#12' in a text is that pin's number, not the start of '#123'.
+  // '#12' is that pin's number, not the start of a longer one, and a text may write it 'No. 12' as the cards do.
   return {
     text,
-    pattern: new RegExp(body + (number && text[0] === '#' ? '(?!\\d)' : ''), 'g'),
+    pattern: new RegExp(number && text[0] === '#' ? `(?:#|(?<![a-z])no\\.? ?)${number[1]}(?!\\d)` : body, 'g'),
     id: number ? Number(number[1]) : null,
   };
 }
@@ -110,10 +110,12 @@ function unfinishedTerms(terms: FindTerm[]): FindTerm[] | null {
 }
 /** Every place a word stands in a folded text, as offsets into the text it was folded from. */
 function termSpans(term: FindTerm, folded: FoldedText): { from: number; to: number }[] {
-  return [...folded.t.matchAll(term.pattern)].map((match) => ({
-    from: folded.at[match.index],
-    to: folded.at[match.index + match[0].length],
-  }));
+  return [...folded.t.matchAll(term.pattern)].map((match) => {
+    let end = match.index + match[0].length;
+    // A match that ends inside one written character - the f of 'ﬁ', the m of '㎡' - takes the whole of it.
+    while (end < folded.t.length && folded.at[end] === folded.at[end - 1]) end++;
+    return { from: folded.at[match.index], to: folded.at[end] };
+  });
 }
 /** For each word, the first place it stands in each text that holds it; null when some word stands in none.
  * @param fold searchFold, or one that remembers its answers */

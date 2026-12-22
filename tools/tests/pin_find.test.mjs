@@ -33,6 +33,9 @@ test('a number finds its pin and the texts that name it, and a mark before it on
   assert.deepEqual(keys('#123'), [['t:0']]);
   assert.equal(keys('#1'), null);
   assert.deepEqual(keys('1'), [['t:0']]);
+  const written = [{ key: 'note', text: 'Table No. 5, not piano 7' }];
+  assert.deepEqual(keys('Table No. 5', written), [['note'], ['note']]);
+  assert.equal(keys('No. 7', written), null);
 });
 test('characters a pattern would read stand for themselves', () => {
   const texts = [{ key: 'note', text: '\\cite{a+b} (1.5)?' }];
@@ -73,4 +76,10 @@ test('an excerpt keeps a little of the text round the words, on one line and cut
   assert.ok((cut.before + cut.found + cut.after).length < 110);
   const whole = hitExcerpt({ place: { key: 'note', text: '유사도 지표' }, from: 0, to: 3 });
   assert.deepEqual(whole, { before: '', found: '유사도', after: ' 지표' });
+});
+test('a match that ends inside one written character takes the whole of it', () => {
+  const text = 'ﬁt 12㎡';
+  const found = (query) => findTerms(query).flatMap((term) => termSpans(term, searchFold(text)));
+  assert.deepEqual(found('f'), [{ from: 0, to: 1 }]);
+  assert.deepEqual(found('12m'), [{ from: 3, to: 6 }]);
 });

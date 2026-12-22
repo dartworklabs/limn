@@ -267,7 +267,8 @@ function card(pin: Pin) {
 <div class="cmt-b">${noteHead(pin)}${body}</div></div>${body ? threadHtml(pin, LAYOUT === LAYOUT_MODE.WIDE) : ''}</div>`;
   const found = foundLine(pin, (place, from) =>
     folded
-      ? place.key === 'id' || (place.key === 'note' && from < SUM_SURE && !place.text.slice(0, from).includes('\n'))
+      ? place.key === 'id' ||
+        (place.key === 'note' && !hasNote && from < SUM_SURE && !place.text.slice(0, from).includes('\n'))
       : placeInView(pin, place.key, from, LAYOUT === LAYOUT_MODE.WIDE),
   );
   const number = html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;

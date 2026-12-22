@@ -85,6 +85,7 @@ def js_cards(layout: str = "wide", offline: bool = False) -> str:
             function suggestBadge(){return null;} function suggestView(){return null;}   // these pins carry no suggested edit (composer/flow-suggest.ts)
             function verdictOf(){return null;} function verdictBadge(){return null;} function dropPageLineOverlaps(p){return p;} function verdictOldMarker(){return null;} function verdictTarget(){return null;}   // ...and no verdict (verdict/view-pins.ts)
             function isMarkdownPin(){return false;}   // ...and are on a document with pages (markdown/view.ts)
+            function foundLine(){return '';}   // no find is open (pins/view-find.ts)
             """,
             "let LAYOUT=%s; function offlineNow(){return %s;}" % (json.dumps(layout), json.dumps(offline)),
             extract_js_fn("lineRange"),
@@ -3965,6 +3966,7 @@ class FrontendArchive(unittest.TestCase):
             const TIP_TEXT={loc:'l',reply:'y',restore:'s',purge:'u',n:'n',change:'c'}; let SHOW_ALL=false, DOCS=[], DOC='main', DEFAULT_DOC='main';
             function isMarkdownPin(){return false;}
             function docInfo(){return null;} function authorTip(){return 'tip';} function who(a){return a?a.name:'';}
+            function foundLine(){return '';}   // no find is open (pins/view-find.ts)
             """,
                 js_icons(),
                 extract_js_fn("lineRange"),
@@ -4132,7 +4134,7 @@ class FrontendArchive(unittest.TestCase):
             ),
             sq(body),
         )
-        self.assertIn(sq("const doneRows=doneListed.slice().reverse();"), sq(body))
+        self.assertIn(sq("const doneRows=foundIn(doneListed).slice().reverse();"), sq(body))
         self.assertIn("doneRows.map(doneCard)", body)
         # the same list functions (listDone/listDropped) are used for document switching and the "all documents" toggle too
         self.assertIn(sq("const openListed=listOpen(),doneListed=listDone(),droppedListed=listDropped();"), sq(body))
