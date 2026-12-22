@@ -312,6 +312,11 @@ class FindFlows(FindBase):
         self.assertEqual(self.listed(page), sorted([self.waiting, other]))
         page.click("#rv-bar .rv-all")
         self.assertEqual(page.evaluate("[...REVIEW_PICK.keys()]"), [self.waiting])
+        rows = "[...document.querySelectorAll('#list .rv-row')].map(r => +r.dataset.id)"
+        self.assertEqual(page.evaluate(rows), [other, self.waiting])
+        page.focus("#find-q")
+        page.keyboard.press("Enter")
+        self.assertEqual(page.evaluate("+document.activeElement.closest('[data-id]').dataset.id"), self.waiting)
         self.find(page, "없는말")
         page.evaluate("id => gotoPinRef(id)", other)
         settle(page)
@@ -320,18 +325,23 @@ class FindFlows(FindBase):
         self.assertEqual(page.evaluate("document.activeElement.id"), "find-q")
 
     def test_a_word_under_the_cut_of_an_explanation_is_said(self):
-        """Six short lines and then the word: the row cuts the explanation before it, so the row quotes it."""
+        """Six short lines, or six full ones, and then the word: the row cuts the explanation before it, so it quotes it,
+        and pressing the quote keeps the focus on that row."""
         long = self.pin(6, "줄마다 적어 주세요")
         self.close(long, "하나\n둘\n셋\n넷\n다섯\n여섯\n바늘")
+        full = self.pin(2, "이어서 적어 주세요")
+        self.close(full, "가" * 144 + "바늘" + "나" * 150)
         page = self.show()
         page.click("#sheet-tabs [data-sec=review]")
         self.find(page, "바늘")
         page.click("#review-pick")
         line = page.locator('.rv-row[data-id="%d"] .find-in' % long)
         self.assertEqual(line.locator("mark").inner_text(), "바늘")
+        self.assertEqual(page.locator('.rv-row[data-id="%d"] .find-in mark' % full).inner_text(), "바늘")
         line.click()
         settle(page)
         self.assertEqual(line.count(), 0)
+        self.assertEqual(page.evaluate("+document.activeElement.closest('[data-id]').dataset.id"), long)
 
     def test_enter_goes_to_the_first_result_of_the_tab_on_screen(self):
         """Enter reaches a card of the review tab though the open tab holds the word too, and a compact card in a narrow

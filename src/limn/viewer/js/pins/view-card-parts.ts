@@ -443,7 +443,7 @@ function longMessage(text: string) {
 /** Whether a message shows its text at an offset while it is cut: in its first six lines, on the narrowest card too. */
 function messageShows(text: string, from: number) {
   if (!longMessage(text)) return true;
-  const lines = text.slice(0, from).split('\n');
+  const lines = text.slice(0, from + 1).split('\n'); // with the letter at the offset: it may begin a line
   return lines.reduce((count, line) => count + Math.max(1, Math.ceil(line.length / 24)), 0) <= 6;
 }
 function messageBody(entry: Pick<ThreadEntry, 'text' | 'mentions'>, key: string) {
